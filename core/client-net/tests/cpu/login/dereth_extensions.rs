@@ -4,7 +4,10 @@
 use crate::common::session_fixture::*;
 use pyreal_client_net::client_session::testing::MockTransport;
 use pyreal_client_net::client_session::Session;
-use pyreal_protocol::extensions::{DerethExtensions, ADVOCATE_OFFERS, AI_FELLOWS, QUEST_TIMERS};
+use pyreal_protocol::extensions::{
+    AutomationStatus, DerethExtensions, ADVOCATE_OFFERS, AI_FELLOWS, AUTOMATION_STATUS,
+    QUEST_TIMERS,
+};
 
 fn character_select(s: &mut Session<MockTransport>) {
     s.transport
@@ -29,7 +32,10 @@ fn a_session_offering_extensions_names_them_once_on_queue_5_before_entering() {
     assert!(!s.transport.sent[0].ordered);
     let hello: DerethExtensions =
         pyreal_protocol::read_body(&s.transport.sent[0].payload[4..]).unwrap();
-    assert_eq!(hello.names, [AI_FELLOWS, ADVOCATE_OFFERS, QUEST_TIMERS]);
+    assert_eq!(
+        hello.names,
+        [AI_FELLOWS, ADVOCATE_OFFERS, QUEST_TIMERS, AUTOMATION_STATUS]
+    );
 }
 
 #[test]
@@ -55,4 +61,64 @@ fn the_world_s_answer_keeps_the_extensions_this_client_knows() {
     assert!(s
         .drain_events()
         .any(|e| matches!(e, SessionEvent::Extensions(ref n) if n == &[AI_FELLOWS])));
+}
+
+fn answer(s: &mut Session<MockTransport>, names: &[&str], at: f64) {
+    let answer = DerethExtensions {
+        names: names.iter().map(|n| (*n).to_owned()).collect(),
+    };
+    s.transport
+        .deliver_blob(NetQueue::UiQueue, &write_blob(&answer).unwrap());
+    s.tick(t(at));
+}
+
+fn buffing() -> AutomationStatus {
+    AutomationStatus {
+        at_keyboard: true,
+        features: vec!["self_buff".to_owned(), "loot".to_owned()],
+    }
+}
+
+#[test]
+fn the_automation_status_goes_on_queue_5_only_to_a_world_that_agreed_to_it() {
+    let mut s = session();
+    s.offer_extensions(true);
+    character_select(&mut s);
+    // Asked, and no answer yet: what an ACE world (which drops the handshake) leaves.
+    assert!(!s.send_automation_status(&buffing()));
+    // An Empyrean from before the message: it answers with the others only.
+    answer(&mut s, &[AI_FELLOWS, ADVOCATE_OFFERS], 2.0);
+    assert!(!s.send_automation_status(&buffing()));
+    assert_eq!(s.transport.sent_opcodes(), vec![0xF7F8]);
+    answer(&mut s, &[AI_FELLOWS, AUTOMATION_STATUS], 3.0);
+    assert!(s.send_automation_status(&buffing()));
+    assert_eq!(s.transport.sent_opcodes(), vec![0xF7F8, 0xF7FD]);
+    let sent = &s.transport.sent[1];
+    assert_eq!(sent.queue, NetQueue::ClientCache);
+    assert!(!sent.ordered);
+    assert_eq!(sent.payload, write_blob(&buffing()).unwrap());
+}
+
+#[test]
+fn a_connection_that_never_asked_ignores_an_extensions_answer_and_sends_no_status() {
+    let mut s = session();
+    character_select(&mut s);
+    answer(&mut s, &[AUTOMATION_STATUS], 2.0);
+    assert!(s.extensions().is_empty(), "not asked, so not taken");
+    assert!(!s.send_automation_status(&buffing()));
+    assert!(s.transport.sent_opcodes().is_empty());
+}
+
+#[test]
+fn a_status_an_honest_client_would_not_send_is_not_sent() {
+    let mut s = session();
+    s.offer_extensions(true);
+    character_select(&mut s);
+    answer(&mut s, &[AUTOMATION_STATUS], 2.0);
+    let twice = AutomationStatus {
+        at_keyboard: false,
+        features: vec!["loot".to_owned(), "loot".to_owned()],
+    };
+    assert!(!s.send_automation_status(&twice));
+    assert_eq!(s.transport.sent_opcodes(), vec![0xF7F8]);
 }

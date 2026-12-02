@@ -1,0 +1,22 @@
+# Community servers' published rules for automation, for servers that publish no policy of their
+# own (docs/plugins/policy.md, "Where it comes from"). Each row names the addresses it matches, where
+# the rule was read and the day it was checked, and the policy document the client applies.
+
+[[server]]
+name = "Levistras"
+hosts = ["levistras.acportalstorm.com"]
+source = "https://github.com/acresources/serverslist"
+said = "A 100% Botting-Free PvE Server!"
+checked = "2026-11-30"
+policy = """
+policy_version = 1
+world = "Levistras"
+[automation]
+default = "deny"
+session = "deny"
+[bots]
+default = "deny"
+multi_client = "allow"   # two accounts at once are allowed
+[notes]
+text = "This server does not allow automation."
+"""

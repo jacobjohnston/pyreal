@@ -9,6 +9,10 @@
 //! One module per registry subject, as in the `cpu` binary. `goldens` diffs two runs' frame logs
 //! against the committed golden files.
 
+mod auto_heal;
+mod automation;
+mod buff_others;
+mod burn;
 mod chat;
 mod combat;
 mod frame;

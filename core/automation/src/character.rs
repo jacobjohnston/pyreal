@@ -1,0 +1,412 @@
+//! What the client knows of the character, for the activities that cast and use items: the era's
+//! spells by family, the spells it knows, its skills, the buffs on it, its components and the
+//! items it wears.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::heal::{KitRules, Restorative, VitalSpell};
+
+/// A school of magic, as the spell table numbers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum School {
+    War,
+    Life,
+    Item,
+    Creature,
+    Void,
+}
+
+impl School {
+    #[must_use]
+    pub const fn from_table(n: u32) -> Option<Self> {
+        match n {
+            1 => Some(Self::War),
+            2 => Some(Self::Life),
+            3 => Some(Self::Item),
+            4 => Some(Self::Creature),
+            5 => Some(Self::Void),
+            _ => None,
+        }
+    }
+
+    /// The skill it is cast with, as the skill table numbers it.
+    #[must_use]
+    pub const fn skill(self) -> u32 {
+        match self {
+            Self::War => 0x22,
+            Self::Life => 0x21,
+            Self::Item => 0x20,
+            Self::Creature => 0x1F,
+            Self::Void => 0x2B,
+        }
+    }
+
+    /// The skill's name.
+    #[must_use]
+    pub const fn skill_name(self) -> &'static str {
+        match self {
+            Self::War => "War Magic",
+            Self::Life => "Life Magic",
+            Self::Item => "Item Enchantment",
+            Self::Creature => "Creature Enchantment",
+            Self::Void => "Void Magic",
+        }
+    }
+}
+
+/// Where a spell lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Aim {
+    /// On the caster.
+    Caster,
+    /// On an item the caster holds or wears.
+    Item,
+    /// On someone else.
+    Other,
+}
+
+/// A spell family: the spell table's category, its school, where it lands, and its stem (the id
+/// of its first spell), as a category can hold several families. Strength Self I to VII and the
+/// Incantation of Strength Self are one family; Strength Other is another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FamilyKey {
+    pub category: u32,
+    pub school: School,
+    pub aim: Aim,
+    pub stem: u32,
+}
+
+/// One spell of the era's spell table that lasts (an enchantment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spell {
+    pub id: u32,
+    pub name: String,
+    pub family: FamilyKey,
+    /// Its level, I to VIII, as the spell bar shows it.
+    pub level: u32,
+    /// The skill it asks for (the spell table's power).
+    pub difficulty: u32,
+    /// How long it lasts; `None` for one that does not run out.
+    pub duration: Option<Duration>,
+    /// The item types it can land on, for one aimed at an item.
+    pub item_types: u32,
+    pub mana: u32,
+    /// The spell table's component loss in ten-thousandths: with each component's destruction
+    /// modifier, how often a cast burns it.
+    pub component_loss: u32,
+}
+
+/// One family's spells and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Family {
+    pub key: FamilyKey,
+    /// Its name without a level ("Strength Self").
+    pub name: String,
+    /// Its spells' ids, easiest first.
+    pub spells: Vec<u32>,
+}
+
+/// The era's lasting spells by family, read from the world's spell table, and its spell
+/// components' names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalogue {
+    pub spells: BTreeMap<u32, Spell>,
+    pub families: BTreeMap<FamilyKey, Family>,
+    /// Family names in lower case, with the names they also go by.
+    names: BTreeMap<String, Vec<FamilyKey>>,
+    /// The components' names by component id.
+    pub components: BTreeMap<u32, String>,
+    /// Each component's destruction modifier in ten-thousandths, by component id: 10000 for one
+    /// that burns at the spell's full loss, less for one that lasts longer.
+    pub burn: BTreeMap<u32, u32>,
+    /// The Life Magic spells that restore a vital or move points between vitals, by id.
+    pub vital_spells: BTreeMap<u32, VitalSpell>,
+    /// The Life Magic spells that restore another character's vital, by id.
+    pub other_vital_spells: BTreeMap<u32, VitalSpell>,
+}
+
+/// A spell name without its level: "Strength Self VI" is "Strength Self", "Incantation of
+/// Strength Self" is "Strength Self".
+#[must_use]
+pub fn base_name(name: &str) -> &str {
+    let name = name.trim();
+    let name = name.strip_prefix("Incantation of ").unwrap_or(name);
+    match name.rsplit_once(' ') {
+        Some((base, numeral))
+            if !numeral.is_empty()
+                && numeral.len() <= 4
+                && numeral.chars().all(|c| matches!(c, 'I' | 'V' | 'X')) =>
+        {
+            base
+        }
+        _ => name,
+    }
+}
+
+/// The names one family goes by in another era: the weapon buffs cast on a weapon became auras
+/// cast on oneself.
+fn aliases(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(inner) = name
+        .strip_prefix("Aura of ")
+        .and_then(|n| n.strip_suffix(" Self"))
+    {
+        out.push(inner.to_owned());
+    }
+    out
+}
+
+impl Catalogue {
+    /// The catalogue of `spells` (the era's lasting spells) and the components' names.
+    #[must_use]
+    pub fn new(spells: Vec<Spell>, components: BTreeMap<u32, String>) -> Self {
+        let mut c = Self {
+            components,
+            ..Self::default()
+        };
+        for s in spells {
+            c.families
+                .entry(s.family)
+                .or_insert_with(|| Family {
+                    key: s.family,
+                    name: String::new(),
+                    spells: Vec::new(),
+                })
+                .spells
+                .push(s.id);
+            c.spells.insert(s.id, s);
+        }
+        for f in c.families.values_mut() {
+            let spells = &c.spells;
+            f.spells
+                .sort_by_key(|id| spells.get(id).map_or((0, *id), |s| (s.difficulty, *id)));
+            // The name of its first numbered spell, else of its first spell.
+            f.name = f
+                .spells
+                .iter()
+                .filter_map(|id| spells.get(id))
+                .find(|s| base_name(&s.name) != s.name.trim())
+                .or_else(|| f.spells.first().and_then(|id| spells.get(id)))
+                .map(|s| base_name(&s.name).to_owned())
+                .unwrap_or_default();
+        }
+        for f in c.families.values() {
+            let mut add = |n: &str| {
+                let v = c.names.entry(n.to_lowercase()).or_default();
+                if !v.contains(&f.key) {
+                    v.push(f.key);
+                }
+            };
+            add(&f.name);
+            for a in aliases(&f.name) {
+                add(&a);
+            }
+        }
+        c
+    }
+
+    /// With each component's destruction modifier.
+    #[must_use]
+    pub fn with_burn(mut self, burn: BTreeMap<u32, u32>) -> Self {
+        self.burn = burn;
+        self
+    }
+
+    /// With the era's spells that restore a vital or move points between vitals.
+    #[must_use]
+    pub fn with_vital_spells(mut self, spells: Vec<VitalSpell>) -> Self {
+        self.vital_spells = spells.into_iter().map(|s| (s.id, s)).collect();
+        self
+    }
+
+    /// With the era's spells that restore another character's vital.
+    #[must_use]
+    pub fn with_other_vital_spells(mut self, spells: Vec<VitalSpell>) -> Self {
+        self.other_vital_spells = spells.into_iter().map(|s| (s.id, s)).collect();
+        self
+    }
+
+    /// The families a name names, in this era: "Strength Self", or "Blood Drinker" for the
+    /// weapon's buff in one era and the aura in another.
+    #[must_use]
+    pub fn family_named(&self, name: &str) -> Vec<FamilyKey> {
+        let key = base_name(name).to_lowercase();
+        self.names.get(&key).cloned().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn family(&self, key: &FamilyKey) -> Option<&Family> {
+        self.families.get(key)
+    }
+
+    /// A component's name, or a plain description of it.
+    #[must_use]
+    pub fn component_name(&self, id: u32) -> String {
+        self.components
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("component {id}"))
+    }
+}
+
+/// The spells the character knows, with the components each needs as this account casts it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spellbook {
+    pub catalogue: Arc<Catalogue>,
+    pub known: BTreeSet<u32>,
+    /// The components each known spell takes, by component id (one entry each time it is used).
+    pub formulas: BTreeMap<u32, Vec<u32>>,
+}
+
+impl Spellbook {
+    #[must_use]
+    pub fn knows(&self, spell: u32) -> bool {
+        self.known.contains(&spell)
+    }
+}
+
+/// One of the character's skills.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Skill {
+    /// Its name in this era ("Axe", "Heavy Weapons").
+    pub name: String,
+    /// Its value with the buffs on it.
+    pub current: u32,
+    pub trained: bool,
+}
+
+/// A buff on the character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Effect {
+    pub spell: u32,
+    pub category: u32,
+    /// The spell table's power of the spell.
+    pub difficulty: u32,
+    /// Time left; `None` for one that does not run out.
+    pub left: Option<Duration>,
+    /// The worn item that casts it on the character, for an item's own spell; none for one cast.
+    pub source: Option<u32>,
+}
+
+/// A spell on an item, as an appraisal of the item tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemSpell {
+    pub spell: u32,
+    pub category: u32,
+    /// The spell table's power of the spell.
+    pub difficulty: u32,
+}
+
+/// What the last appraisal of an item said is on it: the enchantments on it and, while it is
+/// worn, its own spells. It gives no time left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Appraised {
+    pub spells: Vec<ItemSpell>,
+    /// How long ago the appraisal came.
+    pub ago: Duration,
+}
+
+/// An item the character wears or holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub id: u32,
+    pub name: String,
+    /// The item's type bits.
+    pub item_type: u32,
+    /// Its mana and the most it holds, as last appraised.
+    pub mana: Option<(u32, u32)>,
+    /// What is on it, once it has been appraised.
+    pub appraised: Option<Appraised>,
+}
+
+/// A mana stone or charge in the pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManaSource {
+    pub id: u32,
+    pub name: String,
+    /// The mana it holds, when known.
+    pub mana: Option<u32>,
+}
+
+/// The character's stance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stance {
+    #[default]
+    Peace,
+    Melee,
+    Missile,
+    Magic,
+}
+
+/// What the client knows of the character this tick.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Character {
+    pub name: String,
+    /// The character's object id.
+    pub id: u32,
+    pub book: Arc<Spellbook>,
+    /// Skills by the skill table's number.
+    pub skills: BTreeMap<u32, Skill>,
+    /// The buffs on the character.
+    pub effects: Vec<Effect>,
+    /// Components carried, by component id.
+    pub components: BTreeMap<u32, u32>,
+    /// Whether this world asks for components at all.
+    pub components_required: bool,
+    pub equipped: Vec<Item>,
+    /// The caster held, if any.
+    pub caster: Option<u32>,
+    /// The weapon or shield held, if any (put away to hold a caster).
+    pub weapon: Option<u32>,
+    /// Casters in the pack.
+    pub pack_casters: Vec<u32>,
+    /// Weapons in the pack: the one put away to hold a caster is still buffed.
+    pub stowed: Vec<Item>,
+    pub mana_sources: Vec<ManaSource>,
+    /// Mana and the most it can be.
+    pub mana: (u32, u32),
+    /// Health and the most it can be.
+    pub health: (u32, u32),
+    /// Stamina and the most it can be.
+    pub stamina: (u32, u32),
+    /// The skills specialized, by the skill table's number.
+    pub specialized: BTreeSet<u32>,
+    /// Healing kits, potions and food in the pack.
+    pub restoratives: Vec<Restorative>,
+    /// How this world's era works out a healing kit's chance.
+    pub kit_rules: KitRules,
+    pub stance: Stance,
+    /// The character is fighting or was hurt lately.
+    pub fighting: bool,
+    /// The client is still finishing an action (a cast, a use).
+    pub busy: bool,
+    /// The client is ready for an item to be used or moved: no attack swing and no other item
+    /// request under way. The stance does not matter.
+    pub items_ready: bool,
+}
+
+impl Character {
+    #[must_use]
+    pub fn skill(&self, id: u32) -> Skill {
+        self.skills.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// The buff on the character in `category`: the strongest one, with its time left.
+    #[must_use]
+    pub fn effect_in(&self, category: u32) -> Option<&Effect> {
+        self.effects
+            .iter()
+            .filter(|e| e.category == category)
+            .max_by_key(|e| (e.difficulty, e.left.unwrap_or(Duration::MAX)))
+    }
+
+    #[must_use]
+    pub fn item(&self, id: u32) -> Option<&Item> {
+        self.equipped
+            .iter()
+            .chain(&self.stowed)
+            .find(|i| i.id == id)
+    }
+}

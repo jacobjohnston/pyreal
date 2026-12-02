@@ -9,7 +9,8 @@
 //! `pyreal-world-render`), the cursor's pictures (`pyreal-codecs`), the device input (`pyreal-input`), the interface
 //! (`pyreal-horizon`, with the game's words and tables it reads, `pyreal-ui-logic`) and the plugin
 //! host it seats the windows of (`pyreal-plugin-host`, `pyreal-plugin-api`, `pyreal-plugin-ui`, with
-//! the widget kit they are drawn with, `pyreal-ui-kit`). **Used by** the desktop client
+//! the widget kit they are drawn with, `pyreal-ui-kit`), and the automation engine whose status it
+//! hands the Automation window (`pyreal-automation`). **Used by** the desktop client
 //! (`pyreal-client`).
 //!
 //! **Must never** reach a platform itself: no window system, no operating system call and no sound

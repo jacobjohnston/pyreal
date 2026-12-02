@@ -225,6 +225,7 @@ fn line(ty: u8, text: &str) -> ChatMessage {
         body: text.to_owned(),
         prefix: None,
         window: 0,
+        spell_words: false,
     }
 }
 
@@ -396,6 +397,62 @@ required = [\"overlay.world\"]
     );
 }
 
+/// A capability newer than this interface does not stop a manifest reading: one a plugin checks
+/// for is simply not offered, and one it needs has it refused, naming it, as one for another game
+/// is.
+#[test]
+fn a_capability_this_host_does_not_know_is_refused_by_name_only_where_it_is_needed() {
+    let mut h = Harness::new(vec![
+        package(
+            "test.optional",
+            "print(host.has(\"craft.newer\"))",
+            "[capabilities]
+optional = [\"craft.newer\"]
+",
+        ),
+        package(
+            "test.needs",
+            "",
+            "[capabilities]
+required = [\"craft.newer\"]
+",
+        ),
+        package("test.other", "", "game = \"auberean\"\n"),
+    ]);
+    h.frame();
+    let ids: Vec<_> = h.host.plugins().into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, ["test.optional"]);
+    let text = h.printed_text().join("\n");
+    assert!(text.contains("false"), "{text}");
+    assert!(
+        text.contains("test.needs was not loaded: this host (dereth-test) has no craft.newer"),
+        "{text}"
+    );
+    assert!(
+        text.contains("test.other was not loaded: it is written for another game (auberean)"),
+        "{text}"
+    );
+}
+
+/// A found plugin whose manifest does not read is named in the chat with the reason, once.
+#[test]
+fn a_found_plugin_whose_manifest_does_not_read_is_told_once() {
+    let mut h = Harness::new_with(
+        Vec::new(),
+        Some(vec![package("test.broken", "", "game = \"ac2\"\n")]),
+        Shared::default(),
+    );
+    h.frame();
+    h.host.load_all();
+    h.frame();
+    let told: Vec<_> = h
+        .printed_text()
+        .into_iter()
+        .filter(|t| t.contains("test.broken was not loaded: plugin.toml: unknown game"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
 #[test]
 fn a_plugin_prints_local_lines_and_filters_incoming_ones() {
     let mut h = Harness::new(vec![package(
@@ -457,7 +514,7 @@ fn a_typed_command_reaches_the_plugin_that_claimed_it() {
         "",
     )]);
     h.frame();
-    assert_eq!(h.verbs, ["xp", "plugin"]);
+    assert_eq!(h.verbs, ["xp", "plugin", "shop"]);
     h.frame_with(0.05, &[], &[typed("xp", "reset now")]);
     assert_eq!(
         h.printed_text(),
@@ -2794,4 +2851,229 @@ fn a_plugins_die_and_pklite_lines_need_a_gesture_and_its_speech_is_open() {
     let open = ["/e waves", "/house open", "@acehelp"];
     let said = sent_under("default = \"deny\"", true, false, &open);
     assert!(said.iter().all(|l| l.starts_with("true")), "{said:?}");
+}
+
+/// A `Client rules:` line in one of the server's first messages gives the policy when no stronger
+/// source gave one; a player's line never does, and it does not replace the world list's.
+#[test]
+fn a_new_session_forgets_the_last_worlds_policy_and_its_welcome_rules_still_on_the_way() {
+    use pyreal_plugin_api::{BotFeature, GateContext, PolicyOrigin, PolicySource, WorldPolicy};
+    let url = "https://rules.example/pyreal.toml";
+    let mut net = super::TableNet::default();
+    net.answers.insert(
+        url.into(),
+        super::HttpResponse {
+            status: 200,
+            content_type: None,
+            body: b"policy_version = 1\n[automation]\ndefault = \"allow\"\n[bots]\ncombat = \"deny\"\n"
+                .to_vec(),
+        },
+    );
+    let mut h = Harness::new(Vec::new());
+    h.host = std::mem::replace(
+        &mut h.host,
+        asking_host(Vec::new(), super::MemoryFiles::default()),
+    )
+    .with_net(Box::new(net));
+    let ctx = GateContext::default();
+    let mut denying = WorldPolicy::unpublished();
+    denying.published = true;
+    denying.bots.default = pyreal_plugin_api::BotRule::Deny;
+    h.host.set_world_policy_from(
+        denying,
+        PolicyOrigin::new(PolicySource::WorldList, None, Some(1)),
+    );
+    assert!(h.host.gate(BotFeature::Loot, None, &ctx).is_refused());
+
+    h.host.forget_world_policy();
+    assert_eq!(h.host.policy_origin(), &PolicyOrigin::unpublished());
+    assert_eq!(h.host.policy(), &WorldPolicy::unpublished());
+    assert!(h.host.gate(BotFeature::Loot, None, &ctx).is_allowed());
+
+    // A welcome line's rules asked for in one session and come after the next began are not used.
+    h.frame_with(0.05, &[line(0, &format!("Client rules: {url}"))], &[]);
+    assert_eq!(
+        h.host.policy_origin().source,
+        PolicySource::Unpublished,
+        "the rules are on their way"
+    );
+    h.host.forget_world_policy();
+    h.frame_with(0.05, &[], &[]);
+    h.frame_with(0.05, &[], &[]);
+    assert_eq!(h.host.policy_origin().source, PolicySource::Unpublished);
+    assert!(h.host.gate(BotFeature::Combat, None, &ctx).is_allowed());
+
+    // The new session's own welcome line is read.
+    h.frame_with(0.05, &[line(0, &format!("Client rules: {url}"))], &[]);
+    h.frame_with(0.05, &[], &[]);
+    assert_eq!(h.host.policy_origin().source, PolicySource::WelcomeMessage);
+    assert!(h.host.gate(BotFeature::Combat, None, &ctx).is_refused());
+}
+
+/// A network whose answers wait until the test lets each go.
+#[derive(Debug, Default, Clone)]
+struct HeldNet {
+    started: std::rc::Rc<std::cell::RefCell<Vec<(i64, String)>>>,
+    released: std::rc::Rc<std::cell::RefCell<Vec<(i64, super::HttpResponse)>>>,
+}
+
+impl super::PluginNet for HeldNet {
+    fn start(&mut self, id: i64, request: super::HttpRequest) {
+        self.started.borrow_mut().push((id, request.url));
+    }
+
+    fn poll(&mut self) -> Vec<(i64, Result<super::HttpResponse, String>)> {
+        self.released
+            .borrow_mut()
+            .drain(..)
+            .map(|(id, r)| (id, Ok(r)))
+            .collect()
+    }
+}
+
+#[test]
+fn an_earlier_sessions_welcome_rules_answering_late_are_not_taken_for_the_new_sessions() {
+    use pyreal_plugin_api::{BotFeature, GateContext, PolicySource};
+    let rules = |deny: &str| super::HttpResponse {
+        status: 200,
+        content_type: None,
+        body: format!(
+            "policy_version = 1\n[automation]\ndefault = \"allow\"\n[bots]\n{deny} = \"deny\"\n"
+        )
+        .into_bytes(),
+    };
+    let net = HeldNet::default();
+    let mut h = Harness::new(Vec::new());
+    h.host = std::mem::replace(
+        &mut h.host,
+        asking_host(Vec::new(), super::MemoryFiles::default()),
+    )
+    .with_net(Box::new(net.clone()));
+    let ctx = GateContext::default();
+    // The first session's welcome asks for its rules, which are slow to come.
+    h.frame_with(
+        0.05,
+        &[line(0, "Client rules: https://a.example/rules.toml")],
+        &[],
+    );
+    h.host.forget_world_policy();
+    // The next session's welcome asks for its own.
+    h.frame_with(
+        0.05,
+        &[line(0, "Client rules: https://b.example/rules.toml")],
+        &[],
+    );
+    let started = net.started.borrow().clone();
+    assert_eq!(started.len(), 2);
+    assert_ne!(started[0].0, started[1].0, "each fetch has its own id");
+    // The first session's answer comes now: it is not the new session's.
+    net.released
+        .borrow_mut()
+        .push((started[0].0, rules("combat")));
+    h.frame_with(0.05, &[], &[]);
+    assert_eq!(h.host.policy_origin().source, PolicySource::Unpublished);
+    assert!(h.host.gate(BotFeature::Combat, None, &ctx).is_allowed());
+    // The new session's own answer is.
+    net.released
+        .borrow_mut()
+        .push((started[1].0, rules("loot")));
+    h.frame_with(0.05, &[], &[]);
+    assert_eq!(h.host.policy_origin().source, PolicySource::WelcomeMessage);
+    assert_eq!(
+        h.host.policy_origin().url.as_deref(),
+        Some("https://b.example/rules.toml")
+    );
+    assert!(h.host.gate(BotFeature::Loot, None, &ctx).is_refused());
+    assert!(h.host.gate(BotFeature::Combat, None, &ctx).is_allowed());
+}
+
+#[test]
+fn a_client_rules_line_in_the_welcome_gives_the_policy_when_nothing_stronger_did() {
+    use pyreal_plugin_api::{BotFeature, GateContext, PolicyOrigin, PolicySource};
+    let url = "https://rules.example/pyreal.toml";
+    let with_rules = |origin: Option<PolicyOrigin>| {
+        let mut net = super::TableNet::default();
+        net.answers.insert(
+            url.into(),
+            super::HttpResponse {
+                status: 200,
+                content_type: None,
+                body: b"policy_version = 1\n[automation]\ndefault = \"allow\"\n[bots]\ncombat = \"deny\"\n"
+                    .to_vec(),
+            },
+        );
+        let mut h = Harness::new(Vec::new());
+        h.host = std::mem::replace(
+            &mut h.host,
+            asking_host(Vec::new(), super::MemoryFiles::default()),
+        )
+        .with_net(Box::new(net));
+        if let Some(o) = origin {
+            h.host
+                .set_world_policy_from(pyreal_plugin_api::WorldPolicy::unpublished(), o);
+        }
+        h
+    };
+    let ctx = GateContext::default();
+
+    let mut h = with_rules(None);
+    h.frame_with(
+        0.05,
+        &[line(2, "Client rules: https://rules.example/pyreal.toml")],
+        &[],
+    );
+    h.frame_with(0.05, &[], &[]);
+    assert_eq!(
+        h.host.policy_origin().source,
+        PolicySource::Unpublished,
+        "a player's speech"
+    );
+    h.frame_with(
+        0.05,
+        &[line(
+            0,
+            &format!("Welcome to Example!\nClient rules: {url}"),
+        )],
+        &[],
+    );
+    h.frame_with(0.05, &[], &[]);
+    let o = h.host.policy_origin();
+    assert_eq!(o.source, PolicySource::WelcomeMessage);
+    assert_eq!(o.url.as_deref(), Some(url));
+    assert!(o.read_at.is_some());
+    assert!(h.host.gate(BotFeature::Combat, None, &ctx).is_refused());
+    assert!(h.host.gate(BotFeature::Loot, None, &ctx).is_allowed());
+
+    let listed = PolicyOrigin::new(PolicySource::WorldList, None, Some(1));
+    let mut h = with_rules(Some(listed.clone()));
+    h.frame_with(0.05, &[line(0, &format!("Client rules: {url}"))], &[]);
+    h.frame_with(0.05, &[], &[]);
+    assert_eq!(h.host.policy_origin(), &listed);
+    assert!(h.host.gate(BotFeature::Combat, None, &ctx).is_allowed());
+
+    // Rules that do not come leave the policy as it was.
+    let known = PolicyOrigin::new(
+        PolicySource::KnownServers {
+            checked: "2026-11-30".into(),
+        },
+        None,
+        Some(1),
+    );
+    let mut h = with_rules(Some(known.clone()));
+    h.frame_with(
+        0.05,
+        &[line(5, "Client rules: https://rules.example/gone.toml")],
+        &[],
+    );
+    h.frame_with(0.05, &[], &[]);
+    assert_eq!(h.host.policy_origin(), &known);
+
+    // Past the first lines, a rules line is not read.
+    let mut h = with_rules(None);
+    for _ in 0..super::policy_source::WELCOME_LINES {
+        h.frame_with(0.05, &[line(0, "Hello.")], &[]);
+    }
+    h.frame_with(0.05, &[line(0, &format!("Client rules: {url}"))], &[]);
+    h.frame_with(0.05, &[], &[]);
+    assert_eq!(h.host.policy_origin().source, PolicySource::Unpublished);
 }

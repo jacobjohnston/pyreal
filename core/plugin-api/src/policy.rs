@@ -4,11 +4,13 @@
 //! no player gesture behind the action (`allow`), only with one (`interactive-only`), or not at
 //! all (`deny`); the same for a plugin's logging in and out (`session`); how many clients on one
 //! machine a plugin may coordinate; which of the client's own features it turns off
-//! ([`crate::features`]); and a note for the player. A world that publishes none gets
-//! [`WorldPolicy::unpublished`]: every domain, session control and feature allowed, with no limits.
+//! ([`crate::features`]); which automation features it allows ([`crate::bots`]); and a note for
+//! the player. A world that publishes none gets [`WorldPolicy::unpublished`]: every domain, session
+//! control and feature allowed, with no limits. [`PolicyOrigin`] keeps where a policy came from.
 
 use std::collections::BTreeMap;
 
+use crate::bots::BotPolicy;
 use crate::permission::AutoDomain;
 
 /// What a world allows in one automation domain.
@@ -64,6 +66,98 @@ impl FeatureRule {
     }
 }
 
+/// Where a world's policy came from, strongest first: the first source that has one wins.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PolicySource {
+    /// The world's own server, in its status ping.
+    Server,
+    /// The world's entry in the world list (`plugins.policy` or `plugin_policy`).
+    WorldList,
+    /// A `Client rules: <url>` line in the server's first messages.
+    WelcomeMessage,
+    /// Pyreal's list of community servers' published rules, with the day it was checked.
+    KnownServers { checked: String },
+    /// Nothing: everything is allowed.
+    Unpublished,
+}
+
+impl PolicySource {
+    /// Whether a policy from here takes the place of one from `other`.
+    #[must_use]
+    pub fn outranks(&self, other: &Self) -> bool {
+        self.rank() < other.rank()
+    }
+
+    const fn rank(&self) -> u8 {
+        match self {
+            Self::Server => 0,
+            Self::WorldList => 1,
+            Self::WelcomeMessage => 2,
+            Self::KnownServers { .. } => 3,
+            Self::Unpublished => 4,
+        }
+    }
+}
+
+/// Where the policy in force came from, from which address, and when it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyOrigin {
+    pub source: PolicySource,
+    /// The `https://` address the document was fetched from, when it was.
+    pub url: Option<String>,
+    /// When the client read it, in seconds since 1970.
+    pub read_at: Option<u64>,
+    /// Why the document the source named was refused (the client then allows everything).
+    pub refused: Option<String>,
+}
+
+impl PolicyOrigin {
+    #[must_use]
+    pub fn new(source: PolicySource, url: Option<String>, read_at: Option<u64>) -> Self {
+        Self {
+            source,
+            url,
+            read_at,
+            refused: None,
+        }
+    }
+
+    /// No policy from anywhere.
+    #[must_use]
+    pub fn unpublished() -> Self {
+        Self::new(PolicySource::Unpublished, None, None)
+    }
+
+    /// Where the rules came from, for the player.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        if self.refused.is_some() {
+            return "This server's rules for automation could not be read. Every feature reads \
+                    Unknown and can be used."
+                .to_owned();
+        }
+        match &self.source {
+            PolicySource::Server => "From this server".to_owned(),
+            PolicySource::WorldList => "From the world list".to_owned(),
+            PolicySource::WelcomeMessage => "From this server's welcome message".to_owned(),
+            PolicySource::KnownServers { checked } => {
+                format!("From Pyreal's list of server rules, checked {checked}")
+            }
+            PolicySource::Unpublished => {
+                "This server has not published rules for automation. Every feature reads Unknown \
+                 and can be used."
+                    .to_owned()
+            }
+        }
+    }
+}
+
+impl Default for PolicyOrigin {
+    fn default() -> Self {
+        Self::unpublished()
+    }
+}
+
 /// A world's policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorldPolicy {
@@ -71,6 +165,8 @@ pub struct WorldPolicy {
     pub automation: BTreeMap<AutoDomain, DomainRule>,
     /// The rule for a domain it does not name.
     pub default: DomainRule,
+    /// Whether the world wrote an `[automation]` table, so every domain has a rule it published.
+    pub automation_published: bool,
     /// The rule for logging in, choosing a character and logging out without the player.
     pub session: DomainRule,
     /// Whether the policy was published by the world, or is the built-in one.
@@ -87,6 +183,8 @@ pub struct WorldPolicy {
     pub features: BTreeMap<String, FeatureRule>,
     /// The rule for a feature it does not name.
     pub features_default: FeatureRule,
+    /// The `[bots]` table: which automation features it allows.
+    pub bots: BotPolicy,
     /// The world's note to the player, and where its rules are.
     pub notes: Option<String>,
     pub notes_url: Option<String>,
@@ -100,6 +198,7 @@ impl WorldPolicy {
         Self {
             automation: BTreeMap::new(),
             default: DomainRule::Allow,
+            automation_published: false,
             session: DomainRule::Allow,
             published: false,
             world: None,
@@ -108,6 +207,7 @@ impl WorldPolicy {
             read_parity: false,
             features: BTreeMap::new(),
             features_default: FeatureRule::Allow,
+            bots: BotPolicy::unpublished(),
             notes: None,
             notes_url: None,
         }
@@ -121,6 +221,7 @@ impl WorldPolicy {
         Self {
             automation,
             default: DomainRule::Deny,
+            automation_published: true,
             session: DomainRule::Deny,
             published: true,
             pk_automation: false,
@@ -201,6 +302,24 @@ impl WorldPolicy {
         let denied = self.denied_features();
         if !denied.is_empty() {
             out.push(format!("Turned off by the world: {}.", denied.join(", ")));
+        }
+        let (mut attended, mut refused) = (Vec::new(), Vec::new());
+        for f in crate::bots::BotFeature::ALL {
+            let ctx = crate::bots::GateContext::default();
+            match crate::bots::gate(self, &PolicyOrigin::unpublished(), f, None, &ctx) {
+                crate::bots::Gate::Allowed => {}
+                crate::bots::Gate::AtTheKeyboard { .. } => attended.push(f.name()),
+                crate::bots::Gate::NotAllowed { .. } => refused.push(f.name()),
+            }
+        }
+        if !attended.is_empty() {
+            out.push(format!(
+                "Only while you are at the keyboard: {}.",
+                attended.join(", ")
+            ));
+        }
+        if !refused.is_empty() {
+            out.push(format!("Not allowed: {}.", refused.join(", ")));
         }
         if let Some(t) = &self.notes {
             out.push(t.clone());

@@ -592,6 +592,7 @@ fn a_worlds_served_records_reach_the_previews_drawn_before_sign_in() {
         classic_dat_dir: None,
         world: vec![("world-base".into(), "modern".into())],
         plugin_policy: None,
+        plugin_policy_source: None,
     };
     let net = crate::net::ClientNetwork::new("127.0.0.1", 9000, "builder", "password", 1)
         .expect("an endpoint");
@@ -782,6 +783,7 @@ fn a_worlds_served_spells_replace_the_retail_table_read_before_sign_in() {
         classic_dat_dir: None,
         world: vec![("world-base".into(), "modern".into())],
         plugin_policy: None,
+        plugin_policy_source: None,
     };
     let net = crate::net::ClientNetwork::new("127.0.0.1", 9000, "builder", "password", 1)
         .expect("an endpoint");
@@ -912,6 +914,7 @@ fn a_1999_world_after_a_later_one_answers_with_the_1999_files_iterations() {
         classic_dat_dir: Some(pair.to_path_buf()),
         world: vec![("era".into(), era.into())],
         plugin_policy: None,
+        plugin_policy_source: None,
     };
     let net = |port: u16| {
         crate::net::ClientNetwork::new("127.0.0.1", port, "builder", "password", 1)
@@ -1061,6 +1064,7 @@ fn a_sign_in_after_the_worlds_folder_changed_opens_the_files_a_fresh_run_would()
         classic_dat_dir: cfg.classic_dat_dir.clone(),
         world: vec![("era".into(), "infiltration".into())],
         plugin_policy: None,
+        plugin_policy_source: None,
     };
     let net = || {
         crate::net::ClientNetwork::new("127.0.0.1", 9010, "builder", "password", 1)

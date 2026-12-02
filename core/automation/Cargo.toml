@@ -1,0 +1,22 @@
+[package]
+name = "pyreal-automation"
+description = "The automation engine: the run controller that picks one activity a tick, the watchdog that can stop it, and the log, over a world and a clock it is given."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+# A stray tests/*.rs cannot become a test target silently.
+autotests = false
+
+[features]
+# The sample run other crates' tests and pictures use (`sample`).
+test-support = []
+
+[dependencies]
+pyreal-plugin-api.workspace = true
+# The Claude API's requests and responses (`ai`).
+serde_json.workspace = true
+
+[lints]
+workspace = true

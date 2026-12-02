@@ -34,6 +34,7 @@ fn start(modern: &std::path::Path, n: usize) -> SessionStart {
         classic_dat_dir: classic,
         world,
         plugin_policy: None,
+        plugin_policy_source: None,
     }
 }
 
@@ -150,6 +151,11 @@ fn a_client_logs_in_and_out_again_and_again_in_one_process() {
         );
         let app = c.view().expect_app();
         assert_eq!(app.config().account, start.account, "session {n}'s account");
+        assert_eq!(
+            app.sessions_begun(),
+            u64::try_from(n + 1).unwrap(),
+            "session {n} is counted, so the plugins take its world's policy"
+        );
         let era = if start.classic_dat_dir.is_some() {
             pyreal_dat::ContainerEra::Classic
         } else {

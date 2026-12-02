@@ -59,7 +59,8 @@ happens on its own.
 | [pregame.md](pregame.md) | the character list, entering the world, logging off, and why an entry failed |
 | [peers.md](peers.md) | the player's other clients on the machine, and HTTPS to listed domains |
 | [policy.md](policy.md) | a world's plugin policy |
-| [automation.md](automation.md) | combat actions, the player-killer and parity rules, and metas (`dereth.meta`) |
+| [automation.md](automation.md) | combat actions, the player-killer and parity rules, metas (`dereth.meta`), and the control lease over the client's own automation (`automation`) |
+| [shop-window.md](shop-window.md) | the Player Shop window's lines over tells, for a shop that wants Pyreal buyers to see its stock, and how a RynthSuite Trade Shop's price sheet is read |
 | [audit.md](audit.md) | the answer to a server that asks which plugins are running |
 | [ubscript.md](ubscript.md) | scripts written for UtilityBelt's scripting, run as they are: its script API, HUDs and ImGui, and what it answers |
 | [conformance.md](conformance.md) | the conformance suite: test plugins, profiles and the host driver |
@@ -161,7 +162,7 @@ refused without them) and checks the rest at run time with `host.has(name)`.
 | `ui.icons` | icons from the game's data |
 | `overlay.world`, `overlay.arrow`, `overlay.radar`, `overlay.map` | markers, shapes, text and nametags in the world, a direction arrow, radar blips, map marks |
 | `map.clicks` | where the player presses the game's world map, heard as `map.clicked` ([events](events.md#clicks-on-the-map)) |
-| `nav.moveto` | moving the character (turning and the run lock) |
+| `nav.moveto` | moving the character (turning, the run lock and, with `nav.journey`, running along a path) |
 | `nav.journey` | journeys the client plans and carries out: walking, portals and recalls ([nav](nav.md#journeys)) |
 | `nav.path` | the client's walking route to a target and whether a straight line to it is clear, answered without moving ([nav](nav.md#paths-and-lines-of-sight)) |
 | `session.pregame` | the character list, logging in and out |
@@ -202,7 +203,8 @@ its settings folder and beside the program, each off until the player turns it o
 folder named with `--offer-plugins <dir>` (the launcher's installs and the player's folders it
 lists), each on the first time the client finds it; a folder named with `--plugins <dir>` loads at
 once. `--no-plugins` starts it with none, `--plugin-dev` reloads a plugin whenever one of its files
-changes, and `--plugin-policy` names the world's [policy](policy.md) (the launcher passes it).
+changes, and `--plugin-policy` names the world's [policy](policy.md) (the launcher passes it,
+with `--plugin-policy-source server` when the world's own server named it).
 Stores are kept in the `plugin-store` folder beside it. Players install
 plugins from plugin sources ([sources.md](sources.md)) through the launcher, which keeps them for
 the desktop client.

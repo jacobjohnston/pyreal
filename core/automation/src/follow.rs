@@ -1,0 +1,849 @@
+//! Follow and Assist: follow a leader (a fellow, or one of the player's own characters in another
+//! client on the machine), keep within range of it, and help it with heals and buffs.
+//!
+//! The feature is three activities over one shared state: following (travel priority), heals on
+//! the leader (vitals priority) and buffs on the leader (buffs priority). The world tells them who
+//! is about in a [`Party`]: the fellows the fellowship panel lists, the characters the player's
+//! other clients say they are, where each one is and, where known, its vitals and buffs. Buffs are
+//! chosen as Auto-Buff chooses its own ([`buff::choose`]), heals as Auto-Heal chooses its spells
+//! ([`heal::spell_for_other`]).
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod sample;
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use pyreal_plugin_api::{AutoDomain, BotFeature};
+
+use crate::action::{Action, ActionKind};
+use crate::activity::{Activity, After, Answer, Priority, Report, Signal, Step, View, Want};
+use crate::buff::{self, BuffSettings};
+use crate::character::{Aim, Character, FamilyKey, Stance};
+use crate::clock::Budget;
+use crate::command::Command;
+use crate::heal::{self, Act, HealSettings, Vital};
+use crate::world::Place;
+
+/// A character's vitals, each `(current, most)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Vitals {
+    pub health: (u32, u32),
+    pub stamina: (u32, u32),
+    pub mana: (u32, u32),
+}
+
+impl Vitals {
+    /// `v` as a whole percent of its most; none when the most is not known.
+    #[must_use]
+    pub fn percent(&self, v: Vital) -> Option<u32> {
+        let (cur, most) = match v {
+            Vital::Health => self.health,
+            Vital::Stamina => self.stamina,
+            Vital::Mana => self.mana,
+        };
+        (most > 0)
+            .then(|| u32::try_from(u64::from(cur.min(most)) * 100 / u64::from(most)).unwrap_or(100))
+    }
+}
+
+/// A buff on another character, as its own client tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MateBuff {
+    pub category: u32,
+    /// The spell table's power of the spell.
+    pub difficulty: u32,
+    /// Time left; `None` for one that does not run out.
+    pub left: Option<Duration>,
+}
+
+/// Another character the world knows of: a fellow, or the player's own in another client.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Mate {
+    pub name: String,
+    /// Its object, when the client has been told of it.
+    pub id: Option<u32>,
+    /// Where it is: from the client's own view of it, else from its own client.
+    pub place: Option<Place>,
+    /// The client sees its object now, so it can be followed and targeted.
+    pub in_view: bool,
+    /// Its vitals: from the fellowship panel or its own client.
+    pub vitals: Option<Vitals>,
+    /// The buffs on it, when its own client says (none for a fellow on another machine).
+    pub buffs: Option<Vec<MateBuff>>,
+    /// Its client says it leads.
+    pub leads: bool,
+    pub fellow: bool,
+    /// It leads the fellowship.
+    pub fellowship_leader: bool,
+    /// One of the player's own characters in another client on this machine.
+    pub local: bool,
+    /// How long since its own client was last heard, for one that is local.
+    pub quiet_for: Option<Duration>,
+}
+
+/// Who is about, for Follow and Assist: everyone but the character itself.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Party {
+    pub mates: Vec<Mate>,
+}
+
+/// Follow and Assist's settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FollowSettings {
+    /// The leader by its character's name; none for the fellowship's leader, else the one of the
+    /// player's other characters that leads.
+    pub leader: Option<String>,
+    /// This client leads: it tells the others it does, and follows no one.
+    pub lead: bool,
+    /// How close to keep, in metres.
+    pub range: f32,
+    /// Beyond this many metres the leader is out of reach and following waits.
+    pub reach: f32,
+    /// Heal the leader's vitals under these percents (0: never).
+    pub heal_below: u32,
+    pub stamina_below: u32,
+    pub mana_below: u32,
+    /// Heal and buff the leader at all.
+    pub assist: bool,
+    /// The buffs kept on the leader, by family name, in order.
+    pub buffs: Vec<String>,
+    /// Cast a buff again this long before it runs out.
+    pub rebuff_before: Duration,
+    /// Cast only spells the skill beats by this much.
+    pub skill_margin: u32,
+    pub max_level: Option<u32>,
+}
+
+impl Default for FollowSettings {
+    fn default() -> Self {
+        Self {
+            leader: None,
+            lead: false,
+            range: 3.0,
+            reach: 100.0,
+            heal_below: 60,
+            stamina_below: 30,
+            mana_below: 30,
+            assist: true,
+            buffs: [
+                "Strength Other",
+                "Endurance Other",
+                "Coordination Other",
+                "Quickness Other",
+                "Focus Other",
+                "Willpower Other",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            rebuff_before: Duration::from_secs(5 * 60),
+            skill_margin: 20,
+            max_level: None,
+        }
+    }
+}
+
+impl FollowSettings {
+    fn casting(&self) -> BuffSettings {
+        BuffSettings {
+            skill_margin: self.skill_margin,
+            max_level: self.max_level,
+            ..BuffSettings::default()
+        }
+    }
+
+    /// The row's settings line.
+    #[must_use]
+    pub fn line(&self) -> String {
+        if self.lead {
+            return "Leads. Your other characters with Follow and Assist follow this one."
+                .to_owned();
+        }
+        let who = self
+            .leader
+            .clone()
+            .unwrap_or_else(|| "the fellowship's leader, or your character that leads,".to_owned());
+        let mut s = format!("Follows {who} within {} metres.", metres(self.range));
+        if self.assist {
+            if self.heal_below > 0 {
+                s.push_str(&format!(" Heals under {} percent", self.heal_below));
+                s.push_str(if self.buffs.is_empty() {
+                    "."
+                } else {
+                    " and buffs."
+                });
+            } else if !self.buffs.is_empty() {
+                s.push_str(" Buffs the leader.");
+            }
+        }
+        s
+    }
+}
+
+/// How many seconds of slack past the range before following starts again.
+const SLACK: f32 = 2.0;
+/// A local leader not heard from in this long is taken to have gone quiet.
+const QUIET: Duration = Duration::from_secs(10);
+/// A leader whose place jumps faster than this, in metres a second, went through a portal or
+/// recalled.
+const PORTAL_PACE: f32 = 40.0;
+/// Failures in a row before a spell is left a while.
+const TRIES: u32 = 5;
+/// Spells on the leader wait until it is this close, in metres; following closes the rest.
+const CAST_REACH: f32 = 20.0;
+
+/// A whole number of metres for a sentence.
+fn metres(m: f32) -> String {
+    format!("{:.0}", m.max(0.0))
+}
+
+/// A place in metres across the whole world: a landblock is 192 metres a side.
+#[must_use]
+pub fn global(p: &Place) -> (f32, f32, f32) {
+    let lb = |shift: u32| f32::from(u8::try_from((p.cell >> shift) & 0xFF).unwrap_or(0));
+    (lb(24) * 192.0 + p.x, lb(16) * 192.0 + p.y, p.z)
+}
+
+/// Metres between two places.
+#[must_use]
+pub fn distance(a: &Place, b: &Place) -> f32 {
+    let (ax, ay, az) = global(a);
+    let (bx, by, bz) = global(b);
+    ((ax - bx).powi(2) + (ay - by).powi(2) + (az - bz).powi(2)).sqrt()
+}
+
+/// The leader `s` names among `party`.
+#[must_use]
+pub fn leader<'a>(party: &'a Party, s: &FollowSettings) -> Option<&'a Mate> {
+    match &s.leader {
+        Some(name) => party
+            .mates
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name.trim())),
+        None => party
+            .mates
+            .iter()
+            .find(|m| m.fellowship_leader)
+            .or_else(|| {
+                party
+                    .mates
+                    .iter()
+                    .filter(|m| m.local && m.leads)
+                    .min_by(|a, b| a.name.cmp(&b.name))
+            }),
+    }
+}
+
+/// The best spell of `family` the character casts reliably with the components it carries, past
+/// the ones set aside.
+fn next_best<'a>(
+    c: &'a Character,
+    family: FamilyKey,
+    casting: &BuffSettings,
+    held: &BTreeMap<u32, Duration>,
+    now: Duration,
+) -> Option<&'a crate::character::Spell> {
+    let cat = &c.book.catalogue;
+    let skill = c.skill(family.school.skill());
+    cat.family(&family)?
+        .spells
+        .iter()
+        .filter(|id| c.book.knows(**id) && held.get(id).is_none_or(|t| now >= *t))
+        .filter_map(|id| cat.spells.get(id))
+        .filter(|sp| casting.max_level.is_none_or(|m| sp.level <= m))
+        .filter(|sp| skill.trained && skill.current >= sp.difficulty + casting.skill_margin)
+        .filter(|sp| crate::components::lacking(c, sp.id).is_none())
+        .max_by_key(|sp| (sp.difficulty, sp.level))
+}
+
+/// What the feature is about to cast on the leader.
+#[derive(Debug, Clone, PartialEq)]
+struct Planned {
+    spell: u32,
+    name: String,
+    target: u32,
+    family: Option<FamilyKey>,
+    lasts: Option<Duration>,
+}
+
+/// What the three activities share.
+#[derive(Debug)]
+struct State {
+    settings: FollowSettings,
+    /// The tick the leader was last looked for.
+    looked_at: Option<Duration>,
+    leader: Option<Mate>,
+    /// Metres from the character to the leader, when both places are known.
+    away: Option<f32>,
+    /// Why following waits for the leader, if it does.
+    waiting: Option<String>,
+    /// The leader's place at the last look, and when.
+    last_seen: Option<(Place, Duration)>,
+    /// What the row says it is doing.
+    doing: Option<String>,
+    /// Lines for the log, and the row's notes.
+    notes: Vec<String>,
+    shown: Vec<String>,
+    /// Buffs cast on others: when, and how long they last.
+    cast_on: BTreeMap<(String, FamilyKey), (Duration, Option<Duration>)>,
+    /// When following may start again after an interruption.
+    move_again: Duration,
+    /// Spells set aside until a time, and failures in a row.
+    held: BTreeMap<u32, Duration>,
+    fails: BTreeMap<u32, u32>,
+    /// Casting waits until then (no caster, a refusal).
+    cast_again: Duration,
+    heal: Option<Planned>,
+    buff: Option<Planned>,
+    /// A stance change was sent last.
+    stance_sent: bool,
+}
+
+impl State {
+    fn note(&mut self, line: String) {
+        if !self.shown.contains(&line) {
+            self.notes.push(line.clone());
+            self.shown.push(line);
+        }
+    }
+
+    /// Find the leader and where it is, once a tick.
+    fn look(&mut self, view: &View<'_>) {
+        if self.looked_at == Some(view.now) {
+            return;
+        }
+        self.looked_at = Some(view.now);
+        let party = view.world.party.as_deref();
+        let found = party.and_then(|p| leader(p, &self.settings)).cloned();
+        let me = view.world.position;
+        self.away = None;
+        let Some(mut m) = found else {
+            self.waiting = Some(match &self.settings.leader {
+                Some(n) => format!(
+                    "Looking for {n}. None of your fellows or your other characters by that name is in the world."
+                ),
+                None => "Looking for a leader. There is no fellowship leader and none of your other characters leads.".to_owned(),
+            });
+            self.leader = None;
+            self.last_seen = None;
+            return;
+        };
+        if !m.in_view && m.local && m.quiet_for.is_some_and(|q| q > QUIET) {
+            m.place = None;
+        }
+        let Some(place) = m.place else {
+            self.waiting = Some(format!("Waiting to hear where {} is.", m.name));
+            self.leader = Some(m);
+            return;
+        };
+        let jumped = self.last_seen.is_some_and(|(p, t)| {
+            let d = distance(&p, &place);
+            let secs = view.now.saturating_sub(t).as_secs_f32().max(0.25);
+            d > 30.0 && d / secs > PORTAL_PACE
+        });
+        self.last_seen = Some((place, view.now));
+        let d = me.map(|me| distance(&me, &place));
+        self.away = d;
+        if jumped && d.is_none_or(|d| d > self.settings.reach) {
+            self.waiting = Some(format!(
+                "{} went through a portal or recalled. Following waits for {} to come back in reach.",
+                m.name, m.name
+            ));
+        } else if d.is_some_and(|d| d <= self.settings.reach) {
+            self.waiting = None;
+        } else if self.waiting.is_none() || d.is_none() {
+            self.waiting = Some(match d {
+                Some(d) => format!(
+                    "{} is {} metres away, out of reach. Following waits for {} to come back.",
+                    m.name,
+                    metres(d),
+                    m.name
+                ),
+                None => format!("Waiting to hear where {} is.", m.name),
+            });
+        }
+        self.leader = Some(m);
+    }
+
+    /// The leader, when it can be followed and helped.
+    fn reachable(&self) -> Option<&Mate> {
+        self.leader.as_ref().filter(|_| self.waiting.is_none())
+    }
+
+    /// The leader's object, when it is in view and in reach.
+    fn target(&self) -> Option<(&Mate, u32)> {
+        self.reachable()
+            .filter(|m| m.in_view)
+            .and_then(|m| m.id.map(|id| (m, id)))
+    }
+
+    /// How a cast at the leader starts: the magic stance first, then the spell.
+    fn cast_step<C: From<Command>>(
+        &mut self,
+        c: &Character,
+        p: &Planned,
+        now: Duration,
+    ) -> Step<C> {
+        if c.busy {
+            return Step::Working;
+        }
+        if c.stance != Stance::Magic {
+            if c.caster.is_some() {
+                self.stance_sent = true;
+                return Step::Act(Action::command(
+                    ActionKind::Mode,
+                    None,
+                    C::from(Command::Fight(true)),
+                    "going into the magic stance to cast",
+                ));
+            }
+            self.note(
+                "Follow and Assist needs a wand, staff or orb held to cast on the leader."
+                    .to_owned(),
+            );
+            self.cast_again = now + Duration::from_secs(60);
+            return Step::Working;
+        }
+        self.stance_sent = false;
+        let leader = self.leader.as_ref().map_or("", |m| m.name.as_str());
+        self.doing = Some(format!("Casting {} on {leader}.", p.name));
+        Step::Act(Action::command(
+            ActionKind::Cast,
+            Some(AutoDomain::Support),
+            C::from(Command::Cast {
+                spell: p.spell,
+                target: Some(p.target),
+            }),
+            format!("casting {} on {leader}", p.name),
+        ))
+    }
+
+    /// The answer to a cast at the leader.
+    fn cast_answered(&mut self, answer: &Answer, p: Option<&Planned>, now: Duration) -> After {
+        if std::mem::take(&mut self.stance_sent) {
+            if let Answer::Refused(_) | Answer::Failed(_) = answer {
+                self.cast_again = now + Duration::from_secs(10);
+            }
+            return After::More;
+        }
+        let Some(p) = p else {
+            return After::More;
+        };
+        match answer {
+            Answer::Done => {
+                self.fails.remove(&p.spell);
+                if let (Some(f), Some(m)) = (p.family, &self.leader) {
+                    self.cast_on
+                        .insert((m.name.to_lowercase(), f), (now, p.lasts));
+                }
+            }
+            Answer::Failed(_) | Answer::TimedOut => {
+                let n = self.fails.entry(p.spell).or_insert(0);
+                *n += 1;
+                if *n >= TRIES {
+                    self.fails.remove(&p.spell);
+                    self.held.insert(p.spell, now + Duration::from_secs(120));
+                    self.note(format!(
+                        "{} failed {TRIES} times in a row. It is tried again in 2 minutes.",
+                        p.name
+                    ));
+                }
+            }
+            Answer::Refused(why) => {
+                self.cast_again = now + Duration::from_secs(60);
+                self.note(format!("Casting on the leader waits a minute: {why}"));
+            }
+        }
+        After::More
+    }
+}
+
+type Shared = Rc<RefCell<State>>;
+
+/// Follow and Assist's activities, in the order the engine should hold them: following first, so
+/// its row is the feature's.
+#[must_use]
+pub fn follow_and_assist<C: From<Command> + 'static>(
+    settings: FollowSettings,
+) -> Vec<Box<dyn Activity<C>>> {
+    let s: Shared = Rc::new(RefCell::new(State {
+        settings,
+        looked_at: None,
+        leader: None,
+        away: None,
+        waiting: None,
+        last_seen: None,
+        doing: None,
+        notes: Vec::new(),
+        shown: Vec::new(),
+        cast_on: BTreeMap::new(),
+        move_again: Duration::ZERO,
+        held: BTreeMap::new(),
+        fails: BTreeMap::new(),
+        cast_again: Duration::ZERO,
+        heal: None,
+        buff: None,
+        stance_sent: false,
+    }));
+    vec![
+        Box::new(Follow { s: Rc::clone(&s) }),
+        Box::new(AssistHeal { s: Rc::clone(&s) }),
+        Box::new(AssistBuff { s }),
+    ]
+}
+
+/// Following the leader.
+#[derive(Debug)]
+pub struct Follow {
+    s: Shared,
+}
+
+/// Heals on the leader.
+#[derive(Debug)]
+pub struct AssistHeal {
+    s: Shared,
+}
+
+/// Buffs on the leader.
+#[derive(Debug)]
+pub struct AssistBuff {
+    s: Shared,
+}
+
+const NAME: &str = "Follow and Assist";
+
+impl<C: From<Command>> Activity<C> for Follow {
+    fn id(&self) -> &str {
+        "follow"
+    }
+
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn priority(&self) -> Priority {
+        Priority::Travel
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::Follow)
+    }
+
+    fn signals(&self) -> &[Signal] {
+        &[Signal::Moved]
+    }
+
+    fn want(&mut self, view: &View<'_>) -> Option<Want> {
+        let mut s = self.s.borrow_mut();
+        s.look(view);
+        if s.settings.lead {
+            s.doing = None;
+            return None;
+        }
+        if s.reachable().is_none() {
+            s.doing = s.waiting.clone();
+            return None;
+        }
+        let (range, again) = (s.settings.range, s.move_again);
+        let m = s.leader.clone()?;
+        let d = s.away?;
+        if d <= range + SLACK {
+            if s.heal.is_none() && s.buff.is_none() {
+                s.doing = Some(format!("Next to {}.", m.name));
+            }
+            return None;
+        }
+        if view.now < again {
+            return None;
+        }
+        Some(Want::because(format!(
+            "{} is {} metres away.",
+            m.name,
+            metres(d)
+        )))
+    }
+
+    fn next(&mut self, _: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
+        let mut s = self.s.borrow_mut();
+        let range = s.settings.range;
+        let (Some(m), Some(d)) = (s.leader.clone(), s.away) else {
+            return Step::Working;
+        };
+        let Some(place) = m.place else {
+            return Step::Working;
+        };
+        s.doing = Some(format!(
+            "Following {}, {} metres behind.",
+            m.name,
+            metres(d)
+        ));
+        let object = m.id.filter(|_| m.in_view);
+        let secs = (d / 2.0 + 5.0).clamp(10.0, 60.0);
+        Step::Act(
+            Action::command(
+                ActionKind::Move,
+                Some(AutoDomain::Nav),
+                C::from(Command::MoveTo {
+                    object,
+                    place,
+                    range,
+                }),
+                format!("following {}", m.name),
+            )
+            .with_timeout(Duration::from_secs_f32(secs)),
+        )
+    }
+
+    fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
+        let mut s = self.s.borrow_mut();
+        match answer {
+            Answer::Done => {}
+            Answer::Refused(_) => s.move_again = view.now + crate::player_yield(),
+            Answer::Failed(why) => {
+                // The player moving the character ends a movement; it starts again once they let go.
+                let wait = if why.contains("interrupted") || why.contains("player_moving") {
+                    crate::player_yield()
+                } else {
+                    Duration::from_secs(2)
+                };
+                s.move_again = view.now + wait;
+            }
+            Answer::TimedOut => s.move_again = view.now + Duration::from_secs(2),
+        }
+        After::More
+    }
+
+    fn reset(&mut self) {
+        let mut s = self.s.borrow_mut();
+        s.heal = None;
+        s.buff = None;
+        s.stance_sent = false;
+        s.doing = None;
+    }
+
+    fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.s.borrow_mut().notes)
+    }
+
+    fn report(&self) -> Report {
+        let s = self.s.borrow();
+        Report {
+            settings: Some(s.settings.line()),
+            doing: if s.settings.lead {
+                Some("Leading.".to_owned())
+            } else {
+                s.doing.clone().or_else(|| s.waiting.clone())
+            },
+            notes: s.shown.iter().rev().take(3).rev().cloned().collect(),
+            ..Report::default()
+        }
+    }
+}
+
+impl<C: From<Command>> Activity<C> for AssistHeal {
+    fn id(&self) -> &str {
+        "assist-heal"
+    }
+
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn priority(&self) -> Priority {
+        Priority::Vitals
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::Follow)
+    }
+
+    fn want(&mut self, view: &View<'_>) -> Option<Want> {
+        let mut s = self.s.borrow_mut();
+        s.look(view);
+        s.heal = None;
+        if !s.settings.assist || s.settings.lead || view.now < s.cast_again {
+            return None;
+        }
+        let c = view.world.character.clone()?;
+        let (m, target) = s.target().map(|(m, id)| (m.clone(), id))?;
+        if s.away.is_some_and(|d| d > CAST_REACH) {
+            return None;
+        }
+        let Some(vitals) = m.vitals else {
+            s.note(format!(
+                "{}'s vitals are not known, so it is not healed. Heals need it in your fellowship or on one of your own clients.",
+                m.name
+            ));
+            return None;
+        };
+        let casting = HealSettings {
+            skill_margin: s.settings.skill_margin,
+            ..HealSettings::default()
+        };
+        for v in Vital::ALL {
+            let below = match v {
+                Vital::Health => s.settings.heal_below,
+                Vital::Stamina => s.settings.stamina_below,
+                Vital::Mana => s.settings.mana_below,
+            };
+            let Some(pct) = vitals.percent(v) else {
+                continue;
+            };
+            if pct >= below {
+                continue;
+            }
+            match heal::spell_for_other(&c, &casting, v) {
+                Ok(choice) => {
+                    let Act::Cast(spell) = choice.act else {
+                        continue;
+                    };
+                    if s.held.get(&spell).is_some_and(|t| view.now < *t) {
+                        continue;
+                    }
+                    s.heal = Some(Planned {
+                        spell,
+                        name: choice.what.clone(),
+                        target,
+                        family: None,
+                        lasts: None,
+                    });
+                    return Some(Want::because(format!(
+                        "{}'s {} is at {pct} percent.",
+                        m.name,
+                        v.name()
+                    )));
+                }
+                Err(why) => s.note(why.sentence()),
+            }
+        }
+        None
+    }
+
+    fn next(&mut self, view: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
+        let mut s = self.s.borrow_mut();
+        let (Some(c), Some(p)) = (view.world.character.clone(), s.heal.clone()) else {
+            return Step::Working;
+        };
+        s.cast_step(&c, &p, view.now)
+    }
+
+    fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
+        let mut s = self.s.borrow_mut();
+        let p = s.heal.take();
+        s.cast_answered(answer, p.as_ref(), view.now)
+    }
+}
+
+impl<C: From<Command>> Activity<C> for AssistBuff {
+    fn id(&self) -> &str {
+        "assist-buff"
+    }
+
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn priority(&self) -> Priority {
+        Priority::Buffs
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::Follow)
+    }
+
+    fn signals(&self) -> &[Signal] {
+        &[Signal::BuffLanded]
+    }
+
+    fn want(&mut self, view: &View<'_>) -> Option<Want> {
+        let mut s = self.s.borrow_mut();
+        s.look(view);
+        s.buff = None;
+        if !s.settings.assist || s.settings.lead || view.now < s.cast_again {
+            return None;
+        }
+        let c = view.world.character.clone()?;
+        let (m, target) = s.target().map(|(m, id)| (m.clone(), id))?;
+        if s.away.is_some_and(|d| d > CAST_REACH) {
+            return None;
+        }
+        let casting = s.settings.casting();
+        let cat = &c.book.catalogue;
+        let names = s.settings.buffs.clone();
+        for name in &names {
+            let Some(key) = cat
+                .family_named(name)
+                .into_iter()
+                .find(|k| k.aim == Aim::Other)
+            else {
+                continue;
+            };
+            let sp = match buff::choose(&c, key, &casting) {
+                Ok((sp, _)) if s.held.get(&sp.id).is_none_or(|t| view.now >= *t) => sp,
+                Ok(_) => match next_best(&c, key, &casting, &s.held, view.now) {
+                    Some(sp) => sp,
+                    None => continue,
+                },
+                Err(skip) => {
+                    s.note(skip.sentence());
+                    continue;
+                }
+            };
+            let margin = buff::margin(sp.duration, s.settings.rebuff_before);
+            // Its own client's word first, else this client's record of its casts.
+            let left = match &m.buffs {
+                Some(on) => on
+                    .iter()
+                    .filter(|b| b.category == key.category && b.difficulty >= sp.difficulty)
+                    .map(|b| b.left.unwrap_or(Duration::MAX))
+                    .max(),
+                None => s
+                    .cast_on
+                    .get(&(m.name.to_lowercase(), key))
+                    .and_then(|(at, lasts)| {
+                        let gone = view.now.saturating_sub(*at);
+                        match lasts {
+                            None => Some(Duration::MAX),
+                            Some(l) => l.checked_sub(gone),
+                        }
+                    }),
+            };
+            if left.is_some_and(|l| l > margin) {
+                continue;
+            }
+            let family = cat
+                .family(&key)
+                .map_or(name.as_str(), |f| f.name.as_str())
+                .to_owned();
+            s.buff = Some(Planned {
+                spell: sp.id,
+                name: sp.name.clone(),
+                target,
+                family: Some(key),
+                lasts: sp.duration,
+            });
+            let why = match left {
+                Some(l) => format!("{family} on {} runs out in {}.", m.name, buff::about(l)),
+                None => format!("{} has no {family}.", m.name),
+            };
+            return Some(Want::because(why));
+        }
+        None
+    }
+
+    fn next(&mut self, view: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
+        let mut s = self.s.borrow_mut();
+        let (Some(c), Some(p)) = (view.world.character.clone(), s.buff.clone()) else {
+            return Step::Working;
+        };
+        s.cast_step(&c, &p, view.now)
+    }
+
+    fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
+        let mut s = self.s.borrow_mut();
+        let p = s.buff.take();
+        s.cast_answered(answer, p.as_ref(), view.now)
+    }
+}

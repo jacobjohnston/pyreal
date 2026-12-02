@@ -12,6 +12,9 @@
 //!   (a client without the extension gets the same as a chat line).
 //! - [`QUEST_TIMERS`]: the server sends [`QuestTimers`], the character's quests and when each
 //!   may be solved again, whole once in the world and then each change.
+//! - [`AUTOMATION_STATUS`]: the client sends [`AutomationStatus`], the automation features
+//!   running and whether the player is at the keyboard, when that changes and at most once every
+//!   10 seconds.
 
 use crate::archive::{Reader, Writer};
 use crate::error::MessageError;
@@ -24,8 +27,10 @@ pub const AI_FELLOWS: &str = "ai_fellows";
 pub const ADVOCATE_OFFERS: &str = "advocate_offers";
 /// The quest timers extension.
 pub const QUEST_TIMERS: &str = "quest_timers";
+/// The automation status extension.
+pub const AUTOMATION_STATUS: &str = "automation_status";
 /// The extensions this client knows, in the order it names them.
-pub const KNOWN: [&str; 3] = [AI_FELLOWS, ADVOCATE_OFFERS, QUEST_TIMERS];
+pub const KNOWN: [&str; 4] = [AI_FELLOWS, ADVOCATE_OFFERS, QUEST_TIMERS, AUTOMATION_STATUS];
 
 /// `0xF7F8 Dereth_Extensions` (both directions): extensions by name. From the client, those it
 /// knows; from the server, those of them it has.
@@ -247,6 +252,73 @@ impl Message for QuestTimers {
     }
 }
 
+/// `0xF7FD Dereth_AutomationStatus` (client to server): the automation features running now, by
+/// their `[bots]` policy keys, and whether the player is at the keyboard. A reader ignores flag
+/// bits and bytes after the list it doesn't know, so later fields go after it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AutomationStatus {
+    pub at_keyboard: bool,
+    pub features: Vec<String>,
+}
+
+impl AutomationStatus {
+    /// The most features one message names.
+    pub const MOST: usize = 32;
+    /// The longest feature key, in bytes.
+    pub const LONGEST: usize = 32;
+    /// The flag bit for [`Self::at_keyboard`].
+    pub const AT_KEYBOARD: u32 = 1;
+
+    /// Why the message is not one an honest client sends: too many features, a key that is
+    /// empty, too long or not lower-case letters, digits and underscores, or a key named twice.
+    ///
+    /// # Errors
+    /// The reason, as a short phrase.
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.features.len() > Self::MOST {
+            return Err("too many features");
+        }
+        for (i, f) in self.features.iter().enumerate() {
+            if f.is_empty() || f.len() > Self::LONGEST {
+                return Err("a feature key of the wrong length");
+            }
+            if !f
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return Err("a feature key with a character a key never has");
+            }
+            if self.features[..i].contains(f) {
+                return Err("a feature named twice");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Message for AutomationStatus {
+    const OPCODE: Opcode = Opcode::DERETH_AUTOMATION_STATUS;
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, MessageError> {
+        let flags = r.u32()?;
+        let features = r.packed_list(Reader::pstring)?;
+        let _later = r.rest();
+        Ok(Self {
+            at_keyboard: flags & Self::AT_KEYBOARD != 0,
+            features,
+        })
+    }
+
+    fn write(&self, w: &mut Writer) -> Result<(), MessageError> {
+        w.u32(if self.at_keyboard {
+            Self::AT_KEYBOARD
+        } else {
+            0
+        });
+        w.packed_list(&self.features, |w, f| w.pstring(f))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +397,104 @@ mod tests {
             },
             0xF7FC,
         );
+    }
+
+    /// One line of the byte fixture both this client and Empyrean test against.
+    struct Case {
+        ok: bool,
+        name: String,
+        at_keyboard: bool,
+        features: Vec<String>,
+        bytes: Vec<u8>,
+    }
+
+    fn fixture() -> Vec<Case> {
+        include_str!("../tests/fixtures/automation_status.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(|l| {
+                let c: Vec<&str> = l.split('\t').collect();
+                assert_eq!(c.len(), 5, "five columns: {l}");
+                let bytes = (0..c[4].len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&c[4][i..i + 2], 16).expect("hex"))
+                    .collect();
+                Case {
+                    ok: c[0] == "ok",
+                    name: c[1].to_owned(),
+                    at_keyboard: c[2] == "1",
+                    features: if c[3] == "-" {
+                        Vec::new()
+                    } else {
+                        c[3].split(',').map(str::to_owned).collect()
+                    },
+                    bytes,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_automation_status_fixture_is_what_the_encoder_writes_and_the_decoder_reads() {
+        let cases = fixture();
+        assert!(cases.iter().filter(|c| c.ok).count() >= 5);
+        assert!(cases.iter().filter(|c| !c.ok).count() >= 6);
+        for c in cases.iter().filter(|c| c.ok) {
+            assert_eq!(&c.bytes[..4], &0xF7FDu32.to_le_bytes(), "{}", c.name);
+            let m: AutomationStatus = read_body(&c.bytes[4..]).unwrap_or_else(|e| {
+                panic!("{}: {e}", c.name);
+            });
+            assert_eq!(m.at_keyboard, c.at_keyboard, "{}", c.name);
+            assert_eq!(m.features, c.features, "{}", c.name);
+            assert_eq!(m.check(), Ok(()), "{}", c.name);
+            // A later client's extra flag bit and field are read past; every other case is
+            // byte for byte what this client writes.
+            if !c.name.starts_with("a_later_client") {
+                assert_eq!(write_blob(&m).unwrap(), c.bytes, "{}", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn every_bad_automation_status_in_the_fixture_is_refused() {
+        for c in fixture().into_iter().filter(|c| !c.ok) {
+            let refused =
+                read_body::<AutomationStatus>(&c.bytes[4..]).map_or(true, |m| m.check().is_err());
+            assert!(refused, "{} was taken", c.name);
+        }
+    }
+
+    #[test]
+    fn every_feature_key_passes_the_check_and_the_extension_is_named_last() {
+        let m = AutomationStatus {
+            at_keyboard: true,
+            features: [
+                "self_buff",
+                "vitals",
+                "loot",
+                "vendor_trip",
+                "follow",
+                "macros",
+                "buff_bot",
+                "buff_bot_ai",
+                "buff_bot_advertise",
+                "shop",
+                "shop_ai",
+                "shop_advertise",
+                "multi_client",
+                "combat",
+                "combat_route",
+                "combat_roam",
+                "combat_unattended",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        };
+        assert_eq!(m.check(), Ok(()));
+        round_trip(&m, 0xF7FD);
+        assert_eq!(KNOWN.last(), Some(&AUTOMATION_STATUS));
+        assert_eq!(AutomationStatus::OPCODE.0, 0xF7FD);
+        assert!(Opcode(0xF7FD).info().is_none(), "no retail message");
     }
 
     #[test]

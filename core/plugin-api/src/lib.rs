@@ -10,8 +10,10 @@
 //! `docs/plugins/` is written against these types: a change here is a change to the spec.
 //!
 //! [`manifest`] is `plugin.toml` as data, [`permission`] and [`capability`] what a plugin may do
-//! and what a host offers, [`policy`] what a world allows, [`event`] what a plugin hears, [`ui`]
-//! the declared UI tree and [`layout`] how every host lays it out, [`value`] the plain values
+//! and what a host offers, [`policy`] what a world allows, [`bots`] its gate for automation
+//! features, [`event`] what a plugin hears, [`combat`] the fights' typed events, [`ui`]
+//! the declared UI tree and [`layout`] how every host lays it out, [`pace`] how fast automation
+//! may act, [`value`] the plain values
 //! that cross between a plugin and its host (and the JSON a store keeps them in), [`engine`] the
 //! boundary a script engine implements, [`audit`] the answer to a server's plugin audit and
 //! [`version`] the API version rule.
@@ -19,13 +21,16 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+pub mod bots;
 pub mod capability;
+pub mod combat;
 pub mod draw;
 pub mod engine;
 pub mod event;
 pub mod features;
 pub mod layout;
 pub mod manifest;
+pub mod pace;
 pub mod permission;
 pub mod policy;
 pub mod schema;
@@ -33,7 +38,9 @@ pub mod ui;
 pub mod value;
 pub mod version;
 
+pub use bots::{gate, published_rule, BotFeature, BotPolicy, BotRule, Gate, GateContext, Reason};
 pub use capability::HostCapability;
+pub use combat::{AttackKind, CombatEvent, DamageType, Height, Side};
 pub use engine::{
     CallError, HostCalls, Limits, ScriptEngine, ScriptError, ScriptErrorKind, ScriptInstance,
     VmClock,
@@ -42,7 +49,7 @@ pub use event::Event;
 pub use features::{feature_name, ClientFeature, CLIENT_FEATURES};
 pub use manifest::{Context, Manifest, ManifestError, PluginId};
 pub use permission::{AutoDomain, Permission};
-pub use policy::{DomainRule, FeatureRule, WorldPolicy};
+pub use policy::{DomainRule, FeatureRule, PolicyOrigin, PolicySource, WorldPolicy};
 pub use ui::{NodeKind, UiError, UiNode};
 pub use value::Value;
 pub use version::ApiVersion;

@@ -60,6 +60,8 @@ pyreal-transport.workspace = true
 # the Luau engine, and `toml` for each case's `expect.toml`.
 pyreal-plugin-api.workspace = true
 pyreal-plugin-host.workspace = true
+# The automation engine the host runs: its status, log and spell tables, read by the tests.
+pyreal-automation = { workspace = true, features = ["test-support"] }
 # The journey search, for the scripted world's travel.
 pyreal-navigation.workspace = true
 pyreal-plugin-lua.workspace = true
@@ -86,6 +88,10 @@ pyreal-assets.workspace = true
 # taken here at the same version and with the same features so that a `Win32Message` this crate
 # builds is the one the client's pump reads.
 winit = { workspace = true, features = ["rwh_06"] }
+# Every event the client logs during the AI answers' run, scanned for the owner's key; and the
+# requests' bodies the scripted Claude reads.
+tracing.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

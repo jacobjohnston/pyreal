@@ -14,8 +14,59 @@ use pyreal_testkit::claims::note_asserted;
 use pyreal_testkit::conformance::{assert_case, CASES_DIR};
 use pyreal_testkit::plugins::{read_package, PluginRun};
 
+/// Routes run smoothly, and what a movement leaves held for the next.
+pub(crate) mod routes;
+
 /// Scripts written for UtilityBelt's scripting, through the host's library of its script API.
 pub(crate) mod ubscript;
+
+/// Crafting for plugins: the world's recipe answers and the server's craft questions.
+pub(crate) mod crafting;
+
+/// `nav.move_along` heard point by point, and stopped from a point's handler.
+pub(crate) mod move_along;
+
+/// The player's items as plugins read them, frame by frame.
+pub(crate) mod inventory_reads;
+
+/// The automation engine in the client: its requests, the player's input, its log and Auto-Buff.
+pub(crate) mod automation;
+/// What the Automation window sets, kept over a relog.
+mod automation_kept;
+/// Dereth's automation status: told to a world that agreed to it, on change, never to others.
+pub(crate) mod automation_status;
+/// The Clients list on the local peers: four clients, one gone, one refused, and its buttons.
+pub(crate) mod clients;
+/// Follow and Assist, its local peers, and the control lease from Luau and `.met` metas.
+pub(crate) mod follow;
+
+/// Auto-Heal in the client: kits, potions, food and heal spells as the character can use them.
+pub(crate) mod auto_heal;
+/// The Components tab and the bots reading one character's components and burn figures.
+pub(crate) mod components;
+
+/// Auto-Loot and Auto-Sell in the client: kills by id, the profile and marks, the vendor trip.
+pub(crate) mod auto_combat;
+pub(crate) mod auto_loot;
+
+/// Buff Others in the client: tells heard and answered, buffs cast in turn, the post kept.
+pub(crate) mod buff_others;
+mod buff_others_ai;
+
+/// Keep Hunting While I Am Away in the client: deaths recovered from by the client's journeys,
+/// the corpse, the hard stops and an unattended hour read back as its report.
+pub(crate) mod hunting;
+pub(crate) mod keep_hunting;
+
+/// The weakness tables in the client: Pyreal's and a world's own, learned rows, the tooltip's row.
+pub(crate) mod weakness;
+
+/// Players' files in the client: a profile from the import folder reported, imported into the
+/// engine, undone, and exported.
+pub(crate) mod players_files;
+
+/// The Shop in the client: two buyers, the trade's checks, the ledger, the buyer's window.
+pub(crate) mod shop;
 
 pyreal_testkit::scenarios! {
     scenario_a_click_loots_a_corpse_one_awaited_request_at_a_time => a_click_loots_a_corpse_one_awaited_request_at_a_time ["plugins.actions.a-click-loots-a-corpse-one-awaited-request-at-a-time"],
@@ -51,6 +102,7 @@ pyreal_testkit::scenarios! {
     scenario_with_tabs_only_the_pages_content_scrolls => with_tabs_only_the_pages_content_scrolls ["plugins.ui.with-tabs-only-the-pages-content-scrolls"],
     scenario_while_the_huds_are_unlocked_a_huds_controls_take_no_input => while_the_huds_are_unlocked_a_huds_controls_take_no_input ["plugins.ui.while-the-huds-are-unlocked-a-huds-controls-take-no-input"],
     scenario_the_spell_book_is_read_whole_or_a_page_at_a_time => the_spell_book_is_read_whole_or_a_page_at_a_time ["plugins.game.the-spell-book-is-read-whole-or-a-page-at-a-time"],
+    scenario_a_spell_is_found_by_its_name_known_ones_first => a_spell_is_found_by_its_name_known_ones_first ["plugins.game.a-spell-is-found-by-its-name-known-ones-first"],
     scenario_a_hud_is_kept_with_its_anchor_and_changes_like_a_window => a_hud_is_kept_with_its_anchor_and_changes_like_a_window ["plugins.ui.a-hud-is-kept-with-its-anchor-and-changes-like-a-window"],
     scenario_markers_are_kept_with_what_they_mark_and_go_when_removed_or_due => markers_are_kept_with_what_they_mark_and_go_when_removed_or_due ["plugins.overlay.markers-are-kept-with-what-they-mark-and-go-when-removed-or-due"],
     scenario_an_image_shows_a_png_from_the_package_or_one_fetched => an_image_shows_a_png_from_the_package_or_one_fetched ["plugins.ui.an-image-shows-a-png-from-the-package-or-one-fetched"],
@@ -63,6 +115,8 @@ pyreal_testkit::scenarios! {
     scenario_a_follow_holds_within_range_until_stopped => a_follow_holds_within_range_until_stopped ["plugins.nav.a-follow-holds-within-range-until-stopped"],
     scenario_a_held_motion_presses_a_movement_control_for_the_time_asked => a_held_motion_presses_a_movement_control_for_the_time_asked ["plugins.nav.a-held-motion-presses-a-movement-control-for-the-time-asked"],
     scenario_a_jump_faces_its_heading_charges_for_the_time_asked_and_leaps_the_way_held => a_jump_faces_its_heading_charges_for_the_time_asked_and_leaps_the_way_held ["plugins.nav.a-jump-faces-its-heading-charges-for-the-time-asked-and-leaps-the-way-held"],
+    scenario_a_path_move_runs_through_its_points_with_the_forward_key => a_path_move_runs_through_its_points_with_the_forward_key ["plugins.nav.a-path-move-runs-through-its-points-with-the-forward-key"],
+    scenario_a_move_chained_on_arrival_keeps_the_run_lock => a_move_chained_on_arrival_keeps_the_run_lock ["plugins.nav.a-move-chained-on-arrival-keeps-the-run-lock"],
     scenario_a_vtank_route_is_walked_point_by_point => a_vtank_route_is_walked_point_by_point ["plugins.nav.a-vtank-route-is-walked-point-by-point"],
     scenario_a_journey_reaches_a_dungeon_through_the_portal_that_leads_there => a_journey_reaches_a_dungeon_through_the_portal_that_leads_there ["plugins.nav.a-journey-reaches-a-dungeon-through-the-portal-that-leads-there"],
     scenario_a_refused_portal_is_learned_and_the_journey_planned_again => a_refused_portal_is_learned_and_the_journey_planned_again ["plugins.nav.a-refused-portal-is-learned-and-the-journey-planned-again"],
@@ -86,6 +140,7 @@ pyreal_testkit::scenarios! {
     scenario_stopping_and_letting_go_are_always_allowed => stopping_and_letting_go_are_always_allowed ["plugins.automation.stopping-and-letting-go-are-always-allowed"],
     scenario_stopping_an_attack_cancels_it_and_fails_its_promise => stopping_an_attack_cancels_it_and_fails_its_promise ["plugins.automation.stopping-an-attack-cancels-it-and-fails-its-promise"],
     scenario_a_heal_is_its_own_domain_and_a_debuff_is_cast_once_per_target => a_heal_is_its_own_domain_and_a_debuff_is_cast_once_per_target ["plugins.automation.a-heal-is-its-own-domain-and-a-debuff-is-cast-once-per-target"],
+    scenario_a_plugin_crafts_by_the_worlds_recipe_answer_and_answers_its_own_craft_question => a_plugin_crafts_by_the_worlds_recipe_answer_and_answers_its_own_craft_question ["plugins.automation.a-plugin-crafts-by-the-worlds-recipe-answer-and-answers-its-own-craft-question"],
     scenario_beneficial_spells_on_another_character_are_their_own_domain => beneficial_spells_on_another_character_are_their_own_domain ["plugins.automation.beneficial-spells-on-another-character-are-their-own-domain"],
     scenario_a_cast_with_no_target_takes_the_selections_domain => a_cast_with_no_target_takes_the_selections_domain ["plugins.automation.a-cast-with-no-target-takes-the-selections-domain"],
     scenario_a_compiled_plugin_counts_what_the_same_lua_plugin_counts => a_compiled_plugin_counts_what_the_same_lua_plugin_counts ["plugins.packages.a-compiled-plugin-counts-what-the-same-lua-plugin-counts"],
@@ -685,6 +740,13 @@ fn the_spell_book_is_read_whole_or_a_page_at_a_time() {
     );
 }
 
+fn a_spell_is_found_by_its_name_known_ones_first() {
+    core(
+        "spell-find",
+        "plugins.game.a-spell-is-found-by-its-name-known-ones-first",
+    );
+}
+
 fn a_hud_is_kept_with_its_anchor_and_changes_like_a_window() {
     assert_case("ui", "hud");
     note_asserted("plugins.ui.a-hud-is-kept-with-its-anchor-and-changes-like-a-window");
@@ -739,6 +801,16 @@ fn a_jump_faces_its_heading_charges_for_the_time_asked_and_leaps_the_way_held() 
     note_asserted(
         "plugins.nav.a-jump-faces-its-heading-charges-for-the-time-asked-and-leaps-the-way-held",
     );
+}
+
+fn a_path_move_runs_through_its_points_with_the_forward_key() {
+    assert_case("nav", "move-along");
+    note_asserted("plugins.nav.a-path-move-runs-through-its-points-with-the-forward-key");
+}
+
+fn a_move_chained_on_arrival_keeps_the_run_lock() {
+    assert_case("nav", "move-chain");
+    note_asserted("plugins.nav.a-move-chained-on-arrival-keeps-the-run-lock");
 }
 
 fn a_vtank_route_is_walked_point_by_point() {
@@ -1107,6 +1179,11 @@ fn an_attack_settles_on_what_the_server_does_with_it() {
 fn an_attacks_swing_goes_only_at_its_target() {
     assert_case("automation", "attack-target");
     note_asserted("plugins.automation.an-attacks-swing-goes-only-at-its-target");
+}
+
+fn a_plugin_crafts_by_the_worlds_recipe_answer_and_answers_its_own_craft_question() {
+    assert_case("automation", "craft");
+    note_asserted("plugins.automation.a-plugin-crafts-by-the-worlds-recipe-answer-and-answers-its-own-craft-question");
 }
 
 fn a_heal_is_its_own_domain_and_a_debuff_is_cast_once_per_target() {

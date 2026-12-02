@@ -20,6 +20,8 @@ pub struct SessionStart {
     pub world: Vec<(String, String)>,
     /// The world's plugin policy, a URL or a file.
     pub plugin_policy: Option<String>,
+    /// Who named it: `server` (its status ping) or `list` (its world entry).
+    pub plugin_policy_source: Option<String>,
 }
 
 impl SessionStart {
@@ -45,6 +47,7 @@ impl std::fmt::Debug for SessionStart {
             .field("classic_dat_dir", &self.classic_dat_dir)
             .field("world", &self.world)
             .field("plugin_policy", &self.plugin_policy)
+            .field("plugin_policy_source", &self.plugin_policy_source)
             .finish()
     }
 }
@@ -77,6 +80,7 @@ impl<S: Shell> App<S> {
         start: &SessionStart,
     ) -> Result<(), StartupError> {
         self.prepare_session(shell, start)?;
+        self.sessions_begun += 1;
         #[allow(clippy::cast_possible_truncation)]
         // LINT-OK: the deliberate 32-bit wrap of a millisecond counter, not a float conversion.
         let seq = (crate::platform::clock::system_unix_time().map_or(0, |d| d.as_millis())
@@ -130,6 +134,7 @@ impl<S: Shell> App<S> {
         mut net: crate::net::ClientNetwork,
     ) -> Result<(), StartupError> {
         self.prepare_session(shell, start)?;
+        self.sessions_begun += 1;
         net.set_logon_version(&self.cfg.logon_version);
         self.link = Some(NetLink::replay(net));
         Ok(())
@@ -189,6 +194,8 @@ impl<S: Shell> App<S> {
         cfg.vg_password.clone_from(&start.password);
         cfg.connect = true;
         cfg.plugin_policy.clone_from(&start.plugin_policy);
+        cfg.plugin_policy_source
+            .clone_from(&start.plugin_policy_source);
         // The set the world is drawn from is held to the files open too: the world's folder may
         // have changed since they were opened (a world that named itself as another).
         let world_set = crate::assets::world_set(&cfg);
@@ -413,6 +420,11 @@ impl<S: Shell> App<S> {
     /// Why the last session ended without the player asking (its login refused), once.
     pub fn take_session_end_reason(&mut self) -> Option<String> {
         self.session_end_reason.take()
+    }
+
+    /// The error that refused the last login, once, when a refusal ended the session.
+    pub fn take_session_end_refusal(&mut self) -> Option<pyreal_transport::conn::NetErrorCode> {
+        self.session_end_refusal.take()
     }
 
     /// End the session a failed login left owed, at the end of the frame that found it.

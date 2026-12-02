@@ -57,6 +57,8 @@ regex = { version = "1", default-features = false, features = ["std", "perf", "u
 
 [dev-dependencies]
 pyreal-client-runtime = { workspace = true, features = ["test-support"] }
+# The sample Auto-Buff run whose status the Automation window's tests and pictures show.
+pyreal-automation = { workspace = true, features = ["test-support"] }
 pyreal-client-model = { workspace = true, features = ["test-support"] }
 pyreal-dat = { workspace = true, features = ["test-support"] }
 # The animation records a real install holds, for the idle a model stands in.

@@ -148,7 +148,8 @@ the other has not asked for.
   client sends the ones it knows once its account is in, before entering the world; a server that
   knows the message answers with those of them it has, and keeps them for the connection. A retail
   server drops it unread, and the client then uses none. Empyrean has `ai_fellows`,
-  `advocate_offers` and `quest_timers`.
+  `advocate_offers` and `quest_timers`, and `automation_status` on the fork's
+  `feat/automation-status`.
 - **`0xF7F9` AI fellows** (`ai_fellows`; server to client, queue 9): the AI Players in the
   player's company (in their fellowship, or following them), all of them each time and sent when
   that changes: a packed list of the guid (dword), name (string), mode (string: `aggressive`,
@@ -176,6 +177,21 @@ the other has not asked for.
   missing from the quest table). The whole list comes once the character is in the world, then a
   change whenever a quest is solved, set or erased. The client puts each time on its own clock by
   the difference from the server's, and shows the running ones in the Journal's Timers tab.
+- **`0xF7FD` automation status** (`automation_status`; client to server, queue 5, in the world):
+  the automation features Pyreal is running and whether the player is at the keyboard. Flags
+  (dword: bit 0 set when the player has given input within the world's `attended_minutes`; a
+  reader ignores bits it doesn't know), then a packed list of the features running, by their
+  `[bots]` policy keys (strings of lower-case letters, digits and underscores, 1 to 32 bytes, at
+  most 32 of them, none twice; empty when nothing runs). A reader ignores bytes after the list, so
+  later fields go there. The client sends it only to a world that answered the handshake with
+  `automation_status`: when the features running change, or the keyboard while one runs, and
+  never sooner than 10 seconds after the last, so the last state arrives at most 10 seconds late.
+  A client that has run nothing sends nothing, and a world takes silence as nothing running.
+  Empyrean logs each feature starting and stopping per character, drops (and counts) a message
+  that does not read, breaks those rules or comes within 5 seconds of the last, keeping the
+  session, and shows it to staff with `@automation [character]` (Sentinel and up). It is the
+  client's own word: a modified client can lie. The bytes both sides test against are
+  `core/protocol/tests/fixtures/automation_status.txt`, the same file in both repositories.
 
 ## 7. Where reimplementations differ
 

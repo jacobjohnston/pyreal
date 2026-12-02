@@ -16,7 +16,9 @@
 //! marks), movement, the character list, a bus between the player's clients on this machine
 //! ([`LoopbackPeers`]: loopback datagrams, each client's port listed in the settings folder), and
 //! HTTPS off the frame's thread ([`ThreadNet`]). The world's policy comes from `--plugin-policy`,
-//! a file or an `https://` URL, which the launcher passes from the world's entry. Each plugin's
+//! a file or an `https://` URL, which the launcher passes from the world's status ping or entry;
+//! without one, from Pyreal's list of known servers' rules
+//! ([`pyreal_plugin_host::policy_source`]). Each plugin's
 //! data folder ([`DirFiles`]) is `plugin-data/<id>` in the settings
 //! folder: the player puts files there for it (a profile, a route) and it saves files there.
 
@@ -290,6 +292,10 @@ impl pyreal_plugin_host::PluginFiles for DirFiles {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    fn folder(&self, plugin: &str) -> Option<PathBuf> {
+        Some(self.root.join(plugin))
     }
 }
 
@@ -655,6 +661,15 @@ pub struct DesktopPlugins {
     pub watch: bool,
     /// `--plugin-policy`: the world's policy document, a file or an `https://` URL.
     pub policy: Option<String>,
+    /// `--plugin-policy-source`: `server` when the world's own server named it, else its entry.
+    pub policy_source: Option<String>,
+    /// The server's address, to find it in Pyreal's list of known servers' rules.
+    pub server_host: Option<String>,
+    /// The AI answers reach Claude with the owner's key from the system keychain; off in tests,
+    /// which never touch the keychain.
+    pub claude: bool,
+    /// `--weakness-table`: the address of the world's own weakness table.
+    pub weakness_table: Option<String>,
 }
 
 impl DesktopPlugins {
@@ -697,6 +712,7 @@ impl DesktopPlugins {
                 HostCapability::UiIcons,
                 HostCapability::RetailUi,
                 HostCapability::GameData,
+                HostCapability::CraftRecipes,
             ],
         );
         config.watch = self.watch;
@@ -718,9 +734,11 @@ impl DesktopPlugins {
             self.bundled_dir.iter().cloned().collect(),
         )));
         if let Some(dir) = &self.settings_dir {
-            host = host.with_files(Box::new(DirFiles {
-                root: dir.join(DATA_DIR_NAME),
-            }));
+            host = host
+                .with_files(Box::new(DirFiles {
+                    root: dir.join(DATA_DIR_NAME),
+                }))
+                .with_automation_dir(dir.clone());
         }
         if let Some(dir) = &self.settings_dir {
             match LoopbackPeers::open(dir) {
@@ -728,27 +746,73 @@ impl DesktopPlugins {
                 Err(e) => tracing::warn!("the plugin bus between clients is off: {e}"),
             }
         }
-        if let Some(source) = &self.policy {
-            let read = |source: &str| {
-                policy_text(source).and_then(|t| pyreal_plugin_host::policy_doc::parse(&t))
+        if self.claude {
+            host.set_claude(crate::claude::courier());
+        }
+        self.apply_policy(&mut host);
+        host.set_weakness_table(self.weakness_table.clone());
+        host.load_all();
+        host
+    }
+
+    /// Set the world's policy on `host` from the strongest source that has one, or the defaults
+    /// when none has.
+    pub fn apply_policy(&self, host: &mut PluginHost) {
+        host.forget_world_policy();
+        if let Some((source, text)) = self.policy_sources().choose() {
+            use pyreal_plugin_host::policy_source::{is_url, now_unix, read};
+            let url = is_url(&text).then(|| text.clone());
+            let fetched = url.is_some();
+            let inline = matches!(source, pyreal_plugin_api::PolicySource::KnownServers { .. });
+            let read = move || {
+                let doc = if inline { Ok(text) } else { policy_text(&text) };
+                read(source, doc, url, now_unix())
             };
-            if source.starts_with("https://") {
+            if fetched && !inline {
                 // Fetched off the frame; the plugins wait for it.
                 let (tx, rx) = std::sync::mpsc::channel();
-                let source = source.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(read(&source));
+                    let _ = tx.send(read());
                 });
                 host.world_policy_coming(rx);
             } else {
-                match read(source) {
-                    Ok(p) => host.set_world_policy(p),
-                    Err(e) => tracing::warn!("--plugin-policy: {e}; the defaults apply"),
-                }
+                let (policy, origin) = read();
+                host.set_world_policy_from(policy, origin);
             }
         }
-        host.load_all();
-        host
+    }
+
+    /// A session began, perhaps on another world over the same data files: the host keeps its
+    /// plugins and takes the new world's policy, its source and its server from `cfg`.
+    pub fn session_began(
+        &mut self,
+        cfg: &pyreal_client_runtime::config::Config,
+        host: &mut PluginHost,
+    ) {
+        self.policy.clone_from(&cfg.plugin_policy);
+        self.policy_source.clone_from(&cfg.plugin_policy_source);
+        self.server_host = Some(cfg.host.clone()).filter(|h| !h.is_empty());
+        self.weakness_table.clone_from(&cfg.weakness_table);
+        host.set_weakness_table(cfg.weakness_table.clone());
+        self.apply_policy(host);
+    }
+
+    /// What each source has for the world's policy: `--plugin-policy` as its server's or its
+    /// entry's, and the list of known servers' row for its address.
+    fn policy_sources(&self) -> pyreal_plugin_host::policy_source::Sources {
+        let mut s = pyreal_plugin_host::policy_source::Sources {
+            known: self
+                .server_host
+                .as_deref()
+                .and_then(pyreal_plugin_host::policy_source::known_server),
+            ..Default::default()
+        };
+        if self.policy_source.as_deref() == Some("server") {
+            s.server.clone_from(&self.policy);
+        } else {
+            s.world_list.clone_from(&self.policy);
+        }
+        s
     }
 
     /// Install the host into the application's frame, reading the game's data through the
@@ -773,6 +837,13 @@ impl pyreal_plugin_host::gamedata::PluginGameData for StoreData {
     fn read_portal(&self, id: u32) -> Option<Vec<u8>> {
         self.0.read_portal(pyreal_primitives::DataId(id)).ok()
     }
+}
+
+/// The plugin host installed in the application's frame, if any.
+pub fn host_mut(app: &mut crate::app::CoreApp) -> Option<&mut PluginHost> {
+    app.frame_hook_mut()
+        .and_then(|h| h.as_any_mut().downcast_mut::<PluginHook>())
+        .map(|hook| &mut hook.host)
 }
 
 /// Write every plugin store out, at shutdown.
@@ -807,6 +878,102 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// `--plugin-policy` is its server's or its entry's as `--plugin-policy-source` says, and a
+    /// server with neither gets its row in the list of known servers' rules.
+    #[test]
+    fn the_policy_comes_from_the_strongest_source_with_one() {
+        use pyreal_plugin_api::{BotFeature, GateContext, PolicySource};
+        let dir = std::env::temp_dir().join(format!("pyreal-policy-source-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("policy.toml");
+        std::fs::write(
+            &file,
+            "policy_version = 1\n[automation]\ndefault = \"allow\"\n",
+        )
+        .unwrap();
+        let host_of =
+            |policy: Option<&std::path::Path>, source: Option<&str>, server: Option<&str>| {
+                super::DesktopPlugins {
+                    policy: policy.map(|p| p.display().to_string()),
+                    policy_source: source.map(str::to_owned),
+                    server_host: server.map(str::to_owned),
+                    ..super::DesktopPlugins::default()
+                }
+                .host()
+            };
+        let levistras = Some("levistras.acportalstorm.com");
+        let h = host_of(Some(&file), Some("server"), levistras);
+        assert_eq!(h.policy_origin().source, PolicySource::Server);
+        assert!(h.policy_origin().read_at.is_some());
+        let h = host_of(Some(&file), None, levistras);
+        assert_eq!(h.policy_origin().source, PolicySource::WorldList);
+        let h = host_of(None, None, levistras);
+        assert!(matches!(
+            h.policy_origin().source,
+            PolicySource::KnownServers { .. }
+        ));
+        assert!(h
+            .gate(BotFeature::SelfBuff, None, &GateContext::default())
+            .is_refused());
+        let h = host_of(None, None, Some("127.0.0.1"));
+        assert_eq!(h.policy_origin().source, PolicySource::Unpublished);
+        assert!(h
+            .gate(BotFeature::CombatUnattended, None, &GateContext::default())
+            .is_allowed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The front door keeps the host across sessions on the same data files: each session start
+    /// sets its own world's policy and origin, and forgets the last one's.
+    #[test]
+    fn a_second_session_on_the_same_files_takes_its_own_worlds_policy() {
+        use pyreal_plugin_api::{BotFeature, GateContext, PolicySource};
+        let dir =
+            std::env::temp_dir().join(format!("pyreal-session-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("policy.toml");
+        std::fs::write(
+            &file,
+            "policy_version = 1\n[automation]\ndefault = \"allow\"\n[bots]\ncombat = \"deny\"\n",
+        )
+        .unwrap();
+        let cfg = |host: &str, policy: Option<&std::path::Path>, source: Option<&str>| {
+            pyreal_client_runtime::config::Config {
+                host: host.to_owned(),
+                plugin_policy: policy.map(|p| p.display().to_string()),
+                plugin_policy_source: source.map(str::to_owned),
+                ..pyreal_client_runtime::config::Config::default()
+            }
+        };
+        let ctx = GateContext::default();
+        let mut plugins = super::DesktopPlugins::default();
+        let first = cfg("127.0.0.1", Some(&file), Some("server"));
+        let mut host = plugins.host();
+        plugins.session_began(&first, &mut host);
+        assert_eq!(host.policy_origin().source, PolicySource::Server);
+        assert!(host.gate(BotFeature::Combat, None, &ctx).is_refused());
+
+        // The second world is Levistras, which publishes nothing itself.
+        plugins.session_began(&cfg("levistras.acportalstorm.com", None, None), &mut host);
+        assert!(matches!(
+            host.policy_origin().source,
+            PolicySource::KnownServers { .. }
+        ));
+        assert!(host.gate(BotFeature::SelfBuff, None, &ctx).is_refused());
+
+        // The third publishes nothing anywhere: everything is allowed again.
+        plugins.session_began(&cfg("127.0.0.1", None, None), &mut host);
+        assert_eq!(host.policy_origin().source, PolicySource::Unpublished);
+        assert!(host.gate(BotFeature::Combat, None, &ctx).is_allowed());
+        assert!(host.gate(BotFeature::SelfBuff, None, &ctx).is_allowed());
+
+        // The fourth names its rules in its world list entry.
+        plugins.session_began(&cfg("127.0.0.1", Some(&file), None), &mut host);
+        assert_eq!(host.policy_origin().source, PolicySource::WorldList);
+        assert!(host.gate(BotFeature::Combat, None, &ctx).is_refused());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -140,8 +140,8 @@ pub struct SlotState {
     /// The other clients it has heard from, as the transport tells them apart, and when it last
     /// heard each, on the local clock.
     pub peers_heard: BTreeMap<String, f64>,
-    /// When it sent its recent chat lines, on the local clock.
-    pub chat_sends: VecDeque<f64>,
+    /// Its recent chat lines, on the local clock, against the chat limit.
+    pub chat_pace: pyreal_plugin_api::pace::Pace,
     /// The patterns it has matched with (`text.match`), compiled.
     pub patterns: crate::pattern::Patterns,
     /// Whether it is active: the session is in one of its contexts. An inactive plugin hears
@@ -187,7 +187,7 @@ impl SlotState {
             net_in_flight: 0,
             peer_sends: VecDeque::new(),
             peers_heard: BTreeMap::new(),
-            chat_sends: VecDeque::new(),
+            chat_pace: pyreal_plugin_api::pace::Pace::chat(),
             patterns: crate::pattern::Patterns::default(),
             active: false,
             services: BTreeMap::new(),

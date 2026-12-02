@@ -130,3 +130,12 @@ pub fn spell_level_by_rough_heuristic(power: u32) -> u32 {
         power - 2
     }
 }
+
+/// A spell or component table's fraction (a spell's component loss, a component's destruction
+/// modifier) in ten-thousandths, rounded: how the client keeps the figures a cast's burns come from.
+#[must_use]
+pub fn ten_thousandths(x: f32) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let n = (f64::from(x) * 10_000.0).round().clamp(0.0, 1e9) as u32;
+    n
+}

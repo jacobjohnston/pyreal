@@ -1,0 +1,737 @@
+//! Auto-Loot and Auto-Sell through the real client over a scripted world: kills told apart by
+//! object id from the server's own death messages, a profile from the settings folder and the player's marks, an item the server
+//! refuses left once, salvage and bags, a vendor trip with its walks, and a full pack.
+
+use std::collections::BTreeMap;
+
+use pyreal_automation::{LineKind, Mark, Phase};
+use pyreal_plugin_api::BotFeature;
+use pyreal_plugin_host::automation::Ask;
+use pyreal_rules::weenie::{bitfield, item_type};
+use pyreal_testkit::plugins::{PluginRun, ScriptedObject, ScriptedVendor, SCRIPTED_PLAYER};
+
+/// Where the character stands, and the drudges by it (a hundredth of a map unit is 2.4 m).
+const HERE: (f64, f64) = (42.10, 33.60);
+
+/// A creature of `name` a few metres off.
+fn creature(id: u32, name: &str, off: (f64, f64)) -> ScriptedObject {
+    ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type: item_type::CREATURE,
+        bitfield: bitfield::ATTACKABLE,
+        place: Some((HERE.0 + off.0, HERE.1 + off.1)),
+        ..ScriptedObject::default()
+    }
+}
+
+/// The corpse of `name` where it fell.
+fn corpse_of(id: u32, name: &str, off: (f64, f64)) -> ScriptedObject {
+    ScriptedObject {
+        id,
+        name: format!("Corpse of {name}"),
+        obj_type: item_type::CONTAINER,
+        bitfield: bitfield::CORPSE | bitfield::OPENABLE | bitfield::STUCK,
+        place: Some((HERE.0 + off.0, HERE.1 + off.1)),
+        ..ScriptedObject::default()
+    }
+}
+
+fn item(id: u32, name: &str, container: u32, value: u32, obj_type: u32) -> ScriptedObject {
+    ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type,
+        container: Some(container),
+        value,
+        class: id & 0xFFFF,
+        burden: Some(50),
+        ..ScriptedObject::default()
+    }
+}
+
+/// A version-1 loot profile: value at least 5,000 kept, melee weapons salvaged, value at least
+/// 1,000 sold.
+fn profile() -> String {
+    let rule = |name: &str, action: i32, ty: i32, lines: &[&str]| {
+        let body: String = lines.iter().map(|l| format!("{l}\r\n")).collect();
+        format!("{name}\r\n\r\n0;{action};{ty}\r\n{}\r\n{body}", body.len())
+    };
+    format!(
+        "UTL\r\n1\r\n3\r\n{}{}{}",
+        rule("Valuable", 1, 3, &["5000", "19"]),
+        rule("Melee salvage", 2, 7, &["1"]),
+        rule("Sell", 3, 3, &["1000", "19"]),
+    )
+}
+
+/// A scripted character in a settings folder with `files` in its automation folder.
+fn rig(
+    name: &str,
+    files: &[(&str, &str)],
+    objects: Vec<ScriptedObject>,
+) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
+    let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
+    let auto = dir.path().join("automation");
+    std::fs::create_dir_all(&auto).expect("the automation folder");
+    for (f, text) in files {
+        std::fs::write(auto.join(f), text).expect("a settings file");
+    }
+    let mut run = PluginRun::new();
+    run.host().set_automation_dir(Some(dir.path().to_owned()));
+    run.scripted_world("Alba", objects);
+    run.place_player(HERE.0, HERE.1);
+    run.advance(0.5);
+    (run, dir)
+}
+
+/// The character swings at what is near for `tenths` tenths of a second.
+fn fight(run: &mut PluginRun, tenths: u32) {
+    for _ in 0..tenths {
+        run.world_mut().combat.repeat_attacking = true;
+        run.advance(0.1);
+    }
+    run.world_mut().combat.repeat_attacking = false;
+}
+
+/// Creature `id` dies to the character's blow, as the server tells it: the killer's notice and
+/// the death motion, which the fights' events take for the character's kill.
+fn kill(run: &mut PluginRun, id: u32) {
+    let name = run
+        .world_mut()
+        .weenie(pyreal_primitives::ObjectId(id))
+        .map(|w| w.pwd.name.clone())
+        .unwrap_or_default();
+    run.server_says(&[
+        pyreal_testkit::plugins::ui_event(&pyreal_protocol::combat::VictimNotificationOther {
+            message: format!("You killed {name}!"),
+        }),
+        pyreal_testkit::scripted_fights::death_motion(id),
+    ]);
+}
+
+/// Creature `id` dies to someone else: the death motion with no notice for the character.
+fn dies_to_another(run: &mut PluginRun, id: u32) {
+    run.server_says(&[pyreal_testkit::scripted_fights::death_motion(id)]);
+    run.advance(pyreal_plugin_host::combat_events::KILL_WAIT + 0.2);
+}
+
+fn switch(run: &mut PluginRun, f: BotFeature) {
+    run.host().ask_automation(Ask::Switch(f, true));
+    run.advance(0.2);
+}
+
+fn lines(run: &mut PluginRun, kind: LineKind) -> Vec<String> {
+    run.host()
+        .automation()
+        .expect("an engine for the character")
+        .engine
+        .log()
+        .lines()
+        .filter(|l| l.kind == kind)
+        .map(|l| l.text.clone())
+        .collect()
+}
+
+/// Items moved from a corpse into the pack, as the client sent them.
+fn picked(run: &PluginRun) -> Vec<String> {
+    run.sent()
+        .into_iter()
+        .filter(|s| s.starts_with("put_item_in_container") || s.starts_with("stackable_merge"))
+        .collect()
+}
+
+fn in_pack(run: &PluginRun, id: u32) -> bool {
+    run.container_of(id) == Some(SCRIPTED_PLAYER)
+}
+
+#[test]
+fn auto_loot_takes_its_own_kill_by_the_profile_and_the_keep_marks_through_the_client() {
+    let opal = item(
+        0x5000_0201,
+        "Black Opal",
+        SCRIPTED_PLAYER,
+        10,
+        item_type::GEM,
+    );
+    let (mut run, mut dir) = rig(
+        "auto-loot-profile",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+        ],
+        vec![opal, creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01))],
+    );
+    run.host()
+        .set_automation_marks(BTreeMap::from([(0x5000_0201, Mark::Keep)]));
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    let c = 0x8000_0601;
+    let mut spoils = vec![corpse_of(c, "Drudge Skulker", (0.0, 0.01))];
+    let mut another_opal = item(0x8000_0701, "Black Opal", c, 10, item_type::GEM);
+    another_opal.class = 0x0201;
+    spoils.push(another_opal);
+    spoils.push(item(
+        0x8000_0702,
+        "Diamond Ring",
+        c,
+        9000,
+        item_type::JEWELRY,
+    ));
+    spoils.push(item(
+        0x8000_0703,
+        "Gold Bracelet",
+        c,
+        1500,
+        item_type::JEWELRY,
+    ));
+    spoils.push(item(0x8000_0704, "Torn Cloak", c, 5, item_type::CLOTHING));
+    run.spawn(spoils);
+    run.advance(15.0);
+    assert_eq!(
+        run.sent().first(),
+        Some(&format!("use {c:#x}")),
+        "the corpse opened first"
+    );
+    for id in [0x8000_0701, 0x8000_0702, 0x8000_0703] {
+        assert!(in_pack(&run, id), "{id:#x} taken: {:#?}", picked(&run));
+    }
+    assert!(!in_pack(&run, 0x8000_0704), "no rule takes the cloak");
+    let notes = lines(&mut run, LineKind::Note);
+    assert!(
+        notes.contains(&"Auto-Loot: Took 3 items from the Corpse of Drudge Skulker.".to_owned()),
+        "{notes:#?}"
+    );
+    let row = run.host().automation().expect("engine").status();
+    let row = row.feature(BotFeature::Loot).expect("row");
+    assert_eq!(
+        row.report.settings.as_deref(),
+        Some("Items you marked Keep, and Loot.utl.")
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn two_drudges_of_one_name_the_dead_ones_corpse_is_looted_and_the_living_one_fought_on() {
+    let a = 0x8000_0501;
+    let b = 0x8000_0502;
+    let (mut run, mut dir) = rig(
+        "auto-loot-two-drudges",
+        &[],
+        vec![
+            creature(a, "Drudge Skulker", (0.0, 0.01)),
+            creature(b, "Drudge Skulker", (0.01, 0.0)),
+        ],
+    );
+    run.host().set_automation_marks(BTreeMap::new());
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    // The first dies; the second, of the same name, is still fought.
+    kill(&mut run, a);
+    run.remove(a);
+    let first = 0x8000_0601;
+    let mut ring = item(0x8000_0701, "Silver Ring", first, 10, item_type::JEWELRY);
+    ring.class = 0x0201;
+    run.spawn(vec![corpse_of(first, "Drudge Skulker", (0.0, 0.01))]);
+    run.spawn(vec![ring]);
+    // Keep marks are by class and name: a carried ring marked Keep.
+    let mut carried = item(
+        0x5000_0201,
+        "Silver Ring",
+        SCRIPTED_PLAYER,
+        10,
+        item_type::JEWELRY,
+    );
+    carried.class = 0x0201;
+    run.spawn(vec![carried]);
+    run.host()
+        .set_automation_marks(BTreeMap::from([(0x5000_0201, Mark::Keep)]));
+    fight(&mut run, 10);
+    run.advance(10.0);
+    assert!(
+        in_pack(&run, 0x8000_0701),
+        "the first drudge's corpse looted"
+    );
+    assert!(
+        run.world_mut()
+            .weenie(pyreal_primitives::ObjectId(b))
+            .is_some(),
+        "the second still stands"
+    );
+    let uses: Vec<String> = run
+        .sent()
+        .into_iter()
+        .filter(|s| s.starts_with("use "))
+        .collect();
+    assert_eq!(uses.len(), 1, "one corpse opened: {uses:?}");
+    // The second dies: its corpse, by its own id, is looted too.
+    fight(&mut run, 10);
+    kill(&mut run, b);
+    run.remove(b);
+    let second = 0x8000_0602;
+    let mut ring2 = item(0x8000_0702, "Silver Ring", second, 10, item_type::JEWELRY);
+    ring2.class = 0x0201;
+    run.spawn(vec![
+        corpse_of(second, "Drudge Skulker", (0.01, 0.0)),
+        ring2,
+    ]);
+    run.advance(10.0);
+    assert!(
+        in_pack(&run, 0x8000_0702),
+        "the second drudge's corpse looted"
+    );
+    let uses: Vec<String> = run
+        .sent()
+        .into_iter()
+        .filter(|s| s.starts_with("use "))
+        .collect();
+    assert_eq!(uses.len(), 2, "each corpse opened once: {uses:?}");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_cleave_killing_three_loots_three_corpses_and_a_corpse_never_fought_for_is_left() {
+    let ids = [0x8000_0501, 0x8000_0502, 0x8000_0503];
+    let offs = [(0.0, 0.01), (0.01, 0.0), (0.0, -0.01)];
+    let mut objects: Vec<ScriptedObject> = ids
+        .iter()
+        .zip(offs)
+        .map(|(id, off)| creature(*id, "Mattekar", off))
+        .collect();
+    // A mattekar 12 m off, inside the loot range but too far to be fought.
+    objects.push(creature(0x8000_0509, "Mattekar", (0.05, 0.0)));
+    let (mut run, mut dir) = rig(
+        "auto-loot-cleave",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+        ],
+        objects,
+    );
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    // One swing kills all three.
+    let mut spoils = Vec::new();
+    for (i, (id, off)) in ids.iter().zip(offs).enumerate() {
+        kill(&mut run, *id);
+        run.remove(*id);
+        let c = 0x8000_0601 + u32::try_from(i).unwrap_or(0);
+        spoils.push(corpse_of(c, "Mattekar", off));
+        spoils.push(item(
+            0x8000_0701 + u32::try_from(i).unwrap_or(0),
+            "Mattekar Hide",
+            c,
+            6000,
+            item_type::MISC,
+        ));
+    }
+    dies_to_another(&mut run, 0x8000_0509);
+    run.remove(0x8000_0509);
+    let far = 0x8000_0609;
+    spoils.push(corpse_of(far, "Mattekar", (0.05, 0.0)));
+    spoils.push(item(
+        0x8000_0709,
+        "Mattekar Hide",
+        far,
+        6000,
+        item_type::MISC,
+    ));
+    run.spawn(spoils);
+    run.advance(30.0);
+    for id in [0x8000_0701, 0x8000_0702, 0x8000_0703] {
+        assert!(in_pack(&run, id), "{id:#x} looted");
+    }
+    assert!(!in_pack(&run, 0x8000_0709), "not this character's kill");
+    let uses: Vec<String> = run
+        .sent()
+        .into_iter()
+        .filter(|s| s.starts_with("use "))
+        .collect();
+    assert_eq!(uses.len(), 3, "{uses:?}");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn an_item_the_server_refuses_or_too_heavy_is_left_once_with_its_line() {
+    let (mut run, mut dir) = rig(
+        "auto-loot-refused",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+        ],
+        vec![creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01))],
+    );
+    run.refuse_moves(&[(0x8000_0701, 0x0584)]);
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    let c = 0x8000_0601;
+    let mut anvil = item(0x8000_0702, "Lugian Anvil", c, 9000, item_type::MISC);
+    anvil.burden = Some(60_000);
+    run.spawn(vec![
+        corpse_of(c, "Drudge Skulker", (0.0, 0.01)),
+        item(0x8000_0701, "Quest Key", c, 9000, item_type::MISC),
+        anvil,
+        item(0x8000_0703, "Diamond Ring", c, 9000, item_type::JEWELRY),
+    ]);
+    run.advance(20.0);
+    let notes = lines(&mut run, LineKind::Note);
+    for line in [
+        "Auto-Loot: Left the Quest Key in the Corpse of Drudge Skulker because you can carry only one.",
+        "Auto-Loot: Left the Lugian Anvil in the Corpse of Drudge Skulker because it is too heavy to carry.",
+    ] {
+        assert_eq!(notes.iter().filter(|l| *l == line).count(), 1, "{line}: {notes:#?}");
+    }
+    let tries = |run: &PluginRun, id: u32| {
+        picked(run)
+            .iter()
+            .filter(|s| s.contains(&format!("{id:#x}")))
+            .count()
+    };
+    assert_eq!(tries(&run, 0x8000_0701), 1, "{:#?}", picked(&run));
+    assert_eq!(tries(&run, 0x8000_0702), 0);
+    assert!(in_pack(&run, 0x8000_0703));
+    run.advance(20.0);
+    assert_eq!(tries(&run, 0x8000_0701), 1, "not tried again");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn salvage_by_the_profile_and_bags_combined_through_the_client() {
+    let ust = ScriptedObject {
+        id: 0x5000_0301,
+        name: "Ust".into(),
+        obj_type: item_type::TINKERING_TOOL,
+        container: Some(SCRIPTED_PLAYER),
+        ..ScriptedObject::default()
+    };
+    let mut mace = item(
+        0x5000_0302,
+        "Iron Mace",
+        SCRIPTED_PLAYER,
+        200,
+        item_type::MELEE_WEAPON,
+    );
+    mace.material = Some(64);
+    mace.workmanship = Some(5.0);
+    let bag = |id: u32, units: u16| ScriptedObject {
+        id,
+        name: format!("Salvage ({units})"),
+        obj_type: item_type::TINKERING_MATERIAL,
+        container: Some(SCRIPTED_PLAYER),
+        useability: Some(0x08 | (0x08 << 16)),
+        target_type: Some(item_type::TINKERING_MATERIAL),
+        material: Some(64),
+        workmanship: Some(4.0),
+        structure: Some(units),
+        value: u32::from(units) * 10,
+        ..ScriptedObject::default()
+    };
+    let (mut run, mut dir) = rig(
+        "auto-loot-salvage",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\ntidy = false\n"),
+            ("Loot.utl", &profile()),
+        ],
+        vec![ust, mace, bag(0x5000_0401, 30), bag(0x5000_0402, 40)],
+    );
+    switch(&mut run, BotFeature::Loot);
+    run.advance(20.0);
+    let sent = run.sent();
+    assert!(
+        sent.iter().any(|s| s.as_str() == "CreateTinkeringTool"),
+        "the mace salvaged: {sent:#?}"
+    );
+    assert!(!in_pack(&run, 0x5000_0302));
+    // Every bag of iron at workmanship 4 or 5 in one now.
+    let bags = run.salvage_bags();
+    let units: u32 = bags.iter().map(|(_, u, _)| *u).sum();
+    assert_eq!(bags.len(), 1, "{bags:?}");
+    assert!(units >= 70, "{bags:?}");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn auto_sell_walks_to_the_vendor_sells_junk_buys_the_restock_list_and_walks_back() {
+    let wares = ScriptedObject {
+        id: 0x7000_0001,
+        name: "Mana Charge".into(),
+        obj_type: item_type::MISC,
+        container: Some(0x8000_0901),
+        value: 40,
+        max_stack: Some(100),
+        stack: Some(1),
+        ..ScriptedObject::default()
+    };
+    let vendor = ScriptedObject {
+        id: 0x8000_0901,
+        name: "Thomas the Shopkeeper".into(),
+        obj_type: item_type::CREATURE,
+        place: Some((HERE.0 + 0.05, HERE.1)),
+        vendor: Some(ScriptedVendor { buys: u32::MAX }),
+        ..ScriptedObject::default()
+    };
+    let junk = item(
+        0x5000_0501,
+        "Rusty Sword",
+        SCRIPTED_PLAYER,
+        120,
+        item_type::MELEE_WEAPON,
+    );
+    let bracelet = item(
+        0x5000_0502,
+        "Gold Bracelet",
+        SCRIPTED_PLAYER,
+        1500,
+        item_type::JEWELRY,
+    );
+    let keep = item(
+        0x5000_0503,
+        "Silver Bracelet",
+        SCRIPTED_PLAYER,
+        1500,
+        item_type::JEWELRY,
+    );
+    let (mut run, mut dir) = rig(
+        "auto-sell-trip",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+            (
+                "auto-sell.toml",
+                "free_slots = 200\n[[restock]]\nname = \"Mana Charge\"\ncount = 3\n",
+            ),
+        ],
+        vec![vendor, wares, junk, bracelet, keep],
+    );
+    run.host().set_automation_marks(BTreeMap::from([
+        (0x5000_0501, Mark::Junk),
+        (0x5000_0503, Mark::Keep),
+    ]));
+    run.set_coins(100);
+    let start = run.player_place().expect("a place");
+    switch(&mut run, BotFeature::VendorTrip);
+    run.advance(60.0);
+    let sent = run.sent();
+    let sale: Vec<&String> = sent
+        .iter()
+        .filter(|s| s.starts_with("vendor_sell"))
+        .collect();
+    assert_eq!(sale.len(), 1, "{sent:#?}");
+    assert!(
+        !run.held_items().iter().any(|(id, _, _)| *id == 0x5000_0501),
+        "the junk sold"
+    );
+    assert!(
+        !run.held_items().iter().any(|(id, _, _)| *id == 0x5000_0502),
+        "the profile's sell item sold"
+    );
+    assert!(
+        run.held_items().iter().any(|(id, _, _)| *id == 0x5000_0503),
+        "the Keep-marked one kept"
+    );
+    assert!(
+        sent.iter().any(|s| s.starts_with("vendor_buy")),
+        "the restock bought: {sent:#?}"
+    );
+    let end = run.player_place().expect("a place");
+    let d = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
+    assert!(d < 3.0, "walked back: {start:?} to {end:?}");
+    let done: Vec<String> = lines(&mut run, LineKind::Decision)
+        .into_iter()
+        .filter(|l| l.starts_with("Auto-Sell finished"))
+        .collect();
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert!(
+        done[0].contains("Sold 2 items to Thomas the Shopkeeper"),
+        "{done:?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_full_pack_with_no_vendor_trip_allowed_stops_the_run() {
+    let (mut run, mut dir) = rig("auto-loot-full", &[], Vec::new());
+    // A pack with no room: the scripted main pack holds as many items as its capacity says.
+    let fill: Vec<ScriptedObject> = (0..102)
+        .map(|i| {
+            item(
+                0x5000_1000 + i,
+                "Pebble",
+                SCRIPTED_PLAYER,
+                1,
+                item_type::MISC,
+            )
+        })
+        .collect();
+    run.spawn(fill);
+    switch(&mut run, BotFeature::Loot);
+    run.advance(3.0);
+    let status = run.host().automation().expect("engine").status();
+    assert!(
+        matches!(&status.phase, Phase::Stopped(why) if why.contains("pack")),
+        "{:?}",
+        status.phase
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_big_corpse_is_judged_a_few_items_a_frame_and_looted_once_all_are_judged() {
+    let (mut run, mut dir) = rig(
+        "auto-loot-big-corpse",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+        ],
+        vec![creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01))],
+    );
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 10);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    let c = 0x8000_0601;
+    let mut spoils = vec![corpse_of(c, "Drudge Skulker", (0.0, 0.01))];
+    for i in 0..40 {
+        spoils.push(item(
+            0x8000_0700 + i,
+            "Torn Cloak",
+            c,
+            5,
+            item_type::CLOTHING,
+        ));
+    }
+    spoils.push(item(
+        0x8000_0800,
+        "Diamond Ring",
+        c,
+        9000,
+        item_type::JEWELRY,
+    ));
+    run.spawn(spoils);
+    // Frame by frame until the corpse is open and everything in it judged.
+    let mut most = 0;
+    let mut frames_judging = 0;
+    for _ in 0..600 {
+        run.advance(1.0 / pyreal_testkit::plugins::FRAME_RATE + 1e-9);
+        let l = &run.host().automation().expect("engine").looting;
+        most = most.max(l.judged);
+        if l.judged > 0 {
+            frames_judging += 1;
+        }
+        if in_pack(&run, 0x8000_0800) {
+            break;
+        }
+    }
+    assert!(in_pack(&run, 0x8000_0800), "the ring looted");
+    assert!(most <= 8, "at most 8 judged a frame, saw {most}");
+    assert!(
+        frames_judging >= 5,
+        "41 items spread over frames: {frames_judging}"
+    );
+    let takes = picked(&run).len();
+    assert_eq!(takes, 1, "{:#?}", picked(&run));
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+#[ignore = "an instrument: run in release under the quiet lock"]
+fn auto_loot_snapshot_timings_over_a_big_corpse() {
+    // Twenty rules, the last one keeping what is worth 5,000 or more.
+    let rule = |name: &str, action: i32, ty: i32, lines: &[&str]| {
+        let body: String = lines.iter().map(|l| format!("{l}\r\n")).collect();
+        format!("{name}\r\n\r\n0;{action};{ty}\r\n{}\r\n{body}", body.len())
+    };
+    let mut rules = String::new();
+    for i in 0..19 {
+        rules.push_str(&rule(
+            &format!("Rule {i}"),
+            1,
+            3,
+            &[&format!("{}", 100_000 + i), "19"],
+        ));
+    }
+    rules.push_str(&rule("Valuable", 1, 3, &["5000", "19"]));
+    let text = format!("UTL\r\n1\r\n20\r\n{rules}");
+    // Sixty items carried, room left for the loot.
+    let carried: Vec<ScriptedObject> = (0..60)
+        .map(|i| {
+            item(
+                0x5000_1000 + i,
+                "Pebble",
+                SCRIPTED_PLAYER,
+                1,
+                item_type::MISC,
+            )
+        })
+        .collect();
+    let mut objects = carried;
+    objects.push(creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01)));
+    let (mut run, mut dir) = rig(
+        "auto-loot-timings",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &text),
+        ],
+        objects,
+    );
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 10);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    let c = 0x8000_0601;
+    let mut spoils = vec![corpse_of(c, "Drudge Skulker", (0.0, 0.01))];
+    for i in 0..300 {
+        let value = if i % 30 == 0 { 9000 } else { 5 };
+        spoils.push(item(
+            0x8000_1000 + i,
+            "Torn Cloak",
+            c,
+            value,
+            item_type::CLOTHING,
+        ));
+    }
+    run.spawn(spoils);
+    let mut took = Vec::new();
+    let mut judging = Vec::new();
+    let mut builds = 0;
+    let mut frames = 0;
+    for _ in 0..3000 {
+        run.advance(1.0 / pyreal_testkit::plugins::FRAME_RATE + 1e-9);
+        frames += 1;
+        let l = &run.host().automation().expect("engine").looting;
+        if l.builds == builds {
+            continue;
+        }
+        builds = l.builds;
+        took.push(l.took);
+        if l.judged > 0 {
+            judging.push(l.took);
+        }
+        if (0..10).all(|i| in_pack(&run, 0x8000_1000 + i * 30)) {
+            break;
+        }
+    }
+    let report = |name: &str, t: &[std::time::Duration]| {
+        let total: std::time::Duration = t.iter().sum();
+        let most = t.iter().max().copied().unwrap_or_default();
+        let mean = total / u32::try_from(t.len().max(1)).unwrap_or(1);
+        println!(
+            "{name}: {} frames, mean {mean:?}, slowest {most:?}",
+            t.len()
+        );
+    };
+    println!("{frames} frames, {} builds", took.len());
+    report("each build while looting", &took);
+    report("builds that judged items", &judging);
+    println!(
+        "looted {} of 10 kept items",
+        (0..10)
+            .filter(|i| in_pack(&run, 0x8000_1000 + i * 30))
+            .count()
+    );
+    dir.cleanup().expect("cleaned up");
+}
