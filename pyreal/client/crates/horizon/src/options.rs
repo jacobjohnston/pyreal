@@ -44,6 +44,8 @@ pub struct HorizonOptions {
     pub immediate_entry: bool,
     /// The character to log in automatically.
     pub start_character: Option<String>,
+    /// Log in only the character named, never the first in its place: a Play Several client's.
+    pub only_named: bool,
     /// The character to make and log in automatically, when the account has none of that name.
     pub create_character: Option<String>,
     /// The scripted steps to take once in the world, in order.
@@ -62,6 +64,8 @@ pub struct HorizonOptions {
     pub spell_dimming: bool,
     /// The ammunition slot shows over the stance button in the missile stance.
     pub combat_ammo: bool,
+    /// Dual wield attacks swing only the main hand.
+    pub dual_wield_main_hand: bool,
     /// The Experience Tracker shows on the HUD, and the rows hidden from it, by key, comma
     /// separated.
     pub experience_tracker: bool,
@@ -82,6 +86,8 @@ pub struct HorizonOptions {
     pub low_health: crate::ui::low_health::LowHealthAt,
     /// The Journal opens at its Deaths tab on a death.
     pub death_recap_opens: bool,
+    /// Automation is listed in the Character menu.
+    pub automation_menu: bool,
     /// How many rows the spell bar shows ([`crate::ui::hud::SPELL_ROWS`]).
     pub spell_rows: usize,
     /// What the vitals' bars read.
@@ -118,6 +124,7 @@ impl Default for HorizonOptions {
             auto_login: false,
             immediate_entry: false,
             start_character: None,
+            only_named: false,
             create_character: None,
             script: Vec::new(),
             orbit: pyreal_client_runtime::orbit::OrbitSettings {
@@ -130,6 +137,7 @@ impl Default for HorizonOptions {
             assess_looted: true,
             spell_dimming: true,
             combat_ammo: true,
+            dual_wield_main_hand: false,
             experience_tracker: false,
             experience_tracker_hidden: String::new(),
             quest_notices_all: false,
@@ -140,6 +148,7 @@ impl Default for HorizonOptions {
             combat_numbers: crate::ui::combat_numbers::Switches::default(),
             low_health: crate::ui::low_health::LowHealthAt::default(),
             death_recap_opens: false,
+            automation_menu: true,
             spell_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
@@ -256,6 +265,7 @@ impl HorizonOptions {
                 "reverse-x" => o.orbit.reverse_x = parse_switch(value),
                 "reverse-y" => o.orbit.reverse_y = parse_switch(value),
                 "sidestep" => o.orbit.sidestep = parse_switch(value),
+                "first-person" => o.orbit.first_person = parse_switch(value),
                 "gamepad" => o.pad.enabled = parse_switch(value),
                 "gamepad-movement" => {
                     if let Some(m) = parse_movement(value) {
@@ -283,6 +293,7 @@ impl HorizonOptions {
                 "assess-looted" => o.assess_looted = parse_switch(value),
                 "spell-dimming" => o.spell_dimming = parse_switch(value),
                 "combat-ammo" => o.combat_ammo = parse_switch(value),
+                "dual-wield-main-hand" => o.dual_wield_main_hand = parse_switch(value),
                 crate::ui::panels::xp_tracker::ON_KEY => o.experience_tracker = parse_switch(value),
                 crate::ui::panels::xp_tracker::HIDDEN_KEY => {
                     o.experience_tracker_hidden = value.trim().to_owned();
@@ -306,6 +317,7 @@ impl HorizonOptions {
                     }
                 }
                 crate::ui::death_recap::OPENS_KEY => o.death_recap_opens = parse_switch(value),
+                "automation-menu" => o.automation_menu = parse_switch(value),
                 "spell-rows" => {
                     if let Some(n) = parse_rows(value) {
                         o.spell_rows = n;
@@ -379,6 +391,7 @@ movement={}
 reverse-x={}
 reverse-y={}
 sidestep={}
+first-person={}
 gamepad={}
 gamepad-movement={}
 gamepad-dead-zone={}
@@ -394,6 +407,7 @@ assess-on-hover={}
 assess-looted={}
 spell-dimming={}
 combat-ammo={}
+dual-wield-main-hand={}
 experience-tracker={}
 experience-tracker-hidden={}
 quest-notices-all={}
@@ -403,6 +417,7 @@ sort-loot={}
 effects-ending={}
 low-health={}
 death-recap-opens={}
+automation-menu={}
 spell-rows={}
 status-bar-style={}
 waypoints={}
@@ -415,6 +430,7 @@ key-layout={}
             self.orbit.reverse_x,
             self.orbit.reverse_y,
             self.orbit.sidestep,
+            self.orbit.first_person,
             self.pad.enabled,
             movement_word(self.pad.movement),
             self.pad.dead_zone,
@@ -430,6 +446,7 @@ key-layout={}
             self.assess_looted,
             self.spell_dimming,
             self.combat_ammo,
+            self.dual_wield_main_hand,
             self.experience_tracker,
             self.experience_tracker_hidden,
             self.quest_notices_all,
@@ -439,6 +456,7 @@ key-layout={}
             self.effects_ending.word(),
             self.low_health.word(),
             self.death_recap_opens,
+            self.automation_menu,
             self.spell_rows,
             self.status_style.word(),
             self.waypoint_style.word(),
@@ -538,7 +556,7 @@ pub const VERSION: u32 = 2;
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 16] = [
+pub const INTERFACE_KEYS: [&str; 17] = [
     "scale",
     "colour-scheme",
     "assess-on-hover",
@@ -553,6 +571,7 @@ pub const INTERFACE_KEYS: [&str; 16] = [
     "spell-dimming",
     "combat-ammo",
     crate::ui::death_recap::OPENS_KEY,
+    "automation-menu",
     "status-bar-style",
     "waypoints",
 ];
@@ -642,6 +661,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_automation_menu_is_shown_by_default_and_an_older_file_reads_as_shown() {
+        assert!(HorizonOptions::default().automation_menu);
+        assert!(HorizonOptions::parse("death-recap-opens=true\n").automation_menu);
+        let hidden = HorizonOptions {
+            automation_menu: false,
+            ..HorizonOptions::default()
+        };
+        assert!(hidden.to_text().contains("automation-menu=false"));
+        assert!(!HorizonOptions::parse(&hidden.to_text()).automation_menu);
+        assert!(HorizonOptions::interface_defaults()
+            .contains(&("automation-menu".to_owned(), "true".to_owned())));
+    }
+
+    #[test]
     fn an_older_file_s_smooth_switches_are_read_as_nothing() {
         let o = HorizonOptions::parse("smooth-animation=false\nsmooth-movement=false\n");
         assert_eq!(o, HorizonOptions::parse(""));
@@ -708,6 +741,7 @@ mod tests {
                 pitch_max: 0.5,
                 height: 0.75,
                 recentre: 0.5,
+                first_person: false,
             },
             ..HorizonOptions::default()
         };

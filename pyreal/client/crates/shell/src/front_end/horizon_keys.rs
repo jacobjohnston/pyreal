@@ -616,7 +616,7 @@ mod tests {
             "Use Shortcut 12",
             "Camera Closer",
             "Camera Farther",
-            "Toggle Walk/Run",
+            "Hold to Walk",
         ] {
             let keys = keys_of(caption);
             assert!(

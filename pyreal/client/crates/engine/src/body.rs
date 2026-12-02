@@ -57,6 +57,8 @@ pub struct Body {
     pub show: crate::appear::Show,
     /// Its weenie's class id, for the pack's bodies drawn for some weenies alone (0: unknown).
     pub wcid: u32,
+    /// How far it is faded out of the view, its shadow kept ([`crate::scene::fade_more`]).
+    pub fade: f32,
 }
 
 impl std::fmt::Debug for Body {
@@ -197,6 +199,7 @@ impl Body {
             step: 0.0,
             show: crate::appear::Show::Whole,
             wcid: 0,
+            fade: 0.0,
         })
     }
 
@@ -276,7 +279,7 @@ impl Body {
                     Some(_) => part_cell_made(p, cell, own),
                     None => part_cell(p, cell),
                 };
-                (p.gfxobj_id, dress, word)
+                (p.gfxobj_id, dress, crate::scene::fade_more(word, self.fade))
             })
             .collect();
         self.hidden = self
@@ -335,7 +338,7 @@ impl Body {
                     Some(_) => part_cell_made(p, self.cell, self.driver.translucency_original),
                     None => part_cell(p, self.cell),
                 };
-                scene.set_cell(*i, word);
+                scene.set_cell(*i, crate::scene::fade_more(word, self.fade));
                 scene.set_sway(*i, crate::appear::sway_word(0, self.show.left_out()));
             }
             shown |= !hidden && self.hidden.get(k).copied().unwrap_or(false);
@@ -392,7 +395,7 @@ impl Body {
             &self.driver,
             dt,
             self.object,
-            self.cell,
+            crate::scene::fade_more(self.cell, self.fade),
         );
         if let Some(i) = body.instance {
             let sway = crate::appear::sway_word(crate::scene::SKINNED, self.show.left_out());

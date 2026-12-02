@@ -336,6 +336,9 @@ pub struct Particles {
     /// The object being gathered is lit by the pack's own lights, which stand in for the glow its
     /// particles carry.
     pub own_lights: bool,
+    /// The object being gathered is out of view, its lights still lit: a thing the player holds,
+    /// seen from their eyes.
+    pub unseen: bool,
     /// Those colours by the body they were gathered for: this frame's so far, and those drawn.
     // ORDER-OK: looked up by body, never iterated.
     pub coloured: HashMap<u32, Vec3>,
@@ -472,6 +475,7 @@ impl Default for Particles {
             show: crate::appear::Show::Whole,
             colour: None,
             own_lights: false,
+            unseen: false,
             coloured: HashMap::new(),
             coloured_drawn: HashMap::new(),
             beacons: true,
@@ -1127,7 +1131,22 @@ impl Particles {
             self.pieces.len(),
             self.fires.len(),
         );
+        // ORDER-OK: only looked up.
+        let struck: Option<std::collections::HashSet<u32>> =
+            self.unseen.then(|| self.strikes.keys().copied().collect());
+        let (jets, embers) = (self.body_jets.len(), self.embers.len());
         self.gather_whole(driver, cell, offset, eye, shadow, held, pools);
+        if let Some(struck) = struck {
+            // Only its lamps are kept.
+            self.external.truncate(drawn);
+            self.pieces.truncate(pieces);
+            self.fires.truncate(fires);
+            self.body_jets.truncate(jets);
+            self.embers.truncate(embers);
+            let body = std::ptr::from_ref(driver) as usize;
+            self.strikes
+                .retain(|k, s| struck.contains(k) && s.body != body);
+        }
         let (shown, light) = (self.show.shown(), self.show.light());
         if shown < 1.0 {
             for d in &mut self.external[drawn..] {

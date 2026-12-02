@@ -39,6 +39,32 @@ impl<'a, S: Shell> UiContext<'a, S> {
 
     // ---- what the front end reads
 
+    /// How long Low-Power Mode has shown, in seconds, while it shows.
+    #[must_use]
+    pub fn low_power_for(&self) -> Option<f64> {
+        let lp = &self.app.low_power;
+        lp.since()
+            .filter(|_| lp.showing())
+            .map(|since| (self.app.clock.monotonic_secs() - since).max(0.0))
+    }
+
+    /// Follow what automation runs this frame: the keep-awake hold, the Low-Power frame's rate,
+    /// and Low-Power on by itself ([`crate::app::App::follow_automation`]).
+    pub fn follow_automation(
+        &mut self,
+        running: crate::low_power::Running,
+        unattended: bool,
+        switch: bool,
+    ) {
+        self.app.follow_automation(running, unattended, switch);
+    }
+
+    /// The Client Monitor's figures, once it has a sample.
+    #[must_use]
+    pub fn monitor_figures(&self) -> Option<crate::monitor::Figures> {
+        self.app.monitor.figures()
+    }
+
     /// The run's configuration.
     #[must_use]
     pub fn config(&self) -> &Config {
@@ -643,6 +669,16 @@ impl<'a, S: Shell> UiContext<'a, S> {
         }
     }
 
+    /// Switch the player between walking and running under the orbit camera, as a pad's walk
+    /// button does. Nothing without the orbit camera.
+    pub fn orbit_toggle_walk(&mut self) {
+        if self.app.orbit.is_none() {
+            return;
+        }
+        let ask = self.app.orbit_keys.toggle_walk();
+        self.app.orbit_pending.extend(ask);
+    }
+
     /// Bring the orbit camera `notches` of the wheel closer (further, for a negative count), as a
     /// pad's stick zooms it a little each frame. Nothing without the orbit camera or a body.
     pub fn orbit_zoom(&mut self, notches: f32) {
@@ -691,10 +727,23 @@ impl<'a, S: Shell> UiContext<'a, S> {
         self.app.press_attacks = on;
     }
 
+    /// Keep dual wield repeats in the main hand (`on`) while attacks repeat as a press asks: the
+    /// world is told Repeat Attacks is off while the player dual wields, and each swing is sent
+    /// as a fresh attack. Off, the world alternates hands as the game does.
+    pub fn set_dual_wield_main_hand(&mut self, on: bool) {
+        self.app.dual_wield_main_hand = on;
+    }
+
     /// Whether a right-click on something in the world other than a creature asks for this
     /// interface's menu ([`Self::take_world_menu`]) instead of examining it.
     pub fn set_right_click_menu(&mut self, on: bool) {
         self.app.interaction.right_click_menu = on;
+    }
+
+    /// The shortcut slots this interface holds for its own buttons, as a mask of slot numbers:
+    /// the make-shortcut key and a shortcut pushed along by a drop pass over them.
+    pub fn set_held_shortcut_slots(&mut self, mask: u32) {
+        self.app.interaction.held_shortcut_slots = mask;
     }
 
     /// What a right-click in the world asked this interface's menu for, once.

@@ -1179,8 +1179,21 @@ fn the_horizon_layout_binds_the_chat_keys_the_last_slots_the_item_keys_and_the_s
     // Tab and Shift+Tab: the next and the previous creature.
     assert_eq!(does(0x0F, 0), ["SelectionNextMonster"]);
     assert_eq!(does(0x0F, SHIFT), ["SelectionPreviousMonster"]);
-    // Shift+R switches between walking and running.
-    assert_eq!(does(0x13, SHIFT), ["MovementWalkMode"]);
+    // Shift held walks, bound as the game's own map binds it; Shift+R walks no more.
+    assert_eq!(does(0x2A, 0), ["MovementWalkMode"], "Shift");
+    assert!(
+        does(0x13, SHIFT).is_empty(),
+        "Shift+R: {:?}",
+        does(0x13, SHIFT)
+    );
+    let shipped = input.manager.shipped_maps.clone().expect("shipped");
+    let game =
+        pyreal_input::InputManager::load_over_defaults(None, &[&shipped.0, &shipped.1], None);
+    assert_eq!(
+        bindings_of(&game, &template, 0x2A, 0),
+        ["MovementWalkMode"],
+        "the game's Shift"
+    );
     assert_eq!(does(0x58, 0), ["CaptureScreenshot"]);
     // Dropped: the numpad's zoom, Shift+Escape's end of the session.
     assert!(does(0x4A, 0).is_empty(), "numpad -: {:?}", does(0x4A, 0));
@@ -1551,10 +1564,10 @@ fn a_saved_horizon_key_map_with_freed_movement_arrows_and_an_earlier_shift_still
         pyreal_input::spec::ControlCode::new(0, pyreal_input::spec::SubControlIndex::None, 0x2A);
     assert_eq!(template.meta_mode_from_key(left_shift), SHIFT);
     // The left arrow freed in the movement keys, as a Restore Defaults left it, and Shift+Tab
-    // and Shift+R given with the bottom bit an earlier layout took for Shift.
+    // and Shift+F given with the bottom bit an earlier layout took for Shift.
     let mut saved = input.horizon_defaults();
     for section in &mut saved.sections {
-        for scan in [0x0F, 0x13] {
+        for scan in [0x0F, 0x21] {
             section.unbind_by_key(&key(scan, SHIFT));
         }
     }
@@ -1565,11 +1578,11 @@ fn a_saved_horizon_key_map_with_freed_movement_arrows_and_an_earlier_shift_still
         .create_input_map(home("SelectionPreviousMonster"))
         .add_mapping(key(0x0F, 1), named("SelectionPreviousMonster"));
     saved
-        .create_input_map(home("MovementWalkMode"))
-        .add_mapping(key(0x13, 1), DO_NOTHING);
+        .create_input_map(home("SelectionPickUp"))
+        .add_mapping(key(0x21, 1), DO_NOTHING);
     saved
-        .create_input_map(home("MovementWalkMode"))
-        .add_mapping(key(0x13, SHIFT), named("MovementWalkMode"));
+        .create_input_map(home("SelectionPickUp"))
+        .add_mapping(key(0x21, SHIFT), named("SelectionPickUp"));
     c.finish();
     std::fs::write(state.join(HORIZON_KEYMAP_FILE), saved.to_keymap_text()).expect("written");
     // The client started next reads it.
@@ -1585,7 +1598,7 @@ fn a_saved_horizon_key_map_with_freed_movement_arrows_and_an_earlier_shift_still
             .any(|x| x.is_exactly_equal(k))
     };
     assert!(does(&c, &key(0x0F, SHIFT), "SelectionPreviousMonster"));
-    assert!(does(&c, &key(0x13, SHIFT), "MovementWalkMode"));
+    assert!(does(&c, &key(0x21, SHIFT), "SelectionPickUp"));
     assert!(!does(&c, &key(0x0F, 1), "SelectionPreviousMonster"));
     // The left arrow, held, turns the camera.
     c.shell.queue_window_event(HostEvent::KeyboardInput {
@@ -1721,9 +1734,10 @@ fn in_the_horizon_interface_tab_with_each_of_its_modifiers_does_only_its_own_act
         fired
     };
     assert_eq!(press(input, &[0x0F]), ["SelectionNextMonster"], "Tab");
+    // Shift itself walks while it is held.
     assert_eq!(
         press(input, &[0x2A, 0x0F]),
-        ["SelectionPreviousMonster"],
+        ["MovementWalkMode", "SelectionPreviousMonster"],
         "Shift+Tab"
     );
     assert_eq!(
@@ -1731,10 +1745,238 @@ fn in_the_horizon_interface_tab_with_each_of_its_modifiers_does_only_its_own_act
         ["SelectionNextCompassItem"],
         "Ctrl+Tab"
     );
+    // Shift pressed with Ctrl held is part of the Ctrl chord and does not walk.
     assert_eq!(
         press(input, &[0x1D, 0x2A, 0x0F]),
         ["SelectionPreviousCompassItem"],
         "Ctrl+Shift+Tab"
+    );
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// The actions `scans` start, pressed in order and let go in reverse, by name in the order fired.
+fn fired_by(input: &mut crate::input::InputShell, scans: &[u16], time: &mut u32) -> Vec<String> {
+    use pyreal_input::fire::ControlType;
+    let control = |input: &crate::input::InputShell, scan| {
+        pyreal_input::scheme::keyboard_key(&input.manager.keymap, scan, 0)
+            .expect("a key")
+            .control
+    };
+    let _ = input.manager.take_events();
+    for scan in scans {
+        *time += 300;
+        let cs = control(input, *scan);
+        input
+            .manager
+            .fire_input_event(cs, ControlType::Button, 0x80, *time);
+    }
+    let fired = input
+        .manager
+        .take_events()
+        .iter()
+        .filter(|e| e.start)
+        .map(|e| pyreal_client_contract::actions::names::enum_name_for_action(e.action))
+        .collect();
+    for scan in scans.iter().rev() {
+        *time += 300;
+        let cs = control(input, *scan);
+        input
+            .manager
+            .fire_input_event(cs, ControlType::Button, 0, *time);
+    }
+    let _ = input.manager.take_events();
+    fired
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn in_the_modern_layout_shift_walks_and_its_chords_still_do_their_own_actions() {
+    let state = std::env::temp_dir().join(format!("pyreal-horizon-shift-{}", std::process::id()));
+    let mut c = Client::new(&state);
+    for _ in 0..2 {
+        c.frame();
+    }
+    let input = c.shell.shared.input.as_mut().expect("input");
+    assert_eq!(
+        input.horizon_layout(),
+        pyreal_horizon::options::KeyLayout::Modern
+    );
+    let mut time = 1000_u32;
+    let mut press = |scans: &[u16]| fired_by(input, scans, &mut time);
+    let walk = "MovementWalkMode";
+    assert_eq!(press(&[0x2A]), [walk], "Shift");
+    assert_eq!(press(&[0x2A, 0x11]), [walk, "MovementForward"], "Shift+W");
+    assert_eq!(press(&[0x2A, 0x39]), [walk, "MovementJump"], "Shift+Space");
+    assert_eq!(press(&[0x2A, 0x21]), [walk, "SelectionPickUp"], "Shift+F");
+    assert_eq!(
+        press(&[0x2A, 0x0F]),
+        [walk, "SelectionPreviousMonster"],
+        "Shift+Tab"
+    );
+    assert_eq!(
+        press(&[0x1D, 0x2A, 0x0F]),
+        ["SelectionPreviousCompassItem"],
+        "Ctrl+Shift+Tab"
+    );
+    assert_eq!(press(&[0x2A, 0x02]), [walk, "UseSpellSlot_25"], "Shift+1");
+    assert_eq!(press(&[0x2A, 0x0D]), [walk, "UseSpellSlot_36"], "Shift+=");
+    assert_eq!(
+        press(&[0x38, 0x2A, 0x02]),
+        ["UseSpellSlot_49"],
+        "Alt+Shift+1"
+    );
+    assert_eq!(
+        press(&[0x38, 0x2A, 0x0D]),
+        ["UseSpellSlot_60"],
+        "Alt+Shift+="
+    );
+    assert_eq!(
+        press(&[0x1D, 0x2A, 0x1E]),
+        ["ToggleAdminWindow"],
+        "Ctrl+Shift+A"
+    );
+    assert_eq!(
+        press(&[0x1D, 0x2A, 0x19]),
+        ["TogglePerformancePanel"],
+        "Ctrl+Shift+P"
+    );
+    // Shift+R runs on, as R does.
+    assert_eq!(press(&[0x2A, 0x13]), [walk, "MovementRunLock"], "Shift+R");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn in_the_modern_layout_holding_shift_walks_and_letting_go_runs_again() {
+    use pyreal_input::keys::Key;
+    let state = std::env::temp_dir().join(format!("pyreal-horizon-hold-{}", std::process::id()));
+    let mut c = Client::new(&state);
+    // Run as Default Movement on, as a new character has it.
+    let _ = c.app.objects.world.player_system.options.set(
+        pyreal_client_model::player::options::option::TOGGLE_RUN,
+        true,
+    );
+    for _ in 0..2 {
+        c.frame();
+    }
+    let key = |c: &mut Client, vk, scan, pressed| {
+        c.shell.queue_window_event(HostEvent::KeyboardInput {
+            key: Key::new(vk, scan),
+            pressed,
+            text: None,
+        });
+        c.frame();
+        c.frame();
+    };
+    let (w, shift, space) = ((0x57, 0x11), (0xA0, 0x2A), (0x20, 0x39));
+    // Moving forward, Shift pressed drops to a walk and let go runs again.
+    key(&mut c, w.0, w.1, true);
+    assert!(c.app.char_input.forward, "W moves");
+    key(&mut c, shift.0, shift.1, true);
+    assert!(
+        c.app.char_input.forward && !c.app.char_input.run,
+        "Shift walks"
+    );
+    key(&mut c, shift.0, shift.1, false);
+    assert!(c.app.char_input.run, "let go, it runs");
+    key(&mut c, w.0, w.1, false);
+    // Shift held before W walks from the first step.
+    key(&mut c, shift.0, shift.1, true);
+    key(&mut c, w.0, w.1, true);
+    assert!(
+        c.app.char_input.forward && !c.app.char_input.run,
+        "Shift+W walks"
+    );
+    // A jump with Shift held is a walking jump.
+    key(&mut c, space.0, space.1, true);
+    assert!(!c.app.char_input.run, "Shift+Space jumps walking");
+    key(&mut c, space.0, space.1, false);
+    key(&mut c, w.0, w.1, false);
+    key(&mut c, shift.0, shift.1, false);
+    assert!(c.app.char_input.run, "Shift let go, it runs");
+    // The right Shift is the same key.
+    key(&mut c, 0xA1, 0x36, true);
+    assert!(!c.app.char_input.run, "the right Shift walks");
+    key(&mut c, 0xA1, 0x36, false);
+    assert!(c.app.char_input.run, "let go, it runs");
+    // A pad's walk button switches at each press.
+    c.app.ui_context().orbit_toggle_walk();
+    c.frame();
+    assert!(!c.app.char_input.run, "the pad's walk");
+    c.app.ui_context().orbit_toggle_walk();
+    c.frame();
+    assert!(c.app.char_input.run, "pressed again, it runs");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_saved_modern_key_map_gains_shift_to_walk_loses_shift_r_and_keeps_the_player_s_own_shift() {
+    use crate::input::horizon_scheme::{bring_up_to_date, drop_inherited, SHIFT};
+    use pyreal_input::binding::DO_NOTHING;
+    let state = std::env::temp_dir().join(format!("pyreal-horizon-oldwalk-{}", std::process::id()));
+    let mut c = Client::new(&state);
+    let input = c.shell.shared.input.as_mut().expect("input");
+    let shipped_maps = input.manager.shipped_maps.clone().expect("shipped");
+    let shipped = [&shipped_maps.0, &shipped_maps.1];
+    let template = input.manager.keymap.clone();
+    let defaults = input.horizon_defaults();
+    let named = |n| pyreal_client_contract::actions::names::action_for_enum_name(n).expect(n);
+    let movement = pyreal_input::presentation::rows_of(named("MovementWalkMode"))
+        .next()
+        .expect("a row")
+        .input_map();
+    let key =
+        |scan, meta| pyreal_input::scheme::keyboard_key(&template, scan, meta).expect("a key");
+    // Saved by the earlier layout: Shift+R walks and Shift is not named.
+    let earlier = |shift: Option<pyreal_input::ActionId>| {
+        let mut saved = defaults.clone();
+        for section in &mut saved.sections {
+            section.unbind_by_key(&key(0x2A, 0));
+        }
+        saved
+            .create_input_map(movement)
+            .add_mapping(key(0x13, SHIFT), named("MovementWalkMode"));
+        if let Some(action) = shift {
+            saved
+                .create_input_map(movement)
+                .add_mapping(key(0x2A, 0), action);
+        }
+        let mut loaded = pyreal_input::InputManager::load_over_defaults(
+            Some(&saved.to_keymap_text()),
+            &[&defaults],
+            Some(&input.manager.action_map),
+        );
+        bring_up_to_date(&mut loaded, &template, &shipped, &defaults);
+        drop_inherited(&mut loaded, &shipped, &defaults);
+        loaded
+    };
+    let loaded = earlier(None);
+    assert_eq!(
+        bindings_of(&loaded, &template, 0x2A, 0),
+        ["MovementWalkMode"],
+        "Shift walks"
+    );
+    assert!(
+        bindings_of(&loaded, &template, 0x13, SHIFT).is_empty(),
+        "Shift+R: {:?}",
+        bindings_of(&loaded, &template, 0x13, SHIFT)
+    );
+    // A Shift the player bound or cleared stays as they left it.
+    let loaded = earlier(Some(named("MovementJump")));
+    assert_eq!(
+        bindings_of(&loaded, &template, 0x2A, 0),
+        ["MovementJump"],
+        "the player's Shift"
+    );
+    let loaded = earlier(Some(DO_NOTHING));
+    assert!(
+        bindings_of(&loaded, &template, 0x2A, 0).is_empty(),
+        "the player's cleared Shift: {:?}",
+        bindings_of(&loaded, &template, 0x2A, 0)
     );
     c.finish();
     let _ = std::fs::remove_dir_all(&state);
@@ -2015,6 +2257,7 @@ fn the_classic_layout_binds_the_original_game_s_keys_and_the_interface_s_own_on_
     assert_eq!(does(0x2D, 0), ["MovementBackup"], "X");
     assert_eq!(does(0x1F, 0), ["MovementStop"], "S");
     assert_eq!(does(0x10, 0), ["MovementRunLock"], "Q");
+    assert_eq!(does(0x2A, 0), ["MovementWalkMode"], "Shift");
     assert_eq!(does(0x1E, ALT), ["MovementStrafeLeft"], "Alt+A");
     assert!(does(0xC8, 0).contains(&"MovementForward".into()), "Up");
     // E examines, R uses, F picks up, K points.

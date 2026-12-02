@@ -93,6 +93,8 @@ pub struct Pose {
     pub id: Option<u32>,
     /// The placement its description names (103 for an item on a house hook), in place of resting.
     pub placement: Option<u32>,
+    /// The camera is put at its eyes (`--eyes`).
+    pub eyes: bool,
 }
 
 /// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `dress`,
@@ -744,6 +746,16 @@ pub fn cell_at(engine: &Engine, p: glam::Vec3, block: u16) -> u32 {
         .and_then(|c| cells.slot_of(c.id))
         .or_else(|| cells.cell_at(p))
         .unwrap_or(pyreal_engine::cells::OUTSIDE)
+}
+
+/// Where `b`'s eyes are as it is placed now, in engine space, and the yaw it faces, the camera's
+/// way of giving it: the game's in-head spot ([`pyreal_world_data::eye`]).
+pub fn eyes(b: &mut Body) -> Option<(glam::Vec3, f32)> {
+    let _ = b.pose();
+    let placed = b.driver.placed_frame()?;
+    let heading = pyreal_primitives::frame::get_heading(&placed);
+    let at = pyreal_world_data::eye::eye_point(placed.origin, heading);
+    Some((glam::Vec3::new(at.x, at.y, at.z), -heading.to_radians()))
 }
 
 /// Places `bodies` into the engine, each posed at its current time; the first `named` (the ones

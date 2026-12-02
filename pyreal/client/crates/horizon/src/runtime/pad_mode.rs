@@ -286,9 +286,7 @@ impl HorizonFrontEnd {
                 cx.inject_action(Action::begin(ActionId(crate::ui::ACTION_TOGGLE_COMBAT)));
             }
             if step.pressed(B::RightStick) {
-                let walk = pyreal_client_contract::actions::movement::TOGGLE_RUN_WALK;
-                cx.inject_action(Action::begin(walk));
-                cx.inject_action(Action::end(walk));
+                cx.orbit_toggle_walk();
             }
             if step.pressed(B::Start) && !keyboard {
                 self.frame_input.pad.menu = !self.frame_input.pad.menu;

@@ -2139,6 +2139,13 @@ impl CameraControl {
         // look keys turn it from the held-key latch in [`Self::update`].
         if self.orbit_active {
             match cmd {
+                // The game's first-person key goes to the character's eyes, and back out again.
+                C::SetInHead => {
+                    let on = !self.orbit.first_person;
+                    self.orbit.set_first_person(on);
+                }
+                // Reset View leaves the eyes and goes back behind the character, as the game's did.
+                C::SetDefaultOffsets => self.orbit.reset_view(),
                 C::Closer { .. } => self.orbit.start_zoom(true),
                 C::Farther { .. } => self.orbit.start_zoom(false),
                 C::StopCloser | C::StopFarther => self.orbit.stop_zoom(),
@@ -2441,7 +2448,7 @@ impl CameraControl {
             o.y + self.drawn_offset.y,
             o.z + self.drawn_offset.z,
         );
-        let at = self.orbit.raised_pivot(feet);
+        let at = self.orbit_look_point(feet, heading);
         self.orbit.ease(at, dt);
         let lean = self.orbit_lean(&pivot, heading, at);
         self.orbit.ease_slope(lean, dt);
@@ -2488,6 +2495,46 @@ impl CameraControl {
         // The sweep brings the eye in along its line to the player; it still looks the same way.
         self.viewer.frame.rotation = eye.rotation;
         self.update_translucency(&pivot);
+        // Near or at the eyes the body is faded where it is drawn instead ([`Self::body_fade`]),
+        // which keeps its shadow.
+        if self.orbit.first_person_share() > 0.0 {
+            self.player_translucency = 0.0;
+        }
+    }
+
+    /// The point the orbit camera looks at for a body whose feet are drawn at `feet`, facing
+    /// `heading`: above the feet behind the character, the eyes at them, and between the two on
+    /// the way in or out.
+    fn orbit_look_point(&self, feet: Vec3, heading: f32) -> Vec3 {
+        let behind = self.orbit.raised_pivot(feet);
+        let share = self.orbit.first_person_share();
+        if share <= 0.0 {
+            return behind;
+        }
+        let eyes = pyreal_world_data::eye::eye_point(feet, heading);
+        Vec3::new(
+            behind.x + (eyes.x - behind.x) * share,
+            behind.y + (eyes.y - behind.y) * share,
+            behind.z + (eyes.z - behind.z) * share,
+        )
+    }
+
+    /// How far the body is faded out where it is drawn because the orbit camera is at (or on its
+    /// way to) the character's eyes: 0 not at all, 1 not drawn, its shadow still cast.
+    #[must_use]
+    pub fn body_fade(&self) -> f32 {
+        if self.orbit_active {
+            self.orbit.first_person_share()
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether the view is from the character's eyes, the body left out of what is seen and
+    /// clicked.
+    #[must_use]
+    pub fn from_the_eyes(&self) -> bool {
+        self.body_fade() >= 0.5
     }
 
     /// The lean the orbit camera eases toward this frame, as the way ahead of a player facing
@@ -2495,6 +2542,10 @@ impl CameraControl {
     /// (looking at `at`), their forward laid into the ground as the game's camera lays it while
     /// they move; [`crate::orbit::LEVEL`] otherwise.
     fn orbit_lean(&self, pivot: &PivotState, heading: f32, at: Vec3) -> Vec3 {
+        // At the character's eyes the view does not lean with the ground.
+        if self.orbit.first_person_share() > 0.0 {
+            return crate::orbit::LEVEL;
+        }
         let away = self.orbit.eye(at).origin.sub(at);
         if !self.manager.align_camera_to_slope || !crate::orbit::leans_from(away, heading) {
             return crate::orbit::LEVEL;

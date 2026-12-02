@@ -1,5 +1,5 @@
 //! A character runs from the moment it enters the world: run is the default, and the walk key
-//! (Shift+R) switches it to walking and back. Nothing has to be pressed first, so a character entered
+//! (Shift) walks while it is held. Nothing has to be pressed first, so a character entered
 //! without a key going down since the client started runs too.
 //!
 //! Fixture: a headless App with the shipped key map, logged in through `App::attach_replay_network`'s
@@ -180,10 +180,10 @@ fn in_world() -> App {
     app
 }
 
-/// Run is the default from the world entry on, and Horizon's walk key (Shift+R) switches to walking
-/// and back.
+/// Run is the default from the world entry on, and Horizon's walk key (Shift) walks while it is
+/// held.
 #[test]
-fn a_character_entered_with_no_key_pressed_runs_and_the_walk_key_switches_it_to_walking() {
+fn a_character_entered_with_no_key_pressed_runs_and_the_walk_key_walks_while_held() {
     let mut app = in_world();
     assert!(
         app.objects().world.player_system.options.toggle_run(),
@@ -194,20 +194,11 @@ fn a_character_entered_with_no_key_pressed_runs_and_the_walk_key_switches_it_to_
         "the character runs on entering the world, before any key is pressed"
     );
 
-    walk_key(&mut app, 10_000);
-    frames(&mut app, 2, "the walk key pressed");
+    key(&mut app, KeyCode::ShiftLeft, true, 10_000);
+    frames(&mut app, 2, "the walk key held");
     assert!(!app.probe().char_input().run, "the walk key walks");
 
-    walk_key(&mut app, 10_200);
-    frames(&mut app, 2, "the walk key pressed again");
-    assert!(app.probe().char_input().run, "pressed again, it runs");
-}
-
-/// Shift+R pressed and released.
-fn walk_key(app: &mut App, t: u32) {
-    key(app, KeyCode::ShiftLeft, true, t);
-    key(app, KeyCode::KeyR, true, t + 10);
-    frames(app, 1, "the walk key down");
-    key(app, KeyCode::KeyR, false, t + 20);
-    key(app, KeyCode::ShiftLeft, false, t + 30);
+    key(&mut app, KeyCode::ShiftLeft, false, 10_200);
+    frames(&mut app, 2, "the walk key let go");
+    assert!(app.probe().char_input().run, "let go, it runs");
 }

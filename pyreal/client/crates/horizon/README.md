@@ -16,7 +16,7 @@ world renderer and key handling. It draws the screens before the world at the wi
 - **Movement.** Camera-based, the default: W runs where the camera looks, S turns the character
   round and runs toward the camera, and A, D, Q and E step sideways. Character-based, chosen in
   Settings: W and S move forward and back, A and D turn, Q and E step sideways. Space jumps, R
-  runs on, Shift+R switches walking and running, and X stops.
+  runs on, holding Shift walks, and X stops.
 - **Keys.** Horizon keeps its own key map, so its keys never change the other interfaces'. C
   character, I or B inventory, M map, J or L journal, K settings, `;` allegiance, O friends, P
   spellbook. Tab and Shift-Tab pick the next and previous creature. F uses the selection, Shift+F

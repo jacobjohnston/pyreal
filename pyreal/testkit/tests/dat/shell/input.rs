@@ -711,20 +711,22 @@ fn running(c: &HeadlessClient) -> bool {
     c.view().expect_app().probe().char_input().run
 }
 
-/// Switch the walk-mode action on and answer what the body did, then off and answer again.
+/// Hold the walk-mode action and answer what the body did, then let it go and answer again.
 ///
-/// The action and not a key: the interface's layout names the key, and under its orbit camera
-/// the action switches rather than holds.
+/// The action and not a key: the interface's layout names the key.
 fn walk_mode_edges(c: &mut HeadlessClient) -> (bool, bool) {
     use pyreal_client_contract::actions::{movement::TOGGLE_RUN_WALK, Action};
-    let switch = |c: &mut HeadlessClient| {
-        c.app_mut().inject_action(Action::begin(TOGGLE_RUN_WALK));
-        c.app_mut().inject_action(Action::end(TOGGLE_RUN_WALK));
+    let edge = |c: &mut HeadlessClient, held: bool| {
+        c.app_mut().inject_action(if held {
+            Action::begin(TOGGLE_RUN_WALK)
+        } else {
+            Action::end(TOGGLE_RUN_WALK)
+        });
         c.tick(1);
         running(c)
     };
-    let on = switch(c);
-    (on, switch(c))
+    let on = edge(c, true);
+    (on, edge(c, false))
 }
 
 /// The walk-mode key follows the run-by-default option, both ways.

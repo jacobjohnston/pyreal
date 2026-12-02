@@ -49,6 +49,8 @@ pub struct OrbitSettings {
     /// they move ahead under character-based movement, or as the game turns them); 0 brings it
     /// round at once.
     pub recentre: f32,
+    /// Zooming in past the closest distance puts the camera at the character's eyes.
+    pub first_person: bool,
 }
 
 impl Default for OrbitSettings {
@@ -64,6 +66,7 @@ impl Default for OrbitSettings {
             pitch_max: PITCH_MAX,
             height: 0.0,
             recentre: RECENTRE,
+            first_person: true,
         }
     }
 }
@@ -119,6 +122,8 @@ pub const MAX_DISTANCE: f32 = 15.0;
 pub const DEFAULT_DISTANCE: f32 = 6.0;
 /// How far one notch of the wheel moves it.
 pub const ZOOM_STEP: f32 = 1.0;
+/// How far it tilts down and up at the character's eyes, in radians, whatever the settings say.
+pub const FIRST_PERSON_PITCH: f32 = 1.4;
 /// Its tilt: where it starts, a little above the player looking down, and how far it goes (down
 /// is negative).
 pub const DEFAULT_PITCH: f32 = -0.3;
@@ -202,6 +207,10 @@ pub struct OrbitCamera {
     /// ahead of the player laid into it, in the player's own frame (`x` right, `y` ahead, `z` up),
     /// so `(0, 1, 0)` is level. `None` until the first frame is shown.
     slope: Option<Vec3>,
+    /// At the character's eyes rather than behind them.
+    pub first_person: bool,
+    /// The tilt it had behind the character, given back when it leaves their eyes.
+    third_person_pitch: f32,
 }
 
 /// The orbit camera as it is shown this frame.
@@ -231,6 +240,8 @@ impl Default for OrbitCamera {
             zoom_held_for: 0.0,
             shown: None,
             slope: None,
+            first_person: false,
+            third_person_pitch: DEFAULT_PITCH,
         }
     }
 }
@@ -360,7 +371,8 @@ impl OrbitCamera {
         let y = if self.settings.reverse_y { -1.0 } else { 1.0 };
         let s = self.settings;
         self.yaw = wrap(self.yaw - dx * s.mouse_turn * x);
-        self.pitch = (self.pitch - dy * s.mouse_turn * y).clamp(s.pitch_min, s.pitch_max);
+        let (lo, hi) = self.pitch_range();
+        self.pitch = (self.pitch - dy * s.mouse_turn * y).clamp(lo, hi);
         if dx != 0.0 {
             self.let_go_of_player();
         }
@@ -374,8 +386,8 @@ impl OrbitCamera {
         let axis = |neg: bool, pos: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
         let s = self.settings;
         self.yaw = wrap(self.yaw + s.key_turn * dt * axis(right, left));
-        self.pitch =
-            (self.pitch + s.key_turn * dt * axis(down, up)).clamp(s.pitch_min, s.pitch_max);
+        let (lo, hi) = self.pitch_range();
+        self.pitch = (self.pitch + s.key_turn * dt * axis(down, up)).clamp(lo, hi);
     }
 
     /// Turn it for `dt` seconds of the look stick as [`Self::stick`] holds it: pushed right it looks
@@ -393,13 +405,84 @@ impl OrbitCamera {
         let rx = if self.settings.reverse_x { -1.0 } else { 1.0 };
         let ry = if self.settings.reverse_y { -1.0 } else { 1.0 };
         self.yaw = wrap(self.yaw - x * STICK_TURN * dt * rx);
-        self.pitch = (self.pitch + y * STICK_TILT * dt * ry)
-            .clamp(self.settings.pitch_min, self.settings.pitch_max);
+        let (lo, hi) = self.pitch_range();
+        self.pitch = (self.pitch + y * STICK_TILT * dt * ry).clamp(lo, hi);
     }
 
-    /// Bring it `notches` of the wheel closer (or further, for a negative count).
+    /// Bring it `notches` of the wheel closer (or further, for a negative count). Closer from the
+    /// closest distance goes to the character's eyes, when the settings allow it, and further from
+    /// there comes back out to the closest distance.
     pub fn zoom(&mut self, notches: f32) {
+        if self.first_person {
+            if notches < 0.0 {
+                self.set_first_person(false);
+            }
+            return;
+        }
+        if notches > 0.0 && self.distance <= MIN_DISTANCE {
+            self.set_first_person(true);
+            return;
+        }
         self.distance = (self.distance - notches * ZOOM_STEP).clamp(MIN_DISTANCE, MAX_DISTANCE);
+    }
+
+    /// Go to the character's eyes, looking level, or back out to the closest distance with the
+    /// tilt it had. Going in is refused when the settings turn first person off.
+    pub fn set_first_person(&mut self, on: bool) {
+        if on == self.first_person || (on && !self.settings.first_person) {
+            return;
+        }
+        self.first_person = on;
+        self.distance = MIN_DISTANCE;
+        if on {
+            self.third_person_pitch = self.pitch;
+            self.pitch = 0.0;
+        } else {
+            let s = self.settings;
+            self.pitch = self.third_person_pitch.clamp(s.pitch_min, s.pitch_max);
+        }
+    }
+
+    /// Back to where it starts, as the game's Reset View: out of the character's eyes, at its
+    /// starting distance and tilt, and coming round behind them.
+    pub fn reset_view(&mut self) {
+        self.first_person = false;
+        self.distance = DEFAULT_DISTANCE;
+        let s = self.settings;
+        self.pitch = DEFAULT_PITCH.clamp(s.pitch_min, s.pitch_max);
+        self.settling_behind = true;
+    }
+
+    /// How far it may tilt down and up: the settings' limits behind the character, and nearly
+    /// straight down and up at their eyes.
+    #[must_use]
+    pub fn pitch_range(&self) -> (f32, f32) {
+        if self.first_person {
+            (-FIRST_PERSON_PITCH, FIRST_PERSON_PITCH)
+        } else {
+            (self.settings.pitch_min, self.settings.pitch_max)
+        }
+    }
+
+    /// How far it stands from the point it looks at once it has eased there: nowhere at the
+    /// character's eyes.
+    #[must_use]
+    pub fn set_distance(&self) -> f32 {
+        if self.first_person {
+            0.0
+        } else {
+            self.distance
+        }
+    }
+
+    /// How far it is shown on its way to the character's eyes, from 0 behind them to 1 at their
+    /// eyes, as its distance eases in and out.
+    #[must_use]
+    pub fn first_person_share(&self) -> f32 {
+        let d = self.shown.map_or(self.set_distance(), |s| s.distance);
+        let share = (1.0 - d / MIN_DISTANCE).clamp(0.0, 1.0);
+        // Smoothed at both ends, so the look point sets off and arrives gently.
+        share * share * (3.0 - 2.0 * share)
     }
 
     /// A zoom begun, closer for `closer`: one notch at once, as a turn of the wheel gives, and
@@ -513,7 +596,7 @@ impl OrbitCamera {
         let target = Shown {
             yaw: self.view_yaw(),
             pitch: self.pitch,
-            distance: self.distance,
+            distance: self.set_distance(),
             pivot,
         };
         let Some(s) = &mut self.shown else {
@@ -588,6 +671,10 @@ impl OrbitCamera {
         let mut lean = Frame::new(Vec3::ZERO, Quat::IDENTITY);
         set_vector_heading(&mut lean, ahead);
         let before = eye.origin.sub(pivot);
+        // At the character's eyes it stands on the point it looks at, with nothing to turn.
+        if before.mag2() < 1e-6 {
+            return eye;
+        }
         let away = globaltolocalvec(facing, before);
         let away = steepest(
             localtoglobalvec(facing, localtoglobalvec(l2g(lean.rotation), away)),
@@ -633,7 +720,11 @@ impl OrbitCamera {
     pub fn apply_settings(&mut self, settings: OrbitSettings) {
         let s = settings.held_to_ranges();
         self.settings = s;
-        self.pitch = self.pitch.clamp(s.pitch_min, s.pitch_max);
+        if !s.first_person {
+            self.set_first_person(false);
+        }
+        let (lo, hi) = self.pitch_range();
+        self.pitch = self.pitch.clamp(lo, hi);
     }
 
     /// Where it would stand looking at `pivot`, and which way it looks: the frame the renderer
@@ -642,10 +733,11 @@ impl OrbitCamera {
     pub fn eye(&self, pivot: Vec3) -> Frame {
         let yaw = self.view_yaw();
         let look = FreeCamera::new(Vec3::ZERO, yaw, self.pitch).forward();
+        let d = self.set_distance();
         let origin = Vec3::new(
-            pivot.x - look.x * self.distance,
-            pivot.y - look.y * self.distance,
-            pivot.z - look.z * self.distance,
+            pivot.x - look.x * d,
+            pivot.y - look.y * d,
+            pivot.z - look.z * d,
         );
         FreeCamera::new(origin, yaw, self.pitch).frame()
     }
@@ -753,7 +845,7 @@ pub struct MovementKeys {
     /// The sidestep (or, under character-based movement, the turn) each side's key asked for,
     /// left then right, while it is held.
     stepping: [Option<pyreal_client_contract::actions::ActionId>; 2],
-    /// Walking rather than running: the run/walk key flips it.
+    /// Walking rather than running: the run/walk key held, or a pad's walk toggled on.
     pub walking: bool,
     /// The mouse buttons: left, right.
     pub buttons: (bool, bool),
@@ -782,6 +874,8 @@ pub struct MovementKeys {
     /// The game is moving or turning the player itself, toward something they use, fight or cast
     /// at ([`Self::set_moved_by_game`]).
     moved_by_game: bool,
+    /// The camera is at the character's eyes ([`Self::set_first_person`]).
+    first_person: bool,
 }
 
 /// The game's own movement asked for, held while its keys are.
@@ -795,8 +889,8 @@ struct SentMovement {
 impl MovementKeys {
     /// Turn one action into what the game is asked for under `settings`.
     ///
-    /// Everywhere, the run/walk key flips between running and walking at each press instead of
-    /// walking while it is held, and while the player's facing is held ([`Self::locked`]: a spell
+    /// Everywhere, the run/walk key walks while it is held, as the game's own does, and while the
+    /// player's facing is held ([`Self::locked`]: a spell
     /// being cast) the movement keys are the game's own with the turning keys stepping sideways:
     /// Forward walks ahead, Back backs up and the sides step, together as they are held, the
     /// player keeping the way they face. Under character-based movement the movement keys are the
@@ -819,11 +913,11 @@ impl MovementKeys {
     ) -> Vec<pyreal_client_contract::actions::Action> {
         use pyreal_client_contract::actions::{movement as a, ActionPhase};
         if e.id == a::TOGGLE_RUN_WALK {
-            if e.phase != ActionPhase::Begin {
+            if e.phase == ActionPhase::Repeat {
                 return Vec::new();
             }
             let was = self.is_walking();
-            self.walking = !self.walking;
+            self.walking = e.is_start();
             return self.walk_change(was).into_iter().collect();
         }
         let movement = matches!(
@@ -850,7 +944,7 @@ impl MovementKeys {
         let mut out = if settings.movement == MovementMode::Character {
             self.held.note(e.id, e.is_start());
             self.character_turn(e)
-        } else if self.locked {
+        } else if self.game_keys() {
             if e.phase != ActionPhase::Repeat {
                 self.held.note(e.id, e.is_start());
             }
@@ -941,14 +1035,73 @@ impl MovementKeys {
     /// Hold the facing, or let it go, as the cast and the keys have it, and turn what the keys
     /// ask of the game over to the new way of reading them.
     fn relock(&mut self, settings: OrbitSettings) -> Vec<pyreal_client_contract::actions::Action> {
-        use pyreal_client_contract::actions::{movement as a, Action};
+        let was = self.game_keys();
         let lock = self.casting || (self.locked && self.keys_held());
-        if lock == self.locked {
-            return Vec::new();
-        }
+        let changed = lock != self.locked;
         self.locked = lock;
         if settings.movement == MovementMode::Character {
-            return self.steering_changed(settings);
+            return if changed {
+                self.steering_changed(settings)
+            } else {
+                Vec::new()
+            };
+        }
+        self.rekey(was, settings)
+    }
+
+    /// Whether the movement keys are read as the game's own under camera-based movement, the
+    /// turning keys stepping sideways: while the facing is held, and at the character's eyes.
+    fn game_keys(&self) -> bool {
+        self.locked || self.first_person
+    }
+
+    /// The camera went to the character's eyes or came back out (`on`), under `settings`: under
+    /// camera-based movement the keys held are read the other way from now. What the game is
+    /// asked for.
+    #[must_use]
+    pub fn set_first_person(
+        &mut self,
+        on: bool,
+        settings: OrbitSettings,
+    ) -> Vec<pyreal_client_contract::actions::Action> {
+        if on == self.first_person {
+            return Vec::new();
+        }
+        let was = self.game_keys();
+        self.first_person = on;
+        if settings.movement == MovementMode::Character {
+            return Vec::new();
+        }
+        self.rekey(was, settings)
+    }
+
+    /// The heading the player is turned to face this frame at the character's eyes, with the
+    /// camera looking along `camera_heading`: always the camera's, so the character turns with
+    /// the view, unless the facing is held for a spell, the game is turning them itself, or their
+    /// own turn is carrying the camera round (`carried`, or a turning key under `settings`).
+    #[must_use]
+    pub fn first_person_facing(
+        &self,
+        settings: OrbitSettings,
+        camera_heading: f32,
+        carried: bool,
+    ) -> Option<f32> {
+        let held =
+            self.locked || self.moved_by_game || carried || self.camera_turns_with_player(settings);
+        (!held).then_some(camera_heading)
+    }
+
+    /// Turn what the keys ask of the game over to the way they are read now, from the game's own
+    /// (`was`) or the camera's.
+    fn rekey(
+        &mut self,
+        was: bool,
+        settings: OrbitSettings,
+    ) -> Vec<pyreal_client_contract::actions::Action> {
+        use pyreal_client_contract::actions::{movement as a, Action};
+        let lock = self.game_keys();
+        if lock == was {
+            return Vec::new();
         }
         let mut out = Vec::new();
         if lock {
@@ -969,12 +1122,15 @@ impl MovementKeys {
             }
             out.extend(self.send_held());
         } else {
-            // Nothing is held now but, perhaps, both mouse buttons: what was asked for ends, and
-            // camera-based movement takes the mouse's run over.
-            let mouse = self.held.mouse;
-            self.held.mouse = false;
+            // What was asked for ends, and camera-based movement takes over the keys still held
+            // (none after a cast, but perhaps both mouse buttons) and the mouse's run.
+            let held = std::mem::take(&mut self.held);
+            let turns = std::mem::take(&mut self.turns);
+            let strafes = std::mem::take(&mut self.strafes);
             out.extend(self.send_held());
-            self.held.mouse = mouse;
+            self.held = held;
+            self.turns = turns;
+            self.strafes = strafes;
             out.extend(self.run_for_held(!settings.sidestep));
         }
         out
@@ -1259,7 +1415,7 @@ impl MovementKeys {
             return Vec::new();
         }
         self.held.mouse = on;
-        if settings.movement == MovementMode::Camera && self.locked {
+        if settings.movement == MovementMode::Camera && self.game_keys() {
             return self.send_held();
         }
         if settings.movement == MovementMode::Character {
@@ -1280,6 +1436,14 @@ impl MovementKeys {
     #[must_use]
     pub fn is_walking(&self) -> bool {
         self.walking
+    }
+
+    /// Switch between walking and running, as a pad's walk button does: what the game is asked for.
+    #[must_use]
+    pub fn toggle_walk(&mut self) -> Option<pyreal_client_contract::actions::Action> {
+        let was = self.is_walking();
+        self.walking = !was;
+        self.walk_change(was)
     }
 
     /// What the game is asked for when walking changed from `was`.
@@ -1313,8 +1477,8 @@ impl MovementKeys {
         let mut out = Vec::new();
         // While the facing is held (a spell being cast) the stick stands in for the movement keys
         // under either movement, and goes the way they go then: ahead walks on, back backs up and
-        // sideways steps, the facing kept.
-        let locked = self.locked;
+        // sideways steps, the facing kept; and so at the character's eyes.
+        let locked = self.game_keys();
         let want = match (settings.movement, stick) {
             (m, Some((x, y))) if m == MovementMode::Character || locked => [
                 y >= STICK_ENGAGE,
@@ -3127,7 +3291,7 @@ mod tests {
     }
 
     #[test]
-    fn the_run_walk_key_flips_at_each_press_and_its_release_and_repeats_do_nothing() {
+    fn the_run_walk_key_walks_while_held_and_its_repeats_do_nothing() {
         let mut k = MovementKeys::default();
         let s = camera(false);
         assert_eq!(
@@ -3137,13 +3301,35 @@ mod tests {
         assert!(k
             .convert(Action::repeat(a::TOGGLE_RUN_WALK, 1), s)
             .is_empty());
-        assert!(k.convert(Action::end(a::TOGGLE_RUN_WALK), s).is_empty());
         assert!(k.walking);
         assert_eq!(
-            ids(&k.convert(Action::begin(a::TOGGLE_RUN_WALK), s)),
+            ids(&k.convert(Action::end(a::TOGGLE_RUN_WALK), s)),
             [(a::TOGGLE_RUN_WALK, false)]
         );
         assert!(!k.walking);
+        // A release with nothing held asks for nothing.
+        assert!(k.convert(Action::end(a::TOGGLE_RUN_WALK), s).is_empty());
+    }
+
+    #[test]
+    fn a_pad_s_walk_toggle_switches_at_each_press_and_the_key_s_release_ends_it() {
+        let mut k = MovementKeys::default();
+        let s = camera(false);
+        assert_eq!(
+            ids(&k.toggle_walk().into_iter().collect::<Vec<_>>()),
+            [(a::TOGGLE_RUN_WALK, true)]
+        );
+        assert!(k.is_walking());
+        assert_eq!(
+            ids(&k.toggle_walk().into_iter().collect::<Vec<_>>()),
+            [(a::TOGGLE_RUN_WALK, false)]
+        );
+        let _ = k.toggle_walk();
+        assert_eq!(
+            ids(&k.convert(Action::end(a::TOGGLE_RUN_WALK), s)),
+            [(a::TOGGLE_RUN_WALK, false)]
+        );
+        assert!(!k.is_walking());
     }
 
     #[test]
@@ -4152,5 +4338,278 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn zooming_in_from_the_closest_distance_goes_to_the_eyes_and_out_comes_back_to_it() {
+        let mut c = OrbitCamera::default();
+        c.zoom(100.0);
+        assert!(
+            near(c.distance, MIN_DISTANCE) && !c.first_person,
+            "first the closest distance"
+        );
+        c.pitch = -0.4;
+        c.zoom(1.0);
+        assert!(c.first_person, "one more notch goes to the eyes");
+        assert!(near(c.set_distance(), 0.0));
+        assert!(
+            near(c.pitch, 0.0),
+            "looking level, as the original game's view did"
+        );
+        c.zoom(1.0);
+        assert!(c.first_person, "closer than the eyes is nowhere");
+        c.zoom(-1.0);
+        assert!(!c.first_person, "a notch out leaves the eyes");
+        assert!(near(c.distance, MIN_DISTANCE), "at the closest distance");
+        assert!(near(c.pitch, -0.4), "with the tilt it had");
+        c.zoom(-1.0);
+        assert!(
+            near(c.distance, MIN_DISTANCE + ZOOM_STEP),
+            "and on out from there"
+        );
+    }
+
+    #[test]
+    fn reset_view_leaves_the_eyes_for_the_starting_distance_and_tilt_and_comes_round_behind() {
+        let mut c = OrbitCamera::default();
+        c.place_behind(0.0);
+        c.zoom(100.0);
+        c.zoom(1.0);
+        c.rotate(400.0, 0.0);
+        assert!(c.first_person);
+        c.reset_view();
+        assert!(!c.first_person);
+        assert!(near(c.distance, DEFAULT_DISTANCE) && near(c.pitch, DEFAULT_PITCH));
+        for _ in 0..300 {
+            c.settle_behind(0.0, 1.0 / 60.0);
+        }
+        assert!(
+            wrap(c.yaw - yaw_of_heading(0.0)).abs() < 1e-3,
+            "behind: {}",
+            c.yaw
+        );
+    }
+
+    #[test]
+    fn with_first_person_turned_off_zooming_in_stops_at_the_closest_distance() {
+        let mut c = OrbitCamera::default();
+        c.apply_settings(OrbitSettings {
+            first_person: false,
+            ..OrbitSettings::default()
+        });
+        c.zoom(100.0);
+        c.zoom(1.0);
+        c.start_zoom(true);
+        c.step_zoom(1.0);
+        assert!(!c.first_person && near(c.distance, MIN_DISTANCE));
+        // Turned off while at the eyes, it comes back out.
+        let mut c = OrbitCamera::default();
+        c.set_first_person(true);
+        assert!(c.first_person);
+        c.apply_settings(OrbitSettings {
+            first_person: false,
+            ..OrbitSettings::default()
+        });
+        assert!(!c.first_person && near(c.distance, MIN_DISTANCE));
+    }
+
+    #[test]
+    fn the_way_to_the_eyes_and_back_is_eased_and_the_same_at_any_frame_rate() {
+        let shares = |fps: u32| {
+            let mut c = OrbitCamera::default();
+            c.zoom(100.0);
+            let dt = 1.0 / f32::from(u16::try_from(fps).expect("small"));
+            c.ease(Vec3::ZERO, dt);
+            c.zoom(1.0);
+            let mut out = Vec::new();
+            for _ in 0..fps / 2 {
+                c.ease(Vec3::ZERO, dt);
+                out.push(c.first_person_share());
+            }
+            out
+        };
+        let slow = shares(30);
+        let fast = shares(120);
+        assert!(
+            slow.windows(2).all(|w| w[1] >= w[0]),
+            "it only goes in: {slow:?}"
+        );
+        assert!(slow[0] < 0.5, "not at once: {slow:?}");
+        assert!(
+            slow[slow.len() - 1] > 0.97,
+            "there within half a second: {slow:?}"
+        );
+        assert!(
+            (slow[slow.len() - 1] - fast[fast.len() - 1]).abs() < 0.02,
+            "the same at any frame rate"
+        );
+        // At the eyes the tilt reaches nearly straight up and down; behind they keep the settings'.
+        let mut c = OrbitCamera::default();
+        c.set_first_person(true);
+        c.rotate(0.0, -1000.0);
+        assert!(near(c.pitch, FIRST_PERSON_PITCH));
+        c.set_first_person(false);
+        assert!(c.pitch <= PITCH_MAX);
+        c.rotate(0.0, -1000.0);
+        assert!(near(c.pitch, PITCH_MAX));
+    }
+
+    #[test]
+    fn standing_at_the_point_it_looks_at_it_does_not_lean() {
+        let mut c = OrbitCamera::default();
+        c.set_first_person(true);
+        c.ease_slope(Vec3::new(0.0, 0.8, 0.6), 0.1);
+        let eye = c.eye(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(c.leaned_eye(eye, Vec3::new(1.0, 2.0, 3.0), 0.0), eye);
+    }
+
+    #[test]
+    fn at_the_eyes_the_keys_back_up_and_step_and_the_character_turns_with_the_view() {
+        let s = camera(false);
+        let mut k = MovementKeys::default();
+        assert!(k.set_first_person(true, s).is_empty(), "nothing held");
+        assert_eq!(
+            ids(&k.convert(Action::begin(a::MOVE_FORWARD), s)),
+            [(a::MOVE_FORWARD, true)]
+        );
+        assert_eq!(
+            ids(&k.convert(Action::begin(a::MOVE_BACKWARD), s)),
+            [(a::MOVE_BACKWARD, true)],
+            "Back backs up rather than running toward the camera"
+        );
+        assert_eq!(
+            ids(&k.convert(Action::begin(a::TURN_LEFT), s)),
+            [(a::STRAFE_LEFT, true)]
+        );
+        assert_eq!(
+            k.first_person_facing(s, 123.0, false),
+            Some(123.0),
+            "facing the view"
+        );
+        assert_eq!(
+            k.first_person_facing(s, 123.0, true),
+            None,
+            "not against a carried turn"
+        );
+        let mut cast = k;
+        assert!(cast.set_casting(true, s).is_empty());
+        assert_eq!(
+            cast.first_person_facing(s, 123.0, false),
+            None,
+            "the facing held for a spell"
+        );
+        // Back out with Forward still held: what the eyes asked for ends and the run takes over.
+        let _ = k.convert(Action::end(a::MOVE_BACKWARD), s);
+        let _ = k.convert(Action::end(a::TURN_LEFT), s);
+        let out = ids(&k.set_first_person(false, s));
+        assert!(out.contains(&(a::MOVE_FORWARD, false)), "{out:?}");
+        assert_eq!(out.last(), Some(&(a::MOVE_FORWARD, true)), "{out:?}");
+        assert_eq!(
+            ids(&k.convert(Action::end(a::MOVE_FORWARD), s)),
+            [(a::MOVE_FORWARD, false)]
+        );
+        // Under character-based movement the keys are the game's own either way, turning keys too.
+        let ch = OrbitSettings {
+            movement: MovementMode::Character,
+            ..OrbitSettings::default()
+        };
+        let mut k = MovementKeys::default();
+        assert!(k.set_first_person(true, ch).is_empty());
+        assert_eq!(
+            ids(&k.convert(Action::begin(a::TURN_LEFT), ch)),
+            [(a::TURN_LEFT, true)]
+        );
+        assert_eq!(
+            k.first_person_facing(ch, 10.0, false),
+            None,
+            "the turning key turns them"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+    fn on_a_body_zoomed_past_the_closest_the_eye_is_the_games_in_head_spot_and_the_body_fades_out()
+    {
+        use pyreal_physics::math::V3 as _;
+        let store = std::sync::Arc::new(pyreal_dat::testing::open_store().expect("retail dats"));
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let mut c = crate::character::Character::new(
+            &store,
+            &region,
+            pyreal_world_data::landblock::DEFAULT_LANDBLOCK,
+            (96.0, 96.0),
+        )
+        .expect("a body");
+        let block = c.position().cell.landblock();
+        let block = (i32::from(block.x()), i32::from(block.y()));
+        let t = std::cell::Cell::new(10.0);
+        // The frame loop's order: the body, the camera, then the parts posed.
+        let tick = |c: &mut crate::character::Character, n: u32| {
+            for _ in 0..n {
+                t.set(t.get() + 1.0 / 30.0);
+                c.update(pyreal_primitives::LocalTime(t.get()));
+                c.update_camera(
+                    crate::camera::CameraInput::default(),
+                    pyreal_primitives::LocalTime(t.get()),
+                    1.0 / 30.0,
+                );
+                let space = c.set_viewer_block(block);
+                c.place_parts(space);
+            }
+        };
+        c.camera.orbit_active = true;
+        tick(&mut c, 3);
+        let (eye, pivot) = eye_and_pivot(&c);
+        let behind = eye.sub(pivot);
+        for _ in 0..10 {
+            c.camera.orbit.zoom(1.0);
+        }
+        tick(&mut c, 30);
+        let feet = c.position().frame.origin;
+        let (eye, _) = eye_and_pivot(&c);
+        let rise = eye.z - feet.z;
+        assert!(
+            (rise - pyreal_world_data::eye::EYE_HEIGHT).abs() < 0.02,
+            "at the game's eye height: {rise} m up"
+        );
+        let across = Vec3::new(eye.x - feet.x, eye.y - feet.y, 0.0).mag2().sqrt();
+        assert!(
+            (across - pyreal_world_data::eye::EYE_AHEAD).abs() < 0.03,
+            "just ahead of the feet: {across} m"
+        );
+        assert!(near(c.camera.body_fade(), 1.0) && c.camera.from_the_eyes());
+        assert!(
+            near(c.camera.player_translucency, 0.0),
+            "the body keeps its shadow"
+        );
+        // The game's first-person key brings it back out, to the closest distance.
+        c.camera.on_action(
+            crate::actions::camera::CameraCommand::SetInHead,
+            c.object_id(),
+            t.get(),
+        );
+        tick(&mut c, 30);
+        let (eye, pivot) = eye_and_pivot(&c);
+        let away = eye.sub(pivot).mag2().sqrt();
+        assert!(
+            (away - MIN_DISTANCE).abs() < 0.05,
+            "back at the closest: {away} m"
+        );
+        assert!(near(c.camera.body_fade(), 0.0) && !c.camera.from_the_eyes());
+        assert!(behind.mag2() > away * away, "it had come in from behind");
+        // Reset View leaves the eyes for the starting distance.
+        c.camera.orbit.zoom(1.0);
+        tick(&mut c, 30);
+        assert!(c.camera.from_the_eyes());
+        c.camera.on_action(
+            crate::actions::camera::CameraCommand::SetDefaultOffsets,
+            c.object_id(),
+            t.get(),
+        );
+        tick(&mut c, 60);
+        assert!(!c.camera.orbit.first_person && near(c.camera.body_fade(), 0.0));
+        let (eye, pivot) = eye_and_pivot(&c);
+        let away = eye.sub(pivot).mag2().sqrt();
+        assert!(away > MIN_DISTANCE + 1.0, "back out behind: {away} m");
     }
 }

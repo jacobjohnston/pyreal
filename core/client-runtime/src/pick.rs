@@ -575,7 +575,15 @@ impl WorldPicker {
             f32,
             Option<Vec<Frame>>,
         )> = Vec::new();
+        // A body hidden whole (the view from its eyes) hides what it holds as well.
+        let hidden_body = scene
+            .local_body()
+            .filter(|b| !b.parts.is_empty() && b.parts.iter().all(|p| p.no_draw))
+            .map(|b| b.id);
         for (id, p) in objects.presences() {
+            if hidden_body.is_some() && p.parent.map(|(h, _)| h) == hidden_body {
+                continue;
+            }
             // Drawing accepts a physics object with a nonzero id or an object in creature mode. Every object
             // in this table has a server id, so what excludes a candidate here is the same thing
             // that keeps it out of the draw: an object in a container, which has neither a

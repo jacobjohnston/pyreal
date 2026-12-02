@@ -93,6 +93,9 @@ struct Drawn {
     rest: Option<(DataId, Option<Affine3A>)>,
     /// Where it was last drawn: its frame, the offset into engine space and its cell slot.
     last: (Frame, Vec3, u32),
+    /// How far it is faded out of the view, its shadow kept: the player's body and what they hold
+    /// while the camera is at their eyes.
+    fade: f32,
 }
 
 impl Drawn {
@@ -112,6 +115,7 @@ impl Drawn {
             creature: false,
             rest: None,
             last: (Frame::default(), Vec3::ZERO, OUTSIDE),
+            fade: 0.0,
         }
     }
 
@@ -216,8 +220,6 @@ pub struct Bridge {
     held_launchers: std::collections::HashSet<ObjectId>,
     /// When the last sync ran, for how far bodies' clips step.
     last_sync: Option<std::time::Instant>,
-    /// Objects ease into view and missiles fade as they go ([`pyreal_engine::appear`]).
-    pub appear: bool,
     /// When the land last loaded at once, for what comes with it.
     arrivals: pyreal_engine::appear::Arrivals,
     ghosts: Vec<Ghost>,
@@ -275,7 +277,6 @@ impl Bridge {
             smoothing: 0,
             held_launchers: std::collections::HashSet::new(),
             last_sync: None,
-            appear: true,
             arrivals: pyreal_engine::appear::Arrivals::default(),
             ghosts: Vec::new(),
         }
@@ -291,7 +292,6 @@ impl Bridge {
             staged: self.staged,
             dress_budget: self.dress_budget,
             smoothing: self.smoothing,
-            appear: self.appear,
             ..Self::new_with(
                 Arc::clone(&self.store),
                 Arc::clone(&self.region),
@@ -552,7 +552,9 @@ impl Bridge {
         });
         self.last_sync = Some(now);
         self.arrivals.tick(f64::from(dt));
-        engine.particles.fade_out = self.appear;
+        // The player's body and what they hold fade out of the view as the camera goes to their eyes.
+        let eyes_fade = ws.character.as_ref().map_or(0.0, |c| c.camera.body_fade());
+        let player = ws.player_object_id();
         // Who holds a launcher now.
         for o in ws.objects.values().filter(|o| o.launcher) {
             if let Some((holder, _)) = o.sim.parent {
@@ -631,11 +633,16 @@ impl Bridge {
                 }
             };
             let mut drawn = self.objects.remove(&id).expect("inserted above");
+            drawn.fade = if o.sim.parent.is_some_and(|(h, _)| Some(h) == player) {
+                eyes_fade
+            } else {
+                0.0
+            };
             // A spell piece hidden by an impact with no effect of its own: its model dissolves
             // out where it was, as a ghost of its own.
             if drawn.flying && o.sim.state.is_nodraw() {
                 drawn.quiet = !pyreal_engine::appear::has_impact(&driver);
-                if drawn.quiet && self.appear {
+                if drawn.quiet {
                     // Its number goes with the shell, let go, so nothing picks it.
                     let mut shell = Drawn::new(drawn.number);
                     self.numbers.remove(&drawn.number);
@@ -740,6 +747,8 @@ impl Bridge {
             let own_lights = whole.is_some()
                 && setup.is_some_and(|s| loader.pack().is_some_and(|p| p.lights(s)));
             engine.particles.own_lights = own_lights;
+            // What the player holds shows no effects of its own from their eyes; its light stays.
+            engine.particles.unseen = drawn.fade >= 0.5;
             self.gather(
                 engine,
                 loader,
@@ -754,6 +763,7 @@ impl Bridge {
             engine.particles.show = Show::Whole;
             engine.particles.colour = None;
             engine.particles.own_lights = false;
+            engine.particles.unseen = false;
             if at.distance(eye) < 40.0 {
                 engine.bodies.push(at);
             }
@@ -813,7 +823,7 @@ impl Bridge {
                 self.numbers.remove(&d.number);
                 self.held_launchers.remove(&id);
                 // A missile goes as a ghost, its effects finishing; so does a quiet impact's.
-                match d.missile.take().filter(|_| self.appear) {
+                match d.missile.take() {
                     Some(driver) => {
                         pyreal_engine::appear::let_go(&mut driver.borrow_mut());
                         d.show = Show::Going { age: 0.0 };
@@ -858,6 +868,7 @@ impl Bridge {
                 }
                 let driver = c.driver();
                 let mut drawn = self.player.take().expect("made above");
+                drawn.fade = eyes_fade;
                 let kept = loader.keeps(0, self.held_launchers.contains(&id));
                 let setup = (!kept).then(|| c.setup_id());
                 let skip =
@@ -914,7 +925,7 @@ impl Bridge {
         o: &pyreal_client_runtime::world_state::WorldObject,
         driver: &pyreal_animation::MotionDriver,
     ) -> Show {
-        if !self.appear || self.arrivals.quiet() || o.is_player {
+        if self.arrivals.quiet() || o.is_player {
             return Show::Whole;
         }
         let Some((holder, _)) = o.sim.parent else {
@@ -1093,6 +1104,7 @@ impl Bridge {
         cell: u32,
         dt: f32,
     ) {
+        let cell = pyreal_engine::scene::fade_more(cell, drawn.fade);
         let Some(body) = drawn.skinned.as_mut() else {
             return;
         };
@@ -1205,6 +1217,7 @@ impl Bridge {
                 Some((_, own)) => pyreal_engine::body::part_cell_made(p, cell, own),
                 None => pyreal_engine::body::part_cell(p, cell),
             };
+            let word = pyreal_engine::scene::fade_more(word, drawn.fade);
             if want != drawn.parts[k] {
                 if let Some(i) = drawn.instances[k].take() {
                     engine.scene.remove_instance(i);

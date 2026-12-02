@@ -24,6 +24,9 @@ pub mod effect_numbering;
 /// The interior cells of a landblock, converted for physics, and the static objects baked into them.
 pub mod env_cells;
 
+/// Where the eyes are for the camera at the character's eyes.
+pub mod eye;
+
 /// A `pyreal_physics::LandSource` over the retail cell dat.
 pub mod land_source;
 

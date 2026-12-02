@@ -225,6 +225,9 @@ pub struct CombatState {
     /// the shard does not repeat it, and the client sends each next attack itself. This client's
     /// own, set again by the interface every frame.
     pub always_repeat: bool,
+    /// Keep a dual wield repeat in the main hand: the shard alternates hands only on its own
+    /// repeats. This client's own, set again by the interface every frame.
+    pub main_hand_only: bool,
     /// The shard refused the attack that is out, with an error of its own, while the client
     /// repeats attacks itself: its answer to that attack then ends the repeat.
     pub attack_refused: bool,
@@ -279,6 +282,7 @@ impl CombatState {
             advanced_combat_mode: false,
             advanced_combat_refused: false,
             always_repeat: false,
+            main_hand_only: false,
             attack_refused: false,
             last_attacked_time: 0.0,
             current_style: 0x8000_003D, // NonCombat
@@ -937,7 +941,48 @@ impl World {
     /// the shard, which repeats them only for a player whose option is on, will not.
     #[must_use]
     pub fn repeats_attacks_itself(&self) -> bool {
-        self.combat.always_repeat && !self.player_system.options.auto_repeat_attack()
+        self.combat.always_repeat
+            && (!self.player_system.options.auto_repeat_attack()
+                || self.player_system.repeat_held_off)
+    }
+
+    /// Keep dual wield repeats in the main hand (`on`), or let the shard alternate hands again.
+    pub fn dual_wield_main_hand(&mut self, on: bool) {
+        self.combat.main_hand_only = on;
+    }
+
+    /// Tell the shard Repeat Attacks is off while dual wield repeats stay in the main hand, so
+    /// each swing is a fresh attack; and the player's own setting again once they do not.
+    pub fn hold_dual_wield_repeat(&mut self, req: &mut dyn RequestSink) {
+        let hold = self.combat.main_hand_only
+            && self.combat.always_repeat
+            && self.combat.current_style == DUAL_WIELD_COMBAT_STYLE
+            && self.player_system.login_complete_sent;
+        self.set_repeat_held_off(req, hold);
+    }
+
+    /// Give the shard back the player's Repeat Attacks setting, as at logoff.
+    pub fn release_dual_wield_repeat(&mut self, req: &mut dyn RequestSink) {
+        self.set_repeat_held_off(req, false);
+    }
+
+    fn set_repeat_held_off(&mut self, req: &mut dyn RequestSink, hold: bool) {
+        let ps = &mut self.player_system;
+        // Only an option that is on needs holding off, or giving back.
+        let hold = hold && ps.options.auto_repeat_attack();
+        if hold == ps.repeat_held_off {
+            return;
+        }
+        ps.repeat_held_off = hold;
+        if !hold && !ps.options.auto_repeat_attack() {
+            return;
+        }
+        req.send(Request::PlayerOptionChanged(
+            pyreal_protocol::login::CharacterPlayerOptionChangedEvent {
+                option: u32::try_from(crate::player::option::AUTO_REPEAT_ATTACK).unwrap_or(0),
+                value: u32::from(!hold),
+            },
+        ));
     }
 
     /// The shard refused something with an error of its own. While the client repeats attacks

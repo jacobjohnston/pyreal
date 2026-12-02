@@ -1832,3 +1832,77 @@ fn a_reply_that_the_selected_thing_has_no_mana_asks_the_server_to_stop() {
     assert!(!w.receive_item_mana(&mut req, ObjectId(7), 0.0, false));
     assert!(req.0.is_empty());
 }
+
+/// Main hand only holds the shard's Repeat Attacks off in the dual wield stance alone, saves the
+/// bit off while held, and gives the player's setting back on leaving the stance.
+#[test]
+fn dual_wield_main_hand_holds_repeat_attacks_off_only_while_dual_wielding() {
+    use crate::player::options::option::AUTO_REPEAT_ATTACK;
+    let mut w = world();
+    let m = pyreal_protocol::login::PlayerModule {
+        options: crate::player::options::DEFAULT_OPTIONS,
+        options2: crate::player::options::DEFAULT_OPTIONS2,
+        ..pyreal_protocol::login::PlayerModule::default()
+    };
+    let _ = w.player_system.apply_player_module(&m);
+    let _ = w.player_system.options.set(AUTO_REPEAT_ATTACK, true);
+    w.player_system.login_complete_sent = true;
+    w.always_repeat_attacks(true);
+    w.dual_wield_main_hand(true);
+    let sent = |req: &RecordingRequests| -> Vec<u32> {
+        req.0
+            .iter()
+            .filter_map(|r| match r {
+                Request::PlayerOptionChanged(e) if e.option == 0 => Some(e.value),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // One weapon: the shard keeps repeating.
+    w.combat.current_style = 0x8000_003E;
+    let mut req = RecordingRequests::default();
+    w.hold_dual_wield_repeat(&mut req);
+    assert!(sent(&req).is_empty());
+    assert!(!w.repeats_attacks_itself());
+
+    // Dual wielding: the shard is told off once, and the client repeats.
+    w.combat.current_style = DUAL_WIELD_COMBAT_STYLE;
+    let mut req = RecordingRequests::default();
+    w.hold_dual_wield_repeat(&mut req);
+    w.hold_dual_wield_repeat(&mut req);
+    assert_eq!(sent(&req), vec![0]);
+    assert!(w.repeats_attacks_itself());
+    assert!(
+        w.player_system.options.auto_repeat_attack(),
+        "the player's choice stays"
+    );
+    let packed = w.player_system.client_packed_module().unwrap();
+    assert_eq!(packed.options & 0x2, 0, "a save sends the bit held off");
+
+    // Leaving the stance gives the setting back.
+    w.combat.current_style = 0x8000_003D;
+    let mut req = RecordingRequests::default();
+    w.hold_dual_wield_repeat(&mut req);
+    assert_eq!(sent(&req), vec![1]);
+    assert!(!w.repeats_attacks_itself());
+    let packed = w.player_system.client_packed_module().unwrap();
+    assert_eq!(packed.options & 0x2, 0x2);
+}
+
+/// With Repeat Attacks off there is nothing to hold, and logoff gives back only what was held.
+#[test]
+fn dual_wield_main_hand_sends_nothing_when_repeat_attacks_is_off() {
+    use crate::player::options::option::AUTO_REPEAT_ATTACK;
+    let mut w = world();
+    let _ = w.player_system.options.set(AUTO_REPEAT_ATTACK, false);
+    w.player_system.login_complete_sent = true;
+    w.always_repeat_attacks(true);
+    w.dual_wield_main_hand(true);
+    w.combat.current_style = DUAL_WIELD_COMBAT_STYLE;
+    let mut req = RecordingRequests::default();
+    w.hold_dual_wield_repeat(&mut req);
+    w.release_dual_wield_repeat(&mut req);
+    assert!(req.0.is_empty());
+    assert!(w.repeats_attacks_itself());
+}

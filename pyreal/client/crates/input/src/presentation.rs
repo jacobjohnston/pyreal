@@ -52,6 +52,8 @@ pub mod why {
 /// without (holding a sidestep, switching the chat line, making a shortcut, ending the session).
 /// The alternate camera's own map and the character options are left out whole.
 pub const HIDDEN: &[&str] = &[
+    // Held back with Travel (`TRAVEL_ENABLED` in Horizon's `ui/travel.rs`).
+    "ToggleTravel",
     "MovementHoldSidestep",
     "CameraActivateAlternateMode",
     "ToggleFellowshipPanel",
@@ -71,8 +73,6 @@ pub const HIDDEN: &[&str] = &[
     "ToggleChatEntry",
     "CreateShortcut",
     "LOGOUT",
-    "CameraViewDefault",
-    "CameraViewFirstPerson",
     "CameraViewLookDown",
     "CameraViewMapMode",
     "ToggleAbusePanel",
@@ -174,13 +174,10 @@ impl Row {
         self.shown() && self.needs().met(features)
     }
 
-    /// The row's caption: a few actions are named by what they do here.
+    /// The row's caption on the key page.
     #[must_use]
     pub fn caption(&self) -> &'static str {
-        match self.action_name {
-            "MovementWalkMode" => "Toggle Walk/Run",
-            _ => self.label,
-        }
+        self.label
     }
 }
 
@@ -258,7 +255,7 @@ pub const ROWS: &[Row] = &[
     row(M::MOVEMENT, "MovementTurnLeft", G::Movement, "Turn Left"),
     row(M::MOVEMENT, "MovementRunLock", G::Movement, "Auto Run"),
     row(M::MOVEMENT, "MovementJump", G::Movement, "Jump"),
-    row(M::MOVEMENT, "MovementWalkMode", G::Movement, "Hold Run"),
+    row(M::MOVEMENT, "MovementWalkMode", G::Movement, "Hold to Walk"),
     row(M::MOVEMENT, "Ready", G::Movement, "Stand"),
     row(M::MOVEMENT, "Crouch", G::Movement, "Crouch"),
     row(M::MOVEMENT, "Sitting", G::Movement, "Sit Down"),
@@ -607,6 +604,11 @@ pub const ROWS: &[Row] = &[
     row(M::OWN, "ToggleBugReport", G::Other, "Report a Bug"),
     row(M::OWN, "ToggleDeathRecap", G::Panels, "Death Journal"),
     row(M::OWN, "ToggleSense", G::Panels, "Sense"),
+    row(M::OWN, "ToggleCommandButtons", G::Panels, "Command Buttons"),
+    row(M::OWN, "ToggleAutomation", G::Panels, "Automation"),
+    row(M::OWN, "StopAllAutomation", G::Other, "Stop All Automation"),
+    row(M::OWN, "AutomationPanic", G::Other, "Panic: Stop All and Go to Peace"),
+    row(M::OWN, "ToggleTravel", G::Panels, "Travel"),
     row(M::UI, "ToggleHelp", G::Other, "Help"),
     row(M::UI, "TogglePluginManager", G::Other, "Display Plugin Manager"),
     row(M::UI, "LOGOUT", G::Other, "End Character Session"),
@@ -740,7 +742,9 @@ mod tests {
                 .filter(|r| r.action_name == name)
                 .any(Row::shown)
         };
-        assert!(!shown("CameraViewFirstPerson"));
+        assert!(shown("CameraViewDefault"));
+        assert!(!shown("CameraViewLookDown"));
+        assert!(shown("CameraViewFirstPerson"));
         assert!(shown("CameraMoveToward"));
         for name in HIDDEN {
             assert!(
@@ -786,8 +790,7 @@ mod tests {
             .iter()
             .find(|r| r.action_name == "MovementWalkMode")
             .unwrap();
-        assert_eq!(walk.caption(), "Toggle Walk/Run");
-        assert_eq!(walk.label, "Hold Run");
+        assert_eq!(walk.caption(), "Hold to Walk");
     }
 
     #[test]
@@ -802,7 +805,7 @@ mod tests {
             );
             assert!(!r.label.is_empty(), "{}", r.action_name);
         }
-        assert_eq!(ROWS.len(), 368);
+        assert_eq!(ROWS.len(), 373);
     }
 
     #[test]

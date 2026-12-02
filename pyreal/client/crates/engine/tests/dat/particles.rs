@@ -1654,3 +1654,81 @@ fn a_fire_the_pack_lights_brings_no_lamp_of_its_own() {
     fire.unlit = true;
     assert_eq!(lamps(&fire), 0, "the pack's lights stand for it");
 }
+
+/// A thing gathered unseen (what the player holds, seen from their eyes) adds none of its
+/// pictures, flames or strikes, and keeps its lights.
+#[test]
+fn a_thing_gathered_unseen_keeps_only_its_lights() {
+    use pyreal_engine::spell_ring::{CARD, WAVES};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let sprite = || pyreal_engine::particles::Sprite {
+        mesh: pyreal_engine::scene::MeshId(0),
+        draws: Vec::new(),
+        mode: 0,
+        reach: 100.0,
+        tone: pyreal_engine::lamps::Tone::default(),
+        size: 1.0,
+        colour: glam::Vec3::new(1.0, 0.5, 0.1),
+        slender: false,
+        half: 1.0,
+        bound: 1.0,
+        fire: Some(glam::Vec3::new(1.0, 0.5, 0.1)),
+        glow: None,
+        soft: false,
+        beam: None,
+    };
+    let run = |unseen: bool| -> (usize, usize, usize) {
+        let mut d = MotionDriver::new(Arc::clone(&assets));
+        assert!(d.set_setup(assets.setup(DataId(0x0200_0881)).expect("the setup")));
+        d.env.in_cell = true;
+        let mut p = Particles {
+            smoke: true,
+            unseen,
+            ..Particles::default()
+        };
+        p.sprites.insert(WAVES[0].0, Some(sprite()));
+        p.sprites.insert(CARD, Some(sprite()));
+        let mut most = (0, 0, 0);
+        for k in 0..20 {
+            let t = f64::from(k) / 60.0;
+            #[allow(clippy::cast_possible_truncation)]
+            let frame = Frame::new(Vec3::new(30.0, 40.0 + 2.0 * t as f32, 12.0), Quat::IDENTITY);
+            d.env.position = Position::new(CellId(0x1134_0025), frame);
+            d.cur_time = ServerTime(1000.0 + t);
+            d.update_parts(&frame);
+            d.update_scripts();
+            d.update_particles(true);
+            p.clock = t;
+            p.external.clear();
+            p.pieces.clear();
+            p.glow_lamps.clear();
+            let none = (Vec::new(), Vec::new());
+            p.gather(
+                &d,
+                OUTSIDE,
+                glam::Vec3::ZERO,
+                glam::Vec3::new(30.0, 30.0, 14.0),
+                false,
+                false,
+                &none,
+            );
+            most.0 = most.0.max(p.external.len() + p.pieces.len());
+            most.1 = most.1.max(p.fires.len() + p.strikes.len() + p.embers.len());
+            most.2 = most.2.max(p.glow_lamps.len());
+        }
+        most
+    };
+    let seen = run(false);
+    assert!(
+        seen.0 > 0 && seen.2 > 0,
+        "seen, it shows and lights: {seen:?}"
+    );
+    let unseen = run(true);
+    assert_eq!(
+        (unseen.0, unseen.1),
+        (0, 0),
+        "unseen, nothing shows: {unseen:?}"
+    );
+    assert_eq!(unseen.2, seen.2, "and it lights as much");
+}

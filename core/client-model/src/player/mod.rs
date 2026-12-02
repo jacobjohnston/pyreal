@@ -132,6 +132,9 @@ pub struct PlayerSystem {
     pub teleport_in_progress: bool,
     /// Whether the login "everything has arrived" notification has been sent.
     pub login_complete_sent: bool,
+    /// The shard was told Repeat Attacks is off while the player's own option is on, to keep dual
+    /// wield repeats in the main hand; saves send the bit off too.
+    pub repeat_held_off: bool,
     /// Client-side only, not persisted. It exists so the client
     /// can grey out corpses already looted this session.
     pub opened_corpses: BTreeSet<ObjectId>,
@@ -154,6 +157,7 @@ impl PlayerSystem {
             dirty_since: None,
             teleport_in_progress: false,
             login_complete_sent: false,
+            repeat_held_off: false,
             opened_corpses: BTreeSet::new(),
             social: Social::default(),
         }
@@ -191,6 +195,7 @@ impl PlayerSystem {
         self.timestamp_format.clone_from(&m.timestamp_format);
         // Clear the dirty flag and the first-dirtied time.
         self.dirty_since = None;
+        self.repeat_held_off = false;
         [
             OptionSideEffect::SetDay(self.options.get(option::PERSISTENT_AT_DAY)),
             OptionSideEffect::FogEnabled(!self.options.get(option::DISABLE_DISTANCE_FOG)),
@@ -348,6 +353,14 @@ impl PlayerSystem {
     pub fn client_packed_module(&self) -> Option<PlayerModule> {
         use pyreal_protocol::login::player_module_flags as f;
         let mut m = self.module.clone()?;
+        if self.repeat_held_off {
+            let mut o = Options {
+                options: m.options,
+                options2: m.options2,
+            };
+            let _ = o.set(option::AUTO_REPEAT_ATTACK, false);
+            m.options = o.options;
+        }
         let mut flags = f::SPELL_LISTS_8 | f::SPELLBOOK_FILTERS | f::CHARACTER_OPTIONS_2;
         if m.shortcuts.is_some() {
             flags |= f::SHORTCUT;
@@ -506,6 +519,13 @@ impl PlayerSystem {
     pub fn shortcut_at(&self, index: usize) -> Option<ObjectId> {
         let sc = (*self.shortcuts.get(index)?)?;
         (sc.object_id.0 != 0).then_some(sc.object_id)
+    }
+
+    /// Whether shortcut slot `index` is one there is and is empty, as the searches for an empty
+    /// slot read it.
+    #[must_use]
+    pub fn shortcut_empty(&self, index: usize) -> bool {
+        self.shortcuts.get(index).is_some_and(Option::is_none)
     }
 
     /// The toolbar's add-shortcut out-of-range fallback — a plain scan

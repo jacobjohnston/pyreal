@@ -334,6 +334,7 @@ pub fn snapshot<S: Shell>(
     g.vitae = v.vitae();
     g.vitae_display = v.vitae_display();
     g.combat_mode = v.combat_mode();
+    g.dual_wielding = v.dual_wielding();
     g.coords = v.player_coords();
     g.is_admin = v.player_is_admin();
     g.heading = v.player_heading();

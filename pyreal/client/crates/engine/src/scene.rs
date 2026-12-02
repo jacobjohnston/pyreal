@@ -251,6 +251,17 @@ fn half_bits(v: f32) -> u16 {
 /// The cell slot's bits of an instance's cell word; the top byte is its fade.
 pub const CELL_BITS: u32 = 0x00FF_FFFF;
 
+/// Cell word `word` faded out at least `fade` of the way (0 to 1). Wholly faded, an instance is
+/// left out of the view and still casts its shadow: a body seen from its own eyes.
+#[must_use]
+pub fn fade_more(word: u32, fade: f32) -> u32 {
+    if fade <= 0.0 {
+        return word;
+    }
+    let own = f32::from(u8::try_from(word >> 24).unwrap_or(u8::MAX)) / 255.0;
+    faded(word, own.max(fade))
+}
+
 /// An instance's cell word: cell slot `cell` and how far the object is faded out, `translucency`
 /// 0 (opaque) to 1 (gone). A faded object is drawn screen-door (a share of its pixels each frame,
 /// a different share the next), which the temporal resolve blends into see-through.
@@ -1661,6 +1672,24 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body seen from its own eyes is faded out of the view all the way, which leaves its cell
+    /// slot and keeps its own deeper fade; nothing asked leaves the word as it was.
+    #[test]
+    fn a_body_faded_for_the_eyes_keeps_its_cell_and_its_own_deeper_fade() {
+        let word = faded(42, 0.0);
+        assert_eq!(fade_more(word, 0.0), word);
+        let gone = fade_more(word, 1.0);
+        assert_eq!(gone & CELL_BITS, 42);
+        assert_eq!(
+            gone >> 24,
+            255,
+            "wholly out of the view, its shadow still cast"
+        );
+        let own = faded(42, 0.8);
+        assert_eq!(fade_more(own, 0.3), own, "its own fade is deeper");
+        assert!(fade_more(own, 0.9) >> 24 > own >> 24);
+    }
 
     /// The sphere round two holds both, and is the larger where one already holds the other: a
     /// dot far under a fall's curtain is held with it.

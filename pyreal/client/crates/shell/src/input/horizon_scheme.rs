@@ -29,8 +29,9 @@ const EARLIER_SHIFT: u32 = 1;
 /// listed more than once does each of its actions, each in its own map.
 ///
 /// Movement: W forward, S back, A and D turn (camera-based movement makes them step sideways),
-/// Q and E step sideways, Space jumps, R runs on, Shift+R switches between walking and running,
-/// X stops. The arrows turn and tilt the camera. Windows: C character, I or B inventory,
+/// Q and E step sideways, Space jumps, R runs on, Shift held walks (either Shift, as in the original
+/// game), X stops. The arrows turn and tilt the camera, the keypad's `.` goes to the character's eyes
+/// and back, and the keypad's 0 puts the camera back behind them. Windows: C character, I or B inventory,
 /// M map, J or L journal, K settings, `;` allegiance, P spellbook, and for an administrator
 /// Ctrl+Shift+A the Admin window. Tab and Shift-Tab pick the next
 /// and the previous creature, Ctrl-Tab and Ctrl-Shift-Tab the next and the previous thing on the
@@ -51,12 +52,14 @@ pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0x12, 0, "MovementStrafeRight"),
     (0x39, 0, "MovementJump"),
     (0x13, 0, "MovementRunLock"),
-    (0x13, SHIFT, "MovementWalkMode"),
+    (0x2A, 0, "MovementWalkMode"),
     (0x2D, 0, "MovementStop"),
     (0xCB, 0, "CameraRotateLeft"),
     (0xCD, 0, "CameraRotateRight"),
     (0xC8, 0, "CameraRotateUp"),
     (0xD0, 0, "CameraRotateDown"),
+    (0x53, 0, "CameraViewFirstPerson"),
+    (0x52, 0, "CameraViewDefault"),
     (0x21, 0, "USE"),
     (0x21, SHIFT, "SelectionPickUp"),
     (0x34, 0, "USE"),
@@ -154,11 +157,12 @@ const HORIZON_WHEEL: [(u32, &str); 2] = [
 
 /// Bindings earlier layouts gave that this one does not: a saved map still holding one exactly
 /// as the layout gave it never had it from the player, and takes the layout's key now. X examined,
-/// O opened the friends list, and Shift, Ctrl and Ctrl+Shift with the number row used an earlier
-/// layout's hotbar rows.
+/// O opened the friends list, Shift+R walked, and Shift, Ctrl and Ctrl+Shift with the number row
+/// used an earlier layout's hotbar rows.
 const RETIRED_KEYS: &[(u16, u32, &str)] = &[
     (0x2D, 0, "SelectionExamine"),
     (0x18, 0, "ToggleFriendsPanel"),
+    (0x13, SHIFT, "MovementWalkMode"),
     (0x02, SHIFT, "UseHotbarSlot_13"),
     (0x03, SHIFT, "UseHotbarSlot_14"),
     (0x04, SHIFT, "UseHotbarSlot_15"),

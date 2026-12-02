@@ -1125,6 +1125,12 @@ impl MotionDriver {
         self.placed_frame.unwrap_or(self.env.position.frame)
     }
 
+    /// The frame the parts were last placed with, `None` before they first are.
+    #[must_use]
+    pub fn placed_frame(&self) -> Option<Frame> {
+        self.placed_frame
+    }
+
     /// The received-movement handler's `MovementType::Invalid` arm — the whole of
     /// what a server-sent movement buffer does to a **remote** object.
     ///

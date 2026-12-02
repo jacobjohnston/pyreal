@@ -205,6 +205,7 @@ impl Interaction {
         now: ServerTime,
     ) {
         let mut req = RecordingRequests::default();
+        game.hold_dual_wield_repeat(&mut req);
         if game.player_system.use_time_save(&mut req, now) {
             self.stats.player_modules_sent += 1;
         }

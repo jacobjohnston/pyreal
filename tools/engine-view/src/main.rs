@@ -25,10 +25,10 @@
 //!             [--object SETUP[/MOTION_TABLE][*SCALE][@X,Y[,Z]][;KEY=VALUE]...] [--character male|female[@X,Y[,Z]][;KEY=VALUE]...]
 //!             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
-//!             [--no-aa] [--upscaler metalfx|temporal|spatial|plain] [--render-scale 1.0]
+//!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
 //!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--no-wind] [--stride VX,VY]
-//!             [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
+//!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
 //! Scripted objects run their default scripts, and their emitters' particles are drawn;
@@ -73,6 +73,8 @@
 //! for it alone; `fade` fades every part as the close camera fades the player; `appear` and
 //! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is;
 //! `hit` has it stop there, hidden as a spell's impact hides it, and play its Explode script.
+//! `--eyes` puts the camera at the first asked-for body's eyes, looking its way and tilted by
+//! `--pitch`, the body drawn only as its shadow, as the game's view from the character's eyes is.
 
 mod bodies;
 
@@ -260,6 +262,9 @@ struct Args {
     /// The camera carried round the first body this many degrees a frame, anticlockwise, turning
     /// as it goes so the body stays where it was in view.
     orbit: f32,
+    /// The camera at the first asked-for body's eyes, looking its way, the body drawn only as its
+    /// shadow.
+    eyes: bool,
     /// Seconds into portal space to draw in place of the view, in the first portal's colour.
     tunnel: Option<f32>,
     /// The bodies drawn alone as character creation's preview draws them.
@@ -418,6 +423,7 @@ impl Default for Args {
             stride: None,
             turn: 0.0,
             orbit: 0.0,
+            eyes: false,
             tunnel: None,
             preview: false,
             faces_async: false,
@@ -548,7 +554,7 @@ const USAGE: &str =
             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail] [--no-macro]
             [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
-            [--no-aa] [--upscaler metalfx|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
+            [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
             [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
             [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--no-wind] [--stride VX,VY]
             [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]";
@@ -730,6 +736,7 @@ fn parse() -> Result<Args, String> {
             }
             "--turn" => a.turn = num(&val()?)?,
             "--orbit" => a.orbit = num(&val()?)?,
+            "--eyes" => a.eyes = true,
             "--tunnel" => a.tunnel = Some(num(&val()?)?),
             "--preview" => a.preview = true,
             "--faces-async" => a.faces_async = true,
@@ -785,7 +792,7 @@ fn parse() -> Result<Args, String> {
             "--upscaler" => {
                 let v = val()?;
                 a.upscaler = Some(pyreal_engine::temporal::Upscaler::named(&v).ok_or(format!(
-                    "--upscaler takes metalfx, temporal, spatial or plain, not {v}"
+                    "--upscaler takes metalfx, dlss, fsr, temporal, spatial or plain, not {v}"
                 ))?);
             }
             "--render-scale" => a.render_scale = num(&val()?)?,
@@ -1359,6 +1366,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
                 if asked {
                     pose.scripts.extend_from_slice(&a.body_scripts);
                 }
+                pose.eyes = asked && a.eyes;
                 poses.push(pose);
             }
             Err(e) => println!("body: {e}"),
@@ -1686,6 +1694,21 @@ fn headless(a: &Args) -> Result<(), String> {
     let mut pixels = Vec::new();
     let mut camera = v.camera;
     let mut light = v.light;
+    let eyes = |bodies: &mut [Body], camera: &mut Camera, engine: &mut Engine| {
+        let first = bodies.iter_mut().zip(&poses).find(|(_, p)| p.eyes);
+        if let Some((b, _)) = first {
+            b.fade = 1.0;
+            let _ = b.update(&mut engine.scene);
+            if let Some((at, yaw)) = bodies::eyes(b) {
+                camera.position = at;
+                camera.yaw = yaw;
+            }
+        }
+    };
+    if a.eyes {
+        eyes(&mut bodies, &mut camera, &mut engine);
+        println!("eyes: camera at {:?}", camera.position);
+    }
     // Frames drawn before the first, the particles running and the bodies held.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let warm = (a.warm.max(0.0) / FRAME_STEP).round() as usize;
@@ -1741,6 +1764,9 @@ fn headless(a: &Args) -> Result<(), String> {
                 bodies::show(b, pose, t, !a.no_appear);
             }
             bodies::advance(&mut engine, &mut loader, &v.store, &mut bodies, FRAME_STEP);
+            if a.eyes {
+                eyes(&mut bodies, &mut camera, &mut engine);
+            }
             engine.renderer.clock += FRAME_STEP;
             camera.yaw -= a.turn.to_radians();
             // Presentation only: where the camera stands, not anything the game computes.
@@ -1810,6 +1836,13 @@ fn headless(a: &Args) -> Result<(), String> {
             .render(&camera, &light, &view, a.size)
             .map_err(|e| e.to_string())?;
         cpu.push(started.elapsed().as_secs_f64() * 1e3);
+        if step == 0 && engine.gpu.rays() {
+            let r = &engine.renderer.rays;
+            println!(
+                "rays, first frame: {} triangles of new bottom levels built, {} instances in the top level, {} waiting",
+                r.new_triangles, r.instances, r.waiting
+            );
+        }
         pixels = pyreal_engine::read_texture(&engine.gpu, &target, 4);
         if let (Some(out), true) = (
             &a.out,
@@ -2936,6 +2969,10 @@ fn main() -> ExitCode {
             Ok(())
         }
     });
+    // Which of DLSS and FSR ran, or why one could not.
+    for line in pyreal_engine::vendor_scale::take_notes() {
+        eprintln!("upscaler: {line}");
+    }
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

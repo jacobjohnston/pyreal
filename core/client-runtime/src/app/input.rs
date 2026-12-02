@@ -576,6 +576,11 @@ impl<S: Shell> App<S> {
         };
         c.camera.orbit.apply_settings(settings);
         c.camera.orbit.stick = self.orbit_look;
+        // At the character's eyes the movement keys are read as the game's own, the turning keys
+        // stepping sideways under camera-based movement.
+        let eyes = c.camera.orbit.first_person;
+        let rekeyed = self.orbit_keys.set_first_person(eyes, settings);
+        self.orbit_pending.extend(rekeyed);
         // While a spell is cast with the right button held, the mouse moved across turns the
         // player by the game's own turning keys, the camera following.
         let across = if keys.mouse_turns_player() {
@@ -602,7 +607,18 @@ impl<S: Shell> App<S> {
             return;
         }
         let camera = c.camera.orbit.movement_heading(false);
-        let face = keys.facing(settings, camera);
+        // At the eyes the character turns with the view, as in the original game.
+        let face = if eyes {
+            keys.first_person_facing(settings, camera, c.camera.orbit.carried)
+                .filter(|h| {
+                    let off = (h - c.camera.player_heading().unwrap_or(*h) + 540.0)
+                        .rem_euclid(360.0)
+                        - 180.0;
+                    off.abs() > 1e-3
+                })
+        } else {
+            keys.facing(settings, camera)
+        };
         c.camera.orbit_turns_with_player = keys.camera_turns_with_player(settings);
         // A mouse button held keeps the camera where it is: it no longer goes on round with the
         // player's turn or settles behind.

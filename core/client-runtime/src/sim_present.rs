@@ -548,6 +548,8 @@ macro_rules! impl_sim_scene_reads {
             fn local_body(&self) -> Option<crate::pick::LocalBody> {
                 let c = self.halves().0.character.as_ref()?;
                 let d = c.driver();
+                // Seen from its own eyes the body is not drawn, and offers nothing to a click.
+                let eyes = c.camera.from_the_eyes();
                 Some(crate::pick::LocalBody {
                     id: c.object_id(),
                     setup: c.setup_id(),
@@ -559,7 +561,7 @@ macro_rules! impl_sim_scene_reads {
                         .map(|p| crate::pick::LocalBodyPart {
                             pos: p.pos,
                             gfxobj_scale: p.gfxobj_scale,
-                            no_draw: p.no_draw(),
+                            no_draw: p.no_draw() || eyes,
                         })
                         .collect(),
                 })
