@@ -20,6 +20,9 @@ pub const RAY_RADIUS: f32 = 90.0;
 pub const MAX_RAY_INSTANCES: usize = 8192;
 /// How far the eye moves before the top level is rebuilt with the instances round it, metres.
 pub const REBUILD_DISTANCE: f32 = 8.0;
+/// The most triangles of new bottom levels built in one update; the rest wait for the next ones,
+/// nearest first, so arriving somewhere new never puts every mesh in reach in one submission.
+pub const MOST_NEW_TRIANGLES: u64 = 1 << 20;
 
 /// One mesh's bottom level, with the size descriptors it was built from.
 #[derive(Debug)]
@@ -172,6 +175,12 @@ pub struct RayScene {
     draws_used: Option<crate::pool::RangeAllocator>,
     /// Bumped each time the top level is rebuilt, so bind groups holding it are made again.
     pub generation: u64,
+    /// Instances in reach left out of the last top level while their meshes wait to be built.
+    pub waiting: usize,
+    /// Triangles of new bottom levels the last update built.
+    pub new_triangles: u64,
+    /// The budget for new bottom levels in place of [`MOST_NEW_TRIANGLES`].
+    pub most_new_triangles: Option<u64>,
     /// The static instances that can be in reach while the eye stays near where they were
     /// gathered, in slot order; that place and the scene's static epoch then.
     statics: Vec<u32>,
@@ -377,6 +386,29 @@ impl RayScene {
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         near.truncate(MAX_RAY_INSTANCES);
         near.retain(|(_, _, m, _)| self.mesh_blas(gpu, scene, materials, *m));
+        // New bottom levels within the budget, nearest first; the instances of the rest wait.
+        let most = self.most_new_triangles.unwrap_or(MOST_NEW_TRIANGLES);
+        let mut budget = most;
+        // ORDER-OK: looked up by mesh, never iterated.
+        let mut queued = std::collections::HashSet::new();
+        let before = near.len();
+        near.retain(|(_, _, m, _)| {
+            let Some(Some(b)) = self.meshes.get(&m.0) else {
+                return false;
+            };
+            if b.built || queued.contains(&m.0) {
+                return true;
+            }
+            let triangles: u64 = b.draws.iter().map(|&(_, c)| u64::from(c / 3)).sum();
+            if triangles > budget && !queued.is_empty() {
+                return false;
+            }
+            budget = budget.saturating_sub(triangles);
+            queued.insert(m.0);
+            true
+        });
+        self.waiting = before - near.len();
+        self.new_triangles = most - budget;
         let mut tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("lamp rays"),
             max_instances: u32::try_from(near.len().max(1)).unwrap_or(1),
@@ -445,7 +477,8 @@ impl RayScene {
         self.instances = near.len();
         self.generation += 1;
         self.tlas = Some(tlas);
-        self.built_at = Some(eye);
+        // With instances waiting, the next update builds again.
+        self.built_at = (self.waiting == 0).then_some(eye);
         self.built_instances = total;
         let ms = crate::frame_work::ms_since(started);
         crate::frame_work::note(|w| {

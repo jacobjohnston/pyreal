@@ -18,11 +18,46 @@ pub const REQUIRED: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
 pub const OPTIONAL: wgpu::Features =
     wgpu::Features::TIMESTAMP_QUERY.union(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
 
+/// Ray queries turned off for this run ([`turn_off_ray_queries`]).
+static RAYS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `PYREAL_NO_RAY_QUERIES=1` leaves ray queries off for a driver that mishandles them: lamps cast
-/// no shadows and light no bounce, as on a device without them.
+/// no shadows and light no bounce, as on a device without them. So does a start after a device
+/// loss ([`crate::gpu_reset`]).
 #[must_use]
 pub fn ray_queries_turned_off() -> bool {
-    std::env::var_os("PYREAL_NO_RAY_QUERIES").is_some_and(|v| !v.is_empty() && v != "0")
+    RAYS_OFF.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var_os("PYREAL_NO_RAY_QUERIES").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Leaves ray queries off for devices made from now on.
+pub fn turn_off_ray_queries() {
+    RAYS_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Has Direct3D 12 keep its record of where a removed device's work stopped, for devices made
+/// from now on (`PYREAL_DX12_REMOVAL_RECORD=1` asks for it too). Nothing elsewhere.
+pub fn keep_removal_record() {
+    #[cfg(windows)]
+    wgpu::hal::dx12::removal::set_enabled(true);
+}
+
+/// Why Direct3D 12 removed `device` and, with [`keep_removal_record`], where its work stopped.
+/// `None` for a device that is fine or not on Direct3D 12.
+#[must_use]
+pub fn removal_report(device: &wgpu::Device) -> Option<String> {
+    #[cfg(windows)]
+    {
+        // SAFETY: the hal device is only read, and wgpu's own use of it is not disturbed.
+        #[allow(unsafe_code)]
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }?;
+        hal.removal_report()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device;
+        None
+    }
 }
 
 /// Why an adapter offering `features` and `limits` cannot run the engine, when it cannot: a

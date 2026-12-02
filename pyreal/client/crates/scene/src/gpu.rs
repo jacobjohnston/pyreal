@@ -98,6 +98,14 @@ impl std::error::Error for DeviceError {}
 /// Why the driver lost the device (a Windows TDR, a GPU reset), once it has.
 static DEVICE_LOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// A frame's GPU time from which it is logged as slow, ms: a driver resets the GPU at about 2 s.
+pub const SLOW_GPU_MS: f64 = 250.0;
+/// The least time between two slow-frame lines.
+const SLOW_GPU_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether the loss was logged and kept ([`SceneRenderer::end_frame`]).
+static LOSS_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Why the graphics device was lost, when it was: the run ends at the frame that sees it.
 #[must_use]
 pub fn device_lost() -> Option<&'static str> {
@@ -554,6 +562,9 @@ pub struct SceneRenderer {
     frame_note: String,
     /// What the frame did besides its passes, for the hitch reports.
     work: pyreal_client_runtime::report::PresentWork,
+    /// When a slow GPU frame was last logged, and the slow frames not logged since.
+    slow_logged: Option<std::time::Instant>,
+    slow_unlogged: u32,
     /// `PYREAL_FLY=vx,vy,lift`: the eye carried at a steady speed (metres a second of the
     /// engine's clock) and lifted, for a run's traversal measured offline.
     fly: Option<glam::Vec3>,
@@ -649,6 +660,30 @@ fn log_cache_save(saved: Option<(std::path::PathBuf, std::io::Result<usize>)>) {
 /// [`pyreal_engine::pipeline_cache`].
 pub fn keep_pipeline_cache_in(dir: impl Into<std::path::PathBuf>, version: &str) {
     pyreal_engine::pipeline_cache::set_dir(dir, version);
+}
+
+/// Reads a device loss the last run kept in the settings folder `dir` and plays this run safe
+/// after one ([`pyreal_engine::gpu_reset`]). Set before the renderer is made.
+pub fn watch_for_resets_in(dir: impl Into<std::path::PathBuf>) -> pyreal_engine::gpu_reset::Start {
+    let s = pyreal_engine::gpu_reset::start(dir);
+    if s.rays_off {
+        tracing::warn!(
+            "the last run's graphics device was reset: ray queries are off for this run \
+             (no Global Illumination and no lamp shadows)"
+        );
+    }
+    if s.watching {
+        tracing::info!(
+            "a graphics device was reset this week: Direct3D 12 keeps its removal record"
+        );
+    }
+    s
+}
+
+/// Whether this run's device loss was kept, so the next start plays it safe.
+#[must_use]
+pub fn reset_kept() -> bool {
+    pyreal_engine::gpu_reset::recorded()
 }
 
 /// What start-up made on this thread or is making on another.
@@ -1049,6 +1084,8 @@ impl SceneRenderer {
                 .map(std::io::BufWriter::new),
             frame_note: String::new(),
             work: pyreal_client_runtime::report::PresentWork::default(),
+            slow_logged: None,
+            slow_unlogged: 0,
             fly: std::env::var("PYREAL_FLY").ok().and_then(|v| {
                 let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 (p.len() == 3).then(|| glam::Vec3::new(p[0], p[1], p[2]))
@@ -1226,10 +1263,6 @@ impl SceneRenderer {
         }
         // Portal Style: portals in the world whirl as the vortex, or as the original swirl.
         self.engine.particles.portals = pyreal_client_contract::options::portal_style::enhanced();
-        // Fade Objects In and Out: what comes into view eases in, and missiles fade as they go.
-        if let Some(b) = self.bridge.as_mut() {
-            b.appear = pyreal_client_contract::options::fade_objects::on();
-        }
         // Detailed Faces: every head is taken again, plain or shaped, and the previews' with it.
         let faces = pyreal_client_contract::options::face_detail::on();
         if self.loader.set_face_detail(self.store.as_deref(), faces) {
@@ -1490,6 +1523,10 @@ impl SceneRenderer {
     pub fn draw_scene(&mut self, ws: Option<&WorldState>) {
         self.frame = None;
         self.look.frame.set(self.look.frame.get() + 1);
+        // What DLSS and FSR said last frame: which one runs, or why one cannot.
+        for line in pyreal_engine::vendor_scale::take_notes() {
+            tracing::info!("upscaler: {line}");
+        }
         // The last pick's answer, once it is back.
         if let Some(answer) = self.engine.renderer.take_pick(&self.gpu) {
             if let Some(at) = self.pick_at.take() {
@@ -2035,6 +2072,9 @@ impl SceneRenderer {
     /// The engine's own, or the device lost.
     pub fn end_frame(&mut self) -> Result<(), DeviceError> {
         if let Some(why) = device_lost() {
+            if !LOSS_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.report_loss(why);
+            }
             return Err(DeviceError(format!("the graphics device was lost: {why}")));
         }
         let size = self.size;
@@ -2094,7 +2134,12 @@ impl SceneRenderer {
                     sum(&|n| n.starts_with("ui blur")),
                     sum(&|n| n == "composite"),
                 );
+                let passes: Vec<(&'static str, f64)> =
+                    timings.iter().map(|t| (t.name, t.ms)).collect();
                 self.times.gpu_ms = self.engine.renderer.frame_span_ms();
+                if self.times.gpu_ms >= SLOW_GPU_MS {
+                    self.log_slow_gpu(passes);
+                }
             }
             None if portal.is_none() && self.backdrop => {
                 // A sixtieth of a second a frame with no window, as the world's clock steps.
@@ -2260,6 +2305,85 @@ impl SceneRenderer {
         work.bind_groups = w.bind_groups;
         work.upload_ms = w.upload_ms;
         Ok(())
+    }
+
+    /// Logs a frame whose GPU time passed [`SLOW_GPU_MS`] with its slowest passes, one line at
+    /// most each [`SLOW_GPU_QUIET`], with the count of those not logged.
+    fn log_slow_gpu(&mut self, mut passes: Vec<(&'static str, f64)>) {
+        if self
+            .slow_logged
+            .is_some_and(|t| t.elapsed() < SLOW_GPU_QUIET)
+        {
+            self.slow_unlogged += 1;
+            return;
+        }
+        self.slow_logged = Some(std::time::Instant::now());
+        passes.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let worst: Vec<String> = passes
+            .iter()
+            .take(3)
+            .map(|(n, ms)| format!("{n} {ms:.0} ms"))
+            .collect();
+        let line = format!(
+            "slow frame on the GPU: {:.0} ms at frame {}, drawn at {}x{}; slowest passes {}; \
+             {} ray instances, {} bottom and {} top ray structures built; {} slow frames since \
+             the last line",
+            self.times.gpu_ms,
+            self.times.frames,
+            self.engine.renderer.internal.0,
+            self.engine.renderer.internal.1,
+            worst.join(", "),
+            self.engine.renderer.rays.instances,
+            self.work.blas,
+            self.work.tlas,
+            self.slow_unlogged,
+        );
+        self.slow_unlogged = 0;
+        tracing::warn!("{line}");
+        crate::trail::note(format!(
+            "slow GPU frame {:.0} ms, slowest {}",
+            self.times.gpu_ms,
+            worst.first().map_or("", String::as_str)
+        ));
+    }
+
+    /// The device memory wgpu has allocated and reserved, bytes; `None` where the backend
+    /// doesn't say (Metal).
+    #[must_use]
+    pub fn gpu_memory(&self) -> Option<(u64, u64)> {
+        let r = self.gpu.device.generate_allocator_report()?;
+        Some((r.total_allocated_bytes, r.total_reserved_bytes))
+    }
+
+    /// Logs the device's loss with the last frame's work and Direct3D's record, and keeps it for
+    /// the next start ([`pyreal_engine::gpu_reset`]).
+    fn report_loss(&self, why: &str) {
+        let w = &self.work;
+        let mut report = format!(
+            "the graphics device was lost at frame {}: {why}\n  the last frame drew {}x{} with \
+             {} ray instances, built {} bottom and {} top ray structures, and made {} textures \
+             and {} meshes",
+            self.times.frames,
+            self.size.0,
+            self.size.1,
+            self.engine.renderer.rays.instances,
+            w.blas,
+            w.tlas,
+            w.textures,
+            w.meshes,
+        );
+        if let Some(r) = pyreal_engine::gpu::removal_report(&self.gpu.device) {
+            report.push('\n');
+            report.push_str(&r);
+        }
+        if let Some(t) = crate::trail::block() {
+            report.push('\n');
+            report.push_str(&t);
+        }
+        tracing::error!("{report}");
+        if let Err(e) = pyreal_engine::gpu_reset::record(&report) {
+            tracing::warn!("the device loss couldn't be kept for the next start: {e}");
+        }
     }
 
     fn present(&mut self, back: &wgpu::Texture) {
@@ -2487,7 +2611,6 @@ impl SceneRenderer {
             pyreal_client_contract::options::landscape_smoothing::DEFAULT_STRENGTH,
             |s| s.smoothing,
         );
-        bridge.appear = pyreal_client_contract::options::fade_objects::on();
         // With no window (a capture), each frame waits for its land; a measured flight does not.
         bridge.settle = self.surface.is_none() && self.fly.is_none();
         // The first land placed takes the bare-land looks too, before a frame's weather sets them.

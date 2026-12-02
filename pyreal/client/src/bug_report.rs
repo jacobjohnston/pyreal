@@ -488,7 +488,7 @@ fn date_text(unix: u64) -> String {
 }
 
 /// The operating system and its version, as people name it.
-fn os_name() -> String {
+pub(crate) fn os_name() -> String {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         let run = |program: &str, args: &[&str]| -> Option<String> {
@@ -555,7 +555,6 @@ const SETTINGS: &[&str] = &[
     "Display.PortalStyle",
     "Display.GroundColoring",
     "Display.DetailedFaces",
-    "Display.FadeObjects",
     "Render.FieldOfView",
     "Render.LandscapeDrawDistance",
     "Render.SceneryDrawDistance",
@@ -582,11 +581,12 @@ const SETTINGS: &[&str] = &[
     "Fidelity.DistantLandmarks",
     "Fidelity.DynamicResolution",
     "Fidelity.RenderScale",
+    "Fidelity.Upscaler",
     "Fidelity.NoHighResTextures",
     "Sound.SoundStyle",
 ];
 
-fn settings() -> Vec<(String, serde_json::Value)> {
+pub(crate) fn settings() -> Vec<(String, serde_json::Value)> {
     use pyreal_client_contract::options::store;
     SETTINGS
         .iter()
@@ -659,6 +659,25 @@ fn tail(text: &str, max: usize) -> &str {
     }
     let rest = &text[at..];
     rest.find('\n').map_or(rest, |n| &rest[n + 1..])
+}
+
+/// The start-up header's lines under a line saying where they come from.
+fn pinned_header(header: &[String]) -> String {
+    let mut text = "the start of this run's log:\n".to_owned();
+    for line in header {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.push_str("the log's last lines:\n");
+    text
+}
+
+/// The log part, at most `max` bytes: `pinned` first when given, then the end of `log`.
+fn with_header(pinned: Option<&str>, log: &str, max: usize) -> String {
+    match pinned {
+        Some(head) if head.len() < max => format!("{head}{}", tail(log, max - head.len())),
+        _ => tail(log, max).to_owned(),
+    }
 }
 
 /// The bug report system on the desktop.
@@ -936,7 +955,10 @@ impl BugReports {
         if !log.is_empty() {
             log.push('\n');
         }
-        let log = tail(&log, PartKind::Log.max_bytes()).to_owned();
+        let header = crate::diagnostics::header();
+        let pinned = (!header.is_empty() && !lines.iter().any(|l| l.contains(&header[0])))
+            .then(|| s.scrub(&pinned_header(header)));
+        let log = with_header(pinned.as_deref(), &log, PartKind::Log.max_bytes());
         let crash = if draft.crash_log {
             self.crash
                 .as_ref()
@@ -1110,6 +1132,22 @@ mod tests {
     fn a_tail_starts_on_a_line_and_keeps_within_its_bytes() {
         assert_eq!(tail("one\ntwo\nthree\n", 9), "three\n");
         assert_eq!(tail("short", 100), "short");
+    }
+
+    #[test]
+    fn the_start_up_header_leads_the_log_when_its_lines_are_gone() {
+        let head = pinned_header(&[
+            "pyreal 0.4.1".to_owned(),
+            "graphics settings: a=b".to_owned(),
+        ]);
+        assert!(head.starts_with("the start of this run's log:\npyreal 0.4.1\n"));
+        let log = "one\ntwo\nthree\n";
+        let all = with_header(Some(&head), log, 1000);
+        assert_eq!(all, format!("{head}{log}"));
+        // The header is kept whole and the log's oldest lines make room.
+        let cut = with_header(Some(&head), log, head.len() + 9);
+        assert_eq!(cut, format!("{head}three\n"));
+        assert_eq!(with_header(None, log, 9), "three\n");
     }
 
     /// One scripted answer of the stand-in service: its status and body.

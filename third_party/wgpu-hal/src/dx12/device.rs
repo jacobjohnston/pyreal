@@ -426,9 +426,9 @@ impl super::Device {
 
         // Pyreal's patch: DXC's output read from and kept in files between runs (`disk_cache`).
         let compiler = match *self.compiler_container {
-            super::shader_compilation::CompilerContainer::Fxc(_) => None,
-            super::shader_compilation::CompilerContainer::DynamicDxc(_) => Some(b"dynamic dxc".as_slice()),
-            super::shader_compilation::CompilerContainer::StaticDxc(_) => Some(b"static dxc".as_slice()),
+            shader_compilation::CompilerContainer::Fxc(_) => None,
+            shader_compilation::CompilerContainer::DynamicDxc(_) => Some(b"dynamic dxc".as_slice()),
+            shader_compilation::CompilerContainer::StaticDxc(_) => Some(b"static dxc".as_slice()),
         };
         let caps = &self.shared.private_caps;
         let debug = caps.instance_flags.contains(wgt::InstanceFlags::DEBUG)

@@ -88,6 +88,7 @@ mod device_creation;
 pub mod disk_cache;
 mod instance;
 mod pipeline_desc;
+pub mod removal;
 mod sampler;
 mod shader_compilation;
 mod suballocation;
@@ -273,6 +274,19 @@ impl D3D12Lib {
         res.into_device_result("GetDebugInterface")?;
 
         result__.ok_or(crate::DeviceError::Unexpected).map(Some)
+    }
+
+    /// Pyreal's patch (`removal`): `D3D12GetDebugInterface` for any interface it hands out.
+    fn debug_interface_of<T: Interface>(&self) -> Option<T> {
+        type Fun = extern "system" fn(
+            riid: *const windows_core::GUID,
+            ppvdebug: *mut *mut ffi::c_void,
+        ) -> windows_core::HRESULT;
+        let func: libloading::Symbol<Fun> =
+            unsafe { self.lib.get(c"D3D12GetDebugInterface".to_bytes()) }.ok()?;
+        let mut result__: Option<T> = None;
+        (func)(&T::IID, <*mut _>::cast(&mut result__)).ok().ok()?;
+        result__
     }
 
     /// Calls D3D12GetInterface to obtain a COM interface by CLSID and IID.
@@ -1007,6 +1021,17 @@ pub struct CommandEncoder {
 
 unsafe impl Send for CommandEncoder {}
 unsafe impl Sync for CommandEncoder {}
+
+impl CommandEncoder {
+    /// Pyreal's patch (`PYREAL.md`): the open command list, for an upscaler that records into it.
+    ///
+    /// # Safety
+    ///
+    /// - The list must not be closed, reset or released, and must be left as wgpu's state expects.
+    pub unsafe fn raw_list(&self) -> Option<&Direct3D12::ID3D12GraphicsCommandList> {
+        self.list.as_ref()
+    }
+}
 
 impl fmt::Debug for CommandEncoder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

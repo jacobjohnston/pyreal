@@ -611,6 +611,61 @@ fn rays_forget_the_ground_a_walk_frees() {
     }
 }
 
+/// Arriving in Holtburg builds the new meshes' bottom levels a budget at a time, nearest first,
+/// and the top level holds every instance in reach once they are built.
+#[test]
+fn arriving_builds_the_rays_a_budget_at_a_time() {
+    let (store, region) = setup();
+    let mut engine = super::engine();
+    assert!(engine.gpu.rays(), "this test needs ray queries");
+    let mut loader = AssetLoader::default();
+    let mut stream = Stream::new(Arc::clone(&store), Arc::clone(&region), 1, 3, &loader);
+    let eye = Vec2::new(40.0, 96.0);
+    settle(&mut stream, &mut engine, &mut loader, START, eye);
+    let most = 500;
+    engine.renderer.rays.most_new_triangles = Some(most);
+    let id = u16::try_from((START.0 << 8) | START.1).expect("a block");
+    let z = ground_height(&store, &region, id, eye.x, eye.y).expect("the ground") + 6.0;
+    let camera = Camera {
+        position: stream.block_origin(START) + Vec3::new(eye.x, eye.y, z),
+        pitch: -0.2,
+        yaw: -0.8,
+        far: 900.0,
+        ..Camera::default()
+    };
+    let light = SkyLight::at(&region, 0, 0.5);
+    let mut frames = Vec::new();
+    for _ in 0..200 {
+        engine
+            .render_to_rgba(&camera, &light, (64, 36))
+            .expect("a frame");
+        let r = &engine.renderer.rays;
+        frames.push((r.new_triangles, r.waiting, r.instances));
+        if r.waiting == 0 {
+            break;
+        }
+    }
+    eprintln!("new triangles, waiting, instances by frame: {frames:?}");
+    let (_, waiting, _) = frames[0];
+    assert!(waiting > 0, "Holtburg's meshes are more than one budget");
+    assert_eq!(
+        frames.last().map(|f| f.1),
+        Some(0),
+        "every instance gets built"
+    );
+    // A mesh over the budget is built alone; every other update stays in it.
+    let big: Vec<_> = frames.iter().filter(|f| f.0 > most).collect();
+    assert!(big.len() <= 2, "updates over the budget: {big:?}");
+    // The whole reach, with no budget, holds as many.
+    let built = frames.last().map_or(0, |f| f.2);
+    engine.renderer.rays.most_new_triangles = None;
+    engine.renderer.rays.invalidate();
+    engine
+        .render_to_rgba(&camera, &light, (64, 36))
+        .expect("a frame");
+    assert_eq!(engine.renderer.rays.instances, built);
+}
+
 /// Render space moved by a rebase takes the placed flames with it, as it does their lamps.
 #[test]
 fn translate_moves_the_flames_with_their_lamps() {
