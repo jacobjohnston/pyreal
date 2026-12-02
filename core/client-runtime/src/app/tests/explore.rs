@@ -158,3 +158,84 @@ fn a_place_picked_on_the_map_moves_the_camera_there_and_the_clouds_follow_the_ov
     app.explore_ask(Ask::Clouds(None));
     assert_eq!(app.explore_view().unwrap().clouds, None);
 }
+
+/// A front end that keeps the waypoint commands it is handed.
+#[derive(Debug, Default)]
+struct Waypoints(Vec<pyreal_client_model::cmd::waypoint::WaypointCommand>);
+
+impl Shell for Waypoints {
+    type Hud = crate::shell::PlainHud;
+    type Present = dyn crate::present::Presentation;
+    fn waypoint_command(
+        &mut self,
+        command: pyreal_client_model::cmd::waypoint::WaypointCommand,
+    ) -> Option<String> {
+        self.0.push(command);
+        Some(String::new())
+    }
+}
+
+/// Behaviour: none (Pyreal's own: `@wp`)
+/// A typed `@wp` and `@wp here` hand the interface a waypoint where the viewer stands, and
+/// `@wp target` with nothing selected hands it nothing.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads retail dats: --features retail-dats"
+)]
+fn wp_hands_the_interface_a_waypoint_where_the_viewer_stands() {
+    use pyreal_client_model::cmd::waypoint::WaypointCommand;
+    let store = Arc::new(pyreal_dat::testing::open_store().expect("retail dats"));
+    let dat_dir = pyreal_dat::testing::dat_dir();
+    let mut app = App::<Waypoints>::bring_up_with_store(
+        Config {
+            headless: true,
+            connect: false,
+            sound: false,
+            dat_dir: dat_dir.clone(),
+            ..Config::default()
+        },
+        Some(store),
+        |_| Ok(Platform::headless(64, 64)),
+        |_, _, _, _| Ok(Box::new(SimPresentation::new(64, 64))),
+    )
+    .expect("bring-up");
+    let mut shell = Waypoints::default();
+    app.start_shell(&mut shell).expect("the shell starts");
+    // Holtburg: 84 metres east and 7.1 north into 0xA9B4, 42.1N 33.6E.
+    let place = crate::explore::read_place("0xA9B40017 [84 7.1 94] 1 0 0 0").unwrap();
+    app.begin_explore(
+        &mut shell,
+        &ExploreStart {
+            dat_dir,
+            classic_dat_dir: None,
+            era: None,
+            place,
+        },
+    )
+    .expect("explore begins");
+    app.frame(&mut shell);
+    let line = |text: &str| pyreal_client_contract::UiRequest::ChatLine {
+        window: 1,
+        text: text.into(),
+    };
+    app.submit_requests(vec![
+        line("/wp"),
+        line("@wp target"),
+        line("@WP here The square"),
+    ]);
+    app.frame(&mut shell);
+    let (ns, ew) = (42.05 + 7.1 / 240.0, 33.25 + 84.0 / 240.0);
+    let names: Vec<_> = shell
+        .0
+        .iter()
+        .map(|c| match c {
+            WaypointCommand::Set { ns: n, ew: e, name } => {
+                assert!((n - ns).abs() < 1e-3 && (e - ew).abs() < 1e-3, "{n} {e}");
+                name.clone()
+            }
+            other => panic!("a set waypoint: {other:?}"),
+        })
+        .collect();
+    assert_eq!(names, [None, Some("The square".to_owned())]);
+}

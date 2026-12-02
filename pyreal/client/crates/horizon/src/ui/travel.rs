@@ -15,6 +15,16 @@ pub const TRAVEL_ENABLED: bool = false;
 pub const WALK_TO_ENABLED: bool = false;
 /// The most places the search lists.
 pub const MOST_FOUND: usize = 6;
+/// The tooltip of a Travel or Walk There button a world turns off.
+pub const REFUSED: &str = "This server does not allow this feature.";
+/// What a walk-only trip turns off for its length: fighting, looting and buffing.
+pub const WALK_ONLY_OFF: [pyreal_plugin_api::BotFeature; 3] = [
+    pyreal_plugin_api::BotFeature::Combat,
+    pyreal_plugin_api::BotFeature::Loot,
+    pyreal_plugin_api::BotFeature::SelfBuff,
+];
+/// Seconds a trip asked for may take to start before the switches it turned off are put back.
+pub const START_WAIT: f64 = 30.0;
 
 /// A place to travel to.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +44,18 @@ pub struct Travel {
     pub chosen: Option<Destination>,
     pub portals: bool,
     pub recalls: bool,
+    /// Walk only: no fighting, looting or buffing on the way.
+    pub walk_only: bool,
+    /// The trip the player last asked for, until it ends.
+    pub trip: Option<Trip>,
+    /// The way to [`Self::chosen`] is to be asked for when the window next draws.
+    pub plan_wanted: bool,
+    /// The first place [`Self::typing`] finds is to be picked when the window next draws.
+    pub pick_first: bool,
+    /// The window's, the card's and the strip's controls this frame by name, and the lines they
+    /// showed, for tests.
+    pub controls: Vec<(String, crate::draw::Rect)>,
+    pub texts: Vec<String>,
 }
 
 impl Default for Travel {
@@ -45,8 +67,63 @@ impl Default for Travel {
             chosen: None,
             portals: true,
             recalls: true,
+            walk_only: true,
+            trip: None,
+            plan_wanted: false,
+            pick_first: false,
+            controls: Vec::new(),
+            texts: Vec::new(),
         }
     }
+}
+
+/// A trip the player asked for: where to, and the switches it turned off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trip {
+    /// Where it goes, as the strip names it.
+    pub to: String,
+    /// When it was asked for, and how many trips had ended then.
+    pub asked_at: f64,
+    pub finished_before: u32,
+    /// The trip has been seen under way.
+    pub seen_going: bool,
+    /// The features a walk-only trip turned off, to turn back on when it ends.
+    pub held: Vec<pyreal_plugin_api::BotFeature>,
+}
+
+impl Trip {
+    /// Whether the trip is over: it ran and stopped, it ended before it started, or it never
+    /// started in [`START_WAIT`] seconds.
+    #[must_use]
+    pub fn over(&self, t: &TravelState, now: f64) -> bool {
+        if self.seen_going {
+            return !t.going;
+        }
+        !t.going && (t.finished != self.finished_before || now - self.asked_at > START_WAIT)
+    }
+}
+
+/// The strip's line for a trip to `to` under way: the step it is on, and about how long is left
+/// once `elapsed` seconds have gone.
+#[must_use]
+pub fn trip_line(to: &str, t: &TravelState, elapsed: f64) -> String {
+    let mut line = format!("Travelling to {to}");
+    if let Some(s) = t.steps.get(t.step) {
+        let kind = match s.kind {
+            StepKind::Walk => "walk",
+            StepKind::Portal => "portal",
+            StepKind::Recall => "recall",
+            StepKind::Door | StepKind::HandBack => "step",
+        };
+        line.push_str(&format!(": {kind} {} of {}", t.step + 1, t.steps.len()));
+        let left = f64::from(t.seconds) - elapsed;
+        if left >= 90.0 {
+            line.push_str(&format!(", about {:.0} minutes left", left / 60.0));
+        } else if left > 0.0 {
+            line.push_str(", about a minute left");
+        }
+    }
+    line
 }
 
 /// Whether the HUD offers walking to a place: [`WALK_TO_ENABLED`], or on for a test.
@@ -150,6 +227,8 @@ pub struct TravelState {
     pub route: Vec<(f64, f64)>,
     /// Where the first step goes, for the waypoint.
     pub first: Option<(f64, f64)>,
+    /// How many of the interface's trips have arrived or stopped.
+    pub finished: u32,
 }
 
 impl TravelState {
@@ -165,7 +244,8 @@ impl TravelState {
                 | E::Leg { id, .. }
                 | E::Learned { id, .. }
                 | E::Arrived { id, .. }
-                | E::Failed { id, .. } => *id,
+                | E::Failed { id, .. }
+                | E::Rooms { id, .. } => *id,
             };
             if id & NATIVE_TRIP == 0 {
                 continue;
@@ -195,13 +275,15 @@ impl TravelState {
                 }
                 E::Arrived { .. } => {
                     self.going = false;
+                    self.finished += 1;
                     self.ended = Some("You have arrived.".to_owned());
                 }
                 E::Failed { reason, .. } => {
                     self.going = false;
+                    self.finished += 1;
                     self.ended = Some(no_way(reason));
                 }
-                E::Route { .. } | E::Learned { .. } => {}
+                E::Route { .. } | E::Learned { .. } | E::Rooms { .. } => {}
             }
         }
         match status.trip.as_ref().filter(|t| t.id & NATIVE_TRIP != 0) {
@@ -332,6 +414,7 @@ mod tests {
             ns: 1.0,
             ew: 2.0,
             detail: None,
+            on_era_map: false,
         }
     }
 

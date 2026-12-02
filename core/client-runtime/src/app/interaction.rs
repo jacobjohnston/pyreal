@@ -74,6 +74,9 @@ impl<S: Shell> App<S> {
             .world
             .refuse_advanced_combat(self.press_attacks);
         self.objects.world.always_repeat_attacks(self.press_attacks);
+        self.objects
+            .world
+            .dual_wield_main_hand(self.dual_wield_main_hand);
         let (mut unowned, left) = crate::interaction::draw_use_time_with_chat_focus(
             &mut self.interaction,
             &self.store,
@@ -229,11 +232,26 @@ impl<S: Shell> App<S> {
                 pyreal_client_contract::feedback::Feedback::LOCAL,
             );
         }
+        // A typed `here` or `target` becomes a waypoint at the place the game knows, or a refusal.
+        for (spot, name, window) in self.interaction.take_waypoint_spots() {
+            match pyreal_client_model::cmd::waypoint::at_spot(spot, name, &self.waypoint_spots()) {
+                Ok(command) => self.interaction.push_waypoint_command(command, window),
+                Err(refusal) => self.objects.world.scroll.add_feedback_to_scroll(
+                    &refusal,
+                    pyreal_client_model::chat::text_type::LOCAL_ERROR,
+                    true,
+                    window,
+                    pyreal_client_contract::feedback::Feedback::LOCAL,
+                ),
+            }
+        }
         // The waypoint command goes to the interface, which keeps the waypoint, and answers in
         // the window it was typed in. Nothing is sent.
         for (command, window) in self.interaction.take_waypoint_commands() {
             use pyreal_client_model::chat::text_type;
             let (answer, ty) = match shell.waypoint_command(command) {
+                // A command the interface answers by what it shows says nothing.
+                Some(answer) if answer.is_empty() => continue,
                 Some(answer) => (answer, text_type::DEFAULT),
                 None => (
                     pyreal_client_model::cmd::waypoint::NO_INTERFACE.to_owned(),
@@ -401,6 +419,34 @@ impl<S: Shell> App<S> {
             } else {
                 self.unowned_suppressed += 1;
             }
+        }
+    }
+
+    /// Where a typed `here` and `target` are: the character (none in portal space), and the
+    /// selected object by its name and physics body.
+    fn waypoint_spots(&self) -> pyreal_client_model::cmd::waypoint::SpotFacts {
+        let at = |p: pyreal_primitives::Position| (p.cell.0, p.frame.origin.x, p.frame.origin.y);
+        let teleporting =
+            self.teleport.anim.state != pyreal_client_contract::teleport::TeleportAnimState::Off;
+        let world = &self.objects.world;
+        let target = world.selected.map(|id| {
+            let name = world
+                .weenie(id)
+                .map(|w| w.object_name(pyreal_client_model::weenie::NameType::Appropriate))
+                .unwrap_or_default();
+            let place = crate::object_range::SceneRangeGeometry::new(
+                self.world.as_ref().and_then(|w| w.character.as_ref()),
+                &self.objects.physics,
+                world.player,
+            )
+            .and_then(|g| g.position(id))
+            .map(at);
+            (name, place)
+        });
+        pyreal_client_model::cmd::waypoint::SpotFacts {
+            here: self.viewer_position().filter(|_| !teleporting).map(at),
+            in_dungeon: self.viewer_in_dungeon(),
+            target,
         }
     }
 

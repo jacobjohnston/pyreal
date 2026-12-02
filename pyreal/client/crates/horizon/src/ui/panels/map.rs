@@ -9,9 +9,11 @@
 //!
 //! The picture names nothing: the places are drawn over it, the world's own when its server
 //! publishes them ([`GameState::map_places`], a place store, [`drawn_places`]) and otherwise those
-//! built in for the world's era ([`places_file`]). Players see the major towns, each a [`town_icon`] with its name, and the
-//! houses as the map is zoomed in far enough to tell them apart; an administrator also sees every
-//! other kind, and picks which with the Places button.
+//! built in for the world's era ([`places_file`]). Players see the major towns, each a [`town_icon`] with its name, the
+//! landmarks the era's own map drew, and the houses as the map is zoomed in far enough to tell
+//! them apart; the other places join a player's map as they come across them
+//! ([`crate::ui::discovery`]). An administrator sees every kind, and picks which with the Places
+//! button.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -263,7 +265,8 @@ impl PlaceKind {
         }
     }
 
-    /// Whether a player sees it, or only an administrator.
+    /// Whether a player sees every place of the kind; a player sees the others the era's map drew
+    /// or they have found.
     #[must_use]
     pub const fn players_see(self) -> bool {
         matches!(
@@ -316,6 +319,8 @@ pub struct Place {
     pub ew: f64,
     /// Where a portal leads, what a dungeon holds, a spawn area's levels: a sentence a line.
     pub detail: Option<String>,
+    /// The era's own in-game map drew it, so a player sees it from the start.
+    pub on_era_map: bool,
 }
 
 impl PlaceKind {
@@ -381,29 +386,33 @@ pub fn position_at(ns: f64, ew: f64) -> Option<Position> {
     ))
 }
 
-/// A place store's map marks as places; none from text that is no place store. The built-in
-/// files are such stores, of marks alone.
+/// The places built in for an era, from a place store of marks alone; none from text that is no
+/// place store. Their towns and landmarks are those the era's own in-game map drew.
 #[must_use]
 pub fn read_places(bytes: &[u8]) -> Vec<Place> {
     std::str::from_utf8(bytes)
         .ok()
         .and_then(|t| PlaceStore::from_text(t).ok())
-        .map(|store| marks(&store))
+        .map(|store| marks(&store, true))
         .unwrap_or_default()
 }
 
-fn marks(store: &PlaceStore) -> Vec<Place> {
+/// A store's marks as places; `built_in` for an era's own list, whose towns and landmarks are on
+/// its map.
+fn marks(store: &PlaceStore, built_in: bool) -> Vec<Place> {
     store
         .marks()
         .iter()
         .map(|m| {
             let (ns, ew) = spot(&m.at);
+            let kind = PlaceKind::of_mark(m.kind);
             Place {
-                kind: PlaceKind::of_mark(m.kind),
+                kind,
                 name: m.name.clone(),
                 ns,
                 ew,
                 detail: m.detail.clone(),
+                on_era_map: built_in && matches!(kind, PlaceKind::Town | PlaceKind::Landmark),
             }
         })
         .collect()
@@ -426,10 +435,53 @@ const SERVED_KINDS: [PlaceKind; 9] = [
 /// be the same: a few metres.
 const SAME_SPOT: f64 = 0.02;
 
+/// How near, in the game's coordinates, a world's town stands to a built-in one for the two to be
+/// the same town: its drop point is off the town's middle, and towns stand further apart.
+const SAME_TOWN: f64 = 2.0;
+
+/// How near, in the game's coordinates, a world's landmark stands to a built-in one for the two to
+/// be the same place.
+const SAME_LANDMARK: f64 = 1.0;
+
+/// `drawn` with the era's built-in towns and landmarks: a world's town where one stands takes its
+/// name, and one the world has no town at is added; a world's landmark where a built-in one
+/// stands gives way to it.
+fn with_built_in_marks(mut drawn: Vec<Place>, built_in: &[Place]) -> Vec<Place> {
+    for town in built_in.iter().filter(|p| p.kind == PlaceKind::Town) {
+        let near = drawn
+            .iter_mut()
+            .filter(|p| p.kind == PlaceKind::Town)
+            .map(|p| (hypot(p.ns - town.ns, p.ew - town.ew), p))
+            .filter(|(d, _)| *d <= SAME_TOWN)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        match near {
+            Some((_, p)) => {
+                p.name.clone_from(&town.name);
+                p.on_era_map = true;
+            }
+            None => drawn.push(town.clone()),
+        }
+    }
+    let landmarks: Vec<&Place> = built_in
+        .iter()
+        .filter(|p| p.kind == PlaceKind::Landmark)
+        .collect();
+    drawn.retain(|p| {
+        p.kind != PlaceKind::Landmark
+            || !landmarks
+                .iter()
+                .any(|l| hypot(p.ns - l.ns, p.ew - l.ew) <= SAME_LANDMARK)
+    });
+    drawn.extend(landmarks.into_iter().cloned());
+    drawn
+}
+
 /// The places the map draws for a world whose server published `served` (a place store), over
 /// `built_in`, those built in for its era:
 ///
-/// - its marks, when it published them (version 2), and those alone;
+/// - its marks, when it published them (version 2), with the era's built-in towns and landmarks: a
+///   world's town where one stands takes its name, one the world has no town at is added, and a
+///   world's landmark at a built-in one gives way to it;
 /// - else its lifestones, vendors, people and portals in place of the built-in ones. What stands
 ///   in a dungeon is left out (a room in a landblock with nothing outdoors and nothing built in),
 ///   a portal into a dungeon in another landblock is that dungeon's entrance, and a portal across
@@ -442,7 +494,7 @@ pub fn drawn_places(served: Option<&str>, built_in: Vec<Place>) -> Vec<Place> {
         return built_in;
     };
     if !store.marks().is_empty() {
-        return marks(&store);
+        return with_built_in_marks(marks(&store, false), &built_in);
     }
     if store.places().is_empty() {
         return built_in;
@@ -534,6 +586,7 @@ pub fn drawn_places(served: Option<&str>, built_in: Vec<Place>) -> Vec<Place> {
                         ns: there.0,
                         ew: there.1,
                         detail: Some(format!("A portal at {from} leads here.")),
+                        on_era_map: false,
                     }),
                 }
             }
@@ -544,6 +597,7 @@ pub fn drawn_places(served: Option<&str>, built_in: Vec<Place>) -> Vec<Place> {
             ns: at.0,
             ew: at.1,
             detail: known.and_then(|k| k.detail.clone()),
+            on_era_map: false,
         });
     }
     out.extend(drops);
@@ -907,15 +961,171 @@ fn arrow_image(fill: [f32; 3]) -> Image {
     }
 }
 
-/// A town's icon: a castle on a gold disc in a dark rim, drawn at [`TOWN_SIDE`] a side.
+/// Which of the retail map's town glyphs a town wears: its heritage's, or a settlement's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TownStyle {
+    /// A house under a pointed roof.
+    Aluvian,
+    /// A dome over an arched door.
+    Gharundim,
+    /// A pagoda under a wide eave.
+    Sho,
+    /// A small house, drawn smaller.
+    Settlement,
+}
+
+/// The towns the retail map draws with a heritage's glyph; any other town is a settlement.
+const TOWN_STYLES: [(&str, TownStyle); 33] = [
+    ("Arwic", TownStyle::Aluvian),
+    ("Cragstone", TownStyle::Aluvian),
+    ("Dryreach", TownStyle::Aluvian),
+    ("Eastham", TownStyle::Aluvian),
+    ("Fort Tethana", TownStyle::Aluvian),
+    ("Glenden Wood", TownStyle::Aluvian),
+    ("Holtburg", TownStyle::Aluvian),
+    ("Lytelthorpe", TownStyle::Aluvian),
+    ("Rithwic", TownStyle::Aluvian),
+    ("Al-Arqas", TownStyle::Gharundim),
+    ("Al-Jalima", TownStyle::Gharundim),
+    ("Ayan Baqur", TownStyle::Gharundim),
+    ("Khayyaban", TownStyle::Gharundim),
+    ("Qalaba'r", TownStyle::Gharundim),
+    ("Samsur", TownStyle::Gharundim),
+    ("Tufa", TownStyle::Gharundim),
+    ("Uziz", TownStyle::Gharundim),
+    ("Xarabydun", TownStyle::Gharundim),
+    ("Yaraq", TownStyle::Gharundim),
+    ("Zaikhal", TownStyle::Gharundim),
+    ("Baishi", TownStyle::Sho),
+    ("Hebian-to", TownStyle::Sho),
+    ("Kara", TownStyle::Sho),
+    ("Kryst", TownStyle::Sho),
+    ("Lin", TownStyle::Sho),
+    ("MacNiall's Freehold", TownStyle::Sho),
+    ("Mayoi", TownStyle::Sho),
+    ("Nanto", TownStyle::Sho),
+    ("Sawato", TownStyle::Sho),
+    ("Shoushi", TownStyle::Sho),
+    ("Tou-Tou", TownStyle::Sho),
+    ("Wai Jhou", TownStyle::Sho),
+    ("Yanshi", TownStyle::Sho),
+];
+
+impl TownStyle {
+    pub const ALL: [Self; 4] = [Self::Aluvian, Self::Gharundim, Self::Sho, Self::Settlement];
+
+    /// The glyph of the town named `name`.
+    #[must_use]
+    pub fn of(name: &str) -> Self {
+        TOWN_STYLES
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+            .map_or(Self::Settlement, |&(_, style)| style)
+    }
+
+    /// Its icon's key in the art.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Aluvian => "map.town.aluvian",
+            Self::Gharundim => "map.town.gharundim",
+            Self::Sho => "map.town.sho",
+            Self::Settlement => "map.town.settlement",
+        }
+    }
+
+    /// Its icon's side, as a share of a town's.
+    #[must_use]
+    pub const fn size(self) -> f32 {
+        match self {
+            Self::Settlement => 0.75,
+            _ => 1.0,
+        }
+    }
+
+    /// Signed distances to the glyph's solid and to its doorway at `(u, v)`, in the retail map's
+    /// pixels, its outline traced from that map's icons.
+    fn glyph(self, u: f32, v: f32) -> (f32, f32) {
+        let boxed = |(x0, y0, x1, y1): (f32, f32, f32, f32)| {
+            let dx = (x0 - u).max(u - x1);
+            let dy = (y0 - v).max(v - y1);
+            hypotf(dx.max(0.0), dy.max(0.0)) + dx.max(dy).min(0.0)
+        };
+        let round = |(cx, cy): (f32, f32), r: f32| hypotf(u - cx, v - cy) - r;
+        match self {
+            Self::Aluvian => {
+                let roof = polygon(
+                    (u, v),
+                    &[
+                        (2.5, -0.35),
+                        (5.35, 2.5),
+                        (5.35, 3.05),
+                        (-0.35, 3.05),
+                        (-0.35, 2.5),
+                    ],
+                );
+                let walls = boxed((1.0, 2.9, 4.0, 5.0));
+                (roof.min(walls), boxed((2.0, 3.0, 3.0, 5.1)))
+            }
+            Self::Gharundim => {
+                let dome = boxed((0.0, 1.2, 5.0, 4.0))
+                    .min(boxed((1.2, 0.0, 3.8, 1.3)))
+                    .min(round((1.2, 1.2), 1.2))
+                    .min(round((3.8, 1.2), 1.2));
+                let door = boxed((2.0, 2.5, 3.0, 4.1)).min(round((2.5, 2.5), 0.5));
+                (dome, door)
+            }
+            Self::Sho => {
+                let eave = polygon(
+                    (u, v),
+                    &[(-0.35, -0.1), (5.35, -0.1), (4.55, 1.05), (0.45, 1.05)],
+                );
+                let body = boxed((1.0, 0.9, 4.0, 4.0));
+                (eave.min(body), boxed((2.0, 2.0, 3.0, 4.1)))
+            }
+            Self::Settlement => {
+                let house = boxed((0.0, 1.0, 3.0, 3.0)).min(boxed((1.0, 0.0, 2.0, 1.05)));
+                (house, f32::MAX)
+            }
+        }
+    }
+
+    /// The glyph's middle in the retail map's pixels, and how many of the icon's pixels one is.
+    const fn frame(self) -> ((f32, f32), f32) {
+        match self {
+            Self::Aluvian => ((2.5, 2.33), 6.4),
+            Self::Gharundim => ((2.5, 2.0), 6.4),
+            Self::Sho => ((2.5, 1.95), 6.4),
+            Self::Settlement => ((1.5, 1.5), 9.0),
+        }
+    }
+}
+
+/// Signed distance from `p` to the polygon `v`, negative inside.
+fn polygon(p: (f32, f32), v: &[(f32, f32)]) -> f32 {
+    let dot = |a: (f32, f32), b: (f32, f32)| a.0 * b.0 + a.1 * b.1;
+    let sub = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0, a.1 - b.1);
+    let mut d = dot(sub(p, v[0]), sub(p, v[0]));
+    let mut sign = 1.0;
+    for i in 0..v.len() {
+        let (vi, vj) = (v[i], v[(i + v.len() - 1) % v.len()]);
+        let e = sub(vj, vi);
+        let w = sub(p, vi);
+        let t = (dot(w, e) / dot(e, e)).clamp(0.0, 1.0);
+        let b = (w.0 - e.0 * t, w.1 - e.1 * t);
+        d = d.min(dot(b, b));
+        let c = (p.1 >= vi.1, p.1 < vj.1, e.0 * w.1 > e.1 * w.0);
+        if (c.0 && c.1 && c.2) || (!c.0 && !c.1 && !c.2) {
+            sign = -sign;
+        }
+    }
+    sign * d.sqrt()
+}
+
+/// A town's icon: its glyph ([`TownStyle`]) on a gold disc in a dark rim, drawn at [`TOWN_SIDE`]
+/// a side.
 #[must_use]
-pub fn town_icon() -> Image {
-    // Signed distance from `(x, y)` to a box, negative inside.
-    let boxed = |x: f32, y: f32, (x0, y0, x1, y1): (f32, f32, f32, f32)| {
-        let dx = (x0 - x).max(x - x1);
-        let dy = (y0 - y).max(y - y1);
-        hypotf(dx.max(0.0), dy.max(0.0)) + dx.max(dy).min(0.0)
-    };
+pub fn town_icon(style: TownStyle) -> Image {
     let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
         [
@@ -925,20 +1135,7 @@ pub fn town_icon() -> Image {
         ]
     };
     let (rim, gold, stone) = ([40.0, 28.0, 16.0], [236.0, 196.0, 96.0], [58.0, 40.0, 22.0]);
-    // Two crenellated towers either side of a lower wall.
-    let castle = [
-        (16.0, 22.0, 26.0, 47.0),
-        (38.0, 22.0, 48.0, 47.0),
-        (26.0, 30.0, 38.0, 47.0),
-        (16.0, 17.0, 19.5, 22.0),
-        (22.5, 17.0, 26.0, 22.0),
-        (38.0, 17.0, 41.5, 22.0),
-        (44.5, 17.0, 48.0, 22.0),
-        (29.0, 26.0, 35.0, 30.0),
-    ];
-    // The gate: an arch over a doorway.
-    let gate = (29.0, 39.0, 35.0, 47.0);
-    let arch = ((32.0, 39.0), 3.0);
+    let ((cu, cv), unit) = style.frame();
     let side = TOWN_SIDE as usize;
     let mut bgra = vec![0; side * side * 4];
     for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -946,13 +1143,9 @@ pub fn town_icon() -> Image {
         let (x, y) = ((i % side) as f32 + 0.5, (i / side) as f32 + 0.5);
         let centre = hypotf(x - 32.0, y - 32.0);
         let mut colour = mix(rim, gold, cover(centre - 26.5));
-        let walls = castle
-            .iter()
-            .map(|&b| boxed(x, y, b))
-            .fold(f32::MAX, f32::min);
-        colour = mix(colour, stone, cover(walls));
-        let opening = boxed(x, y, gate).min(hypotf(x - arch.0 .0, y - arch.0 .1) - arch.1);
-        colour = mix(colour, gold, cover(opening));
+        let (solid, opening) = style.glyph((x - 32.0) / unit + cu, (y - 32.5) / unit + cv);
+        colour = mix(colour, stone, cover(solid * unit));
+        colour = mix(colour, gold, cover(opening * unit));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         // LINT-OK: colour channels and a coverage, each clamped to its range.
         px.copy_from_slice(&[
@@ -1046,7 +1239,14 @@ impl Windows {
         let body = if state.in_dungeon && state.allows_feature(crate::ui::dungeon::FEATURE) {
             let tabs = Rect::new(body.x + 8.0 * k, body.y + 4.0 * k, 240.0 * k, 28.0 * k);
             let mut at = usize::from(self.dungeon.showing);
-            if kit::tabs(p, ctx, tabs, &["World", "Dungeon"], &mut at) {
+            if kit::tabs_on(
+                p,
+                ctx,
+                tabs,
+                kit::window_page(p, body),
+                &["World", "Dungeon"],
+                &mut at,
+            ) {
                 self.dungeon.showing = at == 1;
             }
             let rest = Rect::new(body.x, body.y + 32.0 * k, body.w, body.h - 32.0 * k);
@@ -1633,8 +1833,7 @@ impl Windows {
     }
 
     /// The Travel button, at the right of the row under the map, left of an administrator's
-    /// Teleport: it opens the Travel window beside the map, where the world lets the client walk
-    /// the character.
+    /// Teleport: it opens the Travel window, or shuts it. A world that turns Travel off greys it.
     fn map_travel_button(
         &mut self,
         p: &mut Painter<'_>,
@@ -1642,12 +1841,10 @@ impl Windows {
         state: &GameState,
         (body, area): (Rect, Rect),
     ) {
-        if !self.offers(super::WindowId::Travel)
-            || state.explore.is_some()
-            || !crate::ui::travel::travel_allowed(state).0
-        {
+        if !self.offers(super::WindowId::Travel) || state.explore.is_some() {
             return;
         }
+        let allowed = crate::ui::travel::travel_allowed(state).0;
         let k = p.scale;
         let mut right = body.right() - 8.0 * k;
         if state.is_admin {
@@ -1656,30 +1853,16 @@ impl Windows {
         let w = kit::button_label_width(p, TRAVEL) + 18.0 * k;
         let r = Rect::new(right - w, area.bottom() + 4.0 * k, w, 26.0 * k);
         self.map_view.bar.push((TRAVEL, r));
-        if kit::button_lit(
-            p,
-            ctx,
-            r,
-            TRAVEL,
-            true,
-            self.is_open(super::WindowId::Travel),
-        ) {
-            if self.is_open(super::WindowId::Travel) {
+        let open = self.is_open(super::WindowId::Travel);
+        if kit::button_lit(p, ctx, r, TRAVEL, allowed, open) {
+            if open {
                 self.close(super::WindowId::Travel);
             } else {
-                // The first time, beside the map, where the screen has room.
-                let s = self.states.entry(super::WindowId::Travel).or_default();
-                if s.pos.is_none() {
-                    let w = super::WindowId::Travel.geometry().0 .0 * k;
-                    let x = if body.right() + 12.0 * k + w <= p.screen.0 {
-                        body.right() + 12.0 * k
-                    } else {
-                        (body.x - 12.0 * k - w).max(0.0)
-                    };
-                    s.pos = Some((x, (body.y - kit::BODY_TOP * k).max(0.0)));
-                }
-                self.open(super::WindowId::Travel, ctx.time);
+                self.open_travel(None, ctx.time);
             }
+        }
+        if !allowed && ctx.over(&r) {
+            self.travel_tip(TRAVEL, crate::ui::travel::REFUSED);
         }
     }
 
@@ -2058,7 +2241,7 @@ impl Windows {
 
     /// The world's places ([`drawn_places`]): its own when its server published them, over those
     /// built in for its era; read once, and again when either changes.
-    pub(super) fn world_places(&mut self, art: &Art, state: &GameState) -> Arc<Vec<Place>> {
+    pub(crate) fn world_places(&mut self, art: &Art, state: &GameState) -> Arc<Vec<Place>> {
         let from: PlacesFrom = (
             state.era_id,
             state
@@ -2081,9 +2264,10 @@ impl Windows {
         }
     }
 
-    /// The places over the picture: the major towns' icons and names, then the houses' marks as
-    /// the zoom shows them, and for an administrator the other places' too, with the landmarks'
-    /// names and the portals' where they fit; and the name and place of the one under the pointer.
+    /// The places over the picture: the major towns' icons and names, then the houses', the era
+    /// map's landmarks' and the places found's marks as the zoom shows them, and for an
+    /// administrator every other place's too, with the landmarks' names and the portals' where
+    /// they fit; and the name and place of the one under the pointer.
     fn map_places(
         &mut self,
         p: &mut Painter<'_>,
@@ -2101,8 +2285,9 @@ impl Windows {
         let mut pointed_at: Option<&Place> = None;
         p.list.push_clip(area);
         // The towns first, so their names have the room.
-        let icon = p.art.cached("map.town", || Some(town_icon()));
-        let side = TOWN_UNITS * k;
+        let icons =
+            TownStyle::ALL.map(|style| p.art.cached(style.key(), || Some(town_icon(style))));
+        let full = TOWN_UNITS * k;
         let towns = !(state.is_admin && view.hidden.contains(&PlaceKind::Town));
         for place in places
             .iter()
@@ -2112,8 +2297,11 @@ impl Windows {
             if !area.contains(at.0, at.1) {
                 continue;
             }
+            let style = TownStyle::of(&place.name);
+            let side = full * style.size();
             let r = Rect::new(at.0 - side / 2.0, at.1 - side / 2.0, side, side);
-            match &icon {
+            let index = TownStyle::ALL.iter().position(|&s| s == style).unwrap_or(0);
+            match &icons[index] {
                 Some(icon) => p.sprite(icon, r, WHITE),
                 None => p.fill(r, PlaceKind::Town.colour()),
             }
@@ -2133,13 +2321,19 @@ impl Windows {
             let pointed = pointed_at.is_none() && ctx.input.hover(&area);
             let mark_side = MARK_SIDE * k;
             let mut nearest: Option<(f32, &Place)> = None;
-            let shown = |kind: PlaceKind| {
+            // A player sees the era map's landmarks and the places they have found too.
+            let found = (!state.is_admin).then(|| self.discovery.found(&places));
+            let shown = |i: usize, place: &Place| {
+                let kind = place.kind;
                 kind != PlaceKind::Town
-                    && (kind.players_see() || state.is_admin)
+                    && (state.is_admin
+                        || kind.players_see()
+                        || place.on_era_map
+                        || found.is_some_and(|f| f.get(i).copied().unwrap_or(false)))
                     && !(state.is_admin && view.hidden.contains(&kind))
                     && view.zoom >= kind.marked_from()
             };
-            for place in places.iter().filter(|pl| shown(pl.kind)) {
+            for (_, place) in places.iter().enumerate().filter(|(i, pl)| shown(*i, pl)) {
                 let at = view.on_screen(area, map_pixel(place.ns, place.ew));
                 if !area.contains(at.0, at.1) {
                     continue;
@@ -2404,11 +2598,13 @@ mod tests {
             ns,
             ew,
             detail: detail.map(str::to_owned),
+            on_era_map: false,
         }
     }
 
-    /// A world that publishes its map marks (version 2 of its places) has them drawn alone, each
-    /// with its detail, and a mark of a kind this client does not know left out.
+    /// A world that publishes its map marks (version 2 of its places) has them drawn in place of
+    /// the built-in places, each with its detail, and a mark of a kind this client does not know
+    /// left out.
     #[test]
     fn a_world_s_marks_are_drawn_alone_with_their_detail_and_unknown_kinds_left_out() {
         let served = "dereth-places-store\t2\nworld\tW\n\
@@ -2434,6 +2630,370 @@ mod tests {
             drawn_places(Some("dereth-places-store\t1\nworld\tW\n"), built_in.clone()),
             built_in,
             "a world with nothing placed"
+        );
+    }
+
+    /// The towns built in for `era` are `want`, each within a few hundred metres of its spot, and
+    /// each of `landmarks` is a landmark.
+    fn assert_towns(era: pyreal_primitives::EraId, want: &[(&str, f64, f64)], landmarks: &[&str]) {
+        let pieces = crate::pieces::Pieces::built_in();
+        let places = read_places(pieces.get(places_file(era)).expect("built in"));
+        let towns: Vec<&Place> = places
+            .iter()
+            .filter(|p| p.kind == PlaceKind::Town)
+            .collect();
+        let names: Vec<&str> = towns.iter().map(|p| p.name.as_str()).collect();
+        let wanted: Vec<&str> = want.iter().map(|t| t.0).collect();
+        assert_eq!(names, wanted, "{era:?}");
+        for (town, (name, ns, ew)) in towns.iter().zip(want) {
+            assert!(hypot(town.ns - ns, town.ew - ew) < 0.6, "{name}: {town:?}");
+        }
+        for name in landmarks {
+            assert!(
+                places
+                    .iter()
+                    .any(|p| p.kind == PlaceKind::Landmark && p.name == *name),
+                "{era:?} {name}"
+            );
+        }
+    }
+
+    /// The end of retail's built-in towns are the towns and settlements its in-game map drew,
+    /// the far north's among them; the places it marked only with a cross are landmarks.
+    #[test]
+    fn the_end_of_retail_s_towns_are_those_its_map_drew_where_each_stands() {
+        const TOWNS: [(&str, f64, f64); 50] = [
+            ("Ahurenga", 47.1, -90.3),
+            ("Al-Arqas", -31.2, 13.7),
+            ("Al-Jalima", 7.4, 4.8),
+            ("Arwic", 33.2, 56.6),
+            ("Ayan Baqur", -60.0, -88.0),
+            ("Baishi", -49.5, 62.5),
+            ("Bandit Castle", 66.4, 49.9),
+            ("Bluespire", 39.4, -75.4),
+            ("Candeth Keep", -87.5, -67.2),
+            ("Cragstone", 25.7, 49.2),
+            ("Crater Lake Village", 64.8, 13.5),
+            ("Danby's Outpost", 23.4, -28.7),
+            ("Dryreach", -8.1, 73.0),
+            ("Eastham", 17.6, 63.3),
+            ("Fiun Outpost", 95.9, -56.8),
+            ("Fort Tethana", 1.5, -71.8),
+            ("Glenden Wood", 29.6, 27.2),
+            ("Greenspire", 43.2, -66.8),
+            ("Hebian-to", -39.1, 83.2),
+            ("Holtburg", 42.3, 33.7),
+            ("Kara", -83.3, 47.1),
+            ("Khayyaban", -47.6, 24.7),
+            ("Kryst", -74.6, 84.5),
+            ("Lin", -54.5, 73.1),
+            ("Linvak Tukal", -77.6, 28.0),
+            ("Lytelthorpe", 0.9, 51.1),
+            ("MacNiall's Freehold", -74.2, 92.3),
+            ("Mayoi", -61.6, 81.9),
+            ("Nanto", -52.5, 82.1),
+            ("Neydisa Castle", 69.6, 17.6),
+            ("Oolutanga's Refuge", 2.3, 95.5),
+            ("Plateau Village", 44.2, -43.4),
+            ("Qalaba'r", -74.4, 19.3),
+            ("Redspire", 40.6, -83.0),
+            ("Rithwic", 10.8, 58.7),
+            ("Samsur", -2.8, 19.4),
+            ("Sanamar", 71.9, -61.1),
+            ("Sawato", -28.7, 59.3),
+            ("Shoushi", -33.5, 72.8),
+            ("Silyun", 87.3, -70.5),
+            ("Stonehold", 68.8, -21.6),
+            ("Timaru", 44.2, -78.0),
+            ("Tou-Tou", -28.2, 95.8),
+            ("Tufa", -14.0, 5.3),
+            ("Uziz", -25.2, 28.3),
+            ("Wai Jhou", -61.9, -51.4),
+            ("Xarabydun", -41.8, 16.0),
+            ("Yanshi", -12.1, 42.4),
+            ("Yaraq", -21.6, -1.7),
+            ("Zaikhal", 13.7, 0.6),
+        ];
+        assert_towns(
+            pyreal_primitives::EraId::Eor,
+            &TOWNS,
+            &["Beach Fort", "Eastwatch", "Westwatch", "Merwart Village"],
+        );
+    }
+
+    /// End of Retail's towns wear the glyphs its map drew: the heritages' towns theirs, and the
+    /// 17 others the settlement's.
+    #[test]
+    fn each_town_wears_the_glyph_the_end_of_retail_s_map_drew() {
+        let pieces = crate::pieces::Pieces::built_in();
+        let eor = read_places(
+            pieces
+                .get(places_file(pyreal_primitives::EraId::Eor))
+                .expect("built in"),
+        );
+        let towns: Vec<&str> = eor
+            .iter()
+            .filter(|p| p.kind == PlaceKind::Town)
+            .map(|p| p.name.as_str())
+            .collect();
+        for (name, _) in TOWN_STYLES {
+            assert!(towns.contains(&name), "{name}");
+        }
+        let count = |style: TownStyle| towns.iter().filter(|n| TownStyle::of(n) == style).count();
+        assert_eq!(
+            TownStyle::ALL.map(count),
+            [9, 11, 13, 17],
+            "Aluvian, Gharu'ndim, Sho and settlements"
+        );
+        assert_eq!(TownStyle::of("hebian-To"), TownStyle::Sho);
+        assert_eq!(TownStyle::of("Northern Point"), TownStyle::Settlement);
+    }
+
+    /// February 2005's built-in towns are the 47 its in-game map drew, before the north's
+    /// Viamontian towns came; Beach Fort, which it marked with a cross, is a landmark.
+    #[test]
+    fn february_2005_s_towns_are_those_its_map_drew_where_each_stood() {
+        const TOWNS: [(&str, f64, f64); 47] = [
+            ("Ahurenga", 47.1, -90.3),
+            ("Al-Arqas", -31.2, 13.9),
+            ("Al-Jalima", 7.4, 4.8),
+            ("Arwic", 33.5, 56.8),
+            ("Ayan Baqur", -59.8, -87.9),
+            ("Baishi", -49.4, 62.5),
+            ("Bandit Castle", 66.4, 49.9),
+            ("Bluespire", 39.4, -75.4),
+            ("Candeth Keep", -87.5, -67.2),
+            ("Cragstone", 25.6, 49.2),
+            ("Crater Lake Village", 64.8, 13.5),
+            ("Danby's Outpost", 23.4, -28.7),
+            ("Dryreach", -7.9, 73.0),
+            ("Eastham", 17.7, 63.4),
+            ("Fort Tethana", 1.5, -71.8),
+            ("Glenden Wood", 29.7, 27.5),
+            ("Greenspire", 43.2, -66.8),
+            ("Hebian-to", -39.2, 83.1),
+            ("Holtburg", 42.3, 33.3),
+            ("Kara", -83.3, 47.1),
+            ("Khayyaban", -47.6, 24.7),
+            ("Kryst", -74.3, 84.4),
+            ("Lin", -54.5, 73.2),
+            ("Linvak Tukal", -77.6, 28.0),
+            ("Lytelthorpe", 0.7, 51.4),
+            ("MacNiall's Freehold", -74.0, 92.2),
+            ("Mayoi", -61.8, 82.1),
+            ("Nanto", -52.7, 82.3),
+            ("Neydisa Castle", 69.6, 17.6),
+            ("Oolutanga's Refuge", 2.3, 95.5),
+            ("Plateau Village", 44.2, -43.4),
+            ("Qalaba'r", -74.3, 19.2),
+            ("Redspire", 40.6, -83.0),
+            ("Rithwic", 10.5, 58.3),
+            ("Samsur", -2.9, 19.4),
+            ("Sawato", -28.7, 59.4),
+            ("Shoushi", -33.6, 72.7),
+            ("Stonehold", 68.8, -21.6),
+            ("Timaru", 44.2, -78.0),
+            ("Tou-Tou", -28.0, 95.9),
+            ("Tufa", -14.0, 5.3),
+            ("Uziz", -25.1, 28.2),
+            ("Wai Jhou", -62.1, -51.3),
+            ("Xarabydun", -41.9, 15.8),
+            ("Yanshi", -12.4, 44.3),
+            ("Yaraq", -21.5, -1.5),
+            ("Zaikhal", 13.6, 0.6),
+        ];
+        assert_towns(
+            pyreal_primitives::EraId::Infiltration,
+            &TOWNS,
+            &["Beach Fort"],
+        );
+    }
+
+    /// The launch's built-in towns are the 26 its in-game map of 1999 drew, Yanshi and Tou-Tou
+    /// where they stood then; the places it marked only with a dot or a cross are landmarks.
+    #[test]
+    fn the_launch_s_towns_are_those_its_map_drew_where_each_stood() {
+        const TOWNS: [(&str, f64, f64); 26] = [
+            ("Al-Arqas", -31.2, 13.9),
+            ("Al-Jalima", 7.4, 4.8),
+            ("Arwic", 33.5, 56.8),
+            ("Baishi", -49.4, 62.5),
+            ("Cragstone", 25.6, 49.2),
+            ("Dryreach", -7.9, 73.0),
+            ("Eastham", 17.7, 63.4),
+            ("Glenden Wood", 29.7, 27.5),
+            ("Hebian-to", -39.2, 83.1),
+            ("Holtburg", 42.3, 33.3),
+            ("Khayyaban", -47.6, 24.7),
+            ("Lin", -54.5, 73.2),
+            ("Lytelthorpe", 0.7, 51.4),
+            ("Mayoi", -61.8, 82.1),
+            ("Nanto", -52.7, 82.3),
+            ("Qalaba'r", -74.3, 19.2),
+            ("Rithwic", 10.5, 58.3),
+            ("Samsur", -2.9, 19.4),
+            ("Sawato", -28.7, 59.4),
+            ("Shoushi", -33.6, 72.7),
+            ("Tou-Tou", -28.2, 95.8),
+            ("Tufa", -14.0, 5.3),
+            ("Uziz", -25.1, 28.2),
+            ("Yanshi", -12.7, 46.3),
+            ("Yaraq", -21.5, -1.5),
+            ("Zaikhal", 13.6, 0.6),
+        ];
+        assert_towns(
+            pyreal_primitives::EraId::Launch,
+            &TOWNS,
+            &[
+                "Kara",
+                "Fort Tethana",
+                "Plateau Village",
+                "Stonehold",
+                "Crater Lake Village",
+                "Beach Fort",
+            ],
+        );
+    }
+
+    /// A player starts with the towns and the points of interest each era's own map drew: its
+    /// built-in landmarks, which are exactly those, and nothing more but houses. A landmark left
+    /// off the era's map is gone from its list.
+    #[test]
+    fn a_player_starts_with_the_towns_and_points_of_interest_their_era_s_map_drew() {
+        use pyreal_primitives::EraId;
+        let pieces = crate::pieces::Pieces::built_in();
+        // Each era: its towns and landmarks, some landmarks it has, and some it has not.
+        type Start = (
+            EraId,
+            usize,
+            usize,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let eras: [Start; 3] = [
+            (
+                EraId::Launch,
+                26,
+                62,
+                &[
+                    "Colier Mine",
+                    "Empyrean Stone Head",
+                    "Crater Lake Village",
+                    "Kara",
+                ],
+                &["Danby's Outpost", "Underground City"],
+            ),
+            (
+                EraId::Infiltration,
+                47,
+                62,
+                &[
+                    "Mite Maze",
+                    "Black Hill",
+                    "Undead Village",
+                    "Aerlinthe Island",
+                ],
+                &[
+                    "Relic Town",
+                    "Tenkarrdun",
+                    "Caulcano",
+                    "East Fork Dam",
+                    "Mar'uun",
+                ],
+            ),
+            (
+                EraId::Eor,
+                50,
+                74,
+                &[
+                    "Relic Town",
+                    "Caulcano",
+                    "Freebooter Keep",
+                    "Moarsman Spawning Pools",
+                ],
+                &["Mar'uun", "Underground City", "Fenmalain Vestibule"],
+            ),
+        ];
+        for (era, towns, landmarks, some, none) in eras {
+            let places = Arc::new(read_places(pieces.get(places_file(era)).expect("built in")));
+            let count = |kind| places.iter().filter(|p| p.kind == kind).count();
+            assert_eq!(count(PlaceKind::Town), towns, "{era:?}");
+            assert_eq!(count(PlaceKind::Landmark), landmarks, "{era:?}");
+            for name in some {
+                assert!(
+                    places
+                        .iter()
+                        .any(|p| p.kind == PlaceKind::Landmark && p.name == *name),
+                    "{era:?} {name}"
+                );
+            }
+            for name in none {
+                assert!(
+                    !places
+                        .iter()
+                        .any(|p| p.kind == PlaceKind::Landmark && p.name == *name),
+                    "{era:?} {name}"
+                );
+            }
+            let mut found = crate::ui::discovery::Discovery::default();
+            let seen: Vec<&Place> = (0..places.len())
+                .filter(|&i| found.player_sees(&places, i))
+                .map(|i| &places[i])
+                .collect();
+            let houses = places.iter().filter(|p| p.kind.players_see()).count() - towns;
+            assert_eq!(seen.len(), towns + landmarks + houses, "{era:?}");
+            assert!(seen
+                .iter()
+                .all(|p| p.kind.players_see() || p.kind == PlaceKind::Landmark));
+        }
+    }
+
+    /// A world's published towns are named as the era's built-in towns at their spots, a built-in
+    /// town the world has no town at is added, and the world's other towns and marks stay; its
+    /// landmark at a built-in one gives way to it, and the era map's landmarks are all there.
+    #[test]
+    fn a_world_s_towns_and_landmarks_give_way_to_the_built_in_ones_and_lack_none_of_them() {
+        let served = "dereth-places-store\t2\nworld\tW\n\
+            mark\ttown\tFiun\t0x38F7001B 91.200 52.800 0.000\t-\n\
+            mark\ttown\tNorthern Point\t0x89F40003 12.000 64.800 0.000\t-\n\
+            mark\tlandmark\tFreehold\t0xF224001A 81.600 33.600 0.000\t-\n\
+            mark\tlandmark\tRetreat\t0x7ACA0011 62.000 14.000 0.000\t-\n";
+        let on_map = |kind, name, at| Place {
+            on_era_map: true,
+            ..place(kind, name, at, None)
+        };
+        let built_in = vec![
+            on_map(PlaceKind::Town, "Fiun Outpost", (95.9, -56.8)),
+            on_map(PlaceKind::Town, "Sanamar", (71.9, -61.1)),
+            on_map(PlaceKind::Landmark, "Mountain Retreat", (59.7, -4.1)),
+        ];
+        let places = drawn_places(Some(served), built_in);
+        let named = |kind: PlaceKind| -> Vec<&str> {
+            let mut v: Vec<&str> = places
+                .iter()
+                .filter(|p| p.kind == kind)
+                .map(|p| p.name.as_str())
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(
+            named(PlaceKind::Town),
+            ["Fiun Outpost", "Northern Point", "Sanamar"]
+        );
+        // The world's landmark at the built-in one gives way to it; its others are found.
+        assert_eq!(named(PlaceKind::Landmark), ["Freehold", "Mountain Retreat"]);
+        let on_era_map: Vec<&str> = places
+            .iter()
+            .filter(|p| p.on_era_map)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(on_era_map, ["Fiun Outpost", "Sanamar", "Mountain Retreat"]);
+        let fiun = places.iter().find(|p| p.name == "Fiun Outpost").unwrap();
+        let (ns, ew) = spot_of(0x38F7_001B, 91.2, 52.8);
+        assert!(
+            (fiun.ns - ns).abs() < 1e-9 && (fiun.ew - ew).abs() < 1e-9,
+            "at the world's spot"
         );
     }
 

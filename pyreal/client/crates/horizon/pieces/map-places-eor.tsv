@@ -1,31 +1,48 @@
 dereth-places-store	2
 world	Local
+mark	town	Ahurenga	0x0EBA0023 108.000 60.000 0.000	-
 mark	town	Al-Arqas	0x90580034 156.000 91.200 0.000	-
 mark	town	Al-Jalima	0x8588001E 91.200 141.600 0.000	-
 mark	town	Arwic	0xC6A9001B 79.200 57.600 0.000	-
 mark	town	Ayan Baqur	0x11340026 105.600 134.400 0.000	-
 mark	town	Baishi	0xCD410026 108.000 124.800 0.000	-
+mark	town	Bandit Castle	0xBDD20034 156.000 84.000 0.000	-
+mark	town	Bluespire	0x21B0000E 36.000 132.000 0.000	-
+mark	town	Candeth Keep	0x2B120019 84.000 12.000 0.000	-
 mark	town	Cragstone	0xBC9F003C 177.600 79.200 0.000	-
+mark	town	Crater Lake Village	0x90D00014 60.000 84.000 0.000	-
+mark	town	Danby's Outpost	0x5B9C0026 108.000 132.000 0.000	-
 mark	town	Dryreach	0xDA75002D 124.800 108.000 0.000	-
 mark	town	Eastham	0xCE95002D 124.800 115.200 0.000	-
+mark	town	Fiun Outpost	0x38F7001B 84.000 60.000 0.000	-
 mark	town	Fort Tethana	0x2581002C 139.200 72.000 0.000	-
 mark	town	Glenden Wood	0xA1A40035 146.400 117.600 0.000	-
+mark	town	Greenspire	0x2BB5003C 180.000 84.000 0.000	-
 mark	town	Hebian-to	0xE74E0014 67.200 91.200 0.000	-
 mark	town	Holtburg	0xA9B40003 14.400 55.200 0.000	-
 mark	town	Kara	0xBA170013 50.400 62.400 0.000	-
 mark	town	Khayyaban	0x9E440011 62.400 0.000 0.000	-
 mark	town	Kryst	0xE822003D 182.400 105.600 0.000	-
 mark	town	Lin	0xDA3B003B 182.400 52.800 0.000	-
+mark	town	Linvak Tukal	0xA21E001C 84.000 84.000 0.000	-
 mark	town	Lytelthorpe	0xBF80002B 139.200 69.600 0.000	-
 mark	town	MacNiall's Freehold	0xF2220030 129.600 189.600 0.000	-
 mark	town	Mayoi	0xE6320002 9.600 36.000 0.000	-
 mark	town	Nanto	0xE63D0015 52.800 112.800 0.000	-
+mark	town	Neydisa Castle	0x95D6001C 84.000 84.000 0.000	-
+mark	town	Oolutanga's Refuge	0xF6820033 156.000 60.000 0.000	-
+mark	town	Plateau Village	0x49B6000E 36.000 132.000 0.000	-
 mark	town	Qalaba'r	0x9722001D 74.400 98.400 0.000	-
+mark	town	Redspire	0x17B2002A 132.000 36.000 0.000	-
 mark	town	Rithwic	0xC88C0016 52.800 120.000 0.000	-
 mark	town	Samsur	0x977B002F 141.600 148.800 0.000	-
+mark	town	Sanamar	0x33D90003 12.000 60.000 0.000	-
 mark	town	Sawato	0xC95B002D 129.600 100.800 0.000	-
 mark	town	Shoushi	0xDA550014 67.200 91.200 0.000	-
-mark	town	Tou-Tou	0xF559003D 172.800 112.800 0.000	-
+mark	town	Silyun	0x27EC0015 60.000 108.000 0.000	-
+mark	town	Stonehold	0x64D5001C 84.000 84.000 0.000	-
+mark	town	Timaru	0x1DB6003E 180.000 132.000 0.000	-
+mark	town	Tou-Tou	0xF75C000B 40.800 48.000 0.000	-
 mark	town	Tufa	0x866D0008 12.000 180.000 0.000	-
 mark	town	Uziz	0xA2600029 129.600 2.400 0.000	-
 mark	town	Wai Jhou	0x3F310017 60.000 165.600 0.000	-
@@ -35,17 +52,14 @@ mark	town	Yaraq	0x7D640025 103.200 105.600 0.000	-
 mark	town	Zaikhal	0x8090000C 38.400 84.000 0.000	-
 mark	landmark	Adventurer's Haven	0xAB85002A 132.000 36.000 0.000	-
 mark	landmark	Aerlinthe Island	0xBBEC0010 38.400 182.400 0.000	-
-mark	landmark	Ahurenga	0x0EBA0023 108.000 60.000 0.000	-
 mark	landmark	Ancient Town, Dungeon of Tatters	0xB1320019 84.000 12.000 0.000	-
 mark	landmark	Banderling Castle	0x7CD20022 108.000 36.000 0.000	-
 mark	landmark	Banderling Fort	0x729B0015 60.000 108.000 0.000	-
+mark	landmark	Banderling Fort	0xB841002E 132.000 132.000 0.000	-
 mark	landmark	Banderling Tower	0xCF8B0001 12.000 12.000 0.000	-
-mark	landmark	Bandit Castle	0xBDD20034 156.000 84.000 0.000	-
 mark	landmark	Beach Fort	0x42DE000C 36.000 84.000 0.000	-
 mark	landmark	Black Death Catacombs	0xD8CA001B 84.000 60.000 0.000	-
 mark	landmark	Black Hill	0x3E310004 12.000 84.000 0.000	-
-mark	landmark	Bluespire	0x21B0000E 36.000 132.000 0.000	-
-mark	landmark	Candeth Keep	0x2B120019 84.000 12.000 0.000	-
 mark	landmark	Castle of Baron Nuvillus	0xDF61001A 84.000 36.000 0.000	-
 mark	landmark	Cataracts of Sabella	0x22E60007 12.000 156.000 0.000	-
 mark	landmark	Caulcano	0x08080040 180.000 180.000 0.000	-
@@ -53,8 +67,6 @@ mark	landmark	Center of the Obsidian Plains	0x2F2F002B 132.000 60.000 0.000	-
 mark	landmark	Chalicmere Castle	0x376A0032 156.000 36.000 0.000	-
 mark	landmark	Chapel of Xi Ru	0xEC0E0032 156.000 36.000 0.000	-
 mark	landmark	Corcima Castle	0x40E7001C 84.000 84.000 0.000	-
-mark	landmark	Crater Lake Village	0x90D00014 60.000 84.000 0.000	-
-mark	landmark	Danby's Outpost	0x5B9C0026 108.000 132.000 0.000	-
 mark	landmark	Desert Mine	0xA079002F 132.000 156.000 0.000	-
 mark	landmark	East Fork Dam	0x1FBB002F 132.000 156.000 0.000	-
 mark	landmark	Eastwatch	0x49F00023 108.000 60.000 0.000	-
@@ -62,51 +74,41 @@ mark	landmark	Empyrean Foundry	0xC35F0010 36.000 180.000 0.000	-
 mark	landmark	Empyrean Ruins	0xC0260035 156.000 108.000 0.000	-
 mark	landmark	Empyrean Stone Tower	0x0C620028 108.000 180.000 0.000	-
 mark	landmark	Empyrean Thermae	0xF5570006 12.000 132.000 0.000	-
-mark	landmark	Fenmalain Vestibule	0xC444001F 84.000 156.000 0.000	-
-mark	landmark	Fiun Outpost	0x38F7001B 84.000 60.000 0.000	-
 mark	landmark	Forking Trail	0x942D0014 60.000 84.000 0.000	-
 mark	landmark	Fort Aimaru	0xE4540016 60.000 132.000 0.000	-
 mark	landmark	Fort Witshire	0xAE9E002E 132.000 132.000 0.000	-
+mark	landmark	Freebooter Keep	0xF92F0014 60.000 84.000 0.000	-
 mark	landmark	Fycheck Ruins	0xD0540024 108.000 84.000 0.000	-
-mark	landmark	Greenspire	0x2BB5003C 180.000 84.000 0.000	-
 mark	landmark	High Mountain Valley, Lost Garden Ruins	0xCA2D0037 156.000 156.000 0.000	-
 mark	landmark	Ice Golem Shrine	0x72CB002E 132.000 132.000 0.000	-
 mark	landmark	Imuth Maer Doquin	0xC7700038 156.000 180.000 0.000	-
 mark	landmark	Ithaenc Cathedral	0xF418000C 36.000 84.000 0.000	-
 mark	landmark	Kivik Lir's Temple	0x444F0017 60.000 156.000 0.000	-
 mark	landmark	Leikotha's Crypt	0xA6720027 108.000 156.000 0.000	-
-mark	landmark	Linvak Tukal	0xA21E001C 84.000 84.000 0.000	-
 mark	landmark	Lugian Pillars	0xCB320038 156.000 180.000 0.000	-
-mark	landmark	Mar'uun	0x94720032 156.000 36.000 0.000	-
 mark	landmark	Merchant Cellar	0xCFA00013 60.000 60.000 0.000	-
 mark	landmark	Merwart Village	0xC9E3002E 132.000 132.000 0.000	-
 mark	landmark	Mines of Despair	0xC621003A 180.000 36.000 0.000	-
+mark	landmark	Moarsman Prison	0xF8380028 108.000 180.000 0.000	-
+mark	landmark	Moarsman Spawning Pools	0x3D0A0023 108.000 60.000 0.000	-
 mark	landmark	Mountain Keep	0xA8C30027 108.000 156.000 0.000	-
 mark	landmark	Mountain Retreat	0x7ACA0011 60.000 12.000 0.000	-
-mark	landmark	Neydisa Castle	0x95D6001C 84.000 84.000 0.000	-
 mark	landmark	Northern Pass Watchtower	0x83C00014 60.000 84.000 0.000	-
-mark	landmark	Oolutanga's Refuge	0xF6820033 156.000 60.000 0.000	-
 mark	landmark	Planetarium	0x231C0010 36.000 180.000 0.000	-
-mark	landmark	Plateau Village	0x49B6000E 36.000 132.000 0.000	-
 mark	landmark	Power Plant	0x8BAF001E 84.000 132.000 0.000	-
-mark	landmark	Redspire	0x17B2002A 132.000 36.000 0.000	-
 mark	landmark	Relic Town	0xB8EA0010 36.000 180.000 0.000	-
 mark	landmark	Ruschk Ice Tower	0xC3F70030 132.000 180.000 0.000	-
-mark	landmark	Sanamar	0x33D90003 12.000 60.000 0.000	-
-mark	landmark	Silyun	0x27EC0015 60.000 108.000 0.000	-
 mark	landmark	Singularity Caul Island	0x070B001D 72.000 105.600 0.000	-
-mark	landmark	Stonehold	0x64D5001C 84.000 84.000 0.000	-
 mark	landmark	Swamp Temple	0xBB620012 60.000 36.000 0.000	-
 mark	landmark	Temple of Xik Minru	0xD5DB0029 132.000 12.000 0.000	-
 mark	landmark	Tenkarrdun	0xB9F00013 60.000 60.000 0.000	-
 mark	landmark	Thasali	0xA05B002A 132.000 36.000 0.000	-
 mark	landmark	The Pit	0x62CF000F 36.000 156.000 0.000	-
-mark	landmark	Timaru	0x1DB6003E 180.000 132.000 0.000	-
 mark	landmark	Trialos	0xC4360021 108.000 12.000 0.000	-
-mark	landmark	Tumerok Fort	0x183F003D 180.000 108.000 0.000	-
 mark	landmark	Tumerok Fort	0x17460020 84.000 180.000 0.000	-
-mark	landmark	Tumerok Fort	0x33830033 156.000 60.000 0.000	-
+mark	landmark	Tumerok Fort	0x183F003D 180.000 108.000 0.000	-
 mark	landmark	Tumerok Fort	0x298C001B 84.000 60.000 0.000	-
+mark	landmark	Tumerok Fort	0x33830033 156.000 60.000 0.000	-
 mark	landmark	Tumerok Fort and Tumerok Fortress	0x238E0017 60.000 156.000 0.000	-
 mark	landmark	Tumerok Fort with Tumerok Dungeon	0x30730013 60.000 60.000 0.000	-
 mark	landmark	Tumerok Outpost	0x38810027 108.000 156.000 0.000	-
@@ -118,7 +120,6 @@ mark	landmark	Tumerok Treehouse	0x8CB6003B 180.000 60.000 0.000	-
 mark	landmark	Ulgrim's Island	0x73080018 60.000 180.000 0.000	-
 mark	landmark	Undead Shrine	0x80C0000B 36.000 60.000 0.000	-
 mark	landmark	Undead Village	0x609A001A 84.000 36.000 0.000	-
-mark	landmark	Underground City	0xC29A0032 156.000 36.000 0.000	-
 mark	landmark	Vaeshok's Cave	0xCAEC0009 36.000 12.000 0.000	-
 mark	landmark	Walled Portals	0x22640014 60.000 84.000 0.000	-
 mark	landmark	Westwatch	0x23DA002C 132.000 84.000 0.000	-

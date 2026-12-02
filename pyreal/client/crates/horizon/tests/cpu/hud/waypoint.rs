@@ -1,5 +1,7 @@
-//! The waypoint on the HUD: the Clear Waypoint button under the radar while one is followed.
+//! The waypoint on the HUD: the radar's arrow and distance, and the waypoint card's Clear and
+//! Walk There under the radar while one is followed.
 
+use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::waypoint::Waypoint;
 
@@ -15,12 +17,18 @@ fn standing() -> GameState {
     }
 }
 
-/// Where the Clear Waypoint button stands: centred under the radar and its coordinates.
-fn clear_button(h: &Harness) -> (f32, f32) {
-    let k = h.ui.layout_scale(h.screen);
-    let d = 196.0 * k;
-    let x = h.screen.0 - d - 26.0 * k;
-    (x + d / 2.0, 44.0 * k + d + 42.0 * k)
+/// The waypoint card's button `label` as last drawn.
+pub(crate) fn card_button(h: &Harness, label: &str) -> Option<Rect> {
+    h.ui.windows
+        .travel
+        .controls
+        .iter()
+        .find(|(n, _)| n == label)
+        .map(|(_, r)| *r)
+}
+
+fn middle(r: Rect) -> (f32, f32) {
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
 fn click(h: &mut Harness, state: &GameState, at: (f32, f32)) {
@@ -33,7 +41,7 @@ fn click(h: &mut Harness, state: &GameState, at: (f32, f32)) {
 }
 
 #[test]
-fn clear_waypoint_under_the_radar_clears_the_waypoint_and_the_ring_goes_with_it() {
+fn clear_on_the_waypoint_card_clears_the_waypoint_and_the_ring_goes_with_it() {
     let state = standing();
     let mut h = Harness::with_built_in_art();
     h.frame(&state);
@@ -55,16 +63,17 @@ fn clear_waypoint_under_the_radar_clears_the_waypoint_and_the_ring_goes_with_it(
     h.frame(&below);
     assert_eq!(h.ui.waypoint_ring, None);
     assert!(h.ui.windows.waypoints.active.is_some());
-    let at = clear_button(&h);
+    let at = middle(card_button(&h, "Clear").expect("Clear on the card"));
     click(&mut h, &state, at);
     assert_eq!(h.ui.windows.waypoints.active, None, "cleared");
     assert_eq!(h.ui.waypoint_ring, None);
+    assert!(card_button(&h, "Clear").is_none(), "the card goes with it");
 }
 
-/// With walking to a place held back, the radar has no Walk to Waypoint under Clear Waypoint:
-/// a click there asks for no walk, and the waypoint and Clear Waypoint stay.
+/// With walking to a place held back, the card has no Walk There: Clear stands where it would,
+/// a click there asks for no walk, and the waypoint stays until Clear.
 #[test]
-fn the_radar_has_no_walk_to_waypoint_while_walking_is_held_back() {
+fn the_card_has_no_walk_there_while_walking_is_held_back() {
     use pyreal_client_contract::UiRequest;
     let state = standing();
     let mut h = Harness::with_built_in_art();
@@ -73,6 +82,7 @@ fn the_radar_has_no_walk_to_waypoint_while_walking_is_held_back() {
         pyreal_horizon::ui::travel::WALK_TO_ENABLED
     );
     h.ui.hud.walk_to.enabled = false;
+    h.ui.windows.travel.enabled = false;
     h.frame(&state);
     h.ui.windows.waypoints.set(Waypoint {
         ns: 40.9,
@@ -80,9 +90,20 @@ fn the_radar_has_no_walk_to_waypoint_while_walking_is_held_back() {
         name: None,
     });
     h.frame(&state);
-    let k = h.ui.layout_scale(h.screen);
-    let clear = clear_button(&h);
-    let at = (clear.0, clear.1 + 30.0 * k);
+    assert!(card_button(&h, "Walk There").is_none());
+    assert!(card_button(&h, "Travel").is_none());
+    let clear = card_button(&h, "Clear").expect("Clear");
+    let card =
+        h.ui.hud
+            .layout
+            .outlines
+            .iter()
+            .find(|(n, _)| n == "waypoint")
+            .map(|(_, r)| *r);
+    let card = card.expect("the card is drawn");
+    // Where Walk There would be, beside Clear, a click walks nowhere.
+    let at = (clear.right() + 40.0, clear.y + clear.h / 2.0);
+    assert!(card.contains(at.0, at.1));
     h.move_to(at.0, at.1);
     h.frame(&state);
     h.press();
@@ -97,15 +118,14 @@ fn the_radar_has_no_walk_to_waypoint_while_walking_is_held_back() {
         h.ui.windows.waypoints.active.is_some(),
         "the waypoint stays"
     );
-    click(&mut h, &state, clear);
-    assert_eq!(h.ui.windows.waypoints.active, None, "Clear Waypoint stays");
+    click(&mut h, &state, middle(clear));
+    assert_eq!(h.ui.windows.waypoints.active, None, "Clear stays");
 }
 
-/// Walk to Waypoint stands under Clear Waypoint where the world lets a click walk the character,
-/// and asks the travel to walk to the waypoint with no portal or recall; a world that denies
-/// walking to a place shows Clear Waypoint alone.
+/// Walk There on the card walks to the waypoint with no portal or recall, and keeps the
+/// waypoint; a world that denies walking to a place greys it, and a click on it walks nowhere.
 #[test]
-fn walk_to_waypoint_under_clear_waypoint_walks_to_the_waypoint() {
+fn walk_there_on_the_card_walks_to_the_waypoint() {
     use pyreal_client_contract::UiRequest;
     use pyreal_plugin_api::{FeatureRule, WorldPolicy};
     for allowed in [true, false] {
@@ -124,9 +144,7 @@ fn walk_to_waypoint_under_clear_waypoint_walks_to_the_waypoint() {
             name: None,
         });
         h.frame(&state);
-        let k = h.ui.layout_scale(h.screen);
-        let clear = clear_button(&h);
-        let at = (clear.0, clear.1 + 30.0 * k);
+        let at = middle(card_button(&h, "Walk There").expect("Walk There, greyed or not"));
         h.move_to(at.0, at.1);
         h.frame(&state);
         h.press();

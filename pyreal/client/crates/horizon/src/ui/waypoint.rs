@@ -187,6 +187,9 @@ pub struct Waypoints {
     path: Option<PathBuf>,
     /// Exploration Mode is up, where no waypoint is set or shown.
     exploring: bool,
+    /// The player has been further than [`ARRIVED_METRES`] from the waypoint since it was set
+    /// or read, so one set where the player stands waits for them to leave and come back.
+    left: bool,
 }
 
 impl Waypoints {
@@ -197,6 +200,7 @@ impl Waypoints {
             return;
         }
         self.exploring = false;
+        self.left = false;
         self.path = dir.map(|d| d.join(file_name(who)));
         self.active = self
             .path
@@ -230,6 +234,7 @@ impl Waypoints {
             return;
         }
         self.active = Some(waypoint);
+        self.left = false;
         self.save();
     }
 
@@ -256,6 +261,8 @@ impl Waypoints {
                 self.set(w);
                 answer
             }
+            // The Travel window's, answered by `Windows::travel_command`.
+            WaypointCommand::Travel(_) => String::new(),
             WaypointCommand::Clear => {
                 let was = self.active.is_some();
                 self.clear();
@@ -268,13 +275,18 @@ impl Waypoints {
         }
     }
 
-    /// Whether the player at `here` has arrived at the waypoint, which clears it then.
+    /// Whether the player at `here` has arrived at the waypoint, which clears it then. A
+    /// waypoint the player has not yet left is not arrived at.
     pub fn arrive(&mut self, here: (f64, f64)) -> Option<Waypoint> {
         let near = self
             .active
             .as_ref()
             .is_some_and(|w| w.way_from(here).1 <= ARRIVED_METRES);
         if !near {
+            self.left = true;
+            return None;
+        }
+        if !self.left {
             return None;
         }
         let w = self.active.take();
@@ -511,6 +523,33 @@ mod tests {
         assert_eq!(again.command(WaypointCommand::Show), "No waypoint is set.");
         assert_eq!(parse("ns=1\nname=x\n"), None, "no east");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_waypoint_set_where_the_player_stands_waits_for_them_to_leave_and_come_back() {
+        let mut w = Waypoints::default();
+        let here = (41.6, 33.9);
+        w.command(WaypointCommand::Set {
+            ns: here.0,
+            ew: here.1,
+            name: None,
+        });
+        for _ in 0..3 {
+            assert!(w.arrive(here).is_none());
+        }
+        assert!(w.active.is_some());
+        assert!(w
+            .arrive((here.0 - 11.0 / METRES_PER_UNIT, here.1))
+            .is_none());
+        assert!(w.arrive((here.0 - 9.0 / METRES_PER_UNIT, here.1)).is_some());
+        assert_eq!(w.active, None);
+        // A new one waits again, though the last was left.
+        w.set(Waypoint {
+            ns: here.0,
+            ew: here.1,
+            name: None,
+        });
+        assert!(w.arrive(here).is_none());
     }
 
     #[test]

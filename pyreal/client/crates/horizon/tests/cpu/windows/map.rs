@@ -8,7 +8,7 @@ use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::InputFrame;
-use pyreal_horizon::ui::panels::map::{map_pixel, tile_key, PlaceKind, OVERVIEW_KEY};
+use pyreal_horizon::ui::panels::map::{map_pixel, tile_key, PlaceKind, TownStyle, OVERVIEW_KEY};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::HorizonUi;
 use pyreal_scene::world_map::{Built, MapGrid, Pixels, WorldMap};
@@ -330,7 +330,11 @@ fn a_player_sees_the_towns_and_houses_and_an_administrator_every_place() {
     h.ui.windows.map_view.zoom = 12.0;
     h.ui.windows.map_view.centre = map_pixel(42.2, 33.8);
     h.frame(&state);
-    let town = art.lookup("map.town").flatten().expect("the town icon").tex;
+    let town = art
+        .lookup(TownStyle::Aluvian.key())
+        .flatten()
+        .expect("the town icon")
+        .tex;
     let icons = |h: &Harness| h.list.quads.iter().filter(|q| q.tex == Some(town)).count();
     let marks = |h: &Harness, kind: PlaceKind| {
         h.list
@@ -350,6 +354,114 @@ fn a_player_sees_the_towns_and_houses_and_an_administrator_every_place() {
     h.frame(&state);
     assert_eq!(icons(&h), 1);
     assert!(marks(&h, PlaceKind::Portal) > 0, "its portals");
+}
+
+/// A player's map starts with the era map's points of interest, and gains each place they come
+/// across, a notable one told in chat once.
+#[test]
+fn a_player_s_map_starts_with_the_era_map_s_points_and_gains_the_places_they_come_across() {
+    let art = built_in();
+    let mut state = player();
+    state.address = "127.0.0.1:9000".into();
+    let (mut h, _) = opened(&art, &state);
+    h.frame(&state);
+    assert!(
+        kind_marks(&h, PlaceKind::Landmark) > 60,
+        "the end of retail map's points of interest, from the start"
+    );
+    h.ui.windows.map_view.zoom = 12.0;
+    h.ui.windows.map_view.centre = map_pixel(42.2, 33.8);
+    h.frame(&state);
+    assert_eq!(
+        kind_marks(&h, PlaceKind::Lifestone),
+        0,
+        "not come across yet"
+    );
+    assert_eq!(kind_marks(&h, PlaceKind::Portal), 0);
+
+    // At Holtburg's life stone.
+    state.here = Some((42.1, 33.6));
+    let told = |out: pyreal_horizon::ui::Outcome| -> Vec<String> {
+        out.requests
+            .into_iter()
+            .filter_map(|r| match r {
+                UiRequest::DisplayChatText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let lines = told(h.frame(&state));
+    assert_eq!(
+        lines,
+        [
+            "Added a Life Stone to your map.",
+            "Added a Bind Stone to your map."
+        ],
+        "the vendors near join quietly"
+    );
+    assert!(told(h.frame(&state)).is_empty(), "told once");
+    assert_eq!(
+        kind_marks(&h, PlaceKind::Lifestone),
+        1,
+        "Holtburg's life stone"
+    );
+    assert!(kind_marks(&h, PlaceKind::Vendor) > 0, "its vendors");
+    assert_eq!(
+        kind_marks(&h, PlaceKind::Portal),
+        0,
+        "the portals are further off"
+    );
+
+    // An administrator sees every place, and is told of none.
+    let mut admin = administrator();
+    admin.here = Some((42.62, 33.36));
+    let lines = told(h.frame(&admin));
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(kind_marks(&h, PlaceKind::Portal) > 0);
+}
+
+/// The Character tab's Share Discovered Places box shares a character's places found with the
+/// world's other characters; explore mode has no world to share with and shows no box.
+#[test]
+fn the_character_tab_s_box_shares_the_places_found() {
+    use pyreal_horizon::ui::panels::options::tab;
+    let dir = std::env::temp_dir().join(format!("pyreal-share-found-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a settings folder");
+    let mut state = player();
+    state.address = "127.0.0.1:9000".into();
+    let mut h = Harness {
+        ui: HorizonUi::new(built_in(), HorizonOptions::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (1920.0, 1080.0),
+    };
+    h.ui.hud.settings_dir = Some(dir.clone());
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Options, 0.0);
+    h.ui.windows.options_page.tab = tab::CHARACTER;
+    h.frame(&state);
+    let r = h.ui.windows.share_found_box.expect("the box");
+    assert!(!h.ui.windows.discovery.share());
+    click(&mut h, &state, middle(r));
+    assert!(h.ui.windows.discovery.share(), "ticked");
+    let kept = dir.join(pyreal_horizon::ui::discovery::file_name(
+        "127.0.0.1:9000|Tester",
+    ));
+    let kept = std::fs::read_to_string(kept).unwrap_or_default();
+    assert!(
+        kept.starts_with("share=1"),
+        "kept with the character: {kept:?}"
+    );
+    click(&mut h, &state, middle(r));
+    assert!(!h.ui.windows.discovery.share(), "and off again");
+
+    let explore = exploring();
+    h.frame(&explore);
+    h.ui.windows.open(WindowId::Options, 0.0);
+    h.ui.windows.options_page.tab = tab::CHARACTER;
+    h.frame(&explore);
+    assert!(h.ui.windows.share_found_box.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Marks of `kind`'s colour drawn this frame.

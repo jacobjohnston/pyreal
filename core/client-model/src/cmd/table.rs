@@ -73,6 +73,8 @@ pub enum CommandHandler {
     Moon,
     /// This client's own waypoint command, not retail's.
     Waypoint,
+    /// This client's own Travel command, not retail's: the interface opens its Travel window.
+    Travel,
     /// This client's own fog density command, not retail's.
     Fog,
     Motd,
@@ -831,6 +833,11 @@ pub const PYREAL_COMMANDS: &[CommandEntry] = &[
         help: Some("help_perfcapture"),
     },
     CommandEntry {
+        name: "wp",
+        handler: Some(CommandHandler::Waypoint),
+        help: Some("help_wp"),
+    },
+    CommandEntry {
         name: "way",
         handler: Some(CommandHandler::Waypoint),
         help: Some("help_way"),
@@ -839,6 +846,11 @@ pub const PYREAL_COMMANDS: &[CommandEntry] = &[
         name: "waypoint",
         handler: Some(CommandHandler::Waypoint),
         help: Some("help_way"),
+    },
+    CommandEntry {
+        name: "travel",
+        handler: Some(CommandHandler::Travel),
+        help: None,
     },
 ];
 
@@ -956,6 +968,8 @@ pub const HELP_TEXTS: &[(&str, &[&str], &[&str])] = &[
     ("help_minreport", &["@minreport - Prints a short debug line with only where you are (@loc), what you're looking at (camera values), the draw distance and the size of the window and the 3D view.\n"], &["@minreport - Prints a short debug line with only where you are (@loc), what you're looking at (camera values), the draw distance and the size of the window and the 3D view. It is copied to the clipboard, like @report.\n"]),
     ("help_perfcapture", &["@perfcapture <seconds> - Records performance metrics for <seconds> (default 10) to a file in your settings folder.\n"], &["@perfcapture <seconds> - Records performance metrics for <seconds> (default 10) to a file in your settings folder. Please include this when reporting performance-related bugs.\n"]),
     // This client's own command's help, not one of retail's.
-    ("help_way", &["@way - Shows the waypoint the radar points to.\n"], &["@way - Shows the waypoint the radar points to.\n@way <place> <name> - Sets a waypoint at a place such as 41.6N 33.9E. The name is optional.\n@way clear - Clears the waypoint.\nA waypoint can also be set by double clicking the map or from a page of the Journal's Notebook.\n"]),
+    ("help_way", &["@way - Shows the waypoint the radar points to.\n"], &["@way - Shows the waypoint the radar points to.\n@way <place> <name> - Sets a waypoint at a place such as 41.6N 33.9E. The name is optional.\n@way here <name> - Sets a waypoint where you stand.\n@way target <name> - Sets a waypoint where the selected creature, person or thing stands. It takes the selection's name unless you give one.\n@way clear - Clears the waypoint.\n@wp is a shorter way to type it.\nA waypoint can also be set by double clicking the map or from a page of the Journal's Notebook.\n"]),
+    // This client's own command's help, not one of retail's.
+    ("help_wp", &["@wp - Sets a waypoint where you stand.\n"], &["@wp - Sets a waypoint where you stand.\n@wp here <name> - Sets a waypoint where you stand, with a name.\n@wp target <name> - Sets a waypoint where the selected creature, person or thing stands. It takes the selection's name unless you give one.\n@wp <place> <name> - Sets a waypoint at a place such as 41.6N 33.9E. The name is optional.\n@wp show - Says where the waypoint is.\n@wp clear - Clears the waypoint.\n"]),
     ("help_version", &["@version - Tells you what version of the software you are using.\n"], &["@version - Tells you what version of the software you are using.\n"]),
 ];

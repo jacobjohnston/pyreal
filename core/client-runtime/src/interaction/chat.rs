@@ -873,12 +873,19 @@ impl Interaction {
                 }
             },
 
-            // **`@way`**, this client's own, handled as `@fog` is: the interface keeps the
-            // waypoint and answers. Nothing is sent.
-            H::Waypoint => match pyreal_client_model::cmd::waypoint::parse(&joined) {
-                Ok(command) => self
+            // **`@way`** and **`@wp`**, this client's own, handled as `@fog` is: the interface
+            // keeps the waypoint and answers, and App first reads where `here` and `target` are.
+            // Nothing is sent.
+            H::Waypoint => match pyreal_client_model::cmd::waypoint::read(
+                &joined,
+                verb.eq_ignore_ascii_case("wp"),
+            ) {
+                Ok(pyreal_client_model::cmd::waypoint::Typed::Command(command)) => self
                     .pending_waypoints
                     .push((command, self.chat.current_command_source)),
+                Ok(pyreal_client_model::cmd::waypoint::Typed::At { spot, name }) => self
+                    .pending_waypoint_spots
+                    .push((spot, name, self.chat.current_command_source)),
                 Err(refusal) => {
                     game.scroll.add_feedback_to_scroll(
                         &refusal,
@@ -891,6 +898,15 @@ impl Interaction {
                     self.stats.chat_commands_refused += 1;
                 }
             },
+
+            // **`@travel`**, this client's own, handled as `@way` is: the interface opens its
+            // Travel window. Nothing is sent.
+            H::Travel => self.pending_waypoints.push((
+                pyreal_client_model::cmd::waypoint::WaypointCommand::Travel(
+                    joined.trim().to_owned(),
+                ),
+                self.chat.current_command_source,
+            )),
 
             H::Moon => match pyreal_client_model::cmd::moon::parse(args) {
                 Ok(command) => self

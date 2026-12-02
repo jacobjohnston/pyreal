@@ -117,8 +117,13 @@ fn a_death_marks_the_place_on_the_radar_s_rim_and_set_waypoint_to_corpse_leads_b
     assert!((w.ns - 40.4).abs() < 1e-9 && (w.ew - 34.5).abs() < 1e-9);
     // The arrow points there now; the stone stands aside for it.
     assert_eq!(h.ui.hud.corpse_stone, None);
-    // A click where the button stood clears the waypoint, and the corpse stays marked.
-    click(&mut h, &risen, at);
+    // The waypoint card's Clear clears the waypoint, and the corpse stays marked.
+    let clear = crate::hud::waypoint::card_button(&h, "Clear").expect("the card's Clear");
+    click(
+        &mut h,
+        &risen,
+        (clear.x + clear.w / 2.0, clear.y + clear.h / 2.0),
+    );
     assert_eq!(h.ui.windows.waypoints.active, None);
     assert!(h.ui.windows.waypoints.corpse.active.is_some());
     // A click on the rim's stone sets it too.

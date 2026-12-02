@@ -18,13 +18,22 @@ use crate::ui::game::{GameState, Item};
 use crate::ui::input::vk;
 use crate::ui::kit::{self, Ctx, WindowState};
 use crate::ui::paint::{Align, Painter, TextStyle};
+use crate::ui::surface;
 use crate::ui::Outcome;
 use pyreal_client_contract::view::ItemRunKind;
 
 pub mod admin;
 mod art_packs;
+pub mod automation;
+pub mod away_report;
+pub mod buff_others;
 pub mod bug_report;
+pub mod client_monitor;
+pub mod clients_window;
+pub mod command_buttons;
 mod commerce;
+pub mod component_watch;
+pub mod connect_claude;
 mod enlighten;
 mod examine;
 pub mod file_exchange;
@@ -33,9 +42,11 @@ pub mod info;
 pub mod item_counts;
 pub mod item_tip;
 mod items;
+pub mod shop;
 pub use items::loot_all_request;
 mod journal;
 pub use journal::{timer_rows, timer_rows_with, JournalTab, TimerAction, TimerRow};
+pub use reading::{component_columns, component_list_rect, ComponentColumns};
 pub use spells::{spell_level_row, spell_list_rect};
 pub mod map;
 mod map_spawns;
@@ -106,13 +117,29 @@ pub enum WindowId {
     FilterItems,
     /// The enlightenment planner.
     Enlightenment,
+    /// Automation: its features, the world's rules for them and the log.
+    Automation,
+    /// The client's own CPU, memory, frames and power.
+    ClientMonitor,
+    /// What a run of Keep Hunting While I Am Away did.
+    AwayReport,
+    /// Every Pyreal running on this machine.
+    Clients,
+    /// The owner's Claude key and limits for Buff Others' AI answers.
+    ConnectClaude,
+    /// Settings brought in from other tools' files, with a report first.
+    ImportSettings,
+    /// Settings written out for another tool or another Pyreal player.
+    ExportSettings,
+    /// Another player's Shop, as their Pyreal lists it.
+    PlayerShop,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 36] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -139,8 +166,16 @@ impl WindowId {
         Self::Travel,
         Self::BugReport,
         Self::Enlightenment,
+        Self::Automation,
         Self::LootSorting,
         Self::FilterItems,
+        Self::ClientMonitor,
+        Self::AwayReport,
+        Self::Clients,
+        Self::ConnectClaude,
+        Self::ImportSettings,
+        Self::ExportSettings,
+        Self::PlayerShop,
     ];
 
     /// The name `--horizon-open` uses.
@@ -163,13 +198,21 @@ impl WindowId {
             "travel" => Self::Travel,
             "bug-report" | "report-a-bug" => Self::BugReport,
             "enlightenment" => Self::Enlightenment,
+            "automation" => Self::Automation,
+            "client-monitor" | "monitor" => Self::ClientMonitor,
+            "away-report" | "while-you-were-away" => Self::AwayReport,
+            "clients" => Self::Clients,
+            "connect-claude" | "claude" => Self::ConnectClaude,
+            "import-settings" => Self::ImportSettings,
+            "export-settings" => Self::ExportSettings,
+            "player-shop" => Self::PlayerShop,
             "loot-sorting" => Self::LootSorting,
             "filter-items" | "filter" => Self::FilterItems,
             _ => return None,
         })
     }
 
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Character => "Character",
             Self::Inventory => "Inventory",
@@ -197,6 +240,14 @@ impl WindowId {
             Self::Travel => "Travel",
             Self::BugReport => "Report a Bug",
             Self::Enlightenment => "Enlightenment",
+            Self::Automation => "Automation",
+            Self::ClientMonitor => "Client Monitor",
+            Self::AwayReport => "While You Were Away",
+            Self::Clients => "Clients",
+            Self::ConnectClaude => "Connect Claude",
+            Self::ImportSettings => "Import Settings",
+            Self::ExportSettings => "Export Settings",
+            Self::PlayerShop => "Player Shop",
             Self::LootSorting => "Loot Sorting",
             Self::FilterItems => "Filter Items",
             Self::Plugin(_) => "Plugin",
@@ -232,9 +283,23 @@ impl WindowId {
             Self::Vitae => ((420.0, 434.0), (1240.0, 120.0)),
             Self::Burden => ((420.0, 334.0), (1240.0, 120.0)),
             Self::Admin => ((880.0, 654.0), (300.0, 100.0)),
-            Self::Travel => ((360.0, 534.0), (1250.0, 120.0)),
+            Self::Travel => ((440.0, 534.0), (1160.0, 210.0)),
             Self::BugReport => ((600.0, 494.0), (420.0, 130.0)),
             Self::Enlightenment => ((520.0, 520.0), (660.0, 120.0)),
+            // Tall enough for the Auto-Combat tab's sections over its four rows, and wide enough
+            // for its seven tabs' names.
+            Self::Automation => ((810.0, 820.0), (590.0, 80.0)),
+            // Beside the Automation window, which opens it.
+            Self::ClientMonitor => ((520.0, 164.0), (1400.0, 330.0)),
+            // Beside the Automation window, whose Log it opens.
+            Self::AwayReport => ((600.0, 580.0), (20.0, 150.0)),
+            Self::Clients => ((940.0, 330.0), (490.0, 160.0)),
+            // Over the Automation window, which opens it.
+            Self::ConnectClaude => ((600.0, 520.0), (660.0, 140.0)),
+            // Beside the Automation window, which opens them.
+            Self::ImportSettings => ((560.0, 520.0), (1360.0, 110.0)),
+            Self::ExportSettings => ((560.0, 500.0), (1360.0, 130.0)),
+            Self::PlayerShop => ((520.0, 420.0), (300.0, 160.0)),
             Self::LootSorting => ((520.0, 360.0), (550.0, 220.0)),
             // Opened from the inventory, it first stands beside it: [`Windows::filter_button`].
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
@@ -472,6 +537,10 @@ pub struct Windows {
     /// and those the player said yes to.
     pub marks: marks::Marks,
     pub keep_asked: Vec<marks::KeepAsked>,
+    /// The marks of the items carried, for Auto-Loot and Auto-Sell, and how often they changed.
+    pub automation_marks: (u64, std::collections::BTreeMap<u32, marks::Mark>),
+    /// Auto-Loot asked for the main pack to be tidied.
+    pub auto_tidy: bool,
     keep_released: Vec<pyreal_client_contract::UiRequest>,
     /// When Add Junk last asked for a Junk item's appraisal.
     junk_asked_at: f64,
@@ -572,10 +641,12 @@ pub struct Windows {
     salvage_shown: bool,
     salvage_scroll: f32,
     components_scroll: f32,
-    /// The wanted count being typed for a spell component, and the component whose box had the
-    /// keyboard last frame (what is typed is set when the box lets the keyboard go).
+    /// The count being typed in a spell component's box (set when the box lets the keyboard go).
     component_typed: String,
-    component_typing: Option<u32>,
+    /// The component whose box is being typed in, and whether it is the warning's.
+    component_typing: Option<(u32, bool)>,
+    /// The Spellbook turns to its Components tab when next drawn.
+    actions_to_components: bool,
     /// The Journal's chosen contract, the one whose abandoning is being asked, and the titles'
     /// scroll.
     contract_selected: Option<u32>,
@@ -609,6 +680,9 @@ pub struct Windows {
     /// is scrolled.
     loot_bag: Option<pyreal_primitives::ObjectId>,
     loot_packs_scroll: f32,
+    /// The room the pack column's scroll bar took beside its tiles when last drawn, in layout
+    /// units: none while its tiles fit.
+    loot_column_bar: f32,
     /// The thing a right-click in the world asked the menu for, and the frames it waits to be
     /// the selection.
     world_menu_asked: Option<(pyreal_primitives::ObjectId, u8)>,
@@ -647,10 +721,44 @@ pub struct Windows {
     /// foot was last drawn, which it stands under.
     pub item_counts: item_counts::ItemCounts,
     pub show_item_counts: bool,
+    /// The spell component warnings, and the wanted counts where the server keeps none.
+    pub component_watch: component_watch::ComponentWatch,
     /// Loot sorting: the rules, what the sorter watches, whether the setting sorts new loot, the
     /// Sort Into list open on an item, how far the Loot Sorting window's rules are scrolled, its
     /// open list and where that list is scrolled, and the rule the pointer rested on.
     pub sort_rules: sort::SortRules,
+    /// The Automation window and the status strip: what the run controller says, the player's
+    /// requests, the tab and the window's place.
+    pub automation: automation::Automation,
+    /// The Clients window's list as the host last handed it over, what the player asked of it
+    /// for the host, and how far it is scrolled.
+    pub clients: Option<crate::clients::ClientsView>,
+    pub clients_requests: Vec<crate::clients::ClientsRequest>,
+    clients_scroll: f32,
+    /// What the Clients window drew last frame, for tests.
+    pub clients_drawn: crate::ui::clients::Drawn,
+    /// The Shop tab's chosen item and whether its Add Item list is open.
+    shop_chosen: Option<u32>,
+    shop_adding: bool,
+    /// The buyer's Player Shop window: what the host handed over, what the player asked of it,
+    /// how far it is scrolled, the item chosen and how many, and what it drew, for tests.
+    pub player_shop: Option<shop::PlayerShopView>,
+    pub player_shop_requests: Vec<shop::PlayerShopRequest>,
+    player_shop_scroll: f32,
+    pub player_shop_chosen: Option<u32>,
+    pub player_shop_count: u32,
+    pub player_shop_drawn: shop::PlayerShopDrawn,
+    /// The Command Buttons tab's lists, whether it is editing, how far it is scrolled, and its
+    /// open list.
+    pub command_buttons: command_buttons::CommandButtons,
+    pub buttons_editing: bool,
+    buttons_scroll: f32,
+    buttons_list: Option<command_buttons::ScopeList>,
+    buttons_list_top: usize,
+    /// The button whose colour is being picked.
+    pub buttons_picking: Option<(command_buttons::Scope, usize)>,
+    /// The Command Buttons tab's controls this frame by name, for tests.
+    pub buttons_controls: Vec<(String, Rect)>,
     pub sorter: sort::Sorter,
     pub sort_loot: bool,
     pub sort_menu: Option<sort::SortMenu>,
@@ -666,6 +774,9 @@ pub struct Windows {
     /// Where the last panel under the radar ended this frame (the Quest Tracker, then the
     /// Experience Tracker), for the next to stand under.
     pub tracker_bottom: Option<f32>,
+    /// Where the waypoint card ended this frame, while it shows at its own place: the trackers
+    /// under the radar start under it.
+    pub waypoint_card_bottom: Option<f32>,
     /// The settings window's own state.
     pub options_page: options::OptionsState,
     /// The blacklist: the name being typed, and the row chosen.
@@ -688,6 +799,8 @@ pub struct Windows {
     /// The Timers tab's notice for every quest timer, as the settings hold it.
     pub quest_notices_all: bool,
     my_quests_asked: Option<f64>,
+    /// Where the Timers tab drew its views, Refresh, its status and its setting this frame.
+    pub timers_parts: Vec<(String, Rect)>,
     /// Whether the map leaves the journal's pages off.
     pub map_journal_hidden: bool,
     /// The places written on the open page this frame, each a link to the map: where, and which.
@@ -696,6 +809,8 @@ pub struct Windows {
     pub admin: admin::AdminWindow,
     /// The Report a Bug window's own state, and its ways to the client.
     pub bug_report: bug_report::BugReportWindow,
+    /// The Connect Claude window's own state, and its way to the client.
+    pub connect_claude: connect_claude::ConnectWindow,
     /// The world's services' windows.
     pub world: world::WorldWindows,
     /// The plugins' windows, HUDs, bar and marks.
@@ -716,6 +831,10 @@ pub struct Windows {
     pub sense: crate::ui::sense::Sense,
     /// The dungeon map: the floors of the dungeon the player is in, and its view.
     pub dungeon: crate::ui::dungeon::DungeonMap,
+    /// The places the player has come across, which the map shows them.
+    pub discovery: crate::ui::discovery::Discovery,
+    /// Where the Character tab drew the Share Discovered Places box this frame.
+    pub share_found_box: Option<Rect>,
     /// The waypoint followed, which the map, the notebook and the minimap set and clear.
     pub waypoints: crate::ui::waypoint::Waypoints,
     /// The quest tracker's pins and notices.
@@ -731,7 +850,8 @@ pub struct Windows {
 
 impl Windows {
     /// Open the window named `name` (as `--horizon-open` spells it) once the world is up. The
-    /// Journal's Deaths tab is `deaths` and its Sense tab `sense`.
+    /// Journal's Deaths tab is `deaths`, its Sense tab `sense`, and the Automation window's
+    /// Command Buttons tab `command-buttons`.
     pub fn open_by_name(&mut self, name: &str) {
         if matches!(name, "deaths" | "death-recap") {
             self.pending.push(WindowId::Journal);
@@ -739,6 +859,9 @@ impl Windows {
         } else if name == "sense" {
             self.pending.push(WindowId::Journal);
             self.show_journal_tab(JournalTab::Sense);
+        } else if matches!(name, "command-buttons" | "buttons") {
+            self.pending.push(WindowId::Automation);
+            self.automation.show_tab(automation::Tab::CommandButtons);
         } else if let Some(id) = WindowId::from_name(name) {
             if id == WindowId::FilterItems {
                 self.pending.push(WindowId::Inventory);
@@ -863,18 +986,32 @@ impl Windows {
         self.plugins.ui.body(p, &mut ctx.kit, &view, body);
     }
 
-    /// A press on a window brings it to the top, before anything sees the press, so the press
-    /// lands on it and on nothing under it.
+    /// A press on a window, or on a list or menu it opened, brings it to the top, before anything
+    /// sees the press, so the press lands on it and on nothing under it. A press on what stands
+    /// over every window raises none.
     fn raise_pressed(&mut self, input: &crate::ui::input::InputFrame, scale: f32) {
         if !(input.pressed[0] || input.pressed[1]) {
             return;
         }
         let (mx, my) = input.mouse;
+        let on_popup = |key: u64| {
+            input
+                .popups_last
+                .iter()
+                .any(|p| p.by.key == key && p.rect.contains(mx, my))
+        };
+        let over_windows = input
+            .popups_last
+            .iter()
+            .any(|p| p.by.z >= surface::OVER_WINDOWS.z && p.rect.contains(mx, my));
+        if over_windows {
+            return;
+        }
         if let Some((top, _)) = self
             .rects(scale)
             .into_iter()
             .rev()
-            .find(|(_, r)| r.contains(mx, my))
+            .find(|(id, r)| r.contains(mx, my) || on_popup(surface::window(*id, 0).key))
         {
             self.order.retain(|w| *w != top);
             self.order.push(top);
@@ -924,6 +1061,29 @@ impl Windows {
         self.tip.as_ref()
     }
 
+    /// `text` at the left of `r`, cut at the end to fit, and whole in a tooltip while the pointer
+    /// is on it cut. What was drawn.
+    pub(super) fn cut_text(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &Ctx<'_>,
+        style: &TextStyle,
+        r: Rect,
+        text: &str,
+    ) -> String {
+        let (shown, cut) = kit::end_ellipsis(p, style, text, r.w);
+        p.text_in(style, r, Align::Left, &shown);
+        self.tip_when_cut(ctx, r, text, cut);
+        shown
+    }
+
+    /// The whole of `text` in a tooltip while the pointer is on `r`, where it was drawn cut.
+    pub(super) fn tip_when_cut(&mut self, ctx: &Ctx<'_>, r: Rect, text: &str, cut: bool) {
+        if cut && ctx.input.hover(&r) {
+            self.tip = Some((text.to_owned(), Vec::new()));
+        }
+    }
+
     /// Whether one of the windows' text boxes has the keyboard.
     #[must_use]
     pub const fn has_text_focus(&self) -> bool {
@@ -931,13 +1091,13 @@ impl Windows {
     }
 
     /// Whether any window is open.
-    /// Where a stack no open window shows is split, unless the HUD layout moves it: a box right
-    /// of the parameter bar, standing a little higher than it.
+    /// Where a stack no open window shows is split, unless the HUD layout moves it: a box over
+    /// the main menu, clear of the hotbars.
     #[must_use]
     pub fn ground_split_rect(scale: f32, screen: (f32, f32)) -> Rect {
         Rect::new(
-            screen.0 / 2.0 + 256.0 * scale,
-            screen.1 - 46.0 * scale,
+            screen.0 - 376.0 * scale,
+            screen.1 - 110.0 * scale,
             360.0 * scale,
             40.0 * scale,
         )
@@ -1062,6 +1222,7 @@ impl Windows {
         self.follow_split(state, out);
         self.follow_picks(state);
         self.follow_tidy(state, out);
+        self.follow_auto_loot(state, out);
         self.follow_filter_assess(state, ctx.time, out);
         self.follow_commerce(ctx, state, out);
         self.follow_social(state, out);
@@ -1071,6 +1232,7 @@ impl Windows {
         self.follow_learned_spells(ctx, state);
         self.follow_admin(ctx, state);
         self.follow_bug_report(state);
+        self.follow_connect_claude();
         for id in std::mem::take(&mut self.pending) {
             // Kept for when the flag comes: it reaches the client after the world does.
             if id == WindowId::Admin && !state.is_admin {
@@ -1098,14 +1260,15 @@ impl Windows {
             self.sort_menu = None;
         }
         // Escape closes the window on top, but for a key the key bindings page is waiting for, a
-        // dropdown list open in the settings or Filter Items, and a text box with the keyboard,
-        // which take it themselves.
+        // dropdown list open in the settings, Filter Items or Command Buttons, and a text box with
+        // the keyboard, which take it themselves.
         let capturing = state
             .key_bindings
             .as_ref()
             .is_some_and(|k| k.capture.is_some())
             || self.options_page.menu.is_some()
             || self.filter_list.is_some()
+            || self.buttons_list.is_some()
             || self.has_text_focus();
         if !capturing && self.menu_open() && ctx.input.take_key(vk::ESCAPE) {
             // An item menu, its Sort Into list and the split box close before any window.
@@ -1136,6 +1299,15 @@ impl Windows {
             self.raise_at(r, p.scale);
         }
         let rects = self.rects(p.scale);
+        // Last frame's lists and menus stand where the windows that opened them stand now.
+        for popup in &mut ctx.input.popups_last {
+            if let Some(at) = rects
+                .iter()
+                .position(|(w, _)| surface::window(*w, 0).key == popup.by.key)
+            {
+                popup.by.z = surface::window(rects[at].0, at).z;
+            }
+        }
         let order: Vec<WindowId> = self.order.clone();
         self.map_picture = None;
         if !self.is_open(WindowId::Map) {
@@ -1154,6 +1326,7 @@ impl Windows {
                 .position(|(w, _)| *w == id)
                 .unwrap_or(rects.len());
             ctx.input.occluders = rects.iter().skip(at + 1).map(|(_, r)| *r).collect();
+            ctx.input.surface = surface::window(id, at);
             // The pad's item options and split box are over every window.
             ctx.input.occluders.extend(self.pad_box);
             ctx.input.occluders.extend(self.pad_menu);
@@ -1250,10 +1423,19 @@ impl Windows {
                 WindowId::LootSorting => self.loot_sorting_window(p, ctx, state, body, out),
                 WindowId::FilterItems => self.filter_items_window(p, ctx, state, body),
                 WindowId::Enlightenment => self.enlightenment_window(p, ctx, state, body),
+                WindowId::Automation => self.automation_window(p, ctx, state, body, out),
+                WindowId::ImportSettings => self.import_window(p, ctx, body),
+                WindowId::ExportSettings => self.export_window(p, ctx, body),
+                WindowId::ClientMonitor => self.client_monitor_window(p, ctx, state, body),
+                WindowId::AwayReport => self.away_report_window(p, ctx, body),
+                WindowId::Clients => self.clients_window(p, ctx, body),
+                WindowId::ConnectClaude => self.connect_claude_window(p, ctx, body, out),
+                WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
                 WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
             }
         }
         ctx.input.occluders.clear();
+        ctx.input.surface = surface::OVER_WINDOWS;
     }
 
     /// What stands over every window: the item menu, the split box, a pack being moved and the
@@ -1562,7 +1744,14 @@ impl Windows {
             mid.w - 2.0 * margin + overlap,
             26.0 * k,
         );
-        kit::tabs_filling(p, ctx, tabs, &labels, &mut self.character_tab);
+        kit::tabs_filling_on(
+            p,
+            ctx,
+            tabs,
+            kit::panel_page(p, mid),
+            &labels,
+            &mut self.character_tab,
+        );
         let mut y = tabs.bottom() + 14.0 * k;
         let row = |p: &mut Painter<'_>, y: f32, label: &str, value: String| {
             stats::label_and_value(
@@ -2119,6 +2308,7 @@ impl Windows {
                         component: false,
                         stance: None,
                         command: None,
+                        button: None,
                     });
                 }
             }
@@ -2147,9 +2337,17 @@ impl Windows {
     // -----------------------------------------------------------------------------------------
 }
 
+/// The Character tab's heading over the client's own switch for the character's map.
+pub const MAP_OPTIONS_HEADING: &str = "Map";
+/// The switch that pools the character's places found with the world's other characters'.
+pub const SHARE_FOUND: &str = "Share Discovered Places";
+const SHARE_FOUND_HELP: &str = "This character's map shows the places found by every character \
+     on this world that shares them, on any account, and they see the places it finds.";
+
 impl Windows {
     /// The character's own options: a switch for each, under its section's heading, each sent to
-    /// the server as it changes, with the game's help on hover.
+    /// the server as it changes, with the game's help on hover; then, in a world, the client's
+    /// switch for sharing the character's places found.
     fn character_options_tab(
         &mut self,
         p: &mut Painter<'_>,
@@ -2179,7 +2377,11 @@ impl Windows {
             })
             .filter(|(_, options)| !options.is_empty())
             .collect();
-        let rows: usize = sections.iter().map(|(_, o)| o.len() + 1).sum();
+        // The client's own switch for the character, kept with its places found.
+        let share = self.discovery.can_share();
+        self.share_found_box = None;
+        let rows: usize =
+            sections.iter().map(|(_, o)| o.len() + 1).sum::<usize>() + if share { 2 } else { 0 };
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * rows as f32;
         let offset = kit::scroll(p, ctx, area, content, &mut self.character_scroll);
@@ -2215,6 +2417,24 @@ impl Windows {
                     }
                 }
                 y += row_h;
+            }
+        }
+        if share {
+            if y + row_h >= area.y && y <= area.bottom() {
+                p.text(&section, area.x + 8.0 * k, y + 4.0 * k, MAP_OPTIONS_HEADING);
+            }
+            y += row_h;
+            if y + row_h >= area.y && y <= area.bottom() {
+                let cb = Rect::new(area.x + 16.0 * k, y + 2.0 * k, 24.0 * k, 24.0 * k);
+                self.share_found_box = Some(cb);
+                if let Some(on) = kit::checkbox(p, ctx, cb, self.discovery.share()) {
+                    self.discovery.set_share(on);
+                }
+                let text = Rect::new(cb.right() + 10.0 * k, y, area.w - 60.0 * k, row_h);
+                p.text_in(&label, text, Align::Left, SHARE_FOUND);
+                if ctx.input.hover(&text) {
+                    self.tip = Some((SHARE_FOUND.to_owned(), vec![SHARE_FOUND_HELP.to_owned()]));
+                }
             }
         }
         p.list.pop_clip();
@@ -2278,6 +2498,7 @@ fn stance_controls(
                 component: false,
                 stance: Some(act),
                 command: None,
+                button: None,
             });
         }
     }

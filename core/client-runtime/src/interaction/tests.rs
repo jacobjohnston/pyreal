@@ -1380,6 +1380,51 @@ fn the_make_shortcut_key_fills_the_first_empty_slot_or_says_why_not() {
     );
 }
 
+/// Slots an interface holds for its own buttons are not empty to the make-shortcut key, nor to
+/// the shortcut a drop pushes along; with every other slot full there is no free slot.
+#[test]
+fn the_make_shortcut_key_and_a_pushed_shortcut_pass_over_held_slots() {
+    const PLAYER: ObjectId = ObjectId(0x5000_0001);
+    const COAT: ObjectId = ObjectId(0x8000_0010);
+    const HAT: ObjectId = ObjectId(0x8000_0011);
+    let mut game = pyreal_client_model::World::new();
+    game.player = Some(PLAYER);
+    game.tables
+        .weenies
+        .insert(PLAYER, pyreal_client_model::weenie::Weenie::new(PLAYER));
+    for (id, name) in [(COAT, "Academy Coat"), (HAT, "Hat")] {
+        let mut w = pyreal_client_model::weenie::Weenie::new(id);
+        w.pwd.name = name.to_owned();
+        w.pwd.container_id = Some(PLAYER);
+        game.tables.weenies.insert(id, w);
+    }
+    let mut inter = Interaction::new();
+    inter.held_shortcut_slots = 0b111;
+    inter.queue(Vec::new(), vec![UiRequest::CreateShortcut(COAT)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert_eq!(game.player_system.shortcut_at(3), Some(COAT));
+    // The hat dropped on the coat's slot pushes the coat right, past held slot 4.
+    inter.held_shortcut_slots = 0b1_0111;
+    inter.queue(
+        Vec::new(),
+        vec![UiRequest::DragDrop {
+            item: HAT,
+            target: pyreal_client_contract::view::DropTarget::ShortcutSlot(3),
+        }],
+    );
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    assert_eq!(game.player_system.shortcut_at(3), Some(HAT));
+    assert_eq!(game.player_system.shortcut_at(4), None);
+    assert_eq!(game.player_system.shortcut_at(5), Some(COAT));
+    // Every slot but the held ones full: none is free.
+    game.player_system.remove_shortcut(5);
+    let all = pyreal_client_model::player::SHORTCUT_SLOTS;
+    inter.held_shortcut_slots = (1 << all) - 1 - (1 << 3);
+    inter.queue(Vec::new(), vec![UiRequest::CreateShortcut(COAT)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(3.0));
+    assert!(!(0..all).any(|n| game.player_system.shortcut_at(n) == Some(COAT)));
+}
+
 /// Every `PlayerOption_*` row names the option its action spells, no action or option twice.
 #[test]
 fn the_player_option_actions_name_their_own_options() {
@@ -1994,4 +2039,94 @@ fn a_selected_world_object_blinks_twice_and_its_lighting_queue_drains() {
         ]
     );
     assert_eq!(inter.selection_flip_count(), 0);
+}
+
+#[test]
+fn typed_wp_and_way_are_answered_by_this_client_and_nothing_reaches_the_server() {
+    use pyreal_client_model::cmd::waypoint::{Spot, WaypointCommand as W, USAGE, WP_USAGE};
+    let mut game = pyreal_client_model::World::new();
+    let mut inter = Interaction::new();
+    let typed = [
+        (1, "/wp"),
+        (8, "@wp"),
+        (1, "@WP here Mosswart camp"),
+        (1, "/wp target"),
+        (8, "/wp selected The chief"),
+        (1, "/wp 12.3N, 45.6E Camp"),
+        (1, "@wp show"),
+        (1, "/wp clear"),
+        (1, "/way"),
+        (1, "/way here"),
+        (8, "/wp Holtburg"),
+        (1, "/way 120N 3E"),
+    ];
+    inter.queue(
+        Vec::new(),
+        typed
+            .iter()
+            .map(|(window, text)| UiRequest::ChatLine {
+                window: *window,
+                text: (*text).into(),
+            })
+            .collect(),
+    );
+    assert!(inter
+        .run_ui_requests(&mut game, false, ServerTime(1.0))
+        .is_empty());
+    assert_eq!(
+        inter.take_pending_requests(),
+        Vec::<Request>::new(),
+        "no line of @wp or @way reaches the server"
+    );
+    assert_eq!(
+        inter.take_waypoint_spots(),
+        vec![
+            (Spot::Here, None, 1),
+            (Spot::Here, None, 8),
+            (Spot::Here, Some("Mosswart camp".to_owned()), 1),
+            (Spot::Target, None, 1),
+            (Spot::Target, Some("The chief".to_owned()), 8),
+            (Spot::Here, None, 1),
+        ],
+        "here and target go to App with their names and windows"
+    );
+    assert_eq!(
+        inter.take_waypoint_commands(),
+        vec![
+            (
+                W::Set {
+                    ns: 12.3,
+                    ew: 45.6,
+                    name: Some("Camp".to_owned()),
+                },
+                1
+            ),
+            (W::Show, 1),
+            (W::Clear, 1),
+            (W::Show, 1),
+        ],
+        "the rest go to the interface as they are"
+    );
+    let refusals: Vec<_> = game
+        .scroll
+        .drain()
+        .into_iter()
+        .map(|line| (line.window, line.chat_type, line.body))
+        .collect();
+    assert_eq!(
+        refusals,
+        vec![
+            (
+                8,
+                pyreal_client_model::chat::text_type::LOCAL_ERROR,
+                format!("\"Holtburg\" is not a place. {WP_USAGE}")
+            ),
+            (
+                1,
+                pyreal_client_model::chat::text_type::LOCAL_ERROR,
+                format!("120.0N 3.0E is off the map. {USAGE}")
+            ),
+        ]
+    );
+    assert_eq!(inter.stats.chat_commands_refused, 2);
 }

@@ -78,6 +78,12 @@ impl<'a> SceneRangeGeometry<'a> {
         })
     }
 
+    /// Where the id's physics body stands, or `None` without one.
+    #[must_use]
+    pub fn position(&self, id: ObjectId) -> Option<pyreal_primitives::Position> {
+        Some(self.body(id)?.position)
+    }
+
     /// The id's physics body, or `None`.
     fn body(&self, id: ObjectId) -> Option<&pyreal_physics::obj::PhysicsObj> {
         let h = if id == self.player_id {

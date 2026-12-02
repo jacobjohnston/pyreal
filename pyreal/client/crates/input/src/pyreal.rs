@@ -123,6 +123,19 @@ pub const ACTIONS: &[DerethAction] = {
         one_shot(a::MARK_JUNK, class::INTERFACE, "Mark as Junk"),
         one_shot(a::TIDY_PACK, class::INTERFACE, "Tidy Pack"),
         one_shot(a::TOGGLE_SENSE, class::INTERFACE, "Sense"),
+        one_shot(
+            a::TOGGLE_COMMAND_BUTTONS,
+            class::INTERFACE,
+            "Command Buttons",
+        ),
+        one_shot(a::TOGGLE_AUTOMATION, class::INTERFACE, "Automation"),
+        one_shot(
+            a::STOP_ALL_AUTOMATION,
+            class::INTERFACE,
+            "Stop All Automation",
+        ),
+        one_shot(a::AUTOMATION_PANIC, class::INTERFACE, "Panic"),
+        one_shot(a::TOGGLE_TRAVEL, class::INTERFACE, "Travel"),
         one_shot(a::USE_SPELL_SLOT_13, class::INTERFACE, "Spell Slot 13"),
         one_shot(
             ActionId(a::USE_SPELL_SLOT_13.0 + 1),
