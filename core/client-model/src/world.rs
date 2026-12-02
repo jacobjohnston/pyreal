@@ -126,6 +126,9 @@ pub struct World {
     pub scroll: crate::scroll::Scroll,
     /// The transient assess profiles — see [`crate::appraisal`].
     pub appraisal: crate::appraisal::AppraisalCache,
+    /// What the server tells of crafting beyond the retail messages, and the craft questions
+    /// plugins answer.
+    pub crafting: crate::crafting::Crafting,
     /// The component tracker and the busy count — see [`crate::magic`].
     pub magic: crate::magic::MagicState,
     /// The current allegiance hierarchy — see [`crate::allegiance`].
@@ -330,6 +333,7 @@ impl World {
             chat: crate::chat::ChatState::new(),
             scroll: crate::scroll::Scroll::default(),
             appraisal: crate::appraisal::AppraisalCache::default(),
+            crafting: crate::crafting::Crafting::default(),
             magic: crate::magic::MagicState::default(),
             allegiance: crate::allegiance::AllegianceHierarchy::default(),
             allegiance_aborts: 0,
@@ -586,8 +590,14 @@ impl World {
         let id = p.id;
         let seq = p.physicsdesc.timestamps.instance;
         // Recreate deliberately skips the instance-sequence merge branch.
+        // `0xF7DB` carries no contents, so a container keeps its list: a house hook is re-sent
+        // just after the server puts an item on it. Instantiating unschedules their destruction.
+        let contents = self.tables.inventories.get(id).cloned();
         if self.tables.weenies.contains_key(id) || self.tables.physics.contains_key(id) {
             self.delete_object_with_dispatch(id, now, dispatch);
+        }
+        if let Some(inv) = contents {
+            self.tables.inventories.insert(id, inv);
         }
         self.instantiate_with_dispatch(p, seq, now, dispatch);
         Ok(id)
@@ -2626,6 +2636,27 @@ mod tests {
             "the object was destroyed and rebuilt, so per-object state is gone"
         );
         assert!(out.0.contains(&Notice::ObjectDeleted(ObjectId(5))));
+    }
+
+    /// An open chest lists what goes in and out, and keeps its list through a `0xF7DB`.
+    #[test]
+    fn an_open_container_keeps_its_contents_through_a_recreate() {
+        let mut w = World::new();
+        let mut out = RecordingSink::default();
+        let (chest, gem, me) = (ObjectId(5), ObjectId(6), ObjectId(7));
+        for (id, name) in [(5, "Chest"), (6, "Gem"), (7, "Me")] {
+            w.create_or_merge(&payload(id, 1, name), ServerTime(0.0), &mut out)
+                .unwrap();
+        }
+        w.view_object_contents(chest, &[], &mut out);
+        w.server_says_move_item(gem, chest, 0, ObjectId(0), 0, true, &mut out);
+        assert_eq!(w.inventory(chest).unwrap().items, [gem]);
+        w.recreate(&payload(5, 2, "Gem"), ServerTime(1.0), &mut out)
+            .unwrap();
+        assert_eq!(w.inventory(chest).unwrap().items, [gem]);
+        assert!(w.tables.doomed.get(gem).is_none(), "its contents stay");
+        w.server_says_move_item(gem, me, 0, ObjectId(0), 0, true, &mut out);
+        assert!(w.inventory(chest).unwrap().items.is_empty());
     }
 
     /// The queue is popped while `key <= cur_time` and each pop re-checks

@@ -2,9 +2,11 @@
 //! one at a time as Loot All sends its moves.
 //!
 //! Each step waits for the inventory lock to clear, which is the server's answer to the one
-//! before. A step whose item is gone or no longer carried is passed over, and so is one the server
-//! refuses. A give stops when its person is gone, and a move when its pack is full. A tidy stops
-//! at the first refusal, and when the player goes into combat.
+//! before. A move joins a stack of the same thing in its pack when there is room, and takes a new
+//! place only for what is left. A step whose item is gone or no longer carried is passed over, and
+//! so is one the server refuses. A give stops when its person is gone, and a move when its pack is
+//! full, though a sort or tidy leaves that item where it is and goes on. A tidy stops at the first
+//! refusal, and when the player goes into combat.
 //!
 //! A learning run reads spell scrolls instead. A read takes no lock, so each waits for the game's
 //! `UseDone`, which comes after the reading is over. A scroll whose spell is known by then is
@@ -230,16 +232,20 @@ impl World {
                         self.item_run.as_mut()?.skipped += 1;
                         continue;
                     }
-                    if !self.will_item_fit_in_container(item, container, whole) {
-                        if self.item_run.as_ref()?.kind == ItemRunKind::Sort {
-                            // Sorting leaves what has no room where it is, quietly.
+                    // Onto a stack of the same thing in that pack first; the rest is tried again.
+                    if let Some((into, amount)) = self.stack_to_join(item, container) {
+                        self.attempt_merge(req, out, item, into, amount, now, true)
+                    } else if !self.will_item_fit_in_container(item, container, whole) {
+                        if matches!(kind, ItemRunKind::Sort | ItemRunKind::Tidy) {
+                            // Sorting and tidying leave what has no room where it is, quietly.
                             self.item_run.as_mut()?.skipped += 1;
                             continue;
                         }
                         let name = self.name_of(container, "pack");
                         return Some(self.end_item_run(out, ItemRunEnd::PackFull(name)));
+                    } else {
+                        self.attempt_put_in_container(req, out, item, container, 0, now, true)
                     }
-                    self.attempt_put_in_container(req, out, item, container, 0, now, true)
                 }
                 ItemStep::Give { target, .. } => {
                     if self.weenie(target).is_none_or(|w| w.marked_for_deletion) {
@@ -415,6 +421,23 @@ impl World {
             .items
             .iter()
             .position(|i| *i == item)
+    }
+
+    /// The first stack in `container` that `item` can merge into, and how much of it fits.
+    fn stack_to_join(&self, item: ObjectId, container: ObjectId) -> Option<(ObjectId, u32)> {
+        let stack = u32::from(self.weenie(item)?.pwd.stack_size.unwrap_or(1).max(1));
+        self.inventory(container)?
+            .items
+            .iter()
+            .filter(|c| self.is_merge_attempt_legal(item, **c).is_ok())
+            .find_map(|c| {
+                let d = &self.weenie(*c)?.pwd;
+                let room = d
+                    .max_stack_size
+                    .unwrap_or(0)
+                    .saturating_sub(d.stack_size.unwrap_or(0));
+                (room > 0).then(|| (*c, stack.min(u32::from(room))))
+            })
     }
 
     /// Whether the player is in a combat stance or attacking.
@@ -818,6 +841,18 @@ mod tests {
     }
 
     #[test]
+    fn a_tidy_leaves_an_item_whose_pack_is_full_and_goes_on() {
+        let mut w = player_with(&[60, 61], 0);
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        let mut steps = moves(&[60]);
+        steps.extend(arrange(&[61, 60]));
+        w.start_item_run(ItemRunKind::Tidy, steps);
+        w.item_run_step(&mut req, &mut out, NOW);
+        assert_eq!(sent(&req), [("move", ObjectId(61))]);
+        assert!(lines(&out).is_empty(), "{:?}", lines(&out));
+    }
+
+    #[test]
     fn a_tidy_stops_when_the_player_goes_into_combat() {
         let mut w = player_with(&[60, 61], 24);
         let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
@@ -864,6 +899,146 @@ mod tests {
             w.item_run_step(&mut req, &mut out, NOW),
             Some(ItemRunEnd::Done)
         );
+    }
+
+    const STANCES: [crate::combat::CombatMode; 4] = [
+        crate::combat::CombatMode::NonCombat,
+        crate::combat::CombatMode::Melee,
+        crate::combat::CombatMode::Missile,
+        crate::combat::CombatMode::Magic,
+    ];
+
+    #[test]
+    fn a_sort_run_moves_loot_from_the_main_pack_to_a_side_pack_in_every_stance() {
+        for stance in STANCES {
+            let mut w = player_with(&[60], 24);
+            w.combat.combat_mode = stance;
+            let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+            assert!(w.start_item_run(ItemRunKind::Sort, moves(&[60])));
+            w.item_run_step(&mut req, &mut out, NOW);
+            assert_eq!(sent(&req), [("move", ObjectId(60))], "{stance:?}");
+            answered(&mut w, ObjectId(60), Some(SACK));
+            assert_eq!(
+                w.item_run_step(&mut req, &mut out, NOW),
+                Some(ItemRunEnd::Done),
+                "{stance:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sort_run_waits_out_a_swing_and_then_moves() {
+        let mut w = player_with(&[60], 24);
+        w.combat.combat_mode = crate::combat::CombatMode::Melee;
+        w.handle_commence_attack();
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_item_run(ItemRunKind::Sort, moves(&[60]));
+        assert_eq!(w.item_run_step(&mut req, &mut out, NOW), None);
+        assert!(sent(&req).is_empty(), "nothing moves while attacking");
+        w.handle_attack_done(&mut req, 0, true, pyreal_primitives::LocalTime(1.0));
+        w.item_run_step(&mut req, &mut out, NOW);
+        assert_eq!(sent(&req), [("move", ObjectId(60))]);
+        assert!(lines(&out).is_empty(), "{:?}", lines(&out));
+    }
+
+    #[test]
+    fn loot_goes_from_a_corpse_into_a_side_pack_in_every_stance() {
+        const CORPSE: ObjectId = ObjectId(30);
+        const LOOT: ObjectId = ObjectId(31);
+        for stance in STANCES {
+            let mut w = player_with(&[], 24);
+            for (id, container) in [(CORPSE, None), (LOOT, Some(CORPSE))] {
+                let mut wn = crate::weenie::Weenie::new(id);
+                wn.pwd.container_id = container;
+                wn.valid = true;
+                w.tables.weenies.insert(id, wn);
+            }
+            w.combat.combat_mode = stance;
+            let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+            assert_eq!(
+                w.attempt_put_in_container(&mut req, &mut out, LOOT, SACK, 0, NOW, false),
+                Ok(()),
+                "{stance:?}"
+            );
+            assert!(matches!(
+                req.0.as_slice(),
+                [Request::PutItemInContainer(m)] if m.item == LOOT && m.container == SACK
+            ));
+        }
+    }
+
+    /// Item 60, five of a stackable kind, in the main pack, and a stack of 70 of it in the sack
+    /// holding `in_sack` of 50.
+    fn a_stack_in_the_sack(in_sack: u16, sack_slots: u8) -> World {
+        let mut w = player_with(&[60], sack_slots);
+        let mut wn = crate::weenie::Weenie::new(ObjectId(70));
+        wn.pwd.container_id = Some(SACK);
+        wn.valid = true;
+        w.tables.weenies.insert(ObjectId(70), wn);
+        w.view_object_contents(
+            SACK,
+            &[ContentProfile {
+                iid: ObjectId(70),
+                container_properties: 0,
+            }],
+            &mut RecordingSink::default(),
+        );
+        for (id, n) in [(60, 5), (70, in_sack)] {
+            let pwd = &mut w.weenie_mut(ObjectId(id)).unwrap().pwd;
+            pwd.wcid = 273;
+            pwd.max_stack_size = Some(50);
+            pwd.stack_size = Some(n);
+        }
+        w
+    }
+
+    #[test]
+    fn a_sorted_stack_joins_the_stack_of_the_same_thing_in_its_pack() {
+        // Room for all of it, even with no free slot in the sack.
+        let mut w = a_stack_in_the_sack(40, 1);
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_item_run(ItemRunKind::Sort, moves(&[60]));
+        w.item_run_step(&mut req, &mut out, NOW);
+        assert!(matches!(
+            req.0.as_slice(),
+            [Request::StackableMerge(m)]
+                if m.merge_from == ObjectId(60) && m.merge_to == ObjectId(70) && m.amount == 5
+        ));
+        // Merged away: the step is done.
+        w.tables.weenies.remove(ObjectId(60));
+        w.request_lock.clear();
+        assert_eq!(
+            w.item_run_step(&mut req, &mut out, NOW),
+            Some(ItemRunEnd::Done)
+        );
+        assert!(lines(&out).is_empty(), "{:?}", lines(&out));
+    }
+
+    #[test]
+    fn what_the_stack_has_no_room_for_takes_a_new_place_in_the_pack() {
+        let mut w = a_stack_in_the_sack(48, 24);
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_item_run(ItemRunKind::Move, moves(&[60]));
+        w.item_run_step(&mut req, &mut out, NOW);
+        assert!(matches!(
+            req.0.as_slice(),
+            [Request::StackableMerge(m)] if m.merge_to == ObjectId(70) && m.amount == 2
+        ));
+        // Two went onto the stack; the other three go in as a stack of their own.
+        w.weenie_mut(ObjectId(60)).unwrap().pwd.stack_size = Some(3);
+        w.weenie_mut(ObjectId(70)).unwrap().pwd.stack_size = Some(50);
+        w.request_lock.clear();
+        w.item_run_step(&mut req, &mut out, NOW);
+        assert_eq!(
+            sent(&req),
+            [("merge", ObjectId(60)), ("move", ObjectId(60))]
+        );
+        answered(&mut w, ObjectId(60), Some(SACK));
+        assert_eq!(
+            w.item_run_step(&mut req, &mut out, NOW),
+            Some(ItemRunEnd::Done)
+        );
+        assert!(lines(&out).is_empty(), "{:?}", lines(&out));
     }
 
     /// A player carrying `scrolls` (item id, spell) in the main pack and knowing `known`.

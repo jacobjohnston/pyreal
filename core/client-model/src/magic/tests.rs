@@ -133,6 +133,28 @@ fn real_targeted_cast_announces_dynamic_spell_name_as_warning_and_unknown_stays_
 }
 
 #[test]
+fn each_spell_cast_at_one_of_two_namesakes_records_which_one() {
+    let mut world = World::new();
+    let mut requests = crate::RecordingRequests::default();
+    world.player = Some(ObjectId(1));
+    world.free_hands_and_cast(&mut requests, 1, None);
+    assert_eq!(
+        world.magic.cast_at, None,
+        "an untargeted cast is at nothing"
+    );
+    world.free_hands_and_cast(&mut requests, 1, Some(ObjectId(7)));
+    assert_eq!(world.magic.cast_at, Some((1, ObjectId(7))));
+    world.free_hands_and_cast(&mut requests, 1, Some(ObjectId(8)));
+    assert_eq!(world.magic.cast_at, Some((2, ObjectId(8))));
+    world.free_hands_and_cast(&mut requests, 1, Some(ObjectId(8)));
+    assert_eq!(
+        world.magic.cast_at,
+        Some((3, ObjectId(8))),
+        "a recast counts anew"
+    );
+}
+
+#[test]
 fn a_spell_cast_is_being_cast_until_the_action_is_acknowledged() {
     let mut world = World::new();
     let mut requests = crate::RecordingRequests::default();
@@ -365,6 +387,7 @@ fn catalogue() -> ComponentCatalogue {
                     name: "Lead Scarab".into(),
                     category: 0,
                     icon: 0x600_0001,
+                    burn: 10_000,
                 },
             ),
             (
@@ -373,6 +396,7 @@ fn catalogue() -> ComponentCatalogue {
                     name: "Iron Scarab".into(),
                     category: 0,
                     icon: 0x600_0002,
+                    burn: 10_000,
                 },
             ),
             (
@@ -381,6 +405,7 @@ fn catalogue() -> ComponentCatalogue {
                     name: "Red Taper".into(),
                     category: 5,
                     icon: 0x600_0003,
+                    burn: 10_000,
                 },
             ),
         ],

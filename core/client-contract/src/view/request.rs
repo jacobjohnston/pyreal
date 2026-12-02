@@ -81,6 +81,18 @@ pub struct ItemRunProgress {
     pub total: u32,
 }
 
+/// The unknown scrolls carried, by the game's rule for reading one
+/// ([`super::GameView::learnable_scrolls`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LearnableScrolls {
+    /// Those the character can learn now, in pack order.
+    pub read: Vec<ObjectId>,
+    /// Left out because their school is not trained.
+    pub untrained: u32,
+    /// Left out because the skill is below what their level needs.
+    pub too_low: u32,
+}
+
 /// Which items a carried count adds up ([`super::GameView::carried_count`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CountBy {
@@ -162,6 +174,23 @@ pub enum UiRequest {
         item: ObjectId,
         target: ObjectId,
         equipped: bool,
+    },
+    /// Ask a server that offered recipe answers what `items` (the character's own) make used on
+    /// one another; the answer comes back as `request`'s.
+    RecipeQuery {
+        request: u32,
+        items: Vec<ObjectId>,
+    },
+    /// Tell a world that agreed to Dereth's automation status extension which automation
+    /// features run now, by their `[bots]` keys, and whether the player is at the keyboard.
+    AutomationStatus {
+        at_keyboard: bool,
+        features: Vec<String>,
+    },
+    /// Answer the craft question `context` about a combine the interface for plugins sent.
+    AnswerCraft {
+        context: u32,
+        yes: bool,
     },
     /// Close the external container after use, then unregister its range handler.
     CloseExternalContainer(ObjectId),

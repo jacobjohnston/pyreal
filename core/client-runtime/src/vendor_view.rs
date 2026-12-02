@@ -133,6 +133,11 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
         notes_cash_anywhere: w.era_features.trade_notes_cash_anywhere,
         // Filled where the spell table and skills are: `HudView::shop`.
         sells_scrolls: false,
+        // A class the spell-component table knows: what `/fillcomps` can buy here.
+        sells_components: s
+            .stock
+            .iter()
+            .any(|p| w.magic.catalogue.wcid_to_scid(p.pwd.wcid) != 0),
         new_spells: Vec::new(),
     }
 }

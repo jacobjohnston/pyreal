@@ -5,14 +5,14 @@
 //! for a page it does not yet hold, and closes when the player walks away or closes it. The
 //! salvage window opens when a salvage tool is used: items dropped on it are gathered (the game
 //! decides which it takes), and Salvage breaks them down. The components tab lists every
-//! component with how many are carried and how many the player wants kept, which the game's
-//! component buying fills to.
+//! component with how many are carried, the count to warn at and how many the player wants kept,
+//! which the game's component buying fills to.
 
 use crate::art::AcArt as _;
 use pyreal_client_contract::panels::salvage::SalvageAction;
 use pyreal_client_contract::UiRequest;
 
-use super::{WindowId, Windows};
+use super::{component_watch, item_counts, WindowId, Windows};
 use crate::art::Family;
 use crate::draw::{Rect, WHITE};
 use crate::ui::game::GameState;
@@ -359,9 +359,11 @@ impl Windows {
         }
     }
 
-    /// The spell components: each category's components with how many are carried and how many
-    /// are wanted, which the player types into the component's box (set when the box lets the
-    /// keyboard go, Escape dropping it) or steps with the arrows beside it (by ten with Shift).
+    /// The spell components: each category's components under column labels, with how many are
+    /// carried, the count to warn at and the count wanted. Both counts are typed into their box
+    /// (set when the box lets the keyboard go, Escape dropping it) or stepped with the arrows
+    /// beside it (by ten with Shift). A component with a warning or a wanted count stays listed
+    /// when none is carried.
     pub(super) fn components(
         &mut self,
         p: &mut Painter<'_>,
@@ -373,19 +375,36 @@ impl Windows {
         let k = p.scale;
         let name = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        let area = Rect::new(body.x, body.y + 34.0 * k, body.w, body.h - 38.0 * k);
-        let rows: Vec<&pyreal_client_contract::view::ComponentRow> = state
-            .components
-            .iter()
-            .flat_map(|c| c.rows.iter())
-            .collect();
-        let row_h = 40.0 * k;
+        let low =
+            TextStyle::new(Family::Body, 13.0, item_counts::NONE_LEFT).edge(ctx.colours.edge());
+        // The rows keep clear of the scrollbar, there or not, so they do not move when it comes.
+        let bar = kit::scrollbar_width(p).unwrap_or(4.0) * k + 6.0 * k;
+        let head = component_columns(body, k, bar, 0, 0.0);
+        p.text_in(&dim, head.label_name, Align::Left, "Component");
+        p.text_in(&dim, head.carried_label, Align::Right, "Carried");
+        p.text_in(&dim, head.warn_label, Align::Centre, "Warn At");
+        p.text_in(&dim, head.wanted_label, Align::Centre, "Wanted");
+        if ctx.input.hover(&head.warn_label) {
+            self.tip = Some(("Warn At".into(), vec![WARN_TIP.into()]));
+        }
+        if ctx.input.hover(&head.wanted_label) {
+            self.tip = Some(("Wanted".into(), vec![WANTED_TIP.into()]));
+        }
+        // A count still being typed whose box lost the keyboard elsewhere (the chat line, another
+        // window) is set before the rows draw.
+        if let Some((wcid, warn)) = self.component_typing {
+            if self.typing_field != component_field(wcid, warn) {
+                self.set_typed_count(state, out);
+            }
+        }
+        let area = component_list_rect(body, k);
+        let listed = component_watch::with_kept(&state.components, &state.components_kept);
+        let rows: Vec<&pyreal_client_contract::view::ComponentRow> =
+            listed.iter().flat_map(|c| c.rows.iter()).collect();
+        let row_h = COMPONENT_ROW * k;
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * rows.len() as f32;
         let offset = kit::scroll(p, ctx, area, content, &mut self.components_scroll);
-        // The rows keep clear of the scrollbar, there or not, so they do not move when it comes.
-        let bar = kit::scrollbar_width(p).unwrap_or(4.0) * k + 6.0 * k;
-        let right = area.right() - bar;
         p.list.push_clip(area);
         if rows.is_empty() {
             p.text(
@@ -396,40 +415,59 @@ impl Windows {
             );
         }
         for (i, c) in rows.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let y = area.y + i as f32 * row_h - offset;
-            if y + row_h < area.y || y > area.bottom() {
+            let r = component_columns(body, k, bar, i, offset);
+            if r.row.bottom() < area.y || r.row.y > area.bottom() {
                 continue;
             }
             if let Some(icon) = c.icon.and_then(|d| p.art.ac_component(d.0)) {
                 p.sprite(
                     &icon,
-                    Rect::new(area.x + 6.0 * k, y + 4.0 * k, 32.0 * k, 32.0 * k),
+                    Rect::new(r.row.x + 6.0 * k, r.row.y + 4.0 * k, 32.0 * k, 32.0 * k),
                     WHITE,
                 );
             }
-            let side = 24.0 * k;
-            let down = Rect::new(right - side, y + (row_h - side) / 2.0, side, side);
-            let up = Rect::new(down.x - side - 2.0 * k, down.y, side, side);
-            let shown = Rect::new(up.x - 68.0 * k, y + 6.0 * k, 64.0 * k, 28.0 * k);
-            let carried = Rect::new(area.x, y, shown.x - 18.0 * k - area.x, row_h);
+            p.text_in(&name, r.name, Align::Left, &c.name);
+            let warn = self.component_watch.warn_at(c.wcid);
+            let carried = u32::try_from(c.owned.max(0)).unwrap_or(u32::MAX);
+            let style = if warn > 0 && c.owned <= i64::from(warn) {
+                &low
+            } else {
+                &name
+            };
             p.text_in(
-                &name,
-                Rect::new(area.x + 48.0 * k, y, carried.w - 48.0 * k, row_h),
-                Align::Left,
-                &c.name,
+                style,
+                r.carried,
+                Align::Right,
+                &item_counts::thousands(carried),
             );
-            p.text_in(&dim, carried, Align::Right, &format!("{} carried", c.owned));
-            self.wanted_box(p, ctx, shown, c, out);
-            // Wanted: one more or one less (ten with Shift), within the game's bounds.
+            // The warning: Pyreal's own, kept with the character.
+            if let Some(n) = self.count_box(p, ctx, state, r.warn, c.wcid, true, warn, out) {
+                self.component_watch.set_warn(c.wcid, n);
+            }
             let step = if ctx.input.shift { 10 } else { 1 };
-            if kit::step_button(p, ctx, up, true, "", c.desired < MOST_WANTED) {
+            if kit::step_button(p, ctx, r.warn_up, true, "", warn < MOST_WANTED) {
+                self.component_watch
+                    .set_warn(c.wcid, (warn + step).min(MOST_WANTED));
+            }
+            if kit::step_button(p, ctx, r.warn_down, false, "", warn > 0) {
+                self.component_watch.set_warn(c.wcid, (warn - step).max(0));
+            }
+            // Wanted: the game's, which its component buying fills to.
+            if let Some(level) =
+                self.count_box(p, ctx, state, r.wanted, c.wcid, false, c.desired, out)
+            {
+                out.requests.push(UiRequest::SetDesiredComponentLevel {
+                    wcid: c.wcid,
+                    level,
+                });
+            }
+            if kit::step_button(p, ctx, r.up, true, "", c.desired < MOST_WANTED) {
                 out.requests.push(UiRequest::SetDesiredComponentLevel {
                     wcid: c.wcid,
                     level: (c.desired + step).min(MOST_WANTED),
                 });
             }
-            if kit::step_button(p, ctx, down, false, "", c.desired > 0) {
+            if kit::step_button(p, ctx, r.down, false, "", c.desired > 0) {
                 out.requests.push(UiRequest::SetDesiredComponentLevel {
                     wcid: c.wcid,
                     level: (c.desired - step).max(0),
@@ -439,24 +477,30 @@ impl Windows {
         p.list.pop_clip();
     }
 
-    /// A component's wanted count, as a box that shows it and takes a typed one: a click empties
-    /// it for typing, and what is typed is set when Enter is pressed or the box lets the keyboard
-    /// go, unless Escape let it go.
-    fn wanted_box(
+    /// A component's count, as a box that shows it and takes a typed one: a click empties it for
+    /// typing, and what is typed is set when Enter is pressed or the box lets the keyboard go,
+    /// unless Escape let it go. `warn` picks the warning's box over the wanted count's. Returns a
+    /// count typed that differs from `shown`. A box taking the keyboard from another component
+    /// box sets what was typed there first, since the press that moved it never reaches that box.
+    #[allow(clippy::too_many_arguments)]
+    fn count_box(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
+        state: &GameState,
         r: Rect,
-        c: &pyreal_client_contract::view::ComponentRow,
+        wcid: u32,
+        warn: bool,
+        shown: i32,
         out: &mut Outcome,
-    ) {
-        let field = component_field(c.wcid);
-        let mine = self.typing_field == field;
+    ) -> Option<i32> {
+        let field = component_field(wcid, warn);
+        let mine = self.component_typing == Some((wcid, warn));
         let dropped = mine && ctx.input.keys.contains(&vk::ESCAPE);
         let mut text = if mine {
-            std::mem::take(&mut self.component_typed)
+            self.component_typed.clone()
         } else {
-            c.desired.to_string()
+            shown.to_string()
         };
         let entered = kit::text_box_aligned(
             p,
@@ -470,47 +514,150 @@ impl Windows {
         text.retain(|ch| ch.is_ascii_digit());
         text.truncate(4);
         let held = self.typing_field == field;
-        if mine && (entered || !held) {
-            if !dropped {
-                if let Some(level) = wanted_typed(&text).filter(|l| *l != c.desired) {
-                    out.requests.push(UiRequest::SetDesiredComponentLevel {
-                        wcid: c.wcid,
-                        level,
-                    });
+        if mine {
+            if entered || !held {
+                let set = (!dropped)
+                    .then(|| wanted_typed(&text))
+                    .flatten()
+                    .filter(|n| *n != shown);
+                self.component_typing = None;
+                self.component_typed.clear();
+                if held {
+                    self.typing_field = 0;
                 }
+                return set;
             }
-            if held {
-                self.typing_field = 0;
-            }
-            self.component_typing = None;
+            self.component_typed = text;
         } else if held {
+            self.set_typed_count(state, out);
             // Just taken, the box starts empty, so what is typed replaces the count.
-            self.component_typed = if mine { text } else { String::new() };
-            self.component_typing = Some(c.wcid);
+            self.component_typing = Some((wcid, warn));
+            self.component_typed.clear();
         }
+        None
     }
 
-    /// The components tab put away: a count being typed is set, as when its box lets go.
-    pub(super) fn leave_components(&mut self, state: &GameState, out: &mut Outcome) {
-        let Some(wcid) = self.component_typing.take() else {
+    /// Set the count typed in a component box that has lost the keyboard to something else.
+    fn set_typed_count(&mut self, state: &GameState, out: &mut Outcome) {
+        let Some((wcid, warn)) = self.component_typing.take() else {
             return;
         };
-        if self.typing_field == component_field(wcid) {
-            self.typing_field = 0;
+        let typed = wanted_typed(&std::mem::take(&mut self.component_typed));
+        let Some(n) = typed else {
+            return;
+        };
+        if warn {
+            self.component_watch.set_warn(wcid, n);
+            return;
         }
         let held = state
             .components
             .iter()
             .flat_map(|c| c.rows.iter())
+            .chain(state.components_kept.iter().map(|(_, r)| r))
             .find(|r| r.wcid == wcid)
             .map(|r| r.desired);
-        if let (Some(level), Some(held)) = (wanted_typed(&self.component_typed), held) {
-            if level != held {
-                out.requests
-                    .push(UiRequest::SetDesiredComponentLevel { wcid, level });
+        if held.is_some_and(|held| held != n) {
+            out.requests
+                .push(UiRequest::SetDesiredComponentLevel { wcid, level: n });
+        }
+    }
+
+    /// The components tab put away: a count being typed is set, as when its box lets go.
+    pub(super) fn leave_components(&mut self, state: &GameState, out: &mut Outcome) {
+        if let Some((wcid, warn)) = self.component_typing {
+            if self.typing_field == component_field(wcid, warn) {
+                self.typing_field = 0;
             }
         }
-        self.component_typed.clear();
+        self.set_typed_count(state, out);
+    }
+}
+
+/// The Warn At label's tooltip.
+const WARN_TIP: &str = "When you carry this many or fewer, the component's picture shows beside \
+     your harmful effects. 0 is no warning.";
+
+/// The Wanted label's tooltip.
+const WANTED_TIP: &str = "How many you want to keep. Fill Components at a shop that sells \
+     components puts what you lack on your shopping list.";
+
+/// A component row's height, in layout units.
+const COMPONENT_ROW: f32 = 40.0;
+
+/// Where one row of the components tab draws each part, for the row `i` places down with the
+/// list scrolled by `offset`; row 0 unscrolled also places the column labels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ComponentColumns {
+    pub row: Rect,
+    pub name: Rect,
+    pub label_name: Rect,
+    pub carried: Rect,
+    pub carried_label: Rect,
+    pub warn: Rect,
+    pub warn_up: Rect,
+    pub warn_down: Rect,
+    pub warn_label: Rect,
+    pub wanted: Rect,
+    pub up: Rect,
+    pub down: Rect,
+    pub wanted_label: Rect,
+}
+
+/// The rows' area of the components tab in the window's `body`: under the tabs and the column
+/// labels.
+#[must_use]
+pub fn component_list_rect(body: Rect, k: f32) -> Rect {
+    let top = body.y + 34.0 * k + COMPONENT_LABELS * k;
+    Rect::new(body.x, top, body.w, body.bottom() - 4.0 * k - top)
+}
+
+/// The column labels' height, in layout units.
+const COMPONENT_LABELS: f32 = 22.0;
+
+/// The parts of the components tab's row `i` (see [`ComponentColumns`]), at scale `k` with
+/// `bar` kept clear for the scrollbar.
+#[must_use]
+pub fn component_columns(body: Rect, k: f32, bar: f32, i: usize, offset: f32) -> ComponentColumns {
+    let area = component_list_rect(body, k);
+    let row_h = COMPONENT_ROW * k;
+    #[allow(clippy::cast_precision_loss)]
+    let y = area.y + i as f32 * row_h - offset;
+    let right = area.right() - bar;
+    let side = 24.0 * k;
+    let ay = y + (row_h - side) / 2.0;
+    let down = Rect::new(right - side, ay, side, side);
+    let up = Rect::new(down.x - side - 2.0 * k, ay, side, side);
+    let wanted = Rect::new(up.x - 60.0 * k, y + 6.0 * k, 56.0 * k, 28.0 * k);
+    let warn_down = Rect::new(wanted.x - 14.0 * k - side, ay, side, side);
+    let warn_up = Rect::new(warn_down.x - side - 2.0 * k, ay, side, side);
+    let warn = Rect::new(warn_up.x - 52.0 * k, y + 6.0 * k, 48.0 * k, 28.0 * k);
+    let carried = Rect::new(warn.x - 70.0 * k, y, 58.0 * k, row_h);
+    let labels = Rect::new(
+        area.x,
+        area.y - COMPONENT_LABELS * k,
+        area.w,
+        COMPONENT_LABELS * k,
+    );
+    ComponentColumns {
+        row: Rect::new(area.x, y, right - area.x, row_h),
+        name: Rect::new(area.x + 48.0 * k, y, carried.x - area.x - 52.0 * k, row_h),
+        label_name: Rect::new(
+            area.x + 48.0 * k,
+            labels.y,
+            carried.x - area.x - 52.0 * k,
+            labels.h,
+        ),
+        carried,
+        carried_label: Rect::new(carried.x, labels.y, carried.w, labels.h),
+        warn,
+        warn_up,
+        warn_down,
+        warn_label: Rect::new(warn.x, labels.y, warn_down.right() - warn.x, labels.h),
+        wanted,
+        up,
+        down,
+        wanted_label: Rect::new(wanted.x, labels.y, down.right() - wanted.x, labels.h),
     }
 }
 
@@ -523,9 +670,9 @@ fn salvage_slots(items: usize, cols: usize) -> usize {
 /// The most of a component the game lets the player want kept.
 const MOST_WANTED: i32 = 5000;
 
-/// The text-field id of component `wcid`'s wanted box.
-const fn component_field(wcid: u32) -> u32 {
-    0x4300_0000 | (wcid & 0x00FF_FFFF)
+/// The text-field id of component `wcid`'s wanted box, or its warning's.
+const fn component_field(wcid: u32, warn: bool) -> u32 {
+    (if warn { 0x4400_0000 } else { 0x4300_0000 }) | (wcid & 0x00FF_FFFF)
 }
 
 /// The wanted count typed, held to what the game allows; `None` while nothing is typed.

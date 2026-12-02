@@ -180,7 +180,7 @@ fn a_chest_without_packs_has_no_pack_column() {
     assert_eq!(loot_window(&h).w, WindowId::Loot.geometry().0 .0);
 }
 
-/// `state`'s open chest saying it has `places` pack places (-1 for any number, as a corpse says).
+/// `state`'s open chest saying it has `places` pack places.
 fn with_pack_places(mut state: GameState, places: i32) -> GameState {
     if let Some(look) = &mut state.loot_look {
         look.decoration = Some(SlotDecoration {
@@ -190,6 +190,116 @@ fn with_pack_places(mut state: GameState, places: i32) -> GameState {
         });
     }
     state
+}
+
+/// `state`'s open container marked a corpse, saying ten pack places as the server's corpses do.
+fn as_corpse(state: GameState) -> GameState {
+    let mut state = with_pack_places(state, 10);
+    if let Some(d) = state.loot_look.as_mut().and_then(|l| l.decoration.as_mut()) {
+        d.bitfield = 0x1 | 0x2000;
+    }
+    state
+}
+
+/// A corpse holding `packs` empty packs and three things, open with the client's own art, and
+/// the scroll bar's width in layout units.
+fn corpse_with_packs(packs: u32) -> (GameState, Harness, f32) {
+    let mut state = as_corpse(holding_packs(CORPSE, "Corpse of Tusker Redeemer", 3));
+    state.loot_packs = (0..packs)
+        .map(|i| (pack(ObjectId(0x8000_0400 + i), "Pack", 24), Vec::new()))
+        .collect();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.frame(&state);
+    h.frame(&state);
+    let art = pyreal_horizon::art::Art::new(std::sync::Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    ));
+    let bar = art
+        .piece("scroll.track-top", 1.0)
+        .expect("the scroll bar's art")
+        .w;
+    (state, h, bar)
+}
+
+/// The pack column's tiles, top first.
+fn column_tiles(h: &Harness) -> Vec<Rect> {
+    let mut tiles = zones(h, |t| matches!(t, DropTarget::Container(_)))
+        .into_iter()
+        .filter(|r| r.w < 60.0)
+        .collect::<Vec<_>>();
+    tiles.sort_by(|a, b| a.y.total_cmp(&b.y));
+    tiles
+}
+
+/// The scrolling list the pack column's top tile is in, if the column scrolls.
+fn column_list(h: &Harness) -> Option<Rect> {
+    let top = *column_tiles(h).first()?;
+    let (x, y) = centre(top);
+    h.input
+        .nav
+        .last
+        .lists
+        .iter()
+        .map(|l| l.area)
+        .find(|a| a.contains(x, y))
+}
+
+#[test]
+fn a_corpse_without_packs_has_no_pack_column_though_it_says_ten_pack_places() {
+    let (_, h, _) = corpse_with_packs(0);
+    assert!(column_tiles(&h).is_empty(), "{:?}", column_tiles(&h));
+    assert_eq!(loot_window(&h).w, WindowId::Loot.geometry().0 .0);
+    assert_eq!(grid_slots(&h), vec![(CORPSE, 32)]);
+}
+
+#[test]
+fn a_corpse_holding_a_few_packs_lists_them_without_a_scroll_bar() {
+    let (_, h, _) = corpse_with_packs(2);
+    assert_eq!(
+        column_tiles(&h).len(),
+        3,
+        "the corpse and its two packs, no empty places"
+    );
+    assert_eq!(column_list(&h), None, "the column fits and does not scroll");
+    assert_eq!(loot_window(&h).w, WindowId::Loot.geometry().0 .0 + 60.0);
+}
+
+#[test]
+fn a_pack_column_taller_than_the_window_scrolls_with_its_bar_beside_the_tiles() {
+    let (_, h, bar) = corpse_with_packs(8);
+    let list = column_list(&h).expect("nine tiles overflow the column, so it scrolls");
+    let k = h.ui.layout_scale(h.screen);
+    let bar_left = list.right() - bar * k;
+    let tiles = column_tiles(&h);
+    assert!(
+        tiles.len() < 9,
+        "some tiles are scrolled out of sight: {tiles:?}"
+    );
+    for t in &tiles {
+        assert!(
+            t.right() < bar_left,
+            "tile {t:?} runs under the bar at {bar_left}"
+        );
+    }
+    let grid = zones(&h, |t| *t == DropTarget::Container(CORPSE))
+        .into_iter()
+        .find(|r| r.w > 60.0)
+        .expect("the grid takes drops into the corpse");
+    assert!(
+        list.right() <= grid.x,
+        "the bar {list:?} is left of the grid {grid:?}"
+    );
+    assert_eq!(
+        loot_window(&h).w,
+        WindowId::Loot.geometry().0 .0 + 60.0 + bar + 4.0,
+        "the window is wider by the bar's room"
+    );
+    assert_eq!(
+        grid_slots(&h),
+        vec![(CORPSE, 32)],
+        "the grid keeps its eight columns"
+    );
 }
 
 #[test]
@@ -236,7 +346,7 @@ fn a_full_chest_shows_no_free_pack_place_and_a_corpse_without_packs_no_column() 
         .filter(|r| r.w < 60.0)
         .count();
     assert_eq!(free, 1, "only the Chest's own tile takes drops into it");
-    let mut state = with_pack_places(holding_packs(CORPSE, "Corpse of Drudge", 2), -1);
+    let mut state = as_corpse(holding_packs(CORPSE, "Corpse of Drudge", 2));
     state.loot_packs.clear();
     let h = open(&state);
     assert_eq!(loot_window(&h).w, WindowId::Loot.geometry().0 .0);

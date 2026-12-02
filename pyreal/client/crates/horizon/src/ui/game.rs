@@ -219,8 +219,19 @@ impl ChatLine {
     /// A line as the game delivers it, its timestamp prefix in front.
     #[must_use]
     pub fn from_message(m: pyreal_client_contract::chat::interface::ChatMessage) -> Self {
+        use pyreal_client_model::chat::text_type::{MAGIC, SPELLCASTING};
+        // Spell words take the Spell Words channel, and the game's other `Spellcasting` lines (a
+        // cloak's) take Magic, which draws in the same colour.
+        let ty = if m.spell_words {
+            SPELLCASTING
+        } else if u32::from(m.ty) == SPELLCASTING {
+            MAGIC
+        } else {
+            u32::from(m.ty)
+        };
+        let chat_type = u8::try_from(ty).unwrap_or(m.ty);
         Self {
-            chat_type: m.ty,
+            chat_type,
             // The game ends many lines (combat's among them) with a line break, which the log
             // starts each line on anyway. The game's own timestamp is left off: the log writes
             // its own, as its settings say.
@@ -427,6 +438,8 @@ pub struct GameState {
     /// The world's policy: which of the client's own features it turns off
     /// ([`GameState::allows_feature`]).
     pub world_policy: std::sync::Arc<pyreal_plugin_api::WorldPolicy>,
+    /// Where that policy came from and when it was read, for the Automation window.
+    pub policy_origin: std::sync::Arc<pyreal_plugin_api::PolicyOrigin>,
     /// The graphics card drawing to the window, for the quality preset suggested for it.
     pub graphics_adapter: Option<pyreal_client_contract::options::auto_quality::Adapter>,
     // ---- the connection ----
@@ -540,6 +553,8 @@ pub struct GameState {
     pub burden_words: Option<String>,
     /// `1` peace, `2` melee, `4` missile, `8` magic.
     pub combat_mode: u32,
+    /// The player fights in the dual wield stance.
+    pub dual_wielding: bool,
     /// The power bar's charge, 0 to 1, while an attack or a jump is being built.
     pub power: Option<f32>,
     /// It is a jump's charge rather than an attack's.
@@ -565,6 +580,9 @@ pub struct GameState {
     pub heights: std::collections::HashMap<ObjectId, f32>,
     /// What the game's assess told of the creatures with a name over them.
     pub assessed: std::collections::HashMap<ObjectId, crate::ui::plates::Assessed>,
+    /// The last spell cast at something: a count of such casts, what it was cast at and its
+    /// name, so the health bars put a debuff on the one creature it went on.
+    pub cast_at: Option<(u64, ObjectId, String)>,
     /// Everything about the player the pad can select, radar or not: doors, corpses, chests,
     /// people, creatures, things on the ground.
     pub targets: Vec<Blip>,
@@ -589,6 +607,8 @@ pub struct GameState {
     pub item_run: Option<pyreal_client_contract::view::ItemRunProgress>,
     /// The scrolls in the packs whose spell the character does not know, one per spell.
     pub unknown_scrolls: Vec<ObjectId>,
+    /// Those of them the game's rule lets the character learn now, and how many it leaves out.
+    pub learnable_scrolls: pyreal_client_contract::view::LearnableScrolls,
     /// How many the character carries of each item on Item Counts, by name.
     pub item_counts: Vec<(String, u32)>,
     /// The vendor the player is dealing with, while its window is open.
@@ -623,6 +643,15 @@ pub struct GameState {
     pub salvage: Option<(ObjectId, Vec<Item>)>,
     /// The spell components, by category, with how many are carried and wanted.
     pub components: Vec<pyreal_client_contract::view::ComponentCategory>,
+    /// Components carried none of that stay listed, for a warning or a wanted count, each with
+    /// its category.
+    pub components_kept: Vec<(u32, pyreal_client_contract::view::ComponentRow)>,
+    /// The wanted component counts above none, by class.
+    pub desired_components: Vec<(u32, i32)>,
+    /// The player descriptions arrived since entering the world, once one has.
+    pub player_desc_serial: Option<u64>,
+    /// The components carried at or below their warning.
+    pub low_components: Vec<crate::ui::panels::component_watch::LowComponent>,
     /// The contracts held, whole, for the Journal.
     pub contracts: Vec<pyreal_client_contract::view::ContractEntry>,
     /// The character's titles and the one shown.
@@ -673,6 +702,10 @@ pub struct GameState {
     pub camera_heading: f32,
     /// The player's map coordinates, north and east positive.
     pub coords: Option<(f32, f32)>,
+    /// How long Low-Power Mode has shown, in seconds, while it shows: the card is drawn alone.
+    pub low_power_for: Option<f64>,
+    /// The Client Monitor's figures: the client's own CPU, memory, frames and power.
+    pub monitor: Option<pyreal_client_runtime::monitor::Figures>,
     /// Where the viewer stands in the game's coordinates, `(ns, ew)`, to the metre: the player's
     /// body, indoors too, or explore mode's camera.
     pub here: Option<(f64, f64)>,
@@ -1127,11 +1160,14 @@ impl GameState {
             )
     }
 
-    /// The pack places the open chest has, when it has a number of them: a corpse holds any
-    /// number and says none.
+    /// The pack places the open chest has, when it has a number of them: none for a corpse,
+    /// which says ten but takes nothing put in it.
     #[must_use]
     pub fn loot_pack_slots(&self) -> Option<usize> {
         let d = self.loot_look.as_ref()?.decoration.as_ref()?;
+        if d.bitfield & crate::ui::awareness::bits::CORPSE != 0 {
+            return None;
+        }
         usize::try_from(d.containers_capacity)
             .ok()
             .filter(|c| *c > 0)
@@ -1156,6 +1192,7 @@ mod tests {
             body: "You hit the Drudge for 12 points of damage!\n".into(),
             prefix: None,
             window: 0,
+            spell_words: false,
         });
         assert_eq!(line.text, "You hit the Drudge for 12 points of damage!");
     }

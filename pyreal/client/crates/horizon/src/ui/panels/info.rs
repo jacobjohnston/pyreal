@@ -36,6 +36,8 @@ pub enum Ask {
     Effect(u32),
     Vitae,
     Burden,
+    /// The spell components, on the Spellbook's Components tab.
+    Components,
 }
 
 /// The burden lamp's picture for a load, or none while the load is within what can be carried.
@@ -129,6 +131,10 @@ impl Windows {
             }
             Ask::Vitae => WindowId::Vitae,
             Ask::Burden => WindowId::Burden,
+            Ask::Components => {
+                self.actions_to_components = true;
+                WindowId::Actions
+            }
         };
         self.open(id, now);
     }

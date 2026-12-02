@@ -436,12 +436,17 @@ impl Windows {
             } else {
                 page.name()
             };
-            let title = kit::middle_ellipsis(p, &name, title, text_w);
-            p.text(&name, row.x + num_w, row.y + 2.0 * k, &title);
+            let (shown, cut) = kit::end_ellipsis(p, &name, title, text_w);
+            p.text(&name, row.x + num_w, row.y + 2.0 * k, &shown);
+            let at = Rect::new(row.x + num_w, row.y + 2.0 * k, text_w, 17.0 * k);
+            self.tip_when_cut(ctx, at, title, cut);
             let tags: Vec<&str> = page.tags().collect();
             if !tags.is_empty() {
-                let tags = kit::middle_ellipsis(p, &dim, &tags.join(", "), text_w);
-                p.text(&dim, row.x + num_w, row.y + 19.0 * k, &tags);
+                let tags = tags.join(", ");
+                let (shown, cut) = kit::end_ellipsis(p, &dim, &tags, text_w);
+                p.text(&dim, row.x + num_w, row.y + 19.0 * k, &shown);
+                let at = Rect::new(row.x + num_w, row.y + 19.0 * k, text_w, 15.0 * k);
+                self.tip_when_cut(ctx, at, &tags, cut);
             }
             if let Some((words, colour)) = timer_words(page, state.clock) {
                 let style = TextStyle::new(Family::Body, 12.0, colour).edge(ctx.colours.edge());

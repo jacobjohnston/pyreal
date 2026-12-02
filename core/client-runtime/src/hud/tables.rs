@@ -14,6 +14,7 @@ impl Hud {
         self.quality_filter = None;
         self.component_catalogue = Default::default();
         self.component_mapper_scan = (0, 0);
+        self.spell_words = Default::default();
         self.trade_note_values.clear();
         self.school_pack_wcid.clear();
         self.gender_names = None;
@@ -392,6 +393,10 @@ impl Hud {
                 return;
             }
         };
+        if let Some(spells) = self.spell_table.as_ref() {
+            self.spell_words =
+                pyreal_client_model::chat::spell_words::SpellWords::from_tables(&table, spells);
+        }
         let ids = store.ids_of(pyreal_dat::DbType::DualDidMapper);
         let mut best: Option<(usize, Vec<(u32, u32)>)> = None;
         let mut examined = 0usize;
@@ -424,6 +429,7 @@ impl Hud {
                         name: c.name.clone(),
                         category: c.category,
                         icon: c.icon,
+                        burn: pyreal_rules::magic::ten_thousandths(c.cdm),
                     },
                 )
             }),
@@ -486,6 +492,19 @@ impl Hud {
                     )
             })
             .collect()
+    }
+
+    /// The ids of the spells the spell table names `name`, case aside, in id order (a world's data
+    /// overlay included, as it is in the table).
+    #[must_use]
+    pub fn spells_named(&self, name: &str) -> Vec<u32> {
+        self.spell_table.as_ref().map_or_else(Vec::new, |t| {
+            t.spells
+                .iter()
+                .filter(|(_, b)| pyreal_client_contract::spellbook::same_spell_name(&b.name, name))
+                .map(|(id, _)| *id)
+                .collect()
+        })
     }
 
     /// One `SpellTable` row as a [`SpellEntry`] —
@@ -646,6 +665,34 @@ pub(super) fn component_categories(
                 .collect(),
         })
         .collect()
+}
+
+/// The row of component class `wcid` with its category, carried or not: the tracker's row when
+/// the player holds some, else the spell-component table's name and icon at none carried.
+pub(super) fn component_row(
+    world: &pyreal_client_model::World,
+    wcid: u32,
+) -> Option<(u32, pyreal_client_contract::ComponentRow)> {
+    use pyreal_client_contract::ComponentRow;
+    let category = world.magic.catalogue.determine_component_category(wcid);
+    if category >= pyreal_client_model::magic::component_category::NUM {
+        return None;
+    }
+    let carried = component_categories(world)
+        .into_iter()
+        .find(|c| c.category == category)
+        .and_then(|c| c.rows.into_iter().find(|r| r.wcid == wcid));
+    let row = carried.unwrap_or_else(|| ComponentRow {
+        wcid,
+        name: world.magic.catalogue.comp_name_from_wcid(wcid).to_owned(),
+        icon: pyreal_client_contract::panels::spellcomponent::row_icon(
+            world.magic.catalogue.component_icon(wcid).unwrap_or(0),
+        ),
+        owned: 0,
+        desired: world.player_system.desired_comp_level(wcid),
+        object: None,
+    });
+    Some((category, row))
 }
 
 /// One skill's three row values from the player's qualities as they are now: its raw level, its

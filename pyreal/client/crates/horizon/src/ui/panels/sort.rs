@@ -1,5 +1,5 @@
 //! Loot sorting: new items that come into the main pack go into the side pack a rule names, once
-//! the player is done looting, trading and fighting. A rule is made from an item's menu (Sort
+//! the player is done looting and trading, in any stance. A rule is made from an item's menu (Sort
 //! Into), names the item's kind or its name, and is kept per world and character in a small text
 //! file. Nothing moves until a rule is made, and an item the player moves by hand is left alone.
 
@@ -28,7 +28,7 @@ pub const FEATURE: &str = "auto_sort";
 /// How long a new item sits in the main pack before it moves, in seconds.
 pub const SETTLE: f64 = 3.0;
 
-/// How long the player must have been done looting, trading and fighting before anything moves.
+/// How long the player must have been done looting and trading before anything moves.
 pub const QUIET: f64 = 1.5;
 
 /// The colour of the mark on a pack with rules.
@@ -489,7 +489,7 @@ pub struct Sorter {
     carried: BTreeSet<ObjectId>,
     /// New items in the main pack, with when each came.
     pub new_loot: BTreeMap<ObjectId, f64>,
-    /// When the player was last busy looting, trading, fighting or carrying an item.
+    /// When the player was last busy looting, trading or carrying an item.
     busy_at: f64,
     /// How many of each name were carried last frame, so a stack split in two is not new.
     totals: BTreeMap<String, u32>,
@@ -516,12 +516,10 @@ fn busy(state: &GameState, dragging: bool) -> bool {
     dragging
         || state.loot.is_some()
         || state.looting_all
-        || state.shop.is_some()
         || state.trade.is_some()
         || state.teleporting
         || state.targeting
         || state.item_run.is_some()
-        || state.combat_mode > 1
 }
 
 impl Windows {
@@ -576,6 +574,14 @@ impl Windows {
         let mut done = Vec::new();
         for (id, came) in &self.sorter.new_loot {
             if now - came < SETTLE {
+                continue;
+            }
+            // An item put up for sale waits until it is sold or taken off the list.
+            if state
+                .shop
+                .as_ref()
+                .is_some_and(|s| s.sell_list.iter().any(|r| r.item == *id))
+            {
                 continue;
             }
             done.push(*id);
@@ -728,7 +734,7 @@ impl Windows {
                         [
                             "Each rule sends a kind of item, a name or a Keep or Junk mark to a pack.",
                             "The first rule that fits an item wins.",
-                            "Waits until you are done looting, trading and fighting.",
+                            "Waits until you are done looting and trading, and works in any stance.",
                             "Leaves items you move yourself where you put them.",
                             "Click to see and change the rules.",
                         ]
@@ -809,6 +815,7 @@ impl Windows {
             (menu.at.y - h - 2.0 * k).max(0.0)
         };
         let rect = Rect::new(menu.at.x.min(p.screen.0 - w), y, w, h);
+        ctx.input.popup(rect);
         p.fill(rect, 0xFF12_161C);
         kit::plain_ground(p, rect);
         let mut chosen = None;

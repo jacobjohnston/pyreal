@@ -274,8 +274,7 @@ impl Windows {
                 Kind::Damage | Kind::Drain => DAMAGE,
             };
             p.text_in(&dim, before, Align::Left, &before_words(recap.at, t));
-            let name = kit::middle_ellipsis(p, &text, t.source(), from.w);
-            p.text_in(&text, from, Align::Left, &name);
+            self.cut_text(p, ctx, &text, from, t.source());
             p.text_in(
                 &text.colour(colour),
                 amount,

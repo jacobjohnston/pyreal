@@ -332,6 +332,9 @@ impl GameView for HudView<'_> {
     fn unknown_scrolls(&self) -> Vec<ObjectId> {
         self.world.unknown_scrolls()
     }
+    fn learnable_scrolls(&self) -> pyreal_client_contract::view::LearnableScrolls {
+        crate::scroll_learning::learnable_scrolls(self.world, self.hud)
+    }
     fn carried_count(&self, by: &pyreal_client_contract::view::CountBy) -> u32 {
         self.world.carried_count(by)
     }
@@ -907,6 +910,10 @@ impl GameView for HudView<'_> {
     /// questions and why the endowment needs this one.
     fn spell(&self, spell_id: u32) -> Option<SpellEntry> {
         self.hud.spell_entry(spell_id)
+    }
+
+    fn spells_named(&self, name: &str) -> Vec<u32> {
+        self.hud.spells_named(name)
     }
 
     fn spell_category(&self, spell_id: u32) -> Option<u32> {
@@ -2631,6 +2638,26 @@ impl GameView for HudView<'_> {
         component_categories(self.world)
     }
 
+    fn spell_component(&self, wcid: u32) -> Option<(u32, pyreal_client_contract::ComponentRow)> {
+        component_row(self.world, wcid)
+    }
+
+    fn desired_components(&self) -> Vec<(u32, i32)> {
+        self.world
+            .player_system
+            .desired_comps
+            .iter()
+            .filter(|(_, n)| **n > 0)
+            .map(|(w, n)| (*w, *n))
+            .collect()
+    }
+
+    fn player_desc_serial(&self) -> Option<u64> {
+        self.hud
+            .player_desc_received
+            .then_some(self.hud.player_desc_serial)
+    }
+
     /// `(0x18)` — available skill credits.
     fn skill_credits(&self) -> i64 {
         self.player_desc()
@@ -2653,6 +2680,10 @@ impl GameView for HudView<'_> {
     /// The shared player state includes local filter changes before any server reply.
     fn spell_filters(&self) -> u32 {
         self.world.player_system.spell_filters
+    }
+
+    fn dual_wielding(&self) -> bool {
+        self.world.combat.current_style == pyreal_client_model::combat::DUAL_WIELD_COMBAT_STYLE
     }
 
     fn combat_mode(&self) -> u32 {

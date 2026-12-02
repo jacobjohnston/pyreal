@@ -151,6 +151,7 @@ impl Hud {
                     }
                     let dids = world.apply_player_desc_qualities(&d.qualities, self.now);
                     self.player_desc_received = true;
+                    self.player_desc_serial = self.player_desc_serial.wrapping_add(1);
                     if crate::trace::raise() {
                         // The `Int64` table exactly as the live `0x0013`
                         // delivered it, and where it landed (the row, or the park).
@@ -599,6 +600,7 @@ impl Hud {
                             body,
                             prefix: None,
                             window: 0,
+                            spell_words: false,
                         });
                     }
                     Err(_) => self.stats.undecodable += 1,
@@ -739,7 +741,7 @@ impl Hud {
                             // split — so your own line is never squelched, never out of earshot
                             // and never garbled, and its name is never trimmed because it is
                             // never used.
-                            chat.push(speech(
+                            let mut line = speech(
                                 m.text_type,
                                 pyreal_client_model::chat::composition::hear_speech_line(
                                     m.sender_id.0,
@@ -747,7 +749,9 @@ impl Hud {
                                     &m.sender_name,
                                     &m.message,
                                 ),
-                            ));
+                            );
+                            line.spell_words = self.spell_words_spoken(m.text_type, &m.message);
+                            chat.push(line);
                             self.stats.speech_lines_composed += 1;
                         } else if world
                             .chat
@@ -775,7 +779,9 @@ impl Hud {
                                     &m.message,
                                 ),
                             };
-                            chat.push(speech(m.text_type, line));
+                            let mut line = speech(m.text_type, line);
+                            line.spell_words = self.spell_words_spoken(m.text_type, &m.message);
+                            chat.push(line);
                             self.stats.speech_lines_composed += 1;
                         } else if world.chat.is_squelched(m.sender_id, "", m.text_type) {
                             self.stats.speech_lines_squelched += 1;
@@ -824,14 +830,16 @@ impl Hud {
                             self.stats.ranged_lines_out_of_range += 1;
                             return;
                         }
-                        chat.push(speech(
+                        let mut line = speech(
                             m.text_type,
                             pyreal_client_model::chat::composition::hear_ranged_speech_line(
                                 m.sender_id.0,
                                 &m.sender_name,
                                 &m.message,
                             ),
-                        ));
+                        );
+                        line.spell_words = self.spell_words_spoken(m.text_type, &m.message);
+                        chat.push(line);
                         self.stats.speech_lines_composed += 1;
                     }
                     Err(_) => self.stats.undecodable += 1,
@@ -970,6 +978,7 @@ impl Hud {
                             body: m.text,
                             prefix: None,
                             window: 0,
+                            spell_words: false,
                         });
                     }
                     Err(_) => self.stats.undecodable += 1,

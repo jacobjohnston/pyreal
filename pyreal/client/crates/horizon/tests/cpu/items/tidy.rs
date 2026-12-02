@@ -271,6 +271,47 @@ fn a_side_packs_menu_tidies_that_pack() {
 }
 
 #[test]
+fn a_tidy_first_sends_what_a_sorting_rule_names_to_its_pack() {
+    use pyreal_horizon::ui::panels::sort::SortBy;
+    let state = carrying();
+    let mut h = open(&state);
+    h.ui.windows
+        .sort_rules
+        .set(SACK, SortBy::Kind(item_type::SPELL_COMPONENTS));
+    // With loot sorting off, the tidy keeps to its pack.
+    h.ui.windows.sort_loot = false;
+    let Some(UiRequest::ItemRun { steps, .. }) = h.ui.windows.tidy_request(&state, 0) else {
+        panic!("a tidy");
+    };
+    assert!(steps.iter().all(|s| !matches!(s, ItemStep::Move { .. })));
+    h.ui.windows.sort_loot = true;
+    let Some(UiRequest::ItemRun { steps, .. }) = h.ui.windows.tidy_request(&state, 0) else {
+        panic!("a tidy");
+    };
+    let scarabs = [ObjectId(0x8000_0401), ObjectId(0x8000_0403)];
+    assert_eq!(
+        steps[..2],
+        scarabs.map(|item| ItemStep::Move {
+            item,
+            container: SACK
+        })
+    );
+    // The scarabs leave, so the rest is only put in order.
+    assert_eq!(
+        steps[2..],
+        [0x8000_0404, 0x8000_0402].map(|i| ItemStep::Arrange {
+            item: ObjectId(i),
+            container: ME
+        })
+    );
+    // Tidying the sack moves nothing out of it: no rule sends its things elsewhere.
+    let Some(UiRequest::ItemRun { steps, .. }) = h.ui.windows.tidy_request(&state, 1) else {
+        panic!("a tidy");
+    };
+    assert!(steps.iter().all(|s| !matches!(s, ItemStep::Move { .. })));
+}
+
+#[test]
 fn a_world_that_turns_tidy_pack_off_has_no_tidy_and_the_key_reaches_the_interface() {
     let mut state = carrying();
     assert!(pyreal_horizon::ui::takes_action(TIDY_PACK.0));
@@ -305,7 +346,7 @@ fn the_tidy_tooltip_lists_what_it_does_and_a_long_entry_hangs_under_its_text() {
             .iter()
             .filter(|l| l.starts_with(TOOLTIP_BULLET))
             .count(),
-        5
+        6
     );
     // Broken to a narrow measure, an entry's later lines stand under its text, past the bullet;
     // a plain line's do not.

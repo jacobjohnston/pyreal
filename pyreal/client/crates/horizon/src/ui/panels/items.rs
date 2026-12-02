@@ -147,6 +147,7 @@ impl Windows {
                         component: false,
                         stance: None,
                         command: None,
+                        button: None,
                     });
                 }
             }
@@ -380,12 +381,17 @@ impl Windows {
     /// with one, closes when the game closes it, and closing it closes the chest.
     pub(super) fn follow_loot(&mut self, ctx: &mut Ctx<'_>, state: &GameState, out: &mut Outcome) {
         let ground = state.loot.as_ref().map(|(id, _, _)| *id);
-        self.loot_size = loot_size(state.loot_capacity, state.loot_shows_packs());
         // Another chest opens on its own slots.
         if ground != self.loot_open {
             self.loot_bag = None;
             self.loot_packs_scroll = 0.0;
+            self.loot_column_bar = 0.0;
         }
+        // Wider by the pack column and the room its scroll bar took last frame.
+        let column = state
+            .loot_shows_packs()
+            .then_some(LOOT_COLUMN + self.loot_column_bar);
+        self.loot_size = loot_size(state.loot_capacity, column);
         // A chest the player closed stays shut while the game is still closing it.
         if self.loot_closed.is_some() && self.loot_closed != ground {
             self.loot_closed = None;
@@ -459,9 +465,16 @@ impl Windows {
             .map_or(name.as_str(), |(pack, _)| pack.name.as_str());
         let title = TextStyle::new(Family::Body, 15.0, 0xFFFF_FFFF).edge(ctx.colours.edge());
         // A hook takes its decoration's name, which can be longer than its small window.
-        let name = super::tracker::end_ellipsis(p, &title, name, body.w - 16.0 * k);
-        let x = body.x + (body.w - p.measure(&title, &name)) / 2.0;
-        p.text(&title, x, body.y + 4.0 * k, &name);
+        let (shown, cut) = kit::end_ellipsis(p, &title, name, body.w - 16.0 * k);
+        let x = body.x + (body.w - p.measure(&title, &shown)) / 2.0;
+        p.text(&title, x, body.y + 4.0 * k, &shown);
+        let at = Rect::new(
+            body.x + 8.0 * k,
+            body.y + 4.0 * k,
+            body.w - 16.0 * k,
+            19.0 * k,
+        );
+        self.tip_when_cut(ctx, at, name, cut);
         let slot = 44.0 * k;
         let gap = 6.0 * k;
         let y0 = body.y + 36.0 * k;
@@ -473,7 +486,7 @@ impl Windows {
         } else {
             let column = Rect::new(body.x + 8.0 * k, y0, slot, body.bottom() - y0 - foot * k);
             self.loot_pack_column(p, ctx, state, column, out);
-            LOOT_COLUMN * k
+            (LOOT_COLUMN + self.loot_column_bar) * k
         };
         let area = Rect::new(
             body.x + column_w,
@@ -600,7 +613,8 @@ impl Windows {
     }
 
     /// The chest's pack column: the chest's own tile, then each pack in it. A click shows that
-    /// one's contents in the grid, a drag carries a pack out, and a drop puts a thing in.
+    /// one's contents in the grid, a drag carries a pack out, and a drop puts a thing in. While
+    /// its tiles overflow `column`, its scroll bar stands to their right.
     fn loot_pack_column(
         &mut self,
         p: &mut Painter<'_>,
@@ -638,7 +652,18 @@ impl Windows {
         let pitch = column.w + 6.0 * k;
         #[allow(clippy::cast_precision_loss)]
         let content = (packs_end + free) as f32 * pitch - 6.0 * k;
-        let offset = kit::scroll(p, ctx, column, content, &mut self.loot_packs_scroll);
+        self.loot_column_bar = if content > column.h {
+            kit::scrollbar_width(p).unwrap_or(4.0) + 4.0
+        } else {
+            0.0
+        };
+        let area = Rect::new(
+            column.x,
+            column.y,
+            column.w + self.loot_column_bar * k,
+            column.h,
+        );
+        let offset = kit::scroll(p, ctx, area, content, &mut self.loot_packs_scroll);
         // The clip leaves the tiles' frames, which stand a little outside them, whole.
         let margin = 4.0 * k;
         p.list.push_clip(Rect::new(
@@ -718,6 +743,7 @@ impl Windows {
                             component: false,
                             stance: None,
                             command: None,
+                            button: None,
                         });
                     }
                 }
@@ -781,11 +807,11 @@ fn pack_capacity(pack: &Item) -> Option<i32> {
 
 /// The loot window's size in layout units for a container whose items fill fewer than its four
 /// rows of eight: wide enough for its slots, its name and the Loot All button. A chest holding
-/// packs is wider by its pack column.
-fn loot_size(capacity: Option<i32>, packs: bool) -> Option<(f32, f32)> {
+/// packs is wider by its pack column, `column` units.
+fn loot_size(capacity: Option<i32>, column: Option<f32>) -> Option<(f32, f32)> {
     let ((w, h), _) = WindowId::Loot.geometry();
-    if packs {
-        return Some((w + LOOT_COLUMN, h));
+    if let Some(column) = column {
+        return Some((w + column, h));
     }
     let c = usize::try_from(capacity?)
         .ok()

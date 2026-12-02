@@ -1,8 +1,8 @@
 //! Tidy Pack: one pack's part stacks joined, then its items put in order by kind and then name,
 //! sent as an item run one step at a time that Stop halts.
 //!
-//! One pack at a time, the one the inventory shows: nothing moves between packs, so what loot
-//! sorting put in a side pack stays there. Junk items go together at the end of the pack; a Keep
+//! One pack at a time, the one the inventory shows. While loot sorting is on, the items there a
+//! sorting rule sends to another side pack go to it first; nothing else leaves the pack. Junk items go together at the end of the pack; a Keep
 //! item sorts with its kind. A stack joins only stacks with the same mark, so no mark is lost.
 //! The run stops when the inventory closes or another pack is opened.
 
@@ -152,11 +152,37 @@ impl Windows {
         }
         let pack = Self::pack_at(state, index)?;
         let (items, _) = self.bag(state, index);
-        let steps = plan(pack, items, |i| self.marks.get(i));
+        let mut steps = self.ruled_moves(state, pack, items);
+        let staying: Vec<Item> = items
+            .iter()
+            .filter(|it| !steps.iter().any(|s| s.item() == it.id))
+            .cloned()
+            .collect();
+        steps.extend(plan(pack, &staying, |i| self.marks.get(i)));
         (!steps.is_empty()).then_some(UiRequest::ItemRun {
             kind: ItemRunKind::Tidy,
             steps,
         })
+    }
+
+    /// While loot sorting is on, a move for each loose item in `pack` that a rule sends to
+    /// another side pack.
+    fn ruled_moves(&self, state: &GameState, pack: ObjectId, items: &[Item]) -> Vec<ItemStep> {
+        if !self.sort_loot || !state.allows_feature(super::sort::FEATURE) {
+            return Vec::new();
+        }
+        items
+            .iter()
+            .filter(|it| tidied(it))
+            .filter_map(|it| {
+                let to = self.sort_rules.pack_for(it, self.marks.get(it))?;
+                let known = state.side_packs.iter().any(|(p, _)| p.id == to);
+                (known && to != pack).then_some(ItemStep::Move {
+                    item: it.id,
+                    container: to,
+                })
+            })
+            .collect()
     }
 
     /// Tidy the pack at `index`, showing it, or stop the tidy going.
@@ -255,12 +281,40 @@ pub fn tip_lines() -> Vec<String> {
             "Joins part stacks of the same item.",
             "Sorts the items by kind and then by name.",
             "Puts items marked Junk together at the end.",
-            "Leaves worn items and your other packs alone.",
+            "Sends the items a Loot Sorting rule names to their packs first.",
+            "Leaves worn items alone.",
             "Stops if you go into combat, close the inventory or open another pack.",
         ]
         .map(|entry| format!("{}{entry}", kit::TOOLTIP_BULLET)),
     );
     lines
+}
+
+impl Windows {
+    /// While Auto-Loot or Auto-Sell is on: the marks of the items carried, for the engine, and a
+    /// tidy of the main pack when Auto-Loot asks for one (with the inventory shut or open).
+    pub(super) fn follow_auto_loot(&mut self, state: &GameState, out: &mut Outcome) {
+        use pyreal_plugin_api::BotFeature;
+        let on = |f| self.automation.view.features.get(&f).is_some_and(|v| v.on);
+        if !on(BotFeature::Loot) && !on(BotFeature::VendorTrip) {
+            self.auto_tidy = false;
+            return;
+        }
+        let marks: std::collections::BTreeMap<u32, super::marks::Mark> =
+            super::marks::carried(state)
+                .filter_map(|it| self.marks.get(it).map(|m| (it.id.0, m)))
+                .collect();
+        if marks != self.automation_marks.1 {
+            self.automation_marks.0 += 1;
+            self.automation_marks.1 = marks;
+        }
+        if self.auto_tidy && !tidying(state) && state.item_run.is_none() && !state.looting_all {
+            self.auto_tidy = false;
+            if let Some(r @ UiRequest::ItemRun { .. }) = self.tidy_request(state, 0) {
+                out.requests.push(r);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

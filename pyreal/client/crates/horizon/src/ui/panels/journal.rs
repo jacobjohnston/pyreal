@@ -303,7 +303,14 @@ impl Windows {
             })
             .collect();
         self.journal_tab = self.journal_tab.min(tabs.len() - 1);
-        kit::tabs(p, ctx, strip, &labels, &mut self.journal_tab);
+        kit::tabs_on(
+            p,
+            ctx,
+            strip,
+            kit::window_page(p, body),
+            &labels,
+            &mut self.journal_tab,
+        );
         let body = Rect::new(body.x, body.y + 34.0 * k, body.w, body.h - 34.0 * k);
         match self.journal_page() {
             JournalTab::Contracts => self.contracts(p, ctx, state, body),
@@ -330,18 +337,22 @@ impl Windows {
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         // With the world's leave, the views, the Done column, Refresh and the notice setting.
         let more = state.allows_feature(QUEST_TIMERS);
-        let body = if more {
-            self.timers_strip(
+        self.timers_parts.clear();
+        let (body, status) = if more {
+            let status = self.timers_strip(
                 p,
                 ctx,
                 state,
                 Rect::new(body.x, body.y, body.w, 24.0 * k),
                 out,
             );
-            Rect::new(body.x, body.y + 32.0 * k, body.w, body.h - 32.0 * k)
+            (
+                Rect::new(body.x, body.y + 32.0 * k, body.w, body.h - 32.0 * k),
+                status,
+            )
         } else {
             self.timers_view = TimersView::Running;
-            body
+            (body, None)
         };
         let rows = match self.timers_view {
             TimersView::Running => timer_rows_with(state, &self.asked_quests),
@@ -414,8 +425,7 @@ impl Windows {
                 crate::ui::pregame::list_highlight(p, r, false);
             }
             let (t, d, l, f, pin, b) = cols(r);
-            let title = kit::middle_ellipsis(p, &name, &row.title, t.w);
-            p.text_in(&name, t, Align::Left, &title);
+            self.cut_text(p, ctx, &name, t, &row.title);
             if more {
                 p.text_in(&dim, d, Align::Left, &row.done);
             }
@@ -476,16 +486,21 @@ impl Windows {
                 Rect::new(body.x, list.bottom() + 3.0 * k, body.w, 1.0 * k),
                 0x60C8_B27A,
             );
-            if let Some(on) = kit::check_row(
-                p,
-                ctx,
-                r,
-                self.quest_notices_all,
-                &name,
-                "Tell me when every quest timer is ready",
-            ) {
+            let label = "Alert me when quest timers are ready";
+            let label_w = 28.0 * k + p.measure(&name, label);
+            self.timers_parts
+                .push((label.to_owned(), Rect::new(r.x, r.y, label_w, r.h)));
+            if let Some(on) = kit::check_row(p, ctx, r, self.quest_notices_all, &name, label) {
                 out.settings
                     .push((super::tracker::NOTICES_ALL_KEY.into(), on.to_string()));
+            }
+            // Across from the setting: when the quests were read, or when Refresh works again.
+            if let Some(status) = status {
+                let room = (r.w - label_w - 16.0 * k).max(0.0);
+                let sw = p.measure(&dim, &status).min(room);
+                let at = Rect::new(r.right() - sw, r.y, sw, r.h);
+                self.cut_text(p, ctx, &dim, at, &status);
+                self.timers_parts.push(("Status".to_owned(), at));
             }
         } else if foot_h > 0.0 {
             let note = Rect::new(body.x, list.bottom() + 4.0 * k, body.w, foot_h - 4.0 * k);
@@ -562,8 +577,8 @@ impl Windows {
         }
     }
 
-    /// The Timers tab's top: the views, and on a world without the quest-timers extension when
-    /// the quests were read and Refresh, which sends `/myquests` at most once a minute.
+    /// The Timers tab's top: the views, and on a world without the quest-timers extension
+    /// Refresh, which sends `/myquests` at most once a minute. What the tab's foot says of it.
     fn timers_strip(
         &mut self,
         p: &mut Painter<'_>,
@@ -571,9 +586,8 @@ impl Windows {
         state: &GameState,
         strip: Rect,
         out: &mut Outcome,
-    ) {
+    ) -> Option<String> {
         let k = p.scale;
-        let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let j = &state.journal;
         let kills = j.quests.iter().filter(|q| is_kill_task(q)).count();
         let mut views = vec![("Running and ready".to_owned(), TimersView::Running)];
@@ -598,12 +612,13 @@ impl Windows {
                 self.timers_view = *view;
                 self.timers_scroll = 0.0;
             }
+            self.timers_parts.push((caption.clone(), r));
             cx += w + 4.0 * k;
         }
         // The world's extension sends the timers itself; elsewhere they are read with /myquests.
         let extension = j.quests_known && j.quests_read.is_none();
         if extension {
-            return;
+            return None;
         }
         let caption = "Refresh";
         let bw = kit::button_label_width(p, caption) + 24.0 * k;
@@ -624,23 +639,19 @@ impl Windows {
         } else {
             "Press Refresh to read your quests with /myquests.".to_owned()
         };
-        let sw = p.measure(&dim, &status);
-        p.text_in(
-            &dim,
-            Rect::new(button.x - sw - 10.0 * k, strip.y, sw, strip.h),
-            Align::Left,
-            &status,
-        );
+        self.timers_parts.push((caption.to_owned(), button));
         if ctx.input.hover(&button) {
-            self.tip = Some((
-                caption.to_owned(),
-                vec!["Sends /myquests to the world and reads your quests from its answer, which shows in chat.".to_owned()],
-            ));
+            let mut lines = vec!["Sends /myquests to the world and reads your quests from its answer, which shows in chat.".to_owned()];
+            if wait > 0.0 {
+                lines.push(status.clone());
+            }
+            self.tip = Some((caption.to_owned(), lines));
         }
         if kit::button(p, ctx, button, caption, wait <= 0.0 && !j.quests_refused) {
             self.my_quests_asked = Some(ctx.time);
             out.chat.push("/myquests".to_owned());
         }
+        Some(status)
     }
 
     /// The contracts: the list on the left, the chosen one's notes, contact and places on the

@@ -45,6 +45,10 @@ pub struct XpTracker {
     pub rates: SessionRates,
     menu: bool,
     menu_top: usize,
+    /// What the heading drew this frame and where: the title and Reset; and the session's length
+    /// on its line under it.
+    pub head: Vec<(String, Rect)>,
+    pub length: Option<(String, Rect)>,
 }
 
 /// The row keys a settings value hides.
@@ -199,13 +203,12 @@ impl Windows {
         let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         #[allow(clippy::cast_precision_loss)]
-        let h = (24.0 + ROW * rows.len() as f32 + 6.0) * k;
+        let h = (24.0 + ROW * (rows.len() + 1) as f32 + 6.0) * k;
         let ground = Rect::new(x, y, WIDTH * k, h);
         kit::plain_ground(p, ground);
         self.tracker_bottom = Some(ground.bottom());
         let head = Rect::new(x + 10.0 * k, y + 4.0 * k, ground.w - 20.0 * k, 18.0 * k);
-        p.text_in(&heading, head, Align::Left, TITLE);
-        // The session's length and Reset, at the heading's right.
+        // Reset at the heading's right.
         let reset_style = TextStyle::new(Family::Body, 12.0, 0xFFE2_C48C).edge(ctx.colours.edge());
         let rw = p.measure(&reset_style, "Reset");
         let reset = Rect::new(head.right() - rw, head.y, rw, head.h);
@@ -214,14 +217,34 @@ impl Windows {
             Rect::new(reset.x, reset.bottom() - 2.0 * k, reset.w, 1.0 * k),
             0xFFE2_C48C,
         );
-        let elapsed = span(rates.elapsed);
+        let tw = p.measure(&heading, TITLE);
+        p.text_in(&heading, head, Align::Left, TITLE);
+        self.xp_tracker.head = vec![
+            (TITLE.to_owned(), Rect::new(head.x, head.y, tw, head.h)),
+            ("Reset".to_owned(), reset),
+        ];
+        // The session's length on its own line under the heading, which leaves the title whole.
+        let elapsed = if rates.elapsed < 60.0 {
+            "Just started".to_owned()
+        } else {
+            span(rates.elapsed)
+        };
+        let line = Rect::new(x + 4.0 * k, y + 24.0 * k, ground.w - 8.0 * k, ROW * k);
         let ew = p.measure(&dim, &elapsed);
+        let value = Rect::new(line.right() - ew - 6.0 * k, line.y, ew, line.h);
+        p.text_in(&dim, value, Align::Left, &elapsed);
         p.text_in(
             &dim,
-            Rect::new(reset.x - ew - 8.0 * k, head.y, ew, head.h),
+            Rect::new(
+                line.x + 6.0 * k,
+                line.y,
+                value.x - line.x - 18.0 * k,
+                line.h,
+            ),
             Align::Left,
-            &elapsed,
+            "Session length",
         );
+        self.xp_tracker.length = Some((elapsed, value));
         let mut tip = None;
         if ctx.over(&reset) {
             tip = Some((
@@ -240,7 +263,7 @@ impl Windows {
             #[allow(clippy::cast_precision_loss)]
             let r = Rect::new(
                 x + 4.0 * k,
-                y + (24.0 + ROW * i as f32) * k,
+                y + (24.0 + ROW * (i + 1) as f32) * k,
                 ground.w - 8.0 * k,
                 ROW * k,
             );

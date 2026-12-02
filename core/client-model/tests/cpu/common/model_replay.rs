@@ -84,54 +84,7 @@ pub(crate) fn replay(blobs: &[Blob]) -> Replay {
     let mut r = Replay::default();
 
     for b in blobs.iter().filter(|b| b.dir == Dir::S2c) {
-        let now = ServerTime(b.t);
-        match b.opcode() {
-            OP_ENTER_GAME_SERVER_READY => {
-                w = World::new();
-            }
-            OP_LOGIN_CREATE_PLAYER => {
-                let m = read_body_padded::<pyreal_protocol::objects::LoginCreatePlayer>(b.body())
-                    .expect("every 0xF746 in the corpus must decode");
-                w.set_player(m.player_id);
-                r.create_players += 1;
-                if let Some(p) = w.player {
-                    r.latched.push(p);
-                }
-            }
-            OP_ITEM_CREATE_OBJECT => {
-                let m = read_body::<pyreal_protocol::objects::ItemCreateObject>(b.body())
-                    .expect("every 0xF745 in the corpus must decode with the cursor exhausted");
-                r.created_ever.insert(m.0.id);
-                match w.create_or_merge(&m.0, now, &mut out) {
-                    Ok(_) => r.creates += 1,
-                    Err(pyreal_client_model::GameError::DuplicateCreate(_)) => r.merges += 1,
-                    Err(pyreal_client_model::GameError::StaleInstance { .. }) => {
-                        r.stale_instances += 1
-                    }
-                    Err(e) => panic!("unexpected create failure: {e}"),
-                }
-            }
-            OP_ITEM_UPDATE_OBJECT => {
-                let m = read_body::<pyreal_protocol::objects::ItemUpdateObject>(b.body())
-                    .expect("every 0xF7DB in the corpus must decode with the cursor exhausted");
-                let _ = w.recreate(&m.0, now, &mut out);
-            }
-            OP_ITEM_DELETE_OBJECT => {
-                let m = read_body_padded::<pyreal_protocol::objects::ItemDeleteObject>(b.body())
-                    .expect("every 0xF747 in the corpus must decode, allowing the align padding");
-                w.server_says_remove(m.id, now, &mut out);
-                r.deletes += 1;
-            }
-            OP_GAME_EVENT => {
-                let Ok(ui) = split_ui_blob(&b.payload) else {
-                    continue;
-                };
-                *r.events_seen.entry(ui.sub_type.0).or_insert(0) += 1;
-                apply_event(&mut w, ui.sub_type.0, ui.body, now, &mut out, &mut r);
-            }
-            op => apply_quality(&mut w, op, b.body(), now, &mut out, &mut r),
-        }
-        w.use_time(now, &mut out, &mut req);
+        step(&mut w, b, &mut out, &mut req, &mut r);
     }
 
     r.world_objects = w.tables.weenies.len();
@@ -142,6 +95,62 @@ pub(crate) fn replay(blobs: &[Blob]) -> Replay {
     r.titles = w.player_system.social.titles.len();
     r.notices = out.0;
     r
+}
+
+/// Applies one server-to-client blob, as `replay` does for each.
+pub(crate) fn step(
+    w: &mut World,
+    b: &Blob,
+    out: &mut RecordingSink,
+    req: &mut NullRequests,
+    r: &mut Replay,
+) {
+    let now = ServerTime(b.t);
+    match b.opcode() {
+        OP_ENTER_GAME_SERVER_READY => {
+            *w = World::new();
+        }
+        OP_LOGIN_CREATE_PLAYER => {
+            let m = read_body_padded::<pyreal_protocol::objects::LoginCreatePlayer>(b.body())
+                .expect("every 0xF746 in the corpus must decode");
+            w.set_player(m.player_id);
+            r.create_players += 1;
+            if let Some(p) = w.player {
+                r.latched.push(p);
+            }
+        }
+        OP_ITEM_CREATE_OBJECT => {
+            let m = read_body::<pyreal_protocol::objects::ItemCreateObject>(b.body())
+                .expect("every 0xF745 in the corpus must decode with the cursor exhausted");
+            r.created_ever.insert(m.0.id);
+            match w.create_or_merge(&m.0, now, out) {
+                Ok(_) => r.creates += 1,
+                Err(pyreal_client_model::GameError::DuplicateCreate(_)) => r.merges += 1,
+                Err(pyreal_client_model::GameError::StaleInstance { .. }) => r.stale_instances += 1,
+                Err(e) => panic!("unexpected create failure: {e}"),
+            }
+        }
+        OP_ITEM_UPDATE_OBJECT => {
+            let m = read_body::<pyreal_protocol::objects::ItemUpdateObject>(b.body())
+                .expect("every 0xF7DB in the corpus must decode with the cursor exhausted");
+            let _ = w.recreate(&m.0, now, out);
+        }
+        OP_ITEM_DELETE_OBJECT => {
+            let m = read_body_padded::<pyreal_protocol::objects::ItemDeleteObject>(b.body())
+                .expect("every 0xF747 in the corpus must decode, allowing the align padding");
+            w.server_says_remove(m.id, now, out);
+            r.deletes += 1;
+        }
+        OP_GAME_EVENT => {
+            let Ok(ui) = split_ui_blob(&b.payload) else {
+                return;
+            };
+            *r.events_seen.entry(ui.sub_type.0).or_insert(0) += 1;
+            apply_event(w, ui.sub_type.0, ui.body, now, out, r);
+        }
+        op => apply_quality(w, op, b.body(), now, out, r),
+    }
+    w.use_time(now, out, req);
 }
 
 pub(crate) fn body_of<M: Message>(mut r: Reader<'_>) -> Result<M, MessageError> {

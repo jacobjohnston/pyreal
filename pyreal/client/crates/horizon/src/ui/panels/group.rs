@@ -41,6 +41,8 @@ pub struct GroupAsked {
     pub text: String,
     pub yes: String,
     pub run: UiRequest,
+    /// A second yes and its run, between the first and Cancel.
+    pub also: Option<(String, UiRequest)>,
 }
 
 /// The items in the main pack and the side packs, which are the ones that can be picked.
@@ -328,35 +330,86 @@ impl Windows {
                 format!("{verb} {n}")
             },
             run: UiRequest::ItemRun { kind, steps },
+            also: None,
         });
     }
 
-    /// The question before Learn All New Spells reads the unknown scrolls carried.
+    /// The question before Learn All New Spells reads the unknown scrolls carried. When the game's
+    /// rule leaves some out, it says how many and why, and a second button reads them all.
     pub(super) fn ask_learning(&mut self, state: &GameState) {
-        let n = state.unknown_scrolls.len();
-        let text = if n == 1 {
-            "You carry 1 scroll with a spell you do not know. Read it now?".to_owned()
-        } else {
-            format!("You carry {n} scrolls with spells you do not know. Read them one at a time?")
+        let learn = &state.learnable_scrolls;
+        let all = state.unknown_scrolls.len();
+        let n = learn.read.len();
+        let read = |items: &[ObjectId]| UiRequest::ItemRun {
+            kind: ItemRunKind::Learn,
+            steps: items
+                .iter()
+                .map(|item| ItemStep::Read { item: *item })
+                .collect(),
         };
-        let steps = state
-            .unknown_scrolls
-            .iter()
-            .map(|item| ItemStep::Read { item: *item })
-            .collect();
-        self.group_asked = Some(GroupAsked {
+        let yes = if n == 0 {
+            String::new()
+        } else {
+            format!("Read {n}")
+        };
+        let mut asked = GroupAsked {
             title: "Learn All New Spells".to_owned(),
-            text,
-            yes: if n == 0 {
-                String::new()
-            } else {
-                format!("Read {n}")
-            },
-            run: UiRequest::ItemRun {
-                kind: ItemRunKind::Learn,
-                steps,
-            },
+            text: String::new(),
+            yes,
+            run: read(&learn.read),
+            also: None,
+        };
+        if n == all {
+            asked.text = match n {
+                0 => "You carry no scrolls with spells you do not know.".to_owned(),
+                1 => "You carry 1 scroll with a spell you do not know. Read it now?".to_owned(),
+                _ => format!(
+                    "You carry {n} scrolls with spells you do not know. Read them one at a time?"
+                ),
+            };
+            self.group_asked = Some(asked);
+            return;
+        }
+        let mut text = if all == 1 {
+            "You carry 1 scroll with a spell you do not know.".to_owned()
+        } else {
+            format!("You carry {all} scrolls with spells you do not know.")
+        };
+        let untrained = match (all, learn.untrained) {
+            (_, 0) => None,
+            (1, _) => Some("It is from a school of magic you are not trained in.".to_owned()),
+            (_, 1) => Some("1 is from a school of magic you are not trained in.".to_owned()),
+            (_, k) => Some(format!(
+                "{k} are from schools of magic you are not trained in."
+            )),
+        };
+        let too_low = match (all, learn.too_low) {
+            (_, 0) => None,
+            (1, _) => Some("It needs more skill in its school of magic than you have.".to_owned()),
+            (_, 1) => Some("1 needs more skill in its school of magic than you have.".to_owned()),
+            (_, m) => Some(format!(
+                "{m} need more skill in their schools of magic than you have."
+            )),
+        };
+        for reason in [untrained, too_low].into_iter().flatten() {
+            text.push(' ');
+            text.push_str(&reason);
+        }
+        text.push(' ');
+        text.push_str(&match (n, all) {
+            (0, 1) => "Read it anyway?".to_owned(),
+            (0, _) => format!("Read all {all} anyway?"),
+            (1, _) => format!("Read the other one, or all {all}?"),
+            _ => format!("Read the other {n}, or all {all}?"),
         });
+        asked.text = text;
+        let label = if all == 1 {
+            "Read 1".to_owned()
+        } else {
+            format!("Read All {all}")
+        };
+        asked.also = Some((label, read(&state.unknown_scrolls)));
+        self.group_asked = Some(asked);
     }
 
     /// The question before a group is given or dropped, over everything else.
@@ -364,30 +417,37 @@ impl Windows {
         let Some(asked) = self.group_asked.as_ref() else {
             return;
         };
-        let yes = asked.yes.clone();
-        let buttons: Vec<&str> = if yes.is_empty() {
+        // Each yes and its run, then Cancel; OK alone when there is no yes.
+        let mut yeses: Vec<(String, UiRequest)> = Vec::new();
+        if !asked.yes.is_empty() {
+            yeses.push((asked.yes.clone(), asked.run.clone()));
+        }
+        yeses.extend(asked.also.clone());
+        let buttons: Vec<&str> = if yeses.is_empty() {
             vec!["OK"]
         } else {
-            vec![yes.as_str(), "Cancel"]
+            yeses
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .chain(["Cancel"])
+                .collect()
         };
         let answer =
             crate::ui::pregame::dialog_box(p, ctx, &asked.title, &asked.text, &buttons, true, 0);
         if let Some(b) = answer {
-            let asked = self.group_asked.take();
-            if b == 0 && buttons.len() == 2 {
-                if let Some(asked) = asked {
-                    // Reading scrolls leaves the group as it is.
-                    if !matches!(
-                        asked.run,
-                        UiRequest::ItemRun {
-                            kind: ItemRunKind::Learn,
-                            ..
-                        }
-                    ) {
-                        self.picked.clear();
+            self.group_asked = None;
+            if let Some((_, run)) = yeses.into_iter().nth(b) {
+                // Reading scrolls leaves the group as it is.
+                if !matches!(
+                    run,
+                    UiRequest::ItemRun {
+                        kind: ItemRunKind::Learn,
+                        ..
                     }
-                    out.requests.push(asked.run);
+                ) {
+                    self.picked.clear();
                 }
+                out.requests.push(run);
             }
         }
     }
@@ -556,6 +616,7 @@ impl Windows {
             at.y - h - 2.0 * k
         };
         let rect = Rect::new(at.x.min(p.screen.0 - w), y, w, h);
+        ctx.input.popup(rect);
         p.fill(rect, 0xFF12_161C);
         kit::plain_ground(p, rect);
         let on = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());

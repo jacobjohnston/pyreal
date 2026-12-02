@@ -2,7 +2,8 @@
 //! vendor's Add New Spells.
 
 use pyreal_client_contract::view::{
-    DropTarget, ItemRunKind, ItemRunProgress, ItemStep, ShopRow, ShopView, SlotDecoration,
+    DropTarget, ItemRunKind, ItemRunProgress, ItemStep, LearnableScrolls, ShopRow, ShopView,
+    SlotDecoration,
 };
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
@@ -19,6 +20,8 @@ const ME: ObjectId = ObjectId(0x5000_0001);
 const HEAL: ObjectId = ObjectId(0x8000_0501);
 const ARMOR: ObjectId = ObjectId(0x8000_0502);
 const KNOWN: ObjectId = ObjectId(0x8000_0503);
+const WAR: ObjectId = ObjectId(0x8000_0504);
+const HARD: ObjectId = ObjectId(0x8000_0505);
 const STOCK_A: ObjectId = ObjectId(0x8000_0601);
 const STOCK_B: ObjectId = ObjectId(0x8000_0602);
 
@@ -49,8 +52,54 @@ fn carrying() -> GameState {
             scroll(KNOWN, "Scroll of Heal Self I"),
         ],
         unknown_scrolls: vec![HEAL, ARMOR],
+        learnable_scrolls: LearnableScrolls {
+            read: vec![HEAL, ARMOR],
+            ..LearnableScrolls::default()
+        },
         ..GameState::default()
     }
+}
+
+/// [`carrying`] and a scroll of a War Magic spell not known, a school the character is not
+/// trained in, and a Life Magic one the skill is too low for.
+fn carrying_more() -> GameState {
+    let mut state = carrying();
+    state.pack.push(scroll(WAR, "Scroll of Flame Bolt II"));
+    state.pack.push(scroll(HARD, "Scroll of Heal Self VI"));
+    state.unknown_scrolls.extend([WAR, HARD]);
+    state.learnable_scrolls.untrained = 1;
+    state.learnable_scrolls.too_low = 1;
+    state
+}
+
+/// The run that reads `items` in order.
+fn reading(items: &[ObjectId]) -> UiRequest {
+    UiRequest::ItemRun {
+        kind: ItemRunKind::Learn,
+        steps: items
+            .iter()
+            .map(|item| ItemStep::Read { item: *item })
+            .collect(),
+    }
+}
+
+/// Learn All New Spells from the menu of the pack's `index` scroll: the question it puts up, as
+/// its text, its yes (empty when there is none) and its second yes.
+fn ask_from(
+    h: &mut Harness,
+    state: &GameState,
+    index: u32,
+) -> (String, String, Option<(String, UiRequest)>) {
+    let r = slot(h, index);
+    right_click(h, state, r);
+    let row = menu_rows(h)[1];
+    click(h, state, row);
+    let asked =
+        h.ui.windows
+            .group_asked
+            .clone()
+            .expect("the question is up");
+    (asked.text, asked.yes, asked.also)
 }
 
 fn open(state: &GameState, window: WindowId) -> Harness {
@@ -156,6 +205,52 @@ fn learn_all_new_spells_asks_with_the_count_and_reads_them_in_order_on_yes() {
         ],
     };
     assert!(out.requests.contains(&run), "{:?}", out.requests);
+}
+
+#[test]
+fn learn_all_new_spells_says_what_the_rule_leaves_out_and_why_and_offers_to_read_all() {
+    let state = carrying_more();
+    let mut h = open(&state, WindowId::Inventory);
+    let (text, yes, also) = ask_from(&mut h, &state, 3);
+    assert_eq!(
+        text,
+        "You carry 4 scrolls with spells you do not know. 1 is from a school of magic you are \
+         not trained in. 1 needs more skill in its school of magic than you have. Read the other \
+         2, or all 4?"
+    );
+    assert_eq!(yes, "Read 2");
+    assert_eq!(
+        also,
+        Some(("Read All 4".to_owned(), reading(&[HEAL, ARMOR, WAR, HARD])))
+    );
+    h.input.keys.push(vk::ENTER);
+    let out = h.frame(&state);
+    assert!(
+        out.requests.contains(&reading(&[HEAL, ARMOR])),
+        "Enter reads the ones the rule allows: {:?}",
+        out.requests
+    );
+}
+
+#[test]
+fn learn_all_new_spells_with_every_scroll_left_out_still_offers_to_read_them_all() {
+    let mut state = carrying_more();
+    state.learnable_scrolls.read.clear();
+    state.learnable_scrolls.untrained = 3;
+    let mut h = open(&state, WindowId::Inventory);
+    let (text, yes, also) = ask_from(&mut h, &state, 3);
+    assert_eq!(
+        text,
+        "You carry 4 scrolls with spells you do not know. 3 are from schools of magic you are \
+         not trained in. 1 needs more skill in its school of magic than you have. Read all 4 \
+         anyway?"
+    );
+    assert!(yes.is_empty());
+    let all = reading(&[HEAL, ARMOR, WAR, HARD]);
+    assert_eq!(also, Some(("Read All 4".to_owned(), all.clone())));
+    h.input.keys.push(vk::ENTER);
+    let out = h.frame(&state);
+    assert!(out.requests.contains(&all), "{:?}", out.requests);
 }
 
 #[test]

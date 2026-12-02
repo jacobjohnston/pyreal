@@ -64,6 +64,11 @@ pub trait GameView: std::fmt::Debug {
     fn unknown_scrolls(&self) -> Vec<ObjectId> {
         Vec::new()
     }
+    /// The [`GameView::unknown_scrolls`] the game's rule lets the character learn now, and how
+    /// many it leaves out and why.
+    fn learnable_scrolls(&self) -> super::LearnableScrolls {
+        super::LearnableScrolls::default()
+    }
     /// How many of the items `by` names the player carries: every stack in the main pack, the
     /// side packs and worn.
     fn carried_count(&self, _by: &super::CountBy) -> u32 {
@@ -338,6 +343,23 @@ pub trait GameView: std::fmt::Debug {
     /// The default is the join, which is all a host without the table can say.
     fn spell(&self, spell_id: u32) -> Option<SpellEntry> {
         self.spellbook().iter().find(|s| s.id == spell_id).cloned()
+    }
+
+    /// The ids of the spells in the spell table named `name`, case aside
+    /// ([`crate::spellbook::same_spell_name`]), in id order. One name can be several spells: a
+    /// spell and the versions an item or a creature casts often share it.
+    ///
+    /// The default searches the join, as [`Self::spell`] answers from it.
+    fn spells_named(&self, name: &str) -> Vec<u32> {
+        let mut ids: Vec<u32> = self
+            .spellbook()
+            .iter()
+            .filter(|s| crate::spellbook::same_spell_name(&s.name, name))
+            .map(|s| s.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 
     /// The spell's category in the spell table: the spells of one category are one family (the
@@ -862,6 +884,24 @@ pub trait GameView: std::fmt::Debug {
         None
     }
 
+    /// One component class as the components list draws it, with its category, whether or not
+    /// the player carries any: the spell-component table's name and icon, the count carried and
+    /// the wanted count. `None` for a class the table does not know.
+    fn spell_component(&self, _wcid: u32) -> Option<(u32, ComponentRow)> {
+        None
+    }
+
+    /// Every wanted component count the player has set above none, by component class.
+    fn desired_components(&self) -> Vec<(u32, i32)> {
+        Vec::new()
+    }
+
+    /// How many player descriptions have arrived, while one has since entering the world:
+    /// each one sets the character's state afresh. `None` before the first.
+    fn player_desc_serial(&self) -> Option<u64> {
+        None
+    }
+
     /// The component tracker's seven category lists joined to the player's desired quantities.
     ///
     /// The spell-component panel walks all seven tracker categories in order, emitting
@@ -925,6 +965,11 @@ pub trait GameView: std::fmt::Debug {
     /// because with `UNDEF` all four buttons are hidden and the toolbar has a hole in it.
     fn combat_mode(&self) -> u32 {
         crate::combat_mode::NONCOMBAT
+    }
+
+    /// Whether the player fights in the dual wield stance.
+    fn dual_wielding(&self) -> bool {
+        false
     }
 
     /// The combat window's three read-back notices, as one snapshot. See

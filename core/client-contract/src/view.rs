@@ -1549,6 +1549,8 @@ pub struct ShopView {
     pub notes_cash_anywhere: bool,
     /// Whether the stock holds any spell scroll.
     pub sells_scrolls: bool,
+    /// Whether the stock holds any spell component.
+    pub sells_components: bool,
     /// The scrolls in stock whose spell the character can learn now and neither knows nor carries
     /// an unread scroll of, less those on the buy list: one per spell, in stock order.
     pub new_spells: Vec<ObjectId>,

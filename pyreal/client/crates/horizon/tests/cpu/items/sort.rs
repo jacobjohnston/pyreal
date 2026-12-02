@@ -123,6 +123,62 @@ fn new_loot_goes_to_its_pack_once_settled_and_once_the_corpse_is_closed() {
 }
 
 #[test]
+fn new_loot_is_sorted_in_peace_and_in_each_combat_stance() {
+    use pyreal_client_contract::combat_mode::{MAGIC, MELEE, MISSILE, NONCOMBAT};
+    for stance in [NONCOMBAT, MELEE, MISSILE, MAGIC] {
+        let mut state = carrying();
+        state.combat_mode = stance;
+        let mut h = settled(&state);
+        state.pack.push(item(RUBY, "Ruby", item_type::GEM, 1));
+        h.frame(&state);
+        let out = after(&mut h, &state, 5.0);
+        let run = UiRequest::ItemRun {
+            kind: ItemRunKind::Sort,
+            steps: vec![ItemStep::Move {
+                item: RUBY,
+                container: SACK,
+            }],
+        };
+        assert_eq!(sort_runs(&out), [&run], "stance {stance}");
+    }
+}
+
+#[test]
+fn a_bought_item_is_sorted_with_the_shop_still_open_and_one_up_for_sale_stays() {
+    use pyreal_client_contract::view::{ShopRow, ShopView};
+    let mut state = carrying();
+    state.shop = Some(ShopView {
+        open: true,
+        vendor: Some(ObjectId(0x8000_0950)),
+        ..ShopView::default()
+    });
+    let mut h = settled(&state);
+    const EMERALD: ObjectId = ObjectId(0x8000_0209);
+    state.pack.push(item(RUBY, "Ruby", item_type::GEM, 1));
+    state.pack.push(item(EMERALD, "Emerald", item_type::GEM, 1));
+    if let Some(shop) = state.shop.as_mut() {
+        shop.sell_list.push(ShopRow {
+            item: EMERALD,
+            ..ShopRow::default()
+        });
+    }
+    h.frame(&state);
+    let out = after(&mut h, &state, 5.0);
+    let run = UiRequest::ItemRun {
+        kind: ItemRunKind::Sort,
+        steps: vec![ItemStep::Move {
+            item: RUBY,
+            container: SACK,
+        }],
+    };
+    assert_eq!(sort_runs(&out), [&run]);
+    assert!(
+        h.ui.windows.sorter.new_loot.contains_key(&EMERALD),
+        "kept for when it comes off the sell list"
+    );
+}
+
+#[test]
 fn an_item_moved_in_by_hand_or_split_off_a_stack_is_not_new() {
     let mut state = carrying();
     let mut h = settled(&state);

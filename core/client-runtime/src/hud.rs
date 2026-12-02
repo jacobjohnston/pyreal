@@ -19,7 +19,7 @@ mod view;
 use chat::{failure_line, fellowship_ui_line, speech, utc_offset_secs, wall_clock_unix};
 pub use chat::{pk_death_filter, PkDeathLine, PK_DEATH_TAG};
 pub use placement::{decode_chat_filters, decode_chat_opacity, decode_placements};
-use tables::{component_categories, contract_location, contract_of, level_xp};
+use tables::{component_categories, component_row, contract_location, contract_of, level_xp};
 
 use pyreal_assets::tables::{Attribute2ndTable, SkillTable, SpellTable};
 use pyreal_client_contract::chat::interface::ChatMessage;
@@ -532,6 +532,8 @@ pub struct Hud {
     /// (set by the login description and read by the panels' own guards): the object row has empty
     /// qualities from `CreateObject` onwards, so an empty row does not mean "before `0x0013`".
     pub player_desc_received: bool,
+    /// How many player descriptions have arrived this run.
+    pub player_desc_serial: u64,
     /// The UI time as of this frame's `Hud::drive`.
     ///
     /// The power-bar level is `(cur_time - build start time) / t`, and the combat window's
@@ -692,6 +694,8 @@ pub struct Hud {
     /// many of its entries matched a component-definition SCID. A denominator, so a catalogue
     /// that comes back empty can say **why**.
     pub component_mapper_scan: (usize, usize),
+    /// Every line a cast speaks in these data files, for telling spell words on the 1999 wire.
+    pub spell_words: pyreal_client_model::chat::spell_words::SpellWords,
 
     /// The trade-note enumeration: `(face value, WCID)`.
     /// Resolved by the literal native enum group/value and decoded with `DB_TYPE 0x28`, so neither

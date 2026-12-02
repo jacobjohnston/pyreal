@@ -559,23 +559,6 @@ impl Tracker {
     }
 }
 
-/// `text` cut at the end with an ellipsis to fit `w`, so a name keeps its start.
-pub(super) fn end_ellipsis(p: &Painter<'_>, style: &TextStyle, text: &str, w: f32) -> String {
-    if p.measure(style, text) <= w {
-        return text.to_owned();
-    }
-    let mut chars: Vec<char> = text.chars().collect();
-    while !chars.is_empty() {
-        chars.pop();
-        let cut: String = chars.iter().collect();
-        let t = format!("{}\u{2026}", cut.trim_end());
-        if p.measure(style, &t) <= w {
-            return t;
-        }
-    }
-    String::new()
-}
-
 /// Where the panel stands unless the HUD layout moves it: under the radar, at its right edge.
 #[must_use]
 pub fn panel_origin(scale: f32, screen: (f32, f32)) -> (f32, f32) {
@@ -599,10 +582,12 @@ impl Windows {
         self.tracker.drawn.clear();
         let k = p.scale;
         let (x, y) = panel_origin(k, p.screen);
+        // Under the waypoint card while it shows.
+        let y = self.waypoint_card_bottom.map_or(y, |b| y.max(b + 8.0 * k));
         let rows = self.tracker.rows(state);
         let heading =
             TextStyle::new(Family::Body, 12.0, ctx.colours.heading()).edge(ctx.colours.edge());
-        self.tracker_bottom = None;
+        self.tracker_bottom = self.waypoint_card_bottom;
         if rows.is_empty() {
             if self.is_open(WindowId::Layout) {
                 let r = Rect::new(x, y, WIDTH * k, 30.0 * k);
@@ -657,10 +642,11 @@ impl Windows {
                 p.measure(&right_style, &row.right).min(r.w * 0.4)
             };
             let right = Rect::new(r.right() - right_w - 6.0 * k, r.y, right_w, r.h);
-            let right_text = end_ellipsis(p, &right_style, &row.right, right_w);
+            let (right_text, _) = kit::end_ellipsis(p, &right_style, &row.right, right_w);
             p.text_in(&right_style, right, Align::Left, &right_text);
             let name_r = Rect::new(r.x + 6.0 * k, r.y, right.x - r.x - 14.0 * k, r.h);
-            let name = end_ellipsis(p, &name_style, &row.name, name_r.w);
+            // Its tooltip below names it whole.
+            let (name, _) = kit::end_ellipsis(p, &name_style, &row.name, name_r.w);
             p.text_in(&name_style, name_r, Align::Left, &name);
             self.tracker.drawn.push((r, row.pin.clone()));
             if hover {

@@ -3,7 +3,8 @@
 //! target alone; another keeps the share it had when it was last the target, greyed. An assess
 //! gives the creature's level and, when it succeeds, its maximum health, so the bar can read
 //! "118 / 190". The player's own debuffs on it come from the game's "You cast ... on ..." lines,
-//! timed by the spell's duration in the data.
+//! timed by the spell's duration in the data. A line names the creature only, so a debuff goes on
+//! the one the spell was last cast at under that name, else the selection of that name.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,6 +21,8 @@ pub const ATTACKER_SECONDS: f64 = 20.0;
 const SEEN_SECONDS: f64 = 600.0;
 /// The spell bit for a beneficial spell, which never shows as a debuff.
 const BENEFICIAL: u32 = 0x4;
+/// How long a spell cast at a creature waits for the game's line saying it landed, in seconds.
+const CAST_SECONDS: f64 = 20.0;
 
 /// What the game's assess told of a creature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,8 +35,8 @@ pub struct Assessed {
 /// One of the player's own debuffs on a creature.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Debuff {
-    /// The creature's name, as the game's line gives it.
-    pub on: String,
+    /// The creature it went on.
+    pub on: ObjectId,
     pub spell: String,
     /// The spell's icon in the data, and its category: a newer spell of the same category
     /// replaces the older.
@@ -74,6 +77,10 @@ pub struct Plates {
     /// Who hit the player, by name, and when.
     hits: Vec<(String, f64)>,
     debuffs: Vec<Debuff>,
+    /// The spells cast at creatures lately: what each went at, its name and when.
+    casts: Vec<(ObjectId, String, f64)>,
+    /// The count of casts last taken from the game state.
+    cast_count: u64,
     spells: Option<Arc<HashMap<String, SpellFacts>>>,
 }
 
@@ -83,6 +90,7 @@ impl Plates {
         self.seen.clear();
         self.hits.clear();
         self.debuffs.clear();
+        self.casts.clear();
     }
 
     /// Keep up with this frame: the target's health, who hit the player and the player's casts.
@@ -95,6 +103,13 @@ impl Plates {
         self.seen.retain(|_, (_, at)| time - *at < SEEN_SECONDS);
         self.hits.retain(|(_, at)| time - *at < ATTACKER_SECONDS);
         self.debuffs.retain(|d| d.ends > time);
+        if let Some((n, id, name)) = &state.cast_at {
+            if *n != self.cast_count {
+                self.cast_count = *n;
+                self.casts.push((*id, name.clone(), time));
+            }
+        }
+        self.casts.retain(|(_, _, at)| time - *at < CAST_SECONDS);
         for line in crate::ui::combat_numbers::frame_lines(state) {
             if let Some(r) = crate::ui::combat_numbers::read(line.chat_type, &line.text) {
                 use crate::ui::combat_numbers::{Over, Side};
@@ -103,14 +118,17 @@ impl Plates {
                 }
                 continue;
             }
-            if let Some((spell, on)) = cast_on(&line.text) {
+            if let Some((spell, name)) = cast_on(&line.text) {
                 let facts = self.spell(spell, art);
-                if let Some(f) = facts.filter(|f| !f.beneficial && f.duration > 0.0) {
+                let on = self.cast_at(name, state);
+                if let (Some(f), Some(on)) =
+                    (facts.filter(|f| !f.beneficial && f.duration > 0.0), on)
+                {
                     self.debuffs.retain(|d| {
                         !(d.on == on && (d.category == f.category || d.spell == spell))
                     });
                     self.debuffs.push(Debuff {
-                        on: on.to_owned(),
+                        on,
                         spell: spell.to_owned(),
                         icon: f.icon,
                         category: f.category,
@@ -120,6 +138,23 @@ impl Plates {
                 }
             }
         }
+    }
+
+    /// The creature named `name` a spell just landed on: the last one cast at by that name, else
+    /// the selection when it has that name. `None` when neither is.
+    fn cast_at(&self, name: &str, state: &GameState) -> Option<ObjectId> {
+        self.casts
+            .iter()
+            .rev()
+            .find(|(_, n, _)| n == name)
+            .map(|(id, _, _)| *id)
+            .or_else(|| {
+                state
+                    .target
+                    .as_ref()
+                    .filter(|t| t.name == name)
+                    .map(|t| t.id)
+            })
     }
 
     /// The facts of the spell named `name`, from the data's spell table, read once.
@@ -184,7 +219,7 @@ impl Plates {
         let debuffs = if settings.bar_debuffs {
             self.debuffs
                 .iter()
-                .filter(|d| d.on == plate.name)
+                .filter(|d| d.on == plate.id)
                 .map(|d| {
                     #[allow(clippy::cast_possible_truncation)] // LINT-OK: a share.
                     let left = ((d.ends - time) / d.lasts.max(1.0)).clamp(0.0, 1.0) as f32;
@@ -266,7 +301,7 @@ mod tests {
     fn leaving_the_world_forgets_the_casts_and_the_attackers() {
         let mut plates = Plates::default();
         plates.debuffs.push(Debuff {
-            on: "Drudge Ravener".into(),
+            on: ObjectId(7),
             spell: "Imperil Other VI".into(),
             icon: 1,
             category: 2,
@@ -276,6 +311,114 @@ mod tests {
         plates.hits.push(("Drudge Ravener".into(), 1.0));
         plates.left_world();
         assert!(plates.debuffs.is_empty() && !plates.attacked_by("Drudge Ravener"));
+    }
+
+    /// Plates that know one debuff, Imperil Other VI, lasting a minute.
+    fn knowing_imperil() -> Plates {
+        let facts = SpellFacts {
+            icon: 0x0600_1234,
+            category: 2,
+            duration: 60.0,
+            beneficial: false,
+        };
+        Plates {
+            spells: Some(Arc::new(HashMap::from([(
+                "Imperil Other VI".to_owned(),
+                facts,
+            )]))),
+            ..Plates::default()
+        }
+    }
+
+    fn drudge(id: u32) -> Target {
+        Target {
+            id: ObjectId(id),
+            name: "Drudge Ravener".into(),
+            relation: Relation::Engaged,
+            ..Target::default()
+        }
+    }
+
+    fn landed() -> Vec<ChatLine> {
+        vec![ChatLine {
+            chat_type: u8::try_from(pyreal_client_model::chat::text_type::MAGIC).unwrap_or(0),
+            text: "You cast Imperil Other VI on Drudge Ravener".into(),
+            window: 0,
+        }]
+    }
+
+    /// The debuff icons over each of two Drudge Ravener, 7 and 8.
+    fn icons(plates: &Plates, state: &GameState) -> [usize; 2] {
+        let settings = Settings {
+            health_bars: HealthBars::All,
+            ..Settings::default()
+        };
+        [7, 8].map(|id| {
+            plates
+                .bar(
+                    &plate(id, "Drudge Ravener", BlipKind::Creature, false),
+                    state,
+                    settings,
+                    3.0,
+                )
+                .map_or(0, |b| b.debuffs.len())
+        })
+    }
+
+    #[test]
+    fn of_two_creatures_of_one_name_only_the_one_debuffed_shows_it() {
+        let art = crate::art::Art::empty();
+        let mut plates = knowing_imperil();
+        let mut state = GameState {
+            target: Some(drudge(7)),
+            cast_at: Some((1, ObjectId(7), "Drudge Ravener".into())),
+            ..GameState::default()
+        };
+        plates.follow(&state, 1.0, &art);
+        state.new_chat = landed();
+        plates.follow(&state, 2.0, &art);
+        assert_eq!(icons(&plates, &state), [1, 0]);
+    }
+
+    #[test]
+    fn a_debuff_stays_on_the_one_cast_at_when_the_selection_moves_to_its_namesake() {
+        let art = crate::art::Art::empty();
+        let mut plates = knowing_imperil();
+        let mut state = GameState {
+            target: Some(drudge(7)),
+            cast_at: Some((1, ObjectId(7), "Drudge Ravener".into())),
+            ..GameState::default()
+        };
+        plates.follow(&state, 1.0, &art);
+        state.target = Some(drudge(8));
+        state.new_chat = landed();
+        plates.follow(&state, 2.0, &art);
+        assert_eq!(icons(&plates, &state), [1, 0]);
+        // Cast at the other next, it has its own; the first keeps its.
+        state.new_chat.clear();
+        state.cast_at = Some((2, ObjectId(8), "Drudge Ravener".into()));
+        plates.follow(&state, 2.5, &art);
+        state.new_chat = landed();
+        plates.follow(&state, 2.6, &art);
+        assert_eq!(icons(&plates, &state), [1, 1]);
+    }
+
+    #[test]
+    fn with_no_cast_known_a_debuff_goes_on_the_selection_of_that_name_alone() {
+        let art = crate::art::Art::empty();
+        let mut plates = knowing_imperil();
+        let mut state = GameState {
+            target: Some(drudge(8)),
+            new_chat: landed(),
+            ..GameState::default()
+        };
+        plates.follow(&state, 2.0, &art);
+        assert_eq!(icons(&plates, &state), [0, 1]);
+        // Neither cast at nor selected: no creature gets it.
+        let mut plates = knowing_imperil();
+        state.target = None;
+        plates.follow(&state, 2.0, &art);
+        assert_eq!(icons(&plates, &state), [0, 0]);
     }
 
     #[test]

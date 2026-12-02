@@ -825,6 +825,74 @@ pub fn the_desired_level_reaches_the_shard_and_the_vendor_buys_the_shortfall() {
     );
 }
 
+/// The Components tab's rows for a kind carried none of, the wanted counts it lists, and whether
+/// the open shop sells components, as the window reads them.
+pub fn a_kind_carried_none_of_and_a_component_shop_are_seen_by_the_window() {
+    let mut c = a_player_with_a_catalogue();
+    let held = ObjectId(0x8000_0001);
+    {
+        let w = c.world_mut();
+        a_component(w, PLAYER, held, 100, "Lead Scarab", Some(4));
+        moved_into(w, held, PLAYER);
+        w.player_system.set_desired_comp_level(100, 10);
+        w.player_system.set_desired_comp_level(300, 5);
+    }
+    let (carried, none_carried, unknown, wanted) = {
+        let v = c.view();
+        let view = v.hud().view(v.objects());
+        (
+            view.spell_component(100),
+            view.spell_component(300),
+            view.spell_component(999),
+            view.desired_components(),
+        )
+    };
+    // The carried kind is the tracker's own row; the other is the table's, at none carried.
+    let rows = carried.is_some_and(|(cat, r)| cat == 0 && r.owned == 4 && r.desired == 10)
+        && none_carried.is_some_and(|(cat, r)| {
+            cat == 2 && r.owned == 0 && r.desired == 5 && r.name == "Red Taper"
+        })
+        && unknown.is_none();
+    let listed = wanted == vec![(100, 10), (300, 5)];
+
+    let shop_with = |wcid: u32| {
+        let mut v = a_player_with_a_catalogue();
+        let info = pyreal_protocol::trade::VendorInfo {
+            merchant_id: ObjectId(0x7000_0001),
+            profile: pyreal_protocol::trade::VendorProfile {
+                item_types: 0xFFFF_FFFF,
+                sell_price: 1.0,
+                ..pyreal_protocol::trade::VendorProfile::default()
+            },
+            items: vec![pyreal_protocol::trade::ItemProfile {
+                iid: ObjectId(0x6000_0001),
+                amount: -1,
+                pwd: Some(pyreal_protocol::types::PublicWeenieDesc {
+                    name: "Stock".to_owned(),
+                    wcid,
+                    stack_size: Some(1),
+                    value: Some(10),
+                    ..pyreal_protocol::types::PublicWeenieDesc::default()
+                }),
+            }],
+        };
+        let mut notices = pyreal_client_model::RecordingSink::default();
+        let mut req = pyreal_client_model::RecordingRequests::default();
+        v.world_mut()
+            .handle_vendor_info(&info, &mut notices, &mut req, ServerTime(0.0));
+        let view = v.view();
+        let shop = view.hud().view(view.objects()).shop();
+        shop.open && shop.sells_components
+    };
+    let a_mage = shop_with(100);
+    let a_grocer = !shop_with(4242);
+
+    c.assert_behaviour(
+        "spell-components.a-kind-carried-none-of-and-a-component-shop-are-seen-by-the-window",
+        move |_| rows && listed && a_mage && a_grocer,
+    );
+}
+
 /// An enchantment the shard sent, through the production dispatch.
 fn an_enchantment(spell_id: u16, duration: f64, kind: u32, category: u16) -> Inbound {
     let e = pyreal_protocol::types::qualities::Enchantment {
@@ -969,6 +1037,7 @@ pyreal_testkit::scenarios! {
     scenario_the_component_tally_follows_the_pack => the_component_tally_follows_the_pack ["spell-components.the-pack-is-counted-as-the-player-fills-it"],
     scenario_a_component_created_in_the_pack_is_counted_at_once => a_component_created_in_the_pack_is_counted_at_once ["spell-components.one-created-in-the-pack-is-counted-at-once"],
     scenario_the_desired_level_reaches_the_shard_and_the_vendor_buys_the_shortfall => the_desired_level_reaches_the_shard_and_the_vendor_buys_the_shortfall ["spell-components.what-the-player-asks-to-keep-reaches-the-shard-and-the-vendor"],
+    scenario_a_kind_carried_none_of_and_a_component_shop_are_seen_by_the_window => a_kind_carried_none_of_and_a_component_shop_are_seen_by_the_window ["spell-components.a-kind-carried-none-of-and-a-component-shop-are-seen-by-the-window"],
     scenario_a_purge_leaves_the_permanent_enchantments => a_purge_leaves_the_permanent_enchantments ["enchantments.a-purge-takes-the-timed-ones-and-leaves-the-permanent"],
     scenario_spell_favorite_moves_model_and_wire => spell_favorite_moves_model_and_wire ["spellbar.favorite.model-and-wire-move-together"],
 }

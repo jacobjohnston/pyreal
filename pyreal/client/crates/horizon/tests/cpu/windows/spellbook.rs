@@ -1,13 +1,13 @@
 //! The Spellbook window and the spell bar: what a click, a drag or a switch there asks the game
 //! for, and when the spell bar is up.
 
-use pyreal_client_contract::combat_mode::{MAGIC, MELEE};
+use pyreal_client_contract::combat_mode::{MAGIC, MELEE, NONCOMBAT};
 use pyreal_client_contract::view::SpellExamineView;
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{GameState, Spell};
 use pyreal_horizon::ui::kit::{Drop, BODY_TOP};
-use pyreal_horizon::ui::panels::{spell_level_row, spell_list_rect, WindowId};
+use pyreal_horizon::ui::panels::{component_columns, spell_level_row, spell_list_rect, WindowId};
 
 use crate::Harness;
 
@@ -95,7 +95,7 @@ fn click(h: &mut Harness, state: &GameState, at: (f32, f32)) -> Vec<UiRequest> {
 }
 
 #[test]
-fn the_spell_bar_is_up_only_while_the_character_fights_with_magic() {
+fn the_spell_bar_is_up_only_while_the_character_fights_with_magic_or_carries_a_spell() {
     let spell_slots = |state: &GameState| {
         let mut h = Harness::new(Default::default());
         h.frame(state);
@@ -347,6 +347,83 @@ fn a_spell_dragged_from_the_spellbook_onto_the_spell_bar_lands_in_that_slot() {
 }
 
 #[test]
+fn a_spell_dragged_from_the_spellbook_in_peace_brings_up_the_spell_bar_and_lands_there() {
+    let state = caster(NONCOMBAT);
+    let mut h = open_on_flame_bolt(&state);
+    let l = list(&h);
+    h.move_to(l.x + 60.0, l.y + 20.0);
+    h.press();
+    h.frame(&state);
+    h.move_to(l.x + 60.0, l.y + 80.0);
+    h.frame(&state);
+    h.frame(&state);
+    let target =
+        h.ui.drops
+            .iter()
+            .find(|(_, d)| *d == Some(Drop::SpellSlot { tab: 0, index: 1 }))
+            .map(|(r, _)| *r)
+            .expect("the spell bar is up while the spell is carried");
+    let (tx, ty) = centre(target);
+    h.move_to(tx, ty);
+    h.frame(&state);
+    h.release();
+    let dropped = h.frame(&state);
+    assert!(dropped.requests.contains(&UiRequest::AddSpellFavorite {
+        spell_id: FLAME_BOLT,
+        index: 1,
+        tab: 0
+    }));
+    // Dropped, the spell bar goes again with the stance.
+    h.frame(&state);
+    assert!(!h
+        .ui
+        .drops
+        .iter()
+        .any(|(_, d)| matches!(d, Some(Drop::SpellSlot { .. }))));
+}
+
+/// The chat lines among `requests`.
+fn chat_text(requests: &[UiRequest]) -> Vec<String> {
+    requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::DisplayChatText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn add_to_bar_out_of_the_magic_stance_says_in_chat_where_the_spell_went() {
+    for (mode, said) in [
+        (
+            NONCOMBAT,
+            vec![
+                "Flame Bolt I is on spell bar 1. The spell bar shows in the magic stance."
+                    .to_owned(),
+            ],
+        ),
+        (MAGIC, Vec::new()),
+    ] {
+        let state = caster(mode);
+        let mut h = open_on_flame_bolt(&state);
+        let l = list(&h);
+        let b = body(&h);
+        let pane = Rect::new(l.right() + 12.0, l.y, b.right() - l.right() - 12.0, l.h);
+        let x = pane.x + 10.0;
+        let bw = (pane.w - 20.0 - 8.0) / 2.0;
+        let add = Rect::new(x, pane.bottom() - 36.0, bw, 28.0);
+        let requests = click(&mut h, &state, centre(add));
+        assert!(requests.contains(&UiRequest::AddSpellFavorite {
+            spell_id: FLAME_BOLT,
+            index: 2,
+            tab: 0
+        }));
+        assert_eq!(chat_text(&requests), said, "combat mode {mode}");
+    }
+}
+
+#[test]
 fn a_click_on_a_spell_in_the_spell_bar_casts_it_when_the_button_comes_up() {
     let state = caster(MAGIC);
     let mut h = Harness::new(Default::default());
@@ -391,13 +468,11 @@ fn open_on_components() -> (Harness, GameState) {
     (h, state)
 }
 
-/// The first component's wanted box and its up arrow, with no art.
+/// The first component's wanted box and its up arrow, with no art (a scrollbar of 4 and its
+/// gap of 6).
 fn wanted(h: &Harness) -> (Rect, Rect) {
-    let b = body(h);
-    let right = b.right() - 10.0;
-    let y = b.y + 34.0;
-    let up = Rect::new(right - 24.0 - 26.0, y + 8.0, 24.0, 24.0);
-    (Rect::new(up.x - 68.0, y + 6.0, 64.0, 28.0), up)
+    let r = component_columns(body(h), 1.0, 10.0, 0, 0.0);
+    (r.wanted, r.up)
 }
 
 fn sets(requests: &[UiRequest], level: i32) -> bool {
