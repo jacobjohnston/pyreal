@@ -31,6 +31,8 @@ members = [
     "core/plugin-wasm",
     "core/plugin-host",
     "core/plugin-lua",
+    # Automation: the run controller, the watchdog and the log, over a world it is given.
+    "core/automation",
     # pyreal/: the client (MIT), with its own crates under pyreal/client/crates/
     # and the test kit.
     "pyreal/client",
@@ -48,6 +50,7 @@ members = [
     "pyreal/client/crates/audio-out",
     "pyreal/client/crates/clipboard",
     "pyreal/client/crates/console",
+    "pyreal/client/crates/power",
     "pyreal/client/crates/horizon",
     "pyreal/client/crates/ui-logic",
     "pyreal/client/crates/plugin-ui",
@@ -66,13 +69,15 @@ members = [
     "tools/gpu-probe",
     # The engine's viewer: a place drawn by the new engine, to a PNG or in a window.
     "tools/engine-view",
+    # The weakness tables Auto-Combat ships, made from world databases.
+    "tools/weakness-tables",
 ]
 # wgpu-hal with the DXIL kept between runs (third_party/wgpu-hal/PYREAL.md): patched in, not a member.
 exclude = ["third_party/wgpu-hal"]
 
 [workspace.package]
 # Pyreal's release version, which every crate carries (RELEASING.md).
-version = "0.4.1"
+version = "0.5.0-preview.1"
 edition = "2021"
 rust-version = "1.98"
 license = "MIT"
@@ -93,6 +98,7 @@ pyreal-client-shell = { path = "pyreal/client/crates/shell", default-features = 
 pyreal-audio-out = { path = "pyreal/client/crates/audio-out" }
 pyreal-clipboard = { path = "pyreal/client/crates/clipboard" }
 pyreal-console = { path = "pyreal/client/crates/console" }
+pyreal-power = { path = "pyreal/client/crates/power" }
 pyreal-dat = { path = "core/dat" }
 pyreal-engine = { path = "pyreal/client/crates/engine" }
 pyreal-art-pack = { path = "pyreal/client/crates/art-pack" }
@@ -104,6 +110,7 @@ pyreal-machine-lock = { path = "tools/machine-lock" }
 pyreal-navigation = { path = "core/navigation" }
 pyreal-physics = { path = "core/physics" }
 pyreal-plugin-api = { path = "core/plugin-api" }
+pyreal-automation = { path = "core/automation" }
 pyreal-plugin-host = { path = "core/plugin-host" }
 pyreal-plugin-lua = { path = "core/plugin-lua" }
 pyreal-plugin-package = { path = "core/plugin-package" }

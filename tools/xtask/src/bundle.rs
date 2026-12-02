@@ -321,6 +321,8 @@ pub(crate) fn actool_is_installed() -> bool {
 /// `Contents/MacOS`, and `NSHighResolutionCapable` is what stops a Retina display from scaling
 /// the window up by two instead of handing the client the pixels it asked for.
 fn info_plist(icon: IconForm, version: &str) -> String {
+    // macOS wants plain numbers in both version keys, so a pre-release's suffix stays out.
+    let version = version.split('-').next().unwrap_or(version);
     // `CFBundleIconFile` names a file in `Contents/Resources` and is read by every macOS;
     // `CFBundleIconName` names an icon inside `Assets.car` and is what macOS 26 looks for first.
     // A composed bundle carries both, because it holds both.
@@ -455,6 +457,14 @@ mod tests {
             assert!(plist.starts_with("<?xml version=\"1.0\""), "{plist}");
             assert!(plist.contains("<key>LSSupportsGameMode</key>"), "{plist}");
         }
+    }
+
+    /// A pre-release's suffix stays out of the version keys, which macOS reads as numbers.
+    #[test]
+    fn a_pre_release_puts_only_its_numbers_in_the_version_keys() {
+        let plist = info_plist(IconForm::Fallback, "0.5.0-preview.1");
+        assert!(plist.contains("<string>0.5.0</string>"), "{plist}");
+        assert!(!plist.contains("preview"), "{plist}");
     }
 
     /// The two forms name different files, and each has to name the one its own branch of
