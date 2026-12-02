@@ -6,13 +6,13 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 
 | profile | cases |
 |---|---|
-| [Core](#core) | 25 |
+| [Core](#core) | 26 |
 | [UI](#ui) | 16 |
 | [Overlay](#overlay) | 6 |
-| [Nav](#nav) | 18 |
+| [Nav](#nav) | 20 |
 | [Pregame](#pregame) | 3 |
 | [Peers](#peers) | 1 |
-| [Automation](#automation) | 19 |
+| [Automation](#automation) | 20 |
 | [UtilityBelt scripts](#ubscript) | 7 |
 
 ## Core
@@ -37,6 +37,7 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 | [`refused`](../conformance/core/refused/) | A plugin that needs a capability the host does not have is not loaded, and the player is told why. | the host's frames alone |
 | [`sandbox`](../conformance/core/sandbox/) | A plugin has no file, process or source-loading functions, cannot change the libraries or the API, and can require only modules in its own package. | the host's frames alone |
 | [`spell-book`](../conformance/core/spell-book/) | The spell book comes in id order, whole or a page at a time (counting from 1); a page past the end is empty; each spell carries its category and how long it lasts. | a scripted world |
+| [`spell-find`](../conformance/core/spell-find/) | A spell is found by its name, case aside: every spell of that name, the ones the character knows first, then the rest, each in id order, each as the spell table gives it, its icon among it; a name no spell has finds none. | a scripted world |
 | [`store`](../conformance/core/store/) | The character store opens once a character is logged in, and holds numbers, strings, lists and tables but not functions. | the recorded session `long-solo-play` |
 | [`store-scopes`](../conformance/core/store-scopes/) | The global, world and character stores each keep plain values, and a write past the quota is refused without changing the store. | a scripted world |
 | [`timers`](../conformance/core/timers/) | A repeating timer fires on its period until cancelled, a one-shot fires once, and a task that sleeps wakes after its delay, all on the frame clock. | the host's frames alone |
@@ -90,10 +91,12 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 | [`journey-stop`](../conformance/nav/journey-stop/) | nav.stop ends the plugin's journey, which fails as stopped; the player's own movement ends one as interrupted. | a scripted world |
 | [`jump`](../conformance/nav/jump/) | A jump faces its heading, charges for the time asked holding the walk key and the direction it leaps in, then leaps; with no direction it goes straight up; the player's own movement while it charges puts it down without a leap, and a charge past the full bar or an unknown direction is refused. | a scripted world |
 | [`motion`](../conformance/nav/motion/) | A held motion presses one of the game's movement controls, with the walk key when asked, for the time asked and lets it go; an unknown motion or one held longer than ten seconds is refused. | a scripted world |
+| [`move-along`](../conformance/nav/move-along/) | A move along runs through each of a plugin's places in turn with the forward key, never the run lock: each is told in order as it is reached, gentle bends are run through, the next movement takes the run over, and one that gets no nearer fails stuck with the key let go. | a scripted world |
+| [`move-chain`](../conformance/nav/move-chain/) | A plugin's move started as its last one arrives takes the run lock over: three moves in a row set it once, and it is let go once, after the last. | a scripted world |
 | [`move-to`](../conformance/nav/move-to/) | A move to a place turns the character toward it, runs with the run lock, and lets it go within range; the promise settles on arrival. | a scripted world |
 | [`path`](../conformance/nav/path/) | A walking route goes round a wall to a monster behind it, through a closed door in a wall's gap (naming the door to open), and not at all to a place walled in; a line of sight is blocked by a wall and by a closed door and clear across open ground, and not looked along at all past 250 m; nothing moves the character. | a scripted world |
 | [`player-first`](../conformance/nav/player-first/) | The player's own movement ends a plugin's movement at once, and the run lock is then the player's: the host does not let go of it for them. | a scripted world |
-| [`player-yield`](../conformance/nav/player-yield/) | A movement no gesture asked for gives way to the player: the player's own movement ends it, and for five seconds after it such a movement is refused as player_moving. | a scripted world |
+| [`player-yield`](../conformance/nav/player-yield/) | A movement no gesture asked for gives way to the player: the player's own movement ends it, and for ten seconds after it such a movement is refused as player_moving. | a scripted world |
 | [`released`](../conformance/nav/released/) | A plugin unloaded in the middle of a movement lets go of the character: the movement stops and the run lock it set is let go. | a scripted world |
 | [`replaced`](../conformance/nav/replaced/) | A movement replaced by one that does not run (a turn) lets go of the run lock it set: the walk fails as replaced and the character stops running. | a scripted world |
 | [`route`](../conformance/nav/route/) | A route read from a VTank .nav file is walked point by point with the plugin's movement, its pause slept, and a once route ends. | a scripted world |
@@ -124,6 +127,7 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 | [`cast-no-target`](../conformance/automation/cast-no-target/) | A cast with no target lands on the selection, so its domain is the selection's: a world that allows buffs and denies combat refuses a debuff cast with no target while a monster is selected. | a scripted world |
 | [`combat`](../conformance/automation/combat/) | A plugin enters combat through the combat toggle, swings at a target with the combat window's own requests (height and power), and returns to peace; each settles on what the client saw. | a scripted world |
 | [`combat-stop`](../conformance/automation/combat-stop/) | combat.stop cancels a swing already sent with the server, drops one still charging before it goes, and fails the plugin's attacks in flight or queued as stopped. | a scripted world |
+| [`craft`](../conformance/automation/craft/) | craft.recipes fails as no_recipes until the world offers recipe answers, refuses an item that is not the character's, and then settles with the world's answer; the server's craft question about the plugin's own combine comes to it as craft.confirm with the chance, act.confirm answers it once, and a second answer finds no question. | a scripted world |
 | [`expressions`](../conformance/automation/expressions/) | Expressions in VTank's language evaluate with its operators, precedence, variables, lists, patterns and game functions; an unsupported function or a malformed expression is an error, not a value. | a scripted world |
 | [`expressions-ub`](../conformance/automation/expressions-ub/) | UtilityBelt's additions to the expression language evaluate as it documents them: dictionaries, indexing and slicing, the list library with item expressions, math and bitwise operators, kept and shared variables, stopwatches, a lazy ifthen, exec, the calendar and the meta's own state; a bracket left open at the end is closed there. | a scripted world |
 | [`heal-debuff`](../conformance/automation/heal-debuff/) | A spell is cast only in magic stance (the library takes up the caster and enters it); a Life spell cast as a heal is automated healing, which a world may allow while it denies buffing; the debuffer casts a debuff on a target once until its recast time has passed. | a scripted world |

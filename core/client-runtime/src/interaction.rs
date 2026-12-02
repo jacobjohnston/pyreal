@@ -238,6 +238,9 @@ pub struct Interaction {
     pub right_click_menu: bool,
     /// What a right-click asked the interface's menu for, until the interface takes it.
     pub world_menu: Option<ObjectId>,
+    /// Shortcut slots an interface holds for its own buttons, as a mask of slot numbers: a
+    /// search for an empty slot passes over them.
+    pub held_shortcut_slots: u32,
     /// Search reason, reset at the end of every object-found notice.
     reason: SearchReason,
     /// The item a `SearchReason::Drop` is carrying.
@@ -369,6 +372,13 @@ pub struct Interaction {
     /// The waypoint commands typed this frame, each with the chat window it came from. The
     /// interface keeps the waypoint and answers in that window.
     pending_waypoints: Vec<(pyreal_client_model::cmd::waypoint::WaypointCommand, u32)>,
+    /// The `here` and `target` waypoints typed this frame, with their names and chat windows.
+    /// App reads where they are.
+    pending_waypoint_spots: Vec<(
+        pyreal_client_model::cmd::waypoint::Spot,
+        Option<String>,
+        u32,
+    )>,
 
     /// The Dereth extensions the world agreed to on this connection.
     extensions: Vec<String>,
@@ -665,6 +675,8 @@ pub struct Interaction {
     /// widening `apply_events` to take `now` — is a signature change across 22 call sites,
     /// which is not worth a 16 ms correction.
     pub last_use_time: pyreal_primitives::LocalTime,
+    /// The clock craft questions are timed by: the frame's time, as the UI requests last ran.
+    pub craft_clock: f64,
     pub stats: InteractionStats,
     /// The magic notices [`Self::handle_magic_action`] raised and the UI has not been handed yet.
     /// Interaction holds no `UiSystem`, so it queues them here and its owner moves them into the
@@ -944,6 +956,7 @@ impl Interaction {
     pub fn new() -> Self {
         Self {
             client_build_id: CLIENT_BUILD_ID,
+            craft_clock: 0.0,
             era_features: pyreal_primitives::era::EraId::default().features(),
             wire_1999: false,
             pick: WorldPicker::new(),
@@ -1151,6 +1164,18 @@ impl Interaction {
         &mut self,
     ) -> Vec<(pyreal_client_model::cmd::waypoint::WaypointCommand, u32)> {
         std::mem::take(&mut self.pending_waypoints)
+    }
+
+    /// The `here` and `target` waypoints typed since the last call, in command order, each with
+    /// its name and the chat window its answer goes to.
+    pub fn take_waypoint_spots(
+        &mut self,
+    ) -> Vec<(
+        pyreal_client_model::cmd::waypoint::Spot,
+        Option<String>,
+        u32,
+    )> {
+        std::mem::take(&mut self.pending_waypoint_spots)
     }
 
     /// Set the waypoint as `@way` typed in chat window `window` would.

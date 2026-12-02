@@ -1257,3 +1257,32 @@ fn removing_a_plugin_whose_hand_edited_id_is_dots_keeps_the_folder_above() {
         "removing a plugin deleted the folder above the plugins folder"
     );
 }
+
+#[test]
+fn a_plugin_needing_a_feature_this_client_lacks_says_which_and_does_not_install() {
+    let dir = Scratch::new("needs-feature");
+    let needs = "[capabilities]\nrequired = [\"craft.newer\"]\noptional = [\"craft.other\"]\n";
+    let mut shelf = Shelf::open(dir.0.join("plugins"));
+    let z = zip("org.example.needs", "1.0.0", "0.7", needs);
+    assert_eq!(
+        shelf.install_file("needs.zip", &z),
+        Err(PluginError::NeedsFeatures {
+            name: "Meter".into(),
+            features: vec!["craft.newer".into()],
+        })
+    );
+    // One it only checks for installs.
+    let optional = "[capabilities]\noptional = [\"craft.other\"]\n";
+    let z = zip("org.example.optional", "1.0.0", "0.7", optional);
+    shelf.install_file("optional.zip", &z).expect("installed");
+
+    let folder = dir.0.join("needs");
+    write_plugin_folder(&folder, "org.example.needs", "Needs", "1.0.0");
+    let manifest = std::fs::read_to_string(folder.join("plugin.toml")).expect("its manifest");
+    std::fs::write(folder.join("plugin.toml"), format!("{manifest}{needs}")).expect("written");
+    shelf.add_local(&folder).expect("added");
+    assert_eq!(
+        shelf.view().local[0].problem.as_deref(),
+        Some("It needs craft.newer, which this Pyreal does not have yet.")
+    );
+}

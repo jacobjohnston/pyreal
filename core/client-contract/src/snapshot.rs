@@ -654,6 +654,17 @@ impl GameView for GameSnapshot {
     fn spell(&self, spell_id: u32) -> Option<SpellEntry> {
         self.spells.get(&spell_id)?.entry.clone()
     }
+    fn spells_named(&self, name: &str) -> Vec<u32> {
+        self.spells
+            .iter()
+            .filter(|(_, s)| {
+                s.entry
+                    .as_ref()
+                    .is_some_and(|e| crate::spellbook::same_spell_name(&e.name, name))
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
     fn is_spell_known(&self, spell_id: u32) -> bool {
         self.spells.get(&spell_id).is_some_and(|s| s.known)
     }
@@ -861,5 +872,35 @@ mod tests {
         };
         assert_eq!(snap.player(), None);
         assert_eq!(snap.character_name(), None);
+    }
+
+    /// A snapshot finds the spells it holds by name, case aside, as the view it was taken from
+    /// would; a name none of them has finds none.
+    /// Behaviour: plugins.game.a-spell-is-found-by-its-name-known-ones-first
+    #[test]
+    fn a_snapshot_finds_the_spells_it_holds_by_name_case_aside() {
+        #[derive(Debug)]
+        struct Book(Vec<crate::SpellEntry>);
+        impl GameView for Book {
+            fn spellbook(&self) -> &[crate::SpellEntry] {
+                &self.0
+            }
+            fn spell(&self, id: u32) -> Option<crate::SpellEntry> {
+                self.0.iter().find(|s| s.id == id).cloned()
+            }
+        }
+        let snapshot = GameSnapshot::from_view(&Book(vec![crate::SpellEntry {
+            id: 99,
+            name: "Endowed Spell".into(),
+            icon: None,
+            school: 3,
+            level: 8,
+            icon_power: 10,
+            display_order: 0,
+            bitfield: 0,
+        }]));
+        assert_eq!(snapshot.spells_named("endowed SPELL"), [99]);
+        assert!(snapshot.spells_named("Endowed").is_empty());
+        assert!(crate::spellbook::same_spell_name("Lügian", "LÜGIAN"));
     }
 }

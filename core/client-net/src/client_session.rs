@@ -956,7 +956,8 @@ impl<T: Transport> Session<T> {
                     self.send_extensions_handshake();
                 }
             }
-            Opcode::DERETH_EXTENSIONS => {
+            // Kept only as the answer to this connection's own handshake.
+            Opcode::DERETH_EXTENSIONS if self.extensions_asked => {
                 let m = decode!(pyreal_protocol::extensions::DerethExtensions);
                 self.extensions = m
                     .names
@@ -1180,6 +1181,40 @@ impl<T: Transport> Session<T> {
     /// `decline` names as `0xF7E2`s (CD-044).
     pub fn send_ddd_bulk_decline(&mut self, decline: &pyreal_protocol::admin::DddBulkDecline) {
         self.send_bare(decline);
+    }
+
+    /// `0xF7FD` on queue 5: the automation features running and whether the player is at the
+    /// keyboard, sent only to a world that agreed to [`AUTOMATION_STATUS`] in the handshake, so no
+    /// other server ever reads it. Whether it was sent.
+    ///
+    /// [`AUTOMATION_STATUS`]: pyreal_protocol::extensions::AUTOMATION_STATUS
+    pub fn send_automation_status(
+        &mut self,
+        status: &pyreal_protocol::extensions::AutomationStatus,
+    ) -> bool {
+        let agreed = self
+            .extensions
+            .iter()
+            .any(|n| n == pyreal_protocol::extensions::AUTOMATION_STATUS);
+        if !agreed || status.check().is_err() {
+            return false;
+        }
+        match pyreal_protocol::write_blob(status) {
+            Ok(blob) => {
+                self.transmit(NetQueue::ClientCache, false, &blob);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// `0xF7F0` on queue 5: what the character's `items` make used on one another, asked of a
+    /// server that offered recipe answers (`0xF7EF`). Like `0xF7EE` it has no row in the master
+    /// opcode table, so it is framed here.
+    pub fn send_recipe_query(&mut self, query: &pyreal_protocol::admin::RecipeQuery) {
+        if let Ok(blob) = pyreal_protocol::write_blob(query) {
+            self.transmit(NetQueue::ClientCache, false, &blob);
+        }
     }
 
     /// The cache's async get from other sources -- ask the server for one resource the dat

@@ -61,6 +61,8 @@ struct Recorder {
     next_timer: i64,
     /// The clock of the VMs it answers.
     clock: Rc<TestClock>,
+    /// The player's items, by id: each one's name and stack size.
+    items: BTreeMap<i64, (&'static str, Option<i64>)>,
 }
 
 impl HostCalls for Recorder {
@@ -95,6 +97,19 @@ impl HostCalls for Recorder {
             }
             "player.get" if args.first().and_then(Value::as_str) == Some("name") => {
                 Ok(Value::from("Tester"))
+            }
+            "inventory.items" => Ok(Value::List(
+                self.items.keys().map(|&id| Value::Int(id)).collect(),
+            )),
+            "object.get" => {
+                let item = args.first().and_then(Value::as_i64);
+                let item = item.and_then(|id| self.items.get(&id));
+                Ok(match (item, args.get(1).and_then(Value::as_str)) {
+                    (Some((name, _)), Some("name")) => Value::from(*name),
+                    (Some((_, Some(stack))), Some("stack")) => Value::Int(*stack),
+                    (Some(_), Some("spells")) => Value::List(vec![Value::Int(2)]),
+                    _ => Value::Nil,
+                })
             }
             "commands.add" => Err(CallError::Failed(
                 "commands.add is not available here".into(),
@@ -543,6 +558,147 @@ fn a_player_field_read_twice_in_an_entry_is_asked_of_the_host_once() {
     assert_eq!(
         host.console,
         ["Tester\tTester\tnil\tnil", "Tester\tTester\tnil\tnil"]
+    );
+}
+
+/// Behaviour: none (a unit check of the bindings' cost: the game is the frame's for an entry).
+#[test]
+fn a_macros_item_counts_ask_the_host_for_the_inventory_and_each_items_name_once_an_entry() {
+    let mut host = Recorder {
+        items: BTreeMap::from([
+            (0x101, ("Mana Stone", Some(2))),
+            (0x102, ("Healing Kit", None)),
+            (0x103, ("Mana Stone", Some(3))),
+        ]),
+        ..Recorder::default()
+    };
+    let mut vm = vm();
+    // Three checks an entry, each going over the whole inventory, as an automation macro's do.
+    vm.load(
+        &mut host,
+        "main.lua",
+        r#"
+        local function count(name)
+            local n = 0
+            for _, it in ipairs(game.inventory.items()) do
+                if it.name == name then n = n + (it.stack or 1) end
+            end
+            return n
+        end
+        on('look', function()
+            if count("Mana Stone") >= 5 then print("stones") end
+            if count("Healing Kit") <= 1 then print("few kits") end
+            if count("Mana Stone") >= 5 then print("stones again") end
+            print("checked")
+        end)
+        "#,
+    )
+    .expect("load");
+    let asked = |host: &Recorder, op: &str, item: i64, field: Option<&str>| {
+        host.calls
+            .iter()
+            .filter(|(o, args)| {
+                o == op
+                    && (op == "inventory.items"
+                        || (args.first().and_then(Value::as_i64) == Some(item)
+                            && args.get(1).and_then(Value::as_str) == field))
+            })
+            .count()
+    };
+    vm.deliver(&mut host, &Event::new("look", Value::map()))
+        .expect("delivered");
+    assert_eq!(
+        host.console,
+        ["stones", "few kits", "stones again", "checked"]
+    );
+    // A stone is spent and two kits arrive between the checks: the next entry reads them anew.
+    host.items.insert(0x103, ("Mana Stone", Some(2)));
+    host.items.insert(0x104, ("Healing Kit", Some(2)));
+    vm.deliver(&mut host, &Event::new("look", Value::map()))
+        .expect("delivered");
+    assert_eq!(host.console[4..], ["checked"]);
+    // One list and one read of each item's name an entry.
+    assert_eq!(
+        asked(&host, "inventory.items", 0, None),
+        2,
+        "{:?}",
+        host.calls
+    );
+    for (item, entries) in [(0x101, 2), (0x102, 2), (0x103, 2), (0x104, 1)] {
+        assert_eq!(
+            asked(&host, "object.get", item, Some("name")),
+            entries,
+            "{item:#x}: {:?}",
+            host.calls
+        );
+    }
+}
+
+/// Behaviour: none (a unit check of the bindings' cost: the game is the frame's for an entry).
+#[test]
+fn each_call_for_the_items_is_a_list_of_its_own_of_the_entrys_handles() {
+    let mut host = Recorder {
+        items: BTreeMap::from([(0x101, ("Mana Stone", Some(2))), (0x102, ("Apple", None))]),
+        ..Recorder::default()
+    };
+    let mut vm = vm();
+    vm.load(
+        &mut host,
+        "main.lua",
+        r#"
+        on('look', function()
+            local a, b = game.inventory.items(), game.inventory.items()
+            table.remove(a, 1)
+            print(#a, #b, rawequal(a, b), rawequal(a[1], b[2]), b[1].name)
+        end)
+        "#,
+    )
+    .expect("load");
+    vm.deliver(&mut host, &Event::new("look", Value::map()))
+        .expect("delivered");
+    // What the plugin does to one list leaves the next as the host answered it.
+    assert_eq!(host.console, ["1\t2\tfalse\ttrue\tMana Stone"]);
+}
+
+/// Behaviour: none (a unit check of the bindings' cost: the game is the frame's for an entry).
+#[test]
+fn an_objects_field_read_twice_in_an_entry_is_asked_once_unless_it_is_a_table() {
+    let mut host = Recorder {
+        items: BTreeMap::from([(0x101, ("Mana Stone", Some(2)))]),
+        ..Recorder::default()
+    };
+    let mut vm = vm();
+    vm.load(
+        &mut host,
+        "main.lua",
+        r#"
+        on('look', function()
+            local it = game.inventory.items()[1]
+            local a, b = it.spells, it.spells
+            table.insert(a, 99)
+            print(it.name, it.name, it.burden, it.burden, rawequal(a, b), #b)
+        end)
+        "#,
+    )
+    .expect("load");
+    vm.deliver(&mut host, &Event::new("look", Value::map()))
+        .expect("delivered");
+    // A table read again is a new one, untouched by what the plugin did to the first; a field the
+    // host answers nil for is not asked again either.
+    assert_eq!(host.console, ["Mana Stone\tMana Stone\tnil\tnil\tfalse\t1"]);
+    let asked = |field: &str| {
+        host.calls
+            .iter()
+            .filter(|(op, args)| {
+                op == "object.get" && args.get(1).and_then(Value::as_str) == Some(field)
+            })
+            .count()
+    };
+    assert_eq!(
+        (asked("name"), asked("burden"), asked("spells")),
+        (1, 1, 2),
+        "{:?}",
+        host.calls
     );
 }
 

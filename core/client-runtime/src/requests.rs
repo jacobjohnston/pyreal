@@ -52,6 +52,14 @@ pub fn send_request<T: pyreal_primitives::Transport>(
         // the same global `OrderedActionHeader` counter and the same
         // failed-send UI-counter rollback as every arm above.
         R::ConfirmationResponse(m) => s.send_action(m),
+        // `0xF7F0`, not a retail message: queue 5, no action stamp.
+        R::RecipeQuery(m) => {
+            s.send_recipe_query(m);
+            return true;
+        }
+        // `0xF7FD`, not a retail message: queue 5, no action stamp, and only to a world that
+        // agreed to it.
+        R::AutomationStatus(m) => return s.send_automation_status(m),
         // `0x00BF`, an ordinary game action on the same global `OrderedActionHeader` counter
         // and the Weenie queue as every arm above.
         R::SetInscription(m) => s.send_action(m),

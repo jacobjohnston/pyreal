@@ -238,6 +238,7 @@ impl<S: Shell> App<S> {
         // module is on the wire before the departure is.
         if self.link.is_some() {
             let mut req = pyreal_client_model::RecordingRequests::default();
+            self.objects.world.release_dual_wield_repeat(&mut req);
             if self
                 .objects
                 .world
@@ -433,6 +434,7 @@ impl<S: Shell> App<S> {
         if self.cfg.front_door {
             // Back to the screens before any world, which say why.
             self.session_end_reason = Some(failure.popup.text.clone());
+            self.session_end_refusal = Some(code);
             self.session_end_owed = true;
             return false;
         }
@@ -732,6 +734,10 @@ impl<S: Shell> App<S> {
                         response.flags |=
                             pyreal_protocol::admin::DddInterrogationResponse::FLAG_BULK;
                     }
+                    // A server that answers recipe queries says so (`0xF7EF`); one that does not
+                    // reads the bit as nothing.
+                    response.flags |=
+                        pyreal_protocol::admin::DddInterrogationResponse::FLAG_RECIPES;
                     tracing::debug!(
                         "0xF7E6 answering with {} iteration list(s): {:?}",
                         response.iters_with_keys.len(),
@@ -875,6 +881,10 @@ impl<S: Shell> App<S> {
                         // CD-044: the records come down a TCP stream at the server's address,
                         // and the frame loop applies them as `0xF7E2`s. One that cannot be
                         // opened is declined at once.
+                        // The recipe extension's: the world model takes them where it takes the
+                        // frame's other messages.
+                        pyreal_client_net::client_session::DddEvent::ExtensionOffer(_)
+                        | pyreal_client_net::client_session::DddEvent::RecipeAnswer(_) => None,
                         pyreal_client_net::client_session::DddEvent::BulkOffer(offer) => {
                             let addr = link
                                 .net
@@ -1305,6 +1315,13 @@ impl<S: Shell> App<S> {
     #[must_use]
     pub fn store_generation(&self) -> u64 {
         self.store_generation
+    }
+
+    /// How many sessions have begun since start-up: a front end that keeps anything of the last
+    /// world (its policy) takes the new one's when it moves.
+    #[must_use]
+    pub fn sessions_begun(&self) -> u64 {
+        self.sessions_begun
     }
 
     /// The asynchronous cache-miss path's production caller.

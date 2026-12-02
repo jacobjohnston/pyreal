@@ -10,7 +10,8 @@ use pyreal_client_runtime::frame_hook::{HookFrame, NavKey};
 use pyreal_client_runtime::travel::{TravelAllow, TravelTarget};
 use pyreal_plugin_api::event;
 use pyreal_plugin_api::{
-    ApiVersion, AutoDomain, CallError, HostCalls, HostCapability, Permission, UiNode, Value,
+    ApiVersion, AutoDomain, BotFeature, CallError, HostCalls, HostCapability, Permission, UiNode,
+    Value,
 };
 use pyreal_primitives::{ObjectId, Position};
 
@@ -116,6 +117,11 @@ pub struct Shared {
     /// Every running, active plugin's services as they stood at the frame's start: provider,
     /// service and the callers it allows.
     pub service_index: Vec<(String, String, Option<std::collections::BTreeSet<String>>)>,
+    /// The player's items as `inventory.items` answers them, kept for the rest of the frame: the
+    /// game holds still while the host steps, and a macro's entries ask again and again.
+    pub held_items: Option<Value>,
+    /// The automation engine for the character in the world, opened at login.
+    pub automation: Option<crate::automation::Native>,
 }
 
 /// The most toasts one plugin shows at once, and the longest a toast shows, in seconds.
@@ -558,7 +564,14 @@ impl Call<'_, '_> {
     /// Whether an action in `domain` may run now: `Ok(None)` to go ahead, or `Ok(Some(id))` when
     /// the world forbids it (the id of its promise, settled failed at the next frame).
     fn gate(&mut self, name: &'static str, domain: AutoDomain) -> Result<Option<i64>, CallError> {
-        if self.world_allows(domain) {
+        // An activity this plugin runs through the lease is gated as the native one would be.
+        let me = self.slot.manifest.id.to_string();
+        let leased = self
+            .shared
+            .automation
+            .as_ref()
+            .and_then(|n| n.engine.lease_gate(&n.world, &me, domain));
+        if self.world_allows(domain) && leased.is_none() {
             Ok(None)
         } else {
             let me = self.slot.manifest.id.to_string();
@@ -571,14 +584,139 @@ impl Call<'_, '_> {
     }
 
     /// A movement no gesture asked for, just after the player moved the character themselves:
-    /// refused (`player_moving`), since the player's own movement comes first.
+    /// refused (`player_moving`), since the player's own movement comes first. Any movement
+    /// while the player's own trip is under way: refused (`travelling`).
     fn yield_to_player(&mut self, name: &'static str) -> Option<i64> {
         let now = self.now();
+        if self.shared.nav.trip_under_way() {
+            let me = self.slot.manifest.id.to_string();
+            return Some(self.shared.actions.refuse(&me, name, "travelling"));
+        }
         let interactive = self.slot.activation_until >= now;
         (!interactive && self.shared.nav.player_recently_moved(now)).then(|| {
             let me = self.slot.manifest.id.to_string();
             self.shared.actions.refuse(&me, name, "player_moving")
         })
+    }
+
+    /// The control lease and the native features' published state (`automation.*`).
+    fn automation(&mut self, op: &str, args: &[Value]) -> Result<Value, CallError> {
+        let feature = |i: usize, args: &[Value]| -> Result<BotFeature, CallError> {
+            let key = arg_str(args, i, "the activity")?;
+            BotFeature::parse(key)
+                .ok_or_else(|| bad(format!("there is no automation feature {key:?}")))
+        };
+        let me = self.slot.manifest.id.to_string();
+        let name = self.slot.manifest.name.clone();
+        let answer = |r: Result<(), String>| match r {
+            Ok(()) => Value::map().with("ok", true),
+            Err(why) => Value::map().with("ok", false).with("why", why.as_str()),
+        };
+        // Acting needs every domain the feature acts in declared among the manifest's permissions.
+        let permitted = |slot: &SlotState, f: BotFeature| -> Result<(), CallError> {
+            let missing: Vec<String> = f
+                .domains()
+                .iter()
+                .filter(|d| {
+                    !slot
+                        .manifest
+                        .permissions
+                        .contains_key(&Permission::Auto(**d))
+                })
+                .map(|d| format!("auto.{}", d.name()))
+                .collect();
+            if missing.is_empty() {
+                Ok(())
+            } else {
+                Err(CallError::Failed(format!(
+                    "{} needs the {} permission",
+                    f.name(),
+                    missing.join(" and ")
+                )))
+            }
+        };
+        let no_engine = || answer(Err("No character is in the world.".to_owned()));
+        match op {
+            "automation.state" => {
+                let Some(n) = self.shared.automation.as_ref() else {
+                    return Ok(Value::Nil);
+                };
+                let status = n.engine.status();
+                match args.first().and_then(Value::as_str) {
+                    Some(_) => {
+                        let f = feature(0, args)?;
+                        Ok(status.feature(f).map_or(Value::Nil, feature_value))
+                    }
+                    None => Ok(Value::List(
+                        status.features.iter().map(feature_value).collect(),
+                    )),
+                }
+            }
+            "automation.option" => {
+                let opt = arg_str(args, 0, "the option")?;
+                Ok(match (vtank_option(opt), self.shared.automation.as_ref()) {
+                    (Some(f), Some(n)) => Value::Bool(n.engine.is_on(f)),
+                    _ => Value::Nil,
+                })
+            }
+            "automation.take" => {
+                let f = feature(0, args)?;
+                permitted(self.slot, f)?;
+                let Some(n) = self.shared.automation.as_mut() else {
+                    return Ok(no_engine());
+                };
+                Ok(answer(n.engine.take(&n.world, &me, &name, f)))
+            }
+            "automation.release" => {
+                let f = feature(0, args)?;
+                let Some(n) = self.shared.automation.as_mut() else {
+                    return Ok(Value::Bool(false));
+                };
+                Ok(Value::Bool(n.engine.release(&mut n.world, &me, f)))
+            }
+            "automation.set" | "automation.set_option" => {
+                let (f, on) = if op == "automation.set" {
+                    let on = args
+                        .get(1)
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| bad("automation.set takes true or false"))?;
+                    (feature(0, args)?, on)
+                } else {
+                    let opt = arg_str(args, 0, "the option")?;
+                    let Some(f) = vtank_option(opt) else {
+                        return Ok(answer(Err(format!(
+                            "{opt} is not an option this client's automation has."
+                        ))));
+                    };
+                    let on = match args.get(1) {
+                        Some(Value::Bool(b)) => *b,
+                        Some(v) => {
+                            v.as_f64().is_some_and(|x| x != 0.0)
+                                || v.as_str().is_some_and(|t| t.eq_ignore_ascii_case("true"))
+                        }
+                        None => false,
+                    };
+                    (f, on)
+                };
+                permitted(self.slot, f)?;
+                let Some(n) = self.shared.automation.as_mut() else {
+                    return Ok(no_engine());
+                };
+                Ok(answer(n.engine.switch_by(&mut n.world, &me, &name, f, on)))
+            }
+            "automation.publish" => {
+                let f = feature(0, args)?;
+                let doing = args
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .map(|t| t.chars().take(200).collect::<String>());
+                let Some(n) = self.shared.automation.as_mut() else {
+                    return Ok(no_engine());
+                };
+                Ok(answer(n.engine.publish(&me, f, doing)))
+            }
+            other => Err(CallError::Unknown(other.to_owned())),
+        }
     }
 
     fn capability(&self, op: &str, cap: HostCapability) -> Result<(), CallError> {
@@ -607,6 +745,11 @@ impl Call<'_, '_> {
         let goal = match name {
             "nav.stop" => {
                 let me = self.slot.manifest.id.to_string();
+                // Given a movement, only that one is stopped.
+                let only = args.get("id").as_i64();
+                if only.is_some_and(|id| !self.shared.nav.is_running(&me, id)) {
+                    return Ok(Value::Nil);
+                }
                 if let Some(s) = self.shared.nav.stop(&me) {
                     self.shared.actions.settle_later(s);
                 }
@@ -651,6 +794,27 @@ impl Call<'_, '_> {
                 };
                 crate::nav::Goal::MoveTo {
                     target,
+                    range: range(2.0)?,
+                }
+            }
+            "nav.move_along" => {
+                // The host's own steering runs it, which is there where its journeys are.
+                self.capability(name, HostCapability::NavJourney)?;
+                let points = args
+                    .get("points")
+                    .as_list()
+                    .filter(|p| (1..=crate::nav::PATH_POINTS).contains(&p.len()))
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "nav.move_along goes through a list of 1 to {} places",
+                            crate::nav::PATH_POINTS
+                        ))
+                    })?;
+                crate::nav::Goal::MoveAlong {
+                    points: points
+                        .iter()
+                        .map(crate::places::from_value)
+                        .collect::<Result<_, _>>()?,
                     range: range(2.0)?,
                 }
             }
@@ -712,10 +876,11 @@ impl Call<'_, '_> {
             },
             other => return Err(CallError::Unknown(other.to_owned())),
         };
-        if let Some(refused) = self.gate(goal.action(), AutoDomain::Nav)? {
+        let action = goal.action();
+        if let Some(refused) = self.gate(action, AutoDomain::Nav)? {
             return Ok(Value::Int(refused));
         }
-        if let Some(refused) = self.yield_to_player(goal.action()) {
+        if let Some(refused) = self.yield_to_player(action) {
             return Ok(Value::Int(refused));
         }
         let id = self.shared.actions.allocate();
@@ -1248,6 +1413,7 @@ impl HostCalls for Call<'_, '_> {
                     body: crate::shown::local_line(text, crate::shown::LOCAL_LINE),
                     prefix: None,
                     window: 0,
+                    spell_words: false,
                 });
                 Ok(Value::Nil)
             }
@@ -1487,13 +1653,17 @@ impl HostCalls for Call<'_, '_> {
                 Ok(crate::reads::properties(self.frame(op)?.world, id, only))
             }
             "inventory.items" => {
-                let f = self.frame(op)?;
-                Ok(Value::List(
-                    crate::observe::held_items(f)
+                if let Some(held) = &self.shared.held_items {
+                    return Ok(held.clone());
+                }
+                let held = Value::List(
+                    crate::observe::held_items(self.frame(op)?)
                         .into_keys()
                         .map(Value::from)
                         .collect(),
-                ))
+                );
+                self.shared.held_items = Some(held.clone());
+                Ok(held)
             }
             "inventory.open_container" => {
                 let w = self.frame(op)?.world;
@@ -1582,21 +1752,23 @@ impl HostCalls for Call<'_, '_> {
                     .and_then(Value::as_i64)
                     .and_then(|i| u32::try_from(i).ok())
                     .ok_or_else(|| bad("a spell id must be a whole number"))?;
+                Ok(spell_record(self.frame(op)?.view, id))
+            }
+            "magic.find" => {
+                let name = args
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| bad("a spell's name must be a string"))?;
                 let view = self.frame(op)?.view;
-                Ok(view.spell(id).map_or(Value::Nil, |s| {
-                    Value::map()
-                        .with("id", id)
-                        .with("name", s.name.as_str())
-                        .with("icon", s.icon.map(|d| d.0))
-                        .with("known", view.is_spell_known(id))
-                        .with("school", s.school)
-                        .with("level", s.level)
-                        .with("category", view.spell_category(id))
-                        .with("description", view.spell_description(id))
-                        .with("difficulty", view.spell_cost(id).map(|c| c.0))
-                        .with("mana", view.spell_cost(id).map(|c| c.1))
-                        .with("duration", view.spell_duration(id))
-                }))
+                // Known spells first, each part in id order (the view's order, which the sort keeps).
+                let mut ids = view.spells_named(name);
+                ids.sort_by_key(|&id| !view.is_spell_known(id));
+                Ok(Value::List(
+                    ids.into_iter()
+                        .map(|id| spell_record(view, id))
+                        .filter(|v| !matches!(v, Value::Nil))
+                        .collect(),
+                ))
             }
             "magic.known" => {
                 // The book itself (the character's qualities), each spell looked up in the table;
@@ -1692,6 +1864,11 @@ impl HostCalls for Call<'_, '_> {
                 if name == "files.import" {
                     return self.files_import(&a);
                 }
+                if name == "craft.recipes" {
+                    self.capability(&name, HostCapability::CraftRecipes)?;
+                }
+                // A use or a cast right after a move's arrival is made standing.
+                self.shared.nav.act_instead(self.slot.manifest.id.as_str());
                 self.act(&name, &a)
             }
             "nav.owner" => Ok(Value::from(self.shared.nav.owner().map(str::to_owned))),
@@ -1720,8 +1897,16 @@ impl HostCalls for Call<'_, '_> {
                     .and_then(|f| f.travel_store)
                     .map_or_else(|| Value::List(Vec::new()), |s| recalls_value(s, &character)))
             }
-            "meta.parse" => crate::metfile::parse(arg_str(args, 0, "the meta's text")?)
-                .map_err(CallError::Failed),
+            "meta.parse" => {
+                // A `.met`, or a meta as Metaf text (`.af`).
+                let text = arg_str(args, 0, "the meta's text")?;
+                if crate::automation::files::metaf::is_metaf(text) {
+                    crate::automation::files::metaf::parse(text)
+                } else {
+                    crate::metfile::parse(text)
+                }
+                .map_err(CallError::Failed)
+            }
             "files.data" => {
                 let path = arg_str(args, 0, "the file's path")?;
                 if !pyreal_plugin_api::manifest::is_package_path(path) {
@@ -1786,7 +1971,7 @@ impl HostCalls for Call<'_, '_> {
                 .map_err(CallError::Failed),
             "chat.send" => {
                 let text = arg_str(args, 0, "the line")?.trim().to_owned();
-                if text.is_empty() || text.len() > 400 || text.contains(['\n', '\r']) {
+                if !pyreal_plugin_api::pace::chat_line_fits(&text) {
                     return Err(bad("a chat line is one line of at most 400 characters"));
                 }
                 // The verb as the client will read it: after the line is narrowed to the host's
@@ -1835,17 +2020,14 @@ impl HostCalls for Call<'_, '_> {
                     }
                 }
                 let now = self.now();
-                let sends = &mut self.slot.chat_sends;
-                while sends.front().is_some_and(|t| now - t >= 3.0) {
-                    sends.pop_front();
-                }
                 // Three lines in any three seconds: one a second, with a burst of three.
-                if sends.len() >= 3 {
+                if !self.slot.chat_pace.try_send(now) {
                     return Err(CallError::Failed(
                         "a plugin may send one chat line a second (three at once)".into(),
                     ));
                 }
-                sends.push_back(now);
+                // A line right after a move's arrival may be a recall's command: said standing.
+                self.shared.nav.act_instead(self.slot.manifest.id.as_str());
                 self.shared.chat_out.push(text);
                 Ok(Value::Nil)
             }
@@ -2241,6 +2423,7 @@ impl HostCalls for Call<'_, '_> {
                 }
                 Ok(Value::Nil)
             }
+            op if op.starts_with("automation.") => self.automation(op, args),
             "permissions.has" => {
                 let name = arg_str(args, 0, "the permission")?;
                 let p = Permission::parse(name)
@@ -2291,6 +2474,25 @@ impl HostCalls for Call<'_, '_> {
 }
 
 /// A recall a plugin named: `"lifestone"`, `"marketplace"`, or a recall spell's id.
+/// Spell `id` of the view's spell table, as `magic.spell` answers it; nil when the table has no
+/// such spell.
+fn spell_record(view: &dyn pyreal_client_contract::GameView, id: u32) -> Value {
+    view.spell(id).map_or(Value::Nil, |s| {
+        Value::map()
+            .with("id", id)
+            .with("name", s.name.as_str())
+            .with("icon", s.icon.map(|d| d.0))
+            .with("known", view.is_spell_known(id))
+            .with("school", s.school)
+            .with("level", s.level)
+            .with("category", view.spell_category(id))
+            .with("description", view.spell_description(id))
+            .with("difficulty", view.spell_cost(id).map(|c| c.0))
+            .with("mana", view.spell_cost(id).map(|c| c.1))
+            .with("duration", view.spell_duration(id))
+    })
+}
+
 fn recall_of(v: &Value) -> Result<pyreal_navigation::Recall, CallError> {
     use pyreal_navigation::Recall;
     match (v.as_str(), v.as_i64()) {
@@ -2375,4 +2577,67 @@ fn recalls_value(store: &pyreal_navigation::PortalStore, character: &str) -> Val
             })
             .collect(),
     )
+}
+
+/// The native feature a VTank option switches, by VTank's name.
+#[must_use]
+pub fn vtank_option(name: &str) -> Option<BotFeature> {
+    const OPTIONS: [(&str, BotFeature); 4] = [
+        ("enablebuffing", BotFeature::SelfBuff),
+        ("enablecombat", BotFeature::Combat),
+        ("enablelooting", BotFeature::Loot),
+        ("enablenav", BotFeature::Follow),
+    ];
+    let name = name.trim().to_ascii_lowercase();
+    OPTIONS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f)
+}
+
+/// A native feature's published state, as a plugin reads it.
+fn feature_value(f: &pyreal_automation::FeatureStatus) -> Value {
+    use pyreal_automation::GateKind;
+    let gate = match f.gate {
+        GateKind::Allowed => "allowed",
+        GateKind::AtTheKeyboard => "at_the_keyboard",
+        GateKind::NotAllowed => "not_allowed",
+    };
+    let mut v = Value::map()
+        .with("key", f.feature.key())
+        .with("name", f.feature.name())
+        .with("on", f.on)
+        .with("gate", gate)
+        .with("away", f.away)
+        .with("state", f.state.name())
+        .with(
+            "notes",
+            Value::List(
+                f.report
+                    .notes
+                    .iter()
+                    .map(|n| Value::from(n.as_str()))
+                    .collect(),
+            ),
+        );
+    if let Some(t) = &f.sentence {
+        v = v.with("sentence", t.as_str());
+    }
+    if let Some(r) = f.state.reason() {
+        v = v.with("reason", r);
+    }
+    if let Some(t) = &f.report.settings {
+        v = v.with("settings", t.as_str());
+    }
+    if let Some(t) = &f.report.doing {
+        v = v.with("doing", t.as_str());
+    }
+    if let Some(l) = &f.lease {
+        let mut h = Value::map()
+            .with("plugin", l.plugin.as_str())
+            .with("name", l.name.as_str())
+            .with("runs", l.runs);
+        if let Some(d) = &l.doing {
+            h = h.with("doing", d.as_str());
+        }
+        v = v.with("holder", h);
+    }
+    v
 }

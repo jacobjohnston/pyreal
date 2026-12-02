@@ -33,6 +33,10 @@
 //!                            #   (its uses, a salvage bag's units) likewise
 //! vendor = { buys = "misc" } # optional: a vendor, used it shows the objects in it, sells them
 //!                            #   at their value and buys what its item types cover
+//! [[spell]]                  # a scripted world's other spells, besides the scripted spell table's
+//! id = 4930                  #   (`crate::plugins::SCRIPTED_SPELLS`): id, name, school (1 when
+//! name = "Flame Bolt I"      #   absent), and whether the character knows it (not when absent)
+//! known = true
 //! [[wall]]                   # a scripted world's walls: each stops the character, blocks a line
 //! from = [42.2, 33.8]        #   of sight across it, and walking routes go round it; on the ground
 //! to = [42.21, 33.8]         #   from one place to the other, each [ns, ew]
@@ -161,6 +165,15 @@ pub enum Action {
     Spawn(Vec<ScriptedObject>),
     /// An object leaves the scripted world.
     Remove(u32),
+    /// The world offers its recipe answers, as a server that knows them does after login.
+    OfferRecipes,
+    /// The world answers the latest recipe query: how, and the recipes it names.
+    AnswerRecipes(
+        pyreal_protocol::admin::RecipeAnswerStatus,
+        Vec<pyreal_protocol::admin::RecipeMatch>,
+    ),
+    /// The server asks the character to confirm a craft: its question's number and text.
+    AskCraft(u32, String),
 }
 
 /// One timed step.
@@ -362,6 +375,49 @@ pub fn read_case(dir: &Path) -> Case {
                 Action::Spawn(list.iter().map(|o| scripted_object(o, &path)).collect())
             } else if let Some(id) = s.get("remove").as_i64() {
                 Action::Remove(u32::try_from(id).unwrap_or(0))
+            } else if s.get("offer_recipes").as_bool() == Some(true) {
+                Action::OfferRecipes
+            } else if let Some(status) = s.get("answer_recipes").get("status").as_str() {
+                use pyreal_protocol::admin::{RecipeAnswerStatus as A, RecipeMatch};
+                let a = s.get("answer_recipes");
+                let n = |v: &Value| v.as_i64().and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
+                let matches = a
+                    .get("matches")
+                    .as_list()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|m| RecipeMatch {
+                        source: n(m.get("item")),
+                        target: n(m.get("target")),
+                        recipe: n(m.get("recipe")),
+                        skill: n(m.get("skill")),
+                        difficulty: n(m.get("difficulty")),
+                        #[allow(clippy::cast_possible_truncation)]
+                        chance: m.get("chance").as_f64().unwrap_or(1.0) as f32,
+                        makes_wcid: n(m.get("wcid")),
+                        makes_name: m.get("makes").as_str().unwrap_or_default().to_owned(),
+                        makes_count: n(m.get("count")),
+                        fails: if m.get("fails").as_bool() == Some(true) {
+                            RecipeMatch::FAIL_SOURCE | RecipeMatch::FAIL_TARGET
+                        } else {
+                            0
+                        },
+                    })
+                    .collect();
+                let status = match status {
+                    "too_soon" => A::TooSoon,
+                    "not_held" => A::NotHeld,
+                    _ => A::Answered,
+                };
+                Action::AnswerRecipes(status, matches)
+            } else if let Some(text) = s.get("ask_craft").get("text").as_str() {
+                let q = s
+                    .get("ask_craft")
+                    .get("question")
+                    .as_i64()
+                    .and_then(|i| u32::try_from(i).ok())
+                    .unwrap_or(1);
+                Action::AskCraft(q, text.to_owned())
             } else if let Some(id) = s.get("move_object").get("id").as_i64() {
                 let m = s.get("move_object");
                 Action::MoveObject(
@@ -557,6 +613,7 @@ fn scripted_object(o: &Value, path: &Path) -> ScriptedObject {
             Some(_) => Some(crate::plugins::ScriptedDoor { locked: false }),
             None => None,
         },
+        opens: None,
         place: o
             .get("place")
             .get("ns")
@@ -567,6 +624,10 @@ fn scripted_object(o: &Value, path: &Path) -> ScriptedObject {
         #[allow(clippy::cast_possible_truncation)]
         workmanship: o.get("workmanship").as_f64().map(|w| w as f32),
         structure: int("structure").and_then(|v| u16::try_from(v).ok()),
+        class: int("class")
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0),
+        burden: int("burden").and_then(|v| u16::try_from(v).ok()),
         spell_id: int("spell_id").and_then(|v| u16::try_from(v).ok()),
         useability: int("useability").and_then(|v| u32::try_from(v).ok()),
         target_type: match o.get("target_type") {
@@ -644,6 +705,38 @@ fn case_flag(case: &Case, key: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// A case's scripted world's other spells (`[[spell]]`): id, name, school and whether the
+/// character knows it.
+fn case_spells(case: &Case) -> Vec<(u32, String, u32, bool)> {
+    let path = case.dir.join("expect.toml");
+    let table = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Table>(&t).ok());
+    let Some(list) = table.as_ref().and_then(|t| t.get("spell")?.as_array()) else {
+        return Vec::new();
+    };
+    let whole = |v: &toml::Value, key: &str| {
+        v.get(key)
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    list.iter()
+        .map(|v| {
+            (
+                whole(v, "id").unwrap_or_else(|| panic!("{}: a spell's id", path.display())),
+                v.get("name")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_else(|| panic!("{}: a spell's name", path.display()))
+                    .to_owned(),
+                whole(v, "school").unwrap_or(1),
+                v.get("known")
+                    .and_then(toml::Value::as_bool)
+                    .unwrap_or(false),
+            )
+        })
+        .collect()
+}
+
 /// The codes a case's scripted server refuses its first attacks with
 /// (`[scenario] attack_refusals`).
 fn case_attack_refusals(case: &Case) -> Vec<u32> {
@@ -697,6 +790,9 @@ pub fn run(case: &Case) -> Outcome {
         run = run.with_player_killer();
     }
     run = run.with_attack_refusals(case_attack_refusals(case));
+    for (id, name, school, known) in case_spells(case) {
+        run = run.with_spells(&[(id, name.as_str(), school)], known);
+    }
     if case_flag(case, "repeat_attacks") {
         run = run.with_repeating_attacks();
     }
@@ -796,6 +892,12 @@ pub fn run(case: &Case) -> Outcome {
                 run.remove(*object);
                 run.frame();
             }
+            Action::OfferRecipes => run.offer_recipes(),
+            Action::AnswerRecipes(status, matches) => {
+                let request = run.recipe_queries().last().map_or(0, |q| q.0);
+                run.answer_recipes(request, *status, matches.clone());
+            }
+            Action::AskCraft(question, text) => run.ask_craft(*question, text),
         }
     }
     let wait = total - run.since_entry();

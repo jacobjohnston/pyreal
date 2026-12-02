@@ -125,7 +125,8 @@ action, what it sends, what ends it and its timeout.
 
 | namespace | actions |
 |---|---|
-| `act` | `select(id)`, `use(id)`, `use_on(item, target [, { purpose = "heal" }])`, `appraise(id)` |
+| `act` | `select(id)`, `use(id)`, `use_on(item, target [, { purpose = "heal" }])`, `appraise(id)`, `confirm(question, yes)` |
+| `craft` | `recipes(items)`: what the character's items make used on one another, where the world answers (`craft.recipes`) |
 | `items` | `move(id [, container [, slot]])`, `split(id, count [, container])`, `merge(id, target [, count])`, `drop(id)`, `give(id, target [, count])`, `wield(id)`, `unwield(id)`, `inscribe(id, text)`, `salvage(ids [, tool])` |
 | `vendor` | `buy{ {id =, count =}, … }`, `sell(ids)`, `close()`, `fill_components([max_price])` |
 | `trade` | `open(player)`, `add(id)`, `accept()`, `decline()`, `reset()`, `close()` |
@@ -141,9 +142,18 @@ Mana, a Healer's Heart's heal) is cast; `purpose = "heal"` counts a wielded item
 as healing (`auto.heal`), as `magic.cast`'s does. Who may act, and when, is in
 [permissions.md](permissions.md#gestures-and-automation).
 
+**Crafting.** A world whose server answers it (Empyrean does) tells the client what the
+character's items make used on one another: `craft.recipes(ids)` settles with each recipe among
+them, its product, the character's chance now and what a failure destroys, so a plugin can
+choose a combine before it makes it. Any other world gives no such answer, and the call fails as
+`no_recipes`. When the character's craft dialog option is on, the server asks before a combine
+with a chance of failing; for a combine a plugin sent, the question comes to that plugin as
+`craft.confirm`, with the chance, and `act.confirm(question, yes)` answers it. Nothing is shown to
+the player for it, and a question left 10 seconds is answered No.
+
 Combat (`combat.set_mode`, `combat.attack`, `combat.stop`), metas, VTank meta files, expressions,
 and the heal and debuff helpers are in [automation.md](automation.md).
-Movements of the character (`nav.move_to`, `nav.follow`, `nav.face`, `nav.autorun`, `nav.stop`)
+Movements of the character (`nav.move_to`, `nav.move_along`, `nav.follow`, `nav.face`, `nav.autorun`, `nav.stop`)
 are in [nav.md](nav.md); pre-game operations (`session.select_character`, `session.logout`,
 `session.quit`) in [pregame.md](pregame.md); `net.fetch` in [peers.md](peers.md). Each answers a
 promise the same way.
@@ -189,7 +199,9 @@ than 16 MiB together (a pattern repeated is counted once); see the limits refere
 
 ## Reading the game
 
-Reads are synchronous and show the game as of this frame.
+Reads are synchronous and show the game as of this frame. The game holds still while a handler
+runs, so a read made again in the same run (a field of `game.player` or of an object, or
+`game.inventory.items()`'s list) is answered from the first without asking the host again.
 
 **`game.player`** (fields are nil before login):
 
@@ -240,13 +252,14 @@ Reads are synchronous and show the game as of this frame.
 | `vendor.info()` | the open vendor, `{ id, stock, buy_list, sell_list }` (rows `{ id, name, price, amount }`), or nil |
 | `trade.info()` | the open trade, `{ partner, partner_name, mine, theirs, accepted, partner_accepted }`, or nil |
 | `magic.spell(id)` | `{ id, name, icon, known, school, level, category, description, difficulty, mana, duration }` (`icon`: the spell's icon in the game's data) (`difficulty`: the skill the spell is pitched at; `mana`: its base mana cost; `duration`: how long it lasts, in seconds, nil for a spell that does not run out) (`category`: the spell table's category of the spell, which its levels and its higher namesakes share, and kindred spells too; nil where there is none) (school 1 War, 2 Life, 3 Item, 4 Creature, 5 Void), or nil where the host has no spell table |
+| `magic.find(name)` | every spell of the spell table with this name, case aside, each as `magic.spell` gives it: the ones the character knows first, then the rest, each in id order; an empty list when no spell has the name. One name can be several spells (a spell and the versions items and creatures cast often share it), and their icons can differ: `magic.find("Heal Self I")[1].icon` is a spell's icon by name. An item's icon by name is a known object's: `game.world:find{ name = "Pyreal", limit = 1 }[1].icon` |
 | `magic.known([from, count])` | the character's spell book: `{ id, name, school, level, category, difficulty, mana }` for each spell it knows that the spell table has, in id order; with `from` and `count`, only `count` of them from the `from`th (counting from 1). A character can know thousands of spells: read the book a page at a time, a page a frame, to stay within the time budget |
 | `regex.match(pattern, text [, ignore_case])` | the first match of a regular expression, `{ text, groups, named }`, or nil (the dialect: [automation.md](automation.md#patterns)) |
 
 ### Objects
 
-An **object** reads through to the game each time, so a handle to an object that has gone reads
-nil: `obj.id`, `obj.name`, `obj.icon`, `obj.type`, `obj.wcid`, `obj.container`, `obj.wielder`,
+An **object** reads through to the game as of the frame, so a handle to an object that has gone
+reads nil: `obj.id`, `obj.name`, `obj.icon`, `obj.type`, `obj.wcid`, `obj.container`, `obj.wielder`,
 `obj.stack`, `obj.value`, `obj.burden`, `obj.selected`, and `obj.class`: `Player`, `Monster`,
 `Npc`, `Vendor`, `Corpse`, `Door`, `Portal`, `Lifestone`, `MeleeWeapon`, `MissileWeapon`,
 `WandStaffOrb`, `Armor`, `Clothing`, `Jewelry`, `Food`, `Money`, `Container`, `Gem`,

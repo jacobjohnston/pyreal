@@ -10,6 +10,7 @@ id = "example.xpmeter"            # lowercase reverse-DNS; unique
 name = "XP Meter"                 # shown to the player
 version = "1.2.0"                 # SemVer 2
 api = "0.1"                       # the lowest API version it needs
+game = "dereth"                   # optional: the game it is for; dereth when absent
 entry = "main.lua"                # optional; main.lua when absent
 description = "..."               # optional
 authors = ["..."]                 # optional
@@ -36,8 +37,9 @@ domains = ["example.org"]         # the hosts its HTTPS requests may reach, and 
 
 ## Rules
 
-- **Unknown keys are refused**, in the top level and in every table. A misspelt permission or
-  capability must not be silently dropped. A repeated key is an error of the TOML itself.
+- **Unknown keys are refused**, in the top level and in every table, and so are unknown
+  permissions. A misspelt one must not be silently dropped. A repeated key is an error of the TOML
+  itself.
 - `id`: labels of lowercase letters, digits and `-`, each starting with a letter, separated by
   single dots, at least two labels, at most 128 bytes. An id whose first label is `dereth` is
   kept for the client itself (its plugin panel, its stores and its import folder are kept under
@@ -52,7 +54,12 @@ domains = ["example.org"]         # the hosts its HTTPS requests may reach, and 
   with that reason.
 - Every permission must be one of [permissions.md](permissions.md), and its value is the reason
   the player is shown when asked.
-- Every capability must be one of the host capabilities in the [README](README.md).
+- Every capability is a name of lowercase words joined by dots. One that is not one of the host
+  capabilities in the [README](README.md) still reads, so a plugin written for a newer host is
+  listed: under `optional` it is simply not offered (`host.has` answers false), and under
+  `required` the host refuses the plugin, naming it.
+- `game`: `dereth` or `auberean`. This client's hosts run only `dereth` plugins and refuse the
+  others, saying so.
 - `contexts`: a non-empty list of `world` (a character is in the world), `pregame` (the login
   and character screens, entering the world, after a disconnection) and `chargen` (the
   character creation screens); `["world"]` when absent. A plugin is active only while the

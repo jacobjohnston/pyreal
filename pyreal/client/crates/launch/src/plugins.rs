@@ -293,6 +293,16 @@ pub enum PluginError {
         name: String,
         api: String,
     },
+    /// The release needs plugin features (capabilities) this client does not know.
+    NeedsFeatures {
+        name: String,
+        features: Vec<String>,
+    },
+    /// The release is written for another game.
+    OtherGame {
+        name: String,
+        game: String,
+    },
     /// An id under `network.dereth.` from another source than Dereth's.
     FirstPartyOnly(String),
     /// Installed from another source.
@@ -334,6 +344,14 @@ impl std::fmt::Display for PluginError {
             Self::NotListed { source, id } => write!(f, "{source} does not list {id}"),
             Self::NeedsNewerPyreal { name, api } => {
                 write!(f, "{name} needs a newer Dereth (plugin API {api})")
+            }
+            Self::NeedsFeatures { name, features } => write!(
+                f,
+                "{name} needs {}, which this Pyreal does not have yet",
+                features.join(", ")
+            ),
+            Self::OtherGame { name, game } => {
+                write!(f, "{name} is written for another game ({game})")
             }
             Self::FirstPartyOnly(id) => {
                 write!(
@@ -1314,6 +1332,9 @@ fn checked_release(entry: &Entry, zip: &[u8]) -> Result<Release, PluginError> {
         name: entry.name.clone(),
         why,
     })?;
+    if let Some(why) = cannot_run(&m) {
+        return Err(why);
+    }
     Ok(Release {
         name: m.name.clone(),
         version: m.version.to_string(),
@@ -1327,6 +1348,21 @@ fn checked_release(entry: &Entry, zip: &[u8]) -> Result<Release, PluginError> {
         released: entry.released.clone(),
         notes: entry.notes.clone(),
         size: u64::try_from(zip.len()).ok(),
+    })
+}
+
+/// Why a plugin of manifest `m` cannot run in this client although its API version is one it
+/// runs: it is written for another game, or needs capabilities this client does not know.
+fn cannot_run(m: &Manifest) -> Option<PluginError> {
+    if m.game != pyreal_plugin_api::manifest::GAME {
+        return Some(PluginError::OtherGame {
+            name: m.name.clone(),
+            game: m.game.clone(),
+        });
+    }
+    (!m.required_unknown.is_empty()).then(|| PluginError::NeedsFeatures {
+        name: m.name.clone(),
+        features: m.required_unknown.clone(),
     })
 }
 
@@ -1672,6 +1708,16 @@ impl LocalView {
                 v.permissions = catalog::permission_names(m);
                 v.domains = catalog::domain_names(m);
                 v.needs_newer_pyreal = !host.runs(m.api);
+                v.problem = match cannot_run(m) {
+                    Some(PluginError::NeedsFeatures { features, .. }) => Some(format!(
+                        "It needs {}, which this Pyreal does not have yet.",
+                        features.join(", ")
+                    )),
+                    Some(PluginError::OtherGame { .. }) => {
+                        Some("It is written for another game.".to_owned())
+                    }
+                    _ => None,
+                };
                 v.in_place_of_installed = l.loaded && installed;
                 v.id_taken = !l.loaded;
             }

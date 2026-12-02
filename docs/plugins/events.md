@@ -28,17 +28,21 @@ order:
    items added, moved and removed, each in id order; then `items.appraised`, in id order.
 6. **Commerce**: `commerce.vendor_closed` then `commerce.vendor_opened`; then the trade's
    `commerce.trade_opened`, `commerce.trade_changed` or `commerce.trade_closed`.
-7. **Actions**: a journey's `nav.journey_planned`, `nav.journey_leg` and `nav.journey_learned`,
+7. **Combat**: the fights' events (`combat.attack`, `combat.damage`, `combat.evaded`,
+   `combat.resisted`, `combat.landed`, `combat.health`, `combat.kill`) in the order of the
+   messages behind them ([below](#combat-events)).
+8. **Actions**: each move along's `nav.point_reached`, a journey's `nav.journey_planned`, `nav.journey_leg` and `nav.journey_learned`,
    in the order they happened, to the plugin whose journey it is; then `action.completed` and
    `action.failed`, each to the plugin whose action it was, after the state changes that settled
    it.
-8. **Chat**: each `chat.line` in the order the lines arrived.
-9. **Commands** the player typed, each to the plugin that claimed it.
-10. **Policy**: `session.world_policy`, when the policy in force changed.
-11. **Peers**: each `peers.message`, in the order it arrived, to the plugin of the id that sent it.
-12. **Window input**: the `ui.*` events and the `map.clicked` events since the last frame, in the
+9. **Chat**: each `chat.line` in the order the lines arrived.
+10. **Commands** the player typed, each to the plugin that claimed it.
+11. **Policy**: `session.world_policy`, when the policy in force changed.
+12. **Peers**: each `automation.lease_lost`, to the plugin that held the activity; then each
+    `peers.message`, in the order it arrived, to the plugin of the id that sent it.
+13. **Window input**: the `ui.*` events and the `map.clicked` events since the last frame, in the
     order the player acted.
-13. **Timers** that came due, earliest first.
+14. **Timers** that came due, earliest first.
 
 Within one event, handlers run in the order they were registered, and plugins in the order they
 were loaded. The first frame after login sets the baseline: the values a character logs in with
@@ -68,6 +72,13 @@ are not changes.
 | `character.death` | `deaths`: the character died (its count of deaths rose) |
 | `character.enchantment_added` | `spell`, `name`, `remaining` (seconds; nil when it does not run out) |
 | `character.enchantment_removed` | `spell`, `name` |
+| `combat.attack` | `target`, `kind` (`melee`, `missile` or `magic`), `height` (`high`, `medium` or `low`; a swing or a shot), `power` (0 to 1; a swing's power or a shot's accuracy), `spell` (a cast's): the character attacked a monster or cast at it |
+| `combat.damage` | `side` (`dealt`: the character's blow; `taken`: a blow at the character), `id` (the monster's object id; nil when no monster of that name is in sight), `name`, `amount`, `type` (`slash`, `pierce`, `bludgeon`, `cold`, `fire`, `acid`, `lightning`, `nether`, `drain` or `other`), `critical`, `share` (of the target's health, 0 to 1, where the server says), `location` (the body part, for a blow taken), `spell` (for a blow by magic) |
+| `combat.evaded` | `side` (`dealt`: the monster evaded the character's blow; `taken`: the character evaded its), `id`, `name` |
+| `combat.resisted` | `side` (`dealt`: the monster resisted the character's spell; `taken`: the character resisted its), `id`, `name` |
+| `combat.landed` | `id`, `name`, `spell`: the character's spell (a debuff) landed on a monster |
+| `combat.health` | `id`, `fraction` (0 to 1): a creature's health as the server answered |
+| `combat.kill` | `id`, `name`, `own` (true when it was the character's kill): a creature died |
 | `character.fellowship` | `change`: `joined`, `left`, or `changed` (a fellow came or went, or the leader or the name changed); `name`, `members` (their ids). A fellow's vitals are `world.object_changed` with `health`, and `game.player.fellowship` |
 | `inventory.container_opened` | `id`: the corpse, chest or other container whose contents have arrived |
 | `inventory.container_closed` | `id` |
@@ -75,6 +86,7 @@ are not changes.
 | `inventory.item_removed` | `id` |
 | `inventory.item_moved` | `id`, `container`, `previous` |
 | `items.appraised` | `id`: an appraisal arrived, whoever asked for it |
+| `craft.confirm` | `question`, `item`, `target`, `chance`, `text`: the server asks whether to go on with a combine this plugin sent (`act.use_on`), as it does when the character's craft dialog option is on; `chance` is the one the server gives, 0 to 1 (nil when its text gives none). Only the plugin whose combine it is hears it, and answers it with `act.confirm`; one left unanswered for 10 seconds is answered No. A question about the player's own combine is the player's, and no plugin hears it |
 | `commerce.vendor_opened` | `id` (the vendor) |
 | `commerce.vendor_closed` | `id` |
 | `commerce.trade_opened` | `partner` |
@@ -90,10 +102,12 @@ are not changes.
 | `map.clicked` | `position` (`{ ns, ew }`: the place under the pointer, to a thousandth), `button` (`left`, `right` or `middle`), `modifiers` (`{ ctrl, shift, alt }`, each true while held): the player pressed the game's world map ([below](#clicks-on-the-map)) |
 | `action.completed` | `id`, `action` (its name, `items.move`), `value` (an appraisal's table; nil for most) |
 | `service.call` | `id`, `from` (the calling plugin), `service`, `args`, `gesture`: a call to a service this plugin offers ([services.md](services.md)); the Lua interface answers it with the offered function |
-| `action.failed` | `id`, `action`, `reason` (see [actions](actions.md#how-an-action-ends)) |
+| `action.failed` | `id`, `action`, `reason` (see [actions](actions.md#how-an-action-ends)), and for a move along a shut door stopped `door` (`object`, `name`, `why`, `resist`: see [moving along a path](nav.md#moving-along-a-path)) |
+| `nav.point_reached` | `id` (the move along's promise), `index` (of the point reached, from 1): a move along of this plugin's reached one of its points ([nav](nav.md#moving-along-a-path)) |
 | `nav.journey_planned` | `id` (the journey's promise), `legs`, `seconds`, `reason` (why it was planned again, or nil): a journey of this plugin's was planned ([nav](nav.md#journeys)) |
 | `nav.journey_leg` | `id`, `index` (from 1), `kind` (`walk`, `door`, `portal`, `recall` or `hand_back`), `to`, and by kind `path`, `object`, `name`, `class`, `from`, `source`, `recall`, `item`, `token`: a leg of the journey began |
 | `nav.journey_learned` | `id`, `kind` (`portal`, `refusal` or `recall`), `name`, `to`, `reason`, `recall`: what a use on the journey taught |
+| `automation.lease_lost` | `activity` (the feature's key), `reason`: an activity this plugin held through the [control lease](automation.md#the-control-lease-automation) ended without it letting go: the world's rules refused it, the player stopped everything or took the feature over |
 | `peers.message` | `from` (the sending client's character), `channel`, `data`: a message from this plugin in another client on the machine |
 | `plugin.loaded` | none: the plugin's entry file has run |
 | `context.begin` | `context` (`world`, `pregame` or `chargen`), `previous` (the context before; nil for a plugin just loaded): the plugin is now active |
@@ -109,6 +123,27 @@ subscribing late does not report what happened before.
 order), or the line's type number when it has none of these names. Lines of kind `tell` and
 `tell_sent` reach every plugin
 listening, as any other line does.
+
+## Combat events
+
+The host reads the fights from the server's own combat messages: the character's attacks and
+casts as they are sent, the hit, evade and damage notices, the killer's notice, a creature's death
+motion, the answer to a health query, and the spell lines the server sends as Magic text. The
+server names a monster only by its name, so the host tells which monster it meant by its object
+id:
+
+- A blow the character dealt goes to the monster attacked when it bears that name, else to the
+  nearest monster of that name not yet named in the same swing, so a cleave or a splash that hits
+  several monsters of one name names each once.
+- A blow at the character goes to the nearest monster of that name.
+- A kill is the killer's notice matched to a death motion by the name in the notice, a monster the
+  character struck first. Each death is one `combat.kill`, so several monsters dying to one swing
+  are several kills, each with its own `id`. A death no notice claims within 3 seconds is
+  another's kill (`own` false).
+
+`id` is nil when no monster of the name is in sight. The events need no permission. A host
+reads the messages only while a plugin listens for a `combat.*` event (or its own automation
+needs them), so a plugin that subscribes late does not hear the fights before.
 
 ## Clicks on the map
 

@@ -818,6 +818,12 @@ op! {
         DDD_BULK_OFFER = 0xF7ED;
         /// `0xF7EE` DDD_BulkDeclineMessage: not a retail message ([`crate::admin::DddBulkDecline`]).
         DDD_BULK_DECLINE = 0xF7EE;
+        /// `0xF7EF` ExtensionOffer: not a retail message ([`crate::admin::ExtensionOffer`]).
+        EXTENSION_OFFER = 0xF7EF;
+        /// `0xF7F0` RecipeQuery: not a retail message ([`crate::admin::RecipeQuery`]).
+        RECIPE_QUERY = 0xF7F0;
+        /// `0xF7F1` RecipeAnswer: not a retail message ([`crate::admin::RecipeAnswer`]).
+        RECIPE_ANSWER = 0xF7F1;
         /// `0xF7F8` Dereth_Extensions: not a retail message; the extensions each side knows
         /// ([`crate::extensions::DerethExtensions`]), in both directions.
         DERETH_EXTENSIONS = 0xF7F8;
@@ -829,6 +835,9 @@ op! {
         DERETH_JOURNAL_ENTRY = 0xF7FB;
         /// `0xF7FC` Dereth_QuestTimers: not a retail message ([`crate::extensions::QuestTimers`]).
         DERETH_QUEST_TIMERS = 0xF7FC;
+        /// `0xF7FD` Dereth_AutomationStatus: not a retail message
+        /// ([`crate::extensions::AutomationStatus`]).
+        DERETH_AUTOMATION_STATUS = 0xF7FD;
     }
 }
 

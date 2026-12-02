@@ -115,6 +115,9 @@ interface host {
     /// A spell of the spell table, or null.
     magic-spell: func(spell: s64) -> result<value, string>;
 
+    /// Every spell of the spell table with this name, case aside, as `magic.spell` gives each: the ones the character knows first, then the rest, each in id order. One name can be several spells.
+    magic-find: func(name: string) -> result<value, string>;
+
     /// The character's spell book, in id order: every spell it knows that the spell table has, or `count` of them from the `from`th (from 1).
     magic-known: func(%from: option<s64>, count: option<s64>) -> result<value, string>;
 
@@ -124,7 +127,7 @@ interface host {
     /// Every file of the plugin's own package, by path.
     files-package-list: func() -> result<value, string>;
 
-    /// Ask for an action (`act.use`, `combat.attack`, `nav.move_to`, `net.fetch`, ...); answers its id, and its end arrives as `action.completed` or `action.failed`.
+    /// Ask for an action (`act.use`, `combat.attack`, `nav.move_to`, `nav.move_along`, `net.fetch`, ...); answers its id, and its end arrives as `action.completed` or `action.failed`.
     act-request: func(action: string, args: value) -> result<option<s64>, string>;
 
     /// The plugin moving the character, or none.
@@ -145,7 +148,7 @@ interface host {
     /// Whether a straight line from the character (or `from`) to an object or a place is clear of the world's walls, ground and the objects that stop a body, a metre above each end; null where the host cannot tell.
     nav-sight: func(target: value, %from: option<value>) -> result<option<bool>, string>;
 
-    /// A VTank meta file's text, read.
+    /// A meta's text, read: a VTank `.met` or Metaf text (`.af`), into the same form.
     meta-parse: func(text: string) -> result<value, string>;
 
     /// A text file of the plugin's data folder (the player's files for it), or null.
@@ -168,6 +171,27 @@ interface host {
 
     /// The session: its phase, the character list, portal space.
     session-info: func() -> result<value, string>;
+
+    /// The native automation features as the Automation window shows them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them.
+    automation-state: func(activity: option<string>) -> result<value, string>;
+
+    /// Take an activity to run it yourself: `{ ok = true }`, or `{ ok = false, why }` when the world refuses it, its native feature is on, or another plugin holds it. Needs the `auto.` permission of each domain it acts in.
+    automation-take: func(activity: string) -> result<value, string>;
+
+    /// Let go of an activity this plugin holds: one it ran ends, a native feature it turned on goes off. False when it held none.
+    automation-release: func(activity: string) -> result<bool, string>;
+
+    /// Turn a native feature on or off, through the world's policy: `{ ok = true }` or `{ ok = false, why }`. A feature this plugin turns on goes off when it unloads. Needs the `auto.` permission of each domain it acts in.
+    automation-set: func(activity: string, on: bool) -> result<value, string>;
+
+    /// `automation.set` by a VTank option's name (`EnableBuffing`, `EnableCombat`, `EnableLooting`, `EnableNav`), the value true, false or a number.
+    automation-set-option: func(name: string, value: value) -> result<value, string>;
+
+    /// Whether the native feature a VTank option names is on; null for a name that names none.
+    automation-option: func(name: string) -> result<option<bool>, string>;
+
+    /// What this plugin is doing with an activity it holds, for the Automation window: `{ ok = true }` or `{ ok = false, why }`.
+    automation-publish: func(activity: string, doing: option<string>) -> result<value, string>;
 
     /// Send a message to this plugin's copies in the player's other clients.
     peers-send: func(channel: string, data: value) -> result<value, string>;

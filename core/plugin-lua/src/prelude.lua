@@ -214,7 +214,34 @@ local function new_promise(id, action, transform)
 	return p
 end
 
+-- End promise `p`: completed with `value`, or failed with `value` as its reason; `call(f, arg)`
+-- runs each callback.
+local function settle(p, ok, value, call, door)
+	if ok then
+		p.state, p.value = "completed", value
+		if p.transform ~= nil then
+			p.value = p.transform(p.value)
+		end
+	else
+		p.state, p.reason, p.door = "failed", value, door
+	end
+	for _, cb in ipairs(p.callbacks) do
+		local f = cb[1]
+		local arg = p.value
+		if p.state == "failed" then
+			f, arg = cb[2], p.reason
+		end
+		if f ~= nil then
+			call(f, arg, p.door)
+		end
+	end
+	for _, co in ipairs(p.waiters) do
+		resume(co)
+	end
+end
+
 -- `p:next(on_done, on_failed)`: call one of them when the action ends (at once if it has).
+-- `on_failed` is called with the reason, and for a move along a door stopped, that door (`p.door`).
 function promise_methods:next(on_done, on_failed)
 	if self.state == "completed" then
 		if on_done then
@@ -222,7 +249,7 @@ function promise_methods:next(on_done, on_failed)
 		end
 	elseif self.state == "failed" then
 		if on_failed then
-			on_failed(self.reason)
+			on_failed(self.reason, self.door)
 		end
 	else
 		table.insert(self.callbacks, { on_done, on_failed })
@@ -283,6 +310,19 @@ api.act = {
 	end,
 	appraise = function(id)
 		return request("act.appraise", { id = id }, appraisal_value)
+	end,
+	-- `act.confirm(question, yes)`: the answer to a `craft.confirm` question about the plugin's own
+	-- combine.
+	confirm = function(question, yes)
+		return request("act.confirm", { question = question, yes = yes })
+	end,
+}
+
+api.craft = {
+	-- `craft.recipes(ids)`: what the character's items make used on one another, where the world
+	-- answers.
+	recipes = function(items)
+		return request("craft.recipes", { items = items })
 	end,
 }
 
@@ -410,6 +450,9 @@ api.magic = {
 	spell = function(id)
 		return hostcall("magic.spell", id)
 	end,
+	find = function(name)
+		return hostcall("magic.find", name)
+	end,
 	known = function(from, count)
 		return hostcall("magic.known", from, count)
 	end,
@@ -475,6 +518,26 @@ api.nav = {
 		args.range = range
 		return request("nav.move_to", args)
 	end,
+	-- `nav.move_along(points, { range, on_point })`: one movement through a list of places,
+	-- strictly: run with the forward key and steered between them, each come within `range` of
+	-- (2 m) in turn and no corner cut. `on_point(i, point)` hears each reached.
+	move_along = function(points, opts)
+		opts = opts or {}
+		local p = request("nav.move_along", { points = points, range = opts.range })
+		if opts.on_point then
+			local function heard(e)
+				if e.id == p.id then
+					opts.on_point(e.index, points[e.index])
+				end
+			end
+			api.on("nav.point_reached", heard)
+			local function done()
+				api.off("nav.point_reached", heard)
+			end
+			p:next(done, done)
+		end
+		return p
+	end,
 	follow = function(object, range)
 		return request("nav.follow", { object = id_or(object), range = range })
 	end,
@@ -505,8 +568,10 @@ api.nav = {
 	autorun = function(on)
 		return request("nav.autorun", { on = on and true or false })
 	end,
-	stop = function()
-		hostcall("act.request", "nav.stop", {})
+	-- `nav.stop()`: end the plugin's movement; given a movement's promise, only if it is that one.
+	stop = function(movement)
+		local only = type(movement) == "table" and movement.state ~= nil and movement.id or nil
+		hostcall("act.request", "nav.stop", { id = only })
 	end,
 	-- The id of the plugin moving the character, or nil.
 	owner = function()
@@ -595,6 +660,41 @@ api.session = {
 	end,
 	quit = function()
 		return request("session.quit")
+	end,
+}
+
+api.automation = {
+	state = function(activity)
+		return hostcall("automation.state", activity)
+	end,
+	take = function(activity)
+		return hostcall("automation.take", tostring(activity))
+	end,
+	release = function(activity)
+		return hostcall("automation.release", tostring(activity))
+	end,
+	set = function(activity, on)
+		return hostcall("automation.set", tostring(activity), on == true)
+	end,
+	set_option = function(name, value)
+		return hostcall("automation.set_option", tostring(name), value)
+	end,
+	publish = function(activity, doing)
+		return hostcall("automation.publish", tostring(activity), doing)
+	end,
+	-- A meta's engine (`meta.load_met(text, { engine = automation.engine() })`): its options by
+	-- VTank name switch the native features, and "get option" reads them.
+	engine = function()
+		return {
+			set_option = function(name, value)
+				local r = hostcall("automation.set_option", tostring(name), value)
+				return r ~= nil and r.ok == true, r and r.why
+			end,
+			option = function(name)
+				local r = hostcall("automation.option", tostring(name))
+				return r
+			end,
+		}
 	end,
 }
 
@@ -778,13 +878,40 @@ local object_methods = {
 	end,
 }
 
+-- What the game has answered in this entry: the game is the frame's for the whole entry, so a
+-- field read again is not asked of the host again. The host empties it as each entry begins.
+-- `game.player`'s fields, each object's fields by its id (those that are not tables: a table read
+-- again is a new one, as the plugin may change what it is given), and the handles of the player's
+-- items.
+local player_seen = {}
+local object_seen = {}
+local items_seen = nil
+local NOTHING = {}
+
 local object_meta = {}
 object_meta.__index = function(obj, key)
 	local m = object_methods[key]
 	if m ~= nil then
 		return m
 	end
-	return hostcall("object.get", rawget(obj, "id"), key)
+	local id = rawget(obj, "id")
+	local seen = object_seen[id]
+	local v = seen and seen[key]
+	if v == nil then
+		v = hostcall("object.get", id, key)
+		if type(v) ~= "table" then
+			if seen == nil then
+				seen = {}
+				object_seen[id] = seen
+			end
+			seen[key] = v == nil and NOTHING or v
+		end
+		return v
+	end
+	if v == NOTHING then
+		return nil
+	end
+	return v
 end
 object_meta.__newindex = function()
 	error("an object handle is read-only", 2)
@@ -800,15 +927,13 @@ local function object(id)
 	return setmetatable({ id = id }, object_meta)
 end
 
--- What `game.player` has answered in this entry: the game is the frame's for the whole entry, so
--- a field read again is not asked of the host again. The host empties it as each entry begins.
-local player_seen = {}
-local NOTHING = {}
 -- Entries into the VM so far: what a library reads of the game can be kept for one entry.
 local entries = 0
 local function new_entry()
 	entries = entries + 1
 	table.clear(player_seen)
+	table.clear(object_seen)
+	items_seen = nil
 end
 local function entry()
 	return entries
@@ -867,13 +992,16 @@ api.game = {
 		return hostcall("player.int", key)
 	end,
 	inventory = setmetatable({
-		-- Every item the player holds, as handles.
+		-- Every item the player holds, as handles: a new list each call, of handles made once an
+		-- entry from ids asked of the host once an entry.
 		items = function()
-			local found = {}
-			for _, id in ipairs(hostcall("inventory.items")) do
-				table.insert(found, object(id))
+			if items_seen == nil then
+				items_seen = {}
+				for _, id in ipairs(hostcall("inventory.items")) do
+					table.insert(items_seen, object(id))
+				end
 			end
-			return found
+			return table.clone(items_seen)
 		end,
 		-- The packs, the main pack first and then the side packs in the order it shows them:
 		-- `{ id, name, capacity, used }` each.
@@ -1131,18 +1259,151 @@ builtin["dereth.loot"] = function()
 	}
 end
 
--- `dereth.nav`: routes of waypoints, walked one `nav.move_to` at a time; VTank `.nav` files read.
+-- `dereth.nav`: routes of waypoints, each stretch of plain points run as one `nav.move_along`;
+-- VTank `.nav` files read.
 builtin["dereth.nav"] = function()
 	local route_methods = {}
 	local route_meta = { __index = route_methods }
 
-	-- Walk the route inside `task.spawn`: each point in turn, pauses slept, chat lines sent, jumps
-	-- jumped. A circular route starts over, a linear one turns back, a once route ends.
-	-- `opts.range` is how close counts as arrived (3 m); `opts.on_point(i, point)` hears each
-	-- point reached. Answers when a once route ends, or raises the movement's failure.
+	-- How far from its landblock's corner a place inside a dungeon lies at most, meters.
+	local DUNGEON_REACH = 1000
+
+	-- A waypoint's map coordinates, read inside the dungeon the character is in: the same
+	-- landblock's cell and offset, as a dungeon's waypoints are written in map coordinates. Any
+	-- other place, and any place outdoors, is answered as it is.
+	local function in_dungeon(where)
+		local me = api.game.player.position
+		if type(where) ~= "table" or where.ns == nil or where.ew == nil or me == nil or me.ns ~= nil
+			or me.cell == nil or me.cell % 0x10000 < 0x100 then
+			return where
+		end
+		local bx = math.floor(me.cell / 0x1000000)
+		local by = math.floor(me.cell / 0x10000) % 0x100
+		local x = (where.ew + 101.9) * 240 - bx * 192
+		local y = (where.ns + 101.9) * 240 - by * 192
+		if math.abs(x) > DUNGEON_REACH or math.abs(y) > DUNGEON_REACH then
+			return where
+		end
+		return { cell = me.cell, x = x, y = y, z = where.z or 0 }
+	end
+
+	-- The most points run as one movement: a longer stretch is run as several, one after another.
+	local STRETCH = 256
+
+	-- Whether a walk plans round what stands in a straight line's way.
+	local function plans(straight)
+		return not straight and api.host.has("nav.journey") and api.host.has("nav.path")
+	end
+
+	-- Whether something stands in the straight line to `where`.
+	local function out_of_sight(where)
+		return api.nav.sight(in_dungeon(where)) == false
+	end
+
+	-- Whether a walk goes to this point: a pause and a recall are made where the character is.
+	local function walked_to(p)
+		return p.kind ~= "pause" and p.kind ~= "recall" and p.position ~= nil
+	end
+
+	-- The index after `i` walking by `step`, and the step from there on; nil at a walk's end.
+	local function following(route, i, step)
+		local n = i + step
+		if n <= #route.points and n >= 1 then
+			return n, step
+		end
+		if route.kind == "circular" then
+			return 1, step
+		elseif route.kind == "linear" then
+			n = i - step
+			if n >= 1 and n <= #route.points then
+				return n, -step
+			end
+		end
+		return nil, step
+	end
+
+	-- The stretch from `i`: the plain points on from it as far as the first point to stop at,
+	-- the route's turn or its end.
+	local function stretch(route, i, step)
+		local indices, places = { i }, { route.points[i].position }
+		local j = i
+		while route.points[j].kind == "point" and #indices < STRETCH do
+			local n = j + step
+			local p = route.points[n]
+			if p == nil or not walked_to(p) then
+				break
+			end
+			table.insert(indices, n)
+			table.insert(places, p.position)
+			j = n
+		end
+		return indices, places
+	end
+
+	-- Run one stretch from `i`, telling `on_point` each point short of its last as it is passed.
+	-- It is broken off where the rest is to be walked otherwise: the next leg to be planned
+	-- round what stands in it, the point's `on_point` still at work (the character waits for
+	-- it), the route changed. Answers the index to walk on from and false, or the stretch's last
+	-- index and true once that is reached; raises the movement's failure.
+	local function run_stretch(route, i, step, range, on_point, planning)
+		local indices, places = stretch(route, i, step)
+		local passed, cut, busy, failed = 0, false, false, nil
+		local move
+		move = api.nav.move_along(places, {
+			range = range,
+			on_point = function(k)
+				if cut or k >= #places then
+					return
+				end
+				passed = k
+				route.at = indices[k]
+				if on_point then
+					busy = true
+					api.task.spawn(function()
+						local ok, err = pcall(on_point, indices[k], route.points[indices[k]])
+						if not ok then
+							failed = { err }
+						end
+						busy = false
+					end)
+				end
+				local ahead = route.points[indices[k + 1]]
+				if busy or failed or ahead == nil or ahead.position ~= places[k + 1]
+					or (planning and out_of_sight(places[k + 1])) then
+					cut = true
+					api.nav.stop(move)
+				else
+					route.at = indices[k + 1]
+				end
+			end,
+		})
+		local ok, why = api.pawait(move)
+		while busy do
+			api.task.sleep(0)
+		end
+		if failed then
+			error(failed[1], 0)
+		end
+		if ok then
+			return indices[#indices], true
+		elseif cut then
+			return indices[passed + 1], false
+		end
+		error("nav.move_along failed: " .. tostring(why), 0)
+	end
+
+	-- Walk the route inside `task.spawn`: each stretch of plain points run as one movement,
+	-- through each of them, stopping at pauses, chat lines, jumps, recalls and the other points
+	-- with something to do. A circular route starts over, a linear one turns back, a once route
+	-- ends. `opts.range` is how near each point is come (3 m); `opts.on_point(i, point)` hears
+	-- each point reached; `opts.straight` walks each leg straight at its point, as VTank does,
+	-- rather than round what stands in the way. Answers when a once route ends, or raises the
+	-- movement's failure.
 	function route_methods:walk(opts)
 		opts = opts or {}
 		local range = opts.range or 3
+		local planning = plans(opts.straight)
+		local along = api.host.has("nav.journey")
 		-- A follow route follows its player: by id while the client knows it, else the nearest
 		-- of its name, held within range; lost, it is looked for again a second later.
 		if self.kind == "follow" then
@@ -1157,47 +1418,74 @@ builtin["dereth.nav"] = function()
 				api.task.sleep(1000)
 			end
 		end
-		local points = self.points
 		local step = 1
 		local i = self.at or 1
+		-- Whether the walk last moved the character, which may be running still.
+		local moved = false
+		local function halt()
+			if moved then
+				moved = false
+				api.nav.stop()
+				-- A frame for the character to stand, before what is done standing.
+				api.task.sleep(0)
+			end
+		end
 		while true do
-			if #points == 0 then
+			if #self.points == 0 then
 				return
 			end
-			local p = points[i]
-			self.at = i
-			if p.kind == "pause" then
-				api.task.sleep(p.ms or 0)
-			elseif p.kind == "chat" then
-				api.await(api.nav.move_to(p.position, range))
-				api.chat.command(p.text)
-			elseif p.kind == "recall" then
-				api.await(api.magic.cast(p.spell))
-			elseif p.kind == "jump" then
-				api.await(api.nav.move_to(p.position, range))
-				api.await(api.nav.jump({ heading = p.heading, walk = p.shift, ms = p.ms }))
-			else
-				api.await(api.nav.move_to(p.position, range))
-			end
-			if opts.on_point then
-				opts.on_point(i, p)
-			end
-			local nexti = i + step
-			if nexti > #points or nexti < 1 then
-				if self.kind == "circular" then
-					nexti = 1
-				elseif self.kind == "linear" then
-					step = -step
-					nexti = i + step
-					if nexti < 1 or nexti > #points then
-						return
-					end
-				else
+			if self.points[i] == nil then
+				-- The route was shortened under the walk: round again from its first point.
+				if self.kind ~= "circular" and self.kind ~= "linear" then
 					self.at = nil
 					return
 				end
+				i, step = 1, 1
 			end
-			i = nexti
+			local p = self.points[i]
+			self.at = i
+			local reached = true
+			if p.kind ~= "pause" and p.kind ~= "recall" then
+				-- The client's walking route round what stands in the straight line to it; what
+				-- is left of the way when that ends short is walked straight.
+				if planning and out_of_sight(p.position) then
+					api.pawait(api.nav.path_to(in_dungeon(p.position), { portals = false, recalls = false, show = false }))
+				end
+				if along and walked_to(p) then
+					i, reached = run_stretch(self, i, step, range, opts.on_point, planning)
+					p = self.points[i] or p
+					self.at = i
+				else
+					api.await(api.nav.move_to(p.position, range))
+				end
+				moved = true
+			end
+			if reached then
+				if p.kind ~= "point" then
+					halt()
+				end
+				if p.kind == "pause" then
+					api.task.sleep(p.ms or 0)
+				elseif p.kind == "chat" then
+					api.chat.command(p.text)
+				elseif p.kind == "recall" then
+					api.await(api.magic.cast(p.spell))
+				elseif p.kind == "jump" then
+					api.await(api.nav.jump({ heading = p.heading, walk = p.shift, ms = p.ms }))
+				end
+				if opts.on_point then
+					opts.on_point(i, p)
+				end
+				local nexti
+				nexti, step = following(self, i, step)
+				if nexti == nil then
+					if self.kind ~= "linear" then
+						self.at = nil
+					end
+					return
+				end
+				i = nexti
+			end
 		end
 	end
 
@@ -1828,6 +2116,11 @@ builtin["dereth.meta"] = function()
 	end
 
 	function meta_methods:set_option(name, value)
+		-- Driving an engine that takes options, the engine is told too.
+		local e = self.engine
+		if e ~= nil and e.set_option ~= nil then
+			e.set_option(name, value)
+		end
 		name = string.lower(name)
 		self.options[name] = value
 		for _, fn in ipairs(self.option_listeners) do
@@ -4874,25 +5167,9 @@ local function dispatch(name, data)
 		if p ~= nil then
 			promises[data.id] = nil
 			if name == "action.completed" then
-				p.state, p.value = "completed", data.value
-				if p.transform ~= nil then
-					p.value = p.transform(p.value)
-				end
+				settle(p, true, data.value, call)
 			else
-				p.state, p.reason = "failed", data.reason
-			end
-			for _, cb in ipairs(p.callbacks) do
-				local f = cb[1]
-				local arg = p.value
-				if p.state == "failed" then
-					f, arg = cb[2], p.reason
-				end
-				if f ~= nil then
-					call(f, arg)
-				end
-			end
-			for _, co in ipairs(p.waiters) do
-				resume(co)
+				settle(p, false, data.reason, call, data.door)
 			end
 		end
 	end

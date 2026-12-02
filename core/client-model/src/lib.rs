@@ -39,6 +39,7 @@ pub mod chat_entry;
 /// up in the table of client-side handlers, and anything unrecognised is forwarded verbatim.
 pub mod cmd;
 pub mod combat;
+pub mod crafting;
 pub mod dereth_extensions;
 pub mod emotes;
 pub mod enchant;
@@ -731,6 +732,12 @@ pub enum Request {
     /// The body contains the type, context and acceptance in that order, each padded to
     /// four bytes. A refused send rolls back the action stamp.
     ConfirmationResponse(pyreal_protocol::comms::CharacterConfirmationResponse),
+    /// `0xF7F0` on queue 5, not a retail message: what the character's items make used on one
+    /// another, asked of a server that offered recipe answers ([`crate::crafting`]).
+    RecipeQuery(pyreal_protocol::admin::RecipeQuery),
+    /// `0xF7FD` on queue 5, not a retail message: the automation features running and whether
+    /// the player is at the keyboard, for a world that agreed to the automation status extension.
+    AutomationStatus(pyreal_protocol::extensions::AutomationStatus),
 
     // ---------------------------------------------------------------------------------------
     // The twenty requests whose only producer in the retail client is a

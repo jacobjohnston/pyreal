@@ -32,7 +32,7 @@ An operation that fails answers an error saying why (a wrong argument says which
 | `inventory` | `inventory.items`, `inventory.open_container`, `inventory.free_slots`, `inventory.packs` |
 | `vendor` | `vendor.info` |
 | `trade` | `trade.info` |
-| `magic` | `magic.spell`, `magic.known` |
+| `magic` | `magic.spell`, `magic.find`, `magic.known` |
 | `files` | `files.package`, `files.package_list`, `files.data`, `files.data_list`, `files.save_data` |
 | `act` | `act.request` |
 | `nav` | `nav.owner`, `nav.journey`, `nav.show_journey`, `nav.known_portals`, `nav.recalls`, `nav.sight`, `nav.parse` |
@@ -40,6 +40,7 @@ An operation that fails answers an error saying why (a wrong argument says which
 | `profile` | `profile.usd` |
 | `text` | `text.match` |
 | `session` | `session.info` |
+| `automation` | `automation.state`, `automation.take`, `automation.release`, `automation.set`, `automation.set_option`, `automation.option`, `automation.publish` |
 | `peers` | `peers.send` |
 | `overlay` | `overlay.add`, `overlay.remove`, `overlay.clear` |
 | `data` | `data.landblock`, `data.cell` |
@@ -53,7 +54,7 @@ An operation that fails answers an error saying why (a wrong argument says which
 | `host` | `host.info`, `host.has` |
 | `time` | `time.clock`, `time.unix` |
 
-87 operations in 31 namespaces.
+95 operations in 32 namespaces.
 
 ## `console`
 
@@ -324,6 +325,13 @@ A spell of the spell table, or null.
 - WIT: `magic-spell: func(spell: s64) -> result<value, string>`
 - Lua: `magic.spell(spell: number) -> any`
 
+### `magic.find`
+
+Every spell of the spell table with this name, case aside, as `magic.spell` gives each: the ones the character knows first, then the rest, each in id order. One name can be several spells.
+
+- WIT: `magic-find: func(name: string) -> result<value, string>`
+- Lua: `magic.find(name: string) -> any`
+
 ### `magic.known`
 
 The character's spell book, in id order: every spell it knows that the spell table has, or `count` of them from the `from`th (from 1).
@@ -372,7 +380,7 @@ Save a text file to the plugin's data folder (at most 4 MiB, 1000 files).
 
 ### `act.request`
 
-Ask for an action (`act.use`, `combat.attack`, `nav.move_to`, `net.fetch`, ...); answers its id, and its end arrives as `action.completed` or `action.failed`.
+Ask for an action (`act.use`, `combat.attack`, `nav.move_to`, `nav.move_along`, `net.fetch`, ...); answers its id, and its end arrives as `action.completed` or `action.failed`.
 
 - WIT: `act-request: func(action: string, args: value) -> result<option<s64>, string>`
 - Lua: through the Lua API ([api.md](../api.md))
@@ -432,7 +440,7 @@ A VTank route file's text, read.
 
 ### `meta.parse`
 
-A VTank meta file's text, read.
+A meta's text, read: a VTank `.met` or Metaf text (`.af`), into the same form.
 
 - WIT: `meta-parse: func(text: string) -> result<value, string>`
 - Lua: through the Lua API ([api.md](../api.md))
@@ -463,6 +471,57 @@ The session: its phase, the character list, portal space.
 
 - WIT: `session-info: func() -> result<value, string>`
 - Lua: `session.info() -> any`
+
+## `automation`
+
+### `automation.state`
+
+The native automation features as the Automation window shows them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them.
+
+- WIT: `automation-state: func(activity: option<string>) -> result<value, string>`
+- Lua: `automation.state(activity: string?) -> any`
+
+### `automation.take`
+
+Take an activity to run it yourself: `{ ok = true }`, or `{ ok = false, why }` when the world refuses it, its native feature is on, or another plugin holds it. Needs the `auto.` permission of each domain it acts in.
+
+- WIT: `automation-take: func(activity: string) -> result<value, string>`
+- Lua: `automation.take(activity: string) -> any`
+
+### `automation.release`
+
+Let go of an activity this plugin holds: one it ran ends, a native feature it turned on goes off. False when it held none.
+
+- WIT: `automation-release: func(activity: string) -> result<bool, string>`
+- Lua: `automation.release(activity: string) -> boolean`
+
+### `automation.set`
+
+Turn a native feature on or off, through the world's policy: `{ ok = true }` or `{ ok = false, why }`. A feature this plugin turns on goes off when it unloads. Needs the `auto.` permission of each domain it acts in.
+
+- WIT: `automation-set: func(activity: string, on: bool) -> result<value, string>`
+- Lua: `automation.set(activity: string, on: boolean) -> any`
+
+### `automation.set_option`
+
+`automation.set` by a VTank option's name (`EnableBuffing`, `EnableCombat`, `EnableLooting`, `EnableNav`), the value true, false or a number.
+
+- WIT: `automation-set-option: func(name: string, value: value) -> result<value, string>`
+- Lua: `automation.set_option(name: string, value: any) -> any`
+
+### `automation.option`
+
+Whether the native feature a VTank option names is on; null for a name that names none.
+
+- WIT: `automation-option: func(name: string) -> result<option<bool>, string>`
+- Lua: through the Lua API ([api.md](../api.md))
+
+### `automation.publish`
+
+What this plugin is doing with an activity it holds, for the Automation window: `{ ok = true }` or `{ ok = false, why }`.
+
+- WIT: `automation-publish: func(activity: string, doing: option<string>) -> result<value, string>`
+- Lua: `automation.publish(activity: string, doing: string?) -> any`
 
 ## `peers`
 

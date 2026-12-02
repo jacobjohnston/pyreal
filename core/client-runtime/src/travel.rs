@@ -107,6 +107,8 @@ pub enum TravelRequest {
     /// The walking route there, round what stands in the way and through doors, planned but not
     /// walked.
     Route { id: u64, target: TravelTarget },
+    /// The rooms of the dungeon the character stands in, a patrol starting where it stands.
+    Rooms { id: u64 },
     /// End journey `id` with `reason`.
     Cancel { id: u64, reason: String },
 }
@@ -293,6 +295,12 @@ pub enum TravelEvent {
         reason: String,
         stats: TripStats,
     },
+    /// The answer to [`TravelRequest::Rooms`]: the rooms, or why there are none (`no_position`,
+    /// `no_world`, `outdoors`, `no_place`).
+    Rooms {
+        id: u64,
+        rooms: Result<Arc<pyreal_navigation::RoomGraph>, String>,
+    },
 }
 
 /// The journey in progress, for display.
@@ -325,8 +333,8 @@ pub enum TravelCommand {
     Forward(bool),
     /// Hold the turn-left key (`Some(false)`), the turn-right key (`Some(true)`), or neither.
     Turn(Option<bool>),
-    /// Face this heading at once, degrees clockwise from north: the last of a turn, less than a
-    /// turn key held for one frame would turn.
+    /// Face this heading at once, degrees clockwise from north: this frame's part of a bend
+    /// steered through, or the last of a turn.
     Face(f32),
     /// Use this object: a door, a portal, a recall item.
     Use(ObjectId),
@@ -854,6 +862,8 @@ pub struct Travel {
     jobs: u64,
     /// Walking routes asked for (`TravelRequest::Route`): the job, and the request it answers.
     routes_asked: BTreeMap<u64, u64>,
+    /// Rooms asked for (`TravelRequest::Rooms`): the job, and the request it answers.
+    rooms_asked: BTreeMap<u64, u64>,
     /// Plans asked for (`TravelRequest::Plan`): the job, and the request it answers.
     plans_asked: BTreeMap<u64, u64>,
     /// The objects last handed to the planning: id, kind and where, to tell when they change.
@@ -917,6 +927,7 @@ impl Travel {
             planning: None,
             jobs: 0,
             routes_asked: BTreeMap::new(),
+            rooms_asked: BTreeMap::new(),
             plans_asked: BTreeMap::new(),
             obstacles_sent: Vec::new(),
             prepared: None,
@@ -2295,6 +2306,17 @@ impl Travel {
                         self.planned(p, to, journey, first.as_ref(), reason, out);
                     }
                 }
+                Answer::Rooms { id, rooms, ms } => {
+                    if let Some(request) = self.rooms_asked.remove(&id) {
+                        if let Ok(g) = &rooms {
+                            tracing::info!(target: "travel", "{} rooms in {ms:.0} ms", g.len());
+                        }
+                        self.events.push(TravelEvent::Rooms {
+                            id: request,
+                            rooms: rooms.map(Arc::new),
+                        });
+                    }
+                }
                 Answer::Unblocked(n) => {
                     if n > 0 {
                         tracing::info!(target: "travel", "put back {n} places taken out");
@@ -2368,6 +2390,27 @@ impl Travel {
                         Err(e) => self.events.push(TravelEvent::Route {
                             id,
                             route: Err(e.to_owned()),
+                        }),
+                    }
+                }
+                TravelRequest::Rooms { id } => {
+                    let asked = (|| {
+                        let at = input.at.ok_or("no_position")?;
+                        input.land.ok_or("no_world")?;
+                        let job = self.job();
+                        self.planning
+                            .as_mut()
+                            .ok_or("no_world")?
+                            .ask(Job::Rooms { id: job, at });
+                        Ok::<_, &str>(job)
+                    })();
+                    match asked {
+                        Ok(job) => {
+                            self.rooms_asked.insert(job, id);
+                        }
+                        Err(e) => self.events.push(TravelEvent::Rooms {
+                            id,
+                            rooms: Err(e.to_owned()),
                         }),
                     }
                 }

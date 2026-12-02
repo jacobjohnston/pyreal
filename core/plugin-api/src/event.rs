@@ -72,6 +72,20 @@ pub const EVENTS: &[(&str, &str)] = &[
     ),
     ("character.enchantment_removed", "spell, name"),
     (
+        "combat.attack",
+        "target, kind (melee, missile or magic), height, power, spell",
+    ),
+    (
+        "combat.damage",
+        "side (dealt or taken), id (the monster's, nil when it can't be told), name, amount, \
+         type, critical, share, location, spell",
+    ),
+    ("combat.evaded", "side, id, name"),
+    ("combat.resisted", "side, id, name"),
+    ("combat.landed", "id, name, spell"),
+    ("combat.health", "id, fraction"),
+    ("combat.kill", "id, name, own (the character's own kill)"),
+    (
         "character.fellowship",
         "change (joined, left, or changed: a fellow came or went, or the leader or name changed), \
          name, members (their ids)",
@@ -85,6 +99,11 @@ pub const EVENTS: &[(&str, &str)] = &[
     ("inventory.item_removed", "id"),
     ("inventory.item_moved", "id, container, previous"),
     ("items.appraised", "id"),
+    (
+        "craft.confirm",
+        "question (answered with act.confirm), item, target (the plugin's own combine), chance (0 \
+         to 1, as the server gives it; nil when it gives none), text",
+    ),
     ("commerce.vendor_opened", "id"),
     ("commerce.vendor_closed", "id"),
     ("commerce.trade_opened", "partner"),
@@ -110,6 +129,10 @@ pub const EVENTS: &[(&str, &str)] = &[
     ),
     ("action.failed", "id, action, reason"),
     (
+        "nav.point_reached",
+        "id (the move along's promise), index (of the point reached, from 1)",
+    ),
+    (
         "nav.journey_planned",
         "id (the journey's promise), legs, seconds, reason (why it was planned again, or nil)",
     ),
@@ -121,6 +144,10 @@ pub const EVENTS: &[(&str, &str)] = &[
     (
         "nav.journey_learned",
         "id, kind (portal, refusal or recall), name, to, reason, recall",
+    ),
+    (
+        "automation.lease_lost",
+        "activity (the feature's key), reason (why the plugin no longer holds it)",
     ),
     (
         "peers.message",

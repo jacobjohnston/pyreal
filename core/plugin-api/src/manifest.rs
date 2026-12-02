@@ -1,8 +1,10 @@
 //! `plugin.toml` as data, and the rules a manifest must meet.
 //!
 //! The host reads the TOML into a [`Value`] (a TOML document is a map) and [`Manifest::from_value`]
-//! applies the rules. Unknown keys are refused, so a misspelled permission or capability cannot be
-//! silently dropped; a repeated key is already an error of the TOML reader.
+//! applies the rules. Unknown keys and permissions are refused, so a misspelled one cannot be
+//! silently dropped; a repeated key is already an error of the TOML reader. A capability name this
+//! interface does not know is kept apart, so a plugin written for a newer host still reads: one it
+//! needs has the host refuse it, saying which, and one it checks for is simply not offered.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -234,6 +236,12 @@ pub struct Manifest {
     pub required: Vec<HostCapability>,
     /// Host capabilities the plugin checks for at run time.
     pub optional: Vec<HostCapability>,
+    /// Required capability names this interface does not know: a host refuses the plugin.
+    pub required_unknown: Vec<String>,
+    /// Optional capability names this interface does not know: never offered.
+    pub optional_unknown: Vec<String>,
+    /// The game it is written for (`game`); `dereth` when the manifest names none.
+    pub game: String,
     /// Hosts (by `host.name`) the plugin does not run in.
     pub exclude_hosts: Vec<String>,
     /// The domains its HTTPS requests may reach (`[net] domains`): each a host name, which also
@@ -278,6 +286,8 @@ pub enum ManifestError {
     BadApi(String),
     UnknownPermission(String),
     UnknownCapability(String),
+    /// A `game` that is not one of [`GAMES`].
+    UnknownGame(String),
     /// A context that is not `world`, `pregame` or `chargen`, or an empty list of them.
     BadContext(String),
     /// The entry file is not a relative path inside the package.
@@ -303,6 +313,7 @@ impl fmt::Display for ManifestError {
             Self::BadApi(s) => write!(f, "{s:?} is not an API version (MAJOR.MINOR)"),
             Self::UnknownPermission(s) => write!(f, "unknown permission {s:?}"),
             Self::UnknownCapability(s) => write!(f, "unknown host capability {s:?}"),
+            Self::UnknownGame(s) => write!(f, "unknown game {s:?} (one of {})", GAMES.join(", ")),
             Self::BadContext(s) => write!(
                 f,
                 "contexts: {s} (each one of \"world\", \"pregame\", \"chargen\"; at least one)"
@@ -331,7 +342,14 @@ const TOP_KEYS: &[&str] = &[
     "contexts",
     "replaces",
     "ubscript",
+    "game",
 ];
+
+/// The games a manifest's `game` may name.
+pub const GAMES: [&str; 2] = ["dereth", "auberean"];
+
+/// The game this interface's hosts run plugins for.
+pub const GAME: &str = "dereth";
 
 fn string(doc: &Value, key: &'static str, required: bool) -> Result<Option<String>, ManifestError> {
     match doc.get(key) {
@@ -343,6 +361,17 @@ fn string(doc: &Value, key: &'static str, required: bool) -> Result<Option<Strin
             expected: "a string",
         }),
     }
+}
+
+/// Whether `s` reads as a capability's name: lowercase words (letters, digits and `_`) joined by
+/// `.`, at most 64 characters.
+fn is_capability_name(s: &str) -> bool {
+    s.len() <= 64
+        && s.split('.').all(|w| {
+            w.starts_with(|c: char| c.is_ascii_lowercase())
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
 }
 
 fn strings(v: &Value, key: &str) -> Result<Vec<String>, ManifestError> {
@@ -490,14 +519,23 @@ impl Manifest {
         }
         let caps = doc.get("capabilities");
         only_keys(caps, "capabilities", &["required", "optional"])?;
-        let cap_list = |key: &str| -> Result<Vec<HostCapability>, ManifestError> {
-            strings(caps.get(key), &format!("capabilities.{key}"))?
-                .into_iter()
-                .map(|s| HostCapability::parse(&s).ok_or(ManifestError::UnknownCapability(s)))
-                .collect()
+        let cap_list = |key: &str| -> Result<(Vec<HostCapability>, Vec<String>), ManifestError> {
+            let (mut known, mut unknown) = (Vec::new(), Vec::new());
+            for s in strings(caps.get(key), &format!("capabilities.{key}"))? {
+                match HostCapability::parse(&s) {
+                    Some(c) => known.push(c),
+                    None if is_capability_name(&s) => unknown.push(s),
+                    None => return Err(ManifestError::UnknownCapability(s)),
+                }
+            }
+            Ok((known, unknown))
         };
-        let required = cap_list("required")?;
-        let optional = cap_list("optional")?;
+        let (required, required_unknown) = cap_list("required")?;
+        let (optional, optional_unknown) = cap_list("optional")?;
+        let game = string(doc, "game", false)?.unwrap_or_else(|| GAME.to_owned());
+        if !GAMES.contains(&game.as_str()) {
+            return Err(ManifestError::UnknownGame(game));
+        }
         let hosts = doc.get("hosts");
         only_keys(hosts, "hosts", &["exclude"])?;
         let net = doc.get("net");
@@ -555,6 +593,9 @@ impl Manifest {
             permissions,
             required,
             optional,
+            required_unknown,
+            optional_unknown,
+            game,
             exclude_hosts: strings(hosts.get("exclude"), "hosts.exclude")?,
             net_domains,
             ubscript,
@@ -608,6 +649,9 @@ impl Manifest {
             permissions: BTreeMap::new(),
             required: Vec::new(),
             optional: Vec::new(),
+            required_unknown: Vec::new(),
+            optional_unknown: Vec::new(),
+            game: GAME.to_owned(),
             exclude_hosts: Vec::new(),
             net_domains: Vec::new(),
             contexts: vec![Context::World],
@@ -631,7 +675,8 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_package_path, Manifest, ManifestError, PluginId, PluginVersion};
+    use super::{is_package_path, Manifest, ManifestError, PluginId, PluginVersion, GAME, GAMES};
+    use crate::capability::HostCapability;
     use crate::permission::Permission;
     use crate::value::Value;
 
@@ -761,11 +806,11 @@ mod tests {
         );
         let doc = minimal().with(
             "capabilities",
-            Value::map().with("required", vec![Value::from("ui.windw")]),
+            Value::map().with("required", vec![Value::from("ui window")]),
         );
         assert_eq!(
             Manifest::from_value(&doc),
-            Err(ManifestError::UnknownCapability("ui.windw".into()))
+            Err(ManifestError::UnknownCapability("ui window".into()))
         );
         let doc = minimal().with(
             "capabilities",
@@ -775,6 +820,41 @@ mod tests {
             Manifest::from_value(&doc),
             Err(ManifestError::UnknownKey("capabilities.needed".into()))
         );
+    }
+
+    #[test]
+    fn capability_names_this_interface_does_not_know_are_kept_apart() {
+        let doc = minimal().with(
+            "capabilities",
+            Value::map()
+                .with(
+                    "required",
+                    vec![Value::from("ui.window"), Value::from("ui.windw")],
+                )
+                .with(
+                    "optional",
+                    vec![Value::from("craft.recipes_v2"), Value::from("ui.hud")],
+                ),
+        );
+        let m = Manifest::from_value(&doc).expect("reads");
+        assert_eq!(m.required, vec![HostCapability::UiWindow]);
+        assert_eq!(m.required_unknown, vec!["ui.windw".to_owned()]);
+        assert_eq!(m.optional, vec![HostCapability::UiHud]);
+        assert_eq!(m.optional_unknown, vec!["craft.recipes_v2".to_owned()]);
+    }
+
+    #[test]
+    fn a_manifest_names_its_game_dereth_when_it_names_none() {
+        assert_eq!(Manifest::from_value(&minimal()).expect("valid").game, GAME);
+        for name in GAMES {
+            let m = Manifest::from_value(&minimal().with("game", name)).expect("valid");
+            assert_eq!(m.game, name);
+        }
+        assert_eq!(
+            Manifest::from_value(&minimal().with("game", "ac2")),
+            Err(ManifestError::UnknownGame("ac2".into()))
+        );
+        assert!(Manifest::from_value(&minimal().with("game", true)).is_err());
     }
 
     #[test]
