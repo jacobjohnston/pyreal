@@ -86,6 +86,7 @@ impl Hud {
         );
         self.pad_menu_rect = Some(win.rect);
         windows.pad_menu = Some(win.rect);
+        ctx.input.popup(win.rect);
         let mut chosen = None;
         for (i, name) in names.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]

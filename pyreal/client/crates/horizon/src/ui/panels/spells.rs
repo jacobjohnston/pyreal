@@ -154,6 +154,19 @@ fn level_word(word: &str) -> Option<u32> {
         .and_then(|i| u32::try_from(i + 1).ok())
 }
 
+/// The chat line Add to Bar gives outside the magic stance, where the spell bar is hidden.
+fn added_to_bar_text(state: &GameState, spell_id: u32, tab: usize) -> String {
+    let name = state
+        .spells
+        .iter()
+        .find(|s| s.id == spell_id)
+        .map_or("The spell", |s| s.name.as_str());
+    format!(
+        "{name} is on spell bar {}. The spell bar shows in the magic stance.",
+        tab + 1
+    )
+}
+
 /// Whether a spell matches the search `needle`: every word of the needle must be a level the
 /// spell is (`viii`, `8`), or begin a word of its name or its school, ignoring case. A level
 /// word that also begins a name ("i", "v") finds either. An empty needle matches every spell.
@@ -230,12 +243,18 @@ impl Windows {
         if !self.plugins.frame.commands.is_empty() {
             offered.push(("Plugins", Tab::Plugins));
         }
+        if std::mem::take(&mut self.actions_to_components) {
+            if let Some(i) = offered.iter().position(|(_, t)| *t == Tab::Components) {
+                self.actions_tab = i;
+            }
+        }
         let labels: Vec<&str> = offered.iter().map(|(n, _)| *n).collect();
         self.actions_tab = self.actions_tab.min(offered.len() - 1);
-        kit::tabs(
+        kit::tabs_on(
             p,
             ctx,
             Rect::new(body.x, body.y, body.w, 26.0 * k),
+            kit::window_page(p, body),
             &labels,
             &mut self.actions_tab,
         );
@@ -395,6 +414,7 @@ impl Windows {
                     component: false,
                     stance: None,
                     command: None,
+                    button: None,
                 });
             }
         }
@@ -613,7 +633,16 @@ impl Windows {
     fn add_to_bar(&self, state: &GameState, spell_id: u32) -> Vec<UiRequest> {
         let tab = self.spell_tab;
         let rows = state.spell_tabs.get(tab).map_or(&[][..], Vec::as_slice);
-        crate::ui::place_spell(rows, spell_id, rows.len(), tab)
+        let mut out = crate::ui::place_spell(rows, spell_id, rows.len(), tab);
+        // The spell bar is hidden outside the magic stance, so the chat says where it went.
+        if !out.is_empty() && state.combat_mode != pyreal_client_contract::combat_mode::MAGIC {
+            out.push(UiRequest::DisplayChatText {
+                feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                channel: pyreal_client_model::chat::text_type::DEFAULT,
+                text: added_to_bar_text(state, spell_id, tab),
+            });
+        }
+        out
     }
 
     /// Whether a window's question is up (forgetting a spell, abandoning a contract, training a
@@ -622,6 +651,8 @@ impl Windows {
     pub fn questions_open(&self) -> bool {
         self.forget_asked.is_some()
             || self.abandon_asked.is_some()
+            || self.delete_asked.is_some()
+            || self.group_asked.is_some()
             || self.train_asked.is_some()
             || !self.keep_asked.is_empty()
             || !self.marks.junk_asked.is_empty()
@@ -730,6 +761,7 @@ impl Windows {
                     component: false,
                     stance: None,
                     command: Some(command),
+                    button: None,
                 });
             }
         }

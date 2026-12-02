@@ -318,9 +318,9 @@ fn a_spell_tab_longer_than_the_bar_is_paged_and_the_slot_keys_cast_from_the_page
         slot(&h, 11).is_some() && slot(&h, 12).is_none(),
         "the first page"
     );
-    // The next-page arrow stands just past the bar's last slot, at its foot.
+    // The next-page arrow stands just past the plate round the bar, at its foot.
     let last = slot(&h, 11).unwrap();
-    h.move_to(last.right() + 12.0, last.bottom() - 9.0);
+    h.move_to(last.right() + 20.0, last.bottom() - 9.0);
     h.press();
     h.frame(&state);
     h.release();
@@ -355,7 +355,7 @@ fn a_full_page_of_spells_offers_an_empty_next_page_to_drop_a_new_spell_onto() {
             .map(|(r, _)| *r)
     };
     let last = slot(&h, 11).expect("the first page");
-    h.move_to(last.right() + 12.0, last.bottom() - 9.0);
+    h.move_to(last.right() + 20.0, last.bottom() - 9.0);
     h.press();
     h.frame(&state);
     h.release();
@@ -681,4 +681,144 @@ fn a_kit_s_gauge_stands_upright_at_the_icon_s_right_edge_and_follows_the_uses() 
     let (nineteen, _) = fill(19);
     assert!(nineteen.h < twenty.h);
     assert!((nineteen.bottom() - twenty.bottom()).abs() < 0.01);
+}
+
+/// A caster in the magic stance with `tabs` bars of favorites, the first holding twelve spells,
+/// and a sword on the shortcut bar.
+fn caster_with_tabs(tabs: usize) -> GameState {
+    let mut state = player_with_a_shortcut_in_slot(0);
+    state.combat_mode = pyreal_client_contract::combat_mode::MAGIC;
+    state.spell_tabs = std::iter::once((100..112).collect())
+        .chain(std::iter::repeat_n(vec![200, 201], tabs - 1))
+        .collect();
+    state
+}
+
+#[test]
+fn a_click_on_a_spell_bar_tab_turns_the_bar_to_it() {
+    use pyreal_horizon::ui::kit::Drop;
+    let state = caster_with_tabs(8);
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    // With no art a slot is its own frame: the plate stands six past it, and the tabs, twenty
+    // four apart, stand sixteen tall on the plate's top edge from six in.
+    let first = spell_slot(&h, 0);
+    let third = (first.x + 2.0 * 24.0 + 11.0, first.y - 6.0 - 8.0);
+    h.move_to(third.0, third.1);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    assert_eq!(h.ui.hud.spell_tab(), 2);
+    assert!(h
+        .ui
+        .drops
+        .iter()
+        .any(|(_, d)| *d == Some(Drop::SpellSlot { tab: 2, index: 0 })));
+}
+
+#[test]
+fn the_spell_bar_s_plate_stands_evenly_round_its_frames_and_clear_of_the_shortcut_bar() {
+    let state = caster_with_tabs(8);
+    let mut h = Harness::with_built_in_art();
+    h.ui = pyreal_horizon::ui::HorizonUi::new(
+        h.ui.art.clone(),
+        pyreal_horizon::options::HorizonOptions {
+            spell_rows: 3,
+            ..Default::default()
+        },
+    );
+    // The rows chosen reach the HUD after the first frame.
+    h.frame(&state);
+    h.frame(&state);
+    let quads = |colour: u32| -> Vec<Rect> {
+        h.list
+            .quads
+            .iter()
+            .filter(|q| q.colour == colour)
+            .map(|q| q.dst)
+            .collect()
+    };
+    // The spell bar's cooled frames, and the plate's ground.
+    let frames = quads(0xFF90_B0FF);
+    assert_eq!(frames.len(), 36, "three rows of twelve");
+    let left = frames.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+    let top = frames.iter().map(|r| r.y).fold(f32::MAX, f32::min);
+    let right = frames.iter().map(Rect::right).fold(f32::MIN, f32::max);
+    let bottom = frames.iter().map(Rect::bottom).fold(f32::MIN, f32::max);
+    let plate = quads(0xC014_2448)
+        .into_iter()
+        .max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)))
+        .expect("the plate");
+    for (side, gap) in [
+        ("left", left - plate.x),
+        ("top", top - plate.y),
+        ("right", plate.right() - right),
+        ("bottom", plate.bottom() - bottom),
+    ] {
+        assert!((gap - 6.0).abs() < 0.01, "{side}: {gap}");
+    }
+    // The shortcut bar's frames keep their gold, and stand clear below the plate.
+    let shortcut = slot_rect(&h, 0);
+    let gold = quads(0xFFFF_FFFF)
+        .into_iter()
+        .filter(|r| r.y < shortcut.y && r.bottom() > shortcut.y && r.w > 40.0 && r.w < 50.0)
+        .map(|r| r.y)
+        .fold(f32::MAX, f32::min);
+    assert!(gold < f32::MAX, "the shortcut bar's frames");
+    assert!(
+        plate.bottom() + 3.0 <= gold,
+        "{} over {gold}",
+        plate.bottom()
+    );
+    // Its recesses keep their dark, the spell bar's are deep blue.
+    assert!(drawn_in(&h, shortcut, 0x9608_0A0C));
+    assert!(drawn_in(&h, spell_slot(&h, 0), 0xF014_2040));
+}
+
+#[test]
+fn a_world_with_one_bar_of_favorites_shows_no_tabs_over_the_spell_bar() {
+    let tabs = |state: &GameState| {
+        let mut h = Harness::new(Default::default());
+        h.frame(state);
+        let first = spell_slot(&h, 0);
+        // A tab stands where the first one would, over the plate's top edge.
+        h.list.quads.iter().any(|q| {
+            q.dst.y < first.y - 6.0
+                && q.dst.bottom() > first.y - 7.0
+                && q.dst.x >= first.x
+                && q.dst.right() <= first.x + 30.0
+                && (q.dst.h - 16.0).abs() < 0.01
+        })
+    };
+    assert!(tabs(&caster_with_tabs(8)));
+    assert!(!tabs(&caster_with_tabs(1)));
+}
+
+#[test]
+fn the_spell_bar_s_whole_edge_dims_and_comes_back() {
+    let state = caster_with_tabs(8);
+    // The plate's edge lines, longer than any tab's: the outer one is the strongest.
+    let edge = |h: &Harness| -> Vec<u32> {
+        let a: Vec<u32> = h
+            .list
+            .quads
+            .iter()
+            .filter(|q| q.colour & 0x00FF_FFFF == 0x0070_A8F0 && q.dst.w.max(q.dst.h) > 40.0)
+            .map(|q| q.colour >> 24)
+            .collect();
+        let most = a.iter().copied().max().unwrap_or(0);
+        a.into_iter().filter(|x| *x == most).collect()
+    };
+    let mut h = Harness::new(Default::default());
+    let mut seen = Vec::new();
+    for _ in 0..240 {
+        h.frame(&state);
+        let a = edge(&h);
+        assert_eq!(a.len(), 4, "the four sides dim as one: {a:?}");
+        seen.push(a[0]);
+    }
+    let (low, high) = (seen.iter().min().unwrap(), seen.iter().max().unwrap());
+    assert!(*high <= 0xE0, "never brighter than the edge itself: {high}");
+    assert!(*low <= 0x74, "it dims to about half: {low}");
 }

@@ -251,10 +251,11 @@ impl Windows {
                     .push(kit::dropdown_list_rect(p, anchor, categories));
             }
         }
-        kit::tabs(
+        kit::tabs_on(
             p,
             ctx,
             Rect::new(body.x, body.y, body.w, 26.0 * k),
+            kit::window_page(p, body),
             &["Buy", "Sell"],
             &mut self.vendor_tab,
         );
@@ -437,17 +438,12 @@ impl Windows {
                     &retail::item_cost_line(row_cost(shop, r, q), held, q, currency),
                 );
                 if max > 1 {
-                    let minus = Rect::new(left.right() - 120.0 * k, info_y, 26.0 * k, 22.0 * k);
-                    let shown = Rect::new(minus.right() + 2.0 * k, info_y, 60.0 * k, 22.0 * k);
-                    let plus = Rect::new(shown.right() + 2.0 * k, info_y, 26.0 * k, 22.0 * k);
+                    let pick = Rect::new(left.right() - 120.0 * k, info_y, 116.0 * k, 22.0 * k);
                     let step = if ctx.input.shift { 10 } else { 1 };
-                    if kit::button(p, ctx, minus, "-", q > 1) {
-                        self.vendor_quantity = q.saturating_sub(step).max(1);
-                    }
-                    p.fill(shown, 0x8010_0C08);
-                    p.text_in(&text, shown, Align::Centre, &q.to_string());
-                    if kit::button(p, ctx, plus, "+", q < max) {
-                        self.vendor_quantity = (q + step).min(max);
+                    match kit::step_field(p, ctx, pick, &q.to_string(), (q > 1, q < max), true) {
+                        Some(-1) => self.vendor_quantity = q.saturating_sub(step).max(1),
+                        Some(_) => self.vendor_quantity = (q + step).min(max),
+                        None => {}
                     }
                 }
             }
@@ -481,18 +477,32 @@ impl Windows {
             }
             // The basket.
             p.text(&dim, right.x, right.y - 20.0 * k, "Shopping list");
+            let mut heading_right = right.right();
             if shop.sells_scrolls {
                 let add = Rect::new(
-                    right.right() - 140.0 * k,
+                    heading_right - 140.0 * k,
                     right.y - 24.0 * k,
                     140.0 * k,
                     22.0 * k,
                 );
+                heading_right = add.x - 6.0 * k;
                 if kit::button(p, ctx, add, ADD_NEW_SPELLS, true) {
                     out.requests.extend(add_new_spells(shop));
                 }
                 if ctx.input.hover(&add) {
                     self.tip = Some((ADD_NEW_SPELLS.into(), vec![ADD_NEW_SPELLS_TIP.into()]));
+                }
+            }
+            if shop.sells_components {
+                let fill = fill_components_rect(right, heading_right, k);
+                if kit::button(p, ctx, fill, FILL_COMPONENTS, true) {
+                    out.requests.push(UiRequest::VendorFillComponents {
+                        category: None,
+                        max_price: 0,
+                    });
+                }
+                if ctx.input.hover(&fill) {
+                    self.tip = Some((FILL_COMPONENTS.into(), vec![FILL_COMPONENTS_TIP.into()]));
                 }
             }
             let basket: Vec<Row> = shop
@@ -794,6 +804,17 @@ pub const ADD_NEW_SPELLS: &str = "Add New Spells";
 const ADD_NEW_SPELLS_TIP: &str = "Puts every scroll here with a spell you can learn now and do \
      not know yet on your shopping list. Schools you have not trained, levels your skill is too \
      low for and spells you carry a scroll of are left off.";
+
+/// The button that puts the components wanted on the shopping list, and its tooltip.
+pub const FILL_COMPONENTS: &str = "Fill Components";
+const FILL_COMPONENTS_TIP: &str = "Puts the spell components you lack on your shopping list, up \
+     to the Wanted counts on your Spellbook's Components tab. The same as /fillcomps.";
+
+/// Where Fill Components sits over the shopping list `basket`, ending at `right`.
+#[must_use]
+pub fn fill_components_rect(basket: Rect, right: f32, k: f32) -> Rect {
+    Rect::new(right - 130.0 * k, basket.y - 24.0 * k, 130.0 * k, 22.0 * k)
+}
 
 /// What Add New Spells asks for: each new scroll on the shopping list, and a line saying how
 /// many, or that there are none.

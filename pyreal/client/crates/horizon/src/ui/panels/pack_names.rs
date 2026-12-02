@@ -153,6 +153,7 @@ impl Windows {
         let x = (rename.at.right() + 8.0 * k).min(p.screen.0 - w).max(0.0);
         let y = rename.at.y.min(p.screen.1 - h).max(0.0);
         let rect = Rect::new(x, y, w, h);
+        ctx.input.popup(rect);
         p.fill(rect, 0xFF12_161C);
         kit::plain_ground(p, rect);
         let heading =

@@ -732,7 +732,7 @@ impl Hud {
         self.cross.drawn.clear();
         let k = p.scale;
         let (sw, sh) = p.screen;
-        let mid = sw / 2.0 + 12.0 * k;
+        let mid = sw / 2.0;
         let cy = sh - 135.0 * k;
         let label = (self.cross.set + 1).to_string();
         // The set's badge between the halves, with nothing drawn over the stance and power
@@ -830,7 +830,7 @@ impl Hud {
         let (sw, sh) = p.screen;
         let (icon, name) = look(p, state, bind);
         let w = 460.0 * k;
-        let r = Rect::new(sw / 2.0 + 12.0 * k - w / 2.0, sh - 300.0 * k, w, 86.0 * k);
+        let r = Rect::new(sw / 2.0 - w / 2.0, sh - 300.0 * k, w, 86.0 * k);
         if !p.halves("notice", r.inset(-10.0 * k), WHITE) {
             p.fill(r, 0xE010_0C08);
             p.outline(r, 1.0 * k, 0xFFC8_B27A);

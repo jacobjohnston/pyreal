@@ -714,6 +714,7 @@ impl Windows {
         };
         let rect = Rect::new(x, y, w, h);
         self.pad_box = Some(rect);
+        ctx.input.popup(rect);
         if ctx
             .input
             .pad
@@ -933,6 +934,7 @@ impl Windows {
         let (w, h) = (300.0 * k, 118.0 * k);
         let r = Rect::new(sw / 2.0 - w / 2.0, sh / 2.0 - h / 2.0, w, h);
         self.pad_box = Some(r);
+        ctx.input.popup(r);
         ctx.input.nav.layer(r, SPLIT, PanelKind::Box);
         p.fill(r, 0xFF12_161C);
         kit::plain_ground(p, r);

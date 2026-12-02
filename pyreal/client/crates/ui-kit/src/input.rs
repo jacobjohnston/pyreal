@@ -65,6 +65,13 @@ pub struct InputFrame {
     /// The windows drawn over what is being drawn now: the pointer over one of them is not over
     /// anything under it, so a press lands only on the window on top.
     pub occluders: Vec<crate::draw::Rect>,
+    /// The surface being drawn now, which owns the popups it opens.
+    pub surface: Surface,
+    /// The popups drawn this frame: menus, dropdown lists and boxes.
+    pub popups: Vec<Popup>,
+    /// Last frame's popups: the pointer over one is not over any surface under the one that
+    /// opened it.
+    pub popups_last: Vec<Popup>,
     /// The control a press began on that keeps the pointer while the left button stays down,
     /// wherever it goes (a scrollbar's thumb being dragged).
     pub held: Option<u64>,
@@ -78,6 +85,25 @@ pub struct InputFrame {
     pub pad: PadFrame,
     /// What answers the pointer this frame, for the pad's focus to move over.
     pub nav: crate::nav::NavFrame,
+}
+
+/// A surface the interface draws: the HUD's elements, each window, what stands over every
+/// window. A higher `z` is drawn over a lower one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Surface {
+    /// Which surface it is, the same from frame to frame.
+    pub key: u64,
+    pub z: u32,
+}
+
+/// A menu, list or box a surface opened, which can stand past the surface's own edges.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Popup {
+    pub rect: crate::draw::Rect,
+    /// The surface that opened it.
+    pub by: Surface,
+    /// A modal box: it stands over the whole screen.
+    pub modal: bool,
 }
 
 /// What the pad asks of the interface this frame.
@@ -158,6 +184,8 @@ pub enum PadHints {
 impl InputFrame {
     /// Forget this frame's edges, keeping what is held.
     pub fn next_frame(&mut self) {
+        self.popups_last = std::mem::take(&mut self.popups);
+        self.surface = Surface::default();
         self.pressed = [false; 3];
         self.released = [false; 3];
         self.wheel = 0.0;
@@ -241,13 +269,42 @@ impl InputFrame {
     }
 
     /// Whether the pointer is in `r`, inside the clip `r` is drawn under, and not over a window
-    /// drawn over it.
+    /// or another surface's popup drawn over it.
     #[must_use]
     pub fn hover(&self, r: &crate::draw::Rect) -> bool {
         let (x, y) = self.mouse;
         r.contains(x, y)
             && crate::draw::current_clip().is_none_or(|c| c.contains(x, y))
             && !self.occluders.iter().any(|o| o.contains(x, y))
+            && !self.under_popup(x, y)
+    }
+
+    /// Note a popup the surface being drawn opened at `rect`, over what is under it next frame.
+    pub fn popup(&mut self, rect: crate::draw::Rect) {
+        self.popups.push(Popup {
+            rect,
+            by: self.surface,
+            modal: false,
+        });
+    }
+
+    /// Note a modal box: next frame nothing under the surface drawing it takes the pointer.
+    pub fn popup_modal(&mut self, screen: (f32, f32)) {
+        self.popups.push(Popup {
+            rect: crate::draw::Rect::new(0.0, 0.0, screen.0, screen.1),
+            by: self.surface,
+            modal: true,
+        });
+    }
+
+    /// Whether (`x`, `y`) is under a popup another surface, drawn over this one, opened last
+    /// frame.
+    #[must_use]
+    pub fn under_popup(&self, x: f32, y: f32) -> bool {
+        let here = self.surface;
+        self.popups_last
+            .iter()
+            .any(|p| p.by.key != here.key && p.by.z >= here.z && p.rect.contains(x, y))
     }
 }
 
@@ -292,6 +349,47 @@ mod tests {
         list.pop_clip();
         input.mouse = (50.0, 110.0);
         assert!(input.hover(&row), "with no clip, all of it");
+    }
+
+    #[test]
+    fn a_popup_takes_the_pointer_from_the_surfaces_under_its_own_and_from_no_other() {
+        let under = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let lower = Surface { key: 1, z: 3 };
+        let owner = Surface { key: 2, z: 4 };
+        let upper = Surface { key: 3, z: 5 };
+        let mut input = InputFrame {
+            mouse: (50.0, 50.0),
+            pressed: [true, false, false],
+            surface: owner,
+            ..InputFrame::default()
+        };
+        input.popup(Rect::new(40.0, 40.0, 30.0, 30.0));
+        input.next_frame();
+        input.pressed = [true, false, false];
+        input.surface = lower;
+        assert!(!input.hover(&under), "the window under the list");
+        assert!(!input.clicked(&under));
+        input.surface = owner;
+        assert!(input.hover(&under), "the window that opened it");
+        input.surface = upper;
+        assert!(input.hover(&under), "a window over the one that opened it");
+        input.next_frame();
+        input.surface = lower;
+        assert!(input.hover(&under), "drawn no more, it covers nothing");
+    }
+
+    #[test]
+    fn a_modal_box_covers_the_whole_screen_under_it() {
+        let mut input = InputFrame {
+            mouse: (900.0, 10.0),
+            surface: Surface { key: 9, z: 9 },
+            ..InputFrame::default()
+        };
+        input.popup_modal((1000.0, 800.0));
+        input.next_frame();
+        input.surface = Surface { key: 1, z: 1 };
+        assert!(!input.hover(&Rect::new(880.0, 0.0, 40.0, 40.0)));
+        assert!(input.popups_last.iter().any(|p| p.modal));
     }
 
     #[test]

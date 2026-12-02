@@ -132,6 +132,59 @@ fn a_windows_frame_never_draws_past_the_window() {
     }
 }
 
+#[test]
+fn a_row_of_tabs_stands_on_a_rule_that_opens_under_the_shown_tab() {
+    let art = art();
+    let colours = Colours::default();
+    let labels = ["Character", "Chat", "Interface", "Graphics"];
+    for scale in SCALES {
+        let mut input = InputFrame::default();
+        let mut ctx = Ctx {
+            time: 10.0,
+            dt: 1.0 / 60.0,
+            input: &mut input,
+            colours: &colours,
+            hot: false,
+        };
+        let row = Rect::new(100.0, 100.0, 700.0 * scale, 26.0 * scale);
+        let mut shown = 2;
+        let mut tabs = Vec::new();
+        let list = drawn(&art, scale, |p| {
+            tabs = kit::tab_rects_for(p, row, &labels, shown);
+            kit::tabs(p, &mut ctx, row, &labels, &mut shown);
+        });
+        let past = outside(&list, row);
+        assert!(
+            past.is_empty(),
+            "at scale {scale} the row draws past itself: {past:?}"
+        );
+        // The flat lines along the row's foot, its full width but for the shown tab.
+        let line = 1.0_f32.max(scale.floor());
+        let rule: Vec<Rect> = list
+            .quads
+            .iter()
+            .filter(|q| {
+                q.tex.is_none() && q.dst.h <= line && q.dst.bottom() > row.bottom() - 3.0 * line
+            })
+            .map(|q| q.dst)
+            .collect();
+        let covered = |x: f32| rule.iter().any(|r| r.x <= x && x <= r.right());
+        let t = tabs[shown];
+        for x in [
+            row.x + 1.0,
+            tabs[0].x + tabs[0].w / 2.0,
+            tabs[3].x + tabs[3].w / 2.0,
+            row.right() - 1.0,
+        ] {
+            assert!(covered(x), "at scale {scale} no rule under x {x}: {rule:?}");
+        }
+        assert!(
+            !covered(t.x + t.w / 2.0),
+            "at scale {scale} the rule crosses the shown tab {t:?}: {rule:?}"
+        );
+    }
+}
+
 /// Where a frame piece's border is opaque, read from its picture at scale 1: the first and last
 /// opaque column (`across`) or row, in layout units from the piece's left or top.
 fn opaque_span(name: &str, across: bool) -> (f32, f32) {
@@ -222,4 +275,25 @@ fn a_windows_body_keeps_as_much_room_from_the_border_below_it_as_at_its_sides() 
         gap_bottom <= gap_left.max(gap_right) + 1.0,
         "below the body {gap_bottom} units to the border, at its sides {gap_left} and {gap_right}"
     );
+}
+
+/// The side bars' width the tab rows measure their page by is the frame's own.
+#[test]
+fn the_frame_s_side_bars_are_as_wide_as_the_kit_says() {
+    let pieces = Pieces::built_in();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(pieces.get("manifest.json").expect("the manifest")).expect("JSON");
+    #[allow(clippy::cast_possible_truncation)]
+    let right_w = manifest["pieces"]["window.right"]["size"][0]
+        .as_f64()
+        .expect("a size") as f32;
+    let left = opaque_span("window.left", true).1;
+    let right = right_w - opaque_span("window.right", true).0;
+    for side in [left, right] {
+        assert!(
+            (side - kit::FRAME_BORDER).abs() < 0.1,
+            "a side bar {side} units wide, the kit says {}",
+            kit::FRAME_BORDER
+        );
+    }
 }

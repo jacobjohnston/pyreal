@@ -107,7 +107,7 @@ fn moving_an_element_lights_save_and_only_save_keeps_it() {
         click_at(&mut h, &state, b)
     };
     let kept = std::fs::read_to_string(&file).expect("Save keeps the layout");
-    assert_eq!(kept, "minimap -40.0 30.0 1.00\n");
+    assert_eq!(kept, "version 2\nminimap -40.0 30.0 1.00\n");
     assert!(!h.ui.hud.layout_unsaved(), "and goes dark");
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
@@ -248,7 +248,7 @@ fn a_layout_kept_by_the_name_alone_is_carried_over_to_each_world_and_left_in_pla
     assert_eq!(h.ui.hud.layout.file.as_deref(), Some(kept.as_path()));
     assert_eq!(
         std::fs::read_to_string(&kept).unwrap(),
-        "minimap -40.0 30.0 1.00\n",
+        "version 2\nminimap -40.0 30.0 1.00\n",
         "kept by the world"
     );
     assert_eq!(
@@ -343,7 +343,7 @@ fn a_plugin_s_hud_is_moved_in_hud_layout_kept_by_save_and_answers_where_it_was_p
         click_at(&mut h, &state, b)
     };
     let kept = std::fs::read_to_string(&file).expect("Save keeps the layout");
-    assert_eq!(kept, format!("{name} 200.0 100.0 1.00\n"));
+    assert_eq!(kept, format!("version 2\n{name} 200.0 100.0 1.00\n"));
     {
         let b = button(&h, 2);
         click_at(&mut h, &state, b)
@@ -413,7 +413,7 @@ fn unlocked_a_plugins_hud_is_moved_by_a_drag_and_kept_at_once() {
         "unlocked, its button takes no click"
     );
     let kept = std::fs::read_to_string(&file).expect("the place is kept at once");
-    assert_eq!(kept, format!("{name} -150.0 60.0 1.00\n"));
+    assert_eq!(kept, format!("version 2\n{name} -150.0 60.0 1.00\n"));
     let mut frame = plugin_hud("hud");
     frame.huds_unlocked = false;
     h.ui.windows.plugins.frame = frame;

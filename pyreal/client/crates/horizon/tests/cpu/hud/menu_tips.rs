@@ -55,7 +55,15 @@ fn bar_tips_at(h: &mut Harness, state: &GameState) -> Vec<(f32, String)> {
 /// Clicks the bar's button named `button` and returns the harness with its menu open and the
 /// menu's rows, top to bottom, as their tooltips name them, each with where it shows.
 fn open_menu(state: &GameState, button: &str) -> (Harness, Vec<(f32, f32, String)>) {
-    let mut h = Harness::with_built_in_art();
+    open_menu_in(Harness::with_built_in_art(), state, button)
+}
+
+/// [`open_menu`] on the interface `h`.
+fn open_menu_in(
+    mut h: Harness,
+    state: &GameState,
+    button: &str,
+) -> (Harness, Vec<(f32, f32, String)>) {
     let x = bar_tips_at(&mut h, state)
         .into_iter()
         .find(|(_, t)| t == button || t.starts_with(&format!("{button} (")))
@@ -178,6 +186,109 @@ fn a_sub_menu_button_names_the_key_of_its_main_entry() {
 }
 
 #[test]
+fn the_character_menu_lists_automation_after_inventory() {
+    let (_, rows) = open_menu(&world(KeyBindingsView::default()), "Character");
+    assert_eq!(titles(&rows), ["Character", "Inventory", "Automation"]);
+}
+
+/// A key map binding each action of `rows` to its keys.
+fn action_keys(rows: &[(u32, &[&str])]) -> KeyBindingsView {
+    KeyBindingsView {
+        rows: rows
+            .iter()
+            .map(|(action, keys)| KeyRow {
+                map: 0,
+                action: *action,
+                group: 0,
+                caption: String::new(),
+                keys: keys.iter().map(|k| (*k).to_owned()).collect(),
+                changed: false,
+            })
+            .collect(),
+        ..KeyBindingsView::default()
+    }
+}
+
+fn shown(h: &Harness) -> Vec<(&str, Option<&str>)> {
+    h.ui.hud
+        .shown_menu()
+        .iter()
+        .map(|(l, k)| (l.as_str(), k.as_deref()))
+        .collect()
+}
+
+#[test]
+fn each_sub_menu_entry_shows_its_bound_key_beside_it() {
+    let window = |w| window_key_action(w).expect("the window has a key");
+    // A rebound key shows as rebound, and an unbound entry shows none.
+    let keys = action_keys(&[
+        (window(WindowId::Character), &["C"]),
+        (window(WindowId::Inventory), &["Shift+I"]),
+        (window(WindowId::Automation), &[]),
+    ]);
+    let (h, _) = open_menu(&world(keys), "Character");
+    assert_eq!(
+        shown(&h),
+        [
+            ("Character", Some("C")),
+            ("Inventory", Some("Shift+I")),
+            ("Automation", None),
+        ]
+    );
+    let keys = action_keys(&[(window(WindowId::Map), &["M"])]);
+    let (h, _) = open_menu(&world(keys), "Travel");
+    assert_eq!(shown(&h)[0], ("Map", Some("M")));
+}
+
+#[test]
+fn log_out_shows_escape_which_asks_to_log_out() {
+    let (h, rows) = open_menu(&admin_world(KeyBindingsView::default()), "System");
+    assert!(
+        shown(&h).contains(&("Log Out", Some("Esc"))),
+        "{:?}",
+        shown(&h)
+    );
+    assert!(
+        titles(&rows).contains(&"Log Out (Esc)"),
+        "{:?}",
+        titles(&rows)
+    );
+    assert!(!shown(&h)
+        .iter()
+        .any(|(l, k)| *l != "Log Out" && *k == Some("Esc")));
+}
+
+#[test]
+fn a_closed_menu_shows_no_rows() {
+    let (mut h, rows) = open_menu(&world(KeyBindingsView::default()), "Character");
+    assert!(!shown(&h).is_empty());
+    let (x, y, _) = rows[0].clone();
+    h.move_to(x - 600.0, y);
+    h.press();
+    h.frame(&world(KeyBindingsView::default()));
+    h.release();
+    h.frame(&world(KeyBindingsView::default()));
+    assert!(shown(&h).is_empty());
+}
+
+#[test]
+fn hiding_the_automation_menu_leaves_it_off_and_its_key_still_opens_it() {
+    let automation = window_key_action(WindowId::Automation).expect("the window has a key");
+    let keys = action_keys(&[(automation, &["Ctrl+A"])]);
+    let state = world(keys);
+    let mut h = Harness::with_built_in_art();
+    h.ui.options.automation_menu = false;
+    h.frame(&state);
+    let (mut h, rows) = open_menu_in(h, &state, "Character");
+    assert_eq!(titles(&rows), ["Character", "Inventory"]);
+    let (_, system) = open_menu(&admin_world(KeyBindingsView::default()), "System");
+    assert!(!titles(&system).contains(&"Automation"));
+    h.input.actions.push(automation);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Automation));
+}
+
+#[test]
 fn system_names_the_settings_key() {
     let keys = keys_of(&[
         (WindowId::Admin, &["Cmd+Shift+A"]),
@@ -243,7 +354,7 @@ fn the_system_menu_does_not_list_sense() {
             "Settings",
             "HUD Layout",
             "Report a Bug",
-            "Log Out",
+            "Log Out (Esc)",
             "Exit Game"
         ]
     );

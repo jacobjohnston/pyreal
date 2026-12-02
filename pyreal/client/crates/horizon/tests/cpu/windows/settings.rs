@@ -482,6 +482,7 @@ fn the_client_page_is_an_interface_tab_a_graphics_tab_and_a_sound_tab() {
         BLUR_CAPTION,
         "Status Bar Style",
         "Assess Looted Items",
+        "Show Automation Menu",
     ] {
         assert!(has(&interface, row), "{row}");
         assert!(!has(&sound, row) && !has(&graphics, row), "{row}");
@@ -527,8 +528,8 @@ fn defaults_on(
     (named, out.settings)
 }
 
-/// Defaults puts back each tab's own rows alone: the sounds, the interface's settings with UI Blur,
-/// or the graphics' without the hidden game camera's.
+/// Defaults puts back each tab's own rows alone: the sounds, the interface's settings with UI Blur
+/// and the Performance Panel, or the graphics' without the hidden game camera's.
 #[test]
 fn each_tab_s_defaults_put_back_its_own_rows() {
     use pyreal_client_contract::options::names as all;
@@ -539,7 +540,7 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
     assert!(own.is_empty(), "{own:?}");
 
     let (named, own) = defaults_on(&mut h, &state, tab::INTERFACE);
-    assert_eq!(named, [all::UI_BLUR]);
+    assert_eq!(named, [all::UI_BLUR, all::PERFORMANCE_PANEL]);
     let keys: Vec<&str> = own.iter().map(|(k, _)| k.as_str()).collect();
     for key in [
         "scale",
@@ -555,6 +556,7 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
         "spell-dimming",
         "combat-ammo",
         "death-recap-opens",
+        "automation-menu",
         "combat-numbers",
         "combat-numbers-healing",
         "radar-rings",
@@ -576,6 +578,7 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
     assert!(named.contains(&names::SHADOWS) && named.contains(&all::DISPLAY_FULL_SCREEN));
     for kept in [
         all::UI_BLUR,
+        all::PERFORMANCE_PANEL,
         all::CAMERA_STIFFNESS,
         all::CAMERA_ALIGN_TO_SLOPE,
     ] {

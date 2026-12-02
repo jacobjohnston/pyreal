@@ -61,6 +61,10 @@ pub struct View {
     buttons: Vec<(&'static str, Rect)>,
     list_scroll: f32,
     loot_scroll: f32,
+    /// The chosen creature's weakness table row in a sentence, by its name in lower case.
+    weakness: Option<(String, String)>,
+    /// The row's sentence as last drawn on the Information page.
+    weakness_drawn: Option<String>,
 }
 
 /// Seconds ago in words: just now, 4 minutes ago, 2 hours ago, 3 days ago.
@@ -162,6 +166,26 @@ impl Windows {
         self.monsters_view.ground = ground;
     }
 
+    /// The creature chosen on the Spawns tab, for its weakness table row.
+    #[must_use]
+    pub fn chosen_monster(&self) -> Option<&str> {
+        (!self.monsters_view.ground)
+            .then_some(self.monsters_view.chosen.as_deref())
+            .flatten()
+    }
+
+    /// The weakness table's row the Information page drew last frame.
+    #[must_use]
+    pub fn monster_weakness_drawn(&self) -> Option<&str> {
+        self.monsters_view.weakness_drawn.as_deref()
+    }
+
+    /// The weakness table's row for the creatures named `name`, in a sentence; `None` when no
+    /// table has it.
+    pub fn set_monster_weakness(&mut self, name: &str, words: Option<String>) {
+        self.monsters_view.weakness = words.map(|w| (name.to_lowercase(), w));
+    }
+
     /// Choose the monster, or with [`Self::show_ground_items`] the thing, named `name`.
     pub fn choose_monster(&mut self, name: &str) {
         if self.monsters_view.ground {
@@ -247,7 +271,7 @@ impl Windows {
             26.0 * k,
         );
         let mut at = usize::from(self.monsters_view.ground);
-        if kit::inner_tabs(p, ctx, strip, &[CREATURES, ITEMS], &mut at) {
+        if kit::inner_tabs_on(p, ctx, strip, list, &[CREATURES, ITEMS], &mut at) {
             self.monsters_view.ground = at == 1;
             self.monsters_view.list_scroll = 0.0;
         }
@@ -331,6 +355,7 @@ impl Windows {
     ) {
         let k = p.scale;
         self.monsters_view.buttons.clear();
+        self.monsters_view.weakness_drawn = None;
         let list = Rect::new(body.x, body.y, 256.0 * k, body.h);
         p.fill(list, 0x6010_0C08);
         let rest = self.list_switch(p, ctx, list);
@@ -697,6 +722,18 @@ impl Windows {
             .max(1);
         p.text(&section, area.x, y, "YOUR ATTACKS ON IT");
         y += 22.0 * k;
+        // What the weakness table says gets through, above what the player's own blows did.
+        let weak = self
+            .monsters_view
+            .weakness
+            .as_ref()
+            .filter(|(n, _)| m.name.eq_ignore_ascii_case(n))
+            .map(|(_, w)| w.clone());
+        if let Some(w) = &weak {
+            p.text(&text, area.x, y, &p.fit(&text, w, area.w));
+            y += 18.0 * k;
+        }
+        self.monsters_view.weakness_drawn = weak;
         y = hit_table(p, ctx, area, y, &m.dealt, most, true);
         if let Some(line) = misses(
             Monster::evaded(m.your_blows, m.it_evaded),

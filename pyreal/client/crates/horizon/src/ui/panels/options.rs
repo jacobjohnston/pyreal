@@ -80,7 +80,7 @@ const RESOLUTION_NOTE: &str = if cfg!(target_os = "macos") {
     "Sets the window's size, as dragging its edges does. Full screen uses the screen's own size."
 };
 
-/// The caption of the interface scale's row, first under Windows.
+/// The caption of the interface scale's row, first under General.
 const SCALE_CAPTION: &str = "Interface Scale";
 
 /// What the interface scale does, for its tooltip.
@@ -123,7 +123,7 @@ const ITEM_COUNTS_NOTE: &str =
 /// The caption of the loot sorting row, under Item Counts, and what it does.
 const SORT_LOOT_CAPTION: &str = "Sort New Loot into Packs";
 const SORT_LOOT_NOTE: &str =
-    "Puts new items that come into your main pack into the side pack a rule names, once you are done looting, trading and fighting. Make rules in Loot Sorting, the button under your packs, or with Sort Into in an item's menu. Creating a rule turns this option on.";
+    "Puts new items that come into your main pack into the side pack a rule names, once you are done looting and trading, in any stance. Make rules in Loot Sorting, the button under your packs, or with Sort Into in an item's menu. Creating a rule turns this option on.";
 
 /// The caption of the worn-item comparison's row, under assess on hover, and what it does.
 const COMPARE_WORN_CAPTION: &str = "Compare With Worn Items";
@@ -153,6 +153,11 @@ const LOW_HEALTH_NOTE: &str =
 const DEATH_RECAP_CAPTION: &str = "Open Journal on Death";
 const DEATH_RECAP_NOTE: &str =
     "Opens the Journal at its Deaths tab when you die. The tab names what killed you and lists the last hits you took. It keeps your last 10 deaths until you log out.";
+
+/// The caption of the Automation entries' row, under the death recap's, and what it does.
+pub const AUTOMATION_MENU_CAPTION: &str = "Show Automation Menu";
+const AUTOMATION_MENU_NOTE: &str =
+    "Lists Automation in the Character menu. Its key opens the Automation window either way.";
 
 /// The caption of the chat input's row, at the top of the Chat page, and what it does.
 const KEY_LAYOUT_CAPTION: &str = "Key Layout";
@@ -234,6 +239,8 @@ pub struct OptionsState {
     pub low_health: crate::ui::low_health::LowHealthAt,
     /// Whether the Journal opens at its Deaths tab on a death.
     pub death_recap_opens: bool,
+    /// Whether Automation is listed in the Character menu.
+    pub automation_menu: bool,
     /// What the vitals' bars read.
     pub status_style: crate::ui::hud::StatusStyle,
     /// The interface's colours.
@@ -330,7 +337,14 @@ impl Windows {
         for (label, r) in TABS.iter().zip(kit::tab_rects(p, tabs, &TABS)) {
             self.options_page.controls.push(((*label).to_owned(), r));
         }
-        if kit::tabs(p, ctx, tabs, &TABS, &mut self.options_page.tab) {
+        if kit::tabs_on(
+            p,
+            ctx,
+            tabs,
+            kit::window_page(p, body),
+            &TABS,
+            &mut self.options_page.tab,
+        ) {
             self.options_page.menu = None;
         }
         let area = Rect::new(body.x, body.y + 36.0 * k, body.w, body.h - 40.0 * k);
@@ -726,8 +740,13 @@ Press Escape to leave it as it is.",
             } else {
                 text.w
             };
-            let shown = kit::middle_ellipsis(p, &label, name, room);
-            p.text_in(&label, text, Align::Left, &shown);
+            self.cut_text(
+                p,
+                ctx,
+                &label,
+                Rect::new(text.x, text.y, room, text.h),
+                name,
+            );
             if apart {
                 undocked_mark(p, mark, ctx.colours.heading());
                 self.mark(&format!("Window Mark {}", n + 1), mark);
@@ -874,8 +893,7 @@ Press Escape to leave it as it is.",
         y += row_h;
         let on = refusal.is_none();
         if let Some(why) = &refusal {
-            let note = kit::middle_ellipsis(p, &dim, why, w);
-            p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &note);
+            self.cut_text(p, ctx, &dim, Rect::new(x, y, w, row_h), why);
             y += row_h;
         }
         // A setting the world turns off shows its value, greyed.
@@ -1162,8 +1180,7 @@ Press Escape to leave it as it is.",
         }
         y += row_h + 4.0 * k;
         if let Some(why) = &refusal {
-            let note = kit::middle_ellipsis(p, &dim, why, w);
-            p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &note);
+            self.cut_text(p, ctx, &dim, Rect::new(x, y, w, row_h), why);
             y += row_h;
         } else {
             // The ready-made rules, each added as an ordinary rule.
@@ -1196,8 +1213,14 @@ Press Escape to leave it as it is.",
                 Rect::new(files.right() - half, files.y, half, files.h),
             );
             if let Some(said) = self.exchange.note(Subject::Chat, ctx.time) {
-                let said = kit::middle_ellipsis(p, &dim, said, w * 0.5 - 8.0 * k);
-                p.text_in(&dim, Rect::new(x, y, w * 0.5, row_h), Align::Left, &said);
+                let said = said.to_owned();
+                self.cut_text(
+                    p,
+                    ctx,
+                    &dim,
+                    Rect::new(x, y, w * 0.5 - 8.0 * k, row_h),
+                    &said,
+                );
             }
             match self.exchange.buttons(p, ctx, files) {
                 Click::Import => self
@@ -1348,6 +1371,15 @@ Press Escape to leave it as it is.",
             );
             let mut names: Vec<&str> = vec!["Any Line"];
             names.extend(groups.iter().map(|(c, _)| *c));
+            // A rule saved before Magic was split keeps showing it until another is chosen.
+            let legacy = crate::ui::chat::MAGIC.0;
+            if rule
+                .within
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(legacy))
+            {
+                names.push(legacy);
+            }
             let at = rule
                 .within
                 .as_deref()
@@ -1362,8 +1394,7 @@ Press Escape to leave it as it is.",
                 dirty = true;
             }
             if let Some(words) = rule.types_words() {
-                let note = kit::middle_ellipsis(p, &dim, &format!("Only {words}"), second.w);
-                p.text_in(&dim, second, Align::Left, &note);
+                self.cut_text(p, ctx, &dim, second, &format!("Only {words}"));
             }
             y += row_h;
             let first = Rect::new(first.x, y + 2.0 * k, first.w, first.h);
@@ -1456,8 +1487,7 @@ Press Escape to leave it as it is.",
                     n => format!("{n} lines in your chat history match this rule."),
                 }
             };
-            let status = kit::middle_ellipsis(p, &dim, &status, w);
-            p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &status);
+            self.cut_text(p, ctx, &dim, Rect::new(x, y, w, row_h), &status);
             y += row_h;
         }
         // A line tried against the rules, whatever its channel.
@@ -1517,8 +1547,7 @@ Press Escape to leave it as it is.",
                         words
                     }
                 };
-                let said = kit::middle_ellipsis(p, &dim, &said, w);
-                p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &said);
+                let said = self.cut_text(p, ctx, &dim, Rect::new(x, y, w, row_h), &said);
                 self.mark("Try Result", Rect::new(x, y, w, row_h));
                 self.options_page.chat_rule_said = said;
             }
@@ -1551,7 +1580,7 @@ Press Escape to leave it as it is.",
         let Some(tab) = self.options_page.chat.tab(id).cloned() else {
             return;
         };
-        // Every tab offers the thirteen groups a floating game window had.
+        // Every tab offers the groups a floating game window had, Spell Words split off Magic.
         let groups = crate::ui::chat::filter_groups(
             pyreal_client_contract::options::sheet::window::FLOATY_1,
             state.era.as_ref(),
@@ -1583,8 +1612,7 @@ Press Escape to leave it as it is.",
         let control_w = w * 0.5;
         p.list.push_clip(inner);
         let mut y = inner.y + 4.0 * k - offset;
-        let title = kit::middle_ellipsis(p, &heading, &tab.title(), w);
-        p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, &title);
+        self.cut_text(p, ctx, &heading, Rect::new(x, y, w, row_h), &tab.title());
         y += row_h;
         // Its name, in a text box.
         p.text_in(&label, Rect::new(x, y, w * 0.4, row_h), Align::Left, "Name");
@@ -1621,8 +1649,7 @@ Press Escape to leave it as it is.",
         if let Some(why) = refusal {
             p.text_in(&dim, pick, Align::Left, &crate::chat_tabs::window_name(0));
             y += row_h;
-            let note = kit::middle_ellipsis(p, &dim, &why, w);
-            p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &note);
+            self.cut_text(p, ctx, &dim, Rect::new(x, y, w, row_h), &why);
             y += row_h;
         } else {
             let chat = &self.options_page.chat;
@@ -2353,6 +2380,27 @@ Press Escape to leave it as it is.",
                                 .push((crate::ui::death_recap::OPENS_KEY.into(), on.to_string()));
                         }
                     }
+                    Line::AutomationMenu => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            AUTOMATION_MENU_CAPTION,
+                            Some(AUTOMATION_MENU_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(AUTOMATION_MENU_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.automation_menu)
+                        {
+                            out.settings
+                                .push(("automation-menu".into(), on.to_string()));
+                        }
+                    }
                     Line::ScaleNote => {
                         if let Some(text) = &scale_note {
                             let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim())
@@ -2760,6 +2808,11 @@ Press Escape to leave it as it is.",
             ("Reverse Horizontal Turning", "reverse-x", orbit.reverse_x),
             ("Reverse Vertical Turning", "reverse-y", orbit.reverse_y),
             ("Sidestep Instead of Running", "sidestep", orbit.sidestep),
+            (
+                "Zoom In to First Person",
+                "first-person",
+                orbit.first_person,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -2838,7 +2891,7 @@ Press Escape to leave it as it is.",
                 sliders.into_iter().enumerate()
             {
                 #[allow(clippy::cast_precision_loss)]
-                let (l, c) = row(4.0 + i as f32);
+                let (l, c) = row(5.0 + i as f32);
                 self.mark(caption, c);
                 p.text_in(&label, l, Align::Left, caption);
                 let track = Rect::new(c.x, c.y, c.w - 64.0 * k, c.h);
@@ -2857,7 +2910,7 @@ Press Escape to leave it as it is.",
         }
         // Whether the camera leans with the ground: the profile's own setting, which the other
         // interfaces' cameras follow too.
-        let (l, c) = row(10.0);
+        let (l, c) = row(11.0);
         self.mark(ALIGN_TO_SLOPE, c);
         p.text_in(&label, l, Align::Left, ALIGN_TO_SLOPE);
         let slope = pyreal_client_contract::options::names::CAMERA_ALIGN_TO_SLOPE;
@@ -2867,7 +2920,7 @@ Press Escape to leave it as it is.",
             }
         }
         // The minimap: north up (the arrow showing the character's facing), or turning with them.
-        let (l, c) = row(11.0);
+        let (l, c) = row(12.0);
         self.mark("Lock Minimap North", c);
         p.text_in(&label, l, Align::Left, "Lock Minimap North");
         if let Some(v) = kit::checkbox(p, ctx, c, !self.options_page.minimap_rotates) {
@@ -2877,10 +2930,10 @@ Press Escape to leave it as it is.",
         // The pad, under a heading of its own.
         let heading =
             TextStyle::new(Family::Heading, 18.4, ctx.colours.heading()).edge(ctx.colours.edge());
-        let (l, _) = row(12.2);
+        let (l, _) = row(13.2);
         p.text_in(&heading, l, Align::Left, "Gamepad (Experimental)");
         let pad = self.options_page.pad;
-        let (l, c) = row(13.2);
+        let (l, c) = row(14.2);
         self.mark("Gamepad Mode", c);
         p.text_in(&label, l, Align::Left, "Gamepad Mode");
         if let Some(v) = kit::checkbox(p, ctx, c, pad.enabled) {
@@ -2895,7 +2948,7 @@ Press Escape to leave it as it is.",
             p.text_in(&dim, at, Align::Left, NO_PAD);
         }
         {
-            let (l, c) = row(14.2);
+            let (l, c) = row(15.2);
             self.mark("Movement in Gamepad Mode", c);
             p.text_in(&label, l, Align::Left, "Movement in Gamepad Mode");
             let schemes = [MovementMode::Camera, MovementMode::Character];
@@ -2926,7 +2979,7 @@ Press Escape to leave it as it is.",
         .enumerate()
         {
             #[allow(clippy::cast_precision_loss)]
-            let (l, c) = row(15.2 + i as f32);
+            let (l, c) = row(16.2 + i as f32);
             self.mark(caption, c);
             p.text_in(&label, l, Align::Left, caption);
             if let Some(v) = kit::slider(p, ctx, c, value, lo, hi) {
@@ -3000,6 +3053,8 @@ enum Line {
     LowHealth,
     /// Whether the Journal opens at its Deaths tab on a death.
     DeathRecap,
+    /// Whether Automation is listed in the Character menu.
+    AutomationMenu,
     /// A Maps and Awareness setting.
     Awareness(AwarenessRow),
     /// Show on Radar, then a box for each kind of marker by its place in
@@ -3298,7 +3353,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
         push(Line::Heading(heading.title));
         match heading.title {
             // The interface's scale opens the Interface tab.
-            sheet::WINDOWS_HEADING => {
+            sheet::GENERAL_HEADING => {
                 push(Line::Scale);
                 push(Line::ColourScheme);
             }
@@ -3327,12 +3382,13 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 push(Line::Notice(why.reason()));
             }
         }
-        if heading.title == sheet::WINDOWS_HEADING {
+        if heading.title == sheet::GENERAL_HEADING {
             for line in [
                 Line::AssessOnHover,
                 Line::AssessLooted,
                 Line::CompareWorn,
                 Line::DeathRecap,
+                Line::AutomationMenu,
                 Line::Heading(HUD_HEADING),
                 Line::StatusStyle,
                 Line::ExperienceTracker,
@@ -3498,6 +3554,24 @@ impl Windows {
 #[cfg(test)]
 mod hidden_tests {
     use super::*;
+
+    #[test]
+    fn the_interface_tab_opens_with_general_and_lists_the_automation_menu_box_there() {
+        let lines: Vec<Line> = sheet_lines(PageId::Client, &GameState::default())
+            .into_iter()
+            .filter(|(t, _)| *t == tab::INTERFACE)
+            .map(|(_, l)| l)
+            .collect();
+        assert!(matches!(lines[0], Line::Heading("General")), "{lines:?}");
+        assert!(!lines.iter().any(|l| matches!(l, Line::Heading("Windows"))));
+        let recap = lines.iter().position(|l| matches!(l, Line::DeathRecap));
+        let menu = lines.iter().position(|l| matches!(l, Line::AutomationMenu));
+        assert_eq!(menu, recap.map(|r| r + 1), "{lines:?}");
+        let hud = lines
+            .iter()
+            .position(|l| matches!(l, Line::Heading(HUD_HEADING)));
+        assert!(menu < hud);
+    }
 
     #[test]
     fn a_1999_world_shows_the_twelve_options_its_word_has_and_the_local_settings() {

@@ -68,10 +68,11 @@ impl Windows {
         out: &mut Outcome,
     ) {
         let k = p.scale;
-        kit::tabs(
+        kit::tabs_on(
             p,
             ctx,
             Rect::new(body.x, body.y, body.w, 26.0 * k),
+            kit::window_page(p, body),
             &["Fellowship", "Friends", "Squelch"],
             &mut self.social_tab,
         );

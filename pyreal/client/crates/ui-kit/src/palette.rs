@@ -66,10 +66,6 @@ pub struct Palette {
     pub track: Argb,
     pub track_fill: Argb,
     pub knob: Argb,
-    /// A plain stepper's middle and its arrows, and its arrows under the pointer.
-    pub stepper_well: Argb,
-    pub stepper: Argb,
-    pub stepper_over: Argb,
 
     /// A plain field (a dropdown box's, a text box's): its ground, lit (open, or with the
     /// keyboard) and not, and its rule, lit and not.
@@ -132,9 +128,6 @@ impl Default for Palette {
             track: 0xFF20_1C18,
             track_fill: 0xFFC8_B27A,
             knob: 0xFFEE_E1C5,
-            stepper_well: 0x6020_1C18,
-            stepper: 0xFF30_2A22,
-            stepper_over: 0xFF50_4638,
             field: 0xC020_1C18,
             field_lit: 0xE030_2A22,
             field_rule: 0xA0C8_B27A,
@@ -202,9 +195,6 @@ impl Palette {
             track: TRACK,
             track_fill: BORDER,
             knob: GOLD,
-            stepper_well: TRACK,
-            stepper: BUTTON,
-            stepper_over: 0xFF4E_3E28,
             field: TRACK,
             field_lit: 0xFF2E_2418,
             field_rule: 0xFF5A_4E32,

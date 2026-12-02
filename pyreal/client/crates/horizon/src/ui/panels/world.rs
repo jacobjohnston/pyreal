@@ -272,10 +272,11 @@ impl Windows {
         };
         let rent = w.payments.op.is_rent();
         let mut tab = usize::from(rent);
-        if kit::tabs(
+        if kit::tabs_on(
             p,
             ctx,
             Rect::new(body.x, body.y, body.w, 26.0 * k),
+            kit::window_page(p, body),
             &["Buy", "Maintenance"],
             &mut tab,
         ) {
@@ -520,7 +521,6 @@ impl Windows {
     ) {
         let k = p.scale;
         let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
-        let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let world = &mut self.world;
         let b = &mut world.barber;
         let row_h = 34.0 * k;
@@ -538,20 +538,12 @@ impl Windows {
             }
             p.text_in(&text, row.offset(10.0 * k, 0.0), Align::Left, name);
             if let Some((current, count)) = b.choice(*part) {
-                let prev = Rect::new(row.right() - 150.0 * k, row.y, 34.0 * k, row.h);
-                let next = Rect::new(row.right() - 40.0 * k, row.y, 34.0 * k, row.h);
-                if kit::button(p, ctx, prev, "<", count > 1) {
-                    b.step(*part, -1);
-                    world.barber_part = i;
-                }
-                p.text_in(
-                    &dim,
-                    Rect::new(prev.right(), row.y, next.x - prev.right(), row.h),
-                    Align::Centre,
-                    &format!("{} / {count}", current + 1),
-                );
-                if kit::button(p, ctx, next, ">", count > 1) {
-                    b.step(*part, 1);
+                let pick = Rect::new(row.right() - 150.0 * k, row.y, 144.0 * k, row.h);
+                let shown = format!("{} / {count}", current + 1);
+                if let Some(step) =
+                    kit::step_field(p, ctx, pick, &shown, (count > 1, count > 1), false)
+                {
+                    b.step(*part, step);
                     world.barber_part = i;
                 }
             }
@@ -763,6 +755,7 @@ impl Windows {
                         component: true,
                         stance: None,
                         command: None,
+                        button: None,
                     });
                 }
             }

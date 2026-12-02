@@ -174,6 +174,31 @@ pub fn panel_inset(p: &Painter<'_>) -> (f32, f32, f32, f32) {
     }
 }
 
+/// How far a [`panel`]'s frame reaches in from its edges, in screen pixels (left, top, right,
+/// bottom): what a bar holding a row of buttons must add round them so they clear the frame.
+#[must_use]
+pub fn panel_rim(p: &Painter<'_>) -> (f32, f32, f32, f32) {
+    let line = 1.0_f32.max(p.scale.floor());
+    if p.art.has_piece("plate.fill") && p.art.has_piece("plate.rule") {
+        return (line, line, line, line);
+    }
+    if p.art.has_piece("window.plain.tl") {
+        let k = p.scale * panel_frame_scale(p);
+        if let Some(v) = p
+            .art
+            .piece_value("window.plain_fill_inset")
+            .filter(|v| v.len() == 4)
+        {
+            return (v[0] * k, v[1] * k, v[2] * k, v[3] * k);
+        }
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    if p.art.palette().panel_border >> 24 == 0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    (line, line, line, line)
+}
+
 /// The skin's plate over `r`, when it has one: its ground (`plate.fill`) repeated over it and its
 /// rule (`plate.rule`) a pixel wide round it, as the game's tooltips and plain boxes are. Whether
 /// the pieces were there.
@@ -800,6 +825,19 @@ pub fn button_label_width(p: &Painter<'_>, label: &str) -> f32 {
     p.measure(&button_style(p.art.palette(), WHITE), label)
 }
 
+/// The least height of a [`button`] about `h` tall whose label, its letters centred as the button
+/// centres them and its edge round them, stays inside it: `h`, or more at a small scale.
+#[must_use]
+pub fn button_height(p: &Painter<'_>, h: f32) -> f32 {
+    let style = button_style(p.art.palette(), WHITE);
+    // The line, its edge and the pixel its top is rounded by.
+    let line = p.line_height(&style) + p.scale.max(1.0) + 1.0;
+    let need = p
+        .letter_band(&style)
+        .map_or(line, |(top, base)| 2.0 * line - top - base);
+    h.max(need.ceil())
+}
+
 /// A plain button's face over `r`: the palette's face, its rule round it, and the glow of one
 /// pressed or under the pointer where asked.
 fn plain_face(
@@ -884,6 +922,11 @@ pub fn tab_rects_for(p: &Painter<'_>, r: Rect, labels: &[&str], selected: usize)
         .collect()
 }
 
+/// The gold of the rule under a row of tabs, the shown tab's rim's.
+const TAB_RULE: Argb = 0xFFC8_A862;
+/// The dark line under it, as the frame's bevels have.
+const TAB_RULE_SHADE: Argb = 0xFF5A_4020;
+
 pub fn tabs(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
@@ -891,7 +934,19 @@ pub fn tabs(
     labels: &[&str],
     selected: &mut usize,
 ) -> bool {
-    tabs_sized(p, ctx, r, labels, selected, false, true)
+    tabs_sized(p, ctx, r, labels, selected, Row::Sized, None)
+}
+
+/// [`tabs`] heading `page`, whose rule runs from its left edge to its right.
+pub fn tabs_on(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    page: Rect,
+    labels: &[&str],
+    selected: &mut usize,
+) -> bool {
+    tabs_sized(p, ctx, r, labels, selected, Row::Sized, Some(page))
 }
 
 /// A row of tabs sharing the whole of `r` between them.
@@ -902,7 +957,19 @@ pub fn tabs_filling(
     labels: &[&str],
     selected: &mut usize,
 ) -> bool {
-    tabs_sized(p, ctx, r, labels, selected, true, true)
+    tabs_sized(p, ctx, r, labels, selected, Row::Filling, None)
+}
+
+/// [`tabs_filling`] heading `page`, whose rule runs from its left edge to its right.
+pub fn tabs_filling_on(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    page: Rect,
+    labels: &[&str],
+    selected: &mut usize,
+) -> bool {
+    tabs_sized(p, ctx, r, labels, selected, Row::Filling, Some(page))
 }
 
 /// A row of tabs sharing `r` inside a page that has tabs of its own: the shoulder buttons leave
@@ -914,7 +981,58 @@ pub fn inner_tabs(
     labels: &[&str],
     selected: &mut usize,
 ) -> bool {
-    tabs_sized(p, ctx, r, labels, selected, true, false)
+    tabs_sized(p, ctx, r, labels, selected, Row::Inner, None)
+}
+
+/// [`inner_tabs`] heading `page`, whose rule runs from its left edge to its right.
+pub fn inner_tabs_on(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    page: Rect,
+    labels: &[&str],
+    selected: &mut usize,
+) -> bool {
+    tabs_sized(p, ctx, r, labels, selected, Row::Inner, Some(page))
+}
+
+/// How far the own frame's side bars reach in from its edges, in its pieces' units.
+pub const FRAME_BORDER: f32 = 13.846;
+
+/// The space between a window's side bars across its body `body`: the page a row of tabs at the
+/// top of the window heads.
+#[must_use]
+pub fn window_page(p: &Painter<'_>, body: Rect) -> Rect {
+    let k = p.scale;
+    let (inset, border) = if p.art.has_piece("window.tl") {
+        (window_body_inset(p), FRAME_BORDER * frame_scale(p))
+    } else {
+        (p.art.palette().body_inset, palette_rule(p) / k)
+    };
+    let (left, right) = ((inset[0] - border) * k, (inset[2] - border) * k);
+    Rect::new(body.x - left, body.y, body.w + left + right, body.h)
+}
+
+/// The space inside a [`panel`] over `r`, between its side bars.
+#[must_use]
+pub fn panel_page(p: &Painter<'_>, r: Rect) -> Rect {
+    let side = if p.art.has_piece("plate.fill") && p.art.has_piece("plate.rule") {
+        1.0_f32.max(p.scale.floor())
+    } else if p.art.has_piece("window.plain.tl") {
+        FRAME_BORDER * p.scale * panel_frame_scale(p)
+    } else {
+        palette_rule(p)
+    };
+    Rect::new(r.x + side, r.y, r.w - 2.0 * side, r.h)
+}
+
+/// The width of the palette's panel border, in screen pixels: none when it has none.
+fn palette_rule(p: &Painter<'_>) -> f32 {
+    if p.art.palette().panel_border >> 24 == 0 {
+        0.0
+    } else {
+        1.0_f32.max(p.scale.floor())
+    }
 }
 
 /// One tab's face over `r`, shown or under the pointer; the colour its label takes.
@@ -948,18 +1066,29 @@ pub fn tab_face(p: &mut Painter<'_>, r: Rect, on: bool, over: bool) -> Argb {
     }
 }
 
+/// How a row of tabs is laid out: each tab its label's width, or sharing the row; a filled row
+/// inside a page with tabs of its own leaves the shoulder buttons to the outer row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Sized,
+    Filling,
+    Inner,
+}
+
 fn tabs_sized(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
     r: Rect,
     labels: &[&str],
     selected: &mut usize,
-    fill: bool,
-    stepped: bool,
+    row: Row,
+    page: Option<Rect>,
 ) -> bool {
     if labels.is_empty() {
         return false;
     }
+    let fill = row != Row::Sized;
+    let stepped = row != Row::Inner;
     let mut changed = false;
     let k = p.scale;
     if stepped {
@@ -998,7 +1127,51 @@ fn tabs_sized(
         }
         x += widths[i] - 4.0 * k;
     }
+    // A lone shown tab (one being dragged) stands on nothing.
+    if labels.len() > 1 || *selected >= labels.len() {
+        let at = widths
+            .iter()
+            .take(*selected)
+            .map(|w| w - 4.0 * k)
+            .sum::<f32>();
+        let shown = widths
+            .get(*selected)
+            .map(|w| Rect::new(r.x + at, r.y, *w, r.h));
+        // Across the page the row heads, else under the tabs: a filled row's last tab ends short
+        // of `r` by the tabs' overlap.
+        let (from, to) = page.map_or((r.x, if fill { x + 4.0 * k } else { r.right() }), |g| {
+            (g.x, g.right())
+        });
+        tab_rule(p, Rect::new(from, r.y, to - from, r.h), shown);
+    }
     changed
+}
+
+/// The rule along the foot of a tab row `row` that joins it to the page below, broken under the
+/// shown tab `shown` so that tab opens onto the page.
+pub fn tab_rule(p: &mut Painter<'_>, row: Rect, shown: Option<Rect>) {
+    let k = p.scale;
+    let line = 1.0_f32.max(k.floor());
+    let own = p.art.has_piece("tab.selected.left");
+    let border = p.art.palette().button_border;
+    if !own && border >> 24 == 0 {
+        return;
+    }
+    // Under the shown tab's side rims the rule meets them.
+    let rim = 3.0 * k;
+    let spans = match shown {
+        Some(t) => [(row.x, t.x + rim), (t.right() - rim, row.right())],
+        None => [(row.x, row.right()), (0.0, 0.0)],
+    };
+    let y = row.bottom() - line;
+    for (a, b) in spans.into_iter().filter(|(a, b)| b > a) {
+        if own {
+            p.fill(Rect::new(a, y - line, b - a, line), TAB_RULE);
+            p.fill(Rect::new(a, y, b - a, line), TAB_RULE_SHADE);
+        } else {
+            p.fill(Rect::new(a, y, b - a, line), border);
+        }
+    }
 }
 
 /// Where an icon sits inside a slot frame of `r`.
@@ -1012,6 +1185,22 @@ pub fn icon_rect(r: Rect) -> Rect {
 /// cuts what scrolls out of sight keeps its slots this far inside its edge.
 pub const SLOT_FRAME_ROOM: f32 = 4.0;
 
+/// How an own-art slot is coloured: its recess, what its frame is multiplied by, and a rim drawn
+/// round its opening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotLook {
+    pub well: Argb,
+    pub frame: Argb,
+    pub rim: Option<Argb>,
+}
+
+/// The slot as the hotbars and packs draw it: a dark recess in the gold frame.
+pub const PLAIN_SLOT: SlotLook = SlotLook {
+    well: 0x9608_0A0C,
+    frame: WHITE,
+    rim: None,
+};
+
 /// An icon frame with an icon in it: the hotbar and inventory slot.
 pub fn icon_slot(
     p: &mut Painter<'_>,
@@ -1019,6 +1208,18 @@ pub fn icon_slot(
     r: Rect,
     icon: Option<&Sprite>,
     tint: Argb,
+) -> bool {
+    icon_slot_as(p, ctx, r, icon, tint, PLAIN_SLOT)
+}
+
+/// [`icon_slot`] coloured as `look` says, where the own art draws it.
+pub fn icon_slot_as(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    icon: Option<&Sprite>,
+    tint: Argb,
+    look: SlotLook,
 ) -> bool {
     let over = ctx.over(&r);
     let state = if over && ctx.input.down[0] {
@@ -1028,7 +1229,7 @@ pub fn icon_slot(
     } else {
         "empty"
     };
-    if own_slot(p, r, icon, tint, state) {
+    if own_slot(p, r, icon, tint, state, look) {
         return over && ctx.input.clicked(&r);
     }
     if let Some(i) = icon {
@@ -1070,19 +1271,29 @@ fn own_slot_rect(p: &Painter<'_>, r: Rect, frame: &Sprite) -> Rect {
 
 /// A slot of the interface's own art over `r`, in `state`: a dark recess, the icon in it, then
 /// the frame over both. Whether the pieces were there.
-fn own_slot(p: &mut Painter<'_>, r: Rect, icon: Option<&Sprite>, tint: Argb, state: &str) -> bool {
+fn own_slot(
+    p: &mut Painter<'_>,
+    r: Rect,
+    icon: Option<&Sprite>,
+    tint: Argb,
+    state: &str,
+    look: SlotLook,
+) -> bool {
     let Some(frame) = p.piece(&format!("slot.{state}")) else {
         return false;
     };
     let ir = icon_rect(r);
     // The recess fills the frame's opening, a unit wider each side and taller than the icon.
     let u = ir.w / 40.0;
-    p.fill(well_rect(ir, u), 0x9608_0A0C);
+    p.fill(well_rect(ir, u), look.well);
     if let Some(i) = icon {
         p.sprite(i, ir, tint);
     }
     let fr = own_slot_rect(p, r, &frame);
-    p.sprite(&frame, fr, WHITE);
+    p.sprite(&frame, fr, look.frame);
+    if let Some(rim) = look.rim {
+        p.outline(well_rect(ir, u), u, rim);
+    }
     true
 }
 
@@ -1209,14 +1420,19 @@ pub fn tooltip_coloured(
                 .map(move |(row, indent)| (row, indent, colour))
         })
         .collect();
-    let mut w = p.measure(&head, title).min(measure);
+    // A title wider than the measure, such as a cut name shown whole, runs on to more lines.
+    let heads = p.wrap(&head, title, measure);
+    let mut w = 0.0_f32;
+    for l in &heads {
+        w = w.max(p.measure(&head, l));
+    }
     for (l, indent, _) in &lines {
         w = w.max(indent + p.measure(&body, l));
     }
     let lh = p.line_height(&body);
     let hh = p.line_height(&head);
     #[allow(clippy::cast_precision_loss)]
-    let h = hh + lh * lines.len() as f32 + 22.0 * k;
+    let h = hh * heads.len() as f32 + lh * lines.len() as f32 + 22.0 * k;
     let w = w + 28.0 * k;
     // Beside the pointer, on the other side where that runs off the screen, and held on it.
     let (sw, sh) = p.screen;
@@ -1231,8 +1447,11 @@ pub fn tooltip_coloured(
     let x = x.clamp(0.0, (sw - w).max(0.0));
     let y = y.clamp(0.0, (sh - h).max(0.0));
     tooltip_plate(p, Rect::new(x, y, w, h));
-    p.text(&head, x + 14.0 * k, y + 9.0 * k, title);
-    let mut ly = y + 9.0 * k + hh;
+    let mut ly = y + 9.0 * k;
+    for l in &heads {
+        p.text(&head, x + 14.0 * k, ly, l);
+        ly += hh;
+    }
     for (l, indent, colour) in &lines {
         let body = TextStyle {
             colour: *colour,
@@ -1553,8 +1772,8 @@ fn hold(ctx: &mut Ctx<'_>, hit: Rect) -> bool {
     false
 }
 
-/// A choice stepped through with arrows either side of its name. The index chosen when an arrow
-/// is clicked.
+/// A choice stepped through with arrows at either end of its field. The index chosen when an
+/// arrow is clicked.
 pub fn stepper(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
@@ -1565,31 +1784,215 @@ pub fn stepper(
     if names.is_empty() {
         return None;
     }
+    let n = names.len();
+    let at = at.min(n - 1);
+    step_field(p, ctx, r, names[at], (true, true), false).map(|step| {
+        if step < 0 {
+            (at + n - 1) % n
+        } else {
+            (at + 1) % n
+        }
+    })
+}
+
+/// A value in a field over `r` between two square step boxes as tall as it, arrows on them, or
+/// minus and plus with `signs`; each usable where `usable` says (left, right). -1 or 1 when the
+/// left or right box is clicked.
+pub fn step_field(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    text: &str,
+    usable: (bool, bool),
+    signs: bool,
+) -> Option<i32> {
     let k = p.scale;
-    let left = Rect::new(r.x, r.y, 26.0 * k, r.h);
-    let right = Rect::new(r.right() - 26.0 * k, r.y, 26.0 * k, r.h);
-    let style = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
-    let pal = *p.art.palette();
-    p.fill(
-        Rect::new(left.right(), r.y, right.x - left.right(), r.h),
-        pal.stepper_well,
+    // Whole pixels, so the boxes and the field share their top and foot exactly.
+    let (x, y, h) = (r.x.round(), r.y.round(), r.h.round());
+    let side = h.min((r.w / 3.0).floor());
+    let left = Rect::new(x, y, side, h);
+    let right = Rect::new((r.right() - side).round(), y, side, h);
+    // The field runs from box to box, its own side rules tucked under their frames, so the three
+    // read as one control.
+    let tuck = (side / 16.0).round().max(1.0);
+    let field = Rect::new(
+        left.right() - tuck,
+        y,
+        (right.x - left.right() + 2.0 * tuck).max(0.0),
+        h,
     );
-    p.text_in(
-        &style,
-        Rect::new(left.right(), r.y, right.x - left.right(), r.h),
-        Align::Centre,
-        names[at.min(names.len() - 1)],
-    );
-    let mut chosen = None;
-    for (b, glyph, step) in [(left, "<", names.len() - 1), (right, ">", 1)] {
-        let over = ctx.over(&b);
-        p.fill(b, if over { pal.stepper_over } else { pal.stepper });
-        p.text_in(&style, b, Align::Centre, glyph);
+    let any = usable.0 || usable.1;
+    // The field's art keeps clear rows above and below its frame (of its 24): drawn over them, so
+    // its frame meets the boxes' top and foot.
+    let ground = if p.art.has_piece("field.mid") {
+        let unit = h / (24.0 - FIELD_CLEAR.0 - FIELD_CLEAR.1);
+        Rect::new(
+            field.x,
+            y - FIELD_CLEAR.0 * unit,
+            field.w,
+            h + (FIELD_CLEAR.0 + FIELD_CLEAR.1) * unit,
+        )
+    } else {
+        field
+    };
+    field_ground(p, ground, any && ctx.input.hover(&r));
+    let colour = if any {
+        ctx.colours.text()
+    } else {
+        p.art.palette().label_disabled
+    };
+    // The dropdown's size, stepped down to fit before the text is cut.
+    let room = field.w - 2.0 * tuck - 6.0 * k;
+    let mut points = 13.0;
+    let mut style = TextStyle::new(Family::Body, points, colour).edge(ctx.colours.edge());
+    while points > 11.0 && p.measure(&style, text) > room {
+        points -= 0.5;
+        style = TextStyle::new(Family::Body, points, colour).edge(ctx.colours.edge());
+    }
+    let shown = p.fit(&style, text, room);
+    p.text_in(&style, field, Align::Centre, &shown);
+    let mut step = None;
+    for (b, back, on) in [(left, true, usable.0), (right, false, usable.1)] {
+        let over = if on {
+            ctx.over(&b)
+        } else {
+            ctx.stop(&b);
+            false
+        };
+        step_box(p, b, back, signs, on, over, over && ctx.input.down[0]);
         if over && ctx.input.clicked(&b) {
-            chosen = Some((at + step) % names.len());
+            step = Some(if back { -1 } else { 1 });
         }
     }
-    chosen
+    step
+}
+
+/// The clear rows above and below the frame of the own field's art, of its 24.
+const FIELD_CLEAR: (f32, f32) = (0.85, 1.0);
+
+/// A square step box over `b`: the scrollbar's arrow button turned to point left when `back`,
+/// else right, or with `signs` the same box with a minus or a plus on its plain middle; a plain
+/// button where the skin has no such art.
+fn step_box(
+    p: &mut Painter<'_>,
+    b: Rect,
+    back: bool,
+    signs: bool,
+    on: bool,
+    over: bool,
+    pressed: bool,
+) {
+    // Greyed by shade, not by fading, so nothing under the box shows through it.
+    let tint = if !on {
+        0xFF70_7070
+    } else if pressed {
+        0xFFB0_B0B0
+    } else if over {
+        0xFFFF_F0D0
+    } else {
+        WHITE
+    };
+    let piece = p
+        .art
+        .piece("scroll.down", 1.0)
+        .and_then(|probe| p.art.piece("scroll.down", b.w / probe.w.max(1.0)));
+    if let Some(piece) = piece {
+        if !signs {
+            let turn = if back {
+                std::f32::consts::FRAC_PI_2
+            } else {
+                -std::f32::consts::FRAC_PI_2
+            };
+            p.sprite_turned(&piece, b, tint, turn);
+            return;
+        }
+        p.sprite(&piece, b, tint);
+        // The arrow hidden under the box's own ground, taken from the band just above it.
+        let (u, v) = (b.w / piece.w.max(1.0), b.h / piece.h.max(1.0));
+        let middle = Rect::new(b.x + 3.6 * u, b.y + 4.6 * v, 8.8 * u, 7.4 * v);
+        p.sprite(&piece.sub(3.6, 4.2, 8.8, 0.5), middle, tint);
+        let gold = if !on {
+            0xFF6A_5838
+        } else if over {
+            0xFFF0_C070
+        } else {
+            0xFFC8_9650
+        };
+        sign_bars(p, b, back, gold, pressed);
+        return;
+    }
+    let pal = *p.art.palette();
+    plain_face(p, b, &pal, pressed, over);
+    let colour = if !on {
+        pal.label_disabled
+    } else if over {
+        pal.label_lit
+    } else {
+        pal.label
+    };
+    if signs {
+        sign_bars(p, b, back, colour, pressed);
+    } else {
+        let h = (b.h * 0.42).round().max(3.0);
+        let w = (h * 0.6).round().max(2.0);
+        let dip = if pressed { 1.0 } else { 0.0 };
+        let mark = Rect::new(
+            (b.x + (b.w - w) / 2.0).round(),
+            (b.y + (b.h - h) / 2.0 + dip).round(),
+            w,
+            h,
+        );
+        side_arrow(p, mark, back, colour);
+    }
+}
+
+/// A minus (when `minus`) or a plus centred in `b`, in `colour` over a dark edge.
+fn sign_bars(p: &mut Painter<'_>, b: Rect, minus: bool, colour: Argb, pressed: bool) {
+    let long = (b.w * 0.44).round().max(3.0);
+    let thick = (b.w * 0.14).round().max(1.0);
+    let (cx, cy) = (
+        (b.x + b.w / 2.0).round(),
+        (b.y + b.h / 2.0 + if pressed { 1.0 } else { 0.0 }).round(),
+    );
+    let across = Rect::new(
+        cx - (long / 2.0).round(),
+        cy - (thick / 2.0).round(),
+        long,
+        thick,
+    );
+    let down = Rect::new(
+        cx - (thick / 2.0).round(),
+        cy - (long / 2.0).round(),
+        thick,
+        long,
+    );
+    let edge = 0xC010_0C08 & (colour | 0x00FF_FFFF);
+    let bars: &[Rect] = if minus { &[across] } else { &[across, down] };
+    for bar in bars {
+        p.fill(bar.inset(-1.0), edge);
+    }
+    for bar in bars {
+        p.fill(*bar, colour);
+    }
+}
+
+/// An arrow filling `r` pointing left when `back`, else right: a triangle of columns.
+pub fn side_arrow(p: &mut Painter<'_>, r: Rect, back: bool, colour: Argb) {
+    let cols = r.w.round().max(1.0);
+    let mut x = 0.0;
+    while x < cols {
+        let t = if back {
+            (x + 1.0) / cols
+        } else {
+            1.0 - x / cols
+        };
+        let half = r.h / 2.0 * t;
+        p.fill(
+            Rect::new((r.x + x).round(), r.y + r.h / 2.0 - half, 1.0, half * 2.0),
+            colour,
+        );
+        x += 1.0;
+    }
 }
 
 /// A dropdown box over `r`: the field with `name` in it and the down arrow at its right end, lit
@@ -1759,6 +2162,8 @@ pub fn dropdown_list(
 ) -> Option<usize> {
     let k = p.scale;
     let r = dropdown_list_rect(p, anchor, names.len());
+    // Past its window's edge it stands over the windows under that one too.
+    ctx.input.popup(r);
     // The open list is a box of its own for the pad's focus, which starts on the choice shown;
     // the pad's cancel (Escape) closes it.
     ctx.input
@@ -1892,11 +2297,32 @@ pub fn info_mark(p: &mut Painter<'_>, ctx: &mut Ctx<'_>, cx: f32, cy: f32) -> bo
     let rr = (7.0 * k).round();
     let b = Rect::new(cx - rr, cy - rr, rr * 2.0, rr * 2.0);
     let over = ctx.over_quiet(&b);
-    let rim = if over { 0xFFE8_C890 } else { 0xFFA0_7C48 };
+    let (rim, ink) = if over {
+        (0xFFE8_C890, 0xFFFF_F2D0)
+    } else {
+        (0xFFA0_7C48, 0xFFE0_C88E)
+    };
     disc(p, cx, cy, rr, rim);
     disc(p, cx, cy, rr - 1.0_f32.max(k), 0xFF08_0A0C);
-    let style = TextStyle::new(Family::Body, 11.0, rim);
-    p.text_in(&style, b, Align::Centre, "i");
+    // The "i" drawn, not set in a font: a round dot over a stem, both on whole pixels.
+    let stem = (1.6 * k).round().max(1.0);
+    let left = (cx - stem / 2.0).round();
+    disc(
+        p,
+        left + stem / 2.0,
+        (cy - 3.2 * k).round() + 0.5,
+        stem * 0.65,
+        ink,
+    );
+    p.fill(
+        Rect::new(
+            left,
+            (cy - 1.4 * k).round(),
+            stem,
+            (4.6 * k).round().max(2.0),
+        ),
+        ink,
+    );
     over
 }
 
@@ -2287,6 +2713,36 @@ pub fn password_box(
     id: u32,
 ) -> bool {
     text_box_shown(p, ctx, r, text, focus, id, Align::Left, 64, true)
+}
+
+/// `text` cut at the end with an ellipsis to fit `w`, so a name keeps its start, and whether it
+/// was cut.
+#[must_use]
+pub fn end_ellipsis(p: &Painter<'_>, style: &TextStyle, text: &str, w: f32) -> (String, bool) {
+    if p.measure(style, text) <= w {
+        return (text.to_owned(), false);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |n: usize| {
+        format!(
+            "{}\u{2026}",
+            chars[..n].iter().collect::<String>().trim_end()
+        )
+    };
+    // The most characters that fit with the ellipsis after them.
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if p.measure(style, &cut(mid)) <= w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 && p.measure(style, "\u{2026}") > w {
+        return (String::new(), true);
+    }
+    (cut(lo), true)
 }
 
 /// `text` shortened in the middle with an ellipsis to fit `w`: the end kept from a path separator

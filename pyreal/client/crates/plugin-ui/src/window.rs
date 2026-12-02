@@ -1265,25 +1265,17 @@ impl PluginUi {
                 );
                 let step = num(n, "step").filter(|s| *s > 0.0).unwrap_or(1.0);
                 let value = num(n, "value").unwrap_or(lo.max(0.0)).clamp(lo, hi.max(lo));
-                let side = r.h;
-                let down = Rect::new(r.x + label, r.y, side, side);
-                let up = Rect::new(r.right() - side, r.y, side, side);
-                let field = Rect::new(
-                    down.right() + 2.0 * k,
-                    r.y,
-                    (up.x - down.right() - 4.0 * k).max(0.0),
-                    r.h,
-                );
-                kit::field_ground(p, field, false);
-                p.text_in(&style, field, Align::Centre, &number_text(value));
+                let field = Rect::new(r.x + label, r.y, (r.w - label).max(0.0), r.h);
                 let usable = enabled(n);
-                let mut set = None;
-                if kit::button(p, ctx, down, "<", usable && value > lo) {
-                    set = Some(snap(value - step, lo, hi, 0.0));
-                }
-                if kit::button(p, ctx, up, ">", usable && value < hi) {
-                    set = Some(snap(value + step, lo, hi, 0.0));
-                }
+                let set = kit::step_field(
+                    p,
+                    ctx,
+                    field,
+                    &number_text(value),
+                    (usable && value > lo, usable && value < hi),
+                    false,
+                )
+                .map(|d| snap(value + f64::from(d) * step, lo, hi, 0.0));
                 if let Some(v) = set {
                     self.inputs.push(Input::Set {
                         plugin,

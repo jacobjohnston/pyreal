@@ -381,7 +381,14 @@ impl Windows {
             28.0 * k,
         );
         let before = b.details_tab;
-        kit::tabs(p, ctx, tabs, &labels, &mut b.details_tab);
+        kit::tabs_on(
+            p,
+            ctx,
+            tabs,
+            kit::window_page(p, body),
+            &labels,
+            &mut b.details_tab,
+        );
         if b.details_tab != before {
             b.shown_scroll = 0.0;
         }

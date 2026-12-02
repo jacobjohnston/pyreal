@@ -1,7 +1,8 @@
 //! The in-game HUD, laid out at 1080 lines and scaled to the screen:
 //!
 //! * the parameter bar (health, mana and stamina) at the top centre, as wide as the hotbars;
-//! * the hotbars of twelve: the shortcut bar, and over it in the magic stance the spell bar's rows;
+//! * the hotbars of twelve: the shortcut bar, and over it in the magic stance (or while a spell is
+//!   dragged) the spell bar's rows;
 //! * the EXP bar along the foot under the hotbars, as wide as they are;
 //! * the target bar at the top centre, under the parameter bar;
 //! * the status row (enchantments with their time left) at the top right;
@@ -31,6 +32,8 @@ mod lamps;
 pub mod pad;
 pub mod sense_marks;
 pub mod spell_slots;
+mod trip;
+pub mod waypoint_card;
 
 /// The chat type of the game's own feedback to the player: refusals and warnings.
 const FEEDBACK_CHAT_TYPE: u8 = 0x1A;
@@ -41,9 +44,10 @@ const FEEDBACK_CHAT_TYPE: u8 = 0x1A;
 pub const FOOT_REACH: f32 = 380.0;
 
 /// The hotbars' slots across the screen, the same for every row: their left edge and width,
-/// centred 11 units right of the middle. The parameter bar and the EXP bar share them.
+/// centred on the middle. The parameter bar and the EXP bar share them.
 fn slot_span(sw: f32, k: f32) -> (f32, f32) {
-    (sw / 2.0 - 264.0 * k, 12.0 * 46.0 * k - 2.0 * k)
+    let w = 12.0 * 46.0 * k - 2.0 * k;
+    (sw / 2.0 - w / 2.0, w)
 }
 
 /// How tall a vital's bar is, its label and number inside it.
@@ -117,14 +121,30 @@ const SPELL_ROWS_NOTE: &str = "Sets how many rows of spells the spell bar shows 
 const ROW_SLOTS: usize = 12;
 const ROW_STEP: f32 = 48.0;
 
+/// How far the spell bar stands up off the shortcut bar, so its plate clears it.
+const SPELL_LIFT: f32 = 10.0;
+/// How far the spell bar's plate reaches past its slots' frames on every side.
+const PLATE_PAD: f32 = 6.0;
+/// How far a slot's frame stands above the slot.
+const FRAME_RISE: f32 = 2.0;
+/// The spell bar's tabs on its plate's top edge: their width, their height and their pitch.
+const TAB: (f32, f32, f32) = (22.0, 16.0, 24.0);
+/// The spell bar's plate: its ground, its edge and the faint line inside the edge.
+const PLATE: (u32, u32, u32) = (0xC014_2448, 0xE070_A8F0, 0x5070_A8F0);
+/// The spell bar's plate's edge dims and comes back: how far it dims, and its pace.
+const PULSE: (f32, f64) = (0.5, 1.6);
+/// The spell bar's slots: deep blue recesses, cooled frames and a pale rim.
+const SPELL_SLOT: kit::SlotLook = kit::SlotLook {
+    well: 0xF014_2040,
+    frame: 0xFF90_B0FF,
+    rim: Some(0xB0A0_C8FF),
+};
+
 /// How long a feedback line floats at the top of the screen.
 const NOTICE_SECONDS: f64 = 4.0;
 
 /// What an effect with no end shows for its time left: the infinity sign.
 pub const LASTING: &str = "\u{221E}";
-
-/// The button under Clear Waypoint that walks the character to the waypoint.
-pub const WALK_TO_WAYPOINT: &str = "Walk to Waypoint";
 
 /// The tint over a spell whose components the player lacks: dark, leaning a little red.
 pub const LACKING_TINT: u32 = 0xFF78_3C3C;
@@ -175,8 +195,14 @@ pub struct Hud {
     pub combat_numbers: crate::ui::combat_numbers::CombatNumbers,
     /// The main menu entry whose sub-menu is open.
     menu_open: Option<usize>,
+    /// The open sub-menu's rows as drawn this frame: each entry's name and its key.
+    menu_rows: Vec<(String, Option<String>)>,
+    /// Automation is left off the Character menu.
+    pub hide_automation_menu: bool,
     /// The low health warning.
     pub low_health: crate::ui::low_health::LowHealth,
+    /// The selected creature's weakness table row in a sentence, for its tooltip.
+    pub target_weakness: Option<(pyreal_primitives::ObjectId, String)>,
     tip: Option<Tip>,
     /// The selection the last health query was sent for.
     queried: Option<pyreal_primitives::ObjectId>,
@@ -209,6 +235,8 @@ pub struct Hud {
     /// last fitted to, so a new selection scrolls into view and a scroll keeps it.
     spell_top: usize,
     spell_fitted: Option<(usize, usize)>,
+    /// A spell is being dragged, so the spell bar is up in any stance to take it.
+    spell_drag: bool,
     /// Where each spell stands on the spell bar, by tab.
     pub spell_slots: spell_slots::SpellSlots,
     /// The log-out question is up.
@@ -243,6 +271,8 @@ pub struct Hud {
     pub keep_spells_lit: bool,
     /// The ammunition slot shows over the stance button in the missile stance.
     pub combat_ammo: bool,
+    /// Dual wield attacks swing only the main hand.
+    pub main_hand: bool,
     /// The radar's rings, markers and land, as the player chose them.
     pub awareness: crate::ui::awareness::Settings,
     /// The land drawn under the radar.
@@ -251,9 +281,9 @@ pub struct Hud {
     /// keeps while that still serves.
     pub above_ask: Option<pyreal_client_contract::overlay::AboveAsk>,
     above_last: Option<pyreal_client_contract::overlay::AboveAsk>,
-    /// Walk to Waypoint was pressed this frame, at the waypoint's place.
-    walk_asked: Option<(f64, f64)>,
-    /// Whether Walk to Waypoint is offered at all.
+    /// The trip's way as the radar drew it this frame, piece by piece.
+    pub trip_on_radar: Vec<[(f32, f32); 2]>,
+    /// Whether the waypoint card offers Walk There at all.
     pub walk_to: crate::ui::travel::WalkTo,
     /// What the health bars over creatures remember.
     pub plates: crate::ui::plates::Plates,
@@ -300,6 +330,9 @@ pub const KEY_LAYOUT_QUESTION: &str = "Which keys would you like to play with? M
 /// The action that logs the character out (Shift+Escape), and the one that also quits.
 pub const ACTION_LOG_OUT: u32 = 0x1000_0026;
 pub const ACTION_QUIT: u32 = 0x1000_0027;
+
+/// Escape as the key bindings page names it, beside Log Out in the System menu.
+pub const ESCAPE_KEY_NAME: &str = "Esc";
 /// The game's use-the-selection action, which the interface answers itself: pick up, use, or
 /// find the nearest thing.
 pub const ACTION_USE: u32 = 0x1000_0025;
@@ -472,6 +505,14 @@ pub fn window_for_action(action: u32) -> Option<WindowId> {
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0 => {
             WindowId::BugReport
         }
+        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_AUTOMATION.0 => {
+            WindowId::Automation
+        }
+        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_TRAVEL.0 => WindowId::Travel,
+        // Command Buttons is a tab of the Automation window.
+        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS.0 => {
+            WindowId::Automation
+        }
         // The death recap's and Sense's keys, for the Journal's Deaths and Sense tabs.
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_DEATH_RECAP.0 => {
             WindowId::Journal
@@ -544,6 +585,14 @@ impl Hud {
                 match a {
                     ShortcutAction::Use { slot, primary } => {
                         let Some(s) = state.shortcuts.iter().find(|s| s.index == slot) else {
+                            // A command button there sends its one line.
+                            let button = windows.command_buttons.on_bar(slot);
+                            if let Some(b) = button.filter(|_| primary) {
+                                let line = b.line.trim();
+                                if state.in_world && state.connected && !line.is_empty() {
+                                    out.chat.push(line.to_owned());
+                                }
+                            }
                             continue;
                         };
                         let request = match (s.spell, s.object) {
@@ -571,6 +620,10 @@ impl Hud {
                     windows.toggle_deaths(ctx.time);
                 } else if action == pyreal_client_contract::actions::pyreal::TOGGLE_SENSE.0 {
                     windows.toggle_sense(ctx.time);
+                } else if action
+                    == pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS.0
+                {
+                    windows.toggle_command_buttons(ctx.time);
                 } else if (id != WindowId::Admin || state.is_admin)
                     && !key_surface(action).is_some_and(|s| windows.refuses(s))
                 {
@@ -596,6 +649,14 @@ impl Hud {
                 }
             } else if action == pyreal_client_contract::actions::pyreal::TIDY_PACK.0 {
                 windows.tidy_key(state, ctx.time, out);
+            } else if action == pyreal_client_contract::actions::pyreal::STOP_ALL_AUTOMATION.0 {
+                windows
+                    .automation
+                    .request(crate::ui::panels::automation::AutomationRequest::StopAll);
+            } else if action == pyreal_client_contract::actions::pyreal::AUTOMATION_PANIC.0 {
+                windows
+                    .automation
+                    .request(crate::ui::panels::automation::AutomationRequest::Panic);
             } else if let Some(mark) = crate::ui::panels::marks::mark_for_action(action) {
                 windows.mark_key(state, mark);
             } else if action == ACTION_USE {
@@ -953,9 +1014,20 @@ impl Hud {
             }
             self.spell_slots
                 .load_for(self.settings_dir.as_deref(), &state.address, &state.name);
+            windows.component_watch.load_for(
+                self.settings_dir.as_deref(),
+                &state.address,
+                &state.name,
+            );
             self.layout_for = Some(layout_for);
         }
         self.spell_slots.reconcile(&state.spell_tabs);
+        // A 1999 world's server keeps no wanted component counts: Pyreal keeps them.
+        out.requests.extend(windows.component_watch.follow_wanted(
+            state.wire_1999,
+            state.player_desc_serial,
+            &state.desired_components,
+        ));
         let editing = windows.is_open(WindowId::Layout);
         self.layout.outlines.clear();
         // The names in the world first, under everything of the HUD.
@@ -980,6 +1052,21 @@ impl Hud {
         self.waypoint_distance = None;
         self.corpse_stone = None;
         element!("minimap", self.minimap(p, ctx, state, windows, out));
+        windows.waypoint_card_bottom = None;
+        element!(
+            "waypoint",
+            self.waypoint_card(p, ctx, state, windows, editing, out)
+        );
+        // The trackers under the radar stand under the card while it is at its own place.
+        if self
+            .layout
+            .placements
+            .get("waypoint")
+            .is_some_and(|p| !p.is_default())
+            || self.layout.pinned.contains_key("waypoint")
+        {
+            windows.waypoint_card_bottom = None;
+        }
         self.window_over_effects = windows
             .latest_opened_at()
             .is_some_and(|t| t > self.effects_opened_at);
@@ -989,7 +1076,11 @@ impl Hud {
         element!("target", self.target_bar(p, ctx, state, windows));
         element!("party", self.party_list(p, ctx, state, out));
         let sent_from = out.requests.len();
+        self.log.follow_automation(&windows.automation.view);
         element!("chat", self.log.frame(p, ctx, state, out));
+        for ask in self.log.take_automation_asks() {
+            windows.automation_glyph(ask, ctx.time);
+        }
         // A command the player sent that a quiet ask is waiting on shows its answer.
         for r in &out.requests[sent_from..] {
             if let UiRequest::ChatLine { text, .. } = r {
@@ -998,6 +1089,11 @@ impl Hud {
         }
         self.log.dock = self.layout.map_rect("chat", self.log.dock, p.scale);
         element!("parameter", self.parameter_bar(p, ctx, state));
+        windows.follow_away_report(ctx.time);
+        self.spell_drag = ctx
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.active && d.spell.is_some());
         element!("stance", self.stance_gauge(p, ctx, state, windows, out));
         self.drop_slots.clear();
         // In gamepad mode the cross hotbars stand where the shortcut bar would.
@@ -1154,17 +1250,11 @@ impl Hud {
         let y = body.y + 80.0 * k;
         p.text(&text, body.x + 8.0 * k, y + 4.0 * k, "Spell Bar Rows");
         let rows = self.rows_shown();
-        let (bw, bh) = (40.0 * k, 26.0 * k);
-        let less = Rect::new(body.x + 150.0 * k, y, bw, bh);
-        let count = Rect::new(less.right() + 6.0 * k, y, 44.0 * k, bh);
-        let more = Rect::new(count.right() + 6.0 * k, y, bw, bh);
-        if kit::button(p, ctx, less, "-", rows > SPELL_ROWS.0) {
-            self.rows_edit = Some(rows - 1);
-        }
-        kit::field_ground(p, count, false);
-        p.text_in(&text, count, Align::Centre, &rows.to_string());
-        if kit::button(p, ctx, more, "+", rows < SPELL_ROWS.1) {
-            self.rows_edit = Some(rows + 1);
+        let bh = 26.0 * k;
+        let pick = Rect::new(body.x + 150.0 * k, y, 136.0 * k, bh);
+        let usable = (rows > SPELL_ROWS.0, rows < SPELL_ROWS.1);
+        if let Some(step) = kit::step_field(p, ctx, pick, &rows.to_string(), usable, true) {
+            self.rows_edit = Some(if step < 0 { rows - 1 } else { rows + 1 });
         }
         if ctx.over(&Rect::new(body.x, y, body.w, bh)) {
             self.tip("Spell Bar Rows", vec![SPELL_ROWS_NOTE.into()]);
@@ -1272,22 +1362,39 @@ impl Hud {
     }
 
     /// The top of what stands over the shortcut bar, in the stance the character is in: the spell
-    /// bar's top row in magic, the power bar in melee or missile, else the shortcut bar itself.
+    /// bar's plate and its tabs in magic, the power bar in melee or missile, else the shortcut bar
+    /// itself.
     /// The stance button and the jump bar stand over it. Gamepad mode keeps its own place.
     fn stack_top(&self, state: &GameState, pad: bool, k: f32, sh: f32) -> f32 {
-        use pyreal_client_contract::combat_mode::{MAGIC, MELEE, MISSILE};
+        use pyreal_client_contract::combat_mode::{MELEE, MISSILE};
         if pad {
             return sh - 162.0 * k;
         }
+        if self.spell_bar_up(state) {
+            let tabs = if state.spell_tabs.len() > 1 {
+                TAB.1 + 2.0
+            } else {
+                0.0
+            };
+            return self.spell_top_y(k, sh) - (FRAME_RISE + PLATE_PAD + tabs) * k;
+        }
         match state.combat_mode {
-            MAGIC => {
-                #[allow(clippy::cast_precision_loss)]
-                let above = (self.rows_shown() - 1) as f32;
-                sh - 134.0 * k - above * ROW_STEP * k
-            }
             MELEE | MISSILE => sh - 138.0 * k,
             _ => sh - 86.0 * k,
         }
+    }
+
+    /// The top of the spell bar's top row of slots.
+    fn spell_top_y(&self, k: f32, sh: f32) -> f32 {
+        #[allow(clippy::cast_precision_loss)]
+        let above = (self.rows_shown() - 1) as f32;
+        sh - (134.0 + SPELL_LIFT) * k - above * ROW_STEP * k
+    }
+
+    /// Whether the spell bar is up: in the magic stance, and in any stance while a spell is
+    /// dragged, so it can be dropped there.
+    fn spell_bar_up(&self, state: &GameState) -> bool {
+        state.combat_mode == pyreal_client_contract::combat_mode::MAGIC || self.spell_drag
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1422,7 +1529,9 @@ impl Hud {
             return;
         }
         // The small window beside the parameter bar, headed STANCE.
-        let lift = sh - 134.0 * k - self.stack_top(state, ctx.input.pad.mode.is_some(), k, sh);
+        let lift = sh
+            - (134.0 + SPELL_LIFT) * k
+            - self.stack_top(state, ctx.input.pad.mode.is_some(), k, sh);
         let (x, y) = if plain {
             (sw / 2.0 + 200.0 * k, sh - 178.0 * k - lift)
         } else {
@@ -1540,6 +1649,12 @@ impl Hud {
                         .push(UiRequest::CombatSetAttackHeight { height: *h });
                 }
             }
+            if dual_wield_melee(state) {
+                // Left of the window, level with the heights: two buttons 1.5 times as wide.
+                let h = 24.0 * k;
+                let x = r.x - 2.0 * 1.5 * h - 6.0 * k - 4.0 * k;
+                self.hand_icons(p, ctx, (x, y + 54.0 * k), h, out);
+            }
         }
     }
 
@@ -1569,12 +1684,7 @@ impl Hud {
             _ => "Combat",
         };
         // Just over what the stance puts over the shortcut bar, the jump bar over it.
-        let toggle = Rect::new(
-            sw / 2.0 + 12.0 * k - 75.0 * k,
-            top - 36.0 * k,
-            150.0 * k,
-            30.0 * k,
-        );
+        let toggle = Rect::new(sw / 2.0 - 75.0 * k, top - 36.0 * k, 150.0 * k, 30.0 * k);
         let label = if peace { "Peace" } else { combat };
         if stance_toggle(p, ctx, toggle, state.combat_mode, label) {
             out.actions.push(crate::ui::ACTION_TOGGLE_COMBAT);
@@ -1588,7 +1698,8 @@ impl Hud {
             self.tip("Stance", vec![line.into()]);
         }
         self.ammo_slot(p, ctx, state, windows, toggle);
-        if !fighting {
+        // A spell being dragged has the power bar's place.
+        if !fighting || self.spell_drag {
             return;
         }
         // The power charge along the spell bar's width, drawn as the experience bar is and
@@ -1598,12 +1709,7 @@ impl Hud {
         // narrower between their halves, level with the middle of their bottom slots.
         let pad = ctx.input.pad.mode.is_some();
         let bar = if pad {
-            Rect::new(
-                sw / 2.0 + 12.0 * k - 90.0 * k,
-                sh - 98.0 * k,
-                180.0 * k,
-                12.0 * k,
-            )
+            Rect::new(sw / 2.0 - 90.0 * k, sh - 98.0 * k, 180.0 * k, 12.0 * k)
         } else {
             Rect::new(left, sh - 138.0 * k, width, 16.0 * k)
         };
@@ -1669,11 +1775,141 @@ impl Hud {
                     .push(UiRequest::CombatSetAttackHeight { height: *h });
             }
         }
+        if dual_wield_melee(state) {
+            self.hand_icons(p, ctx, (bar.x, bar.bottom() + 6.0 * k), bh, out);
+        }
+    }
+
+    /// The dual wield hands as two buttons from `at`, `h` tall: both hands, which take turns as
+    /// the game's attacks do, and the main hand alone, the one chosen lit.
+    fn hand_icons(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        at: (f32, f32),
+        h: f32,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let w = h * 1.5;
+        let choices = [
+            (
+                false,
+                glyphs::CROSSED_SWORDS,
+                "Both Hands",
+                "Swings take turns between your two weapons.",
+            ),
+            (
+                true,
+                glyphs::SWORD,
+                "Main Hand",
+                "Every swing uses the weapon in your main hand.",
+            ),
+        ];
+        for (n, (main_hand, glyph, title, says)) in choices.into_iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let b = Rect::new(at.0 + n as f32 * (w + 6.0 * k), at.1, w, h);
+            let lit = self.main_hand == main_hand;
+            let clicked = kit::button_lit(p, ctx, b, "", true, lit);
+            let colour = if lit { 0xFFF8_D060 } else { 0xFF98_9088 };
+            let mark = Rect::new(b.x, b.y + 3.0 * k, b.w, b.h - 6.0 * k);
+            glyphs::draw(p, glyph, mark, colour, 0xE020_1810);
+            if ctx.over(&b) {
+                let mut lines = vec![says.to_owned()];
+                if !lit {
+                    lines.push("Click to fight this way.".to_owned());
+                }
+                self.tip(title, lines);
+            }
+            if clicked && !lit {
+                self.main_hand = main_hand;
+                out.settings
+                    .push(("dual-wield-main-hand".into(), main_hand.to_string()));
+            }
+        }
     }
 
     /// The spell bar's scroll arrows at its right end, the row shown first between them, once
     /// the tab fills more rows than are shown: there is always one row more than the spells
     /// fill, to drop a new spell onto. Each arrow moves every row one row along the tab.
+    /// The spell bar's plate round its `rows` rows, the top one's slots starting at `(x0, top)`:
+    /// a wand at its left, centred on the rows, and over its top edge a tab for each bar of
+    /// favorites, the one shown lit, which a click turns to.
+    fn spell_plate(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        (x0, top): (f32, f32),
+        rows: usize,
+    ) {
+        let k = p.scale;
+        let (slot, gap) = (44.0 * k, 2.0 * k);
+        #[allow(clippy::cast_precision_loss)]
+        let bottom = top + (rows - 1) as f32 * ROW_STEP * k + slot + 2.0 * k;
+        let first = kit::slot_bounds(p, Rect::new(x0, top, slot, slot + 2.0 * k));
+        let last = kit::slot_bounds(
+            p,
+            Rect::new(
+                x0 + 11.0 * (slot + gap),
+                bottom - slot - 2.0 * k,
+                slot,
+                slot + 2.0 * k,
+            ),
+        );
+        let pad = PLATE_PAD * k;
+        let plate = Rect::new(
+            first.x - pad,
+            first.y - pad,
+            last.right() - first.x + 2.0 * pad,
+            last.bottom() - first.y + 2.0 * pad,
+        );
+        let (ground, edge, inner) = PLATE;
+        p.fill(plate, ground);
+        // The whole edge dims at once and comes back, about every four seconds.
+        let (depth, pace) = PULSE;
+        let lit = 1.0 - depth * crate::ui::wave(ctx.time, pace);
+        p.outline(plate, 1.5 * k, with_alpha(edge, lit));
+        p.outline(plate.inset(3.0 * k), k, with_alpha(inner, lit));
+        let mid = (plate.y + plate.bottom()) / 2.0;
+        glyphs::draw(
+            p,
+            glyphs::WAND_AND_STAR,
+            Rect::new(plate.x - 24.0 * k, mid - 10.0 * k, 20.0 * k, 20.0 * k),
+            0xFFB8_D8FF,
+            0xE010_1830,
+        );
+        let tabs = state.spell_tabs.len().max(1);
+        self.spell_tab = self.spell_tab.min(tabs - 1);
+        if tabs < 2 {
+            return;
+        }
+        let style = TextStyle::new(Family::Numerals, 11.0, 0xFFEE_E1C5).edge(0xFF00_0000);
+        let (w, h, pitch) = (TAB.0 * k, TAB.1 * k, TAB.2 * k);
+        for t in 0..tabs {
+            #[allow(clippy::cast_precision_loss)]
+            let tab = Rect::new(plate.x + pad + t as f32 * pitch, plate.y - h, w, h);
+            let on = t == self.spell_tab;
+            p.fill(tab, if on { 0xF0C8_9A3C } else { ground });
+            p.outline(tab, k, if on { 0xFFF8_E0A0 } else { edge });
+            p.text_in(&style, tab, Align::Centre, &(t + 1).to_string());
+            if ctx.over(&tab) {
+                let (prev, next) = &state.spell_tab_keys;
+                let mut lines = vec![format!("Click to show spell bar {}.", t + 1)];
+                if !prev.is_empty() && !next.is_empty() {
+                    lines.push(format!(
+                        "{prev} and {next} turn to the bar before and after."
+                    ));
+                }
+                self.tip(format!("Spell Bar {}", t + 1), lines);
+                if ctx.input.clicked(&tab) && !on {
+                    self.spell_tab = t;
+                    self.spell_index = 0;
+                }
+            }
+        }
+    }
+
     fn spell_pages(
         &mut self,
         p: &mut Painter<'_>,
@@ -1738,19 +1974,14 @@ impl Hud {
         let top = self.stack_top(state, pad, k, sh);
         // Above the stance button, in every stance and with the keyboard or the pad alike, and
         // above the ammunition slot while it shows.
-        // The hotbars' slots span twelve of 46 units, centred 12 units right of the middle.
+        // A fifth wider than the hotbars' slots, centred on the middle as they are.
         let w = 12.0 * 46.0 * k * 1.2;
         let lift = if self.ammo_up(state) {
             (ammo::SIDE + ammo::GAP) * k
         } else {
             0.0
         };
-        let bar = Rect::new(
-            sw / 2.0 + 12.0 * k - w / 2.0,
-            top - 60.0 * k - lift,
-            w,
-            16.0 * k,
-        );
+        let bar = Rect::new(sw / 2.0 - w / 2.0, top - 60.0 * k - lift, w, 16.0 * k);
         let fill = power.clamp(0.0, 1.0);
         if !kit::own_gauge(p, bar, fill, 0xFFE8_B84A) {
             p.fill(bar, 0x60FF_FFFF);
@@ -1775,25 +2006,28 @@ impl Hud {
         let (sw, sh) = p.screen;
         let slot = 44.0 * k;
         let gap = 2.0 * k;
-        let width = 12.0 * (slot + gap) + 24.0 * k;
-        let x0 = sw / 2.0 - width / 2.0 + 24.0 * k;
+        // The slots centred on the middle, the bar's number before them.
+        let (x0, _) = slot_span(sw, k);
         let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="];
-        // The spell bar is up only while the character fights with magic, as the game's spell
-        // bar is: the rows the player chose over the shortcut bar, the tab read from the top.
+        // The spell bar is up while the character fights with magic, as the game's spell bar
+        // is, and while a spell is dragged: the rows the player chose over the shortcut bar, the
+        // tab read from the top.
         let magic = state.combat_mode == pyreal_client_contract::combat_mode::MAGIC;
-        let rows = if magic { self.rows_shown() } else { 0 };
-        if magic {
+        let up = self.spell_bar_up(state);
+        let rows = if up { self.rows_shown() } else { 0 };
+        if up {
             self.fit_spell_rows(rows);
         }
+        let top = self.spell_top_y(k, sh);
         #[allow(clippy::cast_precision_loss)]
         let bars: Vec<(f32, u32, usize)> = std::iter::once((sh - 86.0 * k, 1, 0))
-            .chain((0..rows).map(|row| {
-                let below = (rows - 1 - row) as f32;
-                (sh - 134.0 * k - below * ROW_STEP * k, 2, row)
-            }))
+            .chain((0..rows).map(|row| (top + row as f32 * ROW_STEP * k, 2, row)))
             .collect();
         let small = TextStyle::new(Family::Numerals, 10.0, 0xFFFF_FFFF).edge(0xFF00_0000);
         let number = TextStyle::new(Family::Numerals, 14.0, 0xFFEE_E1C5).edge(0xFF00_0000);
+        if rows > 0 {
+            self.spell_plate(p, ctx, state, (x0, top), rows);
+        }
         for (y, bar, row) in bars {
             // The row's wells and the frames' soft inner edges are see-through: the world behind
             // the frames is blurred, as behind a window.
@@ -1802,45 +2036,8 @@ impl Hud {
             };
             let (first, last) = (frame(0.0), frame(11.0));
             p.backdrop(Rect::new(first.x, first.y, last.right() - first.x, first.h));
-            // The bar number, at the bar's leading edge; the spell bar's top row shows its tab,
-            // with arrows to change it.
-            if bar == 2 && row == 0 {
-                // The arrows that turn the bar to the previous and the next tab, each with the
-                // key that does it beside it.
-                let tabs = state.spell_tabs.len().max(1);
-                self.spell_tab = self.spell_tab.min(tabs - 1);
-                let side = 14.0 * k;
-                let up = Rect::new(x0 - 22.0 * k, y, side, side);
-                let down = Rect::new(x0 - 22.0 * k, y + slot - side, side, side);
-                // One bar of favorites has nowhere to turn to.
-                if tabs > 1 && kit::step_button(p, ctx, up, true, "", true) {
-                    self.spell_tab = (self.spell_tab + tabs - 1) % tabs;
-                    self.spell_index = 0;
-                }
-                if tabs > 1 && kit::step_button(p, ctx, down, false, "", true) {
-                    self.spell_tab = (self.spell_tab + 1) % tabs;
-                    self.spell_index = 0;
-                }
-                let key = TextStyle::new(Family::Body, 10.0, 0xFFC8_C0B0).edge(0xFF00_0000);
-                let (prev, next) = &state.spell_tab_keys;
-                for (label, at) in [(prev, up), (next, down)] {
-                    if tabs > 1 && !label.is_empty() {
-                        let w = p.measure(&key, label);
-                        p.text_in(
-                            &key,
-                            Rect::new(at.x - w - 4.0 * k, at.y, w, at.h),
-                            Align::Right,
-                            label,
-                        );
-                    }
-                }
-                p.text_in(
-                    &number,
-                    Rect::new(x0 - 24.0 * k, y, 20.0 * k, slot),
-                    Align::Centre,
-                    &(self.spell_tab + 1).to_string(),
-                );
-            } else if bar == 1 {
+            // The shortcut bar's number, at its leading edge.
+            if bar == 1 {
                 p.text_in(
                     &number,
                     Rect::new(x0 - 24.0 * k, y, 20.0 * k, slot),
@@ -1854,15 +2051,31 @@ impl Hud {
             if bar == 2 && row == 0 {
                 #[allow(clippy::cast_precision_loss)]
                 let tall = (rows - 1) as f32 * ROW_STEP * k + slot;
-                self.spell_pages(p, ctx, x0 + 12.0 * (slot + gap) + 4.0 * k, (y, tall), rows);
+                // Past the plate's right edge.
+                let x = x0 + 12.0 * (slot + gap) + (PLATE_PAD + 6.0) * k;
+                self.spell_pages(p, ctx, x, (y, tall), rows);
             }
             for (i, key) in keys.iter().enumerate() {
                 let r = Rect::new(x0 + i as f32 * (slot + gap), y, slot, slot + 2.0 * k);
                 // The spell's place in its tab, on this page.
                 let j = if bar == 2 { page_base + i } else { i };
                 // Bar 1 is the shortcut bar; bar 2 the first spell tab.
+                // A command button stands in a shortcut bar slot the server leaves empty; one
+                // being dragged off it has left it.
+                let slot_no = u32::try_from(i).unwrap_or(0);
+                let button = (bar == 1 && !state.shortcuts.iter().any(|s| s.index as usize == i))
+                    .then(|| windows.command_buttons.on_bar(slot_no))
+                    .flatten()
+                    .filter(|_| {
+                        !ctx.drag.as_ref().is_some_and(|d| {
+                            d.active && d.button.as_ref().and_then(|b| b.from_slot) == Some(slot_no)
+                        })
+                    })
+                    .cloned();
                 let (icon, name, action): (Option<Sprite>, Option<String>, Option<UiRequest>) =
-                    if bar == 1 {
+                    if let Some(b) = &button {
+                        (None, Some(b.shown().to_owned()), None)
+                    } else if bar == 1 {
                         match state.shortcuts.iter().find(|s| s.index as usize == i) {
                             Some(s) => (
                                 s.look
@@ -1917,7 +2130,21 @@ impl Hud {
                     .flatten()
                     .and_then(|id| state.spell_unready.get(&id));
                 let tint = unready.map_or(WHITE, unready_tint);
-                let pressed = kit::icon_slot(p, ctx, r, icon.as_ref(), tint);
+                let look = if bar == 2 {
+                    SPELL_SLOT
+                } else {
+                    kit::PLAIN_SLOT
+                };
+                let pressed = kit::icon_slot_as(p, ctx, r, icon.as_ref(), tint, look);
+                if let Some(b) = &button {
+                    let tile = kit::icon_rect(r).inset(2.0 * k);
+                    crate::ui::panels::command_buttons::draw_tile(
+                        p,
+                        tile,
+                        b.tile_colour(),
+                        b.letter(),
+                    );
+                }
                 // A right-click on a spell identifies it, in a window of its own.
                 if bar == 2 && ctx.input.right_clicked(&r) {
                     if let Some(id) = self.spell_at(j) {
@@ -1981,11 +2208,21 @@ impl Hud {
                 draw_key(p, &small, r.x + 3.0 * k, r.y + 1.0 * k, &shown);
                 if ctx.input.hover(&r) {
                     if let Some(n) = &name {
-                        let mut lines = vec![if bar == 1 {
+                        let mut lines = vec![if button.is_some() {
+                            "Command Button".into()
+                        } else if bar == 1 {
                             "Shortcut".into()
                         } else {
                             "Spell".into()
                         }];
+                        if let Some(b) = &button {
+                            let line = b.line.trim();
+                            lines.push(if line.is_empty() {
+                                "This button has no chat line yet.".into()
+                            } else {
+                                format!("Sends {line}")
+                            });
+                        }
                         lines.extend(
                             unready.map(pyreal_client_contract::spellbook::SpellUnready::sentence),
                         );
@@ -1995,7 +2232,17 @@ impl Hud {
                         }
                     }
                 }
-                if pressed {
+                // A command button is picked up by the press, and sends its line on a release
+                // that did not drag it.
+                if let Some(b) = button.as_ref().filter(|_| pressed) {
+                    let send = state.in_world && state.connected && !b.line.trim().is_empty();
+                    *ctx.drag = Some(crate::ui::panels::command_buttons::button_in_hand(
+                        b,
+                        Some(slot_no),
+                        send,
+                        ctx.input.mouse,
+                    ));
+                } else if pressed {
                     // A shortcut is picked up by the press, and selected by a release that did
                     // not drag it; a double-click uses it. A spell is cast at once.
                     let shortcut = state
@@ -2029,6 +2276,7 @@ impl Hud {
                                 component: false,
                                 stance: None,
                                 command: None,
+                                button: None,
                             });
                         }
                         // A spell is picked up by the press, and cast by a release that did not
@@ -2058,6 +2306,7 @@ impl Hud {
                                 component: false,
                                 stance: None,
                                 command: None,
+                                button: None,
                             });
                         }
                         (None, None) => out.requests.extend(action),
@@ -2158,7 +2407,7 @@ impl Hud {
         let k = p.scale;
         let (sw, _) = p.screen;
         let w = 440.0 * k;
-        let x = sw / 2.0 - w / 2.0 + 60.0 * k;
+        let x = sw / 2.0 - w / 2.0;
         // Under the parameter bar.
         let y = 78.0 * k;
         let name_colour: Argb = match t.relation {
@@ -2210,6 +2459,15 @@ impl Hud {
         let whole = Rect::new(x - 52.0 * k, y - 28.0 * k, w + 52.0 * k, 42.0 * k);
         if ctx.input.hover(&whole) {
             ctx.hot = true;
+            // A monster's tooltip says what gets through to it, as the weakness table has it.
+            let weak = self
+                .target_weakness
+                .as_ref()
+                .filter(|(id, _)| *id == t.id)
+                .map(|(_, w)| w.clone());
+            if let Some(w) = weak {
+                self.tip(t.name.clone(), vec![w]);
+            }
         }
         if self.alt.is_none() && ctx.input.right_clicked(&whole) {
             windows.ask_world_menu(t.id);
@@ -2320,6 +2578,7 @@ impl Hud {
         let (il, it, ir, ib) = kit::panel_inset(p);
         let (top, bottom) = ((it * 0.6).max(8.0 * k), (ib * 0.6).max(8.0 * k));
         let r = Rect::new(at.x, at.y, at.w, content.min(row_h * 12.0) + top + bottom);
+        ctx.input.popup(r);
         kit::panel(p, r, 0.95);
         if ctx.over(&r) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
             ctx.input.captured = true;
@@ -2713,9 +2972,7 @@ impl Hud {
         }
         self.minimap_corpse(p, ctx, state, waypoints, (r, heading, range));
         self.minimap_waypoint(p, ctx, state, waypoints, (r, heading, range));
-        if let Some((ns, ew)) = self.walk_asked.take() {
-            out.requests.extend(crate::ui::travel::walk_to(ns, ew));
-        }
+        self.minimap_trip(p, state, (r, heading, range));
         // Zoom in (+) and back out (-), from the radar's full reach to a quarter of it.
         let mut zoom_button = None;
         for i in [0, 1] {
@@ -2775,8 +3032,8 @@ impl Hud {
     }
 
     /// The waypoint on the minimap `r` turned to `heading` with `range` metres to its rim: an
-    /// arrow on the rim the way to it with how far it is inside, a mark where it stands while it is
-    /// in reach, and the Clear Waypoint button under the coordinates.
+    /// arrow on the rim the way to it with how far it is inside, and a mark where it stands while
+    /// it is in reach. Its buttons are the waypoint card's.
     fn minimap_waypoint(
         &mut self,
         p: &mut Painter<'_>,
@@ -2881,38 +3138,6 @@ impl Hud {
             let at = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
             p.text_in(&style, at, Align::Centre, &text);
             self.waypoint_distance = Some((text, at));
-        }
-        // Under the coordinates, while a waypoint is followed.
-        let label = "Clear Waypoint";
-        let bw = kit::button_label_width(p, label) + 24.0 * k;
-        let button = Rect::new(r.x + (r.w - bw) / 2.0, r.bottom() + 30.0 * k, bw, 24.0 * k);
-        if ctx.over(&button) {
-            let mut lines = vec![wp::set_text(&w)];
-            if let Some((_, metres)) = way {
-                lines.push(format!("{} away.", wp::distance_text(metres)));
-            }
-            self.tip("Waypoint", lines);
-        }
-        if kit::button(p, ctx, button, label, true) {
-            waypoints.clear();
-        }
-        // Walk to Waypoint, under it, where the world lets a click walk the character there.
-        if self.walk_to.enabled
-            && crate::ui::travel::walk_allowed(state)
-            && !state.in_dungeon
-            && state.explore.is_none()
-        {
-            let label = WALK_TO_WAYPOINT;
-            let ww = kit::button_label_width(p, label) + 24.0 * k;
-            let walk = Rect::new(
-                r.x + (r.w - ww) / 2.0,
-                button.bottom() + 6.0 * k,
-                ww,
-                button.h,
-            );
-            if kit::button(p, ctx, walk, label, true) {
-                self.walk_asked = Some((w.ns, w.ew));
-            }
         }
     }
 
@@ -3177,6 +3402,7 @@ impl Hud {
                 &[
                     ("Character", MenuAction::Open(WindowId::Character)),
                     ("Inventory", MenuAction::Open(WindowId::Inventory)),
+                    ("Automation", MenuAction::Open(WindowId::Automation)),
                 ],
             ),
             (
@@ -3215,16 +3441,13 @@ impl Hud {
         let main = [0, 0, 0, 0, 0, 0, 1];
         let size = (MENU_BUTTON * k).round();
         let margin = (MENU_MARGIN * k).round();
+        let hide = self.hide_automation_menu;
+        let listed = |a: MenuAction, w: &Windows| a.offered(w) && !(hide && a.is_automation());
         // A button with nothing the world's era offers is left off the bar.
         let shown: Vec<usize> = menus
             .iter()
             .enumerate()
-            .filter(|(_, (_, items))| {
-                items.iter().any(|(_, a)| match a {
-                    MenuAction::Open(id) => windows.offers(*id),
-                    _ => true,
-                })
-            })
+            .filter(|(_, (_, items))| items.iter().any(|(_, a)| listed(*a, windows)))
             .map(|(i, _)| i)
             .collect();
         let (bar, places) = menu_bar(p, shown.len());
@@ -3242,21 +3465,16 @@ impl Hud {
                 "menu.settings",
             ][i];
             menu_icon(p, r, icon, over || self.menu_open == Some(i));
-            // What the world's era does not have is not on the menu.
-            let items: Vec<_> = items
-                .iter()
-                .filter(|(_, a)| match a {
-                    MenuAction::Open(id) => windows.offers(*id),
-                    _ => true,
-                })
-                .collect();
+            // What the world's era does not have is not on the menu, nor Automation when hidden.
+            let items: Vec<_> = items.iter().filter(|(_, a)| listed(*a, windows)).collect();
             if over {
                 if self.menu_open.is_none() {
                     // The main entry's key, or none when the era lacks it.
                     let (_, a) = menus[i].1[main[i]];
-                    let key = match a {
-                        MenuAction::Open(id) if !windows.offers(id) => None,
-                        _ => a.key_action(),
+                    let key = if a.offered(windows) {
+                        a.key_action()
+                    } else {
+                        None
                     };
                     let title = with_shortcut(name, state.key_bindings.as_ref(), [key]);
                     self.tip(title, vec![]);
@@ -3278,16 +3496,35 @@ impl Hud {
             if self.menu_open == Some(i) {
                 // The sub-menu, rising above the medallion.
                 let style = TextStyle::new(Family::Body, 14.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+                let key_style =
+                    TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(0xFF00_0000);
                 let row_h = 26.0 * k;
+                // Each entry's key, at its right, as the key bindings page names it.
+                let keys: Vec<Option<String>> = items
+                    .iter()
+                    .map(|(_, a)| a.key(state.key_bindings.as_ref()))
+                    .collect();
+                self.menu_rows = items
+                    .iter()
+                    .zip(&keys)
+                    .map(|((l, _), key)| ((*l).to_owned(), key.clone()))
+                    .collect();
                 let w = items
                     .iter()
-                    .map(|(l, _)| p.measure(&style, l))
+                    .zip(&keys)
+                    .map(|((l, _), key)| {
+                        p.measure(&style, l)
+                            + key
+                                .as_ref()
+                                .map_or(0.0, |key| p.measure(&key_style, key) + 24.0 * k)
+                    })
                     .fold(0.0, f32::max)
                     + 40.0 * k;
                 let pad = 12.0 * k;
                 let h = row_h * items.len() as f32 + 2.0 * pad;
                 let mx = (r.x - w / 2.0 + size / 2.0).min(sw - w - margin);
                 let menu = Rect::new(mx, bar.y - h - 6.0 * k, w, h);
+                ctx.input.popup(menu);
                 kit::plain_ground(p, menu);
                 for (j, (label, action)) in items.iter().enumerate() {
                     let row = Rect::new(
@@ -3298,11 +3535,10 @@ impl Hud {
                     );
                     if ctx.over(&row) {
                         crate::ui::pregame::list_highlight(p, row, true);
-                        let title = with_shortcut(
-                            label,
-                            state.key_bindings.as_ref(),
-                            [action.key_action()],
-                        );
+                        let title = match &keys[j] {
+                            Some(key) => format!("{label} ({key})"),
+                            None => (*label).to_owned(),
+                        };
                         self.tip(title, vec![]);
                     }
                     let enabled = true;
@@ -3312,6 +3548,10 @@ impl Hud {
                         style.colour(0xFF80_8080)
                     };
                     p.text_in(&s, row.offset(12.0 * k, 0.0), Align::Left, label);
+                    if let Some(key) = &keys[j] {
+                        let at = Rect::new(row.x, row.y, row.w - 12.0 * k, row.h);
+                        p.text_in(&key_style, at, Align::Right, key);
+                    }
                     if ctx.input.clicked(&row) {
                         match action {
                             MenuAction::Open(id) => windows.open(*id, ctx.time),
@@ -3329,6 +3569,16 @@ impl Hud {
         if ctx.input.pressed[0] && self.menu_open.is_some() && !ctx.input.captured {
             self.menu_open = None;
         }
+        if self.menu_open.is_none() {
+            self.menu_rows.clear();
+        }
+    }
+
+    /// The open sub-menu's rows as last drawn, top to bottom: each entry's name and the player's
+    /// key for it.
+    #[must_use]
+    pub fn shown_menu(&self) -> &[(String, Option<String>)] {
+        &self.menu_rows
     }
 
     /// The names over the people and creatures near the player, coloured by what they are, and
@@ -3573,12 +3823,16 @@ fn stance_toggle(
     label: &str,
 ) -> bool {
     use pyreal_client_contract::combat_mode::{MAGIC, MISSILE, NONCOMBAT};
-    let peace = combat_mode == NONCOMBAT;
     let k = p.scale;
     // Blurred only where the button draws, so its rounded ends stay clear.
     p.backdrop(r);
     let clicked = kit::button(p, ctx, r, "", true);
-    let status: Argb = if peace { 0x7028_A040 } else { 0x80C8_2818 };
+    // Green in peace, blue in magic, red in the other fighting stances.
+    let status: Argb = match combat_mode {
+        NONCOMBAT => 0x7028_A040,
+        MAGIC => 0x8028_58C8,
+        _ => 0x80C8_2818,
+    };
     p.fill(
         Rect::new(r.x + 9.0 * k, r.y + 4.0 * k, r.w - 18.0 * k, r.h - 8.0 * k),
         status,
@@ -3587,7 +3841,7 @@ fn stance_toggle(
     let (glyph, colour) = match combat_mode {
         NONCOMBAT => (glyphs::DOVE, 0xFFF4_F8F0),
         MISSILE => (glyphs::BOW_AND_ARROW, 0xFFF8_E8C8),
-        MAGIC => (glyphs::WAND_AND_STAR, 0xFFF8_E8C8),
+        MAGIC => (glyphs::WAND_AND_STAR, 0xFFE0_ECFF),
         _ => (glyphs::AXE_AND_SHIELD, 0xFFF8_E8C8),
     };
     let mark = Rect::new(
@@ -3606,6 +3860,11 @@ fn stance_toggle(
     );
     p.text_in(&style, text, Align::Centre, label);
     clicked
+}
+
+/// Whether the player fights in melee with a weapon in each hand.
+fn dual_wield_melee(state: &GameState) -> bool {
+    state.combat_mode == pyreal_client_contract::combat_mode::MELEE && state.dual_wielding
 }
 
 /// The row the spell bar's first row may be scrolled to at most, for a tab of `len` spells shown
@@ -3800,6 +4059,29 @@ impl MenuAction {
             Self::Quit => Some(ACTION_QUIT),
         }
     }
+
+    /// The player's key for this, as the key bindings page names it. Log Out's is Escape, which
+    /// the interface keeps for itself.
+    fn key(self, keys: Option<&crate::ui::game::KeyBindingsView>) -> Option<String> {
+        let bound = self.key_action().and_then(|a| bound_key(keys, a));
+        match self {
+            Self::LogOut => bound.or_else(|| Some(ESCAPE_KEY_NAME.to_owned())),
+            _ => bound,
+        }
+    }
+
+    /// Whether this is the Automation entry, which a setting leaves off the menu.
+    const fn is_automation(self) -> bool {
+        matches!(self, Self::Open(WindowId::Automation))
+    }
+
+    /// Whether the world's era has what this opens.
+    fn offered(self, windows: &Windows) -> bool {
+        match self {
+            Self::Open(id) => windows.offers(id),
+            Self::LogOut | Self::Quit => true,
+        }
+    }
 }
 
 /// The game's action that shows or hides `id`, for the key a menu tooltip names.
@@ -3817,6 +4099,8 @@ pub fn window_key_action(id: WindowId) -> Option<u32> {
         WindowId::House => 0x1000_0018,
         WindowId::Admin => pyreal_client_contract::actions::pyreal::TOGGLE_ADMIN_WINDOW.0,
         WindowId::BugReport => pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0,
+        WindowId::Automation => pyreal_client_contract::actions::pyreal::TOGGLE_AUTOMATION.0,
+        WindowId::Travel => pyreal_client_contract::actions::pyreal::TOGGLE_TRAVEL.0,
         _ => return None,
     })
 }

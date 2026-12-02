@@ -283,15 +283,22 @@ impl Pregame {
                     .start_character
                     .as_deref()
                     .or(options.create_character.as_deref());
-                let index = wanted
-                    .and_then(|n| {
-                        state.characters.iter().position(|c| {
-                            c.name.eq_ignore_ascii_case(n)
-                                || (options.immediate_entry
-                                    && c.name.trim_start_matches('+').eq_ignore_ascii_case(n))
-                        })
+                let found = wanted.and_then(|n| {
+                    state.characters.iter().position(|c| {
+                        c.name.eq_ignore_ascii_case(n)
+                            || (options.immediate_entry
+                                && c.name.trim_start_matches('+').eq_ignore_ascii_case(n))
                     })
-                    .unwrap_or(0);
+                });
+                if found.is_none() && options.only_named {
+                    // The character is gone from the account: the player chooses.
+                    self.auto = AutoLogin {
+                        step: 2,
+                        at: ctx.time,
+                    };
+                    return;
+                }
+                let index = found.unwrap_or(0);
                 self.selected = index;
                 if let Some(c) = state.characters.get(index) {
                     self.confirm = Some(Confirm::LogIn(c.id, c.name.clone()));
@@ -1147,6 +1154,14 @@ pub fn dialog_box_keyed(
         ctx.hot = true;
     } else if r.contains(ctx.input.mouse.0, ctx.input.mouse.1) {
         ctx.hot = true;
+    }
+    // Still up next frame, it stands over what is drawn before it: a modal one over everything.
+    if clicked.is_none() {
+        if modal {
+            ctx.input.popup_modal(p.screen);
+        } else {
+            ctx.input.popup(r);
+        }
     }
     (clicked, drawn)
 }

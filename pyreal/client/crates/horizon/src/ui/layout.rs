@@ -2,14 +2,15 @@
 //! and the editor that changes it.
 //!
 //! Every element draws at its default place. The layout then moves and scales what it drew, about
-//! the element's own top-left corner, and hands the element the pointer in its own frame while it
+//! the element's own top-left corner (the screen's middle at its top edge for one centred on the
+//! screen, [`CENTRED`]), and hands the element the pointer in its own frame while it
 //! draws, so its buttons still answer where they are shown. An element's outline in the editor is
 //! the box around what it drew.
 //!
 //! A layout is kept per world and character in a small text file in the client's settings folder
-//! ([`file_name`]): one line per element, `name dx dy scale`. What the editor changes shows at
-//! once and is kept only when the player saves it; closing the editor with changes unsaved puts
-//! back the layout last kept.
+//! ([`file_name`]): a `version` line, then one line per element, `name dx dy scale`. What the
+//! editor changes shows at once and is kept only when the player saves it; closing the editor with
+//! changes unsaved puts back the layout last kept.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -31,11 +32,54 @@ fn on_screen(at: f32, len: f32, screen: f32) -> f32 {
     }
 }
 
+/// The elements that stand centred across the screen: they are scaled about the screen's middle
+/// at their top edge, so they stay centred whatever their size and however wide they draw.
+pub const CENTRED: [&str; 5] = ["parameter", "target", "stance", "hotbars", "exp"];
+
+/// Elements no longer drawn: a layout file's line for one is dropped as it is read.
+pub const RETIRED: [&str; 1] = ["automation"];
+
+/// What element `name`, drawn over `drawn` on a screen `sw` wide, is scaled about: its top-left
+/// corner, or the screen's middle at its top edge when it is [`CENTRED`].
+fn pivot(name: &str, drawn: Rect, sw: f32) -> (f32, f32) {
+    if CENTRED.contains(&name) {
+        (sw / 2.0, drawn.y)
+    } else {
+        (drawn.x, drawn.y)
+    }
+}
+
+/// The layout file's version: 2 since the centred bars stood on the screen's middle and scaled
+/// about it. A file without a version line is version 1.
+pub const VERSION: u32 = 2;
+
+/// How the elements moved in version 2, in layout units: how far right of the screen's middle
+/// each one's top-left corner stood (as version 1 scaled it about), and how far right its default
+/// place moved. The stance is as it stands in peace, a selected creature's bar as the target.
+const MOVED_IN_2: [(&str, f32, f32); 5] = [
+    ("parameter", -401.5, -11.0),
+    ("target", -161.0, -60.0),
+    ("stance", -63.0, -12.0),
+    ("hotbars", -283.0, -11.0),
+    ("exp", -265.0, -11.0),
+];
+
+/// Placement `p` of element `name` from a version 1 file, as version 2 puts it in the same place.
+fn from_version_1(name: &str, p: Placement) -> Placement {
+    match MOVED_IN_2.iter().find(|(n, _, _)| *n == name) {
+        Some(&(_, corner, moved)) => Placement {
+            dx: p.dx + corner * (1.0 - p.scale) - moved * p.scale,
+            ..p
+        },
+        None => p,
+    }
+}
+
 /// The smallest and largest an element may be made.
 pub const SCALE_RANGE: (f32, f32) = (0.6, 2.0);
 
 /// Where one element is: moved by `(dx, dy)` screen pixels at the reference height of 1080 lines,
-/// and scaled about its top-left corner.
+/// and scaled about its top-left corner (the screen's middle for one [`CENTRED`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
     pub dx: f32,
@@ -69,6 +113,10 @@ pub struct Open {
     first_backdrop: usize,
     mouse: (f32, f32),
     occluders: Option<Vec<Rect>>,
+    /// The surface drawn before it, and last frame's popups before the frame lent them.
+    surface: crate::ui::input::Surface,
+    popups_last: Option<Vec<crate::ui::input::Popup>>,
+    first_popup: usize,
 }
 
 /// The layout and its editor.
@@ -80,11 +128,12 @@ pub struct HudLayout {
     /// The element the editor has selected, and where in it the drag took hold.
     pub selected: Option<String>,
     grab: Option<(f32, f32)>,
-    /// Each element's top-left corner as it drew itself, before its placement: what it is moved
-    /// and scaled about.
-    pivots: std::collections::HashMap<String, (f32, f32)>,
+    /// The box round what each element drew, before its placement.
+    drawn: std::collections::HashMap<String, Rect>,
     /// How far each element was moved, after its placement, to keep it on the screen.
     nudges: std::collections::HashMap<String, (f32, f32)>,
+    /// The screen's width the elements were last drawn on.
+    screen_w: f32,
     /// The file the layout was loaded from and is saved to.
     pub file: Option<PathBuf>,
     /// The placements as last loaded or saved.
@@ -197,13 +246,13 @@ impl HudLayout {
         self.placements.get(name).copied().unwrap_or_default()
     }
 
-    /// Where element `name`, drawn with its top-left at `pivot`, goes at `k` screen pixels a
-    /// layout unit: where a plugin put it, else the player's placement.
-    fn placement_at(&self, name: &str, pivot: (f32, f32), k: f32) -> Placement {
+    /// Where element `name`, drawn over `drawn`, goes at `k` screen pixels a layout unit: where a
+    /// plugin put it, else the player's placement.
+    fn placement_at(&self, name: &str, drawn: Rect, k: f32) -> Placement {
         match self.pinned.get(name) {
             Some(&(x, y)) => Placement {
-                dx: (x - pivot.0) / k.max(f32::EPSILON),
-                dy: (y - pivot.1) / k.max(f32::EPSILON),
+                dx: (x - drawn.x) / k.max(f32::EPSILON),
+                dy: (y - drawn.y) / k.max(f32::EPSILON),
                 scale: 1.0,
             },
             None => self.placement(name),
@@ -219,12 +268,17 @@ impl HudLayout {
             first_backdrop: p.list.backdrops.len(),
             mouse: ctx.input.mouse,
             occluders: None,
+            surface: ctx.input.surface,
+            popups_last: None,
+            first_popup: ctx.input.popups.len(),
         };
+        ctx.input.surface = crate::ui::surface::hud(name);
         if editing {
             ctx.input.mouse = (-10_000.0, -10_000.0);
-        } else if let Some(pivot) = self.pivot(name) {
+        } else if let Some(drawn) = self.drawn.get(name).copied() {
             let k = p.scale;
-            let pl = self.placement_at(name, pivot, k);
+            let pivot = pivot(name, drawn, p.screen.0);
+            let pl = self.placement_at(name, drawn, k);
             let (nx, ny) = self.nudge(name);
             let lent = |x: f32, y: f32| {
                 (
@@ -245,6 +299,17 @@ impl HudLayout {
                 })
                 .collect();
             open.occluders = Some(std::mem::replace(&mut ctx.input.occluders, over));
+            let popups = ctx
+                .input
+                .popups_last
+                .iter()
+                .map(|p| {
+                    let (x, y) = lent(p.rect.x, p.rect.y);
+                    let rect = Rect::new(x, y, p.rect.w / pl.scale, p.rect.h / pl.scale);
+                    crate::ui::input::Popup { rect, ..*p }
+                })
+                .collect();
+            open.popups_last = Some(std::mem::replace(&mut ctx.input.popups_last, popups));
         }
         open
     }
@@ -255,6 +320,10 @@ impl HudLayout {
         ctx.input.mouse = open.mouse;
         if let Some(over) = open.occluders {
             ctx.input.occluders = over;
+        }
+        ctx.input.surface = open.surface;
+        if let Some(popups) = open.popups_last {
+            ctx.input.popups_last = popups;
         }
         let quads = &mut p.list.quads[open.first_quad..];
         let Some(mut bounds) = quads.first().map(|q| q.dst) else {
@@ -269,8 +338,9 @@ impl HudLayout {
             bounds = Rect::new(x0, y0, x1 - x0, y1 - y0);
         }
         let k = p.scale;
-        let pivot = (bounds.x, bounds.y);
-        let pl = self.placement_at(&open.name, pivot, k);
+        self.screen_w = p.screen.0;
+        let pivot = pivot(&open.name, bounds, p.screen.0);
+        let pl = self.placement_at(&open.name, bounds, k);
         let map = |r: Rect| {
             Rect::new(
                 pivot.0 + (r.x - pivot.0) * pl.scale + pl.dx * k,
@@ -295,8 +365,11 @@ impl HudLayout {
             for (r, _) in &mut p.list.backdrops[open.first_backdrop..] {
                 *r = moved(*r);
             }
+            for popup in ctx.input.popups.iter_mut().skip(open.first_popup) {
+                popup.rect = moved(popup.rect);
+            }
         }
-        self.pivots.insert(open.name.clone(), pivot);
+        self.drawn.insert(open.name.clone(), bounds);
         self.nudges.insert(open.name.clone(), nudge);
         self.outlines.push((open.name, moved(bounds)));
     }
@@ -308,10 +381,11 @@ impl HudLayout {
     /// Where a rectangle element `name` drew is shown, after its placement.
     #[must_use]
     pub fn map_rect(&self, name: &str, r: Rect, k: f32) -> Rect {
-        let Some(pivot) = self.pivot(name) else {
+        let Some(drawn) = self.drawn.get(name).copied() else {
             return r;
         };
-        let pl = self.placement_at(name, pivot, k);
+        let pivot = pivot(name, drawn, self.screen_w);
+        let pl = self.placement_at(name, drawn, k);
         let (nx, ny) = self.nudge(name);
         Rect::new(
             pivot.0 + (r.x - pivot.0) * pl.scale + pl.dx * k + nx,
@@ -319,10 +393,6 @@ impl HudLayout {
             r.w * pl.scale,
             r.h * pl.scale,
         )
-    }
-
-    fn pivot(&self, name: &str) -> Option<(f32, f32)> {
-        self.pivots.get(name).copied()
     }
 
     /// The editor, over the HUD: every element outlined and named, the selected one gold; drag
@@ -446,6 +516,7 @@ pub fn element_title(name: &str) -> String {
         "ownbars" => "Player Vitality Bars",
         "xp-tracker" => crate::ui::panels::xp_tracker::TITLE,
         "counts" => crate::ui::panels::item_counts::TITLE,
+        "waypoint" => "Waypoint Card",
         other => other,
     }
     .to_owned()
@@ -454,20 +525,28 @@ pub fn element_title(name: &str) -> String {
 /// A layout file's text.
 #[must_use]
 pub fn render(placements: &BTreeMap<String, Placement>) -> String {
-    let mut out = String::new();
+    let mut out = format!("version {VERSION}\n");
     for (name, p) in placements.iter().filter(|(_, p)| !p.is_default()) {
         out.push_str(&format!("{name} {:.1} {:.1} {:.2}\n", p.dx, p.dy, p.scale));
     }
     out
 }
 
-/// Read a layout file's text. A line that does not read is skipped.
+/// Read a layout file's text, an older version's placements put where they were. A line that does
+/// not read is skipped.
 #[must_use]
 pub fn parse(text: &str) -> BTreeMap<String, Placement> {
     let mut out = BTreeMap::new();
+    let mut version = 1;
     for line in text.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
+        if let ["version", v] = parts[..] {
+            version = v.parse().unwrap_or(version);
+        }
         if let [name, dx, dy, scale] = parts[..] {
+            if RETIRED.contains(&name) {
+                continue;
+            }
             if let (Ok(dx), Ok(dy), Ok(scale)) = (dx.parse(), dy.parse(), scale.parse::<f32>()) {
                 out.insert(
                     name.to_owned(),
@@ -478,6 +557,11 @@ pub fn parse(text: &str) -> BTreeMap<String, Placement> {
                     },
                 );
             }
+        }
+    }
+    if version < 2 {
+        for (name, p) in &mut out {
+            *p = from_version_1(name, *p);
         }
     }
     out
@@ -500,7 +584,7 @@ mod tests {
         );
         placements.insert("chat".to_owned(), Placement::default());
         let text = render(&placements);
-        assert_eq!(text, "minimap -40.0 12.5 1.20\n");
+        assert_eq!(text, "version 2\nminimap -40.0 12.5 1.20\n");
         let back = parse(&text);
         assert_eq!(back.len(), 1);
         assert_eq!(back["minimap"].scale, 1.2);
@@ -511,6 +595,31 @@ mod tests {
         let back = parse("hotbars 0 0 9\nnonsense\nexp 1 2\n");
         assert_eq!(back.len(), 1);
         assert_eq!(back["hotbars"].scale, SCALE_RANGE.1);
+    }
+
+    #[test]
+    fn a_file_without_a_version_has_its_centred_bars_moved_to_where_they_stood() {
+        let old = parse("parameter 25.0 15.0 1.00\nhotbars 0.0 0.0 1.50\nminimap 5.0 0.0 1.20\n");
+        assert_eq!(old["parameter"].dx, 36.0, "its default moved 11 left");
+        assert_eq!(old["parameter"].dy, 15.0);
+        // Scaled about the middle, not its corner 283 left of it, and its default 11 further left.
+        assert_eq!(old["hotbars"].dx, 141.5 + 16.5);
+        assert_eq!(old["minimap"].dx, 5.0, "not centred, not moved");
+        let new = parse("version 2\nparameter 25.0 15.0 1.00\n");
+        assert_eq!(new["parameter"].dx, 25.0, "a version 2 file is as it reads");
+    }
+
+    #[test]
+    fn a_retired_element_s_line_is_dropped_and_the_rest_read() {
+        for text in [
+            "version 2\nautomation 0.0 40.0 1.30\nminimap 5.0 0.0 1.20\n",
+            "automation 12.0 0.0 0.80\nminimap 5.0 0.0 1.20\n",
+        ] {
+            let back = parse(text);
+            assert!(!back.contains_key("automation"), "{text}");
+            assert_eq!(back["minimap"].dx, 5.0);
+            assert_eq!(render(&back), "version 2\nminimap 5.0 0.0 1.20\n");
+        }
     }
 
     #[test]

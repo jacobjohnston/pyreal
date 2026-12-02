@@ -85,6 +85,7 @@ pub struct Blind {
     quads: usize,
     backdrops: usize,
     drops: usize,
+    popups: usize,
     nav: [usize; 6],
     want: Option<Rect>,
     screen_cancel: Option<Rect>,
@@ -109,6 +110,7 @@ impl Blind {
             quads: p.list.quads.len(),
             backdrops: p.list.backdrops.len(),
             drops,
+            popups: i.popups.len(),
             nav: [
                 nav.targets.len(),
                 nav.hidden.len(),
@@ -138,6 +140,7 @@ impl Blind {
         list.truncate_backdrops(self.backdrops);
         ctx.drops.truncate(self.drops);
         let i = &mut ctx.input;
+        i.popups.truncate(self.popups);
         let nav = &mut i.nav;
         let [targets, hidden, layers, tab_bars, homes, lists] = self.nav;
         nav.targets.truncate(targets);
