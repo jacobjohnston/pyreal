@@ -61,6 +61,10 @@ pub mod frame;
 pub mod frame_events;
 /// Hitch reports: the last thirty seconds of frames, saved when one is slow or when asked.
 pub mod hitch;
+/// Low-Power Mode: the card in place of the world, the frame's rate and what wakes it.
+pub mod low_power;
+/// The Client Monitor: the client's own CPU, memory, frames and power.
+pub mod monitor;
 pub mod perf;
 /// `@perfcapture`: every frame's time for a few seconds, saved to a file.
 pub mod perf_capture;

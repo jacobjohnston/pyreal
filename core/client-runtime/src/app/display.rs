@@ -73,6 +73,7 @@ impl<S: Shell> App<S> {
     /// The App consumer for one host event, also used by socket-free synthetic window-event
     /// tests. DPI size negotiation belongs earlier, inside the host's live callback.
     pub fn handle_window_event(&mut self, shell: &mut S, event: &HostEvent, time_ms: u32) {
+        self.low_power_window_event(event);
         let refresh_frame = matches!(event, HostEvent::ScaleFactorChanged)
             || matches!(event, HostEvent::Resized { width, height } if *width > 0 && *height > 0);
         if refresh_frame && !self.applied_full_screen {

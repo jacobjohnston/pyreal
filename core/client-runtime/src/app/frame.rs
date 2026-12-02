@@ -75,6 +75,9 @@ impl<S: Shell> App<S> {
             self.state = AppState::ShuttingDown;
             return false;
         }
+        // Low-Power Mode, settled once the window's events are in: no world drawn, the card once
+        // a second, sound stopped and frames at the running feature's rate.
+        let low = self.low_power_use_time();
 
         // Receive first, run queue-4 callbacks next, then process outbound packets.
         // Reception retains raw UI/WorldObjects entries; it does not admit them against old objects.
@@ -111,6 +114,9 @@ impl<S: Shell> App<S> {
         } else {
             None
         };
+        if low {
+            self.rearm_packet_watch();
+        }
         // **Retail has only one such clock-setting call.** The time-sync handler reads
         // the `double` payload at offset `0x18` in the time-sync header, copies it to a
         // local, and passes that value by const reference
@@ -239,8 +245,8 @@ impl<S: Shell> App<S> {
             || !self.held_events.is_empty();
         self.teleport.step_world_view(blocking);
         // The sound world step: sets the listener, fires the animation sound hooks and runs
-        // the ambient sounds.
-        if self.pending_scene.is_none() {
+        // the ambient sounds. Low-Power has no sound.
+        if self.pending_scene.is_none() && !low {
             crate::audio::world_use_time(
                 self.audio.as_mut(),
                 self.present.scene_mut(self.world.as_mut()).as_deref_mut(),
@@ -291,7 +297,8 @@ impl<S: Shell> App<S> {
             // Bodies are always drawn between keyframes and between ticks.
             world.world_mut().smooth_animation = true;
             world.world_mut().smooth_movement = true;
-            world.world_mut().far_animation = true;
+            // Low-Power steps no far animation: nothing is drawn.
+            world.world_mut().far_animation = !low;
             world.update(input, char_input, now, dt);
             if let Some(c) = world.character() {
                 self.objects.publish_physics_cells(&c.world);
@@ -405,7 +412,18 @@ impl<S: Shell> App<S> {
         // `GetClipboardSequenceNumber` moved.
         shell.sync_clipboard();
 
-        shell.compose_ui(&mut UiContext::new(self));
+        // Low-Power draws only its card, once a second; the frames between draw nothing.
+        let card = low && self.low_power.card_due(self.clock.monotonic_secs());
+        let presents = draw && (!low || card);
+        if low {
+            self.low_power.counters.frames += 1;
+            if presents {
+                self.low_power.counters.card_draws += 1;
+            }
+        }
+        if !low || card {
+            shell.compose_ui(&mut UiContext::new(self));
+        }
 
         // The performance panel's font goes up outside the frame bracket, once.
         let perf_panel = pyreal_client_contract::options::performance::shown();
@@ -419,7 +437,7 @@ impl<S: Shell> App<S> {
             }
         }
 
-        if draw {
+        if presents {
             spans.step(FrameStep::PrepareDevice);
             self.events.push(FrameEvent::Step(FrameStep::PrepareDevice));
             self.present.prepare_graphics_device();
@@ -445,15 +463,18 @@ impl<S: Shell> App<S> {
             // rather than a fix. What is *not* optional is that something consume it: without
             // `set_game_viewport` below, the viewport never moves.
             spans.step(FrameStep::DrawWorld);
-            self.events.push(FrameEvent::Step(FrameStep::DrawWorld));
-            if let Some(r) = self.cfg.report.as_ref() {
-                let place = !self.report_placed;
-                crate::report::hold(r, self.world.as_mut(), place);
-                self.report_placed |= self.world.as_ref().is_some_and(|w| w.character.is_some());
-            }
-            self.present.set_game_viewport(shell.game_viewport());
-            if let Err(e) = self.present.draw_scene(self.world.as_ref()) {
-                tracing::warn!("draw failed: {e}");
+            if !low {
+                self.events.push(FrameEvent::Step(FrameStep::DrawWorld));
+                if let Some(r) = self.cfg.report.as_ref() {
+                    let place = !self.report_placed;
+                    crate::report::hold(r, self.world.as_mut(), place);
+                    self.report_placed |=
+                        self.world.as_ref().is_some_and(|w| w.character.is_some());
+                }
+                self.present.set_game_viewport(shell.game_viewport());
+                if let Err(e) = self.present.draw_scene(self.world.as_ref()) {
+                    tracing::warn!("draw failed: {e}");
+                }
             }
 
             // Ending the frame with `true` is three things in one call: **the 2D UI
@@ -466,7 +487,7 @@ impl<S: Shell> App<S> {
                 tracing::warn!("the UI overlay failed: {e}");
             }
             // The performance panel, over whatever the interface drew.
-            if perf_panel && self.perf_font {
+            if perf_panel && self.perf_font && !low {
                 let lines = crate::perf::panel_lines(
                     &self.perf.summary(),
                     self.present.render_scale_in_use(),
@@ -487,7 +508,10 @@ impl<S: Shell> App<S> {
 
         spans.step(FrameStep::PaceFrame);
         self.events.push(FrameEvent::Step(FrameStep::PaceFrame));
-        if draw {
+        self.monitor_use_time(presents);
+        if draw && low {
+            self.pace_low_power_frame();
+        } else if draw {
             crate::platform::clock::pace_frame(
                 self.pacer.as_mut(),
                 self.window.as_ref(),

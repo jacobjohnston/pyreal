@@ -67,8 +67,61 @@ pub struct UpdateNotice {
     pub version: String,
 }
 
-/// What the host hands the screens before any world, each frame.
+/// A character Play Several offers: one named in an account's character list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CharacterRow {
+    /// The world's id among the player's worlds, and its name.
+    pub world_slug: String,
+    pub world: String,
+    pub account: String,
+    pub name: String,
+    /// Its world's sentence when the world allows one character at a time, shown on the
+    /// characters that would not play ([`CharacterRow::held_by_world`]).
+    pub note: Option<String>,
+    /// A client of this machine already plays on its world.
+    pub world_in_use: bool,
+}
+
+impl CharacterRow {
+    /// Whether `other` is this character: the world the same, the account and name in any case.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        self.world_slug == other.world_slug
+            && self.account.eq_ignore_ascii_case(&other.account)
+            && self.name.eq_ignore_ascii_case(&other.name)
+    }
+
+    /// Whether its world's rule keeps it from playing with these characters `ticked`, in the
+    /// order ticked: on a world that allows one character at a time, every character but the
+    /// first ticked there, and every one while a client already plays there.
+    #[must_use]
+    pub fn held_by_world(&self, ticked: &[Self]) -> bool {
+        if self.note.is_none() {
+            return false;
+        }
+        if self.world_in_use {
+            return true;
+        }
+        ticked
+            .iter()
+            .find(|t| t.world_slug == self.world_slug)
+            .is_some_and(|first| !first.same(self))
+    }
+}
+
+/// Play Several as it goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeveralView {
+    /// The worlds' rules are being checked before any client starts.
+    pub checking: bool,
+    /// The characters still to start, first to last.
+    pub starting: Vec<String>,
+    /// The ticked characters that were not started, each with why.
+    pub held: Vec<(String, String)>,
+}
+
+/// What the host hands the screens before any world, each frame.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FrontDoorView {
     pub worlds: Vec<WorldRow>,
     /// The world to select first: the one last played.
@@ -82,6 +135,11 @@ pub struct FrontDoorView {
     pub directory: DirectoryView,
     /// A newer release to tell the player about.
     pub update: Option<UpdateNotice>,
+    /// The characters Play Several offers, and how it goes.
+    pub characters: Vec<CharacterRow>,
+    pub several: SeveralView,
+    /// Every Pyreal running on this machine.
+    pub clients: crate::clients::ClientsView,
 }
 
 /// What the player asked of the screens before any world.
@@ -144,6 +202,12 @@ pub enum FrontDoorRequest {
     EndExplore,
     /// Open the newer release's page in the browser.
     OpenUpdate,
+    /// Start a client for each of these characters, a few seconds apart.
+    PlaySeveral {
+        characters: Vec<CharacterRow>,
+    },
+    /// What the player asked of the Clients list.
+    Clients(crate::clients::ClientsRequest),
 }
 
 /// One of the data files' folders.

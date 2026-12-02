@@ -1047,6 +1047,19 @@ impl NetLink {
         Self { net, socket: None }
     }
 
+    /// A watch that calls `wake` when a datagram waits on the socket, for Low-Power Mode; `None`
+    /// for a replay, which has no socket, or when the system's poller refuses it.
+    pub fn watch_packets(
+        &self,
+        wake: Box<dyn Fn() + Send>,
+    ) -> Option<pyreal_client_net::watch::PacketWatch> {
+        let socket = self.socket.as_ref()?;
+        socket
+            .watch(wake)
+            .map_err(|e| tracing::warn!("Low-Power cannot watch the socket: {e}"))
+            .ok()
+    }
+
     /// The bound local address, for the packet controller's recipient-registration log line.
     #[must_use]
     pub fn local_addr(&self) -> Option<SocketAddr> {

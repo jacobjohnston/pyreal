@@ -1,0 +1,121 @@
+//! Low-Power Mode's place in the frame: what starts and stops with it, the automation it follows,
+//! the keep-awake hold and the monitor's sample.
+
+use super::*;
+use crate::low_power::{Change, Running, Woken};
+
+impl<S: Shell> App<S> {
+    /// Follow what automation runs, once a frame, from the host: whether anything runs (the
+    /// keep-awake hold), the kind (the frame's rate) and whether Low-Power turns on by itself (the
+    /// Automation window's switch, and a buff bot or unattended combat running).
+    pub fn follow_automation(&mut self, running: Running, unattended: bool, switch: bool) {
+        let now = self.clock.monotonic_secs();
+        self.kept_awake.follow(running.any(), now);
+        self.low_power.set_automatic(switch && unattended, running);
+    }
+
+    /// Low-Power while the window isn't the active one, whatever runs, or not: Play Several's
+    /// switch for its clients.
+    pub fn set_background_low_power(&mut self, on: bool) {
+        self.low_power.set_in_background(on);
+    }
+
+    /// Low-Power now, until the player comes back to the window: the Clients list's Low-Power.
+    pub fn low_power_now(&mut self) {
+        self.low_power.set_by_hand(true);
+    }
+
+    /// Bring the window to the front, out of Low-Power on by hand: the Clients list's Show.
+    pub fn bring_to_front(&mut self) {
+        self.low_power.player_came_back();
+        self.window.bring_to_front();
+    }
+
+    /// Settle whether Low-Power shows this frame, after the window's events, and start or stop
+    /// what goes with it. Whether it shows.
+    pub(super) fn low_power_use_time(&mut self) -> bool {
+        let now = self.clock.monotonic_secs();
+        match self.low_power.follow(self.pump.state.is_active_app, now) {
+            Some(Change::Began) => {
+                if let Some(audio) = self.audio.as_mut() {
+                    audio.pause_output(true);
+                }
+                self.packet_watch = self
+                    .window
+                    .packet_waker()
+                    .and_then(|wake| self.link.as_ref()?.watch_packets(wake));
+                tracing::info!(
+                    "Low-Power Mode began: frames every {} ms, a datagram {} wake them",
+                    self.low_power.tick_ms(),
+                    if self.packet_watch.is_some() {
+                        "can"
+                    } else {
+                        "cannot"
+                    }
+                );
+            }
+            Some(Change::Ended) => {
+                if let Some(audio) = self.audio.as_mut() {
+                    audio.pause_output(false);
+                }
+                self.packet_watch = None;
+                tracing::info!("Low-Power Mode ended: {:?}", self.low_power.counters);
+            }
+            None => {}
+        }
+        self.low_power.showing()
+    }
+
+    /// After the frame read the socket: watch it again, so the next datagram wakes the frame.
+    pub(super) fn rearm_packet_watch(&self) {
+        if let Some(w) = &self.packet_watch {
+            w.arm();
+        }
+    }
+
+    /// A window event while Low-Power shows: the focus coming back is the player coming back. A
+    /// key or a click wakes the frame's wait ([`Self::pace_low_power_frame`]).
+    pub(super) fn low_power_window_event(&mut self, event: &HostEvent) {
+        if self.low_power.showing() && matches!(event, HostEvent::Focused(true)) {
+            self.low_power.player_came_back();
+        }
+    }
+
+    /// Pace a Low-Power frame at its rate, and count what woke it.
+    pub(super) fn pace_low_power_frame(&mut self) {
+        let (_, woken) = crate::platform::clock::pace_low_power_frame(
+            self.pacer.as_mut(),
+            self.window.as_ref(),
+            self.low_power.tick_ms(),
+        );
+        self.low_power.counters.woke(woken);
+        if woken == Woken::Window {
+            self.low_power.player_came_back();
+        }
+    }
+
+    /// The monitor's part of the frame: the frame counted, and a sample once a second, its
+    /// minute's line written to the log.
+    pub(super) fn monitor_use_time(&mut self, drawn: bool) {
+        let gpu_ms = drawn
+            .then(|| self.present.frame_costs())
+            .flatten()
+            .map(|c| c.gpu.iter().map(|(_, ms)| ms).sum::<f32>());
+        self.monitor.note_frame(drawn, gpu_ms);
+        let now = self.clock.monotonic_secs();
+        let showing = self.low_power.showing();
+        if let Some(line) = self.monitor.tick(now, showing, &mut crate::monitor::read) {
+            let c = self.low_power.counters;
+            tracing::info!(
+                target: "pyreal::monitor",
+                "{line}; low-power frames {}, cards {}, world draws {}, woken by a datagram {}, by the window {}, waited out {}",
+                c.frames,
+                c.card_draws,
+                c.world_draws,
+                c.woken_by_packet,
+                c.woken_by_window,
+                c.waited_out
+            );
+        }
+    }
+}

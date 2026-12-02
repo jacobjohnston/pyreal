@@ -4,12 +4,14 @@
 //! player asks ([`FrontDoorRequest`]). The world list is the first screen; a world is added,
 //! changed or removed there, and signed in to on its right. The data files' panel comes up
 //! instead while the client has none, and from the list's Data Files button; the Plugins screen
-//! from its Plugins button.
+//! from its Plugins button. Play Several, from its button above the sign-in, ticks saved characters
+//! to play together and shows the Clients list ([`crate::ui::clients`]).
 
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::front_door::{
-    DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, ListedRow, UpdateNotice, WorldRow,
+    CharacterRow, DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, ListedRow, UpdateNotice,
+    WorldRow,
 };
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -89,6 +91,37 @@ pub struct Worlds {
     directory_open: bool,
     search: String,
     directory_scroll: f32,
+    /// Play Several, shown on request: the characters ticked, and its lists' scrolls.
+    several_open: bool,
+    ticked: Vec<CharacterRow>,
+    several_scroll: f32,
+    clients_scroll: f32,
+    /// What Play Several and the world list's Play Several button drew last frame, for tests.
+    pub several_drawn: crate::ui::clients::Drawn,
+}
+
+/// Play Several's button and heading.
+pub const SEVERAL_TITLE: &str = "Play Multiple Accounts";
+/// Play Several's first line.
+pub const SEVERAL_INTRO: &str =
+    "Tick the characters to play. Each opens in its own window, a few seconds after the one before.";
+/// Play Several with no characters kept.
+pub const NO_CHARACTERS: &str =
+    "No characters yet. Log in to a world once and its characters are kept here.";
+/// While the worlds' rules are checked.
+pub const CHECKING: &str = "Checking each world's rules...";
+
+/// What Play Several says of the clients still to start.
+#[must_use]
+pub fn starting_line(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(format!("Starting {one}.")),
+        [rest @ .., last] => Some(format!(
+            "Starting {} and {last}, a few seconds apart.",
+            rest.join(", ")
+        )),
+    }
 }
 
 /// The art packs' section of the Data Files panel: its heading, a row a pack and the button.
@@ -144,6 +177,8 @@ impl Worlds {
             self.plugin_screen(p, ctx);
         } else if self.directory_open {
             self.directory(p, ctx, view, requests);
+        } else if self.several_open {
+            self.play_several(p, ctx, view, requests);
         } else {
             self.world_list(p, ctx, view, requests, modal, logo, &mut asked, out);
         }
@@ -216,6 +251,7 @@ impl Worlds {
         let gap = 10.0 * k;
         let ListLayout {
             row,
+            several,
             sign,
             list,
             quit,
@@ -362,6 +398,11 @@ impl Worlds {
             !modal && self.plugins.is_some(),
         ) {
             self.plugins_open = true;
+        }
+        self.several_drawn.controls = vec![(SEVERAL_TITLE.to_owned(), several)];
+        if kit::button(p, ctx, several, SEVERAL_TITLE, !modal) {
+            self.several_open = true;
+            self.focus = 0;
         }
         if kit::button(p, ctx, report, "Report a Bug", !modal) {
             asked.report_bug = true;
@@ -735,6 +776,181 @@ impl Worlds {
             self.directory_open = false;
             self.focus = 0;
         }
+    }
+
+    /// Play Several: the characters kept, ticked to play together, the switch for every client,
+    /// and the Clients list.
+    #[allow(clippy::too_many_lines)]
+    fn play_several(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        view: &FrontDoorView,
+        requests: &mut Vec<FrontDoorRequest>,
+    ) {
+        let k = p.scale;
+        let (sw, sh) = p.screen;
+        let mut drawn = crate::ui::clients::Drawn::default();
+        self.ticked
+            .retain(|t| view.characters.iter().any(|c| c.same(t)));
+        let r = Rect::new(40.0 * k, 120.0 * k, sw - 80.0 * k, sh - 180.0 * k);
+        kit::grounded_panel(p, r, 0.92, 2);
+        let head = TextStyle::new(Family::Heading, 22.0, ctx.colours.heading()).edge(0xFF00_0000);
+        let dim = TextStyle::new(Family::Body, 13.0, 0xFFC8_D8E8).edge(0xFF00_0000);
+        let label = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(0xFF00_0000);
+        let warn = TextStyle::new(Family::Body, 13.0, 0xFFFF_9A6A).edge(0xFF00_0000);
+        let name_style = TextStyle::new(Family::Body, 15.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        let x = r.x + 16.0 * k;
+        let w = r.w - 32.0 * k;
+        p.text(&head, x, r.y + 10.0 * k, SEVERAL_TITLE);
+        let intro_x = p.measure(&head, SEVERAL_TITLE) + 24.0 * k;
+        p.text(
+            &dim,
+            x + intro_x,
+            r.y + 16.0 * k,
+            &p.fit(&dim, SEVERAL_INTRO, w - intro_x),
+        );
+        drawn
+            .texts
+            .extend([SEVERAL_TITLE, SEVERAL_INTRO].map(str::to_owned));
+        // The characters, to tick.
+        let body_h = r.h - 260.0 * k;
+        let list = Rect::new(x, r.y + 48.0 * k, w, (body_h * 0.45).max(80.0 * k));
+        p.fill(list, 0x4010_1820);
+        if view.characters.is_empty() {
+            p.text(&dim, list.x + 8.0 * k, list.y + 8.0 * k, NO_CHARACTERS);
+            drawn.texts.push(NO_CHARACTERS.to_owned());
+        }
+        let row_h = 34.0 * k;
+        #[allow(clippy::cast_precision_loss)]
+        let content = row_h * view.characters.len() as f32;
+        let offset = kit::scroll(p, ctx, list, content, &mut self.several_scroll);
+        let inside = ctx.input.hover(&list);
+        p.list.push_clip(list);
+        for (i, c) in view.characters.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let rr = Rect::new(
+                list.x,
+                list.y + row_h * i as f32 - offset,
+                list.w - 12.0 * k,
+                row_h - 2.0 * k,
+            );
+            if rr.bottom() < list.y || rr.y > list.bottom() {
+                continue;
+            }
+            let on = self.ticked.iter().any(|t| t.same(c));
+            p.fill(rr, if on { 0xC020_4070 } else { 0x8010_1830 });
+            let tick = Rect::new(rr.x + 8.0 * k, rr.y + 6.0 * k, 20.0 * k, 20.0 * k);
+            drawn.controls.push((format!("tick {}", c.name), tick));
+            if let Some(now) = kit::checkbox(p, ctx, tick, on) {
+                if inside {
+                    if now {
+                        self.ticked.push(c.clone());
+                    } else {
+                        self.ticked.retain(|t| !t.same(c));
+                    }
+                }
+            }
+            p.text(&name_style, rr.x + 38.0 * k, rr.y + 7.0 * k, &c.name);
+            let where_ = format!("{}, account {}", c.world, c.account);
+            p.text(&dim, rr.x + 260.0 * k, rr.y + 9.0 * k, &where_);
+            drawn.texts.extend([c.name.clone(), where_]);
+            if let Some(note) = c.note.as_ref().filter(|_| c.held_by_world(&self.ticked)) {
+                let nx = rr.x + rr.w * 0.55;
+                p.text(
+                    &warn,
+                    nx,
+                    rr.y + 9.0 * k,
+                    &p.fit(&warn, note, rr.right() - nx - 8.0 * k),
+                );
+                drawn.texts.push(note.clone());
+            }
+        }
+        p.list.pop_clip();
+        // The switch for every client, Play, and how it goes.
+        let mut y = list.bottom() + 12.0 * k;
+        let mut asked = Vec::new();
+        crate::ui::clients::switch(
+            p,
+            ctx,
+            Rect::new(x, y, w, 24.0 * k),
+            &view.clients,
+            &mut asked,
+            &mut drawn,
+        );
+        y += 34.0 * k;
+        let play = Rect::new(x, y, 160.0 * k, 34.0 * k);
+        drawn.controls.push(("Play".to_owned(), play));
+        let busy = view.several.checking || !view.several.starting.is_empty();
+        if kit::button(p, ctx, play, "Play", !self.ticked.is_empty() && !busy) {
+            requests.push(FrontDoorRequest::PlaySeveral {
+                characters: self.ticked.clone(),
+            });
+        }
+        drawn.texts.push("Play".to_owned());
+        let status_x = play.right() + 16.0 * k;
+        let status = if view.several.checking {
+            Some(CHECKING.to_owned())
+        } else {
+            starting_line(&view.several.starting)
+        };
+        if let Some(line) = status {
+            p.text(&label, status_x, y + 8.0 * k, &line);
+            drawn.texts.push(line);
+        }
+        y += 40.0 * k;
+        for (name, why) in &view.several.held {
+            let line = format!("{name}: {why}");
+            p.text(&warn, x, y, &p.fit(&warn, &line, w));
+            drawn.texts.push(line);
+            y += 18.0 * k;
+        }
+        // The Clients list.
+        y += 6.0 * k;
+        p.text(&head, x, y, "Clients");
+        p.text(&dim, x + 100.0 * k, y + 6.0 * k, crate::ui::clients::INTRO);
+        drawn
+            .texts
+            .extend(["Clients", crate::ui::clients::INTRO].map(str::to_owned));
+        let foot = r.bottom() - 50.0 * k;
+        let table = Rect::new(
+            x,
+            y + 34.0 * k,
+            w,
+            (foot - 8.0 * k - y - 34.0 * k).max(60.0 * k),
+        );
+        crate::ui::clients::rows(
+            p,
+            ctx,
+            table,
+            &view.clients,
+            &mut self.clients_scroll,
+            &mut asked,
+            &mut drawn,
+        );
+        let all = Rect::new(x, foot, 130.0 * k, 32.0 * k);
+        drawn.controls.push(("Log Out All".to_owned(), all));
+        if kit::button(
+            p,
+            ctx,
+            all,
+            "Log Out All",
+            crate::ui::clients::any_signed_in(&view.clients),
+        ) {
+            asked.push(crate::clients::ClientsRequest::LogOutAll);
+        }
+        drawn.texts.push("Log Out All".to_owned());
+        requests.extend(asked.into_iter().map(FrontDoorRequest::Clients));
+        let close = Rect::new(r.right() - 136.0 * k, foot, 120.0 * k, 32.0 * k);
+        drawn.controls.push(("Done".to_owned(), close));
+        ctx.input.nav.cancel(close);
+        if kit::button(p, ctx, close, "Done", true)
+            || ctx.input.take_key(crate::ui::input::vk::ESCAPE)
+        {
+            self.several_open = false;
+        }
+        drawn.texts.push("Done".to_owned());
+        self.several_drawn = drawn;
     }
 
     /// The data files: the End of Retail folder, the two older ones (optional), and what is wrong.
@@ -1357,10 +1573,12 @@ fn notice_button(p: &Painter<'_>, r: Rect) -> Rect {
     Rect::new(r.right() - 14.0 * k - w, r.y + (r.h - h) / 2.0, w, h)
 }
 
-/// The world list's places: the client's button row, the sign-in under it, the list, Quit at the
-/// column's foot, and the newer release's notice between the list and Quit where it fits.
+/// The world list's places: the client's button row, Play Several and the sign-in under it, the
+/// list, Quit at the column's foot, and the newer release's notice between the list and Quit where
+/// it fits.
 struct ListLayout {
     row: Rect,
+    several: Rect,
     sign: Rect,
     list: Rect,
     quit: Rect,
@@ -1382,7 +1600,9 @@ impl ListLayout {
             140.0 * k - row_h - gap
         };
         let top = row_y + row_h + gap;
-        let sign = Rect::new(sign_x, top, 380.0 * k, 300.0 * k);
+        let several = Rect::new(sign_x, top, 380.0 * k, row_h);
+        let sign_y = several.bottom() + gap;
+        let sign = Rect::new(sign_x, sign_y, 380.0 * k, top + 330.0 * k - sign_y);
         let list_w = (sw * 0.45).max(360.0 * k).min(sign.x - 70.0 * k);
         let bottom = sh - 60.0 * k;
         let list = Rect::new(40.0 * k, top, list_w, bottom - top);
@@ -1402,6 +1622,7 @@ impl ListLayout {
         });
         Self {
             row: Rect::new(sign_x, row_y, sign.w, row_h),
+            several,
             sign,
             list,
             quit,
@@ -1752,8 +1973,21 @@ mod list_layout_tests {
                 let case = format!("{screen:?} at {step}");
                 assert!(!meet(at.row, logo), "{case}: the row meets the logo");
                 assert!(
-                    at.row.bottom() < at.sign.y,
-                    "{case}: the row meets the sign-in"
+                    at.row.bottom() < at.several.y && at.several.bottom() < at.sign.y,
+                    "{case}: Play Several is not between the row and the sign-in"
+                );
+                assert!(
+                    (at.several.x - at.sign.x).abs() < 0.01
+                        && (at.several.w - at.sign.w).abs() < 0.01,
+                    "{case}: Play Several is not as wide as the sign-in"
+                );
+                assert!(
+                    kit::button_label_width(&p, SEVERAL_TITLE) < at.several.w,
+                    "{case}: Play Several's label fits"
+                );
+                assert!(
+                    at.sign.y + 272.0 * k < at.sign.bottom(),
+                    "{case}: Log In is off the sign-in"
                 );
                 assert!(
                     at.row.bottom() < at.list.y,
@@ -1895,7 +2129,7 @@ mod update_notice_tests {
         let (none, at, logo) = frame(screen, k, Some("0.1.3"), None);
         assert!(none.is_empty());
         let r = at.notice.expect("room between the list and Quit");
-        for other in [logo, at.row, at.sign, at.list, at.quit] {
+        for other in [logo, at.row, at.several, at.sign, at.list, at.quit] {
             assert!(
                 r.right() <= other.x
                     || other.right() <= r.x

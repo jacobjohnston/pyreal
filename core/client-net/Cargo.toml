@@ -25,6 +25,9 @@ serde_json = { workspace = true, optional = true }
 # SO_RCVBUF and interface binding, which std's UdpSocket does not expose. Named by the track spec.
 # It is also what keeps this crate free of `unsafe` despite being permitted it.
 socket2 = "0.5"
+# The packet watch's wait on the socket (kqueue, epoll, IOCP), for Low-Power Mode.
+polling = "3"
+tracing.workspace = true
 
 [features]
 # Tier switch only: no code and no test binary is gated on it. It is kept because the workspace's
@@ -51,8 +54,8 @@ pyreal-client-net = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 
 # This crate is one of the two allowed unsafe (socket interop). It does NOT inherit the workspace
-# lints, because those forbid unsafe outright -- but it uses none, and `lib.rs` carries its own
-# `#![deny(unsafe_code)]` to keep it that way.
+# lints, because those forbid unsafe outright. Its one block is the packet watch's poller
+# registration (`watch.rs`); `lib.rs` carries `#![deny(unsafe_code)]` for the rest.
 [lints.rust]
 missing_debug_implementations = "warn"
 

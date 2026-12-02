@@ -117,6 +117,29 @@ fn the_scripted_log_in_goes_from_character_select_to_the_named_character() {
     assert_eq!(sent, vec![ObjectId(0x5000_0002)]);
 }
 
+/// A Play Several client enters as its own character, and never as another in its place.
+#[test]
+fn a_play_several_client_logs_in_only_the_character_it_was_started_for() {
+    let state = account();
+    let run = |name: &str, only_named: bool| {
+        let mut h = Harness::new(HorizonOptions {
+            auto_login: true,
+            start_character: Some(name.into()),
+            only_named,
+            ..HorizonOptions::default()
+        });
+        let mut sent = Vec::new();
+        for _ in 0..600 {
+            sent.extend(log_ons(&h.frame(&state).character_actions));
+        }
+        sent
+    };
+    assert_eq!(run("SECOND", true), vec![ObjectId(0x5000_0002)]);
+    assert!(run("Deleted Long Ago", true).is_empty());
+    // Without the rule, a scripted run takes the first in its place, as before.
+    assert_eq!(run("Deleted Long Ago", false).len(), 1);
+}
+
 #[test]
 fn the_scripted_log_in_says_its_lines_once_in_the_world_in_order() {
     let mut state = account();

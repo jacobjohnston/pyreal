@@ -21,8 +21,8 @@
 //! for the connection, and `docs/networking/messages/00-dispatch-and-queues.md` for how received
 //! messages are dispatched.
 
-// This crate is one of the two permitted unsafe. All of it lives in `socket`, guarded by a
-// module-level `deny` everywhere else because only the platform socket wrapper requires it.
+// This crate is one of the two permitted unsafe. Its one block is the packet watch's poller
+// registration in `watch`, guarded by a crate-level `deny` everywhere else.
 #![deny(unsafe_code)]
 #![doc(html_no_source)]
 
@@ -38,6 +38,8 @@ pub mod recording;
 #[cfg(feature = "replay")]
 pub mod replay;
 pub mod socket;
+/// The watch that wakes a Low-Power frame when a datagram arrives.
+pub mod watch;
 
 pub use net::{Net, NetConfig, RecipientId};
 

@@ -81,7 +81,13 @@ fn run() -> Result<(), String> {
     let live = input_live::LiveInput::load(&mut argv)?;
     // The log's writer is held to the end of the run, and drained when it goes.
     let (cfg, _log) = pyreal_desktop::start::<Pyreal>(&argv)?;
-    run_with(cfg, replay, live, join)
+    let ran = run_with(cfg, replay, live, join);
+    // A device loss logged its events with its report.
+    #[cfg(gpu)]
+    if ran.is_err() && pyreal_scene::gpu::device_lost().is_none() {
+        pyreal_client::diagnostics::log_trail();
+    }
+    ran
 }
 
 /// A `StartupError` on its way to `main`'s stderr sentence, with its cause logged first.
@@ -113,6 +119,16 @@ fn run_with(
             <pyreal_client::Pyreal as pyreal_desktop::Product>::SETTINGS_DIR_NAME,
         ),
     );
+    // A client Play Several started keeps its own window place, by its character.
+    let play_as = cfg.play_as();
+    if let Some(play) = &play_as {
+        let who = pyreal_launch::several::SavedCharacter {
+            world_slug: play.world.clone(),
+            account: play.account.clone(),
+            name: play.character.clone(),
+        };
+        cfg.use_window_place_file(pyreal_launch::several::place_file(&settings, &who));
+    }
     // The device's pipeline cache, kept between runs in the settings folder; a headless run that
     // named no preferences keeps none, as it keeps no settings.
     if !settings.as_os_str().is_empty() && (!cfg.headless || cfg.preferences_named) {
@@ -124,10 +140,14 @@ fn run_with(
                 option_env!("PYREAL_BUILD_COMMIT").unwrap_or("unknown")
             ),
         );
+        // A driver reset last run leaves ray queries off for this one.
+        let _ = pyreal_scene::gpu::watch_for_resets_in(&settings);
     }
     // The art pack chosen over the base pack (none by default, and none while user packs are
     // off), or the one `PYREAL_ART_PACK` names.
     let mut packs = pyreal_client::art_packs::ArtPacks::open(&settings);
+    // The log's header, minute line and last events.
+    let mut diag = pyreal_client::diagnostics::Diagnostics::default();
     // Report a Bug, sent to the service a release build names.
     let mut reports = pyreal_client::bug_report::BugReports::open(
         &settings,
@@ -158,6 +178,21 @@ fn run_with(
         );
         if let Some(link) = &join {
             door.add_join_link(link);
+        }
+        if let Some(play) = play_as.clone() {
+            door.play_as(play);
+        }
+        // Play Several's clients share this one's settings folder.
+        let base = if cfg.preferences_named {
+            let prefs = std::path::absolute(&cfg.preferences_file)
+                .unwrap_or_else(|_| cfg.preferences_file.clone());
+            vec!["--prefs".to_owned(), prefs.display().to_string()]
+        } else {
+            Vec::new()
+        };
+        match pyreal_client::several::ProcessSpawner::this_program(base) {
+            Ok(s) => door.set_spawner(Box::new(s)),
+            Err(e) => tracing::warn!("Play Several cannot start other windows: {e}"),
         }
         if let (Some(modern), classic) = door.dat_dirs() {
             cfg.dat_dir = modern;
@@ -202,6 +237,10 @@ fn run_with(
             .and_then(|exe| pyreal_client::plugins::bundled_dir_for(&exe)),
         watch: cfg.plugin_dev,
         policy: cfg.plugin_policy.clone(),
+        policy_source: cfg.plugin_policy_source.clone(),
+        server_host: (!cfg.host.is_empty()).then(|| cfg.host.clone()),
+        claude: true,
+        weakness_table: cfg.weakness_table.clone(),
     });
 
     let nav_published = cfg.nav_published.clone();
@@ -308,6 +347,7 @@ fn run_with(
                 shelf.step(&mut app, plugins.as_mut());
             }
             packs.step(&mut app);
+            diag.step(&app);
             pyreal_client::import_export::step(&mut app);
             reports.step(&mut app, door.as_ref());
             frame += 1;
@@ -337,6 +377,7 @@ fn run_with(
                 shelf.step(&mut app, plugins.as_mut());
             }
             packs.step(&mut app);
+            diag.step(&app);
             pyreal_client::import_export::step(&mut app);
             reports.step(&mut app, door.as_ref());
         }
@@ -345,12 +386,14 @@ fn run_with(
     } else if let Some(door) = door.as_mut() {
         app.state = pyreal_client_runtime::app::AppState::Running;
         let mut files = app.store_generation();
+        let mut sessions = app.sessions_begun();
         loop {
             door.step(&mut app);
             if let Some(shelf) = shelf.as_mut() {
                 shelf.step(&mut app, plugins.as_mut());
             }
             packs.step(&mut app);
+            diag.step(&app);
             pyreal_client::import_export::step(&mut app);
             reports.step(&mut app, Some(&*door));
             // A session on other data files gives the plugins those files and its world's policy.
@@ -359,7 +402,22 @@ fn run_with(
                 if let Some(p) = plugins.as_mut() {
                     pyreal_client::plugins::flush(&mut app);
                     p.policy.clone_from(&app.config().plugin_policy);
+                    p.policy_source
+                        .clone_from(&app.config().plugin_policy_source);
+                    p.server_host = Some(app.config().host.clone()).filter(|h| !h.is_empty());
+                    p.weakness_table.clone_from(&app.config().weakness_table);
                     p.install(&mut app);
+                }
+                sessions = app.sessions_begun();
+            }
+            // A session on the same files keeps the plugins but takes its own world's policy.
+            if app.sessions_begun() != sessions {
+                sessions = app.sessions_begun();
+                if let Some(p) = plugins.as_mut() {
+                    let cfg = app.config().clone();
+                    if let Some(host) = pyreal_client::plugins::host_mut(&mut app) {
+                        p.session_began(&cfg, host);
+                    }
                 }
             }
             if !app.frame() {
@@ -371,7 +429,10 @@ fn run_with(
     } else if let (Some(path), true) = (&capture, headless && linger > 0.0) {
         app.run_with_moment(
             (linger - 0.5).max(0.0),
-            |app| packs.step(app),
+            |app| {
+                packs.step(app);
+                diag.step(app);
+            },
             |app| match app.renderer_mut().capture_png(path) {
                 Ok(()) => {
                     tracing::info!("wrote {} (in the world)", path.display());
@@ -389,6 +450,7 @@ fn run_with(
         let mut frame = 0u64;
         app.run_each(|app| {
             packs.step(app);
+            diag.step(app);
             pyreal_client::import_export::step(app);
             reports.step(app, None);
             frame += 1;
@@ -429,11 +491,14 @@ fn run_with(
     }
     // A driver reset (a Windows TDR) ends the run at its frame, and the player is told why.
     if pyreal_scene::gpu::device_lost().is_some() {
-        return Err(
-            "The graphics card stopped responding and its driver reset it, so the game \
-            closed. Start it again to keep playing."
-                .into(),
+        let mut said = String::from(
+            "The graphics card stopped responding and its driver reset it, so the game closed. \
+            Start it again to keep playing.",
         );
+        if pyreal_scene::gpu::reset_kept() {
+            said.push_str(" The next start plays without Global Illumination and lamp shadows.");
+        }
+        return Err(said);
     }
     Ok(())
 }

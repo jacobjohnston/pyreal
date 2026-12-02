@@ -49,6 +49,14 @@ impl ConfigError {
 /// **800x600**, and the number appears in retail three times.
 pub const FORCED_LOGIN_SIZE: (u32, u32) = (800, 600);
 
+/// A Play Several client's world (its id on the player's list), account and character.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayAs {
+    pub world: String,
+    pub account: String,
+    pub character: String,
+}
+
 /// The display preferences use the device globals' compiled-in initial values, except that the
 /// client starts in a window: retail's initial value for full screen was on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +77,9 @@ pub struct DisplayPrefs {
     pub window_position: Option<(i32, i32)>,
     /// [`DISPLAY_WINDOW_FULL_SCREEN`]: the window system made it full screen when it last closed.
     pub window_full_screen: bool,
+    /// The place is a Play Several character's own ([`Config::use_window_place_file`]): its size
+    /// is put back whether or not the preferences name a resolution.
+    pub place_of_its_own: bool,
 }
 
 impl Default for DisplayPrefs {
@@ -83,6 +94,7 @@ impl Default for DisplayPrefs {
             window_size: None,
             window_position: None,
             window_full_screen: false,
+            place_of_its_own: false,
         }
     }
 }
@@ -360,6 +372,9 @@ pub struct Config {
     /// `--world-status <url>`: the world's status address, where the Admin window finds its
     /// weenie list. `None` asks a world on this machine at its game port plus 100.
     pub world_status: Option<String>,
+    /// `--weakness-table <url>`: the `https://` address of the world's own weakness table, from
+    /// its list entry, which Auto-Combat prefers to Pyreal's.
+    pub weakness_table: Option<String>,
     /// `--nav-prep "<line>;<line>"`: chat lines typed once in the world, as the player types them:
     /// with `--nav-proof`, before it teleports, to set a test character up; without, five seconds
     /// after the character is in the world.
@@ -439,6 +454,22 @@ pub struct Config {
     /// `pyreal-client -a ac01 -v pass -h 127.0.0.1:19000` the ordinary invocation and a bare
     /// `pyreal-client` the offline one.
     pub connect: bool,
+    /// `--low-power [buff|combat|idle]`: Low-Power Mode held on from the first frame, whatever
+    /// the window's focus, ticking at a buff bot's rate unless another is named, for the power
+    /// runs ([`crate::low_power::LowPower::set_held`]).
+    pub low_power: Option<u32>,
+    /// `--play-world`, `--play-account` and `--play-character`: a client Play Several started,
+    /// which signs in to the saved world as the account with its kept password and enters the
+    /// world as the character ([`Self::play_as`]).
+    pub play_world: String,
+    pub play_account: String,
+    pub play_character: String,
+    /// `--background-low-power`: Low-Power Mode while the window isn't the active one, whatever
+    /// runs (Play Several's switch for its clients).
+    pub background_low_power: bool,
+    /// The file this run keeps its window's place in instead of the preferences: a Play Several
+    /// client's own ([`Self::use_window_place_file`]).
+    pub window_place_file: Option<PathBuf>,
     /// `--front-door`, or the windowed client started with no server: the screens before any
     /// world come first, sessions start and end in process, and a session's end goes back to
     /// them rather than ending the run.
@@ -502,6 +533,9 @@ pub struct Config {
     /// entry publishes it (the launcher passes it); absent, the policy of a world that publishes
     /// none.
     pub plugin_policy: Option<String>,
+    /// `--plugin-policy-source server|list`: who named `--plugin-policy`, the world's own server
+    /// (its status ping) or its world-list entry; absent, the entry.
+    pub plugin_policy_source: Option<String>,
 
     // ---- the shell ----
     /// Bring up the UI element tree and flow controller, run the mode machine, and draw the current screen
@@ -570,6 +604,7 @@ impl Default for Config {
             nav_store: None,
             nav_published: None,
             world_status: None,
+            weakness_table: None,
             nav_prep: Vec::new(),
             cell_statics: true,
             mesh_collision: true,
@@ -587,6 +622,12 @@ impl Default for Config {
             explore: None,
             game_time: None,
             connect: true,
+            low_power: None,
+            play_world: String::new(),
+            play_account: String::new(),
+            play_character: String::new(),
+            background_low_power: false,
+            window_place_file: None,
             front_door: false,
             enter_world: false,
             hosted_entry: false,
@@ -601,6 +642,7 @@ impl Default for Config {
             offered_plugin_dirs: Vec::new(),
             plugin_dev: false,
             plugin_policy: None,
+            plugin_policy_source: None,
             ui: true,
             sound: true,
             bulk_patch: true,
@@ -896,6 +938,12 @@ const REBUILD_SWITCHES: &[Switch] = &[
         short: None,
         arity: Arity::Required,
     },
+    // The world's own weakness table.
+    Switch {
+        long: "weakness-table",
+        short: None,
+        arity: Arity::Required,
+    },
     // Chat lines that set the test character up first.
     Switch {
         long: "nav-prep",
@@ -980,6 +1028,33 @@ const REBUILD_SWITCHES: &[Switch] = &[
         short: None,
         arity: Arity::None,
     },
+    // Low-Power Mode held on, for the power runs.
+    Switch {
+        long: "low-power",
+        short: None,
+        arity: Arity::Optional,
+    },
+    // A client Play Several started: its world, account and character.
+    Switch {
+        long: "play-world",
+        short: None,
+        arity: Arity::Required,
+    },
+    Switch {
+        long: "play-account",
+        short: None,
+        arity: Arity::Required,
+    },
+    Switch {
+        long: "play-character",
+        short: None,
+        arity: Arity::Required,
+    },
+    Switch {
+        long: "background-low-power",
+        short: None,
+        arity: Arity::None,
+    },
     Switch {
         long: "enter-world",
         short: None,
@@ -1039,6 +1114,11 @@ const REBUILD_SWITCHES: &[Switch] = &[
     },
     Switch {
         long: "plugin-policy",
+        short: None,
+        arity: Arity::Required,
+    },
+    Switch {
+        long: "plugin-policy-source",
         short: None,
         arity: Arity::Required,
     },
@@ -1309,12 +1389,37 @@ impl Config {
     /// [`Self::window_title`] for a product named `name`: the name, and the account after it.
     #[must_use]
     pub fn window_title_for(&self, name: &str) -> String {
+        if let Some(play) = self.play_as() {
+            return format!("{} | {name}", play.character);
+        }
         let account = self.without_password(&self.account_as_typed).trim();
         if account.is_empty() {
             name.to_string()
         } else {
             format!("{name} | {account}")
         }
+    }
+
+    /// The world, account and character a Play Several client plays, when all three were given.
+    #[must_use]
+    pub fn play_as(&self) -> Option<PlayAs> {
+        let given = |s: &String| (!s.is_empty()).then(|| s.clone());
+        Some(PlayAs {
+            world: given(&self.play_world)?,
+            account: given(&self.play_account)?,
+            character: given(&self.play_character)?,
+        })
+    }
+
+    /// Keep this run's window place in `path` instead of the preferences: the place it holds (or
+    /// none, for a window the system places) in place of the preferences' own.
+    pub fn use_window_place_file(&mut self, path: PathBuf) {
+        let place = Preferences::load(&path);
+        self.display.window_size = place.get(DISPLAY_WINDOW_SIZE).and_then(window_size);
+        self.display.window_position = place.get(DISPLAY_WINDOW_POSITION).and_then(window_position);
+        self.display.window_full_screen = place.bool(DISPLAY_WINDOW_FULL_SCREEN).unwrap_or(false);
+        self.display.place_of_its_own = true;
+        self.window_place_file = Some(path);
     }
 
     /// [`Self::account`] without the password `-a account:password` carries: with no `-v`, the
@@ -1412,7 +1517,9 @@ impl Config {
     pub fn apply_world_switch(&mut self, name: &str, value: &str) -> Result<(), ConfigError> {
         match name {
             "world-base" | "era" | "era-features" | "logon-version" | "world-profile"
-            | "world-status" | "wire" => self.evaluate_rebuild(name, Some(value)),
+            | "world-status" | "wire" | "weakness-table" => {
+                self.evaluate_rebuild(name, Some(value))
+            }
             other => Err(ConfigError::new(format!("--{other} is not a world switch"))),
         }
     }
@@ -1868,6 +1975,13 @@ impl Config {
             "nav-store" => self.nav_store = Some(PathBuf::from(v)),
             "nav-published" => self.nav_published = Some(v.to_owned()),
             "world-status" => self.world_status = Some(v.to_owned()),
+            "weakness-table" => {
+                let v = v.trim();
+                if !v.starts_with("https://") || v.contains(char::is_whitespace) {
+                    return Err(ConfigError::new(format!("bad --weakness-table {v:?}")));
+                }
+                self.weakness_table = Some(v.to_owned());
+            }
             "nav-prep" => {
                 self.nav_prep = v
                     .split(';')
@@ -1935,6 +2049,7 @@ impl Config {
                 }
             }
             "plugin-policy" => self.plugin_policy = Some(v.to_owned()),
+            "plugin-policy-source" => self.plugin_policy_source = Some(v.to_owned()),
             "real-time" => self.real_time = true,
             "simulated-time" => self.simulated_time = true,
             "linger" => {
@@ -2059,6 +2174,10 @@ impl Config {
             "plugin-dev" => self.plugin_dev = true,
             "no-connect" => self.connect = false,
             "front-door" => self.front_door = true,
+            "play-world" => self.play_world = v.trim().to_owned(),
+            "play-account" => self.play_account = v.trim().to_owned(),
+            "play-character" => self.play_character = v.trim().to_owned(),
+            "background-low-power" => self.background_low_power = true,
             "no-sound" => self.sound = false,
             "no-bulk-patch" => self.bulk_patch = false,
             "no-world" => self.world = false,
@@ -2070,6 +2189,18 @@ impl Config {
             "no-mesh-collision" => self.mesh_collision = false,
             // As `--ui`: accepted, and now the default. See [`Config::connect`].
             "connect" => self.connect = true,
+            "low-power" => {
+                self.low_power = Some(match v.trim() {
+                    "" | "buff" => crate::low_power::BUFF_TICK_MS,
+                    "combat" => crate::low_power::COMBAT_TICK_MS,
+                    "idle" => crate::low_power::IDLE_TICK_MS,
+                    other => {
+                        return Err(ConfigError::new(format!(
+                            "bad --low-power value {other:?}: expected buff, combat or idle"
+                        )))
+                    }
+                });
+            }
             // Entering the world without connecting is not a state that exists.
             "enter-world" => {
                 self.enter_world = true;

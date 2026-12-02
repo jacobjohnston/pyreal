@@ -127,7 +127,16 @@ impl<S: Shell> App<S> {
         //    untouched.
         log.push(Step::CleanupPreferences, {
             let path = self.cfg.preferences_file.clone();
-            if crate::config::save_user_preferences(&path, |ini| self.save_window_size(ini)) {
+            // A Play Several client keeps its place in its own file, and leaves the player's.
+            if let Some(own) = self.cfg.window_place_file.clone() {
+                self.save_window_place_file(&own);
+            }
+            let own_place = self.cfg.window_place_file.is_some();
+            if crate::config::save_user_preferences(&path, |ini| {
+                if !own_place {
+                    self.save_window_size(ini, false);
+                }
+            }) {
                 Outcome::Ran
             } else {
                 Outcome::Nothing
@@ -167,12 +176,37 @@ impl<S: Shell> App<S> {
         log
     }
 
+    /// Write the window's place, its size always, into the file at `path` alone
+    /// ([`crate::config::Config::use_window_place_file`]). Whether it was written.
+    pub(super) fn save_window_place_file(&self, path: &std::path::Path) -> bool {
+        use pyreal_client_contract::persist::preferences::UserPreferences;
+        let mut ini = crate::config::read_user_preferences(path)
+            .ok()
+            .flatten()
+            .unwrap_or(UserPreferences {
+                crlf: true,
+                ..Default::default()
+            });
+        self.save_window_size(&mut ini, true);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match crate::platform::files::write(path, ini.to_bytes()) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("the window's place was not kept in {}: {e}", path.display());
+                false
+            }
+        }
+    }
+
     /// Write [`crate::config::DISPLAY_WINDOW_SIZE`] into the profile being saved: the window's last
     /// windowed size, once it differs from the resolution or the key is there already; with where
     /// it stood windowed and whether the window system had made it full screen.
     pub(super) fn save_window_size(
         &self,
         ini: &mut pyreal_client_contract::persist::preferences::UserPreferences,
+        always: bool,
     ) {
         if self.window.player_sizes_window() {
             // The window's own rectangle answers where it stood before its own full screen.
@@ -192,7 +226,7 @@ impl<S: Shell> App<S> {
         };
         let resolution = self.cfg.display.resolution;
         let key = crate::config::DISPLAY_WINDOW_SIZE;
-        if (w, h) != (resolution >> 16, resolution & 0xFFFF) || ini.get(key).is_some() {
+        if always || (w, h) != (resolution >> 16, resolution & 0xFFFF) || ini.get(key).is_some() {
             let (section, name) = key.split_once('.').unwrap_or(("Display", key));
             ini.write_profile_string(section, name, &format!("{w}x{h}"));
         }

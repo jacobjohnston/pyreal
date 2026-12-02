@@ -159,6 +159,12 @@ pub trait WindowHost {
         client
     }
 
+    /// The window's own size for `size` as an ordinary screen would show it, enlarged by the
+    /// screen's display scaling where the window goes by the screen's pixels.
+    fn scaled_for_screen(&self, size: (u32, u32)) -> (u32, u32) {
+        size
+    }
+
     /// Ask for a client rectangle and answer with the one the window system granted.
     fn request_inner_size(&self, width: u32, height: u32) -> (u32, u32) {
         (width, height)
@@ -166,6 +172,10 @@ pub trait WindowHost {
 
     /// `SetWindowPos`'s move half.
     fn set_outer_position(&self, _x: i32, _y: i32) {}
+
+    /// Bring the window to the front and give it the focus, out of the Dock or task bar if it
+    /// was minimised.
+    fn bring_to_front(&self) {}
 
     /// Whether a window whose top left is at `(x, y)` would show on one of the screens there are
     /// now. The default is the headless answer: there are none.
@@ -250,7 +260,23 @@ pub trait WindowHost {
         std::thread::sleep(timeout);
         false
     }
+
+    /// [`Self::wait_for_focus`] for a Low-Power frame, which a datagram also wakes through
+    /// [`Self::packet_waker`]: what ended the wait, `None` for its time.
+    fn wait_for_wake(&self, timeout: std::time::Duration) -> Option<crate::low_power::Woken> {
+        self.wait_for_focus(timeout)
+            .then_some(crate::low_power::Woken::Window)
+    }
+
+    /// What another thread calls to end a Low-Power frame's wait when a datagram arrives;
+    /// `None` where nothing can.
+    fn packet_waker(&self) -> Option<PacketWaker> {
+        None
+    }
 }
+
+/// Ends a Low-Power frame's wait from another thread.
+pub type PacketWaker = Box<dyn Fn() + Send>;
 
 /// The window a `--headless` run does not have.
 ///

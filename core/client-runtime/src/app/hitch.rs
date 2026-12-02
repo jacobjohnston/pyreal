@@ -48,6 +48,10 @@ impl<S: Shell> App<S> {
         let Some(dt) = interval else {
             return;
         };
+        let paced = self.perf_steps[crate::frame::FrameStep::PaceFrame.index()];
+        if crate::hitch::paced_on_purpose(dt, paced) {
+            return;
+        }
         let at = now - f64::from(dt);
         let view = self.hitch_view(at);
         let frame = Frame {

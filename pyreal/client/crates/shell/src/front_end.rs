@@ -11,8 +11,11 @@ use pyreal_client_runtime::shell::{Shell, UiNotices};
 use crate::platform::host::Host;
 use crate::present::ClientPresentation;
 
+mod automation;
+mod automation_files;
 mod horizon;
 mod horizon_keys;
+pub mod low_power;
 mod plugins;
 mod scripted_run;
 
@@ -25,6 +28,8 @@ pub struct ClientShell<H: Host> {
     pub(crate) horizon: horizon::HorizonFace,
     /// The plugins' share of the interface.
     pub(crate) plugins: plugins::PluginSurface,
+    /// The Automation window's and the Automation tab's view of the engine.
+    pub(crate) automation: automation::AutomationSurface,
     /// Whether the interface was asked for at start-up: it comes up once its art is in.
     ui_started: bool,
 }
@@ -104,6 +109,7 @@ impl<H: Host> ClientShell<H> {
             host_hides_ui: false,
             horizon: horizon::HorizonFace::default(),
             plugins: plugins::PluginSurface::default(),
+            automation: automation::AutomationSurface::default(),
             ui_started: false,
         }
     }

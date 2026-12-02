@@ -37,6 +37,7 @@ mod hud;
 mod input;
 mod interaction;
 mod lifecycle;
+mod low_power;
 mod motion;
 mod movement;
 mod report;
@@ -661,6 +662,9 @@ pub struct App<S: Shell> {
     /// ([`crate::ui_context::UiContext::set_press_attacks`]); the combat system takes it each
     /// frame (`crate::interaction::Interaction::note_press_attacks`).
     pub press_attacks: bool,
+    /// Dual wield repeats stay in the main hand, as an interface asked
+    /// ([`crate::ui_context::UiContext::set_dual_wield_main_hand`]).
+    pub dual_wield_main_hand: bool,
     /// When the cursor last moved under mouse look, for the input poll's 0.2 s idle tick.
     last_mouse_move: f64,
     pub last_cursor: Option<(f64, f64)>,
@@ -750,6 +754,8 @@ pub struct App<S: Shell> {
     player_moves: u64,
     hook_player_moves: u64,
     travel_player_moves: u64,
+    /// When the server was last told of a heading the client's own steering set.
+    steered_heading_sent: f64,
     /// The last reported, so a transition is logged once.
     pub last_link_status: Option<crate::net::LinkStatus>,
     /// The bad-packets-received counter, reported when it moves.
@@ -826,6 +832,14 @@ pub struct App<S: Shell> {
     /// The host's last size for the window had no extent: it is minimized, where a display shows
     /// nothing and some renderers can't tell.
     window_has_no_extent: bool,
+    /// Low-Power Mode: whether it shows, its rate and its counts ([`crate::low_power`]).
+    pub low_power: crate::low_power::LowPower,
+    /// The watch that wakes a Low-Power frame when a datagram arrives, while it shows.
+    packet_watch: Option<pyreal_client_net::watch::PacketWatch>,
+    /// The Client Monitor's samples ([`crate::monitor`]).
+    pub monitor: crate::monitor::Monitor,
+    /// The hold on sleep while automation runs.
+    pub kept_awake: crate::platform::keep_awake::KeptAwake,
     /// The performance capture `@perfcapture` started, while it records.
     pub perf_capture: Option<crate::perf_capture::PerfCapture>,
     /// The last thirty seconds of frames, and the hitch reports waiting ([`crate::hitch`]).
@@ -882,6 +896,8 @@ pub struct App<S: Shell> {
     /// a front end that keeps anything read from them compares it with the count it last saw and
     /// reads again when it has moved.
     store_generation: u64,
+    /// How many sessions have begun since start-up ([`Self::sessions_begun`]).
+    sessions_begun: u64,
     /// The data files as the platform opened them, when it opened them itself
     /// ([`Self::bring_up_with_store`]): the base a reopen lays the world's overlay over again, in
     /// place of opening [`crate::config::Config::dat_dir`].
@@ -999,6 +1015,8 @@ pub struct App<S: Shell> {
     /// Why the last session in process ended without the player asking, for the screens before
     /// the world to say ([`Self::take_session_end_reason`]).
     session_end_reason: Option<String>,
+    /// The error that refused the login behind [`Self::session_end_reason`], read once.
+    session_end_refusal: Option<pyreal_transport::conn::NetErrorCode>,
     /// The session failed and is ended at the end of this frame.
     session_end_owed: bool,
 

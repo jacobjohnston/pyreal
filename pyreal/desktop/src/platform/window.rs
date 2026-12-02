@@ -307,6 +307,8 @@ pub struct DesktopWindow {
     hold: std::cell::Cell<Hold>,
     /// What the client counts the window's size and the pointer in.
     units: ClientUnits,
+    /// A datagram woke the loop through [`WindowHost::packet_waker`] since the last wait.
+    packet_woke: std::cell::Cell<bool>,
 }
 
 /// How the window holds the pointer for a camera drag.
@@ -1354,6 +1356,7 @@ pub fn open_window(
         event_loop: std::cell::RefCell::new(event_loop),
         hold: std::cell::Cell::new(Hold::Free),
         units: ClientUnits::of(look),
+        packet_woke: std::cell::Cell::new(false),
     });
     let opened = WinitWindow {
         shared,
@@ -1504,6 +1507,11 @@ impl winit::application::ApplicationHandler for Drain<'_> {
         );
     }
 
+    /// The packet watch's wake: a datagram reached the game socket.
+    fn user_event(&mut self, _event_loop: &winit::event_loop::ActiveEventLoop, _event: ()) {
+        self.shared.packet_woke.set(true);
+    }
+
     /// The mouse's own movement, reported while the window holds the pointer locked, as the
     /// window system reads it off the mouse.
     fn device_event(
@@ -1642,6 +1650,17 @@ impl WinitWindow {
     }
 }
 
+/// `size` in pixels at display scaling `scale`, which counts from 1 and is believed up to 8.
+fn scaled_pixels((width, height): (u32, u32), scale: f64) -> (u32, u32) {
+    let scale = if scale.is_finite() {
+        scale.clamp(1.0, 8.0)
+    } else {
+        1.0
+    };
+    let size = winit::dpi::LogicalSize::new(width, height).to_physical::<u32>(scale);
+    (size.width, size.height)
+}
+
 /// The part of `monitor` a window may use, in its pixels, where the window system says.
 #[allow(clippy::unnecessary_wraps)]
 fn usable_area(monitor: &winit::monitor::MonitorHandle) -> Option<winit::dpi::PhysicalSize<u32>> {
@@ -1683,6 +1702,15 @@ impl WindowHost for WinitWindow {
         }
     }
 
+    /// A window counted in points is already as large as on an ordinary screen.
+    fn scaled_for_screen(&self, size: (u32, u32)) -> (u32, u32) {
+        if self.shared.units == ClientUnits::Pixels {
+            scaled_pixels(size, self.shared.window.scale_factor())
+        } else {
+            size
+        }
+    }
+
     fn has_window(&self) -> bool {
         true
     }
@@ -1708,9 +1736,9 @@ impl WindowHost for WinitWindow {
     }
 
     /// The green button makes a Mac's window full screen with no word to the client, which still
-    /// has the window down as windowed.
+    /// has the window down as windowed. A full screen the client asked for is not its own.
     fn full_screen_of_its_own(&self) -> bool {
-        self.shared.window.fullscreen().is_some()
+        self.shared.window.fullscreen().is_some() && !self.held.full_screen_asked.get()
     }
 
     fn largest_client_size(&self) -> Option<(u32, u32)> {
@@ -1854,6 +1882,13 @@ impl WindowHost for WinitWindow {
             .set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
     }
 
+    fn bring_to_front(&self) {
+        let w = &self.shared.window;
+        w.set_minimized(false);
+        w.set_visible(true);
+        w.focus_window();
+    }
+
     /// A monitor holds the window's title bar: a point a little in from its top left.
     fn shows_at(&self, x: i32, y: i32) -> bool {
         let screens: Vec<(i32, i32, u32, u32)> = self
@@ -1938,9 +1973,21 @@ impl WindowHost for WinitWindow {
         // A window no splash showed is shown by the first frame.
         self.show();
         let mut queue = self.events.borrow_mut();
+        // A window the player sizes keeps the pixels it was dragged to, not the last asked for,
+        // and a maximised one the window system's size.
+        let window = &self.shared.window;
+        let dragged = window.inner_size();
         let presentation = (
-            (self.shared.units == ClientUnits::Pixels)
-                .then(|| winit::dpi::PhysicalSize::new(requested.0, requested.1)),
+            match (self.shared.units, self.player_sizes) {
+                (ClientUnits::Pixels, true) if window.is_maximized() => None,
+                (ClientUnits::Pixels, true) if dragged.width > 0 && dragged.height > 0 => {
+                    Some(dragged)
+                }
+                (ClientUnits::Pixels, _) => {
+                    Some(winit::dpi::PhysicalSize::new(requested.0, requested.1))
+                }
+                _ => None,
+            },
             full_screen,
         );
         self.presentation.set(presentation);
@@ -2046,6 +2093,30 @@ impl WindowHost for WinitWindow {
             .borrow_mut()
             .pump_app_events(Some(timeout), &mut drain);
         wakes_a_slowed_frame(queue.get(before..).unwrap_or_default())
+    }
+
+    /// The wait of a Low-Power frame: the window's messages as [`Self::wait_for_focus`] takes
+    /// them, or the packet watch's wake.
+    fn wait_for_wake(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Option<pyreal_client_runtime::low_power::Woken> {
+        use pyreal_client_runtime::low_power::Woken;
+        let window = self.wait_for_focus(timeout);
+        let packet = self.shared.packet_woke.take();
+        if window {
+            Some(Woken::Window)
+        } else {
+            packet.then_some(Woken::Packet)
+        }
+    }
+
+    /// A proxy of the event loop, which another thread wakes the loop through.
+    fn packet_waker(&self) -> Option<pyreal_client_runtime::platform::window::PacketWaker> {
+        let proxy = self.shared.event_loop.borrow().create_proxy();
+        Some(Box::new(move || {
+            let _ = proxy.send_event(());
+        }))
     }
 }
 
@@ -2842,6 +2913,36 @@ mod tests {
         assert!(wakes_a_slowed_frame(&[HostEvent::MouseWheel {
             notches: 1.0
         }]));
+    }
+
+    /// A window counted in pixels that the player sizes, as on Windows, can be resized and
+    /// maximised down to the login size, and a size for an ordinary screen grows with the scaling.
+    #[test]
+    fn a_window_counted_in_pixels_the_player_sizes_can_be_maximised() {
+        use winit::dpi::{PhysicalSize, Size};
+        let cfg = pyreal_client_runtime::config::Config::default();
+        let look = WindowLook {
+            title: "",
+            icon_png: &[],
+            splash_png: None,
+            app_id: "",
+            resizable: true,
+            login_size: Some((800, 600)),
+            in_points: false,
+        };
+        let opened = window_attributes(&cfg, &look, None);
+        assert!(opened.resizable);
+        assert_eq!(opened.enabled_buttons, winit::window::WindowButtons::all());
+        assert_eq!(
+            opened.min_inner_size,
+            Some(Size::Physical(PhysicalSize::new(800, 600)))
+        );
+        assert_eq!(scaled_pixels((800, 600), 1.0), (800, 600));
+        assert_eq!(scaled_pixels((800, 600), 1.25), (1000, 750));
+        assert_eq!(scaled_pixels((800, 600), 1.5), (1200, 900));
+        assert_eq!(scaled_pixels((800, 600), 2.0), (1600, 1200));
+        assert_eq!(scaled_pixels((800, 600), 0.5), (800, 600));
+        assert_eq!(scaled_pixels((800, 600), f64::NAN), (800, 600));
     }
 
     /// A window counted in points opens as large on a Retina screen as on any other, and the

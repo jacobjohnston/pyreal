@@ -29,6 +29,7 @@ pub mod art_packs;
 pub mod chat_rules;
 pub mod chat_settings;
 pub mod chat_tabs;
+pub mod clients;
 pub mod dialogs;
 pub mod draw;
 pub mod font;

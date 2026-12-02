@@ -585,9 +585,47 @@ pub fn open_folder(dir: &std::path::Path) -> bool {
     std::process::Command::new(program).arg(dir).spawn().is_ok()
 }
 
+/// Whether a frame `interval` seconds long spent most of it in its pace, `paced` seconds: one
+/// slowed on purpose by Slow Down in the Background or Low-Power Mode, which is not a hitch.
+#[must_use]
+pub fn paced_on_purpose(interval: f32, paced: f32) -> bool {
+    paced > interval * 0.5
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 500 ms frame that waited out 495 ms of pace is not a hitch; one that worked for 200 ms
+    /// and rested 17 ms is, as is a full-rate frame that took long. Left to the log, the half-second
+    /// frames of a window slowed after play would have a report written about every ten seconds.
+    #[test]
+    fn a_frame_slowed_on_purpose_is_not_a_hitch() {
+        assert!(paced_on_purpose(0.5, 0.495));
+        assert!(paced_on_purpose(0.1, 0.099));
+        assert!(!paced_on_purpose(0.217, 0.017));
+        assert!(!paced_on_purpose(0.3, 0.0));
+
+        let reports = |skip_paced: bool| {
+            let mut log = HitchLog::new(DEFAULT_THRESHOLD_MS);
+            log.settle(0.0);
+            let mut due = 0;
+            let mut at = 0.0;
+            while at < 20.0 {
+                due += usize::from(log.record(frame(at, 16.0)).is_some());
+                at += 0.016;
+            }
+            while at < 80.0 {
+                if !(skip_paced && paced_on_purpose(0.5, 0.495)) {
+                    due += usize::from(log.record(frame(at, 500.0)).is_some());
+                }
+                at += 0.5;
+            }
+            due
+        };
+        assert!(reports(false) >= 4, "{} reports", reports(false));
+        assert_eq!(reports(true), 0);
+    }
 
     fn frame(at: f64, ms: f32) -> Frame {
         Frame {

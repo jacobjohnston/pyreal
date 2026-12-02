@@ -1358,6 +1358,71 @@ fn a_saved_size_is_cut_to_the_screen_the_window_is_put_back_on() {
     assert_eq!(size, (2400, 1400));
 }
 
+/// A Play Several character's place on a screen that is no longer there: the window opens on the
+/// main screen at its kept size, cut to that screen; with the screen back it goes where it was.
+#[test]
+fn a_characters_place_on_a_screen_that_is_gone_opens_on_the_main_one_at_its_size() {
+    use crate::platform::window::WindowHost;
+    use std::cell::Cell;
+
+    /// The main screen alone, or with a second to its right.
+    struct Screens {
+        second: bool,
+        moved_to: Cell<Option<(i32, i32)>>,
+    }
+    impl WindowHost for Screens {
+        fn client_size(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn screen_metrics(
+            &self,
+            _frame: (i32, i32, i32),
+        ) -> pyreal_client_contract::window::ScreenMetrics {
+            crate::platform::window::headless_screen_metrics()
+        }
+        fn player_sizes_window(&self) -> bool {
+            true
+        }
+        fn shows_at(&self, x: i32, _y: i32) -> bool {
+            (0..1440).contains(&x) || (self.second && (1440..4000).contains(&x))
+        }
+        fn set_outer_position(&self, x: i32, y: i32) {
+            self.moved_to.set(Some((x, y)));
+        }
+        fn largest_client_size(&self) -> Option<(u32, u32)> {
+            Some((1440, 860))
+        }
+    }
+
+    let display = crate::config::DisplayPrefs {
+        window_size: Some((1800, 1000)),
+        window_position: Some((2000, 40)),
+        place_of_its_own: true,
+        ..crate::config::DisplayPrefs::default()
+    };
+    // Its own place: the size comes back though the preferences name no resolution.
+    let gone = Screens {
+        second: false,
+        moved_to: Cell::new(None),
+    };
+    let size = super::startup::restore_window_place(&gone, &display, false, (800, 600));
+    assert_eq!(gone.moved_to.get(), None, "not moved off every screen");
+    assert_eq!(size, (1440, 860), "its size cut to the main screen");
+    let back = Screens {
+        second: true,
+        moved_to: Cell::new(None),
+    };
+    let _ = super::startup::restore_window_place(&back, &display, false, (800, 600));
+    assert_eq!(back.moved_to.get(), Some((2000, 40)));
+    // A place that is not a character's own keeps the old rule: no resolution, no size.
+    let shared = crate::config::DisplayPrefs {
+        place_of_its_own: false,
+        ..display
+    };
+    let size = super::startup::restore_window_place(&gone, &shared, false, (800, 600));
+    assert_eq!(size, (800, 600));
+}
+
 /// The `0xF7E6` answer lists the files as the client does: portal, then language, then cell.
 /// Oracle: the recorded client's answer in `ddd-interrogation-only` (blob 1), to the recorded
 /// question (blob 0), over files at the same iterations.
@@ -1455,4 +1520,248 @@ fn the_interface_s_trips_go_to_the_travel_under_ids_of_their_own() {
     // With no trip under way, Stop asks nothing.
     let _ = app.run_request(UiRequest::TravelStop, now, &mut |_| {});
     assert_eq!(app.travel.asked().len(), 2);
+}
+
+/// Low-Power Mode in the frame: no world drawn while it shows (counted at the device), the card
+/// once a second, frames at the running feature's rate (twice a second for a buff bot, ten for
+/// combat), a datagram waking a slowed frame without ending it, and the full view back within two
+/// frames of the focus, a click or a key. It turns on by itself only with the switch ticked,
+/// something unattended running and the window in the background, and the keep-awake hold follows
+/// automation running, given back the moment it stops.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+#[allow(clippy::too_many_lines)]
+fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
+    use crate::low_power::{Running, Woken};
+    use crate::platform::clock::Pacer;
+    use crate::platform::keep_awake::{KeepAwake, KeptAwake};
+    use crate::platform::window::WindowHost;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    /// The pace each frame was asked for: "full rate", or a Low-Power frame's milliseconds. A
+    /// woken wait asks the window once, never sleeping.
+    struct Told(Rc<RefCell<Vec<String>>>);
+    impl Pacer for Told {
+        fn frame_sleep(&mut self, _is_active_app: bool) -> u32 {
+            self.0.borrow_mut().push("full rate".into());
+            0
+        }
+        fn spaced_frame_sleep(&mut self, frame_ms: u32) -> u32 {
+            self.0.borrow_mut().push(format!("spaced {frame_ms}"));
+            0
+        }
+        fn woken_frame_sleep(
+            &mut self,
+            frame_ms: u32,
+            wait: &mut dyn FnMut(std::time::Duration) -> bool,
+        ) -> u32 {
+            self.0.borrow_mut().push(format!("{frame_ms}"));
+            let _ = wait(std::time::Duration::from_millis(u64::from(frame_ms)));
+            0
+        }
+    }
+    /// A window whose waits end as scripted, and by their time after.
+    struct Waking(Rc<RefCell<VecDeque<Woken>>>);
+    impl WindowHost for Waking {
+        fn client_size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn screen_metrics(
+            &self,
+            _frame: (i32, i32, i32),
+        ) -> pyreal_client_contract::window::ScreenMetrics {
+            crate::platform::window::headless_screen_metrics()
+        }
+        fn wait_for_wake(&self, _timeout: std::time::Duration) -> Option<Woken> {
+            self.0
+                .borrow_mut()
+                .pop_front()
+                .filter(|w| *w != Woken::Time)
+        }
+    }
+    #[derive(Debug, Clone, Default)]
+    struct Held(Arc<Mutex<Vec<&'static str>>>);
+    impl KeepAwake for Held {
+        fn hold(&mut self) {
+            self.0.lock().unwrap().push("hold");
+        }
+        fn release(&mut self) {
+            self.0.lock().unwrap().push("release");
+        }
+    }
+
+    let store_ = std::sync::Arc::new(pyreal_dat::testing::open_store().unwrap_or_else(|| {
+        panic!(
+            "the retail dats are this test's oracle and they are not under {}",
+            pyreal_dat::testing::dat_dir().display()
+        )
+    }));
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let wakes = Rc::new(RefCell::new(VecDeque::new()));
+    let (pacer, window) = (Told(Rc::clone(&told)), Waking(Rc::clone(&wakes)));
+    let cfg = Config {
+        headless: true,
+        frames: None,
+        connect: false,
+        sound: false,
+        dat_dir: std::path::PathBuf::from("a directory that does not exist"),
+        ..Config::default()
+    };
+    let mut app = App::<NullShell>::bring_up_with_store(
+        cfg,
+        Some(store_),
+        move |_| {
+            Ok(Platform {
+                pacer: Box::new(pacer),
+                window: Box::new(window),
+                ..Platform::headless(64, 64)
+            })
+        },
+        |_, _, _, _| Ok(Box::new(crate::present::NullPresentation::new(64, 64))),
+    )
+    .expect("bring-up");
+    let held = Held::default();
+    app.kept_awake = KeptAwake::new(Box::new(held.clone()));
+    let mut shell = NullShell;
+    pyreal_client_contract::options::store::init();
+    let world_draws = |app: &App<NullShell>| {
+        app.present
+            .as_any()
+            .downcast_ref::<crate::present::NullPresentation>()
+            .unwrap()
+            .counts()
+            .draw_scene
+    };
+    let buff = Running {
+        waits: true,
+        moves: false,
+    };
+    let fight = Running {
+        waits: false,
+        moves: true,
+    };
+    let unfocus = HostEvent::Focused(false);
+    let focus = HostEvent::Focused(true);
+
+    // In the background with nothing running, or with the switch off, or with the window active:
+    // the world is drawn at the frame's usual pace.
+    app.handle_window_event(&mut shell, &unfocus, 0);
+    assert!(app.frame(&mut shell));
+    app.follow_automation(buff, true, false);
+    assert!(app.frame(&mut shell));
+    app.handle_window_event(&mut shell, &focus, 0);
+    app.follow_automation(buff, true, true);
+    assert!(app.frame(&mut shell));
+    app.follow_automation(buff, false, true);
+    app.handle_window_event(&mut shell, &unfocus, 0);
+    assert!(app.frame(&mut shell));
+    assert_eq!(world_draws(&app), 4);
+    assert!(!app.low_power.showing());
+    assert_eq!(*told.borrow(), ["full rate"; 4]);
+    assert_eq!(*held.0.lock().unwrap(), ["hold"], "a buff bot runs");
+
+    // A buff bot, unattended, the switch ticked, the window in the background: Low-Power.
+    told.borrow_mut().clear();
+    app.follow_automation(buff, true, true);
+    let presented = app
+        .present
+        .as_any()
+        .downcast_ref::<crate::present::NullPresentation>()
+        .unwrap()
+        .counts()
+        .end_frame;
+    for _ in 0..20 {
+        assert!(app.frame(&mut shell));
+        assert!(
+            !app.events
+                .frame_steps()
+                .contains(&crate::frame::FrameStep::DrawWorld),
+            "no world step"
+        );
+    }
+    assert!(app.low_power.showing());
+    assert_eq!(world_draws(&app), 4, "no world drawn while Low-Power shows");
+    let cards = app
+        .present
+        .as_any()
+        .downcast_ref::<crate::present::NullPresentation>()
+        .unwrap()
+        .counts()
+        .end_frame
+        - presented;
+    assert_eq!(cards, 1, "twenty quick frames are one card");
+    assert_eq!(app.low_power.counters.card_draws, 1);
+    assert_eq!(app.low_power.counters.frames, 20);
+    assert_eq!(app.low_power.counters.world_draws, 0);
+    assert_eq!(
+        *told.borrow(),
+        ["500"; 20],
+        "a buff bot ticks twice a second"
+    );
+
+    // Combat ticks ten times a second.
+    told.borrow_mut().clear();
+    app.follow_automation(fight, true, true);
+    assert!(app.frame(&mut shell));
+    assert_eq!(*told.borrow(), ["100"]);
+
+    // A datagram wakes the frame and Low-Power goes on.
+    wakes.borrow_mut().push_back(Woken::Packet);
+    assert!(app.frame(&mut shell));
+    assert_eq!(app.low_power.counters.woken_by_packet, 1);
+    assert!(app.frame(&mut shell));
+    assert!(app.low_power.showing());
+    assert_eq!(world_draws(&app), 4);
+
+    // The window takes the focus: the next frame draws the world.
+    app.handle_window_event(&mut shell, &focus, 0);
+    assert!(app.frame(&mut shell));
+    assert!(!app.low_power.showing());
+    assert_eq!(
+        world_draws(&app),
+        5,
+        "back on the first frame after the focus"
+    );
+    assert!(app
+        .events
+        .frame_steps()
+        .contains(&crate::frame::FrameStep::DrawWorld));
+
+    // In the background again it comes back by itself; a click wakes the wait and the window
+    // takes the focus with it, so the world is drawn within two frames.
+    app.handle_window_event(&mut shell, &unfocus, 0);
+    assert!(app.frame(&mut shell));
+    assert!(app.low_power.showing());
+    wakes.borrow_mut().push_back(Woken::Window);
+    assert!(app.frame(&mut shell));
+    assert_eq!(app.low_power.counters.woken_by_window, 1);
+    app.handle_window_event(&mut shell, &focus, 0);
+    assert!(app.frame(&mut shell));
+    assert_eq!(world_draws(&app), 6, "the world is back within two frames");
+
+    // By hand, with the window active, a key wakes the wait and ends it.
+    app.follow_automation(Running::default(), false, true);
+    app.low_power.set_by_hand(true);
+    assert!(app.frame(&mut shell));
+    assert!(app.low_power.showing());
+    assert_eq!(world_draws(&app), 6);
+    wakes.borrow_mut().push_back(Woken::Window);
+    assert!(app.frame(&mut shell));
+    assert!(!app.low_power.by_hand());
+    assert!(app.frame(&mut shell));
+    assert_eq!(
+        world_draws(&app),
+        7,
+        "a key brings the world back on the next frame"
+    );
+
+    // Nothing runs: the hold was given back the moment automation stopped.
+    assert_eq!(*held.0.lock().unwrap(), ["hold", "release"]);
+    pyreal_client_contract::options::store::clear();
 }

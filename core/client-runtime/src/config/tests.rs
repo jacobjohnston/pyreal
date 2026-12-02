@@ -166,6 +166,26 @@ fn the_wire_switch_picks_the_1999_wire_for_a_world() {
 }
 
 #[test]
+fn the_weakness_table_switch_takes_only_an_https_address() {
+    assert_eq!(parse(&[]).expect("parses").weakness_table, None);
+    let url = "https://eulmore.example/weakness.tsv";
+    assert_eq!(
+        parse(&["--weakness-table", url])
+            .expect("parses")
+            .weakness_table
+            .as_deref(),
+        Some(url)
+    );
+    for bad in ["http://eulmore.example/w.tsv", "w.tsv", "https://a b"] {
+        assert!(parse(&["--weakness-table", bad]).is_err(), "{bad}");
+    }
+    let mut cfg = parse(&[]).expect("parses");
+    cfg.apply_world_switch("weakness-table", url)
+        .expect("a world switch");
+    assert_eq!(cfg.weakness_table.as_deref(), Some(url));
+}
+
+#[test]
 fn the_world_profile_switch_takes_a_compiled_profile_and_refuses_any_other() {
     let none = parse(&[]).expect("parses");
     assert!(none.world_rules.is_end_of_retail());
@@ -1028,4 +1048,56 @@ fn a_saved_size_is_cut_to_the_monitor_it_opens_on_and_never_under_the_login_size
 fn a_profile_key_is_trimmed_and_a_byte_order_mark_is_not_a_section() {
     let p = Preferences::parse("\u{feff}[Display]\nFullScreen = True\n");
     assert_eq!(p.get("Display.FullScreen"), Some(" True"));
+}
+
+/// `--low-power` holds Low-Power Mode on for the power runs, at a buff bot's rate unless combat or
+/// idle is named; anything else is refused.
+#[test]
+fn the_low_power_switch_holds_low_power_at_a_named_rate() {
+    assert_eq!(parse(&[]).unwrap().low_power, None);
+    assert_eq!(parse(&["--low-power"]).unwrap().low_power, Some(500));
+    assert_eq!(
+        parse(&["--low-power", "combat"]).unwrap().low_power,
+        Some(100)
+    );
+    assert_eq!(
+        parse(&["--low-power", "idle"]).unwrap().low_power,
+        Some(1_000)
+    );
+    assert!(parse(&["--low-power", "fast"]).is_err());
+}
+
+#[test]
+fn a_play_several_client_names_its_character_in_the_title_and_needs_all_three_switches() {
+    let parse = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        Config::from_args_and_prefs_with(&argv, &Preferences::default()).expect("parses")
+    };
+    let c = parse(&[
+        "--play-world",
+        "custom-2",
+        "--play-account",
+        "acct",
+        "--play-character",
+        "Aldric Thistledown",
+        "--background-low-power",
+    ]);
+    assert_eq!(
+        c.play_as(),
+        Some(crate::config::PlayAs {
+            world: "custom-2".into(),
+            account: "acct".into(),
+            character: "Aldric Thistledown".into(),
+        })
+    );
+    assert!(c.background_low_power);
+    assert_eq!(c.window_title_for("Pyreal"), "Aldric Thistledown | Pyreal");
+    assert!(
+        !c.will_connect(),
+        "it signs in from the front door, not the command line"
+    );
+    let partial = parse(&["--play-world", "custom-2", "--play-character", "Aldric"]);
+    assert_eq!(partial.play_as(), None);
+    assert!(!partial.background_low_power);
+    assert_eq!(partial.window_title_for("Pyreal"), "Pyreal");
 }

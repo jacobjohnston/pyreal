@@ -253,6 +253,9 @@ impl<S: Shell> App<S> {
         // pump shadow above is.
         let started_full_screen = false;
         let started_sync_to_refresh = cfg.display.sync_to_refresh;
+        let mut low_power = crate::low_power::LowPower::default();
+        low_power.set_held(cfg.low_power);
+        low_power.set_in_background(cfg.background_low_power);
 
         // Built before the struct literal because `store` is moved into it.
         let anim_assets = std::sync::Arc::new(pyreal_world_data::anim_assets::DatAnimAssets::new(
@@ -315,6 +318,7 @@ impl<S: Shell> App<S> {
             orbit_look: (0.0, 0.0),
             report_placed: false,
             press_attacks: false,
+            dual_wield_main_hand: false,
             last_mouse_move: 0.0,
             last_cursor: None,
             last_time: 0.0,
@@ -344,6 +348,7 @@ impl<S: Shell> App<S> {
             player_moves: 0,
             hook_player_moves: 0,
             travel_player_moves: 0,
+            steered_heading_sent: 0.0,
             last_link_status: None,
             last_rejected: 0,
             last_net_error: None,
@@ -367,6 +372,10 @@ impl<S: Shell> App<S> {
             perf_steps: [0.0; crate::frame::STEPS],
             perf_font: false,
             window_has_no_extent: false,
+            low_power,
+            packet_watch: None,
+            monitor: crate::monitor::Monitor::default(),
+            kept_awake: crate::platform::keep_awake::KeptAwake::default(),
             perf_capture: None,
             hitches: crate::hitch::HitchLog::new(hitch_ms),
             hitch_epoch: std::time::Instant::now(),
@@ -389,6 +398,7 @@ impl<S: Shell> App<S> {
             ddd,
             ddd_invalidation: None,
             store_generation: 0,
+            sessions_begun: 0,
             base_store,
             duties: FrameDuties::default(),
             applied_full_screen: started_full_screen,
@@ -416,6 +426,7 @@ impl<S: Shell> App<S> {
             hook_quit_pending: false,
             object_identity,
             session_end_reason: None,
+            session_end_refusal: None,
             session_end_owed: false,
             explore: None,
             scene_before_explore: None,
@@ -745,12 +756,19 @@ pub(super) fn restore_window_place(
             tracing::info!("no screen holds {x},{y} now: the window opens on the main one");
         }
     }
-    // The saved size, or else the saved resolution, cut to the screen the window opens on.
-    let unforced = if from_preference {
-        crate::config::fit_window_size(
-            display.window_size.unwrap_or(unforced),
-            window.usable_window_size(),
-        )
+    // The saved size, or else the saved resolution, cut to the screen the window opens on. With
+    // no size of its own, a window at the login size opens as large as an ordinary screen shows it.
+    let saved = from_preference || display.place_of_its_own;
+    let at_login_size =
+        display.window_size.is_none() && unforced == crate::config::FORCED_LOGIN_SIZE;
+    let unforced = if saved || at_login_size {
+        let size = display.window_size.unwrap_or(unforced);
+        let size = if at_login_size {
+            window.scaled_for_screen(size)
+        } else {
+            size
+        };
+        crate::config::fit_window_size(size, window.usable_window_size())
     } else {
         unforced
     };

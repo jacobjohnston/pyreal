@@ -200,6 +200,10 @@ pub struct Settings {
     /// Offer "Play anyway" on a blocked check.
     #[serde(default)]
     pub allow_play_anyway: bool,
+    /// Play Several's switch: each client it starts goes Low-Power while its window isn't the
+    /// active one.
+    #[serde(default)]
+    pub background_low_power: bool,
 }
 
 /// The whole file.
@@ -218,6 +222,9 @@ pub struct LauncherState {
     pub last_custom: u32,
     #[serde(default)]
     pub world_prefs: BTreeMap<String, WorldPrefs>,
+    /// The characters each account's character list named, for Play Several.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub characters: Vec<crate::several::SavedCharacter>,
     #[serde(default)]
     pub settings: Settings,
     /// The world last played, which the list selects first.
@@ -238,6 +245,7 @@ impl Default for LauncherState {
             worlds: Vec::new(),
             last_custom: 0,
             world_prefs: BTreeMap::new(),
+            characters: Vec::new(),
             settings: Settings::default(),
             last_world: None,
             unread: BTreeMap::new(),
@@ -273,12 +281,13 @@ pub struct Unread {
 }
 
 /// The state file's parts, by their keys, each read on its own when the whole does not read.
-pub const PARTS: [&str; 8] = [
+pub const PARTS: [&str; 9] = [
     "schema",
     "dat_sets",
     "accounts",
     "worlds",
     "world_prefs",
+    "characters",
     "settings",
     "last_world",
     "last_custom",
@@ -294,6 +303,7 @@ pub fn part_name(part: &str) -> &'static str {
         "accounts" => "your accounts",
         "worlds" => "your worlds",
         "world_prefs" => "each world's last choices",
+        "characters" => "your characters for Play Multiple Accounts",
         "settings" => "your settings",
         "last_world" => "the world last played",
         "last_custom" => "how your worlds are numbered",
@@ -432,6 +442,13 @@ impl LauncherState {
         } else {
             take(parts, "world_prefs", &mut s.world_prefs, &mut reset);
         }
+        take_each(
+            parts,
+            ("characters", "characters"),
+            &mut s.characters,
+            &mut s.unread,
+            &mut reset,
+        );
         take(parts, "settings", &mut s.settings, &mut reset);
         take(parts, "last_world", &mut s.last_world, &mut reset);
         take(parts, "last_custom", &mut s.last_custom, &mut reset);
@@ -673,6 +690,7 @@ impl LauncherState {
     pub fn remove_custom_world(&mut self, slug: &str) {
         self.worlds.retain(|w| w.slug != slug);
         self.accounts.retain(|a| a.world_slug != slug);
+        self.characters.retain(|c| c.world_slug != slug);
         self.world_prefs.remove(slug);
         if self.last_world.as_deref() == Some(slug) {
             self.last_world = None;
@@ -706,6 +724,39 @@ impl LauncherState {
             }
             _ => false,
         }
+    }
+
+    /// Keep the characters `account`'s character list on `slug` named, in its order, in place of
+    /// those kept for it before. Whether they changed.
+    pub fn remember_characters(&mut self, slug: &str, account: &str, names: &[String]) -> bool {
+        let mine = |c: &crate::several::SavedCharacter| {
+            c.world_slug == slug && c.account.eq_ignore_ascii_case(account)
+        };
+        let before: Vec<&str> = self
+            .characters
+            .iter()
+            .filter(|c| mine(c))
+            .map(|c| c.name.as_str())
+            .collect();
+        if before == names.iter().map(String::as_str).collect::<Vec<_>>() {
+            return false;
+        }
+        let at = self
+            .characters
+            .iter()
+            .position(&mine)
+            .unwrap_or(self.characters.len());
+        self.characters.retain(|c| !mine(c));
+        let at = at.min(self.characters.len());
+        self.characters.splice(
+            at..at,
+            names.iter().map(|n| crate::several::SavedCharacter {
+                world_slug: slug.to_owned(),
+                account: account.to_owned(),
+                name: n.clone(),
+            }),
+        );
+        true
     }
 
     /// The era `slug`'s status ping last named.
@@ -855,6 +906,50 @@ mod tests {
         assert_eq!(back, s);
         let text = std::fs::read_to_string(d.join(STATE_FILE)).unwrap();
         assert!(!text.to_lowercase().contains("password"), "{text}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Behaviour: none (Pyreal's own: the characters Play Several offers)
+    #[test]
+    fn each_accounts_characters_are_kept_in_order_and_go_with_their_world() {
+        let d = tmp("state-characters");
+        let mut s = LauncherState::default();
+        let home = s
+            .add_custom_world("Home", "127.0.0.1", "9000", None, Emulator::Ace)
+            .unwrap();
+        let away = s
+            .add_custom_world("Away", "127.0.0.1", "9010", None, Emulator::Ace)
+            .unwrap();
+        let names = |v: &[&str]| v.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert!(s.remember_characters(&home, "Lark", &names(&["Aldric", "Mira"])));
+        assert!(s.remember_characters(&away, "Lark", &names(&["Borin"])));
+        assert!(!s.remember_characters(&home, "LARK", &names(&["Aldric", "Mira"])));
+        // A new list replaces the account's own in place, keeping the others.
+        assert!(s.remember_characters(&home, "lark", &names(&["Mira", "Kaelis"])));
+        let kept: Vec<(&str, &str)> = s
+            .characters
+            .iter()
+            .map(|c| (c.world_slug.as_str(), c.name.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (home.as_str(), "Mira"),
+                (home.as_str(), "Kaelis"),
+                (away.as_str(), "Borin")
+            ]
+        );
+        s.settings.background_low_power = true;
+        s.save(&d).unwrap();
+        let (back, how) = LauncherState::load(&d);
+        assert_eq!(how, Loaded::Read);
+        assert_eq!(back, s);
+        s.remove_custom_world(&home);
+        assert_eq!(s.characters.len(), 1);
+        // A file written before Play Several reads with none kept and the switch off.
+        std::fs::write(d.join(STATE_FILE), r#"{"schema":1}"#).unwrap();
+        let (old, _) = LauncherState::load(&d);
+        assert!(old.characters.is_empty() && !old.settings.background_low_power);
         let _ = std::fs::remove_dir_all(&d);
     }
 

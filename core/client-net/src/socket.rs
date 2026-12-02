@@ -382,6 +382,14 @@ impl NetSocket {
         }
     }
 
+    /// A watch that calls `wake` when a datagram waits on this socket, for Low-Power Mode.
+    ///
+    /// # Errors
+    /// The socket would not clone, or the system's poller would not take it.
+    pub fn watch(&self, wake: Box<dyn Fn() + Send>) -> io::Result<crate::watch::PacketWatch> {
+        crate::watch::PacketWatch::start(self.socket.try_clone()?, wake)
+    }
+
     /// `sendto`. A short write is reported as failure, which
     /// makes `transmit_new_packets` stop for this tick.
     ///

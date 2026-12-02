@@ -6,7 +6,8 @@
 //! runtime it starts (`pyreal-client-runtime`), the contract (`pyreal-client-contract`) and
 //! `pyreal-primitives`, the cursor's pictures (`pyreal-codecs`), the device
 //! input's key tables (`pyreal-input`), the dat locator (`pyreal-dat`), the two unsafe hops
-//! (`pyreal-clipboard`, `pyreal-console`), the sound device (`pyreal-audio-out`), and on Windows
+//! (`pyreal-clipboard`, `pyreal-console`), the process reading and the hold on sleep
+//! (`pyreal-power`), the sound device (`pyreal-audio-out`), and on Windows
 //! the pads (`gilrs`). **Used by** the desktop client (`pyreal-client`), and by any other desktop product
 //! built on the client shell.
 //!
@@ -43,6 +44,8 @@ pub mod logging;
 /// The operating system's half of the platform: the window and its event loop, the local time zone
 /// every date the client draws needs, and the OS error box.
 pub mod platform;
+/// The process reading and the hold on sleep, installed in the client runtime.
+pub mod power;
 // The message pump: `winit` events in, Win32 messages out, the window procedure in the middle.
 pub mod pump;
 
@@ -177,6 +180,7 @@ pub fn start<P: Product>(argv: &[String]) -> Result<(Config, logging::Guard), St
         }
     }
     let log = crate::logging::install::<P>(&cfg);
+    crate::power::install();
     // The crash log's path is not logged: it holds the pid, and stderr stays byte-identical
     // across runs. The pid is on every line of the file itself, which makes each run's record
     // independently identifiable.

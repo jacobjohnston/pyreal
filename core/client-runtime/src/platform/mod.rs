@@ -28,6 +28,9 @@ pub mod dialog;
 /// The audio endpoint the host opens for the mixer.
 pub mod audio_out;
 
+/// The host's hold on sleep while automation runs.
+pub mod keep_awake;
+
 /// The desktop URL launch the host installs.
 pub mod shell;
 

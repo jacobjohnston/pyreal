@@ -25,6 +25,7 @@
 //! | [`state`] | the player's worlds, accounts, dat sets and per-world choices, and the old launcher's file |
 //! | [`vault`] | the seam to the operating system's secret store, where passwords live and nowhere else |
 //! | [`plugins`] | the plugins it installs for the client: the sources it reads them from, installing and updating them |
+//! | [`several`] | Play Several: the characters kept, which of those ticked play, their order a few seconds apart, and each one's window place |
 //! | [`join`] | a join link (`pyreal://join?...`): a world to add |
 //! | [`update`] | whether a newer Pyreal is out: the latest release's index, compared and kept a day |
 
@@ -40,6 +41,7 @@ pub mod known;
 pub mod launch;
 pub mod plugins;
 pub mod serverlist;
+pub mod several;
 pub mod state;
 pub mod update;
 pub mod vault;

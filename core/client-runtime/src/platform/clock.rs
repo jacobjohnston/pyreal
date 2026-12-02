@@ -115,6 +115,24 @@ pub fn pace_frame(
     }
 }
 
+/// Pace one Low-Power frame: `tick_ms` after the last, waiting on `window`, so taking the focus,
+/// a key, a click or a datagram ends the wait. Returns the milliseconds slept and what ended it.
+pub fn pace_low_power_frame(
+    pacer: &mut dyn Pacer,
+    window: &dyn crate::platform::window::WindowHost,
+    tick_ms: u32,
+) -> (u32, crate::low_power::Woken) {
+    let mut woken = crate::low_power::Woken::Time;
+    let slept = pacer.woken_frame_sleep(tick_ms, &mut |left| match window.wait_for_wake(left) {
+        Some(w) => {
+            woken = w;
+            true
+        }
+        None => false,
+    });
+    (slept, woken)
+}
+
 /// Read wall-clock Unix time, leaving each caller's fallback and integer conversion to that caller.
 #[must_use]
 pub fn system_unix_time() -> Option<Duration> {
@@ -610,6 +628,116 @@ mod tests {
         });
         assert!((60..200).contains(&slept), "waited out: {slept} ms");
         assert!(waits >= 1);
+    }
+
+    /// A window whose waits end as scripted and otherwise sleep out what is left.
+    struct Scripted(std::cell::RefCell<std::collections::VecDeque<crate::low_power::Woken>>);
+    impl crate::platform::window::WindowHost for Scripted {
+        fn client_size(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn screen_metrics(
+            &self,
+            _frame: (i32, i32, i32),
+        ) -> pyreal_client_contract::window::ScreenMetrics {
+            crate::platform::window::headless_screen_metrics()
+        }
+        fn wait_for_wake(&self, timeout: Duration) -> Option<crate::low_power::Woken> {
+            let next = self.0.borrow_mut().pop_front();
+            if next.is_none() {
+                std::thread::sleep(timeout);
+            }
+            next
+        }
+    }
+
+    /// A Low-Power frame waits its tick on the window, twice a second for a buff bot and ten
+    /// times for combat, and ends early on a datagram or the window, saying which.
+    #[test]
+    fn a_low_power_frame_waits_its_tick_and_says_what_woke_it() {
+        use super::pace_low_power_frame;
+        use crate::low_power::{Woken, BUFF_TICK_MS, COMBAT_TICK_MS};
+        let window = Scripted(std::cell::RefCell::default());
+        let mut c = SystemClock::new();
+        let _ = c.frame_sleep(true);
+        for tick in [COMBAT_TICK_MS, BUFF_TICK_MS] {
+            let (slept, woken) = pace_low_power_frame(&mut c, &window, tick);
+            assert_eq!(woken, Woken::Time);
+            assert!(
+                (tick..tick + 60).contains(&slept),
+                "a {tick} ms tick slept {slept} ms"
+            );
+        }
+        for wake in [Woken::Packet, Woken::Window] {
+            window.0.borrow_mut().push_back(wake);
+            let (slept, woken) = pace_low_power_frame(&mut c, &window, BUFF_TICK_MS);
+            assert_eq!(woken, wake);
+            assert!(slept < 50, "{wake:?} ended the wait at once: {slept} ms");
+        }
+    }
+
+    /// A datagram on a real socket ends a Low-Power frame's wait through the packet watch, long
+    /// before its tick; with none the frame waits out its tick.
+    #[test]
+    fn a_datagram_on_the_socket_wakes_a_low_power_frame() {
+        use super::pace_low_power_frame;
+        use crate::low_power::Woken;
+        use std::sync::{Arc, Condvar, Mutex};
+
+        /// A window whose wait a packet waker ends, as the desktop's event loop proxy does.
+        struct Woke(Arc<(Mutex<bool>, Condvar)>);
+        impl crate::platform::window::WindowHost for Woke {
+            fn client_size(&self) -> (u32, u32) {
+                (64, 64)
+            }
+            fn screen_metrics(
+                &self,
+                _frame: (i32, i32, i32),
+            ) -> pyreal_client_contract::window::ScreenMetrics {
+                crate::platform::window::headless_screen_metrics()
+            }
+            fn wait_for_wake(&self, timeout: Duration) -> Option<Woken> {
+                let (lock, cv) = &*self.0;
+                let woke = lock.lock().unwrap();
+                let (mut woke, _) = cv.wait_timeout_while(woke, timeout, |w| !*w).unwrap();
+                std::mem::take(&mut *woke).then_some(Woken::Packet)
+            }
+            fn packet_waker(&self) -> Option<crate::platform::window::PacketWaker> {
+                let pair = Arc::clone(&self.0);
+                Some(Box::new(move || {
+                    *pair.0.lock().unwrap() = true;
+                    pair.1.notify_all();
+                }))
+            }
+        }
+
+        let me = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = me.local_addr().unwrap();
+        let window = Woke(Arc::default());
+        let watch = pyreal_client_net::watch::PacketWatch::start(
+            me.try_clone().unwrap(),
+            crate::platform::window::WindowHost::packet_waker(&window).unwrap(),
+        )
+        .unwrap();
+        let mut c = SystemClock::new();
+        let _ = c.frame_sleep(true);
+        let (slept, woken) = pace_low_power_frame(&mut c, &window, 200);
+        assert_eq!(woken, Woken::Time);
+        assert!(slept >= 200, "{slept} ms");
+
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            peer.send_to(b"Alba tells you", to).unwrap();
+        });
+        let (slept, woken) = pace_low_power_frame(&mut c, &window, 1_000);
+        sender.join().unwrap();
+        assert_eq!(woken, Woken::Packet);
+        assert!(
+            (40..400).contains(&slept),
+            "woken by the datagram near 60 ms into a 1 s tick: {slept} ms"
+        );
+        assert_eq!(watch.woken(), 1);
     }
 
     #[test]

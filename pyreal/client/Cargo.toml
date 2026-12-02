@@ -31,6 +31,9 @@ embed-resource = "3"
 test-support = ["pyreal-client-shell/test-support"]
 default = ["wgpu"]
 wgpu = ["pyreal-scene/wgpu", "pyreal-client-shell/wgpu"]
+# NVIDIA DLSS on Windows, linked from the DLSS SDK in the folder `DLSS_SDK` names
+# (`pyreal-engine`'s `dlss`). `cargo xtask package` turns it on where `DLSS_SDK` is set.
+dlss = ["pyreal-scene/dlss"]
 # Tier switch only: no code is gated on it. It selects the `dat` and `gpu` test binaries,
 # whose modules read the retail dats under $PYREAL_TEST_DAT_DIR.
 retail-dats = []
@@ -46,6 +49,8 @@ pyreal-scene.workspace = true
 pyreal-console.workspace = true
 # The headless replay translates recorded host events and physical controls.
 pyreal-input.workspace = true
+# Buff Others' AI answers: the bridge's types (`src/claude.rs`).
+pyreal-automation.workspace = true
 # Plugins: the host, the interface and the Luau engine (`src/plugins.rs`).
 pyreal-plugin-api.workspace = true
 pyreal-plugin-host.workspace = true

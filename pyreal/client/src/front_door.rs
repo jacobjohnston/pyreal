@@ -16,14 +16,19 @@
 use std::path::{Path, PathBuf};
 
 use pyreal_client_runtime::app::SessionStart;
-use pyreal_horizon::front_door::{DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, WorldRow};
+use pyreal_horizon::clients::{ClientsRequest, ClientsView};
+use pyreal_horizon::front_door::{
+    CharacterRow, DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, SeveralView, WorldRow,
+};
 use pyreal_launch::choices::MissingSet;
 use pyreal_launch::datset::{
     check_folder, check_folder_over, DatFileState, DatOrigin, DatSet, SetKind,
 };
+use pyreal_launch::several::{SavedCharacter, WorldRule};
 use pyreal_launch::state::{Account, LauncherState, Loaded};
 use pyreal_launch::vault::Vault;
 use pyreal_launch::LaunchPlan;
+use pyreal_plugin_host::clients::{ClientRecord, Phase, Wish};
 use pyreal_transport::status_ping::StatusReply;
 use pyreal_wire1999::probe::Answer;
 
@@ -67,6 +72,25 @@ pub struct FrontDoor {
     preparing: bool,
     /// Whether a newer Pyreal is out, and whether the player lets the client check.
     updates: crate::update_check::UpdateCheck,
+    /// Play Several: the characters waiting for their worlds' rules or their turn to start.
+    several: crate::several::Several,
+    /// What starts a client for a character; none where no other window can be started.
+    spawner: Option<Box<dyn crate::several::Spawner>>,
+    /// The character this client was started to play by Play Several, and whether its sign-in
+    /// has begun.
+    play_as: Option<pyreal_client_runtime::config::PlayAs>,
+    play_begun: bool,
+    /// Why this client's last sign-in was refused or could not be made, for the Clients list.
+    refused: Option<String>,
+    /// The world and account last signed in to, for Retry, and that server's address.
+    last_sign_in: Option<(String, String)>,
+    last_address: String,
+    /// The character-list notices already kept as the account's characters.
+    characters_kept: u32,
+    /// The Clients list as it was last built, and the clock Play Several's spacing is kept on.
+    clients: ClientsView,
+    clients_heard: Vec<ClientRecord>,
+    started_at: std::time::Instant,
 }
 
 /// What one check of a world's address found.
@@ -178,6 +202,17 @@ impl FrontDoor {
                 crate::update_check::SOURCE_URL,
                 crate::update_check::VERSION,
             ),
+            several: crate::several::Several::default(),
+            spawner: None,
+            play_as: None,
+            play_begun: false,
+            refused: None,
+            last_sign_in: None,
+            last_address: String::new(),
+            characters_kept: 0,
+            clients: ClientsView::default(),
+            clients_heard: Vec::new(),
+            started_at: std::time::Instant::now(),
         };
         if save {
             me.save();
@@ -192,6 +227,25 @@ impl FrontDoor {
         if let Err(e) = self.state.save(&self.dir) {
             tracing::warn!("could not keep the worlds in {}: {e}", self.dir.display());
         }
+    }
+
+    /// Play `play`'s character, as a client Play Several started: signed in once the data files
+    /// are read, with the account's kept password, and nothing saved over the player's worlds.
+    pub fn play_as(&mut self, play: pyreal_client_runtime::config::PlayAs) {
+        self.keep_file = true;
+        self.play_as = Some(play);
+        self.play_begun = false;
+    }
+
+    /// Start Play Several's clients with `spawner`.
+    pub fn set_spawner(&mut self, spawner: Box<dyn crate::several::Spawner>) {
+        self.spawner = Some(spawner);
+    }
+
+    /// Play Several's switch for its clients, as kept.
+    #[must_use]
+    pub fn background_low_power(&self) -> bool {
+        self.state.settings.background_low_power
     }
 
     /// What a bug report takes out of its text, and the world it was made on. A world is public
@@ -341,7 +395,52 @@ impl FrontDoor {
             can_browse: cfg!(any(target_os = "macos", windows)),
             directory: self.directory.view(&self.state.worlds, now()),
             update: self.updates.notice(),
+            characters: self.character_rows(),
+            several: SeveralView {
+                checking: !self.several.pending.is_empty(),
+                starting: self
+                    .several
+                    .stagger
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect(),
+                held: self.several.held.clone(),
+            },
+            clients: self.clients.clone(),
         }
+    }
+
+    /// The characters kept, each with what its world's rules mean for playing several.
+    fn character_rows(&self) -> Vec<CharacterRow> {
+        let mut in_use: Vec<String> = crate::several::running(&self.clients_heard)
+            .into_iter()
+            .map(|(slug, _)| slug)
+            .collect();
+        if let Some((plan, _)) = &self.session {
+            in_use.push(plan.world_slug.clone());
+        }
+        self.state
+            .characters
+            .iter()
+            .filter_map(|c| {
+                let w = self.state.world(&c.world_slug)?;
+                let rule = self
+                    .several
+                    .known
+                    .get(&c.world_slug)
+                    .copied()
+                    .or_else(|| crate::several::rule_at_hand(&w.to_world()));
+                Some(CharacterRow {
+                    world_slug: c.world_slug.clone(),
+                    world: w.name.clone(),
+                    account: c.account.clone(),
+                    name: c.name.clone(),
+                    note: (rule == Some(WorldRule::NotAllowed))
+                        .then(|| pyreal_launch::several::ONE_AT_A_TIME.to_owned()),
+                    world_in_use: in_use.contains(&c.world_slug),
+                })
+            })
+            .collect()
     }
 
     /// One frame's part: the join links the system opened the app with, why a session ended on
@@ -351,10 +450,23 @@ impl FrontDoor {
             self.add_join_link(&link);
         }
         let ended = app.take_session_end_reason();
+        let refusal = app.take_session_end_refusal();
         let up = app.in_session();
         // The character list (0xF658) comes only once the server has taken the login.
         let taken = app.host_state().received_set;
+        self.note_refusal(app, ended.as_deref(), refusal);
         self.follow_session(ended, up, taken);
+        self.keep_characters(app);
+        self.begin_play_as(app);
+        let mut running = crate::plugins::host_mut(app)
+            .map(|h| crate::several::running(&h.clients()))
+            .unwrap_or_default();
+        if let Some((plan, _)) = &self.session {
+            running.push((plan.world_slug.clone(), plan.account.clone()));
+        }
+        let at = self.started_at.elapsed().as_secs_f64();
+        self.follow_several(&running, at);
+        self.follow_clients(app);
         self.directory.poll();
         self.updates.start(now());
         self.updates.poll();
@@ -367,13 +479,20 @@ impl FrontDoor {
             }
         }
         let view = self.view();
-        let requests = match app.shell_mut().horizon_mut() {
+        let (requests, asked) = match app.shell_mut().horizon_mut() {
             Some(h) => {
                 h.ui.front_door = Some(view);
-                std::mem::take(&mut h.ui.front_door_requests)
+                h.ui.windows.clients = Some(self.clients.clone());
+                (
+                    std::mem::take(&mut h.ui.front_door_requests),
+                    std::mem::take(&mut h.ui.windows.clients_requests),
+                )
             }
             None => return,
         };
+        for r in asked {
+            self.clients_request(app, r);
+        }
         for r in requests {
             self.message = None;
             if let Err(e) = self.apply(app, r) {
@@ -512,6 +631,18 @@ impl FrontDoor {
                 app.begin_explore(&start).map_err(|e| e.to_string())?;
             }
             FrontDoorRequest::EndExplore => app.end_explore(),
+            FrontDoorRequest::PlaySeveral { characters } => {
+                self.several.held.clear();
+                self.several.pending = characters
+                    .into_iter()
+                    .map(|c| SavedCharacter {
+                        world_slug: c.world_slug,
+                        account: c.account,
+                        name: c.name,
+                    })
+                    .collect();
+            }
+            FrontDoorRequest::Clients(r) => self.clients_request(app, r),
             FrontDoorRequest::OpenUpdate => {
                 if let Some(url) = self.updates.page() {
                     if !pyreal_client_runtime::app::open_in_browser(url) {
@@ -789,6 +920,9 @@ impl FrontDoor {
         })
         .map_err(|e| e.to_string())?;
         tracing::info!("logging in: {}", plan.redacted());
+        self.last_sign_in = Some((slug.to_owned(), account.to_owned()));
+        self.last_address = format!("{}:{}", plan.host, plan.port);
+        self.refused = None;
         app.begin_session(&session_start(&plan, &password))
             .map_err(|e| e.to_string())?;
         self.session_begun(plan, slug, account, typed, remember);
@@ -843,6 +977,340 @@ impl FrontDoor {
         self.session = Some((plan, typed));
     }
 }
+
+impl FrontDoor {
+    /// A refused sign-in, for the Clients list: the login refused as the session began
+    /// (`ended`, with the error behind it), or the server's character error at sign-in.
+    fn note_refusal(
+        &mut self,
+        app: &mut crate::app::App,
+        ended: Option<&str>,
+        refusal: Option<pyreal_transport::conn::NetErrorCode>,
+    ) {
+        use pyreal_client_contract::pregame::DisconnectNotice;
+        let hs = app.host_state();
+        // ACE answers a sign-in over its limit of sessions from one address as a full server.
+        let full_notice =
+            !hs.in_world && matches!(hs.disconnect, Some(DisconnectNotice::CharacterError(21)));
+        let other_notice = (!hs.in_world && hs.disconnect.is_some() && !full_notice)
+            .then(|| hs.error.clone())
+            .flatten();
+        let full = full_notice || refusal == Some(pyreal_transport::conn::NetErrorCode::ServerFull);
+        if !full && ended.is_none() && other_notice.is_none() {
+            return;
+        }
+        if self.refused.is_some() && ended.is_none() {
+            return;
+        }
+        let address = self.last_address.clone();
+        let beside = crate::plugins::host_mut(app).is_some_and(|h| {
+            h.clients()
+                .iter()
+                .any(|r| crate::several::on_server(r, &address))
+        });
+        let said = ended.or(other_notice.as_deref());
+        self.refused = Some(crate::several::refusal_text(full, beside, said));
+    }
+
+    /// The characters the account's character list names, kept for Play Several once per list.
+    fn keep_characters(&mut self, app: &crate::app::App) {
+        let hs = app.host_state();
+        if hs.character_set_notices == self.characters_kept {
+            return;
+        }
+        self.characters_kept = hs.character_set_notices;
+        let (Some(set), Some((plan, _))) = (hs.character_set.as_ref(), self.session.as_ref())
+        else {
+            return;
+        };
+        let names: Vec<String> = set.set.iter().map(|c| c.name.clone()).collect();
+        let (slug, account) = (plan.world_slug.clone(), plan.account.clone());
+        if self.state.remember_characters(&slug, &account, &names) {
+            self.save();
+        }
+    }
+
+    /// A client Play Several started: its sign-in, once the data files are read, and the
+    /// interface told to enter as its character alone.
+    fn begin_play_as(&mut self, app: &mut crate::app::App) {
+        let Some(play) = self.play_as.clone() else {
+            return;
+        };
+        if self.play_begun || app.in_session() || self.dat_dirs().0.is_none() {
+            return;
+        }
+        self.play_begun = true;
+        if let Some(h) = app.shell_mut().horizon_mut() {
+            h.ui.options.auto_login = true;
+            h.ui.options.only_named = true;
+            h.ui.options.start_character = Some(play.character.clone());
+        }
+        let kept = self
+            .state
+            .account(&play.world, &play.account)
+            .is_some_and(|a| a.remember);
+        if !kept {
+            tracing::warn!("{} on {}: {NO_KEPT_PASSWORD}", play.character, play.world);
+            self.refused = Some(NO_KEPT_PASSWORD.to_owned());
+            self.message = Some(NO_KEPT_PASSWORD.to_owned());
+            return;
+        }
+        if let Err(e) = self.sign_in(app, &play.world, &play.account, "", true) {
+            tracing::warn!("{e}");
+            self.refused = Some(e.clone());
+            self.message = Some(e);
+        }
+    }
+
+    /// Play Several's next steps: each ticked world's rule read, then which play, then each
+    /// client started at its time.
+    fn follow_several(&mut self, running: &[(String, String)], now: f64) {
+        if !self.several.pending.is_empty() && self.several.rules.is_none() {
+            let slugs: std::collections::BTreeSet<String> = self
+                .several
+                .pending
+                .iter()
+                .map(|c| c.world_slug.clone())
+                .collect();
+            let mut worlds = Vec::new();
+            let mut ready = true;
+            for slug in slugs {
+                let Some(mut w) = self
+                    .state
+                    .world(&slug)
+                    .map(pyreal_launch::state::CustomWorld::to_world)
+                else {
+                    continue;
+                };
+                if self.learn_world(&mut w) {
+                    worlds.push(w);
+                } else {
+                    ready = false;
+                }
+            }
+            if ready {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let rules = worlds
+                        .iter()
+                        .map(|w| {
+                            (
+                                w.slug.clone(),
+                                crate::several::rule_of_world(w, &crate::plugins::fetch_text),
+                            )
+                        })
+                        .collect();
+                    let _ = tx.send(rules);
+                });
+                self.several.rules = Some(rx);
+            }
+        }
+        let rules = match self
+            .several
+            .rules
+            .as_ref()
+            .map(std::sync::mpsc::Receiver::try_recv)
+        {
+            Some(Ok(rules)) => Some(rules),
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(Vec::new()),
+            _ => None,
+        };
+        if let Some(rules) = rules {
+            self.several.rules = None;
+            self.several.known.extend(rules.iter().cloned());
+            let ticked = std::mem::take(&mut self.several.pending);
+            let known = &self.several.known;
+            for c in pyreal_launch::several::choose(
+                &ticked,
+                |slug| known.get(slug).copied().unwrap_or_default(),
+                running,
+            ) {
+                match c.outcome {
+                    pyreal_launch::several::Outcome::Play => {
+                        self.several.stagger.extend([c.character]);
+                    }
+                    pyreal_launch::several::Outcome::Held(why) => {
+                        self.several.held.push((c.character.name, why.to_owned()));
+                    }
+                }
+            }
+        }
+        if let Some(c) = self.several.stagger.due(now) {
+            let args =
+                pyreal_launch::several::child_args(&c, self.state.settings.background_low_power);
+            let started = match self.spawner.as_mut() {
+                Some(s) => s.spawn(&args),
+                None => Err("no way to start one here".to_owned()),
+            };
+            match started {
+                Ok(pid) => {
+                    tracing::info!("Play Several started {} as process {pid}", c.name);
+                    self.several.started.push((c, pid));
+                }
+                Err(e) => {
+                    tracing::warn!("Play Several could not start {}: {e}", c.name);
+                    self.several.held.push((c.name, NOT_STARTED.to_owned()));
+                }
+            }
+        }
+    }
+
+    /// This client's word on the Clients list, the list as the others say it, and the requests
+    /// they sent this client.
+    fn follow_clients(&mut self, app: &mut crate::app::App) {
+        let own = self.own_record(app);
+        let background = app.low_power.in_background();
+        let (me, others, asks) = match crate::plugins::host_mut(app) {
+            Some(h) => {
+                h.tell_clients(&own);
+                (h.client_id(), h.clients(), h.take_client_asks())
+            }
+            None => (std::process::id(), Vec::new(), Vec::new()),
+        };
+        let own = ClientRecord { pid: me, ..own };
+        let heard = crate::several::summary(&others);
+        if heard != crate::several::summary(&self.clients_heard) {
+            tracing::info!("the Clients list: {heard}");
+        }
+        self.clients_heard.clone_from(&others);
+        self.clients = crate::several::view(&own, &others, background);
+        for wish in asks {
+            self.carry_out(app, wish);
+        }
+    }
+
+    /// This client as the Clients list shows it.
+    fn own_record(&self, app: &mut crate::app::App) -> ClientRecord {
+        let doing_auto = crate::plugins::host_mut(app).and_then(|h| {
+            h.automation()
+                .and_then(pyreal_plugin_host::automation::Native::doing_words)
+        });
+        let hs = app.host_state();
+        let session = self.session.as_ref().map(|(plan, _)| plan);
+        let up = app.in_session();
+        let phase = if hs.in_world {
+            Phase::InWorld
+        } else if self.refused.is_some() && (!up || hs.disconnect.is_some()) {
+            Phase::Refused
+        } else if up && hs.received_set {
+            Phase::CharacterSelect
+        } else if up || self.waiting.is_some() || (self.play_as.is_some() && !self.play_begun) {
+            Phase::SigningIn
+        } else {
+            Phase::FrontDoor
+        };
+        let account = session
+            .map(|p| p.account.clone())
+            .or_else(|| self.play_as.as_ref().map(|p| p.account.clone()))
+            .or_else(|| self.last_sign_in.as_ref().map(|(_, a)| a.clone()))
+            .unwrap_or_default();
+        let character = match phase {
+            Phase::InWorld => hs.entered_character.clone().unwrap_or_default(),
+            Phase::FrontDoor => String::new(),
+            _ => self
+                .play_as
+                .as_ref()
+                .map_or_else(|| account.clone(), |p| p.character.clone()),
+        };
+        let slug = session
+            .map(|p| p.world_slug.clone())
+            .or_else(|| self.play_as.as_ref().map(|p| p.world.clone()))
+            .or_else(|| self.last_sign_in.as_ref().map(|(s, _)| s.clone()))
+            .unwrap_or_default();
+        let world_name = session.map(|p| p.world_name.clone()).unwrap_or_else(|| {
+            self.state
+                .world(&slug)
+                .map(|w| w.name.clone())
+                .unwrap_or_default()
+        });
+        let doing = match phase {
+            Phase::InWorld => doing_auto.unwrap_or_else(|| "Playing".to_owned()),
+            Phase::CharacterSelect => "At character select".to_owned(),
+            Phase::SigningIn => "Signing in".to_owned(),
+            Phase::FrontDoor | Phase::Refused => String::new(),
+        };
+        let address = if phase == Phase::FrontDoor {
+            String::new()
+        } else {
+            self.last_address.clone()
+        };
+        crate::several::own_record(
+            phase,
+            &character,
+            (&world_name, &slug, &address),
+            &account,
+            doing,
+            self.refused.clone().filter(|_| phase == Phase::Refused),
+            app.monitor.figures().as_ref(),
+            (app.low_power.showing(), app.low_power.in_background()),
+            self.play_as.is_some(),
+        )
+    }
+
+    /// What the player asked of the Clients list: this client's own request carried out here,
+    /// another client's sent to it alone, every client's sent to all.
+    fn clients_request(&mut self, app: &mut crate::app::App, r: ClientsRequest) {
+        let me = crate::plugins::host_mut(app).map_or_else(std::process::id, |h| h.client_id());
+        let (send, here) = crate::several::route(me, r);
+        if let Some(ask) = send {
+            if let Some(h) = crate::plugins::host_mut(app) {
+                h.ask_client(ask);
+            }
+        }
+        if let Some(wish) = here {
+            self.carry_out(app, wish);
+        }
+    }
+
+    /// A request from the Clients list, carried out in this client.
+    fn carry_out(&mut self, app: &mut crate::app::App, wish: Wish) {
+        match wish {
+            Wish::Show => app.bring_to_front(),
+            Wish::LowPower => app.low_power_now(),
+            Wish::LogOut => {
+                if !app.in_session() {
+                    return;
+                }
+                if self.play_as.is_some() {
+                    // Its window was for this character: the character logs off and it closes.
+                    app.quit_game();
+                } else {
+                    app.end_session();
+                    self.session = None;
+                }
+            }
+            Wish::Retry => {
+                if app.in_session() {
+                    return;
+                }
+                if self.play_as.is_some() {
+                    self.refused = None;
+                    self.play_begun = false;
+                } else if let Some((slug, account)) = self.last_sign_in.clone() {
+                    self.refused = None;
+                    if let Err(e) = self.sign_in(app, &slug, &account, "", true) {
+                        self.refused = Some(e.clone());
+                        self.message = Some(e);
+                    }
+                }
+            }
+            Wish::BackgroundLowPower(on) => {
+                app.set_background_low_power(on);
+                if self.state.settings.background_low_power != on {
+                    self.state.settings.background_low_power = on;
+                    self.save();
+                }
+            }
+        }
+    }
+}
+
+/// What a Play Several client says when its account has no kept password.
+pub const NO_KEPT_PASSWORD: &str = "Pyreal has no password kept for this account. Log in to it \
+     once from the world list with Remember the password ticked.";
+
+/// What Play Several says of a client it could not start.
+pub const NOT_STARTED: &str = "Pyreal could not open another window for this character.";
 
 /// The pair of `kind` in the folder typed, checked; `None` when the field is empty.
 fn check_pair(kind: SetKind, typed: &str, id: &str) -> Result<Option<DatSet>, String> {
@@ -1022,6 +1490,7 @@ pub fn session_start(plan: &LaunchPlan, password: &str) -> SessionStart {
             )
             .collect(),
         plugin_policy: plan.plugin_policy.clone(),
+        plugin_policy_source: plan.plugin_policy_source.clone(),
     }
 }
 
@@ -1975,5 +2444,194 @@ mod tests {
         assert_eq!(door.vault.get(&target).unwrap().as_deref(), Some("sesame"));
         assert!(door.view().worlds[0].password_saved);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The clients a Play Several door started, by their switches.
+    #[derive(Debug, Clone, Default)]
+    struct Recorded(std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>);
+
+    impl crate::several::Spawner for Recorded {
+        fn spawn(&mut self, args: &[String]) -> Result<u32, String> {
+            let mut all = self.0.lock().unwrap();
+            all.push(args.to_vec());
+            Ok(9000 + u32::try_from(all.len()).unwrap())
+        }
+    }
+
+    /// What a Play Several door did: each client started with when (fake clock) and its
+    /// switches, the characters held with why, the list's rows, and the vault's reads.
+    type Played = (
+        Vec<(f64, Vec<String>)>,
+        Vec<(String, String)>,
+        Vec<CharacterRow>,
+        usize,
+    );
+
+    /// A door with a world whose status ping names `policy`, three accounts' characters on it
+    /// ticked (and another client of the machine on it already when `already`), run on a fake
+    /// clock a tenth of a second a step for `secs`.
+    fn play_several(name: &str, policy: &'static str, secs: f64, already: bool) -> Played {
+        let root = tmp(name);
+        let [m, c, o] = three_sets(&root);
+        let (port, answering) = answer_one_ping_with(0, "launch", policy);
+        let vault = Counting::default();
+        let reads = std::rc::Rc::clone(&vault.reads);
+        let mut door = FrontDoor::open(&root.join("Pyreal"), None, Box::new(vault), None);
+        door.set_dats(&m, &c, &o).unwrap();
+        let slug = hand_added(&mut door, port);
+        for (i, n) in ["Aldric", "Mira", "Borin"].iter().enumerate() {
+            door.state
+                .remember_characters(&slug, &format!("acct{i}"), &[(*n).to_owned()]);
+        }
+        let running: Vec<(String, String)> = if already {
+            vec![(slug.clone(), "someone".to_owned())]
+        } else {
+            Vec::new()
+        };
+        let recorded = Recorded::default();
+        door.set_spawner(Box::new(recorded.clone()));
+        door.several.pending = door.state.characters.clone();
+        // The world's check is a real ping on a thread, on the machine's time; the clients'
+        // spacing is on the fake clock.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !door.several.pending.is_empty() || door.several.rules.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the world's rule never came"
+            );
+            door.collect_pings();
+            door.follow_several(&running, 0.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        answering.join().unwrap();
+        // What the screen says is starting is the ticked characters still to start, in order.
+        let ticked: Vec<String> = door
+            .state
+            .characters
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        let waiting = door.view().several.starting;
+        let started_now = recorded.0.lock().unwrap().len();
+        let to_come: Vec<String> = door
+            .several
+            .stagger
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        assert_eq!(waiting, to_come);
+        assert!(
+            waiting.iter().all(|w| ticked.contains(w)),
+            "{waiting:?} not all ticked in {ticked:?}"
+        );
+        if !already && started_now == 1 && waiting.len() == 2 {
+            assert_eq!(waiting, ["Mira", "Borin"]);
+        }
+        let mut started: Vec<(f64, Vec<String>)> = recorded
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| (0.0, a.clone()))
+            .collect();
+        let mut t = 0.1;
+        while t < secs {
+            let before = recorded.0.lock().unwrap().len();
+            door.follow_several(&running, t);
+            let all = recorded.0.lock().unwrap().clone();
+            started.extend(all[before..].iter().map(|a| (t, a.clone())));
+            t += 0.1;
+        }
+        let rows = door.character_rows();
+        let held = door.several.held.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        (started, held, rows, reads.get())
+    }
+
+    /// Behaviour: none (Pyreal's own: Play Several and the world's `multi_client` key)
+    #[test]
+    fn play_several_starts_each_character_a_few_seconds_apart_where_the_world_allows_it() {
+        for (name, policy) in [
+            (
+                "several-allow",
+                "policy_version = 1\n[bots]\nmulti_client = \"allow\"\n",
+            ),
+            ("several-unknown", "policy_version = 1\n"),
+        ] {
+            let (started, held, rows, reads) = play_several(name, policy, 12.0, false);
+            assert!(held.is_empty(), "{name}: {held:?}");
+            assert_eq!(reads, 0, "{name}: no password is read to start a client");
+            let who: Vec<&str> = started.iter().map(|(_, a)| a[5].as_str()).collect();
+            assert_eq!(who, ["Aldric", "Mira", "Borin"], "{name}");
+            let at: Vec<f64> = started.iter().map(|(t, _)| *t).collect();
+            assert!(at[0] < 0.05, "{name}: the first at once, {at:?}");
+            for pair in at.windows(2) {
+                let gap = pair[1] - pair[0];
+                assert!(
+                    (gap - pyreal_launch::several::SPACING_SECS).abs() < 0.11,
+                    "{name}: {at:?}"
+                );
+            }
+            // Each is its character's own command line, with no password in it.
+            for (_, args) in &started {
+                assert_eq!(args[0], "--play-world");
+                assert!(
+                    !args.iter().any(|a| a == "-v" || a.contains(':')),
+                    "{args:?}"
+                );
+            }
+            assert!(rows.iter().all(|r| r.note.is_none()), "{name}: {rows:?}");
+        }
+    }
+
+    /// Behaviour: none (Pyreal's own: Play Several and the world's `multi_client` key)
+    #[test]
+    fn play_several_on_a_world_that_denies_it_plays_only_the_first_and_says_why() {
+        let (started, held, rows, _) = play_several(
+            "several-deny",
+            "policy_version = 1\n[bots]\nmulti_client = \"deny\"\n",
+            12.0,
+            false,
+        );
+        let who: Vec<&str> = started.iter().map(|(_, a)| a[5].as_str()).collect();
+        assert_eq!(who, ["Aldric"]);
+        assert_eq!(
+            held,
+            [
+                (
+                    "Mira".to_owned(),
+                    pyreal_launch::several::ONE_AT_A_TIME.to_owned()
+                ),
+                (
+                    "Borin".to_owned(),
+                    pyreal_launch::several::ONE_AT_A_TIME.to_owned()
+                )
+            ]
+        );
+        assert_eq!(
+            pyreal_launch::several::ONE_AT_A_TIME,
+            "This server does not allow more than one character at a time."
+        );
+        // The list still shows every character; with all three ticked, only the two that don't
+        // play carry the world's line.
+        assert_eq!(rows.len(), 3);
+        assert!(rows
+            .iter()
+            .all(|r| r.note.as_deref() == Some(pyreal_launch::several::ONE_AT_A_TIME)));
+        let held: Vec<bool> = rows.iter().map(|r| r.held_by_world(&rows)).collect();
+        assert_eq!(held, [false, true, true]);
+    }
+
+    /// Behaviour: none (Pyreal's own: Play Several and the world's `multi_client` key)
+    #[test]
+    fn a_client_already_on_a_denying_world_holds_every_ticked_one_there() {
+        let deny = "policy_version = 1\n[bots]\nmulti_client = \"deny\"\n";
+        let (started, held, _, _) = play_several("several-running", deny, 12.0, true);
+        assert!(started.is_empty(), "{started:?}");
+        assert_eq!(held.len(), 3);
+        // The same world allowing it starts all three beside the one running.
+        let allow = "policy_version = 1\n[bots]\nmulti_client = \"allow\"\n";
+        let (started, held, _, _) = play_several("several-running-ok", allow, 12.0, true);
+        assert_eq!((started.len(), held.len()), (3, 0));
     }
 }

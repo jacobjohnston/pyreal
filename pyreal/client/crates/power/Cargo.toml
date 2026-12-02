@@ -1,0 +1,30 @@
+[package]
+name = "pyreal-power"
+description = "The client's own CPU time, memory and energy, and the hold on sleep while automation runs, kept in their own crate because they need system calls."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+# Test targets are declared explicitly, so a stray tests/*.rs cannot become one silently.
+autotests = false
+
+# NOT `[lints] workspace = true`, for the reason `pyreal-clipboard`'s manifest gives: the workspace
+# sets `unsafe_code = "forbid"`, which an inner `#[allow]` cannot lift. `deny` here, with one
+# `#[allow(unsafe_code)]` on each system's module, is the narrowest scope the language offers.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+cast_possible_truncation = "warn"
+undocumented_unsafe_blocks = "warn"
+
+# The Mac's activity that keeps App Nap off, and the strings the power assertion is named with.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSProcessInfo", "NSObject"] }
+
+[[test]]
+name = "cpu"
+path = "tests/cpu/main.rs"

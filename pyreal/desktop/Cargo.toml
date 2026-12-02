@@ -29,6 +29,8 @@ pyreal-dat.workspace = true
 # the OS error box.
 pyreal-clipboard.workspace = true
 pyreal-console.workspace = true
+# The process's own CPU, memory and energy, and the hold on sleep while automation runs.
+pyreal-power.workspace = true
 tracing.workspace = true
 # The one subscriber a product's `main` installs (`logging`).
 tracing-subscriber.workspace = true

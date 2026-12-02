@@ -107,6 +107,8 @@ pub struct Audio {
     /// character generation draws from the same stream (its random-integer helper), so the wizard
     /// has to be seeded from the same decision.
     crt_seed: u32,
+    /// The device's stream was stopped for Low-Power Mode and is started again after.
+    paused: bool,
     pub stats: AudioStats,
 }
 
@@ -176,6 +178,7 @@ impl Audio {
             weather: None,
             world: WorldAudio::new(),
             crt_seed,
+            paused: false,
             stats: AudioStats::default(),
         };
         match (endpoint, output) {
@@ -357,6 +360,38 @@ impl Audio {
                 self.stats.sounds_started += 1;
             }
         }
+    }
+
+    /// Stop the device's stream for Low-Power Mode, so nothing is mixed or heard and the device's
+    /// thread sleeps; and start it again on the host's default endpoint after.
+    pub fn pause_output(&mut self, paused: bool) {
+        self.pause_output_on(paused, &mut || default_output());
+    }
+
+    /// [`Self::pause_output`] over any host output.
+    pub fn pause_output_on(
+        &mut self,
+        paused: bool,
+        output: &mut dyn FnMut() -> Option<Box<dyn crate::platform::audio_out::AudioOutput>>,
+    ) {
+        if paused && self.stream.is_some() {
+            self.stream = None;
+            self.paused = true;
+        } else if !paused && self.paused {
+            self.paused = false;
+            if let Some(mut out) = output() {
+                match out.probe() {
+                    Ok((rate, channels)) => self.start_device(&mut *out, rate, channels),
+                    Err(e) => tracing::warn!("{e}; running silent"),
+                }
+            }
+        }
+    }
+
+    /// Whether the device's stream is stopped for Low-Power Mode.
+    #[must_use]
+    pub const fn output_paused(&self) -> bool {
+        self.paused
     }
 
     /// `WM_ACTIVATEAPP` — `Focus::set_active`, which is what the "play only when active"
@@ -1898,6 +1933,54 @@ mod tests {
             self.fill = Some(fill);
             Ok(Box::new(()))
         }
+    }
+
+    /// Low-Power stops the device's stream, so its thread asks for no more blocks, and starts a
+    /// new one after; a run with no device has nothing to stop or start.
+    #[test]
+    fn low_power_stops_the_sound_stream_and_starts_it_again_after() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        static STOPS: AtomicUsize = AtomicUsize::new(0);
+        struct Stream;
+        impl Drop for Stream {
+            fn drop(&mut self) {
+                STOPS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        struct Counted;
+        impl crate::platform::audio_out::AudioOutput for Counted {
+            fn probe(&mut self) -> Result<(u32, u16), String> {
+                Ok((48_000, 2))
+            }
+            fn start(
+                &mut self,
+                _fill: Box<dyn FnMut(&mut [f32]) + Send>,
+            ) -> Result<Box<dyn std::any::Any>, String> {
+                STARTS.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Stream))
+            }
+        }
+        let counts = || (STARTS.load(Ordering::SeqCst), STOPS.load(Ordering::SeqCst));
+        let mut audio = Audio::with_output(Prefs::default(), 0, Some(&mut Counted));
+        assert!(audio.has_device());
+        assert_eq!(counts(), (1, 0));
+        let mut host =
+            || Some(Box::new(Counted) as Box<dyn crate::platform::audio_out::AudioOutput>);
+        audio.pause_output_on(true, &mut host);
+        assert!(!audio.has_device() && audio.output_paused());
+        audio.pause_output_on(true, &mut host);
+        assert_eq!(counts(), (1, 1), "stopped once");
+        audio.pause_output_on(false, &mut host);
+        assert!(audio.has_device() && !audio.output_paused());
+        audio.pause_output_on(false, &mut host);
+        assert_eq!(counts(), (2, 1), "started once");
+
+        let mut silent = Audio::with_output(Prefs::default(), 0, None);
+        silent.pause_output_on(true, &mut host);
+        silent.pause_output_on(false, &mut host);
+        assert!(!silent.has_device(), "a run with no sound stays silent");
+        assert_eq!(counts(), (2, 1));
     }
 
     /// A lock poisoned by a panic is taken back: the device goes on mixing and the game's own

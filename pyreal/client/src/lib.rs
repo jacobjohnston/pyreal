@@ -10,7 +10,8 @@
 //! `pyreal-plugin-wasm`), the game data plugins read (`pyreal-dat`) and the player's settings the
 //! plugin host follows (`pyreal-client-contract`), what it knows before it connects
 //! (`pyreal-launch`), the status ping that names a world's era (`pyreal-transport`) and the
-//! screens before the world it fills (`pyreal-horizon`).
+//! screens before the world it fills (`pyreal-horizon`), and the automation engine whose AI requests
+//! it carries (`pyreal-automation`).
 //! **Used by** nothing but the client's test kit (`pyreal-testkit`).
 //!
 //! **Must never** do another crate's work: if something here starts decoding an asset, transforming
@@ -41,12 +42,18 @@ pub mod plugins;
 pub mod plugin_shelf;
 // The screens before any world: worlds, accounts, data files, sessions in process.
 pub mod front_door;
+// Several clients at once: Play Several's starts and the Clients list.
+pub mod several;
 // The list of known worlds: its copy, read off the frame thread.
 pub mod world_directory;
 // Whether a newer Pyreal is out, read off the frame thread once a day.
 pub mod update_check;
 // Report a Bug: the report made, scrubbed, sent or saved.
 pub mod bug_report;
+// The log's header, minute line and last events, for reading a crash afterwards.
+pub mod diagnostics;
+// Claude for Buff Others' AI answers: the owner's key in the keychain and HTTPS to the API.
+pub mod claude;
 // The Import and Export buttons' file pickers.
 pub mod import_export;
 // The Linux desktop's entry.
@@ -76,9 +83,9 @@ impl pyreal_desktop::Product for Pyreal {
     /// stands where the first screen draws it.
     const SPLASH_PNG: Option<&'static [u8]> = Some(include_bytes!("../assets/splash.png"));
     const APP_ID: &'static str = APP_ID;
-    /// Dragged on macOS (client divergence CD-resizable-window); elsewhere the window keeps the
-    /// size its resolution names, as the original's does.
-    const RESIZABLE: bool = cfg!(target_os = "macos");
+    /// Dragged and maximised on macOS and Windows (client divergence CD-resizable-window); on
+    /// Linux the window keeps the size its resolution names, as the original's does.
+    const RESIZABLE: bool = cfg!(any(target_os = "macos", windows));
     const LOGIN_SIZE: Option<(u32, u32)> = Some(pyreal_client_runtime::config::FORCED_LOGIN_SIZE);
     /// As a Mac's windows go (client divergence CD-mac-window-goes-by-points).
     const SIZE_IN_POINTS: bool = cfg!(target_os = "macos");
