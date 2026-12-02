@@ -94,6 +94,7 @@ impl Hud {
                 body: line.body,
                 prefix: line.prefix,
                 window: line.window,
+                spell_words: false,
             });
             self.stats.scroll_lines += 1;
         }
@@ -113,6 +114,15 @@ impl Hud {
         self.pending_chat
             .extend(lines.iter().cloned().map(|m| (None, m)));
         chat.extend(lines);
+    }
+
+    /// Whether a line spoken as `message` with chat type `text_type` is a caster's spell words:
+    /// the later servers mark them `Spellcasting`, and the 1999 wire marks no speech, so there
+    /// they are speech that is a spell's words exactly.
+    pub(super) fn spell_words_spoken(&self, text_type: u32, message: &str) -> bool {
+        use pyreal_client_model::chat::text_type::{SPEECH, SPELLCASTING};
+        text_type == SPELLCASTING
+            || (self.era.wire_1999 && text_type == SPEECH && self.spell_words.contains(message))
     }
 
     /// The tail all four combat notification-event handlers share.
@@ -135,6 +145,7 @@ impl Hud {
             body,
             prefix: None,
             window: 0,
+            spell_words: false,
         };
         // The interface's combat readers see the line whatever the squelch; an interface that
         // takes none keeps only the newest.
@@ -494,6 +505,7 @@ pub(super) fn speech(text_type: u32, body: String) -> ChatMessage {
         body,
         prefix: None,
         window: 0,
+        spell_words: false,
     }
 }
 

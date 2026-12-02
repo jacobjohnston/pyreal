@@ -1174,6 +1174,7 @@ fn timestamps_stand_before_each_line_as_chosen_and_never_the_game_s_own() {
             body: "hi".into(),
             prefix: Some("14:05:32 ".into()),
             window: 0,
+            spell_words: false,
         },
     );
     assert_eq!(line.text, "hi");

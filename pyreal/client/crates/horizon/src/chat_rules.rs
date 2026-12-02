@@ -424,19 +424,31 @@ fn compile_pattern(pattern: &str) -> Result<regex::Regex, regex::Error> {
         .build()
 }
 
-/// The mask of the channel group captioned `caption`; `None` for one there is not.
+/// The mask of the channel group captioned `caption`; `None` for one there is not. Magic, which
+/// rules saved before the split name, is Magic Effects and Spell Words together.
 #[must_use]
 pub fn group_mask(caption: &str) -> Option<u64> {
-    pyreal_client_contract::options::sheet::FILTER_GROUPS
-        .iter()
+    every_group()
+        .into_iter()
         .find(|(c, _)| c.eq_ignore_ascii_case(caption))
-        .map(|(_, m)| *m)
+        .map(|(_, m)| m)
 }
 
-/// Every channel group's caption and mask.
+/// Every channel group's caption and mask, as a tab's channels list them.
 #[must_use]
 pub fn group_captions() -> Vec<(&'static str, u64)> {
-    pyreal_client_contract::options::sheet::FILTER_GROUPS.to_vec()
+    crate::ui::chat::filter_groups(
+        pyreal_client_contract::options::sheet::window::FLOATY_1,
+        None,
+    )
+}
+
+/// [`group_captions`] and the Magic group rules saved before the split name.
+#[must_use]
+pub fn every_group() -> Vec<(&'static str, u64)> {
+    let mut groups = group_captions();
+    groups.push(crate::ui::chat::MAGIC);
+    groups
 }
 
 /// A set of chat types as the settings file writes it: numbers with commas between.
@@ -454,9 +466,9 @@ pub fn types_list(mask: u64) -> String {
 /// any of them.
 #[must_use]
 pub fn nearest_group(types: u64) -> Option<&'static str> {
-    pyreal_client_contract::options::sheet::FILTER_GROUPS
-        .iter()
-        .map(|(c, m)| ((m & types).count_ones(), m.count_ones(), *c))
+    every_group()
+        .into_iter()
+        .map(|(c, m)| ((m & types).count_ones(), m.count_ones(), c))
         .filter(|(held, _, _)| *held > 0)
         .max_by_key(|(held, size, _)| (*held, std::cmp::Reverse(*size)))
         .map(|(_, _, c)| c)
@@ -465,10 +477,10 @@ pub fn nearest_group(types: u64) -> Option<&'static str> {
 /// The caption of the first channel group that takes chat type `ty`.
 #[must_use]
 pub fn group_of(ty: u8) -> Option<&'static str> {
-    pyreal_client_contract::options::sheet::FILTER_GROUPS
-        .iter()
+    group_captions()
+        .into_iter()
         .find(|(_, m)| ty < 64 && (m >> ty) & 1 != 0)
-        .map(|(c, _)| *c)
+        .map(|(c, _)| c)
 }
 
 impl Compiled {
@@ -705,18 +717,18 @@ pub fn common() -> Vec<(&'static str, Rule)> {
     vec![
         (
             "Your Spell Words",
-            rule(Find::StartsWith, "You say, \"", "Magic"),
+            rule(Find::StartsWith, "You say, \"", "Spell Words"),
         ),
         (
             "Others' Spell Words",
-            rule(Find::Contains, " says, \"", "Magic"),
+            rule(Find::Contains, " says, \"", "Spell Words"),
         ),
         (
             "Components Used",
             rule(
                 Find::StartsWith,
                 "The spell consumed the following components",
-                "Magic",
+                "Magic Effects",
             ),
         ),
         (

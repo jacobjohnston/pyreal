@@ -235,9 +235,10 @@ fn a_tab_s_menu_and_the_chat_page_set_its_channels_and_ask_nothing_of_the_server
     h.frame(&state);
     right_click_tab(&mut h, &state, "Combat");
     assert!(h.ui.hud.log.filters_open());
-    // Until set, the second tab shows combat and magic; turning magic off keeps combat alone.
-    let out = click_menu(&mut h, &state, "Magic");
-    let kept = group("Combat");
+    // Until set, the second tab shows combat and magic; turning magic effects off keeps combat
+    // and the spell words, which are a group of their own.
+    let out = click_menu(&mut h, &state, "Magic Effects");
+    let kept = group("Combat") | 1 << 17;
     assert!(out
         .settings
         .contains(&("chat-tab-2-channels".to_owned(), format!("{kept:x}"))));
@@ -245,13 +246,13 @@ fn a_tab_s_menu_and_the_chat_page_set_its_channels_and_ask_nothing_of_the_server
         .requests
         .iter()
         .any(|r| matches!(r, UiRequest::SetChatWindowFilter { .. })));
-    // The Chat page shows the same channels, so its magic box turns magic back on over combat.
+    // The Chat page shows the same channels, so its magic effects box turns them back on.
     h.ui.windows.open(WindowId::Options, -1.0);
     h.frame(&state);
     click(&mut h, &state, "Chat");
     chat_tab(&mut h, &state, 2);
-    scroll_to(&mut h, &state, "Magic");
-    let out = click(&mut h, &state, "Magic");
+    scroll_to(&mut h, &state, "Magic Effects");
+    let out = click(&mut h, &state, "Magic Effects");
     assert_eq!(
         out.settings,
         [(
@@ -358,7 +359,7 @@ fn the_client_page_sets_the_shared_preferences() {
     let mut h = options_on("Graphics", &state);
     // A check box: the shared store, at once, and the game's preference chain.
     let row = sheet::rows_for(sheet::PageId::Client)
-        .find(|r| r.caption == "Performance Panel")
+        .find(|r| r.caption == "Detailed Faces")
         .expect("a check row");
     let sheet::Value::Check(name) = row.value else {
         unreachable!()
@@ -380,6 +381,57 @@ fn the_client_page_sets_the_shared_preferences() {
     } else {
         scroll_to(&mut h, &state, "Full Screen");
     }
+}
+
+/// The Performance Panel box is on the Interface tab, not the Graphics tab, and keeps its key.
+#[test]
+fn the_performance_panel_box_is_on_the_interface_tab() {
+    store::init();
+    let state = in_world();
+    let caption = pyreal_client_contract::options::performance::CAPTION;
+    let name = pyreal_client_contract::options::performance::PERFORMANCE_PANEL;
+    assert_eq!(name, "Debug.PerformancePanel");
+    let mut h = options_on("Graphics", &state);
+    for _ in 0..200 {
+        assert!(
+            h.ui.windows.options_page.control(caption).is_none(),
+            "not on the Graphics tab"
+        );
+        let page = h.ui.windows.options_page.tab;
+        h.ui.windows.options_page.scroll[page] += 20.0;
+        h.frame(&state);
+    }
+    let mut h = options_on("Interface", &state);
+    scroll_to(&mut h, &state, caption);
+    let r = control(&h, caption);
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(
+        out.requests,
+        [UiRequest::SetPreference(name, PrefValue::Bool(true))]
+    );
+    assert_eq!(store::inq_value(name), Some(PrefValue::Bool(true)));
+}
+
+/// Show Automation Menu is a box under General on the Interface tab, ticked by default, and
+/// unticking it asks for the setting off and leaves Automation off the Character menu.
+#[test]
+fn the_show_automation_menu_box_is_ticked_by_default_and_unticking_it_saves_it_off() {
+    use pyreal_horizon::ui::panels::options::AUTOMATION_MENU_CAPTION;
+    assert_eq!(AUTOMATION_MENU_CAPTION, "Show Automation Menu");
+    let state = in_world();
+    let mut h = options_on("Interface", &state);
+    assert!(h.ui.windows.options_page.automation_menu);
+    scroll_to(&mut h, &state, AUTOMATION_MENU_CAPTION);
+    let r = control(&h, AUTOMATION_MENU_CAPTION);
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(
+        out.settings,
+        [("automation-menu".to_owned(), "false".to_owned())]
+    );
+    h.ui.options.automation_menu = false;
+    h.frame(&state);
+    assert!(!h.ui.windows.options_page.automation_menu);
+    assert!(h.ui.hud.hide_automation_menu);
 }
 
 /// In the world with the window at `size` on a screen whose usable area holds `usable`.
@@ -783,6 +835,33 @@ fn the_controls_page_sets_the_movement_scheme_and_the_turning_directions() {
     let r = control(&h, "Reverse Horizontal Turning");
     let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
     assert_eq!(out.settings, [("reverse-x".to_owned(), "true".to_owned())]);
+}
+
+/// Zoom In to First Person is on to begin with, its box turns it off, and the rows under it still
+/// fit in the window.
+#[test]
+fn the_controls_page_turns_zooming_in_to_first_person_off_and_its_rows_still_fit() {
+    let state = in_world();
+    let mut h = options_on("Controls", &state);
+    assert!(h.ui.options.orbit.first_person, "on to begin with");
+    let r = control(&h, "Zoom In to First Person");
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(
+        out.settings,
+        [("first-person".to_owned(), "false".to_owned())]
+    );
+    let window =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(id, _)| *id == WindowId::Options)
+            .map(|(_, r)| r)
+            .expect("the window is open");
+    let last = control(&h, "Camera Speed");
+    assert!(
+        last.bottom() <= window.bottom(),
+        "the last row {last:?} is inside the window {window:?}"
+    );
 }
 
 /// Gamepad Mode ticked with no pad connected says so beside the box; a pad, or the box unticked,

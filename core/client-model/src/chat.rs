@@ -5,6 +5,7 @@
 
 /// Display-line composition for incoming speech, emotes, channels and fellowship messages.
 pub mod composition;
+pub mod spell_words;
 
 use pyreal_primitives::ObjectId;
 use std::collections::{BTreeMap, BTreeSet};

@@ -1966,6 +1966,92 @@ pub fn an_acted_emote_garbles_where_a_pose_and_a_shout_do_not() {
     );
 }
 
+// =============================================================================================
+// Spell words: the speech casters speak, told apart as the game marks it
+// =============================================================================================
+
+/// Flame Bolt I's words in every era's data files.
+const FLAME_BOLT_WORDS: &str = "Zojak Quati";
+
+/// A listener that is [`ME`], on the 1999 wire or not, holding Flame Bolt I's words as the only
+/// spell words of its data files.
+fn a_spell_words_listener(wire_1999: bool) -> HeadlessClient {
+    let mut c = a_listener();
+    c.hud_mut().player = Some(ME);
+    c.hud_mut().era.wire_1999 = wire_1999;
+    c.hud_mut().spell_words =
+        pyreal_client_model::chat::spell_words::SpellWords::from_lines([FLAME_BOLT_WORDS]);
+    c
+}
+
+/// Whether each line `messages` draws on `c` is spell words, in the order drawn.
+fn spell_words_of(c: &mut HeadlessClient, messages: &[SessionEvent]) -> Vec<bool> {
+    for m in messages {
+        c.when(Inbound::event(m.clone()));
+    }
+    c.chat_lines().iter().map(|l| l.spell_words).collect()
+}
+
+fn spoken(sender: ObjectId, text: &str, ty: u32) -> SessionEvent {
+    ui_event(&comms::CommunicationHearSpeech {
+        message: text.to_owned(),
+        sender_name: "Alba".to_owned(),
+        sender_id: sender,
+        text_type: ty,
+    })
+}
+
+/// On the later wire (the end of retail, February 2005 and launch worlds the Empyrean servers
+/// run), spell words are speech the game marks `Spellcasting`: another caster's and your own. The
+/// same words typed as plain speech stay speech, and the cloak's `Spellcasting` line is not
+/// spoken.
+pub fn on_the_later_wire_spell_words_are_speech_marked_spellcasting() {
+    let mut c = a_spell_words_listener(false);
+    let seen = spell_words_of(
+        &mut c,
+        &[
+            spoken(SPEAKER, FLAME_BOLT_WORDS, text_type::SPELLCASTING),
+            spoken(ME, FLAME_BOLT_WORDS, text_type::SPELLCASTING),
+            spoken(SPEAKER, FLAME_BOLT_WORDS, text_type::SPEECH),
+            spoken(SPEAKER, "anyone selling keys?", text_type::SPEECH),
+            ui_event(&comms::CommunicationTextboxString {
+                text: "The cloak of Alba weaves the magic of Flame Bolt I!".to_owned(),
+                text_type: text_type::SPELLCASTING,
+            }),
+        ],
+    );
+    c.assert_behaviour(
+        "chat.spell-words.the-later-wire-marks-them-spellcasting-and-typed-words-stay-speech",
+        move |_| seen == [true, true, false, false, false],
+    );
+}
+
+/// The 1999 wire marks no speech, so there spell words are speech that is a spell's words
+/// exactly, and a player typing those words is taken for a caster: the game sends both alike.
+/// Other speech, and the same words off the 1999 wire, are not.
+pub fn on_the_1999_wire_spell_words_are_speech_that_is_a_spells_words() {
+    let mut c = a_spell_words_listener(true);
+    let seen = spell_words_of(
+        &mut c,
+        &[
+            spoken(SPEAKER, FLAME_BOLT_WORDS, text_type::SPEECH),
+            spoken(ME, FLAME_BOLT_WORDS, text_type::SPEECH),
+            spoken(SPEAKER, "zojak quati", text_type::SPEECH),
+            spoken(SPEAKER, "Zojak Quati!", text_type::SPEECH),
+            spoken(SPEAKER, "anyone selling keys?", text_type::SPEECH),
+        ],
+    );
+    let mut later = a_spell_words_listener(false);
+    let off_the_wire = spell_words_of(
+        &mut later,
+        &[spoken(SPEAKER, FLAME_BOLT_WORDS, text_type::SPEECH)],
+    );
+    c.assert_behaviour(
+        "chat.spell-words.on-the-1999-wire-they-are-speech-that-is-a-spells-words-exactly",
+        move |_| seen == [true, true, false, false, false] && off_the_wire == [false],
+    );
+}
+
 // -------------------------------------------------------------------------------------------
 // The `#[test]` beside each, which runs it and checks its declaration.
 // -------------------------------------------------------------------------------------------
@@ -2019,6 +2105,8 @@ pyreal_testkit::scenarios! {
     scenario_emote_is_drawn_as_name_then_text => emote_is_drawn_as_name_then_text ["chat.emote.is-drawn-as-name-then-text"],
     scenario_speech_earshot_and_squelch_both_gate => speech_earshot_and_squelch_both_gate ["chat.speech.earshot-and-squelch-both-gate"],
     scenario_talk_focus_has_one_authoritative_value => talk_focus_has_one_authoritative_value ["chat.talk-focus.one-authoritative-value"],
+    scenario_on_the_later_wire_spell_words_are_speech_marked_spellcasting => on_the_later_wire_spell_words_are_speech_marked_spellcasting ["chat.spell-words.the-later-wire-marks-them-spellcasting-and-typed-words-stay-speech"],
+    scenario_on_the_1999_wire_spell_words_are_speech_that_is_a_spells_words => on_the_1999_wire_spell_words_are_speech_that_is_a_spells_words ["chat.spell-words.on-the-1999-wire-they-are-speech-that-is-a-spells-words-exactly"],
 }
 
 // =============================================================================================

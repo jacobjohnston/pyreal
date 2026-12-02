@@ -8,6 +8,11 @@
 //! talk-focus destination, chosen from the game's own list of destinations the player may use now;
 //! what is typed is the game's chat entry, so its draft, recalled lines, replies and tells are the
 //! game's, the same in every interface.
+//!
+//! While anything automated is on, the docked window also has an Automation tab
+//! ([`automation_tab`]): the automation log, with the Pause glyph where the input line stands.
+
+pub mod automation_tab;
 
 use pyreal_client_contract::chat::entry::{EntryAction, ReplyTarget};
 use pyreal_client_contract::chat::interface::{route, window, Routed};
@@ -30,6 +35,9 @@ use crate::ui::input::vk;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
+
+/// The room before the Automation tab's name its dot is drawn in.
+const DOT_ROOM: &str = "    ";
 
 /// The side of a log window's corner it is sized by, in layout units.
 const GRIP: f32 = 12.0;
@@ -800,6 +808,24 @@ pub struct ChatLog {
     pub left: std::collections::BTreeSet<crate::ui::channels::Channel>,
     /// When the chat last called for an alert, in seconds of the interface's clock.
     alerted: Option<f64>,
+    /// What the Automation tab shows.
+    auto: automation_tab::Feed,
+    /// The Automation tab as it last stood, to put it back there.
+    auto_was: Option<Tab>,
+    /// How many automation lines the Automation tab has shown, counted from the first.
+    auto_seen: usize,
+    /// The Automation tab showed a stop with nothing left on, and then the player left it.
+    stop_seen: bool,
+    stop_read: bool,
+    /// The tab the input line was last opened or sent from: where Enter on the Automation tab
+    /// goes.
+    talked_from: Option<u32>,
+    /// What the Automation tab's glyph asked this frame.
+    auto_asks: Vec<crate::ui::panels::automation::AutomationRequest>,
+    /// The glyph's tooltip this frame.
+    glyph_tip: Option<&'static str>,
+    /// The Automation tab's lines and sentence as drawn this frame, for tests.
+    auto_shown: Vec<(String, Argb)>,
 }
 
 /// The least time between two chat alerts, in seconds.
@@ -1121,6 +1147,14 @@ impl ChatLog {
 
     /// Open the input line with `text`.
     pub fn open(&mut self, text: String) {
+        // Enter on the Automation tab goes to the tab last talked from.
+        let docked = self.shown_in(0);
+        if self.is_automation(docked) {
+            let to = self.talk_tab();
+            self.shown.insert(0, to);
+        } else {
+            self.talked_from = Some(docked);
+        }
         self.told.clone_from(&text);
         let mut text = text;
         if self.style == ChatStyle::Modern {
@@ -1550,6 +1584,9 @@ impl ChatLog {
             self.look.before()
         };
         self.tabs.fix();
+        self.follow_automation_tab();
+        self.auto_shown.clear();
+        self.glyph_tip = None;
         self.follow_windows(ctx.time);
         self.carry_over(state, out);
         if std::mem::take(&mut self.write_places) {
@@ -1625,14 +1662,20 @@ impl ChatLog {
             r.h - (INPUT_H + 14.0 + GRIP) * k + 4.0 * k,
         );
         let tab = self.shown_in(0);
-        if let Some(view) = self.view(state, tab) {
+        if self.is_automation(tab) {
+            self.automation_lines(p, ctx, tab, text_area);
+        } else if let Some(view) = self.view(state, tab) {
             self.draw_lines(p, ctx, view, tab, text_area, &body, out);
         }
         // What each window shows now is seen.
         let end = self.dropped + self.lines.len();
         for w in self.windows() {
             let tab = self.shown_in(w);
-            self.seen.insert(tab, end);
+            if self.is_automation(tab) {
+                self.automation_seen();
+            } else {
+                self.seen.insert(tab, end);
+            }
         }
         self.input_line(p, ctx, state, r, &line_style, out);
         // The pad's focus rests on the input line, where CONFIRM opens it.
@@ -1706,6 +1749,12 @@ impl ChatLog {
                 if *id == shown_id || !self.tabs.tab(*id).is_some_and(|t| t.unread) {
                     return Unread::default();
                 }
+                if self.is_automation(*id) {
+                    return Unread {
+                        count: self.automation_unread(),
+                        ..Unread::default()
+                    };
+                }
                 self.view(state, *id)
                     .map(|v| self.unread(v, *id))
                     .unwrap_or_default()
@@ -1715,15 +1764,22 @@ impl ChatLog {
             .iter()
             .map(|id| self.tabs.tab(*id).map(Tab::title).unwrap_or_default())
             .collect();
-        // A tab with lines it has not shown carries their count after its name.
+        // A tab with lines it has not shown carries their count after its name, and the
+        // Automation tab room for its dot before it.
         let counted: Vec<String> = titles
             .iter()
             .zip(&marks)
-            .map(|(t, m)| {
+            .zip(&ids)
+            .map(|((t, m), id)| {
+                let t = if self.is_automation(*id) {
+                    format!("{DOT_ROOM}{t}")
+                } else {
+                    t.clone()
+                };
                 if m.count > 0 {
                     format!("{t}  {}", count_word(m.count))
                 } else {
-                    t.clone()
+                    t
                 }
             })
             .collect();
@@ -1740,7 +1796,17 @@ impl ChatLog {
         let mut fit: Vec<usize> = Vec::new();
         let mut used = natural(&counted[at]);
         fit.push(at);
-        for i in (0..ids.len()).filter(|i| *i != at) {
+        // The Automation tab always has its place, as the tab shown does.
+        if let Some(a) = ids
+            .iter()
+            .position(|i| self.is_automation(*i))
+            .filter(|a| *a != at)
+        {
+            used += natural(&counted[a]);
+            fit.push(a);
+        }
+        let first = fit.clone();
+        for i in (0..ids.len()).filter(|i| !first.contains(i)) {
             let w = natural(&counted[i]);
             if used + w > room {
                 break;
@@ -1763,8 +1829,9 @@ impl ChatLog {
                 *tr
             };
             on_screen.push((id, screen_tr));
-            // A right click shows the tab as well as opening its menu.
-            if ctx.input.right_clicked(tr) {
+            // A right click shows the tab as well as opening its menu; the Automation tab has
+            // none.
+            if ctx.input.right_clicked(tr) && !self.is_automation(id) {
                 self.open_menu(Menu::Tab {
                     tab: id,
                     at: bar,
@@ -1794,11 +1861,16 @@ impl ChatLog {
                 });
             }
         }
-        if kit::tabs(p, ctx, row, &labels, &mut shown) {
+        if kit::tabs_on(p, ctx, row, bar, &labels, &mut shown) {
             self.scroll.insert(ids[fit[shown]], 0);
         }
         let shown_id = ids[fit[shown]];
         self.shown.insert(window, shown_id);
+        for (n, tr) in rects.iter().enumerate() {
+            if self.is_automation(ids[fit[n]]) {
+                self.automation_dot(p, *tr, labels[n]);
+            }
+        }
         let fit_marks: Vec<Unread> = fit.iter().map(|i| marks[*i]).collect();
         self.tab_marks(
             p,
@@ -1850,7 +1922,7 @@ impl ChatLog {
     /// What tab `id` shows: its channels, or while it has none the character's kept filter;
     /// the docked window's first tab also takes the lines the game addressed to a window.
     fn view(&self, state: &GameState, id: u32) -> Option<View> {
-        let t = self.tabs.tab(id)?;
+        let t = self.tabs.tab(id).filter(|t| !t.automation)?;
         Some(View {
             tab: id,
             channels: t.channels.unwrap_or_else(|| kept_channels(state, id)),
@@ -2067,6 +2139,9 @@ impl ChatLog {
         ctx.input.occluders.truncate(occluders);
         self.drag_tab(p, ctx, out);
         self.menus(p, ctx, state, r, out);
+        if let Some(tip) = self.glyph_tip.filter(|_| self.menu.is_none()) {
+            kit::tooltip(p, ctx, tip, &[]);
+        }
         // Control-C (or Control-Insert) copies what is selected in the lines, when no text being
         // edited took the key for its own selection.
         if let Some(sel) = self.selection.filter(|s| s.anchor != s.end) {
@@ -2295,7 +2370,18 @@ impl ChatLog {
             h - (8.0 + GRIP) * k,
         );
         let tab = self.shown_in(window);
-        if let Some(view) = self.view(state, tab) {
+        if self.is_automation(tab) {
+            // The Automation tab keeps its bar, where the docked window's input line stands.
+            let area = Rect::new(
+                area.x,
+                area.y,
+                area.w,
+                h - (INPUT_H + 14.0 + GRIP) * k + 4.0 * k,
+            );
+            self.automation_lines(p, ctx, tab, area);
+            let (input, row) = Self::popped_bar(lines, k);
+            self.automation_bar(p, ctx, input, row);
+        } else if let Some(view) = self.view(state, tab) {
             self.draw_lines(p, ctx, view, tab, area, body, out);
         }
         if editing {
@@ -2722,6 +2808,12 @@ impl ChatLog {
             inner.w,
             inner.h - 2.0 * CHIP_PAD * k,
         );
+        if self.is_automation(self.shown_in(0)) {
+            // The game keeps the draft; Enter goes back to the tab last talked from.
+            self.typing = None;
+            self.automation_bar(p, ctx, input, chip_box);
+            return;
+        }
         let modern = self.style == ChatStyle::Modern;
         let Some(mut text) = self.typing.take() else {
             self.closed_line(p, ctx, state, input, chip_box, body);
@@ -2914,6 +3006,7 @@ impl ChatLog {
             }
             self.told.clear();
             let shown = self.shown_in(0);
+            self.talked_from = Some(shown);
             self.scroll.insert(shown, 0);
             return;
         }
@@ -3058,7 +3151,13 @@ impl ChatLog {
         items.push(LineItem::Gap);
         items.push(LineItem::Caption("Lines like this:".to_owned()));
         items.push(LineItem::Pattern(like.text));
-        let tabs: Vec<(u32, String)> = self.tabs.tabs.iter().map(|t| (t.id, t.title())).collect();
+        let tabs: Vec<(u32, String)> = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| !t.automation)
+            .map(|t| (t.id, t.title()))
+            .collect();
         let list = |items: &mut Vec<LineItem>, to: fn(Option<u32>) -> LineAct| {
             for (id, title) in &tabs {
                 items.push(LineItem::Act(
@@ -3215,7 +3314,7 @@ impl ChatLog {
         let Some(tab) = self.tabs.tab(id).cloned() else {
             return (Rect::default(), true);
         };
-        // Every tab offers the thirteen groups a floating game window had.
+        // Every tab offers the groups a floating game window had, Spell Words split off Magic.
         let groups = filter_groups(window::FLOATY_1, era.as_ref());
         let channels = tab.channels.unwrap_or(0);
         let (left, top, right, bottom) = kit::panel_inset(p);
@@ -3905,8 +4004,16 @@ pub const FOCUS_WORDS: [&str; 14] = [
     "Olthoi",
 ];
 
+/// The channel group of the words casters speak, which this interface splits off the game's Magic.
+pub const SPELL_WORDS: (&str, u64) = ("Spell Words", 1 << 17);
+/// The rest of the game's Magic group: what spells do.
+pub const MAGIC_EFFECTS: (&str, u64) = ("Magic Effects", 1 << 7);
+/// The game's Magic group, both of those, which rules saved before the split still name.
+pub const MAGIC: (&str, u64) = ("Magic", 1 << 7 | 1 << 17);
+
 /// The filter groups the options offer for window `id`, as the shared options sheet lists them
-/// for this interface: caption and mask.
+/// for this interface, with Magic split into [`MAGIC_EFFECTS`] and [`SPELL_WORDS`]: caption and
+/// mask.
 #[must_use]
 pub fn filter_groups(
     id: u32,
@@ -3918,6 +4025,13 @@ pub fn filter_groups(
         .filter_map(|r| match r.value {
             Value::Filter { window, mask } if window == id => Some((r.caption, mask)),
             _ => None,
+        })
+        .flat_map(|(caption, mask)| {
+            if caption == MAGIC.0 {
+                vec![MAGIC_EFFECTS, SPELL_WORDS]
+            } else {
+                vec![(caption, mask)]
+            }
         })
         .collect()
 }
@@ -4097,10 +4211,69 @@ mod tests {
     }
 
     #[test]
-    fn the_main_window_offers_twelve_filter_groups_and_a_floating_one_thirteen() {
-        assert_eq!(filter_groups(window::MAIN, None).len(), 12);
-        assert_eq!(filter_groups(window::FLOATY_2, None).len(), 13);
+    fn the_main_window_offers_thirteen_filter_groups_and_a_floating_one_fourteen() {
+        assert_eq!(filter_groups(window::MAIN, None).len(), 13);
+        assert_eq!(filter_groups(window::FLOATY_2, None).len(), 14);
         assert_eq!(filter_groups(window::FLOATY_2, None)[0].0, "Gameplay");
+    }
+
+    #[test]
+    fn spell_words_are_a_group_of_their_own_beside_magic() {
+        let groups = filter_groups(window::FLOATY_1, None);
+        let at = groups
+            .iter()
+            .position(|(c, _)| *c == "Magic Effects")
+            .expect("Magic Effects");
+        assert_eq!(groups[at], ("Magic Effects", 1 << 7));
+        assert_eq!(groups[at + 1], ("Spell Words", 1 << 17));
+        // A tab that showed Magic before the split shows both.
+        let before = group("Magic");
+        assert!(groups[at..=at + 1].iter().all(|(_, m)| before & m == *m));
+    }
+
+    #[test]
+    fn a_tab_with_magic_and_not_spell_words_hides_spoken_words_and_keeps_magic_lines() {
+        use pyreal_client_contract::chat::interface::ChatMessage;
+        let line = |ty: u8, spell_words: bool, body: &str| {
+            ChatLine::from_message(ChatMessage {
+                ty,
+                body: body.to_owned(),
+                spell_words,
+                ..ChatMessage::default()
+            })
+        };
+        let magic = View {
+            tab: 2,
+            channels: 1 << 7,
+            addressed: false,
+        };
+        let words = View {
+            channels: 1 << 17,
+            ..magic
+        };
+        let speech = View {
+            channels: 1 << 2,
+            ..magic
+        };
+        let spoken = line(17, true, "Alba says, \"Zojak Quazel\"");
+        let spoken_1999 = line(2, true, "Alba says, \"Zojak Quazel\"");
+        let cloak = line(
+            17,
+            false,
+            "The cloak of Alba weaves the magic of Flame Bolt I!",
+        );
+        let cast = line(7, false, "You cast Flame Bolt I on the drudge.");
+        let said = line(2, false, "Alba says, \"Zojak Quazel\"");
+        for l in [&spoken, &spoken_1999] {
+            assert!(
+                !magic.shows(l) && words.shows(l) && !speech.shows(l),
+                "{l:?}"
+            );
+        }
+        for l in [&cloak, &cast] {
+            assert!(magic.shows(l) && !words.shows(l), "{l:?}");
+        }
+        assert!(speech.shows(&said) && !words.shows(&said) && !magic.shows(&said));
     }
 
     #[test]

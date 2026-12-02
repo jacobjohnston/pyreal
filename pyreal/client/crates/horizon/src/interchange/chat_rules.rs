@@ -209,7 +209,7 @@ fn when_of(raw: &str) -> When {
 
 /// The caption of the channel group that is exactly `types`.
 fn caption_of(types: u64) -> Option<&'static str> {
-    crate::chat_rules::group_captions()
+    crate::chat_rules::every_group()
         .into_iter()
         .find(|(_, m)| *m == types)
         .map(|(c, _)| c)
@@ -713,8 +713,8 @@ mod tests {
                 Swatch::Red
             )
         );
-        assert_eq!(r[2].types, 1 << 17);
-        assert_eq!(r[2].within.as_deref(), Some("Magic"));
+        assert_eq!(r[2].types, 0);
+        assert_eq!(r[2].within.as_deref(), Some("Spell Words"));
         assert_eq!(
             (r[3].then, r[3].tab, r[3].colouring, r[3].on),
             (Then::AlsoShowIn, Some(2), Colouring::Band, false)

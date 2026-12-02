@@ -36,6 +36,9 @@ pub struct ChatMessage {
     pub prefix: Option<String>,
     /// 0 = broadcast, subject to the per-window filter.
     pub window: u32,
+    /// Words a caster speaks aloud: speech the game marks `Spellcasting`, or on the 1999 wire a
+    /// spoken line that is a spell's words exactly.
+    pub spell_words: bool,
 }
 
 /// The chat interface's two opacity attributes, and the value it substitutes when the layout does

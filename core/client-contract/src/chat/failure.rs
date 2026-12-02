@@ -1008,6 +1008,7 @@ pub fn handle_failure_event_in(
             body: worded.to_owned(),
             prefix: None,
             window: 0,
+            spell_words: false,
         });
     }
     // The scroll gets `(text, <type>, true, 0)` -- the type is the arm's, not the function's.
@@ -1018,6 +1019,7 @@ pub fn handle_failure_event_in(
         body: arm.render(text)?,
         prefix: None,
         window: 0,
+        spell_words: false,
     })
 }
 
