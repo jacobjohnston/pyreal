@@ -11,11 +11,13 @@ pub mod auto_assess;
 pub mod awareness;
 pub mod channels;
 pub mod chat;
+pub mod clients;
 pub mod colours;
 pub mod combat_numbers;
 pub mod corpse;
 pub mod creation;
 pub mod death_recap;
+pub mod discovery;
 pub mod dungeon;
 pub mod edit;
 pub mod explore;
@@ -26,6 +28,7 @@ pub mod input;
 pub mod kit;
 pub mod layout;
 pub mod low_health;
+pub mod low_power;
 pub mod monsters;
 pub mod nav;
 pub mod paint;
@@ -39,6 +42,7 @@ pub mod scheme;
 pub mod sense;
 pub mod session_rates;
 pub mod spawns;
+pub mod surface;
 pub mod travel;
 pub mod waypoint;
 pub mod worlds;
@@ -87,6 +91,8 @@ pub struct Drag {
     /// A plugin's command, picked up from the spellbook's Plugins page: only a cross hotbar slot
     /// takes it.
     pub command: Option<hud::cross::PluginCommand>,
+    /// A command button, picked up from its window or a shortcut bar slot.
+    pub button: Option<panels::command_buttons::ButtonDrag>,
 }
 
 /// A spell bar slot: its tab and its slot.
@@ -161,6 +167,11 @@ pub struct Outcome {
     /// A spell dropped by a drag: the spell, the spell bar slot it was picked up from, and the
     /// one it was dropped on.
     pub spell_place: Option<(u32, Option<SpellSlot>, Option<SpellSlot>)>,
+    /// A command button dropped by a drag: its id, the bar slot it was picked up from, and the
+    /// one it was dropped on.
+    pub button_place: Option<(u32, Option<u32>, Option<u32>)>,
+    /// An item shortcut dropped on a bar slot: the slot, and the one it was picked up from.
+    pub item_on_bar: Option<(u32, Option<u32>)>,
     /// Plugins' commands the player ran from a cross hotbar slot, `(plugin, verb)`.
     pub plugin_commands: Vec<(String, String)>,
     /// The book window was closed.
@@ -196,6 +207,8 @@ pub struct HorizonUi {
     pub pregame: pregame::Pregame,
     pub hud: hud::Hud,
     pub windows: panels::Windows,
+    /// Low-Power Mode's card: the last tells and the rows the running feature adds.
+    pub low_power: low_power::CardMemory,
     /// Seconds since the interface came up.
     pub time: f64,
     /// Whether the interface has something Escape would close.
@@ -234,6 +247,32 @@ pub struct HorizonUi {
 }
 
 impl HorizonUi {
+    /// The places the viewer comes across join their map, the notable ones told in chat; not in a
+    /// dungeon or a portal's swirl, and an administrator, who sees every place, is told nothing.
+    fn follow_discovery(&mut self, state: &game::GameState, who: &str, out: &mut Outcome) {
+        let world = state.explore.is_none().then_some(state.address.as_str());
+        let discovery = &mut self.windows.discovery;
+        discovery.load_for(self.hud.settings_dir.as_deref(), who, world);
+        discovery.tick(self.time);
+        let Some(here) = state
+            .here
+            .filter(|_| !who.is_empty() && !state.teleporting && !state.in_dungeon)
+        else {
+            return;
+        };
+        let places = self.windows.world_places(&self.art, state);
+        for place in self.windows.discovery.follow(&places, here) {
+            if state.is_admin || !discovery::announced(place.kind) {
+                continue;
+            }
+            out.requests.push(UiRequest::DisplayChatText {
+                feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                channel: pyreal_client_model::chat::text_type::DEFAULT,
+                text: discovery::found_text(&place),
+            });
+        }
+    }
+
     /// The waypoint kept for the character in the world, cleared once the player arrives, and the
     /// ring the world is to lay round them for it. Exploration Mode has none.
     fn follow_waypoint(&mut self, state: &game::GameState, out: &mut Outcome) {
@@ -252,6 +291,7 @@ impl HorizonUi {
             &who,
             self.time,
         );
+        self.follow_discovery(state, &who, out);
         self.windows.sense.load(self.hud.settings_dir.as_deref());
         for text in self.windows.sense.follow(state, self.time) {
             out.requests.push(UiRequest::DisplayChatText {
@@ -306,7 +346,14 @@ impl HorizonUi {
                 });
             }
         }
-        let Some(w) = &waypoints.active else {
+        // A trip under way points the ring at where it walks next.
+        let next = state
+            .travel
+            .going
+            .then(|| state.travel.route.first().copied())
+            .flatten()
+            .map(|(ns, ew)| waypoint::Waypoint { ns, ew, name: None });
+        let Some(w) = next.as_ref().or(waypoints.active.as_ref()) else {
             return;
         };
         let (bearing, _) = w.way_from(here);
@@ -340,6 +387,8 @@ impl HorizonUi {
         hud.log.rules.clone_from(&options.chat_rules);
         hud.log.left.clone_from(&options.chat_left);
         hud.combat_ammo = options.combat_ammo;
+        hud.hide_automation_menu = !options.automation_menu;
+        hud.main_hand = options.dual_wield_main_hand;
         Self {
             art,
             left_seen: options.chat_left.clone(),
@@ -351,6 +400,7 @@ impl HorizonUi {
             pregame: pregame::Pregame::default(),
             hud,
             windows,
+            low_power: low_power::CardMemory::default(),
             time: 0.0,
             wants_escape: false,
             drops: Vec::new(),
@@ -433,6 +483,7 @@ impl HorizonUi {
         // The world's own state, never the sample player's, and whether or not the chat is drawn.
         self.hud.log.look.clone_from(&self.options.chat_look);
         self.hud.log.follow_world(world, self.time, &mut out);
+        self.low_power.note_chat(&world.new_chat, world.wall);
         // The death recap keeps the hits taken, and opens the Journal at its Deaths tab on a death
         // unless the setting says not. The corpse marker reads what the death cost from it.
         if self.windows.death_recap.follow(state, self.time) {
@@ -440,6 +491,11 @@ impl HorizonUi {
                 .death_came(self.options.death_recap_opens, self.time);
         }
         self.follow_waypoint(state, &mut out);
+        self.windows.automation.begin_frame();
+        self.windows.travel.controls.clear();
+        self.windows.travel.texts.clear();
+        self.windows
+            .follow_trip(&state.travel, state.in_world, self.time);
         if state.in_world {
             let dir = self.hud.settings_dir.as_deref();
             self.windows
@@ -477,6 +533,17 @@ impl HorizonUi {
             self.windows
                 .sort_rules
                 .load_for(dir, &state.address, &state.name);
+            let down = input.down[0];
+            self.windows
+                .follow_automation(dir, &state.address, &state.name, scale, down);
+            self.windows
+                .follow_command_buttons(dir, &state.address, &state.name);
+            let server: Vec<_> = state
+                .shortcuts
+                .iter()
+                .filter_map(|s| s.object.map(|o| (s.index, o)))
+                .collect();
+            self.windows.command_buttons.follow_shortcuts(&server);
             let dragging = self.drag.is_some();
             self.windows
                 .follow_sort(state, self.time, settled, dragging, &mut out);
@@ -720,16 +787,19 @@ impl HorizonUi {
                     ctx.input.chars.clear();
                 }
                 self.hud.key_layout = self.options.key_layout.unwrap_or_default();
+                // Any modal box still up from last frame, whoever asked it.
                 let modal = self.hud.log_out_open()
                     || (state.in_world && self.options.asks_key_layout())
                     || state.prompts.iter().any(|p| p.modal)
                     || self.windows.options_modal(state)
-                    || self.windows.questions_open();
+                    || self.windows.questions_open()
+                    || ctx.input.popups_last.iter().any(|p| p.modal);
                 let held = modal.then(|| {
                     (
                         std::mem::take(&mut ctx.input.pressed),
                         std::mem::take(&mut ctx.input.keys),
                         std::mem::take(&mut ctx.input.chars),
+                        std::mem::take(&mut ctx.input.wheel),
                     )
                 });
                 // The game's boxes are drawn last, over everything: a press on one is the box's,
@@ -769,6 +839,7 @@ impl HorizonUi {
                     self.chat_seen.clone_from(&self.options.chat);
                 }
                 // The HUD is under every window: the pointer over a window is not over it.
+                ctx.input.surface = surface::hud("hud");
                 ctx.input.occluders = self
                     .windows
                     .rects(scale)
@@ -852,6 +923,7 @@ impl HorizonUi {
                 self.hud.keep_spells_lit = !self.options.spell_dimming;
                 self.windows.options_page.spell_dimming = self.options.spell_dimming;
                 self.hud.combat_ammo = self.options.combat_ammo;
+                self.hud.main_hand = self.options.dual_wield_main_hand;
                 self.windows.options_page.combat_ammo = self.options.combat_ammo;
                 self.windows.options_page.compare_worn = self.options.compare_worn;
                 self.windows.show_item_counts = self.options.item_counts;
@@ -862,6 +934,8 @@ impl HorizonUi {
                 self.hud.ending.threshold = self.options.effects_ending;
                 self.windows.options_page.low_health = self.options.low_health;
                 self.windows.options_page.death_recap_opens = self.options.death_recap_opens;
+                self.hud.hide_automation_menu = !self.options.automation_menu;
+                self.windows.options_page.automation_menu = self.options.automation_menu;
                 self.hud.spell_rows = self.options.spell_rows;
                 self.hud.status_style = self.options.status_style;
                 self.hud.combat_numbers.switches = self.options.combat_numbers;
@@ -872,10 +946,7 @@ impl HorizonUi {
                 self.hud.waypoint_style = self.options.waypoint_style;
                 self.hud.awareness = self.options.awareness;
                 self.windows.options_page.awareness = self.options.awareness;
-                self.windows
-                    .options_page
-                    .chat
-                    .clone_from(&self.hud.log.tabs);
+                self.windows.options_page.chat = self.hud.log.tabs.without_automation();
                 self.windows
                     .options_page
                     .chat_rules
@@ -894,6 +965,7 @@ impl HorizonUi {
                 self.hud.log.editing = self.windows.is_open(panels::WindowId::Layout);
                 // The log window's popped-out tabs and its menus are over the HUD and under every
                 // window: the pointer over a window is not over them.
+                ctx.input.surface = surface::OVERLAYS;
                 ctx.input.occluders = self
                     .windows
                     .rects(scale)
@@ -907,6 +979,9 @@ impl HorizonUi {
                 let windows_only = ctx.input.occluders.len();
                 ctx.input.occluders.extend(layout);
                 self.hud.log.overlays(&mut p, &mut ctx, state, &mut out);
+                for ask in self.hud.log.take_automation_asks() {
+                    self.windows.automation_glyph(ask, self.time);
+                }
                 // A tab menu's Rules opens Settings on the Chat page's rules.
                 if std::mem::take(&mut out.open_chat_rules) {
                     self.windows.open(panels::WindowId::Options, self.time);
@@ -924,6 +999,7 @@ impl HorizonUi {
                 self.windows
                     .frame_windows(&mut p, &mut ctx, state, &mut out);
                 // The warnings over every window, under the menus and tooltips over them.
+                ctx.input.surface = surface::OVER_WINDOWS;
                 self.hud.warnings(&mut p, &ctx, &self.windows);
                 self.windows.frame_over(&mut p, &mut ctx, state, &mut out);
                 // An open plugin choice's list and a plugin control's tooltip, over every window.
@@ -958,10 +1034,11 @@ impl HorizonUi {
                     b.end(&mut p, &mut ctx);
                     self.windows.doll = None;
                 }
-                if let Some((pressed, keys, chars)) = held {
+                if let Some((pressed, keys, chars, wheel)) = held {
                     ctx.input.pressed = pressed;
                     ctx.input.keys = keys;
                     ctx.input.chars = chars;
+                    ctx.input.wheel = wheel;
                 }
                 if let Some(pressed) = held_press {
                     ctx.input.pressed = pressed;
@@ -998,6 +1075,13 @@ impl HorizonUi {
                 self.windows.hold_keep(state, &mut out.requests);
                 if let Some((slot, bind)) = out.cross_bind.take() {
                     self.hud.cross.assign(slot, Some(bind));
+                }
+                if let Some((id, from, to)) = out.button_place.take() {
+                    self.windows
+                        .place_command_button(state, id, from, to, &mut out.requests);
+                }
+                if let Some((to, from)) = out.item_on_bar.take() {
+                    self.windows.command_buttons.item_dropped_on_bar(to, from);
                 }
                 if let Some((spell, from, to)) = out.spell_place.take() {
                     let placed = self.hud.place_spell(state, spell, from, to);
@@ -1040,6 +1124,7 @@ impl HorizonUi {
         }
         // The plugin host's own tier over everything: its windows, then its question.
         ctx.input.occluders.clear();
+        ctx.input.surface = surface::HOST;
         if let Some(pressed) = held_for_host_window {
             ctx.input.pressed = pressed;
         }
@@ -1082,6 +1167,19 @@ impl HorizonUi {
             || self.windows.admin.map_armed
             || (self.screen == Screen::Game
                 && (hud::escape_deselects(state, false) || hud::escape_logs_out(state, false)));
+        // Low-Power Mode draws its card alone, in place of the world and the interface.
+        if world.low_power_for.is_some() {
+            low_power::draw_card(
+                p.list,
+                &art,
+                &self.colours,
+                scale,
+                screen,
+                world,
+                &self.windows.automation.view,
+                &mut self.low_power,
+            );
+        }
         out
     }
 }
@@ -1138,6 +1236,8 @@ pub fn takes_action(action: u32) -> bool {
         || action == pyreal_client_contract::actions::pyreal::MARK_KEEP.0
         || action == pyreal_client_contract::actions::pyreal::MARK_JUNK.0
         || action == pyreal_client_contract::actions::pyreal::TIDY_PACK.0
+        || action == pyreal_client_contract::actions::pyreal::STOP_ALL_AUTOMATION.0
+        || action == pyreal_client_contract::actions::pyreal::AUTOMATION_PANIC.0
 }
 
 /// The requests that put `spell_id` at `index` on a tab holding `rows`. A spell the tab already
@@ -1241,6 +1341,9 @@ fn drag_step(
         if group.is_empty() {
             if let Some(icon) = icon {
                 draw_lifted(p, &icon, (mx, my));
+            } else if let Some(b) = &drag.button {
+                let r = lifted_rect(p.scale, (mx, my));
+                panels::command_buttons::draw_tile(p, r, b.colour, b.letter);
             }
         } else {
             let behind: Vec<_> = group
@@ -1260,10 +1363,25 @@ fn drag_step(
     };
     if !drag.active {
         out.requests.extend(drag.on_click);
+        // A command button clicked sends its one line.
+        if let Some(b) = drag.button.filter(|b| b.send) {
+            out.chat.push(b.line);
+        }
         return;
     }
+    // A shortcut slot under a window, a box or a menu is not where the drop lands.
+    let covered = ctx
+        .drops
+        .iter()
+        .any(|(r, t)| t.is_none() && r.contains(mx, my))
+        || ctx
+            .input
+            .popups_last
+            .iter()
+            .any(|p| p.rect.contains(mx, my));
     let slot = drop_slots
         .iter()
+        .filter(|_| !covered)
         .find(|(r, _)| r.contains(mx, my))
         .map(|(_, s)| *s);
     // A drop on a cross hotbar slot binds what was dropped there.
@@ -1277,6 +1395,14 @@ fn drag_step(
             (None, None, None) => hud::cross::CrossBind::Item(drag.item),
         };
         out.cross_bind = Some((*index, bind));
+        return;
+    }
+    // A command button lands on a shortcut bar slot; one picked up from the bar and dropped
+    // anywhere else leaves it.
+    if let Some(b) = &drag.button {
+        if slot.is_some() || b.from_slot.is_some() {
+            out.button_place = Some((b.id, b.from_slot, slot));
+        }
         return;
     }
     // A stance control or a plugin's command lands nowhere but on a cross hotbar slot.
@@ -1314,6 +1440,9 @@ fn drag_step(
             }
             return;
         }
+    }
+    if let Some(slot) = slot {
+        out.item_on_bar = Some((slot, drag.from_shortcut));
     }
     match (slot, drag.from_shortcut) {
         (Some(slot), Some(from)) => out.requests.push(UiRequest::DragDrop {

@@ -1,6 +1,6 @@
 //! Small one-colour glyphs the HUD draws itself, as polygons in a unit box filled a pixel row at a
 //! time: the stance button's dove for peace, axe across a shield for melee, bow and arrow for
-//! missile, and wand and star for magic; the AI fellow modes' sword, shield, target and cross
+//! missile, and wand and star for magic; one sword and two crossed for the dual wield hands; the AI fellow modes' sword, shield, target and cross
 //! (and the dove for passive); the Keep mark's check and the Junk mark's trash can; loot
 //! sorting's arrow into a tray and an up arrow; Tidy Pack's broom and stop square and the
 //! filter's funnel; the Journal's information ring and treasure chest; and a Mac's modifier
@@ -298,6 +298,54 @@ pub const SWORD: Glyph = &[
     ),
     (
         &[(0.38, 0.88), (0.62, 0.88), (0.62, 0.99), (0.38, 0.99)],
+        Tone::Light,
+    ),
+];
+
+/// Both hands: two swords crossed, points up.
+pub const CROSSED_SWORDS: Glyph = &[
+    (
+        &[
+            (0.21, 0.25),
+            (0.21, 0.13),
+            (0.33, 0.15),
+            (0.63, 0.54),
+            (0.51, 0.64),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[(0.35, 0.77), (0.79, 0.41), (0.86, 0.50), (0.41, 0.85)],
+        Tone::Light,
+    ),
+    (
+        &[(0.59, 0.71), (0.68, 0.64), (0.77, 0.75), (0.68, 0.82)],
+        Tone::Light,
+    ),
+    (
+        &[(0.63, 0.85), (0.81, 0.71), (0.88, 0.80), (0.70, 0.94)],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.67, 0.15),
+            (0.79, 0.13),
+            (0.79, 0.25),
+            (0.49, 0.64),
+            (0.37, 0.54),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[(0.21, 0.41), (0.65, 0.77), (0.59, 0.85), (0.14, 0.50)],
+        Tone::Light,
+    ),
+    (
+        &[(0.32, 0.64), (0.41, 0.71), (0.32, 0.82), (0.23, 0.75)],
+        Tone::Light,
+    ),
+    (
+        &[(0.19, 0.71), (0.37, 0.85), (0.30, 0.94), (0.12, 0.80)],
         Tone::Light,
     ),
 ];

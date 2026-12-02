@@ -150,6 +150,28 @@ impl Interaction {
     /// The search runs to the last of all eighteen slots before it wraps, so when the visible row
     /// is full to the right of `n` the occupant lands in the hidden second row: it stays a
     /// shortcut, and its picture keeps the second row's plate, which has no figure on it.
+    /// The player module's first empty shortcut slot, passing over the slots the interface
+    /// holds.
+    fn first_free_shortcut(&self, game: &pyreal_client_model::World) -> Option<usize> {
+        let held = self.held_shortcut_slots;
+        (0..pyreal_client_model::player::SHORTCUT_SLOTS)
+            .find(|i| game.player_system.shortcut_empty(*i) && held & (1 << i) == 0)
+    }
+
+    /// The player module's first empty shortcut slot to the right of `index`, wrapping round,
+    /// passing over the slots the interface holds.
+    fn first_free_shortcut_right_of(
+        &self,
+        index: usize,
+        game: &pyreal_client_model::World,
+    ) -> Option<usize> {
+        let held = self.held_shortcut_slots;
+        let last = pyreal_client_model::player::SHORTCUT_SLOTS;
+        (index + 1..last)
+            .chain(0..=index.min(last - 1))
+            .find(|i| game.player_system.shortcut_empty(*i) && held & (1 << i) == 0)
+    }
+
     pub(super) fn shortcut_drop(
         &mut self,
         item: ObjectId,
@@ -168,10 +190,7 @@ impl Interaction {
             return false;
         }
         if let Some(old) = displaced.filter(|old| *old != item) {
-            if let Some(k) = game
-                .player_system
-                .first_empty_shortcut_to_the_right_of(slot)
-            {
+            if let Some(k) = self.first_free_shortcut_right_of(slot, game) {
                 self.add_shortcut(old, k, game, req, now);
             }
         }
@@ -241,7 +260,7 @@ impl Interaction {
                         format!("There is already a shortcut to the {}", name(game)),
                     );
                 }
-                if game.player_system.first_empty_shortcut().is_none() {
+                if self.first_free_shortcut(game).is_none() {
                     return refuse(out, "There are no free shortcut slots".to_owned());
                 }
                 // Past the last slot, which `add_shortcut` reads as "the first empty one".
@@ -273,7 +292,7 @@ impl Interaction {
         let slot = if slot < pyreal_client_model::player::SHORTCUT_SLOTS {
             slot
         } else {
-            match game.player_system.first_empty_shortcut() {
+            match self.first_free_shortcut(game) {
                 Some(k) => k,
                 None => return false,
             }

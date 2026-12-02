@@ -274,13 +274,24 @@ pub mod pyreal {
     pub const MARK_JUNK: super::ActionId = super::ActionId(0x2000_0039);
     /// Join the open pack's part stacks and put it in order, or stop doing so.
     pub const TIDY_PACK: super::ActionId = super::ActionId(0x2000_003A);
+    /// Stop everything automated and put the character at peace.
+    pub const AUTOMATION_PANIC: super::ActionId = super::ActionId(0x2000_003B);
     /// Open the Journal at its Sense tab, or shut it: names to look for within 250 metres.
     pub const TOGGLE_SENSE: super::ActionId = super::ActionId(0x2000_003C);
+    /// Open the Automation window at its Command Buttons tab, or shut it: the player's buttons
+    /// that each send a chat line.
+    pub const TOGGLE_COMMAND_BUTTONS: super::ActionId = super::ActionId(0x2000_003D);
+    /// Open the Automation window, or shut it.
+    pub const TOGGLE_AUTOMATION: super::ActionId = super::ActionId(0x2000_003E);
+    /// Stop everything automated.
+    pub const STOP_ALL_AUTOMATION: super::ActionId = super::ActionId(0x2000_003F);
     /// Cast spell slot 13, the first of the Horizon spell bar's rows past the first; slots 14 to
     /// 60 follow it in order, twelve to a row.
     pub const USE_SPELL_SLOT_13: super::ActionId = super::ActionId(0x2000_0040);
     /// How many spell slot actions follow from [`USE_SPELL_SLOT_13`].
     pub const SPELL_SLOT_ACTIONS: u32 = 48;
+    /// Open the Travel window, or shut it. The first id past the spell slots.
+    pub const TOGGLE_TRAVEL: super::ActionId = super::ActionId(0x2000_0070);
 }
 
 /// The action names: the enum table the client writes an action out with (field `0x19` of a
@@ -907,7 +918,14 @@ pub mod names {
         (super::pyreal::MARK_KEEP.0, "MarkKeep"),
         (super::pyreal::MARK_JUNK.0, "MarkJunk"),
         (super::pyreal::TIDY_PACK.0, "TidyPack"),
+        (super::pyreal::AUTOMATION_PANIC.0, "AutomationPanic"),
         (super::pyreal::TOGGLE_SENSE.0, "ToggleSense"),
+        (
+            super::pyreal::TOGGLE_COMMAND_BUTTONS.0,
+            "ToggleCommandButtons",
+        ),
+        (super::pyreal::TOGGLE_AUTOMATION.0, "ToggleAutomation"),
+        (super::pyreal::STOP_ALL_AUTOMATION.0, "StopAllAutomation"),
         (super::pyreal::USE_SPELL_SLOT_13.0, "UseSpellSlot_13"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 1, "UseSpellSlot_14"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 2, "UseSpellSlot_15"),
@@ -956,6 +974,7 @@ pub mod names {
         (super::pyreal::USE_SPELL_SLOT_13.0 + 45, "UseSpellSlot_58"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 46, "UseSpellSlot_59"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 47, "UseSpellSlot_60"),
+        (super::pyreal::TOGGLE_TRAVEL.0, "ToggleTravel"),
     ];
 
     /// Every named action: the retail table, then this client's own.
