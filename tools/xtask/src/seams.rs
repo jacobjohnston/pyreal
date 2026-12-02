@@ -50,7 +50,8 @@
 //!     [`PLUGIN_WASM_DIRECT`] only; `pyreal-plugin-lua` (the engine)
 //!     on [`PLUGIN_LUA_DIRECT`] only, with no other `pyreal-*` crate in its tree; and
 //!     `pyreal-plugin-host` reaches the game with no crate under `pyreal/client/` anywhere in its
-//!     tree and none of their names in its code.
+//!     tree and none of their names in its code. `pyreal-automation` (the bot engine) depends
+//!     directly on [`AUTOMATION_DIRECT`] only, so it runs against a world it is given.
 //! 8. **One place finds the retail dats.** No workspace file outside `core/dat/` joins a retail dat
 //!    file name onto a path ([`dat_path_violations`]): the client and every test find the
 //!    directory with `pyreal_dat::locate_modern_dats` (the tests through `pyreal_dat::testing`)
@@ -259,6 +260,10 @@ pub const PLUGIN_WASM_DIRECT: &[&str] = &[
     "scoped-tls-hkt",
     "wasmi",
 ];
+
+/// `pyreal-automation`'s allowed direct production dependencies: the policy gate and pace limits,
+/// and the JSON of the Claude API's requests and responses.
+pub const AUTOMATION_DIRECT: &[&str] = &["pyreal-plugin-api", "serde_json"];
 
 /// `pyreal-plugin-lua`'s allowed direct production dependencies: the interface and the Luau VM.
 pub const PLUGIN_LUA_DIRECT: &[&str] = &["pyreal-plugin-api", "mlua"];
@@ -842,6 +847,8 @@ pub fn reports() -> Vec<Report> {
         .map(|t| plugin_layer_violations("pyreal-plugin-wasm", &t, PLUGIN_WASM_DIRECT));
     let plugin_lua = cargo_tree(&ws, "pyreal-plugin-lua", "normal")
         .map(|t| plugin_layer_violations("pyreal-plugin-lua", &t, PLUGIN_LUA_DIRECT));
+    let automation = cargo_tree(&ws, "pyreal-automation", "normal")
+        .map(|t| plugin_layer_violations("pyreal-automation", &t, AUTOMATION_DIRECT));
     let plugin_host = cargo_tree(&ws, "pyreal-plugin-host", "normal").map(|t| {
         let mut v = plugin_host_violations(&t, &crates);
         v.extend(code_violations(
@@ -1016,6 +1023,14 @@ pub fn reports() -> Vec<Report> {
             format!(
                 "direct deps within {}; no other pyreal-* or platform crate",
                 PLUGIN_LUA_DIRECT.join(", ")
+            ),
+        ),
+        row(
+            "seam: automation deps",
+            automation,
+            format!(
+                "direct deps within {}; no other pyreal-* or platform crate",
+                AUTOMATION_DIRECT.join(", ")
             ),
         ),
         row(
@@ -1285,6 +1300,25 @@ mod tests {
         assert_eq!(
             plugin_layer_violations("pyreal-plugin-lua", &reaching, PLUGIN_LUA_DIRECT).len(),
             1
+        );
+        let automation = tree(&[
+            (0, "pyreal-automation"),
+            (1, "pyreal-plugin-api"),
+            (2, "pyreal-primitives"),
+        ]);
+        assert!(
+            plugin_layer_violations("pyreal-automation", &automation, AUTOMATION_DIRECT).is_empty()
+        );
+        let reaching = tree(&[
+            (0, "pyreal-automation"),
+            (1, "pyreal-plugin-api"),
+            (1, "pyreal-plugin-host"),
+            (2, "pyreal-client-runtime"),
+        ]);
+        assert_eq!(
+            plugin_layer_violations("pyreal-automation", &reaching, AUTOMATION_DIRECT).len(),
+            3,
+            "a direct plugin-host, and the host and the runtime in its tree"
         );
         let host = tree(&[
             (0, "pyreal-plugin-host"),

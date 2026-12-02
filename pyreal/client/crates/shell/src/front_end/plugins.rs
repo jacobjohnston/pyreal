@@ -285,6 +285,7 @@ impl<H: Host> ClientShell<H> {
     /// dialog to show now, in the interface's own top tier.
     pub(super) fn follow_plugins(&mut self, cx: &mut Cx<'_, H>) {
         self.seat_plugins_in_horizon(cx);
+        self.follow_low_power(cx);
         let Some(host) = host_mut(cx) else {
             if let Some(ui) = self.horizon.ui.as_mut() {
                 ui.set_host_question(None);
@@ -318,10 +319,115 @@ impl<H: Host> ClientShell<H> {
             ui.set_plugins(pyreal_horizon::ui::plugins::PluginFrame::default());
             ui.set_retail_ui(&[]);
             ui.set_world_policy(&pyreal_plugin_api::WorldPolicy::unpublished());
+            ui.set_policy_origin(&pyreal_plugin_api::PolicyOrigin::unpublished());
+            ui.set_target_weakness(None);
+            // No engine to run them: the switches go back off.
+            let _ = ui.take_player_input();
+            let _ = ui.take_combat_requests();
+            let _ = ui.take_automation_files_requests();
+            let _ = ui.take_player_shop_requests();
+            ui.set_player_shop(None, now);
+            if !ui.take_automation_requests().is_empty() || self.automation.has_shown() {
+                self.automation = super::automation::AutomationSurface::default();
+                ui.set_automation(
+                    pyreal_horizon::ui::panels::automation::AutomationView::default(),
+                );
+            }
             return;
         };
         // The world's policy also says which of the client's own features it turns off.
         ui.set_world_policy(host.policy());
+        ui.set_policy_origin(host.policy_origin());
+        // The automation engine: the player's presses and the window's requests go to it, and
+        // its status comes back to the window and the Automation tab.
+        match ui.take_player_input() {
+            (_, true) => host.note_automation_input(pyreal_automation::InputKind::WorldClick),
+            (true, false) => host.note_automation_input(pyreal_automation::InputKind::Other),
+            (false, false) => {}
+        }
+        for r in ui.take_automation_requests() {
+            match super::automation::ask_of(r) {
+                super::automation::ToEngine::Ask(a) => host.ask_automation(a),
+                super::automation::ToEngine::Setting(f, key, value) => {
+                    host.set_automation_option(f, key, &value);
+                }
+            }
+        }
+        for r in ui.take_combat_requests() {
+            if let Some(report) = super::automation::combat_request(host, r) {
+                ui.show_away_report(report);
+            }
+        }
+        // A run of Keep Hunting While I Am Away that ended without the player shows its report.
+        if let Some(r) = host.take_away_report() {
+            ui.show_away_report(Some(super::automation::report_view(&r)));
+        }
+        for r in ui.take_connect_requests() {
+            super::automation::connect_request(host, r, &mut self.shared.host_clipboard);
+        }
+        ui.set_connect_view(super::automation::connect_view(host));
+        // The Import Settings and Export Settings windows: their requests, and their views while
+        // open.
+        super::automation_files::carry(host, ui.take_automation_files_requests());
+        let (import, export) = ui.automation_files_shown();
+        if import || export {
+            ui.set_automation_files(super::automation_files::view(host, import, export));
+        }
+        host.show_combat_page(ui.automation_combat_shown());
+        // The weakness table's rows: the selected creature's for its tooltip, and the Spawns
+        // tab's chosen creature's.
+        ui.set_target_weakness(host.selected_weakness());
+        if let Some(name) = ui.chosen_monster().map(str::to_owned) {
+            let words = host.weakness_words(&name);
+            ui.set_monster_weakness(&name, words);
+        }
+        // The marks of the items carried go to Auto-Loot and Auto-Sell, and a tidy Auto-Loot
+        // asks for comes back to the inventory's own.
+        let character = host.automation().map(|n| n.character.clone());
+        if let Some(character) = character {
+            let (serial, marks) = ui.automation_marks();
+            if self.automation.marks_due(&character, serial) {
+                let marks = marks
+                    .iter()
+                    .map(|(id, m)| (*id, super::automation::mark_of(*m)))
+                    .collect();
+                host.set_automation_marks(marks);
+            }
+        }
+        if host.take_automation_tidy() {
+            ui.ask_tidy();
+        }
+        match host.automation() {
+            Some(n) => {
+                if let Some(v) = self.automation.view(n) {
+                    ui.set_automation(v);
+                }
+            }
+            None if self.automation.has_shown() => {
+                self.automation = super::automation::AutomationSurface::default();
+                ui.set_automation(
+                    pyreal_horizon::ui::panels::automation::AutomationView::default(),
+                );
+            }
+            None => {}
+        }
+        // The buyer's Player Shop window: Buy sends one tell, closing it forgets the shop.
+        for r in ui.take_player_shop_requests() {
+            use pyreal_horizon::ui::panels::shop::PlayerShopRequest;
+            match r {
+                PlayerShopRequest::Buy { number, count } => {
+                    let _ = host.shop_window_buy(number, count);
+                }
+                PlayerShopRequest::Refresh => host.refresh_shop_window(),
+                PlayerShopRequest::Close => host.close_shop_window(),
+            }
+        }
+        ui.set_player_shop(
+            host.shop_window()
+                .as_ref()
+                .map(super::automation::player_shop_view),
+            now,
+        );
         for input in ui.take_plugin_inputs() {
             deliver(host, input);
         }

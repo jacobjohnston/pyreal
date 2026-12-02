@@ -7,7 +7,8 @@
 //! `pyreal-primitives`, `pyreal-dat`, `pyreal-physics`, `pyreal-transport`, `pyreal-protocol`), and
 //! the plugin host a conformance case runs (`pyreal-plugin-api`, `pyreal-plugin-host`,
 //! `pyreal-plugin-lua` and `pyreal-plugin-wasm`, with `toml` for the cases' expectations, and `pyreal-assets` for the scripted
-//! world's spell table, and `pyreal-navigation` for its journeys).
+//! world's spell table, and `pyreal-navigation` for its journeys), and the automation engine the
+//! host runs (`pyreal-automation`).
 //! **Used by** nothing: it is a workspace member only so its tests are built and run.
 //!
 //! **Must never** be depended on from any crate's `src/` or from `tools/`, and it holds no oracle
@@ -61,6 +62,8 @@ pub mod plugin_reference;
 pub mod plugins;
 pub mod replay;
 mod scenarios;
+pub mod scripted_fights;
+pub mod scripted_trade;
 pub mod scripted_travel;
 pub mod view;
 pub mod wire;

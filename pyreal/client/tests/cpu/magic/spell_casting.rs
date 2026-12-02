@@ -374,6 +374,7 @@ fn cast_world(owned: &[u32]) -> World {
                     name: format!("component {scid}"),
                     category: 0,
                     icon: 0,
+                    burn: 10_000,
                 },
             )
         }),

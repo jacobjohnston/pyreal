@@ -510,6 +510,7 @@ fn catalogue() -> ComponentCatalogue {
                     name: format!("component {s}"),
                     category: 0,
                     icon: 0,
+                    burn: 10_000,
                 },
             )
         }),

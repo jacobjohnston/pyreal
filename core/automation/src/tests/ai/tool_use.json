@@ -1,0 +1,39 @@
+{
+  "id": "msg_01XFDUDYJgAACzvnptvVoYEL",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "",
+      "signature": "EqQBCkgIBRABGAIiQL8uBDWyl9KP0kDbRLBKZWtWNTE2aOpZ8x0hQFNNSKwnXI8tM7Ql4Yz0gtLzcm3yE4VhFQ1Xc3K8bTz9eWbI"
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_01A09q90qw90lq917835lq9",
+      "name": "queue_buffs",
+      "input": {"profile": "Mage"}
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_01B19r91rx91mr918936mr0",
+      "name": "reply",
+      "input": {"text": "Mage suits a caster heading out."}
+    }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 41,
+    "cache_creation_input_tokens": 2611,
+    "cache_read_input_tokens": 0,
+    "cache_creation": {
+      "ephemeral_5m_input_tokens": 0,
+      "ephemeral_1h_input_tokens": 2611
+    },
+    "output_tokens": 96,
+    "service_tier": "standard"
+  }
+}

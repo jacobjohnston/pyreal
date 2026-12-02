@@ -32,6 +32,8 @@ pyreal-plugin-ui.workspace = true
 # The widget kit the plugin windows are drawn with.
 pyreal-ui-kit.workspace = true
 pyreal-plugin-api.workspace = true
+# The automation engine's status and input kinds, which the interface hands back and forth.
+pyreal-automation.workspace = true
 pyreal-client-model.workspace = true
 pyreal-client-net = { workspace = true, default-features = true }
 pyreal-protocol.workspace = true
@@ -59,6 +61,8 @@ pyreal-dat = { workspace = true, features = ["test-support"] }
 # The device's counters.
 # The engine of the plugins the tests load into a plugin host.
 pyreal-plugin-lua.workspace = true
+# The sample Buff Others and the scripted Claude, for the AI answers' page.
+pyreal-automation = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

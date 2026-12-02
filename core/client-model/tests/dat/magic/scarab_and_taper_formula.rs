@@ -318,6 +318,7 @@ fn world_with(t: &SpellComponentTable) -> World {
                     name: c.name.clone(),
                     category: c.category,
                     icon: c.icon,
+                    burn: 10_000,
                 },
             )
         }),
