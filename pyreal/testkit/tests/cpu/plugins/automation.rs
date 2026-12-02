@@ -1,0 +1,594 @@
+//! The automation engine in the client: the host runs it each frame over a scripted world, its
+//! requests reach it once each, the player's input holds its casting, its log opens for each
+//! character, and Auto-Buff and Recharge Items work through the host's own actions.
+
+use pyreal_automation::{InputKind, LineKind, Phase};
+use pyreal_plugin_api::{BotFeature, BotRule, PolicyOrigin, PolicySource, WorldPolicy};
+use pyreal_plugin_host::automation::Ask;
+use pyreal_rules::weenie::item_type;
+use pyreal_testkit::plugins::{PluginRun, ScriptedObject, ScriptedPregame, SCRIPTED_PLAYER};
+
+const WAND: u32 = 0x5000_0101;
+const CHARGE: u32 = 0x5000_0102;
+/// Where a caster is held.
+const HELD: u32 = 0x0100_0000;
+
+fn wand() -> ScriptedObject {
+    ScriptedObject {
+        id: WAND,
+        name: "Bone Wand".into(),
+        obj_type: item_type::CASTER,
+        container: Some(SCRIPTED_PLAYER),
+        locations: Some(HELD),
+        worn: true,
+        value: 50,
+        ..ScriptedObject::default()
+    }
+}
+
+/// A scripted character holding a wand, with Creature Enchantment at 400, its casts landing.
+fn caster_run() -> PluginRun {
+    let mut run = PluginRun::new();
+    run.casts_land(true);
+    run.scripted_world("Alba", vec![wand()]);
+    run.set_skill("Creature Enchantment", 400);
+    run
+}
+
+fn casts(run: &PluginRun) -> Vec<String> {
+    run.sent()
+        .into_iter()
+        .filter(|s| s.starts_with("cast "))
+        .collect()
+}
+
+fn lines(run: &mut PluginRun, kind: LineKind) -> Vec<String> {
+    run.host()
+        .automation()
+        .expect("an engine for the character")
+        .engine
+        .log()
+        .lines()
+        .filter(|l| l.kind == kind)
+        .map(|l| l.text.clone())
+        .collect()
+}
+
+fn count(run: &mut PluginRun, kind: LineKind, text: &str) -> usize {
+    lines(run, kind).iter().filter(|l| *l == text).count()
+}
+
+#[test]
+fn auto_buff_switched_on_casts_the_standard_profile_and_its_row_says_so() {
+    let mut run = caster_run();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(30.0);
+    // Strength Self at its best, Might of the Lugians (difficulty 300), then Armor Self and
+    // Blade Protection Self, each once.
+    let me = format!("{SCRIPTED_PLAYER:#x}");
+    assert_eq!(
+        casts(&run),
+        [
+            format!("cast 2087 {me}"),
+            format!("cast 1133 {me}"),
+            format!("cast 2215 {me}")
+        ]
+    );
+    let sent = run.sent();
+    assert!(
+        sent.iter().any(|s| s.starts_with("ChangeCombatMode")),
+        "into the magic stance first: {sent:?}"
+    );
+    let status = run.host().automation().expect("engine").status();
+    let row = status.feature(BotFeature::SelfBuff).expect("row");
+    assert!(row.on);
+    assert_eq!(
+        row.report.settings.as_deref(),
+        Some("Profile Standard. Rebuff 5 minutes before a buff ends.")
+    );
+    assert_eq!(
+        row.report.doing.as_deref(),
+        Some("Next is Might of the Lugians in 20 minutes.")
+    );
+    assert_eq!(status.phase, Phase::Running);
+    // Back to peace once the round is done.
+    assert!(lines(&mut run, LineKind::Decision)
+        .contains(&"Auto-Buff finished: 3 buffs were cast.".to_owned()));
+}
+
+#[test]
+fn each_request_reaches_the_engine_exactly_once() {
+    let mut run = caster_run();
+    let ask = |run: &mut PluginRun, a: Ask| {
+        run.host().ask_automation(a);
+        run.advance(2.0);
+    };
+    ask(&mut run, Ask::Switch(BotFeature::SelfBuff, true));
+    ask(&mut run, Ask::Pause);
+    ask(&mut run, Ask::Resume);
+    ask(&mut run, Ask::StopAll);
+    ask(&mut run, Ask::Switch(BotFeature::SelfBuff, true));
+    ask(&mut run, Ask::Panic);
+    run.advance(5.0);
+    assert_eq!(
+        count(&mut run, LineKind::Note, "Auto-Buff was turned on."),
+        2
+    );
+    assert_eq!(count(&mut run, LineKind::Stop, "Paused by you."), 1);
+    assert_eq!(count(&mut run, LineKind::Note, "Resumed by you."), 1);
+    assert_eq!(count(&mut run, LineKind::Stop, "Stopped by you."), 1);
+    assert_eq!(
+        count(
+            &mut run,
+            LineKind::Stop,
+            "Stopped by the panic key. Peace mode was asked for."
+        ),
+        1
+    );
+    let status = run.host().automation().expect("engine").status();
+    assert!(!status.feature(BotFeature::SelfBuff).expect("row").on);
+}
+
+#[test]
+fn the_players_movement_holds_casting_a_few_seconds() {
+    let mut run = caster_run();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    // The player keeps moving for three seconds.
+    for _ in 0..30 {
+        run.player_moves();
+        run.advance(0.1);
+    }
+    assert!(casts(&run).is_empty(), "{:?}", run.sent());
+    let status = run.host().automation().expect("engine").status();
+    assert_eq!(
+        status.line,
+        "You have the controls. Automated movement and casting wait a few seconds."
+    );
+    assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
+    run.advance(13.0);
+    assert!(!casts(&run).is_empty());
+    let status = run.host().automation().expect("engine").status();
+    assert_eq!(status.held, None);
+    // A click on the world from the interface takes the controls too, and says so on the bar
+    // alone, never in the log.
+    run.host().note_automation_input(InputKind::WorldClick);
+    run.advance(0.1);
+    let status = run.host().automation().expect("engine").status();
+    assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
+    let took = "You took the controls. Automated movement and casting wait a few seconds.";
+    assert_eq!(count(&mut run, LineKind::Note, took), 0);
+}
+
+#[test]
+fn a_second_login_opens_the_log_for_the_new_character() {
+    let mut dir = pyreal_dat::testing::ScratchDir::new("automation-log").expect("a scratch folder");
+    let mut run = PluginRun::new();
+    run.host().set_automation_dir(Some(dir.path().to_owned()));
+    run.scripted_pregame(ScriptedPregame {
+        characters: vec![(0x5000_0001, "Alba".into()), (0x5000_0002, "Bryn".into())],
+        still_in_world: Vec::new(),
+        objects: vec![wand()],
+    });
+    run.log_on("Alba");
+    run.advance(1.0);
+    assert_eq!(run.host().automation().expect("engine").character, "Alba");
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(1.0);
+    let alba = dir.path().join("automation").join("Alba.log");
+    let text = std::fs::read_to_string(&alba).expect("Alba's log");
+    assert!(text.contains("Auto-Buff was turned on."), "{text}");
+    run.log_off();
+    run.advance(1.0);
+    assert!(
+        run.host().automation().is_none(),
+        "no engine at the character list"
+    );
+    run.log_on("Bryn");
+    run.advance(1.0);
+    let n = run.host().automation().expect("engine");
+    assert_eq!(n.character, "Bryn");
+    assert!(
+        !n.status().feature(BotFeature::SelfBuff).expect("row").on,
+        "the last character's switches stay with it"
+    );
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(1.0);
+    let bryn = std::fs::read_to_string(dir.path().join("automation").join("Bryn.log"))
+        .expect("Bryn's log");
+    assert!(bryn.contains("Auto-Buff was turned on."));
+    let alba_after = std::fs::read_to_string(&alba).expect("Alba's log");
+    assert_eq!(alba_after, text, "nothing of Bryn's in Alba's log");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn the_gate_refuses_auto_buff_then_allows_it_then_at_the_keyboard_waits_while_the_player_is_away() {
+    let mut run = caster_run();
+    let policy = |rule: BotRule, minutes: u32| {
+        let mut p = WorldPolicy::unpublished();
+        p.published = true;
+        p.default = pyreal_plugin_api::DomainRule::Allow;
+        p.bots
+            .rules
+            .insert(BotFeature::SelfBuff.key().to_owned(), rule);
+        p.bots.attended_minutes = minutes;
+        p
+    };
+    let origin = PolicyOrigin::new(PolicySource::Server, None, Some(1));
+    run.host()
+        .set_world_policy_from(policy(BotRule::Deny, 10), origin.clone());
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(3.0);
+    assert!(casts(&run).is_empty());
+    assert!(run
+        .printed()
+        .iter()
+        .any(|l| l.contains("This server does not allow Auto-Buff.")));
+    run.host()
+        .set_world_policy_from(policy(BotRule::Allow, 10), origin.clone());
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(3.0);
+    assert!(!casts(&run).is_empty(), "allowed: casting");
+    // At the keyboard for a minute: after a minute with no key or click, it waits.
+    run.host()
+        .set_world_policy_from(policy(BotRule::Attended, 1), origin);
+    run.advance(70.0);
+    let before = casts(&run).len();
+    let status = run.host().automation().expect("engine").status();
+    assert!(status.feature(BotFeature::SelfBuff).expect("row").away);
+    assert!(
+        status
+            .line
+            .starts_with("Paused until you are back at the keyboard."),
+        "{}",
+        status.line
+    );
+    run.advance(30.0);
+    assert_eq!(casts(&run).len(), before, "nothing cast while away");
+    run.host().note_automation_input(InputKind::Other);
+    run.advance(1.0);
+    let status = run.host().automation().expect("engine").status();
+    assert!(!status.feature(BotFeature::SelfBuff).expect("row").away);
+}
+
+#[test]
+fn recharge_items_reads_the_wands_mana_and_refills_it_from_a_charge_in_the_pack() {
+    let mut run = PluginRun::new();
+    run.casts_land(true);
+    run.scripted_world(
+        "Alba",
+        vec![
+            ScriptedObject {
+                ints: vec![(107, 100), (108, 1000)],
+                ..wand()
+            },
+            ScriptedObject {
+                id: CHARGE,
+                name: "Moderate Mana Charge".into(),
+                obj_type: item_type::MANASTONE,
+                container: Some(SCRIPTED_PLAYER),
+                ints: vec![(107, 5000)],
+                value: 10,
+                // Used from the pack on a wielded item.
+                useability: Some(0x0008 | (0x0004 << 16)),
+                target_type: Some(item_type::REDIRECTABLE_ITEM_ENCHANTMENT_TARGET),
+                ..ScriptedObject::default()
+            },
+        ],
+    );
+    run.set_skill("Creature Enchantment", 400);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(10.0);
+    let sent = run.sent();
+    let read = sent
+        .iter()
+        .position(|s| *s == format!("appraise {WAND:#x}"))
+        .unwrap_or_else(|| panic!("the wand's mana read: {sent:?}"));
+    let refill = sent
+        .iter()
+        .position(|s| *s == format!("use_with_target {CHARGE:#x} {WAND:#x}"))
+        .unwrap_or_else(|| panic!("the wand refilled from the charge: {sent:?}"));
+    assert!(read < refill);
+    // The scripted wand's mana does not rise: the charge is set aside after one refill, and the
+    // row says no source is left.
+    let refills = sent
+        .iter()
+        .filter(|s| s.starts_with("use_with_target"))
+        .count();
+    assert_eq!(refills, 1, "{sent:?}");
+    let notes = lines(&mut run, LineKind::Note).join("\n");
+    assert!(
+        notes.contains("Auto-Buff: Moderate Mana Charge did not refill Bone Wand."),
+        "{notes}"
+    );
+    let status = run.host().automation().expect("engine").status();
+    let row = status.feature(BotFeature::SelfBuff).expect("row");
+    assert!(
+        row.report.notes.contains(
+            &"Bone Wand is low on mana and no Mana Charge or Mana Stone is in the pack.".to_owned()
+        ),
+        "{:?}",
+        row.report.notes
+    );
+}
+
+#[test]
+fn an_item_buff_goes_on_the_worn_armour_through_the_clients_targeted_cast() {
+    const COAT: u32 = 0x5000_0103;
+    const IMPENETRABILITY: u32 = 51;
+    let mut run = PluginRun::new().with_item_spells(&[(IMPENETRABILITY, "Impenetrability I")]);
+    run.casts_land(true);
+    run.scripted_world(
+        "Alba",
+        vec![
+            wand(),
+            ScriptedObject {
+                id: COAT,
+                name: "Chainmail Coat".into(),
+                obj_type: item_type::ARMOR,
+                // As a worn item's description has it: a spell may be cast at it.
+                bitfield: pyreal_rules::weenie::bitfield::ATTACKABLE,
+                container: Some(SCRIPTED_PLAYER),
+                locations: Some(0x0000_0200),
+                worn: true,
+                value: 100,
+                ..ScriptedObject::default()
+            },
+        ],
+    );
+    run.set_skill("Creature Enchantment", 400);
+    run.set_skill("Item Enchantment", 400);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(30.0);
+    let on_coat = format!("cast {IMPENETRABILITY} {COAT:#x}");
+    assert_eq!(
+        casts(&run).iter().filter(|c| **c == on_coat).count(),
+        1,
+        "{:?}",
+        run.sent()
+    );
+    assert!(lines(&mut run, LineKind::Decision)
+        .contains(&"Auto-Buff: casting Impenetrability I on Chainmail Coat.".to_owned()));
+}
+
+/// Low-Power Mode follows the running engine as the shell does each frame: with the Automation
+/// window's switch ticked and the window in the background it turns on once Auto-Buff runs, at a
+/// buff bot's rate, and goes off when the window is active again, when Stop All ends the run, or
+/// with the switch unticked. The keep-awake hold is taken while Auto-Buff runs, paused too, and
+/// given back the moment it stops.
+#[test]
+fn low_power_turns_on_and_off_with_the_running_engine() {
+    use pyreal_client_runtime::low_power::{Change, LowPower};
+    use pyreal_client_runtime::platform::keep_awake::{KeepAwake, KeptAwake};
+    use pyreal_client_shell::front_end::low_power::running;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Clone, Default)]
+    struct Held(Arc<Mutex<Vec<&'static str>>>);
+    impl KeepAwake for Held {
+        fn hold(&mut self) {
+            self.0.lock().unwrap().push("hold");
+        }
+        fn release(&mut self) {
+            self.0.lock().unwrap().push("release");
+        }
+    }
+
+    let mut run = caster_run();
+    let held = Held::default();
+    let mut kept = KeptAwake::new(Box::new(held.clone()));
+    let mut lp = LowPower::default();
+    let mut now = 0.0;
+    // A second of the client, as the shell follows it: what changed, the rate, whether it shows.
+    let mut second = |run: &mut PluginRun, switch: bool, active: bool| {
+        run.advance(1.0);
+        now += 1.0;
+        let status = run.host().automation().expect("engine").status();
+        let (r, unwatched) = running(&status);
+        kept.follow(r.any(), now);
+        lp.set_automatic(switch && unwatched, r);
+        let change = lp.follow(active, now);
+        (change, lp.tick_ms(), lp.showing())
+    };
+
+    // Nothing runs: no Low-Power and no hold.
+    assert_eq!(second(&mut run, true, false).0, None);
+    assert!(held.0.lock().unwrap().is_empty());
+
+    // Auto-Buff runs in the background: Low-Power at twice a second, the computer kept awake.
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    assert_eq!(
+        second(&mut run, true, false),
+        (Some(Change::Began), 500, true)
+    );
+    assert_eq!(*held.0.lock().unwrap(), ["hold"]);
+    for _ in 0..5 {
+        assert_eq!(second(&mut run, true, false).0, None);
+    }
+
+    // The window comes to the front and goes back.
+    assert_eq!(second(&mut run, true, true).0, Some(Change::Ended));
+    assert_eq!(second(&mut run, true, false).0, Some(Change::Began));
+
+    // A pause still runs; Stop All ends both.
+    run.host().ask_automation(Ask::Pause);
+    assert_eq!(second(&mut run, true, false), (None, 500, true));
+    run.host().ask_automation(Ask::StopAll);
+    assert_eq!(second(&mut run, true, false).0, Some(Change::Ended));
+    assert_eq!(*held.0.lock().unwrap(), ["hold", "release"]);
+
+    // With the switch unticked Auto-Buff runs at full view, the computer still kept awake.
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    for _ in 0..3 {
+        assert_eq!(second(&mut run, false, false).0, None);
+    }
+    assert!(!second(&mut run, false, false).2);
+    assert_eq!(*held.0.lock().unwrap(), ["hold", "release", "hold"]);
+}
+
+// Buffs given by worn items and buffs already on items
+// ---------------------------------------------------------------------------------------------
+
+const RING: u32 = 0x5000_0104;
+const COAT: u32 = 0x5000_0103;
+const IMPENETRABILITY: u32 = 51;
+/// Might of the Lugians: Strength Self's level 7 in the scripted table.
+const MIGHT: u32 = 2087;
+
+/// A settings folder whose Auto-Buff profile keeps only `families` up.
+fn profile_dir(name: &str, families: &[&str]) -> pyreal_dat::testing::ScratchDir {
+    let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
+    let list: Vec<String> = families.iter().map(|f| format!("\"{f}\"")).collect();
+    std::fs::create_dir_all(dir.path().join("automation")).expect("a folder");
+    std::fs::write(
+        dir.path().join("automation").join("auto-buff.toml"),
+        format!(
+            "profile = \"Test\"\n[[profiles]]\nname = \"Test\"\nfamilies = [{}]\n",
+            list.join(", ")
+        ),
+    )
+    .expect("the settings");
+    dir
+}
+
+fn worn(id: u32, name: &str, obj_type: u32, locations: u32) -> ScriptedObject {
+    ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type,
+        bitfield: pyreal_rules::weenie::bitfield::ATTACKABLE,
+        container: Some(SCRIPTED_PLAYER),
+        locations: Some(locations),
+        worn: true,
+        value: 100,
+        ..ScriptedObject::default()
+    }
+}
+
+fn row_notes(run: &mut PluginRun) -> Vec<String> {
+    run.host()
+        .automation()
+        .expect("engine")
+        .status()
+        .feature(BotFeature::SelfBuff)
+        .map(|f| f.report.notes.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_strength_spell_from_a_worn_ring_covers_auto_buffs_strength_and_its_row_names_the_ring() {
+    let mut dir = profile_dir("item-given", &["Strength Self"]);
+    let mut run = PluginRun::new();
+    run.casts_land(true);
+    run.host().set_automation_dir(Some(dir.path().to_owned()));
+    run.scripted_world(
+        "Alba",
+        vec![
+            wand(),
+            worn(RING, "Gold Ring", item_type::JEWELRY, 0x0004_0000),
+        ],
+    );
+    run.set_skill("Creature Enchantment", 400);
+    // The ring casts Might of the Lugians on its wearer while worn: the strongest Strength there is.
+    let category = run
+        .world_mut()
+        .magic
+        .spell_table
+        .as_ref()
+        .and_then(|t| t.spells.get(&MIGHT))
+        .map_or(0, |b| b.category);
+    run.server_says(&[pyreal_testkit::plugins::ui_event(
+        &pyreal_protocol::qualities::MagicUpdateEnchantment(
+            pyreal_protocol::types::qualities::Enchantment {
+                id: MIGHT,
+                category_word: category,
+                power_level: 300,
+                duration: -1.0,
+                caster: pyreal_primitives::ObjectId(RING),
+                smod: pyreal_protocol::types::qualities::StatMod {
+                    kind: 0x0200_8001,
+                    key: 1,
+                    value: 40.0,
+                },
+                ..Default::default()
+            },
+        ),
+    )]);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(10.0);
+    assert!(
+        casts(&run).is_empty(),
+        "nothing over the ring's spell: {:?}",
+        run.sent()
+    );
+    assert!(
+        row_notes(&mut run).contains(&"Your Gold Ring covers Strength.".to_owned()),
+        "{:?}",
+        row_notes(&mut run)
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn impenetrability_on_the_coat_is_read_first_and_never_cast_over_a_stronger_one() {
+    let coat = |spells: Vec<u32>| ScriptedObject {
+        spells,
+        ..worn(COAT, "Chainmail Coat", item_type::ARMOR, 0x0000_0200)
+    };
+    // A stronger Impenetrability on the coat already: read, and left alone.
+    let mut dir = profile_dir("item-stronger", &["Impenetrability"]);
+    let mut run = PluginRun::new()
+        .with_item_spells(&[(IMPENETRABILITY, "Impenetrability I")])
+        .with_categories(&[(MIGHT, IMPENETRABILITY)]);
+    run.casts_land(true);
+    run.host().set_automation_dir(Some(dir.path().to_owned()));
+    run.scripted_world("Alba", vec![wand(), coat(vec![MIGHT | 0x8000_0000])]);
+    run.set_skill("Item Enchantment", 400);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(15.0);
+    assert!(
+        run.sent().contains(&format!("appraise {COAT:#x}")),
+        "the coat is read first: {:?}",
+        run.sent()
+    );
+    assert!(casts(&run).is_empty(), "{:?}", run.sent());
+    assert!(
+        row_notes(&mut run).contains(
+            &"Impenetrability on Chainmail Coat is already on at a higher level.".to_owned()
+        ),
+        "{:?}",
+        row_notes(&mut run)
+    );
+    dir.cleanup().expect("cleaned up");
+    // Nothing on it: read, cast once, and the next read shows it, so it is not cast again.
+    let mut dir = profile_dir("item-bare", &["Impenetrability"]);
+    let mut run = PluginRun::new().with_item_spells(&[(IMPENETRABILITY, "Impenetrability I")]);
+    run.casts_land(true);
+    run.host().set_automation_dir(Some(dir.path().to_owned()));
+    run.scripted_world("Alba", vec![wand(), coat(Vec::new())]);
+    run.set_skill("Item Enchantment", 400);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(300.0);
+    let on_coat = format!("cast {IMPENETRABILITY} {COAT:#x}");
+    assert_eq!(
+        casts(&run).iter().filter(|c| **c == on_coat).count(),
+        1,
+        "{:?}",
+        run.sent()
+    );
+    assert!(run.sent().contains(&format!("appraise {COAT:#x}")));
+    dir.cleanup().expect("cleaned up");
+}

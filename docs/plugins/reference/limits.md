@@ -66,7 +66,7 @@ The numbers the host holds every plugin to, from the host's own constants. Each 
 |---|---|---|
 | turn | 15° | how far off the target's bearing the character may be and still run; beyond it, it stops and turns in place |
 | turn again | 2 s | how long a turn is given to finish before it is asked for again |
-| player first | 5 s | after the player moves the character, how long a movement no gesture asked for is refused (`player_moving`) |
+| player first | 10 s | after the player moves the character, how long a movement no gesture asked for is refused (`player_moving`) |
 | stuck | 6 s | without coming half a metre closer, a move fails as `stuck` |
 | slowest pace | 2 m/s | a move slower than this fails as `timeout` |
 | lost | 3 s | a followed object out of sight this long fails the follow as `lost` |

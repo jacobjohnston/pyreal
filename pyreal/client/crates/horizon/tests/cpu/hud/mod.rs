@@ -1,11 +1,14 @@
 //! The HUD: the log window, the hotbars and the selection's marks.
 
+mod automation_tab;
+mod centred;
 mod chat;
 mod combat_ammo;
 mod combat_numbers;
 mod corpse;
 pub(crate) mod cross;
 mod death_recap;
+mod default_places;
 mod effects_ending;
 mod hide;
 pub(crate) mod hotbar;
@@ -23,6 +26,8 @@ mod selection;
 mod sense_marks;
 mod spell_dimming;
 mod tracker;
+mod travel;
 mod warnings;
 mod waypoint;
+mod weakness;
 mod xp_tracker;
