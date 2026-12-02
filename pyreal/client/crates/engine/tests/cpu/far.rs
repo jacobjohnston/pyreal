@@ -1,5 +1,5 @@
 //! The far terrain's quadtree: levels coarsen with distance, the near square is left to the exact
-//! cells, and the field's bounds hold its heights.
+//! cells but for the skirt round its edge, and the field's bounds hold its heights.
 
 use glam::{Vec2, Vec3};
 use pyreal_engine::camera::Camera;
@@ -74,9 +74,10 @@ fn levels_coarsen_with_distance_and_leave_the_near_square_alone() {
     for node in &nodes {
         let span = (PATCH << node.level) as f32 * TEXEL;
         let (min, max) = (node.origin, node.origin + Vec2::splat(span));
+        let quad = Vec2::splat((1u32 << node.level) as f32 * TEXEL);
         assert!(
-            !(min.cmpge(f.near_min).all() && max.cmple(f.near_max).all()),
-            "{node:?} lies wholly in the near square"
+            !(min.cmpge(f.near_min + quad).all() && max.cmple(f.near_max - quad).all()),
+            "{node:?} lies wholly in the near square past its skirt"
         );
         // A node is never coarser than its distance allows, nor finer than one level below.
         let d = (cam.position.truncate().clamp(min, max) - cam.position.truncate()).length();
@@ -95,6 +96,41 @@ fn levels_coarsen_with_distance_and_leave_the_near_square_alone() {
     assert!(ahead
         .iter()
         .all(|n| n.origin.y + (PATCH << n.level) as f32 * TEXEL > -1.0));
+}
+
+/// With the near square's edge on the nodes' own edges, the nodes just inside it are still drawn,
+/// so their skirt hangs under the exact cells' edge all round.
+#[test]
+fn the_nodes_round_the_near_square_hang_its_skirt() {
+    let mut f = field();
+    // A level-0 node is 384 m; the field's origin is a multiple of it.
+    f.near_min = Vec2::splat(-384.0);
+    f.near_max = Vec2::splat(384.0);
+    let levels = levels_for(f.size);
+    let b = f.bounds(levels);
+    let nodes = select(
+        &f,
+        &b,
+        &ranges(800.0, levels),
+        Vec3::new(0.0, 0.0, 120.0),
+        &[],
+    );
+    let drawn = |p: Vec2| {
+        nodes.iter().any(|n| {
+            let span = (PATCH << n.level) as f32 * TEXEL;
+            p.cmpge(n.origin).all() && p.cmple(n.origin + Vec2::splat(span)).all()
+        })
+    };
+    for t in (0..32).map(|k| -372.0 + k as f32 * 24.0) {
+        for p in [
+            Vec2::new(t, -383.0),
+            Vec2::new(t, 383.0),
+            Vec2::new(-383.0, t),
+            Vec2::new(383.0, t),
+        ] {
+            assert!(drawn(p), "no skirt at {p}");
+        }
+    }
 }
 
 /// The levels about a far tree are those its distance picks with the eye's slack, and the next

@@ -5,14 +5,15 @@
 //! colour and swirl, the clouds' cover and colour and the picture's grade in the frame's words
 //! ([`Now::frame_words`]), the stops the eye adapts to ([`Now::stops`]), the lamps' glow
 //! ([`Now::lamp`], [`Now::flame_colour`]) and a mist on the ground in the air pass. The emitters
-//! an ambience stands in for are not drawn ([`crate::particles::Particles::replaced`]).
+//! an ambience stands in for are not drawn ([`crate::particles::Particles::replaced`]). Its rooms'
+//! light holds wherever the eye stands in it, sealed rooms too ([`Ambience::rooms`], [`room_words`]).
 //!
 //! An ambience holds on whole landblocks, round the places its landblocks put the setups it names
 //! ([`places`]), or, with an outline, inside the one polygon through the outermost of them
 //! ([`outline`]); past that it holds within its reach and fades out over its edge.
 
 use glam::{Vec2, Vec3};
-use pyreal_assets::art_pack::{AmbienceLook, ManifestAmbience, MID_GREY};
+use pyreal_assets::art_pack::{AmbienceLook, ManifestAmbience, RoomLight, MID_GREY};
 
 use crate::sky::SkyLight;
 
@@ -46,23 +47,11 @@ impl Ambience {
     /// Finds the ambience the eye stands in at `at`, world metres east and north, and how far
     /// in it is: of those it stands in, the one most faded in.
     pub fn weigh(&mut self, at: Vec2) -> Option<Now> {
-        let empty = Vec::new();
         self.now = self
             .zones
             .iter()
             .enumerate()
-            .map(|(k, z)| {
-                let places = self.places.get(k).unwrap_or(&empty);
-                let outline = self.outlines.get(k).unwrap_or(&empty);
-                let w = if z.around.is_empty() {
-                    weight(&z.blocks, z.edge, at)
-                } else if outline.len() >= 3 {
-                    weight_outline(outline, z.reach, z.edge, at)
-                } else {
-                    weight_round(places, z.reach, z.edge, at)
-                };
-                (z, w)
-            })
+            .map(|(k, z)| (z, self.zone_weight(k, at)))
             .filter(|(_, w)| *w > 0.0)
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(z, weight)| Now {
@@ -71,6 +60,70 @@ impl Ambience {
             });
         self.now
     }
+
+    /// How far zone `k` holds at `at`, world metres east and north.
+    fn zone_weight(&self, k: usize, at: Vec2) -> f32 {
+        let empty = Vec::new();
+        let Some(z) = self.zones.get(k) else {
+            return 0.0;
+        };
+        let places = self.places.get(k).unwrap_or(&empty);
+        let outline = self.outlines.get(k).unwrap_or(&empty);
+        if z.around.is_empty() {
+            weight(&z.blocks, z.edge, at)
+        } else if outline.len() >= 3 {
+            weight_outline(outline, z.reach, z.edge, at)
+        } else {
+            weight_round(places, z.reach, z.edge, at)
+        }
+    }
+
+    /// How the rooms are lit with the eye at `at` (world metres east and north, when the land is
+    /// known) or in a room of landblock `block` (`0xXXYY`), which a zone on whole landblocks
+    /// holds wholly: of the ambiences with rooms it stands in, the most faded in, and how far.
+    #[must_use]
+    pub fn rooms(&self, at: Option<Vec2>, block: Option<u16>) -> Option<(RoomLight, f32)> {
+        self.zones
+            .iter()
+            .enumerate()
+            .filter_map(|(k, z)| {
+                let rooms = z.look.rooms?;
+                let w = if block.is_some_and(|b| z.around.is_empty() && z.blocks.contains(&b)) {
+                    1.0
+                } else {
+                    at.map_or(0.0, |at| self.zone_weight(k, at))
+                };
+                (w > 0.0).then_some((rooms, w))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+}
+
+/// A sealed room's flat light where no ambience lights the rooms, retail's scale: as retail's
+/// dungeons read, not the client's bare 0.2.
+pub const ROOM_AMBIENT: f32 = 0.52;
+/// The metres a lamp's whole light reaches as an ambience's rooms fade in: past any lamp's.
+const CORE_OUT: f32 = 20.0;
+
+/// The frame's rooms rows (`frame.rooms`, `frame.rooms_sway`): x a sealed room's flat light, y
+/// the share of its lamps' light kept between them, z a lamp's core (0: no limit), w how much
+/// deeper flames flicker; then x their sway. As everywhere with none, and faded toward `rooms`
+/// by its weight.
+#[must_use]
+pub fn room_words(rooms: Option<(RoomLight, f32)>) -> [[f32; 4]; 2] {
+    let Some((r, w)) = rooms else {
+        return [[ROOM_AMBIENT, 1.0, 0.0, 1.0], [0.0; 4]];
+    };
+    let mix = |a: f32, b: f32| a * (1.0 - w) + b * w;
+    [
+        [
+            mix(ROOM_AMBIENT, r.ambient),
+            mix(1.0, r.between),
+            mix(CORE_OUT, r.core),
+            mix(1.0, r.flicker),
+        ],
+        [r.sway * w, 0.0, 0.0, 0.0],
+    ]
 }
 
 /// How far the ambience on landblocks `blocks` (`0xXXYY`) holds at `at` (world metres east and

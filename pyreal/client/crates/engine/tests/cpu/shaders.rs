@@ -149,3 +149,10 @@ fn the_teleport_mark_keeps_its_size_on_screen() {
     assert!((far / per_px - 16.0).abs() < 1e-2 && (far_beam / per_px - 2.5).abs() < 1e-2);
     assert!(far_tall > 500.0, "{far_tall}");
 }
+
+/// The object shader reads a brew as `MaterialRecord::brews` does, so a face is never one.
+#[test]
+fn the_shader_never_brews_a_face() {
+    assert!(source::gbuffer()
+        .contains("(m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u"));
+}

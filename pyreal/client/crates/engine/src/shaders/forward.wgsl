@@ -450,14 +450,14 @@ fn fs_ice(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
         n = -n;
     }
     if ((m.flags & M_HAS_NORMAL) != 0u) {
-        let t = textureSampleGrad(textures[m.tex_normal], samp_repeat, in.uv, dx, dy).rg;
+        let t = textureSampleGrad(textures[m.tex_normal], samp_repeat, in.uv, dx * mip_scale(), dy * mip_scale()).rg;
         n = bend(n, unpack_normal(t), dpdx(in.world), dpdy(in.world), dx, dy);
     }
     // The picture's light and dark vary the ice's depth a little; its cut-out is kept.
     var tone = 0.5;
     var pic_rgb = m.base_color.rgb;
     if ((m.flags & M_HAS_BASE) != 0u) {
-        let pic = textureSampleGrad(textures[m.tex_base], samp_repeat, in.uv, dx, dy);
+        let pic = textureSampleGrad(textures[m.tex_base], samp_repeat, in.uv, dx * mip_scale(), dy * mip_scale());
         if ((m.flags & M_CUTOUT) != 0u && pic.a < m.alpha_cutoff) {
             discard;
         }
@@ -479,7 +479,7 @@ fn fs_ice(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
         // Its clear map: clear only where red, a cork or a band as its own lit picture, and of
         // that, a metal where green (a foil, a gold band).
         if ((m.flags & M_HAS_CLEAR) != 0u) {
-            let map = textureSampleGrad(textures[m.tex_metal], samp_repeat, in.uv, dx, dy).rg;
+            let map = textureSampleGrad(textures[m.tex_metal], samp_repeat, in.uv, dx * mip_scale(), dy * mip_scale()).rg;
             solid = 1.0 - map.r;
             metal = solid * map.g;
             clearness *= 1.0 - solid;

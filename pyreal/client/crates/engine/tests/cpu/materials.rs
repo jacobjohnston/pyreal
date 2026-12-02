@@ -4,7 +4,7 @@
 use pyreal_assets::Surface;
 use pyreal_engine::asset::material::{
     describe_surface, flags, srgb_to_linear, untextured_colour, KindTable, MaterialRecord,
-    PackMaps, SurfaceKind, TextureKey, MATERIAL_RECORD_SIZE, NO_TEXTURE,
+    PackMaps, SurfaceKind, TextureKey, MATERIAL_RECORD_SIZE, NO_TEXTURE, VIEWS_BREW,
 };
 use pyreal_engine::asset::mesh::Sides;
 use pyreal_engine::scene::PipelineKind;
@@ -547,4 +547,32 @@ fn a_metal_map_makes_a_metal_only_where_it_says() {
     assert_eq!(d.flags & flags::HAS_METAL, 0);
     let r = MaterialRecord::new(&d, |_| Some(7));
     assert_eq!((r.textures[5], r.emissive[3]), (NO_TEXTURE, 1.0));
+}
+
+/// A face whose edge map sits in slot 256 or past it sets the brew's bit in the views word, and
+/// is still not drawn as a brew.
+#[test]
+fn a_faces_edge_slot_never_makes_it_a_brew() {
+    let mut d = describe_surface(
+        &surface(IMAGE),
+        false,
+        None,
+        &KindTable::default(),
+        PackMaps::default(),
+    );
+    let t = DataId(0x0500_1234);
+    d.flags |= flags::FACE;
+    d.face = Some([
+        TextureKey::FaceMap { id: t },
+        TextureKey::FaceEdges { id: t },
+        TextureKey::FaceTile,
+    ]);
+    let r = MaterialRecord::new(&d, |k| match k {
+        TextureKey::FaceEdges { .. } => Some(0x100),
+        _ => Some(7),
+    });
+    assert_ne!(r.flags & flags::FACE, 0);
+    assert_eq!(r.pad >> 16, 0x100);
+    assert_ne!(r.pad & VIEWS_BREW, 0);
+    assert!(!r.brews());
 }

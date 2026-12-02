@@ -118,6 +118,14 @@ struct Frame {
     ambience_fog: vec4<f32>,
     // x: the hard terrain types the rain wets most (u32 bits, one a type).
     rain_ground: vec4<f32>,
+    // How rooms are lit (ambience.rs's `room_words`): x a sealed room's flat light, retail's scale;
+    // y the share of its lamps' light kept between them; z the metres a lamp lights at its whole
+    // (0: no limit); w how much deeper its flames flicker. Then x how far their light sways, metres.
+    rooms: vec4<f32>,
+    rooms_sway: vec4<f32>,
+    // x: the mip bias pictures are drawn with, log2 of the drawn width over the shown width under a
+    // temporal upscaler (0 otherwise), so they keep the shown size's sharpness.
+    mip: vec4<f32>,
 }
 
 const F_PHYSICAL: u32 = 1u;
@@ -318,6 +326,15 @@ fn pre_exposure() -> f32 {
     return exposure_in[0];
 }
 
+// `frame.mip`'s bias, and the scale it gives a picture's gradients.
+fn mip_bias() -> f32 {
+    return frame.mip.x;
+}
+
+fn mip_scale() -> f32 {
+    return exp2(frame.mip.x);
+}
+
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
@@ -422,6 +439,15 @@ fn ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32, f0: vec3<f32>) -> v
     let g = (nv / (nv * (1.0 - k) + k)) * (nl / (nl * (1.0 - k) + k));
     let f = f0 + (1.0 - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
     return d * g * f / (4.0 * nv * nl);
+}
+
+// A lamp's flame is a ball, not a point: how wide it is, metres.
+const LAMP_SIZE: f32 = 0.1;
+
+// `rough` widened by a lamp `d` metres off (Karis's sphere light), so a smooth metal near a lamp
+// shows its flame as a highlight and not a single blinding pixel.
+fn lamp_rough(rough: f32, d: f32) -> f32 {
+    return sqrt(min(rough * rough + LAMP_SIZE / (2.0 * max(d, 0.05)), 1.0));
 }
 
 // How much of what surrounds it a surface of `rough` and `f0` gives back as a mirror does, seen

@@ -379,8 +379,8 @@ fn impostor_uv(m: Material, uv: vec2<f32>, turn: f32, pick: f32) -> vec4<f32> {
 // its normal (the model's own, in its frame) turned by the instance.
 fn impostor(in: VsOut, m: Material, dx: vec2<f32>, dy: vec2<f32>) -> GOut {
     let at = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
-    let gx = dx * at.zw;
-    let gy = dy * at.zw;
+    let gx = dx * at.zw * mip_scale();
+    let gy = dy * at.zw * mip_scale();
     var c = m.base_color;
     if ((m.flags & M_HAS_BASE) != 0u) {
         c *= textureSampleGrad(textures[m.tex_base], samp_clamp, at.xy, gx, gy);
@@ -484,7 +484,7 @@ fn relief(m: Material, in: VsOut, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, 
     let along = -(to - n * facing) / max(facing, RELIEF_FULL_AT) * depth_m;
     let span = vec2<f32>(dot(along, per_u), dot(along, per_v));
     let side = vec2<f32>(textureDimensions(textures[m.tex_height]));
-    let level = max(0.0, 0.5 * log2(max(dot(dx * side, dx * side), dot(dy * side, dy * side))));
+    let level = max(0.0, 0.5 * log2(max(dot(dx * side, dx * side), dot(dy * side, dy * side))) + mip_bias());
     // March down the view until it passes under the height, then meet it between the steps.
     let steps = (8.0 + 24.0 * (1.0 - facing)) * frame.relief.x;
     var was_depth = 0.0;
@@ -570,7 +570,8 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     }
     // Every picture is read where the view meets the height (the surface's own place without one).
     let at = relief(m, in, n, wdx, wdy, dx, dy, hold);
-    let brew = (m.views & VIEWS_BREW) != 0u && (m.flags & M_IMPOSTOR) == 0u;
+    // A face's edge slot shares the views word's high bits ([`MaterialRecord::brews`]).
+    let brew = (m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u;
     var uv = at.uv;
     if (brew) {
         uv = brew_flow(uv, m.emissive.z);
@@ -635,7 +636,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     }
     // A metal map: a metal only where it says, its picture brightened there alone.
     if ((m.flags & M_HAS_METAL) != 0u && (m.flags & M_FACE) == 0u) {
-        let k = textureSampleGrad(textures[m.tex_metal], samp_repeat, uv, dx, dy).r;
+        let k = textureSampleGrad(textures[m.tex_metal], samp_repeat, uv, dx * mip_scale(), dy * mip_scale()).r;
         metal *= k;
         c = vec4<f32>(c.rgb * mix(1.0, m.emissive.w, k), c.a);
     }
@@ -914,13 +915,15 @@ fn origin_turned(s: vec2<f32>) -> vec2<f32> {
 // A picture at `uv` (render space's, with the origin's share `o` and, for the second placement,
 // `ot`), the second placement mixed in by `turn`.
 fn placed(slot: u32, uv: vec2<f32>, o: vec2<f32>, ot: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, turn: f32) -> vec4<f32> {
+    let gx = dx * mip_scale();
+    let gy = dy * mip_scale();
     var c = vec4<f32>(0.0);
     if (turn < 1.0) {
-        c = textureSampleGrad(textures[slot], samp_repeat, uv + o, dx, dy) * (1.0 - turn);
+        c = textureSampleGrad(textures[slot], samp_repeat, uv + o, gx, gy) * (1.0 - turn);
     }
     if (turn > 0.0) {
-        c += textureSampleGrad(textures[slot], samp_repeat, turned(uv) + ot + MACRO_SHIFT, turned(dx),
-                               turned(dy)) * turn;
+        c += textureSampleGrad(textures[slot], samp_repeat, turned(uv) + ot + MACRO_SHIFT, turned(gx),
+                               turned(gy)) * turn;
     }
     return c;
 }
@@ -959,8 +962,8 @@ fn ground_bend(slot: u32, per_m: f32, lay: Lay) -> vec2<f32> {
     let s = vec2<f32>(1.0, -1.0) * per_m;
     let uv = lay.p.xy * s;
     let o = origin_uv(vec2<f32>(origin_block()), s);
-    let dx = lay.wdx.xy * s;
-    let dy = lay.wdy.xy * s;
+    let dx = lay.wdx.xy * s * mip_scale();
+    let dy = lay.wdy.xy * s * mip_scale();
     var b = vec2<f32>(0.0);
     if (lay.turn < 1.0) {
         b = (textureSampleGrad(textures[slot], samp_repeat, uv + o, dx, dy).rg * 2.0 - 1.0) * (1.0 - lay.turn);
@@ -1208,7 +1211,7 @@ fn ground_height(cell: TerrainCell, lay: Lay, uv: vec2<f32>, dx: vec2<f32>, dy: 
         } else if (max(h.y, has_height) > 0.0) {
             let rot = l.z & 3u;
             let a = textureSampleGrad(textures[l.y], samp_clamp, rotate_uv(uv, rot),
-                                      rotate_d(dx, rot), rotate_d(dy, rot)).a;
+                                      rotate_d(dx, rot) * mip_scale(), rotate_d(dy, rot) * mip_scale()).a;
             var w = 1.0 - a;
             if (has(F_HEIGHT_BLEND) && max(h.y, has_height) > 0.0) {
                 w = height_share(w, h.x, height);
@@ -1385,7 +1388,7 @@ fn fs_terrain(in: VsOut) -> GOut {
             let rot = l.z & 3u;
             // Alpha zero is the overlay's, as the integer blend has it.
             let a = textureSampleGrad(textures[l.y], samp_clamp, rotate_uv(uv, rot),
-                                      rotate_d(dx, rot), rotate_d(dy, rot)).a;
+                                      rotate_d(dx, rot) * mip_scale(), rotate_d(dy, rot) * mip_scale()).a;
             var w = 1.0 - a;
             if (blend_heights && max(g.has, has_height) > 0.0) {
                 w = height_share(w, g.height, height);

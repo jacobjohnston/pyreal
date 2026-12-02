@@ -13,6 +13,9 @@ autotests = false
 # Tier switch only: no code is gated on it. It selects the `dat` and `gpu` test binaries, which
 # read the retail dats under $PYREAL_TEST_DAT_DIR (and, for `gpu`, draw on the hardware GPU).
 retail-dats = []
+# DLSS (`src/dlss.rs`): links NGX from the DLSS SDK in the folder `DLSS_SDK` names (`build.rs`).
+# Windows only; elsewhere it does nothing.
+dlss = []
 
 [dependencies]
 pyreal-primitives.workspace = true
@@ -43,6 +46,12 @@ block2 = "0.6"
 objc2-metal = { version = "0.3", default-features = false, features = ["std", "block2", "MTLAllocation", "MTLCommandBuffer", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture"] }
 objc2-metal-fx = { version = "0.3", default-features = false, features = ["std", "MTLFXTemporalScaler"] }
 
+# DLSS's and FSR's Direct3D 12 objects (`src/vendor_scale.rs`), at the version `wgpu`'s backend hands
+# them over in, and FSR's loader, opened at run time (`src/fsr.rs`).
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
+libloading = "0.8"
+
 # DX12 compiles shaders with DXC linked in (shader model 6.5, ray queries) rather than falling back to
 # FXC. Not offered for Windows on ARM.
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
@@ -57,7 +66,8 @@ pyreal-chargen.workspace = true
 
 # Not the workspace lints: those forbid unsafe outright, and asking a device for wgpu's
 # experimental ray queries takes one unsafe token (`src/gpu.rs`), and MetalFX takes Metal's own objects
-# (`src/metalfx.rs`); each block with its SAFETY comment.
+# (`src/metalfx.rs`), as do DLSS and FSR Direct3D 12's (`src/vendor_scale.rs`, `src/dlss.rs`,
+# `src/fsr.rs`); each block with its SAFETY comment.
 [lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"

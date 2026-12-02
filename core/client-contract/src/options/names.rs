@@ -10,8 +10,6 @@ pub const CAMERA_STIFFNESS: &str = "Camera.Stiffness";
 pub const PERFORMANCE_PANEL: &str = "Debug.PerformancePanel";
 /// `Display.DetailedFaces`.
 pub const DETAILED_FACES: &str = "Display.DetailedFaces";
-/// `Display.FadeObjects`.
-pub const FADE_OBJECTS: &str = "Display.FadeObjects";
 /// `Display.FullScreen`.
 pub const DISPLAY_FULL_SCREEN: &str = "Display.FullScreen";
 /// `Display.GroundColoring`.
@@ -158,6 +156,9 @@ pub mod fidelity {
     /// `Fidelity.DistantLandmarks`: which large objects are drawn past the nearby land, a level
     /// stored as 0 Off, 1 Landmarks, 2 All Buildings.
     pub const DISTANT_LANDMARKS: &str = "Fidelity.DistantLandmarks";
+    /// `Fidelity.Upscaler`: which upscaler rebuilds the world's picture, stored as
+    /// [`crate::options::upscaler`] says.
+    pub const UPSCALER: &str = "Fidelity.Upscaler";
     /// `Fidelity.DynamicResolution`: the frame rate a Dynamic render scale moves to hold, frames a
     /// second.
     pub const DYNAMIC_RESOLUTION: &str = "Fidelity.DynamicResolution";
@@ -209,5 +210,6 @@ pub mod fidelity {
         DYNAMIC_RESOLUTION,
         RENDER_SCALE,
         DISTANT_LANDMARKS,
+        UPSCALER,
     ];
 }

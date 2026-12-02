@@ -4,7 +4,8 @@
 
 use pyreal_engine::metalfx::{within, Watch, MOST_SCALE};
 use pyreal_engine::temporal::{
-    choose, halton, jitter, scaled, Can, DynamicResolution, Upscaler, JITTER_PHASES,
+    choose, halton, jitter, jitter_over, jitter_phases, mip_bias, scaled, Can, DynamicResolution,
+    Upscaler, JITTER_PHASES,
 };
 
 /// The jitter stays within half a pixel each way, repeats every eight frames, and its eight
@@ -31,6 +32,8 @@ fn the_jitter_is_eight_halton_offsets_within_half_a_pixel() {
 fn the_first_upscaler_that_can_run_is_taken() {
     let all = Can {
         metalfx: true,
+        dlss: true,
+        fsr: true,
         temporal: true,
     };
     assert_eq!(choose(Upscaler::MetalFx, all), Upscaler::MetalFx);
@@ -42,7 +45,78 @@ fn the_first_upscaler_that_can_run_is_taken() {
     assert_eq!(choose(Upscaler::MetalFx, Can::default()), Upscaler::Spatial);
     assert_eq!(choose(Upscaler::Plain, all), Upscaler::Plain);
     assert_eq!(Upscaler::named(" TAA "), Some(Upscaler::Temporal));
-    assert_eq!(Upscaler::named("fsr"), None);
+    assert_eq!(Upscaler::named("FSR"), Some(Upscaler::Fsr));
+    assert_eq!(Upscaler::named("dlaa"), Some(Upscaler::Dlss));
+    assert_eq!(Upscaler::named("xess"), None);
+}
+
+/// DLSS and FSR run only when asked for; where they cannot, the engine's own temporal resolve
+/// takes their place, never the other maker's.
+#[test]
+fn dlss_and_fsr_run_only_when_asked_for_and_give_way_to_the_engines_own() {
+    let windows = Can {
+        metalfx: false,
+        dlss: true,
+        fsr: true,
+        temporal: true,
+    };
+    assert_eq!(choose(Upscaler::MetalFx, windows), Upscaler::Temporal);
+    assert_eq!(choose(Upscaler::Dlss, windows), Upscaler::Dlss);
+    assert_eq!(choose(Upscaler::Fsr, windows), Upscaler::Fsr);
+    let radeon = Can {
+        dlss: false,
+        ..windows
+    };
+    assert_eq!(choose(Upscaler::Dlss, radeon), Upscaler::Temporal);
+    let no_fsr = Can {
+        fsr: false,
+        ..windows
+    };
+    assert_eq!(choose(Upscaler::Fsr, no_fsr), Upscaler::Temporal);
+    // A Mac asked for DLSS keeps MetalFX.
+    let mac = Can {
+        metalfx: true,
+        dlss: false,
+        fsr: false,
+        temporal: true,
+    };
+    assert_eq!(choose(Upscaler::Dlss, mac), Upscaler::MetalFx);
+    for u in Upscaler::ORDER {
+        assert_eq!(u.fallbacks()[0], u, "{u:?} tries itself first");
+        assert_eq!(*u.fallbacks().last().unwrap(), Upscaler::Plain);
+    }
+    assert!(Upscaler::Dlss.temporal() && Upscaler::Fsr.temporal());
+}
+
+/// DLSS and FSR step through more jitter offsets the further they enlarge, eight times the
+/// enlargement's area, up to 64; the engine's own resolve and MetalFX keep eight.
+#[test]
+fn dlss_and_fsr_take_more_jitter_offsets_further_down() {
+    let out = (2560, 1440);
+    assert_eq!(jitter_phases(Upscaler::Dlss, out, out), JITTER_PHASES);
+    assert_eq!(jitter_phases(Upscaler::Fsr, (1280, 720), out), 32);
+    assert_eq!(jitter_phases(Upscaler::Dlss, (1707, 960), out), 18);
+    assert_eq!(jitter_phases(Upscaler::Fsr, (640, 360), out), 64);
+    assert_eq!(
+        jitter_phases(Upscaler::Temporal, (1280, 720), out),
+        JITTER_PHASES
+    );
+    assert_eq!(
+        jitter_phases(Upscaler::MetalFx, (1280, 720), out),
+        JITTER_PHASES
+    );
+    let size = (1280, 720);
+    let offsets: Vec<glam::Vec2> = (0..32).map(|n| jitter_over(n, 32, size)).collect();
+    for (n, j) in offsets.iter().enumerate() {
+        let px = glam::Vec2::new(j.x * 640.0, -j.y * 360.0);
+        assert!(px.x.abs() <= 0.5 && px.y.abs() <= 0.5, "{n}: {px:?}");
+    }
+    for a in 0..offsets.len() {
+        for b in a + 1..offsets.len() {
+            assert_ne!(offsets[a], offsets[b]);
+        }
+    }
+    assert_eq!(jitter_over(3, JITTER_PHASES, size), jitter(3, size));
 }
 
 /// The drawn size is the output's at the scale, rounded, never under a pixel or over the output.
@@ -140,4 +214,17 @@ fn one_metalfx_scaler_takes_every_render_scale_down_to_half() {
         );
     }
     assert!(!within((0, 0), (1728, 1117), MOST_SCALE));
+}
+
+/// Under a temporal upscaler pictures take the shown size's mip, down to two levels; drawn whole,
+/// or enlarged without one, they keep their own.
+#[test]
+fn pictures_take_the_shown_sizes_mip_under_a_temporal_upscaler() {
+    let out = (2560, 1440);
+    assert_eq!(mip_bias(Upscaler::Fsr, (1280, 720), out), -1.0);
+    assert!((mip_bias(Upscaler::Temporal, (1707, 960), out) + 0.585).abs() < 1e-3);
+    assert_eq!(mip_bias(Upscaler::MetalFx, (320, 180), out), -2.0);
+    assert_eq!(mip_bias(Upscaler::Dlss, out, out), 0.0);
+    assert_eq!(mip_bias(Upscaler::Spatial, (1280, 720), out), 0.0);
+    assert_eq!(mip_bias(Upscaler::Plain, (1280, 720), out), 0.0);
 }

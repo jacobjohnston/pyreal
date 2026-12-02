@@ -29,6 +29,7 @@
 //! | [`body`] | animated bodies: parts posed by the client's animation code, as dynamic instances |
 //! | [`camera`], [`sky`] | the view and the light of a time of day |
 //! | [`rt`] | the world's ray-tracing structures, for the lamps' shadows and the bounce light's probes |
+//! | [`gpu_reset`] | a device the driver reset, remembered so the next start leaves ray queries off |
 //! | [`lamps`] | the lamps from the dats' light data and the pack's, chosen per frame for the clusters |
 //! | [`shadows`] | the sun's cascades: their splits and stable fit |
 //! | [`atmosphere`], [`heavens`] | the sky's tables and the air; the moons and clouds from the sky objects |
@@ -41,7 +42,7 @@
 //! | [`fountains`] | fountains and basins: their water still and mirroring, their jets drawn as streams |
 //! | [`bolts`] | lightning in a creature's cloud: grown channels, their lines of light and lamps |
 //! | [`glow`] | creatures' light: their balls of light and lens stars drawn as light, and the lamp each carries |
-//! | [`temporal`], [`metalfx`] | the render scale (fixed or dynamic), the jitter, the temporal resolve and upscalers, the UI composite |
+//! | [`temporal`], [`metalfx`], [`dlss`], [`fsr`], [`vendor_scale`] | the render scale (fixed or dynamic), the jitter, the temporal resolve and upscalers, the UI composite |
 //! | [`overlay`] | a client's interface drawn as textured triangles into the UI's picture |
 //! | [`portal`] | portal space: the tunnel flown through, drawn and shown on a thread of its own |
 //! | [`preview`] | small scenes of pool meshes with their own camera and light, for the UI |
@@ -62,6 +63,7 @@ pub mod camera;
 pub mod cells;
 pub mod clouds;
 pub mod cover;
+pub mod dlss;
 pub mod drawn;
 pub mod drift;
 pub mod evict;
@@ -73,9 +75,11 @@ pub mod flames;
 pub mod fountains;
 pub mod frame_work;
 pub mod frost;
+pub mod fsr;
 pub mod gates;
 pub mod glow;
 pub mod gpu;
+pub mod gpu_reset;
 pub mod graph;
 pub mod ground_blend;
 pub mod ground_tint;
@@ -120,6 +124,7 @@ pub mod spell_ring;
 pub mod stream;
 pub mod temporal;
 pub mod terrain;
+pub mod vendor_scale;
 pub mod water;
 pub mod weather;
 pub mod webs;
@@ -522,6 +527,23 @@ impl Engine {
         if now.is_none() {
             self.ambience.now = None;
         }
+        // How the rooms round the eye are lit, sealed ones too: by the land under it, or its room's
+        // landblock where there is no land.
+        let rooms = {
+            #[allow(clippy::cast_precision_loss)] // world vertex coordinates
+            let at = self.land.as_ref().map(|l| {
+                glam::Vec2::new(l.first.0 as f32, l.first.1 as f32) * 24.0
+                    + camera.position.truncate()
+                    - l.origin
+            });
+            let block = self
+                .visibility
+                .eye_cell
+                .and_then(|s| self.cells.cell(s))
+                .and_then(|c| u16::try_from(c.id >> 16).ok());
+            self.ambience.rooms(at, block)
+        };
+        self.renderer.rooms = rooms;
         let shaded = now.map(|n| ambience::apply(light, &n));
         let light = shaded.as_ref().unwrap_or(light);
         self.renderer.ambience = now;
@@ -600,7 +622,9 @@ impl Engine {
                 kept.to_mut().push(lamps::viewer_lamp(at, cell));
             }
         }
-        let lamps_lit = self.renderer.lamps && !kept.is_empty();
+        // Where an ambience lights the rooms by their lamps, a room with none keeps its dim floor
+        // under the physical light, not the lamps' stand-in.
+        let lamps_lit = self.renderer.lamps && (!kept.is_empty() || physical && rooms.is_some());
         let indoor_physical = crate::renderer::indoor_physical(light, open_to_sky, lamps_lit);
         // The rooms seen this frame, by their boxes: a lamp in a room not seen whose reach touches
         // one is a candidate (a torch on the far side of a doorway); walls are held below.

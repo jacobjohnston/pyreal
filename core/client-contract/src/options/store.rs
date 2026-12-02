@@ -245,7 +245,6 @@ pub fn init() -> usize {
     super::performance::register();
     super::portal_style::register();
     super::face_detail::register();
-    super::fade_objects::register();
     super::ui_effects::register();
     super::ground_coloring::register();
     super::sound_style::register();
@@ -378,6 +377,12 @@ const CUSTOM_ENUMS: &[CustomEnum] = &[
         parse: super::distant_landmarks::parse_value,
         format: super::distant_landmarks::convert_to_string,
         choices: super::distant_landmarks::choice_rows,
+    },
+    CustomEnum {
+        recognizes: super::upscaler::is_upscaler,
+        parse: super::upscaler::parse_value,
+        format: super::upscaler::convert_to_string,
+        choices: super::upscaler::choice_rows,
     },
     CustomEnum {
         recognizes: super::water_detail::is_water_detail,
@@ -1143,13 +1148,13 @@ mod tests {
     #[test]
     fn loading_a_preferences_file_overwrites_only_the_registered_names() {
         assert_eq!(init(), 27, "the 27 attached preferences all register");
-        // ...beside this client's performance panel, portal style, detailed faces, fading
-        // objects, UI Blur, ground coloring and sound style, the quality chosen for this machine's two, the
+        // ...beside this client's performance panel, portal style, detailed faces, UI Blur,
+        // ground coloring and sound style, the quality chosen for this machine's two, the
         // background frame rate, the high-fidelity presentation's boxes and menus, the weather
         // sound's two and the chat alert's two.
         assert_eq!(
             len(),
-            33 + 2
+            32 + 2
                 + 1
                 + 1
                 + super::super::fidelity::OPTIONS.len()
@@ -1216,6 +1221,33 @@ mod tests {
         assert_eq!(
             inq_value("Sound.SoundVolume"),
             Some(PrefValue::Float(0.125))
+        );
+        clear();
+    }
+
+    /// A profile from 0.4.1 with Fade Objects In and Out still in it loads, and the key is ignored.
+    #[test]
+    fn a_profile_with_the_retired_fade_objects_key_loads_and_ignores_it() {
+        init();
+        let ini =
+            UserPreferences::parse("[Display]\r\nFadeObjects=False\r\nDetailedFaces=False\r\n")
+                .expect("the ini parses");
+        assert_eq!(
+            load(&ini),
+            (1, 1),
+            "DetailedFaces applied, FadeObjects ignored"
+        );
+        assert!(!is_registered("Display.FadeObjects"));
+        assert_eq!(
+            inq_value(crate::options::names::DETAILED_FACES),
+            Some(PrefValue::Bool(false))
+        );
+        assert!(
+            save()
+                .entries
+                .iter()
+                .all(|(k, _)| !k.eq_ignore_ascii_case("Display.FadeObjects")),
+            "a new profile never writes it"
         );
         clear();
     }

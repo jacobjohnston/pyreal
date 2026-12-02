@@ -1,14 +1,11 @@
 //! Objects ease into view when they come while the character plays, and not when they come with
 //! the land at log-in; a missile the server deletes in flight goes as a ghost, and one that hit
-//! does not; a spell piece hidden by an impact with no effect of its own dissolves out, and with
-//! the setting off goes at once. Fixture: the retail dats and a graphics device.
+//! does not; a spell piece hidden by an impact with no effect of its own dissolves out. Fixture: the
+//! retail dats and a graphics device.
 
 use std::time::{Duration, Instant};
 
 use pyreal_client::app::App;
-use pyreal_client_contract::options::fade_objects::FADE_OBJECTS;
-use pyreal_client_contract::options::store;
-use pyreal_client_contract::PrefValue;
 use pyreal_client_net::client_session::SessionEvent;
 use pyreal_client_runtime::config::Config;
 use pyreal_client_runtime::scene::SceneConfig;
@@ -34,11 +31,6 @@ const NODRAW: u32 = 0x20;
 const ETHEREAL: u32 = 0x4;
 
 fn app() -> App {
-    app_with(true)
-}
-
-/// The app with Fade Objects In and Out `fade` (a store value, read as the world is loaded).
-fn app_with(fade: bool) -> App {
     let mut app = App::new(Config {
         headless: true,
         width: 320,
@@ -49,9 +41,6 @@ fn app_with(fade: bool) -> App {
         ..Default::default()
     })
     .expect("a headless App over the retail dats");
-    // A headless app without its interface registers no preferences: the setting reads on.
-    let _ = pyreal_client_contract::options::fade_objects::register();
-    assert!(store::set_value(FADE_OBJECTS, PrefValue::Bool(fade)));
     app.load_static_scene(SceneConfig {
         character: true,
         land_radius: 1,
@@ -304,27 +293,4 @@ fn a_spell_piece_hidden_with_no_impact_of_its_own_dissolves() {
                 .is_some_and(|b| b.showing(blade).is_none())),
         "its delete leaves nothing behind"
     );
-}
-
-/// With Fade Objects In and Out off, a spell piece hidden by its impact goes at once, as retail's.
-#[test]
-fn with_the_setting_off_a_quiet_impact_goes_at_once() {
-    let _gpu = gpu_lock();
-    let mut app = app_with(false);
-    for _ in 0..4 {
-        assert!(app.frame());
-    }
-    assert!(
-        app.renderer().bridge.as_ref().is_some_and(|b| !b.appear),
-        "the setting is off"
-    );
-    let blade = ObjectId(0x7000_0063);
-    create(&mut app, blade, BLADE, None, MISSILE, 6.0);
-    assert!(app.frame());
-    set_state(&mut app, blade, MISSILE | NODRAW | ETHEREAL, 2.0);
-    assert!(app.frame());
-    assert_eq!(ghosts(&app), 0, "hidden at once");
-    delete(&mut app, blade, 7.0);
-    assert!(app.frame());
-    assert_eq!(ghosts(&app), 0, "and deleted at once");
 }

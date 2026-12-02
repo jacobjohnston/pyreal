@@ -373,6 +373,17 @@
 //! glow = { colour = "#ff9a50", strength = 0.8 }
 //! ```
 //!
+//! An ambience may light the rooms on its land by their own lamps (`rooms`), wherever the eye
+//! stands in it, sealed rooms included: their flat light (`ambient`, in retail's scale; 0.52
+//! elsewhere), the share of their lamps' light kept between the lamps (`between`; 1 elsewhere),
+//! how far a lamp lights at its whole before it dims (`core`, metres; no limit elsewhere), how
+//! much deeper their flames flicker (`flicker`; 1 elsewhere) and how far their light sways
+//! (`sway`, metres; none elsewhere). A part left out takes the lamp-lit value below.
+//!
+//! ```toml
+//! rooms = { ambient = 0.25, between = 0.4, core = 1.5, flicker = 2.5, sway = 0.03 }
+//! ```
+//!
 //! Readers that predate ambiences don't read `[variant]` and draw the land as the region does.
 //!
 //! **Which era's record an entry is for.** A `[[model]]` or `[[material]]` may name the
@@ -662,6 +673,34 @@ pub struct AmbienceLook {
     /// The colour lamps and candles light with, at their own brightness, and their flames burn;
     /// and how bright they are against it (1 as they are).
     pub glow: Option<([f32; 3], f32)>,
+    /// How the rooms on its land are lit; none, as everywhere else.
+    pub rooms: Option<RoomLight>,
+}
+
+/// Rooms lit by their own lamps (an ambience's `rooms`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoomLight {
+    /// A sealed room's flat light, in retail's scale (0.52 elsewhere).
+    pub ambient: f32,
+    /// The share of its lamps' light kept between them (1 elsewhere).
+    pub between: f32,
+    /// Metres a lamp lights at its whole, dimming past it (no limit elsewhere).
+    pub core: f32,
+    /// How much deeper its flames flicker (1 elsewhere).
+    pub flicker: f32,
+    /// Metres its flames' light and shadows sway (none elsewhere).
+    pub sway: f32,
+}
+
+impl RoomLight {
+    /// Rooms lit by their lamps, dark in the corners far from them.
+    pub const LAMP_LIT: Self = Self {
+        ambient: 0.25,
+        between: 0.4,
+        core: 1.5,
+        flicker: 2.5,
+        sway: 0.03,
+    };
 }
 
 /// An ambience's sky.
@@ -2435,6 +2474,18 @@ fn ambience(t: &toml::Table) -> Result<ManifestAmbience, ManifestError> {
                     colour(p, "colour")?.unwrap_or([1.0; 3]),
                     ranged(p, "stops", -4.0, 4.0)?.unwrap_or(0.0),
                 ))
+            })
+            .transpose()?,
+        rooms: part("rooms")?
+            .map(|p| -> Result<_, ManifestError> {
+                let lit = RoomLight::LAMP_LIT;
+                Ok(RoomLight {
+                    ambient: ranged(p, "ambient", 0.0, 1.0)?.unwrap_or(lit.ambient),
+                    between: ranged(p, "between", 0.0, 1.0)?.unwrap_or(lit.between),
+                    core: ranged(p, "core", 0.25, 20.0)?.unwrap_or(lit.core),
+                    flicker: ranged(p, "flicker", 0.0, 4.0)?.unwrap_or(lit.flicker),
+                    sway: ranged(p, "sway", 0.0, 0.2)?.unwrap_or(lit.sway),
+                })
             })
             .transpose()?,
     };
@@ -4363,6 +4414,38 @@ license = "CC0-1.0"
         assert_eq!(a.look.grade, Some((0.6, [1.0; 3], 0.0)));
         assert_eq!(a.look.glow, Some(([1.0; 3], 0.5)));
         assert_eq!((a.look.fog, a.look.mist, a.look.clouds), (None, None, None));
+        assert_eq!(a.look.rooms, None);
+    }
+
+    /// An ambience's rooms read the values it gives and take the lamp-lit ones for the rest;
+    /// one out of range is refused.
+    #[test]
+    fn an_ambience_reads_its_rooms() {
+        let with = |rooms: &str| {
+            format!(
+                "{PILOT}\n[[variant.ambience]]\nname = \"Lamps\"\nblocks = [\"0x482E\"]\n{rooms}\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+            )
+        };
+        let m =
+            ArtPackManifest::parse(&with("rooms = { ambient = 0.4, core = 3 }")).expect("reads");
+        assert_eq!(
+            m.ambiences[0].look.rooms,
+            Some(RoomLight {
+                ambient: 0.4,
+                core: 3.0,
+                ..RoomLight::LAMP_LIT
+            })
+        );
+        let m = ArtPackManifest::parse(&with("rooms = {}")).expect("reads");
+        assert_eq!(m.ambiences[0].look.rooms, Some(RoomLight::LAMP_LIT));
+        for bad in [
+            "rooms = { core = 0 }",
+            "rooms = { between = 2 }",
+            "rooms = 1",
+        ] {
+            assert!(ArtPackManifest::parse(&with(bad)).is_err(), "{bad}");
+        }
     }
 
     /// An ambience is refused for a colour, a landblock or a number it cannot read, or a name

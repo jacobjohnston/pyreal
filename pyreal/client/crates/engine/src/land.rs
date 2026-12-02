@@ -112,8 +112,8 @@ pub struct BlockLand {
     /// Its statics' and scenery's ground clearings, block-local: each one's foot (x, y, z) and
     /// radius ([`crate::cover::clearing_radius`]).
     pub clearings: Vec<glam::Vec4>,
-    /// Its drawn offset at the drawn ground's vertices ([`crate::drawn::vertex_offsets`]), with
-    /// Landscape Smoothing.
+    /// Its drawn offset at the drawn ground's full vertices, as its triangles lay it
+    /// ([`crate::terrain::DrawnGround::offsets`]), with Landscape Smoothing.
     pub drawn: Option<std::sync::Arc<Vec<f32>>>,
 }
 
@@ -176,7 +176,7 @@ pub struct LandField {
     pub footprints: Vec<Footprint>,
     /// The loaded statics' and scenery's ground clearings, in render space.
     pub clearings: Vec<glam::Vec4>,
-    /// The drawn ground's offset at its vertices ([`crate::drawn::SUB`] a cell), east then north;
+    /// The drawn ground's offset at its full vertices ([`crate::drawn::SUB`] a cell), east then north;
     /// empty without Landscape Smoothing.
     pub drawn: Vec<f32>,
     /// The shore field ([`crate::shore`]), when built.

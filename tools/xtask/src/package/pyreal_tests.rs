@@ -2,6 +2,7 @@ use super::archive::{self, Member};
 use super::build_version;
 use super::guard::{self, Entry, Kind};
 use super::headers;
+use super::notice;
 use super::pyreal::{self, Asset};
 use super::targets::{self, Os, Target};
 use super::tests::pe;
@@ -76,6 +77,91 @@ fn a_release_holds_the_client_and_the_notices_and_may_hold_the_base_pack() {
             || f.contains("launcher")
             || f.contains("pyreal-plugin")));
     }
+}
+
+/// A Windows package may carry DLSS's and FSR's libraries beside the client, with their licences;
+/// no other system's may, and none must. Its notice names each one packaged, the NGX code linked
+/// into the client and their licences, gives NVIDIA's terms and carries DLSS's own notices.
+#[test]
+fn a_windows_release_may_hold_the_dlss_and_fsr_libraries_and_their_licences() {
+    let (win, win_optional) = pyreal::contents(target(WINDOWS));
+    for want in [
+        "nvngx_dlss.dll",
+        "amd_fidelityfx_loader_dx12.dll",
+        "amd_fidelityfx_upscaler_dx12.dll",
+        "licences/NVIDIA-DLSS-LICENSE.txt",
+        "licences/AMD-FidelityFX-LICENSE.md",
+    ] {
+        assert!(win_optional.contains(&want.to_owned()), "{want}");
+        assert!(!win.contains(&want.to_owned()), "{want} is not required");
+    }
+    for t in [LINUX, MAC_ARM] {
+        let (_, optional) = pyreal::contents(target(t));
+        assert!(!optional.iter().any(|f| f.ends_with(".dll")), "{t}");
+    }
+    let notice = pyreal::vendor_notice(&pyreal::VENDOR_SDKS);
+    for v in pyreal::VENDOR_SDKS {
+        for (_, packaged) in v.files {
+            assert!(notice.contains(packaged), "{packaged}");
+        }
+    }
+    for want in [
+        "Pyreal.exe contains NVIDIA's NGX code",
+        "not covered by Pyreal's licence",
+        "may not modify, reverse engineer or\nredistribute them separately",
+        "NVIDIA gives no warranty",
+    ] {
+        assert!(notice.contains(want), "{want}");
+    }
+    // The DLSS guide's trademark, copyright and third-party notices (its section 9.5).
+    for want in [
+        "trademarks of NVIDIA Corporation",
+        "Daniel Stenberg",
+        "pugixml",
+        "Khronos",
+    ] {
+        assert!(notice.contains(want), "{want}");
+    }
+    for v in pyreal::VENDOR_SDKS {
+        assert!(
+            v.about.lines().all(|l| l.chars().count() <= 100),
+            "{}",
+            v.name
+        );
+    }
+    assert!(pyreal::vendor_notice(&[]).is_empty());
+}
+
+/// NOTICE.txt puts only Pyreal's own code under the MIT licence, and names the upscalers packaged
+/// as their makers' when there are any, in lines no wider than the rest.
+#[test]
+fn a_notice_puts_only_pyreals_own_code_under_the_mit_licence() {
+    let fonts = Vec::new();
+    let facts = |vendors| notice::PyrealFacts {
+        version: V,
+        target: WINDOWS,
+        commit: "0123456789abcdef0123456789abcdef01234567",
+        source_url: "https://example.org/pyreal",
+        crates: &[],
+        mit_licence: "MIT License",
+        fonts: &fonts,
+        vendors,
+    };
+    let plain = notice::pyreal_notice(&facts(&[]));
+    let plain_words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(plain_words.contains("Pyreal's own code is free software under Dereth's MIT licence"));
+    assert!(!plain.contains("makers' property"));
+    let names: Vec<&str> = pyreal::VENDOR_SDKS.iter().map(|v| v.name).collect();
+    let with = notice::pyreal_notice(&facts(&names));
+    let words = with.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains(
+        "The parts from NVIDIA DLSS and AMD FidelityFX Super Resolution are their makers' property"
+    ));
+    let opening = with.split("\n\n\n").next().unwrap_or_default();
+    assert!(
+        opening.lines().all(|l| l.chars().count() <= 100),
+        "{opening}"
+    );
 }
 
 fn file(path: &str, bytes: &[u8]) -> Entry {

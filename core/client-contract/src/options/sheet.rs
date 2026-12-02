@@ -796,8 +796,8 @@ const CAMERA: Heading = Heading {
 };
 
 /// The Client page's headings' titles, but the sound's and the camera's. The Quality heading is
-/// the presets' ([`super::fidelity::QUALITY_HEADING`]).
-pub const WINDOWS_HEADING: &str = "Windows";
+/// the presets' ([`super::fidelity::QUALITY_HEADING`]); Information holds the performance panel.
+pub const GENERAL_HEADING: &str = "General";
 pub const SCREEN_HEADING: &str = "Screen";
 pub const QUALITY_HEADING: &str = super::fidelity::QUALITY_HEADING;
 pub const LIGHTING_HEADING: &str = "Lighting & Shadows";
@@ -823,7 +823,7 @@ pub fn topic(title: &str) -> Topic {
     match title {
         t if t == SOUND.title => Topic::Sound,
         t if t == CAMERA.title => Topic::Camera,
-        WINDOWS_HEADING => Topic::Interface,
+        GENERAL_HEADING | INFORMATION_HEADING => Topic::Interface,
         _ => Topic::Graphics,
     }
 }
@@ -842,13 +842,13 @@ pub fn topic_of_preference(preference: &str) -> Option<Topic> {
     })
 }
 
-/// The Client Options page: the sound, the interface's windows, the graphics' six topics (each
-/// most important first), then the game camera's.
+/// The Client Options page: the sound, the interface's general settings and information, the
+/// graphics' five topics (each most important first), then the game camera's.
 const CLIENT: [Heading; 9] = [
     SOUND,
     Heading {
-        title: WINDOWS_HEADING,
-        text: Text::literal(WINDOWS_HEADING),
+        title: GENERAL_HEADING,
+        text: Text::literal(GENERAL_HEADING),
         rows: &[tip(
             super::ui_effects::BLUR_NOTE,
             Impact::Low,
@@ -856,6 +856,19 @@ const CLIENT: [Heading; 9] = [
                 super::ui_effects::BLUR_CAPTION,
                 Value::Check(crate::options::names::UI_BLUR),
                 Bool(true),
+            ),
+        )],
+    },
+    Heading {
+        title: INFORMATION_HEADING,
+        text: Text::literal(INFORMATION_HEADING),
+        rows: &[tip(
+            "Shows the frame rate and frame times in a small panel on screen.",
+            Impact::Information,
+            pref(
+                super::performance::CAPTION,
+                Value::Check(crate::options::performance::PERFORMANCE_PANEL),
+                Bool(false),
             ),
         )],
     },
@@ -935,6 +948,15 @@ const CLIENT: [Heading; 9] = [
                 ),
             ),
             fidelity_box(4, Impact::Medium),
+            tip(
+                super::upscaler::NOTE,
+                Impact::Low,
+                pref(
+                    super::upscaler::CAPTION,
+                    Value::Menu(crate::options::names::fidelity::UPSCALER),
+                    Int(super::upscaler::DEFAULT),
+                ),
+            ),
         ],
     },
     Heading {
@@ -1106,29 +1128,7 @@ const CLIENT: [Heading; 9] = [
                     Bool(true),
                 ),
             ),
-            tip(
-                super::fade_objects::NOTE,
-                Impact::None,
-                pref(
-                    super::fade_objects::CAPTION,
-                    Value::Check(crate::options::names::FADE_OBJECTS),
-                    Bool(true),
-                ),
-            ),
         ],
-    },
-    Heading {
-        title: INFORMATION_HEADING,
-        text: Text::literal(INFORMATION_HEADING),
-        rows: &[tip(
-            "Shows the frame rate and frame times in a small panel on screen.",
-            Impact::Information,
-            pref(
-                "Performance Panel",
-                Value::Check(crate::options::performance::PERFORMANCE_PANEL),
-                Bool(false),
-            ),
-        )],
     },
     CAMERA,
 ];
@@ -1342,7 +1342,7 @@ mod tests {
         }
     }
 
-    /// The graphics' six headings follow the sound and the windows, each effect box and menu under
+    /// The graphics' five headings follow the sound, the windows and information, each effect box and menu under
     /// one of them once, at its default, and every row of theirs has a tooltip with its cost.
     #[test]
     fn the_graphics_headings_hold_every_effect_once_at_its_default_each_with_a_tooltip() {
@@ -1356,17 +1356,17 @@ mod tests {
             titles,
             [
                 "Sound",
-                WINDOWS_HEADING,
+                GENERAL_HEADING,
+                INFORMATION_HEADING,
                 SCREEN_HEADING,
                 QUALITY_HEADING,
                 LIGHTING_HEADING,
                 SKY_HEADING,
                 SURFACES_HEADING,
-                INFORMATION_HEADING,
                 "Camera and Mouse"
             ]
         );
-        let display: Vec<&Row> = page(PageId::Client).headings[2..8]
+        let display: Vec<&Row> = page(PageId::Client).headings[3..8]
             .iter()
             .flat_map(|h| h.rows.iter())
             .collect();
@@ -1437,31 +1437,36 @@ mod tests {
         }
     }
 
-    /// UI Blur is the interface's, the screen and quality rows the graphics', and every Client page
-    /// row's preference has the topic of its heading.
+    /// UI Blur and the performance panel are the interface's, the screen and quality rows the
+    /// graphics', and every Client page row's preference has the topic of its heading.
     #[test]
     fn each_client_heading_has_its_topic_and_its_rows_follow_it() {
         use crate::options::names;
         assert_eq!(topic("Sound"), Topic::Sound);
-        assert_eq!(topic(WINDOWS_HEADING), Topic::Interface);
+        assert_eq!(topic(GENERAL_HEADING), Topic::Interface);
+        assert_eq!(topic(INFORMATION_HEADING), Topic::Interface);
         for graphics in [
             SCREEN_HEADING,
             QUALITY_HEADING,
             LIGHTING_HEADING,
             SKY_HEADING,
             SURFACES_HEADING,
-            INFORMATION_HEADING,
         ] {
             assert_eq!(topic(graphics), Topic::Graphics, "{graphics}");
         }
         assert_eq!(topic("Camera and Mouse"), Topic::Camera);
-        assert_eq!(topic_of_preference(names::UI_BLUR), Some(Topic::Interface));
+        for interface in [names::UI_BLUR, names::PERFORMANCE_PANEL] {
+            assert_eq!(
+                topic_of_preference(interface),
+                Some(Topic::Interface),
+                "{interface}"
+            );
+        }
         for graphics in [
             names::DISPLAY_FULL_SCREEN,
             names::fidelity::VSYNC,
             names::fidelity::RENDER_SCALE,
             names::fidelity::NO_ANTI_ALIASING,
-            names::PERFORMANCE_PANEL,
         ] {
             assert_eq!(
                 topic_of_preference(graphics),
@@ -1503,6 +1508,7 @@ mod tests {
             (n::WEATHER, Impact::Low),
             (n::GRASS_HEIGHT, Impact::Low),
             (n::DISTANT_LANDMARKS, Impact::Low),
+            (n::UPSCALER, Impact::Low),
             (n::NO_SILK_COBWEBS, Impact::Low),
             (n::NO_HIGH_RES_TEXTURES, Impact::Low),
             (names::DETAILED_FACES, Impact::Low),

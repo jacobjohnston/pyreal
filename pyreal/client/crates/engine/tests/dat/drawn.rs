@@ -67,9 +67,9 @@ fn the_drawn_ground_is_retails_height_and_the_offset_and_retails_own_with_it_off
         &|_, _| None,
         0,
         &mut Requests::default(),
-        Some(field),
+        smooth.ground.as_deref(),
     );
-    assert_eq!(on.mesh.triangle_count(), 128 * SUB * SUB);
+    assert!((128..128 * SUB * SUB).contains(&on.mesh.triangle_count()));
     let mut most: f32 = 0.0;
     for v in &on.mesh.vertices {
         let p = Vec2::new(v.position[0], v.position[1]);
@@ -98,4 +98,90 @@ fn the_drawn_ground_is_retails_height_and_the_offset_and_retails_own_with_it_off
     assert!((lift - land.drawn_offset(p)).abs() < 0.3, "{lift}");
     let none = LandField::new(block, (1, 1), Vec2::ZERO);
     assert_eq!(none.lift(Vec3::new(10.0, 10.0, 0.0)), 0.0);
+}
+
+/// Landscape Smoothing at High over the three by three blocks round Holtburg and round Arwic: the
+/// drawn ground adds under half the triangles of the full 2 m mesh, lays every full vertex within
+/// the strays of it (closer where a pin holds it), and two blocks put the same vertices on the
+/// edge they share.
+#[test]
+#[allow(clippy::cast_possible_truncation)] // tenths of a metre along a block
+fn the_drawn_ground_draws_fewer_triangles_within_a_few_centimetres_of_the_full_mesh() {
+    use pyreal_engine::terrain::{STRAY_HEIGHT, STRAY_PINNED};
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = load_region(&store).expect("the region");
+    let table = height_table(&region);
+    for (x, y) in [(0xA9, 0xB4), (0xC6, 0xA9)] {
+        let mut planner = Planner::new(&region).smoothing(3);
+        let (mut added, mut full) = (0, 0);
+        // Each block's vertices on its west and south edges, and on its east and north ones.
+        let mut edges = std::collections::HashMap::new();
+        for b in (x - 1..=x + 1).flat_map(|bx| (y - 1..=y + 1).map(move |by| (bx, by))) {
+            let plan = planner.block(&store, &region, b);
+            let lb = plan.record.as_ref().expect("a record");
+            let heights = |gx: i32, gy: i32| -> Option<f32> {
+                let (_, r) = plan
+                    .around
+                    .iter()
+                    .find(|(k, _)| *k == (gx.div_euclid(8), gy.div_euclid(8)))?;
+                let i = usize::try_from(gx.rem_euclid(8) * 9 + gy.rem_euclid(8)).ok()?;
+                Some(table[usize::from(r.as_ref()?.height[i])])
+            };
+            let ground = plan.ground.as_deref().expect("its drawn ground");
+            let g = build_block(
+                lb,
+                &region,
+                &table,
+                b.0,
+                b.1,
+                &heights,
+                0,
+                &mut Requests::default(),
+                Some(ground),
+            );
+            added += g.mesh.triangle_count() - 128;
+            full += 128 * SUB * SUB - 128;
+            let field = plan.drawn.as_deref().expect("its offset");
+            for v in 0..BLOCK_SIDE {
+                for u in 0..BLOCK_SIDE {
+                    let (px, py) = (u as f32 * STEP, v as f32 * STEP);
+                    let (want, w) = field.at(px, py);
+                    let stray = if w > 0.0 { STRAY_HEIGHT } else { STRAY_PINNED };
+                    let got = ground.offsets[v * BLOCK_SIDE + u];
+                    assert!(
+                        (got - want).abs() <= stray + 1e-3,
+                        "{b:?} {px} {py}: {got} {want}"
+                    );
+                }
+            }
+            let along = |axis: usize, at: f32| {
+                let mut t: Vec<i32> = g
+                    .mesh
+                    .vertices
+                    .iter()
+                    .filter(|v| v.position[axis] == at)
+                    .map(|v| (v.position[1 - axis] * 10.0).round() as i32)
+                    .collect();
+                t.sort_unstable();
+                t.dedup();
+                t
+            };
+            edges.insert((b, 0), (along(0, 0.0), along(1, 0.0)));
+            edges.insert((b, 1), (along(0, 192.0), along(1, 192.0)));
+        }
+        let mut shared = 0;
+        for (&(b, _), (east, north)) in edges.iter().filter(|(k, _)| k.1 == 1) {
+            if let Some((west, _)) = edges.get(&((b.0 + 1, b.1), 0)) {
+                assert_eq!(east, west, "{b:?} east");
+                shared += 1;
+            }
+            if let Some((_, south)) = edges.get(&((b.0, b.1 + 1), 0)) {
+                assert_eq!(north, south, "{b:?} north");
+                shared += 1;
+            }
+        }
+        assert_eq!(shared, 12);
+        eprintln!("{x:X}{y:X}: {added} triangles added over retail, {full} at the full mesh");
+        assert!(added * 2 < full, "{added} of {full}");
+    }
 }

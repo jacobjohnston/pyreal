@@ -263,8 +263,10 @@ pub fn source() -> String {
     let particles = include_str!("shaders/particles.wgsl");
     let lamps = include_str!("shaders/lamp_types.wgsl");
     format!(
-        "enable wgpu_binding_array;\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "enable wgpu_binding_array;\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         material_defs(),
+        // Drawn at its own size: no mip bias (`common.wgsl`'s `mip_scale`).
+        "fn mip_scale() -> f32 { return 1.0; }",
         include_str!("shaders/materials.wgsl"),
         include_str!("shaders/face.wgsl"),
         include_str!("shaders/preview.wgsl"),

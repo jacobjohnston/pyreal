@@ -21,6 +21,15 @@ struct Node {
 @group(2) @binding(0) var textures: binding_array<texture_2d<f32>, 16384>;
 @group(2) @binding(1) var samp_repeat: sampler;
 
+// How steeply the skirt inside the near square falls: metres down per metre in.
+const SKIRT_SLOPE: f32 = 20.0;
+
+// How far `p` is inside the near square the exact cells draw, metres; nought outside it.
+fn near_inset(p: vec2<f32>) -> f32 {
+    let d = min(p - far.near_min, far.near_max - p);
+    return max(min(d.x, d.y), 0.0);
+}
+
 // Catmull-Rom weights at `t`.
 fn catmull(t: f32) -> vec4<f32> {
     let t2 = t * t;
@@ -75,7 +84,9 @@ fn vs_far(@location(0) grid: vec2<f32>, @builtin(instance_index) n: u32) -> FarO
     let k = clamp((d - node.morph.x) / (node.morph.y - node.morph.x), 0.0, 1.0);
     let g = grid - fract(grid * 0.5) * 2.0 * k;
     let xy = node.origin + g * node.spacing;
-    let z = height_at(xy, node.level);
+    // Inside the near square the patch hangs a steep skirt under the exact cells' edge, so a step
+    // between them (Landscape Smoothing's offset there) shows no sky.
+    let z = height_at(xy, node.level) - min(near_inset(xy), node.spacing) * SKIRT_SLOPE;
     let s = node.spacing;
     let dx = height_at(xy - vec2<f32>(s, 0.0), node.level) - height_at(xy + vec2<f32>(s, 0.0), node.level);
     let dy = height_at(xy - vec2<f32>(0.0, s), node.level) - height_at(xy + vec2<f32>(0.0, s), node.level);
@@ -99,21 +110,22 @@ struct FarG {
     @location(5) object: u32,
 }
 
-fn in_near_square(p: vec2<f32>) -> bool {
-    return all(p > far.near_min) && all(p < far.near_max);
+// Whether `p` is in the exact cells' square past a level-`level` patch's skirt.
+fn in_near_square(p: vec2<f32>, level: u32) -> bool {
+    return near_inset(p) > far.texel * f32(1u << level);
 }
 
 // The depth prepass: the same vertices, no outputs.
 @fragment
 fn fs_far_depth(in: FarOut) {
-    if (in_near_square(in.world.xy)) {
+    if (in_near_square(in.world.xy, in.level)) {
         discard;
     }
 }
 
 @fragment
 fn fs_far(in: FarOut) -> FarG {
-    if (in_near_square(in.world.xy)) {
+    if (in_near_square(in.world.xy, in.level)) {
         discard;
     }
     let uv = (in.world.xy - far.origin) / (far.texel * far.size) + 0.5 / far.size;
@@ -171,11 +183,11 @@ fn far_grain(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, foot: f32) -> vec3<f32>
     var coarse = mean * (1.0 - 0.6 * keep.x - 0.4 * keep.y);
     if (keep.x > 0.0) {
         let s6 = s / 6.0;
-        coarse += textureSampleGrad(textures[e.x], samp_repeat, p * s6 + grain_origin(s6), dx * s6, dy * s6).rgb * 0.6 * keep.x;
+        coarse += textureSampleGrad(textures[e.x], samp_repeat, p * s6 + grain_origin(s6), dx * s6 * mip_scale(), dy * s6 * mip_scale()).rgb * 0.6 * keep.x;
     }
     if (keep.y > 0.0) {
         let s17 = s / 17.0;
-        coarse += textureSampleGrad(textures[e.x], samp_repeat, p * s17 + grain_origin(s17), dx * s17, dy * s17).rgb * 0.4 * keep.y;
+        coarse += textureSampleGrad(textures[e.x], samp_repeat, p * s17 + grain_origin(s17), dx * s17 * mip_scale(), dy * s17 * mip_scale()).rgb * 0.4 * keep.y;
     }
     return clamp(coarse / max(mean, vec3<f32>(1e-3)), vec3<f32>(0.45), vec3<f32>(1.7));
 }

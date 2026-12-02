@@ -8,7 +8,8 @@
 //! and the next finer one's. Vertices morph toward the next coarser grid as they near the end of
 //! their range (CDLOD), so neighbouring levels meet without cracks. Inside the near square the far
 //! terrain discards itself: the exact cells are drawn there, and at the square's edge the level-0
-//! patches lie on the same vertices as the exact cells.
+//! patches lie on the same vertices as the exact cells. Their first quad inside hangs a steep skirt
+//! under the cells' edge, so Landscape Smoothing's offset there leaves no gap to the sky.
 //!
 //! Its water is the near water's: the field's vertices are worked out as a [`LandField`] (how far
 //! inside the water, its level, each body's look), which the water pass reads where the far rings
@@ -396,8 +397,11 @@ pub fn select(
             let far = Vec3::select(p.xyz().cmpge(Vec3::ZERO), bmax, bmin);
             p.xyz().dot(far) + p.w < 0.0
         });
-        // Wholly inside the near square: the exact cells draw it.
-        let covered = min.cmpge(field.near_min).all() && max.cmple(field.near_max).all();
+        // Wholly inside the near square past its skirt's quad: the exact cells draw it.
+        #[allow(clippy::cast_precision_loss)]
+        let skirt = Vec2::splat(TEXEL * (1u32 << level) as f32);
+        let covered =
+            min.cmpge(field.near_min + skirt).all() && max.cmple(field.near_max - skirt).all();
         if outside || covered || out.len() >= MAX_NODES {
             continue;
         }

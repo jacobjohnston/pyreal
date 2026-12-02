@@ -417,3 +417,94 @@ fn a_moved_field_moves_its_fall_edges_with_it() {
         glam::Vec4::new(2.0 + by.x, 2.0 + by.y, 1.0, 0.0)
     );
 }
+
+/// A smoothed cell drawn coarser than the full mesh at every level, its edges keeping its own
+/// vertices and a neighbour's (inside a block) or only their own level's (on a block's border):
+/// its triangles face up (or stand on edge) and tile it once without a gap, keep to one of
+/// retail's two halves, and run along each edge from kept vertex to kept vertex, so the cell
+/// beside it shares them.
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // a cell's few full quads
+fn a_coarser_drawn_cell_tiles_its_halves_and_meets_its_edges_kept_vertices() {
+    use pyreal_engine::drawn::SUB;
+    use pyreal_engine::terrain::{cell_triangles, grid_set, LEVELS};
+    assert!(LEVELS.iter().all(|n| SUB.is_multiple_of(*n)));
+    let check = |n: usize, edges: [u16; 4], sw_to_ne: bool| {
+        let tris = cell_triangles(n, edges, sw_to_ne);
+        let at = |p: (usize, usize)| glam::IVec2::new(p.0 as i32, p.1 as i32);
+        let full = SUB as i32;
+        let mut area = 0;
+        for t in &tris {
+            let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
+            let twice = (b - a).perp_dot(c - a);
+            assert!(twice >= 0, "{n} {edges:?} {sw_to_ne}: {t:?}");
+            area += twice;
+            let half = |p: glam::IVec2| {
+                if sw_to_ne {
+                    (p.y <= p.x, p.y >= p.x)
+                } else {
+                    (p.x + p.y <= full, p.x + p.y >= full)
+                }
+            };
+            let h = [half(a), half(b), half(c)];
+            assert!(h.iter().all(|h| h.0) || h.iter().all(|h| h.1), "{t:?}");
+        }
+        assert_eq!(area, 2 * full * full, "{n} {edges:?} {sw_to_ne}");
+        let on = |p: (usize, usize)| {
+            [
+                (p.1 == 0, p.0),
+                (p.1 == SUB, p.0),
+                (p.0 == 0, p.1),
+                (p.0 == SUB, p.1),
+            ]
+        };
+        // Each inner side is two triangles' and each outer one's alone, and the outer ones run
+        // from kept vertex to kept vertex.
+        let mut sides = std::collections::HashMap::new();
+        for t in &tris {
+            for k in 0..3 {
+                *sides.entry((t[k], t[(k + 1) % 3])).or_insert(0) += 1;
+            }
+        }
+        let mut along: [Vec<(usize, usize)>; 4] = Default::default();
+        for (&(p, q), &count) in &sides {
+            assert_eq!(count, 1, "{n} {edges:?} {sw_to_ne} {p:?} {q:?}");
+            let outer = (0..4).find(|&k| on(p)[k].0 && on(q)[k].0);
+            let back = sides.get(&(q, p)).copied().unwrap_or(0);
+            assert_eq!(
+                back,
+                usize::from(outer.is_none()),
+                "{n} {edges:?} {p:?} {q:?}"
+            );
+            if let Some(k) = outer {
+                let (a, b) = (on(p)[k].1, on(q)[k].1);
+                along[k].push((a.min(b), a.max(b)));
+            }
+        }
+        for (k, segments) in along.iter_mut().enumerate() {
+            segments.sort_unstable();
+            let kept: Vec<usize> = (0..=SUB).filter(|t| edges[k] & (1 << t) != 0).collect();
+            let want: Vec<(usize, usize)> = kept.windows(2).map(|w| (w[0], w[1])).collect();
+            assert_eq!(*segments, want, "{n} {edges:?} {sw_to_ne} edge {k}");
+        }
+    };
+    for n in LEVELS {
+        let inside: Vec<u16> = LEVELS.iter().map(|&l| grid_set(n) | grid_set(l)).collect();
+        let border: Vec<u16> = LEVELS.iter().map(|&l| grid_set(l)).collect();
+        let any: Vec<u16> = inside.iter().chain(&border).copied().collect();
+        // The other two edges: the cell's own vertices, and every vertex.
+        let rest = [grid_set(n), grid_set(SUB)];
+        for sw_to_ne in [true, false] {
+            for &a in &any {
+                for &b in &any {
+                    for &c in &rest {
+                        for &d in &rest {
+                            check(n, [a, c, b, d], sw_to_ne);
+                            check(n, [c, a, d, b], sw_to_ne);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -11,6 +11,10 @@ publish = false
 name = "engine-view"
 path = "src/main.rs"
 
+[features]
+# NVIDIA DLSS on Windows, linked from the DLSS SDK in the folder `DLSS_SDK` names.
+dlss = ["pyreal-engine/dlss"]
+
 [dependencies]
 pyreal-engine.workspace = true
 pyreal-dat.workspace = true

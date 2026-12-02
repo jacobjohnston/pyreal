@@ -628,7 +628,7 @@ pub struct MaterialRecord {
 
 /// A liquid that moves, in a pack model's record's views word (`pad`): its picture swirls and
 /// boils and its colour turns through the rainbow, by the record's `emissive.y` (seconds a turn),
-/// `.z` (swirl) and `.w` (boil).
+/// `.z` (swirl) and `.w` (boil). An impostor's or a face's views word is never a brew's.
 pub const VIEWS_BREW: u32 = 1 << 24;
 
 /// The bytes of one material record.
@@ -638,6 +638,11 @@ pub const MATERIAL_RECORD_SIZE: u64 = 80;
 pub const NO_TEXTURE: u32 = u32::MAX;
 
 impl MaterialRecord {
+    /// Whether the shader draws this record as a brew: a face's edge slot fills the same bits.
+    pub fn brews(&self) -> bool {
+        self.pad & VIEWS_BREW != 0 && self.flags & (flags::IMPOSTOR | flags::FACE) == 0
+    }
+
     /// The record for `desc`, with each map's texture slot from `slot` ([`NO_TEXTURE`] where the
     /// map is missing or will not load, whose `HAS_*` flag then goes too).
     pub fn new(desc: &MaterialDesc, mut slot: impl FnMut(&TextureKey) -> Option<u32>) -> Self {

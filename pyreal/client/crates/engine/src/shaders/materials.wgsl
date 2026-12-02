@@ -28,11 +28,13 @@ const HOLD_V: u32 = 2u;
 
 // Picture `slot` at `uv`, held to its edge along the axes `hold` names.
 fn pic_grad(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, hold: u32) -> vec4<f32> {
+    let gx = dx * mip_scale();
+    let gy = dy * mip_scale();
     switch (hold & 3u) {
-        case 1u: { return textureSampleGrad(textures[slot], samp_clamp_u, uv, dx, dy); }
-        case 2u: { return textureSampleGrad(textures[slot], samp_clamp_v, uv, dx, dy); }
-        case 3u: { return textureSampleGrad(textures[slot], samp_clamp, uv, dx, dy); }
-        default: { return textureSampleGrad(textures[slot], samp_repeat, uv, dx, dy); }
+        case 1u: { return textureSampleGrad(textures[slot], samp_clamp_u, uv, gx, gy); }
+        case 2u: { return textureSampleGrad(textures[slot], samp_clamp_v, uv, gx, gy); }
+        case 3u: { return textureSampleGrad(textures[slot], samp_clamp, uv, gx, gy); }
+        default: { return textureSampleGrad(textures[slot], samp_repeat, uv, gx, gy); }
     }
 }
 
@@ -47,9 +49,10 @@ fn tri_weights(n: vec3<f32>) -> vec3<f32> {
 fn tri_pic(slot: u32, p: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, size: f32,
            b: vec3<f32>) -> vec4<f32> {
     let k = 1.0 / size;
-    return textureSampleGrad(textures[slot], samp_repeat, p.yz * k, wdx.yz * k, wdy.yz * k) * b.x
-        + textureSampleGrad(textures[slot], samp_repeat, p.xz * k, wdx.xz * k, wdy.xz * k) * b.y
-        + textureSampleGrad(textures[slot], samp_repeat, p.xy * k, wdx.xy * k, wdy.xy * k) * b.z;
+    let g = k * mip_scale();
+    return textureSampleGrad(textures[slot], samp_repeat, p.yz * k, wdx.yz * g, wdy.yz * g) * b.x
+        + textureSampleGrad(textures[slot], samp_repeat, p.xz * k, wdx.xz * g, wdy.xz * g) * b.y
+        + textureSampleGrad(textures[slot], samp_repeat, p.xy * k, wdx.xy * g, wdy.xy * g) * b.z;
 }
 
 // `n` bent by normal picture `slot` laid as `tri_pic` lays it, each plane's bend along its own
@@ -57,9 +60,10 @@ fn tri_pic(slot: u32, p: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, size: f32,
 fn tri_bend(slot: u32, p: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, size: f32, b: vec3<f32>,
             n: vec3<f32>, k: f32) -> vec3<f32> {
     let s = 1.0 / size;
-    let tx = (textureSampleGrad(textures[slot], samp_repeat, p.yz * s, wdx.yz * s, wdy.yz * s).rg * 2.0 - 1.0) * k;
-    let ty = (textureSampleGrad(textures[slot], samp_repeat, p.xz * s, wdx.xz * s, wdy.xz * s).rg * 2.0 - 1.0) * k;
-    let tz = (textureSampleGrad(textures[slot], samp_repeat, p.xy * s, wdx.xy * s, wdy.xy * s).rg * 2.0 - 1.0) * k;
+    let g = s * mip_scale();
+    let tx = (textureSampleGrad(textures[slot], samp_repeat, p.yz * s, wdx.yz * g, wdy.yz * g).rg * 2.0 - 1.0) * k;
+    let ty = (textureSampleGrad(textures[slot], samp_repeat, p.xz * s, wdx.xz * g, wdy.xz * g).rg * 2.0 - 1.0) * k;
+    let tz = (textureSampleGrad(textures[slot], samp_repeat, p.xy * s, wdx.xy * g, wdy.xy * g).rg * 2.0 - 1.0) * k;
     return normalize(n + vec3<f32>(0.0, tx.x, tx.y) * b.x + vec3<f32>(ty.x, 0.0, ty.y) * b.y
         + vec3<f32>(tz.x, tz.y, 0.0) * b.z);
 }

@@ -51,4 +51,20 @@ mod tests {
         assert_eq!(toggle(), PrefValue::Bool(false));
         assert!(!shown());
     }
+
+    /// A profile saved while the box was on the Graphics tab still shows the panel.
+    #[test]
+    fn a_profile_from_before_the_move_keeps_the_panel_shown() {
+        super::super::store::init();
+        let ini = crate::persist::preferences::UserPreferences::parse(
+            "[Debug]\r\nPerformancePanel=True\r\n",
+        )
+        .expect("the ini parses");
+        assert_eq!(super::super::store::load(&ini), (1, 0));
+        assert!(shown());
+        assert_eq!(
+            super::super::sheet::topic_of_preference(PERFORMANCE_PANEL),
+            Some(super::super::sheet::Topic::Interface)
+        );
+    }
 }

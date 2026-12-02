@@ -782,7 +782,7 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 1408;
+pub const FRAME_SIZE: u64 = 1456;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
 /// The most shadows' pools of darkness a frame lays.
@@ -1117,6 +1117,8 @@ pub struct Renderer {
     pub exposure: Exposure,
     /// The ambience the eye stands in this frame ([`crate::ambience`]).
     pub ambience: Option<crate::ambience::Now>,
+    /// How an ambience lights the rooms the eye is among, and how far ([`crate::ambience::Ambience::rooms`]).
+    pub rooms: Option<(pyreal_assets::art_pack::RoomLight, f32)>,
     /// The ground's height under the eye, which an ambience's mist lies on.
     pub mist_floor: f32,
     /// The bloom's strength (none under the retail calibration).
@@ -3668,6 +3670,7 @@ impl Renderer {
             calibration: Calibration::Physical,
             exposure: Exposure::default(),
             ambience: None,
+            rooms: None,
             mist_floor: 0.0,
             bloom: crate::post::BLOOM_STRENGTH,
             frame_seconds: None,
@@ -4482,10 +4485,12 @@ impl Renderer {
             output_size,
         );
         let jitter = if how.temporal() {
-            crate::temporal::jitter(self.temporal.frame, (width, height))
+            let phases = crate::temporal::jitter_phases(how, (width, height), output_size);
+            crate::temporal::jitter_over(self.temporal.frame, phases, (width, height))
         } else {
             glam::Vec2::ZERO
         };
+        let mip_bias = crate::temporal::mip_bias(how, (width, height), output_size);
         let material_group = materials
             .group()
             .ok_or_else(|| EngineError::Device("the material table is not uploaded".into()))?
@@ -5025,6 +5030,12 @@ impl Renderer {
             &mut frame,
             &[f32::from_bits(self.weather.hard_types), 0.0, 0.0, 0.0],
         );
+        // How the rooms are lit.
+        for row in crate::ambience::room_words(self.rooms) {
+            f32s(&mut frame, &row);
+        }
+        // The pictures' mip bias.
+        f32s(&mut frame, &[mip_bias, 0.0, 0.0, 0.0]);
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);
 
@@ -6503,6 +6514,9 @@ impl Renderer {
                 reactive: &t.reactive,
                 jitter,
                 reproject,
+                near: camera.near,
+                far: camera.far,
+                fov_y: camera.fov_y,
             },
             output,
             output_size,

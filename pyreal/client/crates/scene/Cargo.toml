@@ -16,6 +16,8 @@ autotests = false
 default = ["wgpu"]
 wgpu = []
 test-support = []
+# NVIDIA DLSS, linked from the DLSS SDK (`pyreal-engine`'s `dlss`).
+dlss = ["pyreal-engine/dlss"]
 # Tier switch only: no code is gated on it. It un-ignores the unit tests that read the retail dats
 # under $PYREAL_TEST_DAT_DIR.
 retail-dats = []

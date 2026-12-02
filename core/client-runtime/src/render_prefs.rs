@@ -278,11 +278,13 @@ pub enum FidelityFeature {
     RenderScale,
     /// `Fidelity.DistantLandmarks`.
     DistantLandmarks,
+    /// `Fidelity.Upscaler`.
+    Upscaler,
 }
 
 impl FidelityFeature {
     /// Every option, in the order the names list them.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Shadows,
         Self::GlobalIllumination,
         Self::AmbientOcclusion,
@@ -308,6 +310,7 @@ impl FidelityFeature {
         Self::DynamicResolution,
         Self::RenderScale,
         Self::DistantLandmarks,
+        Self::Upscaler,
     ];
 
     /// The option's preference name.
@@ -339,19 +342,24 @@ impl FidelityFeature {
             Self::DynamicResolution => fidelity::DYNAMIC_RESOLUTION,
             Self::RenderScale => fidelity::RENDER_SCALE,
             Self::DistantLandmarks => fidelity::DISTANT_LANDMARKS,
+            Self::Upscaler => fidelity::UPSCALER,
         }
     }
 
     /// The highest value the option takes: 4 for an effect (Ultra), 1 for the switches that
     /// turn something off (the anti-aliasing's, the slope materials', the
     /// damp's, the wind's, the flicker's) and the presentation choices, 3 for depth mapping's,
-    /// God Rays' and Cloud Detail's levels, 2 for Water Detail's, the greatest share for the draw
+    /// God Rays' and Cloud Detail's levels and the Upscaler's choices, 2 for Water Detail's, the greatest share for the draw
     /// distances, the highest frame rate for Dynamic Resolution, and under a hundred for the render
     /// scale.
     #[must_use]
     pub const fn max(self) -> u32 {
         match self {
-            Self::DepthMapping | Self::GodRays | Self::CloudDetail | Self::LandscapeSmoothing => 3,
+            Self::DepthMapping
+            | Self::GodRays
+            | Self::CloudDetail
+            | Self::LandscapeSmoothing
+            | Self::Upscaler => 3,
             Self::GroundCoverDrawDistance => pyreal_client_contract::options::draw_distance::MOST,
             Self::RenderScale => 99,
             Self::DynamicResolution => 120,
@@ -539,6 +547,13 @@ impl FidelityPreferences {
                         )
                     })
                     .and_then(|v| u32::try_from(v).ok()),
+                // A choice by its name or stored number.
+                FidelityFeature::Upscaler => prefs
+                    .get(feature.name())
+                    .and_then(|v| {
+                        pyreal_client_contract::options::upscaler::parse_value(feature.name(), v)
+                    })
+                    .and_then(|v| u32::try_from(v).ok()),
                 // A level by its name or stored number, or the box it once was.
                 FidelityFeature::LandscapeSmoothing => prefs
                     .get(feature.name())
@@ -647,8 +662,8 @@ impl FidelityPreferences {
             } else {
                 format!("Fidelity.{}", name.trim())
             };
-            // Cloud Detail, Water Detail and Distant Landmarks store their levels in orders of
-            // their own; Fog Density's Off is 1.
+            // Cloud Detail, Water Detail, Distant Landmarks and the Upscaler store their levels
+            // in orders of their own; Fog Density's Off is 1.
             let level = pyreal_client_contract::options::cloud_detail::parse_value(&full, value)
                 .or_else(|| {
                     pyreal_client_contract::options::water_detail::parse_value(&full, value)
@@ -656,6 +671,7 @@ impl FidelityPreferences {
                 .or_else(|| {
                     pyreal_client_contract::options::distant_landmarks::parse_value(&full, value)
                 })
+                .or_else(|| pyreal_client_contract::options::upscaler::parse_value(&full, value))
                 .or_else(|| pyreal_client_contract::options::fog_density::parse_value(&full, value))
                 .and_then(|v| u32::try_from(v).ok());
             let value = match (level, value.trim().to_ascii_lowercase().as_str()) {
@@ -723,10 +739,11 @@ mod tests {
                     | FidelityFeature::AmbientOcclusion
                     | FidelityFeature::Weather
                     | FidelityFeature::VSync
-                    | FidelityFeature::LandscapeSmoothing
             );
             let at = if f == FidelityFeature::DepthMapping {
                 2
+            } else if f == FidelityFeature::LandscapeSmoothing {
+                3
             } else if f == FidelityFeature::GodRays
                 || f == FidelityFeature::CloudDetail
                 || f == FidelityFeature::WaterDetail

@@ -439,7 +439,13 @@ pub(crate) fn flame_colour(store: &RetailDatStore, e: &ParticleEmitterInfo) -> O
     let src = TextureSource::new(store);
     let mut sum = Vec3::ZERO;
     let mut glows = false;
-    for s in &gfx.surfaces {
+    // Only the surfaces its polygons draw: a sprite may carry one it never shows.
+    let drawn = |i: usize| {
+        gfx.polygons.iter().any(|p| {
+            usize::from(p.pos_surface) == i || p.sides_type == 2 && usize::from(p.neg_surface) == i
+        })
+    };
+    for (_, s) in gfx.surfaces.iter().enumerate().filter(|(i, _)| drawn(*i)) {
         let Some(surf) = decode::<Surface>(store, DbType::Surface, *s) else {
             continue;
         };

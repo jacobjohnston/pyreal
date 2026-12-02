@@ -9,6 +9,7 @@
 //! | Global Illumination | the bounce light's probes |
 //! | Ambient Occlusion | GTAO |
 //! | Anti-Aliasing (off) | the temporal resolve and the upscalers' history |
+//! | Upscaler | the upscaler asked for first: MetalFX (Automatic), the engine's own (Pyreal), DLSS or FSR ([`pyreal_engine::temporal::Upscaler`]) |
 //! | Depth Mapping | a pack material's relief on a retail picture: Low its bend, Medium and High parallax and self-shadows, deeper and farther ([`pyreal_engine::renderer::RELIEF_LEVELS`]) |
 //! | Foliage Wind (off) | particles of the ground cover stand still: cover drawn without sway |
 //! | Ground Cover | the cover's reach, a share of the pack's (Off: none) |
@@ -54,6 +55,8 @@ pub struct Settings {
     pub bounce: bool,
     pub ambient_occlusion: bool,
     pub anti_aliasing: bool,
+    /// The upscaler asked for first.
+    pub upscaler: pyreal_engine::temporal::Upscaler,
     /// Depth mapping's level, 0 (Off) to 3 (High).
     pub relief: u8,
     /// The cover's share of the pack's reach; zero for none.
@@ -178,6 +181,7 @@ impl Settings {
             bounce: on(F::GlobalIllumination),
             ambient_occlusion: on(F::AmbientOcclusion),
             anti_aliasing: !on(F::NoAntiAliasing),
+            upscaler: upscaler(f.effective(F::Upscaler)),
             relief: u8::try_from(f.effective(F::DepthMapping).min(3)).unwrap_or(0),
             cover,
             render_scale,
@@ -208,6 +212,7 @@ impl Settings {
         r.webs.on = self.webs;
         r.lamp_reach = pyreal_engine::lamps::LAMP_DISTANCE * self.light_reach;
         r.anti_aliasing = self.anti_aliasing;
+        r.upscaler = self.upscaler;
         r.surfaces.relief = self.relief;
         r.cover_on = self.cover > 0.0;
         r.cover_reach = self.cover.max(0.05);
@@ -229,6 +234,20 @@ impl Settings {
                 }
             }
         }
+    }
+}
+
+/// The upscaler the Upscaler menu's stored value asks for first: Automatic is MetalFX, which
+/// gives way to the engine's own off a Mac.
+#[must_use]
+pub fn upscaler(stored: u32) -> pyreal_engine::temporal::Upscaler {
+    use pyreal_client_contract::options::upscaler as o;
+    use pyreal_engine::temporal::Upscaler;
+    match i32::try_from(stored).unwrap_or(o::AUTOMATIC) {
+        o::PYREAL => Upscaler::Temporal,
+        o::DLSS => Upscaler::Dlss,
+        o::FSR => Upscaler::Fsr,
+        _ => Upscaler::MetalFx,
     }
 }
 

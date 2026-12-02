@@ -4521,6 +4521,8 @@ pub struct BlockPlan {
     pub land: Option<crate::land::BlockLand>,
     /// Its drawn offset, with Landscape Smoothing.
     pub drawn: Option<Arc<pyreal_terrain::land::drawn::BlockField>>,
+    /// Its ground's triangles at that offset, with Landscape Smoothing.
+    pub ground: Option<Arc<crate::terrain::DrawnGround>>,
     /// How far each of its statics is drawn above its frame, in its landblock information's
     /// order: a small one stands on the drawn ground ([`crate::drawn::small_static`]); empty
     /// without Landscape Smoothing.
@@ -4662,8 +4664,25 @@ impl Planner {
             .as_ref()
             .and_then(|_| self.drawn_field(store, (bx, by), &drawn_around(&around), info.as_ref()))
             .map(Arc::new);
+        let ground = record.as_ref().zip(drawn.as_ref()).map(|(lb, field)| {
+            let heights = |gx: i32, gy: i32| -> Option<f32> {
+                let b = (gx.div_euclid(8), gy.div_euclid(8));
+                let (_, r) = around.iter().find(|(k, _)| *k == b)?;
+                let i = usize::try_from(gx.rem_euclid(8) * 9 + gy.rem_euclid(8)).ok()?;
+                Some(self.table[usize::from(r.as_ref()?.height[i])])
+            };
+            Arc::new(crate::terrain::DrawnGround::new(
+                lb,
+                region,
+                &self.table,
+                (bx, by),
+                &heights,
+                Arc::clone(field),
+            ))
+        });
         let mut static_lifts = Vec::new();
-        if let (Some(field), Some(knobs)) = (drawn.as_ref(), self.smooth.as_ref()) {
+        if let (Some(ground), Some(knobs)) = (ground.as_ref(), self.smooth.as_ref()) {
+            let field = &|x: f32, y: f32| ground.offset_at(x, y);
             let src = crate::drawn::Around {
                 records: &around,
                 table: &self.table,
@@ -4721,9 +4740,7 @@ impl Planner {
                         .unwrap_or(0)
                 })
                 .collect(),
-            drawn: drawn
-                .as_deref()
-                .map(|f| Arc::new(crate::drawn::vertex_offsets(f))),
+            drawn: ground.as_ref().map(|g| Arc::new(g.offsets.clone())),
         });
         BlockPlan {
             block: (bx, by),
@@ -4736,6 +4753,7 @@ impl Planner {
             reaches,
             land,
             drawn,
+            ground,
             static_lifts,
         }
     }
@@ -5461,7 +5479,7 @@ pub fn place_ground(
             &heights,
             0,
             &mut g,
-            plan.drawn.as_deref(),
+            plan.ground.as_deref(),
         )
     };
     let boxes: Vec<(Vec3, Vec3)> = ground

@@ -191,6 +191,10 @@ Pyreal sends nothing about you or your computer unless you ask it to. It connect
 Pyreal is under Dereth's MIT license, inherited from Dereth along with its code. You can read it in
 [`LICENSE`](LICENSE).
 
+The Windows download also carries NVIDIA DLSS and AMD FidelityFX Super Resolution, each under its
+maker's own licence. Its `NOTICE.txt` and `licences` folder give their terms. The Windows download uses
+the NVIDIA DLSS SDK. NVIDIA and DLSS are trademarks of NVIDIA Corporation.
+
 Pyreal is an independent fan project and isn't affiliated with or endorsed by Microsoft, Turbine or
 any current rights holder of Asheron's Call.
 

@@ -55,7 +55,7 @@ fn face_strand(tile: u32, tuv: vec2<f32>, tdx: vec2<f32>, tdy: vec2<f32>, ang: f
     let at = vec2<f32>(dot(tuv, p), dot(tuv, d) * 0.25);
     let gx = vec2<f32>(dot(tdx, p), dot(tdx, d) * 0.25);
     let gy = vec2<f32>(dot(tdy, p), dot(tdy, d) * 0.25);
-    return textureSampleGrad(textures[tile], samp_repeat, at, gx, gy).r;
+    return textureSampleGrad(textures[tile], samp_repeat, at, gx * mip_scale(), gy * mip_scale()).r;
 }
 
 // The strands at one size (`tuv` in tiles) about flow turn `q` (eighths of a half turn): how light

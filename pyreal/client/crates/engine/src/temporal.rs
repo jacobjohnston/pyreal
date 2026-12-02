@@ -1,9 +1,12 @@
 //! The frame's last steps at the output's size: the world drawn at a render scale (fixed, or
 //! dynamic to hold a frame budget), jittered for the temporal anti-aliasing, rebuilt at the
-//! output's size by one of four upscalers, then composited with the UI's picture.
+//! output's size by one of six upscalers, then composited with the UI's picture.
 //!
 //! - **MetalFX** (macOS): Apple's temporal scaler, through `wgpu`'s Metal objects
 //!   ([`crate::metalfx`]).
+//! - **DLSS** (Windows, GeForce RTX): NVIDIA's, DLAA at a render scale of one ([`crate::dlss`]).
+//! - **FSR** (Windows): AMD's, FSR 4 on the Radeons that have it, FSR 3.1 elsewhere
+//!   ([`crate::fsr`]).
 //! - **Temporal**: the engine's own resolve (`resolve.wgsl`, render-hifi's ported): eight Halton
 //!   offsets laid into a history at the output's size, followed by the G-buffer's motion, held
 //!   to the colours round each pixel, and dropped where the material now seen was not there last
@@ -11,7 +14,8 @@
 //! - **Spatial**: EASU, the picture enlarged along its edges, then RCAS in the composite.
 //! - **Plain**: filtered up and lightly sharpened, or copied texel for texel at one.
 //!
-//! The first that can run is taken ([`choose`]). The UI's picture is laid over at the output's
+//! The first that can run is taken ([`choose`]). DLSS and FSR run only when asked for, and
+//! give way to the engine's own temporal resolve. The UI's picture is laid over at the output's
 //! size, texel for texel, whatever the render scale ([`Ui`]).
 
 use glam::{Mat4, Vec2};
@@ -20,20 +24,31 @@ use glam::{Mat4, Vec2};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Upscaler {
     MetalFx,
+    Dlss,
+    Fsr,
     Temporal,
     Spatial,
     Plain,
 }
 
 impl Upscaler {
-    /// Every upscaler, the one chosen first first.
-    pub const ORDER: [Self; 4] = [Self::MetalFx, Self::Temporal, Self::Spatial, Self::Plain];
+    /// Every upscaler.
+    pub const ORDER: [Self; 6] = [
+        Self::MetalFx,
+        Self::Dlss,
+        Self::Fsr,
+        Self::Temporal,
+        Self::Spatial,
+        Self::Plain,
+    ];
 
-    /// The upscaler a word names (`metalfx`, `temporal`, `spatial`, `plain`).
+    /// The upscaler a word names (`metalfx`, `dlss`, `fsr`, `temporal`, `spatial`, `plain`).
     #[must_use]
     pub fn named(word: &str) -> Option<Self> {
         match word.trim().to_ascii_lowercase().as_str() {
             "metalfx" => Some(Self::MetalFx),
+            "dlss" | "dlaa" => Some(Self::Dlss),
+            "fsr" => Some(Self::Fsr),
             "temporal" | "taa" => Some(Self::Temporal),
             "spatial" | "easu" => Some(Self::Spatial),
             "plain" => Some(Self::Plain),
@@ -44,7 +59,36 @@ impl Upscaler {
     /// Whether it rebuilds from the frames before (and so wants the jitter).
     #[must_use]
     pub fn temporal(self) -> bool {
-        matches!(self, Self::MetalFx | Self::Temporal)
+        matches!(
+            self,
+            Self::MetalFx | Self::Dlss | Self::Fsr | Self::Temporal
+        )
+    }
+
+    /// The upscalers tried when this one is asked for, in turn: a graphics card maker's own,
+    /// then the engine's. MetalFX is asked for by default and runs only on a Mac.
+    #[must_use]
+    pub fn fallbacks(self) -> &'static [Self] {
+        match self {
+            Self::MetalFx => &[Self::MetalFx, Self::Temporal, Self::Spatial, Self::Plain],
+            Self::Dlss => &[
+                Self::Dlss,
+                Self::MetalFx,
+                Self::Temporal,
+                Self::Spatial,
+                Self::Plain,
+            ],
+            Self::Fsr => &[
+                Self::Fsr,
+                Self::MetalFx,
+                Self::Temporal,
+                Self::Spatial,
+                Self::Plain,
+            ],
+            Self::Temporal => &[Self::Temporal, Self::Spatial, Self::Plain],
+            Self::Spatial => &[Self::Spatial, Self::Plain],
+            Self::Plain => &[Self::Plain],
+        }
     }
 }
 
@@ -53,18 +97,26 @@ impl Upscaler {
 pub struct Can {
     /// A MetalFX scaler exists for these sizes and the anti-aliasing is on.
     pub metalfx: bool,
+    /// DLSS runs for these sizes and the anti-aliasing is on.
+    pub dlss: bool,
+    /// FSR runs for these sizes and the anti-aliasing is on.
+    pub fsr: bool,
     /// The anti-aliasing is on.
     pub temporal: bool,
 }
 
-/// The first upscaler from `first` on that `can` run; the spatial and the plain always can.
+/// The first of `first`'s [`Upscaler::fallbacks`] that `can` run; the spatial and the plain
+/// always can.
 #[must_use]
 pub fn choose(first: Upscaler, can: Can) -> Upscaler {
-    Upscaler::ORDER
-        .into_iter()
-        .skip_while(|u| *u != first)
+    first
+        .fallbacks()
+        .iter()
+        .copied()
         .find(|u| match u {
             Upscaler::MetalFx => can.metalfx,
+            Upscaler::Dlss => can.dlss,
+            Upscaler::Fsr => can.fsr,
             Upscaler::Temporal => can.temporal,
             Upscaler::Spatial | Upscaler::Plain => true,
         })
@@ -73,6 +125,34 @@ pub fn choose(first: Upscaler, can: Can) -> Upscaler {
 
 /// The offsets the jitter steps through before repeating.
 pub const JITTER_PHASES: u32 = 8;
+
+/// The offsets `how`'s jitter steps through for `input` drawn for `output`: DLSS and FSR want
+/// more the further they enlarge (eight times the enlargement's area, as AMD gives it), the rest
+/// [`JITTER_PHASES`].
+#[must_use]
+pub fn jitter_phases(how: Upscaler, input: (u32, u32), output: (u32, u32)) -> u32 {
+    if !matches!(how, Upscaler::Dlss | Upscaler::Fsr) {
+        return JITTER_PHASES;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = output.0.max(1) as f32 / input.0.max(1) as f32;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let n = (JITTER_PHASES as f32 * ratio * ratio).ceil() as u32;
+    n.clamp(JITTER_PHASES, 64)
+}
+
+/// The mip bias pictures are drawn with for `input` enlarged to `output` by `how`: log2 of the
+/// enlargement where a temporal upscaler gathers the detail back (down to -2), 0 otherwise.
+#[must_use]
+pub fn mip_bias(how: Upscaler, input: (u32, u32), output: (u32, u32)) -> f32 {
+    if !how.temporal() || input.0 >= output.0 {
+        return 0.0;
+    }
+    let ratio = f64::from(input.0.max(1)) / f64::from(output.0);
+    #[allow(clippy::cast_possible_truncation)]
+    let bias = pyreal_primitives::num::math::log2(ratio) as f32;
+    bias.max(-2.0)
+}
 
 /// The `index`th number of the Halton sequence in `base`, 0..1.
 #[must_use]
@@ -92,7 +172,13 @@ pub fn halton(mut index: u32, base: u32) -> f32 {
 /// a pixel each way, Halton (2, 3) over [`JITTER_PHASES`] offsets.
 #[must_use]
 pub fn jitter(n: u32, size: (u32, u32)) -> Vec2 {
-    let i = n % JITTER_PHASES + 1;
+    jitter_over(n, JITTER_PHASES, size)
+}
+
+/// [`jitter`] over `phases` offsets ([`jitter_phases`]).
+#[must_use]
+pub fn jitter_over(n: u32, phases: u32, size: (u32, u32)) -> Vec2 {
+    let i = n % phases.max(1) + 1;
     let pixel = Vec2::new(halton(i, 2) - 0.5, halton(i, 3) - 0.5);
     #[allow(clippy::cast_precision_loss)]
     let s = Vec2::new(size.0.max(1) as f32, size.1.max(1) as f32);
@@ -284,6 +370,15 @@ pub struct Temporal {
     scalers_made: u32,
     /// How the scales are faring; MetalFX is used only while they are.
     watch: std::sync::Arc<crate::metalfx::Watch>,
+    /// DLSS for the output size, and the output size it could not be made for.
+    dlss: Option<crate::dlss::Scaler>,
+    no_dlss: Option<(u32, u32)>,
+    /// FSR for the output size, and the output size it could not be made for.
+    fsr: Option<crate::fsr::Scaler>,
+    no_fsr: Option<(u32, u32)>,
+    /// DLSS's and FSR's failures: a refused frame turns that one off for the session.
+    dlss_watch: crate::metalfx::Watch,
+    fsr_watch: crate::metalfx::Watch,
     /// Frames drawn with the jitter, for its phase.
     pub frame: u32,
     /// Whether the newest history holds a frame that may be followed.
@@ -352,6 +447,10 @@ pub struct Drawn<'a> {
     pub jitter: Vec2,
     /// This frame's unjittered device coordinates to last frame's clip space.
     pub reproject: Mat4,
+    /// The camera's near and far planes, metres, and vertical field of view, radians.
+    pub near: f32,
+    pub far: f32,
+    pub fov_y: f32,
 }
 
 impl Temporal {
@@ -517,6 +616,12 @@ impl Temporal {
             no_scaler: None,
             scalers_made: 0,
             watch: std::sync::Arc::default(),
+            dlss: None,
+            no_dlss: None,
+            fsr: None,
+            no_fsr: None,
+            dlss_watch: crate::metalfx::Watch::default(),
+            fsr_watch: crate::metalfx::Watch::default(),
             frame: 0,
             valid: false,
             newest: 0,
@@ -600,13 +705,71 @@ impl Temporal {
                     .as_ref()
                     .is_some_and(|s| s.output == output && s.accepts(input));
         }
+        let dlss = self.vendor(gpu, Upscaler::Dlss, first, aa, input, output);
+        let fsr = self.vendor(gpu, Upscaler::Fsr, first, aa, input, output);
         choose(
             first,
             Can {
                 metalfx,
+                dlss,
+                fsr,
                 temporal: aa,
             },
         )
+    }
+
+    /// Whether DLSS or FSR (`which`) runs this frame: asked for `first`, with the anti-aliasing
+    /// `aa`, made for `output` (once a size; a new size's is made before the old one goes), it
+    /// takes `input`, and none of its frames was refused. Not asked for, it is let go.
+    fn vendor(
+        &mut self,
+        gpu: &crate::gpu::Gpu,
+        which: Upscaler,
+        first: Upscaler,
+        aa: bool,
+        input: (u32, u32),
+        output: (u32, u32),
+    ) -> bool {
+        let wanted = aa && first == which;
+        match which {
+            Upscaler::Dlss => {
+                if !wanted || self.dlss_watch.failed() {
+                    self.dlss = None;
+                    return false;
+                }
+                let fits = self.dlss.as_ref().is_some_and(|s| s.output == output);
+                if !fits && self.no_dlss != Some(output) {
+                    let made = crate::dlss::Scaler::new(&gpu.device, output);
+                    if made.is_none() {
+                        self.no_dlss = Some(output);
+                    }
+                    self.dlss = made;
+                    self.valid = false;
+                }
+                self.dlss
+                    .as_ref()
+                    .is_some_and(|s| s.output == output && s.accepts(input))
+            }
+            Upscaler::Fsr => {
+                if !wanted || self.fsr_watch.failed() {
+                    self.fsr = None;
+                    return false;
+                }
+                let fits = self.fsr.as_ref().is_some_and(|s| s.output == output);
+                if !fits && self.no_fsr != Some(output) {
+                    let made = crate::fsr::Scaler::new(&gpu.device, output);
+                    if made.is_none() {
+                        self.no_fsr = Some(output);
+                    }
+                    self.fsr = made;
+                    self.valid = false;
+                }
+                self.fsr
+                    .as_ref()
+                    .is_some_and(|s| s.output == output && s.accepts(input))
+            }
+            _ => false,
+        }
     }
 
     /// Records the rebuild (`"resolve"`) and the composite (`"composite"`) into `rec`, the
@@ -749,6 +912,9 @@ impl Temporal {
                             motion_scale: [-iw[0], -ih[0]],
                             reset: !continues,
                             size: drawn.size,
+                            near: drawn.near,
+                            far: drawn.far,
+                            fov_y: drawn.fov_y,
                         },
                         &self.watch,
                     )
@@ -756,6 +922,45 @@ impl Temporal {
                 if scaled {
                     (upscaled.clone(), 2, TEMPORAL_SHARPNESS)
                 } else {
+                    (ldr.clone(), 1, PLAIN_SHARPNESS)
+                }
+            }
+            Upscaler::Dlss | Upscaler::Fsr => {
+                drop(rec.render("resolve", &keep(&upscaled), None));
+                rec.flush(gpu);
+                let inputs = crate::metalfx::ScaleInputs {
+                    colour: drawn.ldr,
+                    depth: drawn.depth,
+                    motion: drawn.motion,
+                    reactive: drawn.reactive,
+                    output: &out.upscaled,
+                    jitter: crate::vendor_scale::pixel_jitter(drawn.jitter, drawn.size),
+                    motion_scale: crate::vendor_scale::motion_scale(drawn.size),
+                    reset: !continues,
+                    size: drawn.size,
+                    near: drawn.near,
+                    far: drawn.far,
+                    fov_y: drawn.fov_y,
+                };
+                let (scaled, watch) = if how == Upscaler::Dlss {
+                    let s = self.dlss.as_mut();
+                    (
+                        s.is_some_and(|s| s.encode(&gpu.device, &gpu.queue, &inputs)),
+                        &self.dlss_watch,
+                    )
+                } else {
+                    let s = self.fsr.as_mut();
+                    (
+                        s.is_some_and(|s| s.encode(&gpu.device, &gpu.queue, &inputs)),
+                        &self.fsr_watch,
+                    )
+                };
+                if scaled {
+                    (upscaled.clone(), 2, TEMPORAL_SHARPNESS)
+                } else {
+                    // A refused frame turns it off; the next frame takes the engine's own.
+                    watch.begin();
+                    watch.end(false);
                     (ldr.clone(), 1, PLAIN_SHARPNESS)
                 }
             }

@@ -3,8 +3,9 @@
 //! planes, kept at retail's height at buildings, statics and water and partly on roads), at a
 //! strength of Low, Medium or High. Physics, picking and the server stay on retail's triangles.
 //!
-//! The planners work out each block's offset ([`block_field`]); the ground is meshed [`SUB`]
-//! quads a cell and drawn at it ([`crate::terrain::build_block`]), the scenery is placed moved by
+//! The planners work out each block's offset ([`block_field`]); the ground is meshed up to [`SUB`]
+//! quads a cell, fewer where fewer keep within a few centimetres of it, and drawn at it
+//! ([`crate::terrain::DrawnGround`]), the scenery is placed moved by
 //! it ([`scenery_lift`]), and the land field carries it for the cover, the bodies and the camera
 //! ([`crate::land::LandField::lift`]).
 
@@ -20,7 +21,7 @@ use pyreal_terrain::land::drawn::{
 
 use crate::asset::object::{object_affine, object_parts};
 
-/// Quads along a land cell's side the drawn ground is meshed with: 2 m apart.
+/// Quads along a land cell's side the drawn ground's full mesh has: 2 m apart.
 pub const SUB: usize = 12;
 /// Metres between the drawn ground's vertices.
 #[allow(clippy::cast_precision_loss)]
@@ -211,18 +212,6 @@ pub fn at_sample(field: &BlockField, x: usize, y: usize) -> (f32, f32) {
     )
 }
 
-/// A block's offset at its drawn vertices, [`BLOCK_SIDE`] a side, row by row from the south.
-#[must_use]
-pub fn vertex_offsets(field: &BlockField) -> Vec<f32> {
-    let mut out = Vec::with_capacity(BLOCK_SIDE * BLOCK_SIDE);
-    for v in 0..BLOCK_SIDE {
-        for u in 0..BLOCK_SIDE {
-            out.push(at_sample(field, u * (24 / SUB), v * (24 / SUB)).0);
-        }
-    }
-    out
-}
-
 /// How much of the offset a thing `above` metres over retail's ground keeps: all of it on the
 /// ground, none from the knobs' height up.
 #[must_use]
@@ -233,11 +222,11 @@ pub fn keep(knobs: &Knobs, above: f32) -> f32 {
 }
 
 /// How far a piece of scenery of block `block` at block-local `at` is drawn above where it
-/// stands: the offset averaged over its stance, faded as it stands higher over retail's ground,
-/// never under the drawn ground there.
+/// stands: the drawn ground's `offset` (at block-local metres) averaged over its stance, faded as
+/// it stands higher over retail's ground, never under the drawn ground there.
 #[must_use]
 pub fn scenery_lift(
-    field: &BlockField,
+    offset: &dyn Fn(f32, f32) -> f32,
     src: &Around<'_>,
     block: (i32, i32),
     at: Vec3,
@@ -250,10 +239,10 @@ pub fn scenery_lift(
     if k <= 0.0 {
         return 0.0;
     }
-    let near = drawn::body_offset(|x, y| drawn::sample(&field.offset, x, y), at.x, at.y, knobs);
+    let near = drawn::body_offset(offset, at.x, at.y, knobs);
     let ground = drawn::Drawn {
         offset: near,
-        height: retail + drawn::sample(&field.offset, at.x, at.y),
+        height: retail + offset(at.x, at.y),
     };
     drawn::shift(at.z, ground, k)
 }

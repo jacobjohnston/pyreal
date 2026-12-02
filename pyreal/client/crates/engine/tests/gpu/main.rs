@@ -12,6 +12,7 @@ mod marks;
 mod overlay_cost;
 mod portal;
 mod preview;
+mod resolve;
 mod rings;
 mod selection_seen;
 mod settings;

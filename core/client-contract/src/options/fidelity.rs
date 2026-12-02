@@ -189,6 +189,7 @@ pub const MENUS: &[(&str, Needs)] = &[
     (fidelity::GROUND_COVER_DRAW_DISTANCE, Needs::Nothing),
     (fidelity::GRASS_HEIGHT, Needs::Nothing),
     (fidelity::DISTANT_LANDMARKS, Needs::Nothing),
+    (fidelity::UPSCALER, Needs::Nothing),
     (fidelity::FOG_DENSITY, Needs::Nothing),
     (fidelity::OBJECT_DETAIL, Needs::Nothing),
 ];
@@ -239,8 +240,8 @@ const ON: PrefValue = PrefValue::Bool(true);
 const OFF: PrefValue = PrefValue::Bool(false);
 
 /// What the quality presets set: each row a preference and its value in each preset, in
-/// [`PRESET_NAMES`] order. A box that names what stays on is off to keep it. Landscape Smoothing
-/// stays at Medium and God Rays at Low at most: the look they give is the game's own.
+/// [`PRESET_NAMES`] order. A box that names what stays on is off to keep it. God Rays stays at Low
+/// at most: the look it gives is the game's own. Landscape Smoothing is High wherever it is on.
 pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
     (fidelity::SHADOWS, [OFF, OFF, ON, ON, ON]),
     (
@@ -298,10 +299,10 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
         fidelity::LANDSCAPE_SMOOTHING,
         [
             Int(super::landscape_smoothing::OFF),
-            Int(super::landscape_smoothing::OFF),
-            Int(super::landscape_smoothing::MEDIUM),
-            Int(super::landscape_smoothing::MEDIUM),
-            Int(super::landscape_smoothing::MEDIUM),
+            Int(super::landscape_smoothing::HIGH),
+            Int(super::landscape_smoothing::HIGH),
+            Int(super::landscape_smoothing::HIGH),
+            Int(super::landscape_smoothing::HIGH),
         ],
     ),
     (
@@ -356,11 +357,11 @@ pub const LEFT_TO_THE_PLAYER: &[&str] = &[
     fidelity::FOG_DENSITY,
     fidelity::GRASS_HEIGHT,
     fidelity::DISTANT_LANDMARKS,
+    fidelity::UPSCALER,
     super::names::GROUND_COLORING,
     super::names::SCREEN_BRIGHTNESS,
     super::names::FIELD_OF_VIEW,
     super::names::DISPLAY_FULL_SCREEN,
-    super::names::FADE_OBJECTS,
 ];
 
 /// One quality preset, by its place in [`PRESET_NAMES`].
@@ -558,6 +559,11 @@ pub fn register() -> usize {
         PrefValue::Int(super::distant_landmarks::DEFAULT),
         super::store::DataType::UInt,
     );
+    let upscaler = super::store::register_preference(
+        fidelity::UPSCALER,
+        PrefValue::Int(super::upscaler::DEFAULT),
+        super::store::DataType::UInt,
+    );
     let menus = [fidelity::RENDER_SCALE, fidelity::DYNAMIC_RESOLUTION]
         .into_iter()
         .filter_map(|name| Some((name, menu_default(name)?)))
@@ -578,6 +584,7 @@ pub fn register() -> usize {
         + usize::from(detail)
         + usize::from(grass)
         + usize::from(landmarks)
+        + usize::from(upscaler)
         + menus
 }
 
@@ -622,6 +629,9 @@ pub fn left_out_of_save(
         }
         None if super::distant_landmarks::is_distant_landmarks(name) => {
             *value == PrefValue::Int(super::distant_landmarks::DEFAULT)
+        }
+        None if super::upscaler::is_upscaler(name) => {
+            *value == PrefValue::Int(super::upscaler::DEFAULT)
         }
         None if super::draw_distance::is_a_distance(name) => {
             *value == PrefValue::Int(super::draw_distance::default_of(name))
@@ -778,7 +788,7 @@ mod tests {
             (fidelity::NO_WIND, PrefValue::Bool(true)),
             (
                 fidelity::LANDSCAPE_SMOOTHING,
-                Int(super::super::landscape_smoothing::OFF),
+                Int(super::super::landscape_smoothing::HIGH),
             ),
             (super::super::names::DETAILED_FACES, PrefValue::Bool(false)),
             (fidelity::GLOBAL_ILLUMINATION, PrefValue::Bool(true)),
@@ -795,17 +805,9 @@ mod tests {
         ] {
             assert!(low.contains(&(name, value.clone())), "{name} {value:?}");
         }
-        // No preset rounds the land past Medium or lights the air past Low: those are the looks.
+        // No preset lights the air past Low: that is the look.
         for p in PRESETS {
             for (name, v) in p.values() {
-                if name == fidelity::LANDSCAPE_SMOOTHING {
-                    assert_ne!(
-                        v,
-                        Int(super::super::landscape_smoothing::HIGH),
-                        "{}",
-                        p.name()
-                    );
-                }
                 if name == fidelity::GOD_RAYS {
                     assert!(
                         matches!(v, Int(i) if i <= super::super::god_rays::LOW),
@@ -832,7 +834,7 @@ mod tests {
             }
             None if *name == super::super::names::DETAILED_FACES => *v == PrefValue::Bool(true),
             None if *name == fidelity::LANDSCAPE_SMOOTHING => {
-                *v == Int(super::super::landscape_smoothing::MEDIUM)
+                *v == Int(super::super::landscape_smoothing::HIGH)
             }
             None if super::super::draw_distance::is_a_distance(name) => *v == Int(500),
             None => *v == Int(super::super::depth_mapping::MEDIUM),
@@ -873,6 +875,7 @@ mod tests {
             None if name == fidelity::DISTANT_LANDMARKS => {
                 Some(Int(super::super::distant_landmarks::DEFAULT))
             }
+            None if name == fidelity::UPSCALER => Some(Int(super::super::upscaler::DEFAULT)),
             None if super::super::draw_distance::is_a_distance(name) => {
                 Some(Int(super::super::draw_distance::default_of(name)))
             }
@@ -942,7 +945,8 @@ mod tests {
                 fidelity::NO_HIGH_RES_TEXTURES,
                 [t.clone(), f.clone(), f.clone(), f.clone()],
             ),
-            (fidelity::LANDSCAPE_SMOOTHING, n([0, 1, 1, 1])),
+            // Their Medium was the default, left out of the profile, so it reads as today's High.
+            (fidelity::LANDSCAPE_SMOOTHING, n([0, 3, 3, 3])),
             (super::super::names::PORTAL_STYLE, n([0, 1, 1, 1])),
             (
                 super::super::names::DETAILED_FACES,
@@ -965,6 +969,51 @@ mod tests {
             };
             assert_eq!(preset_in_use(read), shown, "the earlier preset {i}");
         }
+    }
+
+    /// Landscape Smoothing starts at High, every preset that rounds the land sets High, Very Low
+    /// leaves it off, and a profile that names Medium keeps Medium.
+    #[test]
+    fn landscape_smoothing_starts_at_high_and_the_presets_that_round_set_high() {
+        use super::super::landscape_smoothing as ls;
+        use crate::persist::preferences::UserPreferences;
+        assert_eq!(ls::DEFAULT, ls::HIGH);
+        assert_eq!(ls::DEFAULT_STRENGTH, 3);
+        let set: Vec<PrefValue> = PRESETS
+            .iter()
+            .map(|p| {
+                p.values()
+                    .into_iter()
+                    .find(|(n, _)| *n == fidelity::LANDSCAPE_SMOOTHING)
+                    .expect("every preset sets it")
+                    .1
+            })
+            .collect();
+        let (off, high) = (PrefValue::Int(ls::OFF), PrefValue::Int(ls::HIGH));
+        assert_eq!(
+            set,
+            [off, high.clone(), high.clone(), high.clone(), high.clone()]
+        );
+        let empty = UserPreferences::parse("").expect("an empty profile");
+        assert!(left_out_of_save(
+            fidelity::LANDSCAPE_SMOOTHING,
+            &high,
+            &empty
+        ));
+        super::super::store::init();
+        let named = UserPreferences::parse("[Fidelity]\r\nLandscapeSmoothing=Medium\r\n")
+            .expect("the ini parses");
+        assert_eq!(super::super::store::load(&named), (1, 0));
+        assert_eq!(
+            super::super::store::inq_value(fidelity::LANDSCAPE_SMOOTHING),
+            Some(PrefValue::Int(ls::MEDIUM))
+        );
+        assert!(!left_out_of_save(
+            fidelity::LANDSCAPE_SMOOTHING,
+            &PrefValue::Int(ls::MEDIUM),
+            &named
+        ));
+        super::super::store::clear();
     }
 
     /// The Depth Mapping menu starts at Medium, as the Medium preset has it, and the save leaves it
@@ -1003,7 +1052,6 @@ mod tests {
             .headings
             .iter()
             .filter(|h| sheet::topic(h.title) == sheet::Topic::Graphics)
-            .filter(|h| h.title != sheet::INFORMATION_HEADING)
             .flat_map(|h| h.rows.iter())
             .filter_map(sheet::Row::preference)
             .collect();

@@ -37,6 +37,21 @@ pub fn is_own(c: &Crate) -> bool {
     c.name.starts_with("pyreal-")
 }
 
+/// `text` broken between words into lines of at most `width` characters.
+fn wrap(text: &str, width: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines.join("\n")
+}
+
 fn indent(text: &str) -> String {
     let mut out: String = text
         .lines()
@@ -98,6 +113,8 @@ pub struct PyrealFacts<'a> {
     /// The typefaces the package carries, as (typeface, what carries it and for what, licence
     /// text).
     pub fonts: &'a [(&'a str, &'a str, String)],
+    /// The graphics card makers' upscalers packaged, by name; their terms close the notice.
+    pub vendors: &'a [&'a str],
 }
 
 /// A Pyreal package's `NOTICE.txt`.
@@ -105,6 +122,18 @@ pub fn pyreal_notice(f: &PyrealFacts) -> String {
     let tag = super::version::Product::Pyreal.tag_for(f.version);
     let url = f.source_url.trim_end_matches('/');
     let title = format!("Pyreal {} ({})", f.version, f.target);
+    let mut opening = String::from(
+        "This package is Pyreal, an Asheron's Call client, made from the Dereth project's client. \
+         Pyreal's own code is free software under Dereth's MIT licence, which is in LICENSE beside \
+         this file and below.",
+    );
+    if !f.vendors.is_empty() {
+        opening.push_str(&format!(
+            " The parts from {} are their makers' property under their own licences, which the \
+             last section of this file describes.",
+            f.vendors.join(" and ")
+        ));
+    }
     let mut own = Vec::new();
     let mut third = Vec::new();
     for c in f.crates {
@@ -119,8 +148,7 @@ pub fn pyreal_notice(f: &PyrealFacts) -> String {
         "{title}
 {rule}
 
-This package is Pyreal, an Asheron's Call client, made from the Dereth project's client. It is
-free software under Dereth's MIT licence, which is in LICENSE beside this file and below.
+{opening}
 
 
 SOURCE CODE
@@ -143,6 +171,7 @@ PYREAL
 
 {mit}",
         rule = "=".repeat(title.len()),
+        opening = wrap(&opening, 100),
         commit = f.commit,
         mit = indent(f.mit_licence.trim_end()),
     );

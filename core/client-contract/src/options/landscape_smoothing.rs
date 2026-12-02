@@ -28,8 +28,8 @@ pub const LOW: i32 = 2;
 /// The roundest.
 pub const HIGH: i32 = 3;
 
-/// The level until the player changes it.
-pub const DEFAULT: i32 = MEDIUM;
+/// The level until the player changes it: High costs no more a frame than Low or Medium.
+pub const DEFAULT: i32 = HIGH;
 
 /// The greatest stored value.
 pub const MOST: i32 = HIGH;

@@ -114,6 +114,9 @@ checks run before the push.
   git tag -d v0.2.0 && git push origin :refs/tags/v0.2.0
   ```
 
+- The base pack job fetches the pack's LFS files with the run's token and tries four times. If it
+  still fails, re-run the failed jobs.
+
 - The publish step fails after the packages built: run the Release workflow by hand on the tag
   (Actions, Release, Run workflow, choose the tag). A rerun on a tag that already has a Release
   replaces its files and keeps its notes.
@@ -149,6 +152,17 @@ checks run before the push.
   resource naming Pyreal and its version, which the packager checks, and
   `cargo xtask package pyreal --signed-client <file>` packages a copy signed elsewhere after
   checking it is the built client with only a signature added.
+- The Windows zip carries NVIDIA's DLSS runtime (`nvngx_dlss.dll`) and AMD's FSR loader and
+  upscaler (`amd_fidelityfx_*_dx12.dll`) beside the client, with their licences in `licences/`.
+  The repository holds none of them: the release job fetches them from NVIDIA/DLSS and
+  GPUOpen-LibrariesAndSDKs/FidelityFX-SDK at pinned tags, checks each SHA-256, and names the
+  folders in `DLSS_SDK` and `FFX_SDK`, which `cargo xtask package` reads (`dlss` is turned on
+  where `DLSS_SDK` is set; the client, built with the static CRT, links NGX's `nvsdk_ngx_s.lib`
+  from it). NOTICE.txt also carries the trademark, copyright and third-party
+  notices from section 9.5 of NVIDIA's DLSS Programming Guide, kept in
+  `tools/xtask/src/package/nvidia-dlss-notices.txt`. Moving to a newer SDK changes the tags and
+  hashes in `release.yml`, and that file if the new guide's notices differ. NVIDIA's licence asks
+  for a notice to NVIDIA before a commercial release, and for DLSS to be credited.
 
 ## Mac signing secrets
 

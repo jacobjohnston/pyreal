@@ -242,11 +242,11 @@ PRESETS = {
     "Low": ([0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 100, 120, 75, 1],
             {"Render.LandscapeDrawDistance": "High", "Fidelity.NoHighResTextures": 1,
              "Display.DetailedFaces": "False", "Display.PortalStyle": "Original"}),
-    "Medium": ([1, 1, 1, 1, 0, 2, 1, 1, 1, 0, 0, 1, 100, 150, 200, 150, 1],
+    "Medium": ([1, 1, 1, 1, 0, 2, 1, 1, 1, 0, 0, 3, 100, 150, 200, 150, 1],
                {"Render.LandscapeDrawDistance": "VeryHigh"}),
-    "High": ([1, 1, 1, 1, 0, 2, 1, 2, 2, 0, 0, 1, 300, 300, 320, 200, 1],
+    "High": ([1, 1, 1, 1, 0, 2, 1, 2, 2, 0, 0, 3, 300, 300, 320, 200, 1],
              {"Render.LandscapeDrawDistance": "Distant"}),
-    "Ultra": ([1, 1, 1, 1, 0, 2, 1, 2, 2, 0, 0, 1, 500, 500, 500, 300, 100],
+    "Ultra": ([1, 1, 1, 1, 0, 2, 1, 2, 2, 0, 0, 3, 500, 500, 500, 300, 100],
               {"Render.LandscapeDrawDistance": "Horizon"}),
 }
 PLAYER_DEFAULTS = {"Fidelity.GrassHeight": 100, "Fidelity.DynamicResolution": 60}

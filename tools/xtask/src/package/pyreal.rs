@@ -127,6 +127,91 @@ pub const HORIZON_FONT_LICENCES: &str = "pyreal/client/crates/horizon/fonts/lice
 /// The notices every package carries beside its programs.
 pub const NOTICES: &[&str] = &["LICENSE", "NOTICE.txt", "THIRD-PARTY-LICENSES.html"];
 
+/// A graphics card maker's upscaler a Windows package carries beside the client: the variable
+/// naming its SDK's folder, each file's place in that SDK and in the package, licence last.
+#[derive(Debug, Clone, Copy)]
+pub struct VendorSdk {
+    pub variable: &'static str,
+    pub name: &'static str,
+    pub files: &'static [(&'static str, &'static str)],
+    /// What NOTICE.txt says of its parts and the terms they come under.
+    pub about: &'static str,
+    /// Notices its guide asks the product's documentation to carry, written into NOTICE.txt.
+    pub notices: &'static str,
+}
+
+/// NVIDIA's DLSS runtime and AMD's FSR loader and upscaler, from SDKs the repository does not hold.
+pub const VENDOR_SDKS: [VendorSdk; 2] = [
+    VendorSdk {
+        variable: "DLSS_SDK",
+        name: "NVIDIA DLSS",
+        files: &[
+            ("lib/Windows_x86_64/rel/nvngx_dlss.dll", "nvngx_dlss.dll"),
+            ("LICENSE.txt", "licences/NVIDIA-DLSS-LICENSE.txt"),
+        ],
+        about: "NVIDIA DLSS: Pyreal.exe contains NVIDIA's NGX code, linked in from the NVIDIA DLSS SDK, and
+nvngx_dlss.dll beside it is NVIDIA's DLSS runtime. NVIDIA's DLSS runtime and NGX code are NVIDIA's
+property, provided under NVIDIA's licence in licences/NVIDIA-DLSS-LICENSE.txt. They are not covered
+by Pyreal's licence. You may use them only as part of Pyreal and may not modify, reverse engineer or
+redistribute them separately. NVIDIA gives no warranty.
+",
+        notices: include_str!("nvidia-dlss-notices.txt"),
+    },
+    VendorSdk {
+        variable: "FFX_SDK",
+        name: "AMD FidelityFX Super Resolution",
+        files: &[
+            (
+                "Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll",
+                "amd_fidelityfx_loader_dx12.dll",
+            ),
+            (
+                "Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
+                "amd_fidelityfx_upscaler_dx12.dll",
+            ),
+            (
+                "Kits/FidelityFX/docs/license.md",
+                "licences/AMD-FidelityFX-LICENSE.md",
+            ),
+        ],
+        about: "AMD FidelityFX Super Resolution: amd_fidelityfx_loader_dx12.dll and
+amd_fidelityfx_upscaler_dx12.dll come from AMD's FidelityFX SDK and are redistributed under AMD's
+licence, in licences/AMD-FidelityFX-LICENSE.md. They are not covered by Pyreal's licence.
+",
+        notices: "",
+    },
+];
+
+/// The vendor SDKs whose folders this build names, on a Windows target.
+fn vendor_sdks(target: Target) -> Vec<(VendorSdk, PathBuf)> {
+    if target.os != Os::Windows {
+        return Vec::new();
+    }
+    VENDOR_SDKS
+        .into_iter()
+        .filter_map(|v| {
+            let dir = std::env::var_os(v.variable).filter(|d| !d.is_empty())?;
+            Some((v, PathBuf::from(dir)))
+        })
+        .collect()
+}
+
+/// The lines `NOTICE.txt` gains for the vendor SDKs packaged.
+#[must_use]
+pub fn vendor_notice(packaged: &[VendorSdk]) -> String {
+    if packaged.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("\n\nGRAPHICS CARD MAKERS' UPSCALERS\n");
+    for v in packaged {
+        text.push_str(&format!("\n{}", v.about));
+        if !v.notices.is_empty() {
+            text.push_str(&format!("\n{}", v.notices));
+        }
+    }
+    text
+}
+
 /// No file of a package but the base pack is larger than this. The programs are tens of megabytes,
 /// so a larger file is something that should not be there.
 pub const FILE_CAP: u64 = 320 << 20;
@@ -227,6 +312,13 @@ pub fn contents(target: Target) -> (Vec<String>, Vec<String>) {
     let mut required = vec![client_in_release(target)];
     required.extend(NOTICES.iter().map(|n| format!("{}{n}", notices_in(target))));
     let mut optional = vec![base_pack_in_release(target)];
+    if target.os == Os::Windows {
+        optional.extend(
+            VENDOR_SDKS
+                .iter()
+                .flat_map(|v| v.files.iter().map(|(_, to)| (*to).to_owned())),
+        );
+    }
     if target.os == Os::Mac {
         required.extend([
             "Contents/Info.plist".to_owned(),
@@ -667,6 +759,16 @@ impl Job<'_> {
         if let Some(pack) = self.base_pack {
             copy(pack, &tree.join(base_pack_in_release(t)))?;
         }
+        for (v, dir) in vendor_sdks(t) {
+            for (from, to) in v.files {
+                let at = tree.join(to);
+                if let Some(parent) = at.parent() {
+                    mkdir(parent)?;
+                }
+                copy(&dir.join(from), &at)?;
+            }
+            println!("  {}: from {}", v.name, dir.display());
+        }
         for n in NOTICES {
             copy(
                 &notices.join(n),
@@ -698,21 +800,20 @@ impl Job<'_> {
     fn build_program(&self, package: &str, binary: &str) -> Result<PathBuf, String> {
         let t = self.target;
         let env = build_env(self.ws, self.facts, t);
-        run_in(
-            self.ws,
-            "cargo",
-            &[
-                "build",
-                "--locked",
-                "--release",
-                "-p",
-                package,
-                "--target",
-                t.triple,
-            ],
-            &env,
-            &[],
-        )?;
+        let mut args = vec![
+            "build",
+            "--locked",
+            "--release",
+            "-p",
+            package,
+            "--target",
+            t.triple,
+        ];
+        // DLSS links in from its SDK where the build names one (`pyreal-engine`'s `build.rs`).
+        if package == CLIENT && vendor_sdks(t).iter().any(|(v, _)| v.variable == "DLSS_SDK") {
+            args.extend(["--features", "dlss"]);
+        }
+        run_in(self.ws, "cargo", &args, &env, &[])?;
         let exe = format!("{binary}{}", t.exe_suffix());
         let built = target_dir().join(t.triple).join("release").join(&exe);
         let staged =
@@ -769,6 +870,7 @@ impl Job<'_> {
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let packaged: Vec<VendorSdk> = vendor_sdks(t).into_iter().map(|(v, _)| v).collect();
         let text = notice::pyreal_notice(&notice::PyrealFacts {
             version: self.version,
             target: t.triple,
@@ -777,7 +879,9 @@ impl Job<'_> {
             crates: &all_crates,
             mit_licence: &mit,
             fonts: &fonts,
+            vendors: &packaged.iter().map(|v| v.name).collect::<Vec<_>>(),
         });
+        let text = format!("{text}{}", vendor_notice(&packaged));
         write(&dir.join("NOTICE.txt"), text.as_bytes())?;
         write(&dir.join("LICENSE"), mit.as_bytes())?;
         let client_name = client_in_release(t)

@@ -523,7 +523,7 @@ fn particle_seen(in: PartOut, front: bool) -> Seen {
     let m = materials[in.material & 0xFFFFFFu];
     var c = m.base_color;
     if ((m.flags & M_HAS_BASE) != 0u) {
-        c *= textureSampleGrad(textures[m.tex_base], samp_repeat, in.uv, dpdx(in.uv), dpdy(in.uv));
+        c *= textureSampleGrad(textures[m.tex_base], samp_repeat, in.uv, dpdx(in.uv) * mip_scale(), dpdy(in.uv) * mip_scale());
     }
     // A shadow's eyes carry their glow above one (`particles::EYE_GLOW`).
     let glow = max(in.alpha, 1.0);

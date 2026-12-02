@@ -291,7 +291,7 @@ fn fs_stone(in: VsOut) -> GOut {
     let slot = pushers.count.z;
     if (slot != NO_TEXTURE) {
         // The picture's light and dark and some of its hue about its mean, over the stone's colour.
-        let t = textureSampleGrad(textures[slot], samp_repeat, in.uv, dx, dy).rgb;
+        let t = textureSampleGrad(textures[slot], samp_repeat, in.uv, dx * mip_scale(), dy * mip_scale()).rgb;
         let last = f32(textureNumLevels(textures[slot]) - 1u);
         let mean = max(textureSampleLevel(textures[slot], samp_repeat, vec2<f32>(0.5), last).rgb,
                        vec3<f32>(1e-3));
@@ -300,11 +300,11 @@ fn fs_stone(in: VsOut) -> GOut {
         let comp = companions[slot];
         // With depth mapping off the bend is never drawn, as on the ground.
         if (comp.maps.x != NO_TEXTURE && frame.relief.y > 0.0) {
-            let b = textureSampleGrad(textures[comp.maps.x], samp_repeat, in.uv, dx, dy).rg;
+            let b = textureSampleGrad(textures[comp.maps.x], samp_repeat, in.uv, dx * mip_scale(), dy * mip_scale()).rg;
             n = bend(n, unpack_normal(0.5 + (b - 0.5) * frame.relief.y), wdx, wdy, dx, dy);
         }
         if (comp.maps.y != NO_TEXTURE) {
-            rough = textureSampleGrad(textures[comp.maps.y], samp_repeat, in.uv, dx, dy).r;
+            rough = textureSampleGrad(textures[comp.maps.y], samp_repeat, in.uv, dx * mip_scale(), dy * mip_scale()).r;
         }
     }
     var g = pack(c, n, rough, 0.0, 0.0, 0u, STONE_ID, in.cur, in.prev);

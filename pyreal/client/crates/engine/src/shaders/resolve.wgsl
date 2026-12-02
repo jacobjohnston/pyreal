@@ -48,6 +48,19 @@ fn from_ycocg(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
 }
 
+// The brightest the drawn target holds (common.wgsl's HDR_MOST).
+const HDR_LIMIT: f32 = 60000.0;
+
+// A colour drawn into 0..1 by its brightest channel (Lottes's), so one pixel far past white
+// weighs in the blend as a white one and cannot hold the history's box open; and back.
+fn squash(c: vec3<f32>) -> vec3<f32> {
+    return c / (1.0 + max(c.r, max(c.g, c.b)));
+}
+
+fn unsquash(c: vec3<f32>) -> vec3<f32> {
+    return c / max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / HDR_LIMIT);
+}
+
 fn inside(p: vec2<i32>) -> vec2<i32> {
     return clamp(p, vec2<i32>(0), vec2<i32>(rs.input.xy) - vec2<i32>(1));
 }
@@ -144,7 +157,7 @@ fn fs_temporal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = inside(middle + vec2<i32>(x, y));
-            let c = to_ycocg(textureLoad(current, q, 0).rgb);
+            let c = to_ycocg(squash(textureLoad(current, q, 0).rgb));
             let off = vec2<f32>(q) + vec2<f32>(0.5) + shift - at;
             let w = exp(-2.29 * dot(off, off));
             sum += c * w;
@@ -184,14 +197,14 @@ fn fs_temporal(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let box_lo = max(lo, mean - spread * 1.25);
     let box_hi = min(hi, mean + spread * 1.25);
     let held = history_at(last);
-    let h = clip_into(box_lo, box_hi, to_ycocg(held.rgb));
+    let h = clip_into(box_lo, box_hi, to_ycocg(squash(held.rgb)));
     let frames = min(held.w, most) * kept;
     var share = hit / max(frames + hit, 1e-4);
     if (kept < 0.5) {
         share = 1.0;
     }
     let held_now = min(frames + hit, most);
-    return vec4<f32>(max(from_ycocg(mix(h, centre, share)), vec3<f32>(0.0)), held_now);
+    return vec4<f32>(unsquash(max(from_ycocg(mix(h, centre, share)), vec3<f32>(0.0))), held_now);
 }
 
 // The drawn picture enlarged to the output along its edges.

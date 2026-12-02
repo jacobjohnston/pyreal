@@ -2,9 +2,6 @@
 // its reach (the client's: its colour over the distance, cut at its range), flickering with the
 // game's clock, and shadowed where a ray-traced shadow slot says.
 
-// The ambient a room sealed from the sky takes in retail's sum, in its colour space.
-const ROOM_AMBIENT: f32 = 0.52;
-
 @group(3) @binding(2) var<storage, read> lamps: array<Lamp>;
 @group(3) @binding(3) var<storage, read> cluster_counts: array<u32>;
 @group(3) @binding(4) var<storage, read> cluster_lamps: array<u32>;
@@ -178,7 +175,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
         if (((l.flags & 256u) != 0u) != indoor || !lamp_reaches(l, world)) {
             continue;
         }
-        let to = lamp_at(l, world) - world;
+        let to = lamp_at(l, world) + lamp_sway(l, frame.sun_light.w) - world;
         let d2 = max(dot(to, to), 1e-4);
         let d = sqrt(d2);
         if (d >= l.range) {
@@ -217,7 +214,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             if (lamp_wet > LAMP_WET_LEAST) {
                 let fdl = dot(lamp_film_n, dir);
                 if (fdl > 0.0) {
-                    mirrored += ggx(lamp_film_n, v, dir, rough, f0) * fdl * outdoor_lamp(l, d) * flame * vis;
+                    mirrored += ggx(lamp_film_n, v, dir, lamp_rough(rough, d), f0) * fdl * outdoor_lamp(l, d) * flame * vis;
                 }
             }
             // Its glass and flame, a hand round it (render-hifi's glowing part).
@@ -231,14 +228,17 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             let retail = lamp_retail(l);
             let top = max(max(retail.r, max(retail.g, retail.b)), 1e-4);
             let tint = pow(retail.rgb / top, vec3<f32>(1.0 / 2.2));
-            let e = room_lamp(l, d2) * flame * vis;
+            // The rooms may deepen a flame's flicker (`frame.rooms.w`), as a candle's shadows dance.
+            let deeper = frame.rooms.w;
+            let room_flame = select(flame, max(mix(vec3<f32>(1.0), flame, deeper), vec3<f32>(0.0)), deeper != 1.0);
+            let e = room_lamp(l, d2) * room_flame * vis;
             {
                 // The client's burn of a cell's lights: wrapped half way round, over the square
                 // of the distance past a metre, to 1.3 of its falloff, each no more than its colour.
                 let wrapped = select(max(ndl + 0.5, 0.0) * 0.6666667, lit, volume);
                 let reach = max(1.0 - d / (l.range * (1.3 / 1.5)), 0.0);
                 let strength = select(top, min(top, MAGIC_INTENSITY), magic(l));
-                let one = min(tint * strength * reach * wrapped / max(d2, 1.0), tint) * flame;
+                let one = min(tint * strength * reach * wrapped / max(d2, 1.0), tint) * room_flame;
                 if (magic(l)) {
                     magic_summed += one;
                 } else {
@@ -247,7 +247,7 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             }
             out.diffuse += e * lit;
             if (ndl > 0.0) {
-                out.specular += ggx(n, v, dir, rough, f0) * ndl * e;
+                out.specular += ggx(n, v, dir, lamp_rough(rough, d), f0) * ndl * e;
             }
         } else if (volume) {
             // A volume takes the client's light as its colour over the distance, to its range.
@@ -269,14 +269,16 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
 // Retail sums a room's ambient and its lamps (`summed`, magic's apart) in its own colour space and
 // clamps: the light between the pools is far more than an inverse square leaves. That sum, made
 // linear at the room's scale, is the least a room's point takes, with or without a lamp in view;
-// this is what it adds to the room's own light. Held under one by its brightest channel, so a
+// this is what it adds to the room's own light. The rooms may keep only a share of the lamps' part
+// (`frame.rooms.y`), so their pools show over it. Held under one by its brightest channel, so a
 // lamp's pool keeps its warmth rather than whitening.
 fn room_floor(summed: vec3<f32>, magic_summed: vec3<f32>) -> vec3<f32> {
     let scale = room_whole();
-    // A sealed room's ambient as retail's dungeons read, not the client's bare 0.2.
-    let ambient = select(frame.indoor.rgb, max(frame.indoor.rgb, vec3<f32>(ROOM_AMBIENT)), frame.indoor.w > 0.5);
-    let sum = ambient + summed;
-    let held = min(sum / max(max(sum.r, max(sum.g, sum.b)), 1.0) + magic_summed, vec3<f32>(1.0));
+    // A sealed room's ambient (`frame.rooms.x`): as retail's dungeons read, not the client's bare 0.2.
+    let ambient = select(frame.indoor.rgb, max(frame.indoor.rgb, vec3<f32>(frame.rooms.x)), frame.indoor.w > 0.5);
+    let share = frame.rooms.y;
+    let sum = ambient + summed * share;
+    let held = min(sum / max(max(sum.r, max(sum.g, sum.b)), 1.0) + magic_summed * share, vec3<f32>(1.0));
     let implied = pow(held, vec3<f32>(2.2)) * scale;
     return implied - frame.indoor_light.rgb;
 }

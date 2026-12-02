@@ -63,12 +63,33 @@ fn room_whole() -> vec3<f32> {
 // A lamp's light in a room at `d2` metres squared, before the face it falls on: an inverse square
 // windowed to its reach, held no nearer than half a metre (a flame is not a point; a retail lamp a
 // metre, as its own fall-off holds), and no more than its whole light in its own colour, as retail
-// clamps each light.
+// clamps each light. Where the rooms set a core (`frame.rooms.z`), its whole light reaches no
+// farther: past it the inverse square dims it, however strong the dats make it.
 fn room_lamp(l: Lamp, d2: f32) -> vec3<f32> {
     let window = clamp(1.0 - d2 / (l.range * l.range), 0.0, 1.0);
     let least = select(0.25, 1.0, (l.flags & 1024u) != 0u);
     let top = max(max(l.colour.r, max(l.colour.g, l.colour.b)), 1e-8);
-    return min(l.colour * (window * window / (max(d2, least) + least)), l.colour / top * room_whole());
+    let core = frame.rooms.z;
+    var colour = l.colour;
+    if (core > 0.0) {
+        colour *= min(1.0, room_whole().x * core * core / top);
+    }
+    return min(colour * (window * window / (max(d2, least) + least)), l.colour / top * room_whole());
+}
+
+// How far flickering room lamp `l`'s light has swayed at clock `t`, as its flame leans and
+// settles, up to the rooms' sway (`frame.rooms_sway.x`); a creature of fire's (3) quicker.
+fn lamp_sway(l: Lamp, t: f32) -> vec3<f32> {
+    let kind = l.flags & 255u;
+    let sway = frame.rooms_sway.x;
+    if (sway <= 0.0 || (l.flags & 256u) == 0u || (kind != 1u && kind != 3u)) {
+        return vec3<f32>(0.0);
+    }
+    let s = f32((l.slot >> 8u) & 4095u) * 0.37;
+    let w = t * select(2.3, 4.1, kind == 3u);
+    let x = sin(w + s) * 0.6 + sin(w * 2.7 + s * 3.1) * 0.4;
+    let y = sin(w * 1.3 + s * 1.7) * 0.6 + sin(w * 3.1 + s * 0.7) * 0.4;
+    return vec3<f32>(x, y, 0.5 * sin(w * 1.9 + s * 2.3)) * sway;
 }
 
 // Outdoor lamps as the old renderer's Better Lighting lit them (render-hifi's lamps): an authored

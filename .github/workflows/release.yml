@@ -130,9 +130,12 @@ jobs:
           rustup override set $toolchain
       # base-pack.toml names the repository as ../dereth-enhanced-environment, beside the checkout.
       # Only the pinned commit and its LFS files (about 25,000 files, 600 MB) are fetched, many at
-      # once: at git-lfs's default of 8 the fetch took 7 minutes.
+      # once: at git-lfs's default of 8 the fetch took 7 minutes. The run's token makes the LFS requests
+      # authenticated, so they get GitHub's account limit rather than the shared anonymous one.
       - name: Fetch the pinned pack source
         if: steps.cached.outputs.cache-hit != 'true'
+        env:
+          PACK_TOKEN: ${{ github.token }}
         run: |
           $pin = Get-Content base-pack.toml -Raw
           $commit = [regex]::Match($pin, '(?m)^commit\s*=\s*"([0-9a-f]{40})"').Groups[1].Value
@@ -140,12 +143,21 @@ jobs:
           $repo = Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'dereth-enhanced-environment'
           git init --quiet $repo
           git -C $repo remote add origin $env:PACK_REPOSITORY
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:PACK_TOKEN"))
+          git -C $repo config http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
           git -C $repo fetch --quiet --depth 1 origin $commit
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C $repo lfs install --local
           git -C $repo config lfs.concurrenttransfers 32
-          git -C $repo lfs fetch origin $commit
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A refused or dropped batch is tried again after a pause, up to four times.
+          for ($try = 1; $try -le 4; $try++) {
+            git -C $repo lfs fetch origin $commit
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($try -eq 4) { exit $LASTEXITCODE }
+            Write-Output "::warning::the pack's LFS fetch failed (try $try); trying again in $(60 * $try) s"
+            Start-Sleep -Seconds (60 * $try)
+          }
+          git -C $repo config --unset-all http.https://github.com/.extraheader
       - name: Build the base pack
         if: steps.cached.outputs.cache-hit != 'true'
         run: cargo xtask base-pack build
@@ -294,6 +306,32 @@ jobs:
             echo "APPLE_API_ISSUER=$API_ISSUER"
             echo "PYREAL_SIGNING_KEYCHAIN=$keychain"
           } >> "$GITHUB_ENV"
+      # NVIDIA's DLSS and AMD's FSR files the Windows client links or ships beside it
+      # (`pyreal-engine`'s dlss.rs and fsr.rs), from the vendors' repositories at pinned tags, each
+      # checked against its SHA-256. The repository holds none of them.
+      - name: Fetch the DLSS and FSR files
+        if: runner.os == 'Windows'
+        run: |
+          $files = @(
+            @('DLSS_SDK', 'NVIDIA/DLSS/v310.9.16', 'lib/Windows_x86_64/rel/nvngx_dlss.dll', 'd00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e'),
+            @('DLSS_SDK', 'NVIDIA/DLSS/v310.9.16', 'lib/Windows_x86_64/x64/nvsdk_ngx_d.lib', 'bc43df9ec032004fde681d3e3afd01cde239e03a0125b822e88674c84287f99c'),
+            @('DLSS_SDK', 'NVIDIA/DLSS/v310.9.16', 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib', '7b9a5239c1145af5f645ab472aa066f9ea79db36ac819562312aae69d65f3765'),
+            @('DLSS_SDK', 'NVIDIA/DLSS/v310.9.16', 'LICENSE.txt', 'd4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0'),
+            @('FFX_SDK', 'GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0', 'Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll', 'e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb'),
+            @('FFX_SDK', 'GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0', 'Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll', 'aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'),
+            @('FFX_SDK', 'GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0', 'Kits/FidelityFX/docs/license.md', '32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb')
+          )
+          foreach ($f in $files) {
+            $var, $repo, $path, $sha256 = $f
+            $root = Join-Path $env:RUNNER_TEMP $var
+            $out = Join-Path $root $path
+            New-Item -ItemType Directory -Force -Path (Split-Path $out) | Out-Null
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$repo/$path" -OutFile $out
+            $got = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLower()
+            if ($got -ne $sha256) { Write-Error "$repo/$path hashes to $got, not $sha256"; exit 1 }
+          }
+          "DLSS_SDK=$(Join-Path $env:RUNNER_TEMP 'DLSS_SDK')" >> $env:GITHUB_ENV
+          "FFX_SDK=$(Join-Path $env:RUNNER_TEMP 'FFX_SDK')" >> $env:GITHUB_ENV
       - name: Package
         run: |
           $pack = Join-Path $env:RUNNER_TEMP 'base-pack/base-pack.dat'

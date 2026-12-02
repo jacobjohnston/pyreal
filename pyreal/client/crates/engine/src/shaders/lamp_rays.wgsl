@@ -46,13 +46,14 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
                 continue;
             }
             let l = lamps[at];
+            let swayed = l.position + lamp_sway(l, frame.sun_light.w);
             let own = l.object & 0xFFFFFFu;
             // Two rays, to opposite points of the flame, a little differently each texel.
             let j = vec3<f32>(hash(id.xy + vec2<u32>(k * 7u, 3u)), hash(id.xy + vec2<u32>(k * 11u, 5u)),
                               hash(id.xy + vec2<u32>(k * 13u, 9u))) - 0.5;
             var lit = 0.0;
             for (var r = 0u; r < 2u; r++) {
-                let target_p = l.position + j * select(-0.12, 0.12, r == 0u);
+                let target_p = swayed + j * select(-0.12, 0.12, r == 0u);
                 let to = target_p - origin;
                 let len = length(to);
                 if (len >= l.range || dot(to, n) <= 0.0) {

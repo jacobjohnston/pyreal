@@ -2,8 +2,11 @@
 //! nothing at all where it does not hold.
 
 use glam::{Vec2, Vec3};
-use pyreal_assets::art_pack::{AmbienceLook, AmbienceSky};
-use pyreal_engine::ambience::{apply, outline, weight, weight_outline, weight_round, Now, BLOCK};
+use pyreal_assets::art_pack::{AmbienceLook, AmbienceSky, Credit, ManifestAmbience, RoomLight};
+use pyreal_engine::ambience::{
+    apply, outline, room_words, weight, weight_outline, weight_round, Ambience, Now, BLOCK,
+    ROOM_AMBIENT,
+};
 
 /// The Graveyard's landblocks, as the pack lists them.
 const GRAVEYARD: [u16; 5] = [0x482C, 0x482D, 0x482E, 0x482F, 0x492D];
@@ -59,6 +62,7 @@ fn look() -> AmbienceLook {
         mist: Some((0.02, 4.0, [0.2158605; 3])),
         grade: Some((0.5, [1.0, 0.8, 1.0], -1.0)),
         glow: Some(([0.6, 0.0, 1.0], 1.5)),
+        rooms: None,
     }
 }
 
@@ -251,4 +255,52 @@ fn an_ambience_in_its_outline_holds_inside_and_within_reach() {
     assert_eq!(w(129.0, 50.0), 1.0);
     assert!((w(150.0, 50.0) - 0.5).abs() < 1e-4, "{}", w(150.0, 50.0));
     assert_eq!(w(50.0, -71.0), 0.0);
+}
+
+/// Rooms lit by their lamps hold only where an ambience with rooms does: on its landblocks, from
+/// the land or from a room's landblock with no land, fading out over its edge. Everywhere else the
+/// frame's rooms rows are the world's own light.
+#[test]
+fn rooms_are_lit_by_their_lamps_only_where_an_ambience_says() {
+    let zone = |name: &str, rooms: Option<RoomLight>| ManifestAmbience {
+        name: name.to_owned(),
+        blocks: vec![0x482E],
+        around: Vec::new(),
+        reach: 0.0,
+        outline: 0.0,
+        edge: EDGE,
+        replaces: Vec::new(),
+        look: AmbienceLook {
+            rooms,
+            ..AmbienceLook::default()
+        },
+        credit: Credit::default(),
+    };
+    let lit = RoomLight::LAMP_LIT;
+    let mut amb = Ambience {
+        zones: vec![zone("Plain", None), zone("Lamps", Some(lit))],
+        ..Ambience::default()
+    };
+    assert_eq!(
+        amb.rooms(Some(at(0x482E, 90.0, 90.0)), None),
+        Some((lit, 1.0))
+    );
+    assert_eq!(amb.rooms(None, Some(0x482E)), Some((lit, 1.0)));
+    assert_eq!(amb.rooms(None, Some(0x482F)), None);
+    assert_eq!(amb.rooms(Some(at(0x4830, 90.0, 90.0)), None), None);
+    let (_, half) = amb
+        .rooms(Some(at(0x482F, 90.0, EDGE / 2.0)), None)
+        .expect("near its edge");
+    assert!((half - 0.5).abs() < 1e-4, "{half}");
+    // No ambience with rooms: none at all.
+    amb.zones.pop();
+    assert_eq!(amb.rooms(Some(at(0x482E, 90.0, 90.0)), Some(0x482E)), None);
+
+    assert_eq!(room_words(None), [[ROOM_AMBIENT, 1.0, 0.0, 1.0], [0.0; 4]]);
+    let [whole, sway] = room_words(Some((lit, 1.0)));
+    assert_eq!(whole, [lit.ambient, lit.between, lit.core, lit.flicker]);
+    assert_eq!(sway[0], lit.sway);
+    let [halfway, _] = room_words(Some((lit, 0.5)));
+    assert!((halfway[0] - (ROOM_AMBIENT + lit.ambient) / 2.0).abs() < 1e-6);
+    assert!(halfway[2] > lit.core, "a core still wider half faded in");
 }

@@ -607,7 +607,7 @@ fn fs_pool(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     if ((m.flags & M_HAS_BASE) != 0u) {
         let pic = textureSampleLevel(textures[m.tex_base], samp_repeat, in.uv, 6.0).rgb;
         hue = clamp(pic / max(max(pic.r, max(pic.g, pic.b)), 1e-3), vec3<f32>(0.05), vec3<f32>(1.0));
-        picture = textureSampleGrad(textures[m.tex_base], samp_repeat, run_uv + (n.xy - normalize(in.normal).xy) * 0.3, run_dx, run_dy).rgb;
+        picture = textureSampleGrad(textures[m.tex_base], samp_repeat, run_uv + (n.xy - normalize(in.normal).xy) * 0.3, run_dx * mip_scale(), run_dy * mip_scale()).rgb;
     }
     let extinction = mix(POOL_CLEAR, -log(hue) / POOL_HUE_DEPTH, POOL_TINT);
     let through = exp(-extinction * thick);

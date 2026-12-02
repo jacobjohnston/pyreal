@@ -83,6 +83,10 @@ pub struct ScaleInputs<'a> {
     pub reset: bool,
     /// The size the picture was drawn at, each input's size.
     pub size: (u32, u32),
+    /// The camera's near and far planes, metres, and its vertical field of view, radians (FSR's).
+    pub near: f32,
+    pub far: f32,
+    pub fov_y: f32,
 }
 
 /// The most a scaler enlarges by: render scales down to half.
