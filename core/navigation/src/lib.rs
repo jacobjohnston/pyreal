@@ -30,6 +30,10 @@
 //!    ([`PhysicsWalker`]); a leg that fails is walked again through its places, and where that
 //!    fails too, the places there are taken out and the route planned again.
 //!
+//! 5. **Rooms.** A dungeon's patches are grown into rooms on about one floor, in walking order from
+//!    a start, and joined where a place of one steps into another: the [`RoomGraph`] a patrol
+//!    visits, built a slice at a time by [`RoomBuild`].
+//!
 //! The work can be done a slice at a time: a [`Task`] (a route, or the region round a place) is
 //! worked on with [`NavWorld::advance`] for as many units of work as the caller spends, so it can
 //! be spread over frames or run whole on a thread of the caller's.
@@ -55,6 +59,7 @@ mod places;
 mod portals;
 mod region;
 pub mod requirement;
+mod rooms;
 mod search;
 mod solids;
 mod source;
@@ -80,6 +85,7 @@ pub use portals::{
 };
 pub use region::{BuildReport, Place, Region};
 pub use requirement::Requirement;
+pub use rooms::{NoRooms, Room, RoomBuild, RoomGraph, ROOM_LEAST, ROOM_REACH, ROOM_RISE};
 pub use source::{
     Agent, LandNavSource, LandStatics, NavConfig, NavSource, NoLandStatics, StaticPlacement,
 };

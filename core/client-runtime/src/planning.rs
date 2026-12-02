@@ -16,7 +16,7 @@ use std::sync::Arc;
 use pyreal_dat::RetailDatStore;
 use pyreal_navigation::{
     plan_journey_with, Done, HandBack, Journey, JourneyConfig, NavPath, NoPath, Obstacle,
-    PortalEdge, Realm, Task, Teleport,
+    PortalEdge, Realm, RoomBuild, RoomGraph, Task, Teleport,
 };
 use pyreal_primitives::{CellId, ObjectId, Position};
 use pyreal_world_data::land_source::DatLandSource;
@@ -64,6 +64,8 @@ pub enum Job {
     Block { at: Position, toward: Position },
     /// Put back every place a stopped walk took out.
     Unblock,
+    /// The rooms of the dungeon `at` stands in, a patrol starting there.
+    Rooms { id: u64, at: Position },
 }
 
 /// What the planning answers.
@@ -87,11 +89,21 @@ pub enum Answer {
     },
     /// A [`Job::Unblock`]: how many places were put back.
     Unblocked(usize),
+    /// A [`Job::Rooms`]'s rooms, or why there are none (`outdoors`, `no_place`), and the
+    /// milliseconds they took.
+    Rooms {
+        id: u64,
+        rooms: Result<RoomGraph, String>,
+        ms: f64,
+    },
 }
 
 /// How many units of work (a place sampled, decided or settled) a slice is spent in: about a
 /// millisecond's.
 const SLICE: u64 = 1024;
+
+/// How near the start of a patrol a place to stand is looked for, metres.
+const ROOMS_REACH: f32 = 4.0;
 
 /// The milliseconds of a frame the planning takes where it shares the frame's thread.
 const FRAME_SHARE_MS: f64 = 4.0;
@@ -109,6 +121,20 @@ enum Running {
     },
     /// A journey's goal taken to a place to stand.
     Goal { id: u64, task: Box<Task>, ask: Ask },
+    /// The region round a patrol's start built, for its rooms.
+    RoomsRegion {
+        id: u64,
+        task: Box<Task>,
+        at: Position,
+        clock: std::time::Instant,
+    },
+    /// A dungeon's rooms built over its region.
+    Rooms {
+        id: u64,
+        build: Box<RoomBuild>,
+        at: Position,
+        clock: std::time::Instant,
+    },
     /// A journey's first walk planned.
     First {
         id: u64,
@@ -170,7 +196,7 @@ impl Worker {
             Goal::Cell(c) => *c,
         };
         match job {
-            Job::Prepare(at) => blocks_round(at.cell, at.cell),
+            Job::Prepare(at) | Job::Rooms { at, .. } => blocks_round(at.cell, at.cell),
             Job::Route { from, to, .. } => blocks_round(from.cell, cell(to)),
             Job::Journey { from, to, .. } => {
                 let mut v = blocks_round(from.cell, from.cell);
@@ -199,6 +225,22 @@ impl Worker {
             Job::Unblock => out.push(Answer::Unblocked(self.nav.unblock())),
             Job::Prepare(at) => {
                 self.running = Some(Running::Prepare(Box::new(Task::place(at, 0.0))));
+            }
+            Job::Rooms { id, at } => {
+                if at.cell.0 & 0xFFFF < 0x0100 {
+                    out.push(Answer::Rooms {
+                        id,
+                        rooms: Err("outdoors".into()),
+                        ms: 0.0,
+                    });
+                    return;
+                }
+                self.running = Some(Running::RoomsRegion {
+                    id,
+                    task: Box::new(Task::place(at, ROOMS_REACH)),
+                    at,
+                    clock: std::time::Instant::now(),
+                });
             }
             Job::Route {
                 id,
@@ -298,6 +340,61 @@ impl Worker {
                 Some(_) => None,
                 None => Some(Running::Prepare(task)),
             },
+            Running::RoomsRegion {
+                id,
+                mut task,
+                at,
+                clock,
+            } => match self.nav.advance(&mut task, &mut budget) {
+                Some(Done::Place(Ok(_)) | Done::Route(_)) => self.start_rooms(id, at, clock, out),
+                Some(Done::Place(Err(_))) => {
+                    out.push(Answer::Rooms {
+                        id,
+                        rooms: Err("no_place".into()),
+                        ms: clock.elapsed().as_secs_f64() * 1000.0,
+                    });
+                    None
+                }
+                None => Some(Running::RoomsRegion {
+                    id,
+                    task,
+                    at,
+                    clock,
+                }),
+            },
+            Running::Rooms {
+                id,
+                mut build,
+                at,
+                clock,
+            } => match self.nav.region(at.cell) {
+                // The region was built again meanwhile: the rooms start over on the new one.
+                Ok(r) if r.serial() != build.serial() => self.start_rooms(id, at, clock, out),
+                Ok(r) => match build.advance(r, &mut budget) {
+                    Some(g) => {
+                        out.push(Answer::Rooms {
+                            id,
+                            rooms: Ok(g),
+                            ms: clock.elapsed().as_secs_f64() * 1000.0,
+                        });
+                        None
+                    }
+                    None => Some(Running::Rooms {
+                        id,
+                        build,
+                        at,
+                        clock,
+                    }),
+                },
+                Err(_) => {
+                    out.push(Answer::Rooms {
+                        id,
+                        rooms: Err("no_place".into()),
+                        ms: clock.elapsed().as_secs_f64() * 1000.0,
+                    });
+                    None
+                }
+            },
             Running::Route {
                 id,
                 mut task,
@@ -392,6 +489,37 @@ impl Worker {
                 }),
             },
         };
+    }
+
+    /// The rooms of the region `at` stands in, started over its built region.
+    fn start_rooms(
+        &mut self,
+        id: u64,
+        at: Position,
+        clock: std::time::Instant,
+        out: &mut Vec<Answer>,
+    ) -> Option<Running> {
+        let started = self
+            .nav
+            .region(at.cell)
+            .map_err(|_| String::from("no_place"))
+            .and_then(|r| RoomBuild::new(r, &at).map_err(|e| e.word().to_owned()));
+        match started {
+            Ok(build) => Some(Running::Rooms {
+                id,
+                build: Box::new(build),
+                at,
+                clock,
+            }),
+            Err(why) => {
+                out.push(Answer::Rooms {
+                    id,
+                    rooms: Err(why),
+                    ms: clock.elapsed().as_secs_f64() * 1000.0,
+                });
+                None
+            }
+        }
     }
 
     /// Work through the jobs: all of them, or until `deadline` passes.

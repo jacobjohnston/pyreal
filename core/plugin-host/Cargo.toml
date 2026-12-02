@@ -11,6 +11,8 @@ autotests = false
 [dependencies]
 # The interface: the manifest, permissions, events, the UI tree, values and the engine boundary.
 pyreal-plugin-api.workspace = true
+# The automation engine, which the host runs each frame over the session (`automation`).
+pyreal-automation.workspace = true
 # The game, as the client reaches it: the frame hook the host installs itself as
 # (`pyreal-client-runtime`), the object model it reads (`pyreal-client-model`) and the view and
 # chat types (`pyreal-client-contract`). No crate under `pyreal/client/` (`cargo xtask seams`,
@@ -27,8 +29,10 @@ pyreal-protocol.workspace = true
 pyreal-rules.workspace = true
 # The game's data files' records, decoded for plugins that draw maps (`gamedata`).
 pyreal-assets.workspace = true
-# The world's policy document.
+# The world's policy document, and the automation's own settings files.
 toml.workspace = true
+# RynthAi's settings and the damage seed players import.
+serde_json.workspace = true
 # Escaping a loot pattern that does not compile, to match it as plain text.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 # The patterns (loot profiles, `text.match`): Perl classes and case folding, without the large

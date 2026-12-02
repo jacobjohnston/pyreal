@@ -1,0 +1,665 @@
+//! A scripted beat for tests and pictures: Auto-Combat and the hunting activities over ground
+//! with walls, doors (some opened by a lever, some picked), portals and a dungeon's rooms, the
+//! character walking at a set pace, and monsters standing where they were placed. Keep Hunting
+//! and deaths come with [`Beat::with_away`]. Only with `test-support`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use pyreal_plugin_api::combat::{DamageType, Side};
+use pyreal_plugin_api::{BotFeature, CombatEvent};
+
+use crate::away::{keep_hunting, AwayHandle, AwaySettings};
+use crate::combat::{CombatSettings, Fixture, FixtureKind, Monster};
+use crate::command::Command;
+use crate::hunt::{hunting, HuntHandle, HuntSettings, Rooms};
+use crate::inventory::{Inventory, Pack};
+use crate::sample::ME;
+use crate::sample_combat::{monster, Fight, HERE};
+use crate::world::{Journey, Place};
+use crate::{ActionId, Body, Clock};
+
+/// Where the character comes back to life.
+pub const LIFESTONE: Place = Place {
+    cell: 0xA9B4_0001,
+    x: 10.0,
+    y: 10.0,
+    z: 0.0,
+};
+
+/// The lockpick the character carries when it is given one.
+pub const LOCKPICK: u32 = 0x5000_3001;
+
+/// A wall: two ends across the ground, as places.
+pub type Wall = (Place, Place);
+
+/// A door across a doorway.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Door {
+    pub id: u32,
+    pub name: String,
+    /// The doorway's two ends.
+    pub across: Wall,
+    pub open: bool,
+    /// The lever that opens it, and where it stands.
+    pub lever: Option<(u32, Place)>,
+    /// A lockpick opens it after this many tries; `None`: it can't be picked.
+    pub picks: Option<u32>,
+}
+
+/// A portal and where it leads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Portal {
+    pub id: u32,
+    pub name: String,
+    pub at: Place,
+    pub to: Place,
+}
+
+/// A walk under way: its action, where to, how near.
+#[derive(Debug, Clone, Copy)]
+struct Walking {
+    id: ActionId,
+    to: Place,
+    within: f32,
+    /// How much longer than the straight way the walk is (round a wall).
+    detour: f32,
+    /// When it last came nearer, for `stuck`.
+    nearer_at: Duration,
+    best: f32,
+    /// How far it was to begin with.
+    length: f32,
+}
+
+/// The beat.
+#[derive(Debug)]
+pub struct Beat {
+    pub fight: Fight,
+    pub hunt: HuntHandle,
+    pub away: Option<AwayHandle>,
+    pub walls: Vec<Wall>,
+    pub doors: Vec<Door>,
+    pub portals: Vec<Portal>,
+    /// Places a walk can't get into: each a middle and a radius.
+    pub stuck: Vec<(Place, f32)>,
+    /// No walk moves the character at all.
+    pub frozen: bool,
+    /// The dungeon's rooms the world finds, or why it doesn't.
+    pub rooms: Result<Rooms, String>,
+    /// Metres a second.
+    pub pace: f32,
+    /// Every monster of the beat, where it stands, alive or dead.
+    pub monsters: Vec<Monster>,
+    /// Dead monsters come back where they stood after this long.
+    pub respawn: Option<Duration>,
+    deaths_at: Vec<(Monster, Duration)>,
+    walking: Option<Walking>,
+    /// Uses that finish later: the action, when, and what they do.
+    later: Vec<(ActionId, Duration, Later)>,
+    /// Where the character stood each second.
+    pub trail: Vec<Place>,
+    trail_at: Duration,
+    /// Since when the character has lain dead.
+    pub dead_since: Option<Duration>,
+    /// Experience a kill gives.
+    pub per_kill: u64,
+    /// Doors a pick was tried on, how many times.
+    pub picked: Vec<(u32, u32)>,
+}
+
+/// What a use does once it finishes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Later {
+    Open(u32),
+    Teleport(Place),
+    Rooms,
+    Journey(Place),
+}
+
+/// Whether the segments `a`-`b` and `c`-`d` cross on the ground.
+fn cross(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) -> bool {
+    let side = |p: (f32, f32), q: (f32, f32), r: (f32, f32)| {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    };
+    let (d1, d2) = (side(c, d, a), side(c, d, b));
+    let (d3, d4) = (side(a, b, c), side(a, b, d));
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+}
+
+fn flat(p: &Place) -> (f32, f32) {
+    let (x, y, _) = p.global();
+    (x, y)
+}
+
+impl Beat {
+    /// Auto-Combat and the hunt over `monsters`, standing at [`HERE`], nothing in the way.
+    #[must_use]
+    pub fn new(monsters: Vec<Monster>) -> Self {
+        Self::with(CombatSettings::default(), HuntSettings::default(), monsters)
+    }
+
+    /// The beat with these settings.
+    #[must_use]
+    pub fn with(combat: CombatSettings, settings: HuntSettings, monsters: Vec<Monster>) -> Self {
+        let mut fight = Fight::new(combat, Vec::new());
+        let (acts, hunt) = hunting::<Command>(settings, Some(fight.handle.clone()));
+        for a in acts {
+            fight.engine.add(a);
+        }
+        for m in &monsters {
+            fight.tough(m.id, 100);
+        }
+        let mut b = Self {
+            fight,
+            hunt,
+            away: None,
+            walls: Vec::new(),
+            doors: Vec::new(),
+            portals: Vec::new(),
+            stuck: Vec::new(),
+            frozen: false,
+            rooms: Err("no_place".into()),
+            pace: 4.0,
+            monsters,
+            respawn: None,
+            deaths_at: Vec::new(),
+            walking: None,
+            later: Vec::new(),
+            trail: Vec::new(),
+            trail_at: Duration::ZERO,
+            dead_since: None,
+            per_kill: 1_000,
+            picked: Vec::new(),
+        };
+        b.set();
+        b
+    }
+
+    /// Keep Hunting While I Am Away too, with `away`, its way back set to where the hunt left off.
+    #[must_use]
+    pub fn with_away(mut self, away: AwaySettings) -> Self {
+        let (acts, handle) = keep_hunting::<Command>(away);
+        for a in acts {
+            self.fight.engine.add(a);
+        }
+        handle.set_resume(self.hunt.resume());
+        self.away = Some(handle);
+        self
+    }
+
+    /// A monster `id` named `name` standing at `at`.
+    #[must_use]
+    pub fn at(id: u32, name: &str, at: Place) -> Monster {
+        Monster {
+            place: Some(at),
+            ..monster(id, name, 0.0)
+        }
+    }
+
+    /// The place `east` and `north` metres from [`HERE`].
+    #[must_use]
+    pub fn off(east: f32, north: f32) -> Place {
+        HERE.offset(east, north)
+    }
+
+    /// Give the character a lockpick and the skill to use it.
+    pub fn give_lockpick(&mut self) {
+        let c = &mut self.fight.character;
+        c.skills.insert(
+            crate::hunt::LOCKPICK_SKILL,
+            crate::character::Skill {
+                name: "Lockpick".into(),
+                current: 200,
+                trained: true,
+            },
+        );
+    }
+
+    /// Turn `f` on or off.
+    ///
+    /// # Errors
+    /// The world does not allow it.
+    pub fn switch(&mut self, f: BotFeature, on: bool) -> Result<(), String> {
+        self.set();
+        self.fight.engine.set_feature(&mut self.fight.world, f, on)
+    }
+
+    #[must_use]
+    pub fn here(&self) -> Place {
+        self.fight.world.obs.position.unwrap_or(HERE)
+    }
+
+    /// Put the character at `p`.
+    pub fn stand(&mut self, p: Place) {
+        self.fight.world.obs.position = Some(p);
+        self.set();
+    }
+
+    /// Whether the straight line between two places is clear of walls and shut doors.
+    #[must_use]
+    pub fn sight(&self, a: &Place, b: &Place) -> bool {
+        let (a, b) = (flat(a), flat(b));
+        !self
+            .walls
+            .iter()
+            .chain(self.doors.iter().filter(|d| !d.open).map(|d| &d.across))
+            .any(|(c, d)| cross(a, b, flat(c), flat(d)))
+    }
+
+    /// The shut door across the straight line between two places.
+    fn door_between(&self, a: &Place, b: &Place) -> Option<usize> {
+        let (a, b) = (flat(a), flat(b));
+        self.doors
+            .iter()
+            .position(|d| !d.open && cross(a, b, flat(&d.across.0), flat(&d.across.1)))
+    }
+
+    /// The field: the living monsters within 60 metres with their distance and line of sight,
+    /// and the doors, levers and portals within 30.
+    pub fn set(&mut self) {
+        let here = self.here();
+        let mut field = Vec::new();
+        for m in &self.monsters {
+            if self.fight.hp(m.id) <= 0 {
+                continue;
+            }
+            let Some(p) = m.place else { continue };
+            let d = p.distance(&here);
+            if d > 60.0 {
+                continue;
+            }
+            let mut m = m.clone();
+            m.distance = d;
+            m.in_sight = Some(self.sight(&here, &p));
+            field.push(m);
+        }
+        field.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        self.fight.field.monsters = field;
+        let mut fixtures = Vec::new();
+        for d in &self.doors {
+            let (a, b) = (d.across.0, d.across.1);
+            let mid = Place {
+                x: (a.x + b.x) / 2.0,
+                y: (a.y + b.y) / 2.0,
+                ..a
+            };
+            fixtures.push(Fixture {
+                id: d.id,
+                name: d.name.clone(),
+                kind: FixtureKind::Door { open: d.open },
+                place: mid,
+                distance: mid.distance(&here),
+            });
+            if let Some((id, at)) = d.lever {
+                fixtures.push(Fixture {
+                    id,
+                    name: "Lever".into(),
+                    kind: FixtureKind::Lever,
+                    place: at,
+                    distance: at.distance(&here),
+                });
+            }
+        }
+        for p in &self.portals {
+            fixtures.push(Fixture {
+                id: p.id,
+                name: p.name.clone(),
+                kind: FixtureKind::Portal,
+                place: p.at,
+                distance: p.at.distance(&here),
+            });
+        }
+        fixtures.retain(|f| f.distance <= 30.0);
+        fixtures.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        self.fight.field.fixtures = fixtures;
+        let lockpick = self
+            .fight
+            .character
+            .skill(crate::hunt::LOCKPICK_SKILL)
+            .trained;
+        let mut inv = Inventory {
+            packs: vec![Pack {
+                id: ME,
+                slots: 102,
+                used: 20,
+            }],
+            ready: true,
+            ..Inventory::default()
+        };
+        if lockpick {
+            inv.items.insert(
+                LOCKPICK,
+                crate::sample_loot::thing(LOCKPICK, "Reliable Lockpick", ME),
+            );
+        }
+        self.fight.world.obs.inventory = Some(Arc::new(inv));
+        self.fight.set();
+    }
+
+    /// The character dies where it stands and comes back to life at the lifestone a few seconds
+    /// later.
+    pub fn die(&mut self, by: &str) {
+        let now = self.fight.clock.now();
+        self.fight.world.obs.combat.push(CombatEvent::Damage {
+            side: Side::Taken,
+            other: None,
+            name: by.into(),
+            amount: 300,
+            damage_type: DamageType::Slash,
+            critical: false,
+            share: None,
+            location: None,
+            spell: None,
+        });
+        self.fight.character.health.0 = 0;
+        self.fight.world.obs.deaths += 1;
+        self.dead_since = Some(now);
+        if let Some(w) = self.walking.take() {
+            self.fight.world.answer(w.id, Err("you died".into()));
+        }
+    }
+
+    /// Move the clock on `secs` and tick, moving the character along its walk.
+    pub fn after(&mut self, secs: f64) {
+        self.fight.clock.advance(Duration::from_secs_f64(secs));
+        let now = self.fight.clock.now();
+        if self
+            .dead_since
+            .is_some_and(|t| now.saturating_sub(t) >= Duration::from_secs(8))
+        {
+            self.dead_since = None;
+            let c = &mut self.fight.character;
+            c.health.0 = c.health.1;
+            self.fight.world.obs.vitae += 5;
+            self.fight.world.obs.position = Some(LIFESTONE);
+        }
+        self.step(secs);
+        let due: Vec<(ActionId, Later)> = self
+            .later
+            .iter()
+            .filter(|(_, t, _)| now >= *t)
+            .map(|(id, _, l)| (*id, *l))
+            .collect();
+        self.later.retain(|(_, t, _)| now < *t);
+        for (id, l) in due {
+            match l {
+                Later::Open(door) => {
+                    if let Some(d) = self.doors.iter_mut().find(|d| d.id == door) {
+                        d.open = true;
+                    }
+                }
+                Later::Teleport(to) | Later::Journey(to) => {
+                    self.fight.world.obs.position = Some(to);
+                    if matches!(l, Later::Journey(_)) {
+                        self.fight.world.obs.journeys.push(Journey {
+                            walked: 50.0,
+                            seconds: 20.0,
+                            ..Journey::default()
+                        });
+                    }
+                }
+                Later::Rooms => {
+                    if let Ok(r) = &self.rooms {
+                        self.fight.world.obs.rooms = Some(Arc::new(r.clone()));
+                    }
+                }
+            }
+            if id != ActionId(0) {
+                let r = match (l, &self.rooms) {
+                    (Later::Rooms, Err(why)) => Err(why.clone()),
+                    _ => Ok(()),
+                };
+                self.fight.world.answer(id, r);
+            }
+        }
+        // The dead come back where they stood, as new monsters.
+        if let Some(after) = self.respawn {
+            for m in &self.monsters {
+                if self.fight.hp(m.id) <= 0 && !self.deaths_at.iter().any(|(d, _)| d.id == m.id) {
+                    self.deaths_at.push((m.clone(), now));
+                }
+            }
+            let back: Vec<u32> = self
+                .deaths_at
+                .iter()
+                .filter(|(_, t)| now.saturating_sub(*t) >= after)
+                .map(|(m, _)| m.id)
+                .collect();
+            self.deaths_at
+                .retain(|(_, t)| now.saturating_sub(*t) < after);
+            for old in back {
+                let id = old + 0x0001_0000;
+                if let Some(m) = self.monsters.iter_mut().find(|m| m.id == old) {
+                    m.id = id;
+                }
+                self.fight.tough(id, 100);
+            }
+        }
+        if now.saturating_sub(self.trail_at) >= Duration::from_secs(1) || self.trail.is_empty() {
+            self.trail_at = now;
+            self.trail.push(self.here());
+        }
+        self.set();
+        let kills = self
+            .fight
+            .world
+            .obs
+            .combat
+            .iter()
+            .filter(|e| matches!(e, CombatEvent::Kill { own: true, .. }))
+            .count();
+        self.fight.world.obs.experience += u64::try_from(kills).unwrap_or(0) * self.per_kill;
+        self.fight.engine.tick(&mut self.fight.world);
+        self.fight.world.obs.combat.clear();
+    }
+
+    /// The walk under way, carried on by `secs`.
+    fn step(&mut self, secs: f64) {
+        let Some(mut w) = self.walking else { return };
+        let now = self.fight.clock.now();
+        let here = self.here();
+        let left = here.across(&w.to);
+        if left <= w.within {
+            self.walking = None;
+            self.fight.world.answer(w.id, Ok(()));
+            return;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let stride = self.pace * secs as f32 / w.detour;
+        let t = (stride / left).min(1.0);
+        let (hx, hy, hz) = here.global();
+        let (tx, ty, tz) = w.to.global();
+        let mut next = here.offset((tx - hx) * t, (ty - hy) * t);
+        next.z = hz + (tz - hz) * t;
+        if here.indoors() {
+            // Half way there it is in the room it walks to.
+            next.cell = if left - stride < w.length / 2.0 {
+                w.to.cell
+            } else {
+                here.cell
+            };
+            next.x = here.x + (w.to.x - here.x) * t;
+            next.y = here.y + (w.to.y - here.y) * t;
+        }
+        let blocked = self.frozen
+            || self
+                .stuck
+                .iter()
+                .any(|(c, r)| next.across(c) < *r && here.across(c) >= *r - 0.01);
+        if !blocked {
+            self.fight.world.obs.position = Some(next);
+            self.fight.world.obs.signals.push(crate::Signal::Moved);
+        }
+        let d = self.here().across(&w.to);
+        if d < w.best - 0.5 {
+            w.best = d;
+            w.nearer_at = now;
+        }
+        if now.saturating_sub(w.nearer_at) >= Duration::from_secs(6) {
+            self.walking = None;
+            self.fight.world.answer(w.id, Err("stuck".into()));
+            return;
+        }
+        self.walking = Some(w);
+    }
+
+    /// Tick and answer, `ticks` times a tenth of a second apart.
+    pub fn run(&mut self, ticks: usize) {
+        for _ in 0..ticks {
+            self.after(0.1);
+            self.serve();
+        }
+    }
+
+    /// Run for `secs` seconds of the clock.
+    pub fn run_for(&mut self, secs: f64) {
+        let tenths = (Duration::from_secs_f64(secs).as_millis() + 50) / 100;
+        self.run(usize::try_from(tenths).unwrap_or(usize::MAX));
+    }
+
+    /// Run until `done` holds or `secs` pass; whether it held.
+    pub fn run_until(&mut self, secs: f64, mut done: impl FnMut(&Self) -> bool) -> bool {
+        let tenths = (Duration::from_secs_f64(secs).as_millis() + 50) / 100;
+        for _ in 0..tenths {
+            if done(self) {
+                return true;
+            }
+            self.after(0.1);
+            self.serve();
+        }
+        done(self)
+    }
+
+    /// Answer every action out as the world would: walks take their time, doors, levers,
+    /// lockpicks and portals do what they do, and the fight answers the rest.
+    pub fn serve(&mut self) {
+        let now = self.fight.clock.now();
+        for id in self.fight.world.outstanding().to_vec() {
+            let Some(cmd) = self
+                .fight
+                .world
+                .sent
+                .iter()
+                .find(|(i, _)| *i == id)
+                .and_then(|(_, a)| match &a.body {
+                    Body::Command(c) => Some(c.clone()),
+                    Body::Line(_) => None,
+                })
+            else {
+                continue;
+            };
+            match cmd {
+                Command::Walk { to, within } => {
+                    self.fight.world.hold(id);
+                    if let Some(w) = self.walking.take() {
+                        self.fight.world.answer(w.id, Err("replaced".into()));
+                    }
+                    let here = self.here();
+                    if self.door_between(&here, &to).is_some() {
+                        self.fight.world.answer(id, Err("door_shut".into()));
+                        continue;
+                    }
+                    let detour = if self.sight(&here, &to) { 1.0 } else { 1.5 };
+                    self.walking = Some(Walking {
+                        id,
+                        to,
+                        within,
+                        detour,
+                        nearer_at: now,
+                        best: here.across(&to),
+                        length: here.across(&to),
+                    });
+                }
+                Command::FindRooms => {
+                    self.fight.world.hold(id);
+                    self.later
+                        .push((id, now + Duration::from_secs(1), Later::Rooms));
+                }
+                Command::Use(target) => {
+                    if let Some(d) = self
+                        .doors
+                        .iter()
+                        .find(|d| d.lever.is_some_and(|(l, _)| l == target))
+                    {
+                        // The lever answers at once; its door swings open a moment later.
+                        self.fight.world.hold(id);
+                        let door = d.id;
+                        self.fight.world.answer(id, Ok(()));
+                        self.later.push((
+                            ActionId(0),
+                            now + Duration::from_secs(1),
+                            Later::Open(door),
+                        ));
+                    } else if let Some(p) = self.portals.iter().find(|p| p.id == target) {
+                        self.fight.world.hold(id);
+                        let to = p.to;
+                        self.fight.world.answer(id, Ok(()));
+                        self.later.push((
+                            ActionId(0),
+                            now + Duration::from_secs(2),
+                            Later::Teleport(to),
+                        ));
+                    }
+                }
+                Command::UseOn { item, target } if item == LOCKPICK => {
+                    self.fight.world.hold(id);
+                    let tries = match self.picked.iter_mut().find(|(d, _)| *d == target) {
+                        Some((_, n)) => {
+                            *n += 1;
+                            *n
+                        }
+                        None => {
+                            self.picked.push((target, 1));
+                            1
+                        }
+                    };
+                    if let Some(d) = self.doors.iter_mut().find(|d| d.id == target) {
+                        if d.picks.is_some_and(|n| tries >= n) {
+                            d.open = true;
+                        }
+                    }
+                    self.fight.world.answer(id, Ok(()));
+                }
+                Command::Journey(to) => {
+                    self.fight.world.hold(id);
+                    let secs = (self.here().distance(&to) / 8.0).clamp(5.0, 120.0);
+                    self.later
+                        .push((id, now + Duration::from_secs_f32(secs), Later::Journey(to)));
+                }
+                _ => {}
+            }
+        }
+        self.fight.serve();
+        self.set();
+    }
+
+    /// The log's lines, as text.
+    #[must_use]
+    pub fn log(&self) -> Vec<String> {
+        self.fight
+            .engine
+            .log()
+            .lines()
+            .map(|l| l.text.clone())
+            .collect()
+    }
+
+    /// Every command sent, in order.
+    #[must_use]
+    pub fn commands(&self) -> Vec<Command> {
+        self.fight.commands()
+    }
+
+    /// The places walked to, in order.
+    #[must_use]
+    pub fn walks(&self) -> Vec<Place> {
+        self.commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::Walk { to, .. } => Some(to),
+                _ => None,
+            })
+            .collect()
+    }
+}

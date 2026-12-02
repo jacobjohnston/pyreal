@@ -1,6 +1,7 @@
 # Tools
 
-The workspace's programs include `xtask/`, `art/`, `engine-view/` and `gpu-probe/`. They
+The workspace's programs include `xtask/`, `art/`, `engine-view/`, `gpu-probe/` and
+`weakness-tables/`. They
 are crates like any other, but they are things people run, so each has its own section. Every
 check and runner is Rust, reached through `cargo xtask`. Two scripts sit beside them:
 `screenshots/capture.py`, which draws the screenshot library, and `report_library.py`, which
@@ -120,3 +121,24 @@ WGPU_VALIDATION_INDIRECT_CALL=0 cargo run --release -p pyreal-gpu-probe
 ```
 
 Run it in release: a debug build turns on wgpu's validation, which skews the timings.
+
+## `weakness-tables`: the weakness tables Auto-Combat ships
+
+Reads a world database in ACE's SQL form (a dump, the Launch world base's projection, and patch
+files with their `DELETE` and `INSERT` rows, read in the order given) and writes the table of what
+each damage type does to each creature that `pyreal-automation` reads
+(`core/automation/src/weakness.rs`): a blow's share through the creature's resistance and the
+armour of the body parts a blow lands on, and a spell's share through its resistance alone.
+
+```text
+cargo run --release -p pyreal-weakness-tables -- --sql <dump.sql> [--sql <patch.sql>...] \
+    --era <launch|infiltration|eor> --world <name> --source <where the data came from> \
+    [--made YYYY-MM-DD] --out <table.tsv>
+```
+
+Pyreal's own tables (`core/automation/src/weakness/tables/`) come from the databases the local
+worlds load, and each names its source. A world's operator can run it over the world's own
+database and patches, publish the file at an `https://` address, and name it as
+`weakness_table` in the world's list entry; the creature data in it is the world's.
+`PYREAL_TEST_WORLD_DB` and `PYREAL_TEST_LAUNCH_WORLD_BASE` let the ignored test check the
+shipped tables against the databases.

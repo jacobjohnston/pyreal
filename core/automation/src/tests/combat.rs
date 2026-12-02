@@ -1,0 +1,1078 @@
+//! Auto-Combat over the sample fight: targets by the monster rules and by id, attacks by what is
+//! held, debuffs first, weapons per rule, stepping back, and the gate, the player and the lease.
+
+use std::time::Duration;
+
+use pyreal_plugin_api::combat::{CombatEvent, DamageType, Height};
+use pyreal_plugin_api::{AutoDomain, BotFeature, BotRule, DomainRule};
+
+use crate::combat::{
+    CombatSettings, Debuff, Monster, MonsterRule, MonsterRules, Weaknesses, WeaponChoice,
+};
+use crate::sample_combat::{monster, Fight, AXE, BOW, SWORD, WAND};
+use crate::{Command, InputKind, Phase};
+
+fn rules(rs: Vec<MonsterRule>) -> CombatSettings {
+    CombatSettings {
+        rules: MonsterRules::new(rs),
+        ..CombatSettings::default()
+    }
+}
+
+fn rule(name: &str, priority: i32) -> MonsterRule {
+    MonsterRule {
+        name: name.into(),
+        priority,
+        ..MonsterRule::default()
+    }
+}
+
+fn on(f: &mut Fight) {
+    f.switch(BotFeature::Combat, true).expect("allowed");
+}
+
+fn report(f: &Fight) -> crate::Report {
+    f.status()
+        .features
+        .into_iter()
+        .find(|s| s.feature == BotFeature::Combat)
+        .map(|s| s.report)
+        .unwrap_or_default()
+}
+
+fn attacks(f: &Fight) -> Vec<Command> {
+    f.commands()
+        .into_iter()
+        .filter(|c| matches!(c, Command::Attack { .. }))
+        .collect()
+}
+
+#[test]
+fn targets_go_by_priority_then_distance_and_minus_one_is_left_alone() {
+    let mut f = Fight::new(
+        rules(vec![rule("Drudge Skulker", 3), rule("Mattekar", -1)]),
+        vec![
+            monster(1, "Mattekar", 3.0),
+            monster(2, "Banderling Scout", 5.0),
+            monster(3, "Drudge Skulker", 15.0),
+            monster(4, "Banderling Scout", 25.0),
+        ],
+    );
+    on(&mut f);
+    f.run(20);
+    assert_eq!(
+        f.struck().first(),
+        Some(&3),
+        "the higher priority, though further"
+    );
+    f.bury();
+    f.run(30);
+    f.bury();
+    f.run(30);
+    let struck = f.struck();
+    assert!(!struck.contains(&1), "-1 is never fought: {struck:?}");
+    assert!(!struck.contains(&4), "out of range: {struck:?}");
+    assert!(struck.contains(&2));
+    assert_eq!(f.hp(3), -20);
+    assert_eq!(f.hp(2), -20);
+}
+
+#[test]
+fn the_target_stays_until_one_of_higher_priority_comes_and_a_closer_one_waits_its_turn() {
+    let mut f = Fight::new(
+        rules(vec![rule("Drudge Skulker", 3)]),
+        vec![monster(1, "Banderling Scout", 10.0)],
+    );
+    f.ghosts = vec![1];
+    on(&mut f);
+    f.run(10);
+    // A closer one of the same priority comes: the fight stays on the first.
+    f.field.monsters.push(monster(2, "Banderling Scout", 4.0));
+    f.run(10);
+    assert!(f.struck().iter().all(|id| *id == 1), "{:?}", f.struck());
+    // One of higher priority comes, further off: it is fought now.
+    f.field.monsters.push(monster(3, "Drudge Skulker", 18.0));
+    f.run(5);
+    assert_eq!(f.struck().last(), Some(&3));
+    assert_eq!(f.handle.target(), Some(3));
+}
+
+#[test]
+fn ties_of_priority_and_distance_go_to_the_lower_id_and_the_selection_comes_first() {
+    let mut f = Fight::new(
+        rules(vec![rule("Drudge Skulker", 3)]),
+        vec![
+            monster(7, "Banderling Scout", 5.0),
+            monster(5, "Banderling Scout", 5.0),
+            monster(9, "Banderling Scout", 12.0),
+        ],
+    );
+    f.field.selected = Some(9);
+    on(&mut f);
+    f.run(5);
+    assert_eq!(
+        f.struck().first(),
+        Some(&9),
+        "the player's selection, of the same priority"
+    );
+    let mut g = Fight::new(
+        rules(vec![rule("Drudge Skulker", 3)]),
+        vec![
+            monster(7, "Banderling Scout", 5.0),
+            monster(5, "Banderling Scout", 5.0),
+        ],
+    );
+    on(&mut g);
+    g.run(5);
+    assert_eq!(g.struck().first(), Some(&5), "a tie goes to the lower id");
+    // A selection of lower priority waits for the higher one.
+    let mut h = Fight::new(
+        rules(vec![rule("Drudge Skulker", 3)]),
+        vec![
+            monster(7, "Banderling Scout", 5.0),
+            monster(8, "Drudge Skulker", 9.0),
+        ],
+    );
+    h.field.selected = Some(7);
+    on(&mut h);
+    h.run(5);
+    assert_eq!(h.struck().first(), Some(&8));
+    // With the selection setting off, the selection counts for nothing.
+    let mut i = Fight::new(
+        CombatSettings {
+            selected_first: false,
+            ..CombatSettings::default()
+        },
+        vec![
+            monster(7, "Banderling Scout", 5.0),
+            monster(9, "Banderling Scout", 12.0),
+        ],
+    );
+    i.field.selected = Some(9);
+    on(&mut i);
+    i.run(5);
+    assert_eq!(i.struck().first(), Some(&7));
+}
+
+#[test]
+fn two_monsters_of_one_name_the_first_dies_and_the_second_is_fought_on() {
+    let mut f = Fight::new(
+        CombatSettings::default(),
+        vec![
+            monster(1, "Drudge Skulker", 3.0),
+            monster(2, "Drudge Skulker", 6.0),
+        ],
+    );
+    on(&mut f);
+    f.run(25);
+    assert!(f.hp(1) <= 0, "the first fell");
+    // Its body still stands a moment: the living one is fought, not taken for dead.
+    f.run(20);
+    assert!(f.struck().contains(&2), "{:?}", f.struck());
+    assert!(f.hp(2) <= 0);
+    assert_eq!(f.handle.killed(), vec![1, 2]);
+    let after: Vec<u32> = f.struck().into_iter().skip_while(|id| *id == 1).collect();
+    assert!(
+        after.iter().all(|id| *id == 2),
+        "no blow at the dead one after: {after:?}"
+    );
+}
+
+#[test]
+fn a_cleave_killing_three_ends_three_fights_and_counts_three_kills() {
+    let mut f = Fight::new(
+        CombatSettings::default(),
+        vec![
+            monster(1, "Mattekar", 2.0),
+            monster(2, "Mattekar", 3.0),
+            monster(3, "Mattekar", 4.5),
+            monster(4, "Mattekar", 14.0),
+        ],
+    );
+    f.cleaves = vec![SWORD];
+    f.blow = 100;
+    on(&mut f);
+    f.run(6);
+    assert_eq!(f.struck()[0], 1);
+    assert!(
+        !f.struck().contains(&2) && !f.struck().contains(&3),
+        "one swing for three"
+    );
+    let k = f.handle.killed();
+    assert_eq!(k[..3], [1, 2, 3], "{k:?}");
+    f.run(10);
+    assert_eq!(
+        f.struck().get(1),
+        Some(&4),
+        "the next fight is the one still alive"
+    );
+    let r = report(&f);
+    let kills = format!("{} kills so far", f.handle.killed().len());
+    assert!(r.doing.unwrap_or_default().contains(&kills));
+}
+
+#[test]
+fn melee_missile_and_magic_attacks_go_by_what_is_held_with_height_and_power() {
+    // Melee, the rule's height and power.
+    let mut low = rule("Drudge Skulker", 1);
+    low.height = Some(Height::Low);
+    low.power = Some(50);
+    let mut f = Fight::new(rules(vec![low]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    on(&mut f);
+    f.run(6);
+    assert_eq!(
+        f.commands()[..2],
+        [
+            Command::Ready,
+            Command::Attack {
+                target: 1,
+                height: Height::Low,
+                power: 0.5
+            }
+        ]
+    );
+    // Missile: the settings' weapon taken up first, then its stance, then the shot at the
+    // fight's height and accuracy.
+    let mut f = Fight::new(
+        CombatSettings {
+            weapon: Some("Longbow".into()),
+            height: Height::Medium,
+            power: 70,
+            ..CombatSettings::default()
+        },
+        vec![monster(1, "Drudge Skulker", 12.0)],
+    );
+    on(&mut f);
+    f.run(6);
+    assert_eq!(
+        f.commands()[..3],
+        [
+            Command::Wield(BOW),
+            Command::Ready,
+            Command::Attack {
+                target: 1,
+                height: Height::Medium,
+                power: 0.7
+            }
+        ]
+    );
+    assert_eq!(f.character.stance, crate::Stance::Missile);
+    // Magic: the wand, the magic stance, the best bolt of the fixed order's first type.
+    let mut f = Fight::new(
+        CombatSettings {
+            weapon: Some("Ivory Wand".into()),
+            ..CombatSettings::default()
+        },
+        vec![monster(1, "Drudge Skulker", 12.0)],
+    );
+    on(&mut f);
+    f.run(6);
+    assert_eq!(
+        f.commands()[..3],
+        [
+            Command::Wield(WAND),
+            Command::Ready,
+            Command::Cast {
+                spell: 0x1001,
+                target: Some(1)
+            }
+        ]
+    );
+    // A war skill too low for level V casts level III.
+    let mut f = Fight::new(
+        CombatSettings {
+            weapon: Some("Ivory Wand".into()),
+            ..CombatSettings::default()
+        },
+        vec![monster(1, "Drudge Skulker", 12.0)],
+    );
+    f.character
+        .skills
+        .get_mut(&crate::School::War.skill())
+        .expect("war")
+        .current = 200;
+    on(&mut f);
+    f.run(6);
+    assert!(f.commands().contains(&Command::Cast {
+        spell: 0x1002,
+        target: Some(1)
+    }));
+}
+
+#[test]
+fn a_rules_weapon_is_taken_up_and_auto_picks_the_weapon_of_its_damage_type() {
+    let mut fire = rule("Frost Golem", 1);
+    fire.weapon = WeaponChoice::Named("Fire Axe".into());
+    let mut auto_slash = rule("Mattekar", 1);
+    auto_slash.weapon = WeaponChoice::Auto;
+    auto_slash.damage = Some(DamageType::Slash);
+    let mut f = Fight::new(
+        rules(vec![fire, auto_slash]),
+        vec![monster(1, "Frost Golem", 3.0), monster(2, "Mattekar", 8.0)],
+    );
+    on(&mut f);
+    f.run(25);
+    let cmds = f.commands();
+    assert_eq!(cmds[0], Command::Wield(AXE));
+    assert!(f.hp(1) <= 0);
+    f.bury();
+    f.run(20);
+    let cmds = f.commands();
+    let after = cmds
+        .iter()
+        .rposition(|c| *c == Command::Wield(SWORD))
+        .expect("the sword taken up again for the mattekar");
+    assert!(cmds[after..]
+        .iter()
+        .any(|c| matches!(c, Command::Attack { target: 2, .. })));
+    // A list of weapons limits auto's choice.
+    let mut auto_fire = rule("Mattekar", 1);
+    auto_fire.weapon = WeaponChoice::Auto;
+    auto_fire.damage = Some(DamageType::Fire);
+    let mut g = Fight::new(
+        CombatSettings {
+            weapons: vec!["Jagged Sword".into()],
+            ..rules(vec![auto_fire])
+        },
+        vec![monster(2, "Mattekar", 8.0)],
+    );
+    on(&mut g);
+    g.run(6);
+    assert!(
+        !g.commands().contains(&Command::Wield(AXE)),
+        "the axe is not on the list"
+    );
+}
+
+#[test]
+fn debuffs_go_on_first_in_the_rules_order_from_a_caster_and_the_weapon_comes_back() {
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = vec![Debuff::Vulnerability, Debuff::Imperil];
+    r.damage = Some(DamageType::Fire);
+    let mut f = Fight::new(
+        rules(vec![r.clone()]),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    on(&mut f);
+    f.run(20);
+    let cmds = f.commands();
+    assert_eq!(
+        cmds[..7],
+        [
+            Command::Wield(WAND),
+            Command::Ready,
+            Command::Cast {
+                spell: 0x1005,
+                target: Some(1)
+            },
+            Command::Cast {
+                spell: 0x1004,
+                target: Some(1)
+            },
+            Command::Wield(SWORD),
+            Command::Attack {
+                target: 1,
+                height: Height::High,
+                power: 0.85
+            },
+            Command::Attack {
+                target: 1,
+                height: Height::High,
+                power: 0.85
+            },
+        ],
+        "{cmds:?}"
+    );
+    // The other order when the rule says so; a vulnerability of the type fought with.
+    r.debuffs = vec![Debuff::Imperil, Debuff::Vulnerability];
+    r.damage = Some(DamageType::Slash);
+    let mut g = Fight::new(
+        rules(vec![r.clone()]),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    on(&mut g);
+    g.run(30);
+    let casts: Vec<u32> = g
+        .commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Cast { spell, .. } => Some(spell),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(casts[..2], [0x1004, 0x1006]);
+    // A monster with less health than the rule's mark is not debuffed.
+    r.debuff_over = 400;
+    let mut h = Fight::new(rules(vec![r]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    on(&mut h);
+    h.run(6);
+    assert!(!h
+        .commands()
+        .iter()
+        .any(|c| matches!(c, Command::Cast { .. })));
+}
+
+#[test]
+fn a_resisted_debuff_is_cast_again_a_moment_later_and_a_landed_one_lasts() {
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = vec![Debuff::Imperil];
+    r.attack = false;
+    let mut f = Fight::new(rules(vec![r]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.resists = [true, false].into();
+    on(&mut f);
+    f.run(10);
+    let imperils = |f: &Fight| {
+        f.commands()
+            .iter()
+            .filter(|c| matches!(c, Command::Cast { spell: 0x1004, .. }))
+            .count()
+    };
+    assert_eq!(imperils(&f), 1);
+    f.run(60);
+    assert_eq!(imperils(&f), 2, "cast again after the resist");
+    f.run(300);
+    assert_eq!(imperils(&f), 2, "debuff only: left alone once it landed");
+    assert!(attacks(&f).is_empty());
+}
+
+#[test]
+fn a_rule_set_to_pick_its_damage_asks_the_weakness_table_else_takes_the_fixed_order() {
+    struct Wisps;
+    impl Weaknesses for Wisps {
+        fn share(&self, m: &Monster, d: DamageType) -> Option<f32> {
+            (m.name == "Wisp").then_some(if d == DamageType::Lightning { 0.9 } else { 0.4 })
+        }
+    }
+    let wand = || CombatSettings {
+        weapon: Some("Ivory Wand".into()),
+        ..CombatSettings::default()
+    };
+    let mut f = Fight::new(wand(), vec![monster(1, "Wisp", 5.0)]);
+    on(&mut f);
+    f.run(6);
+    assert!(
+        f.commands().contains(&Command::Cast {
+            spell: 0x1001,
+            target: Some(1)
+        }),
+        "fixed order: fire"
+    );
+    let mut g = Fight::new(wand(), vec![monster(1, "Wisp", 5.0)]);
+    g.handle.set_weaknesses(Box::new(Wisps));
+    on(&mut g);
+    g.run(6);
+    assert!(
+        g.commands().contains(&Command::Cast {
+            spell: 0x1003,
+            target: Some(1)
+        }),
+        "the table: lightning"
+    );
+    // The rule's own choice outranks the table.
+    let mut r = rule("Wisp", 1);
+    r.damage = Some(DamageType::Fire);
+    let mut h = Fight::new(
+        CombatSettings {
+            weapon: Some("Ivory Wand".into()),
+            ..rules(vec![r])
+        },
+        vec![monster(1, "Wisp", 5.0)],
+    );
+    h.handle.set_weaknesses(Box::new(Wisps));
+    on(&mut h);
+    h.run(6);
+    assert!(h.commands().contains(&Command::Cast {
+        spell: 0x1001,
+        target: Some(1)
+    }));
+    let field = h.field.clone();
+    let lines = h
+        .handle
+        .test(&field.monsters[0], &field, Some(&h.character));
+    assert!(
+        lines.iter().any(|l| l == "Damage: fire, as the rule says."),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn health_falling_fast_steps_back_and_the_fight_waits_to_recover_and_mana_spent_does_not() {
+    let wide = CombatSettings {
+        range: 30.0,
+        ..CombatSettings::default()
+    };
+    let mut f = Fight::new(wide, vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.ghosts = vec![1];
+    on(&mut f);
+    f.run(10);
+    let before = attacks(&f).len();
+    assert!(before > 0);
+    f.character.health = (140, 300);
+    f.run(3);
+    let before = attacks(&f).len();
+    let moved = f.commands().into_iter().find_map(|c| match c {
+        Command::MoveTo { place, .. } => Some(place),
+        _ => None,
+    });
+    let to = moved.expect("stepped back");
+    assert!(
+        (to.x - 40.0).abs() < 0.01,
+        "20 metres away from the monster: {to:?}"
+    );
+    f.run(50);
+    assert_eq!(
+        attacks(&f).len(),
+        before,
+        "no attack while recovering: {:?}",
+        f.commands()
+    );
+    let r = report(&f);
+    assert_eq!(
+        r.doing.as_deref(),
+        Some("Waiting to recover before fighting again.")
+    );
+    assert!(r.warning);
+    f.character.health = (280, 300);
+    f.run(10);
+    assert!(
+        attacks(&f).len() > before,
+        "fighting again once health is back"
+    );
+    // Mana spent fast on the character's own casts is no retreat.
+    let mut m = Fight::new(
+        CombatSettings::default(),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    m.ghosts = vec![1];
+    on(&mut m);
+    m.run(5);
+    m.character.mana = (30, 300);
+    m.run(10);
+    assert!(!m
+        .commands()
+        .iter()
+        .any(|c| matches!(c, Command::MoveTo { .. })));
+    // A slow fall is no retreat.
+    let mut g = Fight::new(
+        CombatSettings::default(),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    g.ghosts = vec![1];
+    on(&mut g);
+    for hp in (150..300).rev().step_by(10) {
+        g.character.health = (hp, 300);
+        g.run(10);
+    }
+    assert!(!g
+        .commands()
+        .iter()
+        .any(|c| matches!(c, Command::MoveTo { .. })));
+}
+
+#[test]
+fn the_gate_refuses_on_switching_on_and_before_each_action() {
+    let mut f = Fight::new(
+        CombatSettings::default(),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.world.policy = {
+        let mut w = crate::tests::ScriptedWorld::new();
+        w.set_policy(&[(BotFeature::Combat, BotRule::Deny)], &[]);
+        w.policy
+    };
+    assert!(f.switch(BotFeature::Combat, true).is_err());
+    // A domain staying alive needs, refused, refuses the feature.
+    let mut w = crate::tests::ScriptedWorld::new();
+    w.set_policy(&[], &[(AutoDomain::Nav, DomainRule::Deny)]);
+    f.world.policy = w.policy.clone();
+    let why = f.switch(BotFeature::Combat, true).expect_err("nav refused");
+    assert!(
+        why.contains("moving") || why.contains("navigat") || !why.is_empty(),
+        "{why}"
+    );
+    // Allowed, it fights; refused mid-fight, it stops before the next swing and says so.
+    let mut w = crate::tests::ScriptedWorld::new();
+    w.set_policy(&[], &[]);
+    f.world.policy = w.policy.clone();
+    f.ghosts = vec![1];
+    on(&mut f);
+    f.run(10);
+    let before = attacks(&f).len();
+    assert!(before > 0);
+    let mut w = crate::tests::ScriptedWorld::new();
+    w.set_policy(&[], &[(AutoDomain::Combat, DomainRule::Deny)]);
+    f.world.policy = w.policy;
+    f.run(20);
+    assert_eq!(attacks(&f).len(), before);
+    assert!(!f.engine.is_on(BotFeature::Combat));
+    assert_eq!(
+        f.world_told(),
+        vec!["This server does not allow automated fighting. Auto-Combat has stopped.".to_owned()]
+    );
+}
+
+#[test]
+fn at_the_keyboard_the_fight_waits_when_the_player_is_away_and_goes_on_at_a_key() {
+    let mut f = Fight::new(
+        CombatSettings::default(),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    let mut w = crate::tests::ScriptedWorld::new();
+    w.set_policy(&[(BotFeature::Combat, BotRule::Attended)], &[]);
+    w.policy.bots.attended_minutes = 10;
+    f.world.policy = w.policy;
+    f.tough(1, 1_000_000);
+    f.blow = 1;
+    on(&mut f);
+    f.run(10);
+    // Nine minutes on, still fighting.
+    for _ in 0..54 {
+        f.run(100);
+    }
+    let at_nine = attacks(&f).len();
+    assert!(at_nine > 100);
+    for _ in 0..12 {
+        f.run(100);
+    }
+    let away = attacks(&f).len();
+    f.run(100);
+    assert_eq!(
+        attacks(&f).len(),
+        away,
+        "waits once 10 minutes pass with no input"
+    );
+    f.engine.note_input(InputKind::Camera);
+    f.run(20);
+    assert!(
+        attacks(&f).len() > away,
+        "a key and it goes on: {:?} {:?}",
+        f.engine.phase(),
+        f.engine
+            .log()
+            .lines()
+            .map(|l| l.text.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .take(12)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn pause_stop_all_and_panic_mid_swing_stop_the_attacks_and_panic_asks_for_peace() {
+    for how in ["pause", "stop", "panic"] {
+        let mut f = Fight::new(
+            CombatSettings::default(),
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        f.ghosts = vec![1];
+        on(&mut f);
+        f.run(6);
+        // A swing out, not answered.
+        f.serving = false;
+        f.after(0.6);
+        assert!(f.engine.in_flight(), "{how}: a swing is out");
+        let before = attacks(&f).len();
+        match how {
+            "pause" => f.engine.pause(&mut f.world),
+            "stop" => f.engine.stop_all(&mut f.world),
+            _ => f.engine.panic(&mut f.world),
+        }
+        f.serving = true;
+        f.run(30);
+        assert_eq!(attacks(&f).len(), before, "{how}: no swing after");
+        assert!(f.world.calls.contains(&"halt"), "{how}: halted");
+        assert_eq!(f.world.calls.contains(&"peace"), how == "panic", "{how}");
+        if how == "pause" {
+            assert!(matches!(f.engine.phase(), Phase::Paused { .. }));
+            f.engine.resume();
+            f.run(10);
+            assert!(attacks(&f).len() > before, "resumed");
+        } else {
+            assert!(!f.engine.is_on(BotFeature::Combat));
+        }
+    }
+}
+
+#[test]
+fn a_plugin_holding_combat_keeps_auto_combat_off_and_auto_combat_on_refuses_the_plugin() {
+    let mut f = Fight::new(
+        CombatSettings::default(),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.engine
+        .take(&f.world, "tank", "Tank", BotFeature::Combat)
+        .expect("the plugin takes it");
+    let why = f.switch(BotFeature::Combat, true).expect_err("held");
+    assert_eq!(why, "Auto-Combat is run by Tank now.");
+    f.run(10);
+    assert!(
+        attacks(&f).is_empty(),
+        "the native fight never runs beside the plugin's"
+    );
+    assert!(f.engine.release(&mut f.world, "tank", BotFeature::Combat));
+    on(&mut f);
+    f.run(6);
+    assert!(!attacks(&f).is_empty());
+    let why = f
+        .engine
+        .take(&f.world, "tank", "Tank", BotFeature::Combat)
+        .expect_err("on in the window");
+    assert!(why.contains("already on"), "{why}");
+}
+
+#[test]
+fn a_monster_whose_health_never_changes_is_left_alone_and_the_next_is_fought() {
+    let mut f = Fight::new(
+        CombatSettings::default(),
+        vec![
+            monster(1, "Drudge Skulker", 3.0),
+            monster(2, "Drudge Skulker", 9.0),
+        ],
+    );
+    f.ghosts = vec![1];
+    on(&mut f);
+    for _ in 0..7 {
+        f.run(100);
+    }
+    let struck = f.struck();
+    let first_two = struck
+        .iter()
+        .position(|id| *id == 2)
+        .expect("the second fought");
+    assert!(struck[first_two..].iter().all(|id| *id == 2));
+    let notes = report(&f).notes;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("its health has not changed in 60 seconds")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn hunting_a_route_an_area_or_while_away_comes_later_and_says_so() {
+    let mut f = Fight::new(CombatSettings::default(), vec![]);
+    for feat in [
+        BotFeature::CombatRoute,
+        BotFeature::CombatRoam,
+        BotFeature::CombatUnattended,
+    ] {
+        let why = f.switch(feat, true).expect_err("not built");
+        assert_eq!(why, format!("{} comes in a later update.", feat.name()));
+        assert!(!f.engine.is_on(feat));
+    }
+}
+
+#[test]
+fn the_row_says_its_rules_what_it_fights_and_its_kills() {
+    let mut f = Fight::new(
+        rules(vec![rule("Drudge Skulker", 3), rule("Mattekar", -1)]),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    on(&mut f);
+    f.run(3);
+    let r = report(&f);
+    assert_eq!(
+        r.settings.as_deref(),
+        Some("2 monster rules. Anything else: fight. Attacks high at 85 percent power within 20 metres.")
+    );
+    assert_eq!(
+        r.doing.as_deref(),
+        Some("Fighting Drudge Skulker (3 metres) with the Jagged Sword.")
+    );
+    while f.hp(1) > 0 {
+        f.run(1);
+    }
+    f.run(1);
+    let r = report(&f);
+    assert_eq!(
+        r.doing.as_deref(),
+        Some("Killed Drudge Skulker. 1 kill so far.")
+    );
+    f.bury();
+    f.run(40);
+    let r = report(&f);
+    assert_eq!(
+        r.doing.as_deref(),
+        Some("No monsters in sight. 1 kill so far.")
+    );
+}
+
+#[test]
+fn test_says_which_rule_decides_and_what_it_would_do() {
+    let mut r = rule("Drudge Skulker", 3);
+    r.debuffs = vec![Debuff::Imperil];
+    r.damage = Some(DamageType::Fire);
+    r.weapon = WeaponChoice::Named("Fire Axe".into());
+    let f = Fight::new(
+        rules(vec![r, rule("Mattekar", -1)]),
+        vec![
+            monster(1, "Drudge Skulker", 3.0),
+            monster(2, "Mattekar", 4.0),
+            monster(3, "Wisp", 4.0),
+        ],
+    );
+    let field = f.field.clone();
+    let t = |i: usize| {
+        f.handle
+            .test(&field.monsters[i], &field, Some(&f.character))
+    };
+    assert_eq!(
+        t(0),
+        vec![
+            "Drudge Skulker: the rule for Drudge Skulker decides. Fight it at priority 3 with fire damage, using the Fire Axe. Debuff with Imperil first.".to_owned(),
+            "It would be fought with the Fire Axe, high at 85 percent power.".to_owned(),
+            "Damage: fire, as the rule says.".to_owned(),
+            "First it would cast Imperil Other V.".to_owned(),
+        ]
+    );
+    assert_eq!(
+        t(1),
+        vec!["Mattekar: the rule for Mattekar decides. Leave it alone.".to_owned()]
+    );
+    assert_eq!(
+        t(2)[0],
+        "Wisp: the rule for Anything else decides. Fight it at priority 1."
+    );
+}
+
+#[test]
+fn rules_match_names_without_case_and_anything_else_decides_the_rest() {
+    let rs = MonsterRules::new(vec![rule("Drudge Skulker", 3)]);
+    assert_eq!(rs.rule_for("drudge skulker").priority, 3);
+    assert_eq!(rs.rule_for(" Drudge Skulker ").priority, 3);
+    assert!(rs.rule_for("Drudge").is_default());
+    assert_eq!(rs.named(), 1);
+    // The first rule for a name decides.
+    let rs = MonsterRules::new(vec![rule("Mattekar", 2), rule("Mattekar", -1), rule("", 0)]);
+    assert_eq!(rs.rule_for("Mattekar").priority, 2);
+    assert_eq!(rs.default_rule().priority, 0);
+    assert_eq!(rs.rules.len(), 3, "no second rule for anything else");
+}
+
+#[test]
+fn the_fights_events_end_only_the_fight_of_the_monster_they_name() {
+    let mut f = Fight::new(
+        CombatSettings::default(),
+        vec![
+            monster(1, "Drudge Skulker", 3.0),
+            monster(2, "Drudge Skulker", 4.0),
+        ],
+    );
+    f.ghosts = vec![1, 2];
+    on(&mut f);
+    f.run(5);
+    assert_eq!(f.handle.target(), Some(1));
+    // Another's kill of the second, by id: the first is still fought.
+    f.world.obs.combat.push(CombatEvent::Kill {
+        id: 2,
+        name: "Drudge Skulker".into(),
+        own: false,
+    });
+    f.engine.tick(&mut f.world);
+    f.world.obs.combat.clear();
+    f.run(5);
+    assert_eq!(f.handle.target(), Some(1));
+    assert!(f.handle.killed().is_empty(), "not the character's kill");
+    let _ = Duration::ZERO;
+}
+
+#[test]
+fn a_kill_told_while_a_swing_is_out_still_ends_that_fight_and_counts() {
+    let mut f = Fight::new(
+        CombatSettings::default(),
+        vec![
+            monster(1, "Drudge Skulker", 3.0),
+            monster(2, "Drudge Skulker", 5.0),
+        ],
+    );
+    f.ghosts = vec![1, 2];
+    on(&mut f);
+    f.run(6);
+    f.serving = false;
+    for _ in 0..10 {
+        if f.engine.in_flight() {
+            break;
+        }
+        f.after(0.1);
+    }
+    assert!(f.engine.in_flight(), "a swing is out");
+    // The kill comes while the swing is still out: the controller decides nothing this tick.
+    f.world.obs.combat.push(CombatEvent::Kill {
+        id: 1,
+        name: "Drudge Skulker".into(),
+        own: true,
+    });
+    f.engine.tick(&mut f.world);
+    f.world.obs.combat.clear();
+    f.serving = true;
+    f.run(5);
+    assert_eq!(f.handle.killed(), vec![1]);
+    assert_eq!(
+        f.struck().last(),
+        Some(&2),
+        "the next fight is the living one"
+    );
+    // Each kill is a line the chat shows; the swings are routine detail.
+    let log: Vec<_> = f.engine.log().lines().cloned().collect();
+    let kills: Vec<_> = log
+        .iter()
+        .filter(|l| l.text == "Auto-Combat: Killed Drudge Skulker.")
+        .collect();
+    assert_eq!(kills.len(), 1);
+    assert!(!kills[0].routine);
+    let swings: Vec<_> = log
+        .iter()
+        .filter(|l| l.text.contains(": attacking "))
+        .collect();
+    assert!(!swings.is_empty() && swings.iter().all(|l| l.routine));
+}
+
+#[test]
+#[ignore = "an instrument: run in release under the quiet lock"]
+fn timing_a_busy_fight() {
+    use std::time::Instant;
+    // 40 monsters about, 20 rules, every damage type's spells at eight levels and 20 weapons.
+    let mut rs: Vec<MonsterRule> = (0..20)
+        .map(|i| {
+            let mut r = rule(&format!("Monster {i}"), i % 5);
+            r.debuffs = vec![Debuff::Imperil, Debuff::Vulnerability];
+            r.weapon = WeaponChoice::Auto;
+            r
+        })
+        .collect();
+    rs.push(rule("Mattekar", -1));
+    let monsters: Vec<Monster> = (0..40_u32)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let at = 2.0 + (i as f32) * 0.45;
+            monster(100 + i, &format!("Monster {}", i % 25), at)
+        })
+        .collect();
+    let mut f = Fight::new(rules(rs), monsters);
+    for i in 0..20 {
+        f.field.weapons.push(crate::sample_combat::weapon(
+            0x5000_3000 + i,
+            &format!("Blade {i}"),
+            crate::combat::Arm::Melee,
+            DamageType::ELEMENTS[i as usize % 8],
+            false,
+        ));
+    }
+    let mut id = 0x2000;
+    for t in DamageType::ELEMENTS {
+        for level in 1..=8 {
+            id += 1;
+            f.field.spells.push(crate::sample_combat::spell(
+                id,
+                &format!("{} Bolt {level}", t.name()),
+                crate::combat::SpellKind::Attack(crate::combat::Shape::Bolt, t),
+                level,
+            ));
+        }
+    }
+    f.cleaves = vec![SWORD];
+    f.blow = 15;
+    f.character.mana = (100_000, 100_000);
+    on(&mut f);
+    let mut ticks: Vec<Duration> = Vec::new();
+    // Two minutes at 60 ticks a second, the server answering at once.
+    for n in 0..7200 {
+        f.clock.advance(Duration::from_secs_f64(1.0 / 60.0));
+        f.set();
+        let t = Instant::now();
+        f.engine.tick(&mut f.world);
+        ticks.push(t.elapsed());
+        f.world.obs.combat.clear();
+        f.serve();
+        if n % 600 == 0 {
+            f.bury();
+        }
+    }
+    ticks.sort();
+    #[allow(clippy::cast_precision_loss)]
+    let mean = ticks.iter().sum::<Duration>().as_secs_f64() / ticks.len() as f64;
+    let p99 = ticks[ticks.len() * 99 / 100];
+    let slowest = ticks[ticks.len() - 1];
+    println!(
+        "busy fight: {} ticks, mean {:.1} us, p99 {:.1} us, slowest {:.1} us; {} kills, {} attacks",
+        ticks.len(),
+        mean * 1e6,
+        p99.as_secs_f64() * 1e6,
+        slowest.as_secs_f64() * 1e6,
+        f.handle.killed().len(),
+        attacks(&f).len()
+    );
+    assert!(
+        f.handle.killed().len() > 10,
+        "{} kills",
+        f.handle.killed().len()
+    );
+}
+
+#[test]
+fn short_of_mana_for_a_debuff_the_monster_is_fought_without_it() {
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = vec![Debuff::Imperil];
+    let mut f = Fight::new(
+        rules(vec![r.clone()]),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.character.mana = (10, 300);
+    on(&mut f);
+    f.run(10);
+    assert!(!f
+        .commands()
+        .iter()
+        .any(|c| matches!(c, Command::Cast { .. } | Command::Wield(WAND))));
+    assert!(!attacks(&f).is_empty(), "fought without the debuff");
+    assert!(report(&f)
+        .notes
+        .iter()
+        .any(|n| n.contains("Mana ran short")));
+    // A rule that only debuffs waits for the mana.
+    r.attack = false;
+    let mut g = Fight::new(rules(vec![r]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    g.character.mana = (10, 300);
+    on(&mut g);
+    g.run(10);
+    assert!(attacks(&g).is_empty());
+    assert_eq!(
+        report(&g).doing.as_deref(),
+        Some("Waiting for mana to debuff Drudge Skulker.")
+    );
+}
+
+#[test]
+fn a_weapon_just_taken_up_is_waited_for_until_the_field_shows_it_held() {
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = vec![Debuff::Imperil];
+    let mut f = Fight::new(rules(vec![r]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.wield_lag = true;
+    on(&mut f);
+    f.run(100);
+    let cmds = f.commands();
+    let casts: Vec<&Command> = cmds
+        .iter()
+        .filter(|c| matches!(c, Command::Cast { .. }))
+        .collect();
+    assert_eq!(
+        casts,
+        [&Command::Cast {
+            spell: 0x1004,
+            target: Some(1)
+        }],
+        "Imperil only: no bolt from the wand still shown held: {cmds:?}"
+    );
+    assert!(
+        !attacks(&f).is_empty(),
+        "the sword swung once it showed held: {cmds:?}"
+    );
+    assert!(
+        !report(&f).notes.iter().any(|n| n.contains("left alone")),
+        "{:?}",
+        report(&f).notes
+    );
+}

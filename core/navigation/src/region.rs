@@ -1450,6 +1450,12 @@ impl Region {
         Some(b.finishing(Some(window), lands))
     }
 
+    /// The number its planner gave it when it was built: a region built again gets a new one.
+    #[must_use]
+    pub const fn serial(&self) -> u64 {
+        self.serial
+    }
+
     /// What building the region found.
     #[must_use]
     pub fn report(&self) -> &BuildReport {

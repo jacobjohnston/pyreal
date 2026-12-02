@@ -150,6 +150,8 @@ pub struct ScriptedPlaces {
     /// steps off one, moving across it, but no walking route takes it, and a journey that only a
     /// drop off it would carry on fails, naming the drop.
     pub ledges: Vec<(Position, Position, f64)>,
+    /// The closed doors that are locked, by id: a journey's walk opens a closed door that is not.
+    pub locked_doors: std::collections::BTreeSet<u32>,
 }
 
 /// How near a closed door's middle the character comes before it stops the character, metres.
@@ -268,6 +270,15 @@ impl ScriptedPlaces {
         let Some(p) = self.player.as_mut() else {
             return;
         };
+        // In a dungeon the character keeps to its cell's space.
+        if !pyreal_plugin_host::places::outdoors(p.cell) {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                p.frame.origin.x += (pyreal_primitives::num::math::sin(h) * d) as f32;
+                p.frame.origin.y += (pyreal_primitives::num::math::cos(h) * d) as f32;
+            }
+            return;
+        }
         let ns = gy / pyreal_plugin_host::places::UNIT - pyreal_plugin_host::places::ORIGIN;
         let ew = gx / pyreal_plugin_host::places::UNIT - pyreal_plugin_host::places::ORIGIN;
         if let Some(mut moved) = pyreal_plugin_host::places::from_coords(ns, ew, z) {
@@ -387,6 +398,17 @@ impl ScriptedPlaces {
             let Some(p) = self.player.as_mut() else {
                 return;
             };
+            // In a dungeon the character keeps to its cell's space.
+            if !pyreal_plugin_host::places::outdoors(p.cell) {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    p.frame.origin.x +=
+                        (pyreal_primitives::num::math::sin(h) * RUN_SPEED * dt) as f32;
+                    p.frame.origin.y +=
+                        (pyreal_primitives::num::math::cos(h) * RUN_SPEED * dt) as f32;
+                }
+                return;
+            }
             let ns = gy / pyreal_plugin_host::places::UNIT - pyreal_plugin_host::places::ORIGIN;
             let ew = gx / pyreal_plugin_host::places::UNIT - pyreal_plugin_host::places::ORIGIN;
             if let Some(mut moved) = pyreal_plugin_host::places::from_coords(ns, ew, z) {
@@ -456,6 +478,8 @@ pub struct ScriptedObject {
     pub worn: bool,
     /// A door: closed until it is used, then open, unless it is locked.
     pub door: Option<ScriptedDoor>,
+    /// A lever: using it opens the door of this id, locked or not.
+    pub opens: Option<u32>,
     /// The most one stack of it holds, for an item that stacks.
     pub max_stack: Option<u16>,
     /// Its material (what it salvages into; a salvage bag's material).
@@ -475,6 +499,10 @@ pub struct ScriptedObject {
     /// Used on with an item, it is remade as the server remakes a training weapon an oil is poured
     /// on: it and the item used are gone, and a new item of this name comes into the pack.
     pub remade_as: Option<String>,
+    /// Its weenie class (0 for none).
+    pub class: u32,
+    /// Its burden.
+    pub burden: Option<u16>,
 }
 
 /// A vendor of the scripted world: used, it shows its wares (the objects in it, each sold at its
@@ -712,7 +740,8 @@ pub fn scripted_spell_table() -> pyreal_assets::tables::SpellTable {
                     } else {
                         4
                     },
-                    icon: 0,
+                    // Each spell its own icon, so that a plugin can tell which it was given.
+                    icon: 0x0600_0000 | *id,
                     // Each spell its own category (family), as no two scripted spells are of one.
                     category: if *id == 2087 { 1 } else { *id },
                     bitfield: if name.starts_with("Imperil") || name.starts_with("Flame") {
@@ -814,6 +843,21 @@ pub fn intent_text(r: &Request) -> String {
         Request::Emote(m) => format!("emote {}", m.message),
         Request::TalkDirectByName(m) => format!("tell {}: {}", m.target_name, m.message),
         Request::FellowshipRecruit(m) => format!("fellowship_recruit {:#x}", m.target.0),
+        Request::RecipeQuery(m) => format!(
+            "recipe_query {} {}",
+            m.request,
+            m.items
+                .iter()
+                .map(|i| format!("{i:#x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        Request::ConfirmationResponse(m) => format!(
+            "confirm {} {:#x} {}",
+            m.confirmation_type,
+            m.context_id,
+            if m.accepted != 0 { "yes" } else { "no" }
+        ),
         other => {
             let d = format!("{other:?}");
             d.split(['(', ' ', '{'])
@@ -856,8 +900,14 @@ pub struct PluginRun {
     player_id: u32,
     /// Whether the scripted character is a player killer.
     pk: bool,
+    /// The world's name the frames say.
+    world_name: String,
     /// The codes the scripted server refuses the next attacks with, one attack each.
     attack_refusals: VecDeque<u32>,
+    /// Items whose move into a pack the scripted server refuses, and its reason.
+    move_refusals: std::collections::BTreeMap<u32, u32>,
+    /// The scripted trade partner, when the run trades.
+    trade: Option<crate::scripted_trade::ScriptedTrade>,
     /// Whether the scripted server repeats attacks: a swing ends with attack-done `0` (the
     /// sequence goes on) instead of the sequence's end.
     repeat_attacks: bool,
@@ -879,18 +929,31 @@ pub struct PluginRun {
     buffs_for_others: Vec<u32>,
     /// Spell table categories given in place of each spell's own ([`PluginRun::with_categories`]).
     categories: Vec<(u32, u32)>,
+    /// Spells made heals ([`PluginRun::with_heal_spells`]): id, meta-spell type, description and
+    /// power.
+    heal_spells: Vec<(u32, u32, String, i32)>,
+    /// Whether a heal raises the vital it restores ([`PluginRun::heals_land`]).
+    heals_land: bool,
+    /// The sequence of the scripted server's vital updates.
+    vital_sequence: u8,
     /// The player works a movement key at the next frame.
     player_moves: bool,
+    /// How many trips the player has started.
+    player_trips: u64,
     /// The server takes control of the character's movement at the next frame.
     server_takes_control: bool,
     /// The frame's messages, received and sent, for the message stream.
     messages: Vec<WireMessage>,
+    /// What the scripted server does with the character's fights, when it fights back.
+    fights: Option<crate::scripted_fights::ScriptedFights>,
     /// A session the requests sent are written through, to give the stream their bytes.
     wire: pyreal_client_net::client_session::Session<Discard>,
     /// The scripted world's travel: journeys over the case's portals.
     travel: crate::scripted_travel::ScriptedTravel,
     /// Doors used and opening: when each opens.
     door_openings: VecDeque<(f64, u32)>,
+    /// Locked doors used since the last frame: the server's answer that they are locked.
+    lock_answers: Vec<ObjectId>,
     /// The id the scripted server gives the next object it makes (a purchase, a salvage bag).
     next_object: u32,
 }
@@ -922,8 +985,14 @@ enum Deal {
     Buy(ObjectId, Vec<(ObjectId, i32)>),
     Salvage(Vec<ObjectId>),
     Merge(ObjectId, ObjectId, i32),
+    /// `amount` split off a stack into a new one in the pack.
+    Split(ObjectId, i32),
+    /// A trade finished: the character's items go, the partner's come.
+    Traded(Vec<ObjectId>, Vec<ObjectId>),
     /// A lockpick used on a locked door whose lock can be picked: it is unlocked.
     Unlock(ObjectId),
+    /// A salvage bag used on another of its material: the target holds both, the first is gone.
+    Combine(ObjectId, ObjectId),
     /// An item used on an object that is remade (the item used, then the object): both are gone,
     /// and the new one is in the pack.
     Remake(ObjectId, ObjectId),
@@ -991,6 +1060,8 @@ fn weenie_of(o: &ScriptedObject, player: u32) -> Weenie {
     let mut it = Weenie::new(ObjectId(o.id));
     it.pwd.name.clone_from(&o.name);
     it.pwd.obj_type = o.obj_type;
+    it.pwd.wcid = o.class;
+    it.pwd.burden = o.burden;
     // A vendor stands where it is: used, it shows its wares rather than being picked up.
     it.pwd.bitfield = o.bitfield
         | if o.vendor.is_some() {
@@ -1072,6 +1143,10 @@ fn insert_objects(w: &mut pyreal_client_model::World, player: u32, objects: &[Sc
                 },
             );
         }
+        if o.opens.is_some() {
+            // A lever stands where it is too.
+            it.pwd.bitfield |= pyreal_rules::weenie::bitfield::STUCK;
+        }
         it.valid = true;
         // A worn item is put on as the server's move puts it on: its slot taken, so the stances and
         // the paper doll know it.
@@ -1150,6 +1225,7 @@ impl PluginRun {
                 HostCapability::Messages,
                 HostCapability::UiIcons,
                 HostCapability::GameData,
+                HostCapability::CraftRecipes,
             ],
         );
         config.limits.call_budget_ms = UNHURRIED_BUDGET_MS;
@@ -1186,7 +1262,11 @@ impl PluginRun {
             moves: Vec::new(),
             player_id: SCRIPTED_PLAYER,
             pk: false,
+            world_name: WORLD_NAME.to_owned(),
             attack_refusals: VecDeque::new(),
+            fights: None,
+            move_refusals: std::collections::BTreeMap::new(),
+            trade: None,
             repeat_attacks: false,
             cast_failures: VecDeque::new(),
             casts_land: false,
@@ -1194,9 +1274,14 @@ impl PluginRun {
             extra_spells: Vec::new(),
             buffs_for_others: Vec::new(),
             categories: Vec::new(),
+            heal_spells: Vec::new(),
+            heals_land: false,
+            vital_sequence: 0,
             player_moves: false,
+            player_trips: 0,
             travel: crate::scripted_travel::ScriptedTravel::default(),
             door_openings: VecDeque::new(),
+            lock_answers: Vec::new(),
             next_object: 0x8800_0000,
             server_takes_control: false,
             messages: Vec::new(),
@@ -1206,6 +1291,11 @@ impl PluginRun {
                 s
             },
         }
+    }
+
+    /// The world's name the next login reads; [`WORLD_NAME`] until changed.
+    pub fn set_world_name(&mut self, name: &str) {
+        self.world_name = name.to_owned();
     }
 
     /// The same run, its scripted character a player killer.
@@ -1229,6 +1319,24 @@ impl PluginRun {
     pub fn with_repeating_attacks(mut self) -> Self {
         self.repeat_attacks = true;
         self
+    }
+
+    /// Fights as the scripted server lands them: blows at creatures with health, kills and
+    /// corpses.
+    #[must_use]
+    pub fn with_fights(mut self, fights: crate::scripted_fights::ScriptedFights) -> Self {
+        self.fights = Some(fights);
+        self
+    }
+
+    /// The scripted fights, once [`Self::with_fights`] began them.
+    #[must_use]
+    pub fn fights(&self) -> Option<&crate::scripted_fights::ScriptedFights> {
+        self.fights.as_ref()
+    }
+
+    pub fn fights_mut(&mut self) -> Option<&mut crate::scripted_fights::ScriptedFights> {
+        self.fights.as_mut()
     }
 
     /// The same run, its scripted server refusing the next attacks with `codes`, one each (a
@@ -1291,6 +1399,26 @@ impl PluginRun {
         self
     }
 
+    /// The same run, the spells `rows` names (id, meta-spell type, description, power) made the
+    /// heals the game files: a boost (3) "Restores 8-15 points of the caster's Health.", a transfer
+    /// (4) "Drains one-half of the caster's Stamina and gives 75% of that to his/her Mana.".
+    #[must_use]
+    pub fn with_heal_spells(mut self, rows: &[(u32, u32, &str, i32)]) -> Self {
+        self.heal_spells.extend(
+            rows.iter()
+                .map(|(id, meta, d, power)| (*id, *meta, (*d).to_owned(), *power)),
+        );
+        self
+    }
+
+    /// Whether a heal that ends well raises its vital from now on, as the server's vital update
+    /// does: a heal spell by the most its description says (a transfer moves half the source as it
+    /// says), a healing kit used on the character by its `BoostValue` (int 90) to health or the
+    /// vital its `BoosterEnum` (int 89) names, a potion or food used by the same.
+    pub fn heals_land(&mut self, land: bool) {
+        self.heals_land = land;
+    }
+
     /// The messages the client sent for the plugins, as the requests themselves, in order.
     #[must_use]
     pub fn requests(&self) -> &[Request] {
@@ -1317,6 +1445,24 @@ impl PluginRun {
         recalls: Vec<crate::scripted_travel::ScriptedRecall>,
     ) {
         self.travel.set_world(portals, recalls);
+    }
+
+    /// The rooms the scripted world's travel finds for the dungeon the character is in, or why it
+    /// finds none.
+    pub fn scripted_rooms(&mut self, rooms: Result<pyreal_navigation::RoomGraph, String>) {
+        self.travel.rooms = rooms;
+    }
+
+    /// Move the scripted character to `p`, a dungeon's cell and a place in it, as a teleport would.
+    pub fn place_player_at(&mut self, p: Position) {
+        self.places.player = Some(p);
+        self.frame();
+    }
+
+    /// The scripted character's place.
+    #[must_use]
+    pub fn player_position(&self) -> Option<Position> {
+        self.places.player
     }
 
     /// A wall of the scripted world, on the ground from map coordinates `from` to `to` (each
@@ -1369,6 +1515,71 @@ impl PluginRun {
         self.frame();
     }
 
+    /// The server offers its recipe answers (`0xF7EF`), as a server that knows the extension does
+    /// after the interrogation.
+    pub fn offer_recipes(&mut self) {
+        use pyreal_client_net::client_session::DddEvent;
+        self.server_says(&[SessionEvent::Ddd(DddEvent::ExtensionOffer(
+            pyreal_protocol::admin::ExtensionOffer {
+                flags: pyreal_protocol::admin::ExtensionOffer::RECIPES,
+            },
+        ))]);
+    }
+
+    /// The automation statuses the client sent (`0xF7FD`), oldest first: each whether the player
+    /// was at the keyboard and the feature keys running.
+    #[must_use]
+    pub fn automation_statuses(&self) -> Vec<(bool, Vec<String>)> {
+        self.requests()
+            .iter()
+            .filter_map(|r| match r {
+                Request::AutomationStatus(m) => Some((m.at_keyboard, m.features.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The recipe queries the client sent, oldest first: each its request number and its items.
+    #[must_use]
+    pub fn recipe_queries(&self) -> Vec<(u32, Vec<u32>)> {
+        self.requests()
+            .iter()
+            .filter_map(|r| match r {
+                Request::RecipeQuery(m) => Some((m.request, m.items.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The server answers recipe query `request` with `status` and `matches` (`0xF7F1`).
+    pub fn answer_recipes(
+        &mut self,
+        request: u32,
+        status: pyreal_protocol::admin::RecipeAnswerStatus,
+        matches: Vec<pyreal_protocol::admin::RecipeMatch>,
+    ) {
+        use pyreal_client_net::client_session::DddEvent;
+        self.server_says(&[SessionEvent::Ddd(DddEvent::RecipeAnswer(Box::new(
+            pyreal_protocol::admin::RecipeAnswer {
+                request,
+                status,
+                matches,
+            },
+        )))]);
+    }
+
+    /// The server asks the character to confirm a craft (`0x0274` of type 5), as it does before a
+    /// combine with a chance of failing when the character's craft dialog option is on.
+    pub fn ask_craft(&mut self, context: u32, text: &str) {
+        self.server_says(&[ui_event(
+            &pyreal_protocol::comms::CharacterConfirmationRequest {
+                confirmation_type: 5,
+                context_id: context,
+                text: text.into(),
+            },
+        )]);
+    }
+
     /// Someone speaks to the character, as the server tells it: `kind` is `tell` (a tell to the
     /// character), `say` (speech near it) or `emote`; `from` is the speaker's name and `id` its
     /// object.
@@ -1405,9 +1616,86 @@ impl PluginRun {
         self.server_says(&[event]);
     }
 
+    /// A scripted trade partner: other players in the scripted world open trades within `reach`
+    /// metres, and the run answers trade requests as a server does.
+    pub fn trades(&mut self, reach: f64) {
+        self.trade = Some(crate::scripted_trade::ScriptedTrade::new(reach));
+    }
+
+    /// The scripted trade, to read.
+    #[must_use]
+    pub fn trade(&self) -> Option<&crate::scripted_trade::ScriptedTrade> {
+        self.trade.as_ref()
+    }
+
+    /// The trade partner puts `items` in: they come into the world as the partner's.
+    pub fn partner_offers(&mut self, items: Vec<ScriptedObject>) {
+        let partner = self.trade.as_ref().and_then(|t| t.partner).unwrap_or(0);
+        let objects: Vec<ScriptedObject> = items
+            .into_iter()
+            .map(|mut o| {
+                o.container = Some(partner);
+                o.place = None;
+                o
+            })
+            .collect();
+        let ids: Vec<ObjectId> = objects.iter().map(|o| ObjectId(o.id)).collect();
+        self.spawn(objects);
+        let player = self.player_id;
+        let events = self
+            .trade
+            .as_mut()
+            .map(|t| t.partner_adds(&ids, player))
+            .unwrap_or_default();
+        self.server_says(&events);
+    }
+
+    /// The trade partner takes `item` back out.
+    pub fn partner_takes_out(&mut self, item: u32) {
+        let player = self.player_id;
+        let events = self
+            .trade
+            .as_mut()
+            .map(|t| t.partner_removes(ObjectId(item), player))
+            .unwrap_or_default();
+        self.server_says(&events);
+    }
+
+    /// The trade partner accepts; with the character's accept in, the trade finishes.
+    pub fn partner_accepts(&mut self) {
+        let player = self.player_id;
+        let Some(a) = self.trade.as_mut().map(|t| t.partner_accepts(player)) else {
+            return;
+        };
+        if let Some((mine, theirs)) = a.finished {
+            self.deal(Deal::Traded(mine, theirs));
+        }
+        self.server_says(&a.events);
+    }
+
+    /// The trade partner closes the window.
+    pub fn partner_closes(&mut self) {
+        let events = self
+            .trade
+            .as_mut()
+            .map(crate::scripted_trade::ScriptedTrade::partner_closes)
+            .unwrap_or_default();
+        self.server_says(&events);
+    }
+
     /// The object model, for a scenario that sets up what no scripted message carries.
     pub fn world_mut(&mut self) -> &mut pyreal_client_model::World {
         &mut self.objects.world
+    }
+
+    /// What the spellbook's Components tab shows of component `wcid`: its category and row.
+    #[must_use]
+    pub fn components_tab_row(
+        &self,
+        wcid: u32,
+    ) -> Option<(u32, pyreal_client_contract::ComponentRow)> {
+        use pyreal_client_contract::GameView as _;
+        self.hud.view(&self.objects).spell_component(wcid)
     }
 
     /// The same run, reading the game's data through `data` for the plugins that ask.
@@ -1464,6 +1752,13 @@ impl PluginRun {
         self.frame();
     }
 
+    /// The player logs the character in the world off, back to the character list, as the
+    /// log-out does.
+    pub fn log_off(&mut self) {
+        self.carry_out(&[], &[SessionRequest::LogOff]);
+        self.frame();
+    }
+
     /// The same run, talking to other runs over `peers`.
     #[must_use]
     pub fn with_peers(mut self, peers: Box<dyn pyreal_plugin_host::PluginPeers>) -> Self {
@@ -1513,6 +1808,7 @@ impl PluginRun {
                 .collect(),
             portal_space: false,
             creating_character: false,
+            link_quiet_ms: None,
         };
         self.pregame = Some(pregame);
         self.frame();
@@ -1610,6 +1906,15 @@ impl PluginRun {
         self.frame();
     }
 
+    /// The skill `name` untrained (set with [`Self::set_skill`] first, or added untrained).
+    pub fn untrain_skill(&mut self, name: &str) {
+        self.set_skill(name, 0);
+        if let Some(s) = self.hud.skills.iter_mut().find(|s| s.name == name) {
+            s.sac = 1;
+        }
+        self.frame();
+    }
+
     /// A teleport of the scripted character: a second in portal space, then placed at map
     /// coordinates `(ns, ew)`.
     pub fn teleport(&mut self, ns: f64, ew: f64) {
@@ -1624,6 +1929,51 @@ impl PluginRun {
     pub fn player_moves(&mut self) {
         self.player_moves = true;
         self.frame();
+    }
+
+    /// The player starts a trip of their own from the client's Travel window, to map coordinates
+    /// `(ns, ew)`: walking, portals and recalls allowed. The frame runs.
+    pub fn player_travels(&mut self, ns: f64, ew: f64) {
+        use pyreal_client_runtime::travel::{
+            TravelAllow, TravelRequest, TravelTarget, NATIVE_TRIP,
+        };
+        let place = pyreal_plugin_host::places::from_coords(ns, ew, 0.0).expect("on the map");
+        self.player_trips += 1;
+        self.travel.request(TravelRequest::Go {
+            id: NATIVE_TRIP | self.player_trips,
+            target: TravelTarget::Place(place),
+            allow: TravelAllow::default(),
+        });
+        self.frame();
+    }
+
+    /// The player stops their own trip, as the Travel window's Stop does. The frame runs.
+    pub fn player_stops_trip(&mut self) {
+        use pyreal_client_runtime::travel::{TravelRequest, NATIVE_TRIP};
+        if let Some(id) = self
+            .travel
+            .status
+            .trip
+            .as_ref()
+            .map(|t| t.id)
+            .filter(|id| id & NATIVE_TRIP != 0)
+        {
+            self.travel.request(TravelRequest::Cancel {
+                id,
+                reason: "stopped".to_owned(),
+            });
+        }
+        self.frame();
+    }
+
+    /// Whether the player's own trip is under way.
+    #[must_use]
+    pub fn player_trip_under_way(&self) -> bool {
+        self.travel
+            .status
+            .trip
+            .as_ref()
+            .is_some_and(|t| t.id & pyreal_client_runtime::travel::NATIVE_TRIP != 0)
     }
 
     /// The server takes control of the character's movement (to walk it to something used, say),
@@ -1647,6 +1997,139 @@ impl PluginRun {
             *ints.entry(43).or_insert(0) += 1;
         }
         self.frame();
+    }
+
+    /// How long the scripted server has been quiet, as the link lamp reads it (`None` while not
+    /// connected), from the next frame on.
+    pub fn set_link_quiet(&mut self, ms: Option<u64>) {
+        self.session.link_quiet_ms = ms;
+    }
+
+    /// The scripted session drops: the client is disconnected from the next frame on.
+    pub fn disconnect(&mut self) {
+        self.session.phase = SessionPhase::Disconnected;
+    }
+
+    /// The scripted character is killed by `by` where it stands: the blow it takes, its health at
+    /// nothing, its count of deaths raised, its buffs gone, and its corpse holding `items` (each
+    /// put in it) a few metres off. The corpse's id.
+    pub fn killed_by(&mut self, by: &str, items: Vec<ScriptedObject>) -> u32 {
+        use pyreal_client_contract::GameView as _;
+        use pyreal_rules::weenie::{bitfield, item_type};
+        self.server_says(&[ui_event(&pyreal_protocol::combat::DefenderNotification {
+            attacker_name: by.to_owned(),
+            damage_type: 0x1,
+            percent: 1.0,
+            damage: 400,
+            ..Default::default()
+        })]);
+        let (ns, ew, _) = self.player_place().unwrap_or_default();
+        if let Some(q) = self.objects.world.player_qualities_mut() {
+            q.enchantments.mult_list.clear();
+            q.enchantments.add_list.clear();
+        }
+        let (_, most) = self
+            .objects
+            .world
+            .player
+            .and_then(|p| {
+                self.hud
+                    .view(&self.objects)
+                    .vital(p, pyreal_client_contract::Vital::Health)
+            })
+            .unwrap_or((0, 400));
+        self.set_health(0, most);
+        let name = self
+            .objects
+            .world
+            .player
+            .and_then(|p| self.objects.world.weenie(p))
+            .map(|w| w.pwd.name.clone())
+            .unwrap_or_default();
+        let id = self.next_object;
+        self.next_object += 1;
+        let mut corpse = vec![ScriptedObject {
+            id,
+            name: format!("Corpse of {name}"),
+            obj_type: item_type::CONTAINER,
+            bitfield: bitfield::CORPSE | bitfield::OPENABLE | bitfield::STUCK,
+            place: Some((ns, ew + 0.01)),
+            ..ScriptedObject::default()
+        }];
+        for mut i in items {
+            i.container = Some(id);
+            i.place = None;
+            corpse.push(i);
+        }
+        self.spawn(corpse);
+        self.die();
+        id
+    }
+
+    /// The scripted character comes back to life at map coordinates `(ns, ew)`, its health full,
+    /// with vitae of `multiplier` (0.95 is 5 percent).
+    pub fn come_back(&mut self, ns: f64, ew: f64, multiplier: f32) {
+        self.teleport(ns, ew);
+        if let Some(q) = self.objects.world.player_qualities_mut() {
+            let mut v = q
+                .enchantments
+                .vitae
+                .unwrap_or(pyreal_rules::enchant::Enchantment {
+                    id: 666,
+                    spell_category: 204,
+                    power_level: 0,
+                    start_time: 0.0,
+                    duration: -1.0,
+                    caster: ObjectId(0),
+                    degrade_modifier: 0.0,
+                    degrade_limit: 0.0,
+                    last_time_degraded: 0.0,
+                    smod: pyreal_protocol::types::qualities::StatMod {
+                        kind: 0,
+                        key: 0,
+                        value: 1.0,
+                    },
+                    spell_set_id: None,
+                });
+            v.smod.value = multiplier;
+            q.enchantments.vitae = Some(v);
+        }
+        let most = self.health_most();
+        self.set_health(most, most);
+        self.frame();
+    }
+
+    /// The character's health made `cur` of `most`, keeping its stamina and mana.
+    fn set_health(&mut self, cur: u32, most: u32) {
+        use pyreal_client_contract::GameView as _;
+        let (st, ma) = {
+            let view = self.hud.view(&self.objects);
+            let get = |v| {
+                self.objects
+                    .world
+                    .player
+                    .and_then(|p| view.vital(p, v))
+                    .unwrap_or((400, 400))
+            };
+            (
+                get(pyreal_client_contract::Vital::Stamina),
+                get(pyreal_client_contract::Vital::Mana),
+            )
+        };
+        self.set_vitals((cur, most), st, ma);
+    }
+
+    fn health_most(&self) -> u32 {
+        use pyreal_client_contract::GameView as _;
+        self.objects
+            .world
+            .player
+            .and_then(|p| {
+                self.hud
+                    .view(&self.objects)
+                    .vital(p, pyreal_client_contract::Vital::Health)
+            })
+            .map_or(400, |(_, m)| m)
     }
 
     /// Every marker the plugins keep, as the host lists them.
@@ -1812,6 +2295,7 @@ impl PluginRun {
                 b.name.clone_from(name);
                 b.description = String::new();
                 b.school = *school;
+                b.icon = 0x0600_0000 | *id;
                 b.category = *id;
                 b.bitfield = if name.contains(" Self") {
                     pyreal_client_model::magic::spell_index::SELF_TARGETED
@@ -1829,6 +2313,14 @@ impl PluginRun {
                 b.category = *category;
             }
         }
+        for (id, meta, description, power) in &self.heal_spells {
+            if let Some(b) = table.spells.get_mut(id) {
+                b.meta_spell_type = *meta;
+                b.description.clone_from(description);
+                b.power = *power;
+                b.duration = None;
+            }
+        }
         w.magic.spell_table = Some(std::sync::Arc::new(table.clone()));
         self.hud.spell_table = Some(table);
         self.places.player = pyreal_plugin_host::places::from_coords(START_NS, START_EW, 0.0);
@@ -1843,6 +2335,11 @@ impl PluginRun {
             .iter()
             .filter(|o| o.door.is_some())
             .filter_map(|o| Some((o.id, *self.places.objects.get(&o.id)?)))
+            .collect();
+        self.places.locked_doors = objects
+            .iter()
+            .filter(|o| o.door.is_some_and(|d| d.locked))
+            .map(|o| o.id)
             .collect();
         self.scripted = Some(Scripted { player, objects });
         self.session.phase = SessionPhase::InWorld;
@@ -1860,6 +2357,9 @@ impl PluginRun {
                     self.places.objects.insert(o.id, p);
                     if o.door.is_some() {
                         self.places.closed_doors.insert(o.id, p);
+                    }
+                    if o.door.is_some_and(|d| d.locked) {
+                        self.places.locked_doors.insert(o.id);
                     }
                 }
             }
@@ -1901,6 +2401,12 @@ impl PluginRun {
 
     /// Server events through the HUD and interaction, as a frame applies them.
     fn apply(&mut self, events: &[SessionEvent]) {
+        // As the client's session does with the world's answer to the extensions handshake.
+        for e in events {
+            if let SessionEvent::Extensions(names) = e {
+                self.interaction.set_extensions(names.clone());
+            }
+        }
         let chat = self.hud.apply_events_with_combat_mode_handler(
             events,
             &mut self.objects.world,
@@ -1981,6 +2487,13 @@ impl PluginRun {
                     self.moves.push(format!("face {h:.0}"));
                     self.places.turning_to = Some(f64::from(h));
                 }
+                NavRequest::Heading(h) => {
+                    // A frame's part of steering: the body's at once, and no move of its own.
+                    self.places.turning_to = None;
+                    if let Some(p) = self.places.player.as_mut() {
+                        pyreal_primitives::frame::set_heading(&mut p.frame, h);
+                    }
+                }
                 NavRequest::Autorun(on) => {
                     self.moves
                         .push(format!("autorun {}", if on { "on" } else { "off" }));
@@ -2043,6 +2556,20 @@ impl PluginRun {
     /// One host frame at the current time: the scripted server's due answers, the host's step,
     /// then the interaction step for what it asked.
     pub fn frame(&mut self) {
+        // Creatures that died leave their corpses.
+        let mut fallen = Vec::new();
+        if let Some(f) = self.fights.as_mut() {
+            while f.bodies.front().is_some_and(|b| b.0 <= self.now) {
+                let Some((_, id, name, place)) = f.bodies.pop_front() else {
+                    break;
+                };
+                fallen.push((id, f.corpse(&name, place)));
+            }
+        }
+        for (id, corpse) in fallen {
+            self.remove(id);
+            self.spawn(corpse);
+        }
         let mut due = Vec::new();
         while self.replies.front().is_some_and(|(t, _)| *t <= self.now) {
             due.push(self.replies.pop_front().expect("front exists").1);
@@ -2069,6 +2596,7 @@ impl PluginRun {
         let outcomes = std::mem::take(&mut self.outcomes);
         let typed = std::mem::take(&mut self.typed);
         let messages = std::mem::take(&mut self.messages);
+        let locked = std::mem::take(&mut self.lock_answers);
         let out = {
             let view = self.hud.view(&self.objects);
             let frame = HookFrame::new(
@@ -2081,8 +2609,9 @@ impl PluginRun {
                 &typed,
             )
             .with_outcomes(&outcomes)
+            .with_locked(&locked)
             .with_messages(&messages)
-            .with_session(Some(WORLD_NAME), None)
+            .with_session(Some(&self.world_name), None)
             .with_pregame(&self.session);
             let stream = StreamPlaces {
                 player: None,
@@ -2127,6 +2656,9 @@ impl PluginRun {
             self.interaction.set_extension_verbs(v.clone());
             self.verbs = v;
         }
+        // The client's frame runs its UI requests every frame, which keeps the craft questions'
+        // clock; here they run only when there are some, so the clock is kept as the frame's.
+        self.interaction.craft_clock = self.now;
         if !out.requests.is_empty() {
             self.interaction.queue(Vec::new(), out.requests);
             let _ = self.interaction.run_ui_requests(
@@ -2184,6 +2716,9 @@ impl PluginRun {
                         Request::StackableMerge(m) => {
                             deals.push(Deal::Merge(m.merge_from, m.merge_to, m.amount));
                         }
+                        Request::StackableSplitToContainer(m) => {
+                            deals.push(Deal::Split(m.stack, m.amount));
+                        }
                         // A lockpick used on a locked door whose appraisal tells its lock's
                         // resistance (a lock that can be picked) unlocks it.
                         Request::UseWithTargetEvent(m)
@@ -2201,14 +2736,25 @@ impl PluginRun {
                         {
                             deals.push(Deal::Remake(m.object, m.target));
                         }
+                        Request::UseWithTargetEvent(m)
+                            if s.object(m.object).and_then(|o| o.material).is_some()
+                                && s.object(m.object).and_then(|o| o.material)
+                                    == s.object(m.target).and_then(|o| o.material) =>
+                        {
+                            deals.push(Deal::Combine(m.object, m.target));
+                        }
                         _ => {}
                     }
                     if let Request::UseEvent(m) = r {
-                        if s.object(m.object)
-                            .and_then(|o| o.door)
-                            .is_some_and(|d| !d.locked)
-                        {
-                            opening.push(m.object.0);
+                        match s.object(m.object).and_then(|o| o.door) {
+                            Some(d) if !d.locked => opening.push(m.object.0),
+                            Some(_) => self.lock_answers.push(m.object),
+                            None => {}
+                        }
+                        // A lever opens its door, locked or not.
+                        if let Some(door) = s.object(m.object).and_then(|o| o.opens) {
+                            opening.push(door);
+                            deals.push(Deal::Unlock(ObjectId(door)));
                         }
                     }
                     let mut answers: Vec<(f64, SessionEvent)> = Vec::new();
@@ -2231,6 +2777,21 @@ impl PluginRun {
                                 ));
                                 answers.push((SCRIPTED_LATENCY, end));
                             } else {
+                                let target = match r {
+                                    Request::TargetedMeleeAttack(m) => m.target.0,
+                                    Request::TargetedMissileAttack(m) => m.target.0,
+                                    _ => 0,
+                                };
+                                if let Some(f) = self.fights.as_mut() {
+                                    answers.extend(f.strike(
+                                        &s.objects,
+                                        &self.places.objects,
+                                        target,
+                                        None,
+                                        self.now,
+                                        SCRIPTED_SWING - 0.05,
+                                    ));
+                                }
                                 answers.push((SCRIPTED_SWING, end));
                             }
                             SCRIPTED_LATENCY
@@ -2241,6 +2802,44 @@ impl PluginRun {
                                 Request::CastUntargetedSpell(m) => (m.spell_id, s.player),
                                 _ => unreachable!(),
                             };
+                            // A scripted spell has no target component: the client casts it
+                            // untargeted, at what it selected.
+                            let target = match r {
+                                Request::CastUntargetedSpell(_) if self.fights.is_some() => {
+                                    self.objects.world.selected.map_or(target, |t| t.0)
+                                }
+                                _ => target,
+                            };
+                            let foe = s.object(ObjectId(target)).is_some_and(|o| {
+                                o.obj_type & pyreal_rules::weenie::item_type::CREATURE != 0
+                                    && target != s.player
+                            });
+                            let spell_row = self
+                                .hud
+                                .spell_table
+                                .as_ref()
+                                .and_then(|t| t.spells.get(&spell))
+                                .cloned();
+                            if let (true, Some(f), Some(row)) =
+                                (foe, self.fights.as_mut(), spell_row.as_ref())
+                            {
+                                let bolt = matches!(
+                                    pyreal_plugin_host::automation::combat::kind_of(row),
+                                    Some(pyreal_automation::SpellKind::Attack(..))
+                                );
+                                answers.extend(if bolt {
+                                    f.strike(
+                                        &s.objects,
+                                        &self.places.objects,
+                                        target,
+                                        Some(&row.name),
+                                        self.now,
+                                        SCRIPTED_LATENCY,
+                                    )
+                                } else {
+                                    f.debuff(&s.objects, target, &row.name, SCRIPTED_LATENCY)
+                                });
+                            }
                             if let Some(code) = self.cast_failures.pop_front() {
                                 answers.push((
                                     SCRIPTED_LATENCY,
@@ -2281,8 +2880,54 @@ impl PluginRun {
                         }
                         _ => SCRIPTED_LATENCY,
                     };
+                    if let Request::PutItemInContainer(m) = r {
+                        if let Some(reason) = self.move_refusals.get(&m.item.0) {
+                            answers.push((
+                                SCRIPTED_LATENCY,
+                                ui_event(
+                                    &pyreal_protocol::objects::CharacterServerSaysAttemptFailed {
+                                        object: m.item,
+                                        reason: *reason,
+                                    },
+                                ),
+                            ));
+                            failed = true;
+                        }
+                    }
+                    if !failed && self.heals_land {
+                        for (key, value) in self.healed(s, r) {
+                            self.vital_sequence = self.vital_sequence.wrapping_add(1);
+                            answers.push((
+                                delay,
+                                ui_event(
+                                    &pyreal_protocol::qualities::QualitiesPrivateUpdateAttribute2ndLevel(
+                                        pyreal_protocol::qualities::PrivateUpdate {
+                                            sequence: self.vital_sequence,
+                                            property_id: key,
+                                            value,
+                                        },
+                                    ),
+                                ),
+                            ));
+                        }
+                    }
                     if !failed {
                         answers.extend(s.answer(r).into_iter().map(|e| (delay, e)));
+                    }
+                    if let Some(t) = self.trade.as_mut() {
+                        let player = s.player;
+                        let places = &self.places.objects;
+                        let here = self.places.player;
+                        let a = t.answer(r, player, |id| {
+                            Some(f64::from(pyreal_primitives::position::distance(
+                                &here?,
+                                places.get(&id)?,
+                            )))
+                        });
+                        answers.extend(a.events.into_iter().map(|e| (delay, e)));
+                        if let Some((mine, theirs)) = a.finished {
+                            deals.push(Deal::Traded(mine, theirs));
+                        }
                     }
                     for (delay, e) in answers {
                         // In time order, after any answer due at the same time.
@@ -2312,6 +2957,100 @@ impl PluginRun {
             self.messages
                 .extend(self.wire.take_sent().into_iter().map(WireMessage::sent));
             self.sent.extend(sent);
+        }
+    }
+
+    /// The vitals a request raises (their secondary attribute keys, 2 health, 4 stamina, 6 mana)
+    /// and their new values: a heal spell cast, a kit, potion or food used.
+    fn healed(&self, s: &Scripted, r: &Request) -> Vec<(u32, u32)> {
+        let w = &self.objects.world;
+        let now = |key: u32| -> (u32, u32) {
+            let a = w.player_qualities().and_then(|q| q.attributes.as_ref());
+            let v = a.and_then(|a| match key {
+                2 => a.health,
+                4 => a.stamina,
+                _ => a.mana,
+            });
+            v.map_or((0, 0), |v| (v.current_level, v.attribute.init_level))
+        };
+        let key_of = |word: &str| match word.trim().trim_end_matches('.') {
+            "Health" => Some(2),
+            "Stamina" => Some(4),
+            "Mana" => Some(6),
+            _ => None,
+        };
+        let raise = |key: u32, by: u32| {
+            let (cur, most) = now(key);
+            (key, (cur + by).min(most))
+        };
+        let booster = |o: &ScriptedObject| {
+            let int = |k: u32| o.ints.iter().find(|(x, _)| *x == k).map(|(_, v)| *v);
+            let key = match int(89) {
+                Some(4) => 4,
+                Some(6) => 6,
+                _ => 2,
+            };
+            (key, u32::try_from(int(90).unwrap_or(0)).unwrap_or(0))
+        };
+        match r {
+            Request::CastUntargetedSpell(_) | Request::CastTargetedSpell(_) => {
+                let spell = match r {
+                    Request::CastUntargetedSpell(m) => m.spell_id,
+                    Request::CastTargetedSpell(m) if m.target.0 == s.player => m.spell_id,
+                    _ => return Vec::new(),
+                };
+                let Some(d) = self
+                    .hud
+                    .spell_table
+                    .as_ref()
+                    .and_then(|t| t.spells.get(&spell))
+                    .map(|b| b.description.clone())
+                else {
+                    return Vec::new();
+                };
+                if let Some(rest) = d.strip_prefix("Restores ") {
+                    let parts: Option<(u32, u32)> = rest
+                        .split_once(" points of the caster's ")
+                        .and_then(|(range, v)| {
+                            let high = range.split_once('-')?.1.parse().ok()?;
+                            Some((key_of(v)?, high))
+                        });
+                    return parts
+                        .map(|(k, high)| vec![raise(k, high)])
+                        .unwrap_or_default();
+                }
+                let parts = d
+                    .strip_prefix("Drains one-half of the caster's ")
+                    .and_then(|rest| {
+                        let (from, rest) = rest.split_once(" and gives ")?;
+                        let (pct, to) = rest.split_once("% of that to his/her ")?;
+                        Some((key_of(from)?, pct.parse::<u32>().ok()?, key_of(to)?))
+                    });
+                parts
+                    .map(|(from, pct, to)| {
+                        let (cur, _) = now(from);
+                        let taken = cur / 2;
+                        vec![(from, cur - taken), raise(to, taken * pct / 100)]
+                    })
+                    .unwrap_or_default()
+            }
+            Request::UseWithTargetEvent(m) if m.target.0 == s.player => s
+                .object(m.object)
+                .filter(|o| o.bitfield & pyreal_rules::weenie::bitfield::HEALER != 0)
+                .map(|o| {
+                    let (k, by) = booster(o);
+                    vec![raise(k, by)]
+                })
+                .unwrap_or_default(),
+            Request::UseEvent(m) => s
+                .object(m.object)
+                .filter(|o| o.obj_type & pyreal_rules::weenie::item_type::FOOD != 0)
+                .map(|o| {
+                    let (k, by) = booster(o);
+                    vec![raise(k, by)]
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
         }
     }
 
@@ -2408,7 +3147,21 @@ impl PluginRun {
                     });
                 }
             }
+            Deal::Combine(item, target) => {
+                let (Some(a), Some(mut b)) =
+                    (self.scripted_object(item), self.scripted_object(target))
+                else {
+                    return;
+                };
+                let units = a.structure.unwrap_or(0) + b.structure.unwrap_or(0);
+                self.unmake(item);
+                b.structure = Some(units.min(BAG_UNITS));
+                b.value = u32::from(units) * 10;
+                b.name = format!("Salvage ({units})");
+                self.remake(&b);
+            }
             Deal::Unlock(door) => {
+                self.places.locked_doors.remove(&door.0);
                 if let Some(s) = self.scripted.as_mut() {
                     if let Some(d) = s
                         .objects
@@ -2481,6 +3234,34 @@ impl PluginRun {
                     self.add_salvage(o.material.unwrap_or(0), units, work, &mut made);
                 }
             }
+            Deal::Split(from, amount) => {
+                if let Some(mut a) = self.scripted_object(from) {
+                    let had = a.stack.unwrap_or(1);
+                    let n = u16::try_from(amount.max(0)).unwrap_or(0);
+                    if n > 0 && n < had {
+                        let unit = a.value / u32::from(had).max(1);
+                        a.stack = Some(had - n);
+                        a.value = unit * u32::from(had - n);
+                        self.remake(&a);
+                        let mut b = a.clone();
+                        b.stack = Some(n);
+                        b.value = unit * u32::from(n);
+                        self.make(b);
+                    }
+                }
+                self.objects.world.request_lock.clear();
+            }
+            Deal::Traded(mine, theirs) => {
+                for it in mine {
+                    self.unmake(it);
+                }
+                for it in theirs {
+                    if let Some(o) = self.scripted_object(it) {
+                        self.unmake(it);
+                        self.make(o);
+                    }
+                }
+            }
             Deal::Merge(from, to, amount) => {
                 if let (Some(mut a), Some(mut b)) =
                     (self.scripted_object(from), self.scripted_object(to))
@@ -2526,6 +3307,9 @@ impl PluginRun {
             let mut bag = bag.unwrap_or_else(|| ScriptedObject {
                 name: "Salvage".into(),
                 obj_type: item_type::TINKERING_MATERIAL,
+                // Used from the pack on another bag in the pack, as a salvage bag is.
+                useability: Some(0x08 | (0x08 << 16)),
+                target_type: Some(item_type::TINKERING_MATERIAL),
                 material: Some(material),
                 workmanship: Some(work),
                 structure: Some(0),
@@ -2730,6 +3514,11 @@ impl PluginRun {
             .into_iter()
             .find(|p| p.id == plugin)
             .map_or_else(|| "absent".to_owned(), |p| p.status)
+    }
+
+    /// The scripted server refuses to move each item into a pack, with its reason.
+    pub fn refuse_moves(&mut self, refusals: &[(u32, u32)]) {
+        self.move_refusals.extend(refusals.iter().copied());
     }
 
     /// The player uses object `id` (opens a corpse or a chest, say), as a double click on it does:

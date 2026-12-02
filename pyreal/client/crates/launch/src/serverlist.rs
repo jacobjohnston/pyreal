@@ -262,6 +262,8 @@ fn hub_world(row: &Value, taken: &mut HashSet<String>) -> Option<World> {
     w.plugin_policy = text("/plugins/policy")
         .or_else(|| text("/plugin_policy"))
         .map(str::to_owned);
+    // Its own weakness table for Auto-Combat, beside the policy and outside the `plugins` table.
+    w.weakness_table = text("/weakness_table").map(str::to_owned);
     crate::known::apply(&mut w);
     Some(w)
 }
@@ -860,6 +862,22 @@ mod tests {
             w[2].plugin_policy, None,
             "a row with no policy publishes none"
         );
+    }
+
+    #[test]
+    fn a_hub_rows_weakness_table_is_read_beside_its_policy_and_not_from_the_plugins_table() {
+        let mut own = hub_row("own", "Own Table");
+        own["weakness_table"] = "https://own.example/weakness.tsv".into();
+        own["plugin_policy"] = "https://own.example/policy.toml".into();
+        let mut inside = hub_row("inside", "Inside Plugins");
+        inside["plugins"] = serde_json::json!({"weakness_table": "https://x.example/w.tsv"});
+        let page = String::from_utf8(hub_page_of(&[own, inside], None)).unwrap();
+        let w = parse_hub_pages(&[page]).unwrap();
+        assert_eq!(
+            w[0].weakness_table.as_deref(),
+            Some("https://own.example/weakness.tsv")
+        );
+        assert_eq!(w[1].weakness_table, None);
     }
 
     #[test]

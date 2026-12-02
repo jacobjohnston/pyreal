@@ -118,6 +118,9 @@ pub struct HorizonFrontEnd {
     preview_clock: Option<f64>,
     /// Whether each pointer button went down over the world, so its release goes there too.
     world_press: [bool; 2],
+    /// The player's presses since [`Self::take_player_input`] last read them: any key or button,
+    /// and a press on the world.
+    player_input: (bool, bool),
     /// Whether each pointer button's last release ended a drag, as the front end says.
     release_dragged: [bool; 2],
     /// The Admin window's teleport over the world: the pointer's window pixel, and a left or right
@@ -171,6 +174,7 @@ pub struct HorizonFrontEnd {
     /// The world's policy, as its world entry published it: which of the client's own features
     /// it turns off.
     world_policy: Arc<pyreal_plugin_api::WorldPolicy>,
+    policy_origin: Arc<pyreal_plugin_api::PolicyOrigin>,
     /// The trip the interface asked for, as the travel has told it.
     travel: crate::ui::travel::TravelState,
     /// The selection the ring lies under, kept from the frame, and the time it was kept at.
@@ -255,6 +259,7 @@ impl HorizonFrontEnd {
             last_time: None,
             preview_clock: None,
             world_press: [false; 2],
+            player_input: (false, false),
             release_dragged: [false; 2],
             tele_pointer: (0, 0),
             tele_clicks: (false, false),
@@ -282,6 +287,7 @@ impl HorizonFrontEnd {
             power_up: false,
             early_chat: Vec::new(),
             world_policy: Arc::default(),
+            policy_origin: Arc::default(),
             travel: crate::ui::travel::TravelState::default(),
             patch: crate::state::PatchProgress::default(),
             ring_target: None,
@@ -430,7 +436,11 @@ impl HorizonFrontEnd {
         &mut self,
         command: pyreal_client_model::cmd::waypoint::WaypointCommand,
     ) -> String {
-        self.ui.windows.waypoints.command(command)
+        use pyreal_client_model::cmd::waypoint::WaypointCommand;
+        match command {
+            WaypointCommand::Travel(to) => self.ui.windows.travel_command(&to, self.ui.time),
+            other => self.ui.windows.waypoints.command(other),
+        }
     }
 
     /// The game asks for the vendor's buying tab.
@@ -671,6 +681,8 @@ impl HorizonFrontEnd {
                     if i < 2 {
                         if *pressed {
                             self.world_press[i] = !self.ui.pointer_over_ui && !laying_out;
+                            self.player_input.0 = true;
+                            self.player_input.1 |= self.world_press[i];
                         }
                         forward = self.world_press[i];
                     }
@@ -688,6 +700,9 @@ impl HorizonFrontEnd {
                 // the Enter is not the interface's, and the keys go on to the loop even while a
                 // text box has the keyboard.
                 let switch = f.alt && key.virtual_key == crate::ui::input::vk::ENTER;
+                if *pressed {
+                    self.player_input.0 = true;
+                }
                 if *pressed && !switch {
                     f.keys.push(key.virtual_key);
                     if let Some(t) = text {
@@ -829,9 +844,12 @@ impl HorizonFrontEnd {
         // is interrupted: no hold to charge, no advanced combat interface and no Repeat Attacks
         // option.
         cx.set_press_attacks(true);
+        cx.set_dual_wield_main_hand(self.ui.options.dual_wield_main_hand);
         // A right-click on something in the world other than a creature opens what can be done
         // with it.
         cx.set_right_click_menu(true);
+        // The shortcut slots holding command buttons are not empty to the runtime.
+        cx.set_held_shortcut_slots(self.ui.windows.command_buttons.held_slots());
         if let Some(id) = cx.take_world_menu() {
             self.ui.windows.ask_world_menu(id);
         }
@@ -890,7 +908,10 @@ impl HorizonFrontEnd {
             pyreal_client_contract::view::PlayerOption::HearGeneralChat,
         )
         .is_some();
+        state.low_power_for = cx.low_power_for();
+        state.monitor = cx.monitor_figures();
         state.world_policy = Arc::clone(&self.world_policy);
+        state.policy_origin = Arc::clone(&self.policy_origin);
         state.graphics_adapter = cx.graphics_adapter();
         state.camera_heading = cx.camera_heading().unwrap_or(state.heading);
         self.patch.follow(&cx.pregame().ddd);
@@ -930,6 +951,11 @@ impl HorizonFrontEnd {
         {
             let view = cx.hud().view(cx.objects());
             state.assessed = crate::state::assessed(&view, &state);
+            state.cast_at = cx
+                .model()
+                .magic
+                .cast_at
+                .map(|(n, id)| (n, id, view.name(id).unwrap_or_default().to_owned()));
         }
         self.travel.follow(cx.travel_status());
         state.travel.clone_from(&self.travel);
@@ -1259,6 +1285,7 @@ impl HorizonFrontEnd {
             state.looting_all = view.loot_all_running();
             state.item_run = view.item_run();
             state.unknown_scrolls = view.unknown_scrolls();
+            state.learnable_scrolls = view.learnable_scrolls();
             // How many of each item on Item Counts the character carries.
             state.item_counts = self
                 .ui
@@ -1270,6 +1297,34 @@ impl HorizonFrontEnd {
                     (name.to_owned(), view.carried_count(&by))
                 })
                 .collect();
+            // The components kept listed though none are carried, and those running low.
+            state.desired_components = view.desired_components();
+            state.player_desc_serial = view.player_desc_serial();
+            let watch = &self.ui.windows.component_watch;
+            let carried = |wcid: u32| {
+                state
+                    .components
+                    .iter()
+                    .any(|c| c.rows.iter().any(|r| r.wcid == wcid))
+            };
+            let mut kept: Vec<u32> = watch
+                .kept()
+                .chain(state.desired_components.iter().map(|(w, _)| *w))
+                .filter(|w| !carried(*w))
+                .collect();
+            kept.sort_unstable();
+            kept.dedup();
+            state.components_kept = kept
+                .into_iter()
+                .filter_map(|w| view.spell_component(w))
+                .collect();
+            state.low_components = crate::ui::panels::component_watch::low(
+                &crate::ui::panels::component_watch::with_kept(
+                    &state.components,
+                    &state.components_kept,
+                ),
+                watch,
+            );
             let shop = view.shop();
             state.shop = shop.open.then_some(shop);
             let trade = view.trade();
@@ -1546,6 +1601,7 @@ impl HorizonFrontEnd {
                 "reverse-x" => options.orbit.reverse_x = value == "true",
                 "reverse-y" => options.orbit.reverse_y = value == "true",
                 "sidestep" => options.orbit.sidestep = value == "true",
+                "first-person" => options.orbit.first_person = value == "true",
                 "gamepad" => options.pad.enabled = value == "true",
                 "gamepad-movement" => {
                     if let Some(m) = crate::options::parse_movement(value) {
@@ -1568,6 +1624,7 @@ impl HorizonFrontEnd {
                 "assess-looted" => options.assess_looted = value == "true",
                 "spell-dimming" => options.spell_dimming = value == "true",
                 "combat-ammo" => options.combat_ammo = value == "true",
+                "dual-wield-main-hand" => options.dual_wield_main_hand = value == "true",
                 crate::ui::panels::xp_tracker::ON_KEY => {
                     options.experience_tracker = value == "true";
                 }
@@ -1593,6 +1650,7 @@ impl HorizonFrontEnd {
                     }
                 }
                 crate::ui::death_recap::OPENS_KEY => options.death_recap_opens = value == "true",
+                "automation-menu" => options.automation_menu = value == "true",
                 "spell-rows" => {
                     if let Some(n) = crate::options::parse_rows(value) {
                         options.spell_rows = n;
@@ -2030,7 +2088,6 @@ impl HorizonFrontEnd {
         self.overlay.items()
     }
 
-    /// The plugins this frame, as the host has them: their windows, HUDs, bar and marks.
     /// The world's policy, for the client's own features it turns off
     /// ([`crate::ui::game::GameState::allows_feature`]).
     pub fn set_world_policy(&mut self, policy: &pyreal_plugin_api::WorldPolicy) {
@@ -2039,6 +2096,167 @@ impl HorizonFrontEnd {
         }
     }
 
+    /// Where the world's policy came from and when it was read, for the Automation window.
+    pub fn set_policy_origin(&mut self, origin: &pyreal_plugin_api::PolicyOrigin) {
+        if *self.policy_origin != *origin {
+            self.policy_origin = Arc::new(origin.clone());
+        }
+    }
+
+    /// The selected creature's weakness table row in a sentence, for its tooltip on the target
+    /// bar.
+    pub fn set_target_weakness(&mut self, row: Option<(u32, &str)>) {
+        let row = row.map(|(id, w)| (pyreal_primitives::ObjectId(id), w));
+        if self
+            .ui
+            .hud
+            .target_weakness
+            .as_ref()
+            .map(|(i, w)| (*i, w.as_str()))
+            != row
+        {
+            self.ui.hud.target_weakness = row.map(|(i, w)| (i, w.to_owned()));
+        }
+    }
+
+    /// The creature chosen on the Journal's Spawns tab, for its weakness table row.
+    #[must_use]
+    pub fn chosen_monster(&self) -> Option<&str> {
+        self.ui.windows.chosen_monster()
+    }
+
+    /// The weakness table's row for the creatures named `name`, in a sentence.
+    pub fn set_monster_weakness(&mut self, name: &str, words: Option<String>) {
+        self.ui.windows.set_monster_weakness(name, words);
+    }
+
+    /// What the run controller says for the Automation window and the status strip this frame.
+    pub fn set_automation(&mut self, view: crate::ui::panels::automation::AutomationView) {
+        self.ui.windows.automation.view = view;
+    }
+
+    /// The buyer's Player Shop window as the host has it, at `now` (seconds): it opens when one
+    /// first comes and closes when it goes.
+    pub fn set_player_shop(
+        &mut self,
+        view: Option<crate::ui::panels::shop::PlayerShopView>,
+        now: f64,
+    ) {
+        if self.ui.windows.player_shop != view {
+            self.ui.windows.set_player_shop(view, now);
+        }
+    }
+
+    /// What the player asked of the Player Shop window since the last call.
+    pub fn take_player_shop_requests(&mut self) -> Vec<crate::ui::panels::shop::PlayerShopRequest> {
+        self.ui.windows.take_player_shop_requests()
+    }
+
+    /// The Keep and Junk marks of the items carried while Auto-Loot or Auto-Sell is on, by item
+    /// id, and a count that moves whenever they change.
+    #[must_use]
+    pub fn automation_marks(
+        &self,
+    ) -> (
+        u64,
+        &std::collections::BTreeMap<u32, crate::ui::panels::marks::Mark>,
+    ) {
+        let (n, m) = &self.ui.windows.automation_marks;
+        (*n, m)
+    }
+
+    /// Tidy the main pack as its Tidy button does, for Auto-Loot.
+    pub fn ask_tidy(&mut self) {
+        self.ui.windows.auto_tidy = true;
+    }
+
+    /// Whether the player pressed any key or button since the last call, and whether a press
+    /// was on the world: what keeps automation that needs the player at the keyboard going.
+    pub fn take_player_input(&mut self) -> (bool, bool) {
+        std::mem::take(&mut self.player_input)
+    }
+
+    /// What the player asked of the run controller since the last call: Pause, Resume, Stop All,
+    /// Panic and the features' switches.
+    pub fn take_automation_requests(
+        &mut self,
+    ) -> Vec<crate::ui::panels::automation::AutomationRequest> {
+        self.ui.windows.automation.take_requests()
+    }
+
+    /// What the Connect Claude window asked since the last call.
+    pub fn take_connect_requests(
+        &mut self,
+    ) -> Vec<crate::ui::panels::connect_claude::ConnectRequest> {
+        std::mem::take(&mut self.ui.windows.connect_claude.requests)
+    }
+
+    /// What the Connect Claude window shows of the key and the limits this frame.
+    pub fn set_connect_view(&mut self, view: crate::ui::panels::connect_claude::ConnectView) {
+        self.ui.windows.connect_claude.view = view;
+    }
+
+    /// Show the While You Were Away report (none says there is no run yet) and open its window.
+    pub fn show_away_report(
+        &mut self,
+        report: Option<crate::ui::panels::away_report::AwayReportView>,
+    ) {
+        self.ui.windows.automation.show_report(report);
+    }
+
+    /// What the Import Settings and Export Settings windows show this frame.
+    pub fn set_automation_files(&mut self, view: crate::ui::panels::automation::files::FilesView) {
+        self.ui.windows.automation.files.view = view;
+    }
+
+    /// What the Import Settings and Export Settings windows asked since the last call.
+    pub fn take_automation_files_requests(
+        &mut self,
+    ) -> Vec<crate::ui::panels::automation::files::FilesRequest> {
+        self.ui.windows.automation.files.take_requests()
+    }
+
+    /// Whether the Import Settings or Export Settings window is open, so the host fills it.
+    #[must_use]
+    pub fn automation_files_shown(&self) -> (bool, bool) {
+        (
+            self.ui
+                .windows
+                .is_open(crate::ui::panels::WindowId::ImportSettings),
+            self.ui
+                .windows
+                .is_open(crate::ui::panels::WindowId::ExportSettings),
+        )
+    }
+
+    /// The changes to Auto-Combat's rules and the Test presses since the last call.
+    pub fn take_combat_requests(&mut self) -> Vec<crate::ui::panels::automation::CombatRequest> {
+        self.ui.windows.automation.take_combat_requests()
+    }
+
+    /// Whether the Automation window is open on its Auto-Combat tab.
+    #[must_use]
+    pub fn automation_combat_shown(&self) -> bool {
+        self.ui.windows.automation.tab == crate::ui::panels::automation::Tab::AutoCombat
+            && self
+                .ui
+                .windows
+                .is_open(crate::ui::panels::WindowId::Automation)
+    }
+
+    /// Whether the Automation window's Low-Power switch is ticked for the character.
+    #[must_use]
+    pub fn automation_low_power_switch(&self) -> bool {
+        self.ui.windows.automation.low_power_switch
+    }
+
+    /// The rows the running feature adds to Low-Power's card, by name: "Components", "AI today",
+    /// "Today", "Lowest stock".
+    pub fn set_low_power_rows(&mut self, rows: Vec<(String, String)>) {
+        self.ui.low_power.rows = rows;
+    }
+
+    /// The plugins this frame, as the host has them: their windows, HUDs, bar and marks.
     pub fn set_plugins(&mut self, frame: crate::ui::plugins::PluginFrame) {
         self.ui.windows.plugins.frame = frame;
     }

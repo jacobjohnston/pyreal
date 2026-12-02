@@ -1,0 +1,70 @@
+{
+  "EnableCombat": true,
+  "MonsterRange": 35,
+  "TargetLock": true,
+  "MeleeAttackHeight": 0,
+  "HealAt": 65,
+  "RestamAt": 25,
+  "GetManaAt": 30,
+  "KitMinSuccessPct": 75,
+  "RebuffSecondsRemaining": 240,
+  "LootOwnership": 1,
+  "CorpseApproachRangeMax": 18.5,
+  "EnableCombineSalvage": false,
+  "DisabledBuffs": [
+    "Leadership Mastery Self"
+  ],
+  "BlockedBuffItems": [
+    "Ancient Mhoire Staff"
+  ],
+  "ConsumableRules": [
+    {
+      "Id": 0,
+      "Name": "Plentiful Healing Kit",
+      "Type": "HealthKit"
+    }
+  ],
+  "ItemRules": [
+    {
+      "Id": 0,
+      "Name": "Twin Ward Bow",
+      "Action": "Weapon",
+      "KeepBuffed": true
+    }
+  ],
+  "WindowX": 400,
+  "UseRecklessness": true,
+  "DfHeightRotation": false,
+  "TradeShop": {
+    "Ledger": [
+      {
+        "Buyer": "Someone",
+        "Price": 5
+      }
+    ]
+  },
+  "MonsterRules": [
+    {
+      "Name": "Default",
+      "Priority": 1,
+      "DamageType": "Auto",
+      "UseBolt": true
+    },
+    {
+      "Name": "Banderling Guard",
+      "Priority": 0,
+      "DamageType": "Fire",
+      "Vuln": true,
+      "UseBolt": true
+    },
+    {
+      "Name": "Tusker Slave",
+      "Priority": 3,
+      "DamageType": "Cold",
+      "Imperil": true,
+      "UseRing": true,
+      "UseBolt": true,
+      "MatchExpression": ""
+    }
+  ]
+}

@@ -272,6 +272,10 @@ pub struct World {
     /// server named none, or was not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_policy: Option<String>,
+    /// The `https://` address of the world's own weakness table (`weakness_table`, beside its
+    /// policy), which Auto-Combat prefers to Pyreal's. A key the Dereth client does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weakness_table: Option<String>,
     /// The wire its server speaks, as `--wire` names it: [`WIRE_1999`], or [`WIRE_LATER`] once a
     /// probe found the later one. `None`: not asked yet, played as the later wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -291,6 +295,16 @@ impl World {
         self.status_policy
             .as_deref()
             .or(self.plugin_policy.as_deref())
+    }
+
+    /// Who named [`World::policy`]: `server` (its status ping) or `list` (its entry).
+    #[must_use]
+    pub fn policy_source(&self) -> Option<&'static str> {
+        if self.status_policy.is_some() {
+            Some("server")
+        } else {
+            self.plugin_policy.as_ref().map(|_| "list")
+        }
     }
 
     /// Whether the world's policy ([`World::policy`]) is published at a URL (rather than written

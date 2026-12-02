@@ -1,0 +1,483 @@
+//! Auto-Combat through the real client over a scripted world that fights back: the fights' events
+//! from the server's own messages, targets by the monster rules and by id, a cleave's three kills
+//! looted, debuffs from a wand before the sword, stepping back, the gate, the rules file and the
+//! Test button, and a Luau plugin hearing the events.
+
+use pyreal_automation::{MonsterRule, MonsterRules};
+use pyreal_plugin_api::BotFeature;
+use pyreal_plugin_host::automation::Ask;
+use pyreal_rules::weenie::{bitfield, item_type};
+use pyreal_testkit::plugins::{PluginRun, ScriptedObject, SCRIPTED_PLAYER};
+use pyreal_testkit::scripted_fights::ScriptedFights;
+
+/// Where the character stands (a hundredth of a map unit is 2.4 m).
+const HERE: (f64, f64) = (42.10, 33.60);
+const SWORD: u32 = 0x5000_0301;
+const WAND: u32 = 0x5000_0302;
+/// The equip masks: a melee weapon's and a held caster's.
+const MELEE: u32 = 0x0010_0000;
+const HELD: u32 = 0x0100_0000;
+
+/// A creature of `name` with `hp` health, `off` from the character.
+fn monster(id: u32, name: &str, off: (f64, f64), hp: u32) -> ScriptedObject {
+    ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type: item_type::CREATURE,
+        bitfield: bitfield::ATTACKABLE,
+        place: Some((HERE.0 + off.0, HERE.1 + off.1)),
+        health: Some((hp, hp)),
+        ..ScriptedObject::default()
+    }
+}
+
+fn sword() -> ScriptedObject {
+    ScriptedObject {
+        id: SWORD,
+        name: "Jagged Sword".into(),
+        obj_type: item_type::MELEE_WEAPON,
+        container: Some(SCRIPTED_PLAYER),
+        locations: Some(MELEE),
+        worn: true,
+        value: 50,
+        ..ScriptedObject::default()
+    }
+}
+
+fn wand() -> ScriptedObject {
+    ScriptedObject {
+        id: WAND,
+        name: "Ivory Wand".into(),
+        obj_type: item_type::CASTER,
+        container: Some(SCRIPTED_PLAYER),
+        locations: Some(HELD),
+        value: 50,
+        ..ScriptedObject::default()
+    }
+}
+
+/// A scripted character holding the sword, with `files` in its automation folder, fighting
+/// back with `fights`.
+fn rig(
+    name: &str,
+    files: &[(&str, &str)],
+    objects: Vec<ScriptedObject>,
+    fights: ScriptedFights,
+) -> (PluginRun, pyreal_dat::testing::ScratchDir) {
+    let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
+    let auto = dir.path().join("automation");
+    std::fs::create_dir_all(&auto).expect("the automation folder");
+    for (f, text) in files {
+        std::fs::write(auto.join(f), text).expect("a settings file");
+    }
+    let mut run = PluginRun::new().with_fights(fights);
+    run.host().set_automation_dir(Some(dir.path().to_owned()));
+    let mut all = vec![sword()];
+    all.extend(objects);
+    run.scripted_world("Alba", all);
+    run.place_player(HERE.0, HERE.1);
+    run.set_vitals((400, 400), (400, 400), (400, 400));
+    run.advance(0.5);
+    (run, dir)
+}
+
+fn switch(run: &mut PluginRun, f: BotFeature) {
+    run.host().ask_automation(Ask::Switch(f, true));
+    run.advance(0.2);
+}
+
+/// The creatures attacked, by id, in the order the client sent the attacks.
+fn attacked(run: &PluginRun) -> Vec<u32> {
+    run.sent()
+        .into_iter()
+        .filter_map(|s| {
+            let id = s.strip_prefix("melee_attack ")?;
+            u32::from_str_radix(id.trim_start_matches("0x"), 16).ok()
+        })
+        .collect()
+}
+
+fn killed(run: &mut PluginRun) -> Vec<u32> {
+    run.host()
+        .automation()
+        .expect("an engine for the character")
+        .combat
+        .killed()
+}
+
+#[test]
+fn auto_combat_fights_by_its_rules_and_tells_each_kill_by_id_through_the_client() {
+    let rules = "[[monster]]\nname = \"Drudge Skulker\"\npriority = 3\n[[monster]]\nname = \"Mattekar\"\npriority = -1\n";
+    let (mut run, mut dir) = rig(
+        "auto-combat-rules",
+        &[("auto-combat.toml", rules)],
+        vec![
+            monster(0x8000_0501, "Mattekar", (0.0, 0.01), 60),
+            monster(0x8000_0502, "Banderling Scout", (0.0, 0.02), 60),
+            monster(0x8000_0503, "Drudge Skulker", (0.0, 0.04), 60),
+        ],
+        ScriptedFights::new(30),
+    );
+    switch(&mut run, BotFeature::Combat);
+    run.advance(25.0);
+    let a = attacked(&run);
+    assert_eq!(a.first(), Some(&0x8000_0503), "the drudge first: {a:x?}");
+    assert!(
+        !a.contains(&0x8000_0501),
+        "the mattekar is left alone: {a:x?}"
+    );
+    assert!(a.contains(&0x8000_0502), "then the banderling: {a:x?}");
+    assert_eq!(killed(&mut run), vec![0x8000_0503, 0x8000_0502]);
+    let sent = run.sent();
+    assert!(
+        sent.iter().any(|s| s.starts_with("ChangeCombatMode")),
+        "into the stance: {sent:?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn two_drudges_of_one_name_the_first_dies_and_the_second_is_fought_by_its_own_id() {
+    let (mut run, mut dir) = rig(
+        "auto-combat-twins",
+        &[],
+        vec![
+            monster(0x8000_0511, "Drudge Skulker", (0.0, 0.01), 60),
+            monster(0x8000_0512, "Drudge Skulker", (0.01, 0.01), 60),
+        ],
+        ScriptedFights::new(30),
+    );
+    switch(&mut run, BotFeature::Combat);
+    run.advance(20.0);
+    assert_eq!(killed(&mut run), vec![0x8000_0511, 0x8000_0512]);
+    let a = attacked(&run);
+    let first_twin = a
+        .iter()
+        .position(|id| *id == 0x8000_0512)
+        .expect("the twin fought");
+    assert!(
+        a[first_twin..].iter().all(|id| *id == 0x8000_0512),
+        "{a:x?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+/// A version-1 loot profile keeping anything worth 5,000 or more.
+fn keep_valuables() -> String {
+    let body = "5000\r\n19\r\n";
+    format!(
+        "UTL\r\n1\r\n1\r\nValuable\r\n\r\n0;1;3\r\n{}\r\n{body}",
+        body.len()
+    )
+}
+
+#[test]
+fn a_cleave_killing_three_ends_three_fights_and_auto_loot_loots_three_corpses() {
+    let mut fights = ScriptedFights::new(100);
+    fights.cleave = 6.0;
+    fights.loot = Some(("Mattekar Hide".into(), 9000));
+    let (mut run, mut dir) = rig(
+        "auto-combat-cleave",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &keep_valuables()),
+        ],
+        vec![
+            monster(0x8000_0521, "Mattekar", (0.0, 0.01), 80),
+            monster(0x8000_0522, "Mattekar", (0.01, 0.01), 80),
+            monster(0x8000_0523, "Mattekar", (0.0, 0.02), 80),
+            // A fourth, far off: never struck, never looted.
+            monster(0x8000_0529, "Mattekar", (0.2, 0.0), 80),
+        ],
+        fights,
+    );
+    switch(&mut run, BotFeature::Loot);
+    switch(&mut run, BotFeature::Combat);
+    run.advance(4.0);
+    let a = attacked(&run);
+    assert_eq!(a.len(), 1, "one swing: {a:x?}");
+    let mut k = killed(&mut run);
+    k.sort_unstable();
+    assert_eq!(k, vec![0x8000_0521, 0x8000_0522, 0x8000_0523]);
+    run.advance(40.0);
+    let hides: Vec<(u32, String, u32)> = run
+        .held_items()
+        .into_iter()
+        .filter(|(_, n, _)| n == "Mattekar Hide")
+        .collect();
+    assert_eq!(hides.len(), 3, "three corpses looted: {:?}", run.sent());
+    let uses = run
+        .sent()
+        .into_iter()
+        .filter(|s| s.starts_with("use "))
+        .count();
+    assert_eq!(uses, 3);
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn debuffs_go_on_from_the_wand_then_the_sword_comes_back_through_the_client() {
+    let rules = "[[monster]]\nname = \"Drudge Skulker\"\ndebuffs = [\"imperil\"]\n";
+    let (mut run, mut dir) = rig(
+        "auto-combat-debuff",
+        &[("auto-combat.toml", rules)],
+        vec![
+            wand(),
+            monster(0x8000_0531, "Drudge Skulker", (0.0, 0.01), 200),
+        ],
+        ScriptedFights::new(30),
+    );
+    run.set_skill("Life Magic", 300);
+    run.set_skill("Item Enchantment", 300);
+    switch(&mut run, BotFeature::Combat);
+    run.advance(15.0);
+    let sent = run.sent();
+    let wield_wand = sent
+        .iter()
+        .position(|s| s.contains(&format!("{WAND:#x}")) && s.contains("wield"))
+        .or_else(|| sent.iter().position(|s| s.contains(&format!("{WAND:#x}"))))
+        .expect("the wand taken up");
+    let cast = sent
+        .iter()
+        .position(|s| s.starts_with("cast 23"))
+        .expect("Imperil cast");
+    let swing = sent
+        .iter()
+        .position(|s| s.starts_with("melee_attack"))
+        .expect("the sword swung");
+    assert!(wield_wand < cast && cast < swing, "{sent:#?}");
+    let back = sent[cast..]
+        .iter()
+        .any(|s| s.contains(&format!("{SWORD:#x}")));
+    assert!(back, "the sword taken up again: {sent:#?}");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_vital_falling_fast_steps_back_through_the_client() {
+    let (mut run, mut dir) = rig(
+        "auto-combat-stay-alive",
+        &[],
+        vec![monster(0x8000_0541, "Drudge Skulker", (0.0, 0.01), 100_000)],
+        ScriptedFights::new(1),
+    );
+    switch(&mut run, BotFeature::Combat);
+    run.advance(3.0);
+    let before = attacked(&run).len();
+    assert!(before > 0);
+    let start = run.player_place().expect("placed");
+    run.set_vitals((150, 400), (400, 400), (400, 400));
+    run.advance(8.0);
+    let now = run.player_place().expect("placed");
+    let moved = ((now.0 - start.0).powi(2) + (now.1 - start.1).powi(2)).sqrt();
+    assert!(
+        moved > 0.03,
+        "stepped back from the drudge: {start:?} to {now:?}"
+    );
+    assert_eq!(attacked(&run).len(), before, "no attack while recovering");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_world_that_refuses_auto_combat_leaves_it_off_and_says_why() {
+    let (mut run, mut dir) = rig(
+        "auto-combat-refused",
+        &[],
+        vec![monster(0x8000_0551, "Drudge Skulker", (0.0, 0.01), 60)],
+        ScriptedFights::new(30),
+    );
+    let mut p = pyreal_plugin_api::WorldPolicy::published(std::collections::BTreeMap::new());
+    p.default = pyreal_plugin_api::DomainRule::Allow;
+    p.bots
+        .rules
+        .insert("combat".into(), pyreal_plugin_api::BotRule::Deny);
+    run.host().set_world_policy(p);
+    run.advance(0.2);
+    switch(&mut run, BotFeature::Combat);
+    run.advance(5.0);
+    assert!(attacked(&run).is_empty());
+    assert!(!run
+        .host()
+        .automation()
+        .expect("engine")
+        .engine
+        .is_on(BotFeature::Combat));
+    let printed = run.printed();
+    assert!(
+        printed
+            .iter()
+            .any(|l| l.contains("does not allow Auto-Combat")),
+        "{printed:?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_rule_changed_in_the_window_is_kept_in_the_file_and_test_says_what_it_would_do() {
+    let (mut run, mut dir) = rig(
+        "auto-combat-edit",
+        &[],
+        vec![monster(0x8000_0561, "Drudge Skulker", (0.0, 0.01), 60)],
+        ScriptedFights::new(30),
+    );
+    run.host().show_combat_page(true);
+    run.select(0x8000_0561);
+    run.advance(0.5);
+    run.host()
+        .set_combat_rules(MonsterRules::new(vec![MonsterRule {
+            name: "Drudge Skulker".into(),
+            priority: -1,
+            ..MonsterRule::default()
+        }]));
+    let file = std::fs::read_to_string(
+        dir.path()
+            .join("automation")
+            .join("lists")
+            .join("monsters")
+            .join("default.toml"),
+    )
+    .expect("kept in the monster rules list");
+    assert!(
+        file.contains("name = \"Drudge Skulker\"") && file.contains("priority = -1"),
+        "{file}"
+    );
+    let lines = run.host().test_combat(0x8000_0561);
+    assert_eq!(
+        lines,
+        vec!["Drudge Skulker: the rule for Drudge Skulker decides. Leave it alone.".to_owned()]
+    );
+    switch(&mut run, BotFeature::Combat);
+    run.advance(5.0);
+    assert!(attacked(&run).is_empty(), "left alone by the rule");
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_luau_plugin_hears_the_fights_events_by_id() {
+    let mut fights = ScriptedFights::new(30);
+    fights.cleave = 6.0;
+    let (mut run, mut dir) = rig(
+        "auto-combat-plugin",
+        &[],
+        vec![
+            monster(0x8000_0571, "Drudge Skulker", (0.0, 0.01), 60),
+            monster(0x8000_0572, "Drudge Skulker", (0.01, 0.01), 60),
+        ],
+        fights,
+    );
+    let manifest =
+        "id = \"test.listener\"\nname = \"Listener\"\nversion = \"1.0.0\"\napi = \"0.7\"\n";
+    let main = r#"
+on("combat.damage", function(e) print("damage", e.side, e.id, e.name, e.amount, e.type) end)
+on("combat.kill", function(e) print("kill", e.id, e.name, e.own) end)
+on("combat.attack", function(e) print("attack", e.target, e.kind, e.height) end)
+"#;
+    run.load(pyreal_plugin_host::Package {
+        origin: "test.listener".into(),
+        files: [
+            ("plugin.toml".to_owned(), manifest.as_bytes().to_vec()),
+            ("main.lua".to_owned(), main.as_bytes().to_vec()),
+        ]
+        .into(),
+    });
+    run.advance(0.5);
+    switch(&mut run, BotFeature::Combat);
+    run.advance(8.0);
+    let console = run.console("test.listener");
+    let a = format!("{}", 0x8000_0571_u32);
+    let b = format!("{}", 0x8000_0572_u32);
+    assert!(
+        console
+            .iter()
+            .any(|l| l.starts_with("attack\t") && l.contains("melee")),
+        "{console:#?}"
+    );
+    for id in [&a, &b] {
+        assert!(
+            console
+                .iter()
+                .any(|l| l.starts_with(&format!("damage\tdealt\t{id}\tDrudge Skulker\t30\tslash"))),
+            "{id}: {console:#?}"
+        );
+        assert!(
+            console
+                .iter()
+                .any(|l| *l == format!("kill\t{id}\tDrudge Skulker\ttrue")),
+            "{id}: {console:#?}"
+        );
+    }
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+#[ignore = "a timing: run in release under the quiet machine lock"]
+fn auto_combat_timings_over_a_busy_fight() {
+    // 40 creatures about, the sword cleaving, Auto-Loot on: 60 seconds at the testkit's frames.
+    let mut fights = ScriptedFights::new(25);
+    fights.cleave = 4.0;
+    fights.loot = Some(("Mattekar Hide".into(), 9000));
+    let objects: Vec<ScriptedObject> = (0..40_u32)
+        .map(|i| {
+            let off = (f64::from(i % 8) * 0.004, f64::from(i / 8) * 0.004);
+            monster(0x8000_0700 + i, &format!("Mattekar {}", i % 5), off, 100)
+        })
+        .collect();
+    let (mut run, mut dir) = rig(
+        "auto-combat-timings",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &keep_valuables()),
+        ],
+        objects,
+        fights,
+    );
+    switch(&mut run, BotFeature::Loot);
+    switch(&mut run, BotFeature::Combat);
+    let mut builds: Vec<std::time::Duration> = Vec::new();
+    let mut last = 0;
+    let started = std::time::Instant::now();
+    for _ in 0..600 {
+        run.advance(0.1);
+        let n = run.host().automation().expect("engine");
+        if n.fighting.builds != last {
+            last = n.fighting.builds;
+            builds.push(n.fighting.took);
+        }
+    }
+    let wall = started.elapsed();
+    builds.sort();
+    #[allow(clippy::cast_precision_loss)]
+    let mean =
+        builds.iter().sum::<std::time::Duration>().as_secs_f64() / builds.len().max(1) as f64;
+    let kills = killed(&mut run).len();
+    println!(
+        "field builds: {}, mean {:.1} us, slowest {:.1} us; {kills} kills, {} attacks; 60 s of play in {:.2} s",
+        builds.len(),
+        mean * 1e6,
+        builds.last().map_or(0.0, |d| d.as_secs_f64() * 1e6),
+        attacked(&run).len(),
+        wall.as_secs_f64()
+    );
+    assert!(kills > 10);
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn the_client_is_asked_for_the_frames_messages_while_auto_combat_or_auto_loot_is_on() {
+    let (mut run, mut dir) = rig(
+        "auto-combat-messages",
+        &[],
+        vec![monster(0x8000_0581, "Drudge Skulker", (0.0, 0.01), 60)],
+        ScriptedFights::new(30),
+    );
+    assert!(!run.host().wants_messages(), "nothing listens yet");
+    switch(&mut run, BotFeature::Combat);
+    assert!(run.host().wants_messages(), "Auto-Combat reads the fights");
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::Combat, false));
+    run.advance(0.2);
+    assert!(!run.host().wants_messages());
+    switch(&mut run, BotFeature::Loot);
+    assert!(run.host().wants_messages(), "Auto-Loot reads the kills");
+    dir.cleanup().expect("cleaned up");
+}

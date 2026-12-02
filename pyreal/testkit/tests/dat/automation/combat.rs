@@ -1,0 +1,279 @@
+//! Auto-Combat's spells per era, read from each era's dats: the war and void bolts, streaks,
+//! arcs and rings of each damage type, the debuffs a rule casts, a family's higher levels named
+//! for themselves, and the bolt a character casts for its War Magic.
+
+use std::collections::BTreeSet;
+
+use pyreal_assets::tables::SpellTable;
+use pyreal_automation::sample_combat::{fighter, monster, Fight};
+use pyreal_automation::{CombatSettings, CombatSpell, Debuff, School, Shape, SpellKind};
+use pyreal_plugin_api::combat::DamageType;
+
+use super::{read, store, Era};
+
+/// Every spell of the era's table Auto-Combat casts, as a character knowing them all.
+fn spells(era: Era) -> Vec<CombatSpell> {
+    let s = store(era);
+    let table: SpellTable = read(&s, 0x0E00_000E);
+    let ids: Vec<u32> = table.spells.keys().copied().collect();
+    pyreal_plugin_host::automation::combat::combat_spells(&table, &ids)
+}
+
+/// The names of `kind`'s spells a character can learn, easiest first (the creatures' own of a
+/// family, far harder than its top level, are left out).
+fn names(all: &[CombatSpell], kind: SpellKind) -> Vec<String> {
+    let mut v: Vec<&CombatSpell> = all
+        .iter()
+        .filter(|s| s.kind == kind && s.difficulty <= 400)
+        .collect();
+    v.sort_by_key(|s| (s.difficulty, s.id));
+    let mut out: Vec<String> = Vec::new();
+    for s in v {
+        if !out.contains(&s.name) {
+            out.push(s.name.clone());
+        }
+    }
+    out
+}
+
+fn kinds(all: &[CombatSpell]) -> BTreeSet<SpellKind> {
+    all.iter().map(|s| s.kind).collect()
+}
+
+const ELEMENTS: [DamageType; 7] = [
+    DamageType::Fire,
+    DamageType::Cold,
+    DamageType::Acid,
+    DamageType::Lightning,
+    DamageType::Slash,
+    DamageType::Pierce,
+    DamageType::Bludgeon,
+];
+
+#[test]
+fn each_era_has_its_war_bolts_and_the_later_eras_streaks_arcs_rings_and_void() {
+    let launch = spells(Era::Launch);
+    let classic = spells(Era::Classic);
+    let retail = spells(Era::Retail);
+    for (era, all) in [
+        ("1999", &launch),
+        ("2005", &classic),
+        ("End of Retail", &retail),
+    ] {
+        let k = kinds(all);
+        for t in ELEMENTS {
+            assert!(
+                k.contains(&SpellKind::Attack(Shape::Bolt, t)),
+                "{era}: {t:?} bolts"
+            );
+        }
+        let odd: Vec<&str> = all
+            .iter()
+            .filter(|s| {
+                matches!(s.kind, SpellKind::Attack(Shape::Bolt | Shape::Streak | Shape::Arc, t) if t != DamageType::Nether)
+                    && s.difficulty <= 400
+                    && s.school != School::War
+            })
+            .map(|s| s.name.as_str())
+            .collect();
+        assert!(
+            odd.is_empty(),
+            "{era}: the elements' bolts are War Magic: {odd:?}"
+        );
+    }
+    assert_eq!(
+        names(&launch, SpellKind::Attack(Shape::Bolt, DamageType::Fire)),
+        [
+            "Flame Bolt I",
+            "Flame Bolt II",
+            "Flame Bolt III",
+            "Flame Bolt IV",
+            "Flame Bolt V",
+            "Flame Bolt VI"
+        ]
+    );
+    let lk = kinds(&launch);
+    assert!(
+        !lk.iter().any(|k| matches!(
+            k,
+            SpellKind::Attack(Shape::Streak | Shape::Arc | Shape::Ring, _)
+        )),
+        "1999 has bolts only"
+    );
+    assert!(!lk
+        .iter()
+        .any(|k| matches!(k, SpellKind::Attack(_, DamageType::Nether))));
+    // 2005: the seventh level by its own name, streaks, arcs and rings, no void.
+    assert_eq!(
+        names(&classic, SpellKind::Attack(Shape::Bolt, DamageType::Fire)),
+        [
+            "Flame Bolt I",
+            "Flame Bolt II",
+            "Flame Bolt III",
+            "Flame Bolt IV",
+            "Flame Bolt V",
+            "Flame Bolt VI",
+            "Ilservian's Flame"
+        ]
+    );
+    assert_eq!(
+        names(
+            &classic,
+            SpellKind::Attack(Shape::Bolt, DamageType::Lightning)
+        )
+        .last()
+        .map(String::as_str),
+        Some("Alset's Coil")
+    );
+    assert_eq!(
+        names(&classic, SpellKind::Attack(Shape::Streak, DamageType::Cold))
+            .last()
+            .map(String::as_str),
+        Some("Sudden Frost")
+    );
+    let ck = kinds(&classic);
+    for t in ELEMENTS {
+        for shape in [Shape::Streak, Shape::Arc, Shape::Ring] {
+            assert!(
+                ck.contains(&SpellKind::Attack(shape, t)),
+                "2005: {shape:?} of {t:?}"
+            );
+        }
+    }
+    assert!(!ck
+        .iter()
+        .any(|k| matches!(k, SpellKind::Attack(_, DamageType::Nether))));
+    // End of Retail: the Incantations and Void Magic's nether.
+    assert_eq!(
+        names(&retail, SpellKind::Attack(Shape::Bolt, DamageType::Fire))
+            .last()
+            .map(String::as_str),
+        Some("Incantation of Flame Bolt")
+    );
+    assert_eq!(
+        names(&retail, SpellKind::Attack(Shape::Bolt, DamageType::Nether)),
+        [
+            "Nether Bolt I",
+            "Nether Bolt II",
+            "Nether Bolt III",
+            "Nether Bolt IV",
+            "Nether Bolt V",
+            "Nether Bolt VI",
+            "Nether Bolt VII",
+            "Incantation of Nether Bolt"
+        ]
+    );
+    for shape in [Shape::Bolt, Shape::Streak, Shape::Arc] {
+        assert!(
+            retail
+                .iter()
+                .filter(|s| s.kind == SpellKind::Attack(shape, DamageType::Nether)
+                    && s.difficulty <= 400)
+                .all(|s| s.school == School::Void),
+            "nether {shape:?} is Void Magic"
+        );
+    }
+}
+
+#[test]
+fn the_debuffs_a_rule_casts_are_in_each_era_and_the_void_curses_only_at_the_end() {
+    for era in [Era::Launch, Era::Classic, Era::Retail] {
+        let all = spells(era);
+        let k = kinds(&all);
+        for d in [Debuff::Imperil, Debuff::Yield, Debuff::Fester] {
+            assert!(k.contains(&SpellKind::Debuff(d, None)), "{era:?}: {d:?}");
+        }
+        for t in ELEMENTS {
+            assert!(
+                k.contains(&SpellKind::Debuff(Debuff::Vulnerability, Some(t))),
+                "{era:?}: the {t:?} vulnerability"
+            );
+        }
+        let imperil = names(&all, SpellKind::Debuff(Debuff::Imperil, None));
+        assert_eq!(
+            imperil[..6],
+            [
+                "Imperil Other I",
+                "Imperil Other II",
+                "Imperil Other III",
+                "Imperil Other IV",
+                "Imperil Other V",
+                "Imperil Other VI"
+            ]
+        );
+        let curses = [
+            Debuff::Corruption,
+            Debuff::Corrosion,
+            Debuff::Destructive,
+            Debuff::FesteringCurse,
+            Debuff::Weaken,
+        ];
+        for c in curses {
+            assert_eq!(
+                k.contains(&SpellKind::Debuff(c, None)),
+                era == Era::Retail,
+                "{era:?}: {c:?}"
+            );
+        }
+        assert_eq!(
+            k.contains(&SpellKind::Debuff(Debuff::Broadside, None)),
+            era != Era::Launch,
+            "{era:?}: Broadside of a Barn"
+        );
+    }
+    assert!(names(
+        &spells(Era::Classic),
+        SpellKind::Debuff(Debuff::Imperil, None)
+    )
+    .contains(&"Gossamer Flesh".to_owned()));
+}
+
+/// The bolt Auto-Combat would cast from a wand at a drudge, for a character of War Magic `skill`
+/// knowing every spell of `era`.
+fn bolt(era: Era, skill: u32) -> String {
+    let mut f = Fight::new(
+        CombatSettings {
+            weapon: Some("Ivory Wand".into()),
+            rules: pyreal_automation::MonsterRules::new(vec![pyreal_automation::MonsterRule {
+                name: "Drudge Skulker".into(),
+                damage: Some(DamageType::Fire),
+                ..pyreal_automation::MonsterRule::default()
+            }]),
+            ..CombatSettings::default()
+        },
+        vec![monster(1, "Drudge Skulker", 5.0)],
+    );
+    f.field.spells = spells(era);
+    for w in &mut f.field.weapons {
+        w.held = w.name == "Ivory Wand";
+    }
+    let mut c = fighter();
+    c.skills.get_mut(&School::War.skill()).expect("war").current = skill;
+    let field = f.field.clone();
+    let lines = f.handle.test(&field.monsters[0], &field, Some(&c));
+    lines
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("It would be fought with ")
+                .and_then(|r| r.strip_suffix(" from the Ivory Wand."))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| format!("{lines:?}"))
+}
+
+#[test]
+fn the_bolt_auto_combat_casts_follows_war_magic_in_each_era() {
+    // Difficulty plus a margin of 20: III is 100, VI 250, VII 300, VIII 400.
+    for (era, skill, want) in [
+        (Era::Launch, 150, "Flame Bolt III"),
+        (Era::Launch, 330, "Flame Bolt VI"),
+        (Era::Launch, 500, "Flame Bolt VI"),
+        (Era::Classic, 290, "Flame Bolt VI"),
+        (Era::Classic, 330, "Ilservian's Flame"),
+        (Era::Classic, 500, "Ilservian's Flame"),
+        (Era::Retail, 330, "Ilservian's Flame"),
+        (Era::Retail, 430, "Incantation of Flame Bolt"),
+    ] {
+        assert_eq!(bolt(era, skill), want, "{era:?} at {skill}");
+    }
+}

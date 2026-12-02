@@ -1,0 +1,85 @@
+2026-11-30 19:00:00.000 -08:00	note	Keep Hunting While I Am Away was turned on.
+2026-11-30 19:01:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 3 kills, 9000 experience, 0 luminance.
+2026-11-30 19:02:00.000 -08:00	stop	Stopped by you.
+2026-11-30 22:12:00.000 -08:00	note	Auto-Buff was turned on.
+2026-11-30 22:12:01.000 -08:00	decision	Chose Auto-Buff (buffs): Strength Self is not on.
+2026-11-30 22:20:00.000 -08:00	note	Auto-Combat was turned on.
+2026-11-30 22:20:00.000 -08:00	note	Keep Hunting While I Am Away was turned on.
+2026-11-30 22:20:00.100 -08:00	note	Keep Hunting While I Am Away: Hunting around 42.3N 33.5E.
+2026-11-30 22:20:01.000 -08:00	decision	Chose Auto-Combat (combat): Sclavus Bandit is 8 metres off, priority 1.
+2026-11-30 22:30:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 25 kills, 933333 experience, 0 luminance.
+2026-11-30 22:40:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 50 kills, 1866666 experience, 0 luminance.
+2026-11-30 22:41:07.000 -08:00	note	Auto-Loot: Took 3 items from the Corpse of Sclavus Bandit.
+2026-11-30 22:50:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 75 kills, 2799999 experience, 0 luminance.
+2026-11-30 23:00:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 100 kills, 3733332 experience, 0 luminance.
+2026-11-30 23:05:07.000 -08:00	note	Auto-Loot: Took 3 items from the Corpse of Sclavus Bandit.
+2026-11-30 23:10:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 125 kills, 4666665 experience, 0 luminance.
+2026-11-30 23:20:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 150 kills, 5600000 experience, 0 luminance.
+2026-11-30 23:30:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 181 kills, 6800000 experience, 0 luminance.
+2026-11-30 23:31:00.000 -08:00	decision	Auto-Combat made no progress for a minute, so the watchdog is trying again.
+2026-11-30 23:32:00.000 -08:00	decision	Auto-Combat made no progress for a minute, so the watchdog is backing up, turning and jumping to get unstuck.
+2026-11-30 23:40:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 212 kills, 8000000 experience, 0 luminance.
+2026-11-30 23:50:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 243 kills, 9200000 experience, 0 luminance.
+2026-11-30 23:50:07.000 -08:00	note	Auto-Loot: Took 3 items from the Corpse of Sclavus Bandit.
+2026-12-01 00:00:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 274 kills, 10400000 experience, 0 luminance.
+2026-12-01 00:10:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 305 kills, 11600000 experience, 0 luminance.
+2026-12-01 00:20:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 340 kills, 12800000 experience, 0 luminance.
+2026-12-01 00:30:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 370 kills, 13950000 experience, 0 luminance.
+2026-12-01 00:30:07.000 -08:00	note	Auto-Loot: Took 3 items from the Corpse of Sclavus Bandit.
+2026-12-01 00:40:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 400 kills, 15100000 experience, 0 luminance.
+2026-12-01 00:50:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 430 kills, 16250000 experience, 0 luminance.
+2026-12-01 00:52:30.000 -08:00	note	Auto-Sell: Sold 70 items to Thorsten the Blacksmith for 104200 pyreals.
+2026-12-01 01:00:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 460 kills, 17400000 experience, 0 luminance.
+2026-12-01 01:10:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 490 kills, 18550000 experience, 0 luminance.
+2026-12-01 01:15:07.000 -08:00	note	Auto-Loot: Took 3 items from the Corpse of Sclavus Bandit.
+2026-12-01 01:20:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 520 kills, 19700000 experience, 0 luminance.
+2026-12-01 01:30:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 553 kills, 21050000 experience, 0 luminance.
+2026-12-01 01:40:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 586 kills, 22400000 experience, 0 luminance.
+2026-12-01 01:50:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 619 kills, 23750000 experience, 0 luminance.
+2026-12-01 01:59:07.000 -08:00	note	Auto-Loot: Took 3 items from the Corpse of Sclavus Bandit.
+2026-12-01 02:00:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 652 kills, 25100000 experience, 0 luminance.
+2026-12-01 02:10:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 685 kills, 26450000 experience, 0 luminance.
+2026-12-01 02:20:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 720 kills, 27800000 experience, 0 luminance.
+2026-12-01 02:30:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 735 kills, 28400000 experience, 0 luminance.
+2026-12-01 02:31:04.000 -08:00	note	Death recovery: Died around 42.3N 33.5E to a Sclavus Bandit.
+2026-12-01 02:31:05.000 -08:00	decision	Chose Death recovery (safety): The character died. Waiting to come back to life.
+2026-12-01 02:31:13.000 -08:00	note	Death recovery: Came back to life with 5 percent vitae.
+2026-12-01 02:31:44.000 -08:00	note	Death recovery: All 6 buffs are back on.
+2026-12-01 02:31:45.000 -08:00	decision	Death recovery: going back to where the character died.
+2026-12-01 02:35:24.000 -08:00	note	Death recovery: Went back by 1 recall and 2 portals, walking 140 metres, to where the character died.
+2026-12-01 02:35:54.000 -08:00	note	Corpse recovery: Took 12 items back from the corpse.
+2026-12-01 02:36:34.000 -08:00	note	Death recovery: Back where the hunt began 5 minutes after the death.
+2026-12-01 02:40:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 750 kills, 29000000 experience, 0 luminance.
+2026-12-01 02:50:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 765 kills, 29600000 experience, 0 luminance.
+2026-12-01 03:00:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 780 kills, 30200000 experience, 0 luminance.
+2026-12-01 03:10:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 795 kills, 30800000 experience, 0 luminance.
+2026-12-01 03:12:45.000 -08:00	decision	Auto-Combat made no progress for 45 seconds, so the watchdog is trying again.
+2026-12-01 03:20:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 810 kills, 31400000 experience, 0 luminance.
+2026-12-01 03:30:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 843 kills, 32716666 experience, 0 luminance.
+2026-12-01 03:40:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 876 kills, 34033332 experience, 0 luminance.
+2026-12-01 03:40:07.000 -08:00	note	Auto-Loot: Took 3 items from the Corpse of Sclavus Bandit.
+2026-12-01 03:50:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 909 kills, 35349998 experience, 0 luminance.
+2026-12-01 04:00:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 942 kills, 36666664 experience, 0 luminance.
+2026-12-01 04:03:10.000 -08:00	note	Auto-Sell: Sold 70 items to Thorsten the Blacksmith for 108200 pyreals.
+2026-12-01 04:03:11.000 -08:00	note	Auto-Sell: Thorsten the Blacksmith would not buy the Pyreal Mote.
+2026-12-01 04:10:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 975 kills, 37983330 experience, 0 luminance.
+2026-12-01 04:20:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1010 kills, 39300000 experience, 0 luminance.
+2026-12-01 04:25:07.000 -08:00	note	Auto-Loot: Took 3 items from the Corpse of Sclavus Bandit.
+2026-12-01 04:30:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1041 kills, 40550000 experience, 0 luminance.
+2026-12-01 04:40:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1072 kills, 41800000 experience, 0 luminance.
+2026-12-01 04:50:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1103 kills, 43050000 experience, 0 luminance.
+2026-12-01 05:00:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1134 kills, 44300000 experience, 0 luminance.
+2026-12-01 05:02:15.000 -08:00	decision	Auto-Combat made no progress for 15 seconds, so the watchdog is trying again.
+2026-12-01 05:10:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1165 kills, 45550000 experience, 0 luminance.
+2026-12-01 05:10:07.000 -08:00	note	Auto-Loot: Took 3 items from the Corpse of Sclavus Bandit.
+2026-12-01 05:20:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1200 kills, 46800000 experience, 0 luminance.
+2026-12-01 05:30:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1214 kills, 47035000 experience, 0 luminance.
+2026-12-01 05:40:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1228 kills, 47270000 experience, 0 luminance.
+2026-12-01 05:40:00.000 -08:00	note	Keep Hunting While I Am Away: Components used so far: Lead Scarabs 40, Prismatic Tapers 120.
+2026-12-01 05:50:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1242 kills, 47505000 experience, 0 luminance.
+2026-12-01 06:00:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1256 kills, 47740000 experience, 0 luminance.
+2026-12-01 06:10:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1270 kills, 47975000 experience, 0 luminance.
+2026-12-01 06:11:59.000 -08:00	decision	Auto-Combat: attacking Sclavus Bandit high at 85 percent.
+2026-12-01 06:12:00.000 -08:00	stop	Automation stopped because it reached your limit of 8 hours.
+2026-12-01 06:12:00.000 -08:00	note	Keep Hunting While I Am Away: So far: 1284 kills, 48210000 experience, 0 luminance.
+2026-12-01 06:17:00.000 -08:00	stop	Logged out after the stop, as set.

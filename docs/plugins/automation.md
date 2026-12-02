@@ -1,4 +1,4 @@
-# Automation: combat and metas
+# Automation: combat, metas and the client's own features
 
 **Provenance: design.** The plugin interface is this client's own addition, not the original's; every statement here is what a host must do, and the conformance suite pins it.
 
@@ -43,6 +43,13 @@ fails `target_gone`: its swing is dropped (or, gone out already, cancelled with
 
 `monster = true` (creatures the character can attack that are not players, so not a town's
 people) and `within = <metres>` (from the character).
+
+**What the fights did.** The `combat.*` events ([events](events.md#combat-events)) tell each
+attack, the damage dealt and taken with its type, evades, resisted spells, debuffs that landed, a
+creature's health and each kill, with the monster's object id. A plugin that fights learns its
+hits and kills from them rather than from chat lines: a kill is one `combat.kill` per monster, so
+several deaths to one swing or one splash are several kills, and a monster of the same name still
+alive is not taken for the one that died.
 
 ## Metas: `dereth.meta`
 
@@ -162,6 +169,7 @@ of functions, each optional:
 | `route_distance()` | the distance-to-any-route-point condition: metres, or nil for no route |
 | `option(name)` | "get option": the engine's setting |
 | `command(line)` | a chat action's command: true when the engine answered it (it is then not typed) |
+| `set_option(name, value)` | "set option": the meta tells the engine as well as recording it |
 | `priority(obj)` | the monster-priority count condition: a monster's priority |
 
 "Set option" still reaches the plugin through `on_option`.
@@ -170,7 +178,9 @@ The file is a typed table of rules (condition kind, action kind, their data, and
 reader is in the host, and the rule kinds map onto the conditions and actions above. Embedded
 routes are read as [`.nav` files](nav.md), a follow route too (walked by following its player, or
 handed to the engine). A VTank option a meta sets (`EnableCombat`,
-`EnableNav`, …) is only recorded: what it means is the plugin's to decide, through `on_option`.
+`EnableNav`, …) is recorded, handed to the engine's `set_option(name, value)` when it has one,
+and what else it means is the plugin's to decide, through `on_option`; with
+`automation.engine()` as the engine it switches the client's own features (below).
 
 **A meta as data, and written.** `meta.read_met(text)` answers a `.met` file's rules as data, for
 a plugin that shows or changes them: `{ rules = { { state, condition = { kind, data }, action =
@@ -315,3 +325,34 @@ classes, groups, named groups `(?<name>…)`, alternation, repetition and anchor
 
 (`local fight = require("dereth.combat")`.) Healing, by a kit or by a Life spell cast as a heal,
 is the `heal` domain; a debuff on another is `combat`.
+
+## The control lease: `automation`
+
+The client has automation of its own (the Automation window: Auto-Buff, Follow and Assist and the
+rest, each a feature a world's `[bots]` table rules on, see [the policy](policy.md)). A plugin
+can read those features, switch them, or take one to run itself. One holder runs an activity at a
+time: the player's own switch, or one plugin.
+
+| call | does |
+|---|---|
+| `automation.state([activity])` | every feature as the window shows it, or one by its key (`self_buff`, `follow`, …): `key`, `name`, `on`, `gate` (`allowed`, `at_the_keyboard` or `not_allowed`), `sentence` (the world's rule in words), `away` (it waits for the player to come back to the keyboard), `state`, `reason`, `settings`, `doing`, `notes`, and `holder` (`{ plugin, name, runs, doing }`) when a plugin holds it; nil with no character in the world |
+| `automation.take(activity)` | take an activity to run yourself: `{ ok = true }`, or `{ ok = false, why }` when the world refuses it, the player has it on, or another plugin holds it; meanwhile the player's switch for it is refused |
+| `automation.release(activity)` | let go: one it ran ends, a feature it turned on goes off; false when it held none |
+| `automation.set(activity, on)` | turn the client's own feature on or off: `{ ok, why }`, as `take` |
+| `automation.set_option(name, value)` | `set` by a VTank option's name: `EnableBuffing` (Auto-Buff), `EnableCombat` (Auto-Combat), `EnableLooting`, `EnableNav` (Follow and Assist); true, false, a number or `"True"` |
+| `automation.publish(activity, doing)` | what it is doing with an activity it runs, shown on the feature's row and the status strip |
+| `automation.engine()` | a meta's engine (`meta.load_met(text, { engine = automation.engine() })`) whose options are the client's features by VTank's names: a meta's "set option" switches them, its "get option" reads them |
+
+Every call goes through the world's rules: a feature the world denies (or a domain it acts in)
+can't be taken or turned on, and one that allows it only at the keyboard can't be taken or turned
+on by a plugin while the player is away. Taking or switching needs the `auto.` permission of each
+domain the feature acts in, declared in the manifest. While a plugin runs an activity, each of its
+actions in that activity's domains passes the feature's rule as well as its domain's (refused
+`denied_by_world`, or while the player is away from an attended one).
+
+A plugin's hold ends when it lets go, unloads, stops or is suspended, when the world's rules stop
+allowing the feature, when the player turns a feature it turned on off or takes it over, and on
+Stop All; each end it did not ask for reaches it as `automation.lease_lost` (`activity`, `reason`).
+A feature a plugin turned on goes off when it unloads. The window names the plugin on the
+feature's row, and an activity a plugin runs shows on the status strip with its name.
+

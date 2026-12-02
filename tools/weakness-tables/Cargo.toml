@@ -1,0 +1,18 @@
+[package]
+name = "pyreal-weakness-tables"
+description = "The weakness table generator: reads a world database in ACE's SQL form and writes, for each creature, the share of a blow and of a spell of each damage type that gets through its resistance and armour."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "weakness-tables"
+path = "src/main.rs"
+
+[dependencies]
+pyreal-automation.workspace = true
+
+[lints]
+workspace = true

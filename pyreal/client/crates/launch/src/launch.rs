@@ -53,6 +53,8 @@ pub struct LaunchPlan {
     pub world: WorldLaunch,
     /// The world's plugin policy: its URL, or the file the caller wrote it to.
     pub plugin_policy: Option<String>,
+    /// Who named it ([`World::policy_source`]): `server` or `list`.
+    pub plugin_policy_source: Option<String>,
     /// The plugin packages installed for the client, offered to it.
     pub plugins: Vec<PathBuf>,
     /// The world's status address, where the client finds what the world publishes.
@@ -125,6 +127,8 @@ pub struct WorldLaunch {
     pub world_profile: Option<String>,
     /// `--wire`, for a world whose server speaks the 1999 wire.
     pub wire: Option<String>,
+    /// `--weakness-table`: the `https://` address of the world's own weakness table.
+    pub weakness_table: Option<String>,
 }
 
 /// The description of `world` for the client: [`WorldLaunch`].
@@ -141,6 +145,12 @@ pub fn describe(world: &World) -> WorldLaunch {
         wire: world
             .speaks_1999()
             .then(|| crate::world::WIRE_1999.to_owned()),
+        weakness_table: world
+            .weakness_table
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| u.starts_with("https://") && !u.contains(char::is_whitespace))
+            .map(str::to_owned),
     }
 }
 
@@ -156,6 +166,7 @@ impl WorldLaunch {
             ("logon-version", &self.logon_version),
             ("world-profile", &self.world_profile),
             ("wire", &self.wire),
+            ("weakness-table", &self.weakness_table),
         ]
         .into_iter()
         .filter_map(|(switch, v)| v.as_ref().map(|v| (switch, v.clone())))
@@ -201,6 +212,10 @@ pub fn plan(req: &LaunchRequest<'_>) -> Result<LaunchPlan, PlanError> {
         dat_dir,
         classic_dat_dir: req.classic_dat_dir.clone(),
         world: describe(req.world),
+        plugin_policy_source: plugin_policy
+            .as_ref()
+            .and(req.world.policy_source())
+            .map(str::to_owned),
         plugin_policy,
         plugins: req.plugins.clone(),
         world_status: req
@@ -248,6 +263,9 @@ impl LaunchPlan {
         args.extend(self.world.args());
         if let Some(p) = &self.plugin_policy {
             args.extend(["--plugin-policy".to_owned(), p.clone()]);
+        }
+        if let Some(s) = &self.plugin_policy_source {
+            args.extend(["--plugin-policy-source".to_owned(), s.clone()]);
         }
         for p in &self.plugins {
             args.extend(["--offer-plugins".to_owned(), p.display().to_string()]);
@@ -348,6 +366,29 @@ mod tests {
     }
 
     #[test]
+    fn a_worlds_weakness_table_goes_to_the_client_only_at_an_https_address() {
+        let mut w = world(Emulator::Empyrean);
+        w.weakness_table = Some(" https://eulmore.example/weakness.tsv ".into());
+        let p = plan(&req(&w)).unwrap();
+        assert!(p.world.switches().contains(&(
+            "weakness-table",
+            "https://eulmore.example/weakness.tsv".to_owned()
+        )));
+        assert!(p
+            .args()
+            .windows(2)
+            .any(|a| a[0] == "--weakness-table" && a[1] == "https://eulmore.example/weakness.tsv"));
+        for bad in [
+            "http://eulmore.example/w.tsv",
+            "file:///w.tsv",
+            "https://a b",
+        ] {
+            w.weakness_table = Some(bad.into());
+            assert_eq!(plan(&req(&w)).unwrap().world.weakness_table, None, "{bad}");
+        }
+    }
+
+    #[test]
     fn a_worlds_plugin_policy_is_its_url_or_the_file_it_was_written_to() {
         let mut w = world(Emulator::Empyrean);
         w.plugin_policy = Some("https://eulmore.example/policy.toml".into());
@@ -362,6 +403,28 @@ mod tests {
         assert_eq!(
             plan(&r).unwrap().plugin_policy.as_deref(),
             Some("/tmp/eulmore.toml")
+        );
+    }
+
+    #[test]
+    fn the_client_is_told_who_named_the_policy() {
+        let mut w = world(Emulator::Empyrean);
+        assert_eq!(plan(&req(&w)).unwrap().plugin_policy_source, None);
+        w.plugin_policy = Some("https://list.example/policy.toml".into());
+        let p = plan(&req(&w)).unwrap();
+        assert_eq!(p.plugin_policy_source.as_deref(), Some("list"));
+        assert!(p
+            .args()
+            .windows(2)
+            .any(|a| a == ["--plugin-policy-source", "list"]));
+        w.status_policy = Some("https://server.example/policy.toml".into());
+        let p = plan(&req(&w)).unwrap();
+        assert_eq!(
+            (
+                p.plugin_policy.as_deref(),
+                p.plugin_policy_source.as_deref()
+            ),
+            (Some("https://server.example/policy.toml"), Some("server"))
         );
     }
 

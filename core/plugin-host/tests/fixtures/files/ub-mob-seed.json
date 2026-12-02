@@ -1,0 +1,70 @@
+{
+  "Version": 1,
+  "GeneratedUtc": "2026-11-20T10:00:00Z",
+  "World": "Thistledown",
+  "MinHitsPerType": 20,
+  "Sources": [
+    "x.ldb"
+  ],
+  "Entries": [
+    {
+      "Wcid": 3,
+      "Name": "Olthoi Worker",
+      "Source": "ub",
+      "TotalHits": 812,
+      "Elements": [
+        {
+          "Element": "Pierce",
+          "Hits": 40,
+          "AvgDamage": 30.0,
+          "MaxHit": 60,
+          "Score": 0.7
+        },
+        {
+          "Element": "Fire",
+          "Hits": 120,
+          "AvgDamage": 41.5,
+          "MaxHit": 90,
+          "Score": 1.0
+        }
+      ]
+    },
+    {
+      "Wcid": 0,
+      "Name": "Drudge Skulker",
+      "Source": "magtools",
+      "TotalHits": 90,
+      "Elements": [
+        {
+          "Element": "Cold",
+          "Hits": 50,
+          "AvgDamage": 20.0,
+          "MaxHit": 0,
+          "Score": 1.0
+        },
+        {
+          "Element": "Lightning",
+          "Hits": 40,
+          "AvgDamage": 18.0,
+          "MaxHit": 0,
+          "Score": 0.9
+        }
+      ]
+    },
+    {
+      "Wcid": 7,
+      "Name": "One Element Only",
+      "Source": "ub",
+      "TotalHits": 30,
+      "Elements": [
+        {
+          "Element": "Acid",
+          "Hits": 30,
+          "AvgDamage": 10.0,
+          "MaxHit": 20,
+          "Score": 1.0
+        }
+      ]
+    }
+  ]
+}

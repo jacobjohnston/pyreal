@@ -1,0 +1,28 @@
+[
+  {
+    "Name": "Default",
+    "Priority": 1,
+    "DamageType": "Auto",
+    "UseBolt": true
+  },
+  {
+    "Name": "Drudge Slinker",
+    "Priority": 0,
+    "DamageType": "Slash",
+    "UseBolt": true
+  },
+  {
+    "Name": "Gromnie",
+    "Priority": -3,
+    "DamageType": "Pierce",
+    "UseBolt": true
+  },
+  {
+    "Name": "Mattekar",
+    "Priority": 12,
+    "DamageType": "Acid",
+    "UseBolt": false,
+    "Fester": true,
+    "Kite": "PullAway"
+  }
+]

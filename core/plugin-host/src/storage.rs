@@ -54,6 +54,11 @@ pub trait PluginFiles: std::fmt::Debug {
     /// # Errors
     /// The host could not write it.
     fn write(&mut self, plugin: &str, path: &str, bytes: &[u8]) -> Result<(), String>;
+
+    /// The plugin's folder on the disk, to show the player; none where it has no place there.
+    fn folder(&self, _plugin: &str) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// No data folder: nothing to read and nowhere to write.

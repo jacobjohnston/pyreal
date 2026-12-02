@@ -38,8 +38,41 @@ pub struct Dungeon {
 
 /// The retail store, opened once per test binary.
 pub fn store() -> Arc<RetailDatStore> {
-    static STORE: std::sync::OnceLock<Arc<RetailDatStore>> = std::sync::OnceLock::new();
-    Arc::clone(STORE.get_or_init(|| Arc::new(pyreal_dat::testing::open_store_or_fail())))
+    store_of(Era::EndOfRetail)
+}
+
+/// The three dat sets the client supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Era {
+    EndOfRetail,
+    Feb2005,
+    Launch1999,
+}
+
+impl Era {
+    pub const ALL: [Self; 3] = [Self::EndOfRetail, Self::Feb2005, Self::Launch1999];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::EndOfRetail => "End of Retail",
+            Self::Feb2005 => "2005",
+            Self::Launch1999 => "1999",
+        }
+    }
+}
+
+/// An era's store, opened once per test binary.
+pub fn store_of(era: Era) -> Arc<RetailDatStore> {
+    type Once = std::sync::OnceLock<Arc<RetailDatStore>>;
+    static EOR: Once = Once::new();
+    static FEB: Once = Once::new();
+    static LAUNCH: Once = Once::new();
+    let (cell, open): (&Once, fn() -> RetailDatStore) = match era {
+        Era::EndOfRetail => (&EOR, pyreal_dat::testing::open_store_or_fail),
+        Era::Feb2005 => (&FEB, pyreal_dat::testing::open_classic_store_or_fail),
+        Era::Launch1999 => (&LAUNCH, pyreal_dat::testing::open_launch_store_or_fail),
+    };
+    Arc::clone(cell.get_or_init(|| Arc::new(open())))
 }
 
 /// The human body the routes are walked with: setup `0x02000001`, spheres only, as the player.
@@ -55,7 +88,16 @@ pub fn player_setup(store: &RetailDatStore) -> Arc<SetupGeometry> {
 /// Load `blocks` with `config`: their cells and buildings, every static of their cells and, with
 /// `outdoors`, their scenery and landblock statics. The first block is the one tests start in.
 pub fn load(blocks: &[u16], outdoors: bool, config: NavConfig) -> Dungeon {
-    let store = store();
+    load_from(store(), blocks, outdoors, config)
+}
+
+/// [`load`] from an era's store.
+pub fn load_from(
+    store: Arc<RetailDatStore>,
+    blocks: &[u16],
+    outdoors: bool,
+    config: NavConfig,
+) -> Dungeon {
     let region = pyreal_world_data::landblock::load_region(&store).expect("the region decodes");
     let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("height table"));
     let mut world = PhysicsWorld::new(Arc::clone(&land) as Arc<dyn pyreal_physics::LandSource>);
@@ -115,6 +157,11 @@ pub fn load(blocks: &[u16], outdoors: bool, config: NavConfig) -> Dungeon {
         nav,
         player: player_setup(&store),
     }
+}
+
+/// Load a dungeon `block` of an era with the default configuration.
+pub fn dungeon_of(era: Era, block: u16) -> Dungeon {
+    load_from(store_of(era), &[block], false, NavConfig::default())
 }
 
 /// Load a dungeon `block` with `config`.

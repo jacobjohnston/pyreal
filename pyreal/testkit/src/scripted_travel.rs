@@ -272,6 +272,8 @@ pub struct ScriptedTravel {
     pub status: TravelStatus,
     /// What it did, as lines.
     pub moves: Vec<String>,
+    /// The rooms it finds for a dungeon, or why it finds none.
+    pub rooms: Result<pyreal_navigation::RoomGraph, String>,
 }
 
 impl Default for ScriptedTravel {
@@ -284,6 +286,7 @@ impl Default for ScriptedTravel {
             trip: None,
             status: TravelStatus::default(),
             moves: Vec::new(),
+            rooms: Err(String::from("no_place")),
         }
     }
 }
@@ -297,6 +300,12 @@ fn realm(p: &Position) -> Option<Realm> {
 /// in a dungeon.
 fn distance(a: &Position, b: &Position) -> f64 {
     f64::from(pyreal_navigation::global_distance(a, b))
+}
+
+/// A place's ground point in metres from the world's corner.
+fn plain(p: &Position) -> (f64, f64) {
+    let (x, y, _) = pyreal_plugin_host::places::global(p);
+    (x, y)
 }
 
 /// `from` moved `step` metres toward `to`, in `to`'s cell.
@@ -571,6 +580,15 @@ impl ScriptedTravel {
                     };
                     events.push(TravelEvent::Route { id, route });
                 }
+                TravelRequest::Rooms { id } => {
+                    let rooms = match here {
+                        Some(p) if p.cell.0 & 0xFFFF < 0x0100 => Err(String::from("outdoors")),
+                        Some(_) => self.rooms.clone().map(std::sync::Arc::new),
+                        None => Err(String::from("no_position")),
+                    };
+                    self.moves.push(String::from("travel rooms"));
+                    events.push(TravelEvent::Rooms { id, rooms });
+                }
                 TravelRequest::LearnRecalls { id } => events.push(TravelEvent::Failed {
                     id,
                     reason: String::from("no_recalls"),
@@ -648,6 +666,22 @@ impl ScriptedTravel {
                     }
                 }
                 let corner = route.and_then(|r| r.points.get(1).copied()).unwrap_or(to);
+                // A closed door on the way is opened, as the client's walk opens one; a locked one
+                // with no way round ends the journey.
+                let shut = places.closed_doors.iter().find_map(|(id, d)| {
+                    let near =
+                        crate::plugins::point_segment_distance(plain(d), plain(&p), plain(&corner))
+                            < crate::plugins::DOOR_RADIUS;
+                    near.then_some(*id)
+                });
+                if let Some(door) = shut {
+                    if places.locked_doors.contains(&door) {
+                        self.end(events, now, Some(&p), Some("door_shut"));
+                        return;
+                    }
+                    places.closed_doors.remove(&door);
+                    self.moves.push(format!("travel door {door:08X}"));
+                }
                 let next = toward(&p, &corner, RUN_SPEED * dt);
                 if let Some(t) = self.trip.as_mut() {
                     #[allow(clippy::cast_possible_truncation)]

@@ -13,6 +13,7 @@ and what the Asheron's Call client does, written down so the code can be checked
 | [ERAS.md](ERAS.md) | How the 1999 and 2005 worlds draw their own era's art with every enhancement |
 | [SOUND.md](SOUND.md) | The two sound engines and what feeds them |
 | [MAP_PLACES.md](MAP_PLACES.md) | Where the map's places come from, and their document |
+| [automation-files.md](automation-files.md) | The automation's own settings files, and importing and exporting other tools' files |
 | [screenshots/README.md](screenshots/README.md) | Retail beside Pyreal at eight places |
 | [../tools/README.md](../tools/README.md) | The workspace's programs: xtask, the art tool, the engine's viewer and the rest |
 
