@@ -166,6 +166,16 @@ impl BotFeature {
         }
     }
 
+    /// The features it keeps on while it runs: turned on with it, locked on, and turned off with
+    /// it where it turned them on. Auto-Combat keeps Auto-Heal and Auto-Buff.
+    #[must_use]
+    pub const fn keeps(self) -> &'static [Self] {
+        match self {
+            Self::Combat => &[Self::Vitals, Self::SelfBuff],
+            _ => &[],
+        }
+    }
+
     /// Whether it runs while nobody is at the keyboard. For such a feature an `attended` rule of its
     /// own, or a domain it acts in kept to the keyboard, refuses it; the `attended` rule of the
     /// feature it runs inside does not, as lifting that is what it is for.

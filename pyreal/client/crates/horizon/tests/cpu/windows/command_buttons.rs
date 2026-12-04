@@ -122,7 +122,7 @@ fn the_key_the_menu_and_the_name_open_the_automation_window_at_command_buttons()
     h.input.actions.push(TOGGLE_COMMAND_BUTTONS.0);
     h.frame(&state);
     assert!(on_the_tab(&h));
-    // The tab sits after Auto-Combat and before Server Rules, and its strip click shows it.
+    // The tab sits after Metas and before Server Rules, and its strip click shows it.
     let names: Vec<&str> = Tab::ALL.iter().map(|t| t.name()).collect();
     assert_eq!(
         names,
@@ -131,6 +131,7 @@ fn the_key_the_menu_and_the_name_open_the_automation_window_at_command_buttons()
             "Buff Others",
             "Shop",
             "Auto-Combat",
+            "Metas",
             "Command Buttons",
             "Server Rules",
             "Log"

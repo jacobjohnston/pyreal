@@ -369,10 +369,18 @@ enum Conv {
     Bool,
     /// 1 high, 2 medium, 3 low.
     Height,
+    /// Stop Macro On Death: on is Staying Safe's "Stop".
+    StopOnDeath,
 }
 
 /// VTank's options that set one of Pyreal's own: VTank's name, the table, the key, how.
-const OPTIONS: [(&str, &str, &str, Conv); 18] = [
+const OPTIONS: [(&str, &str, &str, Conv); 20] = [
+    (
+        "StopMacroOnDeath",
+        "keep_hunting",
+        "after_death",
+        Conv::StopOnDeath,
+    ),
     ("AttackDistance", "auto_combat", "range", Conv::Metres),
     (
         "DefaultMeleeAttackHeight",
@@ -385,13 +393,6 @@ const OPTIONS: [(&str, &str, &str, Conv); 18] = [
         "auto_combat",
         "spell_margin",
         Conv::Int(0, 200),
-    ),
-    ("TargetLock", "auto_combat", "selected_first", Conv::Bool),
-    (
-        "BlacklistMonsterTimeoutSeconds",
-        "auto_combat",
-        "give_up_seconds",
-        Conv::Int(10, 600),
     ),
     (
         "SpellDiffExcessThreshold-Buff",
@@ -434,6 +435,24 @@ const OPTIONS: [(&str, &str, &str, Conv); 18] = [
         "Recharge-Norm-Mana",
         "auto_heal",
         "mana_below",
+        Conv::Percent,
+    ),
+    (
+        "Recharge-NoTarg-HitP",
+        "auto_heal",
+        "health_idle_below",
+        Conv::Percent,
+    ),
+    (
+        "Recharge-NoTarg-Stam",
+        "auto_heal",
+        "stamina_idle_below",
+        Conv::Percent,
+    ),
+    (
+        "Recharge-NoTarg-Mana",
+        "auto_heal",
+        "mana_idle_below",
         Conv::Percent,
     ),
     (
@@ -526,6 +545,7 @@ fn convert(c: Conv, v: &Cell) -> Option<toml::Value> {
             _ => "medium",
         }
         .into(),
+        Conv::StopOnDeath => if v.as_bool()? { "stop" } else { "go_back" }.into(),
     })
 }
 
@@ -1117,6 +1137,7 @@ pub fn from_sections(
                 })
             }),
             (Conv::Bool, v) => v.as_bool().map(Cell::Bool),
+            (Conv::StopOnDeath, v) => v.as_str().map(|a| Cell::Bool(a == "stop")),
             (_, v) => v.as_integer().map(Cell::Int),
         };
         if let Some(c) = cell {

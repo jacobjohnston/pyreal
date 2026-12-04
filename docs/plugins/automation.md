@@ -109,6 +109,9 @@ m:start()   -- and m:stop(); m:check() runs one check; m:set_state(name)
 | `landblock(id)`, `landcell(id)` | the character is in the landblock (the cell's high half) or the cell |
 | `vendor_open()`, `vendor_closed()` | a vendor's window is open, or none is |
 | `vital_le(vital, fraction)` | `health`, `stamina` or `mana` is at or below the fraction of its maximum |
+| `vital_value_le(vital, value)`, `vital_percent_ge(vital, percent)` | the vital is at most that many points, or at least that percent of its maximum; neither holds before the vitals are known |
+| `vitae_ge(percent)` | the vitae penalty is at least that percent |
+| `no_kills_for(minutes)` | the character has killed nothing for that long, counted from its last kill or the meta's start, whichever is later |
 | `spell_time_le(spell, seconds)` | the spell is not on the character, or has at most that long left |
 | `spell_time_ge(spell, seconds)` | the spell is on the character with at least that long left |
 | `burden_ge(percent)` | the character carries at least that share of what it can |
@@ -128,7 +131,7 @@ m:start()   -- and m:stop(); m:check() runs one check; m:set_state(name)
 | `none()` | nothing |
 | `set_state(name)` | changes the state |
 | `call_state(name [, back])`, `return_state()` | enters a state and later returns to the one it came from |
-| `chat(line)`, `print(text)` | types a command (a line beginning `/` or `@`) or says the line (`chat.send`); prints locally |
+| `chat(line)`, `print(text)` | types a command (a line beginning `/` or `@`) or says the line (`chat.send`); prints locally. A bot's command line (`/vt`, `/ra`, `/mt`, `/ub`) that no engine answers is never sent: the console says so |
 | `chat_expr(text)` | as `chat`, the line being the expression's value |
 | `run(text)` | runs an expression for what it does |
 | `walk(route, opts)`, `stop_nav()` | walks a [`dereth.nav`](nav.md) route (once at a time), stops walking |
@@ -145,7 +148,8 @@ plugin's own action, gated as any other.
 
 ## VTank meta files
 
-`meta.load_met(text [, opts])` reads a VTank `.met` file (as `files.package` answers it, or its
+`meta.load_met(text [, opts])` reads a VTank `.met` file (or a meta written as Metaf text, `.af`,
+where a rule after a `~~ @disabled` line is read with `disabled = true` and never runs) (as `files.package` answers it, or its
 rules as `meta.read_met` answers them) and
 answers a meta checked by VTank's rule (`once = true`: each true rule runs once per stay in its
 state). `opts.start`
@@ -341,7 +345,7 @@ time: the player's own switch, or one plugin.
 | `automation.set(activity, on)` | turn the client's own feature on or off: `{ ok, why }`, as `take` |
 | `automation.set_option(name, value)` | `set` by a VTank option's name: `EnableBuffing` (Auto-Buff), `EnableCombat` (Auto-Combat), `EnableLooting`, `EnableNav` (Follow and Assist); true, false, a number or `"True"` |
 | `automation.publish(activity, doing)` | what it is doing with an activity it runs, shown on the feature's row and the status strip |
-| `automation.engine()` | a meta's engine (`meta.load_met(text, { engine = automation.engine() })`) whose options are the client's features by VTank's names: a meta's "set option" switches them, its "get option" reads them |
+| `automation.engine()` | a meta's engine (`meta.load_met(text, { engine = automation.engine() })`) whose options are the client's features by VTank's names: a meta's "set option" switches them, its "get option" reads them, and its `/vt opt set <option> <value>` lines (or `/mt`) do as "set option" does. A meta given it follows the run: its rules are not checked while automation is paused or stopped, and on the way back every rule of its state is re-armed and the state's clock starts over |
 
 Every call goes through the world's rules: a feature the world denies (or a domain it acts in)
 can't be taken or turned on, and one that allows it only at the keyboard can't be taken or turned

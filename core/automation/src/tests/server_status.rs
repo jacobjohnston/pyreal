@@ -58,12 +58,17 @@ fn each_feature_turned_on_is_running_by_its_policy_key_and_off_is_not() {
         assert_eq!(r.auto.server_status(), status(&[], true), "{f:?} before");
         r.on(f).unwrap_or_else(|e| panic!("{f:?}: {e}"));
         r.tick();
-        // Keep Hunting While I Am Away and the ways of hunting run Auto-Combat with them.
-        let with: Vec<BotFeature> = if f.needs() == Some(BotFeature::Combat) {
-            vec![BotFeature::Combat, f]
-        } else {
-            vec![f]
-        };
+        // Keep Hunting While I Am Away and the ways of hunting run Auto-Combat with them, and
+        // Auto-Combat keeps Auto-Heal and Auto-Buff on.
+        let combat = f == BotFeature::Combat || f.needs() == Some(BotFeature::Combat);
+        let with: Vec<BotFeature> = BotFeature::ALL
+            .into_iter()
+            .filter(|w| {
+                *w == f
+                    || (combat
+                        && (*w == BotFeature::Combat || BotFeature::Combat.keeps().contains(w)))
+            })
+            .collect();
         let s = r.auto.server_status();
         assert_eq!(s.running, with, "{f:?}");
         assert_eq!(
@@ -72,7 +77,7 @@ fn each_feature_turned_on_is_running_by_its_policy_key_and_off_is_not() {
             "{f:?}"
         );
         for w in with.iter().rev() {
-            r.auto.set_feature(&mut r.world, *w, false).unwrap();
+            let _ = r.auto.set_feature(&mut r.world, *w, false);
         }
         r.tick();
         assert!(r.auto.server_status().running.is_empty(), "{f:?} off");
@@ -88,7 +93,7 @@ fn several_features_are_named_in_the_policy_document_s_order() {
     r.tick();
     assert_eq!(
         r.auto.server_status().keys(),
-        ["self_buff", "loot", "combat"]
+        ["self_buff", "vitals", "loot", "combat"]
     );
 }
 
@@ -135,23 +140,18 @@ fn an_attended_feature_waiting_for_the_player_is_not_running_and_any_input_runs_
     r.on(BotFeature::Combat).unwrap();
     r.on(BotFeature::SelfBuff).unwrap();
     r.tick();
-    assert_eq!(
-        r.auto.server_status(),
-        status(&[BotFeature::SelfBuff, BotFeature::Combat], true)
-    );
+    let all = [BotFeature::SelfBuff, BotFeature::Vitals, BotFeature::Combat];
+    assert_eq!(r.auto.server_status(), status(&all, true));
     let attended = r.world.policy.bots.attended_for();
     r.after(attended.as_secs_f64() + 1.0);
     assert_eq!(
         r.auto.server_status(),
-        status(&[BotFeature::SelfBuff], false),
-        "Auto-Combat waits for the player; Auto-Buff goes on"
+        status(&[BotFeature::SelfBuff, BotFeature::Vitals], false),
+        "Auto-Combat waits for the player; Auto-Buff and Auto-Heal go on"
     );
     r.auto.note_input(InputKind::Other);
     r.tick();
-    assert_eq!(
-        r.auto.server_status(),
-        status(&[BotFeature::SelfBuff, BotFeature::Combat], true)
-    );
+    assert_eq!(r.auto.server_status(), status(&all, true));
 }
 
 #[test]
@@ -326,8 +326,8 @@ fn the_engine_and_the_outbox_on_a_fake_clock_tell_each_change_and_hold_back_the_
         (BotFeature::Loot, true),
         (BotFeature::Vitals, true),
         (BotFeature::Loot, false),
-        (BotFeature::Combat, true),
         (BotFeature::Vitals, false),
+        (BotFeature::Combat, true),
     ] {
         r.auto.set_feature(&mut r.world, f, on).unwrap();
         frame(&mut r, &mut o, 0.4);
@@ -336,7 +336,10 @@ fn the_engine_and_the_outbox_on_a_fake_clock_tell_each_change_and_hold_back_the_
         frame(&mut r, &mut o, 0.1);
     }
     let told: Vec<Vec<String>> = sent.iter().map(|(_, s)| s.keys()).collect();
-    assert_eq!(told, [vec!["self_buff"], vec!["self_buff", "combat"]]);
+    assert_eq!(
+        told,
+        [vec!["self_buff"], vec!["self_buff", "vitals", "combat"]]
+    );
     assert!(sent[1].0 - sent[0].0 >= GAP);
     assert!(sent[1].0 - sent[0].0 < GAP + Duration::from_millis(150));
     assert!(sent.iter().all(|(_, s)| s.at_keyboard));

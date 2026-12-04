@@ -26,6 +26,7 @@ use crate::Harness;
 pub(crate) mod combat;
 pub(crate) mod files;
 mod follow;
+pub(crate) mod metas;
 mod rows;
 
 const WALL: u64 = 1_800_000_000;
@@ -209,7 +210,10 @@ fn each_tab_shows_its_own_features_and_the_others_their_pages() {
             .iter()
             .filter_map(|l| l.strip_prefix("switch "))
             .collect();
-        let want: Vec<&str> = tab.features().iter().map(|f| f.name()).collect();
+        let mut want: Vec<&str> = tab.features().iter().map(|f| f.name()).collect();
+        if tab == Tab::Metas {
+            want.push("Meta");
+        }
         assert_eq!(switches, want, "{tab:?}");
         let said = texts(&h);
         match tab {
@@ -987,6 +991,8 @@ pub(crate) fn row_of(f: &pyreal_automation::FeatureStatus) -> FeatureView {
                 tip: t.tip.clone(),
             })
             .collect(),
+        kept_for: f.kept_for.clone(),
+        resting: f.resting.clone(),
     }
 }
 
@@ -1219,15 +1225,15 @@ fn the_auto_heal_row_lists_each_vitals_methods_with_their_chances_and_a_hold_for
             .cloned()
             .unwrap_or_else(|| panic!("{start} in {t:#?}"))
     };
-    let detail = chain("When health is under 60 percent: ");
+    let detail = chain("When health is under 60 percent in a fight or 95 percent between fights: ");
     assert!(
         detail.starts_with(
-            "When health is under 60 percent: Gifted Healing Kit (93 percent chance), then Heal Self VI ("
-        ),
+            "When health is under 60 percent in a fight or 95 percent between fights: Gifted Healing Kit ("
+        ) && detail.contains(" percent chance), then Heal Self VI ("),
         "{detail}"
     );
     chain("When stamina is under 30 percent: Lesser Stamina Kit (");
-    chain("When mana is under 40 percent: Mana Boost Self VI (");
+    chain("When mana is under 40 percent in a fight or 95 percent between fights: Mana Boost Self VI (");
     // Each spell with about how many casts its components last.
     assert!(
         detail.contains(" percent chance, over 1000 casts left), then "),
@@ -1265,7 +1271,10 @@ fn the_auto_heal_row_greys_what_the_character_cannot_use_and_says_when_nothing_r
         assert!(t.contains(&want.to_owned()), "{want} in {t:#?}");
         assert!(breaks_text_rules(want).is_none(), "{want}");
     }
-    assert!(t.contains(&"When health is under 60 percent: Health Potion.".to_owned()));
+    assert!(t.contains(
+        &"When health is under 60 percent in a fight or 95 percent between fights: Health Potion. Under 30 percent, kits and potions come first."
+            .to_owned()
+    ));
     assert!(t.contains(&"When stamina is under 30 percent: nothing.".to_owned()));
 }
 
@@ -1282,10 +1291,15 @@ fn the_auto_heal_row_says_what_it_is_doing_while_it_heals() {
                 && l.ends_with(" percent chance).")),
         "{t:#?}"
     );
-    // The kit used and health up: back to watching.
-    s.serve();
-    s.after(1.0);
-    s.after(1.0);
+    // Kits used until health is over the top-off line between fights: back to watching.
+    for _ in 0..6 {
+        s.serve();
+        s.after(1.0);
+        s.after(1.0);
+        if s.character.health.0 * 100 >= s.character.health.1 * 95 {
+            break;
+        }
+    }
     let h = showing_heal(&s, &in_world());
     assert!(texts(&h).contains(&"Every vital it watches is above its line.".to_owned()));
 }

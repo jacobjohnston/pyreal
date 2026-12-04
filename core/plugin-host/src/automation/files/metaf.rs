@@ -140,6 +140,17 @@ impl Want<'_> {
     }
 }
 
+/// The vital a RynthAi vital keyword names.
+fn vital_of(k: &str) -> &'static str {
+    if k.starts_with("mainmana") {
+        "mana"
+    } else if k.starts_with("mainstam") {
+        "stamina"
+    } else {
+        "health"
+    }
+}
+
 /// A condition's kind and data from its keyword and arguments (its children apart).
 fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
     let w = Want { a: args(rest)?, kw };
@@ -206,6 +217,34 @@ fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
             "route_distance_ge".into(),
             Value::Num(num_of(w.arg(0)?, kw)?),
         ),
+        "secsonspellle" => (
+            "spell_time_le".into(),
+            Value::map()
+                .with("sid", int_of(w.arg(0)?, kw)?)
+                .with("sec", int_of(w.arg(1)?, kw)?),
+        ),
+        // RynthAi's own: a vital's value at most, its percent at least, the vitae penalty at
+        // least, and minutes without a kill.
+        "mainhealthle" | "mainstamle" | "mainmanale" => (
+            "vital_value_le".into(),
+            Value::map()
+                .with("v", vital_of(&k))
+                .with("n", int_of(w.arg(0)?, kw)?),
+        ),
+        "mainhealthphe" | "mainmanaphe" => (
+            "vital_percent_ge".into(),
+            Value::map()
+                .with("v", vital_of(&k))
+                .with("p", int_of(w.arg(0)?, kw)?),
+        ),
+        "vitaephe" => ("vitae_ge".into(), Value::Int(int_of(w.arg(0)?, kw)?)),
+        "nokillsinmins" => {
+            let m = num_of(&w.arg(0)?.replace(',', "."), kw)?;
+            if !m.is_finite() || m < 0.0 {
+                return Err(format!("{m} is not a number of minutes ({kw})"));
+            }
+            ("no_kills_for".into(), Value::Num(m))
+        }
         "expr" => ("expr".into(), Value::map().with("e", w.arg(0)?.to_owned())),
         "chatcapture" => (
             "chat_capture".into(),
@@ -487,6 +526,8 @@ pub fn parse(text: &str) -> Result<Value, String> {
     }
     let mut rules = Vec::new();
     let mut state: Option<String> = None;
+    // RynthAi's `~~ @disabled` line before a rule: the rule is read but never runs.
+    let mut disabled = false;
     let mut i = 0;
     while i < all.len() {
         let line = &all[i];
@@ -496,10 +537,17 @@ pub fn parse(text: &str) -> Result<Value, String> {
             if t == "~~ }" {
                 state = None;
             }
+            if line.text.trim() == "~~ }" {
+                disabled = false;
+            }
+            if line.text.trim().eq_ignore_ascii_case("~~ @disabled") {
+                disabled = true;
+            }
             i += 1;
             continue;
         }
         if kw.eq_ignore_ascii_case("STATE:") {
+            disabled = false;
             let a = args(rest).map_err(|e| format!("line {}: {e}", line.no))?;
             state = Some(
                 a.into_iter()
@@ -584,12 +632,14 @@ pub fn parse(text: &str) -> Result<Value, String> {
                 .collect();
         let mut at = 0;
         let act = act_tree(&act_lines, &mut at, 0, &navs)?;
-        rules.push(
-            Value::map()
-                .with("state", st)
-                .with("condition", cond)
-                .with("action", act),
-        );
+        let mut rule = Value::map()
+            .with("state", st)
+            .with("condition", cond)
+            .with("action", act);
+        if std::mem::take(&mut disabled) {
+            rule = rule.with("disabled", true);
+        }
+        rules.push(rule);
         i = k;
     }
     Ok(Value::map().with("rules", Value::List(rules)))

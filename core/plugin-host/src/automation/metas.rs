@@ -1,0 +1,1142 @@
+//! Metas: the `.met` and `.af` files in `automation/metas/`, the one the character chose, the
+//! client's own runner that plays it (`pyreal.metas_runner`, loaded as the built-in package
+//! [`RUNNER`]), and what the Metas tab shows of it: a report read before it runs, its states, and
+//! the current state's rules in words with what each reads now.
+//!
+//! The meta follows automation: it is checked only while its switch is on and the run is not
+//! paused or stopped. Its switch is the engine's ([`pyreal_automation::Automation::set_meta`]).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+
+use pyreal_plugin_api::Value;
+
+use crate::package::Package;
+
+/// The built-in package that runs the chosen meta.
+pub const RUNNER: &str = "pyreal.metas";
+
+/// The most bytes a meta file read here may hold.
+pub const MAX_BYTES: usize = 8 << 20;
+
+/// The runner's package: its manifest and a main that loads the runner library.
+#[must_use]
+pub fn runner_package() -> Package {
+    let manifest = format!(
+        "id = \"{RUNNER}\"\nname = \"Metas\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\
+         [permissions]\n\"auto.buff\" = \"metas\"\n\"auto.combat\" = \"metas\"\n\
+         \"auto.heal\" = \"metas\"\n\"auto.nav\" = \"metas\"\n\"auto.loot\" = \"metas\"\n\
+         \"auto.craft\" = \"metas\"\n\"auto.support\" = \"metas\"\n\"auto.vendor\" = \"metas\"\n"
+    );
+    Package {
+        origin: RUNNER.into(),
+        files: [
+            ("plugin.toml".to_owned(), manifest.into_bytes()),
+            (
+                "main.lua".to_owned(),
+                b"require(\"pyreal.metas_runner\")\n".to_vec(),
+            ),
+        ]
+        .into(),
+    }
+}
+
+/// Whether `file` is a meta by its name.
+#[must_use]
+pub fn is_meta_file(file: &str) -> bool {
+    let l = file.to_ascii_lowercase();
+    l.ends_with(".met") || l.ends_with(".af")
+}
+
+/// A meta's name: its file name without `.met` or `.af`.
+#[must_use]
+pub fn name_of(file: &str) -> &str {
+    let l = file.to_ascii_lowercase();
+    if l.ends_with(".met") {
+        &file[..file.len() - 4]
+    } else if l.ends_with(".af") {
+        &file[..file.len() - 3]
+    } else {
+        file
+    }
+}
+
+/// A meta's text, read: a `.met` or Metaf text, into the same form.
+///
+/// # Errors
+/// Why it does not read.
+pub fn parse(text: &str) -> Result<Value, String> {
+    if super::files::metaf::is_metaf(text) {
+        super::files::metaf::parse(text)
+    } else {
+        crate::metfile::parse(text)
+    }
+}
+
+/// One meta file in the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaFile {
+    pub file: String,
+    pub name: String,
+    pub states: usize,
+    /// Why it does not read, if it doesn't.
+    pub error: Option<String>,
+}
+
+/// The meta files in `dir`, by name.
+#[must_use]
+pub fn list(dir: &Path) -> Vec<MetaFile> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<MetaFile> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter(|f| is_meta_file(f))
+        .map(|file| {
+            let (states, error) = match read(&dir.join(&file)).and_then(|t| parse(&t)) {
+                Ok(v) => (states_of(&v).len(), None),
+                Err(e) => (0, Some(e)),
+            };
+            MetaFile {
+                name: name_of(&file).to_owned(),
+                file,
+                states,
+                error,
+            }
+        })
+        .collect();
+    out.sort_by_key(|m| m.name.to_lowercase());
+    out
+}
+
+/// A meta file's text.
+///
+/// # Errors
+/// It can't be read, or is too large.
+pub fn read(path: &Path) -> Result<String, String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("{} can't be read: {e}", path.display()))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(format!("{} is too large to be a meta.", path.display()));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The meta of `files` called `name`, its file name with or without `.met` or `.af`, any case.
+#[must_use]
+pub fn find<'a>(files: &'a [MetaFile], name: &str) -> Option<&'a MetaFile> {
+    let n = name.trim();
+    files
+        .iter()
+        .find(|m| m.file.eq_ignore_ascii_case(n) || m.name.eq_ignore_ascii_case(n))
+}
+
+/// Copy the file at `from` into `dir`; with `replace` false a file of the same name is kept and the
+/// copy takes a new name. The name it took.
+///
+/// # Errors
+/// It is not a meta, doesn't read, or can't be written.
+pub fn add(dir: &Path, from: &Path, replace: bool) -> Result<String, String> {
+    let file = from
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(|| "That file has no name.".to_owned())?;
+    if !is_meta_file(file) {
+        return Err(format!("{file} is not a .met or .af file."));
+    }
+    let text = read(from)?;
+    parse(&text).map_err(|e| format!("{file} doesn't read as a meta: {e}"))?;
+    let mut target = file.to_owned();
+    if !replace {
+        let ext = &file[name_of(file).len()..];
+        let mut n = 2;
+        while dir.join(&target).exists() {
+            target = format!("{} ({n}){ext}", name_of(file));
+            n += 1;
+        }
+    }
+    super::files::layout::write_file(&dir.join(&target), text.as_bytes())?;
+    Ok(target)
+}
+
+/// The rules of a parsed meta, in file order.
+fn rules(v: &Value) -> &[Value] {
+    v.get("rules").as_list().unwrap_or_default()
+}
+
+/// The states of a parsed meta in the order the file first names them, each with its rules'
+/// places in the file (from 1). A state only an action names has none.
+#[must_use]
+pub fn states_of(v: &Value) -> Vec<(String, Vec<usize>)> {
+    let mut out: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut at = |s: &str| -> usize {
+        if let Some(i) = out.iter().position(|(n, _)| n == s) {
+            i
+        } else {
+            out.push((s.to_owned(), Vec::new()));
+            out.len() - 1
+        }
+    };
+    let mut named = Vec::new();
+    for (i, r) in rules(v).iter().enumerate() {
+        let s = r.get("state").as_str().unwrap_or("Default");
+        let k = at(s);
+        named.push((k, i + 1));
+        targets(r.get("action"), &mut |t| {
+            at(t);
+        });
+    }
+    for (k, i) in named {
+        out[k].1.push(i);
+    }
+    out
+}
+
+/// The states an action sends the meta to.
+fn targets(a: &Value, f: &mut dyn FnMut(&str)) {
+    let d = a.get("data");
+    match a.get("kind").as_str().unwrap_or_default() {
+        "set_state" => {
+            if let Some(s) = d.as_str() {
+                f(s);
+            }
+        }
+        "call_state" => {
+            for k in ["st", "ret"] {
+                if let Some(s) = d.get(k).as_str() {
+                    f(s);
+                }
+            }
+        }
+        "watchdog_set" => {
+            if let Some(s) = d.get("s").as_str() {
+                f(s);
+            }
+        }
+        "multiple" => {
+            for x in d.as_list().unwrap_or_default() {
+                targets(x, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn num(v: &Value) -> String {
+    match v.as_f64() {
+        Some(x) if x.fract() == 0.0 => format!("{x:.0}"),
+        Some(x) => format!("{x}"),
+        None => v.as_str().unwrap_or("0").to_owned(),
+    }
+}
+
+fn text(v: &Value) -> String {
+    v.as_str().map_or_else(|| num(v), str::to_owned)
+}
+
+/// Words joined for a sentence: "a", "a and b", "a, b and c".
+fn joined(v: &[String], and: &str) -> String {
+    match v {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} {and} {last}", rest.join(", ")),
+    }
+}
+
+/// The native feature a VTank option names, by its name.
+fn option_feature(name: &str) -> Option<&'static str> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "enablecombat" => Some("Auto-Combat"),
+        "enablebuffing" => Some("Auto-Buff"),
+        "enablelooting" => Some("Auto-Loot"),
+        "enablenav" => Some("the route"),
+        _ => None,
+    }
+}
+
+fn truthy(v: &Value) -> bool {
+    v.as_bool().unwrap_or_else(|| {
+        let t = text(v).to_ascii_lowercase();
+        t == "true" || t == "on" || t == "yes" || t.parse::<f64>().is_ok_and(|x| x != 0.0)
+    })
+}
+
+/// A condition in words, for "When ..., ...": "pack slots are at most 3". Whether Pyreal can
+/// read it.
+#[must_use]
+pub fn condition_words(c: &Value) -> (String, bool) {
+    let d = c.get("data");
+    let kind = c.get("kind").as_str().unwrap_or_default();
+    let w = match kind {
+        "never" => "never".to_owned(),
+        "always" => "always".to_owned(),
+        "all" | "any" => {
+            let parts: Vec<(String, bool)> = d
+                .as_list()
+                .unwrap_or_default()
+                .iter()
+                .map(condition_words)
+                .collect();
+            let ok = parts.iter().all(|(_, ok)| *ok);
+            let words: Vec<String> = parts.into_iter().map(|(w, _)| w).collect();
+            return (joined(&words, if kind == "all" { "and" } else { "or" }), ok);
+        }
+        "no" => {
+            let (w, ok) = d
+                .as_list()
+                .and_then(|l| l.first())
+                .map_or(("never".to_owned(), true), condition_words);
+            return (format!("not ({w})"), ok);
+        }
+        "chat_match" => format!("a chat line matches {}", text(d)),
+        "chat_capture" => format!("a chat line matches {}", text(d.get("p"))),
+        "pack_slots_le" => format!("pack slots are at most {}", num(d)),
+        "seconds_in_state_ge" => format!("this state has run {} seconds", num(d)),
+        "seconds_in_state_persist_ge" => {
+            format!("this state has run {} seconds in all", num(d))
+        }
+        "route_empty" => "the route is done".to_owned(),
+        "died" => "you die".to_owned(),
+        "vendor_open" => "a vendor's window opens".to_owned(),
+        "vendor_closed" => "the vendor's window closes".to_owned(),
+        "item_count_le" => format!("you carry at most {} {}", num(d.get("c")), text(d.get("n"))),
+        "item_count_ge" => format!(
+            "you carry at least {} {}",
+            num(d.get("c")),
+            text(d.get("n"))
+        ),
+        "monster_count_within" => {
+            let who = d
+                .get("n")
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .unwrap_or("monsters");
+            format!(
+                "{} or more {who} are within {} metres",
+                num(d.get("c")),
+                num(d.get("r"))
+            )
+        }
+        "monster_priority_count_within" => format!(
+            "{} or more monsters of priority {} are within {} metres",
+            num(d.get("c")),
+            num(d.get("p")),
+            num(d.get("r"))
+        ),
+        "no_monsters_within" => format!("no monsters are within {} metres", num(d.get("r"))),
+        "need_to_buff" => "a buff is due".to_owned(),
+        "landblock" => "you are in a certain landblock".to_owned(),
+        "landcell" => "you stand in a certain cell".to_owned(),
+        "portal_entered" => "you enter a portal".to_owned(),
+        "portal_exited" => "you leave a portal".to_owned(),
+        "spell_time_ge" => format!(
+            "spell {} has at least {} seconds left",
+            num(d.get("sid")),
+            num(d.get("sec"))
+        ),
+        "spell_time_le" => format!(
+            "spell {} has at most {} seconds left",
+            num(d.get("sid")),
+            num(d.get("sec"))
+        ),
+        "burden_ge" => format!("your burden is at least {} percent", num(d)),
+        "route_distance_ge" => format!("the route is at least {} metres away", num(d.get("dist"))),
+        "vital_value_le" => format!("{} is at most {}", text(d.get("v")), num(d.get("n"))),
+        "vital_percent_ge" => {
+            format!(
+                "{} is at least {} percent",
+                text(d.get("v")),
+                num(d.get("p"))
+            )
+        }
+        "vitae_ge" => format!("vitae is at least {} percent", num(d)),
+        "no_kills_for" => format!("nothing has been killed for {} minutes", num(d)),
+        "expr" => format!("the expression {} holds", text(d.get("e"))),
+        "dialog_popup" => return ("a Yes or No window opens".to_owned(), false),
+        _ => return (format!("a condition Pyreal can't read ({kind})"), false),
+    };
+    (w, true)
+}
+
+/// An action in words: "go to state Sell", "rest Auto-Combat".
+#[must_use]
+pub fn action_words(a: &Value) -> String {
+    let d = a.get("data");
+    match a.get("kind").as_str().unwrap_or_default() {
+        "none" => "do nothing".to_owned(),
+        "set_state" => format!("go to state {}", text(d)),
+        "chat" => {
+            let t = text(d);
+            if t.starts_with('/') {
+                format!("type {t}")
+            } else {
+                format!("say {t}")
+            }
+        }
+        "multiple" => {
+            let parts: Vec<String> = d
+                .as_list()
+                .unwrap_or_default()
+                .iter()
+                .map(action_words)
+                .collect();
+            joined(&parts, "and")
+        }
+        "walk" => match d
+            .get("name")
+            .as_str()
+            .filter(|n| !n.is_empty() && *n != "[None]")
+        {
+            Some(n) => format!("walk the route {n}"),
+            None => "stop the route".to_owned(),
+        },
+        "call_state" => format!(
+            "go to state {}, then back to {}",
+            text(d.get("st")),
+            text(d.get("ret"))
+        ),
+        "return_state" => "go back to the state that called".to_owned(),
+        "expr" => format!("work out {}", text(d.get("e"))),
+        "chat_expr" => format!("say what {} gives", text(d.get("e"))),
+        "watchdog_set" => format!(
+            "go to state {} unless you move {} metres in {} seconds",
+            text(d.get("s")),
+            num(d.get("r")),
+            num(d.get("t"))
+        ),
+        "watchdog_clear" => "stop the watchdog".to_owned(),
+        "get_option" => format!("read {} into {}", text(d.get("o")), text(d.get("v"))),
+        "set_option" => {
+            let o = text(d.get("o"));
+            match option_feature(&o) {
+                Some(f) if truthy(d.get("v")) => format!("let {f} work"),
+                Some(f) => format!("rest {f}"),
+                None => format!("set {o} to {}", text(d.get("v"))),
+            }
+        }
+        "create_view" => format!("open the view {}", text(d.get("n"))),
+        "destroy_view" => format!("close the view {}", text(d.get("n"))),
+        "destroy_all_views" => "close every view".to_owned(),
+        k => format!("an action Pyreal can't run ({k})"),
+    }
+}
+
+/// A rule in words: "When pack slots are at most 3, go to state Sell." or "Always: rest
+/// Auto-Combat." Whether Pyreal can read its condition.
+#[must_use]
+pub fn rule_words(rule: &Value) -> (String, bool) {
+    let (c, ok) = condition_words(rule.get("condition"));
+    let a = action_words(rule.get("action"));
+    let mut a = a;
+    if let Some(first) = a.get(0..1) {
+        a = format!("{}{}", first.to_uppercase(), &a[1..]);
+    }
+    let words = match c.as_str() {
+        "always" => format!("Always: {}.", a.trim_end_matches('.')),
+        "never" => format!("Never: {}.", a.trim_end_matches('.')),
+        _ => format!("When {c}, {}.", lower_first(&a)),
+    };
+    (words, ok)
+}
+
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| {
+        f.to_lowercase().collect::<String>() + c.as_str()
+    })
+}
+
+/// What a meta does, read before it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetaReport {
+    pub states: usize,
+    pub rules: usize,
+    pub disabled: usize,
+    /// The features its option lines let work or rest.
+    pub features: BTreeSet<&'static str>,
+    /// The routes kept in the file.
+    pub routes: Vec<String>,
+    /// Rules whose condition Pyreal can't read.
+    pub unreadable: usize,
+}
+
+fn walk_actions(a: &Value, f: &mut dyn FnMut(&Value)) {
+    f(a);
+    if a.get("kind").as_str() == Some("multiple") {
+        for x in a.get("data").as_list().unwrap_or_default() {
+            walk_actions(x, f);
+        }
+    }
+}
+
+/// The report of a parsed meta.
+#[must_use]
+pub fn report(v: &Value) -> MetaReport {
+    let mut r = MetaReport {
+        states: states_of(v).len(),
+        ..MetaReport::default()
+    };
+    for rule in rules(v) {
+        r.rules += 1;
+        if rule.get("disabled").as_bool() == Some(true) {
+            r.disabled += 1;
+        }
+        if !condition_words(rule.get("condition")).1 {
+            r.unreadable += 1;
+        }
+        walk_actions(rule.get("action"), &mut |a| {
+            let d = a.get("data");
+            match a.get("kind").as_str().unwrap_or_default() {
+                "set_option" => {
+                    if let Some(f) = option_feature(&text(d.get("o"))) {
+                        r.features.insert(f);
+                    }
+                }
+                "chat" => {
+                    let t = text(d).to_ascii_lowercase();
+                    let w: Vec<&str> = t.split_whitespace().collect();
+                    if matches!(w.first(), Some(&("/vt" | "/mt"))) && w.get(1) == Some(&"opt") {
+                        if let Some(f) = w.get(3).and_then(|o| option_feature(o)) {
+                            r.features.insert(f);
+                        }
+                    }
+                }
+                "walk" => {
+                    if let Some(n) = d
+                        .get("name")
+                        .as_str()
+                        .filter(|n| !n.is_empty() && *n != "[None]")
+                    {
+                        if !r.routes.iter().any(|x| x == n) {
+                            r.routes.push(n.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+    r
+}
+
+/// The report's sentences, for the Metas tab, with what the runner couldn't carry and what this
+/// world says of the meta's chain.
+#[must_use]
+pub fn report_sentences(
+    file: &str,
+    r: &MetaReport,
+    unsupported: &[String],
+    world: Option<&str>,
+) -> Vec<String> {
+    let mut out = vec![format!("Read {file}")];
+    let mut first = format!(
+        "{} {} and {} {}.",
+        r.states,
+        if r.states == 1 { "state" } else { "states" },
+        r.rules,
+        if r.rules == 1 { "rule" } else { "rules" }
+    );
+    match r.disabled {
+        0 => {}
+        1 => first.push_str(" One rule is turned off in the file."),
+        n => first.push_str(&format!(" {n} rules are turned off in the file.")),
+    }
+    out.push(first);
+    let features: Vec<String> = r.features.iter().map(|f| (*f).to_owned()).collect();
+    let mut does = String::new();
+    if !features.is_empty() {
+        does = format!("It lets {} work or rest", joined(&features, "and"));
+    }
+    if !r.routes.is_empty() {
+        let routes = format!(
+            "{} {} kept in the file: {}",
+            r.routes.len(),
+            if r.routes.len() == 1 {
+                "route"
+            } else {
+                "routes"
+            },
+            joined(&r.routes, "and")
+        );
+        does = if does.is_empty() {
+            format!("It walks {routes}")
+        } else {
+            format!("{does}, and walks {routes}")
+        };
+    }
+    if !does.is_empty() {
+        out.push(format!("{does}."));
+    }
+    match r.unreadable {
+        0 => {}
+        1 => out.push("One rule waits for something Pyreal can't read, so it never holds.".into()),
+        n => out.push(format!(
+            "{n} rules wait for something Pyreal can't read, so they never hold."
+        )),
+    }
+    for u in unsupported {
+        out.push(format!("Pyreal can't run this part: {u}."));
+    }
+    out.push(world.map_or_else(
+        || "On this server everything it uses is allowed.".to_owned(),
+        str::to_owned,
+    ));
+    out.push("Nothing runs until you turn it on.".into());
+    out
+}
+
+/// What the Metas tab asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaAsk {
+    /// Choose the meta in this file of the folder; it is read, and nothing runs.
+    Choose(String),
+    /// The meta's switch.
+    Switch(bool),
+    /// Read the chosen file again: back to its first state.
+    Reload,
+    /// Back to its first state.
+    Reset,
+    GoTo(String),
+    /// Run the current state's rules once, while automation is paused.
+    CheckOnce,
+    /// Copy a file into the folder; `replace` a file of the same name, else keep both.
+    Add(PathBuf, bool),
+}
+
+/// One rule of the current state, as Waiting On lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleView {
+    pub words: String,
+    /// What its condition reads now: "Now 41."
+    pub reading: Option<String>,
+    /// It has run in this stay, and when.
+    pub ran: bool,
+    pub disabled: bool,
+    /// Its condition is one Pyreal can't read.
+    pub cannot: bool,
+}
+
+/// One state, as the States list shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateView {
+    pub name: String,
+    pub rules: usize,
+    pub now: bool,
+    /// Seconds since it was last left, if it was.
+    pub last_here: Option<f64>,
+}
+
+/// The Metas tab's content.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MetaView {
+    /// The folder's metas, for Choose a Meta.
+    pub files: Vec<MetaFile>,
+    /// The chosen file, and its name.
+    pub chosen: Option<String>,
+    pub name: Option<String>,
+    pub on: bool,
+    pub state: Option<String>,
+    pub seconds_in_state: Option<f64>,
+    /// The last state change in words: "it went to Hunt when no monsters were within 20 metres."
+    pub last_change: Option<String>,
+    /// The last rule that ran, in words, and how long ago.
+    pub last_rule: Option<(String, f64)>,
+    pub waiting: Vec<RuleView>,
+    pub states: Vec<StateView>,
+    /// Read before it runs: shown in place of the states until it is turned on.
+    pub report: Vec<String>,
+    /// Why it can't run or doesn't read.
+    pub error: Option<String>,
+    /// The file changed on disk since it was read.
+    pub changed: bool,
+    /// The metas folder, for Open the Metas Folder.
+    pub folder: Option<PathBuf>,
+}
+
+/// The host's share of the metas: the folder, the chosen meta, what goes to the runner and what
+/// it said last.
+#[derive(Debug, Default)]
+pub struct Metas {
+    pub dir: Option<PathBuf>,
+    pub files: Vec<MetaFile>,
+    /// The chosen file, its parse, and when it was read.
+    pub chosen: Option<String>,
+    pub parsed: Option<Value>,
+    read_at: Option<std::time::SystemTime>,
+    /// The runner loaded the chosen meta.
+    pub loaded: Option<String>,
+    /// Asks for the runner, as it reads them.
+    pub to_runner: VecDeque<Value>,
+    /// The runner's last view.
+    pub seen: Value,
+    /// Turn the meta on once the runner has it (a login with its switch kept on).
+    pub want_on: bool,
+    /// The last state change's words.
+    pub last_change: Option<String>,
+}
+
+impl Metas {
+    /// The folder's metas read again.
+    pub fn relist(&mut self) {
+        self.files = self.dir.as_deref().map(list).unwrap_or_default();
+    }
+
+    /// Choose `file`: read it and hand it to the runner.
+    ///
+    /// # Errors
+    /// No such file, or it doesn't read.
+    pub fn choose(&mut self, file: &str) -> Result<(), String> {
+        let dir = self.dir.clone().ok_or("There is no metas folder.")?;
+        let path = dir.join(file);
+        let text = read(&path)?;
+        let parsed = parse(&text).map_err(|e| format!("{file} doesn't read as a meta: {e}"))?;
+        self.chosen = Some(file.to_owned());
+        self.parsed = Some(parsed);
+        self.read_at = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.loaded = None;
+        self.last_change = None;
+        self.to_runner.push_back(
+            Value::map()
+                .with("kind", "choose")
+                .with("name", file)
+                .with("text", text),
+        );
+        Ok(())
+    }
+
+    /// Whether the chosen file changed on disk since it was read.
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        let (Some(dir), Some(f), Some(at)) = (&self.dir, &self.chosen, self.read_at) else {
+            return false;
+        };
+        std::fs::metadata(dir.join(f))
+            .and_then(|m| m.modified())
+            .is_ok_and(|m| m > at)
+    }
+
+    /// A state change the runner told, in words: the rule that sent it there, if one did.
+    #[must_use]
+    pub fn change_words(&self, state: &str, rule: Option<usize>) -> String {
+        let why = rule
+            .and_then(|i| self.parsed.as_ref().map(|p| rules(p).get(i - 1).cloned()))
+            .flatten()
+            .map(|r| condition_words(r.get("condition")).0)
+            .filter(|c| c != "always");
+        match why {
+            Some(c) => format!("Went to state {state} because {}.", past(&c)),
+            None => format!("Went to state {state}."),
+        }
+    }
+
+    /// The tab's view, the runner's last word over the parsed file.
+    #[must_use]
+    pub fn view(&self, on: bool, world: Option<&str>) -> MetaView {
+        let mut v = MetaView {
+            files: self.files.clone(),
+            chosen: self.chosen.clone(),
+            name: self.chosen.as_deref().map(|f| name_of(f).to_owned()),
+            on,
+            changed: self.changed(),
+            folder: self.dir.clone(),
+            last_change: self.last_change.clone(),
+            ..MetaView::default()
+        };
+        let Some(parsed) = &self.parsed else {
+            return v;
+        };
+        let s = &self.seen;
+        if let Some(e) = s.get("error").as_str() {
+            v.error = Some(e.to_owned());
+        }
+        let unsupported: Vec<String> = s
+            .get("unsupported")
+            .as_list()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|u| u.as_str().map(str::to_owned))
+            .collect();
+        let file = self.chosen.clone().unwrap_or_default();
+        v.report = report_sentences(&file, &report(parsed), &unsupported, world);
+        let state = s.get("state").as_str().map(str::to_owned);
+        v.seconds_in_state = s.get("seconds").as_f64();
+        let ran: BTreeSet<usize> = s
+            .get("ran")
+            .as_list()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_i64)
+            .filter_map(|i| usize::try_from(i).ok())
+            .collect();
+        let readings: BTreeMap<String, Value> =
+            s.get("readings").as_map().cloned().unwrap_or_default();
+        let visits = s.get("visits");
+        let all = rules(parsed);
+        for (name, ids) in states_of(parsed) {
+            let now = state.as_deref() == Some(name.as_str());
+            if now {
+                for i in &ids {
+                    let r = &all[i - 1];
+                    let (words, ok) = rule_words(r);
+                    v.waiting.push(RuleView {
+                        words,
+                        reading: readings
+                            .get(&i.to_string())
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        ran: ran.contains(i),
+                        disabled: r.get("disabled").as_bool() == Some(true),
+                        cannot: !ok,
+                    });
+                }
+            }
+            v.states.push(StateView {
+                last_here: visits.get(&name).as_f64(),
+                rules: ids.len(),
+                now,
+                name,
+            });
+        }
+        if let Some(i) = s.get("last").get("id").as_i64() {
+            let i = usize::try_from(i).unwrap_or(0);
+            if let Some(r) = i.checked_sub(1).and_then(|k| all.get(k)) {
+                v.last_rule = Some((
+                    action_words(r.get("action")),
+                    s.get("last").get("ago").as_f64().unwrap_or(0.0),
+                ));
+            }
+        }
+        v.state = state;
+        v
+    }
+}
+
+/// A condition put in the past for "because ...": "pack slots are" becomes "pack slots were".
+fn past(c: &str) -> String {
+    c.replace(" are ", " were ")
+        .replace(" is ", " was ")
+        .replace("you die", "you died")
+        .replace(" opens", " opened")
+        .replace(" closes", " closed")
+        .replace(" has run ", " had run ")
+        .replace(" has been ", " had been ")
+        .replace(" holds", " held")
+        .replace("you carry ", "you carried ")
+        .replace("you enter ", "you entered ")
+        .replace("you leave ", "you left ")
+        .replace(" matches ", " matched ")
+}
+
+impl super::Native {
+    /// The Metas tab's content.
+    #[must_use]
+    pub fn meta_view(&self) -> MetaView {
+        self.metas.view(
+            self.engine.meta().is_some(),
+            self.meta_world_words().as_deref(),
+        )
+    }
+
+    /// What this world says of the meta's chain, when it limits it.
+    fn meta_world_words(&self) -> Option<String> {
+        use pyreal_automation::GateKind;
+        use pyreal_plugin_api::BotFeature;
+        let st = self.engine.status();
+        for f in [BotFeature::Combat, BotFeature::Vitals, BotFeature::SelfBuff] {
+            if st
+                .feature(f)
+                .is_some_and(|s| s.gate == GateKind::NotAllowed)
+            {
+                return Some(format!(
+                    "On this server it can't run, because {} isn't allowed.",
+                    f.name()
+                ));
+            }
+        }
+        (st.meta_gate == GateKind::AtTheKeyboard)
+            .then(|| "On this server it runs only while you are at the keyboard.".to_owned())
+    }
+
+    /// A request of the Metas tab's.
+    ///
+    /// # Errors
+    /// What to tell the player: the file doesn't read, no meta is chosen, the world refuses it.
+    pub fn meta_ask(&mut self, a: MetaAsk) -> Result<(), String> {
+        match a {
+            MetaAsk::Choose(file) => {
+                if self.engine.meta().is_some() {
+                    self.engine.set_meta(&mut self.world, "", false)?;
+                }
+                self.metas.relist();
+                self.metas.choose(&file)?;
+            }
+            MetaAsk::Switch(on) => {
+                if !on {
+                    self.metas.want_on = false;
+                    return self.engine.set_meta(&mut self.world, "", false);
+                }
+                let Some(file) = self.metas.chosen.clone() else {
+                    return Err("Choose a meta first.".into());
+                };
+                if self.metas.loaded.as_deref() != Some(file.as_str()) {
+                    self.metas.want_on = true;
+                    return Ok(());
+                }
+                if let Some(e) = self.metas.seen.get("error").as_str() {
+                    return Err(format!("{file} can't run: {e}"));
+                }
+                self.engine
+                    .set_meta(&mut self.world, name_of(&file), true)?;
+            }
+            MetaAsk::Reload => {
+                let Some(file) = self.metas.chosen.clone() else {
+                    return Err("Choose a meta first.".into());
+                };
+                self.metas.choose(&file)?;
+            }
+            MetaAsk::Reset => self
+                .metas
+                .to_runner
+                .push_back(Value::map().with("kind", "reset")),
+            MetaAsk::GoTo(s) => self
+                .metas
+                .to_runner
+                .push_back(Value::map().with("kind", "goto").with("state", s)),
+            MetaAsk::CheckOnce => {
+                if self.engine.meta().is_none() {
+                    return Err("Turn the meta on first.".into());
+                }
+                self.metas
+                    .to_runner
+                    .push_back(Value::map().with("kind", "check_once"));
+            }
+            MetaAsk::Add(from, replace) => {
+                let dir = self.metas.dir.clone().ok_or("There is no metas folder.")?;
+                add(&dir, &from, replace)?;
+                self.metas.relist();
+            }
+        }
+        Ok(())
+    }
+
+    /// `/vt meta load <name>`: choose the meta of that name from the folder and turn it on, through
+    /// the same gates. The line to tell the player.
+    ///
+    /// # Errors
+    /// No meta of that name: the line lists the ones there are.
+    pub fn meta_load(&mut self, name: &str) -> Result<String, String> {
+        self.metas.relist();
+        let Some(m) = find(&self.metas.files, name).cloned() else {
+            let names: Vec<String> = self.metas.files.iter().map(|m| m.name.clone()).collect();
+            return Err(if names.is_empty() {
+                format!(
+                    "No meta called {name}. There are no metas yet. Add a .met or .af file on the Metas tab."
+                )
+            } else {
+                format!(
+                    "No meta called {name}. Your metas: {}.",
+                    joined(&names, "and")
+                )
+            });
+        };
+        if self.metas.chosen.as_deref() != Some(m.file.as_str()) {
+            self.meta_ask(MetaAsk::Choose(m.file.clone()))?;
+        }
+        self.meta_ask(MetaAsk::Switch(true))?;
+        Ok(format!("The meta {} is chosen and turned on.", m.name))
+    }
+
+    /// `/vt setmetastate <state>`.
+    ///
+    /// # Errors
+    /// No meta is loaded, or it has no such state.
+    pub fn meta_go_to(&mut self, state: &str) -> Result<String, String> {
+        let Some(p) = &self.metas.parsed else {
+            return Err("No meta is chosen.".into());
+        };
+        let Some((s, _)) = states_of(p)
+            .into_iter()
+            .find(|(s, _)| s.eq_ignore_ascii_case(state.trim()))
+        else {
+            return Err(format!("The meta has no state {state}."));
+        };
+        self.meta_ask(MetaAsk::GoTo(s.clone()))?;
+        Ok(format!("The meta goes to state {s}."))
+    }
+
+    /// The runner reads what was asked of it and whether the meta's switch is on.
+    pub(crate) fn metas_poll(&mut self) -> Value {
+        let asks: Vec<Value> = self.metas.to_runner.drain(..).collect();
+        Value::map()
+            .with("asks", Value::List(asks))
+            .with("on", self.engine.meta().is_some())
+    }
+
+    /// The runner's view of the meta it plays.
+    pub(crate) fn metas_publish(&mut self, v: Value) {
+        let loaded = v.get("loaded").as_str().map(str::to_owned);
+        let failed = v.get("error").as_str().map(str::to_owned);
+        if let (Some(c), Some(e)) = (&self.metas.chosen, &failed) {
+            if self.metas.loaded.is_none() && self.metas.seen.get("error").as_str() != Some(e) {
+                self.world
+                    .told
+                    .push(format!("The meta {} can't run: {e}", name_of(c)));
+            }
+        }
+        self.metas.loaded = loaded;
+        self.metas.seen = v;
+        if self.metas.want_on
+            && self.metas.loaded.is_some()
+            && self.metas.loaded == self.metas.chosen
+        {
+            self.metas.want_on = false;
+            if let Err(why) = self.meta_ask(MetaAsk::Switch(true)) {
+                self.world.told.push(why);
+            }
+        }
+    }
+
+    /// The meta went to `state` (from `old`, by the rule at `rule` in its file).
+    pub(crate) fn metas_state(&mut self, state: &str, old: Option<&str>, rule: Option<usize>) {
+        self.engine.meta_state(state);
+        if old.is_some() {
+            let words = self.metas.change_words(state, rule);
+            self.metas.last_change = Some(words.clone());
+            self.engine.meta_note(&words);
+        }
+    }
+
+    /// The meta chose a route to walk (`nil`: it stopped its route).
+    ///
+    /// # Errors
+    /// The route doesn't read, or no meta is on.
+    pub(crate) fn metas_route(&mut self, v: &Value) -> Result<(), String> {
+        if v.is_nil() {
+            return self.engine.meta_route(&mut self.world, None);
+        }
+        let name = v
+            .get("name")
+            .as_str()
+            .filter(|n| !n.is_empty() && *n != "[None]")
+            .unwrap_or("the meta's route")
+            .to_owned();
+        let route = super::hunt::route_of(v, &name)?;
+        self.hunt.set_route(Some(std::sync::Arc::new(route)));
+        self.engine.meta_route(&mut self.world, Some(&name))
+    }
+
+    /// The chosen meta and its switch, written to the character's `[metas]` table when they
+    /// changed; a meta turned off gives Auto-Combat back the player's route.
+    pub(super) fn keep_metas(&mut self) {
+        let now = (self.metas.chosen.clone(), self.engine.meta().is_some());
+        if now == self.metas_kept {
+            return;
+        }
+        if self.metas_kept.1 && !now.1 {
+            let route = match (&self.where_to_hunt.route, &self.files) {
+                (Some(name), Some(f)) => super::hunt::load_route(&f.routes_dir(), name).ok(),
+                _ => None,
+            };
+            self.hunt.set_route(route);
+        }
+        // The switch stays kept on while a login waits for the runner to turn it on.
+        let on = now.1 || self.metas.want_on;
+        self.metas_kept = now;
+        if self.files.is_none() {
+            return;
+        }
+        let mut t = toml::Table::new();
+        if let Some(c) = &self.metas_kept.0 {
+            t.insert("chosen".into(), c.as_str().into());
+        }
+        t.insert("on".into(), on.into());
+        self.doc.set_section("metas", t);
+        if let Err(e) = self.save() {
+            tracing::warn!("The chosen meta was not kept: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HUNT: &str = "STATE: {Default}\n\
+\tIF:\tAlways\n\
+\t\tDO:\tSetState {Hunt}\n\
+STATE: {Hunt}\n\
+\tIF:\tMainSlotsLE 3\n\
+\t\tDO:\tSetState {Sell}\n\
+\tIF:\tAlways\n\
+\t\tDO:\tSetOpt {EnableCombat} {True}\n\
+STATE: {Sell}\n\
+\t~~ @disabled\n\
+\tIF:\tAlways\n\
+\t\tDO:\tChat {/say never}\n\
+\tIF:\tAlways\n\
+\t\tDO:\tSetOpt {EnableCombat} {False}\n";
+
+    #[test]
+    fn a_metas_rules_read_in_plain_words_and_its_report_counts_what_it_does() {
+        let v = parse(HUNT).expect("reads");
+        let names: Vec<String> = states_of(&v).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["Default", "Hunt", "Sell"]);
+        let all = rules(&v);
+        assert_eq!(
+            rule_words(&all[1]).0,
+            "When pack slots are at most 3, go to state Sell."
+        );
+        assert_eq!(rule_words(&all[2]).0, "Always: Let Auto-Combat work.");
+        assert_eq!(rule_words(&all[4]).0, "Always: Rest Auto-Combat.");
+        let r = report(&v);
+        assert_eq!((r.states, r.rules, r.disabled), (3, 5, 1));
+        let s = report_sentences("Hunt.af", &r, &[], None);
+        assert_eq!(
+            s,
+            [
+                "Read Hunt.af",
+                "3 states and 5 rules. One rule is turned off in the file.",
+                "It lets Auto-Combat work or rest.",
+                "On this server everything it uses is allowed.",
+                "Nothing runs until you turn it on."
+            ]
+        );
+        let m = Metas {
+            parsed: Some(v),
+            ..Metas::default()
+        };
+        assert_eq!(
+            m.change_words("Sell", Some(2)),
+            "Went to state Sell because pack slots were at most 3."
+        );
+        assert_eq!(m.change_words("Hunt", Some(1)), "Went to state Hunt.");
+    }
+
+    #[test]
+    fn a_meta_is_found_by_its_name_or_file_and_added_beside_one_of_the_same_name() {
+        let dir = std::env::temp_dir().join(format!("pyreal-metas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let into = dir.join("metas");
+        std::fs::create_dir_all(&into).unwrap();
+        let from = dir.join("Colier Mines Hunt.af");
+        std::fs::write(&from, HUNT).unwrap();
+        assert_eq!(add(&into, &from, false).unwrap(), "Colier Mines Hunt.af");
+        assert_eq!(
+            add(&into, &from, false).unwrap(),
+            "Colier Mines Hunt (2).af"
+        );
+        assert_eq!(add(&into, &from, true).unwrap(), "Colier Mines Hunt.af");
+        let files = list(&into);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].states, 3);
+        assert_eq!(
+            find(&files, "colier mines hunt").map(|m| m.file.as_str()),
+            Some("Colier Mines Hunt.af")
+        );
+        assert!(find(&files, "Lugian Citadl").is_none());
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        assert!(add(&into, &dir.join("notes.txt"), false).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

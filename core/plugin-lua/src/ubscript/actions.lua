@@ -1115,7 +1115,7 @@ return function(U)
 			why = tostring(why)
 			if string.find(why, "one chat line a second", 1, true) and U.now() < deadline then
 				D.task.sleep(250)
-			elseif string.find(why, "a plugin's command", 1, true) then
+			elseif string.find(why, "a plugin's command", 1, true) or string.find(why, "bot's command word", 1, true) then
 				return "UnknownCommand", why, false
 			else
 				return "Exception", why, false

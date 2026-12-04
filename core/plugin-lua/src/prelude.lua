@@ -1,11 +1,12 @@
 -- The plugin API's Lua-level bindings: every namespace a plugin sees, written over one host call.
 --
 -- This chunk runs once per VM, before the sandbox is sealed. It receives the host call, a compiler
--- for the plugin's own modules, the traceback function and the sources of the host's libraries
--- written in Lua, and returns the API table (whose entries become read-only globals) and the event
+-- for the plugin's own modules, the traceback function, the sources of the host's libraries
+-- written in Lua and a function answering the milliseconds of its budget the entry in progress has
+-- left, and returns the API table (whose entries become read-only globals) and the event
 -- dispatcher (which the engine keeps and never exposes).
 
-local hostcall, compile, traceback, libraries = ...
+local hostcall, compile, traceback, libraries, budget_left = ...
 
 local api = {}
 local handlers = {} -- event name -> list of functions, in registration order
@@ -82,6 +83,25 @@ api.chat = {
 	end,
 }
 
+-- Type a meta's or a route's line as a command, or say it. `engine.command` answers it first when
+-- given; a bot's command word (/vt, /ra, /mt, /ub) the host refuses to send is left with a line in
+-- the console.
+local function meta_line(line, engine)
+	if engine ~= nil and engine.command ~= nil and engine.command(line) == true then
+		return
+	end
+	local first = string.sub(line, 1, 1)
+	local send = (first == "/" or first == "@") and api.chat.command or api.chat.say
+	local ok, err = pcall(send, line)
+	if not ok then
+		if string.find(tostring(err), "bot's command word", 1, true) ~= nil then
+			api.print("Not sent to the world: " .. line)
+			return
+		end
+		error(err, 0)
+	end
+end
+
 -- Commands ---------------------------------------------------------------------------------------
 
 api.commands = {
@@ -141,6 +161,11 @@ api.task = {
 		local id = hostcall("task.timer", ms, false)
 		timers[id] = { co = co }
 		coroutine.yield()
+	end,
+	-- The milliseconds of its time budget the entry in progress has left (0 once it has run out),
+	-- so that a task's long loop can sleep before it is stopped.
+	budget_left = function()
+		return budget_left()
 	end,
 }
 
@@ -581,12 +606,19 @@ api.nav = {
 	-- promise. `target` is an object, a place, `{ cell = 0x… }`, `{ portal = "name" }` (where a
 	-- known portal sends) or `{ recall = "lifestone" | "marketplace" | spell }` (where a recall
 	-- landed). `opts`: `portals`, `recalls` (false leaves them out), `show` (false: the host does
-	-- not draw it), and `on_planned`, `on_leg`, `on_learned`, called with this journey's events.
+	-- not draw it), `max_fall_health_share` (0 to 1: the drops off ledges may cost, together, up
+	-- to that share of the character's health; 0, the default, only drops it lands from unhurt),
+	-- and `on_planned`, `on_leg`, `on_learned`, called with this journey's events.
 	path_to = function(target, opts)
 		opts = opts or {}
 		local p = request("nav.path_to", {
 			target = journey_target(target),
-			opts = { portals = opts.portals, recalls = opts.recalls, show = opts.show },
+			opts = {
+				portals = opts.portals,
+				recalls = opts.recalls,
+				show = opts.show,
+				max_fall_health_share = opts.max_fall_health_share,
+			},
 		})
 		local heard = {}
 		for name, fn in pairs({
@@ -616,7 +648,11 @@ api.nav = {
 		opts = opts or {}
 		return request("nav.plan", {
 			target = journey_target(target),
-			opts = { portals = opts.portals, recalls = opts.recalls },
+			opts = {
+				portals = opts.portals,
+				recalls = opts.recalls,
+				max_fall_health_share = opts.max_fall_health_share,
+			},
 		})
 	end,
 	-- `nav.path(target)`: the walking route there as the client plans it, round walls and
@@ -686,6 +722,10 @@ api.automation = {
 	-- VTank name switch the native features, and "get option" reads them.
 	engine = function()
 		return {
+			-- The run as the meta follows it: "running", "paused", "stopped" or "off".
+			running = function()
+				return hostcall("automation.running")
+			end,
 			set_option = function(name, value)
 				local r = hostcall("automation.set_option", tostring(name), value)
 				return r ~= nil and r.ok == true, r and r.why
@@ -693,6 +733,31 @@ api.automation = {
 			option = function(name)
 				local r = hostcall("automation.option", tostring(name))
 				return r
+			end,
+			-- A meta's `/vt opt set <option> <value>` line (or `/mt`), answered as "set option".
+			command = function(line)
+				local verb, rest = string.match(tostring(line), "^%s*[/@](%a+)(.*)$")
+				verb = verb and string.lower(verb)
+				if verb ~= "vt" and verb ~= "mt" then
+					return false
+				end
+				local w = {}
+				for x in string.gmatch(rest, "%S+") do
+					table.insert(w, x)
+				end
+				if string.lower(w[1] or "") ~= "opt" or string.lower(w[2] or "") ~= "set" or w[3] == nil then
+					return false
+				end
+				local text = string.lower(table.concat(w, " ", 4))
+				local value = tonumber(text)
+				if value == nil then
+					value = text == "true" or text == "on" or text == "yes"
+				end
+				local r = hostcall("automation.set_option", w[3], value)
+				if r == nil or r.ok ~= true then
+					api.print(tostring(line) .. ": " .. tostring(r and r.why or "not set"))
+				end
+				return true
 			end,
 		}
 	end,
@@ -1467,7 +1532,8 @@ builtin["dereth.nav"] = function()
 				if p.kind == "pause" then
 					api.task.sleep(p.ms or 0)
 				elseif p.kind == "chat" then
-					api.chat.command(p.text)
+					local first = string.sub(p.text, 1, 1)
+					meta_line((first == "/" or first == "@") and p.text or "/" .. p.text)
 				elseif p.kind == "recall" then
 					api.await(api.magic.cast(p.spell))
 				elseif p.kind == "jump" then
@@ -1737,6 +1803,35 @@ builtin["dereth.meta"] = function()
 			return f ~= nil and f <= fraction
 		end
 	end
+	-- RynthAi's: a vital (health, stamina, mana) at most `value` points, or at least `percent` of its
+	-- maximum. Neither holds before the vitals are known.
+	function M.vital_value_le(vital, value)
+		return function()
+			local x = api.game.player[vital]
+			local h = api.game.player.health
+			return x ~= nil and x.current ~= nil and h ~= nil and (h.max or 0) > 0 and x.current <= value
+		end
+	end
+	function M.vital_percent_ge(vital, percent)
+		return function()
+			local x = api.game.player[vital]
+			return x ~= nil and x.current ~= nil and (x.max or 0) > 0 and x.current * 100 / x.max >= percent
+		end
+	end
+	-- The vitae penalty at least `percent`.
+	function M.vitae_ge(percent)
+		return function()
+			local v = api.game.player.vitae or 1
+			return 100 - math.floor(v * 100 + 0.5) >= percent
+		end
+	end
+	-- No kill of the character's own for at least `minutes`, counted from the later of its last
+	-- kill and the meta's start.
+	function M.no_kills_for(minutes)
+		return function(ctx)
+			return api.os.clock() - ctx.meta.kill_since >= minutes * 60
+		end
+	end
 	-- A spell on the character with at most `seconds` left, or not on it at all.
 	function M.spell_time_le(spell, seconds)
 		return function()
@@ -1894,15 +1989,7 @@ builtin["dereth.meta"] = function()
 	-- engine, a command the engine answers (VTank's own, say) goes to it instead.
 	function M.chat(line)
 		return function(ctx)
-			local e = ctx and ctx.meta.engine
-			if e ~= nil and e.command ~= nil and e.command(line) == true then
-				return
-			end
-			if string.sub(line, 1, 1) == "/" or string.sub(line, 1, 1) == "@" then
-				api.chat.command(line)
-			else
-				api.chat.say(line)
-			end
+			meta_line(line, ctx and ctx.meta.engine)
 		end
 	end
 	-- As `chat`, the line being an expression's value.
@@ -2060,6 +2147,7 @@ builtin["dereth.meta"] = function()
 			views = {},
 			need_to_buff = t.need_to_buff,
 			engine = t.engine,
+			kill_since = api.os.clock(),
 		}, meta_meta)
 		assert(m.states[m.state] ~= nil, "meta.new: no state " .. tostring(m.state))
 		local function kept(scope)
@@ -2155,7 +2243,24 @@ builtin["dereth.meta"] = function()
 
 	-- One check (the timer calls it; a test may too, and a plugin driving an engine calls it as its
 	-- macro decides what to do).
-	function meta_methods:check()
+	function meta_methods:check(force)
+		-- Driving an engine, the meta follows its run: nothing is checked while it is paused or
+		-- stopped, and on the way back every rule of the state is re-armed and the state's clock
+		-- starts over (VTank's macro start). `force` checks once anyway (Check Once).
+		local e = self.engine
+		if not force and e ~= nil and e.running ~= nil then
+			local run = e.running()
+			if run == "paused" or run == "stopped" then
+				self.held = true
+				self.chat, self.chat_types, self.events = {}, {}, {}
+				return
+			end
+			if self.held then
+				self.held = nil
+				self.ran = {}
+				self.since = api.os.clock()
+			end
+		end
 		self:watch()
 		local now = api.os.clock()
 		local ctx = {
@@ -2181,6 +2286,7 @@ builtin["dereth.meta"] = function()
 					if self.once then
 						self.ran[i] = true
 					end
+					self.last_rule = { state = state, index = i, at = now }
 					rule[2](ctx)
 					-- A state changed, or the meta stopped (another taking its place), ends the check.
 					if self.entries ~= entries or self.stops ~= stops then
@@ -2206,6 +2312,9 @@ builtin["dereth.meta"] = function()
 			return
 		end
 		self.since = api.os.clock()
+		self.kill_since = self.since
+		self.ran = {}
+		self.held = nil
 		self.handlers = {
 			["chat.line"] = function(e)
 				if #self.chat < 256 then
@@ -2221,6 +2330,11 @@ builtin["dereth.meta"] = function()
 			end,
 			["character.death"] = function()
 				self.events.death = true
+			end,
+			["combat.kill"] = function(e)
+				if e.own == true then
+					self.kill_since = api.os.clock()
+				end
 			end,
 			["ui.clicked"] = function(e)
 				self:view_clicked(e)
@@ -2538,8 +2652,15 @@ builtin["dereth.meta"] = function()
 		for _, l in ipairs({ "1", "CondAct", "5", "CType", "AType", "CData", "AData", "State", "n", "n", "n", "n", "n" }) do
 			line(l)
 		end
-		line(#file.rules)
+		-- A `.met` has no disabled rules: one marked so is left out rather than written to run.
+		local rules = {}
 		for _, r in ipairs(file.rules) do
+			if r.disabled ~= true then
+				table.insert(rules, r)
+			end
+		end
+		line(#rules)
+		for _, r in ipairs(rules) do
 			cell("i", (kind_of(CONDITION_KINDS, r.condition.kind)))
 			cell("i", (kind_of(ACTION_KINDS, r.action.kind)))
 			data(CONDITION_KINDS, r.condition.kind, r.condition.data)
@@ -2648,6 +2769,16 @@ builtin["dereth.meta"] = function()
 				return M.portal_exited()
 			elseif k == "spell_time_ge" then
 				return M.spell_time_ge(tonumber(field(d, "sid", "s")) or 0, tonumber(field(d, "sec", "t")) or 0)
+			elseif k == "spell_time_le" then
+				return M.spell_time_le(tonumber(field(d, "sid", "s")) or 0, tonumber(field(d, "sec", "t")) or 0)
+			elseif k == "vital_value_le" then
+				return M.vital_value_le(tostring(field(d, "v") or "health"), tonumber(field(d, "n")) or 0)
+			elseif k == "vital_percent_ge" then
+				return M.vital_percent_ge(tostring(field(d, "v") or "health"), tonumber(field(d, "p")) or 0)
+			elseif k == "vitae_ge" then
+				return M.vitae_ge(tonumber(d) or 0)
+			elseif k == "no_kills_for" then
+				return M.no_kills_for(tonumber(d) or 0)
 			elseif k == "burden_ge" then
 				return M.burden_ge(tonumber(d) or 0)
 			elseif k == "route_distance_ge" then
@@ -2674,6 +2805,9 @@ builtin["dereth.meta"] = function()
 				return M.multiple(table.unpack(parts))
 			elseif k == "walk" then
 				if type(d) == "table" and d.route ~= nil then
+					if d.route.name == nil and d.name ~= nil then
+						d.route.name = tostring(d.name)
+					end
 					local route = setmetatable(d.route, getmetatable(navlib.route({})))
 					if route.kind ~= "follow" and #route.points == 0 then
 						return M.stop_nav()
@@ -2709,12 +2843,18 @@ builtin["dereth.meta"] = function()
 			missing("action " .. tostring(k))
 			return M.none()
 		end
-		local states, first_state = {}, nil
-		for _, r in ipairs(file.rules) do
+		local states, first_state, rule_ids = {}, nil, {}
+		for n, r in ipairs(file.rules) do
 			local s = tostring(r.state)
 			first_state = first_state or s
 			states[s] = states[s] or {}
-			table.insert(states[s], { cond(r.condition), act(r.action) })
+			rule_ids[s] = rule_ids[s] or {}
+			-- A rule RynthAi marked disabled is kept out of its state's rules.
+			if r.disabled ~= true then
+				table.insert(states[s], { cond(r.condition), act(r.action) })
+				-- Each rule's place in the file, for whoever shows the rules.
+				table.insert(rule_ids[s], n)
+			end
 		end
 		-- A state named only by an action still exists, with no rules.
 		local function touch(e)
@@ -2750,6 +2890,8 @@ builtin["dereth.meta"] = function()
 			engine = opts.engine,
 		})
 		m.unsupported = unsupported
+		m.rule_ids = rule_ids
+		m.start_state = start
 		return m
 	end
 
@@ -2758,6 +2900,174 @@ end
 
 -- `dereth.expr`: expressions in the language VTank metas use (`getvar[x]==1`, `$n=$n+1`,
 -- `chatbox[\/say hi]`), compiled once and evaluated against the game and a set of variables.
+-- `pyreal.metas_runner`: the client's own meta runner, which the host loads as its built-in
+-- package. It plays the meta chosen on the Automation window's Metas tab over `dereth.meta`,
+-- driving the native engine, while the meta's switch is on and automation runs. Its
+-- `automation.metas_*` calls are answered for that package alone.
+builtin["pyreal.metas_runner"] = function()
+	local metalib = api.require("dereth.meta")
+
+	local engine = api.automation.engine()
+	-- The meta chooses the route Auto-Combat hunts.
+	engine.route = function(route)
+		hostcall("automation.metas_route", route)
+	end
+
+	local m -- the meta loaded
+	local file -- its rules as `meta.parse` reads them
+	local loaded -- its file name
+	local err -- why the chosen meta did not load
+	local visits = {} -- state -> when it was last left
+	local polls = 0
+
+	local function load(name, text)
+		m, file, loaded, err, visits = nil, nil, nil, nil, {}
+		local ok, parsed = pcall(metalib.read_met, text)
+		if not ok then
+			err = tostring(parsed)
+			return
+		end
+		local ok2, meta = pcall(metalib.load_met, parsed, { engine = engine })
+		if not ok2 then
+			err = tostring(meta)
+			return
+		end
+		m, file, loaded = meta, parsed, name
+		m:on_state(function(state, old)
+			visits[old] = api.os.clock()
+			local r = m.last_rule
+			local id = r and r.state == old and m.rule_ids[old] and m.rule_ids[old][r.index] or nil
+			hostcall("automation.metas_state", state, old, id)
+		end)
+		hostcall("automation.metas_state", m.state, nil, nil)
+	end
+
+	-- What a rule's condition reads now, for the Waiting On list.
+	local function count_items(name)
+		local n = 0
+		for _, it in ipairs(api.game.inventory.items()) do
+			if it.name == name then
+				n = n + (it.stack or 1)
+			end
+		end
+		return n
+	end
+
+	local function field(d, k)
+		return type(d) == "table" and d[k] or nil
+	end
+
+	local function reading(c)
+		local k, d = c.kind, c.data
+		if k == "pack_slots_le" then
+			local free = api.game.inventory.free_slots
+			return free and ("Now " .. free .. ".") or nil
+		elseif k == "item_count_le" or k == "item_count_ge" then
+			return "Now " .. count_items(tostring(field(d, "n") or "")) .. "."
+		elseif k == "seconds_in_state_ge" then
+			return "Now " .. math.floor(api.os.clock() - m.since) .. " seconds."
+		elseif k == "seconds_in_state_persist_ge" then
+			return "Now " .. math.floor(api.os.clock() - m.since_persist) .. " seconds."
+		elseif k == "no_monsters_within" or k == "monster_count_within" then
+			local r = tonumber(field(d, "r")) or 0
+			local n = #api.game.world:find({ monster = true, within = r })
+			return n == 1 and "1 monster is that close now." or (n .. " monsters are that close now.")
+		elseif k == "burden_ge" then
+			local b = api.game.player.burden
+			return b and ("Now " .. math.floor(b * 100) .. " percent.") or nil
+		elseif k == "no_kills_for" then
+			local mins = math.floor((api.os.clock() - m.kill_since) / 60)
+			return "Last kill " .. mins .. " minutes ago."
+		end
+		return nil
+	end
+
+	local function publish()
+		local view = { loaded = loaded, error = err }
+		if m ~= nil then
+			local now = api.os.clock()
+			view.state = m.state
+			view.start = m.start_state
+			view.seconds = now - m.since
+			view.unsupported = m.unsupported
+			view.running = m:running()
+			local ids = m.rule_ids[m.state] or {}
+			local ran, readings = {}, {}
+			for i, id in ipairs(ids) do
+				if m.ran[i] then
+					table.insert(ran, id)
+				end
+				local rule = file.rules[id]
+				if rule ~= nil then
+					local ok, text = pcall(reading, rule.condition)
+					if ok and text ~= nil then
+						readings[tostring(id)] = text
+					end
+				end
+			end
+			view.ran = ran
+			view.readings = readings
+			local r = m.last_rule
+			if r ~= nil and m.rule_ids[r.state] ~= nil then
+				view.last = { id = m.rule_ids[r.state][r.index], ago = now - r.at }
+			end
+			local v = {}
+			for s, t in pairs(visits) do
+				v[s] = now - t
+			end
+			view.visits = v
+		end
+		hostcall("automation.metas_publish", view)
+	end
+
+	local function ask(a)
+		if a.kind == "clear" then
+			if m ~= nil then
+				m:stop()
+			end
+			m, file, loaded, err, visits = nil, nil, nil, nil, {}
+		elseif a.kind == "choose" then
+			if m ~= nil then
+				m:stop()
+			end
+			load(a.name, a.text)
+		elseif m == nil then
+			return
+		elseif a.kind == "reset" then
+			visits = {}
+			m:set_state(m.start_state, true)
+		elseif a.kind == "goto" and m.states[a.state] ~= nil then
+			m:set_state(a.state, true)
+		elseif a.kind == "check_once" then
+			m:check(true)
+		end
+	end
+
+	api.task.every(293, function()
+		local p = hostcall("automation.metas_poll")
+		if p == nil then
+			return
+		end
+		for _, a in ipairs(p.asks or {}) do
+			ask(a)
+		end
+		if m ~= nil then
+			if p.on and not m:running() then
+				m:start()
+				-- Its first state's rules at once, so a state that rests a feature does so before it acts.
+				m:check()
+			elseif not p.on and m:running() then
+				m:stop()
+			end
+		end
+		polls = polls + 1
+		if p.asks ~= nil and #p.asks > 0 or polls % 3 == 0 then
+			publish()
+		end
+	end)
+	return {}
+end
+
 builtin["dereth.expr"] = function()
 	local X = {}
 
@@ -3353,13 +3663,8 @@ builtin["dereth.expr"] = function()
 		api.chat.print(str(text))
 		return true
 	end
-	fns.chatbox = function(_, text)
-		local line = str(text)
-		if string.sub(line, 1, 1) == "/" or string.sub(line, 1, 1) == "@" then
-			api.chat.command(line)
-		else
-			api.chat.say(line)
-		end
+	fns.chatbox = function(env, text)
+		meta_line(str(text), env and env.meta and env.meta.engine)
 		return true
 	end
 	fns.getcharintprop = function(_, key)

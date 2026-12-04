@@ -8,6 +8,7 @@
 //!                                 heal, buff-others, shop)
 //!   loot/*.utl                    loot profiles, as other tools write them
 //!   routes/*.nav                  routes, as other tools write them
+//!   metas/*.met, *.af             metas, as other tools write them
 //!   old/                          the files of earlier versions, moved aside once read
 //! ```
 //!
@@ -193,6 +194,11 @@ impl Files {
     #[must_use]
     pub fn routes_dir(&self) -> PathBuf {
         self.root.join("routes")
+    }
+
+    #[must_use]
+    pub fn metas_dir(&self) -> PathBuf {
+        self.root.join("metas")
     }
 
     #[must_use]

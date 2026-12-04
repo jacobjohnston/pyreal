@@ -1,0 +1,324 @@
+//! Imported metas and the bots' command words through the real client over a scripted world: a
+//! rule RynthAi marked disabled never runs, a bot's command line is never sent to the world,
+//! RynthAi's own conditions on the vitals, vitae and kills hold, and `/vt`, `/ra` typed or in a
+//! meta work the client's automation.
+
+use pyreal_client_model::Request;
+use pyreal_plugin_host::Package;
+use pyreal_rules::weenie::{bitfield, item_type};
+use pyreal_testkit::plugins::{PluginRun, ScriptedObject};
+
+const ID: &str = "test.metas";
+
+/// Where the character stands.
+const HERE: (f64, f64) = (42.10, 33.60);
+
+/// A run of a plugin whose `main.lua` is `main`, logged in at [`HERE`] with `objects` about.
+fn meta_run(main: &str, objects: Vec<ScriptedObject>) -> PluginRun {
+    let manifest = format!(
+        "id = \"{ID}\"\nname = \"Metas\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\
+         [permissions]\n\"chat.send\" = \"says what its meta says\"\n"
+    );
+    let package = Package {
+        origin: ID.into(),
+        files: [
+            ("plugin.toml".to_owned(), manifest.into_bytes()),
+            ("main.lua".to_owned(), main.as_bytes().to_vec()),
+        ]
+        .into(),
+    };
+    let mut run = PluginRun::new();
+    run.load(package);
+    run.scripted_world("Alba", objects);
+    run.place_player(HERE.0, HERE.1);
+    run
+}
+
+/// The states the meta has entered, from its `state` lines.
+fn states(run: &PluginRun) -> Vec<String> {
+    run.console(ID)
+        .iter()
+        .filter_map(|l| l.strip_prefix("state\t").map(str::to_owned))
+        .collect()
+}
+
+/// The lines the client sent the world to say.
+fn talk(run: &PluginRun) -> Vec<String> {
+    run.requests()
+        .iter()
+        .filter_map(|r| match r {
+            Request::Talk(t) => Some(t.message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_meta_rule_marked_disabled_never_runs_and_is_not_written_to_a_met() {
+    let main = r#"
+local meta = require("dereth.meta")
+local af = "STATE: {Default} ~~ {\n\t~~ @disabled\n\tIF:\tAlways\n\t\tDO:\tSetState {Bad}\n" ..
+	"\tIF:\tSecsInStateGE 1\n\t\tDO:\tSetState {Good}\n~~ }\n" ..
+	"STATE: {Bad} ~~ {\n\tIF:\tNever\n\t\tDO:\tNone\n~~ }\n" ..
+	"STATE: {Good} ~~ {\n\tIF:\tNever\n\t\tDO:\tNone\n~~ }\n"
+print("rules", #meta.read_met(af).rules, #meta.read_met(meta.write_met(meta.read_met(af))).rules)
+local m = meta.load_met(af)
+m:on_state(function(new) print("state", new) end)
+on("session.login", function() m:start() end)
+"#;
+    let mut run = meta_run(main, Vec::new());
+    run.advance(3.0);
+    let out = run.console(ID);
+    assert!(out.contains(&"rules\t4\t3".to_owned()), "{out:?}");
+    assert_eq!(states(&run), ["Good"], "{out:?}");
+}
+
+#[test]
+fn a_metas_bot_command_lines_are_never_sent_to_the_world() {
+    let main = r#"
+local meta = require("dereth.meta")
+local af = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tDoAll\n" ..
+	"\t\t\tChat {/vt opt set EnableCombat true}\n" ..
+	"\t\t\tChat {/vt start}\n" ..
+	"\t\t\tChat {/RA stop}\n" ..
+	"\t\t\tChat {@mt jump}\n" ..
+	"\t\t\tChat {／ub follow Bob}\n" ..
+	"\t\t\tChatExpr {`/vt nav load x`}\n" ..
+	"\t\t\tChat {/vtank hello}\n" ..
+	"\t\t\tSetState {Done}\n~~ }\n" ..
+	"STATE: {Done} ~~ {\n\tIF:\tNever\n\t\tDO:\tNone\n~~ }\n"
+local engine = {
+	command = function(line)
+		if line == "/vt opt set EnableCombat true" then
+			print("engine", line)
+			return true
+		end
+		return false
+	end,
+}
+local m = meta.load_met(af, { engine = engine })
+m:on_state(function(new) print("state", new) end)
+on("session.login", function() m:start() end)
+"#;
+    let mut run = meta_run(main, Vec::new());
+    run.advance(3.0);
+    let out = run.console(ID);
+    assert_eq!(states(&run), ["Done"], "{out:?}");
+    assert!(
+        out.contains(&"engine\t/vt opt set EnableCombat true".to_owned()),
+        "{out:?}"
+    );
+    for line in [
+        "/vt start",
+        "/RA stop",
+        "@mt jump",
+        "／ub follow Bob",
+        "/vt nav load x",
+    ] {
+        assert!(
+            out.contains(&format!("Not sent to the world: {line}")),
+            "{line} in {out:?}"
+        );
+    }
+    // Only the line that is no bot's command word reaches the world.
+    assert_eq!(talk(&run), ["@vtank hello"]);
+}
+
+#[test]
+fn rynthais_own_meta_conditions_hold_on_the_vitals_vitae_and_kills() {
+    let main = r#"
+local meta = require("dereth.meta")
+local af = "STATE: {Default} ~~ {\n\tIF:\tMainHealthLE 50\n\t\tDO:\tSetState {Low}\n~~ }\n" ..
+	"STATE: {Low} ~~ {\n\tIF:\tMainManaPHE 90\n\t\tDO:\tSetState {Mana}\n~~ }\n" ..
+	"STATE: {Mana} ~~ {\n\tIF:\tVitaePHE 10\n\t\tDO:\tSetState {Vitae}\n~~ }\n" ..
+	"STATE: {Vitae} ~~ {\n\tIF:\tNoKillsInMins 0.05\n\t\tDO:\tSetState {Quiet}\n~~ }\n" ..
+	"STATE: {Quiet} ~~ {\n\tIF:\tNever\n\t\tDO:\tNone\n~~ }\n"
+local m = meta.load_met(af)
+for _, u in ipairs(m.unsupported) do print("unsupported", u) end
+m:on_state(function(new) print("state", new) end)
+on("session.login", function() m:start() end)
+on("combat.kill", function(e) print("kill", e.name, tostring(e.own)) end)
+"#;
+    let drudge = ScriptedObject {
+        id: 0x8000_0501,
+        name: "Drudge Skulker".into(),
+        obj_type: item_type::CREATURE,
+        bitfield: bitfield::ATTACKABLE,
+        place: Some((HERE.0, HERE.1 + 0.01)),
+        ..ScriptedObject::default()
+    };
+    let mut run = meta_run(main, vec![drudge]);
+    run.set_vitals((100, 100), (100, 100), (50, 100));
+    run.advance(1.0);
+    assert!(states(&run).is_empty(), "{:?}", run.console(ID));
+    run.set_vitals((40, 100), (100, 100), (50, 100));
+    run.advance(1.0);
+    assert_eq!(states(&run), ["Low"]);
+    run.set_vitals((40, 100), (100, 100), (95, 100));
+    run.advance(1.0);
+    assert_eq!(states(&run), ["Low", "Mana"]);
+    run.come_back(HERE.0, HERE.1, 0.95);
+    run.advance(1.0);
+    assert_eq!(states(&run), ["Low", "Mana"], "5 percent vitae is under 10");
+    // An own kill just now: no kill for three seconds counts from it.
+    run.server_says(&[
+        pyreal_testkit::plugins::ui_event(&pyreal_protocol::combat::VictimNotificationOther {
+            message: "You killed Drudge Skulker!".into(),
+        }),
+        pyreal_testkit::scripted_fights::death_motion(0x8000_0501),
+    ]);
+    run.advance(0.5);
+    assert!(run
+        .console(ID)
+        .contains(&"kill\tDrudge Skulker\ttrue".to_owned()));
+    run.come_back(HERE.0, HERE.1, 0.9);
+    run.advance(1.0);
+    assert_eq!(
+        states(&run),
+        ["Low", "Mana", "Vitae"],
+        "{:?}",
+        run.console(ID)
+    );
+    run.advance(0.5);
+    assert_eq!(
+        states(&run),
+        ["Low", "Mana", "Vitae"],
+        "too soon after the kill"
+    );
+    run.advance(2.0);
+    assert_eq!(states(&run), ["Low", "Mana", "Vitae", "Quiet"]);
+    assert!(
+        !run.console(ID).iter().any(|l| l.starts_with("unsupported")),
+        "{:?}",
+        run.console(ID)
+    );
+}
+
+/// A scripted character holding a wand, Creature Enchantment at 400, its casts landing.
+fn caster_run() -> PluginRun {
+    let wand = ScriptedObject {
+        id: 0x5000_0101,
+        name: "Bone Wand".into(),
+        obj_type: item_type::CASTER,
+        container: Some(pyreal_testkit::plugins::SCRIPTED_PLAYER),
+        locations: Some(0x0100_0000),
+        worn: true,
+        value: 50,
+        ..ScriptedObject::default()
+    };
+    let mut run = PluginRun::new();
+    run.casts_land(true);
+    run.scripted_world("Alba", vec![wand]);
+    run.set_skill("Creature Enchantment", 400);
+    run
+}
+
+fn engine_lines(run: &mut PluginRun) -> Vec<String> {
+    run.host()
+        .automation()
+        .expect("an engine")
+        .engine
+        .log()
+        .lines()
+        .map(|l| l.text.clone())
+        .collect()
+}
+
+#[test]
+fn the_bots_command_words_typed_switch_stop_pause_and_start_the_automation() {
+    use pyreal_plugin_api::BotFeature;
+    let mut run = caster_run();
+    let on = |run: &mut PluginRun| {
+        run.host()
+            .automation()
+            .expect("an engine")
+            .engine
+            .is_on(BotFeature::SelfBuff)
+    };
+    run.type_line("/vt start");
+    run.advance(0.5);
+    assert!(
+        run.printed()
+            .iter()
+            .any(|l| l.contains("Nothing is switched on.")),
+        "{:?}",
+        run.printed()
+    );
+    run.type_line("/vt opt set EnableBuffing true");
+    run.advance(0.5);
+    assert!(on(&mut run));
+    run.type_line("/vt opt get EnableBuffing");
+    run.type_line("/ra stop");
+    run.advance(0.5);
+    run.type_line("/RA start");
+    run.advance(0.5);
+    run.type_line("/ra pause 30");
+    run.advance(0.5);
+    run.type_line("/ub mexec 1");
+    run.advance(0.5);
+    let lines = engine_lines(&mut run);
+    assert!(lines.contains(&"Paused by you.".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"Resumed by you.".to_owned()), "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("Paused by you for")),
+        "{lines:?}"
+    );
+    let printed = run.printed();
+    for said in [
+        "Auto-Buff is switched on.",
+        "Auto-Buff is on.",
+        "Automation is stopped until /ra start.",
+        "Automation carries on.",
+        "Automation is paused for 30 seconds.",
+    ] {
+        assert!(
+            printed.iter().any(|l| l.contains(said)),
+            "{said} in {printed:?}"
+        );
+    }
+    assert!(printed
+        .iter()
+        .any(|l| l.contains("The client's automation doesn't answer /ub mexec 1.")));
+    // None of it went to the world.
+    assert!(talk(&run).is_empty(), "{:?}", talk(&run));
+    assert!(on(&mut run), "a stop leaves what is switched on");
+}
+
+#[test]
+fn a_metas_vt_opt_set_line_switches_the_clients_feature() {
+    let manifest = "id = \"test.vtopt\"\nname = \"Meta\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\
+                    [permissions]\n\"auto.buff\" = \"buffs\"\n";
+    let main = r#"
+local meta = require("dereth.meta")
+local af = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tDoAll\n" ..
+	"\t\t\tChat {/vt opt set EnableBuffing true}\n" ..
+	"\t\t\tChat {/vt opt set EnableFlying true}\n" ..
+	"\t\t\tSetState {Done}\n~~ }\n" ..
+	"STATE: {Done} ~~ {\n\tIF:\tNever\n\t\tDO:\tNone\n~~ }\n"
+local m = meta.load_met(af, { engine = automation.engine() })
+on("session.login", function() m:start() end)
+"#;
+    let package = Package {
+        origin: "test.vtopt".into(),
+        files: [
+            ("plugin.toml".to_owned(), manifest.as_bytes().to_vec()),
+            ("main.lua".to_owned(), main.as_bytes().to_vec()),
+        ]
+        .into(),
+    };
+    let mut run = PluginRun::new();
+    run.load(package);
+    run.scripted_world("Alba", Vec::new());
+    run.advance(3.0);
+    let n = run.host().automation().expect("engine");
+    assert!(n.engine.is_on(pyreal_plugin_api::BotFeature::SelfBuff));
+    let out = run.console("test.vtopt");
+    assert!(
+        out.contains(
+            &"/vt opt set EnableFlying true: EnableFlying is not an option this client's automation has."
+                .to_owned()
+        ),
+        "{out:?}"
+    );
+    assert!(talk(&run).is_empty());
+}

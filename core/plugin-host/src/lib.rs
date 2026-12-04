@@ -6,7 +6,8 @@
 //! it: the runtime's frame hook (`pyreal-client-runtime`), the object model
 //! (`pyreal-client-model`), the view (`pyreal-client-contract`), the identifiers
 //! (`pyreal-primitives`), the game rules
-//! objects are classified by (`pyreal-rules`), the appraisal's wire types and the message codecs (`pyreal-protocol`) and
+//! objects are classified by (`pyreal-rules`), the appraisal's wire types and the message codecs (`pyreal-protocol`),
+//! the wield requirements the examine window shows (`pyreal-presentation`) and
 //! the game-data decoders (`pyreal-assets`, for the landblocks and cells plugins read), the portal
 //! store's types (`pyreal-navigation`, for journeys and what the store knows); on the packages
 //! crate (`pyreal-plugin-package`) for packages and their manifests; on the automation engine
@@ -77,8 +78,10 @@
 
 pub mod actions;
 pub mod automation;
+pub mod botwords;
 pub mod calls;
 pub mod character;
+pub mod chase;
 pub mod clients;
 pub mod clock;
 pub mod combat_events;
@@ -252,6 +255,11 @@ pub enum UiInput {
         rows: Vec<i64>,
     },
     Close,
+    /// The window's minimize button pressed: a window declared `minimize = true` rolls up to its
+    /// title bar.
+    Minimize,
+    /// The minimize button of a window rolled up pressed again: it is shown whole.
+    Restore,
     /// A resizable window given a new size, in character cells and lines.
     Resize {
         width: i64,
@@ -328,6 +336,8 @@ enum Why {
     Disable,
     /// A reload (the player's, or an edited plugin's files): `reloaded.`.
     Reload,
+    /// The host's own package (the meta runner): said nowhere.
+    Builtin,
 }
 
 #[derive(Debug)]
@@ -545,6 +555,8 @@ pub struct PluginHost {
     automation_dir: Option<std::path::PathBuf>,
     /// For a run on a simulated clock: the automation log's time of day at frame time 0.
     automation_wall: Option<u64>,
+    /// For a simulation: the engine reads the frame time alone, with no real time added.
+    automation_steady: bool,
     /// Leases the automation engine ended, for their plugins at the next frame.
     lease_events: Vec<(String, Event)>,
     /// The owner's Claude key and the AI answers' requests, when the client installed one. No
@@ -644,6 +656,7 @@ impl PluginHost {
             entry_chunk: false,
             automation_dir: None,
             automation_wall: None,
+            automation_steady: false,
             lease_events: Vec::new(),
             claude: None,
             weakness_url: None,
@@ -687,6 +700,15 @@ impl PluginHost {
     /// `unix_ms` (UTC) at frame time 0, for the engines opened after.
     pub fn set_automation_wall(&mut self, unix_ms: Option<u64>) {
         self.automation_wall = unix_ms;
+    }
+
+    /// For a simulation run at any pace: the engines opened after read the frame time alone,
+    /// so a tick's work and timers never depend on how fast the machine runs the frames.
+    pub fn set_automation_steady(&mut self, on: bool) {
+        self.automation_steady = on;
+        if let Some(n) = self.shared.automation.as_ref() {
+            n.set_steady_clock(on);
+        }
     }
 
     /// The `https://` address of the world's own weakness table, from its list entry, for the
@@ -788,6 +810,7 @@ impl PluginHost {
             &character,
             self.automation_wall,
         );
+        n.set_steady_clock(self.automation_steady);
         n.weakness.set_world(
             &world,
             Some(self.weakness_era),
@@ -822,6 +845,31 @@ impl PluginHost {
     pub fn set_combat_rules(&mut self, rules: pyreal_automation::MonsterRules) {
         if let Some(n) = self.shared.automation.as_mut() {
             n.set_combat_rules(rules);
+        }
+    }
+
+    /// The player changed Auto-Combat's Drain Health line in the Automation window, in percent.
+    pub fn set_drain_under(&mut self, percent: u32) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.set_drain_under(percent);
+        }
+    }
+
+    /// The player changed a setting on Auto-Loot's row; a refusal is told in the chat.
+    pub fn set_automation_loot(&mut self, change: automation::LootChange) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            if let Err(why) = n.set_loot(change) {
+                n.tell(why);
+            }
+        }
+    }
+
+    /// The player changed a setting on Auto-Sell's row; a refusal is told in the chat.
+    pub fn set_automation_sell(&mut self, change: automation::SellChange) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            if let Err(why) = n.set_sell(change) {
+                n.tell(why);
+            }
         }
     }
 
@@ -922,6 +970,30 @@ impl PluginHost {
         }
     }
 
+    /// A request of the Metas tab's; a refusal is told in the chat too.
+    ///
+    /// # Errors
+    /// No character is in the world, or the meta's own refusal.
+    pub fn meta_ask(&mut self, ask: automation::metas::MetaAsk) -> Result<(), String> {
+        let r = match self.shared.automation.as_mut() {
+            Some(n) => n.meta_ask(ask),
+            None => Err("Metas start once you are in the world.".into()),
+        };
+        if let Err(why) = &r {
+            self.tell(why);
+        }
+        r
+    }
+
+    /// What the Metas tab shows, while a character is in the world.
+    #[must_use]
+    pub fn meta_view(&self) -> Option<automation::metas::MetaView> {
+        self.shared
+            .automation
+            .as_ref()
+            .map(automation::Native::meta_view)
+    }
+
     /// A setting of `feature` changed in the Automation window, for the engine's next tick (see
     /// [`automation::Native::set_option`]).
     pub fn set_automation_option(
@@ -974,6 +1046,53 @@ impl PluginHost {
             }
             _ => self.tell("Select a player or name one to see their shop: /shop Name"),
         }
+    }
+
+    /// A bot's command word the player typed, answered by the client's automation.
+    fn bot_command(&mut self, verb: &str, words: &[String]) {
+        use botwords::Word;
+        let word = match botwords::read(verb, words) {
+            Ok(w) => w,
+            Err(why) => {
+                self.tell(&why);
+                return;
+            }
+        };
+        let Some(n) = self.shared.automation.as_mut() else {
+            self.tell("The client's automation starts once you are in the world.");
+            return;
+        };
+        let any_on = BotFeature::ALL.iter().any(|f| n.engine.is_on(*f));
+        let (ask, said) = match word {
+            Word::Start if !any_on => (
+                None,
+                "Nothing is switched on. Switch features on in the Automation window, or with /vt opt set EnableCombat true.".to_owned(),
+            ),
+            Word::Start => (Some(automation::Ask::Resume), "Automation carries on.".to_owned()),
+            Word::Stop => (
+                Some(automation::Ask::Pause),
+                format!("Automation is stopped until /{verb} start."),
+            ),
+            Word::Pause(secs) => (
+                Some(automation::Ask::PauseFor(secs)),
+                format!("Automation is paused for {secs} seconds."),
+            ),
+            Word::Panic => (Some(automation::Ask::Panic), "Automation is off, at peace.".to_owned()),
+            Word::Set(f, on) => (
+                Some(automation::Ask::Switch(f, on)),
+                format!("{} is switched {}.", f.name(), if on { "on" } else { "off" }),
+            ),
+            Word::Get(f) => (
+                None,
+                format!("{} is {}.", f.name(), if n.engine.is_on(f) { "on" } else { "off" }),
+            ),
+            Word::MetaLoad(name) => (None, n.meta_load(&name).unwrap_or_else(|why| why)),
+            Word::MetaState(state) => (None, n.meta_go_to(&state).unwrap_or_else(|why| why)),
+        };
+        if let Some(a) = ask {
+            n.ask(a);
+        }
+        self.tell(&said);
     }
 
     /// Close the shop window.
@@ -1469,6 +1588,7 @@ impl PluginHost {
             .iter()
             .filter(|s| s.state.status == Status::Running)
             .map(|s| s.state.manifest.id.to_string())
+            .filter(|id| id != automation::metas::RUNNER)
             .collect();
         for id in running {
             self.pending.push_back(Pending::Reload(id, Why::Reload));
@@ -1542,6 +1662,7 @@ impl PluginHost {
     pub fn plugins(&self) -> Vec<PluginInfo> {
         self.plugins
             .iter()
+            .filter(|s| s.state.manifest.id.as_str() != automation::metas::RUNNER)
             .map(|s| {
                 let st = &s.state;
                 PluginInfo {
@@ -1670,6 +1791,7 @@ impl PluginHost {
             revision,
             size: None,
             by_player: true,
+            minimized: false,
         });
     }
 
@@ -1978,6 +2100,32 @@ impl PluginHost {
                 win.revision += 1;
                 Event::new("ui.closed", base)
             }
+            asked @ (UiInput::Minimize | UiInput::Restore) => {
+                if win.tree.props.get("minimize").and_then(Value::as_bool) != Some(true) {
+                    return Err(format!("window {window:?} has no minimize button"));
+                }
+                let minimized = matches!(asked, UiInput::Minimize);
+                if win.minimized == minimized {
+                    return Ok(());
+                }
+                win.minimized = minimized;
+                win.revision += 1;
+                let key = format!("minimized/{plugin}/{window}");
+                if minimized {
+                    self.shared.layout.insert(key, Value::Bool(true));
+                } else {
+                    self.shared.layout.remove(&key);
+                }
+                self.shared.layout_dirty = true;
+                Event::new(
+                    if minimized {
+                        "ui.minimized"
+                    } else {
+                        "ui.restored"
+                    },
+                    base,
+                )
+            }
             UiInput::Resize { width, height } => {
                 if win.tree.props.get("resizable").and_then(Value::as_bool) != Some(true) {
                     return Err(format!("window {window:?} is not resizable"));
@@ -2149,6 +2297,7 @@ impl PluginHost {
     pub fn audit_entries(&self) -> Vec<AuditEntry> {
         self.plugins
             .iter()
+            .filter(|s| s.state.manifest.id.as_str() != automation::metas::RUNNER)
             .map(|s| {
                 let m = &s.state.manifest;
                 AuditEntry {
@@ -2471,7 +2620,10 @@ impl PluginHost {
         while let Some(op) = self.pending.pop_front() {
             match op {
                 Pending::Load(p, why) => {
-                    if let Some(name) = self.load(p, Some(frame), None) {
+                    if let Some(name) = self
+                        .load(p, Some(frame), None)
+                        .filter(|_| why != Why::Builtin)
+                    {
                         let done = if why == Why::Enable {
                             "enabled"
                         } else {
@@ -2546,19 +2698,41 @@ impl PluginHost {
             }
         }
         settled.extend(self.net_answers());
-        // A craft question about a plugin's own combine, to that plugin alone.
+        // A question about a plugin's own combine, give or use, to that plugin alone.
         for (plugin, q) in self.shared.actions.new_questions(frame) {
-            if let Some(i) = self.index(&plugin) {
-                let mut data = Value::map()
-                    .with("question", q.context)
-                    .with("item", q.item.0)
-                    .with("target", q.target.0)
-                    .with("text", q.text.as_str());
-                if let Some(c) = q.chance {
-                    data = data.with("chance", f64::from(c));
+            let Some(i) = self.index(&plugin) else {
+                continue;
+            };
+            let event = match q {
+                actions::Question::Craft(q) => {
+                    let mut data = Value::map()
+                        .with("question", q.context)
+                        .with("item", q.item.0)
+                        .with("target", q.target.0)
+                        .with("text", q.text.as_str());
+                    if let Some(c) = q.chance {
+                        data = data.with("chance", f64::from(c));
+                    }
+                    Event::new("craft.confirm", data)
                 }
-                events.push((Target::One(i), Event::new("craft.confirm", data)));
-            }
+                actions::Question::AfterAct(q) => Event::new(
+                    "game.confirm",
+                    Value::map()
+                        .with("question", q.context)
+                        .with(
+                            "type",
+                            if q.confirmation_type == 6 {
+                                "augmentation"
+                            } else {
+                                "yes_no"
+                            },
+                        )
+                        .with("after", q.after.name())
+                        .with("object", q.object.0)
+                        .with("text", q.text.as_str()),
+                ),
+            };
+            events.push((Target::One(i), event));
         }
         for s in settled {
             if s.plugin == automation::NATIVE {
@@ -2608,6 +2782,7 @@ impl PluginHost {
                         &name,
                         self.automation_wall,
                     );
+                    n.set_steady_clock(self.automation_steady);
                     // A view with no era plays the end of retail's, as the client does.
                     self.weakness_era = frame.view.era().map_or("eor", |e| e.era.name());
                     n.weakness.set_world(
@@ -2616,6 +2791,18 @@ impl PluginHost {
                         self.weakness_url.as_deref(),
                     );
                     self.shared.automation = Some(n);
+                    // The meta runner, the host's own package, comes with the first character.
+                    if self.index(automation::metas::RUNNER).is_none()
+                        && !self
+                            .pending
+                            .iter()
+                            .any(|p| matches!(p, Pending::Load(_, Why::Builtin)))
+                    {
+                        self.pending.push_back(Pending::Load(
+                            automation::metas::runner_package(),
+                            Why::Builtin,
+                        ));
+                    }
                 }
                 "session.logout" => {
                     if let Some(n) = self.shared.automation.as_mut() {
@@ -2648,6 +2835,15 @@ impl PluginHost {
             }
             if c.verb == SHOP_VERB {
                 self.shop_command(c.args.trim(), frame);
+                continue;
+            }
+            if botwords::BOT_VERBS.contains(&c.verb.as_str())
+                && !self
+                    .plugins
+                    .iter()
+                    .any(|s| s.state.commands.contains_key(&c.verb))
+            {
+                self.bot_command(&c.verb, &c.words);
                 continue;
             }
             if let Some(i) = self
@@ -2904,6 +3100,11 @@ impl PluginHost {
             let mut verbs: Vec<String> = self.shared.verbs.keys().cloned().collect();
             verbs.push(HOST_VERB.to_owned());
             verbs.push(SHOP_VERB.to_owned());
+            for v in botwords::BOT_VERBS {
+                if !verbs.iter().any(|x| x == v) {
+                    verbs.push(v.to_owned());
+                }
+            }
             frame.claim_verbs(verbs);
         }
     }
@@ -3105,6 +3306,7 @@ impl PluginHost {
             revision,
             size: None,
             by_player: false,
+            minimized: false,
         });
     }
 
@@ -3392,6 +3594,7 @@ impl PluginHost {
             TravelLeg::Portal { name, .. } => format!("Portal: {name}"),
             TravelLeg::Recall { name, .. } => format!("Recall: {name}"),
             TravelLeg::HandBack { name, .. } => format!("Hand back: {name}"),
+            TravelLeg::Drop { height, .. } => format!("Drop: {height:.0} m"),
         };
         let mut out = Vec::new();
         if can(overlay::Kind::Arrow) {

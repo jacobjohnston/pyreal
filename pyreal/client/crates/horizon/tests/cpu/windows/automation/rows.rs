@@ -145,9 +145,9 @@ fn auto_heal_s_chains_are_in_its_tooltip_a_line_each() {
     hover(&mut h, &state, "info Auto-Heal");
     let shown = &h.ui.windows.automation.texts;
     for start in [
-        "When health is under 60 percent: ",
+        "When health is under 60 percent in a fight or 95 percent between fights: ",
         "When stamina is under 30 percent: ",
-        "When mana is under 40 percent: ",
+        "When mana is under 40 percent in a fight or 95 percent between fights: ",
     ] {
         assert!(
             shown.iter().any(|l| l.starts_with(start)),

@@ -58,9 +58,14 @@ fn a_feature_needing_a_denied_domain_is_refused_with_the_domains_sentence() {
 #[test]
 fn a_feature_refused_mid_run_stops_at_once_and_says_so() {
     let mut r = Rig::new();
-    combat(&mut r);
+    // Fighting outside Auto-Combat's chain, which would stop with Auto-Buff.
+    r.add(
+        TestActivity::new("combat", Priority::Combat, Some(BotFeature::Follow)),
+        Some("a drudge is near"),
+        Some(action(ActionKind::Attack, "attacking the drudge")),
+    );
     buff(&mut r);
-    r.on(BotFeature::Combat).unwrap();
+    r.on(BotFeature::Follow).unwrap();
     r.on(BotFeature::SelfBuff).unwrap();
     r.tick();
     r.world.answer_last(Ok(()));
@@ -113,8 +118,15 @@ fn a_refused_feature_returns_to_idle_when_the_policy_allows_it_again_but_stays_o
 fn an_attended_feature_waits_when_the_player_is_away_and_resumes_on_input() {
     let mut r = Rig::new();
     let c = combat(&mut r);
-    r.world
-        .set_policy(&[(BotFeature::Combat, BotRule::Attended)], &[]);
+    // Auto-Combat's chain kept to the keyboard, so all it keeps on waits too.
+    r.world.set_policy(
+        &[
+            (BotFeature::Combat, BotRule::Attended),
+            (BotFeature::Vitals, BotRule::Attended),
+            (BotFeature::SelfBuff, BotRule::Attended),
+        ],
+        &[],
+    );
     r.world.policy.bots.attended_minutes = 10;
     r.on(BotFeature::Combat).unwrap();
     r.tick();
@@ -132,7 +144,7 @@ fn an_attended_feature_waits_when_the_player_is_away_and_resumes_on_input() {
     assert_eq!(st.held, Some(Held::Away));
     assert_eq!(
         st.line,
-        "Paused until you are back at the keyboard. This server allows Auto-Combat only while you are at the keyboard."
+        "Paused until you are back at the keyboard. This server allows Auto-Buff, Auto-Heal and Auto-Combat only while you are at the keyboard."
     );
     assert!(r.lines(LineKind::Stop).contains(
         &"Auto-Combat waits until you are back at the keyboard. This server allows it only while you are at the keyboard, and you have been away for 10 minutes.".to_owned()
@@ -145,9 +157,10 @@ fn an_attended_feature_waits_when_the_player_is_away_and_resumes_on_input() {
     r.after(0.1);
     assert!(!r.auto.status().feature(BotFeature::Combat).unwrap().away);
     assert_eq!(r.auto.status().held, None);
-    assert!(r
-        .lines(LineKind::Note)
-        .contains(&"Auto-Combat resumed because you are back at the keyboard.".to_owned()));
+    assert!(r.lines(LineKind::Note).contains(
+        &"Auto-Buff, Auto-Heal and Auto-Combat resumed because you are back at the keyboard."
+            .to_owned()
+    ));
     assert_eq!(r.world.sent.len(), sent + 1);
 }
 

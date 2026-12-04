@@ -64,7 +64,8 @@ pub struct Shared {
     /// opens now is the player's.
     pub answering: bool,
     /// The interface's remembered places and sizes for the character in the world (the plugin
-    /// bar's place, each window's size and place), by key; `layout_dirty` when it is to be saved.
+    /// bar's place, each window's size and place, and whether it is rolled up), by key;
+    /// `layout_dirty` when it is to be saved.
     pub layout: BTreeMap<String, Value>,
     pub layout_dirty: bool,
     /// Local lines to print, in order.
@@ -130,6 +131,9 @@ pub const TOAST_MAX_SECS: f64 = 30.0;
 
 /// The client's own commands that open a file the line names: never a plugin's line.
 const FILE_VERBS: [&str; 4] = ["log", "loadfile", "loadui", "saveui"];
+
+/// The bots' command words (VTank, RynthAi, Mag-Tools, UtilityBelt): never sent to the world.
+pub const BOT_VERBS: [&str; 4] = ["vt", "ra", "mt", "ub"];
 
 /// What a line a plugin sends asks of the game, by the client command it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +210,40 @@ pub struct Call<'a, 'f> {
 /// The most bytes one data file a plugin saves may hold, and the most files its data folder may.
 pub const DATA_FILE_MAX: usize = 4 << 20;
 pub const DATA_FILES_MAX: usize = 1000;
+
+/// What a journey's `opts` allow it, and whether the host draws it. Each kind of leg is an action
+/// of its own domain: a portal used, a recall item used and a recall by command are travel
+/// (`nav`); a recall cast is a spell on oneself (`buff`, `may_buff`). A drop off a ledge is taken
+/// only where the character lands unhurt, unless `max_fall_health_share` (0 to 1) lets the
+/// journey's drops cost, together, up to that share of the character's health now.
+fn journey_allow(opts: &Value, may_buff: bool) -> Result<(TravelAllow, bool), CallError> {
+    let flag = |k: &str| match opts.get(k) {
+        Value::Nil => Ok(true),
+        v => v
+            .as_bool()
+            .ok_or_else(|| bad(format!("a journey's {k} is true or false"))),
+    };
+    let (portals, recalls, show) = (flag("portals")?, flag("recalls")?, flag("show")?);
+    let allow = TravelAllow {
+        portals,
+        spells: recalls && may_buff,
+        items: recalls,
+        commands: recalls,
+        fall_share: match opts.get("max_fall_health_share") {
+            Value::Nil => 0.0,
+            v => {
+                #[allow(clippy::cast_possible_truncation)]
+                let share = v
+                    .as_f64()
+                    .filter(|s| (0.0..=1.0).contains(s))
+                    .ok_or_else(|| bad("a journey's max_fall_health_share is from 0 to 1"))?
+                    as f32;
+                share
+            }
+        },
+    };
+    Ok((allow, show))
+}
 
 fn bad(msg: impl Into<String>) -> CallError {
     CallError::BadArgs(msg.into())
@@ -698,11 +736,55 @@ impl Call<'_, '_> {
                     };
                     (f, on)
                 };
-                permitted(self.slot, f)?;
+                let runner = me == crate::automation::metas::RUNNER;
+                if !runner {
+                    permitted(self.slot, f)?;
+                }
                 let Some(n) = self.shared.automation.as_mut() else {
                     return Ok(no_engine());
                 };
+                // The chosen meta's option lines rest and wake features rather than switch them.
+                if runner && op == "automation.set_option" && n.engine.meta().is_some() {
+                    return Ok(answer(n.engine.meta_option(&mut n.world, f, on)));
+                }
                 Ok(answer(n.engine.switch_by(&mut n.world, &me, &name, f, on)))
+            }
+            "automation.running" => Ok(Value::from(
+                match self.shared.automation.as_ref().map(|n| n.engine.phase()) {
+                    Some(pyreal_automation::Phase::Running) => "running",
+                    Some(pyreal_automation::Phase::Paused { .. }) => "paused",
+                    Some(pyreal_automation::Phase::Stopped(_)) => "stopped",
+                    Some(pyreal_automation::Phase::Off) | None => "off",
+                },
+            )),
+            "automation.metas_poll"
+            | "automation.metas_publish"
+            | "automation.metas_state"
+            | "automation.metas_route" => {
+                if me != crate::automation::metas::RUNNER {
+                    return Err(CallError::Unknown(op.to_owned()));
+                }
+                let Some(n) = self.shared.automation.as_mut() else {
+                    return Ok(Value::Nil);
+                };
+                match op {
+                    "automation.metas_poll" => Ok(n.metas_poll()),
+                    "automation.metas_publish" => {
+                        n.metas_publish(args.first().cloned().unwrap_or(Value::Nil));
+                        Ok(Value::Nil)
+                    }
+                    "automation.metas_state" => {
+                        let state = arg_str(args, 0, "the state")?;
+                        let old = args.get(1).and_then(Value::as_str);
+                        let rule = args
+                            .get(2)
+                            .and_then(Value::as_i64)
+                            .and_then(|i| usize::try_from(i).ok());
+                        n.metas_state(state, old, rule);
+                        Ok(Value::Nil)
+                    }
+                    _ => Ok(answer(n.metas_route(args.first().unwrap_or(&Value::Nil)))),
+                }
             }
             "automation.publish" => {
                 let f = feature(0, args)?;
@@ -1011,22 +1093,7 @@ impl Call<'_, '_> {
     fn journey(&mut self, name: &str, args: &Value) -> Result<Value, CallError> {
         self.capability(name, HostCapability::NavJourney)?;
         let target = self.travel_target(args.get("target"))?;
-        let opts = args.get("opts");
-        let flag = |k: &str| match opts.get(k) {
-            Value::Nil => Ok(true),
-            v => v
-                .as_bool()
-                .ok_or_else(|| bad(format!("a journey's {k} is true or false"))),
-        };
-        let (portals, recalls, show) = (flag("portals")?, flag("recalls")?, flag("show")?);
-        // Each kind of leg is an action of its own domain: a portal used, a recall item used and
-        // a recall by command are travel (`nav`); a recall cast is a spell on oneself (`buff`).
-        let allow = TravelAllow {
-            portals,
-            spells: recalls && self.may(AutoDomain::Buff),
-            items: recalls,
-            commands: recalls,
-        };
+        let (allow, show) = journey_allow(args.get("opts"), self.may(AutoDomain::Buff))?;
         let me = self.slot.manifest.id.to_string();
         if name == "nav.plan" {
             self.plans_free(&me)?;
@@ -1994,6 +2061,11 @@ impl HostCalls for Call<'_, '_> {
                     if FILE_VERBS.contains(&verb.as_str()) {
                         return Err(bad(format!("/{verb} opens a file, which a plugin may not")));
                     }
+                    if BOT_VERBS.contains(&verb.as_str()) {
+                        return Err(bad(format!(
+                            "/{verb} is a bot's command word, never sent to the world"
+                        )));
+                    }
                     let fallback;
                     let table = match self.frame {
                         Some(f) => f.commands_table,
@@ -2195,6 +2267,19 @@ impl HostCalls for Call<'_, '_> {
                 });
                 let size = size
                     .filter(|_| tree.props.get("resizable").and_then(Value::as_bool) == Some(true));
+                // Rolled up by the player it stays so, this session or a remembered one, while
+                // the window offers its minimize button.
+                let minimized = self.slot.windows.get(&id).map_or_else(
+                    || {
+                        self.shared
+                            .layout
+                            .get(&format!("minimized/{}/{id}", self.slot.manifest.id))
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                    },
+                    |w| w.minimized,
+                ) && tree.props.get("minimize").and_then(Value::as_bool)
+                    == Some(true);
                 // A window opens only when the player asks. Declared again, it stays open or
                 // closed as it was (open while answering the player); declared anew, it is closed
                 // unless the plugin is answering the player, or the player had it open when the
@@ -2216,6 +2301,7 @@ impl HostCalls for Call<'_, '_> {
                         revision,
                         size,
                         by_player,
+                        minimized,
                     },
                 );
                 Ok(Value::Nil)
@@ -2640,4 +2726,43 @@ fn feature_value(f: &pyreal_automation::FeatureStatus) -> Value {
         v = v.with("holder", h);
     }
     v
+}
+
+#[cfg(test)]
+mod journey_allow_tests {
+    use super::*;
+
+    #[test]
+    fn a_plugins_journey_takes_a_fall_that_hurts_only_up_to_the_share_of_health_it_gives() {
+        let share = |v: Value| {
+            journey_allow(&Value::map().with("max_fall_health_share", v), true).map(|a| a.0)
+        };
+        assert_eq!(
+            journey_allow(&Value::Nil, true)
+                .expect("reads")
+                .0
+                .fall_share,
+            0.0
+        );
+        assert_eq!(share(Value::from(0.25)).expect("reads").fall_share, 0.25);
+        assert_eq!(share(Value::from(0)).expect("reads").fall_share, 0.0);
+        assert_eq!(share(Value::from(1)).expect("reads").fall_share, 1.0);
+        for refused in [
+            Value::from(1.01),
+            Value::from(-0.1),
+            Value::from(f64::NAN),
+            Value::from("a quarter"),
+            Value::from(true),
+        ] {
+            assert!(share(refused.clone()).is_err(), "{refused:?}");
+        }
+        // The rest as before: a recall cast only where buffs may be cast.
+        let on_foot = journey_allow(
+            &Value::map().with("portals", false).with("recalls", false),
+            true,
+        )
+        .expect("reads");
+        assert!(!on_foot.0.portals && !on_foot.0.items && !on_foot.0.spells);
+        assert!(!journey_allow(&Value::Nil, false).expect("reads").0.spells);
+    }
 }

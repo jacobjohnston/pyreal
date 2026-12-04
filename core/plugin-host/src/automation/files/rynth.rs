@@ -223,26 +223,104 @@ enum Conv {
     Metres,
     Minutes,
     Bool,
-    Int(i64, i64),
-    /// RynthAi's 0, 1, 2 for high, medium, low.
+    /// Seconds, clamped; 0 is RynthAi's "off", which Pyreal has no way to say.
+    SecondsOn(i64, i64),
+    /// RynthAi's 0, 1, 2 for low, medium, high.
     Height,
-    /// RynthAi's 0 my kills, 1 my fellowship's, 2 everyone's.
+    /// A whole number, clamped.
+    Whole(i64, i64),
+    /// A name, as written.
+    Text,
+    /// Stop Macro On Death: on is Staying Safe's "Stop".
+    StopOnDeath,
+    /// RynthAi's 0 off, 1 a spell, 2 an item.
+    RecallMode,
+    /// RynthAi's 0 my kills, 1 my fellowship's, 2 everyone's: `fellows` and `all_corpses`.
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 13] = [
+const OPTIONS: [(&str, &str, &str, Conv); 27] = [
+    (
+        "StopMacroOnDeath",
+        "keep_hunting",
+        "after_death",
+        Conv::StopOnDeath,
+    ),
+    (
+        "DeathRecallMode",
+        "keep_hunting",
+        "recall_after_death",
+        Conv::RecallMode,
+    ),
+    (
+        "DeathRecallSpellId",
+        "keep_hunting",
+        "recall_spell",
+        Conv::Whole(1, 100_000),
+    ),
+    ("DeathRecallItem", "keep_hunting", "recall_item", Conv::Text),
+    (
+        "LowCompsRecall",
+        "keep_hunting",
+        "recall_low_components",
+        Conv::Bool,
+    ),
+    (
+        "LowCompsTaperMin",
+        "keep_hunting",
+        "low_tapers",
+        Conv::Whole(0, 10_000),
+    ),
+    (
+        "LowCompsScarabMin",
+        "keep_hunting",
+        "low_scarabs",
+        Conv::Whole(0, 10_000),
+    ),
     ("HealAt", "auto_heal", "health_below", Conv::Percent),
     ("RestamAt", "auto_heal", "stamina_below", Conv::Percent),
     ("GetManaAt", "auto_heal", "mana_below", Conv::Percent),
+    ("TopOffHP", "auto_heal", "health_idle_below", Conv::Percent),
+    (
+        "TopOffStam",
+        "auto_heal",
+        "stamina_idle_below",
+        Conv::Percent,
+    ),
+    ("TopOffMana", "auto_heal", "mana_idle_below", Conv::Percent),
+    (
+        "EmergencyHealAt",
+        "auto_heal",
+        "health_emergency_below",
+        Conv::Percent,
+    ),
+    (
+        "StaminaToHealthAt",
+        "auto_heal",
+        "stamina_to_health_below",
+        Conv::Percent,
+    ),
+    (
+        "StaminaToHealthMinStamina",
+        "auto_heal",
+        "stamina_to_health_stamina",
+        Conv::Percent,
+    ),
+    ("RestamTo", "auto_heal", "restam_to", Conv::Percent),
     ("KitMinSuccessPct", "auto_heal", "min_chance", Conv::Percent),
     ("MonsterRange", "auto_combat", "range", Conv::Metres),
-    ("TargetLock", "auto_combat", "selected_first", Conv::Bool),
+    (
+        "FightSelectedTarget",
+        "auto_combat",
+        "selected_first",
+        Conv::Bool,
+    ),
     ("MeleeAttackHeight", "auto_combat", "height", Conv::Height),
     (
-        "BlacklistTimeoutSec",
+        "TargetNoProgressTimeoutSec",
         "auto_combat",
         "give_up_seconds",
-        Conv::Int(10, 600),
+        Conv::SecondsOn(10, 600),
     ),
     (
         "RebuffSecondsRemaining",
@@ -279,6 +357,44 @@ const LISTS: [&str; 5] = [
     "ItemRules",
 ];
 
+/// Fields RynthAi saves and never reads: not carried, and not listed as left out.
+const INERT: [&str; 34] = [
+    "MacroSettingsIdx",
+    "T11ItemAugsOverride",
+    "FeatureServerNames",
+    "ForceServerFeatures",
+    "HandlerRingEvade",
+    "AdvancedOptions",
+    "ShowEditor",
+    "HealOthersAt",
+    "RestamOthersAt",
+    "InfuseOthersAt",
+    "CastDispelSelf",
+    "UseDispelItems",
+    "MChargesWhenOff",
+    "ApproachRange",
+    "MaxMonRange",
+    "ShowTerrainPassability",
+    "NavShortcutYards",
+    "MovementMode",
+    "T2Speed",
+    "T2DistanceTo",
+    "T2ReissueMs",
+    "T2MaxRangeYd",
+    "T2MaxLandblocks",
+    "T2WalkWithinYd",
+    "MineOnly",
+    "LootJumpHeight",
+    "LootInterItemDelayMs",
+    "LootClosingDelayMs",
+    "MissileCraftAmmoThreshold",
+    "AmmoRules",
+    "PreferredAmmoItemId",
+    "UsePyrealRefillPath",
+    "AutoCaptureEnabled",
+    "CaptureLensIndex",
+];
+
 /// Fields that are another player's words, a key or a log, never read.
 const PRIVATE: [&str; 3] = ["TradeShop", "AutoTrade", "Chat"];
 
@@ -292,14 +408,26 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
             pyreal_primitives::num::to_i64_f64((num(v)? / 60.0).round().clamp(0.0, 600.0)).into()
         }
         Conv::Bool => boolean(v)?.into(),
-        Conv::Int(lo, hi) => int(v)?.clamp(lo, hi).into(),
+        Conv::SecondsOn(lo, hi) => match int(v)? {
+            n if n > 0 => n.clamp(lo, hi).into(),
+            _ => return None,
+        },
         Conv::Height => match int(v)? {
-            0 => "high",
-            2 => "low",
+            0 => "low",
+            2 => "high",
             _ => "medium",
         }
         .into(),
         Conv::Fellows => (int(v)? >= 1).into(),
+        Conv::Whole(lo, hi) => int(v)?.clamp(lo, hi).into(),
+        Conv::Text => v.as_str()?.trim().to_owned().into(),
+        Conv::StopOnDeath => if boolean(v)? { "stop" } else { "go_back" }.into(),
+        Conv::RecallMode => match int(v)? {
+            1 => "spell",
+            2 => "item",
+            _ => "off",
+        }
+        .into(),
     })
 }
 
@@ -312,7 +440,9 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
         Json::Object(o) => {
             for (key, value) in o {
                 let k = key.as_str();
-                if PRIVATE.iter().any(|p| k.starts_with(p)) {
+                if PRIVATE.iter().any(|p| k.starts_with(p))
+                    || INERT.iter().any(|i| i.eq_ignore_ascii_case(k))
+                {
                     continue;
                 }
                 if k.eq_ignore_ascii_case("MonsterRules") {
@@ -399,7 +529,18 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                     match convert(*conv, value) {
                         Some(v) => {
                             b.set(section, key, v);
+                            // Everyone's corpses (2) is Auto-Loot's All Corpses.
+                            if matches!(conv, Conv::Fellows) {
+                                let all = int(value).is_some_and(|o| o >= 2);
+                                b.set(section, "all_corpses", toml::Value::Boolean(all));
+                            }
                             b.options.push((*n).to_owned());
+                        }
+                        None if matches!(conv, Conv::SecondsOn(..)) && int(value) == Some(0) => {
+                            b.leave_out(
+                                k,
+                                "Auto-Combat always leaves a monster whose health stops changing",
+                            );
                         }
                         None => b.leave_out(k, "Its value isn't one Pyreal can use"),
                     }

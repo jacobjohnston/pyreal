@@ -29,6 +29,13 @@ pub enum Content {
     },
     /// Learned damage rows for the weakness table.
     Seed { rows: Vec<SeedRow>, world: String },
+    /// A meta, kept as it is in the metas folder and never turned on: its states and rules, and
+    /// its file's extension.
+    Meta {
+        states: usize,
+        rules: usize,
+        ext: String,
+    },
 }
 
 /// A file read and ready to import.
@@ -45,7 +52,6 @@ pub struct Plan {
 fn refused_kind(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "dll" => "Decal plugins are Windows programs that change the retail client's memory, so Pyreal never runs them. Its own features and Luau plugins do the same work",
-        "met" | "af" => "Metas run in a meta plugin, which reads them from its own data folder",
         "xml" => "Of Mag-Tools' files, only its loot profiles (.utl) are read",
         "lua" | "luau" | "ubs" => "Scripts are code and run as plugins, under the plugin permissions",
         _ => return None,
@@ -112,14 +118,26 @@ pub fn read(name: &str, bytes: &[u8], names: &dyn WorldNames) -> Result<Plan, St
             }
             Content::Route { points, kinds }
         }
+        "met" | "af" => {
+            let v = crate::automation::metas::parse(&text).map_err(bad)?;
+            let r = crate::automation::metas::report(&v);
+            Content::Meta {
+                states: r.states,
+                rules: r.rules,
+                ext,
+            }
+        }
         _ => {
             return Err(format!(
-                "{} isn't a kind of file Pyreal imports: settings profiles (.usd), RynthAi files (.json), Pyreal settings (.toml), loot profiles (.utl) and routes (.nav).",
+                "{} isn't a kind of file Pyreal imports: settings profiles (.usd), RynthAi files (.json), Pyreal settings (.toml), loot profiles (.utl), routes (.nav) and metas (.met and .af).",
                 shown(name)
             ))
         }
     };
-    let keep_text = matches!(content, Content::Loot { .. } | Content::Route { .. });
+    let keep_text = matches!(
+        content,
+        Content::Loot { .. } | Content::Route { .. } | Content::Meta { .. }
+    );
     Ok(Plan {
         file: name.to_owned(),
         content,
@@ -333,6 +351,11 @@ pub fn report(
                 }
             }
         }
+        Content::Meta { states, rules, .. } => {
+            r.kind = "A meta. It goes to your metas folder, and nothing turns it on".into();
+            r.rows.push(("States".into(), states.to_string()));
+            r.rows.push(("Rules".into(), rules.to_string()));
+        }
         Content::Seed { rows, world: from } => {
             r.kind = "A RynthSuite damage seed".into();
             r.rows.push((
@@ -495,6 +518,11 @@ pub fn apply(
             paths = vec![to.clone()];
             copy = Some((to, &plan.text));
         }
+        Content::Meta { ext, .. } => {
+            let to = f.metas_dir().join(kept_name(&plan.file, ext));
+            paths = vec![to.clone()];
+            copy = Some((to, &plan.text));
+        }
         Content::Seed { rows, .. } => {
             let undo = Undo {
                 file: plan.file.clone(),
@@ -504,7 +532,7 @@ pub fn apply(
             return Ok(undo);
         }
     }
-    let writes_doc = !matches!(plan.content, Content::Route { .. });
+    let writes_doc = !matches!(plan.content, Content::Route { .. } | Content::Meta { .. });
     if writes_doc {
         for kind in super::layout::LIST_KINDS {
             if doc.lists.contains_key(kind) {

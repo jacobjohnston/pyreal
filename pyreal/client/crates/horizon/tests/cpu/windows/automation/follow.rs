@@ -35,6 +35,8 @@ fn showing(s: &FollowSample, state: &GameState, holder: Option<&str>) -> Harness
             holder: holder.map(str::to_owned),
             held: holder.is_some(),
             toggles: Vec::new(),
+            kept_for: f.kept_for.clone(),
+            resting: f.resting.clone(),
         },
     );
     v.run = if f.on {

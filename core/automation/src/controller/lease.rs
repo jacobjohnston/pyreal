@@ -117,8 +117,7 @@ impl<W: World> Automation<W> {
                 LineKind::Note,
                 &format!("{} let go of {}.", l.name, f.name()),
             );
-        } else {
-            self.switch(world, f, false, false).ok();
+        } else if self.switch(world, f, false, false).is_ok() {
             self.line(
                 LineKind::Note,
                 &format!("{} turned {} off.", l.name, f.name()),
