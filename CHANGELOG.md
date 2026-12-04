@@ -7,6 +7,25 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.5.0-preview.3] - 2026-12-04
+
+### Changed
+
+- While Automations is off in Options, the /vt start commands say so and start nothing.
+- The Interface tab of Options has a new Experimental Features section at the bottom, with a note that these features are still under active development and may be incomplete or buggy. The "Show Automation Menu" box moved there and is now called Automations. It is off by default. With it off, the Automations menu and the Automation chat tab are hidden, and nothing starts automation from a key, a Command Button, a saved setting or a plugin. Turning it off also stops everything that is running, and the log says "Stopped because Automations was turned off." Turning it on brings back the menu and the tab, with a pulled-out tab in the same window, place and size, and starts nothing by itself. Your settings for each feature are kept. The Automation window's key still opens it.
+- Automation waits only while you move your character or the camera yourself. Running, walking, turning, sidestepping, jumping and the run lock start the 10 second wait, and so do turning or zooming the camera with the mouse, the wheel, a stick or the camera keys. Typing in the chat box, clicks and presses in windows, on the hotbars and in menus, and keys that move nothing leave automation going, and so does the walk key held alone. Movement that automation, a plugin or the server makes, such as the server walking your character to a corpse, never starts the wait. The Automation log says what started each wait, such as "You took the controls: you moved forward."
+- Auto-Combat drains with Drain Health Other I, or with Drain Health Other II when it can't cast the first. They cost less mana and give back more health than the higher levels. A higher Drain Health is cast only when neither of the first two can be cast, and the log names the drain chosen for each fight.
+
+### Fixed
+
+- When a monster hits your character from somewhere the client can't place or see, Auto-Combat fights the nearest monster of that name within 5 metres on your floor. Hunting an area stops walking while your character is being hit. The automation log says why an attacker could not be found.
+- In the Horizon interface, one click of the middle button on the world turns the run lock on, and the next click turns it off.
+- Dragging the Automation tab off the chat's tab row pulls it out into a window of its own again, and dragging it back onto the row docks it.
+- The Automation tab pulled out of the chat into a window of its own comes back in that window, in the same place and at the same size, the next time Pyreal starts, as the other chat windows do.
+- Portals in the world are as large as retail's and stand at the same height, on the ground. A portal in a doorway fills the doorway and keeps its glow inside it. Its swirl brightens to a pale light at its middle, as retail's does.
+- When the game's data files Pyreal finds won't open, such as copies in the folder it starts from, Pyreal opens to the screen where you choose the data folder and says which folder failed. When Pyreal can't start, its error box and crash log now say why.
+- A portal, recall, death or summons taken while Pyreal is in the background now ends as quickly as one taken in front. With Slow Down in the Background on, the trip kept the slow frames and could sit in portal space for a minute. With Low-Power Mode starting partway through a trip, portal space stayed until you came back to the window.
+
 ## [0.5.0-preview.2] - 2026-12-03
 
 ### Added
@@ -963,7 +982,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.0-preview.2...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.0-preview.3...HEAD
+[0.5.0-preview.3]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.3
 [0.5.0-preview.2]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.2
 [0.5.0-preview.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.1
 [0.4.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.4.1

@@ -77,7 +77,7 @@ exclude = ["third_party/wgpu-hal"]
 
 [workspace.package]
 # Pyreal's release version, which every crate carries (RELEASING.md).
-version = "0.5.0-preview.2"
+version = "0.5.0-preview.3"
 edition = "2021"
 rust-version = "1.98"
 license = "MIT"
