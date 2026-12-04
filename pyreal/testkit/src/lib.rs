@@ -7,8 +7,9 @@
 //! `pyreal-primitives`, `pyreal-dat`, `pyreal-physics`, `pyreal-transport`, `pyreal-protocol`), and
 //! the plugin host a conformance case runs (`pyreal-plugin-api`, `pyreal-plugin-host`,
 //! `pyreal-plugin-lua` and `pyreal-plugin-wasm`, with `toml` for the cases' expectations, and `pyreal-assets` for the scripted
-//! world's spell table, and `pyreal-navigation` for its journeys), and the automation engine the
-//! host runs (`pyreal-automation`).
+//! world's spell table, and `pyreal-navigation` for its journeys), the automation engine the
+//! host runs (`pyreal-automation`), and for the bot simulator `serde_json` (its scripted Claude) and
+//! `pyreal-world-data` (dungeons from the retail data).
 //! **Used by** nothing: it is a workspace member only so its tests are built and run.
 //!
 //! **Must never** be depended on from any crate's `src/` or from `tools/`, and it holds no oracle
@@ -24,6 +25,7 @@
 //! | [`input_steps`] | the action and input driver scenarios share |
 //! | [`plugins`], [`conformance`] | the plugin host over a replayed recording, and the spec's conformance cases run on it |
 //! | [`plugin_reference`] | the plugin reference pages of the spec, generated from the plugin interface's code |
+//! | [`sim`] | the bot simulator: an emulated server with monsters, corpses, spells and a network, its scenarios and their coverage, at any speed |
 //!
 //! ```no_run
 //! use pyreal_testkit::{HeadlessClient, Given, Inbound, Player};
@@ -65,6 +67,7 @@ mod scenarios;
 pub mod scripted_fights;
 pub mod scripted_trade;
 pub mod scripted_travel;
+pub mod sim;
 pub mod view;
 pub mod wire;
 

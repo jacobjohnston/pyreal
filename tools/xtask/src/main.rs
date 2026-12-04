@@ -124,6 +124,12 @@ Rules (each a row of `check` or `ci tier0`):
                             for players: a `Changelog: none` commit trailer or PYREAL_CHANGELOG=none
   cross-clippy              clippy -D warnings for Windows and Linux from this machine, their C
                             stood in (needs `rustup target add` for each)
+  sim <scenario> [--speed N|max] [--seed S]
+                            a bot simulator scenario against the emulated server, with a running
+                            summary and a report in target/sim/ (--list, --all, --coverage,
+                            --write-coverage)
+  sim --sim <scenario> [--speed N] [--headless --capture PICTURE.png --at SECONDS]
+                            watch a scenario in the real client at N times real time
 
 Tests:
   build [ARGS]              cargo build of the workspace (ARGS go to cargo: `cargo xtask build
@@ -166,6 +172,31 @@ fn usage() -> String {
         }
     }
     USAGE.replace("names: {GATES}", &lines.join(&format!("\n{indent}")))
+}
+
+/// The bot simulator's runner, built optimised: `cargo xtask sim <scenario> [--speed N|max]
+/// [--seed S]`, `--list`, `--all`, `--coverage`, `--write-coverage`, and `--sim <scenario>` to
+/// watch one in the real client. xtask can't depend on the test kit, so it runs the kit's own
+/// binaries.
+fn sim(args: &[String]) -> i32 {
+    // `--sim <scenario>` watches one in the real client (the testkit's `pyreal-watch`).
+    let bin = if args.iter().any(|a| a == "--sim") {
+        "pyreal-watch"
+    } else {
+        "pyreal-sim"
+    };
+    let mut argv = vec![
+        "run",
+        "--quiet",
+        "--release",
+        "-p",
+        "pyreal-testkit",
+        "--bin",
+        bin,
+        "--",
+    ];
+    argv.extend(args.iter().map(String::as_str));
+    i32::from(!run(&workspace_root(), "cargo", &argv))
 }
 
 fn main() {
@@ -222,6 +253,7 @@ fn main() {
             }
         },
         Some("changelog") => changelog::changelog(),
+        Some("sim") => sim(&args[1..]),
         Some("cross-clippy") => cross_clippy::cross_clippy(),
         Some("lock") => guards::lock(&args[1..]),
         Some("bundle-macos") => bundle::bundle_macos(&args[1..]),

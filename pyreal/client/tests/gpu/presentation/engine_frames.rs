@@ -39,10 +39,9 @@ fn capture(name: &str, args: &[&str]) -> (u32, u32, Vec<u8>, String) {
          PYREAL_TEST_DAT_DIR",
         dat_dir.display()
     );
-    let dir = std::env::temp_dir().join("pyreal-engine-frames");
-    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let scratch = crate::common::TestDir::new("engine-frames");
+    let dir = scratch.path();
     let out = dir.join(format!("{name}.png"));
-    let _ = std::fs::remove_file(&out);
     let home = dir.join(format!("{name}-home"));
     std::fs::create_dir_all(&home).expect("a scratch home");
     let output = Command::new(env!("CARGO_BIN_EXE_pyreal"))

@@ -79,7 +79,7 @@ pub struct ClientSpec {
     /// (`Assets::Retail` only).
     pub simulated_world: bool,
     /// Where the client writes its preferences and everything beside them. See
-    /// [`Self::with_settings_dir`]; `None` is a temporary path that is never created, which is
+    /// [`Self::with_settings_dir`]; `None` is a temporary path of the client's own, which is
     /// what a scenario that writes nothing wants.
     pub settings_dir: Option<std::path::PathBuf>,
 }
@@ -205,6 +205,8 @@ pub struct HeadlessClient {
     /// The disposable preferences directory, when the spec named one. Dropping it removes the
     /// directory. See [`ClientSpec::with_settings_dir`].
     settings: Option<ScratchSettings>,
+    /// The spec named no directory: this client's own path, never shared, removed on drop.
+    _unnamed_settings: Option<ScratchSettings>,
 }
 
 /// A directory the client was told to write its preferences into, removed when the scenario ends.
@@ -314,6 +316,21 @@ impl HeadlessClient {
             });
             ScratchSettings { dir: dir.clone() }
         });
+        // Unique per client, so what one run writes there is never read by the next.
+        let unnamed = spec.settings_dir.is_none().then(|| {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            ScratchSettings {
+                dir: std::env::temp_dir()
+                    .join(format!("dere-scenario-unnamed-{}-{n}", std::process::id())),
+            }
+        });
+        let settings_dir = settings
+            .as_ref()
+            .or(unnamed.as_ref())
+            .map(|s| s.dir.clone())
+            .expect("one of the two is set");
         let model = || Model {
             objects: ObjectStream::new(),
             hud: Hud::new(),
@@ -324,7 +341,7 @@ impl HeadlessClient {
         };
         let backend = match spec.assets {
             Assets::None => Backend::Model(Box::new(model())),
-            Assets::Retail => Backend::App(Box::new(build_app(&spec))),
+            Assets::Retail => Backend::App(Box::new(build_app(&spec, &settings_dir))),
         };
         let first_frame = match &backend {
             Backend::App(app) => app.frame_events().frame_index(),
@@ -340,6 +357,7 @@ impl HeadlessClient {
             wire: crate::wire::Wire::new(),
             spec,
             settings,
+            _unnamed_settings: unnamed,
         }
     }
 
@@ -1028,7 +1046,7 @@ fn seed_player(w: &mut World, id: ObjectId) {
 
 /// `App::with_platform(cfg, NullPresentation, Platform::headless(w, h))`, plus whatever of the
 /// shell the spec asked for.
-fn build_app(spec: &ClientSpec) -> App {
+fn build_app(spec: &ClientSpec, settings_dir: &std::path::Path) -> App {
     let cfg = Config {
         headless: true,
         frames: None,
@@ -1040,15 +1058,10 @@ fn build_app(spec: &ClientSpec) -> App {
         width: spec.width,
         height: spec.height,
         dat_dir: pyreal_dat::testing::dat_dir(),
-        // **A scenario may name a disposable directory.** The default is a temporary path that
-        // is never created -- a client that writes nothing must not touch the user's settings
-        // folder -- and `ClientSpec::with_settings_dir` is how a scenario whose
-        // claim *is* what the client wrote gets a directory it may have.
-        preferences_file: spec
-            .settings_dir
-            .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join("dere-scenario-not-created"))
-            .join("prefs.ini"),
+        // **A scenario may name a disposable directory.** The default is this client's own
+        // temporary path, never the user's settings folder, and `ClientSpec::with_settings_dir`
+        // is how a scenario whose claim *is* what the client wrote gets a directory it may read.
+        preferences_file: settings_dir.join("prefs.ini"),
         ..Config::default()
     };
     let present: Box<dyn pyreal_client_shell::present::ClientPresentation> = if spec.simulated_world

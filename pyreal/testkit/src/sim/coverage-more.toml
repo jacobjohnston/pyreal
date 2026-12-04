@@ -1,0 +1,230 @@
+# Bot simulator coverage of the scenarios added after the first version (world, lanes, retail).
+# Written by `cargo xtask sim --write-coverage`; don't edit. coverage.toml has the first version's.
+
+[features]
+self_buff = ["casts-in-magic-mode", "components-run-out", "recall-when-components-run-low", "portal-walk-holds", "combat-keeps-heal-and-buff-on", "loot-run-keeps-the-controls", "reads-wait-for-the-loot-run", "buffs-wait-for-near-corpses", "unseen-monster-behind-a-wall-is-no-fight"]
+vitals = ["potions-on-cooldown", "top-off-between-fights", "emergency-kit-first", "caster-swap-to-heal", "stamina-to-health-first", "life-mage-drinks-no-potions", "combat-gets-the-turn-when-heals-fail", "combat-keeps-heal-and-buff-on", "combat-refused-where-heal-is-not-allowed", "drain-heals-in-a-fight"]
+loot = ["corpse-behind-a-wall-is-walked-round", "corpse-beyond-a-portal-is-not-walked-into-it", "archer-holds-looting", "chest-opened-with-its-key", "chest-looted-again-after-its-reset", "house-storage-left-alone", "strangers-hunt-the-camp", "corpse-that-never-opens", "two-slots-kept-free", "known-scroll-left", "glenden-wood-kills-looted-eor", "loot-run-keeps-the-controls", "fight-outranks-a-begun-corpse", "struck-mid-walk-fights", "reads-wait-for-the-loot-run", "buffs-wait-for-near-corpses", "unseen-monster-behind-a-wall-is-no-fight", "loot-starves-after-8-seconds"]
+vendor_trip = []
+follow = []
+macros = []
+buff_bot = []
+buff_bot_ai = []
+buff_bot_advertise = []
+shop = []
+shop_ai = []
+shop_advertise = []
+multi_client = []
+combat = ["stance-before-the-first-swing", "potions-on-cooldown", "unmet-weapon-never-wielded", "shield-off-for-the-two-hander", "strangers-hunt-the-camp", "top-off-between-fights", "life-mage-drinks-no-potions", "combat-gets-the-turn-when-heals-fail", "unhurtable-left-for-the-other", "quiver-runs-out", "a-pack-of-four-gets-a-ring", "a-drain-opens-on-a-hardy-monster", "corpse-that-never-opens", "two-slots-kept-free", "known-scroll-left", "meta-command-words", "recall-on-death-by-spell", "recall-on-death-by-item", "outdoor-hunt-goes-to-monsters", "dungeon-rooms-found-under-attack", "glenden-wood-hunt-eor", "glenden-wood-kills-looted-eor", "holtburg-hunt-eor", "metas-follow-the-pause", "combat-keeps-heal-and-buff-on", "meta-rests-combat-while-selling", "combat-refused-where-heal-is-not-allowed", "metas-load-from-the-folder", "vt-meta-load", "loot-run-keeps-the-controls", "left-monster-fought-when-it-hits", "attacker-behind-a-wall-not-chased", "drain-heals-in-a-fight", "fight-outranks-a-begun-corpse", "struck-mid-walk-fights", "unseen-monster-behind-a-wall-is-no-fight", "loot-starves-after-8-seconds"]
+combat_route = ["lever-door-takes-a-moment", "lava-on-the-way", "straight-walk-into-a-short-wall", "route-recall-point", "route-portal-point", "portal-walk-holds", "lava-walked-out-of-and-round", "lever-pulled-before-the-door"]
+combat_roam = ["outdoor-hunt-goes-to-monsters", "dungeon-rooms-found-under-attack", "glenden-wood-patrol-eor", "glenden-wood-patrol-2005", "glenden-wood-patrol-1999", "glenden-wood-hunt-eor", "glenden-wood-kills-looted-eor", "magma-tubes-patrol-1999", "virindi-fort-levers-2005", "crater-caves-patrol-eor", "holtburg-hunt-eor", "glenden-wood-patrol-round-eor", "loot-run-keeps-the-controls"]
+combat_unattended = ["recall-on-death-by-spell", "recall-on-death-by-item"]
+
+[activities]
+"Auto-Heal" = ["potions-on-cooldown", "top-off-between-fights", "emergency-kit-first", "caster-swap-to-heal", "stamina-to-health-first", "life-mage-drinks-no-potions", "combat-gets-the-turn-when-heals-fail", "combat-keeps-heal-and-buff-on", "drain-heals-in-a-fight"]
+"Auto-Buff" = ["casts-in-magic-mode", "components-run-out", "recall-when-components-run-low", "portal-walk-holds", "combat-keeps-heal-and-buff-on", "loot-run-keeps-the-controls", "reads-wait-for-the-loot-run", "buffs-wait-for-near-corpses", "unseen-monster-behind-a-wall-is-no-fight"]
+"Stay alive" = []
+"Auto-Loot" = ["corpse-behind-a-wall-is-walked-round", "corpse-beyond-a-portal-is-not-walked-into-it", "archer-holds-looting", "chest-opened-with-its-key", "chest-looted-again-after-its-reset", "house-storage-left-alone", "strangers-hunt-the-camp", "corpse-that-never-opens", "two-slots-kept-free", "known-scroll-left", "glenden-wood-kills-looted-eor", "loot-run-keeps-the-controls", "fight-outranks-a-begun-corpse", "struck-mid-walk-fights", "reads-wait-for-the-loot-run", "buffs-wait-for-near-corpses", "unseen-monster-behind-a-wall-is-no-fight", "loot-starves-after-8-seconds"]
+"Auto-Sell" = []
+"Buff Others" = []
+"Shop" = []
+"Follow and assist" = []
+"Keep Hunting While Away" = ["recall-on-death-by-spell", "recall-on-death-by-item"]
+"Death recovery" = ["recall-on-death-by-spell", "recall-on-death-by-item"]
+"Metas" = ["meta-command-words", "meta-reads-rynthai-conditions", "metas-follow-the-pause", "meta-rests-combat-while-selling", "combat-refused-where-heal-is-not-allowed", "metas-load-from-the-folder", "vt-meta-load"]
+
+[gaps]
+
+# High-impact rows: status in the review, then the scenarios that cover them.
+[rows]
+"combatmanager:1" = { status = "Have", scenarios = [] }
+"combatmanager:27" = { status = "Have", scenarios = [] }
+"combatmanager:47" = { status = "Have", scenarios = [] }
+"combatmanager:55" = { status = "Partial", scenarios = ["unhurtable-left-for-the-other", "left-monster-fought-when-it-hits"] }
+"combatmanager:88" = { status = "Better", scenarios = [] }
+"combatmanager:125" = { status = "Missing", scenarios = [] }
+"combatmanager:132" = { status = "Missing", scenarios = [] }
+"combatmanager:133" = { status = "Missing", scenarios = ["quiver-runs-out"] }
+"combatmanager:149" = { status = "Have", scenarios = [] }
+"combatmanager:153" = { status = "Partial", scenarios = [] }
+"combatmanager:154" = { status = "Missing", scenarios = ["a-pack-of-four-gets-a-ring"] }
+"combatmanager:163" = { status = "Missing", scenarios = ["components-run-out"] }
+"combatmanager:183" = { status = "Missing", scenarios = [] }
+"combatmanager:186" = { status = "Missing", scenarios = [] }
+"combatmanager:193" = { status = "Missing", scenarios = ["shield-off-for-the-two-hander"] }
+"combatmanager:205" = { status = "Better", scenarios = [] }
+"combatparts:6" = { status = "Partial", scenarios = [] }
+"combatparts:7" = { status = "Partial", scenarios = [] }
+"combatparts:10" = { status = "Partial", scenarios = [] }
+"combatparts:25" = { status = "Partial", scenarios = [] }
+"combatparts:31" = { status = "Partial", scenarios = ["unhurtable-left-for-the-other"] }
+"combatparts:39" = { status = "Better", scenarios = [] }
+"combatparts:40" = { status = "Better", scenarios = [] }
+"combatparts:53" = { status = "Missing", scenarios = [] }
+"combatparts:70" = { status = "Better", scenarios = [] }
+"combatparts:85" = { status = "Better", scenarios = [] }
+"combatparts:86" = { status = "Have", scenarios = [] }
+"combatparts:91" = { status = "Planned", scenarios = [] }
+"combatparts:96" = { status = "Partial", scenarios = [] }
+"combatparts:101" = { status = "Planned", scenarios = [] }
+"combatparts:136" = { status = "Missing", scenarios = [] }
+"combatparts:139" = { status = "Missing", scenarios = [] }
+"combatparts:144" = { status = "Have", scenarios = [] }
+"combatparts:147" = { status = "Missing", scenarios = [] }
+"combatparts:149" = { status = "Partial", scenarios = [] }
+"combatparts:158" = { status = "Missing", scenarios = [] }
+"combatparts:159" = { status = "Missing", scenarios = [] }
+"combatparts:160" = { status = "Missing", scenarios = [] }
+"combatparts:165" = { status = "Missing", scenarios = ["unmet-weapon-never-wielded"] }
+"combatparts:168" = { status = "Missing", scenarios = [] }
+"combatparts:176" = { status = "Missing", scenarios = [] }
+"combatparts:177" = { status = "Unclear", scenarios = [] }
+"combatparts:203" = { status = "Missing", scenarios = [] }
+"combatparts:204" = { status = "Missing", scenarios = [] }
+"combatparts:206" = { status = "Missing", scenarios = [] }
+"combatparts:207" = { status = "Missing", scenarios = [] }
+"combatparts:209" = { status = "Partial", scenarios = ["quiver-runs-out"] }
+"combatparts:232" = { status = "Planned", scenarios = [] }
+"combatparts:241" = { status = "Planned", scenarios = [] }
+"combatparts:242" = { status = "Planned", scenarios = [] }
+"combatparts:244" = { status = "Planned", scenarios = [] }
+"combatparts:285" = { status = "Better", scenarios = [] }
+"combatparts:291" = { status = "Have", scenarios = [] }
+"combatparts:300" = { status = "Have", scenarios = [] }
+"combatparts:302" = { status = "Missing", scenarios = [] }
+"combatparts:305" = { status = "Missing", scenarios = [] }
+"combatparts:316" = { status = "Better", scenarios = [] }
+"combatparts:319" = { status = "Better", scenarios = [] }
+"combatparts:330" = { status = "Better", scenarios = [] }
+"combatparts:332" = { status = "Better", scenarios = [] }
+"combatparts:340" = { status = "Missing", scenarios = [] }
+"combatparts:341" = { status = "Missing", scenarios = [] }
+"buffheal:1" = { status = "Missing", scenarios = ["top-off-between-fights"] }
+"buffheal:7" = { status = "Planned", scenarios = ["emergency-kit-first"] }
+"buffheal:22" = { status = "Missing", scenarios = ["caster-swap-to-heal"] }
+"buffheal:37" = { status = "Partial", scenarios = [] }
+"buffheal:46" = { status = "Missing", scenarios = [] }
+"buffheal:47" = { status = "Missing", scenarios = [] }
+"buffheal:48" = { status = "Missing", scenarios = ["combat-gets-the-turn-when-heals-fail"] }
+"buffheal:59" = { status = "Missing", scenarios = [] }
+"buffheal:60" = { status = "Missing", scenarios = [] }
+"buffheal:61" = { status = "Missing", scenarios = [] }
+"buffheal:62" = { status = "Missing", scenarios = [] }
+"buffheal:63" = { status = "Missing", scenarios = [] }
+"buffheal:132" = { status = "Missing", scenarios = [] }
+"nav:1" = { status = "Have", scenarios = [] }
+"nav:14" = { status = "Have", scenarios = [] }
+"nav:50" = { status = "Have", scenarios = [] }
+"nav:54" = { status = "Partial", scenarios = ["route-recall-point"] }
+"nav:59" = { status = "Planned", scenarios = [] }
+"nav:60" = { status = "Planned", scenarios = [] }
+"nav:70" = { status = "Have", scenarios = [] }
+"nav:80" = { status = "Partial", scenarios = ["straight-walk-into-a-short-wall", "glenden-wood-patrol-eor"] }
+"nav:120" = { status = "Have", scenarios = [] }
+"nav:127" = { status = "Planned", scenarios = [] }
+"nav:128" = { status = "Partial", scenarios = [] }
+"nav:130" = { status = "Have", scenarios = [] }
+"nav:149" = { status = "Missing", scenarios = ["straight-walk-into-a-short-wall"] }
+"nav:152" = { status = "Have", scenarios = [] }
+"nav:153" = { status = "Better", scenarios = [] }
+"nav:160" = { status = "Partial", scenarios = ["glenden-wood-patrol-round-eor"] }
+"nav:173" = { status = "Better", scenarios = [] }
+"nav:189" = { status = "Better", scenarios = [] }
+"nav:203" = { status = "Missing", scenarios = ["lava-on-the-way"] }
+"nav:210" = { status = "Planned", scenarios = [] }
+"nav:214" = { status = "Missing", scenarios = [] }
+"nav:223" = { status = "Better", scenarios = [] }
+"nav:224" = { status = "Partial", scenarios = [] }
+"nav:225" = { status = "Partial", scenarios = [] }
+"nav:241" = { status = "Missing", scenarios = [] }
+"nav:243" = { status = "Missing", scenarios = ["glenden-wood-hunt-eor"] }
+"nav:244" = { status = "Missing", scenarios = [] }
+"nav:253" = { status = "Partial", scenarios = ["glenden-wood-patrol-eor", "glenden-wood-patrol-2005", "glenden-wood-patrol-1999", "magma-tubes-patrol-1999", "virindi-fort-levers-2005", "crater-caves-patrol-eor", "glenden-wood-patrol-round-eor"] }
+"nav:262" = { status = "Partial", scenarios = [] }
+"nav:340" = { status = "Missing", scenarios = [] }
+"nav:346" = { status = "Missing", scenarios = [] }
+"nav:356" = { status = "Missing", scenarios = ["outdoor-hunt-goes-to-monsters", "holtburg-hunt-eor"] }
+"nav:357" = { status = "Missing", scenarios = ["outdoor-hunt-goes-to-monsters", "holtburg-hunt-eor"] }
+"nav:367" = { status = "Partial", scenarios = [] }
+"nav:375" = { status = "Missing", scenarios = [] }
+"nav:390" = { status = "Missing", scenarios = [] }
+"nav:429" = { status = "Partial", scenarios = [] }
+"nav:432" = { status = "Planned", scenarios = ["lava-on-the-way", "lava-walked-out-of-and-round"] }
+"nav:433" = { status = "Planned", scenarios = ["lava-walked-out-of-and-round"] }
+"nav:485" = { status = "Planned", scenarios = [] }
+"nav:499" = { status = "Partial", scenarios = ["glenden-wood-patrol-eor", "glenden-wood-patrol-2005", "glenden-wood-patrol-1999", "magma-tubes-patrol-1999", "crater-caves-patrol-eor"] }
+"nav:511" = { status = "Have", scenarios = ["glenden-wood-hunt-eor"] }
+"nav:512" = { status = "Missing", scenarios = ["glenden-wood-hunt-eor"] }
+"nav:515" = { status = "Partial", scenarios = ["lever-pulled-before-the-door", "virindi-fort-levers-2005"] }
+"nav:522" = { status = "Partial", scenarios = ["virindi-fort-levers-2005"] }
+"nav:526" = { status = "Partial", scenarios = ["lever-door-takes-a-moment"] }
+"nav:530" = { status = "Partial", scenarios = [] }
+"session:3" = { status = "Partial", scenarios = [] }
+"session:7" = { status = "Partial", scenarios = [] }
+"session:26" = { status = "Partial", scenarios = [] }
+"session:29" = { status = "Missing", scenarios = [] }
+"session:32" = { status = "Missing", scenarios = [] }
+"session:36" = { status = "Missing", scenarios = [] }
+"session:41" = { status = "Missing", scenarios = [] }
+"session:56" = { status = "Missing", scenarios = [] }
+"session:57" = { status = "Partial", scenarios = ["loot-run-keeps-the-controls"] }
+"session:66" = { status = "Partial", scenarios = [] }
+"session:68" = { status = "Partial", scenarios = ["portal-walk-holds"] }
+"session:84" = { status = "Missing", scenarios = [] }
+"session:94" = { status = "Partial", scenarios = [] }
+"session:191" = { status = "Partial", scenarios = [] }
+"session:297" = { status = "Missing", scenarios = ["meta-command-words"] }
+"loot:18" = { status = "Partial", scenarios = [] }
+"loot:19" = { status = "Missing", scenarios = ["strangers-hunt-the-camp"] }
+"loot:23" = { status = "Partial", scenarios = ["strangers-hunt-the-camp"] }
+"loot:67" = { status = "Missing", scenarios = ["corpse-that-never-opens"] }
+"loot:103" = { status = "Missing", scenarios = [] }
+"loot:118" = { status = "Have", scenarios = [] }
+"loot:180" = { status = "Missing", scenarios = [] }
+"loot:204" = { status = "Partial", scenarios = [] }
+"loot:206" = { status = "Missing", scenarios = [] }
+"loot:245" = { status = "Have", scenarios = [] }
+"loot:267" = { status = "Missing", scenarios = [] }
+"loot:338" = { status = "Missing", scenarios = [] }
+"loot:339" = { status = "Missing", scenarios = [] }
+"loot:352" = { status = "Missing", scenarios = [] }
+"loot:454" = { status = "Missing", scenarios = [] }
+"loot:486" = { status = "Planned", scenarios = [] }
+"loot:512" = { status = "Partial", scenarios = [] }
+"loot:518" = { status = "Missing", scenarios = ["chest-looted-again-after-its-reset"] }
+"loot:542" = { status = "Partial", scenarios = ["chest-opened-with-its-key"] }
+"loot:559" = { status = "Planned", scenarios = ["chest-opened-with-its-key"] }
+"loot:581" = { status = "Missing", scenarios = ["chest-looted-again-after-its-reset"] }
+"loot:634" = { status = "Partial", scenarios = [] }
+"loot:667" = { status = "Missing", scenarios = [] }
+"loot:674" = { status = "Missing", scenarios = [] }
+"loot:677" = { status = "Better", scenarios = [] }
+"loot:704" = { status = "Partial", scenarios = [] }
+"loot:705" = { status = "Missing", scenarios = [] }
+"loot:714" = { status = "Missing", scenarios = [] }
+"loot:715" = { status = "Partial", scenarios = [] }
+"loot:735" = { status = "Partial", scenarios = [] }
+"loot:741" = { status = "Missing", scenarios = [] }
+"loot:745" = { status = "Missing", scenarios = [] }
+"loot:746" = { status = "Missing", scenarios = [] }
+"loot:793" = { status = "Better", scenarios = [] }
+"loot:818" = { status = "Planned", scenarios = [] }
+"loot:826" = { status = "Planned", scenarios = [] }
+"loot:827" = { status = "Planned", scenarios = [] }
+"loot:837" = { status = "Planned", scenarios = [] }
+"loot:851" = { status = "Planned", scenarios = [] }
+"loot:852" = { status = "Planned", scenarios = [] }
+"loot:853" = { status = "Planned", scenarios = [] }
+"loot:861" = { status = "Planned", scenarios = [] }
+"loot:864" = { status = "Planned", scenarios = [] }
+"loot:868" = { status = "Planned", scenarios = [] }
+"loot:919" = { status = "Have", scenarios = [] }
+"loot:920" = { status = "Have", scenarios = [] }
+"loot:922" = { status = "Have", scenarios = [] }
+"loot:951" = { status = "Have", scenarios = [] }
+"loot:952" = { status = "Have", scenarios = [] }
+"loot:953" = { status = "Have", scenarios = [] }
+"loot:954" = { status = "Have", scenarios = [] }
+"loot:959" = { status = "Have", scenarios = [] }
+"loot:964" = { status = "Have", scenarios = [] }
+"loot:967" = { status = "Have", scenarios = [] }

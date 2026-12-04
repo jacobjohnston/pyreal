@@ -1,0 +1,193 @@
+# The gap review's high-impact rows: id, status, and what Pyreal does (our own wording).
+# id	status	what Pyreal does
+combatmanager:1	Have	Builds the list of monsters in view each frame from the world tables, out to 60 m.
+combatmanager:27	Have	Only monsters of the highest priority in range are considered for a target.
+combatmanager:47	Have	Combat asks for control only when a chosen monster is within range; travel handles the rest.
+combatmanager:55	Partial	Leaves a monster whose health hasn't changed in 60 s, or after 3 refused attacks, for 5 minutes.
+combatmanager:88	Better	Weakness comes from a per-era world table, learned results, a seed table and the creature's species.
+combatmanager:125	Missing	Not built: cancelling the current attack before switching to a new target.
+combatmanager:132	Missing	Not built: holding back a missile attack when no ammunition is ready.
+combatmanager:133	Missing	Not built: spotting which ammunition is wielded and whether it fits the launcher.
+combatmanager:149	Have	Picks the spell element from the rule, else from the carried wands and the monster's weakness.
+combatmanager:153	Partial	Casts the highest-level bolt or streak known; other spell shapes are dropped on import.
+combatmanager:154	Missing	Not built: casting ring spells when enough monsters crowd round.
+combatmanager:163	Missing	Not built: dropping to a lower spell level and warning when spell components run out.
+combatmanager:183	Missing	Not built: leaving out launchers that have no matching ammunition in the pack.
+combatmanager:186	Missing	Not built: readying fitting ammunition for the launcher in hand.
+combatmanager:193	Missing	Not built: clearing the off hand before wielding a weapon that needs both hands.
+combatmanager:205	Better	Retreats to a recent calm spot when health runs low and returns once recovered.
+combatparts:6	Partial	The stall watchdog covers any running activity and counts movement as progress.
+combatparts:7	Partial	An activity counts as stalled after 60 s without progress, with no shorter limit for fights.
+combatparts:10	Partial	Recovers a stall by retrying, unsticking, returning to a good spot, recalling, then stopping.
+combatparts:25	Partial	A monster whose health stays unchanged for 60 s is left alone for 5 minutes.
+combatparts:31	Partial	A target is set aside after 3 refused attacks in a row; casts that did no harm aren't judged.
+combatparts:39	Better	Ranks targets by priority, then sight, then distance, keeping the current one and the player's pick.
+combatparts:40	Better	Walks round to see a blocked target, plans a route to it, and leaves it after 3 failures.
+combatparts:53	Missing	Not built: a cap on failed debuff attempts per target; Pyreal retries every 5 s.
+combatparts:70	Better	Tests sight with a sphere swept through the land mesh along the whole line.
+combatparts:85	Better	Tests sight in dungeons against each cell's physics BSP.
+combatparts:86	Have	Reads every cell's structure in full from the dat files, so all dungeon walls are known.
+combatparts:91	Planned	Not built: arcing missile flight paths for sight checks.
+combatparts:96	Partial	Checks only the straight line of sight, with no arc test for missiles.
+combatparts:101	Planned	Not built: noticing when a missile strikes scenery instead of its target.
+combatparts:136	Missing	Not built: keeping the weapon pool to the character's main fighting style.
+combatparts:139	Missing	Not built: choosing a slayer weapon for its creature type; only species is read.
+combatparts:144	Have	Goes down the monster's weaknesses from worst to mildest and takes the first weapon that fits.
+combatparts:147	Missing	Not built: a minimum gain before swapping away from the weapon in hand.
+combatparts:149	Partial	With the weakness unknown, starts from fire and may swap weapons.
+combatparts:158	Missing	Not built: resting a weapon that repeatedly fails to reach the hand.
+combatparts:159	Missing	Not built: counting every kind of server refusal as a failed wield try.
+combatparts:160	Missing	Not built: holding back quick swaps back and forth between weapons in one fight.
+combatparts:165	Missing	Not built: checking wield requirements before use; the HUD only shows them.
+combatparts:168	Missing	Not built: off-hand modes; the imported setting is dropped.
+combatparts:176	Missing	Not built: picking a shield or second weapon for the off hand.
+combatparts:177	Unclear	After a caster swap only the main weapon is put back; the shield is not tracked.
+combatparts:203	Missing	Not built: counting carried ammunition across stacks.
+combatparts:204	Missing	Not built: a regular check for a wielded bow or crossbow that has nothing to shoot.
+combatparts:206	Missing	Not built: choosing between wielding carried ammunition and crafting better.
+combatparts:207	Missing	Not built: the ammunition wield step and its wait for the stack to appear.
+combatparts:209	Partial	When the launcher changes, unfitting ammunition comes off, but fitting ammunition isn't put on.
+combatparts:232	Planned	Not built: finding pet summoning devices among carried items.
+combatparts:241	Planned	Not built: choosing which pet to summon and what it should attack.
+combatparts:242	Planned	Not built: summoning pets during a run; the imported setting is carried but unused.
+combatparts:244	Planned	Not built: a cooldown between pet summons.
+combatparts:285	Better	Ships a resist table per era, with blow and spell shares for each creature.
+combatparts:291	Have	Looks up weakness in the world table, then learned data, then the seed, then species.
+combatparts:300	Have	Picks a damage element the character can deal, also weighing rending and thrown bombs.
+combatparts:302	Missing	Not built: learning a monster's health and how many casts it takes to kill.
+combatparts:305	Missing	Not built: learning from past kills which weapon or damage type works best.
+combatparts:316	Better	Reads typed combat events with type, crit, share, hit location and object id.
+combatparts:319	Better	Parses hit chat lines and works out the element from the verb.
+combatparts:330	Better	Tells apart same-named monsters struck together by their object ids.
+combatparts:332	Better	Matches a kill notice to a death motion, preferring the monster struck first, within 3 s.
+combatparts:340	Missing	Not built: timing the gap between a kill and its corpse appearing.
+combatparts:341	Missing	Not built: waiting on learned corpse timing; the hunt moves on and looting walks back.
+buffheal:1	Missing	Not built: separate heal lines for fighting and resting; one health line serves both.
+buffheal:7	Planned	Not built: an emergency heal step at very low health.
+buffheal:22	Missing	Not built: swapping to a caster to cast heals; without one the heal spell is skipped.
+buffheal:37	Partial	Waits for the kit's answer, then up to 4 s for health to rise.
+buffheal:46	Missing	Not built: letting an urgent heal cut in once a buff's gesture is done.
+buffheal:47	Missing	Not built: emergency kits or potions while a spell cast is pending.
+buffheal:48	Missing	Not built: handing control back to combat when heals keep failing in a fight.
+buffheal:59	Missing	Not built: a mana reserve sized to the cost of refilling mana.
+buffheal:60	Missing	Not built: a magic fighter stopping to refill mana when low in a fight.
+buffheal:61	Missing	Not built: holding attack casts for a mana reserve; combat checks only the spell's cost.
+buffheal:62	Missing	Not built: refilling mana before a buff that would drain it too far.
+buffheal:63	Missing	Not built: a mana floor for buffing that keeps enough for self-heals.
+buffheal:132	Missing	Not built: putting off buffs until a fight ends; buffs outrank combat.
+nav:1	Have	Hunting runs at travel priority and gives way to combat and looting.
+nav:14	Have	Circular routes loop back to the first point, and Pyreal counts the laps.
+nav:50	Have	Walks to plain points and checkpoints on a route.
+nav:54	Partial	The hunt passes recall points over; journeys cast recalls with retries.
+nav:59	Planned	Not built: talking to an NPC at a route point; such points are passed over.
+nav:60	Planned	Not built: using a vendor at a route point; Auto-Sell makes its own trips.
+nav:70	Have	Movement fails as stuck after 6 s without getting 0.5 m closer; activities stall after 60 s.
+nav:80	Partial	A stuck straight walk is retried then skipped; only journey walks replan.
+nav:120	Have	Finds dungeon cells reachable through portals, then walks real floor places.
+nav:127	Planned	Not built: finding the nearest safe cell to step out of a hazard.
+nav:128	Partial	Runs A* over the cell graph, with no set of hazard cells to avoid.
+nav:130	Have	Lays routes with A*, pulls them tight, cuts corners and checks them with physics.
+nav:149	Missing	Not built: judging straight walks along the floor at body height; a 1 m sight line is used.
+nav:152	Have	Adds placed objects' collision shapes to the walking clearance.
+nav:153	Better	Clears every walking place at body radius, so a web in a doorway leaves no way through.
+nav:160	Partial	Marks a room done only when it was the target and reached.
+nav:173	Better	Puts no walking places over pits, so A* never crosses one.
+nav:189	Better	Never walks a step taller than 0.6 m anywhere in a cell.
+nav:203	Missing	Not built: an option to keep patrols off lava and acid floors.
+nav:210	Planned	Not built: remembering hazard spots per area so patrols avoid them.
+nav:214	Missing	Not built: marking hazard cells from their floor pictures.
+nav:223	Better	Each leg is walked using real body physics, and failed legs are replanned, up to 8 times on journeys.
+nav:224	Partial	Treats portals off the journey as blocked gates, in journey walks only.
+nav:225	Partial	Keeps 1.55 m clear of a portal's own collision shapes, about 2.9 m from its centre.
+nav:241	Missing	Not built: walking out of a portal's keep-off area first; nearby portals are ignored.
+nav:243	Missing	Not built: keeping the hunt's straight walks away from portals.
+nav:244	Missing	Not built: keeping portal avoidance on near a portal; walks ending close to one turn it off.
+nav:253	Partial	Patrols room centres, nearest unvisited first, then heads home; doorways aren't each covered.
+nav:262	Partial	Keeps a fixed 0.55 m from walls, with no setting.
+nav:340	Missing	Not built: telling dungeons from building interiors; every inside cell is treated alike.
+nav:346	Missing	Not built: a long hunt range; Pyreal fights within 20 m and roams for the rest.
+nav:356	Missing	Not built: holding on to the monster being approached when a detour leads away from it.
+nav:357	Missing	Not built: ranking hunt targets by real walking distance; straight distance is used.
+nav:367	Partial	Checks height within 3 m for roam points only; approaching a monster has no height test.
+nav:375	Missing	Not built: skipping monsters on a different floor level after walking over.
+nav:390	Missing	Not built: backing out of a building with no reachable door; Pyreal patrols and waits.
+nav:429	Partial	Combat ignores monsters beyond the fence, with no exception for nearby attackers.
+nav:432	Planned	Not built: noticing acid or lava damage from chat.
+nav:433	Planned	Not built: dropping everything to escape acid or lava.
+nav:485	Planned	Not built: a walk-every-room-once mode; the room patrol loops.
+nav:499	Partial	Counts a room visited only within 3 m of its centre; rooms passed through don't count.
+nav:511	Have	Room patrols give way to combat and looting, then carry on.
+nav:512	Missing	Not built: seeking out monsters left over after a patrol round.
+nav:515	Partial	Finds a shut door only after a walk fails, taking the nearest within 12 m.
+nav:522	Partial	Picks the first lever within 12 m of a door; no lever or plate can be given to it.
+nav:526	Partial	Gives a door 2 s to open after its lever, then tries lockpicks up to 3 times or gives up.
+nav:530	Partial	Journeys block the stuck spot and replan up to 8 times; room walks skip after 2 failures.
+session:3	Partial	Has no fixed pre-steps each tick; heals run as an ordinary activity.
+session:7	Partial	Rebuilds the character every 0.25 s or on an answer; healing checks once a second.
+session:26	Partial	Activities run in a fixed order, Safety to Idle, chosen only when nothing is in flight.
+session:29	Missing	Not built: buffing taking a turn for a pending spell or a vital refill.
+session:32	Missing	Not built: handing the turn to looting while a kill's corpse is on its way.
+session:36	Missing	Not built: a short pause after a fight so the corpse can appear before walking off.
+session:41	Missing	Not built: a watchdog for buffing that never casts; the 60 s stall covers it.
+session:56	Missing	Not built: a busy-state timeout checked before healing.
+session:57	Partial	Any player input takes the controls for 10 s; there is no call for plugins to ask.
+session:66	Partial	Counts deaths from the character's death property; only Keep Hunting notes where.
+session:68	Partial	Only Keep Hunting's death recovery holds other work after a death, for 5 s.
+session:84	Missing	Not built: the timings for waiting on a kill's corpse.
+session:94	Partial	With the pack full and Auto-Sell off, the run ends.
+session:191	Partial	Script chat actions try engine commands first, else type the line.
+session:297	Missing	Not built: routing chat commands from other bots' command prefixes.
+loot:18	Partial	Loots own kills, plus fellows' kills by option; no setting for every corpse.
+loot:19	Missing	Not built: reading the killer from the corpse; Pyreal matches kill notice and death by name.
+loot:23	Partial	In a fellowship, counts every death not its own as a fellow's kill.
+loot:67	Missing	Not built: retrying corpses that would not open; Pyreal marks them done on first failure.
+loot:103	Missing	Not built: always keeping rares whatever the loot profile says.
+loot:118	Have	Picks up loot by moving or merging it into a container, not by using it.
+loot:180	Missing	Not built: rares taking precedence over the profile; only marks and the profile decide.
+loot:204	Partial	Keep-count caps count carried and worn items of the same class.
+loot:206	Missing	Not built: counting items already approved on the same corpse toward a keep cap.
+loot:245	Have	Refuses a pickup that would take burden past the carrying limit.
+loot:267	Missing	Not built: an option to loot before fighting; combat always comes first.
+loot:338	Missing	Not built: an option to learn new spell scrolls; Learn All New Spells is by hand.
+loot:339	Missing	Not built: a built-in rule to pick up scrolls with spells the character can learn.
+loot:352	Missing	Not built: reading picked-up scrolls; a read verdict loots but nothing reads it.
+loot:454	Missing	Not built: the loot rule test for buffed missile damage.
+loot:486	Planned	Not built: picking up loose items from the ground; Auto-Loot covers corpses and chests.
+loot:512	Partial	Loots an open chest only with Auto-Loot's Chests option on, which is off by default.
+loot:518	Missing	Not built: looting a chest again on reopening; a looted chest stays done for the session.
+loot:542	Partial	The Chests option walks to unlocked chests nearby, opens and loots them.
+loot:559	Planned	Not built: trying carried keys on locked chests; a locked chest is left.
+loot:581	Missing	Not built: returning to a chest after it resets.
+loot:634	Partial	Recovers the character's own corpse only during Keep Hunting's death recovery.
+loot:667	Missing	Not built: keeping rares the profile doesn't match; they are left behind.
+loot:674	Missing	Not built: selling at a vendor the player opened; Pyreal sells on its own trips only.
+loot:677	Better	Sets off to sell by itself when pack slots or burden run short and something is for sale.
+loot:704	Partial	Asks for appraisal until an item is appraised, then takes the first matching rule.
+loot:705	Missing	Not built: treating unsupported rule conditions as unknown; they never match instead.
+loot:714	Missing	Not built: letting any keep rule veto a sale; the first rule's verdict decides.
+loot:715	Partial	Sells when the verdict is Sell and the player hasn't marked the item.
+loot:735	Partial	Sells unappraised items when their rule needs no appraisal.
+loot:741	Missing	Not built: a guard against selling rares; a never-sell list is planned.
+loot:745	Missing	Not built: a guard against selling tinkered items.
+loot:746	Missing	Not built: a guard against selling imbued items.
+loot:793	Better	Walks to the vendor within 3 m, with a time limit by distance, uses it and waits for the wares.
+loot:818	Planned	Not built: vendor route points; they are passed over and the importer says so.
+loot:826	Planned	Not built: chat commands for automatic trading.
+loot:827	Planned	Not built: starting a trade session with a profile picked for the partner.
+loot:837	Planned	Not built: setting up an automatic trade when a trade opens.
+loot:851	Planned	Not built: choosing which items to offer in an automatic trade.
+loot:852	Planned	Not built: offering every item a keep rule matches.
+loot:853	Planned	Not built: offering up to a rule's count, splitting stacks as needed.
+loot:861	Planned	Not built: accepting a trade once every offered item is in the window.
+loot:864	Planned	Not built: accepting trades from partners on a trusted names list.
+loot:868	Planned	Not built: items an automatic trade must never give; the Shop has a similar list.
+loot:919	Have	The Shop counts pyreal coins by class, each worth one.
+loot:920	Have	The Shop values trade notes at face value by class.
+loot:922	Have	The Shop counts payment by item class only, ignoring item names and listed worth.
+loot:951	Have	The Shop checks a trade only for an open sale with the right buyer in the same trade.
+loot:952	Have	The Shop checks our side holds exactly the listed item, still matching its listing.
+loot:953	Have	The Shop reports payment as pending, short by an amount, or enough.
+loot:954	Have	By default the Shop pauses on a good payment, shows the sale, logs it and lets the buyer know.
+loot:959	Have	The Shop rechecks the trade around its accept; any change leaves it pending.
+loot:964	Have	A change after the Shop accepts resets the trade and tells the buyer what changed.
+loot:967	Have	The Shop counts a sale from the server's trade-complete notice.

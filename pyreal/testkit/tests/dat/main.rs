@@ -25,6 +25,7 @@ mod objects;
 mod panels;
 mod plugins;
 mod shell;
+mod sim;
 mod social;
 mod ui;
 mod world;

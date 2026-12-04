@@ -3,7 +3,9 @@
 use pyreal_client_model::Request;
 use {pyreal_client::app::App, pyreal_client_runtime::config::Config};
 
-pub(crate) fn app_with(make: impl FnOnce(Config) -> App) -> App {
+/// The app in gameplay, with its preferences file in `dir`, a folder of the calling test's own:
+/// the commands that save or load a file beside it write there.
+pub(crate) fn app_with(dir: &std::path::Path, make: impl FnOnce(Config) -> App) -> App {
     let mut app = make(Config {
         headless: true,
         sound: false,
@@ -11,7 +13,7 @@ pub(crate) fn app_with(make: impl FnOnce(Config) -> App) -> App {
         width: 800,
         height: 600,
         dat_dir: pyreal_dat::testing::dat_dir(),
-        preferences_file: std::env::temp_dir().join("pyreal-chat-commands/preferences.ini"),
+        preferences_file: dir.join("preferences.ini"),
         ..Config::default()
     });
     app.start_shell().expect("UI shell");

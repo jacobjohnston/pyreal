@@ -64,6 +64,8 @@ fn rig(name: &str, settings: &str) -> (PluginRun, pyreal_dat::testing::ScratchDi
     run.host().set_automation_dir(Some(dir.path().to_owned()));
     // The log's times follow the simulated frames: 2026-11-30 22:00:00 UTC at frame time 0.
     run.host().set_automation_wall(Some(1_796_076_000_000));
+    // The engine reads the frame time alone, so the machine's load never moves its clock.
+    run.host().set_automation_steady(true);
     run.scripted_world("Alba", vec![sword(), monster(0x8000_0501, (0.0, 0.02))]);
     run.place_player(HERE.0, HERE.1);
     run.set_vitals((400, 400), (400, 400), (400, 400));

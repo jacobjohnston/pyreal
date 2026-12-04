@@ -30,6 +30,7 @@
 //! `@framerate`) are `rendering::render_and_day_commands`.
 
 use crate::common::chat::{app_with, Hand};
+use crate::common::TestDir;
 
 use pyreal_client::app::App;
 use pyreal_client_model::chat_cmd as cmd;
@@ -41,10 +42,14 @@ use pyreal_client_net::client_session::{
 use pyreal_client_runtime::requests::send_request;
 use pyreal_primitives::{NetQueue, ObjectId};
 
-fn app() -> App {
-    app_with(|cfg| {
+/// The app, and the folder of the test's own that its preferences file names. Bind the folder
+/// first, so the app is dropped before the folder is removed.
+fn app() -> (TestDir, App) {
+    let dir = TestDir::new("chat");
+    let app = app_with(dir.path(), |cfg| {
         crate::common::sim_app::new(cfg).expect("required retail DATs and simulated world")
-    })
+    });
+    (dir, app)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -123,7 +128,7 @@ fn opcode_of(r: &Request) -> u32 {
 /// catch-all lands, so a regression shows here rather than as a silent change of behaviour.
 #[test]
 fn every_wired_chat_command_reaches_the_wire_from_a_typed_line() {
-    let mut app = app();
+    let (_dir, mut app) = app();
     let mut hand = Hand::new();
     let mut session = Session::new(MockTransport::new());
 
@@ -433,7 +438,7 @@ fn every_wired_chat_command_reaches_the_wire_from_a_typed_line() {
 /// thing; `@emotes` prints `emote_list_text`.
 #[test]
 fn the_local_commands_print_their_literal_and_send_nothing() {
-    let mut app = app();
+    let (_dir, mut app) = app();
     let mut hand = Hand::new();
 
     let unimplemented = app.interaction().stats.chat_commands_unimplemented;
@@ -539,7 +544,7 @@ fn the_corpus_records_none_of_these() {
 /// with object zero and a message type, while `-account` uses the shorter `0x0059` body.
 #[test]
 fn typed_squelch_commands_send_the_native_character_and_account_requests() {
-    let mut app = app();
+    let (_dir, mut app) = app();
     let mut hand = Hand::new();
     let mut session = Session::new(MockTransport::new());
     let before_unimplemented = app.interaction().stats.chat_commands_unimplemented;
@@ -614,7 +619,7 @@ fn typed_squelch_commands_send_the_native_character_and_account_requests() {
 /// global `0x005B` body: one add/remove dword followed by the selected `LogTextType`.
 #[test]
 fn typed_filter_commands_send_literal_global_squelch_requests_without_predicting_state() {
-    let mut app = app();
+    let (_dir, mut app) = app();
     let mut hand = Hand::new();
     let mut session = Session::new(MockTransport::new());
     let before_unimplemented = app.interaction().stats.chat_commands_unimplemented;
@@ -787,7 +792,7 @@ fn the_handler_names_with_no_arm_are_exactly_these() {
 /// PSR qualities add one bare F7CC query after the local version line.
 #[test]
 fn typed_version_queries_the_server_only_for_the_three_native_psr_boolean_qualities() {
-    let mut app = app();
+    let (_dir, mut app) = app();
     let mut hand = Hand::new();
     app.probe_mut().objects_mut().world.seed_player_desc(
         ObjectId(0x5000_000A),

@@ -36,7 +36,8 @@
 //! In a scripted world the character and the objects have places. The character's movements are
 //! carried out the way the client's body would carry them out, simplified: a turn to a heading
 //! turns at [`TURN_RATE`], and while the run lock is on the character runs straight ahead at
-//! [`RUN_SPEED`]. A movement control a hook holds moves it too: forward at [`RUN_SPEED`] (at
+//! [`RUN_SPEED`] (walks at [`WALK_SPEED`] with the walk key, as the game's run lock does). A
+//! movement control a hook holds moves it too: forward at [`RUN_SPEED`] (at
 //! [`WALK_SPEED`] with the walk key), back and sideways at [`WALK_SPEED`], turns at [`TURN_RATE`];
 //! while a jump charges the character stands, and when it is let go the character leaps
 //! [`leap_distance`] the way the controls held say (straight up when none). A **scripted pre-game** is an account's character list; entering the world as
@@ -152,6 +153,70 @@ pub struct ScriptedPlaces {
     pub ledges: Vec<(Position, Position, f64)>,
     /// The closed doors that are locked, by id: a journey's walk opens a closed door that is not.
     pub locked_doors: std::collections::BTreeSet<u32>,
+    /// The portals among the objects, by id: a walking route keeps out of each one's ring, as
+    /// the client's journey does, unless it goes to that portal or starts in its ring.
+    pub portals: std::collections::BTreeSet<u32>,
+    /// Real floors and walls (a dungeon from the retail data): where a body may stand, the walking
+    /// routes, and the sight lines, in place of the case's walls.
+    pub geometry: Option<GeometryRef>,
+}
+
+/// Floors and walls the scripted world reads from somewhere real: the retail data's.
+pub trait Geometry {
+    /// Where a body stands at `p`, its cell and floor height found, or `None` off the floor.
+    fn stand(&self, p: &Position) -> Option<Position>;
+    /// The corners of a walking route from `from` to `to`, the first where it starts.
+    fn route(&self, from: &Position, to: &Position) -> Option<Vec<Position>>;
+    /// Whether open floor lies right at `p`, for a sight line across it.
+    fn open(&self, p: &Position) -> bool {
+        self.stand(p).is_some()
+    }
+    /// The floor at `p` hurt the character: routes keep out of floors like it from now on.
+    fn hazard(&self, _p: &Position) {}
+}
+
+/// A shared [`Geometry`].
+#[derive(Clone)]
+pub struct GeometryRef(pub std::rc::Rc<dyn Geometry>);
+
+impl std::fmt::Debug for GeometryRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Geometry")
+    }
+}
+
+impl ScriptedPlaces {
+    /// A body moved to `to` from `from`: where it stands, or `None` when a wall or the floor's
+    /// edge stops it. Without geometry, `to` as it is.
+    fn onto(&self, to: Position) -> Option<Position> {
+        let Some(g) = &self.geometry else {
+            return Some(to);
+        };
+        let mut s = g.0.stand(&to)?;
+        s.frame.rotation = to.frame.rotation;
+        Some(s)
+    }
+
+    /// Whether the floor runs unbroken from `a` to `b`, sampled every half metre.
+    fn floor_between(g: &dyn Geometry, a: &Position, b: &Position) -> bool {
+        let d = pyreal_plugin_host::places::ground_distance(a, b);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let n = (d / 0.5).ceil().max(1.0) as u32;
+        (1..n).all(|k| {
+            let t = f64::from(k) / f64::from(n);
+            let mut p = *a;
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                p.frame.origin.x +=
+                    ((f64::from(b.frame.origin.x) - f64::from(a.frame.origin.x)) * t) as f32;
+                p.frame.origin.y +=
+                    ((f64::from(b.frame.origin.y) - f64::from(a.frame.origin.y)) * t) as f32;
+                p.frame.origin.z +=
+                    ((f64::from(b.frame.origin.z) - f64::from(a.frame.origin.z)) * t) as f32;
+            }
+            g.open(&p)
+        })
+    }
 }
 
 /// How near a closed door's middle the character comes before it stops the character, metres.
@@ -218,6 +283,13 @@ impl Places for ScriptedPlaces {
     }
 
     fn sight(&self, from: &Position, to: &Position) -> Option<bool> {
+        if let Some(g) = &self.geometry {
+            if from.cell.0 >> 16 == to.cell.0 >> 16
+                && !pyreal_plugin_host::places::outdoors(from.cell)
+            {
+                return Some(Self::floor_between(&*g.0, from, to));
+            }
+        }
         let (a, b) = (flat(from), flat(to));
         let walled = self
             .walls
@@ -270,12 +342,16 @@ impl ScriptedPlaces {
         let Some(p) = self.player.as_mut() else {
             return;
         };
-        // In a dungeon the character keeps to its cell's space.
+        // In a dungeon the character keeps to its cell's space, on the floor where there is one.
         if !pyreal_plugin_host::places::outdoors(p.cell) {
+            let mut q = *p;
             #[allow(clippy::cast_possible_truncation)]
             {
-                p.frame.origin.x += (pyreal_primitives::num::math::sin(h) * d) as f32;
-                p.frame.origin.y += (pyreal_primitives::num::math::cos(h) * d) as f32;
+                q.frame.origin.x += (pyreal_primitives::num::math::sin(h) * d) as f32;
+                q.frame.origin.y += (pyreal_primitives::num::math::cos(h) * d) as f32;
+            }
+            if let Some(q) = self.onto(q) {
+                self.player = Some(q);
             }
             return;
         }
@@ -283,7 +359,9 @@ impl ScriptedPlaces {
         let ew = gx / pyreal_plugin_host::places::UNIT - pyreal_plugin_host::places::ORIGIN;
         if let Some(mut moved) = pyreal_plugin_host::places::from_coords(ns, ew, z) {
             moved.frame.rotation = p.frame.rotation;
-            *p = moved;
+            if let Some(q) = self.onto(moved) {
+                self.player = Some(q);
+            }
         }
     }
 
@@ -383,9 +461,14 @@ impl ScriptedPlaces {
             let h = pyreal_plugin_host::places::heading(p).to_radians();
             let (gx, gy, z) = pyreal_plugin_host::places::global(p);
             let from = flat(p);
+            let pace = if self.held.contains(&NavKey::Walk) {
+                WALK_SPEED
+            } else {
+                RUN_SPEED
+            };
             let (gx, gy) = (
-                gx + pyreal_primitives::num::math::sin(h) * RUN_SPEED * dt,
-                gy + pyreal_primitives::num::math::cos(h) * RUN_SPEED * dt,
+                gx + pyreal_primitives::num::math::sin(h) * pace * dt,
+                gy + pyreal_primitives::num::math::cos(h) * pace * dt,
             );
             // A closed door or a wall in the way stops the run.
             let blocked = self.closed_doors.values().any(|d| {
@@ -398,14 +481,19 @@ impl ScriptedPlaces {
             let Some(p) = self.player.as_mut() else {
                 return;
             };
-            // In a dungeon the character keeps to its cell's space.
+            // In a dungeon the character keeps to its cell's space, on the floor where there is
+            // one.
             if !pyreal_plugin_host::places::outdoors(p.cell) {
+                let mut q = *p;
                 #[allow(clippy::cast_possible_truncation)]
                 {
-                    p.frame.origin.x +=
+                    q.frame.origin.x +=
                         (pyreal_primitives::num::math::sin(h) * RUN_SPEED * dt) as f32;
-                    p.frame.origin.y +=
+                    q.frame.origin.y +=
                         (pyreal_primitives::num::math::cos(h) * RUN_SPEED * dt) as f32;
+                }
+                if let Some(q) = self.onto(q) {
+                    self.player = Some(q);
                 }
                 return;
             }
@@ -413,7 +501,10 @@ impl ScriptedPlaces {
             let ew = gx / pyreal_plugin_host::places::UNIT - pyreal_plugin_host::places::ORIGIN;
             if let Some(mut moved) = pyreal_plugin_host::places::from_coords(ns, ew, z) {
                 moved.frame.rotation = p.frame.rotation;
-                *p = moved;
+                // On real land, onto its ground, and stopped by what stands on it.
+                if let Some(q) = self.onto(moved) {
+                    self.player = Some(q);
+                }
             }
         }
     }
@@ -476,6 +567,8 @@ pub struct ScriptedObject {
     pub locations: Option<u32>,
     /// Worn or wielded by the scripted character from the start.
     pub worn: bool,
+    /// Held by another creature from the start, by its id: a player's weapon in hand.
+    pub wielder: Option<u32>,
     /// A door: closed until it is used, then open, unless it is locked.
     pub door: Option<ScriptedDoor>,
     /// A lever: using it opens the door of this id, locked or not.
@@ -503,6 +596,13 @@ pub struct ScriptedObject {
     pub class: u32,
     /// Its burden.
     pub burden: Option<u16>,
+    /// The icon underlay its public description carries (a rare's is 0x06005B0C).
+    pub icon_underlay: Option<u32>,
+    /// How it is fought with (1 melee, 2 missile, 3 ammunition, 4 shield, 5 two-handed), in place
+    /// of the one its wield slot gives.
+    pub combat_use: Option<u8>,
+    /// The ammunition a launcher shoots, and an ammunition's kind (1 arrows).
+    pub ammo_type: Option<u16>,
 }
 
 /// A vendor of the scripted world: used, it shows its wares (the objects in it, each sold at its
@@ -841,6 +941,7 @@ pub fn intent_text(r: &Request) -> String {
         Request::TradeAddToTrade(m) => format!("trade_add {:#x}", m.item.0),
         Request::TradeAcceptTrade(_) => "trade_accept".to_owned(),
         Request::Emote(m) => format!("emote {}", m.message),
+        Request::Talk(m) => format!("say {}", m.message),
         Request::TalkDirectByName(m) => format!("tell {}: {}", m.target_name, m.message),
         Request::FellowshipRecruit(m) => format!("fellowship_recruit {:#x}", m.target.0),
         Request::RecipeQuery(m) => format!(
@@ -868,6 +969,70 @@ pub fn intent_text(r: &Request) -> String {
     }
 }
 
+/// The game's number for the skill `name`, for the skills scenarios name.
+#[must_use]
+pub fn skill_id(name: &str) -> Option<u32> {
+    Some(match name {
+        "Melee Defense" => 6,
+        "Missile Defense" => 7,
+        "Magic Defense" => 15,
+        "Healing" => 21,
+        "Lockpick" => 23,
+        "Run" => 24,
+        "Creature Enchantment" => 31,
+        "Item Enchantment" => 32,
+        "Life Magic" => 33,
+        "War Magic" => 34,
+        "Two Handed Combat" => 41,
+        "Void Magic" => 43,
+        "Heavy Weapons" => 44,
+        "Light Weapons" => 45,
+        "Finesse Weapons" => 46,
+        "Missile Weapons" => 47,
+        "Shield" => 48,
+        _ => return None,
+    })
+}
+
+/// The server's message of `from` (object `id`) speaking `text` to the character `player`:
+/// `kind` is `tell`, `say` or `emote`.
+///
+/// # Panics
+/// On another kind.
+#[must_use]
+pub fn speech(kind: &str, from: &str, id: u32, _now: f64, text: &str, player: u32) -> SessionEvent {
+    use pyreal_client_model::chat::text_type;
+    use pyreal_protocol::comms::{
+        CommunicationHearDirectSpeech, CommunicationHearEmote, CommunicationHearSpeech,
+    };
+    match kind {
+        "tell" => ui_event(&CommunicationHearDirectSpeech {
+            message: text.into(),
+            sender_name: from.into(),
+            sender_id: ObjectId(id),
+            target_id: ObjectId(player),
+            text_type: text_type::SPEECH_DIRECT,
+            secret_flags: 0,
+        }),
+        "say" => ui_event(&CommunicationHearSpeech {
+            message: text.into(),
+            sender_name: from.into(),
+            sender_id: ObjectId(id),
+            text_type: text_type::SPEECH,
+        }),
+        "emote" => ui_event(&CommunicationHearEmote {
+            sender: ObjectId(id),
+            sender_name: from.into(),
+            text: text.into(),
+        }),
+        other => panic!("no speech of kind {other}: tell, say or emote"),
+    }
+}
+
+/// A network between the scripted server and the client: given the time now and an answer's
+/// delay, when the answer arrives, or `None` when it is lost.
+pub type Shaper = Box<dyn FnMut(f64, f64) -> Option<f64>>;
+
 /// A plugin host over a replayed recording or a scripted world.
 pub struct PluginRun {
     host: PluginHost,
@@ -878,6 +1043,12 @@ pub struct PluginRun {
     rest: VecDeque<Datagram>,
     /// The run's clock: seconds since the recording's first datagram, or since the start.
     now: f64,
+    /// Frames are counted from here, so the clock never drifts from adding frame times.
+    frame_origin: f64,
+    /// Frames since `frame_origin`.
+    frames_since: u64,
+    /// Frames the clock has stepped in all.
+    frames: u64,
     /// When the player entered the world, on the run's clock.
     entered_at: f64,
     chat: Vec<ChatMessage>,
@@ -921,6 +1092,9 @@ pub struct PluginRun {
     /// an Item Enchantment spell cast on an item (an aura on the character), its own category,
     /// level 1.
     item_spells: Vec<(u32, String)>,
+    /// Of [`Self::item_spells`], the armor spells that, cast on the character, land on all its
+    /// equipped armor ([`PluginRun::with_armor_spells`]).
+    armor_spells: Vec<u32>,
     /// Other spells of the scripted spell table ([`PluginRun::with_spells`]): id, name, school,
     /// and whether the character knows it.
     extra_spells: Vec<(u32, String, u32, bool)>,
@@ -929,6 +1103,13 @@ pub struct PluginRun {
     buffs_for_others: Vec<u32>,
     /// Spell table categories given in place of each spell's own ([`PluginRun::with_categories`]).
     categories: Vec<(u32, u32)>,
+    /// Spells given a creature target component ([`PluginRun::with_creature_targets`]): the
+    /// client casts them at their target, as the game's war spells and debuffs.
+    creature_targets: Vec<u32>,
+    /// Every buff's duration in place of the table's ([`PluginRun::with_buff_duration`]).
+    buff_duration: Option<f64>,
+    /// Every spell's components in place of the table's ([`PluginRun::with_spell_comps`]).
+    spell_comps: Option<Vec<u32>>,
     /// Spells made heals ([`PluginRun::with_heal_spells`]): id, meta-spell type, description and
     /// power.
     heal_spells: Vec<(u32, u32, String, i32)>,
@@ -938,6 +1119,8 @@ pub struct PluginRun {
     vital_sequence: u8,
     /// The player works a movement key at the next frame.
     player_moves: bool,
+    /// The player keeps moving the character: a key held, or the run lock on.
+    player_moving: bool,
     /// How many trips the player has started.
     player_trips: u64,
     /// The server takes control of the character's movement at the next frame.
@@ -952,10 +1135,24 @@ pub struct PluginRun {
     travel: crate::scripted_travel::ScriptedTravel,
     /// Doors used and opening: when each opens.
     door_openings: VecDeque<(f64, u32)>,
+    /// Open doors and when each closes again.
+    door_closings: VecDeque<(f64, u32)>,
+    /// How long a door takes to open after a use and after its lever's, and how long it stays
+    /// open ([`PluginRun::door_timing`]).
+    door_timing: (f64, f64, Option<f64>),
+    /// The server's events applied since they were last taken, kept once [`Self::tap_events`]
+    /// asks (the bot simulator's viewer).
+    tapped: Option<Vec<SessionEvent>>,
     /// Locked doors used since the last frame: the server's answer that they are locked.
     lock_answers: Vec<ObjectId>,
     /// The id the scripted server gives the next object it makes (a purchase, a salvage bag).
     next_object: u32,
+    /// The requests a simulation answers itself ([`PluginRun::answer_externally`]): the scripted
+    /// server leaves them unanswered.
+    external: Option<fn(&Request, &[ScriptedObject]) -> bool>,
+    /// The network a simulation puts between the server and the client
+    /// ([`PluginRun::shape_replies`]): each answer's time, or none when it is lost.
+    shaper: Option<Shaper>,
 }
 
 /// A transport that sends nothing anywhere: the requests' bytes are only kept.
@@ -1082,9 +1279,34 @@ fn weenie_of(o: &ScriptedObject, player: u32) -> Weenie {
     it.pwd.container_id = o.container.map(ObjectId);
     it.pwd.valid_locations = o.locations;
     it.pwd.target_type = o.target_type;
+    it.pwd.icon_underlay_id = o.icon_underlay;
+    // How it is fought with, as the server's description says: from where it is wielded.
+    {
+        use pyreal_client_model::combat::combat_use;
+        let at = o.locations.unwrap_or(0);
+        it.pwd.combat_use = [
+            (0x0200_0000, combat_use::TWO_HANDED),
+            (0x0040_0000, combat_use::MISSILE),
+            (0x0080_0000, combat_use::AMMO),
+            (0x0020_0000, combat_use::SHIELD),
+            (0x0010_0000, combat_use::MELEE),
+        ]
+        .iter()
+        .find(|(bit, _)| at & bit != 0)
+        .map(|(_, u)| *u)
+        .or(o.combat_use);
+        if o.combat_use.is_some() {
+            it.pwd.combat_use = o.combat_use;
+        }
+    }
+    it.pwd.ammo_type = o.ammo_type;
     if o.worn {
         it.pwd.wielder_id = Some(ObjectId(player));
         // Worn where it may be worn: the slot it occupies.
+        it.pwd.location = o.locations;
+    }
+    if let Some(w) = o.wielder {
+        it.pwd.wielder_id = Some(ObjectId(w));
         it.pwd.location = o.locations;
     }
     if o.obj_type & item_type::CONTAINER != 0 {
@@ -1124,6 +1346,35 @@ fn stock_pwd(o: &ScriptedObject) -> pyreal_protocol::types::PublicWeenieDesc {
     d
 }
 
+/// The body another scripted player has, with a right hand to hold things in.
+const HOLDER_SETUP: u32 = 0x0200_7E1D;
+/// The right hand, where a held weapon is drawn.
+const RIGHT_HAND: u32 = 1;
+
+/// `item` drawn in `holder`'s hand, as a create's physics parent or a `0xF749` leaves it.
+fn hold_in_hand(w: &mut pyreal_client_model::World, item: ObjectId, holder: ObjectId) {
+    w.register_physics_setup(
+        HOLDER_SETUP,
+        pyreal_client_model::objects::PhysicsSetupFacts::Ready {
+            holding_locations: [RIGHT_HAND].into_iter().collect(),
+        },
+    );
+    for (id, setup_id) in [(holder, HOLDER_SETUP), (item, 0)] {
+        if !w.tables.physics.contains_key(id) {
+            w.tables.physics.insert(
+                id,
+                pyreal_client_model::objects::PhysicsPresence {
+                    cell: None,
+                    state: 0,
+                    parent: None,
+                    setup_id,
+                },
+            );
+        }
+    }
+    let _ = w.set_physics_parent(item, holder, RIGHT_HAND, ServerTime(0.0));
+}
+
 fn insert_objects(w: &mut pyreal_client_model::World, player: u32, objects: &[ScriptedObject]) {
     use pyreal_rules::weenie::item_type;
     for o in objects {
@@ -1156,6 +1407,10 @@ fn insert_objects(w: &mut pyreal_client_model::World, player: u32, objects: &[Sc
             it.pwd.location = None;
         }
         w.tables.weenies.insert(id, it);
+        // Another player's held item: the description's wielder and its parent, as a create says.
+        if let Some(holder) = o.wielder.filter(|_| !o.worn) {
+            hold_in_hand(w, id, ObjectId(holder));
+        }
         if let Some(location) = wear {
             w.server_says_move_item(
                 id,
@@ -1245,6 +1500,9 @@ impl PluginRun {
             net: None,
             rest: VecDeque::new(),
             now: 0.0,
+            frame_origin: 0.0,
+            frames_since: 0,
+            frames: 0,
             entered_at: 0.0,
             chat: Vec::new(),
             outcomes: Vec::new(),
@@ -1271,18 +1529,28 @@ impl PluginRun {
             cast_failures: VecDeque::new(),
             casts_land: false,
             item_spells: Vec::new(),
+            armor_spells: Vec::new(),
             extra_spells: Vec::new(),
             buffs_for_others: Vec::new(),
             categories: Vec::new(),
+            creature_targets: Vec::new(),
+            buff_duration: None,
+            spell_comps: None,
             heal_spells: Vec::new(),
             heals_land: false,
             vital_sequence: 0,
             player_moves: false,
+            player_moving: false,
             player_trips: 0,
             travel: crate::scripted_travel::ScriptedTravel::default(),
             door_openings: VecDeque::new(),
+            door_closings: VecDeque::new(),
+            door_timing: (SCRIPTED_LATENCY, SCRIPTED_LATENCY, None),
+            tapped: None,
             lock_answers: Vec::new(),
             next_object: 0x8800_0000,
+            external: None,
+            shaper: None,
             server_takes_control: false,
             messages: Vec::new(),
             wire: {
@@ -1355,6 +1623,17 @@ impl PluginRun {
         self
     }
 
+    /// The same run, its character knowing the armor spells `spells` (id and name) as End of
+    /// Retail has them: Item Enchantment cast on an item, whose description says that cast on
+    /// oneself they land on all of one's equipped armor.
+    #[must_use]
+    pub fn with_armor_spells(mut self, spells: &[(u32, &str)]) -> Self {
+        self.armor_spells = spells.iter().map(|(id, _)| *id).collect();
+        self.item_spells
+            .extend(spells.iter().map(|(id, name)| (*id, (*name).to_owned())));
+        self
+    }
+
     /// The same run, its character knowing the item spells `spells` too (id and name): Item
     /// Enchantment spells cast on an item (an "Aura of …" one on the character), each its own
     /// category, level 1.
@@ -1389,6 +1668,29 @@ impl PluginRun {
         self.buffs_for_others
             .extend(spells.iter().map(|(id, _, _)| *id));
         self.with_spells(spells, true)
+    }
+
+    /// The same run, `spells` given a creature target component: the client casts them at their
+    /// target, as the game's war spells and debuffs are cast.
+    #[must_use]
+    pub fn with_creature_targets(mut self, spells: &[u32]) -> Self {
+        self.creature_targets.extend_from_slice(spells);
+        self
+    }
+
+    /// Every spell of the table takes the components `comps` (component ids), from the next world
+    /// entered.
+    #[must_use]
+    pub fn with_spell_comps(mut self, comps: Vec<u32>) -> Self {
+        self.spell_comps = Some(comps);
+        self
+    }
+
+    /// Every buff of the spell table lasts `secs`, from the next world entered.
+    #[must_use]
+    pub fn with_buff_duration(mut self, secs: f64) -> Self {
+        self.buff_duration = Some(secs);
+        self
     }
 
     /// The same run, the spells `categories` names (id and category) in those spell table
@@ -1451,6 +1753,11 @@ impl PluginRun {
     /// finds none.
     pub fn scripted_rooms(&mut self, rooms: Result<pyreal_navigation::RoomGraph, String>) {
         self.travel.rooms = rooms;
+    }
+
+    /// How long the scripted travel's search for the rooms takes, in seconds.
+    pub fn scripted_rooms_take(&mut self, secs: f64) {
+        self.travel.rooms_take = secs;
     }
 
     /// Move the scripted character to `p`, a dungeon's cell and a place in it, as a teleport would.
@@ -1571,9 +1878,15 @@ impl PluginRun {
     /// The server asks the character to confirm a craft (`0x0274` of type 5), as it does before a
     /// combine with a chance of failing when the character's craft dialog option is on.
     pub fn ask_craft(&mut self, context: u32, text: &str) {
+        self.ask(5, context, text);
+    }
+
+    /// The server asks the character a question of `confirmation_type` (6 an augmentation's use,
+    /// 7 a plain Yes/No): its context and text.
+    pub fn ask(&mut self, confirmation_type: i32, context: u32, text: &str) {
         self.server_says(&[ui_event(
             &pyreal_protocol::comms::CharacterConfirmationRequest {
-                confirmation_type: 5,
+                confirmation_type,
                 context_id: context,
                 text: text.into(),
             },
@@ -1587,32 +1900,7 @@ impl PluginRun {
     /// # Panics
     /// Panics on a kind that is none of these.
     pub fn hear(&mut self, kind: &str, from: &str, id: u32, text: &str) {
-        use pyreal_client_model::chat::text_type;
-        use pyreal_protocol::comms::{
-            CommunicationHearDirectSpeech, CommunicationHearEmote, CommunicationHearSpeech,
-        };
-        let event = match kind {
-            "tell" => ui_event(&CommunicationHearDirectSpeech {
-                message: text.into(),
-                sender_name: from.into(),
-                sender_id: ObjectId(id),
-                target_id: ObjectId(self.player_id),
-                text_type: text_type::SPEECH_DIRECT,
-                secret_flags: 0,
-            }),
-            "say" => ui_event(&CommunicationHearSpeech {
-                message: text.into(),
-                sender_name: from.into(),
-                sender_id: ObjectId(id),
-                text_type: text_type::SPEECH,
-            }),
-            "emote" => ui_event(&CommunicationHearEmote {
-                sender: ObjectId(id),
-                sender_name: from.into(),
-                text: text.into(),
-            }),
-            other => panic!("no speech of kind {other}: tell, say or emote"),
-        };
+        let event = speech(kind, from, id, self.now, text, self.player_id);
         self.server_says(&[event]);
     }
 
@@ -1681,6 +1969,12 @@ impl PluginRun {
             .map(crate::scripted_trade::ScriptedTrade::partner_closes)
             .unwrap_or_default();
         self.server_says(&events);
+    }
+
+    /// The client's game model.
+    #[must_use]
+    pub fn world(&self) -> &pyreal_client_model::World {
+        &self.objects.world
     }
 
     /// The object model, for a scenario that sets up what no scripted message carries.
@@ -1891,7 +2185,9 @@ impl PluginRun {
             s.level = current;
             s.effective = current;
         } else {
-            let id = u32::try_from(skills.len()).unwrap_or(0) + 1;
+            // The game's number for a skill it knows by name; others numbered past them.
+            let id =
+                skill_id(name).unwrap_or_else(|| 1000 + u32::try_from(skills.len()).unwrap_or(0));
             skills.push(SkillEntry {
                 id,
                 name: name.to_owned(),
@@ -1929,6 +2225,12 @@ impl PluginRun {
     pub fn player_moves(&mut self) {
         self.player_moves = true;
         self.frame();
+    }
+
+    /// The player holds a movement key down or has the run lock on (`moving`), or no longer, from
+    /// the next frame.
+    pub fn player_keeps_moving(&mut self, moving: bool) {
+        self.player_moving = moving;
     }
 
     /// The player starts a trip of their own from the client's Travel window, to map coordinates
@@ -2275,7 +2577,11 @@ impl PluginRun {
             for (id, name) in &self.item_spells {
                 let mut b = base.clone();
                 b.name.clone_from(name);
-                b.description = String::new();
+                b.description = if self.armor_spells.contains(id) {
+                    "Improves a shield or piece of armor. Target yourself to cast this spell on all of your equipped armor.".to_owned()
+                } else {
+                    String::new()
+                };
                 b.school = 3;
                 b.category = *id;
                 if name.starts_with("Aura of") {
@@ -2306,6 +2612,28 @@ impl PluginRun {
                 };
                 b.meta_spell_id = *id;
                 table.spells.insert(*id, b);
+            }
+        }
+        for id in &self.creature_targets {
+            if let Some(b) = table.spells.get_mut(id) {
+                // A complete formula, level 1, whose target component (0x31) aims it at a creature.
+                b.raw_comps = [1, 1, 1, 1, 0x31, 0, 0, 0];
+            }
+        }
+        if let Some(comps) = &self.spell_comps {
+            for b in table.spells.values_mut() {
+                // The formula's first component is the one a character without foci casts with.
+                if let Some(first) = comps.first() {
+                    b.raw_comps[0] = *first;
+                }
+                b.comps.clone_from(comps);
+            }
+        }
+        if let Some(secs) = self.buff_duration {
+            for b in table.spells.values_mut() {
+                if b.duration.is_some() {
+                    b.duration = Some((secs, 0.0, 0.0));
+                }
             }
         }
         for (id, category) in &self.categories {
@@ -2369,6 +2697,15 @@ impl PluginRun {
         }
     }
 
+    /// An object leaves the scripted server's world, the client left to learn it from the
+    /// server's own messages.
+    pub fn forget(&mut self, id: u32) {
+        self.places.objects.remove(&id);
+        if let Some(s) = self.scripted.as_mut() {
+            s.objects.retain(|o| o.id != id);
+        }
+    }
+
     /// An object leaves the scripted world (a monster that died, say).
     pub fn remove(&mut self, id: u32) {
         self.objects.world.tables.weenies.remove(ObjectId(id));
@@ -2399,8 +2736,172 @@ impl PluginRun {
         self.now - self.entered_at
     }
 
+    /// The run's clock, in seconds.
+    #[must_use]
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
+    /// Exactly one frame of a scripted world, [`FRAME_RATE`] a second: the fixed step a
+    /// simulation takes.
+    pub fn step(&mut self) {
+        self.tick_clock();
+        self.places.walk(1.0 / FRAME_RATE);
+        self.frame();
+    }
+
+    /// The scripted character's object id.
+    #[must_use]
+    pub const fn player_id(&self) -> u32 {
+        self.player_id
+    }
+
+    /// Keep the server's events as they are applied, for [`Self::take_tapped`].
+    pub fn tap_events(&mut self) {
+        self.tapped.get_or_insert_with(Vec::new);
+    }
+
+    /// The server's events applied since the last call (none unless [`Self::tap_events`]).
+    pub fn take_tapped(&mut self) -> Vec<SessionEvent> {
+        self.tapped.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// The door `door` opens as a lever opens it, locked or not (a pressure plate stepped on).
+    pub fn open_door(&mut self, door: u32) {
+        let at = self.now + self.door_timing.1;
+        let i = self.door_openings.partition_point(|(t, _)| *t <= at);
+        self.door_openings.insert(i, (at, door));
+        self.deal(Deal::Unlock(ObjectId(door)));
+    }
+
+    /// Doors open `door` seconds after a use and `lever` seconds after their lever's, and close
+    /// again `reset` seconds after opening (never, with `None`).
+    pub fn door_timing(&mut self, door: f64, lever: f64, reset: Option<f64>) {
+        self.door_timing = (door, lever, reset);
+    }
+
+    /// Frames the run's clock has stepped since the start.
+    #[must_use]
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// The clock one frame on, counted from its origin.
+    fn tick_clock(&mut self) {
+        self.frames_since += 1;
+        self.frames += 1;
+        self.now = self.frame_at(self.frames_since);
+    }
+
+    fn frame_at(&self, n: u64) -> f64 {
+        self.frame_origin + n as f64 / FRAME_RATE
+    }
+
+    /// The requests `f` picks are a simulation's to answer: the scripted server leaves them
+    /// unanswered from the next frame on, and the simulation reads them from [`Self::requests`].
+    pub fn answer_externally(&mut self, f: fn(&Request, &[ScriptedObject]) -> bool) {
+        self.external = Some(f);
+    }
+
+    /// A row of the character's spell table.
+    #[must_use]
+    pub fn spell_row(&self, id: u32) -> Option<&pyreal_assets::tables::SpellBase> {
+        self.hud.spell_table.as_ref()?.spells.get(&id)
+    }
+
+    /// What the character has selected.
+    #[must_use]
+    pub fn selected(&self) -> Option<u32> {
+        self.objects.world.selected.map(|o| o.0)
+    }
+
+    /// The character goes into portal space (`on`) or comes out of it, from the next frame on.
+    pub fn set_in_portal_space(&mut self, on: bool) {
+        self.session.portal_space = on;
+    }
+
+    /// The scripted world's object stream, for what the client holds of it.
+    #[must_use]
+    pub fn stream(&self) -> &ObjectStream {
+        &self.objects
+    }
+
+    /// The network between the server and the client: `f` is given the time now and an answer's
+    /// delay, and says when it arrives, or `None` when it is lost.
+    pub fn shape_replies(&mut self, f: Shaper) {
+        self.shaper = Some(f);
+    }
+
+    /// When an answer sent `delay` seconds from now arrives, through the network if there is one.
+    fn shaped(&mut self, delay: f64) -> Option<f64> {
+        let now = self.now;
+        match self.shaper.as_mut() {
+            Some(f) => f(now, delay),
+            None => Some(now + delay),
+        }
+    }
+
+    /// The server says `event` `delay` seconds from now, through the network if there is one.
+    pub fn reply_after(&mut self, delay: f64, event: SessionEvent) {
+        let Some(at) = self.shaped(delay) else {
+            return;
+        };
+        let i = self.replies.partition_point(|(t, _)| *t <= at);
+        self.replies.insert(i, (at, event));
+    }
+
+    /// The server's update of one of the character's vitals (its secondary attribute key: 2
+    /// health, 4 stamina, 6 mana) to `value`, in its sequence.
+    pub fn vital_update(&mut self, key: u32, value: u32) -> SessionEvent {
+        self.vital_sequence = self.vital_sequence.wrapping_add(1);
+        ui_event(
+            &pyreal_protocol::qualities::QualitiesPrivateUpdateAttribute2ndLevel(
+                pyreal_protocol::qualities::PrivateUpdate {
+                    sequence: self.vital_sequence,
+                    property_id: key,
+                    value,
+                },
+            ),
+        )
+    }
+
+    /// One of the scripted world's objects, as its server holds it.
+    #[must_use]
+    pub fn sim_object(&self, id: u32) -> Option<&ScriptedObject> {
+        self.scripted.as_ref()?.objects.iter().find(|o| o.id == id)
+    }
+
+    /// The same, to change.
+    pub fn sim_object_mut(&mut self, id: u32) -> Option<&mut ScriptedObject> {
+        self.scripted
+            .as_mut()?
+            .objects
+            .iter_mut()
+            .find(|o| o.id == id)
+    }
+
+    /// Every object of the scripted world, as its server holds them.
+    #[must_use]
+    pub fn scripted_objects(&self) -> &[ScriptedObject] {
+        self.scripted.as_ref().map_or(&[], |s| s.objects.as_slice())
+    }
+
+    /// The scripted world's places: the character's and the objects'.
+    #[must_use]
+    pub fn places(&self) -> &ScriptedPlaces {
+        &self.places
+    }
+
+    /// The same, to change: a creature moved, a wall raised.
+    pub fn places_mut(&mut self) -> &mut ScriptedPlaces {
+        &mut self.places
+    }
+
     /// Server events through the HUD and interaction, as a frame applies them.
     fn apply(&mut self, events: &[SessionEvent]) {
+        if let Some(t) = self.tapped.as_mut() {
+            t.extend_from_slice(events);
+        }
         // As the client's session does with the world's answer to the extensions handshake.
         for e in events {
             if let SessionEvent::Extensions(names) = e {
@@ -2429,7 +2930,11 @@ impl PluginRun {
     /// answers the session's events.
     fn feed(&mut self, net: &mut ClientNetwork, r: &Datagram) -> Vec<SessionEvent> {
         let now = LocalTime(r.t);
-        self.now = self.now.max(r.t);
+        if r.t > self.now {
+            self.now = r.t;
+            self.frame_origin = r.t;
+            self.frames_since = 0;
+        }
         net.feed(&r.raw, peer(r.pair), now);
         net.tick(now);
         let _ = net.take_outgoing();
@@ -2439,8 +2944,9 @@ impl PluginRun {
     }
 
     fn frames_until(&mut self, t: f64) {
-        while self.now + 1.0 / FRAME_RATE <= t {
-            self.now += 1.0 / FRAME_RATE;
+        // A microsecond's slack, so a frame due exactly at `t` isn't lost to rounding.
+        while self.frame_at(self.frames_since + 1) <= t + 1e-6 {
+            self.tick_clock();
             self.places.walk(1.0 / FRAME_RATE);
             self.frame();
         }
@@ -2590,6 +3096,25 @@ impl PluginRun {
                 .world
                 .set_physics_state(ObjectId(door), ETHEREAL);
             self.places.closed_doors.remove(&door);
+            if let Some(after) = self.door_timing.2 {
+                let at = self.now + after;
+                let i = self.door_closings.partition_point(|(t, _)| *t <= at);
+                self.door_closings.insert(i, (at, door));
+            }
+        }
+        // Doors that reset close again.
+        while self
+            .door_closings
+            .front()
+            .is_some_and(|(t, _)| *t <= self.now)
+        {
+            let Some((_, door)) = self.door_closings.pop_front() else {
+                break;
+            };
+            self.objects.world.set_physics_state(ObjectId(door), 0);
+            if let Some(p) = self.places.objects.get(&door).copied() {
+                self.places.closed_doors.insert(door, p);
+            }
         }
         self.pregame_step();
         let chat = std::mem::take(&mut self.chat);
@@ -2627,6 +3152,7 @@ impl PluginRun {
             let mut frame = frame
                 .with_places(places)
                 .with_control(self.player_moves, self.server_takes_control)
+                .with_player_moving(self.player_moving)
                 .with_travel(&self.travel.status, Some(&self.travel.store));
             self.host.step(&mut frame);
             frame.into_output()
@@ -2696,11 +3222,14 @@ impl PluginRun {
             // Item buffs that took effect: the item's appraised spells gain them.
             let mut on_items: Vec<(u32, u32)> = Vec::new();
             // Doors used: each opens a moment later, unless it is locked.
-            let mut opening: Vec<u32> = Vec::new();
+            let mut opening: Vec<(u32, f64)> = Vec::new();
             // Sales, purchases, salvages and merges: what each does to the world.
             let mut deals: Vec<Deal> = Vec::new();
             if let Some(s) = &self.scripted {
                 for r in &sent {
+                    if self.external.is_some_and(|f| f(r, &s.objects)) {
+                        continue;
+                    }
                     match r {
                         Request::VendorSell(m) => deals.push(Deal::Sell(
                             m.vendor_id,
@@ -2747,13 +3276,13 @@ impl PluginRun {
                     }
                     if let Request::UseEvent(m) = r {
                         match s.object(m.object).and_then(|o| o.door) {
-                            Some(d) if !d.locked => opening.push(m.object.0),
+                            Some(d) if !d.locked => opening.push((m.object.0, self.door_timing.0)),
                             Some(_) => self.lock_answers.push(m.object),
                             None => {}
                         }
                         // A lever opens its door, locked or not.
                         if let Some(door) = s.object(m.object).and_then(|o| o.opens) {
-                            opening.push(door);
+                            opening.push((door, self.door_timing.1));
                             deals.push(Deal::Unlock(ObjectId(door)));
                         }
                     }
@@ -2930,16 +3459,23 @@ impl PluginRun {
                         }
                     }
                     for (delay, e) in answers {
+                        let at = match self.shaper.as_mut() {
+                            Some(f) => match f(self.now, delay) {
+                                Some(at) => at,
+                                None => continue,
+                            },
+                            None => self.now + delay,
+                        };
                         // In time order, after any answer due at the same time.
-                        let at = self.now + delay;
                         let i = self.replies.partition_point(|(t, _)| *t <= at);
                         self.replies.insert(i, (at, e));
                     }
                 }
             }
-            for door in opening {
-                self.door_openings
-                    .push_back((self.now + SCRIPTED_LATENCY, door));
+            for (door, delay) in opening {
+                let at = self.now + delay;
+                let i = self.door_openings.partition_point(|(t, _)| *t <= at);
+                self.door_openings.insert(i, (at, door));
             }
             for d in deals {
                 self.deal(d);
@@ -3090,6 +3626,21 @@ impl PluginRun {
             s.objects.push(o);
         }
         id
+    }
+
+    /// Another player in sight wields `item` now: a live server says it with a `0xF749` and a
+    /// create of the item, which leaves it parented in their hand.
+    pub fn other_wields(&mut self, holder: u32, mut item: ScriptedObject) {
+        item.wielder = None;
+        item.container = None;
+        item.place = None;
+        let player = self.player_id;
+        insert_objects(&mut self.objects.world, player, std::slice::from_ref(&item));
+        hold_in_hand(&mut self.objects.world, ObjectId(item.id), ObjectId(holder));
+        if let Some(s) = self.scripted.as_mut() {
+            item.wielder = Some(holder);
+            s.objects.push(item);
+        }
     }
 
     /// An object of the scripted world's gone (sold, salvaged, merged away).
@@ -3435,8 +3986,9 @@ impl PluginRun {
         self.sent.iter().map(intent_text).collect()
     }
 
-    /// Every window of every plugin, as the host keeps it: `window <plugin> <id> open=<bool>` and
-    /// then the tree.
+    /// Every window of every plugin, as the host keeps it: `window <plugin> <id> open=<bool>`, the
+    /// size the player gave it (`size=<w>x<h>`) and `minimized=true` when the player rolled it up,
+    /// and then the tree.
     #[must_use]
     pub fn ui_dump(&self) -> String {
         let mut out = String::new();
@@ -3444,6 +3996,9 @@ impl PluginRun {
             out.push_str(&format!("window {p} {w} open={}", win.open));
             if let Some((sw, sh)) = win.size {
                 out.push_str(&format!(" size={sw}x{sh}"));
+            }
+            if win.minimized {
+                out.push_str(" minimized=true");
             }
             out.push('\n');
             out.push_str(&win.tree.dump());
@@ -3502,6 +4057,24 @@ impl PluginRun {
             pyreal_plugin_host::UiInput::Resize { width, height },
         ) {
             panic!("the resize went nowhere: {e}");
+        }
+        self.frame();
+    }
+
+    /// The player presses the minimize button of `plugin`'s `window`: it rolls up to its title
+    /// bar, or, rolled up, is shown whole again; and a frame runs.
+    pub fn minimize(&mut self, plugin: &str, window: &str) {
+        let rolled_up = self
+            .host
+            .window(plugin, window)
+            .is_some_and(|w| w.minimized);
+        let input = if rolled_up {
+            pyreal_plugin_host::UiInput::Restore
+        } else {
+            pyreal_plugin_host::UiInput::Minimize
+        };
+        if let Err(e) = self.host.ui_input(plugin, window, input) {
+            panic!("the minimize went nowhere: {e}");
         }
         self.frame();
     }

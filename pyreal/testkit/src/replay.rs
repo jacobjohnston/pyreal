@@ -213,6 +213,21 @@ impl Peer {
         Self::fresh(subject)
     }
 
+    /// A shard for a session `app` starts in process on `start`: [`Self::begin_session`] for an
+    /// `App` of the caller's own (the bot simulator's viewer).
+    ///
+    /// # Errors
+    /// When the session does not start.
+    pub fn begin_on_app(
+        app: &mut pyreal_client::app::App,
+        subject: ObjectId,
+        start: &pyreal_client_runtime::app::SessionStart,
+    ) -> Result<Self, String> {
+        app.begin_session_on(start, connected_endpoint(PEER_ADDR))
+            .map_err(|e| e.to_string())?;
+        Ok(Self::fresh(subject))
+    }
+
     fn fresh(subject: ObjectId) -> Self {
         let addr: std::net::SocketAddr = PEER_ADDR.parse().expect("the endpoint address parses");
         Self {
@@ -270,10 +285,10 @@ impl Peer {
     /// connection sweep measures against unmoved, and a scenario that ran long enough would have
     /// its link swept out from under it while the shard was talking. A datagram arrives when it
     /// arrives.
-    fn feed(&self, client: &mut HeadlessClient, raw: &[u8]) {
-        let now = crate::inbound::now_of(client);
+    fn feed<L: Link>(&self, client: &mut L, raw: &[u8]) {
+        let now = client.now();
         let out = client
-            .replay_net_mut()
+            .net()
             .expect("the replay endpoint was attached when this peer was built")
             .session
             .transport
@@ -322,7 +337,7 @@ impl Peer {
     /// # Panics
     /// Panics when a datagram does not frame, which is a defect in the writer rather than a state
     /// the client could be in.
-    pub fn send(&mut self, client: &mut HeadlessClient, queue: u16, bytes: Vec<u8>) {
+    pub fn send<L: Link>(&mut self, client: &mut L, queue: u16, bytes: Vec<u8>) {
         self.blob += 1;
         let mut blob = pyreal_transport::blob::NetBlob::for_send(bytes, queue);
         // The id this harness's shard numbers its blobs with: the same high dword the one-fragment
@@ -370,7 +385,7 @@ impl Peer {
     ///
     /// # Panics
     /// Panics when the datagram does not frame.
-    pub fn keep_alive(&mut self, client: &mut HeadlessClient) {
+    pub fn keep_alive<L: Link>(&mut self, client: &mut L) {
         let t = self.server_time;
         self.time_sync(client, t);
     }
@@ -380,7 +395,7 @@ impl Peer {
     ///
     /// # Panics
     /// Panics when the message does not frame.
-    pub fn event<M: pyreal_protocol::Message>(&mut self, client: &mut HeadlessClient, m: &M) {
+    pub fn event<M: pyreal_protocol::Message, L: Link>(&mut self, client: &mut L, m: &M) {
         self.stamp += 1;
         let blob = pyreal_protocol::events::pack_event(self.subject, self.stamp, m)
             .expect("the event frames");
@@ -394,7 +409,7 @@ impl Peer {
     ///
     /// # Panics
     /// Panics when `blob` is shorter than an ordered header.
-    pub fn replay_blob(&mut self, client: &mut HeadlessClient, mut blob: Vec<u8>) {
+    pub fn replay_blob<L: Link>(&mut self, client: &mut L, mut blob: Vec<u8>) {
         assert!(
             blob.len() >= 16,
             "an ordered blob is at least its own header"
@@ -410,13 +425,13 @@ impl Peer {
     ///
     /// # Panics
     /// Panics when the datagram does not frame.
-    pub fn set_clock(&mut self, client: &mut HeadlessClient, server_time: f64) {
+    pub fn set_clock<L: Link>(&mut self, client: &mut L, server_time: f64) {
         self.server_time = server_time;
         self.time_sync(client, server_time);
     }
 
     /// One time-sync datagram carrying `server_time`, and the frame that reads it.
-    fn time_sync(&mut self, client: &mut HeadlessClient, server_time: f64) {
+    fn time_sync<L: Link>(&mut self, client: &mut L, server_time: f64) {
         let mut packet = self.packet();
         packet
             .add_optional_header(
@@ -428,7 +443,41 @@ impl Peer {
             .serialize(Some(self.crypto.next()))
             .expect("a datagram");
         self.feed(client, &raw);
-        client.tick(1);
+        client.frame();
+    }
+}
+
+/// What a [`Peer`] talks to: a client's socket-free endpoint, its clock and its frame.
+pub trait Link {
+    /// The endpoint, once attached.
+    fn net(&mut self) -> Option<&mut ClientNetwork>;
+    /// The client's own clock, which a datagram arrives at.
+    fn now(&self) -> pyreal_primitives::LocalTime;
+    /// One frame of the client.
+    fn frame(&mut self);
+}
+
+impl Link for HeadlessClient {
+    fn net(&mut self) -> Option<&mut ClientNetwork> {
+        self.replay_net_mut()
+    }
+    fn now(&self) -> pyreal_primitives::LocalTime {
+        crate::inbound::now_of(self)
+    }
+    fn frame(&mut self) {
+        self.tick(1);
+    }
+}
+
+impl Link for pyreal_client::app::App {
+    fn net(&mut self) -> Option<&mut ClientNetwork> {
+        self.replay_network_mut()
+    }
+    fn now(&self) -> pyreal_primitives::LocalTime {
+        pyreal_primitives::LocalTime(self.clock().local_time)
+    }
+    fn frame(&mut self) {
+        self.frame();
     }
 }
 
