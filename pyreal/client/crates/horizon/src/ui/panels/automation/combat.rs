@@ -77,6 +77,8 @@ pub struct CombatPage {
     pub tested: Vec<String>,
     /// How it attacks, in a line.
     pub attack: String,
+    /// Under this percent of health Drain Health counts the health it gives back; 0 never.
+    pub drain_under: u32,
     /// What happens after a death and when a run stops.
     pub safe: SafeView,
     /// Where to hunt: the route, the area and the rooms.
@@ -103,6 +105,9 @@ pub struct HuntView {
     /// How far the hunt has got, in a sentence; empty while it is not hunting.
     pub progress: String,
     pub testing: bool,
+    /// While a meta is on, what it chose: "The meta chooses where to hunt. Now: the route Colier
+    /// Loop, from its state Hunt." The route pick is greyed.
+    pub meta_says: Option<String>,
 }
 
 impl Default for HuntView {
@@ -117,6 +122,7 @@ impl Default for HuntView {
             revisit: 10,
             progress: String::new(),
             testing: false,
+            meta_says: None,
         }
     }
 }
@@ -237,6 +243,19 @@ pub fn log_out_words(m: u32) -> String {
     }
 }
 
+/// The Drain Health lines the row offers, percent of health; 0 counts its damage alone.
+pub const DRAIN_UNDER: [u32; 7] = [0, 50, 60, 70, 80, 90, 100];
+
+/// A Drain Health line as the stepper names it.
+#[must_use]
+pub fn drain_words(percent: u32) -> String {
+    match percent {
+        0 => "For its damage alone".to_owned(),
+        100 => "Whenever you are hurt".to_owned(),
+        n => format!("Under {n} percent health"),
+    }
+}
+
 /// The place of `v` in `list`, or of the nearest above it.
 fn place_of(list: &[u32], v: u32) -> usize {
     list.iter().position(|x| *x >= v).unwrap_or(list.len() - 1)
@@ -259,6 +278,8 @@ pub enum CombatRequest {
     ShowReport,
     /// Where to Hunt changed.
     Hunt(HuntAsk),
+    /// The Drain Health line changed, in percent of health.
+    DrainUnder(u32),
 }
 
 /// The damage types a rule can name, by key and name; the first picks.
@@ -341,10 +362,54 @@ impl Windows {
                 }
                 self.said(l);
             }
+            if title == "How to Fight" {
+                at += self.drain_row(p, ctx, x, at, page.drain_under);
+            }
             at += 6.0 * k;
         }
         at += self.staying_safe(p, ctx, x, at, width, &page.safe);
         at - y
+    }
+
+    /// The Drain Health row at `y`: the health line under which a drain counts its healing; how
+    /// tall it was.
+    fn drain_row(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        x: f32,
+        y: f32,
+        now: u32,
+    ) -> f32 {
+        let k = p.scale;
+        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        let label = "Drain Health";
+        p.text(&small, x + 12.0 * k, y + 4.0 * k, label);
+        self.said(label);
+        let words: Vec<String> = DRAIN_UNDER.iter().map(|d| drain_words(*d)).collect();
+        let words_ref: Vec<&str> = words.iter().map(String::as_str).collect();
+        let w = words_ref
+            .iter()
+            .map(|n| kit::button_label_width(p, n))
+            .fold(0.0_f32, f32::max)
+            + 64.0 * k;
+        let r = Rect::new(x + 110.0 * k, y, w, 22.0 * k);
+        self.automation.controls.push((label.into(), r));
+        let i = place_of(&DRAIN_UNDER, now);
+        self.said(words_ref[i]);
+        if let Some(n) = kit::stepper(p, ctx, r, &words_ref, i) {
+            self.automation.view.combat.drain_under = DRAIN_UNDER[n];
+            self.automation
+                .combat_requests
+                .push(CombatRequest::DrainUnder(DRAIN_UNDER[n]));
+        }
+        if ctx.input.hover(&r) {
+            self.automation_tip(
+                label,
+                vec!["Health under this share makes Drain Health worth more in a fight, so it heals you while it hurts the monster.".into()],
+            );
+        }
+        28.0 * k
     }
 
     /// The Where to Hunt section from `y` down: Test Mode by its title, the route and Record, the
@@ -398,6 +463,15 @@ impl Windows {
         }
         let mut at = y + 22.0 * k;
         let label_w = 86.0 * k;
+        if let Some(m) = &hunt.meta_says {
+            let rest = small.colour(super::REST);
+            for w in p.wrap(&rest, m, width - 12.0 * k) {
+                p.text(&rest, x + 12.0 * k, at, &w);
+                at += 16.0 * k;
+            }
+            self.said(m);
+            at += 4.0 * k;
+        }
         // The route.
         p.text(&small, x + 12.0 * k, at + 4.0 * k, "Route");
         self.said("Route");
@@ -407,7 +481,10 @@ impl Windows {
             "Record"
         };
         let rr = button(p, record, x + width, at);
-        if hunt.routes.is_empty() {
+        if hunt.meta_says.is_some() {
+            p.text(&small, x + label_w, at + 4.0 * k, "Set by the meta");
+            self.said("Set by the meta");
+        } else if hunt.routes.is_empty() {
             p.text(&small, x + label_w, at + 4.0 * k, "None yet");
             self.said("None yet");
         } else {
@@ -450,6 +527,8 @@ impl Windows {
         at += 26.0 * k;
         let line = match hunt.recording {
             Some(n) => format!("Recording: {n} points so far."),
+            // The meta's line above says which route it walks.
+            None if hunt.meta_says.is_some() => String::new(),
             None => hunt.route_line.clone(),
         };
         for w in p.wrap(&small, &line, width - 12.0 * k) {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pyreal_client_runtime::frame_hook::WireMessage;
 use pyreal_plugin_api::combat::{AttackKind, CombatEvent, DamageType, Side};
@@ -13,6 +13,11 @@ use super::{CombatTracker, Sight, KILL_WAIT};
 struct Line {
     /// Each object: its name, whether it is a creature, and where it stands on the line.
     objects: BTreeMap<u32, (String, bool, Option<f32>)>,
+    selected: Option<u32>,
+    /// Creatures behind a wall from the character.
+    hidden: BTreeSet<u32>,
+    /// How far each creature is turned from the line to the character, in degrees.
+    turned: BTreeMap<u32, f32>,
 }
 
 impl Line {
@@ -40,6 +45,18 @@ impl Sight for Line {
 
     fn between(&self, a: u32, b: u32) -> Option<f32> {
         Some((self.objects.get(&a)?.2? - self.objects.get(&b)?.2?).abs())
+    }
+
+    fn selected(&self) -> Option<u32> {
+        self.selected
+    }
+
+    fn in_sight(&self, id: u32) -> Option<bool> {
+        Some(!self.hidden.contains(&id))
+    }
+
+    fn facing(&self, id: u32) -> Option<f32> {
+        self.turned.get(&id).copied()
     }
 }
 
@@ -77,6 +94,57 @@ fn hit(name: &str, damage: u32) -> WireMessage {
         damage,
         ..Default::default()
     })
+}
+
+fn struck(name: &str, damage: u32) -> WireMessage {
+    event(&pyreal_protocol::combat::DefenderNotification {
+        attacker_name: name.into(),
+        damage_type: 0x1,
+        percent: 0.05,
+        damage,
+        ..Default::default()
+    })
+}
+
+fn taken_from(events: &[CombatEvent]) -> Vec<Option<u32>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            CombatEvent::Damage {
+                side: Side::Taken,
+                other,
+                ..
+            } => Some(*other),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_blow_taken_goes_to_the_one_of_its_name_in_sight_and_facing_the_character() {
+    let mut w = Line::default();
+    w.creature(1, "Goldenback Tusker", 1.5);
+    w.creature(2, "Goldenback Tusker", 2.2);
+    w.creature(3, "Goldenback Tusker", 2.0);
+    // The nearest stands behind a wall, the next nearest has its back turned.
+    w.hidden.insert(1);
+    w.turned.insert(3, 170.0);
+    w.turned.insert(2, 10.0);
+    let mut t = CombatTracker::new();
+    let e = t.feed(&[struck("Goldenback Tusker", 12)], &w, 1.0);
+    assert_eq!(taken_from(&e), vec![Some(2)]);
+    // With nothing known of sight or facing, the nearest.
+    let mut plain = Line::default();
+    plain.creature(1, "Goldenback Tusker", 1.5);
+    plain.creature(2, "Goldenback Tusker", 2.2);
+    let e = CombatTracker::new().feed(&[struck("Goldenback Tusker", 12)], &plain, 1.0);
+    assert_eq!(taken_from(&e), vec![Some(1)]);
+    // The only one of the name is the one, wherever it stands.
+    let mut one = Line::default();
+    one.creature(4, "Goldenback Tusker", 9.0);
+    one.hidden.insert(4);
+    let e = CombatTracker::new().feed(&[struck("Goldenback Tusker", 12)], &one, 1.0);
+    assert_eq!(taken_from(&e), vec![Some(4)]);
 }
 
 fn notice(text: &str) -> WireMessage {
@@ -226,8 +294,16 @@ fn a_notice_and_a_death_meet_in_either_order_and_a_death_no_notice_claims_is_ano
         kills(&t.feed(&[notice("You cleave Banderling Guard in twain!")], &w, 1.4)),
         vec![(1, true)]
     );
-    // Another's kill: no notice comes.
-    assert!(kills(&t.feed(&[dies(2)], &w, 2.0)).is_empty());
+    // Another's kill: no notice comes, but its health is nothing at once.
+    let e = t.feed(&[dies(2)], &w, 2.0);
+    assert!(kills(&e).is_empty());
+    assert_eq!(
+        e,
+        vec![CombatEvent::Health {
+            id: 2,
+            fraction: 0.0
+        }]
+    );
     assert_eq!(kills(&t.feed(&[], &w, 2.0 + KILL_WAIT)), vec![(2, false)]);
     // A notice that no death follows is let go.
     t.feed(&[notice("You smite Nobody mightily!")], &w, 10.0);
@@ -616,4 +692,77 @@ fn a_notice_goes_to_the_monster_the_character_struck_when_two_of_its_name_die_to
     );
     assert_eq!(kills(&e), vec![(2, true)]);
     assert_eq!(kills(&t.feed(&[], &w, 1.5 + KILL_WAIT)), vec![(1, false)]);
+}
+
+#[test]
+fn a_bolt_landing_after_the_next_cast_went_is_the_targets_among_monsters_of_one_name() {
+    // Four drudges; the character casts at the second nearest, and each bolt's hit comes in the
+    // frame the next cast goes out, before it or after it.
+    let mut w = Line::default();
+    for (id, at) in [(1, 3.0), (2, 5.0), (3, 6.0), (4, 9.0)] {
+        w.creature(id, "Drudge Skulker", at);
+    }
+    let mut t = CombatTracker::new();
+    let cast = || {
+        sent(&pyreal_protocol::combat::MagicCastTargetedSpell {
+            target: pyreal_primitives::ObjectId(2),
+            spell_id: 27,
+        })
+    };
+    let hit = || magic("You singe Drudge Skulker for 26 points with Flame Bolt I.");
+    let mut to = Vec::new();
+    to.extend(dealt_to(&t.feed(&[cast()], &w, 1.0)));
+    for i in 0..4 {
+        let now = 2.6 + f64::from(i) * 1.6;
+        let frame = if i % 2 == 0 {
+            [cast(), hit()]
+        } else {
+            [hit(), cast()]
+        };
+        to.extend(dealt_to(&t.feed(&frame, &w, now)));
+    }
+    to.extend(dealt_to(&t.feed(&[hit()], &w, 9.0)));
+    assert_eq!(to, vec![Some(2); 5]);
+    // A resist late the same way is the target's too.
+    let e = t.feed(
+        &[cast(), magic("Drudge Skulker resists your spell")],
+        &w,
+        10.0,
+    );
+    assert!(e.iter().any(|e| matches!(
+        e,
+        CombatEvent::Resisted {
+            side: Side::Dealt,
+            other: Some(2),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_spell_cast_with_no_target_goes_at_the_selection_and_its_hits_are_that_monsters() {
+    // A spell whose formula names no target is sent untargeted, at what is selected.
+    let mut w = Line::default();
+    for (id, at) in [(1, 3.0), (2, 5.0), (3, 6.0)] {
+        w.creature(id, "Drudge Skulker", at);
+    }
+    w.selected = Some(3);
+    let mut t = CombatTracker::new();
+    let cast = || sent(&pyreal_protocol::combat::MagicCastUntargetedSpell { spell_id: 27 });
+    let hit = || magic("You singe Drudge Skulker for 26 points with Flame Bolt I.");
+    let e = t.feed(&[cast()], &w, 1.0);
+    assert!(matches!(
+        &e[0],
+        CombatEvent::Attack {
+            target: 3,
+            kind: AttackKind::Magic,
+            spell: Some(27),
+            ..
+        }
+    ));
+    let mut to = Vec::new();
+    to.extend(dealt_to(&t.feed(&[hit(), cast()], &w, 2.6)));
+    to.extend(dealt_to(&t.feed(&[hit(), cast()], &w, 4.2)));
+    to.extend(dealt_to(&t.feed(&[hit()], &w, 5.8)));
+    assert_eq!(to, vec![Some(3); 3]);
 }

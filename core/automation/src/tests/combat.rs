@@ -79,8 +79,12 @@ fn targets_go_by_priority_then_distance_and_minus_one_is_left_alone() {
 
 #[test]
 fn the_target_stays_until_one_of_higher_priority_comes_and_a_closer_one_waits_its_turn() {
+    // With the target lock off.
     let mut f = Fight::new(
-        rules(vec![rule("Drudge Skulker", 3)]),
+        CombatSettings {
+            target_lock: false,
+            ..rules(vec![rule("Drudge Skulker", 3)])
+        },
         vec![monster(1, "Banderling Scout", 10.0)],
     );
     f.ghosts = vec![1];
@@ -90,9 +94,22 @@ fn the_target_stays_until_one_of_higher_priority_comes_and_a_closer_one_waits_it
     f.field.monsters.push(monster(2, "Banderling Scout", 4.0));
     f.run(10);
     assert!(f.struck().iter().all(|id| *id == 1), "{:?}", f.struck());
-    // One of higher priority comes, further off: it is fought now.
+    // One of higher priority comes, further off: the attack on the first is cancelled and the
+    // new one is fought.
     f.field.monsters.push(monster(3, "Drudge Skulker", 18.0));
-    f.run(5);
+    f.run(20);
+    let cmds = f.commands();
+    let cancel = cmds
+        .iter()
+        .position(|c| *c == Command::CancelAttack)
+        .expect("the attack on the first cancelled");
+    assert!(
+        matches!(
+            cmds.get(cancel + 1),
+            Some(Command::Attack { target: 3, .. })
+        ),
+        "{cmds:?}"
+    );
     assert_eq!(f.struck().last(), Some(&3));
     assert_eq!(f.handle.target(), Some(3));
 }
@@ -666,7 +683,8 @@ fn pause_stop_all_and_panic_mid_swing_stop_the_attacks_and_panic_asks_for_peace(
             CombatSettings::default(),
             vec![monster(1, "Drudge Skulker", 3.0)],
         );
-        f.ghosts = vec![1];
+        f.tough(1, 1_000_000);
+        f.blow = 1;
         on(&mut f);
         f.run(6);
         // A swing out, not answered.
@@ -731,7 +749,8 @@ fn a_monster_whose_health_never_changes_is_left_alone_and_the_next_is_fought() {
             monster(2, "Drudge Skulker", 9.0),
         ],
     );
-    f.ghosts = vec![1];
+    // Every blow is evaded: the monster is reached, but its health never changes.
+    f.evaders = vec![1];
     on(&mut f);
     for _ in 0..7 {
         f.run(100);
@@ -1075,4 +1094,128 @@ fn a_weapon_just_taken_up_is_waited_for_until_the_field_shows_it_held() {
         "{:?}",
         report(&f).notes
     );
+}
+
+/// Whether the log says a monster was left alone.
+fn left_alone(f: &Fight) -> bool {
+    f.engine
+        .log()
+        .lines()
+        .any(|l| l.text.contains("left alone"))
+}
+
+fn wand() -> CombatSettings {
+    CombatSettings {
+        weapon: Some("Ivory Wand".into()),
+        ..CombatSettings::default()
+    }
+}
+
+fn casts_of(f: &Fight, spell: u32) -> usize {
+    f.commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Cast { spell: s, .. } if *s == spell))
+        .count()
+}
+
+#[test]
+fn fizzles_busy_refusals_and_timeouts_never_leave_a_monster() {
+    let mut f = Fight::new(
+        rules(vec![rule("Drudge Skulker", 1)]),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.tough(1, 100_000);
+    for why in ["failed (0x0402)", "failed (0x001D)", "busy", "timeout"] {
+        f.refuse.push_back(why.into());
+        f.refuse.push_back(why.into());
+    }
+    on(&mut f);
+    f.run(80);
+    assert!(attacks(&f).len() > 9, "{:?}", f.commands());
+    assert!(!left_alone(&f));
+}
+
+#[test]
+fn a_monster_hurting_the_character_is_never_left_for_failed_attacks() {
+    let mut f = Fight::new(
+        rules(vec![rule("Drudge Skulker", 1)]),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.tough(1, 100_000);
+    for _ in 0..6 {
+        f.refuse.push_back("failed (0x0036)".into());
+    }
+    on(&mut f);
+    for _ in 0..80 {
+        f.hit_by(1);
+        f.run(1);
+    }
+    assert!(attacks(&f).len() > 6, "{:?}", f.commands());
+    assert!(!left_alone(&f));
+    // One that is not hurting the character is left after three.
+    let mut f = Fight::new(
+        rules(vec![rule("Drudge Skulker", 1)]),
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.tough(1, 100_000);
+    for _ in 0..3 {
+        f.refuse.push_back("failed (0x0036)".into());
+    }
+    on(&mut f);
+    f.run(40);
+    assert!(left_alone(&f));
+}
+
+#[test]
+fn a_bolt_refused_for_its_components_drops_a_level() {
+    let mut f = Fight::new(wand(), vec![monster(1, "Drudge Skulker", 12.0)]);
+    f.tough(1, 100_000);
+    f.refuse_casts.push_back("failed (0x0400)".into());
+    on(&mut f);
+    f.run(30);
+    assert_eq!(casts_of(&f, 0x1001), 1, "{:?}", f.commands());
+    assert!(casts_of(&f, 0x1002) > 1, "{:?}", f.commands());
+    assert!(!left_alone(&f));
+}
+
+#[test]
+fn a_debuff_resisted_three_times_is_not_cast_on_that_monster_again() {
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = vec![Debuff::Imperil];
+    r.attack = false;
+    let mut f = Fight::new(rules(vec![r]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.resists = [true; 10].into();
+    on(&mut f);
+    f.run(600);
+    assert_eq!(casts_of(&f, 0x1004), 3);
+}
+
+#[test]
+fn a_resisted_bolt_does_not_bring_back_the_last_debuff() {
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = vec![Debuff::Imperil];
+    let mut f = Fight::new(
+        CombatSettings {
+            rules: MonsterRules::new(vec![r]),
+            ..wand()
+        },
+        vec![monster(1, "Drudge Skulker", 12.0)],
+    );
+    f.tough(1, 100_000);
+    f.character.mana = (100_000, 100_000);
+    on(&mut f);
+    let mut ticks = 0;
+    while casts_of(&f, 0x1001) == 0 && ticks < 100 {
+        f.run(1);
+        ticks += 1;
+    }
+    assert_eq!(casts_of(&f, 0x1004), 1, "{:?}", f.commands());
+    assert_eq!(casts_of(&f, 0x1001), 1, "{:?}", f.commands());
+    f.event(CombatEvent::Resisted {
+        side: pyreal_plugin_api::combat::Side::Dealt,
+        other: Some(1),
+        name: "Drudge Skulker".into(),
+    });
+    f.run(100);
+    assert_eq!(casts_of(&f, 0x1004), 1, "{:?}", f.commands());
 }

@@ -11,8 +11,8 @@ use pyreal_plugin_api::BotFeature;
 
 use crate::character::{Character, School, Skill, Stance};
 use crate::combat::{
-    auto_combat, Arm, CombatHandle, CombatSettings, CombatSpell, Debuff, Field, Monster, Shape,
-    SpellKind, Weapon,
+    auto_combat, Ammo, Arm, CombatHandle, CombatSettings, CombatSpell, Debuff, Field, Monster,
+    Shape, Shield, SpellKind, Weapon,
 };
 use crate::sample::SampleWorld;
 use crate::{Automation, Body, Clock, Command, FakeClock, Log, Place, Settings, Status, WallTime};
@@ -29,6 +29,13 @@ pub const SWORD: u32 = 0x5000_2001;
 pub const AXE: u32 = 0x5000_2002;
 pub const BOW: u32 = 0x5000_2003;
 pub const WAND: u32 = 0x5000_2004;
+pub const BUCKLER: u32 = 0x5000_2005;
+pub const ARROWS: u32 = 0x5000_2006;
+pub const QUARRELS: u32 = 0x5000_2007;
+
+/// The game's ammunition types of arrows and of quarrels.
+pub const ARROW: u32 = 1;
+pub const QUARREL: u32 = 2;
 
 /// A monster `id` named `name`, `metres` off along the east, with `health` points.
 #[must_use]
@@ -57,8 +64,32 @@ pub fn weapon(id: u32, name: &str, arm: Arm, damage: DamageType, held: bool) -> 
         name: name.to_owned(),
         arm,
         damage: damage.mask(),
-        imbued: 0,
         held,
+        ..Weapon::default()
+    }
+}
+
+/// A stack of `count` of ammunition of the game's `kind`.
+#[must_use]
+pub fn ammo(id: u32, name: &str, kind: u32, count: u32, held: bool) -> Ammo {
+    Ammo {
+        id,
+        name: name.to_owned(),
+        kind,
+        count,
+        damage: DamageType::Pierce.mask(),
+        held,
+    }
+}
+
+/// A shield.
+#[must_use]
+pub fn shield(id: u32, name: &str, held: bool) -> Shield {
+    Shield {
+        id,
+        name: name.to_owned(),
+        held,
+        unmet: None,
     }
 }
 
@@ -76,7 +107,7 @@ pub fn spell(id: u32, name: &str, kind: SpellKind, level: u32) -> CombatSpell {
             School::Item
         }
         SpellKind::Debuff(..) => School::Creature,
-        SpellKind::Drain => School::Life,
+        SpellKind::Drain(_) | SpellKind::Harm => School::Life,
     };
     CombatSpell {
         id,
@@ -87,6 +118,20 @@ pub fn spell(id: u32, name: &str, kind: SpellKind, level: u32) -> CombatSpell {
         school,
         mana: level * 10,
         duration: matches!(kind, SpellKind::Debuff(..)).then(|| Duration::from_secs(120)),
+        // 8-16 points a level, as the retail bolts go.
+        damage: matches!(kind, SpellKind::Attack(..) | SpellKind::Harm)
+            .then_some((level * 8, level * 16)),
+        projectiles: match kind {
+            SpellKind::Attack(Shape::Ring, _) => 8,
+            SpellKind::Attack(Shape::Blast, _) => 3,
+            SpellKind::Attack(Shape::Wall, _) => 5,
+            _ => 1,
+        },
+        drain: matches!(kind, SpellKind::Drain(_)).then_some(match level {
+            6.. => (0.4, 0.75),
+            5 => (0.3, 1.0),
+            _ => (0.25, 1.0),
+        }),
     }
 }
 
@@ -184,8 +229,20 @@ pub struct Fight {
     pub resists: VecDeque<bool>,
     /// Attacks the server refuses, with why.
     pub refuse: VecDeque<String>,
+    /// Casts the server refuses, with why.
+    pub refuse_casts: VecDeque<String>,
     /// Monsters whose health never changes.
     pub ghosts: Vec<u32>,
+    /// Monsters whose attacks the server answers "too busy", as with one it no longer knows.
+    pub stuck: Vec<u32>,
+    /// Monsters the character's blows never reach: each attack is evaded.
+    pub evaders: Vec<u32>,
+    /// Weapons, shields and ammunition the server refuses to wield.
+    pub refuse_wield: Vec<u32>,
+    /// The monsters drained, in order.
+    pub drained: Vec<u32>,
+    /// Monsters whose appraisal tells nothing of their health.
+    pub hidden_health: Vec<u32>,
     /// Whether the world answers at all.
     pub serving: bool,
     /// A weapon taken up shows held only at the next answer, as a field a frame behind.
@@ -225,6 +282,8 @@ impl Fight {
                 weapon(BOW, "Longbow", Arm::Missile, DamageType::Pierce, false),
                 weapon(WAND, "Ivory Wand", Arm::Caster, DamageType::Other(0), false),
             ],
+            ammo: Vec::new(),
+            shields: Vec::new(),
             spells: spells(),
             fixtures: Vec::new(),
         };
@@ -240,7 +299,13 @@ impl Fight {
             cleaves: Vec::new(),
             resists: VecDeque::new(),
             refuse: VecDeque::new(),
+            refuse_casts: VecDeque::new(),
             ghosts: Vec::new(),
+            stuck: Vec::new(),
+            evaders: Vec::new(),
+            refuse_wield: Vec::new(),
+            drained: Vec::new(),
+            hidden_health: Vec::new(),
             serving: true,
             wield_lag: false,
             lagging: None,
@@ -378,6 +443,31 @@ impl Fight {
         }
     }
 
+    /// Tell `e` at the next tick.
+    pub fn event(&mut self, e: CombatEvent) {
+        self.events.push(e);
+    }
+
+    /// Monster `id` hits the character.
+    pub fn hit_by(&mut self, id: u32) {
+        let name = self
+            .field
+            .monster(id)
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        self.events.push(CombatEvent::Damage {
+            side: Side::Taken,
+            other: Some(id),
+            name,
+            amount: 5,
+            damage_type: DamageType::Slash,
+            critical: false,
+            share: None,
+            location: None,
+            spell: None,
+        });
+    }
+
     /// The corpses fall: dead monsters leave the field.
     pub fn bury(&mut self) {
         let bodies = &self.bodies;
@@ -421,19 +511,52 @@ impl Fight {
             Command::Wield(id) if self.wield_lag && self.lagging.is_none() => {
                 self.lagging = Some(*id);
             }
+            Command::Wield(id) if self.refuse_wield.contains(id) => {
+                return Err("failed (0x0468)".into());
+            }
+            Command::Wield(id) if self.field.ammo.iter().any(|a| a.id == *id) => {
+                for a in &mut self.field.ammo {
+                    a.held = a.id == *id;
+                }
+            }
+            Command::Wield(id) if self.field.shields.iter().any(|sh| sh.id == *id) => {
+                for sh in &mut self.field.shields {
+                    sh.held = sh.id == *id;
+                }
+            }
             Command::Wield(id) => {
-                let arm = self
-                    .field
-                    .weapons
-                    .iter()
-                    .find(|w| w.id == *id)
-                    .map(|w| w.arm);
-                for w in &mut self.field.weapons {
+                let Some(w) = self.field.weapons.iter().find(|w| w.id == *id).cloned() else {
+                    return Err("failed (0x0036)".into());
+                };
+                for x in &mut self.field.weapons {
                     // What is taken up takes the place of what was held.
-                    w.held = w.id == *id;
+                    x.held = x.id == *id;
+                }
+                // As the client does: a shield comes off for what has no room beside it, and a
+                // launcher's ammunition of another type comes off.
+                if !w.shares_hands() {
+                    for sh in &mut self.field.shields {
+                        sh.held = false;
+                    }
+                }
+                for a in &mut self.field.ammo {
+                    if a.held && w.arm == Arm::Missile && w.ammo != 0 && a.kind != w.ammo {
+                        a.held = false;
+                    }
                 }
                 if self.character.stance != Stance::Peace {
-                    self.character.stance = stance_for(arm);
+                    self.character.stance = stance_for(Some(w.arm));
+                }
+            }
+            Command::Take { item, .. } => {
+                for w in self.field.weapons.iter_mut().filter(|w| w.id == *item) {
+                    w.held = false;
+                }
+                for sh in self.field.shields.iter_mut().filter(|sh| sh.id == *item) {
+                    sh.held = false;
+                }
+                for a in self.field.ammo.iter_mut().filter(|a| a.id == *item) {
+                    a.held = false;
                 }
             }
             Command::Ready => {
@@ -444,7 +567,39 @@ impl Fight {
                 if let Some(why) = self.refuse.pop_front() {
                     return Err(why);
                 }
+                if self.stuck.contains(target) {
+                    return Err("failed (0x001D)".into());
+                }
                 let held = self.held().cloned();
+                // A launcher of a known type shoots only its own ammunition, one at a shot.
+                if let Some(l) = held
+                    .as_ref()
+                    .filter(|w| w.arm == Arm::Missile && w.ammo != 0)
+                {
+                    let Some(a) = self
+                        .field
+                        .ammo
+                        .iter_mut()
+                        .find(|a| a.held && a.kind == l.ammo && a.count > 0)
+                    else {
+                        return Err("failed (0x0467)".into());
+                    };
+                    a.count -= 1;
+                    self.field.ammo.retain(|a| a.count > 0);
+                }
+                if self.evaders.contains(target) {
+                    let name = self
+                        .field
+                        .monster(*target)
+                        .map(|m| m.name.clone())
+                        .unwrap_or_default();
+                    self.events.push(CombatEvent::Evaded {
+                        side: Side::Dealt,
+                        other: Some(*target),
+                        name,
+                    });
+                    return Ok(());
+                }
                 let damage = held
                     .as_ref()
                     .map_or(DamageType::Bludgeon, |w| DamageType::from_mask(w.damage));
@@ -465,6 +620,9 @@ impl Fight {
                 }
             }
             Command::Cast { spell, target } => {
+                if let Some(why) = self.refuse_casts.pop_front() {
+                    return Err(why);
+                }
                 let Some(sp) = self.field.spells.iter().find(|s| s.id == *spell).cloned() else {
                     return Err("unknown spell".into());
                 };
@@ -475,10 +633,40 @@ impl Fight {
                     .monster(t)
                     .map(|m| m.name.clone())
                     .unwrap_or_default();
+                // A spell does its mean damage, a bolt the sample's blow.
+                let mean = sp.damage.map_or(self.blow, |(lo, hi)| {
+                    i32::try_from((lo + hi) / 2).unwrap_or(0)
+                });
                 match sp.kind {
+                    SpellKind::Attack(Shape::Ring, d) => {
+                        let near: Vec<u32> = self
+                            .field
+                            .monsters
+                            .iter()
+                            .filter(|m| m.distance <= 5.0)
+                            .map(|m| m.id)
+                            .collect();
+                        for id in near {
+                            self.strike(id, mean, d);
+                        }
+                    }
                     SpellKind::Attack(_, d) => {
                         let blow = self.blow;
                         self.strike(t, blow, d);
+                    }
+                    SpellKind::Harm => self.strike(t, mean, DamageType::Other(0)),
+                    SpellKind::Drain(_) => {
+                        let (taken, gives) = sp.drain.unwrap_or((0.25, 1.0));
+                        let hp = self.hp(t).max(0);
+                        #[allow(clippy::cast_possible_truncation)]
+                        // LINT-OK: a share of a health value, already rounded and in range.
+                        let amount = (hp as f32 * taken).round() as i32;
+                        self.strike(t, amount, DamageType::Other(0));
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let back = (amount as f32 * gives) as u32;
+                        let (cur, most) = self.character.health;
+                        self.character.health = ((cur + back).min(most), most);
+                        self.drained.push(t);
                     }
                     SpellKind::Debuff(..) => {
                         if self.resists.pop_front().unwrap_or(false) {
@@ -495,7 +683,15 @@ impl Fight {
                             });
                         }
                     }
-                    SpellKind::Drain => {}
+                }
+            }
+            // An appraisal of a monster tells its most health.
+            Command::Appraise(id) if !self.hidden_health.contains(id) => {
+                let most = self.bodies.get(id).map(|b| b.most);
+                if let (Some(m), Some(most)) =
+                    (self.field.monsters.iter_mut().find(|m| m.id == *id), most)
+                {
+                    m.max_health = u32::try_from(most).ok();
                 }
             }
             Command::MoveTo { place, .. } => {

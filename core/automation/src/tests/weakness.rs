@@ -828,7 +828,7 @@ fn a_monster_rules_own_damage_and_weapon_win_over_the_table() {
 }
 
 #[test]
-fn with_no_row_the_fixed_order_decides() {
+fn with_no_row_the_weapon_in_hand_is_kept_and_a_caster_casts_the_first_it_can() {
     let wand = CombatSettings {
         weapon: Some("Ivory Wand".into()),
         ..settings(vec![rule("Mattekar")])
@@ -853,7 +853,8 @@ fn with_no_row_the_fixed_order_decides() {
         "{lines:?}"
     );
     assert!(!lines.iter().any(|l| l.starts_with("The weakness table")));
-    // A weapon picked with no row goes by the fixed order too: fire, the axe.
+    // An Auto rule with no row keeps the sword in hand and strikes with its slash, as RynthAi
+    // does, though the axe's fire comes first of the order.
     let mut auto = rule("Mattekar");
     auto.weapon = WeaponChoice::Auto;
     let mut g = Fight::new(
@@ -862,10 +863,25 @@ fn with_no_row_the_fixed_order_decides() {
     );
     g.handle.set_weaknesses(weakness("Ice Golem", GOLEM, GOLEM));
     go(&mut g, 10);
-    assert_eq!(
-        g.commands().first(),
-        Some(&Command::Wield(AXE)),
-        "fire is first of the fixed order"
+    assert!(
+        !g.commands().iter().any(|c| matches!(c, Command::Wield(_))),
+        "{:?}",
+        g.commands()
+    );
+    assert!(g
+        .commands()
+        .iter()
+        .any(|c| matches!(c, Command::Attack { target: 1, .. })));
+    let lines = g.handle.test(
+        &g.field.monsters[0].clone(),
+        &g.field.clone(),
+        Some(&g.character),
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "Damage: slashing, the weapon's own, with nothing known of the monster."),
+        "{lines:?}"
     );
 }
 

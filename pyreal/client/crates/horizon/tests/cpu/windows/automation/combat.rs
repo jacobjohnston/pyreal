@@ -60,6 +60,7 @@ pub(crate) fn page(selected: Option<(u32, &str)>, tested: &[&str]) -> CombatPage
         selected: selected.map(|(id, n)| (id, n.to_owned())),
         tested: tested.iter().map(|t| (*t).to_owned()).collect(),
         attack: "Attacks high at 85 percent power within 20 metres, with what you hold.".into(),
+        drain_under: 80,
         safe: pyreal_horizon::ui::panels::automation::SafeView {
             choice: pyreal_horizon::ui::panels::automation::SafeChoice::default(),
             stop: "After 3 deaths in an hour, a full pack with nowhere to sell, after 8 hours, or when you stop it.".into(),
@@ -729,6 +730,37 @@ fn each_staying_safe_stepper_asks_once_with_the_section_as_it_now_stands() {
         hover(&mut h, &state, label);
         seen.extend(texts(&h));
     }
+    let bad: Vec<(&str, &String)> = seen
+        .iter()
+        .filter_map(|t| breaks_text_rules(t).map(|why| (why, t)))
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn the_drain_health_row_steps_its_line_and_asks_once() {
+    let state = ruled(&[(BotFeature::Combat, BotRule::Allow)]);
+    let mut h = showing(&state, 3, page(None, &[]));
+    let said = texts(&h);
+    for want in ["Drain Health", "Under 80 percent health"] {
+        assert!(said.iter().any(|t| t == want), "{want:?} in {said:#?}");
+    }
+    // It stands in How to Fight, under its lines and above Staying Safe.
+    let row = control(&h, "Drain Health");
+    assert!(control(&h, "Edit Monster Rules").bottom() <= row.y);
+    assert!(row.bottom() <= control(&h, "When I die").y);
+    step(&mut h, &state, "Drain Health");
+    assert_eq!(
+        h.ui.windows.automation.take_combat_requests(),
+        [CombatRequest::DrainUnder(90)]
+    );
+    assert!(texts(&h).iter().any(|t| t == "Under 90 percent health"));
+    let mut seen = texts(&h);
+    hover(&mut h, &state, "Drain Health");
+    seen.extend(texts(&h));
+    assert!(seen
+        .iter()
+        .any(|t| t.starts_with("Health under this share")));
     let bad: Vec<(&str, &String)> = seen
         .iter()
         .filter_map(|t| breaks_text_rules(t).map(|why| (why, t)))

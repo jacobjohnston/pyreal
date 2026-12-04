@@ -1,0 +1,584 @@
+//! Auto-Combat's targeting: monsters in sight and on the character's floor, a walk round that
+//! stops once the monster is in sight, ranking by distance, health or who is hitting, the target
+//! lock, a moment's grace out of view, the hunt fence, and waiting for the kill's corpse.
+
+use std::sync::Arc;
+
+use pyreal_plugin_api::BotFeature;
+
+use crate::combat::{CombatSettings, MonsterRule, MonsterRules, Ranking};
+use crate::inventory::{Container, Inventory, Source};
+use crate::sample_combat::{monster, Fight, HERE};
+use crate::{Command, Place, Stance};
+
+fn rule(name: &str, priority: i32) -> MonsterRule {
+    MonsterRule {
+        name: name.into(),
+        priority,
+        ..MonsterRule::default()
+    }
+}
+
+fn rules(rs: Vec<MonsterRule>) -> CombatSettings {
+    CombatSettings {
+        rules: MonsterRules::new(rs),
+        ..CombatSettings::default()
+    }
+}
+
+fn on(f: &mut Fight) {
+    f.switch(BotFeature::Combat, true).expect("allowed");
+}
+
+fn walks(f: &Fight) -> usize {
+    f.commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Walk { .. }))
+        .count()
+}
+
+#[test]
+fn only_monsters_in_sight_are_fought_while_any_are() {
+    let mut hidden = monster(1, "Drudge Skulker", 8.0);
+    hidden.in_sight = Some(false);
+    let mut seen = monster(2, "Banderling Scout", 12.0);
+    seen.in_sight = Some(true);
+    let mut f = Fight::new(
+        rules(vec![rule("Drudge Skulker", 5)]),
+        vec![hidden.clone(), seen],
+    );
+    f.tough(2, 100_000);
+    on(&mut f);
+    f.run(20);
+    assert!(f.struck().iter().all(|id| *id == 2), "{:?}", f.commands());
+    assert_eq!(walks(&f), 0);
+    // Nothing in sight: the one behind the wall is walked round to.
+    let mut g = Fight::new(rules(vec![]), vec![hidden]);
+    on(&mut g);
+    g.run(5);
+    assert!(walks(&g) > 0);
+}
+
+#[test]
+fn a_monster_on_another_floor_is_passed_over() {
+    let above = |id: u32, metres: f32| {
+        let mut m = monster(id, "Drudge Skulker", metres);
+        m.place = Some(Place {
+            x: HERE.x + metres,
+            z: HERE.z + 6.0,
+            ..HERE
+        });
+        m.distance = (metres * metres + 36.0).sqrt();
+        m
+    };
+    let mut f = Fight::new(
+        CombatSettings {
+            range: 30.0,
+            ..rules(vec![])
+        },
+        vec![above(1, 3.0), above(2, 20.0)],
+    );
+    on(&mut f);
+    f.run(10);
+    assert!(!f.struck().contains(&1), "straight overhead: another floor");
+    assert!(f.struck().contains(&2), "up a gentle slope: the same floor");
+}
+
+#[test]
+fn a_casters_walk_round_to_a_monster_stops_once_it_is_in_sight_and_a_melee_walk_goes_on() {
+    for caster in [false, true] {
+        let mut m = monster(1, "Drudge Skulker", 15.0);
+        m.in_sight = Some(false);
+        let settings = CombatSettings {
+            weapon: caster.then(|| "Ivory Wand".into()),
+            ..rules(vec![])
+        };
+        let mut f = Fight::new(settings, vec![m]);
+        for w in &mut f.field.weapons {
+            w.held = if caster {
+                w.id == crate::sample_combat::WAND
+            } else {
+                w.id == crate::sample_combat::SWORD
+            };
+        }
+        f.character.stance = if caster { Stance::Magic } else { Stance::Melee };
+        f.serving = false;
+        on(&mut f);
+        f.run(5);
+        assert_eq!(walks(&f), 1, "{:?}", f.commands());
+        // Round the corner: a caster's walk stops and the cast goes; a melee walk goes on.
+        f.field.monsters[0].in_sight = Some(true);
+        f.run(10);
+        assert_eq!(f.world.calls.contains(&"halt"), caster);
+        let after = f.commands().last().cloned();
+        if caster {
+            assert!(matches!(after, Some(Command::Cast { .. })), "{after:?}");
+        } else {
+            assert!(matches!(after, Some(Command::Walk { .. })), "{after:?}");
+        }
+        assert!(!f
+            .engine
+            .log()
+            .lines()
+            .any(|l| l.text.contains("left alone")));
+    }
+}
+
+#[test]
+fn monsters_rank_by_distance_by_health_left_or_by_who_is_hitting() {
+    let two = || {
+        vec![
+            monster(1, "Drudge Skulker", 3.0),
+            monster(2, "Drudge Skulker", 8.0),
+        ]
+    };
+    // With the target lock off, so a clearly better one is switched to.
+    let fight = |ranking: Ranking| {
+        let mut f = Fight::new(
+            CombatSettings {
+                ranking,
+                target_lock: false,
+                ..rules(vec![])
+            },
+            two(),
+        );
+        f.tough(1, 100_000);
+        f.tough(2, 100_000);
+        f.blow = 1;
+        f
+    };
+    let mut near = fight(Ranking::Nearest);
+    on(&mut near);
+    near.run(5);
+    assert_eq!(near.struck().first(), Some(&1));
+    // The farther one is badly hurt: the weakest first.
+    let mut weak = fight(Ranking::Weakest);
+    weak.tough(2, 100_000);
+    weak.strike(2, 70_000, pyreal_plugin_api::combat::DamageType::Slash);
+    on(&mut weak);
+    weak.run(5);
+    assert_eq!(weak.struck().first(), Some(&2), "{:?}", weak.commands());
+    // The farther one starts hitting: the fight turns to it.
+    let mut hit = fight(Ranking::Attacker);
+    on(&mut hit);
+    hit.run(10);
+    assert_eq!(hit.struck().last(), Some(&1));
+    hit.hit_by(2);
+    hit.run(20);
+    assert_eq!(hit.struck().last(), Some(&2), "{:?}", hit.commands());
+    // Ranking by distance, the one fought stays though another comes nearer.
+    near.field.monsters.push(monster(3, "Drudge Skulker", 1.0));
+    near.run(10);
+    assert!(near.struck().iter().all(|id| *id == 1));
+}
+
+#[test]
+fn the_target_lock_keeps_the_monster_over_a_higher_priority_unless_one_is_on_you() {
+    let mut f = Fight::new(
+        CombatSettings {
+            target_lock: true,
+            ..rules(vec![rule("Mattekar", 5)])
+        },
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.tough(1, 100_000);
+    f.blow = 1;
+    on(&mut f);
+    f.run(5);
+    f.field.monsters.push(monster(2, "Mattekar", 9.0));
+    f.tough(2, 100_000);
+    f.run(20);
+    assert!(f.struck().iter().all(|id| *id == 1), "{:?}", f.struck());
+    // The locked one draws off past 6.5 metres while another hits from close by.
+    f.field.monsters[0].distance = 8.0;
+    f.field.monsters.push(monster(3, "Drudge Skulker", 4.0));
+    f.tough(3, 100_000);
+    f.hit_by(3);
+    f.run(20);
+    assert_eq!(f.struck().last(), Some(&3), "{:?}", f.struck());
+    // Off, the higher priority takes over.
+    let mut g = Fight::new(
+        CombatSettings {
+            target_lock: false,
+            ..rules(vec![rule("Mattekar", 5)])
+        },
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    g.tough(1, 100_000);
+    on(&mut g);
+    g.run(5);
+    g.field.monsters.push(monster(2, "Mattekar", 9.0));
+    g.run(20);
+    assert_eq!(g.struck().last(), Some(&2));
+}
+
+#[test]
+fn the_target_is_kept_a_moment_out_of_view_and_a_little_past_range() {
+    let mut f = Fight::new(
+        rules(vec![]),
+        vec![
+            monster(1, "Drudge Skulker", 3.0),
+            monster(2, "Drudge Skulker", 9.0),
+        ],
+    );
+    f.tough(1, 100_000);
+    f.tough(2, 100_000);
+    f.blow = 1;
+    on(&mut f);
+    f.run(10);
+    // Out of the field for a second: nothing else is taken up meanwhile.
+    let gone = f.field.monsters.remove(0);
+    f.run(10);
+    assert!(!f.struck().contains(&2), "{:?}", f.struck());
+    f.field.monsters.insert(0, gone);
+    f.run(10);
+    assert_eq!(f.struck().last(), Some(&1));
+    // Out of sight a moment: kept.
+    f.field.monsters[0].in_sight = Some(false);
+    f.field.monsters[1].in_sight = Some(true);
+    f.run(10);
+    assert!(!f.struck().contains(&2));
+    // Longer, and another is in sight: that one.
+    f.run(20);
+    assert_eq!(f.struck().last(), Some(&2), "{:?}", f.commands());
+    // Past the range by less than 3 metres: kept.
+    let mut g = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    g.tough(1, 100_000);
+    on(&mut g);
+    g.run(5);
+    g.field.monsters[0].distance = 22.0;
+    g.field.monsters.push(monster(2, "Drudge Skulker", 15.0));
+    g.run(10);
+    assert!(g.struck().iter().all(|id| *id == 1));
+    g.field.monsters[0].distance = 24.0;
+    g.run(20);
+    assert_eq!(g.struck().last(), Some(&2));
+}
+
+#[test]
+fn the_hunt_fence_keeps_new_monsters_inside_and_the_one_fought_a_little_past_it() {
+    let at = |id: u32, x: f32| {
+        let mut m = monster(id, "Drudge Skulker", x);
+        m.place = Some(Place {
+            x: HERE.x + x,
+            ..HERE
+        });
+        m
+    };
+    let mut f = Fight::new(
+        CombatSettings {
+            range: 30.0,
+            ..rules(vec![])
+        },
+        vec![at(1, 4.0), at(2, 18.0)],
+    );
+    f.handle.set_bounds(Some((HERE, 10.0)));
+    f.tough(1, 100_000);
+    f.blow = 1;
+    on(&mut f);
+    f.run(10);
+    assert!(f.struck().iter().all(|id| *id == 1));
+    // It steps out past the edge's margin: still fought within twice it.
+    f.field.monsters[0].place = Some(Place {
+        x: HERE.x + 18.0,
+        ..HERE
+    });
+    f.field.monsters[0].distance = 18.0;
+    f.run(10);
+    assert_eq!(f.struck().last(), Some(&1));
+    assert!(!f.struck().contains(&2), "a new one out there is not");
+}
+
+#[test]
+fn the_fight_waits_for_its_kills_corpse_before_moving_on() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    f.world.obs.inventory = Some(Arc::new(Inventory::default()));
+    on(&mut f);
+    f.run(20);
+    assert!(f.hp(1) <= 0);
+    f.bury();
+    f.run(10);
+    assert_eq!(
+        f.engine.current(),
+        Some("auto-combat"),
+        "waiting for the corpse"
+    );
+    // The corpse appears: the fight lets go at once.
+    f.world.obs.inventory = Some(Arc::new(Inventory {
+        containers: vec![Container {
+            id: 0x7000_0001,
+            name: "Corpse of Drudge Skulker".into(),
+            source: Source::Own,
+            distance: 3.0,
+            open: false,
+            items: Vec::new(),
+            described: false,
+            killer: None,
+            rare: false,
+            locked: false,
+            place: None,
+            use_radius: None,
+        }],
+        ..Inventory::default()
+    }));
+    f.run(3);
+    assert_ne!(f.engine.current(), Some("auto-combat"));
+    // With no corpse it lets go after 4 seconds.
+    let mut g = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    on(&mut g);
+    g.run(20);
+    g.bury();
+    g.run(25);
+    assert_eq!(g.engine.current(), Some("auto-combat"));
+    g.run(30);
+    assert_ne!(g.engine.current(), Some("auto-combat"));
+}
+
+#[test]
+fn a_long_run_in_by_the_server_is_no_stall_and_no_reason_to_leave() {
+    // Attacked from 20 metres: the server runs the character in, and the swing is answered only
+    // when it gets there, nearly 5 seconds on; its blow is heard a moment after.
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 20.0)]);
+    f.tough(1, 100_000);
+    f.ghosts = vec![1];
+    on(&mut f);
+    f.run(2);
+    f.serving = false;
+    for _ in 0..47 {
+        f.after(0.1);
+    }
+    f.serving = true;
+    f.run(8);
+    f.ghosts.clear();
+    f.run(40);
+    assert!(
+        !f.commands().contains(&Command::CancelAttack),
+        "{:?}",
+        f.commands()
+    );
+    assert!(!f
+        .engine
+        .log()
+        .lines()
+        .any(|l| l.text.contains("left alone")));
+    assert!(f.hp(1) < 100_000);
+}
+
+#[test]
+fn indoors_a_monster_a_floor_above_in_another_cell_is_passed_over_by_melee_however_far_across() {
+    // A dungeon's cells: 4 metres up and 12 across in the next cell is a floor above, not a slope.
+    let indoor = Place {
+        cell: 0xA9B4_0105,
+        ..HERE
+    };
+    let at = |id: u32, cell: u32, metres: f32, rise: f32| {
+        let mut m = monster(id, "Drudge Skulker", metres);
+        m.place = Some(Place {
+            cell,
+            x: indoor.x + metres,
+            z: indoor.z + rise,
+            ..indoor
+        });
+        m.distance = (metres * metres + rise * rise).sqrt();
+        m
+    };
+    let three = || {
+        vec![
+            at(1, 0xA9B4_0106, 12.0, 4.0),
+            at(2, 0xA9B4_0105, 15.0, 1.0),
+            // Up a ramp in the character's own cell.
+            at(3, 0xA9B4_0105, 13.0, 4.0),
+        ]
+    };
+    let mut f = Fight::new(rules(vec![]), three());
+    f.world.obs.position = Some(indoor);
+    on(&mut f);
+    f.run(30);
+    assert!(!f.struck().contains(&1), "{:?}", f.struck());
+    assert!(f.struck().contains(&2) && f.struck().contains(&3));
+    // A bolt reaches the floor above: a caster fights it.
+    let mut g = Fight::new(
+        CombatSettings {
+            weapon: Some("Ivory Wand".into()),
+            ..rules(vec![])
+        },
+        three(),
+    );
+    g.world.obs.position = Some(indoor);
+    for w in &mut g.field.weapons {
+        w.held = w.id == crate::sample_combat::WAND;
+    }
+    g.character.stance = Stance::Magic;
+    g.character.mana = (100_000, 100_000);
+    on(&mut g);
+    g.run(10);
+    assert_eq!(g.struck().first(), Some(&1), "{:?}", g.commands());
+}
+
+fn logged(f: &Fight, text: &str) -> bool {
+    f.engine.log().lines().any(|l| l.text.contains(text))
+}
+
+fn log_count(f: &Fight, text: &str) -> usize {
+    f.engine
+        .log()
+        .lines()
+        .filter(|l| l.text.contains(text))
+        .count()
+}
+
+#[test]
+fn a_monster_left_alone_or_out_of_reach_that_hits_the_character_close_by_is_fought() {
+    for why in ["refused (0x0036)", "failed (0x0550)"] {
+        let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+        f.tough(1, 100_000);
+        f.blow = 1;
+        for _ in 0..3 {
+            f.refuse.push_back(why.into());
+        }
+        on(&mut f);
+        f.run(30);
+        let before = f.struck().len();
+        assert!(
+            logged(&f, "is left alone") || logged(&f, "out of reach"),
+            "{why}: passed over first"
+        );
+        f.run(20);
+        assert_eq!(f.struck().len(), before, "{why}: and not fought meanwhile");
+        f.hit_by(1);
+        f.run(10);
+        assert!(f.struck().len() > before, "{why}: {:?}", f.commands());
+        assert!(
+            logged(
+                &f,
+                "Drudge Skulker is hitting you from 3 metres away, so it is fought."
+            ),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn one_hitting_the_character_close_by_is_fought_on_another_floor_and_outside_the_area() {
+    let indoor = Place {
+        cell: 0xA9B4_0105,
+        ..HERE
+    };
+    let mut m = monster(1, "Drudge Skulker", 3.0);
+    m.place = Some(Place {
+        cell: 0xA9B4_0106,
+        x: indoor.x + 2.0,
+        z: indoor.z + 3.0,
+        ..indoor
+    });
+    m.in_sight = Some(true);
+    let mut f = Fight::new(rules(vec![]), vec![m]);
+    f.world.obs.position = Some(indoor);
+    f.handle.set_bounds(Some((
+        Place {
+            x: indoor.x - 50.0,
+            ..indoor
+        },
+        10.0,
+    )));
+    f.tough(1, 100_000);
+    f.blow = 1;
+    on(&mut f);
+    f.run(10);
+    assert!(f.struck().is_empty(), "passed over: {:?}", f.struck());
+    f.hit_by(1);
+    f.run(10);
+    assert_eq!(f.struck().first(), Some(&1), "{:?}", f.commands());
+    assert!(logged(
+        &f,
+        "It had been passed over: it is on another floor."
+    ));
+}
+
+#[test]
+fn one_of_the_attackers_name_counts_only_in_sight_and_on_the_characters_floor() {
+    let indoor = Place {
+        cell: 0xA9B4_0105,
+        ..HERE
+    };
+    let tusker = |id: u32, metres: f32| {
+        let mut m = monster(id, "Goldenback Tusker", metres);
+        m.in_sight = Some(true);
+        m.place = Some(Place {
+            x: indoor.x + metres,
+            ..indoor
+        });
+        m
+    };
+    let mut f = Fight::new(
+        rules(vec![]),
+        vec![tusker(1, 2.0), tusker(2, 3.0), tusker(3, 4.0)],
+    );
+    f.world.obs.position = Some(indoor);
+    for id in 1..=3 {
+        f.tough(id, 100_000);
+    }
+    f.blow = 1;
+    // Each is left alone in turn, and each is said.
+    for _ in 0..9 {
+        f.refuse.push_back("refused (0x0036)".into());
+    }
+    on(&mut f);
+    f.run(60);
+    assert_eq!(
+        log_count(&f, "Goldenback Tusker is left alone"),
+        3,
+        "one line each"
+    );
+    // Then one is behind a wall and one on the floor above, in the next cell.
+    f.field.monsters[0].in_sight = Some(false);
+    f.field.monsters[1].place = Some(Place {
+        cell: 0xA9B4_0106,
+        x: indoor.x + 1.5,
+        z: indoor.z + 2.6,
+        ..indoor
+    });
+    let before = f.struck().len();
+    // The server names the attacker by name alone, and the id put to it is the hidden one.
+    f.hit_by(1);
+    f.run(10);
+    let after: Vec<u32> = f.struck()[before..].to_vec();
+    assert!(!after.is_empty(), "{:?}", f.commands());
+    assert!(after.iter().all(|id| *id == 3), "{after:?}");
+}
+
+#[test]
+fn a_monster_that_hits_and_is_passed_over_is_said_once_and_hits_are_said_quietly() {
+    let mut far = monster(1, "Drudge Lurker", 25.0);
+    far.in_sight = Some(true);
+    let mut f = Fight::new(rules(vec![]), vec![far]);
+    on(&mut f);
+    for _ in 0..4 {
+        f.hit_by(1);
+        f.run(10);
+    }
+    assert_eq!(
+        log_count(
+            &f,
+            "Drudge Lurker hit you and is passed over: it is farther than 20 metres."
+        ),
+        1
+    );
+    // Four hits a second apart: said once, then again after a few seconds.
+    let said = log_count(&f, "Drudge Lurker hit you for 5 (25 metres off).");
+    assert_eq!(said, 1, "a hit a second");
+    f.run(40);
+    f.hit_by(1);
+    f.run(5);
+    assert_eq!(
+        log_count(&f, "Drudge Lurker hit you for 5 (25 metres off)."),
+        2
+    );
+    // The lines are routine: off the chat's Automation tab.
+    assert!(f
+        .engine
+        .log()
+        .lines()
+        .filter(|l| l.text.contains("hit you"))
+        .all(|l| l.routine));
+}

@@ -5,15 +5,21 @@ mod ai;
 mod away;
 mod buff;
 mod buff_others;
+mod chain;
 mod combat;
+mod combat_attacks;
+mod combat_stalls;
+mod combat_targets;
 mod components;
 mod follow;
 mod gate;
 mod heal;
+mod hold_source;
 mod hunt;
 mod lease;
 mod log;
 mod loot;
+mod order;
 mod priority;
 mod random;
 mod report;
@@ -22,6 +28,7 @@ mod server_status;
 mod shop;
 mod status;
 mod switches;
+mod turns;
 mod watchdog;
 mod weakness;
 
@@ -134,6 +141,8 @@ impl World for ScriptedWorld {
         self.obs.signals.clear();
         self.obs.answers.clear();
         self.obs.tells.clear();
+        self.obs.hazard_hits.clear();
+        self.obs.kit_results.clear();
         self.obs.journeys.clear();
         o
     }
@@ -151,6 +160,11 @@ impl World for ScriptedWorld {
 
     fn halt(&mut self) {
         self.calls.push("halt".into());
+    }
+
+    fn cancel(&mut self, id: ActionId) {
+        self.outstanding.remove(&id);
+        self.calls.push(format!("cancel {}", id.0));
     }
 
     fn peace(&mut self) {
@@ -191,6 +205,8 @@ impl World for ScriptedWorld {
 #[derive(Debug, Default)]
 pub(crate) struct Script {
     pub want: Option<String>,
+    /// Its want is urgent: a vital is under its line.
+    pub urgent: bool,
     pub steps: VecDeque<Step<String>>,
     /// Sent whenever no step is queued.
     pub repeat: Option<Action<String>>,
@@ -212,6 +228,8 @@ pub(crate) struct TestActivity {
     pub feature: Option<BotFeature>,
     pub signals: Vec<Signal>,
     pub stall: Duration,
+    /// Its actions in flight stop for an urgent want, and it chooses again when one gives way.
+    pub heals_first: bool,
     pub script: Shared,
 }
 
@@ -223,12 +241,18 @@ impl TestActivity {
             feature,
             signals: Vec::new(),
             stall: Duration::from_secs(60),
+            heals_first: false,
             script: Shared::default(),
         }
     }
 
     pub fn signals(mut self, s: &[Signal]) -> Self {
         self.signals = s.to_vec();
+        self
+    }
+
+    pub fn heals_first(mut self) -> Self {
+        self.heals_first = true;
         self
     }
 
@@ -263,8 +287,20 @@ impl Activity<String> for TestActivity {
         self.stall
     }
 
+    fn gives_way_to_heals(&self) -> bool {
+        self.heals_first
+    }
+
     fn want(&mut self, _: &View<'_>) -> Option<Want> {
-        self.script.borrow().want.clone().map(Want::because)
+        let s = self.script.borrow();
+        let urgent = s.urgent;
+        s.want.clone().map(|w| {
+            if urgent {
+                Want::urgent(w)
+            } else {
+                Want::because(w)
+            }
+        })
     }
 
     fn next(&mut self, _: &View<'_>, budget: &mut Budget<'_>) -> Step<String> {

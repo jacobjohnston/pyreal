@@ -64,6 +64,10 @@ fn casts(era: Era, m: Monster) -> Vec<SpellKind> {
         .get_mut(&School::War.skill())
         .expect("war")
         .current = 330;
+    // Bolts and debuffs alone: every spell of the era is known, the creatures' own Harm too.
+    f.field
+        .spells
+        .retain(|s| !matches!(s.kind, SpellKind::Harm | SpellKind::Drain(_)));
     f.handle.set_weaknesses(tables(era));
     f.switch(BotFeature::Combat, true).expect("allowed");
     f.run(40);

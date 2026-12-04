@@ -39,6 +39,27 @@ pub fn fixed_order(void_first: bool) -> Vec<DamageType> {
     order
 }
 
+/// RynthAi's order with no weakness row at all: slash, fire, cold, lightning, acid, pierce,
+/// bludgeon, nether; nether first for a character of Void Magic and not War Magic.
+#[must_use]
+pub fn fallback_order(void_first: bool) -> Vec<DamageType> {
+    let mut order = vec![
+        DamageType::Slash,
+        DamageType::Fire,
+        DamageType::Cold,
+        DamageType::Lightning,
+        DamageType::Acid,
+        DamageType::Pierce,
+        DamageType::Bludgeon,
+        DamageType::Nether,
+    ];
+    if void_first {
+        order.retain(|t| *t != DamageType::Nether);
+        order.insert(0, DamageType::Nether);
+    }
+    order
+}
+
 fn tied(a: f32, b: f32) -> bool {
     (a - b).abs() <= TIED * a.abs().max(b.abs())
 }

@@ -4,7 +4,8 @@
 //!
 //! The server names a monster only by name in its notices, so a name is resolved to an id: the
 //! one attacked when the name is its own, else the nearest of that name not yet named in the same
-//! swing (a cleave or a splash hits several). A kill is the killer's notice matched to a death
+//! swing (a cleave or a splash hits several). A blow taken goes to the one of the name in sight
+//! and facing the character, the nearest first. A kill is the killer's notice matched to a death
 //! motion by the name in the notice, preferring a monster the character hit; a death no notice
 //! claims is someone else's kill.
 
@@ -19,12 +20,16 @@ use pyreal_protocol::{Message, Reader};
 
 /// How long a killer's notice and a death motion wait for each other, in seconds.
 pub const KILL_WAIT: f64 = 3.0;
+/// How long a spell cast at a monster may take to bring its hit or resist, in seconds.
+const CAST_LANDS: f64 = 10.0;
 /// How long after the character last struck a monster a kill of its name is taken for that one.
 const STRUCK_FOR: f64 = 30.0;
 /// The Magic text type, which the server's spell lines come in.
 const MAGIC_TEXT: u32 = 7;
 /// The low word of the Dead motion command, as an interpreted forward command.
 const DEAD: u16 = 0x0011;
+/// A creature turned this many degrees or less from the line to the character faces it.
+const FACING: f32 = 60.0;
 
 /// What the decoder needs of the world to tell monsters apart.
 pub trait Sight {
@@ -36,6 +41,18 @@ pub trait Sight {
     fn named(&self, name: &str) -> Vec<(u32, Option<f32>)>;
     /// The distance between two objects, in metres, where both are placed.
     fn between(&self, a: u32, b: u32) -> Option<f32>;
+    /// What the character has selected, which a spell cast with no target goes at.
+    fn selected(&self) -> Option<u32> {
+        None
+    }
+    /// Whether a straight line from the character to `id` is clear; `None` where it can't tell.
+    fn in_sight(&self, _id: u32) -> Option<bool> {
+        None
+    }
+    /// How many degrees `id` is turned from the line to the character; `None` where not known.
+    fn facing(&self, _id: u32) -> Option<f32> {
+        None
+    }
 }
 
 /// The frame's world as [`Sight`].
@@ -87,6 +104,29 @@ impl Sight for FrameSight<'_, '_> {
         );
         Some(pyreal_primitives::position::distance(&pa, &pb))
     }
+
+    fn selected(&self) -> Option<u32> {
+        self.0.world.selected.map(|s| s.0)
+    }
+
+    fn in_sight(&self, id: u32) -> Option<bool> {
+        let (here, at) = (self.0.places.player()?, self.0.places.object(ObjectId(id))?);
+        let eye = |p| crate::places::raised(p, crate::places::SIGHT_HEIGHT);
+        self.0.places.sight(&eye(&here), &eye(&at))
+    }
+
+    fn facing(&self, id: u32) -> Option<f32> {
+        let (here, at) = (self.0.places.player()?, self.0.places.object(ObjectId(id))?);
+        let to = pyreal_primitives::position::get_offset(&at, &here);
+        if to.x.abs() + to.y.abs() < 0.01 {
+            return None;
+        }
+        let want = pyreal_primitives::frame::vector_get_heading(pyreal_primitives::Vec3::new(
+            to.x, to.y, 0.0,
+        ));
+        let turned = (want - pyreal_primitives::frame::get_heading(&at.frame)).rem_euclid(360.0);
+        Some(turned.min(360.0 - turned))
+    }
 }
 
 /// A killer's notice still to be matched to a death.
@@ -119,6 +159,8 @@ pub struct CombatTracker {
     dead: BTreeSet<u32>,
     /// Each creature's name as last known, for one gone by the time it is named.
     names: BTreeMap<u32, String>,
+    /// Spells cast at each creature whose hit or resist has not come yet, and when the last went.
+    casts: BTreeMap<u32, (u32, f64)>,
     /// Kills told since the session began.
     pub kills: u64,
 }
@@ -177,16 +219,26 @@ impl CombatTracker {
                         });
                     }
                 }
-                (Dir::C2s, 0x004A) => {
-                    if let Some(a) = read::<c::MagicCastTargetedSpell>(body, origin) {
-                        if sight.is_creature(a.target.0) {
-                            self.begin(a.target.0, sight, now);
+                (Dir::C2s, 0x004A | 0x0048) => {
+                    // A spell with no target in its formula is cast at what is selected.
+                    let cast = if mtype == 0x004A {
+                        read::<c::MagicCastTargetedSpell>(body, origin)
+                            .map(|a| (Some(a.target.0), a.spell_id))
+                    } else {
+                        read::<c::MagicCastUntargetedSpell>(body, origin)
+                            .map(|a| (sight.selected(), a.spell_id))
+                    };
+                    if let Some((Some(target), spell)) = cast {
+                        if sight.is_creature(target) {
+                            self.begin(target, sight, now);
+                            let c = self.casts.entry(target).or_insert((0, now));
+                            *c = (c.0 + 1, now);
                             out.push(CombatEvent::Attack {
-                                target: a.target.0,
+                                target,
                                 kind: AttackKind::Magic,
                                 height: None,
                                 power: None,
-                                spell: Some(a.spell_id),
+                                spell: Some(spell),
                             });
                         }
                     }
@@ -277,6 +329,8 @@ impl CombatTracker {
                         self.dead.insert(id);
                         let name = self.name_of(id, sight).unwrap_or_default();
                         self.deaths.push(Death { at: now, id, name });
+                        // Dead now, whoever's kill it turns out to be.
+                        out.push(CombatEvent::Health { id, fraction: 0.0 });
                     }
                 }
                 (Dir::S2c, 0xF7E0) => {
@@ -311,6 +365,30 @@ impl CombatTracker {
             return Some(n);
         }
         self.names.get(&id).cloned()
+    }
+
+    /// The monster named `name` the character's spell reached: one it cast at that bears the
+    /// name and whose result has not come (a bolt lands after the next cast has gone), the
+    /// target first; else as a blow.
+    fn resolve_spell(&mut self, name: &str, sight: &dyn Sight, now: f64) -> Option<u32> {
+        self.casts
+            .retain(|_, (n, at)| *n > 0 && now - *at < CAST_LANDS && now >= *at);
+        let target = self.target.map(|(t, _)| t);
+        let waiting: Vec<u32> = target
+            .into_iter()
+            .chain(self.casts.keys().copied())
+            .filter(|id| self.casts.contains_key(id) && !self.dead.contains(id))
+            .collect();
+        for id in waiting {
+            if self.name_of(id, sight).as_deref() == Some(name) {
+                if let Some(c) = self.casts.get_mut(&id) {
+                    c.0 -= 1;
+                }
+                self.named.insert(id);
+                return Some(id);
+            }
+        }
+        self.resolve_dealt(name, sight, now)
     }
 
     /// The monster named `name` the character's blow fell on: the one attacked when it bears
@@ -350,16 +428,34 @@ impl CombatTracker {
         id
     }
 
-    /// The monster named `name` that struck the character: the nearest of the name.
+    /// The monster named `name` that struck the character: of those of the name, one in sight
+    /// before one behind a wall, one facing the character before one turned away, then the
+    /// nearest. With one of the name, that one.
     fn resolve_taken(&mut self, name: &str, sight: &dyn Sight) -> Option<u32> {
-        let mut c: Vec<(u32, f32)> = sight
+        let c: Vec<(u32, f32)> = sight
             .named(name)
             .into_iter()
             .filter(|(id, _)| !self.dead.contains(id))
             .map(|(id, d)| (id, d.unwrap_or(f32::MAX)))
             .collect();
-        c.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        c.first().map(|(id, _)| *id)
+        if c.len() <= 1 {
+            return c.first().map(|(id, _)| *id);
+        }
+        let mut c: Vec<(bool, bool, f32, u32)> = c
+            .into_iter()
+            .map(|(id, d)| {
+                let hidden = sight.in_sight(id) == Some(false);
+                let away = sight.facing(id).is_some_and(|a| a > FACING);
+                (hidden, away, d, id)
+            })
+            .collect();
+        c.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+                .then(a.3.cmp(&b.3))
+        });
+        c.first().map(|t| t.3)
     }
 
     /// One of the server's spell lines, as events.
@@ -375,7 +471,7 @@ impl CombatTracker {
         }
         // "Carpenter Wasp resists your spell"
         if let Some(name) = rest.strip_suffix(" resists your spell") {
-            let other = self.resolve_dealt(name, sight, now);
+            let other = self.resolve_spell(name, sight, now);
             out.push(CombatEvent::Resisted {
                 side: Side::Dealt,
                 other,
@@ -390,7 +486,7 @@ impl CombatTracker {
                 name: name.to_owned(),
             });
         } else if let Some((name, amount, spell, dt)) = blow_dealt(rest) {
-            let other = self.resolve_dealt(&name, sight, now);
+            let other = self.resolve_spell(&name, sight, now);
             out.push(CombatEvent::Damage {
                 side: Side::Dealt,
                 other,

@@ -123,6 +123,58 @@ pub enum WeaponChoice {
     Named(String),
 }
 
+/// How a rule fights: the weapon's way, or with a caster by one school.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Style {
+    /// As the weapon chosen fights.
+    #[default]
+    Auto,
+    Melee,
+    Missile,
+    /// War Magic bolts, streaks, arcs, rings, blasts and walls.
+    War,
+    /// Void Magic's nether spells.
+    Void,
+    /// Life Magic's Drain Health and Harm.
+    Drain,
+}
+
+impl Style {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Melee,
+        Self::Missile,
+        Self::War,
+        Self::Void,
+        Self::Drain,
+    ];
+
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Melee => "melee",
+            Self::Missile => "missile",
+            Self::War => "war",
+            Self::Void => "void",
+            Self::Drain => "drain",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(word: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.key().eq_ignore_ascii_case(word.trim()))
+    }
+
+    /// It fights with a caster.
+    #[must_use]
+    pub fn casts(self) -> bool {
+        matches!(self, Self::War | Self::Void | Self::Drain)
+    }
+}
+
 /// One monster rule.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonsterRule {
@@ -142,6 +194,10 @@ pub struct MonsterRule {
     /// The attack height and power for it, where they differ from the fight's.
     pub height: Option<Height>,
     pub power: Option<u8>,
+    /// How it is fought.
+    pub style: Style,
+    /// The spell shapes it may be fought with; empty for any.
+    pub shapes: Vec<super::Shape>,
 }
 
 impl Default for MonsterRule {
@@ -156,6 +212,8 @@ impl Default for MonsterRule {
             debuff_over: 0,
             height: None,
             power: None,
+            style: Style::Auto,
+            shapes: Vec::new(),
         }
     }
 }
