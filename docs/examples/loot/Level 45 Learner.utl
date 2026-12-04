@@ -1,0 +1,216 @@
+UTL
+1
+30
+Rares, always
+
+0;1;12
+18
+23308
+218103850
+Scrolls of spells you can learn now, to read
+
+0;4;7001
+3
+1
+Scrolls of spells you can't learn yet, kept for later
+
+0;1;7000
+3
+1
+NOTE: level VIII quills, inks and glyphs are kept, not sold. A vendor pays a small part of their 50,000 value, they weigh little and stack, and you will want them for your own level VIII scrolls or to trade.
+
+0;0;9999
+6
+true
+Level VIII quills, inks and glyphs your unknown spells need
+
+0;10;7002
+10
+3
+1
+Scarabs for levels IV to VI
+
+0;10;1
+30
+34
+^(Silver|Gold|Pyreal) Scarab$
+1
+Scarabs for levels I to III
+
+0;10;1
+10
+32
+^(Lead|Iron|Copper) Scarab$
+1
+Prismatic Tapers
+
+0;10;1
+200
+22
+^Prismatic Taper$
+1
+Other cheap spell components
+
+0;10;7;2
+100
+4
+12
+9
+200
+19
+Healing kits
+
+0;10;7
+10
+4
+29
+Health, mana and stamina potions
+
+0;10;1
+20
+58
+^(Health|Mana|Stamina) (Potion|Elixir|Draught|Tonic)$
+1
+Food
+
+0;10;7
+20
+3
+6
+Mana stones and mana charges
+
+0;10;7
+10
+4
+16
+Pyreals
+
+0;1;7
+3
+7
+Trade notes
+
+0;1;7
+4
+15
+Keys
+
+0;10;7
+10
+4
+13
+Salvage Iron of workmanship 6 or better
+
+0;2;12;3
+9
+61
+131
+8
+6
+105
+Salvage Granite of workmanship 6 or better
+
+0;2;12;3
+9
+67
+131
+8
+6
+105
+Salvage Brass of workmanship 6 or better
+
+0;2;12;3
+9
+57
+131
+8
+6
+105
+Salvage Velvet of workmanship 6 or better
+
+0;2;12;3
+8
+7
+131
+8
+6
+105
+Salvage Mahogany of workmanship 6 or better
+
+0;2;12;3
+9
+74
+131
+8
+6
+105
+Salvage Steel of workmanship 6 or better
+
+0;2;12;3
+9
+64
+131
+8
+6
+105
+Salvage Opal of workmanship 6 or better
+
+0;2;12;3
+9
+33
+131
+8
+6
+105
+Salvage Green Garnet of workmanship 6 or better
+
+0;2;12;3
+9
+23
+131
+8
+6
+105
+Sell melee weapons worth 1,000 or more
+
+0;3;7;3
+3
+1
+10
+1000
+19
+Sell missile weapons worth 1,000 or more
+
+0;3;7;3
+3
+9
+10
+1000
+19
+Sell wands, staffs and orbs worth 1,000 or more
+
+0;3;7;3
+4
+31
+10
+1000
+19
+Sell armor worth 1,500 or more
+
+0;3;7;3
+3
+2
+10
+1500
+19
+Sell jewelry worth 500 or more
+
+0;3;7;3
+3
+4
+9
+500
+19
+Leave the rest
+
+0;0

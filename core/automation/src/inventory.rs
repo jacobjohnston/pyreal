@@ -47,6 +47,68 @@ pub struct Judgement {
     pub verdict: Verdict,
     /// The rule's name, when a rule decided it.
     pub rule: Option<String>,
+    /// The deciding rule surely matched: no rule before it might match too.
+    pub certain: bool,
+    /// A Keep or Keep # rule that matches the item or might: it is never sold.
+    pub kept_by: Option<KeptBy>,
+}
+
+/// A Keep or Keep # rule that keeps an item from being sold, and how it matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptBy {
+    pub rule: String,
+    pub how: KeepMatch,
+}
+
+/// How a Keep rule matches an item a Sell rule would sell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepMatch {
+    Matches,
+    /// It might: something it asks only an appraisal shows, and the item has none.
+    Unappraised,
+    /// It might: it asks something this client can't read, such as an item's colours.
+    Unreadable,
+}
+
+impl Judgement {
+    /// `verdict` by the rule `rule`, decided for certain and kept by no rule.
+    #[must_use]
+    pub fn new(verdict: Verdict, rule: Option<String>) -> Self {
+        Self {
+            verdict,
+            rule,
+            certain: true,
+            kept_by: None,
+        }
+    }
+}
+
+/// Why an item is never sold, whatever the profile or its mark says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NeverSell {
+    Rare,
+    Tinkered,
+    Imbued,
+    Retained,
+    Inscribed,
+    TradeNote,
+    Money,
+}
+
+impl NeverSell {
+    /// What the item is, for a line: "a rare", "tinkered".
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Rare => "a rare",
+            Self::Tinkered => "tinkered",
+            Self::Imbued => "imbued",
+            Self::Retained => "retained",
+            Self::Inscribed => "inscribed",
+            Self::TradeNote => "a trade note",
+            Self::Money => "money",
+        }
+    }
 }
 
 /// A salvage bag's material, workmanship and units.
@@ -82,7 +144,7 @@ pub struct Thing {
     pub pack: bool,
     /// Worn or wielded.
     pub worn: bool,
-    /// A vendor may buy it (not attuned, not worn).
+    /// A vendor may buy it (not attuned, not worn, not marked unsellable).
     pub sellable: bool,
     /// Attuned, so it can't be traded or sold.
     pub attuned: bool,
@@ -90,6 +152,19 @@ pub struct Thing {
     pub bonded: bool,
     /// Its icon's id.
     pub icon: u32,
+    /// Appraised: what only an appraisal tells (tinkered, imbued, inscribed) is known.
+    pub appraised: bool,
+    /// Why it is never sold, if anything says so.
+    pub never_sell: Option<NeverSell>,
+    /// A scroll of a spell the character does not know and can learn now: the spell.
+    pub learn: Option<u32>,
+    /// A key (not a lockpick).
+    pub key: bool,
+    /// A scroll of a spell the character doesn't know, learnable now or not: the spell.
+    pub unknown_spell: Option<u32>,
+    /// A level VIII component (quill, ink or glyph): how many of it the level VIII spells the
+    /// character doesn't know, in schools it has trained, need.
+    pub viii_need: Option<u32>,
 }
 
 impl Thing {
@@ -124,6 +199,8 @@ pub enum Source {
     Own,
     /// The corpse of a creature a fellow killed.
     Fellow,
+    /// Another corpse: someone else's kill, or one whose killer is not known yet.
+    Other,
     /// A chest.
     Chest,
     /// The character's own corpse, which death recovery takes back.
@@ -141,6 +218,18 @@ pub struct Container {
     /// Its contents, known while it is open.
     pub open: bool,
     pub items: Vec<u32>,
+    /// A corpse's description has come (its appraisal), so its killer is known when it names one.
+    pub described: bool,
+    /// The killer its description names ("Killed by X.").
+    pub killer: Option<String>,
+    /// Its description says it generated a rare.
+    pub rare: bool,
+    /// A chest its appraisal says is locked.
+    pub locked: bool,
+    /// Where it lies, for the walk to it.
+    pub place: Option<Place>,
+    /// The server's use radius for it, metres, when it says one.
+    pub use_radius: Option<f32>,
 }
 
 /// A vendor in sight.
@@ -190,6 +279,8 @@ pub struct Inventory {
     /// The loot profile in use, by its file's name; and why it could not be read.
     pub profile: Option<String>,
     pub profile_error: Option<String>,
+    /// The loot profile's salvage combining, when it has a block of it.
+    pub combine: Option<crate::loot::Combine>,
     /// The client is ready for an item to be used or moved (no attack swing, no item request
     /// under way). The stance does not matter.
     pub ready: bool,

@@ -3,10 +3,13 @@
 //!
 //! Making the sell list is a job spread over ticks within the tick's budget. A Keep-marked item,
 //! a worn one and a side pack are never sold, and an item the vendor would not buy is not offered
-//! again. A restock trip ([`AutoSell::restock_now`]) only buys: Buff Others uses one to buy
+//! again. Whatever the profile or a Junk mark says, a rare, a tinkered, imbued, retained or
+//! inscribed item, a trade note and an item never appraised are never sold: the items to sell are
+//! appraised first. A profile sells only on a Sell rule that surely matched, and never what a Keep
+//! or Keep # rule matches or might. A restock trip ([`AutoSell::restock_now`]) only buys: Buff Others uses one to buy
 //! components.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +19,7 @@ use crate::action::{Action, ActionKind};
 use crate::activity::{Activity, After, Answer, Priority, Report, Signal, Step, View, Want};
 use crate::clock::Budget;
 use crate::command::Command;
-use crate::inventory::{Inventory, Mark, Thing, Verdict};
+use crate::inventory::{Inventory, KeepMatch, Mark, Thing, Verdict};
 use crate::world::Place;
 
 /// One row of the restock list: a ware's name, and how many to carry.
@@ -67,6 +70,8 @@ const TRIP_HOLD: Duration = Duration::from_secs(120);
 const REFUSED_HOLD: Duration = Duration::from_secs(60);
 /// A walk's time: this much, and a second for every two metres.
 const WALK_BASE: Duration = Duration::from_secs(20);
+/// How long an appraisal of an item to sell is waited for.
+const APPRAISAL_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Stage {
@@ -99,6 +104,12 @@ struct Planning {
     ids: Vec<u32>,
     cursor: usize,
     list: Vec<u32>,
+    /// Items to sell once appraised, not asked about yet.
+    unknown: Vec<u32>,
+    /// Items asked to be appraised, and when.
+    asked: BTreeMap<u32, Duration>,
+    /// The list is made again once the appraisals are in.
+    again: bool,
 }
 
 /// The Auto-Sell activity.
@@ -120,6 +131,8 @@ pub struct AutoSell {
     asked: bool,
     /// Trips only buy, never sell.
     buy_only: bool,
+    /// Items said to be kept back from a sale, so each is said once.
+    told: BTreeSet<u32>,
 }
 
 impl Default for AutoSell {
@@ -143,6 +156,7 @@ impl AutoSell {
             report: Report::default(),
             asked: false,
             buy_only: false,
+            told: BTreeSet::new(),
         }
     }
 
@@ -186,10 +200,13 @@ impl AutoSell {
     /// Whether `t` goes on the sell list.
     #[must_use]
     pub fn sells(&self, t: &Thing) -> bool {
-        let junk = self.settings.junk && t.mark == Some(Mark::Junk);
-        let profile =
-            self.settings.profile && t.mark.is_none() && t.verdict() == Some(Verdict::Sell);
-        (junk || profile)
+        t.appraised && self.may_sell(t) && Self::kept_back(t).is_none()
+    }
+
+    /// Whether `t` is marked or ruled to sell and nothing about the item itself forbids it.
+    fn may_sell(&self, t: &Thing) -> bool {
+        self.marked_to_sell(t)
+            && t.never_sell.is_none()
             && t.sellable
             && !t.worn
             && !t.pack
@@ -197,9 +214,94 @@ impl AutoSell {
             && !self.unsold.contains(&t.id)
     }
 
-    /// Whether anything carried is to be sold.
+    /// The Junk mark or the profile says to sell `t`.
+    fn marked_to_sell(&self, t: &Thing) -> bool {
+        let junk = self.settings.junk && t.mark == Some(Mark::Junk);
+        let profile =
+            self.settings.profile && t.mark.is_none() && t.verdict() == Some(Verdict::Sell);
+        junk || profile
+    }
+
+    /// Why the profile keeps `t` back from a sale: a Keep rule may match, or its Sell rule is
+    /// not sure. A Junk mark is the player's own word.
+    fn kept_back(t: &Thing) -> Option<String> {
+        if t.mark == Some(Mark::Junk) {
+            return None;
+        }
+        let j = t.judged.as_ref()?;
+        if let Some(k) = &j.kept_by {
+            return Some(format!("the rule {} may keep it", k.rule));
+        }
+        (!j.certain).then(|| "a rule before its Sell rule may match it".to_owned())
+    }
+
+    /// Whether `t` must be appraised before it can be sold.
+    fn to_appraise(&self, t: &Thing) -> bool {
+        !t.appraised && self.may_sell(t)
+    }
+
+    /// Whether anything carried is to be sold, or to be appraised to be sold.
     fn anything_to_sell(&self, inv: &Inventory) -> bool {
-        inv.carried().any(|t| self.sells(t))
+        inv.carried().any(|t| self.sells(t) || self.to_appraise(t))
+    }
+
+    /// Say once that `t`, marked or ruled to sell, is kept back, and why.
+    fn tell_kept(&mut self, t: &Thing) {
+        if !self.marked_to_sell(t) || self.told.contains(&t.id) || self.tell_conflict(t, true) {
+            return;
+        }
+        let why = match t.never_sell {
+            Some(n) => Some(format!("it is {}", n.words())),
+            None if !t.appraised => self
+                .may_sell(t)
+                .then(|| "it could not be appraised".to_owned()),
+            None => Self::kept_back(t),
+        };
+        if let Some(why) = why {
+            self.told.insert(t.id);
+            self.notes
+                .push(format!("Auto-Sell keeps the {}: {why}.", t.name));
+        }
+    }
+
+    /// Say once that a Keep rule keeps `t` from the sale its Sell rule would make, naming both
+    /// rules and why the Keep rule wins; whether it was said. `appraised` says its appraisal was
+    /// asked for, so a Keep rule that only an appraisal could rule out is said too.
+    fn tell_conflict(&mut self, t: &Thing, appraised: bool) -> bool {
+        if !self.marked_to_sell(t) || self.told.contains(&t.id) {
+            return false;
+        }
+        let conflict = t
+            .judged
+            .as_ref()
+            .filter(|_| t.never_sell.is_none() && t.mark.is_none())
+            .and_then(|j| Some((j, j.kept_by.as_ref()?)))
+            .filter(|_| t.appraised || appraised);
+        if let Some((j, k)) = conflict {
+            self.told.insert(t.id);
+            let sell = j.rule.as_ref().map_or_else(
+                || "your loot profile's Sell rule".to_owned(),
+                |r| format!("the rule {r}"),
+            );
+            let keep = match k.how {
+                KeepMatch::Matches => format!("the rule {} also matches it", k.rule),
+                KeepMatch::Unappraised => format!(
+                    "the rule {} might match it too, since what only an appraisal shows of it is not known",
+                    k.rule
+                ),
+                KeepMatch::Unreadable => format!(
+                    "the rule {} might match it too, since it asks about something Pyreal can't read, such as an item's colours",
+                    k.rule
+                ),
+            };
+            self.notes.push(format!(
+                "Auto-Sell keeps the {}. {} would sell it, but {keep}, and a Keep rule always wins when selling.",
+                t.name,
+                capital(&sell)
+            ));
+            return true;
+        }
+        false
     }
 
     /// Whether the pack is short of room or heavy enough to call for a trip.
@@ -284,10 +386,50 @@ impl AutoSell {
                     return Step::Working;
                 }
                 let id = p.ids[p.cursor];
-                if inv.items.get(&id).is_some_and(|t| self.sells(t)) {
-                    p.list.push(id);
+                if let Some(t) = inv.items.get(&id) {
+                    if self.sells(t) {
+                        p.list.push(id);
+                    } else if !p.again && self.to_appraise(t) {
+                        p.unknown.push(id);
+                    } else {
+                        self.tell_kept(t);
+                    }
                 }
                 p.cursor += 1;
+            }
+            // The items to sell that were never appraised are appraised first, then the list is
+            // made again.
+            if let Some(id) = p.unknown.pop() {
+                if !inv.ready {
+                    p.unknown.push(id);
+                    self.planning = Some(p);
+                    return Step::Working;
+                }
+                p.asked.insert(id, now);
+                let name = inv.items.get(&id).map_or("item", |t| t.name.as_str());
+                let what = format!("appraising the {name} to sell it");
+                self.planning = Some(p);
+                return self.act(
+                    ActionKind::Use,
+                    AutoDomain::Vendor,
+                    Command::Appraise(id),
+                    what,
+                    None,
+                );
+            }
+            if !p.again && !p.asked.is_empty() {
+                let waiting = p.asked.iter().any(|(id, at)| {
+                    now < *at + APPRAISAL_WAIT && inv.items.get(id).is_some_and(|t| !t.appraised)
+                });
+                if waiting {
+                    self.planning = Some(p);
+                    return Step::Working;
+                }
+                p.again = true;
+                p.cursor = 0;
+                p.list.clear();
+                self.planning = Some(p);
+                return Step::Working;
             }
             if p.list.is_empty() && !self.asked {
                 return Step::Done("nothing was left to sell".into());
@@ -683,6 +825,12 @@ impl<C: From<Command>> Activity<C> for AutoSell {
         if self.asked {
             return Some(Want::because("A restock trip was asked for."));
         }
+        // The pack calls for a trip: what a Keep rule keeps from it is said, trip or none.
+        if !self.buy_only && self.room_short(&inv) {
+            for t in inv.carried() {
+                self.tell_conflict(t, false);
+            }
+        }
         (!self.buy_only && self.due(&inv))
             .then(|| Want::because("The pack is filling up with items to sell."))
     }
@@ -823,4 +971,49 @@ impl<C: From<Command>> Activity<C> for AutoSell {
     fn report(&self) -> Report {
         self.report.clone()
     }
+
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let flag = || crate::loot::yes_no(key, value);
+        match key {
+            "junk" => self.settings.junk = flag()?,
+            "profile" => self.settings.profile = flag()?,
+            "free_slots" => {
+                let n = value
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("{key} takes a whole number."))?;
+                self.settings.free_slots = n.min(100);
+            }
+            // "<count>\t<name>": the ware carried up to count; 0 takes it off the list.
+            "restock" => {
+                let (count, name) = value
+                    .split_once('\t')
+                    .and_then(|(c, n)| Some((c.trim().parse::<u32>().ok()?, n.trim())))
+                    .filter(|(_, n)| !n.is_empty())
+                    .ok_or_else(|| format!("{key} takes a count and a ware's name."))?;
+                let list = &mut self.settings.restock;
+                let at = list.iter().position(|r| r.name.eq_ignore_ascii_case(name));
+                match (at, count) {
+                    (Some(i), 0) => {
+                        list.remove(i);
+                    }
+                    (Some(i), n) => list[i].count = n.min(10_000),
+                    (None, 0) => {}
+                    (None, n) => list.push(Restock {
+                        name: name.to_owned(),
+                        count: n.min(10_000),
+                    }),
+                }
+            }
+            _ => return Err(format!("Auto-Sell has no setting {key}.")),
+        }
+        Ok(())
+    }
+}
+
+/// `s` with its first letter a capital.
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }

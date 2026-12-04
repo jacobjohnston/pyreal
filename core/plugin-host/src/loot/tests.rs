@@ -9,6 +9,7 @@ use pyreal_protocol::types::AppraisalProfile;
 use pyreal_rules::weenie::item_type;
 
 use super::{Character, LootAction, Profile, Req};
+use pyreal_automation::KeepMatch;
 
 /// A rule: its name, its action code, and its requirements, each a type and its body's lines.
 type RuleSpec<'a> = (&'a str, i32, &'a [(i32, &'a [&'a str])]);
@@ -345,7 +346,7 @@ const SAMPLES: [(&str, &str); 8] = [
 ];
 
 /// Every sample loads, and each of its patterns matches what the `regex` crate's own compile
-/// (an invalid pattern as plain text) matches, over every line of the samples.
+/// (ignoring case, an invalid pattern as plain text) matches, over every line of the samples.
 #[test]
 fn the_sample_profiles_load_and_match_as_before() {
     let corpus: std::collections::BTreeSet<&str> = SAMPLES
@@ -371,8 +372,9 @@ fn the_sample_profiles_load_and_match_as_before() {
                 if !checked.insert(pat.as_str().to_owned()) {
                     continue;
                 }
-                let old = regex::Regex::new(pat.as_str())
-                    .unwrap_or_else(|_| regex::Regex::new(&regex::escape(pat.as_str())).unwrap());
+                let build = |p: &str| regex::RegexBuilder::new(p).case_insensitive(true).build();
+                let old = build(pat.as_str())
+                    .unwrap_or_else(|_| build(&regex::escape(pat.as_str())).unwrap());
                 for s in &corpus {
                     assert_eq!(
                         pat.is_match(s),
@@ -385,4 +387,267 @@ fn the_sample_profiles_load_and_match_as_before() {
         }
     }
     assert!(checked.len() > 20, "{} patterns checked", checked.len());
+}
+
+#[test]
+fn a_sale_waits_on_any_keep_rule_that_matches_or_might_and_on_an_unsure_sell_rule() {
+    let p = Profile::read(&utl(&[
+        // A colour requirement this client can't read, on any melee weapon: keep.
+        (
+            "Shiny",
+            1,
+            &[(15, &["0", "0", "0", "0", "0", "0"]), (7, &["1"])],
+        ),
+        // Value at most 1000: sell.
+        ("Cheap", 3, &[(2, &["1000", "19"])]),
+        // Workmanship (only an appraisal tells) at least 8: keep.
+        ("Good work", 1, &[(3, &["8", "105"])]),
+    ]))
+    .expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let sword = item(&mut w, 1, "Sword", item_type::MELEE_WEAPON, 100);
+    let stick = item(&mut w, 2, "Stick", item_type::MISC, 100);
+    // The colour rule might take the sword, so its Sell rule is not sure and it may be kept.
+    let s = p.sale(&w, &ch, sword);
+    assert!(!s.certain);
+    assert_eq!(
+        s.kept_by.map(|(r, how)| (r.name.as_str(), how)),
+        Some(("Shiny", KeepMatch::Unreadable))
+    );
+    // The stick is surely Cheap, but Good work might keep it until an appraisal tells.
+    let s = p.sale(&w, &ch, stick);
+    assert!(s.certain);
+    assert_eq!(
+        s.kept_by.map(|(r, how)| (r.name.as_str(), how)),
+        Some(("Good work", KeepMatch::Unappraised))
+    );
+    appraise(&mut w, stick, &[(105, 5)], &[]);
+    let s = p.sale(&w, &ch, stick);
+    assert!(s.certain && s.kept_by.is_none());
+    appraise(&mut w, stick, &[(105, 9)], &[]);
+    let s = p.sale(&w, &ch, stick);
+    assert_eq!(
+        s.kept_by.map(|(r, how)| (r.name.as_str(), how)),
+        Some(("Good work", KeepMatch::Matches))
+    );
+}
+
+#[test]
+fn a_rule_switched_on_still_asks_for_the_appraisal_it_needs() {
+    let p = Profile::read(&utl(&[(
+        "Good work",
+        1,
+        &[(3, &["8", "105"]), (9999, &["false"])],
+    )]))
+    .expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let sword = item(&mut w, 1, "Sword", item_type::MELEE_WEAPON, 100);
+    assert!(p.needs_appraisal(&w, &ch, sword));
+    appraise(&mut w, sword, &[(105, 9)], &[]);
+    assert_eq!(
+        p.classify(&w, &ch, sword).map(|r| r.name.as_str()),
+        Some("Good work")
+    );
+    // Switched off, it never matches and needs nothing.
+    let off = Profile::read(&utl(&[(
+        "Good work",
+        1,
+        &[(3, &["8", "105"]), (9999, &["true"])],
+    )]))
+    .expect("reads");
+    let fresh = item(&mut w, 2, "Mace", item_type::MELEE_WEAPON, 100);
+    assert!(!off.needs_appraisal(&w, &ch, fresh));
+}
+
+#[test]
+fn a_profiles_patterns_ignore_case() {
+    let p = Profile::read(&utl(&[("Opals", 1, &[(1, &["black opal", "1"])])])).expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let gem = item(&mut w, 1, "Black Opal", item_type::GEM, 100);
+    assert_eq!(
+        p.classify(&w, &ch, gem).map(|r| r.name.as_str()),
+        Some("Opals")
+    );
+}
+
+/// `id` appraised as a weapon of `max` damage, `variance`, damage bonus `mod_`, with `ints` and
+/// `spells`.
+fn weapon(
+    w: &mut World,
+    id: ObjectId,
+    max: i32,
+    variance: f64,
+    mod_: f64,
+    ints: &[(u32, i32)],
+    spells: &[u32],
+) {
+    appraise(w, id, ints, spells);
+    let mut p = w.appraisal.get(id).cloned().expect("appraised");
+    p.weapon_profile = Some(pyreal_protocol::types::WeaponProfile {
+        weapon_damage: max,
+        damage_variance: variance,
+        damage_mod: mod_,
+        ..Default::default()
+    });
+    w.appraisal.set(id, p);
+}
+
+#[test]
+fn vtanks_buffed_and_calculated_requirements_match_as_vtank_figures_them() {
+    let p = Profile::read(&utl(&[
+        ("Xbow (Max 385)", 1, &[(2001, &["77"])]),
+        ("Median 80", 1, &[(2000, &["80"])]),
+        ("Tinked 108.5", 1, &[(2006, &["108.5"])]),
+        ("Ratings 8", 1, &[(2007, &["8"])]),
+        ("Damage 110", 1, &[(2003, &["110", "218103842"])]),
+    ]))
+    .expect("reads");
+    assert_eq!(p.rules.len(), 5);
+    let mut w = World::new();
+    let ch = Character::default();
+    let name = |p: &Profile, w: &World, id| p.classify(w, &ch, id).map(|r| r.name.clone());
+    // A 2.65 crossbow with +22 elemental: 165 / 3 + 22 is 77.
+    let xbow = item(&mut w, 1, "Crossbow", item_type::MISSILE_WEAPON, 100);
+    assert!(p.needs_appraisal(&w, &ch, xbow));
+    weapon(&mut w, xbow, 0, 0.0, 2.65, &[(204, 22)], &[]);
+    assert_eq!(name(&p, &w, xbow).as_deref(), Some("Xbow (Max 385)"));
+    // A sword of 100 with a 0.5 spread: its middle is 75, and Legendary Blood Thirst makes it 82.5.
+    let sword = item(&mut w, 2, "Sword", item_type::MELEE_WEAPON, 100);
+    weapon(&mut w, sword, 100, 0.5, 0.0, &[], &[]);
+    // No tinks (no material): 124 at that spread over time is 108.5.
+    assert_eq!(name(&p, &w, sword).as_deref(), Some("Tinked 108.5"));
+    weapon(&mut w, sword, 100, 0.5, 0.0, &[], &[6089]);
+    assert_eq!(name(&p, &w, sword).as_deref(), Some("Median 80"));
+    let ring = item(&mut w, 3, "Ring", item_type::JEWELRY, 100);
+    appraise(&mut w, ring, &[(370, 5), (371, 3)], &[]);
+    assert_eq!(name(&p, &w, ring).as_deref(), Some("Ratings 8"));
+    // MaxDamage (0x0D000022) with its cantrips: 100 + 10.
+    let mut w2 = World::new();
+    let axe = item(&mut w2, 4, "Axe", item_type::MELEE_WEAPON, 100);
+    weapon(&mut w2, axe, 100, 1.0, 0.0, &[], &[6089]);
+    let only =
+        Profile::read(&utl(&[("Damage 110", 1, &[(2003, &["110", "218103842"])])])).expect("reads");
+    assert_eq!(name(&only, &w2, axe).as_deref(), Some("Damage 110"));
+}
+
+#[test]
+fn pyreal_requirements_for_unknown_spells_and_level_viii_components_read_and_match() {
+    let text = utl(&[
+        ("Learn now", 4, &[(7001, &["1"])]),
+        ("Keep for later", 1, &[(7000, &["1"])]),
+        ("Spell research", 1, &[(7002, &["1"])]),
+        ("Known scrolls", 3, &[(7000, &["0"]), (7, &["42"])]),
+    ]);
+    let p = Profile::read(&text).expect("reads");
+    assert_eq!(p.rules.len(), 4);
+    assert_eq!(
+        p.rules[0].conditions(),
+        ["it is a scroll of a spell the character doesn't know and can learn now"]
+    );
+    assert_eq!(
+        p.rules[2].conditions(),
+        ["it is a component a level VIII spell the character doesn't know needs"]
+    );
+    let mut w = World::new();
+    let thing = item(&mut w, 1, "Thing", item_type::WRITABLE, 10);
+    let name = |ch: &Character| p.classify(&w, ch, thing).map(|r| r.name.clone());
+    let unknown = Character {
+        item_spell_unknown: true,
+        ..Character::default()
+    };
+    assert_eq!(name(&unknown).as_deref(), Some("Keep for later"));
+    let learnable = Character {
+        item_spell_unknown: true,
+        item_learnable: true,
+        ..Character::default()
+    };
+    assert_eq!(name(&learnable).as_deref(), Some("Learn now"));
+    let needed = Character {
+        item_viii_needed: true,
+        ..Character::default()
+    };
+    assert_eq!(name(&needed).as_deref(), Some("Spell research"));
+    // Known from the public description: never an appraisal.
+    assert!(!p.needs_appraisal(&w, &unknown, thing));
+    // The profile is written back as it was read, Pyreal's types and all.
+    let u = crate::automation::files::utl::read(&text).expect("reads as lines");
+    let back = crate::automation::files::utl::write(&u);
+    assert_eq!(
+        crate::automation::files::utl::read(&back).expect("reads back"),
+        u
+    );
+    assert_eq!(Profile::read(&back).expect("reads").rules.len(), 4);
+}
+
+/// The shipped example profile for a character near level 45 still learning spells.
+const LEVEL_45_LEARNER: &str = include_str!("../../../../docs/examples/loot/Level 45 Learner.utl");
+
+#[test]
+fn the_level_45_learner_profile_reads_whole_and_decides_its_sample_items() {
+    let p = Profile::read(LEVEL_45_LEARNER).expect("the profile reads");
+    assert_eq!(p.rules.len(), 30);
+    for r in &p.rules {
+        for q in &r.reqs {
+            assert!(
+                !matches!(q, Req::Unsupported | Req::DamagePercent),
+                "{}: a requirement this client can't match",
+                r.name
+            );
+        }
+    }
+    // Line for line, it is written back as it was read.
+    let u = crate::automation::files::utl::read(LEVEL_45_LEARNER).expect("reads as lines");
+    assert_eq!(crate::automation::files::utl::write(&u), LEVEL_45_LEARNER);
+    let mut w = World::new();
+    let ch = Character::default();
+    let decided = |w: &World, ch: &Character, id| {
+        assert!(!p.needs_appraisal(w, ch, id), "{id:?} decided unseen");
+        p.classify(w, ch, id).map(|r| (r.name.clone(), r.action))
+    };
+    // A rare, by the underlay every rare carries.
+    let rare = item(&mut w, 1, "Pearl of Spirit Drinking", item_type::GEM, 10);
+    let mut r = w.weenie(rare).cloned().expect("item");
+    r.pwd.icon_underlay_id = Some(0x0600_5B0C);
+    w.tables.weenies.insert(rare, r);
+    assert_eq!(
+        decided(&w, &ch, rare),
+        Some(("Rares, always".into(), LootAction::Keep))
+    );
+    // A scroll of a spell the character doesn't know and can't learn yet.
+    let scroll = item(
+        &mut w,
+        2,
+        "Scroll of Flame Bolt VI",
+        item_type::WRITABLE,
+        1500,
+    );
+    let unknown = Character {
+        item_spell_unknown: true,
+        ..Character::default()
+    };
+    assert_eq!(
+        decided(&w, &unknown, scroll),
+        Some((
+            "Scrolls of spells you can't learn yet, kept for later".into(),
+            LootAction::Keep
+        ))
+    );
+    // A sword worth a little, of no material worth salvaging.
+    let sword = item(&mut w, 3, "Long Sword", item_type::MELEE_WEAPON, 1200);
+    assert_eq!(
+        decided(&w, &ch, sword),
+        Some((
+            "Sell melee weapons worth 1,000 or more".into(),
+            LootAction::Sell
+        ))
+    );
+    // Junk is left.
+    let rag = item(&mut w, 4, "Torn Cloak", item_type::CLOTHING, 5);
+    assert_eq!(
+        decided(&w, &ch, rag),
+        Some(("Leave the rest".into(), LootAction::NoLoot))
+    );
 }

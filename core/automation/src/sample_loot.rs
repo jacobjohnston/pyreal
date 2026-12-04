@@ -44,10 +44,7 @@ pub fn thing(id: u32, name: &str, container: u32) -> Thing {
         burden: 50,
         value: 100,
         mark: None,
-        judged: Some(Judgement {
-            verdict: Verdict::Leave,
-            rule: None,
-        }),
+        judged: Some(Judgement::new(Verdict::Leave, None)),
         bag: None,
         pack: false,
         worn: false,
@@ -55,16 +52,19 @@ pub fn thing(id: u32, name: &str, container: u32) -> Thing {
         attuned: false,
         bonded: false,
         icon: 0,
+        appraised: true,
+        never_sell: None,
+        learn: None,
+        key: false,
+        unknown_spell: None,
+        viii_need: None,
     }
 }
 
 /// `t` judged `verdict` by the rule `rule`.
 #[must_use]
 pub fn judged(mut t: Thing, verdict: Verdict, rule: &str) -> Thing {
-    t.judged = Some(Judgement {
-        verdict,
-        rule: Some(rule.to_owned()),
-    });
+    t.judged = Some(Judgement::new(verdict, Some(rule.to_owned())));
     t
 }
 
@@ -134,6 +134,12 @@ pub fn corpse(id: u32, name: &str, metres: f32) -> Container {
         distance: metres,
         open: false,
         items: Vec::new(),
+        described: false,
+        killer: None,
+        rare: false,
+        locked: false,
+        place: None,
+        use_radius: None,
     }
 }
 
@@ -172,12 +178,16 @@ pub struct Errands {
     pub wares: Vec<Ware>,
     /// The item types the vendor buys.
     pub buys: u32,
-    /// Items the server refuses to move, with the refusal.
+    /// Items the server refuses to move or containers it refuses to open, with the refusal.
     pub refuse: Vec<(u32, String)>,
-    /// Items whose move gets no answer.
+    /// Items whose move, appraisal or containers whose use gets no answer.
     pub silent: Vec<u32>,
     /// Whether the world answers at all.
     pub serving: bool,
+    /// Keys and the chests each opens.
+    pub fits: Vec<(u32, u32)>,
+    /// A walk gets stuck and fails.
+    pub walks_fail: bool,
 }
 
 impl Errands {
@@ -209,6 +219,8 @@ impl Errands {
             refuse: Vec::new(),
             silent: Vec::new(),
             serving: true,
+            fits: Vec::new(),
+            walks_fail: false,
         };
         s.set();
         s
@@ -294,7 +306,18 @@ impl Errands {
                 });
             }
             Command::Use(id) => {
-                if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id) {
+                if self.silent.contains(id) {
+                    return None;
+                }
+                if let Some((_, why)) = self.refuse.iter().find(|(i, _)| i == id) {
+                    return Some(Err(why.clone()));
+                }
+                // A carried scroll read is used up.
+                if inv.items.get(id).is_some_and(|t| t.learn.is_some()) {
+                    take_out(inv, *id);
+                }
+                // A locked chest stays shut.
+                if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id && !c.locked) {
                     c.open = true;
                     c.distance = 1.0;
                 }
@@ -332,6 +355,15 @@ impl Errands {
                 let id = 0x5000_4000 + u32::try_from(inv.items.len()).unwrap_or(0);
                 put(inv, bag(id, 64, 5.0, units));
             }
+            // A key on a chest: it unlocks if it fits.
+            Command::UseOn { item, target } if inv.containers.iter().any(|c| c.id == *target) => {
+                if !self.fits.contains(&(*item, *target)) {
+                    return Some(Err("The key doesn't fit this lock (0x04B2)".into()));
+                }
+                if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *target) {
+                    c.locked = false;
+                }
+            }
             Command::UseOn { item, target } => {
                 let a = take_out(inv, *item)?;
                 if let (Some(b), Some(ab)) = (inv.items.get_mut(target), a.bag) {
@@ -360,6 +392,18 @@ impl Errands {
                     put(inv, t);
                 }
             }
+            // A silent item's appraisal never comes.
+            Command::Appraise(id) => {
+                if self.silent.contains(id) {
+                    return Some(Ok(()));
+                }
+                if let Some(t) = inv.items.get_mut(id) {
+                    t.appraised = true;
+                }
+                if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id) {
+                    c.described = true;
+                }
+            }
             Command::CloseShop => inv.shop = None,
             Command::WalkTo { object, .. } => {
                 if let Some(v) = inv.vendors.iter_mut().find(|v| v.id == *object) {
@@ -368,6 +412,18 @@ impl Errands {
                 }
             }
             Command::WalkBack(p) => self.world.obs.position = Some(*p),
+            // A walk to a place: the character stands there, and a container lying there is near.
+            Command::Walk { to, within } => {
+                if self.walks_fail {
+                    return Some(Err("the walk got stuck".into()));
+                }
+                self.world.obs.position = Some(*to);
+                for c in &mut inv.containers {
+                    if c.place == Some(*to) {
+                        c.distance = *within;
+                    }
+                }
+            }
             _ => {}
         }
         Some(Ok(()))

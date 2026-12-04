@@ -13,6 +13,8 @@ fixtures/** -text
 *.patch -text
 *.diff -text
 *.log -text
+# Loot profiles: VTank's requirement lengths count CR LF, so a profile keeps its line ends.
+*.utl -text
 
 # Binary, stated rather than sniffed.
 *.png binary

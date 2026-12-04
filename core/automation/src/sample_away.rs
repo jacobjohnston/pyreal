@@ -162,6 +162,12 @@ impl Hunt {
                     distance: d,
                     open: *open,
                     items: items.clone(),
+                    described: true,
+                    killer: None,
+                    rare: false,
+                    locked: false,
+                    place: None,
+                    use_radius: None,
                 });
             }
         }

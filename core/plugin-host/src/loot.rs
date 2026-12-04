@@ -21,6 +21,7 @@ use regex_automata::meta;
 
 use crate::pattern::{HELD, PATTERN_SIZE};
 use crate::reads;
+use pyreal_automation::KeepMatch;
 use pyreal_client_model::World;
 use pyreal_primitives::ObjectId;
 
@@ -91,8 +92,228 @@ enum Req {
     BaseSkill(u32, i64, i64),
     /// A rule switched off in the editor.
     Disabled(bool),
+    /// VTank's buffed and calculated values (types 2000 to 2008), each with its threshold.
+    Buffed(Buffed),
+    /// Pyreal's own requirements (types 7000 to 7002), and whether the item must be so.
+    Pyreal(PyrealReq, bool),
     /// A requirement this client cannot evaluate: never matches.
     Unsupported,
+}
+
+/// VTank's "Buffed" and "Calc'd" requirements: an item as it will be once wielded, its own
+/// cantrips added, and a weapon with its tinks left spent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Buffed {
+    /// 2000: the middle of its buffed damage range.
+    MedianDamage(f64),
+    /// 2001: a launcher's damage as VTank figures it.
+    MissileDamage(f64),
+    /// 2003: an integer property with its cantrips.
+    Long(f64, u32),
+    /// 2005: a fraction property with its cantrips.
+    Double(f64, u32),
+    /// 2006: damage over time with every tink left on damage.
+    TinkedDamage(f64),
+    /// 2007: its ratings together.
+    TotalRatings(f64),
+    /// 2008: whether its tinks reach a melee defense and attack, then a damage over time.
+    TinkedTarget(f64, f64, f64),
+}
+
+impl Buffed {
+    /// The requirement of `ty` from its body's lines; `None` when they don't read.
+    fn read(ty: i64, lines: &[&str]) -> Option<Self> {
+        let f = |i: usize| lines.get(i)?.trim().parse::<f64>().ok();
+        let k = |i: usize| lines.get(i)?.trim().parse::<u32>().ok();
+        Some(match ty {
+            2000 => Self::MedianDamage(f(0)?),
+            2001 => Self::MissileDamage(f(0)?),
+            2003 => Self::Long(f(0)?, k(1)?),
+            2005 => Self::Double(f(0)?, k(1)?),
+            2006 => Self::TinkedDamage(f(0)?),
+            2007 => Self::TotalRatings(f(0)?),
+            2008 => Self::TinkedTarget(f(0)?, f(1)?, f(2)?),
+            _ => return None,
+        })
+    }
+}
+
+/// The weapon's most damage, as VTank's MaxDamage reads it.
+const MAX_DAMAGE: u32 = reads::INT_EXTRA + 0x22;
+/// A weapon's damage spread, its damage bonus and its attack bonus.
+const VARIANCE: u32 = reads::FLOAT_EXTRA + 11;
+const ATTACK_BONUS: u32 = reads::FLOAT_EXTRA + 12;
+const DAMAGE_MOD: u32 = reads::FLOAT_EXTRA + 14;
+/// Cantrips and what each adds: Minor to Legendary Blood Thirst (most damage), Impenetrability
+/// (armor), Defender (melee defense), Heart Thirst (attack) and Spirit Thirst (elemental).
+const MAX_DAMAGE_CANTRIPS: [(u32, f64); 4] = [(2598, 2.0), (2586, 4.0), (4661, 7.0), (6089, 10.0)];
+const ARMOR_CANTRIPS: [(u32, f64); 4] = [(2604, 20.0), (2592, 40.0), (4667, 60.0), (6095, 80.0)];
+const DEFENSE_CANTRIPS: [(u32, f64); 5] = [
+    (2600, 0.03),
+    (3985, 0.04),
+    (2588, 0.05),
+    (4663, 0.07),
+    (6091, 0.09),
+];
+const ATTACK_CANTRIPS: [(u32, f64); 4] = [(2603, 0.03), (2591, 0.05), (4666, 0.07), (6094, 0.09)];
+const ELEMENTAL_CANTRIPS: [(u32, f64); 4] =
+    [(3251, 0.01), (3250, 0.03), (4670, 0.05), (6098, 0.07)];
+/// Hermetic Link cantrips, which multiply the mana conversion bonus.
+const MANA_CONVERSION_CANTRIPS: [(u32, f64); 6] = [
+    (3201, 1.05),
+    (3199, 1.10),
+    (3202, 1.15),
+    (3200, 1.20),
+    (6086, 1.25),
+    (6087, 1.30),
+];
+
+/// What the item's own cantrips in `table` add.
+fn cantrips(world: &World, item: ObjectId, table: &[(u32, f64)]) -> f64 {
+    reads::spells(world, item)
+        .into_iter()
+        .filter_map(|s| table.iter().find(|(c, _)| *c == s).map(|(_, a)| *a))
+        .sum()
+}
+
+/// An integer property with the item's own cantrips.
+#[allow(clippy::cast_precision_loss)]
+fn buffed_long(world: &World, item: ObjectId, key: u32) -> f64 {
+    let v = reads::int(world, item, key).unwrap_or(0) as f64;
+    match key {
+        MAX_DAMAGE | 44 => v + cantrips(world, item, &MAX_DAMAGE_CANTRIPS),
+        28 => v + cantrips(world, item, &ARMOR_CANTRIPS),
+        _ => v,
+    }
+}
+
+/// A fraction property with the item's own cantrips (mana conversion multiplied by them).
+fn buffed_double(world: &World, item: ObjectId, key: u32) -> f64 {
+    let v = reads::float(world, item, key).unwrap_or(0.0);
+    match key {
+        144 => reads::spells(world, item)
+            .into_iter()
+            .filter_map(|s| MANA_CONVERSION_CANTRIPS.iter().find(|(c, _)| *c == s))
+            .fold(v, |v, (_, m)| v * m),
+        29 => v + cantrips(world, item, &DEFENSE_CANTRIPS),
+        ATTACK_BONUS | 62 => v + cantrips(world, item, &ATTACK_CANTRIPS),
+        152 => v + cantrips(world, item, &ELEMENTAL_CANTRIPS),
+        _ => v,
+    }
+}
+
+/// Damage over time as VTank figures it: a tenth of blows critical at double damage.
+fn damage_over_time(max: f64, variance: f64) -> f64 {
+    max * ((1.0 - 0.1) * (2.0 - variance) / 2.0 + 0.1 * 2.0)
+}
+
+/// Tinks the item can still take: ten less those done, one kept for an imbue it lacks; none
+/// without a material.
+fn tinks_left(world: &World, item: ObjectId) -> u32 {
+    let int = |k: u32| reads::int(world, item, k).unwrap_or(0);
+    if int(131) == 0 {
+        return 0;
+    }
+    let left = u32::try_from((10 - int(171)).max(0)).unwrap_or(0);
+    let imbued = [179, 303, 304, 305, 306].iter().any(|k| int(*k) != 0);
+    if imbued {
+        left
+    } else {
+        left.saturating_sub(1)
+    }
+}
+
+/// `tinks` spent on damage (iron +1, or granite's spread times 0.8, whichever helps more), and
+/// the damage over time with Blood Drinker's 24.
+fn tinked_damage(mut max: f64, mut variance: f64, tinks: u32) -> f64 {
+    for _ in 0..tinks {
+        let iron = damage_over_time(max + 1.0 + 24.0, variance);
+        let granite = damage_over_time(max + 24.0, variance * 0.8);
+        if iron >= granite {
+            max += 1.0;
+        } else {
+            variance *= 0.8;
+        }
+    }
+    damage_over_time(max + 24.0, variance)
+}
+
+/// Whether `item` meets the buffed requirement `b`, its values compared in single precision as
+/// VTank compares them.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn buffed(b: &Buffed, world: &World, item: ObjectId) -> bool {
+    let single = |v: f64| v as f32;
+    let variance = || reads::float(world, item, VARIANCE).unwrap_or(0.0);
+    match *b {
+        Buffed::MedianDamage(t) => {
+            let max = buffed_long(world, item, MAX_DAMAGE);
+            max > 0.0 && (max - variance() * max + max) / 2.0 >= t
+        }
+        Buffed::MissileDamage(t) => {
+            let m = reads::float(world, item, DAMAGE_MOD).unwrap_or(0.0);
+            let elemental = reads::int(world, item, 204).unwrap_or(0) as f64;
+            m > 0.0
+                && single(
+                    buffed_long(world, item, MAX_DAMAGE) + (m - 1.0) * 100.0 / 3.0 + elemental,
+                ) >= single(t)
+        }
+        Buffed::Long(t, k) => buffed_long(world, item, k) >= t,
+        Buffed::Double(t, k) => single(buffed_double(world, item, k)) >= single(t),
+        Buffed::TinkedDamage(t) => {
+            let max = buffed_long(world, item, MAX_DAMAGE);
+            max > 0.0
+                && single(tinked_damage(max, variance(), tinks_left(world, item))) >= single(t)
+        }
+        Buffed::TotalRatings(t) => {
+            let total: i64 = [370, 371, 372, 373, 374, 375, 376, 379]
+                .iter()
+                .map(|k| reads::int(world, item, *k).unwrap_or(0))
+                .sum();
+            total as f64 >= t
+        }
+        Buffed::TinkedTarget(dot, def, atk) => {
+            let max = buffed_long(world, item, MAX_DAMAGE);
+            if max <= 0.0 {
+                return false;
+            }
+            let mut tinks = tinks_left(world, item);
+            let mut reach = |mut v: f64, target: f64| {
+                while tinks > 0 && single(v) < single(target) {
+                    v += 0.01;
+                    tinks -= 1;
+                }
+                single(v) >= single(target)
+            };
+            reach(buffed_double(world, item, 29), def)
+                && reach(buffed_double(world, item, ATTACK_BONUS), atk)
+                && single(tinked_damage(max, variance(), tinks)) >= single(dot)
+        }
+    }
+}
+
+/// Pyreal's own requirements, which no VTank type covers. VTank and RynthAi use no type from
+/// 7000 up, and a reader that skips an unknown type by its length reads past them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PyrealReq {
+    /// 7000: a scroll of a spell the character doesn't know.
+    SpellUnknown,
+    /// 7001: a scroll of a spell the character doesn't know and can learn now.
+    Learnable,
+    /// 7002: a quill, ink or glyph an unknown level VIII spell in a trained school needs.
+    ViiiNeeded,
+}
+
+impl PyrealReq {
+    /// The requirement of type `ty`.
+    #[must_use]
+    pub const fn of(ty: i64) -> Option<Self> {
+        match ty {
+            7000 => Some(Self::SpellUnknown),
+            7001 => Some(Self::Learnable),
+            7002 => Some(Self::ViiiNeeded),
+            _ => None,
+        }
+    }
 }
 
 /// What the matcher needs to know about the character.
@@ -106,6 +327,12 @@ pub struct Character {
     /// The names of the spells the matcher may be asked about, by spell id (the host fills in the
     /// spells of the item being matched).
     pub spell_names: std::collections::BTreeMap<u32, String>,
+    /// The item being matched is a scroll of a spell the character doesn't know.
+    pub item_spell_unknown: bool,
+    /// ... and can learn now.
+    pub item_learnable: bool,
+    /// The item is a component an unknown level VIII spell in a trained school needs.
+    pub item_viii_needed: bool,
 }
 
 /// One rule.
@@ -205,6 +432,40 @@ impl Req {
             Self::Disabled(true) => "switched off in the profile (never matches)".to_owned(),
             Self::Disabled(false) => return None,
             Self::Unsupported => "a colour (not read by this client: never matches)".to_owned(),
+            Self::Pyreal(p, want) => {
+                let what = match p {
+                    PyrealReq::SpellUnknown => "a scroll of a spell the character doesn't know",
+                    PyrealReq::Learnable => {
+                        "a scroll of a spell the character doesn't know and can learn now"
+                    }
+                    PyrealReq::ViiiNeeded => {
+                        "a component a level VIII spell the character doesn't know needs"
+                    }
+                };
+                if *want {
+                    format!("it is {what}")
+                } else {
+                    format!("it is not {what}")
+                }
+            }
+            Self::Buffed(b) => match b {
+                Buffed::MedianDamage(v) => format!("its buffed middle damage at least {v}"),
+                Buffed::MissileDamage(v) => format!("its buffed missile damage at least {v}"),
+                Buffed::Long(v, k) => {
+                    format!("{} with its cantrips at least {v}", property("number", *k))
+                }
+                Buffed::Double(v, k) => {
+                    format!(
+                        "{} with its cantrips at least {v}",
+                        property("fraction", *k)
+                    )
+                }
+                Buffed::TinkedDamage(v) => format!("its damage with its tinks left at least {v}"),
+                Buffed::TotalRatings(v) => format!("its ratings together at least {v}"),
+                Buffed::TinkedTarget(d, m, a) => format!(
+                    "its tinks left reach melee defense {m} and attack {a}, then damage {d}"
+                ),
+            },
         })
     }
 }
@@ -284,16 +545,17 @@ impl Compiled {
         }
     }
 
-    /// A profile's pattern, or, when it is not a valid pattern, the text itself matched literally.
+    /// A profile's pattern, ignoring case as VTank does, or, when it is not a valid pattern, the
+    /// text itself matched literally.
     /// One past [`PATTERN_SIZE`], or past what the profile has left of [`HELD`], is refused.
     fn pattern(&mut self, s: &str) -> Result<Pattern, ReadError> {
         if let Some(p) = self.seen.get(s) {
             return Ok(p.clone());
         }
         let limit = PATTERN_SIZE.min(self.left);
-        let built = match crate::pattern::build(s, false, limit) {
+        let built = match crate::pattern::build(s, true, limit) {
             Err(e) if e.size_limit().is_none() => {
-                crate::pattern::build(&regex::escape(s), false, limit)
+                crate::pattern::build(&regex::escape(s), true, limit)
             }
             r => r,
         };
@@ -527,6 +789,27 @@ impl Profile {
                         .map_err(|_| ReadError(format!("rule {name:?}: a negative length")))?;
                     if known(ty) {
                         reqs.push(read_req(ty, l).map_err(|e| in_rule(&name, e))?);
+                    } else if let Some(p) = PyrealReq::of(ty) {
+                        // One line: 1 the item must be so, 0 it must not; read by its length.
+                        let mut body = Vec::new();
+                        let mut taken = 0;
+                        while taken < len && !l.eof() {
+                            let line = l.line()?;
+                            taken += line.len() + 2;
+                            body.push(line);
+                        }
+                        let want = body.first().is_none_or(|b| b.trim() != "0");
+                        reqs.push(Req::Pyreal(p, want));
+                    } else if (2000..=2008).contains(&ty) {
+                        // Read by its length, so a body of more lines than these use still reads.
+                        let mut body = Vec::new();
+                        let mut taken = 0;
+                        while taken < len && !l.eof() {
+                            let line = l.line()?;
+                            taken += line.len() + 2;
+                            body.push(line);
+                        }
+                        reqs.push(Buffed::read(ty, &body).map_or(Req::Unsupported, Req::Buffed));
                     } else {
                         // The length counts each line as written, ending in CR LF; a profile
                         // whose line ends were changed to LF alone is skipped by the same lines.
@@ -621,6 +904,79 @@ impl Profile {
         }
         walking.is_some()
     }
+
+    /// What the profile says to a sale of `item`: whether the rule that decides it surely
+    /// matched, and the first Keep or Keep # rule that matches it or might. A requirement this
+    /// client can't read might match, and so does one only an appraisal tells while `item` has
+    /// none.
+    #[must_use]
+    pub fn sale(&self, world: &World, ch: &Character, item: ObjectId) -> Sale<'_> {
+        let appraised = world.appraisal.get(item).is_some();
+        let mut sale = Sale {
+            certain: true,
+            kept_by: None,
+        };
+        let mut decided = false;
+        for r in &self.rules {
+            let keep = matches!(r.action, LootAction::Keep | LootAction::KeepUpTo(_));
+            if decided && (!keep || sale.kept_by.is_some()) {
+                continue;
+            }
+            let Some(how) = for_sale(r, world, ch, item, appraised) else {
+                continue;
+            };
+            if keep && sale.kept_by.is_none() {
+                sale.kept_by = Some((r, how));
+            }
+            if !decided {
+                decided = true;
+                sale.certain = how == KeepMatch::Matches;
+            }
+        }
+        sale
+    }
+}
+
+/// A profile's word on selling an item: see [`Profile::sale`].
+#[derive(Debug, Clone, Copy)]
+pub struct Sale<'a> {
+    pub certain: bool,
+    /// The first Keep or Keep # rule that matches or might, and how.
+    pub kept_by: Option<(&'a Rule, KeepMatch)>,
+}
+
+/// A rule's decision on `item` for a sale: `None` it cannot match; it matches, or it might
+/// because an appraisal is wanted or because it asks what this client can't read.
+fn for_sale(
+    r: &Rule,
+    world: &World,
+    ch: &Character,
+    item: ObjectId,
+    appraised: bool,
+) -> Option<KeepMatch> {
+    let (mut unappraised, mut unreadable) = (false, false);
+    for q in &r.reqs {
+        let d = match q {
+            Req::DamagePercent | Req::Unsupported => {
+                unreadable = true;
+                continue;
+            }
+            q if appraised => Some(matches(q, world, ch, item)),
+            q => early_req(q, world, ch, item),
+        };
+        match d {
+            Some(false) => return None,
+            None => unappraised = true,
+            Some(true) => {}
+        }
+    }
+    Some(if unappraised {
+        KeepMatch::Unappraised
+    } else if unreadable {
+        KeepMatch::Unreadable
+    } else {
+        KeepMatch::Matches
+    })
 }
 
 /// Whether `k` is read only from an appraisal.
@@ -669,36 +1025,8 @@ fn early(r: &Rule, world: &World, ch: &Character, item: ObjectId) -> Option<bool
     let mut need = false;
     for q in &r.reqs {
         let d = match q {
-            Req::SpellName(_) | Req::SpellCount(_) | Req::SpellMatch(..) => {
-                if magical(world, item) {
-                    None
-                } else {
-                    Some(false)
-                }
-            }
-            Req::StringValue(_, k) if *k != 1 && *k != 184_549_376 => None,
-            Req::IntLe(_, k)
-            | Req::IntGe(_, k)
-            | Req::IntFlag(_, k)
-            | Req::IntEq(_, k)
-            | Req::IntNe(_, k)
-                if int_needs_appraisal(*k) =>
-            {
-                None
-            }
-            Req::FloatLe(_, k) | Req::FloatGe(_, k) if float_needs_appraisal(*k) => None,
-            Req::MinDamage(_) => {
-                if world
-                    .weenie(item)
-                    .is_some_and(|w| reads::class_of(w).0 == 1)
-                {
-                    None
-                } else {
-                    Some(false)
-                }
-            }
-            Req::Disabled(_) | Req::DamagePercent | Req::Unsupported => Some(false),
-            other => Some(matches(other, world, ch, item)),
+            Req::DamagePercent | Req::Unsupported => Some(false),
+            q => early_req(q, world, ch, item),
         };
         match d {
             Some(false) => return Some(false),
@@ -710,6 +1038,45 @@ fn early(r: &Rule, world: &World, ch: &Character, item: ObjectId) -> Option<bool
         None
     } else {
         Some(true)
+    }
+}
+
+/// One requirement's decision from what is known before an appraisal, as [`early`] takes it.
+fn early_req(q: &Req, world: &World, ch: &Character, item: ObjectId) -> Option<bool> {
+    match q {
+        Req::SpellName(_) | Req::SpellCount(_) | Req::SpellMatch(..) => {
+            if magical(world, item) {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        Req::StringValue(_, k) if *k != 1 && *k != 184_549_376 => None,
+        Req::IntLe(_, k)
+        | Req::IntGe(_, k)
+        | Req::IntFlag(_, k)
+        | Req::IntEq(_, k)
+        | Req::IntNe(_, k)
+            if int_needs_appraisal(*k) =>
+        {
+            None
+        }
+        Req::FloatLe(_, k) | Req::FloatGe(_, k) if float_needs_appraisal(*k) => None,
+        // Every buffed value is the appraisal's.
+        Req::Buffed(_) => None,
+        // A scroll's spell and a component's name are in its public description.
+        Req::Pyreal(..) => Some(matches(q, world, ch, item)),
+        Req::MinDamage(_) => {
+            if world
+                .weenie(item)
+                .is_some_and(|w| reads::class_of(w).0 == 1)
+            {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        other => Some(matches(other, world, ch, item)),
     }
 }
 
@@ -761,9 +1128,20 @@ fn matches(q: &Req, world: &World, ch: &Character, item: ObjectId) -> bool {
             .get(s)
             .is_some_and(|(_, base)| base >= lo && base <= hi),
         Req::Disabled(off) => !off,
+        Req::Buffed(b) => buffed(b, world, item),
+        Req::Pyreal(p, want) => {
+            let is = match p {
+                PyrealReq::SpellUnknown => ch.item_spell_unknown,
+                PyrealReq::Learnable => ch.item_learnable,
+                PyrealReq::ViiiNeeded => ch.item_viii_needed,
+            };
+            is == *want
+        }
         Req::DamagePercent | Req::Unsupported => false,
     }
 }
+
+pub mod viii;
 
 #[cfg(test)]
 mod tests;

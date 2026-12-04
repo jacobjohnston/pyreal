@@ -165,9 +165,12 @@ fn extra_int(w: &Weenie, a: Option<&AppraisalProfile>, n: u32) -> Option<i64> {
     let d = &w.pwd;
     let opt = |v: Option<u32>| v.map(i64::from);
     let weapon = a.and_then(|p| p.weapon_profile.as_ref());
+    // Decal's numbering: 0 its Type (the weenie class), 26 its Category (the item type); icons
+    // without the picture table's 0x06000000, as Decal gives them.
+    let icon = |v: u32| i64::from(v & 0x00FF_FFFF);
     match n {
-        0 => Some(i64::from(d.obj_type)),
-        1 => Some(i64::from(d.icon_id)),
+        0 => Some(i64::from(d.wcid)),
+        1 => Some(icon(d.icon_id)),
         2 => d.container_id.map(|c| i64::from(c.0)),
         4 => d.items_capacity.map(i64::from),
         5 => d.containers_capacity.map(i64::from),
@@ -184,7 +187,8 @@ fn extra_int(w: &Weenie, a: Option<&AppraisalProfile>, n: u32) -> Option<i64> {
         18 => opt(d.useability),
         20 => opt(d.hook_item_types),
         21 => d.hook_type.map(i64::from),
-        23 | 26 | 27 => Some(i64::from(d.bitfield)),
+        23 | 27 => Some(i64::from(d.bitfield)),
+        26 => Some(i64::from(d.obj_type)),
         30 => a
             .and_then(|p| p.spell_book.as_ref())
             .map(|s| i64::try_from(s.len()).unwrap_or(i64::MAX)),
@@ -192,8 +196,8 @@ fn extra_int(w: &Weenie, a: Option<&AppraisalProfile>, n: u32) -> Option<i64> {
         32 => weapon.map(|x| i64::from(x.weapon_skill)),
         33 => weapon.map(|x| i64::from(x.damage_type)),
         34 => weapon.map(|x| i64::from(x.weapon_damage)),
-        41 => opt(d.icon_overlay_id),
-        42 => opt(d.icon_underlay_id),
+        41 => d.icon_overlay_id.map(icon),
+        42 => d.icon_underlay_id.map(icon),
         _ => None,
     }
 }
@@ -752,4 +756,61 @@ pub fn recipes(a: &pyreal_protocol::admin::RecipeAnswer) -> Value {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use pyreal_client_model::{Weenie, World};
+    use pyreal_primitives::ObjectId;
+    use pyreal_rules::weenie::item_type;
+
+    use super::{int, INT_EXTRA};
+
+    #[test]
+    fn decal_keys_read_the_weenie_class_the_item_type_and_icons_as_decal_numbers_them() {
+        let mut w = World::new();
+        let id = ObjectId(7);
+        let mut it = Weenie::new(id);
+        it.pwd.name = "Ring".into();
+        it.pwd.wcid = 30_000;
+        it.pwd.obj_type = item_type::JEWELRY;
+        it.pwd.bitfield = 0x10;
+        it.pwd.icon_id = 0x0600_1F0F;
+        it.pwd.icon_underlay_id = Some(0x0600_5B0C);
+        it.valid = true;
+        w.tables.weenies.insert(id, it);
+        assert_eq!(
+            int(&w, id, INT_EXTRA),
+            Some(30_000),
+            "Type is the weenie class"
+        );
+        assert_eq!(
+            int(&w, id, INT_EXTRA + 0x1A),
+            Some(i64::from(item_type::JEWELRY)),
+            "Category is the item type"
+        );
+        assert_eq!(int(&w, id, INT_EXTRA + 0x1B), Some(0x10));
+        assert_eq!(int(&w, id, INT_EXTRA + 1), Some(0x1F0F));
+        assert_eq!(
+            int(&w, id, INT_EXTRA + 0x2A),
+            Some(23_308),
+            "a rare's underlay"
+        );
+    }
+
+    #[test]
+    fn a_vtank_rare_rule_on_the_icon_underlay_matches_a_rare() {
+        let p = crate::loot::Profile::read(include_str!("../tests/fixtures/loot/mao-newb.utl"))
+            .expect("the profile reads");
+        let mut w = World::new();
+        let id = ObjectId(8);
+        let mut it = Weenie::new(id);
+        it.pwd.name = "Shimmering Skeleton Key".into();
+        it.pwd.obj_type = item_type::MISC;
+        it.pwd.icon_underlay_id = Some(0x0600_5B0C);
+        it.valid = true;
+        w.tables.weenies.insert(id, it);
+        let rule = p.classify(&w, &crate::loot::Character::default(), id);
+        assert_eq!(rule.map(|r| r.name.as_str()), Some("A RARE"));
+    }
 }

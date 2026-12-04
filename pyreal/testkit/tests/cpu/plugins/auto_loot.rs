@@ -201,7 +201,9 @@ fn auto_loot_takes_its_own_kill_by_the_profile_and_the_keep_marks_through_the_cl
     assert!(!in_pack(&run, 0x8000_0704), "no rule takes the cloak");
     let notes = lines(&mut run, LineKind::Note);
     assert!(
-        notes.contains(&"Auto-Loot: Took 3 items from the Corpse of Drudge Skulker.".to_owned()),
+        notes.contains(
+            &"Auto-Loot: Took 3 items from the Corpse of Drudge Skulker (#1).".to_owned()
+        ),
         "{notes:#?}"
     );
     let row = run.host().automation().expect("engine").status();
@@ -209,6 +211,115 @@ fn auto_loot_takes_its_own_kill_by_the_profile_and_the_keep_marks_through_the_cl
     assert_eq!(
         row.report.settings.as_deref(),
         Some("Items you marked Keep, and Loot.utl.")
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+/// A loot profile keeping anything worth a pyreal.
+fn everything() -> String {
+    let body = "1\r\n19\r\n";
+    format!(
+        "UTL\r\n1\r\n1\r\nAnything\r\n\r\n0;1;3\r\n{}\r\n{body}",
+        body.len()
+    )
+}
+
+/// The character's own file in the settings folder, as written.
+fn character_file(dir: &std::path::Path) -> String {
+    let world = dir.join("automation");
+    std::fs::read_dir(&world)
+        .expect("the automation folder")
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.path().is_dir()
+                && !["old", "lists", "loot", "routes"]
+                    .iter()
+                    .any(|n| e.file_name() == *n)
+        })
+        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "toml"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_profile_picked_on_the_row_changes_what_the_next_kill_gives_without_logging_out() {
+    use pyreal_plugin_host::automation::LootChange;
+    let ids = [0x8000_0501, 0x8000_0502, 0x8000_0503];
+    let offs = [(0.0, 0.01), (0.01, 0.0), (0.0, -0.01)];
+    let (mut run, mut dir) = rig(
+        "auto-loot-row-profile",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+            ("Everything.utl", &everything()),
+        ],
+        ids.iter()
+            .zip(offs)
+            .map(|(id, off)| creature(*id, "Drudge Skulker", off))
+            .collect(),
+    );
+    run.host().set_automation_marks(BTreeMap::new());
+    switch(&mut run, BotFeature::Loot);
+    // Each drudge dies with a ring worth 9,000 and a cloak worth 5 on it.
+    let die = |run: &mut PluginRun, n: u32| -> (u32, u32) {
+        let (id, off) = (ids[n as usize], offs[n as usize]);
+        fight(run, 10);
+        kill(run, id);
+        run.remove(id);
+        let c = 0x8000_0601 + n;
+        let ring = 0x8000_0701 + 2 * n;
+        let cloak = ring + 1;
+        run.spawn(vec![
+            corpse_of(c, "Drudge Skulker", off),
+            item(ring, "Diamond Ring", c, 9000, item_type::JEWELRY),
+            item(cloak, "Torn Cloak", c, 5, item_type::CLOTHING),
+        ]);
+        run.advance(15.0);
+        (ring, cloak)
+    };
+    // Loot.utl keeps what is worth 5,000 or more.
+    let (ring, cloak) = die(&mut run, 0);
+    assert!(in_pack(&run, ring), "{:#?}", picked(&run));
+    assert!(!in_pack(&run, cloak), "Loot.utl leaves the cloak");
+    // Everything.utl, picked on the row, keeps the cloak too: no logout, the same engine.
+    run.host()
+        .set_automation_loot(LootChange::Profile(Some("Everything.utl".into())));
+    let file = character_file(dir.path());
+    assert!(file.contains("profile = \"Everything.utl\""), "{file}");
+    let (ring, cloak) = die(&mut run, 1);
+    assert!(
+        in_pack(&run, ring) && in_pack(&run, cloak),
+        "{:#?}",
+        picked(&run)
+    );
+    let row = run.host().automation().expect("engine").status();
+    assert_eq!(
+        row.feature(BotFeature::Loot)
+            .expect("row")
+            .report
+            .settings
+            .as_deref(),
+        Some("Items you marked Keep, and Everything.utl.")
+    );
+    // None: the Keep marks only, and nothing here is marked.
+    run.host().set_automation_loot(LootChange::Profile(None));
+    assert!(!character_file(dir.path()).contains("profile ="));
+    let (ring, cloak) = die(&mut run, 2);
+    assert!(
+        !in_pack(&run, ring) && !in_pack(&run, cloak),
+        "{:#?}",
+        picked(&run)
+    );
+    let row = run.host().automation().expect("engine").status();
+    assert_eq!(
+        row.feature(BotFeature::Loot)
+            .expect("row")
+            .report
+            .settings
+            .as_deref(),
+        Some("Items you marked Keep.")
     );
     dir.cleanup().expect("cleaned up");
 }
@@ -354,6 +465,62 @@ fn a_cleave_killing_three_loots_three_corpses_and_a_corpse_never_fought_for_is_l
 }
 
 #[test]
+fn a_strangers_corpse_that_comes_before_its_kill_is_told_is_not_taken_for_the_characters_own() {
+    let mine = 0x8000_0501;
+    let theirs = 0x8000_0502;
+    let (mut run, mut dir) = rig(
+        "auto-loot-stranger-first",
+        &[
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
+            ("Loot.utl", &profile()),
+        ],
+        vec![
+            creature(mine, "Drudge Skulker", (0.0, 0.01)),
+            creature(theirs, "Drudge Skulker", (0.01, 0.0)),
+        ],
+    );
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    kill(&mut run, mine);
+    // Another's kill 3 m from the character's: its corpse comes before its kill is told.
+    run.server_says(&[pyreal_testkit::scripted_fights::death_motion(theirs)]);
+    run.advance(1.5);
+    run.remove(theirs);
+    run.spawn(vec![
+        corpse_of(0x8000_0602, "Drudge Skulker", (0.01, 0.0)),
+        item(
+            0x8000_0702,
+            "Drudge Charm",
+            0x8000_0602,
+            6000,
+            item_type::MISC,
+        ),
+    ]);
+    run.advance(0.5);
+    run.remove(mine);
+    run.spawn(vec![
+        corpse_of(0x8000_0601, "Drudge Skulker", (0.0, 0.01)),
+        item(
+            0x8000_0701,
+            "Drudge Charm",
+            0x8000_0601,
+            6000,
+            item_type::MISC,
+        ),
+    ]);
+    run.advance(30.0);
+    assert!(in_pack(&run, 0x8000_0701), "its own kill looted");
+    assert!(!in_pack(&run, 0x8000_0702), "not this character's kill");
+    let uses: Vec<String> = run
+        .sent()
+        .into_iter()
+        .filter(|s| s.starts_with("use "))
+        .collect();
+    assert_eq!(uses, vec![format!("use {:#x}", 0x8000_0601_u32)]);
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
 fn an_item_the_server_refuses_or_too_heavy_is_left_once_with_its_line() {
     let (mut run, mut dir) = rig(
         "auto-loot-refused",
@@ -380,8 +547,8 @@ fn an_item_the_server_refuses_or_too_heavy_is_left_once_with_its_line() {
     run.advance(20.0);
     let notes = lines(&mut run, LineKind::Note);
     for line in [
-        "Auto-Loot: Left the Quest Key in the Corpse of Drudge Skulker because you can carry only one.",
-        "Auto-Loot: Left the Lugian Anvil in the Corpse of Drudge Skulker because it is too heavy to carry.",
+        "Auto-Loot: Left the Quest Key in the Corpse of Drudge Skulker (#1) because you can carry only one.",
+        "Auto-Loot: Left the Lugian Anvil in the Corpse of Drudge Skulker (#1) because it is too heavy to carry.",
     ] {
         assert_eq!(notes.iter().filter(|l| *l == line).count(), 1, "{line}: {notes:#?}");
     }
@@ -521,6 +688,12 @@ fn auto_sell_walks_to_the_vendor_sells_junk_buys_the_restock_list_and_walks_back
         .filter(|s| s.starts_with("vendor_sell"))
         .collect();
     assert_eq!(sale.len(), 1, "{sent:#?}");
+    // Each item to sell is appraised before it goes.
+    for id in ["0x50000501", "0x50000502"] {
+        let asked = sent.iter().position(|s| *s == format!("appraise {id}"));
+        let sold = sent.iter().position(|s| s.starts_with("vendor_sell"));
+        assert!(asked.is_some() && asked < sold, "{id}: {sent:#?}");
+    }
     assert!(
         !run.held_items().iter().any(|(id, _, _)| *id == 0x5000_0501),
         "the junk sold"
@@ -553,7 +726,7 @@ fn auto_sell_walks_to_the_vendor_sells_junk_buys_the_restock_list_and_walks_back
 }
 
 #[test]
-fn a_full_pack_with_no_vendor_trip_allowed_stops_the_run() {
+fn a_full_pack_with_no_vendor_trip_allowed_stops_looting_and_the_run_goes_on() {
     let (mut run, mut dir) = rig("auto-loot-full", &[], Vec::new());
     // A pack with no room: the scripted main pack holds as many items as its capacity says.
     let fill: Vec<ScriptedObject> = (0..102)
@@ -571,11 +744,11 @@ fn a_full_pack_with_no_vendor_trip_allowed_stops_the_run() {
     switch(&mut run, BotFeature::Loot);
     run.advance(3.0);
     let status = run.host().automation().expect("engine").status();
-    assert!(
-        matches!(&status.phase, Phase::Stopped(why) if why.contains("pack")),
-        "{:?}",
-        status.phase
-    );
+    assert_eq!(status.phase, Phase::Running);
+    assert!(lines(&mut run, LineKind::Note).contains(
+        &"Your pack is full and Auto-Sell can't make room, so Auto-Loot stops looting until there is room. The rest of automation goes on."
+            .to_owned()
+    ));
     dir.cleanup().expect("cleaned up");
 }
 
@@ -734,4 +907,58 @@ fn auto_loot_snapshot_timings_over_a_big_corpse() {
             .count()
     );
     dir.cleanup().expect("cleaned up");
+}
+
+/// A character trained in War Magic who doesn't know Incantation of Acid Arc, in a world of
+/// `era`, over a corpse of its kill holding a quill, an ink and a glyph that spell's scroll is
+/// made from and a glyph no unknown spell needs: what Auto-Loot takes.
+fn level_viii_taken(era: pyreal_primitives::EraId) -> Vec<u32> {
+    let dir = pyreal_dat::testing::ScratchDir::new("auto-loot-viii").expect("a scratch folder");
+    let auto = dir.path().join("automation");
+    std::fs::create_dir_all(&auto).expect("the automation folder");
+    std::fs::write(auto.join("auto-loot.toml"), "").expect("a settings file");
+    let mut run = PluginRun::new().with_spells(&[(4423, "Incantation of Acid Arc", 1)], false);
+    run.host().set_automation_dir(Some(dir.path().to_owned()));
+    run.scripted_world(
+        "Alba",
+        vec![creature(0x8000_0501, "Pristine Shard Golem", (0.0, 0.01))],
+    );
+    run.world_mut().set_era_features(era.features());
+    run.set_skill("War Magic", 300);
+    run.place_player(HERE.0, HERE.1);
+    run.advance(0.5);
+    switch(&mut run, BotFeature::Loot);
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    let c = 0x8000_0601;
+    let misc = item_type::SPELL_COMPONENTS;
+    run.spawn(vec![
+        corpse_of(c, "Pristine Shard Golem", (0.0, 0.01)),
+        item(0x8000_0701, "Quill of Infliction", c, 50_000, misc),
+        item(0x8000_0702, "Parabolic Ink", c, 50_000, misc),
+        item(0x8000_0703, "Glyph of Corrosion", c, 50_000, misc),
+        item(0x8000_0704, "Glyph of Healing", c, 50_000, misc),
+    ]);
+    run.advance(15.0);
+    let taken = [0x8000_0701, 0x8000_0702, 0x8000_0703, 0x8000_0704]
+        .into_iter()
+        .filter(|id| in_pack(&run, *id))
+        .collect();
+    let mut dir = dir;
+    dir.cleanup().expect("cleaned up");
+    taken
+}
+
+#[test]
+fn level_viii_components_for_unknown_spells_are_looted_in_end_of_retail_and_never_in_2005_or_1999()
+{
+    use pyreal_primitives::EraId;
+    assert_eq!(
+        level_viii_taken(EraId::Eor),
+        [0x8000_0701, 0x8000_0702, 0x8000_0703],
+        "the glyph no unknown spell needs is left"
+    );
+    assert!(level_viii_taken(EraId::Infiltration).is_empty());
+    assert!(level_viii_taken(EraId::Launch).is_empty());
 }

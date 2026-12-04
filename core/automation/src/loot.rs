@@ -1,11 +1,40 @@
 //! Auto-Loot: the character's own kills looted by its loot profile and the player's Keep and Junk
-//! marks (fellows' kills and chests by option), items to salvage salvaged, salvage bags combined
-//! and the pack tidied.
+//! marks (fellows' kills, every corpse and chests by option), the character's own corpse taken back
+//! whole, items to salvage salvaged, salvage bags combined and the pack tidied.
+//!
+//! A scroll of a spell the character does not know and can learn is looted ahead of the profile,
+//! one a spell, and read once it is in the pack, as is a scroll the profile says to read.
+//!
+//! With Boost Loot, corpses come before the fight: Auto-Loot takes its turn ahead of combat while it
+//! has a container to loot. A chest is appraised for its lock, unlocked with a carried key, looted,
+//! and looted again once it has reset.
+//!
+//! A container out of reach is walked to as Auto-Combat walks to a monster (the client's straight
+//! body-tested walk, or a planned journey round walls, with the portals kept clear), round the
+//! spots a floor hurt the character, and opened once there. A walk that fails sets the container
+//! aside, as an open that fails does.
+//!
+//! Nothing is looted while anything is attacking the character: a blow, a miss or a spell at it
+//! in the last few seconds, or a reachable monster that attacked it lately and still stands,
+//! however far off. A walk or an open under way stops for it, and goes on after. With no monsters
+//! known (Auto-Combat off) the blows alone tell. Combat comes first: a corpse waits behind a fight
+//! for 8 seconds before it has a turn, and then only with no reachable monster close. Boost Loot
+//! puts corpses first, but never ahead of a fight engaged.
+//!
+//! Each container is numbered the first time it is looted, and its lines give the number and how
+//! far off it was ("opening the Corpse of Drudge (2 m, #3)"), so two of one name can be told apart.
+//!
+//! A corpse whose killer is only guessed (a fellow's kill, or one first seen after its death) is
+//! appraised first: its "Killed by X." line says whose it is. A corpse that generated a rare, and
+//! the character's own corpse, go before the others.
 //!
 //! Every corpse, chest and item is known by its object id, never by its name: two corpses of one
 //! name are two jobs, and a corpse is looted once. Judging a container's items is a job spread
 //! over ticks within the tick's budget. An item the character could not carry (too heavy, once
-//! only, a quest's, or refused by the server) is left with a line and never tried again.
+//! only, a quest's, or refused by the server) is left with a line and never tried again; one the
+//! server was too busy to move is tried again. A container that does not open is tried again
+//! after 30 seconds, three times in all. A rare is always taken, whatever the profile says, and
+//! may fill the slots kept free for weapon swaps.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -14,10 +43,10 @@ use std::time::Duration;
 use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind};
-use crate::activity::{Activity, After, Answer, Priority, Report, Step, View, Want};
+use crate::activity::{Activity, After, Answer, Priority, Report, Step, View, Want, LET_GO};
 use crate::clock::Budget;
 use crate::command::Command;
-use crate::inventory::{Container, Inventory, Mark, Room, Source, Thing, Verdict};
+use crate::inventory::{Container, Inventory, Mark, NeverSell, Room, Source, Thing, Verdict};
 
 /// A workmanship range, both ends counted.
 pub type Range = (u32, u32);
@@ -57,6 +86,10 @@ impl Combine {
 pub struct LootSettings {
     /// Loot fellows' kills too.
     pub fellows: bool,
+    /// Loot every corpse, whoever's kill it was.
+    pub all_corpses: bool,
+    /// Take back everything on the character's own corpse after a death.
+    pub own_corpse: bool,
     /// Loot chests too.
     pub chests: bool,
     /// Corpses and chests within this many metres.
@@ -68,18 +101,50 @@ pub struct LootSettings {
     /// Tidy the main pack after looting, as its Tidy button does.
     pub tidy: bool,
     pub combine: Combine,
+    /// Free pack slots kept for weapon swaps: only a rare is looted into them.
+    pub reserve: u32,
+    /// Loot and read scrolls of spells the character does not know and can learn.
+    pub learn_spells: bool,
+    /// Also keep, unread, scrolls of unknown spells the character can't learn yet.
+    pub keep_unlearned: bool,
+    /// Loot the quills, inks and glyphs the level VIII spells the character doesn't know need.
+    pub viii_components: bool,
+    /// Boost Loot: corpses come before a monster near or fought, while there is loot work.
+    pub boost: bool,
+}
+
+impl LootSettings {
+    /// Loot From by name: my kills, fellowship or all corpses. `false` for any other.
+    pub fn set_loot_from(&mut self, value: &str) -> bool {
+        let (fellows, all) = match value.trim().to_ascii_lowercase().as_str() {
+            "my kills" | "mine" => (false, false),
+            "fellowship" => (true, false),
+            "all corpses" | "all" => (true, true),
+            _ => return false,
+        };
+        self.fellows = fellows;
+        self.all_corpses = all;
+        true
+    }
 }
 
 impl Default for LootSettings {
     fn default() -> Self {
         Self {
             fellows: false,
+            all_corpses: false,
+            own_corpse: true,
             chests: false,
             range: 20.0,
             salvage: true,
             combine_bags: true,
             tidy: true,
             combine: Combine::default(),
+            reserve: 2,
+            learn_spells: true,
+            keep_unlearned: false,
+            viii_components: true,
+            boost: false,
         }
     }
 }
@@ -102,6 +167,43 @@ const SALVAGE_HOLD: Duration = Duration::from_secs(300);
 const REFUSED_HOLD: Duration = Duration::from_secs(60);
 /// How many lines of what was left the row shows.
 const ROW_LINES: usize = 3;
+/// How long after a blow, a miss or a spell at the character it counts as under attack.
+const ATTACKED_QUIET: Duration = Duration::from_secs(4);
+/// How long a monster that attacked the character counts as engaged with it while it stands in
+/// sight.
+const ENGAGED_FOR: Duration = Duration::from_secs(30);
+/// How near a container the walk to it ends, metres (nearer when its use radius is less).
+const WALK_WITHIN: f32 = 1.5;
+/// How much past the walk's end a container still counts as reached, metres.
+const REACH_SLACK: f32 = 0.75;
+/// The most walks toward one container before the server's own walk is left to finish it.
+const MOST_WALKS: u32 = 4;
+/// How long a walk to a container may take.
+const WALK_TIMEOUT: Duration = Duration::from_secs(60);
+/// How near a spot that hurt a container counts as lying in it, metres.
+const HURT_NEAR: f32 = 2.0;
+/// How long a container that did not open waits before it is tried again.
+const OPEN_RETRY: Duration = Duration::from_secs(30);
+/// How many times a container is tried before it is left.
+const OPEN_TRIES: u32 = 3;
+/// How many tries an item gets when no answer comes.
+const TAKE_TRIES: u32 = 3;
+/// How many times an item the server was too busy to move is sent again.
+const BUSY_TRIES: u32 = 20;
+/// How long a corpse's description is waited for before its guessed owner stands.
+const DESCRIBE_WAIT: Duration = Duration::from_secs(5);
+/// How long a looted chest waits to reset and refill (the server's default) before it is looted again.
+const CHEST_RESET: Duration = Duration::from_secs(120);
+/// How long a chest no key opened is left before it is tried again.
+const CHEST_SKIP: Duration = Duration::from_secs(600);
+/// The most keys tried on one chest a round.
+const KEY_TRIES: usize = 4;
+/// How long a container waits behind a fight before Auto-Loot takes a turn, with no monster close.
+pub const STARVE_AFTER: Duration = Duration::from_secs(8);
+/// How many times a scroll is read before it is kept unread.
+const READ_TRIES: u32 = 2;
+/// How long after a read the scroll is waited for to be used up.
+const READ_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 enum Job {
@@ -129,18 +231,39 @@ enum Job {
         taken: u32,
         /// A move the server said was done, to see it really left the container.
         check: Option<u32>,
-        /// Items given a second try after no answer.
-        retried: BTreeSet<u32>,
+        /// Tries after no answer, and sends after the server was too busy, by item.
+        retried: BTreeMap<u32, (u32, u32)>,
     },
     Salvage(Vec<u32>),
     Combine(u32, u32),
     Tidy,
+    /// Appraising a corpse to read whose kill it was.
+    Describe {
+        container: u32,
+        name: String,
+    },
+    /// Reading a carried scroll.
+    Read(u32),
+    /// Trying carried keys on a locked chest.
+    Unlock {
+        container: u32,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone)]
 enum Sent {
     Open,
     Appraise,
+    Describe,
+    /// A walk toward a container.
+    Walk,
+    /// A scroll read, by id and name.
+    Read(u32, String),
+    /// A key tried on a chest.
+    Key {
+        container: u32,
+    },
     Take(u32),
     Salvage,
     Combine(u32, u32),
@@ -155,6 +278,31 @@ pub struct AutoLoot {
     done: BTreeSet<u32>,
     /// Containers left part looted because the pack was full, by id.
     unfinished: BTreeSet<u32>,
+    /// Containers that did not open: how many times, and when they are tried again.
+    unopened: BTreeMap<u32, (u32, Duration)>,
+    /// Corpses appraised for their killer, and when.
+    describing: BTreeMap<u32, Duration>,
+    /// Scrolls read: how many times, and when last.
+    reads: BTreeMap<u32, (u32, Duration)>,
+    /// Chests looted, and when: each is looted again once it has reset.
+    chests_done: BTreeMap<u32, Duration>,
+    /// Chests a key of ours turned in, and when: the lock is read again before it is opened.
+    keyed: BTreeMap<u32, Duration>,
+    /// Keys tried on each chest this round, by name.
+    keys_tried: BTreeMap<u32, BTreeSet<String>>,
+    /// Boost Loot has the turn: there is a container to loot and no fight engaged.
+    boosting: bool,
+    /// Each container's number in the lines, by id, and the next number.
+    numbers: BTreeMap<u32, u32>,
+    next_number: u32,
+    /// Walks sent toward each container this try.
+    walks: BTreeMap<u32, u32>,
+    /// The spots a floor hurt the character at this session, walked round.
+    hurt: Vec<crate::world::Place>,
+    /// When something last struck, missed or cast at the character.
+    struck: Option<Duration>,
+    /// Monsters that attacked the character, by id, and when last.
+    engaged: BTreeMap<u32, Duration>,
     /// Items left for good, by id, and why.
     left: BTreeMap<u32, String>,
     job: Option<Job>,
@@ -192,6 +340,19 @@ impl AutoLoot {
             settings,
             done: BTreeSet::new(),
             unfinished: BTreeSet::new(),
+            unopened: BTreeMap::new(),
+            describing: BTreeMap::new(),
+            reads: BTreeMap::new(),
+            chests_done: BTreeMap::new(),
+            keyed: BTreeMap::new(),
+            keys_tried: BTreeMap::new(),
+            boosting: false,
+            numbers: BTreeMap::new(),
+            next_number: 1,
+            walks: BTreeMap::new(),
+            hurt: Vec::new(),
+            struck: None,
+            engaged: BTreeMap::new(),
             left: BTreeMap::new(),
             job: None,
             sent: None,
@@ -224,9 +385,101 @@ impl AutoLoot {
         view.world.inventory.as_ref()
     }
 
-    /// Whether the character is fighting, as far as the client knows.
+    /// Whether the character is in a fight, as the controller judges it.
     fn fighting(view: &View<'_>) -> bool {
-        view.world.character.as_ref().is_some_and(|c| c.fighting)
+        view.world.fight.on()
+    }
+
+    /// Whether a corpse may be opened now: no fight, or a fight with no reachable monster within
+    /// a few metres (the turn it gets once it has waited [`STARVE_AFTER`]), or Boost Loot with no
+    /// fight engaged.
+    fn may_open(&self, view: &View<'_>) -> bool {
+        !Self::fighting(view)
+            || Self::clear(view)
+            || (self.settings.boost && !view.world.threat.engaged())
+    }
+
+    /// The container's number in the lines, given the first time it is asked for.
+    fn number(&mut self, id: u32) -> u32 {
+        let next = &mut self.next_number;
+        *self.numbers.entry(id).or_insert_with(|| {
+            *next += 1;
+            *next - 1
+        })
+    }
+
+    /// The container's name with its number: "Corpse of Drudge (#3)".
+    fn label(&mut self, c: &Container) -> String {
+        format!("{} (#{})", c.name, self.number(c.id))
+    }
+
+    /// The container's name with how far off it is and its number: "Corpse of Drudge (2 m, #3)".
+    fn placed(&mut self, c: &Container) -> String {
+        format!(
+            "{} ({:.0} m, #{})",
+            c.name,
+            c.distance.max(0.0),
+            self.number(c.id)
+        )
+    }
+
+    /// Note the fights' blows at the character, and the monsters that dealt them.
+    fn note_attacks(&mut self, view: &View<'_>) {
+        use pyreal_plugin_api::combat::{CombatEvent, Side};
+        let now = view.now;
+        for e in &view.world.combat {
+            match e {
+                CombatEvent::Damage {
+                    side: Side::Taken,
+                    other,
+                    ..
+                }
+                | CombatEvent::Evaded {
+                    side: Side::Taken,
+                    other,
+                    ..
+                }
+                | CombatEvent::Resisted {
+                    side: Side::Taken,
+                    other,
+                    ..
+                } => {
+                    self.struck = Some(now);
+                    if let Some(id) = other {
+                        self.engaged.insert(*id, now);
+                    }
+                }
+                CombatEvent::Kill { id, .. } => {
+                    self.engaged.remove(id);
+                }
+                _ => {}
+            }
+        }
+        self.engaged
+            .retain(|_, t| now.saturating_sub(*t) < ENGAGED_FOR);
+    }
+
+    /// Whether anything is attacking the character: struck at lately, or a reachable monster
+    /// that attacked it still standing in sight.
+    fn attacked(&self, view: &View<'_>) -> bool {
+        let now = view.now;
+        if self
+            .struck
+            .is_some_and(|t| now.saturating_sub(t) < ATTACKED_QUIET)
+        {
+            return true;
+        }
+        let reachable = &view.world.threat.reachable;
+        view.world.field.as_ref().is_some_and(|f| {
+            f.monsters
+                .iter()
+                .any(|m| self.engaged.contains_key(&m.id) && m.seen() && reachable.contains(&m.id))
+        })
+    }
+
+    /// No reachable monster within a few metres, as far as the client knows.
+    fn clear(view: &View<'_>) -> bool {
+        view.world.threat.clear()
     }
 
     fn say_once(&mut self, line: String) {
@@ -248,23 +501,207 @@ impl AutoLoot {
         }
     }
 
-    /// Whether `c` is to be looted.
-    fn wanted(&self, inv: &Inventory, c: &Container) -> bool {
-        let source = match c.source {
-            Source::Own => true,
-            Source::Fellow => self.settings.fellows,
-            Source::Chest => self.settings.chests,
-            Source::Mine => false,
-        };
-        source
-            && c.distance <= self.settings.range
-            && !self.done.contains(&c.id)
-            && (!self.unfinished.contains(&c.id) || !inv.pack_full())
+    /// Whether the packs are full but for the slots kept for weapon swaps.
+    fn short_of_room(&self, inv: &Inventory) -> bool {
+        inv.pack_full() || (!inv.packs.is_empty() && inv.free_slots() <= self.settings.reserve)
     }
 
-    /// The next container to loot: the nearest one wanted.
-    fn next_container<'a>(&self, inv: &'a Inventory) -> Option<&'a Container> {
-        inv.containers.iter().find(|c| self.wanted(inv, c))
+    /// A container that did not open, waiting to be tried again.
+    fn resting(&self, c: u32, now: Duration) -> bool {
+        self.unopened.get(&c).is_some_and(|(_, t)| now < *t)
+    }
+
+    /// Whether the corpse `c`'s owner is only guessed and its description could tell: a fellow's
+    /// kill when only fellows' kills are looted, or one of no known killer when not every corpse is.
+    fn guessed(&self, c: &Container) -> bool {
+        !c.described
+            && !self.settings.all_corpses
+            && match c.source {
+                Source::Fellow => self.settings.fellows,
+                Source::Other => true,
+                _ => false,
+            }
+    }
+
+    /// When the shut chest `c`'s lock last changed as far as Auto-Loot knows: it was looted, or a
+    /// key of ours turned in it.
+    fn lock_changed(&self, c: u32) -> Option<Duration> {
+        self.chests_done
+            .get(&c)
+            .copied()
+            .max(self.keyed.get(&c).copied())
+    }
+
+    /// Whether the shut chest `c`'s lock is to be read: it has not been appraised since it was
+    /// last looted or a key turned in it.
+    fn lock_unread(&self, c: &Container) -> bool {
+        c.source == Source::Chest
+            && !c.open
+            && match (self.describing.get(&c.id), self.lock_changed(c.id)) {
+                (None, None) => !c.described,
+                (None, Some(_)) => true,
+                (Some(asked), Some(since)) => *asked < since,
+                (Some(_), None) => false,
+            }
+    }
+
+    /// Whether the chest `c`'s appraisal was asked for and is still awaited: a first one until it
+    /// comes, a later one (whose answer can't be told from the last) for the whole wait.
+    fn lock_awaited(&self, c: &Container, now: Duration) -> bool {
+        c.source == Source::Chest
+            && !c.open
+            && self.describing.get(&c.id).is_some_and(|t| {
+                now < *t + DESCRIBE_WAIT && (self.lock_changed(c.id).is_some() || !c.described)
+            })
+    }
+
+    /// A corpse to appraise for its killer (guessed, not asked about yet) or a chest for its lock,
+    /// in range.
+    fn to_describe<'a>(&self, inv: &'a Inventory, now: Duration) -> Option<&'a Container> {
+        inv.containers.iter().find(|c| {
+            let corpse = self.guessed(c) && !self.describing.contains_key(&c.id);
+            let chest = self.settings.chests && self.lock_unread(c) && self.chest_due(c, now);
+            (corpse || chest)
+                && c.distance <= self.settings.range
+                && !self.done.contains(&c.id)
+                && !self.resting(c.id, now)
+        })
+    }
+
+    /// Whether the chest `c` has reset since it was last looted.
+    fn chest_due(&self, c: &Container, now: Duration) -> bool {
+        self.chests_done
+            .get(&c.id)
+            .is_none_or(|t| now >= *t + CHEST_RESET)
+    }
+
+    /// A container looted to the end: a chest is looted again once it resets.
+    fn finished(&mut self, inv: &Inventory, container: u32, now: Duration) {
+        self.walks.remove(&container);
+        let chest = inv
+            .containers
+            .iter()
+            .any(|c| c.id == container && c.source == Source::Chest);
+        if chest {
+            self.chests_done.insert(container, now);
+            self.keyed.remove(&container);
+            self.keys_tried.remove(&container);
+        } else {
+            self.done.insert(container);
+        }
+        self.unfinished.remove(&container);
+    }
+
+    /// A carried key not yet tried on `chest`, one of each name.
+    fn next_key<'a>(&self, inv: &'a Inventory, chest: u32) -> Option<&'a Thing> {
+        let tried = self.keys_tried.get(&chest);
+        if tried.is_some_and(|t| t.len() >= KEY_TRIES) {
+            return None;
+        }
+        inv.carried()
+            .find(|t| t.key && tried.is_none_or(|n| !n.contains(&t.name)))
+    }
+
+    /// Whether `c` is to be looted.
+    fn wanted(&self, inv: &Inventory, c: &Container, now: Duration) -> bool {
+        let source = match c.source {
+            Source::Own => true,
+            Source::Fellow => self.settings.fellows || self.settings.all_corpses,
+            Source::Other => self.settings.all_corpses,
+            Source::Chest => self.settings.chests,
+            Source::Mine => self.settings.own_corpse,
+        };
+        // A guessed corpse waits for its description, a while; a chest for its lock and reset.
+        let waiting = self.guessed(c)
+            && self
+                .describing
+                .get(&c.id)
+                .is_none_or(|t| now < *t + DESCRIBE_WAIT);
+        // A chest still open from its last looting waits for the server to shut it on its reset.
+        let chest_waits = c.source == Source::Chest
+            && (!self.chest_due(c, now)
+                || self.lock_unread(c)
+                || self.lock_awaited(c, now)
+                || (c.open && self.chests_done.contains_key(&c.id)));
+        source
+            && !waiting
+            && !chest_waits
+            && c.distance <= self.settings.range
+            && !self.done.contains(&c.id)
+            && !self.resting(c.id, now)
+            && (!self.unfinished.contains(&c.id) || !self.short_of_room(inv) || c.rare)
+    }
+
+    /// The next container to loot: the character's own corpse, then a corpse that generated a
+    /// rare, then the nearest one wanted.
+    fn next_container<'a>(&self, inv: &'a Inventory, now: Duration) -> Option<&'a Container> {
+        let mut wanted = inv.containers.iter().filter(|c| self.wanted(inv, c, now));
+        let first = wanted.clone().find(|c| c.source == Source::Mine);
+        let rare = wanted.clone().find(|c| c.rare);
+        first.or(rare).or_else(|| wanted.next())
+    }
+
+    /// Whether `c` lies on a spot a floor hurt the character.
+    fn in_hurt(&self, c: &Container) -> bool {
+        c.place
+            .is_some_and(|p| self.hurt.iter().any(|h| h.distance(&p) <= HURT_NEAR))
+    }
+
+    /// A walk toward `c` when it is out of reach: to it, or first round a spot that hurt. `None`
+    /// once it is in reach, its place unknown, it lies where a floor hurt, or the walks are used
+    /// up (the server's own walk then finishes the way).
+    fn walk_to<C: From<Command>>(&mut self, c: &Container, view: &View<'_>) -> Option<Step<C>> {
+        let place = c.place?;
+        let within = c
+            .use_radius
+            .map_or(WALK_WITHIN, |r| r.min(WALK_WITHIN))
+            .max(0.5);
+        if c.distance <= within + REACH_SLACK || self.in_hurt(c) {
+            return None;
+        }
+        let walks = self.walks.entry(c.id).or_insert(0);
+        if *walks >= MOST_WALKS {
+            return None;
+        }
+        *walks += 1;
+        let round = view
+            .world
+            .position
+            .and_then(|here| crate::hunt::round_hazards(&here, &place, &self.hurt));
+        let at = self.placed(c);
+        let (to, within, what) = match round {
+            Some(step) => (
+                step,
+                0.5,
+                format!("going round the floor that hurt, to the {at}"),
+            ),
+            None => (place, within, format!("walking to the {at}")),
+        };
+        Some(self.act(
+            Sent::Walk,
+            ActionKind::Move,
+            AutoDomain::Nav,
+            Command::Walk { to, within },
+            what,
+        ))
+    }
+
+    /// A container did not open: tried again in a while, or left after the last try.
+    fn not_opened(&mut self, container: u32, name: &str, because: &str, now: Duration) {
+        self.walks.remove(&container);
+        let tries = self.unopened.get(&container).map_or(0, |(n, _)| *n) + 1;
+        if tries >= OPEN_TRIES {
+            self.unopened.remove(&container);
+            self.done.insert(container);
+            self.notes.push(format!(
+                "The {name} could not be opened after {tries} tries because {because}, so it was left."
+            ));
+        } else {
+            self.unopened.insert(container, (tries, now + OPEN_RETRY));
+            self.notes.push(format!(
+                "The {name} could not be opened because {because}, so it is tried again in 30 seconds."
+            ));
+        }
     }
 
     /// Carried items to salvage, at most a batch.
@@ -297,7 +734,9 @@ impl AutoLoot {
             if b.units >= BAG_UNITS {
                 continue;
             }
-            if let Some(range) = self.settings.combine.range(b.material, b.workmanship) {
+            // The profile's own combining, else the settings'.
+            let combine = inv.combine.as_ref().unwrap_or(&self.settings.combine);
+            if let Some(range) = combine.range(b.material, b.workmanship) {
                 groups
                     .entry((b.material, range))
                     .or_default()
@@ -317,6 +756,20 @@ impl AutoLoot {
         None
     }
 
+    /// A carried scroll to read: one teaching a spell the character can learn, which the
+    /// setting or the profile's Read says to read, not read too often already.
+    fn to_read<'a>(&self, inv: &'a Inventory, now: Duration) -> Option<&'a Thing> {
+        inv.carried().find(|t| {
+            t.learn.is_some()
+                && (self.settings.learn_spells || t.verdict() == Some(Verdict::Read))
+                && !self.left.contains_key(&t.id)
+                && self
+                    .reads
+                    .get(&t.id)
+                    .is_none_or(|(n, at)| *n < READ_TRIES && now >= *at + READ_WAIT)
+        })
+    }
+
     fn tidy_due(&self, now: Duration) -> bool {
         self.settings.tidy
             && self.since_tidy > 0
@@ -325,25 +778,58 @@ impl AutoLoot {
                 .is_none_or(|t| now.saturating_sub(t) >= TIDY_GAP)
     }
 
-    /// The next job, in order: a container, salvage, a bag to combine, a tidy.
-    fn pick(&mut self, inv: &Inventory, now: Duration, fighting: bool) -> Option<Job> {
-        if let Some(c) = self.next_container(inv) {
+    /// The next job, in order: a corpse to appraise, a container, salvage, a bag to combine, a
+    /// tidy.
+    fn pick(
+        &mut self,
+        inv: &Inventory,
+        now: Duration,
+        fighting: bool,
+        may_open: bool,
+    ) -> Option<Job> {
+        if let Some(c) = self.to_describe(inv, now) {
+            return Some(Job::Describe {
+                container: c.id,
+                name: self.label(c),
+            });
+        }
+        if let Some(c) = self.next_container(inv, now) {
+            // Open with nothing listed yet: its contents are waited for a while.
+            if c.open && c.items.is_empty() {
+                return Some(Job::Open {
+                    container: c.id,
+                    name: self.label(c),
+                    until: Some(now + OPEN_WAIT),
+                });
+            }
             if c.open {
                 return Some(Job::Judge {
                     container: c.id,
-                    name: c.name.clone(),
+                    name: self.label(c),
                     cursor: 0,
                     take: Vec::new(),
                     asked: BTreeMap::new(),
                 });
             }
-            // Opening walks to it: not while fighting.
-            if !fighting {
+            // Opening walks to it: not while fighting, unless Boost Loot puts corpses first or no
+            // monster is close.
+            if may_open {
+                if c.source == Source::Chest && c.locked {
+                    return Some(Job::Unlock {
+                        container: c.id,
+                        name: self.label(c),
+                    });
+                }
                 return Some(Job::Open {
                     container: c.id,
-                    name: c.name.clone(),
+                    name: self.label(c),
                     until: None,
                 });
+            }
+        }
+        if !fighting {
+            if let Some(t) = self.to_read(inv, now) {
+                return Some(Job::Read(t.id));
             }
         }
         let salvage = self.to_salvage(inv, now);
@@ -363,20 +849,58 @@ impl AutoLoot {
     }
 
     /// Whether an item in a container is to be taken, from the marks and the profile; `None`
-    /// while the profile has not judged it yet.
-    fn takes(&self, inv: &Inventory, t: &Thing) -> Option<Decision> {
+    /// while the profile has not judged it yet. `approved` are the items already to be taken
+    /// from this container. A rare is always taken.
+    fn takes(&self, inv: &Inventory, t: &Thing, approved: &[u32]) -> Option<Decision> {
         if self.left.contains_key(&t.id) {
             return Some(Decision::Leave);
+        }
+        if t.never_sell == Some(NeverSell::Rare) {
+            return Some(Decision::Take);
+        }
+        // A scroll to learn from, one a spell: none carried, none taken from here yet. With Keep
+        // Unlearned, a scroll of an unknown spell it can't learn yet too, kept unread.
+        let unknown = if self.settings.learn_spells && t.learn.is_some() {
+            t.learn
+        } else {
+            t.unknown_spell.filter(|_| self.settings.keep_unlearned)
+        };
+        if let Some(spell) = unknown {
+            let same = |o: &Thing| o.learn == Some(spell) || o.unknown_spell == Some(spell);
+            let had = inv.carried().any(same)
+                || approved.iter().any(|i| inv.items.get(i).is_some_and(same));
+            if !had {
+                return Some(Decision::Take);
+            }
+        }
+        // A level VIII component, while the unknown spells need more of it than is carried.
+        if let Some(need) = t.viii_need.filter(|_| self.settings.viii_components) {
+            let by_name = |o: &Thing| o.name == t.name;
+            let have: u32 = inv
+                .carried()
+                .filter(|o| by_name(o))
+                .map(|o| o.stack)
+                .sum::<u32>()
+                + approved
+                    .iter()
+                    .filter_map(|i| inv.items.get(i))
+                    .filter(|o| by_name(o))
+                    .map(|o| o.stack)
+                    .sum::<u32>();
+            if have < need {
+                return Some(Decision::Take);
+            }
         }
         match t.mark {
             Some(Mark::Keep) => return Some(Decision::Take),
             Some(Mark::Junk) => return Some(Decision::Leave),
             None => {}
         }
-        Some(match t.judged.as_ref()?.verdict {
+        let j = t.judged.as_ref()?;
+        Some(match j.verdict {
             Verdict::Appraise => Decision::Appraise,
             Verdict::KeepUpTo(n) => {
-                if inv.carried_of_class(t.class) < n {
+                if Self::kept_count(inv, t, approved) < n {
                     Decision::Take
                 } else {
                     Decision::Leave
@@ -385,6 +909,29 @@ impl AutoLoot {
             v if v.loots() => Decision::Take,
             _ => Decision::Leave,
         })
+    }
+
+    /// How many units a Keep # rule counts toward its number for `t`: those carried that its
+    /// rule decided (or of its class, whichever is more), and those already to be taken.
+    fn kept_count(inv: &Inventory, t: &Thing, approved: &[u32]) -> u32 {
+        let rule = t.judged.as_ref().and_then(|j| j.rule.as_deref());
+        let same = |o: &Thing| match (rule, o.judged.as_ref().and_then(|j| j.rule.as_deref())) {
+            (Some(a), Some(b)) => a == b,
+            _ => o.class == t.class && t.class != 0,
+        };
+        let by_rule: u32 = inv
+            .carried()
+            .filter(|o| rule.is_some() && same(o))
+            .map(|o| o.stack)
+            .sum();
+        let carried = by_rule.max(inv.carried_of_class(t.class));
+        let taking: u32 = approved
+            .iter()
+            .filter_map(|id| inv.items.get(id))
+            .filter(|o| same(o))
+            .map(|o| o.stack)
+            .sum();
+        carried + taking
     }
 
     fn act<C: From<Command>>(
@@ -396,10 +943,10 @@ impl AutoLoot {
         what: String,
     ) -> Step<C> {
         self.sent = Some(sent);
-        let timeout = if let Command::Use(_) = c {
-            USE_TIMEOUT
-        } else {
-            kind.default_timeout()
+        let timeout = match c {
+            Command::Use(_) => USE_TIMEOUT,
+            Command::Walk { .. } => WALK_TIMEOUT,
+            _ => kind.default_timeout(),
         };
         Step::Act(Action::command(kind, Some(domain), C::from(c), what).with_timeout(timeout))
     }
@@ -423,7 +970,9 @@ impl AutoLoot {
                 name,
                 until,
             } => {
-                if open(container).is_some_and(|c| c.open) {
+                // Open, and its contents listed or waited for long enough.
+                let waited = until.is_some_and(|t| now >= t);
+                if open(container).is_some_and(|c| c.open && (!c.items.is_empty() || waited)) {
                     self.job = Some(Job::Judge {
                         container,
                         name,
@@ -435,9 +984,7 @@ impl AutoLoot {
                 }
                 match until {
                     Some(t) if now >= t => {
-                        self.done.insert(container);
-                        self.notes
-                            .push(format!("The {name} did not open, so it was left."));
+                        self.not_opened(container, &name, "it showed nothing", now);
                         Step::Working
                     }
                     Some(_) => {
@@ -449,9 +996,27 @@ impl AutoLoot {
                         Step::Working
                     }
                     None if open(container).is_none() => Step::Working,
-                    None if Self::fighting(view) => Step::Working,
+                    None if !self.may_open(view) => Step::Working,
                     None => {
-                        let what = format!("opening the {name}");
+                        if let Some(walk) = open(container).and_then(|c| self.walk_to(c, view)) {
+                            self.job = Some(Job::Open {
+                                container,
+                                name,
+                                until: None,
+                            });
+                            return walk;
+                        }
+                        if let Some(c) = open(container).filter(|c| self.in_hurt(c)) {
+                            self.done.insert(c.id);
+                            self.notes.push(format!(
+                                "The {name} lies where a floor hurt you, so it was left."
+                            ));
+                            return Step::Working;
+                        }
+                        let what = match open(container) {
+                            Some(c) => format!("opening the {}", self.placed(c)),
+                            None => format!("opening the {name}"),
+                        };
                         self.job = Some(Job::Open {
                             container,
                             name,
@@ -479,6 +1044,7 @@ impl AutoLoot {
                     return Step::Working;
                 };
                 let items = c.items.clone();
+                let mine = c.source == Source::Mine;
                 while cursor < items.len() {
                     let id = items[cursor];
                     let Some(t) = inv.items.get(&id) else {
@@ -495,7 +1061,12 @@ impl AutoLoot {
                         });
                         return Step::Working;
                     }
-                    match self.takes(inv, t) {
+                    let decision = if mine && !self.left.contains_key(&id) {
+                        Some(Decision::Take)
+                    } else {
+                        self.takes(inv, t, &take)
+                    };
+                    match decision {
                         // The client judges a few items a frame: this one next frame.
                         None => {
                             self.job = Some(Job::Judge {
@@ -544,8 +1115,7 @@ impl AutoLoot {
                     cursor += 1;
                 }
                 if take.is_empty() {
-                    self.done.insert(container);
-                    self.unfinished.remove(&container);
+                    self.finished(inv, container, now);
                     self.notes
                         .push(format!("Nothing in the {name} was wanted."));
                     return Step::Working;
@@ -558,7 +1128,7 @@ impl AutoLoot {
                     total,
                     taken: 0,
                     check: None,
-                    retried: BTreeSet::new(),
+                    retried: BTreeMap::new(),
                 });
                 self.step(inv, view, budget)
             }
@@ -624,14 +1194,41 @@ impl AutoLoot {
                         total = total.saturating_sub(1);
                         continue;
                     }
-                    let Some(room) = inv.room_for(t) else {
+                    let rare = t.never_sell == Some(NeverSell::Rare) || c.source == Source::Mine;
+                    let room = inv.room_for(t).filter(|r| {
+                        rare || matches!(r, Room::Join(_))
+                            || inv.free_slots() > self.settings.reserve
+                    });
+                    let Some(room) = room else {
                         plan.push_front(id);
+                        // A rare further on still goes into the kept slots.
+                        let rare_next = plan.iter().position(|i| {
+                            inv.items.get(i).is_some_and(|r| {
+                                r.container == container
+                                    && r.never_sell == Some(NeverSell::Rare)
+                                    && !self.left.contains_key(i)
+                                    && inv.room_for(r).is_some()
+                            })
+                        });
+                        if let Some(at) = rare_next.filter(|_| !inv.pack_full()) {
+                            if let Some(r) = plan.remove(at) {
+                                plan.push_front(r);
+                            }
+                            continue;
+                        }
                         self.unfinished.insert(container);
                         self.done.remove(&container);
-                        let line = format!(
-                            "Your pack is full, so {} items were left in the {name}.",
-                            plan.len()
-                        );
+                        let line = if inv.pack_full() {
+                            format!(
+                                "Your pack is full, so {} items were left in the {name}.",
+                                plan.len()
+                            )
+                        } else {
+                            format!(
+                                "Your pack is full but for the slots kept for weapon swaps, so {} items were left in the {name}.",
+                                plan.len()
+                            )
+                        };
                         self.notes.push(line.clone());
                         self.full = Some(line);
                         return Step::Working;
@@ -661,8 +1258,7 @@ impl AutoLoot {
                         what,
                     );
                 }
-                self.done.insert(container);
-                self.unfinished.remove(&container);
+                self.finished(inv, container, now);
                 self.since_tidy += taken;
                 self.notes.push(match taken {
                     1 => format!("Took 1 item from the {name}."),
@@ -716,6 +1312,76 @@ impl AutoLoot {
                     what,
                 )
             }
+            Job::Describe { container, name } => {
+                let Some(c) = open(container) else {
+                    return Step::Working;
+                };
+                let chest = c.source == Source::Chest;
+                let at = self.placed(c);
+                let what = if chest {
+                    format!("appraising the {at} to see whether it is locked")
+                } else {
+                    format!("appraising the {at} to see whose kill it was")
+                };
+                self.describing.insert(container, now);
+                self.job = Some(Job::Describe { container, name });
+                self.act(
+                    Sent::Describe,
+                    ActionKind::Use,
+                    AutoDomain::Loot,
+                    Command::Appraise(container),
+                    what,
+                )
+            }
+            Job::Unlock { container, name } => {
+                if open(container).is_none() || !inv.ready {
+                    return Step::Working;
+                }
+                let Some(key) = self.next_key(inv, container) else {
+                    self.keys_tried.remove(&container);
+                    self.unopened.insert(container, (0, now + CHEST_SKIP));
+                    self.notes.push(format!(
+                        "The {name} is locked and no key you carry opens it, so it is tried again in 10 minutes."
+                    ));
+                    return Step::Working;
+                };
+                self.keys_tried
+                    .entry(container)
+                    .or_default()
+                    .insert(key.name.clone());
+                let what = format!("unlocking the {name} with the {}", key.name);
+                let c = Command::UseOn {
+                    item: key.id,
+                    target: container,
+                };
+                self.job = Some(Job::Unlock { container, name });
+                self.act(
+                    Sent::Key { container },
+                    ActionKind::Use,
+                    AutoDomain::Loot,
+                    c,
+                    what,
+                )
+            }
+            Job::Read(id) => {
+                let Some(t) = inv.items.get(&id).filter(|t| t.learn.is_some()) else {
+                    return Step::Working;
+                };
+                if !inv.ready || Self::fighting(view) {
+                    return Step::Working;
+                }
+                let n = self.reads.get(&id).map_or(0, |(n, _)| *n) + 1;
+                self.reads.insert(id, (n, now));
+                let what = format!("reading the {}", t.name);
+                self.job = Some(Job::Read(id));
+                self.act(
+                    Sent::Read(id, t.name.clone()),
+                    ActionKind::Use,
+                    AutoDomain::Loot,
+                    Command::Use(id),
+                    what,
+                )
+            }
             Job::Tidy => {
                 self.job = Some(Job::Tidy);
                 self.act(
@@ -735,13 +1401,15 @@ impl AutoLoot {
             Some(p) => format!("Items you marked Keep, and {p}."),
             None => "Items you marked Keep.".to_owned(),
         };
-        if self.settings.fellows {
+        if self.settings.all_corpses {
+            settings.push_str(" Every corpse too.");
+        } else if self.settings.fellows {
             settings.push_str(" Fellows' kills too.");
         }
         if self.settings.chests {
             settings.push_str(" Chests too.");
         }
-        let pack_full = inv.is_some_and(Inventory::pack_full);
+        let pack_full = inv.is_some_and(|i| self.short_of_room(i));
         if !pack_full {
             self.full = None;
         }
@@ -756,6 +1424,9 @@ impl AutoLoot {
             Some(Job::Salvage(items)) => format!("Salvaging {} items.", items.len()),
             Some(Job::Combine(..)) => "Combining two salvage bags.".to_owned(),
             Some(Job::Tidy) => "Tidying the pack.".to_owned(),
+            Some(Job::Describe { name, .. }) => format!("Appraising the {name}."),
+            Some(Job::Read(_)) => "Reading a scroll.".to_owned(),
+            Some(Job::Unlock { name, .. }) => format!("Unlocking the {name}."),
             None if pack_full => self
                 .full
                 .clone()
@@ -795,13 +1466,21 @@ enum Decision {
     Appraise,
 }
 
+/// The refusal's code, from the `(0x....)` that ends it.
+fn code_of(why: &str) -> Option<u32> {
+    why.rsplit_once("0x")
+        .and_then(|(_, c)| u32::from_str_radix(c.trim_end_matches(')'), 16).ok())
+}
+
+/// The server said the character is too busy (0x001D).
+fn too_busy(why: &str) -> bool {
+    code_of(why) == Some(0x001D)
+}
+
 /// Why the server refused to let an item go to the pack, from its refusal's code.
 #[must_use]
 pub fn refusal(why: &str) -> String {
-    let code = why
-        .rsplit_once("0x")
-        .and_then(|(_, c)| u32::from_str_radix(c.trim_end_matches(')'), 16).ok());
-    match code {
+    match code_of(why) {
         Some(0x0584) => "you can carry only one".into(),
         Some(0x043E) => "you finished its quest too recently".into(),
         Some(0x043F) => "you have finished its quest as many times as you can".into(),
@@ -820,39 +1499,123 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
         "Auto-Loot"
     }
 
+    /// A container waiting behind a fight gets a turn after a while, with no monster close.
+    fn starves_after(&self) -> Option<Duration> {
+        Some(STARVE_AFTER)
+    }
+
+    /// Ahead of combat while Boost Loot has a container to loot and no fight is engaged.
     fn priority(&self) -> Priority {
+        if self.boosting {
+            Priority::Buffs
+        } else {
+            Priority::Loot
+        }
+    }
+
+    fn class(&self) -> Priority {
         Priority::Loot
+    }
+
+    fn gives_way_to_heals(&self) -> bool {
+        true
+    }
+
+    fn gives_way_to_fights(&self) -> bool {
+        true
+    }
+
+    // A walk to a container or its open stops while something attacks the character; the job
+    // goes on after.
+    fn lets_go(&mut self, view: &View<'_>) -> bool {
+        matches!(self.sent, Some(Sent::Walk | Sent::Open)) && self.attacked(view)
     }
 
     fn feature(&self) -> Option<BotFeature> {
         Some(BotFeature::Loot)
     }
 
+    /// Every tick, whoever has the turn: the spots a floor hurts at, for the walks to go round,
+    /// and the blows at the character.
+    fn see(&mut self, view: &View<'_>) {
+        if !view.world.hazard_hits.is_empty() {
+            if let Some(here) = view.world.position {
+                if !self.hurt.iter().any(|h| h.distance(&here) < 1.0) {
+                    self.hurt.push(here);
+                }
+            }
+        }
+        self.note_attacks(view);
+    }
+
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
         let inv = Self::inventory(view).cloned();
         self.update_report(inv.as_deref());
-        let inv = inv?;
+        let Some(inv) = inv else {
+            self.boosting = false;
+            return None;
+        };
         let now = view.now;
         if self.hold.is_some_and(|t| now < t) {
+            self.boosting = false;
+            return None;
+        }
+        // Nothing while anything attacks the character: no turn, no waiting for one.
+        if self.attacked(view) {
+            self.boosting = false;
+            return None;
+        }
+        let looting = matches!(
+            self.job,
+            Some(Job::Open { .. } | Job::Judge { .. } | Job::Take { .. } | Job::Unlock { .. })
+        );
+        // Boost Loot: corpses first, but never ahead of a fight engaged.
+        self.boosting = self.settings.boost
+            && !view.world.threat.engaged()
+            && (looting || self.next_container(&inv, now).is_some());
+        // An open not sent yet waits, wanting nothing, while the fight holds it.
+        if matches!(
+            self.job,
+            Some(Job::Open { until: None, .. } | Job::Unlock { .. })
+        ) && !self.may_open(view)
+        {
             return None;
         }
         if let Some(job) = &self.job {
-            return Some(Want::because(match job {
+            let (why, looting) = match job {
                 Job::Open { name, .. } | Job::Judge { name, .. } | Job::Take { name, .. } => {
-                    format!("The {name} is being looted.")
+                    (format!("The {name} is being looted."), true)
                 }
-                Job::Salvage(_) => "Items are being salvaged.".to_owned(),
-                Job::Combine(..) => "Salvage bags are being combined.".to_owned(),
-                Job::Tidy => "The pack is being tidied.".to_owned(),
-            }));
+                Job::Describe { name, .. } => (format!("The {name} is being appraised."), true),
+                Job::Unlock { name, .. } => (format!("The {name} is being unlocked."), true),
+                Job::Salvage(_) => ("Items are being salvaged.".to_owned(), false),
+                Job::Combine(..) => ("Salvage bags are being combined.".to_owned(), false),
+                Job::Tidy => ("The pack is being tidied.".to_owned(), false),
+                Job::Read(_) => ("A scroll is being read.".to_owned(), false),
+            };
+            return Some(if looting {
+                Want::looting(why).begun()
+            } else {
+                Want::because(why)
+            });
         }
         if inv.busy {
             return None;
         }
-        if let Some(c) = self.next_container(&inv) {
-            if c.open || !Self::fighting(view) {
-                return Some(Want::because(format!("The {} is near.", c.name)));
+        if let Some(c) = self.to_describe(&inv, now) {
+            return Some(Want::looting(if c.source == Source::Chest {
+                format!("Whether the {} is locked is not known.", c.name)
+            } else {
+                format!("Whose kill the {} was is not known.", c.name)
+            }));
+        }
+        if let Some(c) = self.next_container(&inv, now) {
+            if c.open || self.may_open(view) {
+                return Some(Want::looting(format!("The {} is near.", c.name)));
             }
+        }
+        if !Self::fighting(view) && self.to_read(&inv, now).is_some() {
+            return Some(Want::because("A scroll teaches a spell you can learn."));
         }
         if !self.to_salvage(&inv, now).is_empty() && inv.salvage_tool.is_some() {
             return Some(Want::because("Items are marked for salvage."));
@@ -875,7 +1638,8 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
             if inv.busy {
                 return Step::Working;
             }
-            self.job = self.pick(&inv, view.now, Self::fighting(view));
+            let may_open = self.may_open(view);
+            self.job = self.pick(&inv, view.now, Self::fighting(view), may_open);
             if self.job.is_none() {
                 return Step::Done("nothing is left to loot".into());
             }
@@ -896,6 +1660,15 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
             self.job = None;
             self.say_once(format!("Auto-Loot waits a minute: {why}"));
             return After::Done(String::new());
+        }
+        // Stopped for a heal, a fight or the player: the same step goes again once it is done.
+        if answer.gave_way() || matches!(answer, Answer::Failed(w) if w == LET_GO) {
+            let mut job = self.job.take();
+            if let (Sent::Take(id), Some(Job::Take { plan, .. })) = (&sent, job.as_mut()) {
+                plan.push_front(*id);
+            }
+            self.job = job;
+            return After::More;
         }
         let failed = match answer {
             Answer::Done => None,
@@ -919,18 +1692,65 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
                     });
                 }
                 Some(why) => {
-                    self.done.insert(container);
                     let because = if why.is_empty() {
-                        "no answer came".to_owned()
+                        "no answer came"
                     } else {
-                        "the server refused".to_owned()
+                        "the server refused"
                     };
-                    self.notes.push(format!(
-                        "The {name} could not be opened because {because}, so it was left."
-                    ));
+                    self.not_opened(container, &name, because, now);
                 }
             },
             (Sent::Appraise, job) => self.job = job,
+            (Sent::Describe, _) => {}
+            // Walked there, or part of the way: the open goes on. A walk that failed or stuck
+            // sets the container aside, as an open that fails does.
+            (
+                Sent::Walk,
+                Some(Job::Open {
+                    container,
+                    name,
+                    until,
+                }),
+            ) => match failed {
+                None => {
+                    self.job = Some(Job::Open {
+                        container,
+                        name,
+                        until,
+                    });
+                }
+                Some(why) => {
+                    let because = if why.is_empty() {
+                        "the walk there took too long"
+                    } else {
+                        "the way there was blocked"
+                    };
+                    self.not_opened(container, &name, because, now);
+                }
+            },
+            // The key turned, or the chest was unlocked already: its lock is read again, and
+            // it is opened once it reads unlocked.
+            (Sent::Key { container }, _) => match failed {
+                None => {
+                    self.keyed.insert(container, now);
+                }
+                Some(why) if code_of(&why) == Some(0x04AF) => {
+                    self.keyed.insert(container, now);
+                }
+                Some(_) => {}
+            },
+            (Sent::Read(id, name), _) => {
+                let tries = self.reads.get(&id).map_or(0, |(n, _)| *n);
+                match failed {
+                    None => self.notes.push(format!("Read the {name}.")),
+                    Some(_) if tries >= READ_TRIES => {
+                        self.left.insert(id, "it could not be read".to_owned());
+                        self.notes
+                            .push(format!("The {name} could not be read, so it is kept."));
+                    }
+                    Some(_) => {}
+                }
+            }
             (
                 Sent::Take(id),
                 Some(Job::Take {
@@ -944,9 +1764,18 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
                 }),
             ) => {
                 let mut check = None;
+                let (tries, busy) = retried.get(&id).copied().unwrap_or((0, 0));
                 match failed {
                     None => check = Some(id),
-                    Some(why) if why.is_empty() && retried.insert(id) => plan.push_front(id),
+                    Some(why) if why.is_empty() && tries + 1 < TAKE_TRIES => {
+                        retried.insert(id, (tries + 1, busy));
+                        plan.push_front(id);
+                    }
+                    // The server was too busy: sent again, which is no try.
+                    Some(why) if too_busy(&why) && busy < BUSY_TRIES => {
+                        retried.insert(id, (tries, busy + 1));
+                        plan.push_front(id);
+                    }
                     Some(why) => {
                         let because = if why.is_empty() {
                             "the server did not answer".to_owned()
@@ -1013,6 +1842,7 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
     fn reset(&mut self) {
         self.job = None;
         self.sent = None;
+        self.boosting = false;
     }
 
     fn take_notes(&mut self) -> Vec<String> {
@@ -1021,5 +1851,58 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
 
     fn report(&self) -> Report {
         self.report.clone()
+    }
+
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let flag = || yes_no(key, value);
+        match key {
+            "fellows" => self.settings.fellows = flag()?,
+            "all_corpses" => self.settings.all_corpses = flag()?,
+            "own_corpse" => self.settings.own_corpse = flag()?,
+            "learn_spells" => self.settings.learn_spells = flag()?,
+            "keep_unlearned" => self.settings.keep_unlearned = flag()?,
+            "viii_components" => self.settings.viii_components = flag()?,
+            "boost" => self.settings.boost = flag()?,
+            // Loot From: my kills, fellowship or all corpses.
+            "loot_from" => {
+                if !self.settings.set_loot_from(value) {
+                    return Err(format!("{key} takes my kills, fellowship or all corpses."));
+                }
+            }
+            "chests" => self.settings.chests = flag()?,
+            "salvage" => self.settings.salvage = flag()?,
+            "combine_bags" => self.settings.combine_bags = flag()?,
+            "tidy" => self.settings.tidy = flag()?,
+            "reserve" => {
+                let n = value
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("{key} takes a whole number."))?;
+                self.settings.reserve = n.min(10);
+            }
+            "range" => {
+                let r = value
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|r| r.is_finite())
+                    .ok_or_else(|| format!("{key} takes a number of metres."))?;
+                self.settings.range = r.clamp(1.0, 60.0);
+            }
+            _ => return Err(format!("Auto-Loot has no setting {key}.")),
+        }
+        Ok(())
+    }
+}
+
+/// A setting's `yes` or `no`.
+///
+/// # Errors
+/// The value is neither.
+pub fn yes_no(key: &str, value: &str) -> Result<bool, String> {
+    match value.trim() {
+        "yes" | "on" | "true" => Ok(true),
+        "no" | "off" | "false" => Ok(false),
+        _ => Err(format!("{key} takes yes or no.")),
     }
 }
