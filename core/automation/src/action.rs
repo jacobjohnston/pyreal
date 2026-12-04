@@ -6,6 +6,13 @@ use std::time::Duration;
 use pyreal_plugin_api::pace::Pace;
 use pyreal_plugin_api::AutoDomain;
 
+/// How much longer than the host queue the engine waits, so the queue's own timeout answers first.
+pub const HOST_GRACE: Duration = Duration::from_secs(1);
+
+/// The host queue's answer for an action it gave up waiting on, which the engine reads as
+/// [`crate::Answer::TimedOut`].
+pub const HOST_TIMEOUT: &str = "timeout";
+
 /// The kinds of action, each with its own rate limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActionKind {
@@ -54,22 +61,35 @@ impl ActionKind {
         }
     }
 
-    /// Whether it waits while the player has the controls: movement and casting.
+    /// Whether it waits while the player has the controls: movement, casting, attacks and
+    /// stance changes.
     #[must_use]
     pub const fn yields_to_player(self) -> bool {
-        matches!(self, Self::Move | Self::Cast | Self::Attack | Self::Recall)
+        matches!(
+            self,
+            Self::Move | Self::Cast | Self::Attack | Self::Recall | Self::Mode
+        )
     }
 
-    /// How long the server is given to answer, when the activity does not say.
+    /// How long the server is given to answer, when the activity does not say: the host queue's
+    /// time for the longest of the kind's commands, and [`HOST_GRACE`] for its answer to come.
     #[must_use]
-    pub const fn default_timeout(self) -> Duration {
-        Duration::from_secs(match self {
-            Self::Move | Self::Trade => 30,
-            Self::Cast | Self::Vendor => 10,
-            Self::Recall => 20,
-            Self::Attack | Self::Use | Self::PickUp | Self::Give | Self::Mode => 5,
-            Self::Chat => 2,
-        })
+    pub fn default_timeout(self) -> Duration {
+        use pyreal_plugin_api::pace::timeout as t;
+        let host = match self {
+            // Walks and recalls are the host's movement, which has no queue time.
+            Self::Move => return Duration::from_secs(30),
+            Self::Recall => return Duration::from_secs(20),
+            Self::Chat => return Duration::from_secs(2),
+            Self::Cast | Self::Give | Self::Vendor => t::OTHER,
+            Self::Attack => t::ATTACK,
+            // A use is also a kit on a target and a wield; a pick-up is a take or a join.
+            Self::Use => t::USE_ON.max(t::OTHER).max(t::APPRAISE),
+            Self::PickUp => t::TAKE.max(t::OTHER),
+            Self::Trade => t::TRADE_OPEN.max(t::OTHER),
+            Self::Mode => t::MODE,
+        };
+        Duration::from_secs_f64(host) + HOST_GRACE
     }
 }
 
@@ -95,6 +115,9 @@ pub struct Action<C> {
     /// Routine detail, kept off the chat's Automation tab: a look such as reading an item's mana.
     /// Movement, attacks, stances, pick-ups, trades, vendors and tells always are.
     pub routine: bool,
+    /// It waits while the player has the controls, whatever its kind: a wield or a swap of what
+    /// the character holds.
+    pub yields: bool,
 }
 
 impl<C> Action<C> {
@@ -113,6 +136,7 @@ impl<C> Action<C> {
             timeout: kind.default_timeout(),
             what: what.into(),
             routine: false,
+            yields: false,
         }
     }
 
@@ -126,6 +150,7 @@ impl<C> Action<C> {
             timeout: ActionKind::Chat.default_timeout(),
             what: what.into(),
             routine: false,
+            yields: false,
         }
     }
 
@@ -134,6 +159,19 @@ impl<C> Action<C> {
     pub fn routine(mut self) -> Self {
         self.routine = true;
         self
+    }
+
+    /// The same, waiting while the player has the controls (a wield, putting a weapon back).
+    #[must_use]
+    pub fn yielding(mut self) -> Self {
+        self.yields = true;
+        self
+    }
+
+    /// Whether it waits while the player has the controls.
+    #[must_use]
+    pub const fn waits_for_player(&self) -> bool {
+        self.yields || self.kind.yields_to_player()
     }
 
     /// Whether its log lines are routine detail, kept off the chat's Automation tab.

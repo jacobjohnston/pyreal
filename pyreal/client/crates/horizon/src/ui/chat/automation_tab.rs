@@ -1,16 +1,18 @@
 //! The log window's Automation tab: in while anything automated is on, last in the docked row.
 //! Its lines are the automation log, each after its feature's coloured tag, and on its bar the
 //! Pause glyph stands where the talk destination's chip does, beside one sentence saying where
-//! the run stands. Its lines are not chat: no other tab shows them.
+//! the run stands; while the player's hold counts down, the Go button stands after the glyph.
+//! Its lines are not chat: no other tab shows them.
 
 use crate::art::Family;
 use crate::draw::{Argb, Rect};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Painter, TextStyle};
 use crate::ui::panels::automation::{
-    line_colour, log_tag, tag_colour, tag_word, AutomationRequest, AutomationView, LogLine,
-    RunState, AT, OK,
+    line_colour, line_tag, AutomationRequest, AutomationView, LogLine, RunState, AT, OK,
 };
+
+use pyreal_plugin_api::pace::PLAYER_YIELD_SECS;
 
 use super::{ChatLog, CHIP_PAD, INPUT_H};
 
@@ -32,6 +34,14 @@ pub const RESUME_TIP: &str = "Resume all automation.";
 pub const STOPPED_TIP: &str = "No automations are enabled.";
 /// The glyph's name among the log's controls.
 pub const GLYPH: &str = "Automation Glyph";
+/// The line that drains while the player holds the controls, among the log's controls.
+pub const HOLD: &str = "Automation Hold";
+/// The button that ends the player's hold, among the log's controls.
+pub const GO: &str = "Automation Go";
+/// Its label.
+pub const GO_LABEL: &str = "Go";
+/// Its tooltip.
+pub const GO_TIP: &str = "Hand the controls back to automation now.";
 
 /// The plain colour of a log line's text.
 const TEXT: Argb = 0xFFE6_E2D6;
@@ -47,6 +57,9 @@ pub(super) struct Feed {
     pub total: usize,
     /// The view's line count, older lines left out and newest line, when the lines were taken.
     key: (usize, usize, Option<LogLine>),
+    /// The player's last action and how much of their hold the engine last said was left, with
+    /// the interface's time it said so: the bar's line drains from it.
+    held: Option<((std::time::Duration, std::time::Duration), f64)>,
 }
 
 /// The bar's sentence for `run`.
@@ -59,6 +72,24 @@ pub const fn sentence(run: RunState) -> &'static str {
         RunState::Stopped => STOPPED,
         RunState::Off | RunState::Paused => PAUSED,
     }
+}
+
+/// How much of the hold is left with `left` seconds of it to go, from 1 to 0.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)] // a fraction
+pub fn held_left(left: f64) -> f32 {
+    (left / PLAYER_YIELD_SECS).clamp(0.0, 1.0) as f32
+}
+
+/// Where the Go button stands after the glyph `glyph`.
+#[must_use]
+pub fn go_rect(glyph: Rect, k: f32) -> Rect {
+    Rect::new(
+        (glyph.right() + 4.0 * k).round(),
+        glyph.y,
+        (glyph.h * 2.0).round(),
+        glyph.h,
+    )
 }
 
 /// Where the glyph stands on the bar whose chip row is `row`: where the talk destination's chip
@@ -76,9 +107,19 @@ pub fn glyph_rect(row: Rect, k: f32) -> Rect {
 impl ChatLog {
     /// Take the Automation window's view for the Automation tab: where the run stands and its
     /// lines, copied only when they changed.
-    pub fn follow_automation(&mut self, view: &AutomationView) {
+    pub fn follow_automation(&mut self, view: &AutomationView, now: f64) {
         let feed = &mut self.auto;
         feed.run = view.run;
+        // The engine's time left, drained by the interface's clock until it says again.
+        let said = view.held_since.map(|at| {
+            let full = std::time::Duration::from_secs_f64(PLAYER_YIELD_SECS);
+            (at, view.held_left.unwrap_or(full))
+        });
+        feed.held = match (said, feed.held) {
+            (Some(s), Some((was, seen))) if s == was => Some((was, seen)),
+            (Some(s), _) => Some((s, now)),
+            (None, _) => None,
+        };
         let key = (view.log.len(), view.log_dropped, view.log.last().cloned());
         if feed.key != key {
             feed.lines = view
@@ -102,6 +143,13 @@ impl ChatLog {
     #[must_use]
     pub fn glyph_tip(&self) -> Option<&'static str> {
         self.glyph_tip
+    }
+
+    /// Whether `(x, y)` is on the Automation tab's bar as last drawn: a press there talks to
+    /// automation and takes no controls.
+    #[must_use]
+    pub fn on_automation_bar(&self, (x, y): (f32, f32)) -> bool {
+        self.auto_bar.is_some_and(|r| r.contains(x, y))
     }
 
     /// Each line the Automation tab drew this frame, its tag and text, with its text's colour;
@@ -208,10 +256,9 @@ impl ChatLog {
         #[allow(clippy::cast_precision_loss)]
         let mut y = area.bottom() - lh * (end - start) as f32;
         for (_, line) in &self.auto.lines[start..end] {
-            let (feature, text) = log_tag(&line.text);
+            let (tag, tag_col, text) = line_tag(&line.text);
             let text = &capitalised(text);
-            let tag = tag_word(feature);
-            let tw = p.text(&body.colour(tag_colour(feature)), area.x, y, &tag);
+            let tw = p.text(&body.colour(tag_col), area.x, y, &tag);
             let colour = line_colour(line.kind, TEXT);
             let shown = p.fit(&body, text, (area.w - tw - space).max(0.0));
             p.text(&body.colour(colour), area.x + tw + space, y, &shown);
@@ -232,6 +279,7 @@ impl ChatLog {
     ) {
         let k = p.scale;
         let run = self.auto.run;
+        self.auto_bar = Some(input);
         p.fill(input, 0xE020_1C14);
         p.fill(Rect::new(input.x, input.y, input.w, k), 0x80C8_B27A);
         let glyph = glyph_rect(row, k);
@@ -262,13 +310,44 @@ impl ChatLog {
                 _ => RESUME_TIP,
             });
         }
+        let counting = match (run, self.auto.held) {
+            (RunState::HeldByControls, Some(((_, left), seen))) => {
+                Some(held_left(left.as_secs_f64() - (ctx.kit.time - seen)))
+            }
+            _ => None,
+        };
+        // While the hold counts down, Go hands the controls back at once.
+        let mut after = glyph;
+        if counting.is_some() {
+            let go = go_rect(glyph, k);
+            self.controls.push((GO.to_owned(), go));
+            if kit::button_go(p, ctx, go, GO_LABEL, true) {
+                self.auto_asks.push(AutomationRequest::HandBack);
+            }
+            if ctx.input.hover(&go) {
+                self.glyph_tip = Some(GO_TIP);
+            }
+            after = go;
+        }
+        // While the player holds the controls a line along the top drains to the moment
+        // automation goes on, full again with each action.
+        if let Some(left) = counting {
+            let line = Rect::new(
+                input.x,
+                input.y,
+                (input.w * left).round(),
+                (2.0 * k).round(),
+            );
+            p.fill(line, 0xFFF3_CF8A);
+            self.controls.push((HOLD.to_owned(), line));
+        }
         let said = sentence(run);
         let colour = match run {
             RunState::Running => 0xFFB9_E9C1,
             _ => 0xFFF3_CF8A,
         };
         let style = TextStyle::new(Family::Body, 12.0, colour).edge(0xFF00_0000);
-        let x = glyph.right() + 8.0 * k;
+        let x = after.right() + 8.0 * k;
         let shown = p.fit(&style, said, (input.right() - 6.0 * k - x).max(0.0));
         let top = p.text_top(&style, row.y, row.h);
         p.text(&style, x.round(), top, &shown);

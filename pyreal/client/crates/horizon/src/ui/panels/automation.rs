@@ -1,7 +1,7 @@
 //! The Automation window, and what the chat window's Automation tab reads.
 //!
-//! The window has seven tabs: Play Assistance, Buff Others, Shop and Auto-Combat list their
-//! features as rows, Command Buttons holds the player's buttons ([`super::command_buttons`]),
+//! The window has eight tabs: Play Assistance, Buff Others, Shop and Auto-Combat list their
+//! features as rows, Metas runs a VTank or RynthAi meta ([`metas`]), Command Buttons holds the player's buttons ([`super::command_buttons`]),
 //! Server Rules lists every feature with what the world allows of it, and Log shows what ran. Each row's state comes from the policy gate ([`pyreal_plugin_api::gate`])
 //! against the world's policy and where it came from ([`GameState::world_policy`],
 //! [`GameState::policy_origin`]), and reads Unknown when the gate allows a feature only because no
@@ -14,6 +14,8 @@
 
 pub mod combat;
 pub mod files;
+pub mod loot;
+pub mod metas;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,6 +36,8 @@ use crate::ui::Outcome;
 pub use combat::{
     CombatPage, CombatRequest, HuntAsk, HuntView, RuleView, SafeChoice, SafeView, WeaponPick,
 };
+pub use loot::{LootAsk, LootView, RuleLine, SellAsk, SellView};
+pub use metas::{MetaRequest, MetaRule, MetaState, MetasView};
 
 /// The window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,17 +47,19 @@ pub enum Tab {
     BuffOthers,
     Shop,
     AutoCombat,
+    Metas,
     CommandButtons,
     ServerRules,
     Log,
 }
 
 impl Tab {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::PlayAssistance,
         Self::BuffOthers,
         Self::Shop,
         Self::AutoCombat,
+        Self::Metas,
         Self::CommandButtons,
         Self::ServerRules,
         Self::Log,
@@ -66,6 +72,7 @@ impl Tab {
             Self::BuffOthers => "Buff Others",
             Self::Shop => "Shop",
             Self::AutoCombat => "Auto-Combat",
+            Self::Metas => "Metas",
             Self::CommandButtons => "Command Buttons",
             Self::ServerRules => "Server Rules",
             Self::Log => "Log",
@@ -85,7 +92,7 @@ impl Tab {
             Self::BuffOthers => &[BuffBot, BuffBotAi, BuffBotAdvertise],
             Self::Shop => &[Shop, ShopAi, ShopAdvertise],
             Self::AutoCombat => &[Combat, CombatRoute, CombatRoam, CombatUnattended],
-            Self::CommandButtons | Self::ServerRules | Self::Log => &[],
+            Self::Metas | Self::CommandButtons | Self::ServerRules | Self::Log => &[],
         }
     }
 
@@ -93,7 +100,7 @@ impl Tab {
         self as usize
     }
 
-    /// Its number in the character's file, kept from before Command Buttons was a tab.
+    /// Its number in the character's file, kept from before Command Buttons and Metas were tabs.
     #[must_use]
     pub const fn saved(self) -> usize {
         match self {
@@ -104,6 +111,7 @@ impl Tab {
             Self::ServerRules => 4,
             Self::Log => 5,
             Self::CommandButtons => 6,
+            Self::Metas => 7,
         }
     }
 
@@ -114,11 +122,11 @@ impl Tab {
     }
 }
 
-/// Whether a feature has anything behind its switch in this version: Buff Others' advertising and
-/// Auto-Combat's hunting on a route and in an area have not been built yet.
+/// Whether a feature has anything behind its switch in this version: every one has. A feature
+/// whose switch comes before its engine side is listed here, and its switch is greyed.
 #[must_use]
-pub const fn built(feature: BotFeature) -> bool {
-    !matches!(feature, BotFeature::BuffBotAdvertise)
+pub const fn built(_feature: BotFeature) -> bool {
+    true
 }
 
 /// The tooltip of the AI row's button to the Connect Claude window.
@@ -178,6 +186,11 @@ pub struct FeatureView {
     pub held: bool,
     /// Buttons on its row that stay pressed in, while it is on (Auto-Heal's hold on each vital).
     pub toggles: Vec<RowToggle>,
+    /// The feature that keeps it on ("Auto-Combat", "the meta"): a link mark in place of its
+    /// switch, and "for Auto-Combat" by its name.
+    pub kept_for: Option<String>,
+    /// Why the meta rests it, its status line: "Resting: the meta's state Sell turned fighting off."
+    pub resting: Option<String>,
 }
 
 /// A button on a feature's row that stays pressed in until pressed again.
@@ -251,6 +264,12 @@ pub struct AutomationView {
     pub features: BTreeMap<BotFeature, FeatureView>,
     /// Where the run stands.
     pub run: RunState,
+    /// While the player holds the controls, when they last acted, on the engine's clock: it
+    /// changes with each action, and the hold ends
+    /// [`pyreal_plugin_api::pace::PLAYER_YIELD_SECS`] after it.
+    pub held_since: Option<std::time::Duration>,
+    /// How much of that hold is left, on the engine's clock.
+    pub held_left: Option<std::time::Duration>,
     /// The run's one line: what it does, or why it paused or stopped. The Low-Power card shows it.
     pub run_line: String,
     /// The Log tab's lines, oldest first.
@@ -265,13 +284,21 @@ pub struct AutomationView {
     pub buff_others: Option<super::buff_others::BuffOthersView>,
     /// The Shop's page, under its row.
     pub shop: Option<super::shop::ShopView>,
+    /// Auto-Loot's settings, under its row.
+    pub loot: Option<LootView>,
+    /// Auto-Sell's settings, under its row.
+    pub sell: Option<SellView>,
+    /// The Metas tab's content, while a character is in the world.
+    pub metas: Option<MetasView>,
 }
 
 /// What the player asked of the run controller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutomationRequest {
     Pause,
     Resume,
+    /// End the player's hold now (the Automation tab's Go).
+    HandBack,
     /// Stop every activity (Stop All, or the Stop All Automation key).
     StopAll,
     /// Stop everything and put the character at peace (the Panic key).
@@ -291,10 +318,16 @@ pub enum AutomationRequest {
     BuffOthers(BuffOthersAsk),
     /// A control on the Shop page.
     Shop(super::shop::ShopAsk),
+    /// A setting on Auto-Loot's row.
+    Loot(LootAsk),
+    /// A setting on Auto-Sell's row.
+    Sell(SellAsk),
+    /// A control on the Metas tab.
+    Meta(MetaRequest),
 }
 
 /// What the Buff Others page asks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuffOthersAsk {
     /// Take requests where the character stands now.
     SetPostHere,
@@ -303,6 +336,10 @@ pub enum BuffOthersAsk {
     /// The line holds at most this many.
     LineMax(u32),
     FriendsFirst(bool),
+    /// Advertise this often, in minutes.
+    AdvertiseMinutes(u32),
+    /// The advert's own words; empty for the line made from the profiles.
+    Advert(String),
 }
 
 /// The window's state: the view, the requests waiting, the tab and the window's place for the
@@ -346,6 +383,16 @@ pub struct Automation {
     /// The While You Were Away report the window shows, and whether it is to open.
     pub report: Option<super::away_report::AwayReportView>,
     pub open_report: bool,
+    /// Auto-Loot's row lists its profile's rules.
+    pub loot_rules_shown: bool,
+    /// The ware's name typed on Auto-Sell's row, to add to its restock list.
+    pub restock_name: String,
+    /// How far the Buff Others page's profile box is scrolled.
+    pub profiles_scroll: f32,
+    /// The advert's words as typed on the Buff Others page, while its box has the keyboard.
+    pub advert_typed: Option<String>,
+    /// The Metas tab's own state: Choose a Meta open, the state chosen, a file to add.
+    pub metas: metas::MetasTab,
 }
 
 /// The file, in the settings folder, that keeps the window's place for a character.
@@ -691,6 +738,12 @@ pub const OK: u32 = 0xFF7C_C47A;
 /// At the keyboard, and what a running feature is doing that the player should see.
 pub const AT: u32 = 0xFFE6_B45A;
 pub const NO: u32 = 0xFFE0_6A58;
+/// A feature the meta rests.
+pub const REST: u32 = 0xFF8C_C3EE;
+/// A feature another keeps on: its link mark and "for ...".
+pub const KEPT: u32 = 0xFFD9_B86F;
+/// The `[Meta]` tag's colour.
+pub const META: u32 = 0xFFD7_A8FF;
 
 /// A chip's colour; `dim` is the scheme's, for Unknown.
 const fn chip_colour(c: Chip, dim: u32) -> u32 {
@@ -709,6 +762,23 @@ fn lock_mark(p: &mut Painter<'_>, r: Rect, colour: u32) {
     let shackle = Rect::new(r.x + r.w * 0.3, r.y + r.h * 0.08, r.w * 0.4, r.h * 0.45);
     p.outline(shackle, (1.5 * k).max(1.0), colour);
     p.fill(body, colour);
+}
+
+/// Two links of a chain in `colour` in the square `r`: a feature another keeps on.
+fn link_mark(p: &mut Painter<'_>, r: Rect, colour: u32) {
+    let k = p.scale;
+    let t = (2.0 * k).max(1.0);
+    for x in [0.0, 0.42] {
+        let link = Rect::new(r.x + r.w * x, r.y + r.h * 0.22, r.w * 0.58, r.h * 0.56);
+        kit::pill(p, link, colour);
+        kit::pill(p, link.inset(t), 0xFF20_2420);
+    }
+    // The first link over the second where they cross, as a chain lies.
+    kit::pill(
+        p,
+        Rect::new(r.x + r.w * 0.42, r.y + r.h * 0.22, t, r.h * 0.56),
+        colour,
+    );
 }
 
 /// A small clock face in `colour` in the square `r`.
@@ -816,6 +886,7 @@ impl Windows {
         }
         match self.automation.tab {
             Tab::CommandButtons => self.command_buttons_window(p, ctx, state, page),
+            Tab::Metas => self.metas_tab(p, ctx, state, page, out),
             Tab::ServerRules => self.automation_rules(p, ctx, state, page, out),
             Tab::Log => self.automation_log(p, ctx, state, page),
             Tab::AutoCombat if self.automation.editing => self.combat_editor(p, ctx, page),
@@ -951,9 +1022,12 @@ impl Windows {
                 .filter(|h| !g.is_refused() && !h.trim().is_empty());
             // The row: one status line, and one warning when something stops it working. The
             // rest is the info icon's tooltip.
-            let (status, status_style) = match (&holder, &running) {
-                (Some(h), _) if fv.held || running.is_none() => (h.clone(), doing),
-                (_, Some(d)) => (d.clone(), if fv.warning { warn } else { doing }),
+            let resting = fv.resting.clone().filter(|_| live);
+            let kept_for = fv.kept_for.clone().filter(|_| on && !g.is_refused());
+            let (status, status_style) = match (&holder, &running, &resting) {
+                (_, _, Some(r)) => (r.clone(), small.colour(REST)),
+                (Some(h), _, _) if fv.held || running.is_none() => (h.clone(), doing),
+                (_, Some(d), _) => (d.clone(), if fv.warning { warn } else { doing }),
                 _ => (description(f).to_owned(), small),
             };
             let gate_lines = self.automation.row_gate_lines(state, f, &g);
@@ -1056,8 +1130,14 @@ impl Windows {
             } else {
                 name
             };
-            p.text(&name_style, x, row.y + 10.0 * k, f.name());
+            let name_w = p.text(&name_style, x, row.y + 10.0 * k, f.name());
             self.said(f.name());
+            if let Some(kf) = &kept_for {
+                let words = format!("for {kf}");
+                let gilt = TextStyle::new(Family::Body, 11.0, KEPT).edge(ctx.colours.edge());
+                p.text(&gilt, x + name_w + 6.0 * k, row.y + 12.0 * k, &words);
+                self.said(&words);
+            }
             let state_chip = Chip::of(state, &g, f);
             let chip =
                 self.automation_chip(p, ctx, state_chip, row.right() - 12.0 * k, row.y + 20.0 * k);
@@ -1171,6 +1251,17 @@ impl Windows {
             if !built(f) {
                 // Nothing runs behind it yet: the switch is greyed and a click starts nothing.
                 kit::checkbox_greyed(p, sw, false);
+            } else if let Some(kf) = &kept_for {
+                // Kept on by another: a link in place of the switch, and a click says why.
+                let m = Rect::new(sw.x + 2.0 * k, sw.y + 2.0 * k, 16.0 * k, 16.0 * k);
+                link_mark(p, m, KEPT);
+                if seen && ctx.over(&sw) && ctx.input.clicked(&sw) {
+                    out.requests.push(UiRequest::DisplayChatText {
+                        feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                        channel: pyreal_client_model::chat::text_type::DEFAULT,
+                        text: kept_sentence(kf),
+                    });
+                }
             } else if g.is_refused() || held_by.is_some() {
                 kit::checkbox_greyed(p, sw, on);
                 if seen && ctx.over(&sw) && ctx.input.clicked(&sw) {
@@ -1205,6 +1296,8 @@ impl Windows {
                 }
                 if !built(f) {
                     tip.push(NOT_BUILT_TIP.to_owned());
+                } else if let Some(kf) = &kept_for {
+                    tip.push(kept_sentence(kf));
                 } else if let Some(h) = held_by.as_ref().filter(|_| !g.is_refused()) {
                     tip.push(h.clone());
                     tip.push(HELD_TIP.to_owned());
@@ -1230,6 +1323,26 @@ impl Windows {
             }
             if tab == Tab::Shop && f == BotFeature::Shop && !g.is_refused() {
                 at += self.shop_page(p, ctx, left, at, area.w - 40.0 * k, area);
+            }
+            // Auto-Loot's and Auto-Sell's settings, greyed where the world refuses them.
+            if matches!(f, BotFeature::Loot | BotFeature::VendorTrip) {
+                let refused: loot::Refused = g.is_refused().then(|| {
+                    (
+                        g.sentence().unwrap_or_default(),
+                        self.automation.row_gate_lines(state, f, &g),
+                    )
+                });
+                let page = loot::PageAt {
+                    left: x,
+                    top: at,
+                    width: area.w - 40.0 * k - (x - left),
+                    area,
+                };
+                at += if f == BotFeature::Loot {
+                    self.loot_page(p, ctx, &page, &refused, out)
+                } else {
+                    self.sell_page(p, ctx, &page, &refused, out)
+                };
             }
         }
         p.list.pop_clip();
@@ -1417,6 +1530,7 @@ impl Windows {
         let offset = kit::scroll(p, ctx, page, content, &mut self.automation.scroll);
         self.automation.log_scrolled_up = offset < max - 0.5;
         p.list.push_clip(page);
+        let mut cut_under_pointer = None;
         for (i, (time, text)) in lines.iter().enumerate() {
             let y = page.y - offset + row_h * i as f32;
             if y + row_h < page.y || y > page.bottom() {
@@ -1426,8 +1540,16 @@ impl Windows {
             let shown = p.fit(&body, text, page.w - 100.0 * k);
             p.text(&body, left + 76.0 * k, y + 1.0 * k, &shown);
             self.said(text);
+            // A line too long for the tab shows whole in a tooltip.
+            let r = Rect::new(page.x, y, page.w, row_h);
+            if shown != *text && ctx.input.hover(&r) && ctx.input.hover(&page) {
+                cut_under_pointer = Some((time.clone(), text.clone()));
+            }
         }
         p.list.pop_clip();
+        if let Some((time, text)) = cut_under_pointer {
+            self.automation_tip(&time, vec![text]);
+        }
     }
 
     /// The Log tab's top row: the Low-Power switch, and Client Monitor. Where the log starts.
@@ -1555,6 +1677,29 @@ const ACTIVITY_FEATURES: [(&str, BotFeature); 3] = [
     ("Corpse recovery", BotFeature::CombatUnattended),
 ];
 
+/// Why a kept feature's switch can't be turned off: "Auto-Combat keeps this on. Turn Auto-Combat
+/// off first."
+#[must_use]
+pub fn kept_sentence(keeper: &str) -> String {
+    let mut c = keeper.chars();
+    let head: String = c
+        .next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default();
+    format!("{head} keeps this on. Turn {keeper} off first.")
+}
+
+/// A log line's tag, its colour and the rest of the line: "\[Meta\]" for the meta's own lines,
+/// else the feature's ([`log_tag`]).
+#[must_use]
+pub fn line_tag(text: &str) -> (String, u32, &str) {
+    if let Some(rest) = text.strip_prefix("Meta: ") {
+        return ("[Meta]".to_owned(), META, rest);
+    }
+    let (f, rest) = log_tag(text);
+    (tag_word(f), tag_colour(f), rest)
+}
+
 /// The feature a log line is about and the rest of the line: a line that starts with a feature's
 /// (or one of its activities') name and a colon is that feature's, any other is automation's own.
 /// A rest that names the feature again starts after the name.
@@ -1648,7 +1793,7 @@ pub const HELD_TIP: &str =
 
 #[cfg(test)]
 mod tests {
-    use super::{file_name, log_tag, origin_line, parse, Tab};
+    use super::{file_name, kept_sentence, line_tag, log_tag, origin_line, parse, Tab, META};
     use pyreal_plugin_api::{BotFeature, PolicyOrigin, PolicySource};
 
     #[test]
@@ -1727,6 +1872,20 @@ mod tests {
         assert_eq!(
             f("Auto-Buff was turned on."),
             (None, "Auto-Buff was turned on.")
+        );
+    }
+
+    #[test]
+    fn a_metas_line_is_tagged_meta_and_a_kept_switch_says_who_keeps_it() {
+        let (tag, colour, rest) = line_tag("Meta: Went to state Sell.");
+        assert_eq!(
+            (tag.as_str(), colour, rest),
+            ("[Meta]", META, "Went to state Sell.")
+        );
+        assert_eq!(line_tag("Auto-Combat: Fighting.").0, "[Auto-Combat]");
+        assert_eq!(
+            kept_sentence("the meta"),
+            "The meta keeps this on. Turn the meta off first."
         );
     }
 }

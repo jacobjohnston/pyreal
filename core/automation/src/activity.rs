@@ -104,18 +104,73 @@ pub enum Signal {
 
 /// The failure a walk that gave way to an activity before it is answered with.
 pub const GAVE_WAY: &str = "gave way";
+/// The failure a walk its own activity let go of is answered with.
+pub const LET_GO: &str = "let go";
+
+/// The failure an action is answered with when the player takes the controls while it is under
+/// way: it goes again once the hold ends, and counts as no failure of its own.
+pub const PLAYER_TOOK_OVER: &str = "interrupted by the player";
 
 /// What an activity wants, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Want {
     /// One line for the log and the status ("Strength Self runs out in a minute").
     pub why: String,
+    /// A vital is under its line: an action in flight of an activity that gives way to heals
+    /// stops for it.
+    pub urgent: bool,
+    /// A corpse or chest near is to be looted: what [waits for loot](Self::waits_for_loot) goes
+    /// after it.
+    pub looting: bool,
+    /// It waits until the corpses near are looted (a round of buffs with none running out soon).
+    pub waits_for_loot: bool,
+    /// It goes on with something begun (a corpse being looted): a turn given for starving
+    /// carries on through it.
+    pub under_way: bool,
 }
 
 impl Want {
     #[must_use]
     pub fn because(why: impl Into<String>) -> Self {
-        Self { why: why.into() }
+        Self {
+            why: why.into(),
+            urgent: false,
+            looting: false,
+            waits_for_loot: false,
+            under_way: false,
+        }
+    }
+
+    /// A want because a vital is under its line.
+    #[must_use]
+    pub fn urgent(why: impl Into<String>) -> Self {
+        Self {
+            urgent: true,
+            ..Self::because(why)
+        }
+    }
+
+    /// A want to loot a corpse or chest near.
+    #[must_use]
+    pub fn looting(why: impl Into<String>) -> Self {
+        Self {
+            looting: true,
+            ..Self::because(why)
+        }
+    }
+
+    /// The same want, going on with something begun.
+    #[must_use]
+    pub const fn begun(mut self) -> Self {
+        self.under_way = true;
+        self
+    }
+
+    /// The same want, waiting until the corpses near are looted.
+    #[must_use]
+    pub const fn after_loot(mut self) -> Self {
+        self.waits_for_loot = true;
+        self
     }
 }
 
@@ -141,6 +196,43 @@ pub enum Answer {
     TimedOut,
     /// The client or the policy did not let it go.
     Refused(String),
+}
+
+/// The game's refusal for a spell that fizzled.
+pub const FIZZLED: u32 = 0x0402;
+/// The game's "You're too busy!".
+pub const TOO_BUSY: u32 = 0x001D;
+/// The game's refusal for a spell whose components are missing.
+pub const NO_COMPONENTS: u32 = 0x0400;
+
+impl Answer {
+    /// Whether it gave way to an activity before it or to the player, rather than failing.
+    #[must_use]
+    pub fn gave_way(&self) -> bool {
+        matches!(self, Self::Failed(w) if w == GAVE_WAY || w == PLAYER_TOOK_OVER)
+    }
+
+    /// The game's refusal code a failure carries ("failed (0x0402)").
+    #[must_use]
+    pub fn code(&self) -> Option<u32> {
+        let Self::Failed(why) = self else {
+            return None;
+        };
+        let hex = why.split("0x").nth(1)?;
+        let hex: String = hex.chars().take_while(char::is_ascii_hexdigit).collect();
+        u32::from_str_radix(&hex, 16).ok()
+    }
+
+    /// Whether it says nothing of the method or the target: no answer in time, a fizzle, or the
+    /// character too busy.
+    #[must_use]
+    pub fn is_soft(&self) -> bool {
+        match self {
+            Self::TimedOut => true,
+            Self::Failed(why) => why == "busy" || matches!(self.code(), Some(FIZZLED | TOO_BUSY)),
+            Self::Done | Self::Refused(_) => false,
+        }
+    }
 }
 
 /// What an activity makes of an answer.
@@ -192,6 +284,41 @@ pub struct Toggle {
     pub tip: String,
 }
 
+/// How far a monster in sight counts as a fight, in metres: Auto-Combat's own reach by default.
+pub const FIGHT_RANGE: f32 = 20.0;
+
+/// Whether the character is in a fight, as the controller judges it each tick for the activities
+/// that wait for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fight {
+    #[default]
+    None,
+    /// A monster in sight within [`FIGHT_RANGE`].
+    MonsterNear,
+    /// The character is attacking, or was hurt lately.
+    Fighting,
+    /// The character's health fell in the last few seconds.
+    HealthFalling,
+}
+
+impl Fight {
+    #[must_use]
+    pub const fn on(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Why it is a fight, for the log.
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::None => "there is no fight",
+            Self::MonsterNear => "a monster is within 20 metres",
+            Self::Fighting => "the character is fighting",
+            Self::HealthFalling => "something is hurting the character",
+        }
+    }
+}
+
 /// What an activity sees when asked.
 #[derive(Debug, Clone, Copy)]
 pub struct View<'a> {
@@ -208,6 +335,11 @@ pub trait Activity<C> {
     /// Its name for the player ("Auto-Buff").
     fn name(&self) -> &str;
     fn priority(&self) -> Priority;
+    /// Its own class, which [`Self::priority`] may raise for a while (Boost Loot): among equal
+    /// ranks, one in its own class goes first.
+    fn class(&self) -> Priority {
+        self.priority()
+    }
     /// The feature the world's policy gates it by; `None` for one that never acts.
     fn feature(&self) -> Option<BotFeature>;
     /// What counts as progress for it; one with none is never escalated.
@@ -231,6 +363,47 @@ pub trait Activity<C> {
     /// Its walks stop for any activity before it that wants a turn: the walk is answered
     /// [`GAVE_WAY`] and the other has its turn at once.
     fn gives_way(&self) -> bool {
+        false
+    }
+    /// Its actions in flight stop for an [urgent](Want::urgent) want of another activity, of any
+    /// priority: the action is answered [`GAVE_WAY`] and the heal has its turn at once.
+    fn gives_way_to_heals(&self) -> bool {
+        false
+    }
+    /// Its next action uses a kit or a potion, which changes no stance: it keeps its place while
+    /// combat has the turn because no heal is landing.
+    fn next_is_kit_or_potion(&self) -> bool {
+        false
+    }
+    /// How long it may want a turn behind the activities before it before it has one; none for
+    /// one that waits as long as they want.
+    fn starves_after(&self) -> Option<Duration> {
+        None
+    }
+    /// Its walks and uses in flight stop for combat when a reachable monster is close or striking
+    /// ([`crate::fight::Threat::pressing`]): the action is answered [`GAVE_WAY`].
+    fn gives_way_to_fights(&self) -> bool {
+        false
+    }
+    /// Its answers take [`GAVE_WAY`] as "choose again": an action of its own held back is dropped
+    /// for an activity before it that wants a turn, rather than sent first.
+    fn replans(&self) -> bool {
+        self.gives_way() || self.gives_way_to_heals()
+    }
+    /// Each tick its walk is in flight: whether it no longer wants it. The walk is stopped and
+    /// answered [`LET_GO`] (a follow, which runs until stopped).
+    fn lets_go(&mut self, _view: &View<'_>) -> bool {
+        false
+    }
+    /// Work beside the turn that needs no movement (a worn item read): sent with nothing held in
+    /// flight, at most one every few seconds across the activities, and never waited on.
+    fn background(&mut self, _view: &View<'_>) -> Option<Action<C>> {
+        None
+    }
+    /// The answer to its work beside the turn.
+    fn background_answered(&mut self, _answer: &Answer, _view: &View<'_>) {}
+    /// Whether the server said `m` is out of reach of its attacks: no fight for the others.
+    fn out_of_reach(&self, _m: &crate::combat::Monster) -> bool {
         false
     }
     /// Each tick, before it observes: whether its feature is on and may act now (allowed, and not
@@ -263,6 +436,11 @@ pub trait Activity<C> {
     fn reset(&mut self) {}
     /// Lines for the log since it was last asked (a buff skipped, components short).
     fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Routine lines since it was last asked (a wait begun or ended): in the window's Log, off
+    /// the chat.
+    fn take_details(&mut self) -> Vec<String> {
         Vec::new()
     }
     /// What its row says.

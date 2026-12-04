@@ -25,6 +25,17 @@ fn hunt_with(s: AwaySettings) -> Hunt {
     h
 }
 
+/// A hunt that starts buffed: the buffs go on before the drudges come, as buffs wait for a fight.
+fn buffed() -> Hunt {
+    let mut h = hunt();
+    let crowd = std::mem::replace(&mut h.crowd, 0);
+    let drudges = std::mem::take(&mut h.fight.field.monsters);
+    h.run_for(20.0);
+    h.fight.field.monsters = drudges;
+    h.crowd = crowd;
+    h
+}
+
 /// A published policy: `rules` in `[bots]`, every domain allowed unless `domains` says.
 fn policy(h: &mut Hunt, rules: &[(BotFeature, BotRule)], domains: &[(AutoDomain, DomainRule)]) {
     let mut p = WorldPolicy::published(domains.iter().copied().collect());
@@ -71,7 +82,7 @@ fn since(h: &Hunt, from: usize) -> Vec<Command> {
 
 #[test]
 fn a_death_waits_out_the_respawn_counts_vitae_rebuffs_goes_back_and_takes_the_corpse() {
-    let mut h = hunt();
+    let mut h = buffed();
     h.run_for(60.0);
     assert!(attacks(&h) > 0, "it hunts first");
     let before = h.commands().len();
@@ -358,6 +369,10 @@ fn every_hard_stop_ends_the_unattended_run_with_its_reason() {
             "pack full",
             |h| {
                 h.fight.world.policy = WorldPolicy::unpublished();
+                h.fight.engine.set_limits(Limits {
+                    pack_full_stops: true,
+                    ..Limits::default()
+                });
                 let _ = h.switch(BotFeature::Loot, true);
                 h.fight.world.obs.pack_full = true;
             },
@@ -572,7 +587,7 @@ fn turning_keep_hunting_on_turns_auto_combat_on_and_auto_combat_off_turns_it_off
     h.switch(BotFeature::CombatUnattended, true).unwrap();
     assert!(h.fight.engine.is_on(BotFeature::Combat));
     let log = h.log();
-    let combat = position_of(&h, "Auto-Combat was turned on.");
+    let combat = position_of(&h, "Auto-Combat was turned on");
     let away = position_of(&h, "Keep Hunting While I Am Away was turned on.");
     assert!(combat < away, "{log:#?}");
     h.switch(BotFeature::Combat, false).unwrap();
@@ -710,14 +725,18 @@ fn timing_an_unattended_hour() {
     assert!(h.fight.engine.any_on(), "still hunting at the hour");
 }
 
-/// With Auto-Buff turned off after the first buffs, nothing puts them back after a death: the
-/// way back waits the buff wait, says so, and goes.
+/// With Auto-Buff resting for a meta after the first buffs, nothing puts them back after a death:
+/// the way back waits the buff wait, says so, and goes.
 #[test]
 fn with_nothing_to_rebuff_the_way_back_waits_the_buff_wait_and_says_so() {
-    let mut h = hunt();
-    h.run_for(30.0);
+    let mut h = buffed();
+    h.run_for(10.0);
     assert_eq!(h.fight.character.effects.len(), 3, "the first buffs are on");
-    h.switch(BotFeature::SelfBuff, false).unwrap();
+    h.set();
+    let e = &mut h.fight.engine;
+    e.set_meta(&mut h.fight.world, "Hunt", true).unwrap();
+    e.meta_option(&mut h.fight.world, BotFeature::SelfBuff, false)
+        .unwrap();
     h.die("Drudge Skulker");
     let journeys = |h: &Hunt| {
         h.commands()
@@ -725,10 +744,10 @@ fn with_nothing_to_rebuff_the_way_back_waits_the_buff_wait_and_says_so() {
             .filter(|c| matches!(c, Command::Journey(_)))
             .count()
     };
-    // Back to life 8 seconds after the death, then 20 seconds of waiting.
+    // Back to life 8 seconds after the death, 5 seconds before anything goes on, then the wait.
     h.run_for(28.0);
     assert_eq!(journeys(&h), 0, "still waiting for buffs: {:#?}", h.log());
-    h.run_for(15.0);
+    h.run_for(20.0);
     assert_eq!(journeys(&h), 1, "the wait is over");
     assert!(has(
         &h,

@@ -24,6 +24,10 @@ pub struct CardMemory {
     pub rows: Vec<(String, String)>,
     /// Every line the card showed when it was last drawn, for tests.
     pub texts: Vec<String>,
+    /// Each row's name and value as last drawn, the ground each line's text covers, for tests.
+    pub placed: Vec<(Rect, Rect)>,
+    /// Each vital's label, the ground its text covers, and its bar, as last drawn, for tests.
+    pub vitals: Vec<(String, Rect, Rect)>,
 }
 
 impl CardMemory {
@@ -166,8 +170,14 @@ pub fn draw_card(
     let w = (440.0 * k).min(screen.0 - 16.0 * k);
     let pad = 18.0 * k;
     let inner = w - 2.0 * pad;
-    let name_w = 120.0 * k;
     let rows = card_rows(state, view, memory);
+    // The value column stands clear of the widest name, within bounds; a longer name wraps.
+    let gap = 12.0 * k;
+    let widest = rows
+        .iter()
+        .map(|(n, _)| p.measure(&name_style, n))
+        .fold(0.0_f32, f32::max);
+    let name_w = (widest + gap).clamp(90.0 * k, (inner * 0.55).max(90.0 * k));
     let who = if state.name.is_empty() {
         "Pyreal".to_owned()
     } else {
@@ -176,19 +186,55 @@ pub fn draw_card(
             None => state.name.clone(),
         }
     };
-    let wrapped: Vec<(String, Vec<String>)> = rows
+    let wrapped: Vec<(Vec<String>, Vec<String>)> = rows
         .iter()
-        .map(|(n, v)| (n.clone(), p.wrap(&value, v, inner - name_w)))
+        .map(|(n, v)| {
+            (
+                p.wrap(&name_style, n, name_w - gap),
+                p.wrap(&value, v, inner - name_w),
+            )
+        })
         .collect();
     let foot_lines = p.wrap(&foot, FOOT, inner);
+    // The vitals in the HUD's order, each labelled with its numbers: on one line where all three
+    // fit their thirds of the card, else each name over its numbers.
+    let vital_gap = 8.0 * k;
+    let bw = (inner - 2.0 * vital_gap) / 3.0;
+    let three = [
+        ("Health", &state.health, HEALTH),
+        ("Mana", &state.mana, MANA),
+        ("Stamina", &state.stamina, STAMINA),
+    ];
+    let one_line = three
+        .iter()
+        .all(|(name, v, _)| p.measure(&value, &format!("{name} {} / {}", v.current, v.max)) <= bw);
+    let vitals: Vec<(&str, &super::game::Vital, u32, Vec<String>)> = three
+        .into_iter()
+        .map(|(name, v, colour)| {
+            let numbers = format!("{} / {}", v.current, v.max);
+            let lines = if one_line {
+                vec![format!("{name} {numbers}")]
+            } else {
+                vec![name.to_owned(), numbers]
+            };
+            (name, v, colour, lines)
+        })
+        .collect();
+    let label_lines = vitals.iter().map(|(.., l)| l.len()).max().unwrap_or(1);
+    #[allow(clippy::cast_precision_loss)] // one or two lines
+    let vitals_h = 18.0 * k * label_lines as f32 + 5.0 * k + 8.0 * k + 12.0 * k;
     let row_h = 18.0 * k;
     #[allow(clippy::cast_precision_loss)] // a handful of lines
     let h = pad
         + 26.0 * k
         + 22.0 * k
-        + if state.in_world { 20.0 * k } else { 0.0 }
+        + if state.in_world { vitals_h } else { 0.0 }
         + 10.0 * k
-        + row_h * wrapped.iter().map(|(_, v)| v.len().max(1)).sum::<usize>() as f32
+        + row_h
+            * wrapped
+                .iter()
+                .map(|(n, v)| n.len().max(v.len()).max(1))
+                .sum::<usize>() as f32
         + 10.0 * k
         + 16.0 * k * foot_lines.len() as f32
         + pad;
@@ -209,39 +255,56 @@ pub fn draw_card(
     p.text(&text, x, y, &who);
     memory.texts.push(who);
     y += 22.0 * k;
+    memory.vitals.clear();
     if state.in_world {
-        let gap = 8.0 * k;
-        let bw = (inner - 2.0 * gap) / 3.0;
-        for (i, (v, colour)) in [
-            (&state.health, HEALTH),
-            (&state.stamina, STAMINA),
-            (&state.mana, MANA),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        #[allow(clippy::cast_precision_loss)] // one or two lines
+        let bar_y = y + 18.0 * k * label_lines as f32 + 5.0 * k;
+        for (i, (name, v, colour, lines)) in vitals.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)] // three bars
-            let bx = x + (bw + gap) * i as f32;
-            let bar = Rect::new(bx, y, bw, 8.0 * k);
+            let bx = x + (bw + vital_gap) * i as f32;
+            let mut label_w = 0.0_f32;
+            for (j, l) in lines.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)] // one or two lines
+                let ly = y + 18.0 * k * j as f32;
+                label_w = label_w.max(p.text(&value, bx, ly, l));
+                memory.texts.push(l.clone());
+            }
+            let bar = Rect::new(bx, bar_y, bw, 8.0 * k);
             p.fill(bar, 0xFF20_2020);
             p.fill(
-                Rect::new(bx, y, bw * v.ratio().clamp(0.0, 1.0), 8.0 * k),
-                colour,
+                Rect::new(bx, bar_y, bw * v.ratio().clamp(0.0, 1.0), 8.0 * k),
+                *colour,
             );
+            #[allow(clippy::cast_precision_loss)] // one or two lines
+            let label = Rect::new(bx, y, label_w, 18.0 * k * lines.len() as f32);
+            memory.vitals.push(((*name).to_owned(), label, bar));
         }
-        y += 20.0 * k;
+        y += vitals_h;
     }
     y += 10.0 * k;
-    for (name, lines) in &wrapped {
-        p.text(&name_style, x, y, name);
+    memory.placed.clear();
+    for ((name, _), (names, lines)) in rows.iter().zip(&wrapped) {
+        let mut name_right = 0.0_f32;
+        for (i, l) in names.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)] // a line or two
+            let ly = y + row_h * i as f32;
+            name_right = name_right.max(p.text(&name_style, x, ly, l));
+        }
+        let mut value_right = 0.0_f32;
+        for (i, l) in lines.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)] // a few lines
+            let ly = y + row_h * i as f32;
+            value_right = value_right.max(p.text(&value, x + name_w, ly, l));
+        }
         memory.texts.push(name.clone());
-        for l in lines {
-            p.text(&value, x + name_w, y, l);
-            y += row_h;
-        }
-        if lines.is_empty() {
-            y += row_h;
-        }
+        let n = names.len().max(lines.len()).max(1);
+        #[allow(clippy::cast_precision_loss)] // a few lines
+        let tall = row_h * n as f32;
+        memory.placed.push((
+            Rect::new(x, y, name_right, row_h * names.len().max(1) as f32),
+            Rect::new(x + name_w, y, value_right, tall),
+        ));
+        y += tall;
     }
     for (_, v) in &rows {
         memory.texts.push(v.clone());

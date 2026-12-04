@@ -6,7 +6,7 @@ use std::time::Duration;
 use pyreal_plugin_api::{PolicyOrigin, WorldPolicy};
 
 use crate::action::{Action, ActionId};
-use crate::activity::Signal;
+use crate::activity::{Fight, Signal};
 use crate::buff_others::{People, Tell};
 use crate::character::Character;
 use crate::clock::WallTime;
@@ -139,6 +139,10 @@ pub struct Observation {
     pub combat: Vec<pyreal_plugin_api::CombatEvent>,
     /// Tells to the character since the last tick.
     pub tells: Vec<Tell>,
+    /// What lava, acid and the like did to the character since the last tick, as the server said.
+    pub hazard_hits: Vec<crate::hazard::HazardHit>,
+    /// What the game said of healing kits used on the character since the last tick.
+    pub kit_results: Vec<crate::heal::KitResult>,
     /// Journeys the world finished since the last tick, with the answer to their action.
     pub journeys: Vec<Journey>,
     /// The players in sight and the friends list, for Buff Others and the Shop.
@@ -149,6 +153,19 @@ pub struct Observation {
     pub trade: Option<Arc<TradeSeen>>,
     /// The rooms of the dungeon the character is in, once the world has found them.
     pub rooms: Option<Arc<crate::hunt::Rooms>>,
+    /// The character is in portal space: from the server's teleport until the client has placed
+    /// it at its destination.
+    pub portal_space: bool,
+    /// The client is recalling the character after a death: nothing new starts until it lands.
+    pub recalling: bool,
+    /// Whether the character is in a fight, filled by the controller each tick.
+    pub fight: Fight,
+    /// The reachable monsters about and whether the fight is engaged, filled by the controller
+    /// each tick.
+    pub threat: crate::fight::Threat,
+    /// Combat has the turn because no heal has landed for a while: a heal changes no stance or
+    /// wield meanwhile. Filled by the controller each tick.
+    pub heal_hold: bool,
     /// The time of day, filled by the controller each tick.
     pub wall: Option<WallTime>,
     /// The world's own least time between adverts, in minutes (0: none), filled by the
@@ -177,11 +194,18 @@ impl Default for Observation {
             field: None,
             combat: Vec::new(),
             tells: Vec::new(),
+            hazard_hits: Vec::new(),
+            kit_results: Vec::new(),
             journeys: Vec::new(),
             people: None,
             claude: Vec::new(),
             trade: None,
             rooms: None,
+            portal_space: false,
+            recalling: false,
+            fight: Fight::None,
+            threat: crate::fight::Threat::default(),
+            heal_hold: false,
             wall: None,
             server_advertise_minutes: 0,
         }
@@ -206,6 +230,11 @@ pub trait World {
     fn send(&mut self, action: &Action<Self::Command>) -> Result<ActionId, String>;
     /// Stop moving and casting.
     fn halt(&mut self);
+    /// Stop the action `id` in flight for another: an attack is aborted where the client can, and
+    /// anything else stops as [`Self::halt`] stops it.
+    fn cancel(&mut self, _id: ActionId) {
+        self.halt();
+    }
     /// Ask for peace mode.
     fn peace(&mut self);
     /// Get unstuck: back up, turn and jump.

@@ -49,6 +49,74 @@ const MOUSE_ACTIONS: std::ops::RangeInclusive<u32> = 5..=15;
 /// The left and right buttons' clicks on the world (`SelectLeft`, `SelectRight`).
 const SELECT_LEFT: u32 = 7;
 const SELECT_RIGHT: u32 = 8;
+/// The left and right buttons' double-clicks on the world, which use what is under the pointer.
+const DOUBLE_CLICKS: std::ops::RangeInclusive<u32> = 10..=11;
+
+/// The player's own input since the shell last read it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerInput {
+    /// Any key or button.
+    pub pressed: bool,
+    /// A click on the world, not a drag that turns the camera.
+    pub world_click: bool,
+    /// The player playing: any key's action but the camera's, a press on the interface, a key
+    /// typed in a text box, a double-click on the world or a deed asked of a window. Presses and
+    /// keys on automation's own controls are not.
+    pub acted: bool,
+}
+
+/// Whether the action `a` is the player acting in the game (an attack, a cast, a use, a target).
+fn player_deed(a: u32) -> bool {
+    pyreal_client_runtime::actions::is_deed(pyreal_client_runtime::actions::ActionId(a))
+}
+
+/// Whether the key action `a` is the player playing, not only turning or zooming the camera.
+fn player_key(a: u32) -> bool {
+    use pyreal_client_contract::actions::{camera, pyreal};
+    !(camera::ZOOM_IN.0..=camera::TOGGLE_ALTERNATE_MODE.0).contains(&a)
+        && a != pyreal::LOOK_AT_FRONT.0
+}
+
+/// What a mouse action `a` over the world says of the player: a button let go that ended no drag
+/// (`dragged`, left and right) is a click there, and a double-click uses what is under it.
+fn world_mouse(a: u32, start: bool, dragged: [bool; 2]) -> PlayerInput {
+    PlayerInput {
+        pressed: false,
+        world_click: !start
+            && ((a == SELECT_LEFT && !dragged[0]) || (a == SELECT_RIGHT && !dragged[1])),
+        acted: start && DOUBLE_CLICKS.contains(&a),
+    }
+}
+
+/// Whether the interface's `request` is the player acting in the game, rather than looking at a
+/// window or tidying the pack.
+fn is_deed(request: &UiRequest) -> bool {
+    use pyreal_client_contract::view::{DropTarget, InventoryIntent};
+    match request {
+        UiRequest::Select(id) => id.0 != 0,
+        UiRequest::DragDrop { target, .. } => matches!(
+            target,
+            DropTarget::World | DropTarget::EquipCanvas | DropTarget::EquipLocation { .. }
+        ),
+        UiRequest::Inventory(i) => matches!(
+            i,
+            InventoryIntent::Wield { .. }
+                | InventoryIntent::Drop { .. }
+                | InventoryIntent::Give { .. }
+        ),
+        UiRequest::Use(_)
+        | UiRequest::ExecuteTargetItem(_)
+        | UiRequest::UseOn { .. }
+        | UiRequest::LootAll(_)
+        | UiRequest::CastSpell { .. }
+        | UiRequest::PutInWorld(_)
+        | UiRequest::GiveTo { .. }
+        | UiRequest::CombatSetAttackHeight { .. }
+        | UiRequest::CombatEndAttack { .. }
+        | UiRequest::ToggleCombatMode => true,
+        _ => false,
+    }
+}
 
 /// The Horizon interface's receivers for what the HUD model offers: every line goes to the chat, where
 /// the log window takes the game's floating feedback out for itself, and the abuse log's answer
@@ -118,9 +186,8 @@ pub struct HorizonFrontEnd {
     preview_clock: Option<f64>,
     /// Whether each pointer button went down over the world, so its release goes there too.
     world_press: [bool; 2],
-    /// The player's presses since [`Self::take_player_input`] last read them: any key or button,
-    /// and a press on the world.
-    player_input: (bool, bool),
+    /// The player's input since [`Self::take_player_input`] last read it.
+    player_input: PlayerInput,
     /// Whether each pointer button's last release ended a drag, as the front end says.
     release_dragged: [bool; 2],
     /// The Admin window's teleport over the world: the pointer's window pixel, and a left or right
@@ -259,7 +326,7 @@ impl HorizonFrontEnd {
             last_time: None,
             preview_clock: None,
             world_press: [false; 2],
-            player_input: (false, false),
+            player_input: PlayerInput::default(),
             release_dragged: [false; 2],
             tele_pointer: (0, 0),
             tele_clicks: (false, false),
@@ -650,6 +717,10 @@ impl HorizonFrontEnd {
         // While the HUD is being laid out the pointer, the wheel and the keys are the layout's:
         // nothing goes on to the game but a release, so nothing stays held.
         let laying_out = self.ui.windows.is_open(crate::ui::panels::WindowId::Layout);
+        // A press on the interface or a key typed in a text box plays the game, but not on
+        // automation's own controls.
+        let playing = self.in_gameplay() && !laying_out;
+        let (at_automation, typing_to_automation) = self.ui.at_automation;
         let f = &mut self.frame_input;
         let mut forward = true;
         match event {
@@ -666,6 +737,9 @@ impl HorizonFrontEnd {
                     MouseButton::Middle => Some(2),
                     _ => None,
                 };
+                if *pressed && playing && self.ui.pointer_over_ui && !at_automation {
+                    self.player_input.acted = true;
+                }
                 if let Some(i) = i {
                     f.down[i] = *pressed;
                     if *pressed && i == 0 {
@@ -681,8 +755,7 @@ impl HorizonFrontEnd {
                     if i < 2 {
                         if *pressed {
                             self.world_press[i] = !self.ui.pointer_over_ui && !laying_out;
-                            self.player_input.0 = true;
-                            self.player_input.1 |= self.world_press[i];
+                            self.player_input.pressed = true;
                         }
                         forward = self.world_press[i];
                     }
@@ -701,7 +774,7 @@ impl HorizonFrontEnd {
                 // text box has the keyboard.
                 let switch = f.alt && key.virtual_key == crate::ui::input::vk::ENTER;
                 if *pressed {
-                    self.player_input.0 = true;
+                    self.player_input.pressed = true;
                 }
                 if *pressed && !switch {
                     f.keys.push(key.virtual_key);
@@ -720,6 +793,7 @@ impl HorizonFrontEnd {
                 // release is still forwarded so no action stays held.
                 if (self.ui.text_focus || laying_out) && *pressed && !switch {
                     forward = false;
+                    self.player_input.acted |= playing && !typing_to_automation;
                 }
                 // Control-C or Control-Insert copying the log's selection is the interface's: the
                 // game's C key does not see it.
@@ -789,6 +863,7 @@ impl HorizonFrontEnd {
             if (gameplay || exploring) && crate::ui::takes_action(a) {
                 if e.start {
                     self.frame_input.actions.push(a);
+                    self.player_input.acted |= gameplay && player_key(a);
                 }
                 continue;
             }
@@ -806,8 +881,11 @@ impl HorizonFrontEnd {
                 }
                 // A press over the interface never reaches the input manager, so every one here
                 // began over the world: a click, double-click or right-click there, which the
-                // world's own handler picks and acts on.
+                // world's own handler picks and acts on. A drag turns the camera and is no click.
                 if gameplay {
+                    let m = world_mouse(a, e.start, self.release_dragged);
+                    self.player_input.world_click |= m.world_click;
+                    self.player_input.acted |= m.acted;
                     cx.pointer(UiMouseEvent {
                         action: a,
                         start: e.start,
@@ -818,6 +896,7 @@ impl HorizonFrontEnd {
                 }
                 continue;
             }
+            self.player_input.acted |= gameplay && e.start && player_key(a);
             rest.push(e);
         }
         let laying_out = self.ui.windows.is_open(crate::ui::panels::WindowId::Layout);
@@ -1041,6 +1120,10 @@ impl HorizonFrontEnd {
             .filter(|t| crate::ring::ringed(t.relation))
             .map(|t| (t.id, t.relation));
         self.remember_look(cx, &state);
+        if !served_looks(&mut self.looks, &state, &cx.pregame().served_looks) {
+            self.errors
+                .push("the characters' looks could not be saved".to_owned());
+        }
         if !listed_looks(&mut self.looks, &mut state) {
             self.errors
                 .push("the characters' looks could not be saved".to_owned());
@@ -1531,6 +1614,13 @@ impl HorizonFrontEnd {
                     .push(format!("nothing called {name:?} on the radar")),
             }
         }
+        self.player_input.acted |= out.typed
+            || out.requests.iter().any(is_deed)
+            || out
+                .actions
+                .iter()
+                .chain(&out.action_taps)
+                .any(|&a| player_deed(a));
         for request in out.requests {
             self.outbox.emit(request);
         }
@@ -2135,6 +2225,18 @@ impl HorizonFrontEnd {
         self.ui.windows.automation.view = view;
     }
 
+    /// The player's hold as the engine has it this frame: when they last acted, and how much of
+    /// the hold is left.
+    pub fn set_automation_hold(
+        &mut self,
+        since: Option<std::time::Duration>,
+        left: Option<std::time::Duration>,
+    ) {
+        let view = &mut self.ui.windows.automation.view;
+        view.held_since = since;
+        view.held_left = left;
+    }
+
     /// The buyer's Player Shop window as the host has it, at `now` (seconds): it opens when one
     /// first comes and closes when it goes.
     pub fn set_player_shop(
@@ -2170,9 +2272,9 @@ impl HorizonFrontEnd {
         self.ui.windows.auto_tidy = true;
     }
 
-    /// Whether the player pressed any key or button since the last call, and whether a press
-    /// was on the world: what keeps automation that needs the player at the keyboard going.
-    pub fn take_player_input(&mut self) -> (bool, bool) {
+    /// The player's input since the last call: what keeps automation that needs the player at the
+    /// keyboard going, and what holds automation's movement and casting.
+    pub fn take_player_input(&mut self) -> PlayerInput {
         std::mem::take(&mut self.player_input)
     }
 
@@ -2327,6 +2429,60 @@ fn hold_early_chat(
     }
 }
 
+/// Keep the looks the world described at character select, each under its listed character, as a
+/// look seen in the world is kept. False when one could not be saved.
+fn served_looks(
+    looks: &mut crate::looks::Looks,
+    state: &crate::ui::game::GameState,
+    served: &[pyreal_client_contract::pregame::ServedLook],
+) -> bool {
+    use pyreal_animation::parts::{AnimPartChange, ObjDesc, PaletteRange, TextureMapChange};
+    let mut saved = true;
+    for s in served {
+        let Some(c) = state.characters.iter().find(|c| c.id == s.id) else {
+            continue;
+        };
+        let look = crate::looks::Look {
+            setup: s.setup,
+            desc: ObjDesc {
+                part_changes: s
+                    .part_changes
+                    .iter()
+                    .map(|&(part_index, part_id)| AnimPartChange {
+                        part_index,
+                        part_id,
+                    })
+                    .collect(),
+                texture_changes: s
+                    .texture_changes
+                    .iter()
+                    .map(|&(part_index, old_texture, new_texture)| TextureMapChange {
+                        part_index,
+                        old_texture,
+                        new_texture,
+                    })
+                    .collect(),
+                palette_id: s.palette,
+                subpalettes: s
+                    .subpalettes
+                    .iter()
+                    .map(|&(palette_set, offset, length)| PaletteRange {
+                        palette_set,
+                        offset,
+                        length,
+                    })
+                    .collect(),
+            },
+            heritage: s.heritage,
+            scale: f32::from_bits(s.scale_bits),
+            level: s.level,
+            motion_table: s.motion_table,
+        };
+        saved &= looks.remember(&crate::looks::key(&state.address, &c.name), look);
+    }
+    saved
+}
+
 /// What character select shows of the listed characters from their remembered looks: which have
 /// one, and their heritages and levels, each read by the world's address and the character's
 /// name. A look kept by the world's host alone, as looks once were, is carried over to the
@@ -2439,6 +2595,93 @@ fn watched_appraisals(
 mod tests {
     use super::*;
     use pyreal_client_model::chat::{TalkFocus, TalkFocusNotice};
+
+    #[test]
+    fn a_click_on_the_world_counts_and_a_drag_of_the_camera_does_not() {
+        let none = [false, false];
+        assert!(world_mouse(SELECT_LEFT, false, none).world_click);
+        assert!(world_mouse(SELECT_RIGHT, false, none).world_click);
+        assert!(
+            !world_mouse(SELECT_LEFT, true, none).world_click,
+            "the press"
+        );
+        assert_eq!(
+            world_mouse(SELECT_LEFT, false, [true, false]),
+            PlayerInput::default(),
+            "a left drag"
+        );
+        assert_eq!(
+            world_mouse(SELECT_RIGHT, false, [false, true]),
+            PlayerInput::default(),
+            "a right drag"
+        );
+        assert!(world_mouse(10, true, none).acted, "a double-click uses");
+        for wheel in [5, 6] {
+            assert_eq!(world_mouse(wheel, true, none), PlayerInput::default());
+        }
+    }
+
+    #[test]
+    fn every_key_action_counts_but_the_cameras() {
+        use pyreal_client_contract::actions::{camera, mapped, movement, pyreal};
+        for a in [
+            movement::MOVE_FORWARD,
+            movement::AUTORUN,
+            mapped::COMBAT_HIGH_ATTACK,
+            mapped::USE,
+            pyreal::USE_SPELL_SLOT_13,
+        ] {
+            assert!(player_key(a.0), "{a:?}");
+        }
+        for a in [
+            camera::ROTATE_LEFT,
+            camera::ZOOM_IN,
+            camera::TOGGLE_ALTERNATE_MODE,
+            pyreal::LOOK_AT_FRONT,
+        ] {
+            assert!(!player_key(a.0), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn the_players_actions_count_and_looking_at_windows_or_tidying_do_not() {
+        use pyreal_client_contract::view::{DropTarget, InventoryIntent};
+        let id = ObjectId(0x5000_0001);
+        for r in [
+            UiRequest::Select(id),
+            UiRequest::Use(id),
+            UiRequest::CastSpell { spell_id: 2 },
+            UiRequest::CombatSetAttackHeight { height: 1 },
+            UiRequest::ToggleCombatMode,
+            UiRequest::Inventory(InventoryIntent::Wield { item: id }),
+            UiRequest::DragDrop {
+                item: id,
+                target: DropTarget::EquipCanvas,
+            },
+            UiRequest::GiveTo {
+                item: id,
+                target: id,
+                amount: 1,
+            },
+        ] {
+            assert!(is_deed(&r), "{r:?}");
+        }
+        for r in [
+            UiRequest::Select(ObjectId(0)),
+            UiRequest::Appraise(id),
+            UiRequest::QueryHealth(id),
+            UiRequest::DragDrop {
+                item: id,
+                target: DropTarget::Container(id),
+            },
+            UiRequest::ChatLine {
+                text: "@age".into(),
+                window: 0,
+            },
+        ] {
+            assert!(!is_deed(&r), "{r:?}");
+        }
+    }
 
     #[test]
     fn a_scroll_s_watched_details_change_when_its_spell_is_learned_with_no_new_reply() {
@@ -2681,6 +2924,55 @@ mod tests {
             (two.heritages.get(&CORA), two.levels.get(&CORA)),
             (Some(&3), Some(&80))
         );
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_look_the_world_describes_shows_a_character_never_seen_and_is_kept() {
+        use crate::looks::{key, Looks};
+        use pyreal_client_contract::pregame::ServedLook;
+        use pyreal_primitives::DataId;
+        let file = looks_file("served");
+        let mut looks = Looks::load(Some(file.clone()));
+        let mut one = listing("127.0.0.1", 9000);
+        assert!(listed_looks(&mut looks, &mut one));
+        assert!(one.known_looks.is_empty(), "never seen in the world");
+        let served = [
+            ServedLook {
+                id: CORA,
+                setup: DataId(0x0200_0001),
+                motion_table: DataId(0x0900_0001),
+                heritage: 2,
+                level: 47,
+                scale_bits: 1.0f32.to_bits(),
+                palette: DataId(0x0400_007E),
+                subpalettes: vec![(DataId(0x0400_1234), 3, 2)],
+                texture_changes: vec![(16, DataId(0x0500_0001), DataId(0x0500_0002))],
+                part_changes: vec![(16, DataId(0x0100_0003))],
+            },
+            // A character not in this list is left alone.
+            ServedLook {
+                id: ObjectId(0x5000_0009),
+                ..ServedLook::default()
+            },
+        ];
+        assert!(served_looks(&mut looks, &one, &served));
+        assert!(listed_looks(&mut looks, &mut one));
+        assert_eq!(one.known_looks, [CORA]);
+        assert_eq!(
+            (one.heritages.get(&CORA), one.levels.get(&CORA)),
+            (Some(&2), Some(&47))
+        );
+        let kept = Looks::load(Some(file.clone()));
+        let cora = kept.get(&key(&one.address, "Cora")).unwrap();
+        assert_eq!(cora.desc.part_changes[0].part_id, DataId(0x0100_0003));
+        assert_eq!(
+            cora.desc.texture_changes[0].new_texture,
+            DataId(0x0500_0002)
+        );
+        assert_eq!(cora.desc.subpalettes[0].palette_set, DataId(0x0400_1234));
+        assert_eq!(cora.desc.palette_id, DataId(0x0400_007E));
+        assert_eq!(kept.get(&key(&one.address, "")), None);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

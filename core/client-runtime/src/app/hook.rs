@@ -66,6 +66,8 @@ impl<S: Shell> App<S> {
             .map(|link| link.net.characters().account.clone())
             .filter(|a| !a.is_empty());
         let session = self.hook_session_facts();
+        let player_moving = self.player_moving();
+        let player_control = self.player_control(player_moving);
         let output = {
             let view = self.hud.view(&self.objects);
             let player = self
@@ -112,7 +114,9 @@ impl<S: Shell> App<S> {
                 // (Being under its control is a latch the player's next movement lifts, set
                 // with the character standing still after a teleport; the taking is the event.)
                 self.movement.lists.control_losses != self.hook_control_losses,
-            );
+            )
+            .with_player_moving(player_moving)
+            .with_player_control(player_control);
             hook.step(&mut frame);
             frame.into_output()
         };
@@ -239,7 +243,8 @@ impl<S: Shell> App<S> {
 
     /// The frame hook's movements, applied to the player's character as a player's turning and
     /// run lock are: a turn goes through the turn-to-heading movement and is reported to the
-    /// server as the camera's turn is; the run lock is toggled by its own action when it differs.
+    /// server as the camera's turn is; the run lock is turned over by its own action when, at the
+    /// movement stage, it is not already in the state asked.
     fn apply_hook_nav(&mut self, requests: &[crate::frame_hook::NavRequest]) {
         use crate::frame_hook::NavRequest;
         for r in requests {
@@ -268,15 +273,9 @@ impl<S: Shell> App<S> {
                     }
                 }
                 NavRequest::Heading(heading) => self.steer_heading(heading.rem_euclid(360.0)),
-                NavRequest::Autorun(on) => {
-                    // The client's own steering: the game's run lock, whatever the interface
-                    // makes of the player's keys.
-                    if self.char_input.auto_run != on {
-                        self.actions.steer(crate::actions::Action::begin(
-                            pyreal_client_contract::actions::movement::AUTORUN,
-                        ));
-                    }
-                }
+                // The client's own steering: the game's run lock, whatever the interface makes
+                // of the player's keys, as a wanted state the movement stage settles.
+                NavRequest::Autorun(on) => self.actions.steer_run_lock(on),
                 NavRequest::Hold(key, down) => {
                     // The client's own steering too: the control's press or release reaches the
                     // movement step as the game's own movement, the jump's charge and leap
@@ -301,6 +300,45 @@ impl<S: Shell> App<S> {
                 }
             }
         }
+    }
+
+    /// Whether the player is moving the character: they hold a movement key other than the walk
+    /// key, or the run lock is on and was last turned by them. The character's movement input is
+    /// not read: automation's own steering sets it too.
+    pub(super) fn player_moving(&mut self) -> bool {
+        let auto_run = self.char_input.auto_run;
+        if std::mem::take(&mut self.player_lock_turned) {
+            self.player_run_lock = auto_run;
+        }
+        self.player_run_lock &= auto_run;
+        self.player_run_lock || self.player_moving_key().is_some()
+    }
+
+    /// The movement key the player holds that moves the character: any but the walk key.
+    fn player_moving_key(&self) -> Option<pyreal_client_contract::actions::ActionId> {
+        self.player_held
+            .iter()
+            .copied()
+            .find(|id| *id != pyreal_client_contract::actions::movement::TOGGLE_RUN_WALK)
+    }
+
+    /// What has the player moving the character this frame, for the hook to name.
+    fn player_control(&self, moving: bool) -> Option<crate::frame_hook::PlayerControl> {
+        use crate::frame_hook::PlayerControl;
+        if moving {
+            return Some(
+                self.player_moving_key()
+                    .map_or(PlayerControl::RunLock, PlayerControl::Held),
+            );
+        }
+        if self.player_moves != self.hook_player_moves {
+            if let Some((id, start)) = self.player_moved {
+                return Some(PlayerControl::Pressed(id, start));
+            }
+        }
+        self.actions
+            .player_movement_action()
+            .map(|a| PlayerControl::Pressed(a.id, a.is_start()))
     }
 
     /// A heading the client's own steering sets at once, a journey's or a plugin's. The server

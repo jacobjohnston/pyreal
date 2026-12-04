@@ -48,15 +48,25 @@ pub struct ActionQueue {
     /// Actions injected since the last frame began, spliced in after that frame's expiry sweep.
     injected: Vec<Action>,
     /// The client's own steering of the character since the movement stage last took it.
-    steered: Vec<Action>,
+    steered: Vec<Steer>,
     /// The movement controls the client's own steering holds down now, in the order pressed.
     steered_held: Vec<ActionId>,
     stats: ActionStats,
 }
 
+/// One piece of the client's own steering of the character, as the movement stage takes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Steer {
+    /// An action, offered as the game's own movement.
+    Action(Action),
+    /// The run lock wanted on or off. The movement stage turns the lock over only when it is not
+    /// already so as it reaches this, so asking twice for the same state leaves it in that state.
+    RunLock(bool),
+}
+
 /// Whether `id` is a movement control held down for as long as it acts, not one that acts once or
 /// toggles (a jump, the run lock).
-fn held_control(id: ActionId) -> bool {
+pub(crate) fn held_control(id: ActionId) -> bool {
     use pyreal_client_contract::actions::movement as m;
     matches!(
         id,
@@ -88,6 +98,56 @@ pub fn is_movement(a: &Action) -> bool {
             | m::JUMP
             | m::TOGGLE_RUN_WALK
     ) && a.phase != ActionPhase::Repeat
+}
+
+/// Whether `id` is the player acting in the game rather than moving, looking or opening a window:
+/// an attack, a cast, a use, a target chosen, a pick-up, give or drop, or a stance. Automation's
+/// movement and casting wait a few seconds after one.
+#[must_use]
+pub fn is_deed(id: ActionId) -> bool {
+    use pyreal_client_contract::actions::{mapped as k, movement as m, pyreal as p};
+    let spell_slot = (k::USE_SPELL_SLOT_FIRST.0..=k::USE_SPELL_SLOT_LAST.0).contains(&id.0)
+        || (p::USE_SPELL_SLOT_13.0..p::USE_SPELL_SLOT_13.0 + p::SPELL_SLOT_ACTIONS).contains(&id.0);
+    spell_slot
+        || matches!(
+            id,
+            k::COMBAT_TOGGLE_COMBAT
+                | k::COMBAT_LOW_ATTACK
+                | k::COMBAT_MEDIUM_ATTACK
+                | k::COMBAT_HIGH_ATTACK
+                | k::COMBAT_CAST_CURRENT_SPELL
+                | k::USE
+                | k::SELECTION_PICK_UP
+                | k::SELECTION_SPLIT_STACK
+                | k::SELECTION_SELF
+                | k::SELECTION_GIVE
+                | k::SELECTION_DROP
+                | k::SELECTION_LAST_ATTACKER
+                | k::SELECTION_CLOSEST_COMPASS_ITEM
+                | k::SELECTION_PREVIOUS_COMPASS_ITEM
+                | k::SELECTION_NEXT_COMPASS_ITEM
+                | k::SELECTION_CLOSEST_ITEM
+                | k::SELECTION_PREVIOUS_ITEM
+                | k::SELECTION_NEXT_ITEM
+                | k::SELECTION_CLOSEST_MONSTER
+                | k::SELECTION_PREVIOUS_MONSTER
+                | k::SELECTION_NEXT_MONSTER
+                | k::SELECTION_CLOSEST_PLAYER
+                | k::SELECTION_PREVIOUS_PLAYER
+                | k::SELECTION_NEXT_PLAYER
+                | k::SELECTION_PREVIOUS_SELECTION
+                | k::SELECTION_PREVIOUS_FELLOW
+                | k::SELECTION_NEXT_FELLOW
+                | k::SELECTION_USE_CLOSEST_UNOPENED_CORPSE
+                | k::SELECTION_USE_NEXT_UNOPENED_CORPSE
+                | k::SELECTION_CLOSEST_UNOPENED_CORPSE
+                | k::SELECTION_NEXT_UNOPENED_CORPSE
+                | m::READY
+                | m::CROUCH
+                | m::SIT
+                | m::LAY_DOWN
+                | p::LOOT_ALL
+        )
 }
 
 impl ActionQueue {
@@ -129,7 +189,16 @@ impl ActionQueue {
                 self.steered_held.push(action.id);
             }
         }
-        self.steered.push(action);
+        self.steered.push(Steer::Action(action));
+    }
+
+    /// The run lock on or off, for the client's own steering (a frame hook's): a wanted state,
+    /// not a turn of the lock. Only the latest ask since the movement stage last took the
+    /// steering stands, in its place among the other steering.
+    pub fn steer_run_lock(&mut self, on: bool) {
+        self.stats.submitted += 1;
+        self.steered.retain(|s| !matches!(s, Steer::RunLock(_)));
+        self.steered.push(Steer::RunLock(on));
     }
 
     /// Press again each movement control the client's own steering holds, after the window's
@@ -137,12 +206,12 @@ impl ActionQueue {
     pub fn steer_held_again(&mut self) {
         for id in self.steered_held.clone() {
             self.stats.submitted += 1;
-            self.steered.push(Action::begin(id));
+            self.steered.push(Steer::Action(Action::begin(id)));
         }
     }
 
     /// Take the client's own steering since the movement stage last took it.
-    pub fn take_steered(&mut self) -> Vec<Action> {
+    pub fn take_steered(&mut self) -> Vec<Steer> {
         std::mem::take(&mut self.steered)
     }
 
@@ -169,7 +238,16 @@ impl ActionQueue {
     /// own steering ([`Self::steer`]) is kept apart: what this sees is the player's.
     #[must_use]
     pub fn player_movement(&self) -> bool {
-        self.events.iter().chain(&self.injected).any(is_movement)
+        self.player_movement_action().is_some()
+    }
+
+    /// The first of the actions waiting to be offered that moves the character.
+    #[must_use]
+    pub fn player_movement_action(&self) -> Option<&Action> {
+        self.events
+            .iter()
+            .chain(&self.injected)
+            .find(|a| is_movement(a))
     }
 
     /// The counters.
@@ -187,6 +265,37 @@ mod tests {
     const JUMP: ActionId = ActionId(0x31);
 
     #[test]
+    fn attacks_casts_uses_and_targets_are_deeds_and_moving_or_looking_is_not() {
+        use pyreal_client_contract::actions::{camera, chat_entry, mapped, movement, pyreal};
+        for id in [
+            mapped::COMBAT_HIGH_ATTACK,
+            mapped::COMBAT_CAST_CURRENT_SPELL,
+            mapped::USE_SPELL_SLOT_FIRST,
+            ActionId(pyreal::USE_SPELL_SLOT_13.0 + 5),
+            mapped::USE,
+            mapped::SELECTION_CLOSEST_MONSTER,
+            mapped::SELECTION_PICK_UP,
+            mapped::COMBAT_TOGGLE_COMBAT,
+            movement::READY,
+        ] {
+            assert!(is_deed(id), "{id:?}");
+        }
+        for id in [
+            movement::MOVE_FORWARD,
+            movement::JUMP,
+            camera::ROTATE_LEFT,
+            camera::ZOOM_IN,
+            chat_entry::BEGIN_CHAT_MODE,
+            mapped::SELECTION_EXAMINE,
+            mapped::TOGGLE_RADAR_PANEL,
+            mapped::ESCAPE_KEY,
+            pyreal::TOGGLE_AUTOMATION,
+        ] {
+            assert!(!is_deed(id), "{id:?}");
+        }
+    }
+
+    #[test]
     fn the_controls_the_clients_steering_holds_are_pressed_again_and_no_others() {
         use pyreal_client_contract::actions::movement as m;
         let mut q = ActionQueue::default();
@@ -197,11 +306,31 @@ mod tests {
         q.steer(Action::begin(JUMP));
         let _ = q.take_steered();
         q.steer_held_again();
-        assert_eq!(q.take_steered(), [Action::begin(FORWARD)]);
+        assert_eq!(q.take_steered(), [Steer::Action(Action::begin(FORWARD))]);
         q.steer(Action::end(FORWARD));
         let _ = q.take_steered();
         q.steer_held_again();
         assert!(q.take_steered().is_empty());
+    }
+
+    #[test]
+    fn only_the_latest_run_lock_asked_by_the_clients_steering_stands_in_its_place() {
+        let mut q = ActionQueue::default();
+        q.steer_run_lock(true);
+        q.steer(Action::begin(FORWARD));
+        q.steer_run_lock(true);
+        assert_eq!(
+            q.take_steered(),
+            [Steer::Action(Action::begin(FORWARD)), Steer::RunLock(true)],
+            "two asks for the same state are one"
+        );
+        q.steer_run_lock(true);
+        q.steer_run_lock(false);
+        assert_eq!(
+            q.take_steered(),
+            [Steer::RunLock(false)],
+            "the later ask wins"
+        );
     }
 
     #[test]
@@ -227,7 +356,7 @@ mod tests {
         assert!(!q.player_movement(), "the client's own steering");
         q.begin_frame();
         assert!(q.take().is_empty(), "not among the player's actions");
-        assert_eq!(q.take_steered(), [Action::begin(FORWARD)]);
+        assert_eq!(q.take_steered(), [Steer::Action(Action::begin(FORWARD))]);
         assert!(q.take_steered().is_empty());
     }
 

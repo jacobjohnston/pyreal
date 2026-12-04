@@ -8,8 +8,8 @@ use pyreal_client_contract::chat::mainchat::ChatFocusView;
 use pyreal_horizon::chat_tabs::AUTOMATION;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::chat::automation_tab::{
-    self, GLYPH, HELD_AWAY, HELD_CONTROLS, PAUSED, PAUSE_TIP, RESUME_TIP, RUNNING, STOPPED,
-    STOPPED_TIP,
+    self, GLYPH, GO, GO_LABEL, GO_TIP, HELD_AWAY, HELD_CONTROLS, HOLD, PAUSED, PAUSE_TIP,
+    RESUME_TIP, RUNNING, STOPPED, STOPPED_TIP,
 };
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::vk;
@@ -290,6 +290,116 @@ fn the_sentence_and_the_tooltip_say_where_the_run_stands_and_never_change_while_
     set_run(&mut h, RunState::Paused);
     h.frame(&state);
     assert_eq!(h.ui.hud.log.glyph_tip(), Some(RESUME_TIP));
+}
+
+#[test]
+fn the_held_bar_drains_to_the_end_of_the_hold_and_fills_again_with_each_action() {
+    use std::time::Duration;
+    let state = in_world();
+    let mut h = Harness::with_built_in_art();
+    set_run(&mut h, RunState::Running);
+    h.frame(&state);
+    show(&mut h, &state, AUTOMATION);
+    assert!(control(&h, HOLD).is_none(), "no line while it runs");
+    set_run(&mut h, RunState::HeldByControls);
+    h.ui.windows.automation.view.held_since = Some(Duration::from_secs(100));
+    h.frame(&state);
+    let line = control(&h, HOLD).expect("the line");
+    let full = line.w;
+    let bar = control(&h, "Automation Sentence").expect("the sentence");
+    assert!(
+        (line.right() - bar.right()).abs() <= 1.0,
+        "full across the bar at first: {line:?} {bar:?}"
+    );
+    // Three seconds on, the same action: three tenths gone.
+    for _ in 0..180 {
+        h.frame(&state);
+    }
+    let later = control(&h, HOLD).expect("the line").w;
+    assert!(
+        (later / full - 0.7).abs() < 0.03,
+        "{later} of {full} after 3 s"
+    );
+    assert_eq!(sentence(&h).as_deref(), Some(HELD_CONTROLS));
+    // The player acts again: full once more.
+    h.ui.windows.automation.view.held_since = Some(Duration::from_secs(103));
+    h.frame(&state);
+    let again = control(&h, HOLD).expect("the line").w;
+    assert!((again - full).abs() <= 1.0, "{again} of {full}");
+    // The hold over, the line goes.
+    set_run(&mut h, RunState::Running);
+    h.ui.windows.automation.view.held_since = None;
+    h.frame(&state);
+    assert!(control(&h, HOLD).is_none());
+    assert_eq!(automation_tab::held_left(10.0), 1.0);
+    assert_eq!(automation_tab::held_left(5.0), 0.5);
+    assert_eq!(automation_tab::held_left(-2.0), 0.0);
+}
+
+#[test]
+fn the_held_bar_shows_the_engines_time_left_whenever_it_is_told() {
+    use std::time::Duration;
+    let state = in_world();
+    let mut h = Harness::with_built_in_art();
+    set_run(&mut h, RunState::Running);
+    h.frame(&state);
+    show(&mut h, &state, AUTOMATION);
+    set_run(&mut h, RunState::HeldByControls);
+    let v = &mut h.ui.windows.automation.view;
+    v.held_since = Some(Duration::from_secs(100));
+    v.held_left = Some(Duration::from_secs(10));
+    h.frame(&state);
+    let full = control(&h, HOLD).expect("the line").w;
+    // The engine says four seconds are left, with the same last action: four tenths.
+    h.ui.windows.automation.view.held_left = Some(Duration::from_secs(4));
+    h.frame(&state);
+    let w = control(&h, HOLD).expect("the line").w;
+    assert!((w / full - 0.4).abs() < 0.02, "{w} of {full}");
+    // Told again a moment later, it follows the engine and not its own clock.
+    h.ui.windows.automation.view.held_left = Some(Duration::from_millis(3500));
+    h.frame(&state);
+    let w = control(&h, HOLD).expect("the line").w;
+    assert!((w / full - 0.35).abs() < 0.02, "{w} of {full}");
+}
+
+#[test]
+fn go_stands_after_the_glyph_only_while_the_hold_counts_down_and_hands_the_controls_back() {
+    use pyreal_horizon::ui::panels::automation::AutomationRequest;
+    use std::time::Duration;
+    let state = in_world();
+    let mut h = Harness::with_built_in_art();
+    set_run(&mut h, RunState::Running);
+    h.frame(&state);
+    show(&mut h, &state, AUTOMATION);
+    assert!(control(&h, GO).is_none(), "not while it runs");
+    set_run(&mut h, RunState::HeldByControls);
+    h.ui.windows.automation.view.held_since = Some(Duration::from_secs(100));
+    h.ui.windows.automation.view.held_left = Some(Duration::from_secs(7));
+    h.frame(&state);
+    let go = control(&h, GO).expect("Go while the hold counts down");
+    let glyph = control(&h, GLYPH).expect("the glyph");
+    let said = control(&h, "Automation Sentence").expect("the sentence");
+    assert!(
+        go.x >= glyph.right() && go.right() <= said.x,
+        "{glyph:?} {go:?} {said:?}"
+    );
+    assert!((go.y - glyph.y).abs() < 0.5 && (go.h - glyph.h).abs() < 0.5);
+    assert_eq!(GO_LABEL, "Go");
+    h.move_to(go.x + go.w / 2.0, go.y + go.h / 2.0);
+    h.frame(&state);
+    assert_eq!(h.ui.hud.log.glyph_tip(), Some(GO_TIP));
+    let _ = h.ui.windows.automation.take_requests();
+    click(&mut h, &state, go);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        vec![AutomationRequest::HandBack]
+    );
+    // Held only until someone is back, or paused: no Go.
+    for run in [RunState::HeldAway, RunState::Paused] {
+        set_run(&mut h, run);
+        h.frame(&state);
+        assert!(control(&h, GO).is_none(), "{run:?}");
+    }
 }
 
 #[test]

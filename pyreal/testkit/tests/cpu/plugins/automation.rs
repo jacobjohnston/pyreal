@@ -162,6 +162,56 @@ fn the_players_movement_holds_casting_a_few_seconds() {
 }
 
 #[test]
+fn a_player_who_attacks_or_casts_standing_still_keeps_the_hold() {
+    let mut run = caster_run();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    // An attack or a cast every two seconds for twenty seconds, without a step.
+    for _ in 0..10 {
+        run.host().note_automation_input(InputKind::Action);
+        run.advance(2.0);
+        let status = run.host().automation().expect("engine").status();
+        assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
+        assert!(status.controls_since.is_some());
+    }
+    assert!(casts(&run).is_empty(), "{:?}", run.sent());
+    run.advance(7.0);
+    assert!(
+        casts(&run).is_empty(),
+        "10 s after the last: {:?}",
+        run.sent()
+    );
+    run.advance(5.0);
+    assert!(!casts(&run).is_empty());
+    // The camera keeps the player at the keyboard but never holds.
+    run.host().note_automation_input(InputKind::Camera);
+    run.advance(0.1);
+    let status = run.host().automation().expect("engine").status();
+    assert_eq!(status.held, None);
+}
+
+#[test]
+fn a_player_who_keeps_moving_keeps_the_hold_until_ten_seconds_after_stopping() {
+    let mut run = caster_run();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    // A key held, or the run lock on, for twenty seconds: pressed once, never again.
+    run.player_moves();
+    run.player_keeps_moving(true);
+    for _ in 0..20 {
+        run.advance(1.0);
+        let status = run.host().automation().expect("engine").status();
+        assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
+    }
+    assert!(casts(&run).is_empty(), "{:?}", run.sent());
+    run.player_keeps_moving(false);
+    run.advance(9.0);
+    assert!(casts(&run).is_empty(), "9 s after: {:?}", run.sent());
+    run.advance(4.0);
+    assert!(!casts(&run).is_empty());
+}
+
+#[test]
 fn a_second_login_opens_the_log_for_the_new_character() {
     let mut dir = pyreal_dat::testing::ScratchDir::new("automation-log").expect("a scratch folder");
     let mut run = PluginRun::new();
@@ -285,7 +335,8 @@ fn recharge_items_reads_the_wands_mana_and_refills_it_from_a_charge_in_the_pack(
     run.set_skill("Creature Enchantment", 400);
     run.host()
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
-    run.advance(10.0);
+    // Reads go beside the turn, the first a few seconds in and the next 5 s after.
+    run.advance(20.0);
     let sent = run.sent();
     let read = sent
         .iter()

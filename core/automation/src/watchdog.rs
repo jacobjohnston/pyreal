@@ -28,6 +28,8 @@ pub struct Limits {
     pub away: Duration,
     /// After a stop the player didn't ask for, log out this long later.
     pub log_out_after: Option<Duration>,
+    /// A full pack with Auto-Sell off or refused stops the run; otherwise only looting stops.
+    pub pack_full_stops: bool,
 }
 
 impl Default for Limits {
@@ -39,6 +41,7 @@ impl Default for Limits {
             lag: Duration::from_secs(60),
             away: Duration::from_secs(30 * 60),
             log_out_after: None,
+            pack_full_stops: false,
         }
     }
 }
@@ -405,7 +408,7 @@ impl Watchdog {
         if hours > 0 && ran >= Duration::from_secs(u64::from(hours) * 3600) {
             return Some(HardStop::ServerSessionLimit(hours));
         }
-        if obs.pack_full && w.needs_pack_room && !w.vendor_trip {
+        if obs.pack_full && w.needs_pack_room && !w.vendor_trip && self.limits.pack_full_stops {
             return Some(HardStop::PackFull);
         }
         if obs.components_out {

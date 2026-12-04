@@ -290,6 +290,7 @@ fn each_hard_stop_ends_the_run_with_its_reason_and_peace_mode() {
         let settings = Settings {
             limits: crate::Limits {
                 session: Some(Duration::from_secs(7200)),
+                pack_full_stops: true,
                 ..crate::Limits::default()
             },
             ..Settings::default()
@@ -385,14 +386,39 @@ fn deaths_counted_while_paused_still_stop_the_run() {
 }
 
 #[test]
+fn a_full_pack_with_auto_sell_off_stops_looting_with_one_line_and_the_run_goes_on() {
+    let said = "Your pack is full and Auto-Sell can't make room, so Auto-Loot stops looting until there is room. The rest of automation goes on.";
+    let mut r = Rig::new();
+    stalling(&mut r, BotFeature::Loot, &[]);
+    r.world.obs.pack_full = true;
+    r.run(30.0, 1.0);
+    assert_eq!(r.auto.phase(), Phase::Running);
+    let notes = r.lines(LineKind::Note);
+    assert_eq!(notes.iter().filter(|l| *l == said).count(), 1, "{notes:?}");
+    assert_eq!(r.world.told, [said]);
+    // Room again, then full again: said again.
+    r.world.obs.pack_full = false;
+    r.run(2.0, 1.0);
+    r.world.obs.pack_full = true;
+    r.run(2.0, 1.0);
+    assert_eq!(r.world.told.len(), 2);
+    assert_eq!(r.auto.phase(), Phase::Running);
+}
+
+#[test]
 fn a_full_pack_with_auto_sell_on_does_not_stop_the_run() {
     let mut r = Rig::new();
+    r.auto.set_limits(crate::Limits {
+        pack_full_stops: true,
+        ..crate::Limits::default()
+    });
     stalling(&mut r, BotFeature::Loot, &[]);
     r.on(BotFeature::VendorTrip).unwrap();
     r.world.obs.pack_full = true;
     r.run(5.0, 1.0);
     assert_eq!(r.auto.phase(), Phase::Running);
-    // Auto-Sell refused by the server: the full pack stops it.
+    assert!(r.world.told.is_empty());
+    // Auto-Sell refused by the server: with the stop set, the full pack stops it.
     r.world
         .set_policy(&[(BotFeature::VendorTrip, BotRule::Deny)], &[]);
     r.run(3.0, 1.0);

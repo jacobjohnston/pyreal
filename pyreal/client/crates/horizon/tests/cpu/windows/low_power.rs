@@ -466,3 +466,113 @@ fn every_line_of_the_card_and_the_monitor_follows_the_text_rules() {
         }
     }
 }
+
+/// The card's longest names, Buff Others' AI answers and advertising among them, and a row name
+/// too long for half the card: at the interface's scale of one and of two, no name runs under its
+/// value, and no row runs into the next. The vitals go Health, Mana, Stamina as on the HUD, each
+/// labelled with its numbers inside its own third, above its bar.
+#[test]
+fn no_name_on_the_card_runs_under_its_value_at_either_scale() {
+    use pyreal_horizon::ui::low_power::{draw_card, CardMemory};
+    let art = pyreal_horizon::art::Art::new(std::sync::Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    ));
+    let colours = pyreal_horizon::ui::colours::Colours::retail_plain();
+    let mut view = automation::AutomationView::default();
+    for f in [
+        BotFeature::BuffBot,
+        BotFeature::BuffBotAi,
+        BotFeature::BuffBotAdvertise,
+    ] {
+        view.features.insert(
+            f,
+            FeatureView {
+                on: true,
+                ..FeatureView::default()
+            },
+        );
+    }
+    let small = GameState {
+        low_power_for: Some(60.0),
+        monitor: Some(low_power_figures()),
+        ..in_world()
+    };
+    let big = GameState {
+        health: Vital {
+            current: 12_590,
+            max: 14_000,
+        },
+        stamina: Vital {
+            current: 13_360,
+            max: 14_000,
+        },
+        mana: Vital {
+            current: 12_520,
+            max: 14_000,
+        },
+        ..small.clone()
+    };
+    for (scale, state) in [(1.0_f32, &small), (2.0, &small), (1.0, &big), (2.0, &big)] {
+        let mut memory = CardMemory {
+            rows: vec![
+                ("Components".into(), "Enough for about 5 players".into()),
+                (
+                    "A feature's own row with a name too long to sit beside its value".into(),
+                    "On".into(),
+                ),
+            ],
+            ..CardMemory::default()
+        };
+        let mut list = pyreal_horizon::draw::DrawList::default();
+        draw_card(
+            &mut list,
+            &art,
+            &colours,
+            scale,
+            (1280.0 * scale, 900.0 * scale),
+            state,
+            &view,
+            &mut memory,
+        );
+        let names: Vec<&str> = memory.vitals.iter().map(|(n, ..)| n.as_str()).collect();
+        assert_eq!(names, ["Health", "Mana", "Stamina"]);
+        let mut left = 0.0_f32;
+        for (n, label, bar) in &memory.vitals {
+            assert!(label.w > 0.0, "{n}");
+            assert!(
+                label.x >= bar.x && label.right() <= bar.right() + 0.01,
+                "at {scale}x {n}'s label leaves its third: {label:?} {bar:?}"
+            );
+            assert!(label.bottom() <= bar.y, "{n}'s label is above its bar");
+            assert!(bar.x >= left, "the bars don't overlap");
+            left = bar.right();
+        }
+        assert!(
+            memory.texts.iter().any(|t| t.contains("Health")
+                && t.contains(&format!("{} / {}", state.health.current, state.health.max)))
+                || memory
+                    .texts
+                    .iter()
+                    .any(|t| *t == format!("{} / {}", state.health.current, state.health.max))
+        );
+        assert!(memory
+            .texts
+            .iter()
+            .any(|t| t == "AI answers for Buff Others"));
+        assert!(memory
+            .texts
+            .iter()
+            .any(|t| t == "Advertising for Buff Others"));
+        assert!(memory.placed.len() >= 5, "{:?}", memory.placed);
+        let mut foot = 0.0_f32;
+        for (name, value) in &memory.placed {
+            assert!(name.w > 0.0 && value.w > 0.0, "{name:?} {value:?}");
+            assert!(
+                name.right() <= value.x,
+                "at {scale}x a name runs under its value: {name:?} {value:?}"
+            );
+            assert!(name.y >= foot - 0.01, "at {scale}x rows overlap");
+            foot = name.bottom().max(value.bottom());
+        }
+    }
+}

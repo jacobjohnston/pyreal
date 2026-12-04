@@ -1,6 +1,7 @@
 //! Movement, camera, and action application.
 
 use super::*;
+use crate::actions::Steer;
 
 impl<S: Shell> App<S> {
     /// What a window's focus loss does to the controls the runtime itself latches.
@@ -44,6 +45,7 @@ impl<S: Shell> App<S> {
             // The returned `bool` controls the movement event, which is not sent —
             // named as a gap on that function rather than half-wired here.
             let _movement_changed = self.movement.lose_keyboard_focus(&mut self.char_input);
+            self.player_held.clear();
             // The client's own steering (a journey's keys, a plugin's movement) still holds its
             // controls: they are pressed again at this frame's movement stage.
             self.actions.steer_held_again();
@@ -268,34 +270,67 @@ impl<S: Shell> App<S> {
         let pending = std::mem::take(&mut self.orbit_pending);
         let taken = self.actions.take();
         // The player moved the character: a key, or an interface's stick or mouse buttons.
-        if pending
+        if let Some(a) = pending
             .iter()
             .chain(&taken)
-            .any(crate::actions::is_movement)
+            .find(|a| crate::actions::is_movement(a))
         {
             self.player_moves += 1;
+            self.player_moved = Some((a.id, a.is_start()));
         }
-        events.extend(pending);
+        // A turn of the run lock.
+        if pending.iter().chain(&taken).any(|a| {
+            a.id == pyreal_client_contract::actions::movement::AUTORUN
+                && a.phase == pyreal_client_contract::actions::ActionPhase::Begin
+        }) {
+            self.player_lock_turned = true;
+        }
         // Under the orbit camera the movement keys are turned into the game's movement as it reads
         // them; the mouse's asks are already the game's.
+        let mut player = pending;
         match self.orbit {
             Some(settings) => {
                 // While a spell is being cast the turning keys step sideways.
                 let now = pyreal_primitives::LocalTime(self.timer.cur_time);
                 let casting = self.objects.world.magic.still_casting(now);
-                events.extend(self.orbit_keys.set_casting(casting, settings));
+                player.extend(self.orbit_keys.set_casting(casting, settings));
                 for e in taken {
-                    events.extend(self.orbit_keys.convert(e, settings));
+                    player.extend(self.orbit_keys.convert(e, settings));
                 }
             }
-            None => events.extend(taken),
+            None => player.extend(taken),
         }
+        // The movement controls the player holds, read from what the game is asked, so a control
+        // re-keyed (a turn into a sidestep) is ended by its own end.
+        for a in &player {
+            if crate::actions::held_control(a.id)
+                && a.phase != pyreal_client_contract::actions::ActionPhase::Repeat
+            {
+                self.player_held.retain(|id| *id != a.id);
+                if a.phase == pyreal_client_contract::actions::ActionPhase::Begin {
+                    self.player_held.push(a.id);
+                }
+            }
+        }
+        events.extend(player.into_iter().map(Steer::Action));
         if events.is_empty() {
             return;
         }
         self.read_toggle_run();
         let mut declined = Vec::with_capacity(events.len());
         for e in events {
+            let e = match e {
+                Steer::Action(a) => a,
+                // A run lock wanted: turned over by its own action only when it is not already
+                // so here, after whatever came before it, so asking twice never undoes it.
+                Steer::RunLock(on) if on == self.char_input.auto_run => continue,
+                Steer::RunLock(_) => {
+                    self.player_run_lock = false;
+                    crate::actions::Action::begin(
+                        pyreal_client_contract::actions::movement::AUTORUN,
+                    )
+                }
+            };
             // The client UI system's complete first Escape leg returns before a following input
             // event. Leaving it in the declined end-of-batch queue would let an old Space-up
             // launch before cancellation. Non-jump Escape remains with its existing owner.
@@ -463,48 +498,41 @@ impl<S: Shell> App<S> {
         self.last_target_tracking = Some(now);
     }
 
-    /// Apply player-module initialization and the three **environment** arms of its option-change
-    /// switch.
+    /// Apply player-module initialization and the daylight arm of its option-change switch.
     ///
     /// The option-change switch, indexed by `option - 2`, has five live arms; two of
     /// them are the fellowship mutual exclusion that `pyreal_client_model::player` already owns, one is
     /// `ViewCombatTarget` which [`Self::update_target_tracking`] owns, and the remaining **three**
-    /// are these:
+    /// are the environment's:
     ///
-    /// `PersistentAtDay` applies the option directly to the landscape; `DisableMostWeatherEffects`
-    /// passes its inverse to weather enablement; `DisableDistanceFog` stores its inverse in the
-    /// landscape fog-enabled field. The order is significant and retained.
+    /// `PersistentAtDay` applies the option directly to the landscape. Retail's other two arms,
+    /// `DisableMostWeatherEffects` and `DisableDistanceFog`, are not read: the Graphics tab's
+    /// Weather Effects and Fog Density set what this client draws.
     ///
-    /// Player-module initialization runs the identical three (plus `ViewCombatTarget`) in the same
-    /// order when the `PlayerModule` first arrives, which is the login edge.
+    /// Player-module initialization runs the same daylight arm (plus `ViewCombatTarget`) when the
+    /// `PlayerModule` first arrives, which is the login edge.
     ///
     /// # Why this is a latch and not a side-effect consumer
     ///
     /// `pyreal_client_model::player::OptionSideEffect` already names all four calls, and
     /// `interaction.rs`'s `UiRequest::SetPlayerOption` arm **counts** them into
     /// `option_side_effects_unapplied` without applying any, because the arm holds no scene; so
-    /// the apply is here, in the frame, as an edge detector over the three bits.
+    /// the apply is here, in the frame, as an edge detector over the bit.
     ///
     /// Reading the **state** rather than consuming the **edge** is deliberate and is the same
     /// choice [`Self::update_target_tracking`] documents: a whole-module load (`0x0013` at login,
     /// or a `0x01A1` round trip) raises no option-change call at all, and retail covers that case
-    /// with its initialization pass. One latch over the three bits reproduces both producers
-    /// exactly, and nothing else in the process writes the three scene fields.
+    /// with its initialization pass. One latch over the bit reproduces both producers exactly, and
+    /// nothing else in the process writes the scene's daylight field.
     ///
     /// `option_side_effects_unapplied` keeps counting, for the reason target tracking gives: the
     /// counter is
     /// about the *edge* the interaction arm declined, and this is the *state*.
     pub(super) fn apply_player_option_effects(&mut self) {
         let o = &self.objects.world.player_system.options;
-        let now = (
-            // `PersistentAtDay` -- the second option word's bit 0.
-            o.get(pyreal_client_model::player::option::PERSISTENT_AT_DAY),
-            // `DisableMostWeatherEffects` -- the first option word's bit 16.
-            o.get(pyreal_client_model::player::option::DISABLE_MOST_WEATHER_EFFECTS),
-            // `DisableDistanceFog` -- the second option word's bit 21.
-            o.get(pyreal_client_model::player::option::DISABLE_DISTANCE_FOG),
-        );
-        if self.last_option_environment == Some(now) {
+        // `PersistentAtDay` -- the second option word's bit 0.
+        let day = o.get(pyreal_client_model::player::option::PERSISTENT_AT_DAY);
+        if self.last_option_environment == Some(day) {
             return;
         }
         let Some(mut world) = self
@@ -517,11 +545,8 @@ impl<S: Shell> App<S> {
             // loading would otherwise be lost for the rest of the session.
             return;
         };
-        let (day, no_weather, no_fog) = now;
         world.set_always_daylight(day);
-        world.set_weather_enabled(!no_weather);
-        world.set_world_fog(!no_fog);
-        self.last_option_environment = Some(now);
+        self.last_option_environment = Some(day);
     }
 
     /// Apply the camera's turn decision to the body.

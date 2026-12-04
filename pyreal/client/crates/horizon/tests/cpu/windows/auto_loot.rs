@@ -112,7 +112,7 @@ fn the_auto_loot_row_says_what_it_loots_what_it_is_doing_and_what_it_left() {
     e.run(1);
     let t = texts(&showing(&e, &in_world()));
     has(&t, "Items you marked Keep, and Loot.utl.");
-    has(&t, "Opening the Corpse of Drudge Skulker.");
+    has(&t, "Opening the Corpse of Drudge Skulker (#1).");
     assert!(
         !t.contains(&description(BotFeature::Loot).to_owned()),
         "its settings take the description's place"
@@ -121,12 +121,12 @@ fn the_auto_loot_row_says_what_it_loots_what_it_is_doing_and_what_it_left() {
     e.run(1);
     let h = showing(&e, &in_world());
     let t = texts(&h);
-    let looting = "Looting the Corpse of Drudge Skulker: 1 of 3 items.";
+    let looting = "Looting the Corpse of Drudge Skulker (#1): 1 of 3 items.";
     has(&t, looting);
     assert_eq!(doing_colour(&h, looting), Some(automation::OK));
     has(
         &t,
-        "Left the Lugian Hammer in the Corpse of Drudge Skulker because it is too heavy to carry.",
+        "Left the Lugian Hammer in the Corpse of Drudge Skulker (#1) because it is too heavy to carry.",
     );
     e.serving = true;
     e.run(30);
@@ -159,6 +159,7 @@ fn the_auto_loot_row_says_when_the_pack_is_full_and_when_the_profile_does_not_re
     let mut e = Errands::new(
         LootSettings {
             fellows: true,
+            reserve: 0,
             ..LootSettings::default()
         },
         SellSettings::default(),
@@ -174,7 +175,7 @@ fn the_auto_loot_row_says_when_the_pack_is_full_and_when_the_profile_does_not_re
     has(&t, "Loot.utl could not be read: line 3 is not a number.");
     // The full pack is said once, naming the corpse and the count, in the colour the At the
     // keyboard lines use.
-    let full = "Your pack is full, so 2 items were left in the Corpse of Drudge Skulker.";
+    let full = "Your pack is full, so 2 items were left in the Corpse of Drudge Skulker (#1).";
     has(&t, full);
     assert_eq!(
         t.iter().filter(|l| l.contains("pack is full")).count(),
@@ -266,7 +267,7 @@ fn both_rows_show_the_engines_lines_only_while_on_and_allowed() {
     e.switch(BotFeature::VendorTrip, true).expect("allowed");
     e.serving = false;
     e.run(1);
-    let opening = "Opening the Corpse of Drudge Skulker.";
+    let opening = "Opening the Corpse of Drudge Skulker (#1).";
     // At the keyboard only: what it does, and when it pauses.
     let attended = ruled(&[(BotFeature::Loot, BotRule::Attended)]);
     let t = texts(&showing(&e, &attended));

@@ -592,3 +592,384 @@ fn a_press_on_the_map_reaches_the_plugins_with_the_place_under_the_pointer() {
     );
     c.finish();
 }
+
+const W: Key = Key::new(0x57, 0x11);
+const R: Key = Key::new(0x52, 0x13);
+const X: Key = Key::new(0x58, 0x2D);
+const LEFT_ARROW: Key = Key::new(0x25, 0xCB);
+/// Frames in a second of the headless clock.
+const SECOND: usize = 30;
+
+impl Client {
+    /// The client with a named character in the world, a plugin host and Auto-Buff on, so the
+    /// automation engine runs.
+    fn automating(tag: &str) -> Self {
+        use pyreal_client_model::weenie::Weenie;
+        const PLAYER: pyreal_primitives::ObjectId = pyreal_primitives::ObjectId(0x5000_0001);
+        let mut c = Self::new(tag);
+        let world = &mut c.app.probe_mut().objects_mut().world;
+        world.player = Some(PLAYER);
+        let mut me = Weenie::new(PLAYER);
+        me.pwd.name = "Alba".to_owned();
+        world.tables.weenies.insert(PLAYER, me);
+        c.install(plugin_host(Vec::new()));
+        c.frames(2);
+        c.host()
+            .ask_automation(pyreal_plugin_host::automation::Ask::Switch(
+                pyreal_plugin_api::BotFeature::SelfBuff,
+                true,
+            ));
+        c.frames(2);
+        assert_eq!(c.status().phase, pyreal_automation::Phase::Running);
+        assert_eq!(c.status().held, None, "nothing pressed yet");
+        c
+    }
+
+    fn status(&mut self) -> pyreal_automation::Status {
+        self.host().automation().expect("an engine").status()
+    }
+
+    /// Whether automation waits for the player, and since when the player last acted.
+    fn hold(&mut self) -> (bool, Option<std::time::Duration>) {
+        let s = self.status();
+        (
+            s.held == Some(pyreal_automation::Held::Controls),
+            s.controls_since,
+        )
+    }
+
+    /// A press and a release of `key`, one frame for each, and a frame for the plugin host to hear
+    /// of it.
+    fn tap(&mut self, key: Key) {
+        self.key(key, true);
+        self.frame();
+        self.key(key, false);
+        self.frames(2);
+    }
+
+    /// Automation waits all of 9 s more and is done waiting 2 s after that.
+    fn hold_ends_after_ten_seconds(&mut self, what: &str) {
+        self.frames(9 * SECOND);
+        assert!(self.hold().0, "{what}: 9 s after");
+        self.frames(2 * SECOND);
+        assert_eq!(self.hold(), (false, None), "{what}: 11 s after");
+    }
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_run_key_held_for_twenty_seconds_keeps_automation_waiting_until_ten_seconds_after_it_is_let_go()
+{
+    use pyreal_client_runtime::orbit::MovementMode;
+    for movement in [MovementMode::Camera, MovementMode::Character] {
+        let mut c = Client::automating(&format!("held-{movement:?}"));
+        c.shell
+            .horizon
+            .ui
+            .as_mut()
+            .expect("Horizon")
+            .ui
+            .options
+            .orbit
+            .movement = movement;
+        c.frames(2);
+        c.key(W, true);
+        let mut last = None;
+        for second in 1..=20 {
+            c.frames(SECOND);
+            assert!(
+                c.app.ui_context().movement_controls().forward,
+                "{movement:?}: running"
+            );
+            let (held, since) = c.hold();
+            assert!(
+                held && since > last,
+                "{movement:?}: {second} s into the run, held {held} since {since:?} after {last:?}"
+            );
+            last = since;
+        }
+        c.key(W, false);
+        c.frame();
+        c.hold_ends_after_ten_seconds(&format!("{movement:?}: the key let go"));
+        c.finish();
+    }
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_players_run_lock_keeps_automation_waiting_until_ten_seconds_after_it_stops() {
+    let mut c = Client::automating("run-lock");
+    c.tap(R);
+    let mut last = None;
+    for second in 1..=20 {
+        c.frames(SECOND);
+        assert!(
+            c.app.ui_context().movement_controls().auto_run,
+            "{second} s: the run lock on"
+        );
+        let (held, since) = c.hold();
+        assert!(
+            held && since > last,
+            "{second} s into the run, held {held} since {since:?} after {last:?}"
+        );
+        last = since;
+    }
+    c.tap(X);
+    assert!(!c.app.ui_context().movement_controls().auto_run);
+    c.hold_ends_after_ten_seconds("stopped");
+    c.finish();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn every_key_the_player_presses_starts_the_wait_again_and_turning_the_camera_does_not() {
+    let mut c = Client::automating("keys");
+    // G examines, I and C open windows, 1 is the first shortcut and F uses.
+    let keys = [
+        Key::new(0x47, 0x22),
+        Key::new(0x49, 0x17),
+        Key::new(0x43, 0x2E),
+        Key::new(0x31, 0x02),
+        Key::new(0x46, 0x21),
+    ];
+    let mut last = None;
+    for (i, key) in keys.iter().cycle().take(10).enumerate() {
+        if i > 0 {
+            c.frames(2 * SECOND);
+        }
+        c.tap(*key);
+        let (held, since) = c.hold();
+        assert!(
+            held && since > last,
+            "press {i}: held {held} since {since:?} after {last:?}"
+        );
+        last = since;
+    }
+    c.hold_ends_after_ten_seconds("the last key");
+    // The arrows turn the camera.
+    c.key(LEFT_ARROW, true);
+    c.frames(2 * SECOND);
+    c.key(LEFT_ARROW, false);
+    c.frame();
+    assert_eq!(c.hold(), (false, None), "the camera turned");
+    c.finish();
+}
+
+const ENTER: Key = Key::new(0x0D, 0x1C);
+const I_KEY: Key = Key::new(0x49, 0x17);
+
+impl Client {
+    fn horizon(&self) -> &pyreal_horizon::runtime::HorizonFrontEnd {
+        self.shell.horizon.ui.as_ref().expect("Horizon")
+    }
+
+    /// Where the log window's control `name` was drawn.
+    fn log_control(&self, name: &str) -> pyreal_ui_kit::draw::Rect {
+        self.horizon()
+            .ui
+            .hud
+            .log
+            .control(name)
+            .unwrap_or_else(|| panic!("{name} is drawn"))
+    }
+
+    /// A press and a release at the middle of `r`.
+    fn click_on(&mut self, r: pyreal_ui_kit::draw::Rect) {
+        self.click((f64::from(r.x + r.w / 2.0), f64::from(r.y + r.h / 2.0)));
+        self.frame();
+    }
+
+    /// Eleven seconds with nothing pressed: the hold is over.
+    fn wait_out(&mut self, what: &str) {
+        self.frames(11 * SECOND);
+        assert_eq!(self.hold(), (false, None), "{what}: over");
+    }
+
+    /// The hold's line along the Automation tab's bar, as wide as it was drawn.
+    fn hold_line(&self) -> f32 {
+        self.horizon()
+            .ui
+            .hud
+            .log
+            .control(pyreal_horizon::ui::chat::automation_tab::HOLD)
+            .map_or(0.0, |r| r.w)
+    }
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_click_in_a_window_on_the_hotbar_or_on_the_chat_starts_the_wait_again() {
+    let mut c = Client::automating("window-clicks");
+    c.tap(I_KEY);
+    c.frames(3);
+    c.wait_out("the inventory opened");
+    let (targets, layers) = c.controls();
+    let at = 1 + layers
+        .iter()
+        .position(|l| l.name == "Inventory")
+        .expect("the inventory is open");
+    let slot = targets
+        .iter()
+        .find(|t| t.layer == at)
+        .map(|t| t.rect)
+        .expect("a slot");
+    c.click_on(slot);
+    assert!(c.hold().0, "a click in the inventory");
+    c.wait_out("the inventory clicked");
+    let bars = c
+        .horizon()
+        .ui
+        .hud
+        .layout
+        .outlines
+        .iter()
+        .find(|(name, _)| name == "hotbars")
+        .map(|(_, r)| *r)
+        .expect("the hotbars are drawn");
+    c.click_on(bars);
+    assert!(c.hold().0, "a click on the hotbar");
+    c.wait_out("the hotbar clicked");
+    let main = c.log_control("Main");
+    c.click_on(main);
+    assert!(c.hold().0, "a click on the chat's tab");
+    c.finish();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn typing_in_the_chat_box_keeps_automation_waiting_until_ten_seconds_after_the_last_key() {
+    let mut c = Client::automating("typing");
+    c.tap(ENTER);
+    assert!(c.horizon().ui.hud.log.typing(), "the chat box is open");
+    c.wait_out("the chat box opened");
+    let a = Key::new(0x41, 0x1E);
+    let mut last = None;
+    for i in 0..10 {
+        if i > 0 {
+            c.frames(2 * SECOND);
+        }
+        c.event(HostEvent::KeyboardInput {
+            key: a,
+            pressed: true,
+            text: Some("a".into()),
+        });
+        c.frame();
+        c.key(a, false);
+        c.frames(2);
+        let (held, since) = c.hold();
+        assert!(
+            held && since > last,
+            "key {i}: held {held} since {since:?} after {last:?}"
+        );
+        last = since;
+    }
+    assert!(c.horizon().ui.hud.log.typing(), "still typing");
+    c.hold_ends_after_ten_seconds("the last key typed");
+    c.finish();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_click_on_the_world_starts_the_wait_and_turning_the_camera_with_the_mouse_does_not() {
+    let mut c = Client::automating("world-clicks");
+    let world = (400.0, 250.0);
+    c.event(HostEvent::CursorMoved {
+        x: world.0,
+        y: world.1,
+    });
+    c.frames(2);
+    assert!(
+        !c.horizon().ui.pointer_over_ui,
+        "the pointer is on the world"
+    );
+    // The drags first: the wall clock times a double-click, and the frames here run faster.
+    for button in [MouseButton::Left, MouseButton::Right] {
+        c.event(HostEvent::CursorMoved {
+            x: world.0,
+            y: world.1,
+        });
+        c.frame();
+        c.event(HostEvent::MouseInput {
+            button,
+            pressed: true,
+        });
+        c.frame();
+        for step in 1..=10 {
+            c.event(HostEvent::CursorMoved {
+                x: world.0 + f64::from(step) * 15.0,
+                y: world.1,
+            });
+            c.frame();
+        }
+        c.event(HostEvent::MouseInput {
+            button,
+            pressed: false,
+        });
+        c.frames(3);
+        assert_eq!(c.hold(), (false, None), "{button:?} dragged the camera");
+    }
+    c.click(world);
+    c.frames(3);
+    assert!(c.hold().0, "a click on the world");
+    c.hold_ends_after_ten_seconds("the world clicked");
+    c.finish();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_bar_shows_the_engines_hold_and_fills_again_with_each_key_while_held() {
+    let mut c = Client::automating("bar");
+    let tab = c.log_control("Automation");
+    c.click_on(tab);
+    assert!(c.hold().0, "the press on the tab");
+    let full = c.hold_line();
+    assert!(full > 0.0, "the line is drawn");
+    for second in 1..=4 {
+        c.frames(SECOND);
+        let left = c.status().hold_left.expect("the hold").as_secs_f32() / 10.0;
+        let drawn = c.hold_line() / full;
+        assert!(
+            (drawn - left).abs() < 0.03,
+            "{second} s: drawn {drawn}, the engine's {left}"
+        );
+    }
+    // A key while it is held: the engine's hold starts again, and so does the line.
+    c.tap(Key::new(0x47, 0x22));
+    let drawn = c.hold_line() / full;
+    assert!(drawn > 0.97, "full again: {drawn}");
+    c.finish();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn go_ends_the_hold_at_once_and_nothing_restarts_it() {
+    use pyreal_horizon::ui::chat::automation_tab::GO;
+    let mut c = Client::automating("go");
+    let tab = c.log_control("Automation");
+    c.click_on(tab);
+    c.frames(2 * SECOND);
+    assert!(c.hold().0, "held after the press on the tab");
+    let go = c.log_control(GO);
+    c.click_on(go);
+    assert_eq!(c.hold(), (false, None), "Go ends the hold at once");
+    assert!(
+        c.horizon().ui.hud.log.control(GO).is_none(),
+        "Go goes with the hold"
+    );
+    assert!(c
+        .host()
+        .automation()
+        .expect("an engine")
+        .engine
+        .log()
+        .lines()
+        .any(|l| l.text == "You handed the controls back to automation."));
+    // Nothing starts it again: not the press on Go, nor one on the bar's sentence.
+    let said = c.log_control("Automation Sentence");
+    c.click_on(said);
+    for second in 1..=12 {
+        c.frames(SECOND);
+        assert_eq!(c.hold(), (false, None), "{second} s after Go");
+    }
+    c.finish();
+}

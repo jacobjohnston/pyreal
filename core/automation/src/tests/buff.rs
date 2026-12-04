@@ -114,8 +114,11 @@ fn on_item(c: &mut Character, text: &str, spell: u32) {
     let Some(sp) = c.book.catalogue.spells.get(&spell).cloned() else {
         return;
     };
+    // An armor spell cast on oneself lands on every enchantable piece of armor worn, as ACE does.
+    let on_me = sp.on_all_armor && text.contains(&format!("target: Some({})", c.id));
     for it in c.equipped.iter_mut().chain(c.stowed.iter_mut()) {
-        if text.contains(&format!("target: Some({})", it.id)) {
+        let armor = it.item_type & crate::sample::ARMOR_TYPE != 0 && !it.unenchantable;
+        if text.contains(&format!("target: Some({})", it.id)) || (on_me && armor) {
             let read = it.appraised.get_or_insert_with(crate::sample::read_now);
             read.spells.retain(|s| s.category != sp.family.category);
             read.spells.push(crate::ItemSpell {
@@ -243,7 +246,14 @@ fn a_buff_is_cast_again_its_rebuff_time_before_it_runs_out_and_earlier_when_idle
     age(&mut c, Duration::from_secs(2));
     set(&mut r, &c);
     r.run(1.5, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)], "299 seconds left is due");
+    assert!(
+        r.world.sent.is_empty(),
+        "299 seconds left is due, after the fight"
+    );
+    c.fighting = false;
+    set(&mut r, &c);
+    r.run(1.5, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)], "the fight is over");
     // Idle: 500 seconds before.
     let mut c2 = caster(catalogue(1800), 400);
     lands(&mut c2, 7);
@@ -433,6 +443,7 @@ fn item_and_weapon_buffs_go_on_the_worn_items_and_again_before_they_end() {
         item_type: CASTER_TYPE,
         mana: None,
         appraised: Some(crate::sample::read_now()),
+        unenchantable: false,
     });
     let s = settings(&["Blood Drinker", "Impenetrability"]);
     let mut r = rig(&c, s);
@@ -456,6 +467,28 @@ fn item_and_weapon_buffs_go_on_the_worn_items_and_again_before_they_end() {
 }
 
 #[test]
+fn a_fresh_appraisal_another_made_counts_as_the_first_mana_read() {
+    let mut c = caster(catalogue(1800), 400);
+    lands(&mut c, 7);
+    c.equipped[0].mana = Some((900, 1000));
+    // The sword was read a moment ago (Auto-Combat reading its damage); the coat never was.
+    c.equipped[1].appraised = None;
+    let mut s = settings(&[]);
+    s.recharge.on = true;
+    let mut r = rig(&c, s);
+    r.run(20.0, 0.5);
+    let reads: Vec<String> = commands(&r)
+        .into_iter()
+        .filter(|c| c.starts_with("Appraise"))
+        .collect();
+    assert_eq!(
+        reads,
+        [String::from(crate::Command::Appraise(COAT))],
+        "only the coat is read"
+    );
+}
+
+#[test]
 fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_first_source() {
     let mut c = caster(catalogue(1800), 400);
     c.mana_sources = vec![
@@ -474,9 +507,15 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
     s.profiles[0].families.push("Strength Self".into());
     s.recharge.on = true;
     lands(&mut c, 7);
+    for it in &mut c.equipped {
+        it.appraised = None;
+    }
     let mut r = rig(&c, s);
-    // The worn items' mana is read first, one at a time.
+    // The worn items' mana is read beside the turn, a few seconds after Auto-Buff starts and one
+    // every 5 seconds at most.
     r.tick();
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+    r.run(5.0, 0.5);
     assert_eq!(
         commands(&r),
         [String::from(crate::Command::Appraise(SWORD))]
@@ -517,7 +556,7 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
         Some("Refilling Iron Sword from Moderate Mana Charge.")
     );
     r.world.answer_last(Ok(()));
-    r.run(1.5, 0.5);
+    r.run(5.0, 0.5);
     // Read again after the refill, then the coat, which holds no mana and is not read again.
     assert_eq!(
         commands(&r)[2],
@@ -526,7 +565,7 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
     c.equipped[0].mana = Some((1000, 1000));
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
-    r.run(1.5, 0.5);
+    r.run(5.0, 0.5);
     assert_eq!(
         commands(&r)[3],
         String::from(crate::Command::Appraise(COAT))
@@ -536,8 +575,8 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
     r.world.answer_last(Ok(()));
     r.run(60.0, 1.0);
     assert_eq!(r.world.sent.len(), 4);
-    // Five minutes on, the sword is read again; the coat never.
-    r.clock.advance(Duration::from_secs(300));
+    // Ten minutes on, the sword is read again; the coat never.
+    r.clock.advance(Duration::from_secs(600));
     r.run(1.0, 0.5);
     assert_eq!(
         commands(&r)[4],
@@ -578,7 +617,7 @@ fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_fi
     c.equipped[0].mana = Some((1000, 1000));
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
-    r.run(1.0, 0.5);
+    r.run(5.0, 0.5);
     assert_eq!(
         commands(&r)[sent + 2],
         String::from(crate::Command::Appraise(SWORD))
@@ -666,6 +705,59 @@ fn the_player_taking_the_controls_holds_casting_a_few_seconds() {
 }
 
 #[test]
+fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_last_action() {
+    // A fighter standing still: sword in hand, the wand in the pack, at peace after a fight.
+    let mut c = caster(catalogue(1800), 400);
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.pack_casters = vec![WAND];
+    c.stance = Stance::Peace;
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    for _ in 0..10 {
+        r.auto.note_input(InputKind::Action);
+        r.run(2.0, 0.5);
+    }
+    assert!(r.world.sent.is_empty(), "nothing while the player acts");
+    r.run(7.5, 0.5);
+    assert!(r.world.sent.is_empty(), "nothing until 10 s after the last");
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [String::from(crate::Command::Wield(WAND))]);
+    c.caster = Some(WAND);
+    c.weapon = None;
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    r.after(0.5);
+    assert_eq!(commands(&r)[1], String::from(crate::Command::Fight(true)));
+    // The player swings while the stance change is under way: it stops, and nothing else goes.
+    r.auto.note_input(InputKind::Action);
+    r.after(0.1);
+    assert_eq!(r.world.count("halt"), 1);
+    r.run(9.5, 0.5);
+    assert_eq!(r.world.sent.len(), 2);
+    let mut notes = r.lines(LineKind::Note);
+    notes.retain(|l| !l.starts_with("You took the controls"));
+    assert_eq!(
+        notes,
+        ["Auto-Buff was turned on."],
+        "giving way is no failure"
+    );
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r)[2], String::from(crate::Command::Fight(true)));
+    c.stance = Stance::Magic;
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r)[3], cast(7, None));
+    // Each time the player gives way a cast, it is tried again in full, never set aside.
+    for _ in 0..5 {
+        r.auto.note_input(InputKind::Action);
+        r.run(10.5, 0.5);
+    }
+    assert!(commands(&r).iter().skip(3).all(|c| *c == cast(7, None)));
+    assert!(commands(&r).len() >= 8);
+}
+
+#[test]
 fn pause_stop_all_and_panic_mid_profile_stop_the_casts() {
     let fams = [
         "Strength Self",
@@ -707,19 +799,30 @@ fn pause_stop_all_and_panic_mid_profile_stop_the_casts() {
 }
 
 #[test]
-fn a_fizzle_is_cast_again_and_five_in_a_row_leave_the_spell_for_a_while() {
+fn a_fizzle_is_cast_again_and_five_failures_in_a_row_leave_the_spell_for_a_while() {
     let c = caster(catalogue(1800), 400);
     let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
     r.tick();
-    for _ in 0..4 {
-        r.world.answer_last(Err("failed (0x0402)"));
+    // Fizzles, too busy and no answer say nothing of the spell.
+    for why in [
+        "failed (0x0402)",
+        "failed (0x001D)",
+        "busy",
+        "failed (0x0402)",
+    ] {
+        r.world.answer_last(Err(why));
         r.run(1.5, 0.5);
     }
     assert_eq!(commands(&r), vec![cast(17, None); 5]);
-    r.world.answer_last(Err("failed (0x0402)"));
+    for _ in 0..4 {
+        r.world.answer_last(Err("failed (0x04FF)"));
+        r.run(1.5, 0.5);
+    }
+    assert_eq!(commands(&r), vec![cast(17, None); 9]);
+    r.world.answer_last(Err("failed (0x04FF)"));
     r.run(1.5, 0.5);
     assert_eq!(
-        commands(&r)[5],
+        commands(&r)[9],
         cast(7, None),
         "Strength Self, Focus Self left"
     );
@@ -1122,8 +1225,8 @@ fn an_item_buff_of_unknown_time_is_read_again_and_cast_once_it_is_gone() {
     let mut r = rig(&c, settings(&["Blood Drinker"]));
     r.run(5.0, 0.5);
     assert!(commands(&r).is_empty());
-    // Two minutes on, the appraisal is old: the sword is read again first.
-    sword_read(&mut c, &[(57, 300)], 130);
+    // Ten minutes on, the appraisal is old: the sword is read again first, beside the turn.
+    sword_read(&mut c, &[(57, 300)], 610);
     set(&mut r, &c);
     r.run(1.0, 0.5);
     assert_eq!(
@@ -1136,9 +1239,9 @@ fn an_item_buff_of_unknown_time_is_read_again_and_cast_once_it_is_gone() {
     set(&mut r, &c);
     r.run(3.0, 0.5);
     assert_eq!(commands(&r).len(), 1);
-    // Two minutes later it has run out: the next read finds nothing, and Blood Drinker goes on.
-    r.clock.advance(Duration::from_secs(120));
-    sword_read(&mut c, &[(57, 300)], 130);
+    // Ten minutes later it has run out: the next read finds nothing, and Blood Drinker goes on.
+    r.clock.advance(Duration::from_secs(600));
+    sword_read(&mut c, &[(57, 300)], 610);
     set(&mut r, &c);
     r.run(1.0, 0.5);
     r.world.answer_last(Ok(()));
@@ -1186,7 +1289,7 @@ fn an_item_buff_with_time_left_waits_and_near_its_end_is_cast_again() {
     assert_eq!(r.world.sent.len(), 1, "time left: nothing");
     // Into the last five minutes: read again first, then cast again.
     r.clock.advance(Duration::from_secs(1500));
-    sword_read(&mut c, &[(57, 300)], 200);
+    sword_read(&mut c, &[(57, 300)], 700);
     set(&mut r, &c);
     r.run(1.0, 0.5);
     assert_eq!(
@@ -1212,4 +1315,485 @@ fn an_item_buff_this_engine_cast_that_a_read_no_longer_shows_is_cast_again() {
     set(&mut r, &c);
     r.run(1.0, 0.5);
     assert_eq!(commands(&r)[1], cast(57, Some(SWORD)));
+}
+
+/// A monster `metres` off, in the field the controller reads the fight from.
+fn monster_at(r: &mut Rig, metres: Option<f32>) {
+    r.world.obs.field = metres.map(|m| {
+        Arc::new(crate::Field {
+            monsters: vec![crate::sample_combat::monster(
+                0x8000_0001,
+                "Drudge Skulker",
+                m,
+            )],
+            ..crate::Field::default()
+        })
+    });
+}
+
+/// The routine lines of the log.
+fn details(r: &Rig) -> Vec<String> {
+    r.auto
+        .log()
+        .lines()
+        .filter(|l| l.routine)
+        .map(|l| l.text.clone())
+        .collect()
+}
+
+#[test]
+fn buffs_wait_while_a_monster_is_near_and_go_once_the_fight_is_over() {
+    let c = caster(catalogue(1800), 400);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    monster_at(&mut r, Some(30.0));
+    r.tick();
+    assert_eq!(commands(&r), [cast(7, None)], "30 metres off is no fight");
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    monster_at(&mut r, Some(10.0));
+    r.run(20.0, 0.5);
+    assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+    assert!(details(&r).contains(
+        &"Auto-Buff: Buffs wait for the fight because a monster is within 20 metres.".to_owned()
+    ));
+    monster_at(&mut r, None);
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)]);
+    assert!(details(&r).contains(
+        &"Auto-Buff: Buffs go on because the fight is over. They waited 20 seconds.".to_owned()
+    ));
+}
+
+#[test]
+fn falling_health_counts_as_a_fight_for_5_seconds() {
+    let mut c = caster(catalogue(1800), 400);
+    c.health = (300, 300);
+    let mut r = Rig::new();
+    r.auto
+        .add(Box::new(AutoBuff::new(settings(&["Strength Self"]))));
+    set(&mut r, &c);
+    r.tick();
+    c.health = (250, 300);
+    set(&mut r, &c);
+    r.on(BotFeature::SelfBuff).expect("allowed");
+    r.run(4.5, 0.5);
+    assert!(r.world.sent.is_empty(), "health fell 4.5 seconds ago");
+    assert!(details(&r).contains(
+        &"Auto-Buff: Buffs wait for the fight because something is hurting the character."
+            .to_owned()
+    ));
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)]);
+}
+
+#[test]
+fn a_round_under_way_pauses_for_a_fight_and_carries_on_after() {
+    let mut c = caster(catalogue(1800), 400);
+    let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
+    r.tick();
+    assert_eq!(commands(&r), [cast(17, None)]);
+    lands(&mut c, 17);
+    set(&mut r, &c);
+    monster_at(&mut r, Some(8.0));
+    r.world.answer_last(Ok(()));
+    r.run(30.0, 0.5);
+    assert_eq!(commands(&r), [cast(17, None)], "the round waits");
+    monster_at(&mut r, None);
+    r.run(1.5, 0.5);
+    assert_eq!(commands(&r), [cast(17, None), cast(7, None)]);
+}
+
+#[test]
+fn the_weapon_goes_back_in_hand_when_a_fight_pauses_a_round() {
+    let mut c = caster(catalogue(1800), 400);
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.pack_casters = vec![WAND];
+    c.stance = Stance::Peace;
+    let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
+    r.tick();
+    assert_eq!(commands(&r), [String::from(crate::Command::Wield(WAND))]);
+    c.caster = Some(WAND);
+    c.weapon = None;
+    c.stance = Stance::Magic;
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    monster_at(&mut r, Some(8.0));
+    r.run(1.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [
+            String::from(crate::Command::Wield(WAND)),
+            String::from(crate::Command::Wield(SWORD))
+        ],
+        "the sword back for the fight"
+    );
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.stance = Stance::Melee;
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    r.run(10.0, 0.5);
+    assert_eq!(r.world.sent.len(), 2, "nothing more in the fight");
+    // After the fight the round takes the wand again, casts, and puts the sword back.
+    monster_at(&mut r, None);
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r)[2], String::from(crate::Command::Wield(WAND)));
+}
+
+#[test]
+fn a_fight_that_does_not_end_lets_a_round_through_after_two_minutes_but_not_under_60_percent_health(
+) {
+    let mut c = caster(catalogue(1800), 400);
+    c.health = (300, 300);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    monster_at(&mut r, Some(8.0));
+    r.run(119.0, 0.5);
+    assert!(r.world.sent.is_empty());
+    r.run(1.5, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)], "a round goes in the fight");
+    assert!(r.lines(LineKind::Note).contains(
+        &"Auto-Buff: Buffs waited 2 minutes for a fight that does not end, so a round goes now."
+            .to_owned()
+    ));
+    // Hurt: the round waits however long the fight lasts.
+    c.health = (150, 300);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    monster_at(&mut r, Some(8.0));
+    r.run(200.0, 0.5);
+    assert!(r.world.sent.is_empty(), "never under 60 percent health");
+    c.health = (200, 300);
+    set(&mut r, &c);
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)]);
+}
+
+#[test]
+fn the_mana_reserve_is_one_and_a_half_times_the_best_stamina_to_mana_at_most_half_the_mana() {
+    // Stamina to Mana VI (difficulty 250) costs 60.
+    let mut c = crate::sample::healer(400, 0);
+    assert_eq!(c.stamina_to_mana().map(|s| s.level), Some(6));
+    assert_eq!(c.mana_reserve(), 90);
+    c.mana = (100, 150);
+    assert_eq!(c.mana_reserve(), 75, "half the most mana");
+    // Life Magic 120 casts III (difficulty 100) at best: 30 mana.
+    let mut c = crate::sample::healer(120, 0);
+    assert_eq!(c.mana_reserve(), 45);
+    assert!(c.spends_reserve(360), "400 less 360 is under 45");
+    assert!(!c.spends_reserve(355));
+    assert!(c.spends_reserve(401), "more than there is");
+    let unknown = crate::Character::default();
+    assert!(!unknown.spends_reserve(70), "mana not known yet");
+    // No scarab for III: II at 20.
+    c.components.remove(&3);
+    assert_eq!(c.mana_reserve(), 30);
+    // None known: no reserve.
+    let mut book = (*c.book).clone();
+    book.known.retain(|id| !(131..=136).contains(id));
+    c.book = Arc::new(book);
+    assert_eq!(c.stamina_to_mana(), None);
+    assert_eq!(c.mana_reserve(), 0);
+}
+
+#[test]
+fn a_buff_that_would_break_the_mana_reserve_waits_up_to_a_minute_for_a_refill() {
+    // Strength Self VII costs 70; the reserve is 90.
+    let mut c = crate::sample::healer(400, 0);
+    c.mana = (150, 400);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(30.0, 0.5);
+    assert!(r.world.sent.is_empty());
+    assert!(details(&r).contains(
+        &"Auto-Buff: Strength Self VII waits for mana: it costs 70 of your 150, and 90 is kept for Stamina to Mana."
+            .to_owned()
+    ));
+    let row = r.auto.status();
+    assert!(row
+        .activity("auto-buff")
+        .and_then(|a| a.report.doing.clone())
+        .is_some_and(|d| d.contains("waits for mana")));
+    c.mana = (160, 400);
+    set(&mut r, &c);
+    r.run(1.5, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)], "refilled");
+    // No refill: it goes after a minute.
+    c.mana = (150, 400);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(59.0, 0.5);
+    assert!(r.world.sent.is_empty());
+    r.run(1.5, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)]);
+    // Too little to pay for it: the same wait.
+    c.mana = (50, 400);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(5.0, 0.5);
+    assert!(details(&r).contains(
+        &"Auto-Buff: Strength Self VII waits for mana: it costs 70 and you have 50.".to_owned()
+    ));
+}
+
+/// A lower activity that attacks whenever it has the turn.
+fn fighter(r: &mut Rig) -> super::Shared {
+    let s = r.add(
+        super::TestActivity::new("fight", crate::Priority::Combat, Some(BotFeature::Combat)),
+        Some("a monster"),
+        Some(super::action(crate::ActionKind::Attack, "attacking")),
+    );
+    r.on(BotFeature::Combat).expect("allowed");
+    s
+}
+
+fn attacks(r: &Rig) -> usize {
+    r.world.whats().iter().filter(|w| *w == "attacking").count()
+}
+
+#[test]
+fn a_client_busy_for_10_seconds_makes_auto_buff_step_aside_for_30() {
+    let mut c = caster(catalogue(1800), 400);
+    c.busy = true;
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    fighter(&mut r);
+    r.run(9.5, 0.5);
+    assert_eq!(attacks(&r), 0, "Auto-Buff keeps the turn a while");
+    r.run(1.5, 0.5);
+    assert_eq!(attacks(&r), 1, "then steps aside");
+    assert!(r.lines(LineKind::Note).contains(
+        &"Auto-Buff: The client has been busy for 10 seconds, so Auto-Buff steps aside for 30 seconds."
+            .to_owned()
+    ));
+    c.busy = false;
+    set(&mut r, &c);
+    for _ in 0..60 {
+        if let Some(id) = r.world.outstanding.iter().next().copied() {
+            r.world.answer(id, Ok(()));
+        }
+        r.after(0.5);
+    }
+    assert!(
+        commands(&r).contains(&cast(7, None)),
+        "back after 30 seconds"
+    );
+}
+
+#[test]
+fn auto_buff_steps_aside_after_three_stance_changes_that_do_not_take() {
+    let mut c = caster(catalogue(1800), 400);
+    c.stance = Stance::Peace;
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    fighter(&mut r);
+    for _ in 0..3 {
+        r.run(2.5, 0.5);
+        r.world.answer_last(Ok(()));
+    }
+    let stances = commands(&r)
+        .iter()
+        .filter(|c| **c == String::from(crate::Command::Fight(true)))
+        .count();
+    assert_eq!(stances, 3);
+    r.run(2.0, 0.5);
+    assert!(attacks(&r) > 0, "{:?}", r.world.whats());
+    assert!(r.lines(LineKind::Note).contains(
+        &"Auto-Buff: Auto-Buff could not get into the magic stance after 3 tries, so it steps aside for 30 seconds."
+            .to_owned()
+    ));
+}
+
+#[test]
+fn auto_buff_steps_aside_after_wanting_to_cast_for_90_seconds_with_nothing_cast() {
+    // The wand can't be taken: the client never has its hands free.
+    let mut c = caster(catalogue(1800), 400);
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.pack_casters = vec![WAND];
+    c.stance = Stance::Peace;
+    c.items_ready = false;
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    fighter(&mut r);
+    r.run(89.0, 0.5);
+    assert_eq!(attacks(&r), 0);
+    r.run(2.0, 0.5);
+    assert_eq!(attacks(&r), 1);
+    assert!(r.lines(LineKind::Note).contains(
+        &"Auto-Buff: Auto-Buff has wanted to cast for 90 seconds and cast nothing, so it steps aside for 10 seconds. The stance may be stuck."
+            .to_owned()
+    ));
+}
+
+#[test]
+fn a_buff_that_never_shows_is_left_after_five_casts() {
+    // The server answers each cast, and the buff lands with less time than the rebuff margin.
+    let mut c = caster(catalogue(1800), 400);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    for _ in 0..80 {
+        r.after(0.5);
+        if let Some(id) = r.world.outstanding.iter().next().copied() {
+            lands(&mut c, 7);
+            age(&mut c, Duration::from_secs(1710));
+            set(&mut r, &c);
+            r.world.answer(id, Ok(()));
+        }
+    }
+    assert_eq!(
+        commands(&r),
+        vec![cast(7, None); 5],
+        "five casts, then left"
+    );
+    assert!(r.lines(LineKind::Note).contains(
+        &"Auto-Buff: Strength Self VII was cast 5 times and never showed on you for long. It is tried again in 2 minutes."
+            .to_owned()
+    ));
+    r.run(60.0, 0.5);
+    assert_eq!(r.world.sent.len(), 5);
+}
+
+#[test]
+fn auto_buff_says_once_when_a_component_the_profile_needs_runs_out() {
+    let mut c = caster(catalogue(1800), 400);
+    lands(&mut c, 7);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(3.0, 0.5);
+    assert!(r.world.sent.is_empty(), "nothing is due");
+    let said = |r: &Rig| {
+        r.lines(LineKind::Note)
+            .iter()
+            .filter(|l| l.contains("You have run out of"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(said(&r).is_empty());
+    // The last Red Taper goes, while the buff is still on.
+    c.components.remove(&63);
+    set(&mut r, &c);
+    r.run(10.0, 0.5);
+    let name = c.book.catalogue.component_name(63);
+    assert_eq!(
+        said(&r),
+        [format!(
+            "Auto-Buff: You have run out of {}. Buffs that need this component wait until you carry more.",
+            buff::plural(&name)
+        )]
+    );
+    // More, then out again: said again.
+    c.components.insert(63, 5);
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    c.components.remove(&63);
+    set(&mut r, &c);
+    r.run(2.0, 0.5);
+    assert_eq!(said(&r).len(), 2);
+}
+
+const BREASTPLATE: u32 = 0x5000_0050;
+const COVENANT: u32 = 0x5000_0051;
+
+/// The sample caster in a coat, a breastplate and an Unenchantable Covenant helm, its id set.
+fn armored(on_all_armor: bool) -> Character {
+    let mut cat = catalogue(1800);
+    for sp in cat.spells.values_mut() {
+        if sp.name.starts_with("Impenetrability") {
+            sp.on_all_armor = on_all_armor;
+        }
+    }
+    let mut c = caster(cat, 400);
+    c.id = crate::sample::ME;
+    for (id, name, unenchantable) in [
+        (BREASTPLATE, "Leather Breastplate", false),
+        (COVENANT, "Covenant Helm", true),
+    ] {
+        c.equipped.push(Item {
+            id,
+            name: name.into(),
+            item_type: crate::sample::ARMOR_TYPE,
+            mana: None,
+            appraised: Some(crate::sample::read_now()),
+            unenchantable,
+        });
+    }
+    c
+}
+
+#[test]
+fn an_unenchantable_piece_is_never_targeted() {
+    let mut c = armored(false);
+    let mut r = rig(&c, settings(&["Impenetrability"]));
+    let sent = serve(&mut r, &mut c, 4);
+    assert_eq!(
+        sent,
+        [cast(67, Some(COAT)), cast(67, Some(BREASTPLATE))],
+        "the coat and the breastplate, never the Covenant helm"
+    );
+}
+
+#[test]
+fn end_of_retail_casts_an_armor_bane_on_oneself_once_for_all_the_armor() {
+    let mut c = armored(true);
+    let mut r = rig(&c, settings(&["Impenetrability"]));
+    let sent = serve(&mut r, &mut c, 4);
+    assert_eq!(
+        sent,
+        [cast(67, Some(crate::sample::ME))],
+        "once, on oneself"
+    );
+    assert!(r
+        .lines(LineKind::Decision)
+        .iter()
+        .any(|l| l.contains("casting Impenetrability VII on yourself for all your armor")));
+    r.run(120.0, 1.0);
+    assert_eq!(r.world.sent.len(), 1, "up on every piece it landed on");
+    // All the armor Unenchantable: nothing to cast at all.
+    let mut c = armored(true);
+    for it in &mut c.equipped {
+        it.unenchantable = true;
+    }
+    let mut r = rig(&c, settings(&["Impenetrability"]));
+    r.run(30.0, 0.5);
+    assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+}
+
+#[test]
+fn a_cannot_be_cast_on_refusal_is_never_retried() {
+    let mut c = armored(false);
+    c.equipped.retain(|it| it.id != BREASTPLATE);
+    let mut r = rig(&c, settings(&["Impenetrability"]));
+    r.tick();
+    assert_eq!(commands(&r), [cast(67, Some(COAT))]);
+    r.world.answer_last(Err(
+        "refused by the client: This spell cannot be cast on Chainmail Coat",
+    ));
+    r.run(1800.0, 5.0);
+    assert_eq!(r.world.sent.len(), 1, "{:?}", commands(&r));
+    let notes = r.lines(LineKind::Note);
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|l| l.contains("can't be cast on your Chainmail Coat"))
+            .count(),
+        1,
+        "{notes:?}"
+    );
+    // A plain client refusal twice on one item: given up on as well.
+    let mut c = armored(false);
+    c.equipped.retain(|it| it.id != BREASTPLATE);
+    let mut r = rig(&c, settings(&["Impenetrability"]));
+    r.tick();
+    r.world.answer_last(Err("refused by the client"));
+    r.run(130.0, 1.0);
+    assert_eq!(r.world.sent.len(), 2, "tried again once, two minutes on");
+    r.world.answer_last(Err("refused by the client"));
+    r.run(1800.0, 5.0);
+    assert_eq!(r.world.sent.len(), 2);
+}
+
+#[test]
+fn an_era_whose_armor_spells_land_only_where_aimed_casts_on_each_piece() {
+    let mut c = armored(false);
+    let mut r = rig(&c, settings(&["Impenetrability"]));
+    let sent = serve(&mut r, &mut c, 4);
+    assert_eq!(
+        sent.len(),
+        2,
+        "one cast for each enchantable piece: {sent:?}"
+    );
+    assert!(sent
+        .iter()
+        .all(|s| !s.contains(&format!("{}", crate::sample::ME))));
 }

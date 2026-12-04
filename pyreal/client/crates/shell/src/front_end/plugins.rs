@@ -80,6 +80,19 @@ pub(super) fn deliver(host: &mut PluginHost, input: pyreal_plugin_ui::Input) {
             },
         ),
         Input::Close { plugin, window } => (plugin, window, UiInput::Close),
+        Input::Minimize {
+            plugin,
+            window,
+            minimized,
+        } => (
+            plugin,
+            window,
+            if minimized {
+                UiInput::Minimize
+            } else {
+                UiInput::Restore
+            },
+        ),
         Input::Set {
             plugin,
             window,
@@ -221,7 +234,7 @@ impl ViewCache {
                 let key = (plugin.clone(), window.clone());
                 let was_made = was.get(&key).copied();
                 // A new tree waits while the last was made too lately; a window opened, closed,
-                // or sized is shown at once.
+                // sized, rolled up or shown whole again is shown at once.
                 let old = kept
                     .iter()
                     .position(|v| v.plugin == plugin && v.window == window)
@@ -230,6 +243,7 @@ impl ViewCache {
                         v.open == w.open
                             && v.size == w.size
                             && v.by_player == w.by_player
+                            && v.minimized == w.minimized
                             && (v.revision == w.revision
                                 || was_made.is_some_and(|t| now - t < 1.0 / SHOWN_A_SECOND))
                     });
@@ -263,6 +277,7 @@ impl ViewCache {
                     revision: w.revision,
                     size: w.size,
                     by_player: w.by_player,
+                    minimized: w.minimized,
                     plugin,
                     window,
                 })
@@ -340,16 +355,30 @@ impl<H: Host> ClientShell<H> {
         ui.set_policy_origin(host.policy_origin());
         // The automation engine: the player's presses and the window's requests go to it, and
         // its status comes back to the window and the Automation tab.
-        match ui.take_player_input() {
-            (_, true) => host.note_automation_input(pyreal_automation::InputKind::WorldClick),
-            (true, false) => host.note_automation_input(pyreal_automation::InputKind::Other),
-            (false, false) => {}
+        let input = ui.take_player_input();
+        if input.acted {
+            host.note_automation_input(pyreal_automation::InputKind::Action);
+        } else if input.world_click {
+            host.note_automation_input(pyreal_automation::InputKind::WorldClick);
+        } else if input.pressed {
+            host.note_automation_input(pyreal_automation::InputKind::Other);
         }
         for r in ui.take_automation_requests() {
             match super::automation::ask_of(r) {
                 super::automation::ToEngine::Ask(a) => host.ask_automation(a),
                 super::automation::ToEngine::Setting(f, key, value) => {
                     host.set_automation_option(f, key, &value);
+                }
+                super::automation::ToEngine::Loot(c) => host.set_automation_loot(c),
+                super::automation::ToEngine::Sell(c) => host.set_automation_sell(c),
+                super::automation::ToEngine::Meta(a) => {
+                    let _ = host.meta_ask(a);
+                }
+                super::automation::ToEngine::MetasFolder => {
+                    if let Some(dir) = host.meta_view().and_then(|v| v.folder) {
+                        let _ = std::fs::create_dir_all(&dir);
+                        pyreal_client_runtime::hitch::open_folder(&dir);
+                    }
                 }
             }
         }
@@ -402,6 +431,9 @@ impl<H: Host> ClientShell<H> {
                 if let Some(v) = self.automation.view(n) {
                     ui.set_automation(v);
                 }
+                // The hold changes with each action, and the bar shows it every frame.
+                let (since, left) = self.automation.hold();
+                ui.set_automation_hold(since, left);
             }
             None if self.automation.has_shown() => {
                 self.automation = super::automation::AutomationSurface::default();

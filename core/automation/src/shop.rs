@@ -2007,6 +2007,7 @@ impl<C: From<Command>> Activity<C> for Tells {
             timeout: ActionKind::Chat.default_timeout(),
             what,
             routine: false,
+            yields: false,
         })
     }
 

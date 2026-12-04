@@ -774,7 +774,7 @@ pub struct ChatLog {
     last_bars: Vec<Bar>,
     /// Where the open menu was drawn last.
     menu_rect: Option<Rect>,
-    /// HUD Layout's Reset put the windows back where they start: the places and sizes kept in
+    /// HUD Layout's Default put the windows back where they start: the places and sizes kept in
     /// the settings are not shown until the layout is saved or put back.
     forgotten: bool,
     /// The places and sizes as they stood when the HUD Layout window opened, to put back.
@@ -826,6 +826,8 @@ pub struct ChatLog {
     glyph_tip: Option<&'static str>,
     /// The Automation tab's lines and sentence as drawn this frame, for tests.
     auto_shown: Vec<(String, Argb)>,
+    /// Where the Automation tab's bar was drawn last frame.
+    auto_bar: Option<Rect>,
 }
 
 /// The least time between two chat alerts, in seconds.
@@ -1274,7 +1276,7 @@ impl ChatLog {
         self.places_unsaved = false;
     }
 
-    /// Where window `window` was last put, as the settings keep it, unless HUD Layout's Reset is
+    /// Where window `window` was last put, as the settings keep it, unless HUD Layout's Default is
     /// waiting to be saved.
     fn kept_place(&self, window: u32) -> Option<(f32, f32)> {
         self.tabs.place(window).at.filter(|_| !self.forgotten)
@@ -1587,6 +1589,7 @@ impl ChatLog {
         self.follow_automation_tab();
         self.auto_shown.clear();
         self.glyph_tip = None;
+        self.auto_bar = None;
         self.follow_windows(ctx.time);
         self.carry_over(state, out);
         if std::mem::take(&mut self.write_places) {
@@ -2351,6 +2354,7 @@ impl ChatLog {
         let lines = Rect::new(x, y + tab_h, w, h);
         let active = dragging || ctx.input.hover(&whole);
         let opacity = self.tabs.place(window).opacity(active);
+        let first = (p.list.mark(), p.list.backdrops.len());
         if opacity > 0.05 {
             p.backdrop(lines);
         }
@@ -2384,9 +2388,14 @@ impl ChatLog {
         } else if let Some(view) = self.view(state, tab) {
             self.draw_lines(p, ctx, view, tab, area, body, out);
         }
+        // While the HUD Layout window is open, a blank box with its name stands in its place.
         if editing {
             ctx.input.mouse = pointer;
-            outline(p, whole, &name);
+            p.list.quads.truncate(first.0);
+            p.list.truncate_backdrops(first.1);
+            let over = ctx.input.hover(&whole);
+            let title = format!("Log Window: {name}");
+            crate::ui::layout::edit_box(p, whole, &title, dragging, over);
         }
         if !editing {
             self.grip_mark(p, ctx, window, whole);
@@ -3003,6 +3012,7 @@ impl ChatLog {
                     text: self.entry_text(&text),
                     window: window::MAIN,
                 });
+                out.typed = true;
             }
             self.told.clear();
             let shown = self.shown_in(0);
@@ -3824,28 +3834,6 @@ fn corners(shown: Rect, k: f32) -> [(Corner, Rect); 4] {
         let y = if c.top() { shown.y } else { shown.bottom() - g };
         (c, Rect::new(x, y, g, g))
     })
-}
-
-/// A popped-out log window's outline while the HUD Layout window is open, as the HUD's elements
-/// are outlined there, with its tab's name.
-fn outline(p: &mut Painter<'_>, r: Rect, name: &str) {
-    let k = p.scale;
-    p.fill(r, 0x20FF_FFFF);
-    for side in [
-        Rect::new(r.x, r.y, r.w, 1.5),
-        Rect::new(r.x, r.bottom() - 1.5, r.w, 1.5),
-        Rect::new(r.x, r.y, 1.5, r.h),
-        Rect::new(r.right() - 1.5, r.y, 1.5, r.h),
-    ] {
-        p.fill(side, 0xC0FF_FFFF);
-    }
-    let label = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
-    p.text(
-        &label,
-        r.x + 4.0 * k,
-        r.y + 2.0 * k,
-        &format!("Log Window: {name}"),
-    );
 }
 
 /// The characters `from..to` of a row drawn at `(x, y)` in `colour`, each stretch of `marks`

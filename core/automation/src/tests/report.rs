@@ -286,6 +286,34 @@ fn spoken_times_numbers_and_clock_words_read_back() {
     );
 }
 
+/// The last tally, stamped a few milliseconds after the stop line, still counts in the last hour.
+#[test]
+fn the_tally_written_just_after_the_stop_counts_in_the_last_hour() {
+    let mut h = Hunt::new(AwaySettings::default());
+    h.switch(BotFeature::CombatUnattended, true).unwrap();
+    h.fight.engine.set_limits(Limits {
+        session: Some(Duration::from_secs(600)),
+        ..Limits::default()
+    });
+    h.run_for(11.0 * 60.0);
+    assert!(!h.fight.engine.any_on(), "stopped at its limit");
+    let mut lines: Vec<LogLine> = h.fight.engine.log().lines().cloned().collect();
+    let stop = lines
+        .iter()
+        .rposition(|l| l.kind == LineKind::Stop)
+        .expect("a stop line");
+    let tally = stop
+        + 1
+        + lines[stop + 1..]
+            .iter()
+            .position(|l| l.text.contains(" kills, "))
+            .expect("the last tally after the stop");
+    lines[tally].at.unix_ms = lines[stop].at.unix_ms + 5;
+    let r = AwayReport::read(&lines, None).unwrap();
+    assert!(r.experience > 0, "{r:?}");
+    assert_eq!(r.by_hour, [r.experience]);
+}
+
 /// The scripted hunt runs an hour on a fake clock with two deaths and stops at the player's
 /// limit; the report read from its log says the same as the hunt.
 #[test]

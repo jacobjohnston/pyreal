@@ -563,6 +563,8 @@ fn by_hour(tallies: &[(u64, u64)], began: u64, ended: u64) -> Vec<u64> {
             .last()
             .map_or(0, |(_, xp)| *xp)
     };
+    // The last tally, written as the run ended, may be stamped after the stop line.
+    let last = tallies.last().map_or(ended, |(when, _)| (*when).max(ended));
     // A last hour of under a minute counts with the one before it.
     let hours = ended
         .saturating_sub(began)
@@ -573,7 +575,7 @@ fn by_hour(tallies: &[(u64, u64)], began: u64, ended: u64) -> Vec<u64> {
         .map(|h| {
             let from = began + h * 3_600_000;
             let to = if h + 1 == hours {
-                ended
+                last
             } else {
                 from + 3_600_000
             };

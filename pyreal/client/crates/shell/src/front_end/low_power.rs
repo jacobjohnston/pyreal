@@ -38,8 +38,8 @@ pub const fn runs_unwatched(f: BotFeature) -> bool {
     )
 }
 
-/// What runs, from the engine's status, and whether something that runs unwatched is among it.
-/// Nothing runs once the engine has stopped.
+/// What runs, from the engine's status, and whether something that runs unwatched is among it;
+/// Auto-Buff kept on for Auto-Combat is watched with it. Nothing runs once the engine has stopped.
 #[must_use]
 pub fn running(status: &Status) -> (Running, bool) {
     if !matches!(status.phase, Phase::Running | Phase::Paused { .. }) {
@@ -55,7 +55,11 @@ pub fn running(status: &Status) -> (Running, bool) {
         moves: on.iter().any(|f| moves(*f)),
         waits: on.iter().any(|f| !moves(*f)),
     };
-    (running, on.iter().any(|f| runs_unwatched(*f)))
+    let unwatched = status
+        .features
+        .iter()
+        .any(|f| f.on && f.kept_for.is_none() && runs_unwatched(f.feature));
+    (running, unwatched)
 }
 
 /// The card's rows from the engine: Buff Others' own rows (what it is doing, the line, the last
@@ -105,6 +109,8 @@ mod tests {
             line: String::new(),
             paused: matches!(phase, Phase::Paused { .. }),
             held: None,
+            controls_since: None,
+            hold_left: None,
             phase,
             features: on
                 .iter()
@@ -117,11 +123,16 @@ mod tests {
                     state: ActivityState::Running,
                     report: pyreal_automation::Report::default(),
                     lease: None,
+                    kept_for: None,
+                    resting: None,
+                    by_meta: false,
                 })
                 .collect(),
             activities: Vec::new(),
             log_file_error: None,
             context: Default::default(),
+            meta: None,
+            meta_gate: GateKind::Allowed,
         }
     }
 

@@ -412,3 +412,30 @@ end)
     );
     note_asserted("plugins.nav.the-players-own-movement-ends-a-plugins-movement-and-comes-first");
 }
+
+/// A movement key the player holds, with no press this frame, ends a plugin's movement and lets
+/// go of the key it held.
+#[test]
+fn a_held_movement_key_lets_go_of_a_plugins_keys() {
+    let mut run = plugin(
+        r#"
+commands.add("along", "a long path", function()
+	task.spawn(function()
+		print("along", pawait(nav.move_along({ { ns = 42.2, ew = 34.2 } }, { range = 1 })))
+	end)
+end)
+"#,
+    );
+    run.type_line("/along");
+    frames_until(&mut run, 2, |r| count(r, "hold forward") == 1);
+    assert_eq!(count(&run, "let go forward"), 0, "{:?}", run.moves());
+    run.player_keeps_moving(true);
+    let frames = frames_until(&mut run, 2, |r| count(r, "let go forward") == 1);
+    assert!(
+        frames <= 2,
+        "let go {frames} frames later: {:?}",
+        run.moves()
+    );
+    frames_until(&mut run, 2, |r| said(r, "along\tfalse\tinterrupted"));
+    run.player_keeps_moving(false);
+}

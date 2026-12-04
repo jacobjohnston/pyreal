@@ -5,7 +5,7 @@ use std::time::Duration;
 use pyreal_plugin_api::BotFeature;
 
 use super::{action, Rig, TestActivity};
-use crate::{ActionKind, ActivityState, Held, Hold, InputKind, LineKind, Phase, Priority};
+use crate::{ActionKind, ActivityState, Clock, Held, Hold, InputKind, LineKind, Phase, Priority};
 
 fn rig_with(kind: ActionKind) -> (Rig, super::Shared) {
     let mut r = Rig::new();
@@ -39,7 +39,7 @@ fn routine_detail_is_kept_off_the_chat_tab_and_what_a_player_cares_about_stays()
                 .unwrap_or_else(|| panic!("{kind:?}: {log:#?}"))
                 .routine
         };
-        assert!(!find(&|t| t.ends_with("was turned on.")), "{kind:?}");
+        assert!(!find(&|t| t.contains("was turned on")), "{kind:?}");
         assert!(find(&|t| t.starts_with("Chose ")), "{kind:?}");
         assert_eq!(find(&|t| t.contains(": doing a ")), routine, "{kind:?}");
         // A failure is as routine as what failed.
@@ -171,11 +171,13 @@ fn the_players_movement_takes_the_controls_and_hands_them_back() {
         ActionKind::Cast,
         ActionKind::Attack,
         ActionKind::Recall,
+        ActionKind::Mode,
     ] {
         for input in [
             InputKind::Movement,
             InputKind::WorldClick,
             InputKind::Command,
+            InputKind::Action,
         ] {
             let (mut r, _) = rig_with(kind);
             r.tick();
@@ -204,11 +206,14 @@ fn the_players_movement_takes_the_controls_and_hands_them_back() {
                 "{kind:?} {input:?} goes on after 10 seconds"
             );
             assert_eq!(r.auto.status().held, None);
-            // The bar says it; the log stays quiet.
-            assert!(!r
+            // The bar says it; the log names what started the hold, once.
+            let said: Vec<_> = r
                 .lines(LineKind::Note)
-                .iter()
-                .any(|l| l.contains("the controls")));
+                .into_iter()
+                .filter(|l| l.contains("the controls"))
+                .collect();
+            assert_eq!(said.len(), 1, "{kind:?} {input:?}: {said:?}");
+            assert!(said[0].starts_with("You took the controls: "), "{said:?}");
         }
     }
 }
@@ -225,6 +230,164 @@ fn the_player_keeps_the_controls_while_they_keep_moving() {
     assert_eq!(r.world.sent.len(), 1);
     r.after(10.0);
     assert_eq!(r.world.sent.len(), 2);
+}
+
+#[test]
+fn a_player_who_attacks_or_casts_without_moving_keeps_the_hold() {
+    for kind in [ActionKind::Cast, ActionKind::Attack, ActionKind::Mode] {
+        let (mut r, _) = rig_with(kind);
+        r.tick();
+        r.world.answer_last(Ok(()));
+        // An attack or a cast every two seconds for half a minute, standing still.
+        for _ in 0..15 {
+            r.auto.note_input(InputKind::Action);
+            r.after(2.0);
+            assert_eq!(r.world.sent.len(), 1, "{kind:?}");
+            assert_eq!(r.auto.status().held, Some(Held::Controls), "{kind:?}");
+        }
+        r.after(7.9);
+        assert_eq!(r.world.sent.len(), 1, "{kind:?} waits 10 s after the last");
+        r.after(0.2);
+        assert_eq!(r.world.sent.len(), 2, "{kind:?} goes on after 10 s");
+    }
+}
+
+#[test]
+fn stance_changes_and_wields_wait_while_the_player_has_the_controls() {
+    let wield = action(ActionKind::Use, "taking up the wand").yielding();
+    let open = action(ActionKind::Use, "opening the corpse");
+    for (a, waits) in [
+        (
+            action(ActionKind::Mode, "going into the magic stance"),
+            true,
+        ),
+        (wield, true),
+        (open, false),
+    ] {
+        let mut r = Rig::new();
+        let what = a.what.clone();
+        r.add(
+            TestActivity::new("a", Priority::Errands, Some(BotFeature::Macros)),
+            Some("go"),
+            Some(a),
+        );
+        r.on(BotFeature::Macros).unwrap();
+        r.auto.note_input(InputKind::Action);
+        r.tick();
+        assert_eq!(r.world.sent.is_empty(), waits, "{what}");
+        if waits {
+            r.after(9.8);
+            assert!(r.world.sent.is_empty(), "{what}");
+            r.after(0.3);
+            assert_eq!(r.world.sent.len(), 1, "{what}");
+        }
+    }
+}
+
+#[test]
+fn an_action_under_way_gives_way_when_the_player_acts_and_goes_again_after_the_hold() {
+    for kind in [ActionKind::Cast, ActionKind::Mode, ActionKind::Move] {
+        let (mut r, _) = rig_with(kind);
+        r.tick();
+        assert_eq!(r.world.sent.len(), 1, "{kind:?}");
+        r.after(0.5);
+        assert_eq!(r.world.count("halt"), 0);
+        r.auto.note_input(InputKind::Action);
+        r.after(0.1);
+        assert_eq!(r.world.count("halt"), 1, "{kind:?} is stopped");
+        assert!(r
+            .auto
+            .log()
+            .lines()
+            .any(|l| l.routine && l.text == "a gave way to you."));
+        // Its late answer changes nothing, and nothing goes again while the player holds on.
+        r.world.answer_last(Ok(()));
+        r.after(9.8);
+        assert_eq!(r.world.sent.len(), 1, "{kind:?} waits");
+        r.after(0.2);
+        assert_eq!(r.world.sent.len(), 2, "{kind:?} goes again");
+    }
+    // Input that keeps the controls (the camera) leaves it alone.
+    let (mut r, _) = rig_with(ActionKind::Cast);
+    r.tick();
+    r.auto.note_input(InputKind::Camera);
+    r.after(0.1);
+    assert_eq!(r.world.count("halt"), 0);
+}
+
+#[test]
+fn the_status_says_when_the_player_last_acted_so_the_hold_shows_it_starting_again() {
+    let (mut r, _) = rig_with(ActionKind::Cast);
+    r.tick();
+    r.world.answer_last(Ok(()));
+    assert_eq!(r.auto.status().controls_since, None);
+    r.after(1.0);
+    r.auto.note_input(InputKind::Action);
+    let first = r.clock.now();
+    r.after(3.0);
+    assert_eq!(r.auto.status().controls_since, Some(first));
+    r.auto.note_input(InputKind::WorldClick);
+    let again = r.clock.now();
+    r.after(3.0);
+    assert_eq!(r.auto.status().controls_since, Some(again));
+    r.after(10.0);
+    assert_eq!(r.auto.status().controls_since, None);
+    // Paused, there is no hold to show.
+    r.auto.note_input(InputKind::Action);
+    r.auto.pause(&mut r.world);
+    assert_eq!(r.auto.status().controls_since, None);
+}
+
+#[test]
+fn the_status_says_how_much_of_the_hold_is_left_and_nothing_waits_once_it_ends() {
+    let mut r = Rig::new();
+    r.add(
+        TestActivity::new("a", Priority::Errands, Some(BotFeature::Macros)),
+        Some("go"),
+        Some(action(ActionKind::Cast, "casting")),
+    );
+    r.on(BotFeature::Macros).unwrap();
+    assert_eq!(r.auto.status().hold_left, None);
+    r.auto.note_input(InputKind::Action);
+    r.tick();
+    assert_eq!(r.auto.hold(), Some(Hold::PlayerHasControls));
+    r.after(4.0);
+    let left = r.auto.status().hold_left.expect("a hold");
+    assert!((left.as_secs_f64() - 6.0).abs() < 0.2, "{left:?}");
+    r.after(6.0);
+    let s = r.auto.status();
+    assert_eq!((s.held, s.hold_left), (None, None), "the hold is over");
+    assert_eq!(r.world.sent.len(), 1, "the cast went");
+}
+
+#[test]
+fn handing_the_controls_back_ends_the_hold_at_once_and_what_waited_goes() {
+    let mut r = Rig::new();
+    r.add(
+        TestActivity::new("a", Priority::Errands, Some(BotFeature::Macros)),
+        Some("go"),
+        Some(action(ActionKind::Cast, "casting")),
+    );
+    r.on(BotFeature::Macros).unwrap();
+    r.auto.note_input(InputKind::Movement);
+    r.tick();
+    r.after(2.0);
+    assert!(r.world.sent.is_empty());
+    assert_eq!(r.auto.status().held, Some(Held::Controls));
+    r.auto.hand_back();
+    let s = r.auto.status();
+    assert_eq!((s.held, s.controls_since, s.hold_left), (None, None, None));
+    assert!(r
+        .auto
+        .log()
+        .lines()
+        .any(|l| !l.routine && l.text == "You handed the controls back to automation."));
+    r.tick();
+    assert_eq!(r.world.sent.len(), 1, "the cast goes at once");
+    // With no hold there is nothing to hand back, and nothing is said.
+    let lines = r.auto.log().lines().count();
+    r.auto.hand_back();
+    assert_eq!(r.auto.log().lines().count(), lines);
 }
 
 #[test]
@@ -266,4 +429,22 @@ fn camera_and_other_input_keep_the_player_attended_without_taking_the_controls()
         assert_eq!(r.world.sent.len(), 3, "{input:?}");
         assert_eq!(r.auto.hold(), None);
     }
+}
+
+#[test]
+fn automation_waits_while_the_client_recalls_after_a_death_and_goes_on_after() {
+    let (mut r, _) = rig_with(ActionKind::Use);
+    r.world.obs.recalling = true;
+    r.tick();
+    r.run(10.0, 0.5);
+    assert!(r.world.sent.is_empty(), "nothing starts while it recalls");
+    assert_eq!(
+        r.auto.status().line,
+        "Waiting while the character recalls after its death."
+    );
+    r.world.obs.recalling = false;
+    r.run(4.0, 0.5);
+    assert!(r.world.sent.is_empty(), "a few seconds after it lands");
+    r.run(2.0, 0.5);
+    assert_eq!(r.world.sent.len(), 1);
 }

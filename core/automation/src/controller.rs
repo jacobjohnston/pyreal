@@ -8,16 +8,23 @@ use std::time::Duration;
 use pyreal_plugin_api::pace::{chat_line_fits, PLAYER_YIELD_SECS};
 use pyreal_plugin_api::{gate, AutoDomain, BotFeature, Gate, GateContext, Reason, WorldPolicy};
 
-use crate::action::{Action, ActionId, ActionKind, Body, RateLimits};
-use crate::activity::{Activity, ActivityState, After, Answer, Report, Signal, Step, View};
+use crate::action::{Action, ActionId, ActionKind, Body, RateLimits, HOST_TIMEOUT};
+use crate::activity::{
+    Activity, ActivityState, After, Answer, Priority, Report, Signal, Step, View, Want, GAVE_WAY,
+    PLAYER_TOOK_OVER,
+};
 use crate::clock::{Budget, Clock};
 use crate::log::{LineKind, Log, LogLine};
 use crate::status::{weight, ActivityStatus, FeatureStatus, GateKind, Held, Phase, Status};
 use crate::watchdog::{spoken, Escalation, HardStop, Limits, Running, Verdict, Watch, Watchdog};
 use crate::world::{Observation, World};
 
+mod chain;
+mod holds;
 mod lease;
 
+pub use chain::{Keeper, MetaSwitch};
+pub use holds::BACK_AFTER;
 pub use lease::{Lease, LeaseNews};
 
 /// How long movement and casting wait after the player takes the controls (the host's
@@ -80,6 +87,8 @@ pub enum InputKind {
     WorldClick,
     /// A typed command or chat line.
     Command,
+    /// An action in the game: an attack, a cast, a use, a target chosen, a stance or a wield.
+    Action,
     /// The camera moved.
     Camera,
     /// Any other key or click.
@@ -90,7 +99,48 @@ impl InputKind {
     /// Whether it takes the controls from automation for a few seconds.
     #[must_use]
     pub const fn takes_controls(self) -> bool {
-        matches!(self, Self::Movement | Self::WorldClick | Self::Command)
+        matches!(
+            self,
+            Self::Movement | Self::WorldClick | Self::Command | Self::Action
+        )
+    }
+}
+
+/// The player's input with what it was, for the log: "a movement key is held (Strafe Left)".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerInput {
+    pub kind: InputKind,
+    pub source: Option<String>,
+}
+
+impl InputKind {
+    /// This input, saying what it was.
+    #[must_use]
+    pub fn from_source(self, source: impl Into<String>) -> PlayerInput {
+        PlayerInput {
+            kind: self,
+            source: Some(source.into()),
+        }
+    }
+}
+
+impl From<InputKind> for PlayerInput {
+    fn from(kind: InputKind) -> Self {
+        Self { kind, source: None }
+    }
+}
+
+impl PlayerInput {
+    /// What it was, in a few words.
+    fn describe(&self) -> &str {
+        self.source.as_deref().unwrap_or(match self.kind {
+            InputKind::Movement => "a movement",
+            InputKind::WorldClick => "a click on the world",
+            InputKind::Command => "a typed command",
+            InputKind::Action => "an action or a press in the interface",
+            InputKind::Camera => "the camera moved",
+            InputKind::Other => "a key or a click",
+        })
     }
 }
 
@@ -101,6 +151,54 @@ pub enum Hold {
     PlayerHasControls,
     /// Its kind of action has reached its rate limit.
     RateLimited(ActionKind),
+}
+
+/// An action held back, sent again while its activity still has the turn.
+struct Pending<C> {
+    slot: usize,
+    action: Action<C>,
+    /// When its activity chose it.
+    since: Duration,
+    by: Hold,
+}
+
+/// A held action older than this is chosen afresh once the player's hold ends.
+const STALE: Duration = Duration::from_secs(1);
+
+/// The least time between two pieces of work beside the turn, across the activities.
+pub const BACKGROUND_EVERY: Duration = Duration::from_secs(5);
+
+/// Where a want ranks, the least first. Equal priorities go by a stated rule: one put after
+/// another (a heal after combat, buffs after the loot run) last; then an urgent want first; then
+/// an activity in its own class before one raised into it (Auto-Buff before Boost Loot); then
+/// the one added first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    priority: Priority,
+    after: bool,
+    calm: bool,
+    raised: bool,
+    slot: usize,
+}
+
+/// Work beside the turn under way: its activity, its id and when it gives up.
+#[derive(Debug, Clone, Copy)]
+struct Background {
+    slot: usize,
+    id: ActionId,
+    until: Duration,
+}
+
+/// Whether an action in flight can stop for a heal: walks, uses, pick-ups, attacks and casts.
+const fn interruptible(kind: ActionKind) -> bool {
+    matches!(
+        kind,
+        ActionKind::Move
+            | ActionKind::Use
+            | ActionKind::PickUp
+            | ActionKind::Attack
+            | ActionKind::Cast
+    )
 }
 
 /// Why the run ended.
@@ -125,6 +223,8 @@ struct InFlight {
     what: String,
     /// Its lines are routine detail.
     routine: bool,
+    /// It waits while the player has the controls.
+    yields: bool,
     kind: ActionKind,
 }
 
@@ -146,10 +246,14 @@ pub struct Automation<W: World> {
     current: Option<usize>,
     current_why: String,
     in_flight: Option<InFlight>,
-    pending: Option<(usize, Action<W::Command>)>,
+    pending: Option<Pending<W::Command>>,
     hold: Option<Hold>,
+    /// The last line saying who waits on what, so each wait is said once.
+    waiting: Option<String>,
     last_input: Option<Duration>,
     controls_at: Option<Duration>,
+    /// The player took the controls since the last tick: a yielding action in flight gives way.
+    took_controls: bool,
     log_out_at: Option<Duration>,
     signals: BTreeSet<Signal>,
     watchdog: Watchdog,
@@ -166,6 +270,40 @@ pub struct Automation<W: World> {
     /// Since when a feature has gone on while the player is away, carried by one that runs
     /// unattended.
     carried_since: Option<Duration>,
+    fight: holds::FightSense,
+    /// The hold while the character is dead or in portal space.
+    down: holds::Downtime,
+    heal_hold: holds::HealHold,
+    /// Combat has the turn this tick because no heal is landing.
+    heals_yield: bool,
+    /// Since when each activity has wanted a turn and not had one.
+    starving: BTreeMap<usize, Duration>,
+    /// When Auto-Combat last attacked or cast: its target is locked a few seconds after.
+    fought_at: Option<Duration>,
+    /// Work beside the turn under way, and when the last was sent.
+    background: Option<Background>,
+    background_at: Option<Duration>,
+    /// The activity given a turn for starving and not yet taken: said once, not given again.
+    granted: Option<usize>,
+    /// The activity that took a turn for starving: it carries on through what it began.
+    carried: Option<usize>,
+    /// A corpse near was to be looted at the last decision.
+    looting: bool,
+    /// The full pack was said, while it stays full.
+    pack_full_said: bool,
+    /// The last action sent was a heal's, and when a heal's was last sent.
+    last_sent_vitals: bool,
+    last_vitals_at: Option<Duration>,
+    /// While combat has the turn for the heals, a kit or potion may go next.
+    kit_turn: bool,
+    /// What each feature on was turned on by, where a keeper turned it on.
+    kept_by: BTreeMap<BotFeature, Keeper>,
+    /// Features the meta rests, with the row's sentence.
+    resting: BTreeMap<BotFeature, String>,
+    /// The meta switched on.
+    meta: Option<MetaSwitch>,
+    /// Features turned on or off with another, for its one log line.
+    joined: Vec<BotFeature>,
 }
 
 impl<W: World> Automation<W> {
@@ -189,8 +327,10 @@ impl<W: World> Automation<W> {
             in_flight: None,
             pending: None,
             hold: None,
+            waiting: None,
             last_input: None,
             controls_at: None,
+            took_controls: false,
             log_out_at: None,
             signals: BTreeSet::new(),
             log,
@@ -201,10 +341,29 @@ impl<W: World> Automation<W> {
             lease_news: Vec::new(),
             attended_for: pyreal_plugin_api::BotPolicy::unpublished().attended_for(),
             carried_since: None,
+            fight: holds::FightSense::default(),
+            down: holds::Downtime::default(),
+            heal_hold: holds::HealHold::default(),
+            heals_yield: false,
+            starving: BTreeMap::new(),
+            fought_at: None,
+            background: None,
+            background_at: None,
+            granted: None,
+            carried: None,
+            looting: false,
+            pack_full_said: false,
+            last_sent_vitals: false,
+            last_vitals_at: None,
+            kit_turn: false,
+            kept_by: BTreeMap::new(),
+            resting: BTreeMap::new(),
+            meta: None,
+            joined: Vec::new(),
         }
     }
 
-    /// Add an activity; among activities of one priority, the one added first goes first.
+    /// Add an activity; among activities of one rank, the one added first goes first ([`Rank`]).
     pub fn add(&mut self, activity: Box<dyn Activity<W::Command>>) {
         self.slots.push(Slot {
             activity,
@@ -256,6 +415,16 @@ impl<W: World> Automation<W> {
             };
             self.revoke(f, why);
         }
+        if !on {
+            if let Some(k) = self.kept_for(f) {
+                let why = k.lock_sentence();
+                self.line(
+                    LineKind::Refusal,
+                    &format!("{} was not turned off. {why}", f.name()),
+                );
+                return Err(why);
+            }
+        }
         self.switch(world, f, on, true)
     }
 
@@ -267,8 +436,26 @@ impl<W: World> Automation<W> {
         on: bool,
         by_player: bool,
     ) -> Result<(), String> {
+        self.switch_kept(world, f, on, by_player, None)
+    }
+
+    /// Turn a feature on or off; with a `keeper`, as what it keeps, said in the keeper's line.
+    fn switch_kept(
+        &mut self,
+        world: &mut W,
+        f: BotFeature,
+        on: bool,
+        by_player: bool,
+        keeper: Option<Keeper>,
+    ) -> Result<(), String> {
         let now = self.clock.now();
         if !on {
+            if keeper.is_none() {
+                if let Some(k) = self.kept_for(f) {
+                    return Err(k.lock_sentence());
+                }
+            }
+            let mark = self.joined.len();
             // Keep Hunting and the ways of hunting go off with Auto-Combat.
             let inside: Vec<BotFeature> = self
                 .on
@@ -280,7 +467,16 @@ impl<W: World> Automation<W> {
                 let _ = self.switch(world, u, false, by_player);
             }
             if self.on.remove(&f) {
-                self.line(LineKind::Note, &format!("{} was turned off.", f.name()));
+                self.kept_by.remove(&f);
+                self.resting.remove(&f);
+                if keeper.is_some() {
+                    self.joined.push(f);
+                }
+                self.let_go_kept(world, Keeper::Feature(f), by_player);
+                if keeper.is_none() {
+                    let with = self.joined.split_off(mark);
+                    self.line(LineKind::Note, &with_line(f, "off", &with));
+                }
                 self.drop_feature(world, f, &ActivityState::Idle);
                 if self.on.is_empty() {
                     self.run_started = None;
@@ -302,6 +498,14 @@ impl<W: World> Automation<W> {
             .filter(|(o, _)| self.on.contains(o))
         {
             let why = format!("{} is running. {rule}", other.name());
+            self.line(
+                LineKind::Refusal,
+                &format!("{} was not turned on. {why}", f.name()),
+            );
+            return Err(why);
+        }
+        if f == BotFeature::CombatRoam && self.meta.is_some() {
+            let why = "The meta chooses where to hunt.".to_owned();
             self.line(
                 LineKind::Refusal,
                 &format!("{} was not turned on. {why}", f.name()),
@@ -335,6 +539,15 @@ impl<W: World> Automation<W> {
             );
             return Err(sentence);
         }
+        // A chain is as strict as its strictest part.
+        if let Some(why) = self.chain_refusal(world, f, by_player) {
+            self.set_state(f, &ActivityState::Refused(why.clone()));
+            self.line(
+                LineKind::Refusal,
+                &format!("{} was not turned on. {why}", f.name()),
+            );
+            return Err(why);
+        }
         // A way of hunting goes with the fighting it hunts for.
         if let Some(inside) = f.needs().filter(|n| *n == BotFeature::Combat) {
             self.switch(world, inside, true, by_player)?;
@@ -352,7 +565,16 @@ impl<W: World> Automation<W> {
             }
         }
         self.gates.insert(f, g);
-        self.line(LineKind::Note, &format!("{} was turned on.", f.name()));
+        let mark = self.joined.len();
+        if let Some(k) = keeper {
+            self.kept_by.insert(f, k);
+            self.joined.push(f);
+        }
+        self.keep_on(world, f, by_player);
+        if keeper.is_none() {
+            let with = self.joined.split_off(mark);
+            self.line(LineKind::Note, &with_line(f, "on", &with));
+        }
         Ok(())
     }
 
@@ -472,6 +694,7 @@ impl<W: World> Automation<W> {
         self.paused = Some(None);
         self.pending = None;
         world.halt();
+        self.drop_walk();
         self.line(LineKind::Stop, why);
     }
 
@@ -488,6 +711,7 @@ impl<W: World> Automation<W> {
         self.paused = Some(until);
         self.pending = None;
         world.halt();
+        self.drop_walk();
         let text = match until {
             None => "Paused by you.".to_owned(),
             Some(t) => format!(
@@ -517,7 +741,9 @@ impl<W: World> Automation<W> {
     }
 
     /// The player pressed a key, clicked or moved the camera.
-    pub fn note_input(&mut self, kind: InputKind) {
+    pub fn note_input(&mut self, input: impl Into<PlayerInput>) {
+        let input = input.into();
+        let kind = input.kind;
         let now = self.clock.now();
         self.last_input = Some(now);
         self.log_out_at = None;
@@ -530,9 +756,39 @@ impl<W: World> Automation<W> {
                 &format!("{names} resumed because you are back at the keyboard."),
             );
         }
-        // The Automation tab's bar says the player has the controls; the log stays quiet.
+        // The Automation tab's bar says the player has the controls; the log names what started
+        // the hold in one detail line.
         if kind.takes_controls() {
+            let new_hold = self
+                .controls_at
+                .is_none_or(|t| now.saturating_sub(t) >= player_yield());
+            if new_hold && (!self.on.is_empty() || !self.leases.is_empty()) {
+                let text = format!("You took the controls: {}.", input.describe());
+                self.detail(LineKind::Note, &text);
+            }
             self.controls_at = Some(now);
+            self.took_controls = true;
+        }
+    }
+
+    /// The player handed the controls back (the Automation tab's Go): the hold ends now.
+    pub fn hand_back(&mut self) {
+        if self.controls_at.is_none() && self.hold != Some(Hold::PlayerHasControls) {
+            return;
+        }
+        self.end_controls();
+        self.took_controls = false;
+        self.line(
+            LineKind::Note,
+            "You handed the controls back to automation.",
+        );
+    }
+
+    /// The player's hold is over, and nothing waits on it.
+    fn end_controls(&mut self) {
+        self.controls_at = None;
+        if self.hold == Some(Hold::PlayerHasControls) {
+            self.hold = None;
         }
     }
 
@@ -549,22 +805,42 @@ impl<W: World> Automation<W> {
     /// The activities' own lines for the log.
     fn drain_notes(&mut self) {
         let mut lines = Vec::new();
+        let mut details = Vec::new();
         for s in &mut self.slots {
             let name = s.activity.name().to_owned();
             for n in s.activity.take_notes() {
                 lines.push(format!("{name}: {n}"));
             }
+            for n in s.activity.take_details() {
+                details.push(format!("{name}: {n}"));
+            }
         }
         for l in lines {
             self.line(LineKind::Note, &l);
+        }
+        for l in details {
+            self.detail(LineKind::Note, &l);
         }
     }
 
     fn tick_inner(&mut self, world: &mut W) {
         let now = self.clock.now();
+        let took_controls = std::mem::take(&mut self.took_controls);
         let mut obs = world.observe();
         obs.wall = Some(self.clock.wall());
         obs.server_advertise_minutes = world.policy().bots.advertise_minutes;
+        let (slots, on) = (&self.slots, &self.on);
+        let (fight, mut threat) = self.fight.see(&obs, now, |m| {
+            slots.iter().any(|s| {
+                s.activity.feature().is_some_and(|f| on.contains(&f)) && s.activity.out_of_reach(m)
+            })
+        });
+        threat.locked = self
+            .fought_at
+            .is_some_and(|t| now.saturating_sub(t) < crate::fight::LOCKED_FOR);
+        obs.fight = fight;
+        obs.threat = threat;
+        let down = self.down.see(&obs, now);
         self.max_session_hours = world.policy().bots.max_session_hours;
         self.attended_for = world.policy().bots.attended_for();
         self.player_killer = obs.player_killer;
@@ -594,14 +870,13 @@ impl<W: World> Automation<W> {
             .controls_at
             .is_some_and(|t| now.saturating_sub(t) >= player_yield())
         {
-            self.controls_at = None;
+            self.end_controls();
         }
         self.check_gates(world, &obs, now);
         for s in &mut self.slots {
-            let live = s
-                .activity
-                .feature()
-                .is_some_and(|f| self.on.contains(&f) && !self.away.contains(&f));
+            let live = s.activity.feature().is_some_and(|f| {
+                self.on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
+            });
             s.activity.set_live(live);
         }
         let view = View { now, world: &obs };
@@ -615,6 +890,7 @@ impl<W: World> Automation<W> {
             }
         }
         self.take_answer(world, &obs, now);
+        self.take_background(&obs, now);
         // Every activity of a feature that is on sees the tick, whoever has the turn.
         let view = View { now, world: &obs };
         let on = &self.on;
@@ -627,11 +903,195 @@ impl<W: World> Automation<W> {
             return;
         }
         self.ask_claude(world, obs.player_killer, now);
-        self.give_way(world, &obs, now);
-        if self.in_flight.is_some() {
+        self.went_down(world, down);
+        if self.down.holding().is_some() {
             return;
         }
-        self.decide(world, &obs, now);
+        self.heal_turn(&mut obs, now);
+        if took_controls {
+            self.yield_to_player(world, &obs, now);
+        }
+        self.let_go(world, &obs, now);
+        self.give_way(world, &obs, now);
+        self.pre_empt(world, &obs, now);
+        if self.in_flight.is_none() {
+            self.decide(world, &obs, now);
+        }
+        self.send_background(world, &obs, now);
+    }
+
+    /// The character died or went into portal space, or is back: on a death nothing goes on, and in
+    /// portal space nothing new starts, until a few seconds after it is back.
+    fn went_down(&mut self, world: &mut W, change: holds::Change) {
+        use holds::{Change, Down};
+        match change {
+            Change::None => {}
+            Change::Started(down) => {
+                if down == Down::Dead {
+                    self.line(
+                        LineKind::Note,
+                        "Automation waits while the character is dead, until 5 seconds after it is back.",
+                    );
+                    world.halt();
+                    if let Some(fl) = self.in_flight.take() {
+                        self.slots[fl.slot].activity.reset();
+                        self.slots[fl.slot].state = ActivityState::Idle;
+                    }
+                    self.current = None;
+                } else if down == Down::Recall {
+                    self.detail(
+                        LineKind::Decision,
+                        "Automation waits while the character recalls after its death.",
+                    );
+                } else {
+                    self.detail(
+                        LineKind::Decision,
+                        "Automation waits while the character is in portal space.",
+                    );
+                }
+                if let Some(p) = self.pending.take() {
+                    self.slots[p.slot].activity.reset();
+                    self.slots[p.slot].state = ActivityState::Idle;
+                }
+                self.hold = None;
+                self.waiting = None;
+            }
+            Change::Ended(Down::Dead) => {
+                self.line(
+                    LineKind::Note,
+                    "The character is back, so automation goes on.",
+                );
+            }
+            Change::Ended(Down::Portal) => self.detail(
+                LineKind::Decision,
+                "The character is out of portal space, so automation goes on.",
+            ),
+            Change::Ended(Down::Recall) => self.detail(
+                LineKind::Decision,
+                "The recall after the death is done, so automation goes on.",
+            ),
+        }
+    }
+
+    /// Under a heal line in a fight with no heal landing for a while, combat has the turn for a few
+    /// seconds; a heal by kit or potion still goes.
+    fn heal_turn(&mut self, obs: &mut Observation, now: Duration) {
+        let view = View { now, world: obs };
+        let mut under = false;
+        for j in 0..self.slots.len() {
+            if !self.enabled(j) || self.slots[j].activity.priority() != Priority::Vitals {
+                continue;
+            }
+            if self.slots[j].activity.want(&view).is_some_and(|w| w.urgent) {
+                under = true;
+                break;
+            }
+        }
+        let health = obs.character.as_ref().map(|c| c.health);
+        match self.heal_hold.see(under, obs.fight.on(), health, now) {
+            holds::HealChange::None => {}
+            holds::HealChange::Started => self.detail(
+                LineKind::Decision,
+                "No heal has landed for 6 seconds in the fight, so combat has the turn for 5 seconds. Kits and potions still go.",
+            ),
+            holds::HealChange::Ended(why) => self.detail(
+                LineKind::Decision,
+                &format!("The heals have the turn again because {why}."),
+            ),
+        }
+        self.heals_yield = self.heal_hold.released(now);
+        obs.heal_hold = self.heals_yield;
+        self.kit_turn = !self.last_sent_vitals
+            && self
+                .last_vitals_at
+                .is_none_or(|t| now.saturating_sub(t) >= holds::KIT_EVERY);
+    }
+
+    /// Where activity `i`'s want ranks. While combat has the turn for the heals, a heal that
+    /// changes the stance goes after it, and a kit or potion takes turns with combat; while a
+    /// corpse near is to be looted, what waits for loot goes after it.
+    fn rank(&self, i: usize, want: &Want, looting: bool) -> Rank {
+        let a = &self.slots[i].activity;
+        let p = a.priority();
+        let after_combat = self.heals_yield
+            && p == Priority::Vitals
+            && (!a.next_is_kit_or_potion() || !self.kit_turn);
+        let after_loot = looting && want.waits_for_loot && p < Priority::Loot;
+        let (priority, after) = if after_combat {
+            (Priority::Combat, true)
+        } else if after_loot {
+            (Priority::Loot, true)
+        } else {
+            (p, false)
+        };
+        Rank {
+            priority,
+            after,
+            calm: !want.urgent,
+            raised: p < a.class(),
+            slot: i,
+        }
+    }
+
+    /// Whether activity `i` is Auto-Combat's fighting.
+    fn fights(&self, i: usize) -> bool {
+        let a = &self.slots[i].activity;
+        a.feature() == Some(BotFeature::Combat) && a.priority() == Priority::Combat
+    }
+
+    /// An action in flight that waits for the player stops when the player takes the controls,
+    /// and goes again once the hold ends.
+    fn yield_to_player(&mut self, world: &mut W, obs: &Observation, now: Duration) {
+        let Some(fl) = self.in_flight.take_if(|fl| fl.yields) else {
+            return;
+        };
+        world.halt();
+        let name = self.slots[fl.slot].activity.name().to_owned();
+        self.detail(LineKind::Decision, &format!("{name} gave way to you."));
+        let view = View { now, world: obs };
+        let after = self.slots[fl.slot]
+            .activity
+            .answered(&Answer::Failed(PLAYER_TOOK_OVER.into()), &view);
+        self.apply(fl.slot, after);
+    }
+
+    /// A walk or use in flight its own activity no longer wants stops.
+    fn let_go(&mut self, world: &mut W, obs: &Observation, now: Duration) {
+        let Some(fl) = self.in_flight.clone() else {
+            return;
+        };
+        let slot = fl.slot;
+        let view = View { now, world: obs };
+        if !self.slots[slot].activity.lets_go(&view) {
+            return;
+        }
+        if fl.kind == ActionKind::Move {
+            world.halt();
+        } else {
+            world.cancel(fl.id);
+        }
+        self.in_flight = None;
+        let name = self.slots[slot].activity.name().to_owned();
+        self.detail(
+            LineKind::Decision,
+            &format!("{name} let go of {}.", fl.what),
+        );
+        let after = self.slots[slot]
+            .activity
+            .answered(&Answer::Failed(crate::activity::LET_GO.into()), &view);
+        self.apply(slot, after);
+    }
+
+    /// A walk in flight of an activity that gives way, stopped by a halt: no answer comes for it,
+    /// so it is dropped and the activity starts afresh.
+    fn drop_walk(&mut self) {
+        let Some(slot) = self.in_flight.as_ref().map(|fl| fl.slot) else {
+            return;
+        };
+        if self.slots[slot].activity.gives_way() {
+            self.in_flight = None;
+            self.slots[slot].activity.reset();
+        }
     }
 
     /// A walk in flight of an activity that gives way stops for any enabled activity before it
@@ -664,8 +1124,97 @@ impl<W: World> Automation<W> {
         self.detail(LineKind::Decision, &format!("{name} gave way to {other}."));
         let after = self.slots[slot]
             .activity
-            .answered(&Answer::Failed(crate::activity::GAVE_WAY.into()), &view);
+            .answered(&Answer::Failed(GAVE_WAY.into()), &view);
         self.apply(slot, after);
+    }
+
+    /// An action in flight stops for a want that may cut in: an urgent want of another, for an
+    /// activity that gives way to heals; Auto-Combat while a reachable monster is close or
+    /// striking, for a walk or use of an activity that gives way to fights. Any other activity
+    /// before it that wants a turn waits, and the log says so.
+    fn pre_empt(&mut self, world: &mut W, obs: &Observation, now: Duration) {
+        let Some(fl) = self.in_flight.as_ref() else {
+            return;
+        };
+        let (slot, id, kind, what) = (fl.slot, fl.id, fl.kind, fl.what.clone());
+        let a = &self.slots[slot].activity;
+        let p = a.priority();
+        let heals_first = a.gives_way_to_heals() && interruptible(kind);
+        let fights_first = a.gives_way_to_fights()
+            && matches!(kind, ActionKind::Move | ActionKind::Use)
+            && obs.threat.pressing();
+        let view = View { now, world: obs };
+        // Each want before its rank: a priority may change with the want.
+        let mut wants: Vec<(usize, Want)> = Vec::new();
+        for j in 0..self.slots.len() {
+            if j == slot || !self.enabled(j) {
+                continue;
+            }
+            let aj = &self.slots[j].activity;
+            let may = aj.priority().min(aj.class()) < p
+                || (heals_first && aj.priority() <= Priority::Vitals)
+                || (fights_first && self.fights(j));
+            if !may {
+                continue;
+            }
+            if let Some(w) = self.slots[j].activity.want(&view) {
+                wants.push((j, w));
+            }
+        }
+        // The loot run under way counts, its action in flight.
+        let looting =
+            wants.iter().any(|(_, w)| w.looting) || (self.looting && self.current == Some(slot));
+        let mut cut_in = None;
+        let mut waiter = None;
+        for (j, w) in &wants {
+            let j = *j;
+            if fights_first && self.fights(j) {
+                cut_in = Some(j);
+                break;
+            }
+            let r = self.rank(j, w, looting);
+            let after_combat = r.after && r.priority == Priority::Combat;
+            let yields = self.heals_yield && self.slots[j].activity.priority() == Priority::Vitals;
+            if after_combat
+                || yields
+                || (r.priority >= p && !(heals_first && r.priority <= Priority::Vitals))
+            {
+                continue;
+            }
+            if w.urgent && heals_first {
+                cut_in = Some(j);
+                break;
+            }
+            waiter.get_or_insert(j);
+        }
+        let name = self.slots[slot].activity.name().to_owned();
+        let Some(j) = cut_in else {
+            if let Some(j) = waiter {
+                let other = self.slots[j].activity.name().to_owned();
+                self.say_wait(format!("{other} waits until {name} has finished {what}."));
+            }
+            return;
+        };
+        world.cancel(id);
+        self.in_flight = None;
+        let other = self.slots[j].activity.name().to_owned();
+        self.waiting = None;
+        self.detail(
+            LineKind::Decision,
+            &format!("{name} gave way to {other}: {what} was stopped."),
+        );
+        let after = self.slots[slot]
+            .activity
+            .answered(&Answer::Failed(GAVE_WAY.into()), &view);
+        self.apply(slot, after);
+    }
+
+    /// A routine line saying who waits on what, once for each wait.
+    fn say_wait(&mut self, text: String) {
+        if self.waiting.as_deref() != Some(text.as_str()) {
+            self.detail(LineKind::Decision, &text);
+            self.waiting = Some(text);
+        }
     }
 
     /// Each live activity's requests for Claude, gated again by their own feature in the support
@@ -808,6 +1357,7 @@ impl<W: World> Automation<W> {
                             if self.current_feature() == Some(f) {
                                 self.pending = None;
                                 world.halt();
+                                self.drop_walk();
                             }
                         }
                     }
@@ -857,10 +1407,59 @@ impl<W: World> Automation<W> {
         };
         self.line(LineKind::Refusal, &text);
         world.tell(&text);
+        self.kept_by.remove(&f);
+        self.resting.remove(&f);
+        self.let_go_kept(world, Keeper::Feature(f), false);
+        // A chain is as strict as its strictest part: what keeps `f` on stops with it.
+        if self.meta.is_some() && self.kept_for(f) == Some(Keeper::Meta) {
+            self.meta_off(world, Some(&format!("It needs {}.", f.name())));
+        }
+        let keepers: Vec<BotFeature> = self
+            .on
+            .iter()
+            .copied()
+            .filter(|k| k.keeps().contains(&f))
+            .collect();
+        for k in keepers {
+            let why = format!(
+                "{} needs {}, which this server doesn't allow.",
+                k.name(),
+                f.name()
+            );
+            self.refuse_for(world, k, &why);
+        }
         if self.on.is_empty() {
             self.run_started = None;
             self.paused = None;
         }
+    }
+
+    /// `f` stops because a feature it keeps on was refused.
+    fn refuse_for(&mut self, world: &mut W, f: BotFeature, why: &str) {
+        if self.meta.is_some() && self.kept_for(f) == Some(Keeper::Meta) {
+            self.meta_off(world, Some(&format!("It needs {}.", f.name())));
+        }
+        let inside: Vec<BotFeature> = self
+            .on
+            .iter()
+            .copied()
+            .filter(|u| u.needs() == Some(f))
+            .collect();
+        for u in inside {
+            self.on.remove(&u);
+            self.kept_by.remove(&u);
+            self.resting.remove(&u);
+            self.drop_feature(world, u, &ActivityState::Idle);
+        }
+        self.on.remove(&f);
+        self.away.remove(&f);
+        self.kept_by.remove(&f);
+        self.resting.remove(&f);
+        self.drop_feature(world, f, &ActivityState::Refused(why.to_owned()));
+        let text = format!("{why} {} has stopped.", f.name());
+        self.line(LineKind::Refusal, &text);
+        world.tell(&text);
+        self.let_go_kept(world, Keeper::Feature(f), false);
     }
 
     /// Stop `f`'s activities and leave them in `state`.
@@ -876,7 +1475,7 @@ impl<W: World> Automation<W> {
         if self
             .pending
             .as_ref()
-            .is_some_and(|(i, _)| self.slots[*i].activity.feature() == Some(f))
+            .is_some_and(|p| self.slots[p.slot].activity.feature() == Some(f))
         {
             self.pending = None;
         }
@@ -913,7 +1512,9 @@ impl<W: World> Automation<W> {
         }
         match a.feature() {
             None => !self.on.is_empty(),
-            Some(f) => self.on.contains(&f) && !self.away.contains(&f),
+            Some(f) => {
+                self.on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
+            }
         }
     }
 
@@ -924,6 +1525,8 @@ impl<W: World> Automation<W> {
         };
         let answer = match obs.answers.iter().find(|(id, _)| *id == fl.id) {
             Some((_, Ok(()))) => Answer::Done,
+            // The host queue gave up waiting: no answer, not a failure.
+            Some((_, Err(why))) if why == HOST_TIMEOUT => Answer::TimedOut,
             Some((_, Err(why))) => Answer::Failed(why.clone()),
             None if now.saturating_sub(fl.sent) >= fl.timeout => Answer::TimedOut,
             None => return,
@@ -959,6 +1562,78 @@ impl<W: World> Automation<W> {
         let view = View { now, world: obs };
         let after = self.slots[fl.slot].activity.answered(&answer, &view);
         self.apply(fl.slot, after);
+    }
+
+    /// The answer to the work beside the turn, or its timeout.
+    fn take_background(&mut self, obs: &Observation, now: Duration) {
+        let Some(b) = self.background else {
+            return;
+        };
+        let answer = match obs.answers.iter().find(|(id, _)| *id == b.id) {
+            Some((_, Ok(()))) => Answer::Done,
+            Some((_, Err(why))) if why == HOST_TIMEOUT => Answer::TimedOut,
+            Some((_, Err(why))) => Answer::Failed(why.clone()),
+            None if now >= b.until => Answer::TimedOut,
+            None => return,
+        };
+        self.background = None;
+        let view = View { now, world: obs };
+        self.slots[b.slot]
+            .activity
+            .background_answered(&answer, &view);
+    }
+
+    /// Work beside the turn (a worn item read): one at a time, at most one every
+    /// [`BACKGROUND_EVERY`], never held in flight and never in the way of the turn.
+    fn send_background(&mut self, world: &mut W, obs: &Observation, now: Duration) {
+        if self.background.is_some()
+            || self
+                .background_at
+                .is_some_and(|t| now.saturating_sub(t) < BACKGROUND_EVERY)
+        {
+            return;
+        }
+        let view = View { now, world: obs };
+        for i in 0..self.slots.len() {
+            if !self.enabled(i) {
+                continue;
+            }
+            let Some(action) = self.slots[i].activity.background(&view) else {
+                continue;
+            };
+            let name = self.slots[i].activity.name().to_owned();
+            let refused = action.domain.and_then(|d| {
+                let f = self.slots[i].activity.feature()?;
+                let g = self.gate_now(world, f, Some(d), obs.player_killer);
+                g.is_refused().then(|| g.sentence().unwrap_or_default())
+            });
+            let sent = match refused {
+                Some(why) => Err(why),
+                None => world.send(&action),
+            };
+            self.background_at = Some(now);
+            match sent {
+                Ok(id) => {
+                    self.sent += 1;
+                    self.detail(LineKind::Decision, &format!("{name}: {}.", action.what));
+                    self.background = Some(Background {
+                        slot: i,
+                        id,
+                        until: now + action.timeout,
+                    });
+                }
+                Err(why) => {
+                    self.detail(
+                        LineKind::Refusal,
+                        &format!("{name}: {} was not sent: {why}", action.what),
+                    );
+                    self.slots[i]
+                        .activity
+                        .background_answered(&Answer::Refused(why), &view);
+                }
+            }
+            return;
+        }
     }
 
     fn apply(&mut self, i: usize, after: After) {
@@ -999,51 +1674,158 @@ impl<W: World> Automation<W> {
         }
     }
 
-    /// One decision: the highest activity that wants a turn takes it.
+    /// One decision: the highest activity that wants a turn takes it. An action held back is
+    /// sent again only while its activity still has the turn.
+    #[allow(clippy::too_many_lines)]
     fn decide(&mut self, world: &mut W, obs: &Observation, now: Duration) {
         let view = View { now, world: obs };
-        if let Some((i, action)) = self.pending.take() {
-            if self.enabled(i) {
-                self.try_send(world, obs, i, action, now);
+        // One that can't choose again sends its held action first.
+        if let Some(p) = self
+            .pending
+            .take_if(|p| !self.slots[p.slot].activity.replans())
+        {
+            if self.enabled(p.slot) {
+                self.try_send(world, obs, p.slot, p.action, p.since, now);
                 return;
             }
         }
-        let mut best: Option<(usize, crate::activity::Priority, String)> = None;
+        // Every want first, then the ranks: a priority may change with the want.
+        let mut wants: Vec<Option<Want>> = Vec::with_capacity(self.slots.len());
         for i in 0..self.slots.len() {
             if !self.enabled(i) {
+                self.starving.remove(&i);
+                self.granted = self.granted.filter(|g| *g != i);
                 if matches!(
                     self.slots[i].state,
                     ActivityState::Wanting | ActivityState::Running
                 ) {
                     self.slots[i].state = ActivityState::Idle;
                 }
+                wants.push(None);
                 continue;
             }
-            let s = &mut self.slots[i];
-            match s.activity.want(&view) {
+            wants.push(self.slots[i].activity.want(&view));
+        }
+        let looting = wants.iter().flatten().any(|w| w.looting);
+        self.looting = looting;
+        let mut best: Option<(usize, Rank, String, bool)> = None;
+        let mut whys: BTreeMap<usize, String> = BTreeMap::new();
+        let mut ranks: BTreeMap<usize, Rank> = BTreeMap::new();
+        for (i, want) in wants.iter().enumerate() {
+            if !self.enabled(i) {
+                continue;
+            }
+            match want {
                 Some(w) => {
+                    let rank = self.rank(i, w, looting);
+                    ranks.insert(i, rank);
+                    let s = &mut self.slots[i];
                     if !matches!(
                         s.state,
                         ActivityState::Running | ActivityState::WaitingForServer
                     ) {
                         s.state = ActivityState::Wanting;
                     }
-                    let p = s.activity.priority();
-                    if best.as_ref().is_none_or(|(_, bp, _)| p < *bp) {
-                        best = Some((i, p, w.why));
+                    self.starving.entry(i).or_insert(now);
+                    whys.insert(i, w.why.clone());
+                    if best.as_ref().is_none_or(|(_, bp, _, _)| rank < *bp) {
+                        best = Some((i, rank, w.why.clone(), w.urgent));
                     }
                 }
                 None => {
+                    self.starving.remove(&i);
+                    // Its want dropped: a later starving is a new turn.
+                    self.granted = self.granted.filter(|g| *g != i);
+                    let s = &mut self.slots[i];
                     if matches!(s.state, ActivityState::Wanting | ActivityState::Running) {
                         s.state = ActivityState::Idle;
                     }
                 }
             }
         }
-        let Some((i, _, why)) = best else {
+        let mut by_starving = false;
+        if let Some((j, waited)) = self.starved(best.as_ref(), &ranks, obs, now) {
+            by_starving = true;
+            // Said when given; a held action keeping it waiting doesn't give it again.
+            let fresh = self.granted != Some(j);
+            self.granted = Some(j);
+            if let (true, Some((i, ..))) = (fresh, &best) {
+                let text = format!(
+                    "{} waited {} behind {}, so it has a turn.",
+                    self.slots[j].activity.name(),
+                    spoken(Duration::from_secs(waited.as_secs().max(1))),
+                    self.slots[*i].activity.name()
+                );
+                self.detail(LineKind::Decision, &text);
+            }
+            best = Some((j, ranks[&j], whys.remove(&j).unwrap_or_default(), false));
+        } else if let Some(j) = self.carried.filter(|j| {
+            wants[*j].as_ref().is_some_and(|w| w.under_way)
+                && best.as_ref().is_some_and(|(b, br, _, urgent)| {
+                    *b != *j
+                        && !*urgent
+                        && br.priority != Priority::Safety
+                        && ranks.get(j).is_some_and(|r| *r > *br)
+                })
+                && !obs.threat.close
+        }) {
+            // A starved turn carries on through what it began (a corpse opened is looted).
+            by_starving = true;
+            best = Some((j, ranks[&j], whys.remove(&j).unwrap_or_default(), false));
+        }
+        if let Some(p) = self.pending.take().filter(|p| self.enabled(p.slot)) {
+            let mine = ranks
+                .get(&p.slot)
+                .copied()
+                .unwrap_or_else(|| self.rank(p.slot, &Want::because(String::new()), looting));
+            let higher = best
+                .as_ref()
+                .filter(|(j, bp, _, _)| {
+                    *j != p.slot && (bp.priority, bp.after) < (mine.priority, mine.after)
+                })
+                .map(|(j, ..)| *j);
+            let stale = p.by == Hold::PlayerHasControls
+                && self.controls_at.is_none()
+                && now.saturating_sub(p.since) >= STALE;
+            if higher.is_none() && !stale {
+                self.current = Some(p.slot);
+                self.slots[p.slot].state = ActivityState::Running;
+                self.try_send(world, obs, p.slot, p.action, p.since, now);
+                return;
+            }
+            let name = self.slots[p.slot].activity.name().to_owned();
+            let text = match higher {
+                Some(j) => format!(
+                    "{name}: {} gave way to {}.",
+                    p.action.what,
+                    self.slots[j].activity.name()
+                ),
+                None => format!(
+                    "{name}: {} is chosen again after you had the controls.",
+                    p.action.what
+                ),
+            };
+            self.detail(LineKind::Decision, &text);
+            self.waiting = None;
+            let why = if higher.is_some() {
+                GAVE_WAY
+            } else {
+                PLAYER_TOOK_OVER
+            };
+            let after = self.slots[p.slot]
+                .activity
+                .answered(&Answer::Failed(why.into()), &view);
+            self.apply(p.slot, after);
+        }
+        let Some((i, _, why, _)) = best else {
             self.current = None;
+            self.carried = None;
             return;
         };
+        self.starving.remove(&i);
+        // The turn is taken.
+        self.granted = self.granted.filter(|g| *g != i);
+        self.carried = by_starving.then_some(i);
         if self.current != Some(i) {
             if let Some(old) = self.current {
                 if matches!(self.slots[old].state, ActivityState::Running) {
@@ -1062,20 +1844,51 @@ impl<W: World> Automation<W> {
         let mut budget = Budget::new(&*clock, self.settings.tick_time, self.settings.tick_units);
         let step = self.slots[i].activity.next(&view, &mut budget);
         match step {
-            Step::Act(action) => self.try_send(world, obs, i, action, now),
+            Step::Act(action) => self.try_send(world, obs, i, action, now, now),
             Step::Working => {}
             Step::Done(why) => self.apply(i, After::Done(why)),
             Step::Failed(why) => self.apply(i, After::Failed(why)),
         }
     }
 
-    /// Send an action, through the action gate, the player's controls and its rate limit.
+    /// The activity that has waited past its cap behind `best`, the longest first; never ahead of
+    /// an urgent want or a safety one, nor while a reachable monster is close.
+    fn starved(
+        &self,
+        best: Option<&(usize, Rank, String, bool)>,
+        ranks: &BTreeMap<usize, Rank>,
+        obs: &Observation,
+        now: Duration,
+    ) -> Option<(usize, Duration)> {
+        let (bi, brank, _, urgent) = best?;
+        if *urgent || brank.priority == Priority::Safety || obs.threat.close {
+            return None;
+        }
+        self.starving
+            .iter()
+            .filter(|(j, _)| {
+                *j != bi
+                    && ranks
+                        .get(j)
+                        .is_some_and(|r| (r.priority, r.after) > (brank.priority, brank.after))
+            })
+            .filter_map(|(j, since)| {
+                let cap = self.slots[*j].activity.starves_after()?;
+                let waited = now.saturating_sub(*since);
+                (waited >= cap).then_some((*j, waited))
+            })
+            .max_by_key(|(_, w)| *w)
+    }
+
+    /// Send an action chosen at `since`, through the action gate, the player's controls and its
+    /// rate limit.
     fn try_send(
         &mut self,
         world: &mut W,
         obs: &Observation,
         i: usize,
         action: Action<W::Command>,
+        since: Duration,
         now: Duration,
     ) {
         let name = self.slots[i].activity.name().to_owned();
@@ -1115,21 +1928,46 @@ impl<W: World> Automation<W> {
                 return;
             }
         }
-        if action.kind.yields_to_player() && self.controls_at.is_some() {
-            self.hold = Some(Hold::PlayerHasControls);
-            self.pending = Some((i, action));
-            return;
-        }
-        if !self.settings.rates.ready(action.kind, now) {
-            self.hold = Some(Hold::RateLimited(action.kind));
-            self.pending = Some((i, action));
+        let held = if action.waits_for_player() && self.controls_at.is_some() {
+            Some(Hold::PlayerHasControls)
+        } else if !self.settings.rates.ready(action.kind, now) {
+            Some(Hold::RateLimited(action.kind))
+        } else {
+            None
+        };
+        if let Some(by) = held {
+            self.say_wait(match by {
+                Hold::PlayerHasControls => {
+                    format!("{name} holds {} while you have the controls.", action.what)
+                }
+                Hold::RateLimited(kind) => format!(
+                    "{name} waits a moment before the next {}: {}.",
+                    kind.name(),
+                    action.what
+                ),
+            });
+            self.hold = Some(by);
+            self.pending = Some(Pending {
+                slot: i,
+                action,
+                since,
+                by,
+            });
             return;
         }
         self.hold = None;
+        self.waiting = None;
         match world.send(&action) {
             Ok(id) => {
                 self.settings.rates.note(action.kind, now);
                 self.sent += 1;
+                self.last_sent_vitals = self.slots[i].activity.priority() == Priority::Vitals;
+                if self.fights(i) && matches!(action.kind, ActionKind::Attack | ActionKind::Cast) {
+                    self.fought_at = Some(now);
+                }
+                if self.last_sent_vitals {
+                    self.last_vitals_at = Some(now);
+                }
                 let text = format!("{name}: {}.", action.what);
                 if action.is_routine() {
                     self.detail(LineKind::Decision, &text);
@@ -1143,6 +1981,7 @@ impl<W: World> Automation<W> {
                     sent: now,
                     timeout: action.timeout,
                     routine: action.is_routine(),
+                    yields: action.waits_for_player(),
                     kind: action.kind,
                     what: action.what,
                 });
@@ -1166,7 +2005,9 @@ impl<W: World> Automation<W> {
     fn watch(&mut self, world: &mut W, obs: &Observation, now: Duration) {
         let running = self
             .current
-            .filter(|_| self.paused.is_none() && self.hold.is_none())
+            .filter(|_| {
+                self.paused.is_none() && self.hold.is_none() && self.down.holding().is_none()
+            })
             .and_then(|i| {
                 let a = &self.slots[i].activity;
                 matches!(
@@ -1190,6 +2031,14 @@ impl<W: World> Automation<W> {
             && !self
                 .gate_now(world, BotFeature::VendorTrip, None, obs.player_killer)
                 .is_refused();
+        let looting = self.on.contains(&BotFeature::Loot);
+        let full = obs.pack_full && looting && !vendor_trip;
+        if full && !self.pack_full_said && !self.watchdog.limits.pack_full_stops {
+            let text = "Your pack is full and Auto-Sell can't make room, so Auto-Loot stops looting until there is room. The rest of automation goes on.";
+            self.line(LineKind::Note, text);
+            world.tell(text);
+        }
+        self.pack_full_said = full;
         let signals = std::mem::take(&mut self.signals);
         let verdict = self.watchdog.check(&Watch {
             now,
@@ -1254,10 +2103,20 @@ impl<W: World> Automation<W> {
                 s.state = ActivityState::Idle;
             }
         }
+        if let Some(m) = self.meta.take() {
+            self.line(
+                LineKind::Note,
+                &format!("The meta {} was turned off with the rest.", m.name),
+            );
+        }
         self.on.clear();
+        self.kept_by.clear();
+        self.resting.clear();
+        self.joined.clear();
         self.away.clear();
         self.away_since = None;
         self.in_flight = None;
+        self.background = None;
         self.pending = None;
         self.current = None;
         self.hold = None;
@@ -1394,6 +2253,12 @@ impl<W: World> Automation<W> {
                     state,
                     report,
                     lease: self.leases.get(&f).cloned(),
+                    kept_for: self
+                        .kept_for(f)
+                        .filter(|_| self.on.contains(&f))
+                        .map(|k| k.name().to_owned()),
+                    resting: self.resting.get(&f).cloned(),
+                    by_meta: self.turned_on_by_meta(f) && self.kept_for(f).is_none(),
                 }
             })
             .collect();
@@ -1414,11 +2279,18 @@ impl<W: World> Automation<W> {
             line: self.status_line(&phase),
             paused: matches!(phase, Phase::Paused { .. }),
             held: self.held(&phase),
+            controls_since: self.controls_at.filter(|_| phase == Phase::Running),
+            hold_left: self
+                .controls_at
+                .filter(|_| phase == Phase::Running)
+                .map(|t| player_yield().saturating_sub(self.clock.now().saturating_sub(t))),
             phase,
             features,
             activities,
             log_file_error: self.log.file_error().map(str::to_owned),
             context: self.ctx(self.player_killer, self.clock.now()),
+            meta: self.meta.clone(),
+            meta_gate: self.chain_gate(BotFeature::Combat),
         }
     }
 
@@ -1480,6 +2352,18 @@ impl<W: World> Automation<W> {
                 names(&self.away)
             );
         }
+        match self.down.holding() {
+            Some(holds::Down::Dead) => {
+                return "Waiting while the character is dead.".to_owned();
+            }
+            Some(holds::Down::Portal) => {
+                return "Waiting while the character is in portal space.".to_owned();
+            }
+            Some(holds::Down::Recall) => {
+                return "Waiting while the character recalls after its death.".to_owned();
+            }
+            None => {}
+        }
         let Some(i) = self.current else {
             return "Waiting for something to do.".to_owned();
         };
@@ -1535,6 +2419,19 @@ fn sentence(text: &str) -> String {
     }
     s.push('.');
     s
+}
+
+/// "Auto-Combat was turned on.", or "..., with Auto-Heal and Auto-Buff." naming what went with it.
+fn with_line(f: BotFeature, how: &str, with: &[BotFeature]) -> String {
+    if with.is_empty() {
+        format!("{} was turned {how}.", f.name())
+    } else {
+        format!(
+            "{} was turned {how}, with {}.",
+            f.name(),
+            chain::listed(with)
+        )
+    }
 }
 
 /// Features named for a sentence: "Auto-Buff", "Auto-Buff and Auto-Loot", "A, B and C".

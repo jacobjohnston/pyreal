@@ -65,6 +65,12 @@ pub struct FeatureStatus {
     pub report: Report,
     /// The plugin that runs it, or that turned it on, if one did.
     pub lease: Option<Lease>,
+    /// The feature that keeps it locked on ("Auto-Combat", "the meta"), while one does.
+    pub kept_for: Option<String>,
+    /// Why the meta rests it ("Resting: the meta's state Sell turned fighting off."), while it does.
+    pub resting: Option<String>,
+    /// The meta turned it on, and it goes off with the meta.
+    pub by_meta: bool,
 }
 
 /// One activity's row.
@@ -87,6 +93,11 @@ pub struct Status {
     pub phase: Phase,
     /// Why the run waits while it runs, if it does.
     pub held: Option<Held>,
+    /// When the player last acted while they hold the controls, on the engine's clock: the hold
+    /// ends [`crate::player_yield`] after it.
+    pub controls_since: Option<Duration>,
+    /// How much of that hold is left, on the engine's clock.
+    pub hold_left: Option<Duration>,
     /// Every feature, in the policy document's order.
     pub features: Vec<FeatureStatus>,
     pub activities: Vec<ActivityStatus>,
@@ -94,6 +105,10 @@ pub struct Status {
     pub log_file_error: Option<String>,
     /// What the gate is asked with now: the player killer status and how long the run has gone.
     pub context: GateContext,
+    /// The meta switched on, if one is.
+    pub meta: Option<crate::controller::MetaSwitch>,
+    /// The strictest gate of the meta's chain: Auto-Combat and what it keeps on.
+    pub meta_gate: GateKind,
 }
 
 impl Status {
