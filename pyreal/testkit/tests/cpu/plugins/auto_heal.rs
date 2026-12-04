@@ -166,7 +166,7 @@ fn a_character_with_healing_uses_its_kit_on_itself_until_health_is_over_its_line
     );
     let s = r.settings.expect("settings");
     assert!(
-        s.starts_with("When health is under 60 percent: Gifted Healing Kit ("),
+        s.starts_with("When health is under 60 percent in a fight or 95 percent between fights: Gifted Healing Kit ("),
         "{s}"
     );
 }
@@ -345,7 +345,9 @@ fn the_list_follows_a_skill_trained_and_an_item_coming_into_the_pack() {
     run.advance(2.0);
     let s = row(&mut run).settings.expect("settings");
     assert!(
-        s.contains("When health is under 60 percent: nothing."),
+        s.contains(
+            "When health is under 60 percent in a fight or 95 percent between fights: nothing."
+        ),
         "{s}"
     );
     run.spawn(vec![kit()]);
@@ -356,7 +358,40 @@ fn the_list_follows_a_skill_trained_and_an_item_coming_into_the_pack() {
     run.advance(2.0);
     let s = row(&mut run).settings.expect("settings");
     assert!(
-        s.contains("When health is under 60 percent: Gifted Healing Kit ("),
+        s.contains("When health is under 60 percent in a fight or 95 percent between fights: Gifted Healing Kit ("),
         "{s}"
+    );
+}
+
+#[test]
+fn the_games_line_for_a_failed_kit_has_it_used_again_and_never_set_aside() {
+    use pyreal_testkit::plugins::ui_event;
+    let mut run = run_with(vec![kit()], false);
+    run.set_skill("Healing", 400);
+    run.set_vitals((220, 400), (400, 400), (400, 400));
+    // The kit never heals: the server says so in its line after each use.
+    run.heals_land(false);
+    on(&mut run);
+    let mut said = 0;
+    for _ in 0..80 {
+        run.advance(0.25);
+        while said < kit_uses(&run) {
+            said += 1;
+            run.server_says(&[ui_event(
+                &pyreal_protocol::comms::CommunicationTextboxString {
+                    text: "You fail to heal yourself. Your Gifted Healing Kit has 9 uses left."
+                        .into(),
+                    text_type: 0,
+                },
+            )]);
+        }
+    }
+    assert!(kit_uses(&run) > 5, "{:?}", run.sent());
+    assert!(
+        !notes(&mut run)
+            .iter()
+            .any(|n| n.contains("did not restore")),
+        "{:?}",
+        notes(&mut run)
     );
 }

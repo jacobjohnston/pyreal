@@ -13,6 +13,25 @@ pub const CHAT_WINDOW_SECS: f64 = 3.0;
 /// for the native engine, casting) waits.
 pub const PLAYER_YIELD_SECS: f64 = 10.0;
 
+/// How long the host's action queue waits for an action's answer, in seconds after it is sent:
+/// the one table the queue and the native engine both time actions by.
+pub mod timeout {
+    /// A selection, an inscription, a vendor closed, an option or an answer to a question.
+    pub const QUICK: f64 = 2.0;
+    /// An appraisal or a stance change.
+    pub const APPRAISE: f64 = 5.0;
+    pub const MODE: f64 = 5.0;
+    /// An attack: a target out of reach is walked to first, and the server gives that 15 s.
+    pub const ATTACK: f64 = 20.0;
+    /// An item taken from the world (a corpse, a chest, the ground), walked to by the server.
+    pub const TAKE: f64 = 20.0;
+    /// A use on a target (a healing kit used in a fighting stance takes some ten seconds).
+    pub const USE_ON: f64 = 20.0;
+    pub const TRADE_OPEN: f64 = 20.0;
+    /// A cast, a use and anything else.
+    pub const OTHER: f64 = 10.0;
+}
+
 /// Whether `text` is one chat line automation may send: not empty, one line, at most
 /// [`CHAT_LINE_MAX`] characters.
 #[must_use]

@@ -27,6 +27,8 @@ pyreal-primitives.workspace = true
 pyreal-protocol.workspace = true
 # The game rules the reads and the loot matcher classify objects by.
 pyreal-rules.workspace = true
+# Whether the character meets an item's wield requirements, as the examine window says.
+pyreal-presentation.workspace = true
 # The game's data files' records, decoded for plugins that draw maps (`gamedata`).
 pyreal-assets.workspace = true
 # The world's policy document, and the automation's own settings files.

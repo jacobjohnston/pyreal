@@ -276,7 +276,8 @@ fn auto_heals_casts_left_follow_each_eras_heal_self_with_and_without_a_focus() {
         let (cat, table, comps) = burning(era);
         let focus = era != Era::Launch;
         let mut c = casting(knowing_all(cat, 310, &[]), &table, focus);
-        c.health = (40, 400);
+        // Over the emergency and Stamina to Health lines, where Heal Self goes first.
+        c.health = (200, 400);
         c.stamina = (400, 400);
         c.mana = (400, 400);
         let heal = spell(&table, "Heal Self VI");

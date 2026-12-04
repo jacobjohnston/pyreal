@@ -270,3 +270,40 @@ fn a_craft_question_about_a_plugins_own_combine_is_its_alone_to_answer() {
         "plugins.actions.a-craft-question-about-a-plugins-own-combine-is-its-alone-to-answer",
     );
 }
+
+/// A plugin that uses one item on another (`/useon <a> <b>`) and prints how it ended.
+const USER: &str = r#"
+commands.add("useon", "", function(args)
+	local a, b = string.match(args, "(%S+) (%S+)")
+	task.spawn(function()
+		print("useon", pawait(act.use_on(tonumber(a), tonumber(b))))
+	end)
+end)
+"#;
+
+#[test]
+fn a_use_on_the_client_answers_itself_or_never_sends_is_refused_not_done() {
+    const P: &str = "test.user";
+    const KEY: u32 = 0x8000_0F03;
+    let mut run = world(&[(P, USER)]);
+    // A key on the ground: the client answers the use by picking it up, and nothing is used on
+    // the target.
+    run.spawn(vec![ScriptedObject {
+        id: KEY,
+        name: "Iron Key".into(),
+        obj_type: item_type::MISC,
+        place: Some((42.2, 33.80002)),
+        useability: Some(0x08 | (0x08 << 16)),
+        target_type: Some(item_type::MISC),
+        ..ScriptedObject::default()
+    }]);
+    run.advance(0.5);
+    run.type_line(&format!("/useon {KEY} {SHAFTS}"));
+    run.advance(2.0);
+    let said = run.console(P);
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("useon\tfalse") && l.contains("refused by the client")),
+        "{said:#?}"
+    );
+}

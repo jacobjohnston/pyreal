@@ -89,6 +89,8 @@ pub enum Kind {
     /// Into combat (`true`) or back to peace.
     CombatMode(bool),
     Attack(ObjectId),
+    /// The attack under way cancelled.
+    CancelAttack,
 }
 
 impl Kind {
@@ -135,6 +137,7 @@ impl Kind {
             Self::Cast(_) => "magic.cast",
             Self::CombatMode(_) => "combat.set_mode",
             Self::Attack(_) => "combat.attack",
+            Self::CancelAttack => "combat.cancel_attack",
         }
     }
 
@@ -165,24 +168,24 @@ impl Kind {
 
     /// How long, in seconds after it is sent, before it fails as `timeout`.
     fn timeout(&self) -> f64 {
+        use pyreal_plugin_api::pace::timeout as t;
         match self {
             Self::Select(_)
             | Self::Inscribe(_)
             | Self::FillComponents
             | Self::VendorClose
             | Self::SetOption(..)
-            | Self::Confirm { .. } => 2.0,
-            Self::Appraise(_) | Self::CombatMode(_) => 5.0,
-            // A target out of reach is walked to first; the server gives that 15 s.
-            Self::Attack(_) => 20.0,
-            // Taking an item from the world (a corpse, a chest, the ground) is walked to and
-            // picked up by the server, and waits while the character is busy.
-            Self::Move { .. } => 20.0,
-            // A use on a target (a healing kit on oneself, say) waits on the server's walk to the
-            // target and on the motion; a kit used in a fighting stance takes some ten seconds.
-            Self::UseOn { .. } => 20.0,
-            Self::TradeOpen(_) => 20.0,
-            _ => 10.0,
+            | Self::CancelAttack
+            | Self::Confirm { .. } => t::QUICK,
+            Self::Appraise(_) => t::APPRAISE,
+            Self::CombatMode(_) => t::MODE,
+            Self::Attack(_) => t::ATTACK,
+            // Taking an item from the world waits while the character is busy, too.
+            Self::Move { .. } => t::TAKE,
+            // A use on a target waits on the server's walk to the target and on the motion.
+            Self::UseOn { .. } => t::USE_ON,
+            Self::TradeOpen(_) => t::TRADE_OPEN,
+            _ => t::OTHER,
         }
     }
 }
@@ -369,7 +372,13 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
             } else {
                 AutoDomain::Nav
             };
-            one(Kind::Use(id), UiRequest::Use(id), Some(domain))
+            Plan {
+                kind: Kind::Use(id),
+                // Marked as the plugin's first, so a question that follows it is the plugin's.
+                requests: vec![UiRequest::PluginUses(id), UiRequest::Use(id)],
+                domain: Some(domain),
+                gesture_only: false,
+            }
         }
         "act.use_on" => {
             let item = id_of(&arg("item"), "act.use_on's item")?;
@@ -446,11 +455,27 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
             let yes = arg("yes")
                 .as_bool()
                 .ok_or_else(|| bad("act.confirm's answer must be true or false"))?;
-            one(
-                Kind::Confirm { context, yes },
-                UiRequest::AnswerCraft { context, yes },
-                Some(AutoDomain::Craft),
-            )
+            // A question that followed the plugin's own give or use is part of that act, which
+            // took its own domain; a craft question takes the craft domain.
+            if frame
+                .world
+                .plugin_questions
+                .questions
+                .iter()
+                .any(|q| q.context == context)
+            {
+                one(
+                    Kind::Confirm { context, yes },
+                    UiRequest::AnswerQuestion { context, yes },
+                    None,
+                )
+            } else {
+                one(
+                    Kind::Confirm { context, yes },
+                    UiRequest::AnswerCraft { context, yes },
+                    Some(AutoDomain::Craft),
+                )
+            }
         }
         "items.move" => {
             let item = id_of(&arg("id"), "items.move's id")?;
@@ -517,15 +542,20 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
             let item = id_of(&arg("id"), "items.give's id")?;
             let target = id_of(&arg("target"), "items.give's target")?;
             let amount = count_of(&arg("count"), "items.give's count")?.unwrap_or(stack_of(item));
-            one(
-                Kind::Give { item, target },
-                UiRequest::Inventory(InventoryIntent::Give {
-                    item,
-                    target,
-                    amount,
-                }),
-                Some(AutoDomain::Trade),
-            )
+            Plan {
+                kind: Kind::Give { item, target },
+                // Marked as the plugin's first, so a question that follows it is the plugin's.
+                requests: vec![
+                    UiRequest::PluginGives(target),
+                    UiRequest::Inventory(InventoryIntent::Give {
+                        item,
+                        target,
+                        amount,
+                    }),
+                ],
+                domain: Some(AutoDomain::Trade),
+                gesture_only: false,
+            }
         }
         "items.wield" => {
             let item = id_of(&arg("id"), "items.wield's id")?;
@@ -967,6 +997,18 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
     })
 }
 
+/// Automation's own action, not a plugin's: the attack under way cancelled with the server, as
+/// the escape key does, before the attack moves to another monster.
+#[must_use]
+pub fn cancel_attack() -> Plan {
+    Plan {
+        kind: Kind::CancelAttack,
+        requests: vec![UiRequest::CombatAbortAttack],
+        domain: Some(AutoDomain::Combat),
+        gesture_only: false,
+    }
+}
+
 /// Whether the action `name` may only follow a gesture: the character's own advancement and
 /// options.
 #[must_use]
@@ -1047,6 +1089,26 @@ struct Sent {
     error: Option<u32>,
 }
 
+/// A question the server asked about a plugin's own act.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Question {
+    /// About a combine it sent (`act.use_on`), heard as `craft.confirm`.
+    Craft(pyreal_client_model::crafting::CraftQuestion),
+    /// A Yes/No question after a give or a use it sent, heard as `game.confirm`.
+    AfterAct(pyreal_client_model::questions::ActQuestion),
+}
+
+impl Question {
+    /// The server's context for it, which the answer carries back.
+    #[must_use]
+    pub fn context(&self) -> u32 {
+        match self {
+            Self::Craft(q) => q.context,
+            Self::AfterAct(q) => q.context,
+        }
+    }
+}
+
 /// The queue (see the module documentation).
 #[derive(Debug, Default)]
 pub struct ActionQueue {
@@ -1068,8 +1130,11 @@ pub struct ActionQueue {
     recipes_asked: BTreeMap<String, f64>,
     /// The plugin whose combine the client last sent: a craft question about it is that plugin's.
     last_combiner: Option<String>,
-    /// The craft questions told to a plugin, by the server's context: whose each is, and when it
-    /// was told.
+    /// The plugin whose give or use the client last sent: a Yes/No question that follows it is
+    /// that plugin's.
+    last_actor: Option<String>,
+    /// The craft questions, and the questions after a plugin's give or use, told to a plugin, by
+    /// the server's context: whose each is, and when it was told.
     pub(crate) questions: BTreeMap<u32, (String, f64)>,
 }
 
@@ -1077,41 +1142,64 @@ pub struct ActionQueue {
 pub const RECIPE_QUERY_SECS: f64 = 1.0;
 
 impl ActionQueue {
-    /// The craft questions the server asked since the last frame about a plugin's own combine,
-    /// each with the plugin it is told to: the one whose combine the client sent last. A
-    /// question answered or gone is forgotten.
-    pub fn new_questions(
-        &mut self,
-        frame: &HookFrame<'_>,
-    ) -> Vec<(String, pyreal_client_model::crafting::CraftQuestion)> {
-        let open = &frame.world.crafting.questions;
-        self.questions
-            .retain(|c, _| open.iter().any(|q| q.context == *c));
+    /// The questions the server asked since the last frame about a plugin's own act, each with
+    /// the plugin it is told to: a craft question, the plugin whose combine the client sent last;
+    /// a question after a give or a use, the plugin whose give or use it sent last. A question
+    /// answered or gone is forgotten.
+    pub fn new_questions(&mut self, frame: &HookFrame<'_>) -> Vec<(String, Question)> {
+        let craft = &frame.world.crafting.questions;
+        let after_act = &frame.world.plugin_questions.questions;
+        self.questions.retain(|c, _| {
+            craft.iter().any(|q| q.context == *c) || after_act.iter().any(|q| q.context == *c)
+        });
+        let asked = craft
+            .iter()
+            .map(|q| (q.context, &self.last_combiner, Question::Craft(q.clone())))
+            .chain(
+                after_act
+                    .iter()
+                    .map(|q| (q.context, &self.last_actor, Question::AfterAct(q.clone()))),
+            );
         let mut out = Vec::new();
-        for q in open {
-            if self.questions.contains_key(&q.context) {
+        for (context, owner, q) in asked {
+            if self.questions.contains_key(&context) {
                 continue;
             }
-            let Some(owner) = self.last_combiner.clone() else {
+            let Some(owner) = owner.clone() else {
                 continue;
             };
+            out.push((owner, q));
+        }
+        for (owner, q) in &out {
             self.questions
-                .insert(q.context, (owner.clone(), frame.local_time));
-            out.push((owner, q.clone()));
+                .insert(q.context(), (owner.clone(), frame.local_time));
         }
         out
     }
 
-    /// The craft questions told to a plugin and left unanswered past
+    /// The questions told to a plugin and left unanswered past
     /// [`pyreal_client_model::crafting::QUESTION_SECONDS`]: answered No, well inside the server's
     /// own wait.
     pub fn expire_questions(&mut self, frame: &mut HookFrame<'_>) {
         let now = frame.local_time;
         for (context, (_, at)) in &mut self.questions {
             if *at >= 0.0 && now - *at > pyreal_client_model::crafting::QUESTION_SECONDS {
-                frame.request(UiRequest::AnswerCraft {
-                    context: *context,
-                    yes: false,
+                let after_act = frame
+                    .world
+                    .plugin_questions
+                    .questions
+                    .iter()
+                    .any(|q| q.context == *context);
+                frame.request(if after_act {
+                    UiRequest::AnswerQuestion {
+                        context: *context,
+                        yes: false,
+                    }
+                } else {
+                    UiRequest::AnswerCraft {
+                        context: *context,
+                        yes: false,
+                    }
                 });
                 // Sent once; the question leaves the list when the client takes the answer.
                 *at = -1.0;
@@ -1346,9 +1434,13 @@ impl ActionQueue {
                 return;
             }
         }
-        // A craft answer: only to a question still open, and only by the plugin it was told to.
+        // An answer: only to a question still open, and only by the plugin it was told to.
         if let Kind::Confirm { context, .. } = &q.plan.kind {
-            let open = w.crafting.questions.iter().any(|x| x.context == *context);
+            let open = w.crafting.questions.iter().any(|x| x.context == *context)
+                || w.plugin_questions
+                    .questions
+                    .iter()
+                    .any(|x| x.context == *context);
             let why = if !open {
                 Some("no_such_question")
             } else if self.questions.get(context).map(|(p, _)| p) != Some(&q.plugin) {
@@ -1382,6 +1474,12 @@ impl ActionQueue {
         }
         if matches!(q.plan.kind, Kind::UseOn { .. }) {
             self.last_combiner = Some(q.plugin.clone());
+        }
+        if matches!(
+            q.plan.kind,
+            Kind::Give { .. } | Kind::Use(_) | Kind::UseOn { .. }
+        ) {
+            self.last_actor = Some(q.plugin.clone());
         }
         // Spells are cast in magic stance, as the spell bar is only there in it; the server lets
         // a cast in any other stance end with nothing cast, so it is not sent.
@@ -1651,16 +1749,33 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             }
         }),
         Kind::Confirm { context, .. } => {
-            (!w.crafting.questions.iter().any(|q| q.context == context)).then_some(Ok(Value::Nil))
+            (!w.crafting.questions.iter().any(|q| q.context == context)
+                && !w
+                    .plugin_questions
+                    .questions
+                    .iter()
+                    .any(|q| q.context == context))
+            .then_some(Ok(Value::Nil))
         }
-        Kind::Use(id) | Kind::UseOn { item: id, .. } => {
+        Kind::UseOn { item, target } => {
             if let Some(r) = use_done(frame) {
                 return Some(r);
             }
-            let on = match s.q.plan.kind {
-                Kind::UseOn { target, .. } => vec![id, target],
-                _ => vec![id],
-            };
+            if let Some(r) = refused(frame, &[item, target]) {
+                return Some(Err(r));
+            }
+            // Sent only when the client counts a use awaiting the server; one it answered itself
+            // by moving or wielding the item, or never sent, used nothing on the target.
+            if frame.world.magic.busy_count > s.base.busy {
+                s.locked = true;
+            }
+            (!s.locked && s.frames >= 1).then(|| Err("refused by the client".to_owned()))
+        }
+        Kind::Use(id) => {
+            if let Some(r) = use_done(frame) {
+                return Some(r);
+            }
+            let on = vec![id];
             if let Some(r) = refused(frame, &on) {
                 return Some(Err(r));
             }
@@ -1677,6 +1792,7 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             (in_combat == fight).then(|| Ok(Value::from(view.combat_mode())))
         }
         Kind::Attack(target) => attack(s, frame, target),
+        Kind::CancelAttack => Some(Ok(Value::Nil)),
         Kind::Cast(_) => {
             if let Some(r) = use_done(frame) {
                 return Some(r);
@@ -1684,7 +1800,16 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
             if let Some(r) = refused(frame, &[]) {
                 return Some(Err(r));
             }
-            client_refused(s, frame)
+            // The client's own refusal of the target, said in chat, goes with the answer.
+            client_refused(s, frame).map(|r| {
+                r.map_err(|why| {
+                    frame
+                        .chat
+                        .iter()
+                        .find(|l| l.body.starts_with("This spell cannot be cast on"))
+                        .map_or(why.clone(), |l| format!("{why}: {}", l.body.trim()))
+                })
+            })
         }
         // A salvage takes no use the client counts, and the server's answer is the items gone
         // into bags (with a result for each material), or a use acknowledgement or a refusal.
@@ -1800,8 +1925,42 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::option_named;
+    use super::{option_named, Kind};
+    use pyreal_automation::ActionKind;
     use pyreal_client_contract::view::PlayerOption;
+    use pyreal_primitives::ObjectId;
+
+    #[test]
+    fn the_engine_never_gives_up_on_an_action_before_the_queue_does() {
+        let o = ObjectId(1);
+        for (kind, engine) in [
+            (Kind::Cast(1), ActionKind::Cast),
+            (Kind::Use(o), ActionKind::Use),
+            (Kind::UseOn { item: o, target: o }, ActionKind::Use),
+            (Kind::Appraise(o), ActionKind::Use),
+            (Kind::Wield(o), ActionKind::Use),
+            (Kind::Salvage(vec![o]), ActionKind::Use),
+            (Kind::CombatMode(true), ActionKind::Mode),
+            (Kind::Attack(o), ActionKind::Attack),
+            (Kind::CancelAttack, ActionKind::Attack),
+            (
+                Kind::Move {
+                    item: o,
+                    container: o,
+                },
+                ActionKind::PickUp,
+            ),
+            (Kind::Merge { item: o, target: o }, ActionKind::PickUp),
+            (Kind::Give { item: o, target: o }, ActionKind::Give),
+            (Kind::VendorSell, ActionKind::Vendor),
+            (Kind::VendorBuy, ActionKind::Vendor),
+            (Kind::TradeOpen(o), ActionKind::Trade),
+            (Kind::TradeAccept, ActionKind::Trade),
+        ] {
+            let engine = engine.default_timeout().as_secs_f64();
+            assert!(kind.timeout() < engine, "{kind:?}: {engine} s");
+        }
+    }
 
     #[test]
     fn a_player_option_is_named_in_snake_case() {

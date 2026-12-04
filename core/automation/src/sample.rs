@@ -63,6 +63,7 @@ pub fn family(
             },
             mana: 10 * level,
             component_loss: LOSS[i],
+            on_all_armor: false,
         });
     }
 }
@@ -343,6 +344,7 @@ pub fn caster(cat: Catalogue, skill: u32) -> Character {
                 item_type: WEAPON_TYPE,
                 mana: None,
                 appraised: Some(read_now()),
+                unenchantable: false,
             },
             Item {
                 id: COAT,
@@ -350,6 +352,7 @@ pub fn caster(cat: Catalogue, skill: u32) -> Character {
                 item_type: ARMOR_TYPE,
                 mana: None,
                 appraised: Some(read_now()),
+                unenchantable: false,
             },
         ],
         caster: Some(WAND),
@@ -444,6 +447,8 @@ impl World for SampleWorld {
         self.obs.answers.clear();
         self.obs.signals.clear();
         self.obs.tells.clear();
+        self.obs.hazard_hits.clear();
+        self.obs.kit_results.clear();
         self.obs.claude.clear();
         self.obs.journeys.clear();
         o
@@ -459,6 +464,12 @@ impl World for SampleWorld {
 
     fn halt(&mut self) {
         self.calls.push("halt");
+    }
+
+    // The action stopped never answers.
+    fn cancel(&mut self, id: ActionId) {
+        self.outstanding.retain(|i| *i != id);
+        self.calls.push("cancel");
     }
 
     fn peace(&mut self) {
