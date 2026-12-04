@@ -4,7 +4,8 @@
 //! others are for reading. The docked window always holds at least one tab.
 //!
 //! While automation runs the docked window also has an Automation tab ([`Tab::automation`]): the
-//! automation log, not chat. It is never written to the settings file.
+//! automation log, not chat. It is never written to the settings file as a tab; only the window it
+//! is in is kept, with that window's place, so it comes back there.
 //!
 //! None of this is the game's: the chat windows' filters the character keeps on the server are
 //! read once, for a tab of the first five that has never had channels of its own
@@ -110,6 +111,8 @@ pub struct ChatTabs {
     pub tabs: Vec<Tab>,
     /// By window number; the docked window's is 0. A window holding no tab is not drawn.
     pub places: BTreeMap<u32, Place>,
+    /// The window the Automation tab was last in, kept while it is out.
+    pub automation_window: u32,
 }
 
 impl Default for ChatTabs {
@@ -123,6 +126,7 @@ impl Default for ChatTabs {
                 })
                 .collect(),
             places: BTreeMap::from([(0, Place::default())]),
+            automation_window: 0,
         }
     }
 }
@@ -214,7 +218,7 @@ impl ChatTabs {
         self.tabs.push(Tab {
             name: AUTOMATION.to_owned(),
             channels: Some(0),
-            window: was.map_or(0, |t| t.window),
+            window: was.map_or(self.automation_window, |t| t.window),
             automation: true,
             ..Tab::new(id)
         });
@@ -279,7 +283,8 @@ impl ChatTabs {
 
     /// The smallest window number no tab is in, its place starting afresh.
     pub fn new_window(&mut self) -> u32 {
-        let used = self.windows();
+        let mut used = self.windows();
+        used.push(self.automation_window);
         let w = (1..).find(|w| !used.contains(w)).unwrap_or(1);
         self.places.insert(w, Place::default());
         w
@@ -331,10 +336,14 @@ impl ChatTabs {
         self.forget_empty();
     }
 
-    /// The places of windows no tab is in are let go.
+    /// The places of windows no tab is in are let go, but the Automation tab's.
     fn forget_empty(&mut self) {
+        if let Some(t) = self.automation() {
+            self.automation_window = t.window;
+        }
         let used = self.windows();
-        self.places.retain(|w, _| used.contains(w));
+        let auto = self.automation_window;
+        self.places.retain(|w, _| used.contains(w) || *w == auto);
     }
 
     /// Rename tab `id`, cut to [`NAME_MAX`] characters.
@@ -398,9 +407,17 @@ impl ChatTabs {
             out.push((format!("{key}-unread"), t.unread.to_string()));
             out.push((format!("{key}-window"), t.window.to_string()));
         }
+        let auto = self
+            .automation()
+            .map_or(self.automation_window, |t| t.window);
+        out.push(("chat-automation-window".to_owned(), auto.to_string()));
         let point = |v: Option<(f32, f32)>| v.map_or_else(String::new, |(x, y)| format!("{x},{y}"));
-        for w in kept.windows() {
-            let p = kept.place(w);
+        let mut windows = kept.windows();
+        if !windows.contains(&auto) {
+            windows.push(auto);
+        }
+        for w in windows {
+            let p = self.place(w);
             let at = place_key(w, "at");
             let size = place_key(w, "size");
             out.push((at, point(p.at)));
@@ -435,6 +452,10 @@ impl ChatTabs {
                 .filter(|a| !tabs.iter().any(|t| t.id == a.id));
             tabs.extend(auto.cloned());
             self.tabs = tabs;
+            return true;
+        }
+        if key == "chat-automation-window" {
+            self.automation_window = value.parse().unwrap_or(0);
             return true;
         }
         if let Some((w, what)) = place_of(key) {
@@ -678,6 +699,37 @@ mod tests {
     }
 
     #[test]
+    fn the_automation_tab_s_window_and_its_place_are_kept_while_it_is_out_and_after_a_restart() {
+        let mut t = ChatTabs::default();
+        let id = t.add_automation(None);
+        let w = t.move_to(id, None).expect("a window of its own");
+        t.place_mut(w).at = Some((300.0, 120.0));
+        t.place_mut(w).size = Some((420.0, 260.0));
+        let entries = t.entries();
+        assert!(entries.contains(&("chat-automation-window".to_owned(), w.to_string())));
+        assert!(!entries
+            .iter()
+            .any(|(k, v)| k == "chat-tab-order" && v.split(',').any(|n| n == id.to_string())));
+        // The settings' copy never holds the tab, and keeps the window's place all the same.
+        let mut kept = read(&entries);
+        assert!(kept.automation().is_none());
+        kept.set(&place_key(w, "at"), "310,130");
+        kept.fix();
+        assert_eq!(kept.place(w).at, Some((310.0, 130.0)));
+        assert_eq!(kept.place(w).size, Some((420.0, 260.0)));
+        // A new chat window takes another number, and the tab comes back to its own.
+        let other = kept.add(None, 0);
+        assert_ne!(kept.move_to(other, None), Some(w));
+        let back = kept.add_automation(None);
+        assert_eq!(kept.tab(back).map(|t| t.window), Some(w));
+        // Docked again, the docked window is kept and the window's place let go.
+        kept.move_to(back, Some(0));
+        let again = read(&kept.entries());
+        assert_eq!(again.automation_window, 0);
+        assert!(!again.places.contains_key(&w));
+    }
+
+    #[test]
     fn the_automation_tab_leaves_freely_and_never_counts_as_the_docked_window_s_tab() {
         let mut t = ChatTabs {
             tabs: vec![Tab {
@@ -691,10 +743,12 @@ mod tests {
         assert!(t.can_leave(id));
         let w = t.move_to(id, None).expect("a window of its own");
         assert_eq!(t.tab(id).map(|t| t.window), Some(w));
-        assert!(t
-            .entries()
+        // Its window is kept, the tab never.
+        let entries = t.entries();
+        assert!(entries.iter().any(|(k, _)| *k == place_key(w, "at")));
+        assert!(entries
             .iter()
-            .all(|(k, _)| !k.starts_with("chat-window-")));
+            .all(|(k, _)| !k.starts_with(&format!("chat-tab-{id}"))));
         // Put back where it stood, in its own window.
         let was = t.automation().cloned();
         t.remove_automation();

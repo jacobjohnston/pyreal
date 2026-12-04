@@ -66,6 +66,14 @@ fn set_run(h: &mut Harness, run: RunState) {
     h.ui.windows.automation.view.run = run;
 }
 
+/// An interface with the Automations switch on, which shows the Automation tab.
+fn shown() -> Harness {
+    let mut h = Harness::with_built_in_art();
+    h.ui.options.automation_menu = true;
+    h.ui.hud.log.automations_on = true;
+    h
+}
+
 fn control(h: &Harness, name: &str) -> Option<Rect> {
     h.ui.hud.log.control(name)
 }
@@ -106,7 +114,7 @@ fn sentence(h: &Harness) -> Option<String> {
 #[test]
 fn the_tab_comes_with_the_first_feature_and_goes_with_the_last() {
     let state = in_world();
-    let mut h = Harness::with_built_in_art();
+    let mut h = shown();
     h.frame(&state);
     assert!(h.ui.hud.log.tabs.automation().is_none());
     assert!(control(&h, AUTOMATION).is_none());
@@ -159,7 +167,7 @@ fn the_tab_comes_with_the_first_feature_and_goes_with_the_last() {
 #[test]
 fn a_stop_with_nothing_left_on_keeps_the_tab_until_it_is_read_and_left() {
     let state = in_world();
-    let mut h = Harness::with_built_in_art();
+    let mut h = shown();
     set_run(&mut h, RunState::Running);
     h.frame(&state);
     set_run(&mut h, RunState::Stopped);
@@ -205,7 +213,7 @@ fn the_glyph_stands_where_the_chip_does_running_or_paused_at_every_width_and_sca
     let state = in_world();
     for scale in [0.75, 1.0, 1.5, 2.0] {
         for width in [320.0, 480.0, 700.0] {
-            let mut h = Harness::with_built_in_art();
+            let mut h = shown();
             h.screen = (2560.0, 1440.0);
             h.ui.options.scale = Some(scale);
             h.ui.hud.log.tabs.place_mut(0).size = Some((width, 230.0));
@@ -251,7 +259,7 @@ fn the_glyph_stands_where_the_chip_does_running_or_paused_at_every_width_and_sca
 #[test]
 fn the_sentence_and_the_tooltip_say_where_the_run_stands_and_never_change_while_it_runs() {
     let state = in_world();
-    let mut h = Harness::with_built_in_art();
+    let mut h = shown();
     set_run(&mut h, RunState::Running);
     h.frame(&state);
     show(&mut h, &state, AUTOMATION);
@@ -296,7 +304,7 @@ fn the_sentence_and_the_tooltip_say_where_the_run_stands_and_never_change_while_
 fn the_held_bar_drains_to_the_end_of_the_hold_and_fills_again_with_each_action() {
     use std::time::Duration;
     let state = in_world();
-    let mut h = Harness::with_built_in_art();
+    let mut h = shown();
     set_run(&mut h, RunState::Running);
     h.frame(&state);
     show(&mut h, &state, AUTOMATION);
@@ -340,7 +348,7 @@ fn the_held_bar_drains_to_the_end_of_the_hold_and_fills_again_with_each_action()
 fn the_held_bar_shows_the_engines_time_left_whenever_it_is_told() {
     use std::time::Duration;
     let state = in_world();
-    let mut h = Harness::with_built_in_art();
+    let mut h = shown();
     set_run(&mut h, RunState::Running);
     h.frame(&state);
     show(&mut h, &state, AUTOMATION);
@@ -367,7 +375,7 @@ fn go_stands_after_the_glyph_only_while_the_hold_counts_down_and_hands_the_contr
     use pyreal_horizon::ui::panels::automation::AutomationRequest;
     use std::time::Duration;
     let state = in_world();
-    let mut h = Harness::with_built_in_art();
+    let mut h = shown();
     set_run(&mut h, RunState::Running);
     h.frame(&state);
     show(&mut h, &state, AUTOMATION);
@@ -405,7 +413,7 @@ fn go_stands_after_the_glyph_only_while_the_hold_counts_down_and_hands_the_contr
 #[test]
 fn its_lines_are_tagged_by_feature_and_never_reach_another_tab() {
     let state = in_world();
-    let mut h = Harness::with_built_in_art();
+    let mut h = shown();
     set_run(&mut h, RunState::Running);
     h.frame(&state);
     h.ui.windows.automation.view.log = vec![
@@ -464,7 +472,7 @@ fn its_lines_are_tagged_by_feature_and_never_reach_another_tab() {
 #[test]
 fn routine_detail_stays_in_the_window_s_log_and_off_the_tab() {
     let state = in_world();
-    let mut h = Harness::with_built_in_art();
+    let mut h = shown();
     set_run(&mut h, RunState::Running);
     h.frame(&state);
     let routine = |n: u64, text: &str| LogLine {
@@ -506,7 +514,7 @@ fn routine_detail_stays_in_the_window_s_log_and_off_the_tab() {
 #[test]
 fn enter_on_the_automation_tab_goes_to_the_tab_last_talked_from_with_its_line_open() {
     let state = in_world();
-    let mut h = Harness::with_built_in_art();
+    let mut h = shown();
     h.frame(&state);
     // Talk from Allegiance.
     show(&mut h, &state, "Allegiance");
@@ -552,7 +560,7 @@ fn a_layout_saved_with_the_strip_loads_without_it() {
     ] {
         std::fs::write(&file, text).expect("the old layout");
         let state = in_world();
-        let mut h = Harness::with_built_in_art();
+        let mut h = shown();
         h.frame(&state);
         h.ui.hud.layout = pyreal_horizon::ui::layout::HudLayout::load(file.clone());
         set_run(&mut h, RunState::Running);
@@ -565,4 +573,251 @@ fn a_layout_saved_with_the_strip_loads_without_it() {
         assert!(h.ui.hud.log.tabs.automation().is_some());
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A press at `from`, a move to `to` and a release: the settings the frames asked to keep.
+fn drag(
+    h: &mut Harness,
+    state: &GameState,
+    from: (f32, f32),
+    to: (f32, f32),
+) -> Vec<(String, String)> {
+    h.move_to(from.0, from.1);
+    h.press();
+    let mut kept = h.frame(state).settings;
+    h.move_to(to.0, to.1);
+    kept.extend(h.frame(state).settings);
+    h.release();
+    kept.extend(h.frame(state).settings);
+    kept
+}
+
+#[test]
+fn pulled_out_it_keeps_its_window_place_and_size_after_a_restart() {
+    use pyreal_horizon::options::HorizonOptions;
+    let state = in_world();
+    let mut h = Harness::new(HorizonOptions {
+        automation_menu: true,
+        ..HorizonOptions::default()
+    });
+    set_run(&mut h, RunState::Running);
+    h.frame(&state);
+    let id = h.ui.hud.log.tabs.automation().expect("the tab").id;
+    let mut out = pyreal_horizon::ui::Outcome::default();
+    let w =
+        h.ui.hud
+            .log
+            .move_tab(id, None, &mut out)
+            .expect("a window of its own");
+    let mut kept = out.settings;
+    kept.extend(h.frame(&state).settings);
+    // Moved by its tab, then made larger from its top left corner.
+    let tab = control(&h, AUTOMATION).expect("its tab");
+    let from = (tab.x + 10.0, tab.y + 5.0);
+    kept.extend(drag(&mut h, &state, from, (from.0 + 80.0, from.1 - 60.0)));
+    let corner = control(&h, &format!("Resize {} Top Left", w + 1)).expect("its corner");
+    let c = (corner.x + corner.w / 2.0, corner.y + corner.h / 2.0);
+    kept.extend(drag(&mut h, &state, c, (c.0 - 50.0, c.1 - 40.0)));
+    h.frame(&state);
+    let at = h.ui.hud.log.popped_at(w).expect("out");
+    let size = h.ui.hud.log.window_size(w, 1.0);
+    // The settings file as the frames left it, read again at the next start.
+    let mut text = h.ui.options.to_text();
+    for (key, value) in &kept {
+        text.push_str(&format!("\n{key}={value}"));
+    }
+    let mut again = Harness::new(HorizonOptions::parse(&text));
+    set_run(&mut again, RunState::Running);
+    again.frame(&state);
+    again.frame(&state);
+    let tab = again.ui.hud.log.tabs.automation().expect("the tab").clone();
+    assert_eq!(tab.window, w, "back in its own window");
+    assert_eq!(again.ui.hud.log.popped_at(w), Some(at), "where it was");
+    assert_eq!(again.ui.hud.log.window_size(w, 1.0), size, "as large");
+    // Put back in the docked window, it comes back there.
+    let mut out = pyreal_horizon::ui::Outcome::default();
+    again.ui.hud.log.move_tab(tab.id, Some(0), &mut out);
+    let mut text = again.ui.options.to_text();
+    for (key, value) in &out.settings {
+        text.push_str(&format!("\n{key}={value}"));
+    }
+    let mut third = Harness::new(HorizonOptions::parse(&text));
+    set_run(&mut third, RunState::Running);
+    third.frame(&state);
+    assert_eq!(
+        third.ui.hud.log.tabs.automation().map(|t| t.window),
+        Some(0)
+    );
+}
+
+/// A frame, with the settings it asked for applied as the runtime applies them.
+fn frame_applied(h: &mut Harness, state: &GameState) {
+    let out = h.frame(state);
+    if out.settings.is_empty() {
+        return;
+    }
+    let mut front = pyreal_horizon::runtime::HorizonFrontEnd::new(
+        std::sync::Arc::new(pyreal_horizon::art::Art::empty()),
+        Default::default(),
+        None,
+    );
+    std::mem::swap(&mut front.ui, &mut h.ui);
+    front.apply_settings(&out.settings);
+    std::mem::swap(&mut front.ui, &mut h.ui);
+}
+
+#[test]
+fn dragged_off_the_tab_row_it_gets_a_window_of_its_own_and_stays_there() {
+    let state = in_world();
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        automation_menu: true,
+        ..Default::default()
+    });
+    set_run(&mut h, RunState::Running);
+    frame_applied(&mut h, &state);
+    frame_applied(&mut h, &state);
+    let id = h.ui.hud.log.tabs.automation().expect("the tab").id;
+    let tab = control(&h, AUTOMATION).expect("its tab");
+    // The player's press on the tab, a move off the row and the release.
+    h.move_to(tab.x + tab.w / 2.0, tab.y + tab.h / 2.0);
+    frame_applied(&mut h, &state);
+    h.press();
+    frame_applied(&mut h, &state);
+    for step in 1..=6 {
+        h.move_to(
+            tab.x + tab.w / 2.0 + 40.0 * step as f32,
+            tab.y - 50.0 * step as f32,
+        );
+        frame_applied(&mut h, &state);
+    }
+    h.release();
+    frame_applied(&mut h, &state);
+    for _ in 0..3 {
+        frame_applied(&mut h, &state);
+    }
+    let w = h.ui.hud.log.window_of(id).expect("the tab is in");
+    assert_ne!(w, 0, "out of the docked window");
+    assert!(h.ui.hud.log.popped_at(w).is_some(), "its window is drawn");
+    assert_eq!(h.ui.options.chat.automation_window, w, "and kept");
+    // Dragged by its tab back onto the docked window's row, it is docked again.
+    let tab = control(&h, AUTOMATION).expect("its tab");
+    let main = control(&h, "Main").expect("the docked row");
+    h.move_to(tab.x + tab.w / 2.0, tab.y + tab.h / 2.0);
+    frame_applied(&mut h, &state);
+    h.press();
+    frame_applied(&mut h, &state);
+    h.move_to(main.right() + 2.0, main.y + main.h / 2.0);
+    frame_applied(&mut h, &state);
+    h.release();
+    for _ in 0..3 {
+        frame_applied(&mut h, &state);
+    }
+    assert_eq!(h.ui.hud.log.window_of(id), Some(0), "docked again");
+    assert_eq!(h.ui.options.chat.automation_window, 0);
+}
+
+/// The Automations switch turned on or off as System Configuration does, applied live.
+fn switch_automations(h: &mut Harness, on: bool) {
+    let mut front = pyreal_horizon::runtime::HorizonFrontEnd::new(
+        std::sync::Arc::new(pyreal_horizon::art::Art::empty()),
+        Default::default(),
+        None,
+    );
+    std::mem::swap(&mut front.ui, &mut h.ui);
+    front.apply_settings(&[("automation-menu".to_owned(), on.to_string())]);
+    std::mem::swap(&mut front.ui, &mut h.ui);
+}
+
+#[test]
+fn with_automations_off_no_automation_tab_shows_and_turning_it_on_brings_it_back_docked() {
+    let state = in_world();
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions::default());
+    set_run(&mut h, RunState::Running);
+    for _ in 0..3 {
+        frame_applied(&mut h, &state);
+    }
+    assert!(h.ui.hud.log.tabs.automation().is_none(), "off by default");
+    let front_allows = |h: &mut Harness| {
+        let mut front = pyreal_horizon::runtime::HorizonFrontEnd::new(
+            std::sync::Arc::new(pyreal_horizon::art::Art::empty()),
+            Default::default(),
+            None,
+        );
+        std::mem::swap(&mut front.ui, &mut h.ui);
+        let on = front.automations_allowed();
+        std::mem::swap(&mut front.ui, &mut h.ui);
+        on
+    };
+    assert!(!front_allows(&mut h), "the engine is told it is off");
+    assert!(control(&h, AUTOMATION).is_none());
+    switch_automations(&mut h, true);
+    for _ in 0..3 {
+        frame_applied(&mut h, &state);
+    }
+    assert!(front_allows(&mut h));
+    let tab = h.ui.hud.log.tabs.automation().expect("the tab is back");
+    assert_eq!(tab.window, 0, "docked");
+    assert!(control(&h, AUTOMATION).is_some());
+    switch_automations(&mut h, false);
+    for _ in 0..3 {
+        frame_applied(&mut h, &state);
+    }
+    assert!(h.ui.hud.log.tabs.automation().is_none(), "gone at once");
+    assert!(control(&h, AUTOMATION).is_none());
+}
+
+#[test]
+fn pulled_out_then_off_then_on_it_returns_in_its_own_window_at_the_same_place_and_size() {
+    let state = in_world();
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        automation_menu: true,
+        ..Default::default()
+    });
+    set_run(&mut h, RunState::Running);
+    for _ in 0..2 {
+        frame_applied(&mut h, &state);
+    }
+    let id = h.ui.hud.log.tabs.automation().expect("the tab").id;
+    let mut out = pyreal_horizon::ui::Outcome::default();
+    let w =
+        h.ui.hud
+            .log
+            .move_tab(id, None, &mut out)
+            .expect("a window of its own");
+    let mut kept = out.settings;
+    kept.extend(h.frame(&state).settings);
+    let tab = control(&h, AUTOMATION).expect("its tab");
+    let from = (tab.x + 10.0, tab.y + 5.0);
+    kept.extend(drag(&mut h, &state, from, (from.0 + 80.0, from.1 - 60.0)));
+    let corner = control(&h, &format!("Resize {} Top Left", w + 1)).expect("its corner");
+    let c = (corner.x + corner.w / 2.0, corner.y + corner.h / 2.0);
+    kept.extend(drag(&mut h, &state, c, (c.0 - 50.0, c.1 - 40.0)));
+    // The settings the frames asked for, applied as the runtime applies them.
+    let mut front = pyreal_horizon::runtime::HorizonFrontEnd::new(
+        std::sync::Arc::new(pyreal_horizon::art::Art::empty()),
+        Default::default(),
+        None,
+    );
+    std::mem::swap(&mut front.ui, &mut h.ui);
+    front.apply_settings(&kept);
+    std::mem::swap(&mut front.ui, &mut h.ui);
+    for _ in 0..2 {
+        frame_applied(&mut h, &state);
+    }
+    let at = h.ui.hud.log.popped_at(w).expect("out");
+    let size = h.ui.hud.log.window_size(w, 1.0);
+    switch_automations(&mut h, false);
+    for _ in 0..3 {
+        frame_applied(&mut h, &state);
+    }
+    assert!(h.ui.hud.log.tabs.automation().is_none());
+    assert!(h.ui.hud.log.popped_at(w).is_none(), "no window while off");
+    switch_automations(&mut h, true);
+    for _ in 0..3 {
+        frame_applied(&mut h, &state);
+    }
+    let tab = h.ui.hud.log.tabs.automation().expect("back").clone();
+    assert_eq!(tab.window, w, "in its own window");
+    assert_eq!(h.ui.hud.log.popped_at(w), Some(at), "at the same place");
+    assert_eq!(h.ui.hud.log.window_size(w, 1.0), size, "as large");
 }

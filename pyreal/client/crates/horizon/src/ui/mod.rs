@@ -160,8 +160,6 @@ pub struct Outcome {
     pub waypoint_to: Option<(f64, f64)>,
     /// Actions to fire as a key tapped: pressed and let go.
     pub action_taps: Vec<u32>,
-    /// The player sent a line from the chat box.
-    pub typed: bool,
     /// Something to bind to a cross hotbar slot: the bind-to-hotbar notice comes up with it.
     pub bind_to_hotbar: Option<hud::cross::CrossBind>,
     /// A drop on a cross hotbar slot: the slot, and what it binds there.
@@ -221,10 +219,6 @@ pub struct HorizonUi {
     pub pointer_over_ui: bool,
     /// Whether a text box has the keyboard.
     pub text_focus: bool,
-    /// Whether the pointer is on automation's own controls (the Automation window or the
-    /// Automation tab's bar), and whether the Automation window has the keyboard: what is done
-    /// there takes no controls from automation.
-    pub at_automation: (bool, bool),
     preview_shown: bool,
     /// When the world came up, and how many of the scripted lines have been sent.
     in_world_since: Option<f64>,
@@ -394,6 +388,7 @@ impl HorizonUi {
         hud.log.left.clone_from(&options.chat_left);
         hud.combat_ammo = options.combat_ammo;
         hud.hide_automation_menu = !options.automation_menu;
+        hud.log.automations_on = options.automation_menu;
         hud.main_hand = options.dual_wield_main_hand;
         Self {
             art,
@@ -411,7 +406,6 @@ impl HorizonUi {
             wants_escape: false,
             drops: Vec::new(),
             pointer_over_ui: false,
-            at_automation: (false, false),
             text_focus: false,
             preview_shown: false,
             in_world_since: None,
@@ -842,7 +836,14 @@ impl HorizonUi {
                     self.rules_seen.clone_from(&self.options.chat_rules);
                 }
                 if self.options.chat != self.chat_seen {
+                    // The settings never hold the Automation tab: it stays where it is.
+                    let auto = self.hud.log.tabs.automation().cloned();
+                    let place = self.hud.log.tabs.automation_window;
                     self.hud.log.tabs.clone_from(&self.options.chat);
+                    self.hud.log.tabs.automation_window = place;
+                    if let Some(a) = auto {
+                        self.hud.log.tabs.add_automation(Some(&a));
+                    }
                     self.chat_seen.clone_from(&self.options.chat);
                 }
                 // The HUD is under every window: the pointer over a window is not over it.
@@ -942,6 +943,7 @@ impl HorizonUi {
                 self.windows.options_page.low_health = self.options.low_health;
                 self.windows.options_page.death_recap_opens = self.options.death_recap_opens;
                 self.hud.hide_automation_menu = !self.options.automation_menu;
+                self.hud.log.automations_on = self.options.automation_menu;
                 self.windows.options_page.automation_menu = self.options.automation_menu;
                 self.hud.spell_rows = self.options.spell_rows;
                 self.hud.status_style = self.options.status_style;
@@ -1161,22 +1163,6 @@ impl HorizonUi {
         self.drops = std::mem::take(&mut ctx.drops);
         self.pointer_over_ui = ctx.hot || ctx.input.captured;
         self.text_focus = ctx.input.text_focus;
-        let mouse = ctx.input.mouse;
-        let top = self
-            .windows
-            .rects(p.scale)
-            .into_iter()
-            .rev()
-            .find(|(_, r)| r.contains(mouse.0, mouse.1))
-            .map(|(id, _)| id);
-        self.at_automation = (
-            top == Some(panels::WindowId::Automation)
-                || (top.is_none() && self.hud.log.on_automation_bar(mouse)),
-            self.text_focus
-                && !self.hud.log.has_text_focus()
-                && self.windows.rects(p.scale).last().map(|(id, _)| *id)
-                    == Some(panels::WindowId::Automation),
-        );
         // Escape is the interface's while it has something to close or let go of; otherwise it is
         // the game's (cancel a use, let a power bar go).
         self.wants_escape = self.screen != Screen::Game

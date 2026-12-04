@@ -59,22 +59,14 @@ pub struct PlayerInput {
     pub pressed: bool,
     /// A click on the world, not a drag that turns the camera.
     pub world_click: bool,
-    /// The player playing: any key's action but the camera's, a press on the interface, a key
-    /// typed in a text box, a double-click on the world or a deed asked of a window. Presses and
-    /// keys on automation's own controls are not.
-    pub acted: bool,
+    /// A deed in the game: an attack, a cast, a use or a target chosen, by a key, a double-click on
+    /// the world or a window. Presses on the interface and keys typed in a text box are not.
+    pub deed: bool,
 }
 
 /// Whether the action `a` is the player acting in the game (an attack, a cast, a use, a target).
 fn player_deed(a: u32) -> bool {
     pyreal_client_runtime::actions::is_deed(pyreal_client_runtime::actions::ActionId(a))
-}
-
-/// Whether the key action `a` is the player playing, not only turning or zooming the camera.
-fn player_key(a: u32) -> bool {
-    use pyreal_client_contract::actions::{camera, pyreal};
-    !(camera::ZOOM_IN.0..=camera::TOGGLE_ALTERNATE_MODE.0).contains(&a)
-        && a != pyreal::LOOK_AT_FRONT.0
 }
 
 /// What a mouse action `a` over the world says of the player: a button let go that ended no drag
@@ -84,7 +76,7 @@ fn world_mouse(a: u32, start: bool, dragged: [bool; 2]) -> PlayerInput {
         pressed: false,
         world_click: !start
             && ((a == SELECT_LEFT && !dragged[0]) || (a == SELECT_RIGHT && !dragged[1])),
-        acted: start && DOUBLE_CLICKS.contains(&a),
+        deed: start && DOUBLE_CLICKS.contains(&a),
     }
 }
 
@@ -717,10 +709,6 @@ impl HorizonFrontEnd {
         // While the HUD is being laid out the pointer, the wheel and the keys are the layout's:
         // nothing goes on to the game but a release, so nothing stays held.
         let laying_out = self.ui.windows.is_open(crate::ui::panels::WindowId::Layout);
-        // A press on the interface or a key typed in a text box plays the game, but not on
-        // automation's own controls.
-        let playing = self.in_gameplay() && !laying_out;
-        let (at_automation, typing_to_automation) = self.ui.at_automation;
         let f = &mut self.frame_input;
         let mut forward = true;
         match event {
@@ -737,9 +725,6 @@ impl HorizonFrontEnd {
                     MouseButton::Middle => Some(2),
                     _ => None,
                 };
-                if *pressed && playing && self.ui.pointer_over_ui && !at_automation {
-                    self.player_input.acted = true;
-                }
                 if let Some(i) = i {
                     f.down[i] = *pressed;
                     if *pressed && i == 0 {
@@ -793,7 +778,6 @@ impl HorizonFrontEnd {
                 // release is still forwarded so no action stays held.
                 if (self.ui.text_focus || laying_out) && *pressed && !switch {
                     forward = false;
-                    self.player_input.acted |= playing && !typing_to_automation;
                 }
                 // Control-C or Control-Insert copying the log's selection is the interface's: the
                 // game's C key does not see it.
@@ -863,7 +847,7 @@ impl HorizonFrontEnd {
             if (gameplay || exploring) && crate::ui::takes_action(a) {
                 if e.start {
                     self.frame_input.actions.push(a);
-                    self.player_input.acted |= gameplay && player_key(a);
+                    self.player_input.deed |= gameplay && player_deed(a);
                 }
                 continue;
             }
@@ -885,7 +869,7 @@ impl HorizonFrontEnd {
                 if gameplay {
                     let m = world_mouse(a, e.start, self.release_dragged);
                     self.player_input.world_click |= m.world_click;
-                    self.player_input.acted |= m.acted;
+                    self.player_input.deed |= m.deed;
                     cx.pointer(UiMouseEvent {
                         action: a,
                         start: e.start,
@@ -896,7 +880,7 @@ impl HorizonFrontEnd {
                 }
                 continue;
             }
-            self.player_input.acted |= gameplay && e.start && player_key(a);
+            self.player_input.deed |= gameplay && e.start && player_deed(a);
             rest.push(e);
         }
         let laying_out = self.ui.windows.is_open(crate::ui::panels::WindowId::Layout);
@@ -1614,8 +1598,7 @@ impl HorizonFrontEnd {
                     .push(format!("nothing called {name:?} on the radar")),
             }
         }
-        self.player_input.acted |= out.typed
-            || out.requests.iter().any(is_deed)
+        self.player_input.deed |= out.requests.iter().any(is_deed)
             || out
                 .actions
                 .iter()
@@ -1677,7 +1660,7 @@ impl HorizonFrontEnd {
     }
 
     /// The interface's own settings, changed in System Configuration: applied live and saved.
-    fn apply_settings(&mut self, settings: &[(String, String)]) {
+    pub fn apply_settings(&mut self, settings: &[(String, String)]) {
         let mut options = self.ui.options.clone();
         for (name, value) in settings {
             match name.as_str() {
@@ -2178,6 +2161,12 @@ impl HorizonFrontEnd {
         self.overlay.items()
     }
 
+    /// Whether the Automations switch in Options is on; off, the engine runs nothing.
+    #[must_use]
+    pub fn automations_allowed(&self) -> bool {
+        self.ui.options.automation_menu
+    }
+
     /// The world's policy, for the client's own features it turns off
     /// ([`crate::ui::game::GameState::allows_feature`]).
     pub fn set_world_policy(&mut self, policy: &pyreal_plugin_api::WorldPolicy) {
@@ -2615,31 +2604,31 @@ mod tests {
             PlayerInput::default(),
             "a right drag"
         );
-        assert!(world_mouse(10, true, none).acted, "a double-click uses");
+        assert!(world_mouse(10, true, none).deed, "a double-click uses");
         for wheel in [5, 6] {
             assert_eq!(world_mouse(wheel, true, none), PlayerInput::default());
         }
     }
 
     #[test]
-    fn every_key_action_counts_but_the_cameras() {
+    fn only_deed_keys_are_deeds_and_moving_looking_or_opening_windows_is_not() {
         use pyreal_client_contract::actions::{camera, mapped, movement, pyreal};
         for a in [
-            movement::MOVE_FORWARD,
-            movement::AUTORUN,
             mapped::COMBAT_HIGH_ATTACK,
             mapped::USE,
             pyreal::USE_SPELL_SLOT_13,
         ] {
-            assert!(player_key(a.0), "{a:?}");
+            assert!(player_deed(a.0), "{a:?}");
         }
         for a in [
+            movement::MOVE_FORWARD,
+            movement::AUTORUN,
             camera::ROTATE_LEFT,
             camera::ZOOM_IN,
-            camera::TOGGLE_ALTERNATE_MODE,
+            mapped::TOGGLE_RADAR_PANEL,
             pyreal::LOOK_AT_FRONT,
         ] {
-            assert!(!player_key(a.0), "{a:?}");
+            assert!(!player_deed(a.0), "{a:?}");
         }
     }
 
