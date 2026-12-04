@@ -55,7 +55,10 @@ fn bar_tips_at(h: &mut Harness, state: &GameState) -> Vec<(f32, String)> {
 /// Clicks the bar's button named `button` and returns the harness with its menu open and the
 /// menu's rows, top to bottom, as their tooltips name them, each with where it shows.
 fn open_menu(state: &GameState, button: &str) -> (Harness, Vec<(f32, f32, String)>) {
-    open_menu_in(Harness::with_built_in_art(), state, button)
+    let mut h = Harness::with_built_in_art();
+    h.ui.options.automation_menu = true;
+    h.frame(state);
+    open_menu_in(h, state, button)
 }
 
 /// [`open_menu`] on the interface `h`.

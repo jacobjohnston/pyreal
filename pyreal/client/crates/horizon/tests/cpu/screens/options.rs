@@ -412,26 +412,27 @@ fn the_performance_panel_box_is_on_the_interface_tab() {
     assert_eq!(store::inq_value(name), Some(PrefValue::Bool(true)));
 }
 
-/// Show Automation Menu is a box under General on the Interface tab, ticked by default, and
-/// unticking it asks for the setting off and leaves Automation off the Character menu.
+/// Automations is a box under Experimental Features on the Interface tab, unticked by default, and
+/// ticking it asks for the setting on and lists Automation in the Character menu.
 #[test]
-fn the_show_automation_menu_box_is_ticked_by_default_and_unticking_it_saves_it_off() {
+fn the_automations_box_is_unticked_by_default_and_ticking_it_saves_it_on() {
     use pyreal_horizon::ui::panels::options::AUTOMATION_MENU_CAPTION;
-    assert_eq!(AUTOMATION_MENU_CAPTION, "Show Automation Menu");
+    assert_eq!(AUTOMATION_MENU_CAPTION, "Automations");
     let state = in_world();
     let mut h = options_on("Interface", &state);
-    assert!(h.ui.windows.options_page.automation_menu);
+    assert!(!h.ui.windows.options_page.automation_menu);
+    assert!(h.ui.hud.hide_automation_menu);
     scroll_to(&mut h, &state, AUTOMATION_MENU_CAPTION);
     let r = control(&h, AUTOMATION_MENU_CAPTION);
     let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
     assert_eq!(
         out.settings,
-        [("automation-menu".to_owned(), "false".to_owned())]
+        [("automation-menu".to_owned(), "true".to_owned())]
     );
-    h.ui.options.automation_menu = false;
+    h.ui.options.automation_menu = true;
     h.frame(&state);
-    assert!(!h.ui.windows.options_page.automation_menu);
-    assert!(h.ui.hud.hide_automation_menu);
+    assert!(h.ui.windows.options_page.automation_menu);
+    assert!(!h.ui.hud.hide_automation_menu);
 }
 
 /// In the world with the window at `size` on a screen whose usable area holds `usable`.

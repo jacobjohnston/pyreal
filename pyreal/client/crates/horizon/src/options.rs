@@ -148,7 +148,7 @@ impl Default for HorizonOptions {
             combat_numbers: crate::ui::combat_numbers::Switches::default(),
             low_health: crate::ui::low_health::LowHealthAt::default(),
             death_recap_opens: false,
-            automation_menu: true,
+            automation_menu: false,
             spell_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
@@ -661,17 +661,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_automation_menu_is_shown_by_default_and_an_older_file_reads_as_shown() {
-        assert!(HorizonOptions::default().automation_menu);
-        assert!(HorizonOptions::parse("death-recap-opens=true\n").automation_menu);
-        let hidden = HorizonOptions {
-            automation_menu: false,
+    fn the_automation_menu_is_off_by_default_and_an_older_file_reads_as_off() {
+        assert!(!HorizonOptions::default().automation_menu);
+        assert!(!HorizonOptions::parse("death-recap-opens=true\n").automation_menu);
+        assert!(HorizonOptions::parse("automation-menu=true\n").automation_menu);
+        let shown = HorizonOptions {
+            automation_menu: true,
             ..HorizonOptions::default()
         };
-        assert!(hidden.to_text().contains("automation-menu=false"));
-        assert!(!HorizonOptions::parse(&hidden.to_text()).automation_menu);
+        assert!(shown.to_text().contains("automation-menu=true"));
+        assert!(HorizonOptions::parse(&shown.to_text()).automation_menu);
         assert!(HorizonOptions::interface_defaults()
-            .contains(&("automation-menu".to_owned(), "true".to_owned())));
+            .contains(&("automation-menu".to_owned(), "false".to_owned())));
     }
 
     #[test]

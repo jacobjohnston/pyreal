@@ -557,6 +557,8 @@ pub struct PluginHost {
     automation_wall: Option<u64>,
     /// For a simulation: the engine reads the frame time alone, with no real time added.
     automation_steady: bool,
+    /// The interface's Automations switch, for the engines opened after.
+    automations_allowed: bool,
     /// Leases the automation engine ended, for their plugins at the next frame.
     lease_events: Vec<(String, Event)>,
     /// The owner's Claude key and the AI answers' requests, when the client installed one. No
@@ -657,6 +659,7 @@ impl PluginHost {
             automation_dir: None,
             automation_wall: None,
             automation_steady: false,
+            automations_allowed: true,
             lease_events: Vec::new(),
             claude: None,
             weakness_url: None,
@@ -700,6 +703,14 @@ impl PluginHost {
     /// `unix_ms` (UTC) at frame time 0, for the engines opened after.
     pub fn set_automation_wall(&mut self, unix_ms: Option<u64>) {
         self.automation_wall = unix_ms;
+    }
+
+    /// The interface's Automations switch: off stops the engine's runs and refuses every start.
+    pub fn set_automations_allowed(&mut self, on: bool) {
+        self.automations_allowed = on;
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.set_allowed(on);
+        }
     }
 
     /// For a simulation run at any pace: the engines opened after read the frame time alone,
@@ -811,6 +822,7 @@ impl PluginHost {
             self.automation_wall,
         );
         n.set_steady_clock(self.automation_steady);
+        n.set_allowed(self.automations_allowed);
         n.weakness.set_world(
             &world,
             Some(self.weakness_era),
@@ -1063,6 +1075,16 @@ impl PluginHost {
             return;
         };
         let any_on = BotFeature::ALL.iter().any(|f| n.engine.is_on(*f));
+        // With the Automations switch off, a word that would start or carry on says so.
+        if !n.engine.is_allowed()
+            && matches!(
+                word,
+                Word::Start | Word::Set(_, true) | Word::MetaLoad(_) | Word::MetaState(_)
+            )
+        {
+            self.tell(pyreal_automation::AUTOMATIONS_OFF);
+            return;
+        }
         let (ask, said) = match word {
             Word::Start if !any_on => (
                 None,
@@ -2783,6 +2805,7 @@ impl PluginHost {
                         self.automation_wall,
                     );
                     n.set_steady_clock(self.automation_steady);
+                    n.set_allowed(self.automations_allowed);
                     // A view with no era plays the end of retail's, as the client does.
                     self.weakness_era = frame.view.era().map_or("eor", |e| e.era.name());
                     n.weakness.set_world(

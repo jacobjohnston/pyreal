@@ -322,3 +322,37 @@ on("session.login", function() m:start() end)
     );
     assert!(talk(&run).is_empty());
 }
+
+#[test]
+fn with_automations_off_the_bots_start_words_say_so_and_start_nothing() {
+    use pyreal_plugin_api::BotFeature;
+    let mut run = caster_run();
+    run.advance(0.5);
+    run.host().set_automations_allowed(false);
+    run.type_line("/vt opt set EnableBuffing true");
+    run.advance(0.5);
+    run.type_line("/vt start");
+    run.advance(0.5);
+    let printed = run.printed();
+    let said = printed
+        .iter()
+        .filter(|l| l.contains("Automations is turned off in Options."))
+        .count();
+    assert_eq!(said, 2, "{printed:?}");
+    assert!(!printed.iter().any(|l| l.contains("carries on")));
+    assert!(!printed.iter().any(|l| l.contains("is switched on")));
+    assert!(!run
+        .host()
+        .automation()
+        .expect("an engine")
+        .engine
+        .is_on(BotFeature::SelfBuff));
+    // A word that stops still answers as before.
+    run.type_line("/ra stop");
+    run.advance(0.5);
+    assert!(run
+        .printed()
+        .iter()
+        .any(|l| l.contains("Automation is stopped until /ra start.")));
+    assert!(talk(&run).is_empty(), "{:?}", talk(&run));
+}

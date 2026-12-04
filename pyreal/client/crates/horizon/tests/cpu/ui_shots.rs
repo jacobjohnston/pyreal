@@ -13270,7 +13270,7 @@ fn draw_the_centred_hud_bars_for_a_person_to_look_at() {
 }
 
 /// Not a claim: the Character and System menus open with each entry's key, and the Interface
-/// tab's General section with the Show Automation Menu tooltip, into
+/// tab's General section with the Automations tooltip, into
 /// `<PYREAL_UI_SHOTS>/character-menu.png`, `system-menu.png`, `interface-general.png` and
 /// `interface-general-tip.png`. Automation is bound to Ctrl+A for the picture; it has no key by
 /// default.

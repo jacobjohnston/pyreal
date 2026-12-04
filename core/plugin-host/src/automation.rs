@@ -1729,7 +1729,7 @@ impl Native {
             return;
         }
         use pyreal_plugin_api::combat::{CombatEvent as E, Side};
-        self.fighting.note(events);
+        self.fighting.note(events, frame.local_time);
         self.weakness.note(events, frame, frame.local_time);
         self.looting.note_kills(events, frame);
         if events.iter().any(|e| {
@@ -2304,6 +2304,28 @@ impl Native {
         self.inputs.push(input.into());
     }
 
+    /// The Automations switch of the interface's Options: off, everything running stops with a
+    /// line saying why and nothing starts; on, nothing starts by itself. What the features keep
+    /// is not cleared.
+    pub fn set_allowed(&mut self, allowed: bool) {
+        if self.engine.is_allowed() == allowed {
+            return;
+        }
+        let ran = self.engine.any_on()
+            || self.engine.meta().is_some()
+            || BotFeature::ALL
+                .iter()
+                .any(|f| self.engine.lease(*f).is_some());
+        self.engine.set_allowed(&mut self.world, allowed);
+        // A run that ends here keeps nothing to start again; a login with the switch off keeps
+        // what was kept.
+        if !allowed && ran {
+            self.buff.kept.on = false;
+            self.shop.kept.on = false;
+            self.kept.ended();
+        }
+    }
+
     /// A request from the window or a key, carried out at the next tick.
     pub fn ask(&mut self, ask: Ask) {
         self.asks.push(ask);
@@ -2334,11 +2356,14 @@ impl Native {
         if self.world.origin != *origin {
             self.world.origin = origin.clone();
         }
-        if frame.player_input || frame.player_moving {
-            self.inputs.push(match frame.player_control {
-                Some(c) => InputKind::Movement.from_source(c.describe()),
-                None => InputKind::Movement.into(),
-            });
+        // The player's own movement of the character or the camera, as the client tagged it.
+        if let Some(c) = frame.player_control {
+            let kind = if c.is_camera() {
+                InputKind::Camera
+            } else {
+                InputKind::Movement
+            };
+            self.inputs.push(kind.from_source(c.describe()));
         }
         for input in std::mem::take(&mut self.inputs) {
             self.engine.note_input(input);
@@ -2482,7 +2507,10 @@ impl Native {
                     self.kept.switched(f, on, r.is_ok(), &before, &after);
                 }
                 if let Err(why) = r {
-                    self.world.told.push(why);
+                    // Several kept switches refused at login say it once.
+                    if self.world.told.last() != Some(&why) {
+                        self.world.told.push(why);
+                    }
                 }
             }
             Ask::Toggle(f, i, on) => {

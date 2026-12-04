@@ -154,10 +154,13 @@ const DEATH_RECAP_CAPTION: &str = "Open Journal on Death";
 const DEATH_RECAP_NOTE: &str =
     "Opens the Journal at its Deaths tab when you die. The tab names what killed you and lists the last hits you took. It keeps your last 10 deaths until you log out.";
 
-/// The caption of the Automation entries' row, under the death recap's, and what it does.
-pub const AUTOMATION_MENU_CAPTION: &str = "Show Automation Menu";
+/// The heading at the bottom of the Interface tab, its warning, and the Automations row under them.
+const EXPERIMENTAL_HEADING: &str = "Experimental Features";
+const EXPERIMENTAL_WARNING: &str =
+    "These features are still under active development and may be incomplete or buggy at this time.";
+pub const AUTOMATION_MENU_CAPTION: &str = "Automations";
 const AUTOMATION_MENU_NOTE: &str =
-    "Lists Automation in the Character menu. Its key opens the Automation window either way.";
+    "Shows the Automations menu in the Character menu. Its key opens the Automation window either way.";
 
 /// The caption of the chat input's row, at the top of the Chat page, and what it does.
 const KEY_LAYOUT_CAPTION: &str = "Key Layout";
@@ -2401,6 +2404,13 @@ Press Escape to leave it as it is.",
                                 .push(("automation-menu".into(), on.to_string()));
                         }
                     }
+                    Line::ExperimentalWarning => {
+                        let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim())
+                            .edge(ctx.colours.edge());
+                        let at = Rect::new(list.x + 16.0 * k, y, list.w - 32.0 * k, row_h);
+                        p.text_in(&dim, at, Align::Left, EXPERIMENTAL_WARNING);
+                        self.mark(EXPERIMENTAL_WARNING, at);
+                    }
                     Line::ScaleNote => {
                         if let Some(text) = &scale_note {
                             let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim())
@@ -3063,6 +3073,8 @@ enum Line {
     DeathRecap,
     /// Whether Automation is listed in the Character menu.
     AutomationMenu,
+    /// Under the Experimental Features heading, that these features are unfinished.
+    ExperimentalWarning,
     /// A Maps and Awareness setting.
     Awareness(AwarenessRow),
     /// Show on Radar, then a box for each kind of marker by its place in
@@ -3399,7 +3411,6 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::AssessLooted,
                 Line::CompareWorn,
                 Line::DeathRecap,
-                Line::AutomationMenu,
                 Line::Heading(HUD_HEADING),
                 Line::StatusStyle,
                 Line::ExperienceTracker,
@@ -3445,6 +3456,11 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 }
             }
         }
+    }
+    if page == PageId::Client {
+        out.push((tab::INTERFACE, Line::Heading(EXPERIMENTAL_HEADING)));
+        out.push((tab::INTERFACE, Line::ExperimentalWarning));
+        out.push((tab::INTERFACE, Line::AutomationMenu));
     }
     out
 }
@@ -3567,7 +3583,7 @@ mod hidden_tests {
     use super::*;
 
     #[test]
-    fn the_interface_tab_opens_with_general_and_lists_the_automation_menu_box_there() {
+    fn the_interface_tab_opens_with_general_and_ends_with_the_experimental_features() {
         let lines: Vec<Line> = sheet_lines(PageId::Client, &GameState::default())
             .into_iter()
             .filter(|(t, _)| *t == tab::INTERFACE)
@@ -3575,13 +3591,26 @@ mod hidden_tests {
             .collect();
         assert!(matches!(lines[0], Line::Heading("General")), "{lines:?}");
         assert!(!lines.iter().any(|l| matches!(l, Line::Heading("Windows"))));
-        let recap = lines.iter().position(|l| matches!(l, Line::DeathRecap));
-        let menu = lines.iter().position(|l| matches!(l, Line::AutomationMenu));
-        assert_eq!(menu, recap.map(|r| r + 1), "{lines:?}");
-        let hud = lines
-            .iter()
-            .position(|l| matches!(l, Line::Heading(HUD_HEADING)));
-        assert!(menu < hud);
+        let n = lines.len();
+        assert!(
+            matches!(lines[n - 3], Line::Heading("Experimental Features")),
+            "{lines:?}"
+        );
+        assert!(
+            matches!(lines[n - 2], Line::ExperimentalWarning),
+            "{lines:?}"
+        );
+        assert!(matches!(lines[n - 1], Line::AutomationMenu), "{lines:?}");
+        assert_eq!(
+            EXPERIMENTAL_WARNING,
+            "These features are still under active development and may be incomplete or buggy at this time."
+        );
+        assert_eq!(AUTOMATION_MENU_CAPTION, "Automations");
+    }
+
+    #[test]
+    fn the_automations_box_starts_off() {
+        assert!(!OptionsState::default().automation_menu);
     }
 
     #[test]

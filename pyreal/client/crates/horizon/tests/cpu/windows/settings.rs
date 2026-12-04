@@ -482,11 +482,24 @@ fn the_client_page_is_an_interface_tab_a_graphics_tab_and_a_sound_tab() {
         BLUR_CAPTION,
         "Status Bar Style",
         "Assess Looted Items",
-        "Show Automation Menu",
     ] {
         assert!(has(&interface, row), "{row}");
         assert!(!has(&sound, row) && !has(&graphics, row), "{row}");
     }
+    // Automations sits at the bottom of the Interface tab, past the first screenful.
+    h.ui.windows.options_page.tab = tab::INTERFACE;
+    h.ui.windows.options_page.scroll[tab::INTERFACE] = f32::MAX;
+    h.frame(&state);
+    h.frame(&state);
+    let bottom: Vec<String> =
+        h.ui.windows
+            .options_page
+            .controls
+            .iter()
+            .map(|(c, _)| c.clone())
+            .collect();
+    assert!(has(&bottom, "Automations"));
+    assert!(!has(&sound, "Automations") && !has(&graphics, "Automations"));
     for row in [RESOLUTION_CAPTION, "VSync", fidelity::PRESET_CAPTION] {
         assert!(has(&graphics, row), "{row}");
         assert!(!has(&sound, row) && !has(&interface, row), "{row}");

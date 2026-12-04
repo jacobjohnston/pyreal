@@ -56,6 +56,9 @@ impl<W: World> Automation<W> {
         f: BotFeature,
         domain: Option<AutoDomain>,
     ) -> Option<String> {
+        if !self.allowed {
+            return Some(super::AUTOMATIONS_OFF.to_owned());
+        }
         let g = self.gate_now(world, f, domain, self.player_killer);
         let away = matches!(g, Gate::AtTheKeyboard { .. })
             && !self.attended(world.policy(), self.clock.now());

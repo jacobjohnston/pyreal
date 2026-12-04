@@ -170,6 +170,9 @@ impl<W: World> Automation<W> {
 
     /// Why the meta can't be turned on here: its chain is as strict as its strictest part.
     fn meta_refusal(&self, world: &W) -> Option<String> {
+        if !self.allowed {
+            return Some(super::AUTOMATIONS_OFF.to_owned());
+        }
         let c = BotFeature::Combat;
         if let Some(l) = self.leases.get(&c).filter(|l| l.runs) {
             return Some(format!("{} is run by {} now.", c.name(), l.name));

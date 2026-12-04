@@ -645,6 +645,8 @@ fn an_allowed_switch_asks_once_to_turn_on_and_once_to_turn_off_and_says_what_it_
 fn pause_resume_stop_all_and_panic_each_ask_exactly_once() {
     let state = in_world();
     let mut h = Harness::with_built_in_art();
+    h.ui.options.automation_menu = true;
+    h.ui.hud.log.automations_on = true;
     h.frame(&state);
     h.ui.windows.automation.view.features.insert(
         BotFeature::SelfBuff,
