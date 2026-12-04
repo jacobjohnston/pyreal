@@ -275,15 +275,16 @@ pub enum StartupError {
 }
 
 impl StartupError {
-    /// The [`StartupError::Device`] `cause`, which the dialog sentence deliberately does not name.
+    /// What actually failed, which the dialog sentence deliberately does not name: the
+    /// [`StartupError::Device`] or [`StartupError::DataFiles`] cause.
     ///
-    /// Corestrings 127 says only "a fatal Windows API issue"; the string carried beside it is what
-    /// actually failed. `main` logs it as an error before the sentence, which is the "log line
-    /// rather than … the dialog" the variant's field is for.
+    /// Corestrings 127 says only "a fatal Windows API issue" and 201 only that the data files
+    /// would not open; the string carried beside each is what actually failed.
     #[must_use]
     pub fn cause(&self) -> Option<&str> {
         match self {
             Self::Device { cause } => Some(cause.as_str()),
+            Self::DataFiles(e) => Some(e.cause.as_str()),
             _ => None,
         }
     }
@@ -746,19 +747,21 @@ pub struct App<S: Shell> {
     pub served_pack: std::sync::Arc<std::sync::Mutex<crate::served_pack::WorldPack>>,
     /// The host's way to fetch a world's art pack; with none, no pack is fetched.
     pub fetch_bytes: Option<crate::served_pack::FetchBytes>,
-    /// How many times the movement stage has carried out the player's own movement of the
-    /// character (a key, a stick or a mouse button, under any interface), and how many of those
-    /// the frame hook and the travel had heard of when each last ran.
+    /// How many times the movement stage has moved the character for the player (a key, a stick
+    /// or a mouse button, under any interface), and how many of those the frame hook and the
+    /// travel had heard of when each last ran.
     player_moves: u64,
     hook_player_moves: u64,
     travel_player_moves: u64,
-    /// The movement controls the player holds down, and whether the run lock on is the player's.
+    /// The movement controls the player holds down that moved the character, and whether the
+    /// run lock on is the player's.
     player_held: Vec<pyreal_client_contract::actions::ActionId>,
     player_run_lock: bool,
-    /// The player turned the run lock over since the frame hook last ran.
-    player_lock_turned: bool,
-    /// The last movement the player made that the movement stage carried out.
-    player_moved: Option<(pyreal_client_contract::actions::ActionId, bool)>,
+    /// The first time the player moved the character or the camera since the frame hook last ran.
+    player_took: Option<crate::frame_hook::PlayerControl>,
+    /// Where the pointer was when mouse look began: it turns the camera for the player once it
+    /// has gone a drag's distance from there.
+    look_from: Option<(f64, f64)>,
     /// When the server was last told of a heading the client's own steering set.
     steered_heading_sent: f64,
     /// The last reported, so a transition is logged once.
@@ -1179,6 +1182,8 @@ const MOUSE_LOOK_IDLE: f64 = 0.2;
 /// rather than the value in use.
 pub const RETAIL_WINDOW_CLASS: &str = style::CLASS_NAME;
 
+#[cfg(test)]
+mod move_source_tests;
 #[cfg(test)]
 mod tests;
 

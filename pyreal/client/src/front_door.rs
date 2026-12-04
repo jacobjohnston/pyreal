@@ -331,6 +331,11 @@ impl FrontDoor {
         }
     }
 
+    /// Show `text` on the screens until the next message replaces it.
+    pub fn say(&mut self, text: String) {
+        self.message = Some(text);
+    }
+
     /// What the screens show this frame.
     #[must_use]
     pub fn view(&self) -> FrontDoorView {

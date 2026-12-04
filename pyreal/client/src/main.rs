@@ -94,17 +94,20 @@ fn run() -> Result<(), String> {
     ran
 }
 
-/// A `StartupError` on its way to `main`'s stderr sentence, with its cause logged first.
+/// A `StartupError` on its way to `main`'s stderr sentence, with its cause logged and appended.
 ///
-/// `StartupError::Device`'s text is corestrings 127, which only reports a fatal Windows API issue.
-/// The variant also carries the underlying failure for this log line, so a start-up that dies on,
-/// say, a missing Vulkan loader says so instead of asking the player to reboot.
+/// The game's sentence alone (corestrings 127 or 201) says nothing of what failed, so the cause
+/// follows it into the error box and the crash log: a missing Vulkan loader or a data file that
+/// won't open says so.
 #[cfg(gpu)]
 fn fatal(e: pyreal_client_runtime::app::StartupError) -> String {
-    if let Some(cause) = e.cause() {
-        tracing::error!("{cause}");
+    match e.cause() {
+        Some(cause) => {
+            tracing::error!("{cause}");
+            format!("{e}\n\n{cause}")
+        }
+        None => e.to_string(),
     }
-    e.to_string()
 }
 
 #[cfg(gpu)]
@@ -201,6 +204,22 @@ fn run_with(
         if let (Some(modern), classic) = door.dat_dirs() {
             cfg.dat_dir = modern;
             cfg.classic_dat_dir = classic;
+        }
+        // Data files found that won't open: start on none, and the door asks for the folder.
+        if !cfg.dat_dir.as_os_str().is_empty() {
+            if let Err(e) = pyreal_client_runtime::assets::open_locked_store(&cfg) {
+                tracing::warn!(
+                    "the data files in {} don't open, so the front door asks for a folder: {}",
+                    cfg.dat_dir.display(),
+                    e.cause
+                );
+                door.say(format!(
+                    "The data files in {} could not be opened. Choose the folder that holds them.",
+                    cfg.dat_dir.display()
+                ));
+                cfg.dat_dir = std::path::PathBuf::new();
+                cfg.classic_dat_dir = None;
+            }
         }
         door
     });
