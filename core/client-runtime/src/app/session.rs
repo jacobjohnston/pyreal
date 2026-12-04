@@ -1556,7 +1556,10 @@ impl<S: Shell> App<S> {
             let waited = at.elapsed().as_secs_f64();
             let counted = self.portal_messages.is_some();
             let drawn = self.frames_drawn() >= frames + SHOWN_FRAMES;
-            let shown = if counted {
+            // Low-Power draws no portal space to wait for.
+            let shown = if self.low_power.showing() {
+                true
+            } else if counted {
                 drawn
             } else {
                 self.teleport.anim.state.is_tunnel() && drawn && waited >= SHOWN_SECONDS

@@ -261,7 +261,8 @@ impl<S: Shell> App<S> {
                 .present
                 .scene(self.world.as_ref())
                 .is_some_and(|s| s.loading_near_viewer())
-            || self.present.loading_destination()
+            // Low-Power draws no world, so the device places none of the destination meanwhile.
+            || (!low && self.present.loading_destination())
             || !self.held_events.is_empty();
         self.teleport.step_world_view(blocking);
         // The sound world step: sets the listener, fires the animation sound hooks and runs
@@ -529,14 +530,16 @@ impl<S: Shell> App<S> {
         spans.step(FrameStep::PaceFrame);
         self.events.push(FrameEvent::Step(FrameStep::PaceFrame));
         self.monitor_use_time(presents);
+        let arriving = self.arriving();
         if draw && low {
-            self.pace_low_power_frame();
+            self.pace_low_power_frame(arriving);
         } else if draw {
             crate::platform::clock::pace_frame(
                 self.pacer.as_mut(),
                 self.window.as_ref(),
                 self.pump.state.is_active_app,
                 self.window_has_no_extent || self.present.window_hidden(),
+                arriving,
             );
         }
         self.perf_steps = spans.times();

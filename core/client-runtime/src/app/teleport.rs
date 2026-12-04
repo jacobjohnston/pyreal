@@ -3,6 +3,16 @@
 use super::*;
 
 impl<S: Shell> App<S> {
+    /// Whether a teleport is under way, from its first message until the world has faded back in
+    /// and the cells round the landing are in. The destination loads a few milliseconds a frame,
+    /// so these frames are never slowed in the background.
+    pub(super) fn arriving(&self) -> bool {
+        self.teleport.anim.teleport_in_progress
+            || self.teleport.teleport_in_progress()
+            || self.teleport_hold.is_some()
+            || self.blocking_for_cells
+    }
+
     /// The teleport animation's per-frame step, inside frame step 7.
     ///
     /// Three things reach the rest of the client from here and nothing else does: the world stops

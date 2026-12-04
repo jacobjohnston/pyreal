@@ -97,15 +97,18 @@ pub fn paced_frame_ms(is_active_app: bool, window_hidden: bool, background_ms: O
 
 /// Pace one frame: at full rate while the window is the active one; a window that can't be seen
 /// rests, and one in the background is slowed while Slow Down in the Background is on, which is
-/// read every frame. A slowed frame waits on `window`, so taking the focus ends the wait. Returns
-/// the milliseconds slept.
+/// read every frame, unless a teleport is `arriving` (its destination loads a few milliseconds a
+/// frame). A slowed frame waits on `window`, so taking the focus ends the wait. Returns the
+/// milliseconds slept.
 pub fn pace_frame(
     pacer: &mut dyn Pacer,
     window: &dyn crate::platform::window::WindowHost,
     is_active_app: bool,
     window_hidden: bool,
+    arriving: bool,
 ) -> u32 {
-    let background_ms = pyreal_client_contract::options::background::frame_ms();
+    let background_ms =
+        pyreal_client_contract::options::background::frame_ms().filter(|_| !arriving);
     match paced_frame_ms(is_active_app, window_hidden, background_ms) {
         0 => pacer.frame_sleep(true),
         ms if ms > HIDDEN_FRAME_MS => {
@@ -115,13 +118,20 @@ pub fn pace_frame(
     }
 }
 
-/// Pace one Low-Power frame: `tick_ms` after the last, waiting on `window`, so taking the focus,
-/// a key, a click or a datagram ends the wait. Returns the milliseconds slept and what ended it.
+/// Pace one Low-Power frame: `tick_ms` after the last, or a hidden window's rest while a teleport
+/// is `arriving`, waiting on `window`, so taking the focus, a key, a click or a datagram ends the
+/// wait. Returns the milliseconds slept and what ended it.
 pub fn pace_low_power_frame(
     pacer: &mut dyn Pacer,
     window: &dyn crate::platform::window::WindowHost,
     tick_ms: u32,
+    arriving: bool,
 ) -> (u32, crate::low_power::Woken) {
+    let tick_ms = if arriving {
+        tick_ms.min(HIDDEN_FRAME_MS)
+    } else {
+        tick_ms
+    };
     let mut woken = crate::low_power::Woken::Time;
     let slept = pacer.woken_frame_sleep(tick_ms, &mut |left| match window.wait_for_wake(left) {
         Some(w) => {
@@ -715,8 +725,8 @@ mod tests {
     }
 
     /// A frame keeps the full rate while the window is the active one. A hidden window rests 17 ms,
-    /// a background one is slowed to 500 ms while Slow Down in the Background is on, and the slower
-    /// of the two wins. Only a slowed frame waits on the window.
+    /// a background one is slowed to 500 ms while Slow Down in the Background is on and no teleport
+    /// is arriving, and the slower of the two wins. Only a slowed frame waits on the window.
     #[test]
     fn a_frame_is_paced_for_a_focused_a_background_and_a_hidden_window() {
         use super::{pace_frame, paced_frame_ms, Pacer};
@@ -756,19 +766,25 @@ mod tests {
         let window = NullWindow::new(64, 64);
         store::init();
         // Off, as at first: full rate in the background, a hidden window rests.
-        assert_eq!(pace_frame(&mut pacer, &window, false, false), 0);
-        assert_eq!(pace_frame(&mut pacer, &window, true, false), 0);
-        assert_eq!(pace_frame(&mut pacer, &window, false, true), 17);
+        assert_eq!(pace_frame(&mut pacer, &window, false, false, false), 0);
+        assert_eq!(pace_frame(&mut pacer, &window, true, false, false), 0);
+        assert_eq!(pace_frame(&mut pacer, &window, false, true, false), 17);
         // On: a background frame waits on the window, a focused one doesn't, on the next frame.
         assert!(store::set_value(
             background::SLOW_DOWN_IN_BACKGROUND,
             PrefValue::Bool(true)
         ));
-        assert_eq!(pace_frame(&mut pacer, &window, false, false), 10_500);
-        assert_eq!(pace_frame(&mut pacer, &window, false, true), 10_500);
-        assert_eq!(pace_frame(&mut pacer, &window, true, false), 0);
-        assert_eq!(pace_frame(&mut pacer, &window, true, true), 17);
-        assert_eq!(pace_frame(&mut SystemClock::new(), &window, true, false), 0);
+        assert_eq!(pace_frame(&mut pacer, &window, false, false, false), 10_500);
+        assert_eq!(pace_frame(&mut pacer, &window, false, true, false), 10_500);
+        assert_eq!(pace_frame(&mut pacer, &window, true, false, false), 0);
+        assert_eq!(pace_frame(&mut pacer, &window, true, true, false), 17);
+        assert_eq!(
+            pace_frame(&mut SystemClock::new(), &window, true, false, false),
+            0
+        );
+        // A teleport arriving is never slowed: full rate, or a hidden window's rest.
+        assert_eq!(pace_frame(&mut pacer, &window, false, false, true), 0);
+        assert_eq!(pace_frame(&mut pacer, &window, false, true, true), 17);
         store::clear();
     }
 
@@ -821,7 +837,8 @@ mod tests {
     }
 
     /// A Low-Power frame waits its tick on the window, twice a second for a buff bot and ten
-    /// times for combat, and ends early on a datagram or the window, saying which.
+    /// times for combat, a hidden window's rest while a teleport arrives, and ends early on a
+    /// datagram or the window, saying which.
     #[test]
     fn a_low_power_frame_waits_its_tick_and_says_what_woke_it() {
         use super::pace_low_power_frame;
@@ -830,16 +847,22 @@ mod tests {
         let mut c = SystemClock::new();
         let _ = c.frame_sleep(true);
         for tick in [COMBAT_TICK_MS, BUFF_TICK_MS] {
-            let (slept, woken) = pace_low_power_frame(&mut c, &window, tick);
+            let (slept, woken) = pace_low_power_frame(&mut c, &window, tick, false);
             assert_eq!(woken, Woken::Time);
             assert!(
                 (tick..tick + 60).contains(&slept),
                 "a {tick} ms tick slept {slept} ms"
             );
         }
+        // A teleport arriving ticks at a hidden window's rest.
+        let (slept, _) = pace_low_power_frame(&mut c, &window, BUFF_TICK_MS, true);
+        assert!(
+            (17..77).contains(&slept),
+            "an arrival's tick slept {slept} ms"
+        );
         for wake in [Woken::Packet, Woken::Window] {
             window.0.borrow_mut().push_back(wake);
-            let (slept, woken) = pace_low_power_frame(&mut c, &window, BUFF_TICK_MS);
+            let (slept, woken) = pace_low_power_frame(&mut c, &window, BUFF_TICK_MS, false);
             assert_eq!(woken, wake);
             assert!(slept < 50, "{wake:?} ended the wait at once: {slept} ms");
         }
@@ -890,7 +913,7 @@ mod tests {
         .unwrap();
         let mut c = SystemClock::new();
         let _ = c.frame_sleep(true);
-        let (slept, woken) = pace_low_power_frame(&mut c, &window, 200);
+        let (slept, woken) = pace_low_power_frame(&mut c, &window, 200, false);
         assert_eq!(woken, Woken::Time);
         assert!(slept >= 200, "{slept} ms");
 
@@ -899,7 +922,7 @@ mod tests {
             let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
             peer.send_to(b"Alba tells you", to).unwrap();
         });
-        let (slept, woken) = pace_low_power_frame(&mut c, &window, 1_000);
+        let (slept, woken) = pace_low_power_frame(&mut c, &window, 1_000, false);
         sender.join().unwrap();
         assert_eq!(woken, Woken::Packet);
         assert!(

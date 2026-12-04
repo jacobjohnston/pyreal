@@ -3,7 +3,7 @@
 //! A portal's swirl is its setup's default script: a turning emitter whose pictures shrink as
 //! they show, and a glow of the portal's colour. In place of those particles the portal is drawn
 //! as one ball of the puffs' volume ([`crate::puffs::GATE`]): a funnel turned to face the eye,
-//! leaning a little off it and going round so its depth shows, its arms spiralling in to a dark
+//! leaning a little off it and going round so its depth shows, its arms spiralling in to a bright
 //! heart and turning faster the nearer they come, as a smoke whirl's do ([`crate::puffs::VORTEX`]),
 //! glowing in the colour of the portal's own glow picture over the funnel's see-through, shaded
 //! body. `shaders/gates.wgsl` draws it.
@@ -44,16 +44,13 @@ pub const SCRIPTS: [(u32, u32, &str); 11] = [
     (0x3300_10EF, 0x0200_167E, "great purple"),
 ];
 
-/// The disc's radius over the setup's height, how high its middle stands over the ground (over its
-/// radius), and how far its colour is reckoned from its picture's mean colour (a glow picture's
-/// mean is about half its colour; a swirl's darker).
-const RADIUS: f32 = 0.98;
-const LIFT: f32 = 0.85;
+/// How far its colour is reckoned from its picture's mean colour (a glow picture's mean is about
+/// half its colour; a swirl's darker).
 const GLOW_MEAN: f32 = 0.55;
 const SWIRL_MEAN: f32 = 0.22;
-/// A portal's swirl's starting scale: a portal whose swirl starts larger (the great purple's) is
-/// drawn that much wider.
-const SWIRL_SCALE: f32 = 5.0;
+/// Its radius over its swirl's reach: retail's swirl shows out to 0.68 of its reach (its largest
+/// pictures are born unseen and fade in as they shrink), the vortex to 0.77 of its radius.
+const REACH: f32 = 0.88;
 /// How much deeper its colour is than its picture's mean, which the picture's dark edge greys: its
 /// palest channel's share of its brightest is raised to this power, its hue kept.
 const HUE: f32 = 1.6;
@@ -110,9 +107,12 @@ pub fn gate_of(
     let setup = driver.part_array.setup.as_ref()?;
     let script = setup.default_script.filter(|s| is_portal_script(*s))?;
     let look = look_of(&*driver.assets, script, |id| {
-        sprites.get(&id).map(|s| s.as_ref().map(|s| s.colour))
+        sprites
+            .get(&id)
+            .map(|s| s.as_ref().map(|s| (s.colour, s.half)))
     })?;
-    // Placed by its turning swirl, else by its frame.
+    // Placed and sized as its turning swirl is: in the middle of its swirl's emitter, as wide as its
+    // swirl's picture as it starts (whose edge fades as the vortex's does). Else by its frame.
     let (centre, axis) = driver
         .particles
         .iter()
@@ -129,13 +129,13 @@ pub fn gate_of(
         );
     let scale = driver.part_array.scale.x.max(1e-3);
     let ground = driver.particle_parent_frame().origin;
-    let radius = setup.height * RADIUS * scale * look.width;
+    let radius = look.reach * REACH * scale;
     let centre = centre + offset;
     #[allow(clippy::cast_sign_loss)] // a hash of its place
     let seed = (floor_to_i32(ground.x * 7.31) as u32).wrapping_mul(0x9E37_79B9)
         ^ (floor_to_i32(ground.y * 5.17) as u32).wrapping_mul(0x85EB_CA6B);
     Some(Gate {
-        centre: Vec3::new(centre.x, centre.y, ground.z + offset.z + radius * LIFT),
+        centre,
         axis,
         radius,
         base: ground.z + offset.z,
@@ -146,37 +146,38 @@ pub fn gate_of(
     })
 }
 
-/// A portal's look from its script: its colour and its heart's, how much wider it is than a
-/// usual portal, and the picture its dust is drawn with.
+/// A portal's look from its script: its colour and its heart's, its swirl's reach (its widest
+/// picture's half width at its starting scale, metres), and the picture its dust is drawn with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GateLook {
     pub colour: Vec3,
     pub heart: Vec3,
-    pub width: f32,
+    pub reach: f32,
     pub sprite: u32,
 }
 
-/// The look of the portal whose default script is `script`, its pictures' mean colours as
-/// `colour_of` gives them (`None` while one is not yet known, `Some(None)` when it has none).
+/// The look of the portal whose default script is `script`, its pictures' mean colours and half
+/// widths as `picture_of` gives them (`None` while one is not yet known, `Some(None)` when it has
+/// none).
 #[must_use]
 pub fn look_of(
     assets: &dyn pyreal_animation::data::AnimAssets,
     script: DataId,
-    colour_of: impl Fn(u32) -> Option<Option<Vec3>>,
+    picture_of: impl Fn(u32) -> Option<Option<(Vec3, f32)>>,
 ) -> Option<GateLook> {
     // Its colours as its script starts them (not every one of them may be live): its hue its
     // swirls' (the pictures retail draws; its glows' are software-only and of other hues), its
     // brightness its glows'.
     let (mut glows, mut swirls, mut sprite) = (Vec::new(), Vec::new(), None);
-    let mut widest = SWIRL_SCALE;
+    let mut reach = 0.0f32;
     for e in emitters(assets, script) {
         let id = sprite_of(&e).0;
-        let c = colour_of(id)??;
+        let (c, half) = picture_of(id)??;
         match e.particle_type {
             ParticleType::ParabolicLvgagr => glows.push(c / GLOW_MEAN),
             ParticleType::ParabolicLvlalr if e.final_scale < e.start_scale * 0.3 => {
                 swirls.push(c / SWIRL_MEAN);
-                widest = widest.max(e.start_scale);
+                reach = reach.max(half * e.start_scale);
             }
             _ => continue,
         }
@@ -187,7 +188,7 @@ pub fn look_of(
     Some(GateLook {
         colour: held(*hues.first()?, *lights.first()?),
         heart: held(*hues.last()?, *lights.last()?),
-        width: widest / SWIRL_SCALE,
+        reach: (reach > 0.0).then_some(reach)?,
         sprite: sprite?,
     })
 }
@@ -258,15 +259,11 @@ pub fn drawn(
     if shown <= 0.0 {
         return Vec::new();
     }
-    // Its disc faced toward the eye; its dust drawn in about its own axis, which holds still
-    // however the eye moves.
-    let faced = Gate {
-        axis: (eye - g.centre).normalize_or(g.axis),
-        ..*g
-    };
+    // Its disc carries its own axis (the shader turns it toward the eye and keeps it near its own
+    // plane); its dust is drawn in about that axis, which holds still however the eye moves.
     let mut out = vec![Drawn {
         sprite: g.sprite,
-        transform: ball(&faced),
+        transform: ball(g),
         alpha: shown,
         cell,
         distance: g.centre.distance(eye),

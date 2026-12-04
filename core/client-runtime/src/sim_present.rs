@@ -34,6 +34,22 @@ pub struct SimPresentation {
     /// What the frame simulation and object dispatch counted, over the whole run.
     pub steps: StepCounters,
     pub objects: ObjectCounters,
+    /// The engine's placing of a jump behind portal space ([`SimPresentation::place_jumps_over`]).
+    jump: SimJump,
+}
+
+/// A device that places a jump's destination a few milliseconds a drawn frame, as the engine
+/// does behind portal space: only frames that draw the world place any of it.
+#[derive(Debug, Default)]
+struct SimJump {
+    /// Drawn frames a jump takes; 0 places it at once.
+    draws: u32,
+    /// Drawn frames left of the jump being placed.
+    left: u32,
+    /// Whether portal space shows.
+    portal: bool,
+    /// The viewer's block when the world was last drawn.
+    drawn_at: Option<(i32, i32)>,
 }
 
 /// The half of a device-free world the presentation holds beside the application's `WorldState`:
@@ -56,7 +72,14 @@ impl SimPresentation {
             stream_budget: None,
             steps: StepCounters::default(),
             objects: ObjectCounters::default(),
+            jump: SimJump::default(),
         }
+    }
+
+    /// Place a jump behind portal space over `draws` frames that draw the world, as a device does
+    /// a few milliseconds a frame; 0 places it at once.
+    pub fn place_jumps_over(&mut self, draws: u32) {
+        self.jump.draws = draws;
     }
 
     /// Keep the window's queued blocks waiting, unbuilt, while `held`, as a device that takes
@@ -114,6 +137,14 @@ impl Presentation for SimPresentation {
         self.device.set_game_viewport(viewport);
     }
     fn draw_scene(&mut self, world: Option<&WorldState>) -> Result<(), PresentError> {
+        let at = world.and_then(WorldState::viewer_block);
+        let j = &mut self.jump;
+        if j.portal && at != j.drawn_at && j.drawn_at.is_some() {
+            j.left = j.draws;
+        } else {
+            j.left = j.left.saturating_sub(1);
+        }
+        j.drawn_at = at;
         self.device.draw_scene(world)
     }
     fn end_frame(&mut self) -> Result<(), PresentError> {
@@ -248,6 +279,14 @@ impl Presentation for SimPresentation {
 
     fn set_world_view_state(&mut self, hidden: bool, view_distance: Option<f32>) {
         self.device.set_world_view_state(hidden, view_distance);
+    }
+
+    fn set_portal_look(&mut self, look: Option<pyreal_client_contract::teleport::PortalLook>) {
+        self.jump.portal = look.is_some();
+    }
+
+    fn loading_destination(&self) -> bool {
+        self.jump.portal && self.jump.left > 0
     }
 
     fn overlay_upload(

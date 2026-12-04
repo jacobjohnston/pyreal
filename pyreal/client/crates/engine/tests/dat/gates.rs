@@ -117,8 +117,8 @@ fn a_portals_colour_is_found_by_its_setup() {
 }
 
 /// Each portal's colour as drawn is its swirl's hue (the picture retail draws), so the blue portal
-/// is blue and not violet and the orange one orange and not red; the great purple is drawn wider
-/// by as much as its swirl starts larger.
+/// is blue and not violet and the orange one orange and not red; each is as wide as its swirl's
+/// picture as it starts (5 times its 0.725 m half width, the great purple's 7 times).
 #[test]
 fn each_portal_is_drawn_in_its_swirls_hue_and_size() {
     let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
@@ -126,7 +126,11 @@ fn each_portal_is_drawn_in_its_swirls_hue_and_size() {
     let look = |setup: u32| {
         let script = assets.setup(DataId(setup)).and_then(|s| s.default_script);
         pyreal_engine::gates::look_of(&assets, script.expect("its script"), |id| {
-            Some(Some(pyreal_engine::puffs::picture(&store, DataId(id)).1))
+            let colour = pyreal_engine::puffs::picture(&store, DataId(id)).1;
+            Some(Some((
+                colour,
+                pyreal_engine::puffs::picture_half(&store, DataId(id)),
+            )))
         })
         .expect("a look")
     };
@@ -136,6 +140,8 @@ fn each_portal_is_drawn_in_its_swirls_hue_and_size() {
     assert!(orange.y > orange.x * 0.15, "{orange}");
     let yellow = look(0x0200_05D6).colour;
     assert!(yellow.y > yellow.x * 0.7, "{yellow}");
-    assert!((look(0x0200_01B3).width - 1.0).abs() < 1e-6);
-    assert!((look(0x0200_167E).width - 1.4).abs() < 1e-3);
+    for &(_, setup, name) in &SCRIPTS[..10] {
+        assert!((look(setup).reach - 3.625).abs() < 1e-3, "{name}");
+    }
+    assert!((look(0x0200_167E).reach - 5.075).abs() < 1e-3);
 }

@@ -81,12 +81,14 @@ impl<S: Shell> App<S> {
         }
     }
 
-    /// Pace a Low-Power frame at its rate, and count what woke it.
-    pub(super) fn pace_low_power_frame(&mut self) {
+    /// Pace a Low-Power frame at its rate, quicker while a teleport is `arriving`, and count what
+    /// woke it.
+    pub(super) fn pace_low_power_frame(&mut self, arriving: bool) {
         let (_, woken) = crate::platform::clock::pace_low_power_frame(
             self.pacer.as_mut(),
             self.window.as_ref(),
             self.low_power.tick_ms(),
+            arriving,
         );
         self.low_power.counters.woke(woken);
         if woken == Woken::Window {

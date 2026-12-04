@@ -510,3 +510,200 @@ fn a_refused_arrival_that_waited_for_its_block_stays_where_it_was_put() {
         "the body is not where it was sent: {at:?} against {sunk:?}"
     );
 }
+
+/// Frames, as the window's own pace spaces them, on one shared reading: each frame takes the
+/// milliseconds it was paced to, a full-rate frame a sixtieth of a second. Never sleeps.
+#[derive(Clone, Default)]
+struct PacedTime(std::rc::Rc<std::cell::Cell<(f64, f64)>>);
+
+impl PacedTime {
+    /// Seconds since it was made.
+    fn now(&self) -> f64 {
+        self.0.get().0
+    }
+
+    fn took(&self, ms: u32) -> u32 {
+        let step = if ms == 0 {
+            1.0 / 60.0
+        } else {
+            f64::from(ms) / 1e3
+        };
+        let (now, _) = self.0.get();
+        self.0.set((now + step, step));
+        ms
+    }
+}
+
+impl crate::platform::clock::Pacer for PacedTime {
+    fn frame_sleep(&mut self, _is_active_app: bool) -> u32 {
+        self.took(0)
+    }
+    fn spaced_frame_sleep(&mut self, frame_ms: u32) -> u32 {
+        self.took(frame_ms)
+    }
+    fn woken_frame_sleep(
+        &mut self,
+        frame_ms: u32,
+        _wait: &mut dyn FnMut(std::time::Duration) -> bool,
+    ) -> u32 {
+        self.took(frame_ms)
+    }
+}
+
+impl crate::platform::clock::Clock for PacedTime {
+    fn monotonic_secs(&self) -> f64 {
+        self.now()
+    }
+    fn tick_ms(&self) -> u32 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let ms = (self.now() * 1e3) as u32;
+        ms
+    }
+    fn unix_time(&self) -> Option<std::time::Duration> {
+        crate::platform::clock::system_unix_time()
+    }
+    fn utc_offset_secs(&self, _at: i64) -> i32 {
+        0
+    }
+    fn fixed_step(&self) -> Option<f64> {
+        Some(match self.0.get().1 {
+            0.0 => 1.0 / 60.0,
+            step => step,
+        })
+    }
+}
+
+/// [`logged_in`] with its frames spaced as the window's pace asks ([`PacedTime`]) and a device that
+/// places a jump behind portal space over two seconds of drawn frames, as a few milliseconds a
+/// frame does.
+fn logged_in_paced() -> (App<NullShell>, NullShell, PacedTime) {
+    let (mut app, shell) = logged_in();
+    let time = PacedTime::default();
+    app.clock = Box::new(time.clone());
+    app.pacer = Box::new(time.clone());
+    sim_mut(&mut app).place_jumps_over(120);
+    (app, shell, time)
+}
+
+/// Seconds a portal trip takes, from the server's two messages to the world drawn again.
+fn trip_seconds(
+    app: &mut App<NullShell>,
+    shell: &mut NullShell,
+    time: &PacedTime,
+    cell: u32,
+    at: Vec3,
+    teleport_ts: u16,
+) -> f64 {
+    let began = time.now();
+    object_step(app, shell, &teleport_coming());
+    object_step(app, shell, &teleport_to(cell, at, teleport_ts));
+    while app.teleport.anim.state == TeleportAnimState::Off {
+        assert!(app.frame(shell));
+    }
+    through_the_tunnel(app, shell);
+    time.now() - began
+}
+
+/// Behaviour: world.teleport.a-trip-in-the-background-ends-as-soon-as-in-front
+///
+/// **A portal trip taken while the window is in the background, with Slow Down in the Background
+/// on, ends as soon as one taken with the window in front.** The device places the destination
+/// behind portal space a few milliseconds a drawn frame, so a trip whose frames were slowed to two
+/// a second sat in portal space thirty times as long. The trip's frames now run at full rate
+/// wherever the window is, and the frames after it are slowed again.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_portal_trip_in_the_background_ends_as_soon_as_one_in_front() {
+    use pyreal_client_contract::options::{background, store};
+    let (mut app, mut shell, time) = logged_in_paced();
+    assert!(store::set_value(
+        background::SLOW_DOWN_IN_BACKGROUND,
+        pyreal_client_contract::view::PrefValue::Bool(true)
+    ));
+
+    app.pump.state.is_active_app = true;
+    let in_front = trip_seconds(
+        &mut app,
+        &mut shell,
+        &time,
+        AWAY,
+        Vec3::new(12.0, 12.0, 300.0),
+        1,
+    );
+
+    app.pump.state.is_active_app = false;
+    let in_background = trip_seconds(
+        &mut app,
+        &mut shell,
+        &time,
+        HOME,
+        Vec3::new(96.0, 96.0, 300.0),
+        2,
+    );
+    assert!(
+        in_background < in_front + 1.0,
+        "a trip in the background took {in_background:.1} s, one in front {in_front:.1} s"
+    );
+
+    let before = time.now();
+    assert!(app.frame(&mut shell));
+    assert!(
+        time.now() - before > 0.4,
+        "the frames after the trip are slowed again"
+    );
+    store::clear();
+}
+
+/// Behaviour: world.teleport.a-trip-ends-when-low-power-begins-on-the-way
+///
+/// **A portal trip ends when Low-Power Mode begins while its destination is being placed, about as
+/// soon as one taken in front.** The window goes to the background a few frames into the trip, with
+/// Low-Power set to show there: it draws no world, so the device places no more of the
+/// destination, and portal space waited on it until the window came back. It now waits only on
+/// what the frame itself builds, and the trip's frames tick quickly. The frame it ends in waits out
+/// Low-Power's own one-second tick.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_portal_trip_ends_when_low_power_begins_on_the_way() {
+    let (mut app, mut shell, time) = logged_in_paced();
+    app.set_background_low_power(true);
+    app.pump.state.is_active_app = true;
+    let in_front = trip_seconds(
+        &mut app,
+        &mut shell,
+        &time,
+        AWAY,
+        Vec3::new(12.0, 12.0, 300.0),
+        1,
+    );
+
+    let began = time.now();
+    object_step(&mut app, &mut shell, &teleport_coming());
+    object_step(
+        &mut app,
+        &mut shell,
+        &teleport_to(HOME, Vec3::new(96.0, 96.0, 300.0), 2),
+    );
+    for _ in 0..10 {
+        assert!(app.frame(&mut shell));
+    }
+    assert!(
+        app.present.loading_destination(),
+        "the destination is being placed when the window goes to the background"
+    );
+
+    app.pump.state.is_active_app = false;
+    through_the_tunnel(&mut app, &mut shell);
+    assert!(app.low_power.showing(), "Low-Power shows");
+    let took = time.now() - began;
+    assert!(
+        took < in_front + 1.5,
+        "the trip took {took:.1} s, one in front {in_front:.1} s"
+    );
+}
