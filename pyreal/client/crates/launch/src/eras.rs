@@ -127,6 +127,14 @@ fn feature_label(name: &str) -> String {
         "heritage_undead" => "Undead heritage".into(),
         "heritage_olthoi" => "Olthoi Soldier heritage".into(),
         "heritage_olthoi_spitter" => "Olthoi Spitter heritage".into(),
+        "multi_strike_attacks" => "Multi-strike attacks".into(),
+        "two_handed_combat" => "Two Handed Combat skill".into(),
+        "void_magic" => "Void Magic skill".into(),
+        "shield_skill" => "Shield skill".into(),
+        "recklessness" => "Recklessness skill".into(),
+        "sneak_attack" => "Sneak Attack skill".into(),
+        "dirty_fighting" => "Dirty Fighting skill".into(),
+        "summoning" => "Summoning skill".into(),
         _ => {
             let words = name.replace('_', " ");
             let mut c = words.chars();

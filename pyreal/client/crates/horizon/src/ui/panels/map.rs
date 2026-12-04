@@ -678,10 +678,10 @@ pub struct MapView {
     pub zoom: f32,
     /// The picture's pixel in the middle of the view.
     pub centre: (f32, f32),
-    /// Where the out, in and fit buttons were drawn this frame.
+    /// Where the out, in and Reset buttons were drawn this frame.
     pub buttons: Option<[Rect; 3]>,
-    /// What was drawn under the picture this frame, by name: the buttons, the coordinates and the
-    /// journal's controls, which must never overlap.
+    /// What was drawn under the picture this frame, by name: the buttons, the coordinates, the
+    /// journal's controls and the date and time, which must never overlap.
     pub bar: Vec<(&'static str, Rect)>,
     /// Where the pointer last was in a pan under way.
     drag: Option<(f32, f32)>,
@@ -1206,6 +1206,95 @@ pub fn tile_key(col: u32, row: u32) -> String {
     format!("map.tile-{col}-{row}")
 }
 
+/// What stands before the game's date under the map, as the game's own map window words it.
+pub const DATE_PREFIX: &str = "Date: ";
+/// See [`DATE_PREFIX`].
+pub const TIME_PREFIX: &str = "Time: ";
+
+/// The room under the picture: two rows of controls, the date's row and a margin, in points.
+const UNDER: f32 = 92.0;
+/// Where the date's row starts under the picture, in points: past the two rows of controls.
+const DATE_ROW_AT: f32 = 64.0;
+/// The date's row's height, in points.
+const DATE_ROW: f32 = 20.0;
+/// The width of the button that zooms the map back out to the whole of it, `Reset`, in points:
+/// room for its word at the buttons' size.
+const RESET_WIDTH: f32 = 66.0;
+
+/// The part of `src` of the picture `tex` that holds ink (any texel not wholly clear), in its
+/// texels: its left, top, right and bottom, the last two just past the ink.
+fn inked(art: &Art, tex: crate::art::TexId, src: Rect) -> Option<(f32, f32, f32, f32)> {
+    let pixels = art.pixels(tex)?;
+    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
+    // LINT-OK: a glyph's place in its page, whole texels inside the page.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (x0, y0, x1, y1) = (
+        (src.x.max(0.0) as usize).min(w),
+        (src.y.max(0.0) as usize).min(h),
+        (src.right().max(0.0) as usize).min(w),
+        (src.bottom().max(0.0) as usize).min(h),
+    );
+    let mut ink: Option<(usize, usize, usize, usize)> = None;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let alpha = match (u32::try_from(x), u32::try_from(y)) {
+                (Ok(tx), Ok(ty)) => pixels.pixel(tx, ty)[3],
+                _ => 0,
+            };
+            if alpha > 0 {
+                let (l, t, r, b) = ink.unwrap_or((x, y, x + 1, y + 1));
+                ink = Some((l.min(x), t.min(y), r.max(x + 1), b.max(y + 1)));
+            }
+        }
+    }
+    // LINT-OK: texel indices inside a page, far inside f32's exact range.
+    #[allow(clippy::cast_precision_loss)]
+    ink.map(|(l, t, r, b)| (l as f32, t as f32, r as f32, b as f32))
+}
+
+/// The left and right of the ink of the letters drawn since quad `from` (a line of `style`), in
+/// screen pixels: their own pass, not the edge drawn about them.
+fn ink_across(p: &Painter<'_>, style: &TextStyle, from: usize) -> Option<(f32, f32)> {
+    let drawn = &p.list.quads[from.min(p.list.quads.len())..];
+    // A line with an edge is drawn five times, the four edge passes first.
+    let letters = if style.edge.is_some() {
+        &drawn[drawn.len() - drawn.len() / 5..]
+    } else {
+        drawn
+    };
+    letters.iter().fold(None, |span, q| {
+        let (l, _, r, _) = inked(p.art, q.tex?, q.src)?;
+        let k = q.dst.w / q.src.w.max(1.0);
+        let (left, right) = (q.dst.x + (l - q.src.x) * k, q.dst.x + (r - q.src.x) * k);
+        Some(span.map_or((left, right), |(a, b): (f32, f32)| {
+            (a.min(left), b.max(right))
+        }))
+    })
+}
+
+/// `text` in `row`, its ink's left edge on the row's left (`Align::Left`) or its ink's right edge
+/// on the row's right (`Align::Right`), whatever the side bearings of its first and last letters.
+/// Where its ink is.
+fn text_by_ink(
+    p: &mut Painter<'_>,
+    style: &TextStyle,
+    row: Rect,
+    align: Align,
+    text: &str,
+) -> Option<(f32, f32)> {
+    let from = p.list.quads.len();
+    p.text_in(style, row, align, text);
+    let (left, right) = ink_across(p, style, from)?;
+    let dx = match align {
+        Align::Right => row.right() - right,
+        _ => row.x - left,
+    };
+    for q in &mut p.list.quads[from..] {
+        q.dst.x += dx;
+    }
+    Some((left + dx, right + dx))
+}
+
 impl Windows {
     /// Let the map's tiles go while its window is closed; the world is kept.
     pub(super) fn map_closed(&mut self, p: &Painter<'_>) {
@@ -1259,11 +1348,17 @@ impl Windows {
         } else {
             body
         };
-        // The picture, as large as the window holds it over two rows of controls.
+        // The picture, as large as the window holds it over two rows of controls and the date's,
+        // on whole pixels so what lines up with its edges lines up to the pixel.
         let top = 8.0 * k;
-        let side = (body.w - 24.0 * k).min(body.h - 78.0 * k - top + 8.0 * k);
+        let side = (body.w - 24.0 * k).min(body.h - UNDER * k - top).floor();
         self.map_view.bar.clear();
-        let area = Rect::new(body.x + (body.w - side) / 2.0, body.y + top, side, side);
+        let area = Rect::new(
+            (body.x + (body.w - side) / 2.0).round(),
+            (body.y + top).round(),
+            side,
+            side,
+        );
         self.map_view.settle(area);
         self.map_zoom_buttons(p, ctx, state, body, area);
         self.map_travel_button(p, ctx, state, (body, area));
@@ -1403,6 +1498,7 @@ impl Windows {
                 out.chat_paste = Some(crate::ui::waypoint::share_text(&w));
             }
         }
+        self.map_date_time(p, ctx, state, area);
         self.map_teleport(p, ctx, state, (body, area), out);
         self.map_explore_go(ctx, state, (area, k), clicked.is_some(), out);
         // The marker's own tooltip over explore mode's.
@@ -2084,8 +2180,38 @@ impl Windows {
         }
     }
 
+    /// Under the controls, the game's date on the left and its time of day on the right, worded as
+    /// the game's own map window words them, each lined up with the picture's edge by its ink.
+    fn map_date_time(&mut self, p: &mut Painter<'_>, ctx: &Ctx<'_>, state: &GameState, area: Rect) {
+        let Some((date, time)) = &state.game_time else {
+            return;
+        };
+        let k = p.scale;
+        let style = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
+        let row = Rect::new(
+            area.x,
+            area.bottom() + DATE_ROW_AT * k,
+            area.w,
+            DATE_ROW * k,
+        );
+        let ink = |(l, r): (f32, f32)| Rect::new(l, row.y, r - l, row.h);
+        if let Some(at) = text_by_ink(p, &style, row, Align::Left, &format!("{DATE_PREFIX}{date}"))
+        {
+            self.map_view.bar.push(("Date", ink(at)));
+        }
+        if let Some(at) = text_by_ink(
+            p,
+            &style,
+            row,
+            Align::Right,
+            &format!("{TIME_PREFIX}{time}"),
+        ) {
+            self.map_view.bar.push(("Time", ink(at)));
+        }
+    }
+
     /// The buttons under the picture: closer about the player while they are in view and otherwise
-    /// about the view's middle, further out the same way, and back to the fit.
+    /// about the view's middle, further out the same way, and Reset, back out to the whole map.
     fn map_zoom_buttons(
         &mut self,
         p: &mut Painter<'_>,
@@ -2110,10 +2236,13 @@ impl Windows {
             x += (w + 4.0) * k;
             r
         };
-        let (out_at, in_at, fit_at) = (next(30.0), next(30.0), next(44.0));
-        view.buttons = Some([out_at, in_at, fit_at]);
-        view.bar
-            .extend([("Zoom Out", out_at), ("Zoom In", in_at), ("Fit", fit_at)]);
+        let (out_at, in_at, reset_at) = (next(30.0), next(30.0), next(RESET_WIDTH));
+        view.buttons = Some([out_at, in_at, reset_at]);
+        view.bar.extend([
+            ("Zoom Out", out_at),
+            ("Zoom In", in_at),
+            ("Reset", reset_at),
+        ]);
         if state.is_admin {
             let places = next(64.0);
             view.bar.push(("Places", places));
@@ -2127,7 +2256,7 @@ impl Windows {
         if kit::button(p, ctx, in_at, "+", view.zoom < most) {
             view.zoom_about(area, view.zoom * BUTTON_STEP, anchor);
         }
-        if kit::button(p, ctx, fit_at, "Fit", view.zoom > 1.0) {
+        if kit::button(p, ctx, reset_at, "Reset", view.zoom > 1.0) {
             view.zoom_about(area, 1.0, anchor);
         }
     }

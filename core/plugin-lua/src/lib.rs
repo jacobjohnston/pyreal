@@ -165,6 +165,14 @@ impl Budget {
             self.deadline.set(Some(d + by));
         }
     }
+
+    /// The milliseconds of the entry's budget left at `now`: 0 once it has run out, and outside an
+    /// entry.
+    fn left_ms(&self, now: Duration) -> f64 {
+        self.deadline
+            .get()
+            .map_or(0.0, |d| d.saturating_sub(now).as_secs_f64() * 1000.0)
+    }
 }
 
 /// The deadline of the entry in progress, on the VM's clock.
@@ -296,11 +304,16 @@ impl LuauInstance {
             libraries.set(*name, *source)?;
         }
         let traceback: Function = lua.globals().get::<Table>("debug")?.get("traceback")?;
+        // The milliseconds of its budget the entry in progress has left, for the plugin itself
+        // (`task.budget_left`).
+        let leaving = budget.clone();
+        let c = clock.clone();
+        let left = lua.create_function(move |_, ()| Ok(leaving.left_ms(c.now())))?;
         let (api, dispatch, new_entry): (Table, Function, Function) = lua
             .load(PRELUDE)
             .set_name("=bindings")
             .set_mode(ChunkMode::Text)
-            .call((hostcall, compile, traceback, libraries))?;
+            .call((hostcall, compile, traceback, libraries, left))?;
         let globals = lua.globals();
         let mut api_names = Vec::new();
         for pair in api.pairs::<String, mlua::Value>() {

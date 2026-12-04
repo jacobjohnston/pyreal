@@ -97,6 +97,8 @@ pub const OPS: &[Op] = &[
          doc: "Start a timer; each time it is due a `task.timer` event with its id arrives." },
     Op { name: "task.cancel", lua: Some("task.cancel"), params: &[p("timer", Ty::Int)], result: None,
          doc: "Cancel a timer." },
+    Op { name: "task.budget_left", lua: Some("task.budget_left"), params: &[], result: Some(Ty::Num),
+         doc: "The milliseconds of its time budget the entry in progress has left; 0 once it has run out." },
     Op { name: "task.error", lua: None, params: &[p("message", Ty::Str)], result: None,
          doc: "Report an error the plugin caught: told in the chat, the whole of it in the log." },
     Op { name: "store.get", lua: None, params: &[p("scope", Ty::Str), p("key", Ty::Str)], result: Some(Ty::Value),

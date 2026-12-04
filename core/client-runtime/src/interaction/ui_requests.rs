@@ -129,9 +129,11 @@ feedback,channel: 0x1A, text},
                 // by enable_selection's current-focus fallback. Nothing is sent here.
                 UiRequest::SetTalkFocus { focus } => {
                     if let Some(focus) = pyreal_client_model::chat::TalkFocus::from_raw(focus) {
+                        // Tell to <name> is shut while there is no chat target with a name.
                         if focus == pyreal_client_model::chat::TalkFocus::Selected {
-                            if let Some(target) = game.selected_chat_player() {
-                                game.chat.set_speakable_target(Some(target), true);
+                            if game.named_chat_target().is_some()
+                                && game.chat.is_talk_focus_enabled(focus)
+                            {
                                 game.chat.set_talk_focus(focus);
                             }
                         } else {
@@ -232,14 +234,36 @@ feedback,channel: 0x1A, text},
                     self.stats.ui_requests_handled += 1;
                     continue;
                 }
+                UiRequest::PluginGives(target) => {
+                    game.plugin_questions.plugin_act =
+                        Some((pyreal_client_model::questions::Act::Give, target, now.0));
+                    self.stats.ui_requests_handled += 1;
+                    continue;
+                }
+                UiRequest::PluginUses(item) => {
+                    game.plugin_questions.plugin_act =
+                        Some((pyreal_client_model::questions::Act::Use, item, now.0));
+                    self.stats.ui_requests_handled += 1;
+                    continue;
+                }
+                UiRequest::AnswerQuestion { context, yes } => {
+                    if let Some(q) = game.plugin_questions.take_question(context) {
+                        self.confirm_server_confirmation(q.confirmation_type, context, yes);
+                    }
+                    self.stats.ui_requests_handled += 1;
+                    continue;
+                }
                 UiRequest::UseOn {
                     item,
                     target,
                     equipped,
                 } => {
                     use pyreal_client_model::inventory::use_object::UseOutcome;
-                    // A craft question about this combine is the plugin's to answer.
+                    // A craft question about this combine is the plugin's to answer, and so is a
+                    // Yes/No question that follows it.
                     game.crafting.plugin_use = Some((item, target, now.0));
+                    game.plugin_questions.plugin_act =
+                        Some((pyreal_client_model::questions::Act::Use, item, now.0));
                     let split = game.split;
                     let outcome =
                         game.use_object_on(&mut req, &mut out, item, target, equipped, split, now);
@@ -878,8 +902,12 @@ feedback,channel: 0x1A, text},
                     game.close_trade_window(now, &mut out, &mut req);
                     self.stats.trade_control_sent += 1;
                 }
+                // The squelch row toggles the chat target, player or not; a row left open on an
+                // earlier target does nothing.
                 UiRequest::ToggleCharacterSquelch(object) => {
-                    if game.selected_chat_player() == Some(object) {
+                    if game.chat.last_speakable_target == Some(object)
+                        && game.weenie(object).is_some()
+                    {
                         let squelched = game.chat.is_squelched(object, "", 1);
                         game.modify_character_squelch(&mut req, object, !squelched, "", 1);
                         self.stats.squelch_requests += 1;

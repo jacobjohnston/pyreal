@@ -430,23 +430,19 @@ impl Hud {
             .collect()
     }
 
-    /// The communication state projected into either interface's target menu.
+    /// The communication state projected into either interface's target menu. The target is the
+    /// chat target, player or not, while it has a name.
     #[must_use]
     pub fn chat_focus_view(
         &self,
         world: &pyreal_client_model::World,
     ) -> pyreal_client_contract::chat::mainchat::ChatFocusView {
-        let selected = world.selected_chat_player();
-        let mut enabled = world.chat.enabled_focuses();
-        let mut selectable = world.chat.selectable_focuses();
-        enabled[2] = selected.is_some();
-        selectable[2] = selected.is_some();
         pyreal_client_contract::chat::mainchat::ChatFocusView {
             focus: world.chat.talk_focus as u32,
-            enabled,
-            selectable,
+            enabled: world.chat.enabled_focuses(),
+            selectable: world.chat.selectable_focuses(),
             is_olthoi: self.is_olthoi(world),
-            target: selected.and_then(|id| {
+            target: world.named_chat_target().and_then(|id| {
                 world.weenie(id).map(
                     |w| pyreal_client_contract::chat::mainchat::SpeakableTarget {
                         id: id.0,

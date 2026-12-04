@@ -23,6 +23,9 @@ pub(crate) mod ubscript;
 /// Crafting for plugins: the world's recipe answers and the server's craft questions.
 pub(crate) mod crafting;
 
+/// The server's Yes/No questions after a plugin's own give or use.
+pub(crate) mod questions;
+
 /// `nav.move_along` heard point by point, and stopped from a point's handler.
 pub(crate) mod move_along;
 
@@ -39,6 +42,10 @@ pub(crate) mod automation_status;
 pub(crate) mod clients;
 /// Follow and Assist, its local peers, and the control lease from Luau and `.met` metas.
 pub(crate) mod follow;
+/// Imported metas: disabled rules, bots' command lines and RynthAi's own conditions.
+mod metas;
+/// Recall On Death and Recall When Low On Components.
+mod recall;
 
 /// Auto-Heal in the client: kits, potions, food and heal spells as the character can use them.
 pub(crate) mod auto_heal;
@@ -94,6 +101,7 @@ pyreal_testkit::scenarios! {
     scenario_tabs_a_number_and_a_choice_take_the_players_changes => tabs_a_number_and_a_choice_take_the_players_changes ["plugins.ui.tabs-a-number-and-a-choice-take-the-players-changes"],
     scenario_the_plugin_bar_shows_each_plugin_and_toggles_its_main_window => the_plugin_bar_shows_each_plugin_and_toggles_its_main_window ["plugins.ui.the-plugin-bar-shows-each-plugin-and-toggles-its-main-window"],
     scenario_a_resizable_window_takes_the_players_size_within_its_bounds => a_resizable_window_takes_the_players_size_within_its_bounds ["plugins.ui.a-resizable-window-takes-the-players-size-within-its-bounds"],
+    scenario_a_window_with_a_minimize_button_rolls_up_and_back => a_window_with_a_minimize_button_rolls_up_and_back ["plugins.ui.a-window-with-a-minimize-button-rolls-up-and-back"],
     scenario_a_node_stretches_across_its_container_unless_it_keeps_its_own_size => a_node_stretches_across_its_container_unless_it_keeps_its_own_size ["plugins.ui.a-node-stretches-across-its-container-unless-it-keeps-its-own-size"],
     scenario_growing_nodes_share_the_room_left_in_proportion_within_their_bounds => growing_nodes_share_the_room_left_in_proportion_within_their_bounds ["plugins.ui.growing-nodes-share-the-room-left-in-proportion-within-their-bounds"],
     scenario_where_nothing_says_the_last_list_or_text_box_grows => where_nothing_says_the_last_list_or_text_box_grows ["plugins.ui.where-nothing-says-the-last-list-or-text-box-grows"],
@@ -141,6 +149,7 @@ pyreal_testkit::scenarios! {
     scenario_stopping_an_attack_cancels_it_and_fails_its_promise => stopping_an_attack_cancels_it_and_fails_its_promise ["plugins.automation.stopping-an-attack-cancels-it-and-fails-its-promise"],
     scenario_a_heal_is_its_own_domain_and_a_debuff_is_cast_once_per_target => a_heal_is_its_own_domain_and_a_debuff_is_cast_once_per_target ["plugins.automation.a-heal-is-its-own-domain-and-a-debuff-is-cast-once-per-target"],
     scenario_a_plugin_crafts_by_the_worlds_recipe_answer_and_answers_its_own_craft_question => a_plugin_crafts_by_the_worlds_recipe_answer_and_answers_its_own_craft_question ["plugins.automation.a-plugin-crafts-by-the-worlds-recipe-answer-and-answers-its-own-craft-question"],
+    scenario_a_plugin_answers_the_question_after_its_own_give_or_use => a_plugin_answers_the_question_after_its_own_give_or_use ["plugins.automation.a-plugin-answers-the-question-after-its-own-give-or-use"],
     scenario_beneficial_spells_on_another_character_are_their_own_domain => beneficial_spells_on_another_character_are_their_own_domain ["plugins.automation.beneficial-spells-on-another-character-are-their-own-domain"],
     scenario_a_cast_with_no_target_takes_the_selections_domain => a_cast_with_no_target_takes_the_selections_domain ["plugins.automation.a-cast-with-no-target-takes-the-selections-domain"],
     scenario_a_compiled_plugin_counts_what_the_same_lua_plugin_counts => a_compiled_plugin_counts_what_the_same_lua_plugin_counts ["plugins.packages.a-compiled-plugin-counts-what-the-same-lua-plugin-counts"],
@@ -179,6 +188,21 @@ fn ui_event<M: pyreal_protocol::Message>(m: &M) -> SessionEvent {
         opcode: M::OPCODE,
         blob: w.into_inner(),
     }
+}
+
+/// The run's clock counts whole frames: a tenth of a second is three frames every time.
+#[test]
+fn six_hundred_tenths_of_a_second_step_exactly_1800_frames() {
+    let mut run = PluginRun::new();
+    for _ in 0..600 {
+        run.advance(0.1);
+    }
+    assert_eq!(run.frames(), 1_800);
+    assert!((run.now() - 60.0).abs() < 1e-9, "{}", run.now());
+    for _ in 0..360 {
+        run.advance(10.0);
+    }
+    assert_eq!(run.frames(), 1_800 + 108_000);
 }
 
 fn the_audit_names_each_loaded_plugin_and_the_permissions_its_manifest_names() {
@@ -329,6 +353,7 @@ fn a_failing_or_runaway_plugin_is_suspended() {
 }
 
 fn a_plugin_that_needs_what_the_host_lacks_is_refused() {
+    assert_case("core", "optional-unknown");
     core(
         "refused",
         "plugins.load.a-plugin-that-needs-what-the-host-lacks-is-refused-with-the-reason",
@@ -350,6 +375,7 @@ fn the_character_store_opens_at_login_and_keeps_plain_values() {
 }
 
 fn timers_and_sleeping_tasks_run_on_the_frame_clock() {
+    assert_case("core", "budget-left");
     core(
         "timers",
         "plugins.tasks.timers-and-sleeping-tasks-run-on-the-frame-clock",
@@ -695,6 +721,11 @@ fn the_plugin_bar_shows_each_plugin_and_toggles_its_main_window() {
 fn a_resizable_window_takes_the_players_size_within_its_bounds() {
     assert_case("ui", "resize");
     note_asserted("plugins.ui.a-resizable-window-takes-the-players-size-within-its-bounds");
+}
+
+fn a_window_with_a_minimize_button_rolls_up_and_back() {
+    assert_case("ui", "minimize");
+    note_asserted("plugins.ui.a-window-with-a-minimize-button-rolls-up-and-back");
 }
 
 fn a_node_stretches_across_its_container_unless_it_keeps_its_own_size() {
@@ -1184,6 +1215,11 @@ fn an_attacks_swing_goes_only_at_its_target() {
 fn a_plugin_crafts_by_the_worlds_recipe_answer_and_answers_its_own_craft_question() {
     assert_case("automation", "craft");
     note_asserted("plugins.automation.a-plugin-crafts-by-the-worlds-recipe-answer-and-answers-its-own-craft-question");
+}
+
+fn a_plugin_answers_the_question_after_its_own_give_or_use() {
+    assert_case("automation", "confirm");
+    note_asserted("plugins.automation.a-plugin-answers-the-question-after-its-own-give-or-use");
 }
 
 fn a_heal_is_its_own_domain_and_a_debuff_is_cast_once_per_target() {

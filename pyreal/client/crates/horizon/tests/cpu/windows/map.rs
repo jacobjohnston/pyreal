@@ -97,7 +97,7 @@ fn click(h: &mut Harness, state: &GameState, at: (f32, f32)) -> Vec<UiRequest> {
 }
 
 #[test]
-fn a_player_s_wheel_zooms_about_the_pointer_and_the_buttons_step_and_fit() {
+fn a_player_s_wheel_zooms_about_the_pointer_and_the_buttons_step_and_reset() {
     let (state, art) = (player(), Arc::new(Art::empty()));
     let (mut h, area) = opened(&art, &state);
     let at = (area.x + area.w * 0.7, area.y + area.h * 0.3);
@@ -116,12 +116,12 @@ fn a_player_s_wheel_zooms_about_the_pointer_and_the_buttons_step_and_fit() {
     );
 
     let zoom = h.ui.windows.map_view.zoom;
-    let [out, closer, fit] = h.ui.windows.map_view.buttons.expect("the buttons");
+    let [out, closer, reset] = h.ui.windows.map_view.buttons.expect("the buttons");
     click(&mut h, &state, middle(closer));
     assert!(h.ui.windows.map_view.zoom > zoom);
     click(&mut h, &state, middle(out));
     assert!((h.ui.windows.map_view.zoom - zoom).abs() < 0.01);
-    click(&mut h, &state, middle(fit));
+    click(&mut h, &state, middle(reset));
     assert_eq!(h.ui.windows.map_view.zoom, 1.0);
 }
 
@@ -798,9 +798,9 @@ fn exploration_mode_sets_and_shows_no_waypoint_and_the_world_s_comes_back_after(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Under the picture every control and the player's coordinates stand inside the window and clear
-/// of each other, for a player and for an administrator with Places and Teleport, at the window's
-/// own size and at a larger interface scale.
+/// Under the picture every control, the player's coordinates and the game's date and time stand
+/// inside the window and clear of each other, for a player and for an administrator with Places and
+/// Teleport, at the window's own size and at a larger interface scale.
 #[test]
 fn the_controls_under_the_map_never_overlap_for_a_player_or_an_administrator() {
     let art = built_in();
@@ -808,6 +808,7 @@ fn the_controls_under_the_map_never_overlap_for_a_player_or_an_administrator() {
         for admin in [false, true] {
             let mut state = if admin { administrator() } else { player() };
             state.coords = Some((42.3, -33.3));
+            state.game_time = Some(("Thistledown 30, 10 P.Y.".into(), "Dawnsong-and-Half".into()));
             let mut h = Harness {
                 ui: HorizonUi::new(
                     Arc::clone(&art),
@@ -843,10 +844,12 @@ fn the_controls_under_the_map_never_overlap_for_a_player_or_an_administrator() {
             let mut want = vec![
                 "Zoom Out",
                 "Zoom In",
-                "Fit",
+                "Reset",
                 "Coordinates",
                 "Journal pages",
                 "Add Waypoint to Journal",
+                "Date",
+                "Time",
             ];
             if admin {
                 want.extend(["Places", "Teleport"]);

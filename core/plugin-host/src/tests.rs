@@ -514,7 +514,7 @@ fn a_typed_command_reaches_the_plugin_that_claimed_it() {
         "",
     )]);
     h.frame();
-    assert_eq!(h.verbs, ["xp", "plugin", "shop"]);
+    assert_eq!(h.verbs, ["xp", "plugin", "shop", "vt", "ra", "mt", "ub"]);
     h.frame_with(0.05, &[], &[typed("xp", "reset now")]);
     assert_eq!(
         h.printed_text(),
@@ -684,6 +684,57 @@ fn a_window_click_is_delivered_at_the_next_frame_and_a_toggle_keeps_its_new_valu
         dump(&h)
     );
     assert_eq!(h.console("test.ui"), ["auto is\ttrue"]);
+}
+
+/// A window declared `minimize = true` rolls up at its minimize button and is shown whole again at
+/// the next press; its plugin hears `ui.minimized` and `ui.restored` at the next frame, the state
+/// survives the plugin declaring the window again, and the host remembers it for the character. A
+/// window that offers no button refuses the press.
+#[test]
+fn a_window_with_a_minimize_button_rolls_up_and_back_and_its_plugin_hears_each() {
+    let mut h = Harness::new(vec![package(
+        "test.ui",
+        r#"
+        local function declare()
+            ui.window{ id = "main", title = "Test", minimize = true, ui.label{ text = "hi" } }
+        end
+        declare()
+        ui.window{ id = "plain", title = "Plain", ui.label{ text = "hi" } }
+        on("ui.minimized", function(e) print("minimized", e.window); declare() end)
+        on("ui.restored", function(e) print("restored", e.window) end)
+        "#,
+        "",
+    )]);
+    h.frame();
+    let minimized = |h: &Harness| h.host.window("test.ui", "main").map(|w| w.minimized);
+    let remembered = |h: &Harness| h.host.layout("minimized/test.ui/main").cloned();
+    assert_eq!(minimized(&h), Some(false));
+    h.host
+        .ui_input("test.ui", "main", UiInput::Minimize)
+        .expect("minimize");
+    assert_eq!(minimized(&h), Some(true), "rolled up at once");
+    assert_eq!(remembered(&h), Some(Value::Bool(true)));
+    // Pressed again while rolled up, it asks for nothing new.
+    h.host
+        .ui_input("test.ui", "main", UiInput::Minimize)
+        .expect("minimize again");
+    assert!(h.console("test.ui").is_empty(), "not before the next frame");
+    h.frame();
+    assert_eq!(h.console("test.ui"), ["minimized\tmain"]);
+    assert_eq!(minimized(&h), Some(true), "declared again, still rolled up");
+    h.host
+        .ui_input("test.ui", "main", UiInput::Restore)
+        .expect("restore");
+    h.frame();
+    assert_eq!(h.console("test.ui"), ["minimized\tmain", "restored\tmain"]);
+    assert_eq!(minimized(&h), Some(false));
+    assert_eq!(remembered(&h), None);
+    assert!(
+        h.host
+            .ui_input("test.ui", "plain", UiInput::Minimize)
+            .is_err(),
+        "a window with no minimize button"
+    );
 }
 
 /// A press on the game's map reaches, at the next frame, every plugin here that listens, with the
@@ -1634,7 +1685,8 @@ fn a_watching_host_reloads_a_plugin_whose_files_changed() {
 }
 
 /// An engine that, loading a package, calls every operation of the API's schema once and notes in
-/// the console each one the host does not know.
+/// the console each one the host does not know: all but those an engine answers itself (the
+/// console line, and the entry's budget left, which only the engine knows).
 #[derive(Debug)]
 struct Probe;
 
@@ -1669,7 +1721,7 @@ impl pyreal_plugin_api::engine::ScriptInstance for ProbeVm {
         _: &str,
     ) -> Result<(), pyreal_plugin_api::engine::ScriptError> {
         for op in pyreal_plugin_api::schema::OPS {
-            if op.name == "console.print" {
+            if op.name == "console.print" || op.name == "task.budget_left" {
                 continue;
             }
             if let Err(pyreal_plugin_api::engine::CallError::Unknown(_)) = host.call(op.name, &[]) {

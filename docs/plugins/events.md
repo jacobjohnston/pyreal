@@ -87,6 +87,7 @@ are not changes.
 | `inventory.item_moved` | `id`, `container`, `previous` |
 | `items.appraised` | `id`: an appraisal arrived, whoever asked for it |
 | `craft.confirm` | `question`, `item`, `target`, `chance`, `text`: the server asks whether to go on with a combine this plugin sent (`act.use_on`), as it does when the character's craft dialog option is on; `chance` is the one the server gives, 0 to 1 (nil when its text gives none). Only the plugin whose combine it is hears it, and answers it with `act.confirm`; one left unanswered for 10 seconds is answered No. A question about the player's own combine is the player's, and no plugin hears it |
+| `game.confirm` | `question`, `type` (`yes_no`, or `augmentation` for using an augmentation), `after` (`give` or `use`), `object` (what the plugin gave to, or what it used), `text`: the server asks Yes or No after a give or a use this plugin sent (`items.give`, `act.use`, `act.use_on`), with nothing else given or used since. Only that plugin hears it, and answers it with `act.confirm`; one left unanswered for 10 seconds is answered No. A question after the player's own give or use is the player's, and no plugin hears it |
 | `commerce.vendor_opened` | `id` (the vendor) |
 | `commerce.vendor_closed` | `id` |
 | `commerce.trade_opened` | `partner` |
@@ -99,6 +100,8 @@ are not changes.
 | `ui.closed` | `window`: the player closed it, from its close box or the plugin bar |
 | `ui.opened` | `window`: the player opened it from the plugin bar |
 | `ui.resized` | `window`, `width`, `height`: the player let go of a resizable window's edge, corner or grip at this size, in character cells and lines, within the bounds the window declares |
+| `ui.minimized` | `window`: the player rolled the window up to its title bar with its minimize button ([ui.md](ui.md#minimizing-a-window)) |
+| `ui.restored` | `window`: the player showed a rolled up window whole again with its minimize button |
 | `map.clicked` | `position` (`{ ns, ew }`: the place under the pointer, to a thousandth), `button` (`left`, `right` or `middle`), `modifiers` (`{ ctrl, shift, alt }`, each true while held): the player pressed the game's world map ([below](#clicks-on-the-map)) |
 | `action.completed` | `id`, `action` (its name, `items.move`), `value` (an appraisal's table; nil for most) |
 | `service.call` | `id`, `from` (the calling plugin), `service`, `args`, `gesture`: a call to a service this plugin offers ([services.md](services.md)); the Lua interface answers it with the offered function |

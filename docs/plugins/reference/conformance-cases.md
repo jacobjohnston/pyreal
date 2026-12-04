@@ -6,13 +6,13 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 
 | profile | cases |
 |---|---|
-| [Core](#core) | 26 |
-| [UI](#ui) | 16 |
+| [Core](#core) | 28 |
+| [UI](#ui) | 17 |
 | [Overlay](#overlay) | 6 |
 | [Nav](#nav) | 20 |
 | [Pregame](#pregame) | 3 |
 | [Peers](#peers) | 1 |
-| [Automation](#automation) | 20 |
+| [Automation](#automation) | 21 |
 | [UtilityBelt scripts](#ubscript) | 7 |
 
 ## Core
@@ -21,6 +21,7 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 |---|---|---|
 | [`appraise`](../conformance/core/appraise/) | An appraisal settles its promise with what it told and raises the appraised event; one nobody answers fails as a timeout. | a scripted world |
 | [`budget`](../conformance/core/budget/) | A handler that runs past its time budget is stopped, and a plugin that does so three times within a minute is suspended. | the host's frames alone |
+| [`budget-left`](../conformance/core/budget-left/) | Each entry into a plugin, its load, a task and a timer, reads how many milliseconds of its time budget are left. | the host's frames alone |
 | [`chat-filter`](../conformance/core/chat-filter/) | A plugin hides incoming lines, and those lines are not shown. | the recorded session `long-solo-play` |
 | [`chat-lines`](../conformance/core/chat-lines/) | A plugin hears every chat line in the order it arrived, with its kind, its type's number and its place in the frame, and its own local line is printed without being sent. | the recorded session `long-solo-play` |
 | [`chat-send`](../conformance/core/chat-send/) | A line a plugin sends is never taken for a command, however its verb is spelled and whenever the verb is claimed: it reaches neither a plugin nor the host and opens no activation, while the player's own typed command still does. | a scripted world |
@@ -33,6 +34,7 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 | [`net`](../conformance/core/net/) | A plugin's HTTPS requests reach only the domains its manifest lists (and their subdomains), at the port listed (443 when none is), over https and never to an address; a request to another domain fails, saying so, and each settles with the answer or why it failed. | the host's frames alone |
 | [`net-unnamed`](../conformance/core/net-unnamed/) | A plugin whose manifest does not name net.http makes no HTTPS request, even to a domain it lists: the request fails, saying so. | the host's frames alone |
 | [`objects`](../conformance/core/objects/) | A plugin hears an object's state change with the keys that changed and its walking past a metre, reads every property type an appraisal or the object's own qualities carry and a creature's health, and finds objects by property conditions, class, distance and a predicate. | a scripted world |
+| [`optional-unknown`](../conformance/core/optional-unknown/) | A plugin whose manifest lists as optional a capability the host does not know is loaded, and the host answers that it does not have it. | the host's frames alone |
 | [`policy`](../conformance/core/policy/) | A world's published policy document sets each domain's rule, denies what it leaves out, and is what plugins read. | a scripted world |
 | [`refused`](../conformance/core/refused/) | A plugin that needs a capability the host does not have is not loaded, and the player is told why. | the host's frames alone |
 | [`sandbox`](../conformance/core/sandbox/) | A plugin has no file, process or source-loading functions, cannot change the libraries or the API, and can require only modules in its own package. | the host's frames alone |
@@ -65,6 +67,7 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 | [`layout-scroll`](../conformance/ui/layout-scroll/) | A window shorter than its nodes' least height scrolls through them: they are laid out at their least height (a list at three rows), as wide as the body less the scrollbar's room. | the host's frames alone |
 | [`layout-stretch`](../conformance/ui/layout-stretch/) | Across a column every node is as wide as the column but a picture, which keeps its own size; in a row a list is as tall as the row and a button stands in its middle; a row's justify end puts the room its nodes leave before them, and a column's align center keeps its nodes at their natural width in its middle. | the host's frames alone |
 | [`layout-tabs-scroll`](../conformance/ui/layout-tabs-scroll/) | A window with tabs shorter than its page keeps its row of tabs where it is and scrolls the page alone: the body does not scroll, and the page's nodes are laid out at their least height, as wide as the page less the scrollbar's room. | the host's frames alone |
+| [`minimize`](../conformance/ui/minimize/) | A window declared with a minimize button rolls up to its title bar at the player's press and is shown whole again at the next, stays rolled up when the plugin declares it again, and the plugin hears ui.minimized and ui.restored. | the host's frames alone |
 | [`resize`](../conformance/ui/resize/) | A window declared resizable takes the size the player gives it, within the bounds it declared (cells wide, lines high), keeps it when the plugin declares the window again, and the plugin hears ui.resized. | the host's frames alone |
 
 ## Overlay
@@ -86,7 +89,7 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 | [`follow`](../conformance/nav/follow/) | A follow closes on its object to within range and holds there until stopped; stopping it lets the run lock go and fails its promise as stopped. | a scripted world |
 | [`journey`](../conformance/nav/journey/) | A journey to a dungeon walks to the portal that leads there, uses it and walks on to the goal; its legs and what the use taught reach the plugin as events, its promise settles on arrival, and the world's store keeps the portal's destination as learned. | a scripted world |
 | [`journey-automated`](../conformance/nav/journey-automated/) | A journey with no gesture behind it needs the world's leave: a world that allows navigation only with a gesture refuses it. | a scripted world |
-| [`journey-plan`](../conformance/nav/journey-plan/) | A plan answers the journey's legs and expected seconds without moving the character; with portals left out, a dungeon has no journey; past sixteen waiting for an answer, a plan is refused. | a scripted world |
+| [`journey-plan`](../conformance/nav/journey-plan/) | A plan answers the journey's legs and expected seconds without moving the character; with portals left out, a dungeon has no journey; a share of health a fall may cost is from 0 to 1; past sixteen waiting for an answer, a plan is refused. | a scripted world |
 | [`journey-refused`](../conformance/nav/journey-refused/) | A portal that refuses the character is learned as refused, and the journey is planned again by another way, which is told with the reason. | a scripted world |
 | [`journey-stop`](../conformance/nav/journey-stop/) | nav.stop ends the plugin's journey, which fails as stopped; the player's own movement ends one as interrupted. | a scripted world |
 | [`jump`](../conformance/nav/jump/) | A jump faces its heading, charges for the time asked holding the walk key and the direction it leaps in, then leaps; with no direction it goes straight up; the player's own movement while it charges puts it down without a leap, and a charge past the full bar or an unknown direction is refused. | a scripted world |
@@ -127,6 +130,7 @@ Every case of the conformance suite, by profile: what it proves (its `expect.tom
 | [`cast-no-target`](../conformance/automation/cast-no-target/) | A cast with no target lands on the selection, so its domain is the selection's: a world that allows buffs and denies combat refuses a debuff cast with no target while a monster is selected. | a scripted world |
 | [`combat`](../conformance/automation/combat/) | A plugin enters combat through the combat toggle, swings at a target with the combat window's own requests (height and power), and returns to peace; each settles on what the client saw. | a scripted world |
 | [`combat-stop`](../conformance/automation/combat-stop/) | combat.stop cancels a swing already sent with the server, drops one still charging before it goes, and fails the plugin's attacks in flight or queued as stopped. | a scripted world |
+| [`confirm`](../conformance/automation/confirm/) | The server's Yes/No question after the plugin's own give, and its question before an augmentation the plugin used, come to that plugin as game.confirm with what it gave to or used; act.confirm answers each once, and a second answer finds no question. | a scripted world |
 | [`craft`](../conformance/automation/craft/) | craft.recipes fails as no_recipes until the world offers recipe answers, refuses an item that is not the character's, and then settles with the world's answer; the server's craft question about the plugin's own combine comes to it as craft.confirm with the chance, act.confirm answers it once, and a second answer finds no question. | a scripted world |
 | [`expressions`](../conformance/automation/expressions/) | Expressions in VTank's language evaluate with its operators, precedence, variables, lists, patterns and game functions; an unsupported function or a malformed expression is an error, not a value. | a scripted world |
 | [`expressions-ub`](../conformance/automation/expressions-ub/) | UtilityBelt's additions to the expression language evaluate as it documents them: dictionaries, indexing and slicing, the list library with item expressions, math and bitwise operators, kept and shared variables, stopwatches, a lazy ifthen, exec, the calendar and the meta's own state; a bracket left open at the end is closed there. | a scripted world |

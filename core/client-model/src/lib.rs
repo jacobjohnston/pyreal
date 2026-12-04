@@ -58,6 +58,7 @@ pub mod objmap;
 pub mod player;
 pub mod portal_storm;
 pub mod qualities;
+pub mod questions;
 pub mod quests;
 /// Object-range checks that close panels when the player walks away.
 pub mod range;

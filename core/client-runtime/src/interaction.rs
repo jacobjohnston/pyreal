@@ -535,6 +535,13 @@ pub struct Interaction {
     player_motions_pending: Option<bool>,
     /// The requests this frame produced, drained into the session by [`draw_use_time_with_chat_focus`].
     outbox: Vec<Request>,
+    /// Whether the client has yet to tell the server it has arrived from a teleport or the
+    /// log-in (the login-complete notification), pushed in by `App` before each send pass. A
+    /// server may ignore a use made before then without a word (Empyrean ignores a portal's).
+    arrival_pending: bool,
+    /// Uses of things in the world made while [`Self::arrival_pending`], in order. They go out
+    /// with the first send pass after the arrival is reported, which the final client did not do.
+    held_uses: Vec<Request>,
     /// Ordered notices for the current gameplay subscriber; App drains even without a UI.
     pending_external_container: Vec<ExternalContainerNotice>,
     /// The open-salvage-panel notice and the two item notices, in
@@ -675,7 +682,8 @@ pub struct Interaction {
     /// widening `apply_events` to take `now` — is a signature change across 22 call sites,
     /// which is not worth a 16 ms correction.
     pub last_use_time: pyreal_primitives::LocalTime,
-    /// The clock craft questions are timed by: the frame's time, as the UI requests last ran.
+    /// The clock a plugin's questions (craft questions, and those after its give or use) are timed
+    /// by: the frame's time, as the UI requests last ran.
     pub craft_clock: f64,
     pub stats: InteractionStats,
     /// The magic notices [`Self::handle_magic_action`] raised and the UI has not been handed yet.
@@ -743,6 +751,9 @@ struct Notices {
     /// this sink is: `absorb` is the one place all of them arrive, and the handler needs the
     /// frame's selection geometry.
     selection_changes: u32,
+    /// What each selection-change notice selected, in order, for the chat target, which follows
+    /// a new selection the moment it is made.
+    selections: Vec<Option<ObjectId>>,
     /// The two notices that resolve the trade panel's pending stack split (the first also
     /// resolves the vendor sell list's), in the exact order raised by the batch.
     trade_split: Vec<TradeSplitNotice>,
@@ -844,7 +855,10 @@ impl pyreal_client_model::NoticeSink for Notices {
             // Selection assignment raises this only when the id actually
             // moved, matching the native early return — so a re-select of the same object with
             // `force = 0` raises nothing and reaches no handler, in this build and in retail.
-            Notice::SelectionChanged { .. } => self.selection_changes += 1,
+            Notice::SelectionChanged { current, .. } => {
+                self.selection_changes += 1;
+                self.selections.push(current);
+            }
             // Inventory pending-row notices. Backpack placement shows the
             // pending item before attempting placement, then retracts it if the attempt
             // is refused. Without a UI receiver the pack would show nothing until the
@@ -1077,6 +1091,18 @@ impl Interaction {
     /// check's only test.
     pub fn note_controlled_by_server(&mut self, on: bool) {
         self.controlled_by_server = on;
+    }
+
+    /// Whether the client has yet to tell the server it has arrived, pushed in by `App` before
+    /// each send pass: uses of things in the world wait until it has.
+    pub fn note_arrival_pending(&mut self, pending: bool) {
+        self.arrival_pending = pending;
+    }
+
+    /// How many uses are waiting for the arrival to be reported.
+    #[must_use]
+    pub fn held_uses(&self) -> usize {
+        self.held_uses.len()
     }
 
     /// Whether a cast asked for while a spell is still being cast leaves the player moving

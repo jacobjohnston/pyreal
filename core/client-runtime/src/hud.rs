@@ -585,7 +585,7 @@ pub struct Hud {
     pub coords: Option<(f32, f32)>,
     /// The `(date, time-of-day name)` pair supplied by the simulation clock.
     ///
-    /// Fed from `App::frame` out of `crate::present::Scene::game_date_time`, beside the
+    /// Fed by `App::sync_hud` out of `crate::present::Scene::game_date_time`, beside the
     /// `ViewerFrame` and for the same reason: the clock belongs to the scene, the panels read it
     /// through [`HudView`], and this is the one place both are in hand. Unlike [`Self::coords`] it
     /// is **not** derived from the player's cell and does not go away indoors — see

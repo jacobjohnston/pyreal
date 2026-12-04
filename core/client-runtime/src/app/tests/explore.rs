@@ -239,3 +239,59 @@ fn wp_hands_the_interface_a_waypoint_where_the_viewer_stands() {
         .collect();
     assert_eq!(names, [None, Some("The square".to_owned())]);
 }
+
+/// Ported from Dereth f6487aaff.
+/// The date and the time the map shows are in the HUD from the first frame with a world, read
+/// from the clock the sky runs on, and follow the server's time from the frame after it arrives.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads retail dats: --features retail-dats"
+)]
+fn the_huds_date_and_time_are_the_worlds_clock_from_the_first_frame() {
+    let store = Arc::new(pyreal_dat::testing::open_store().expect("retail dats"));
+    let dat_dir = pyreal_dat::testing::dat_dir();
+    let mut app = App::<NullShell>::bring_up_with_store(
+        Config {
+            headless: true,
+            connect: false,
+            sound: false,
+            dat_dir: dat_dir.clone(),
+            ..Config::default()
+        },
+        Some(store),
+        |_| Ok(Platform::headless(64, 64)),
+        |_, _, _, _| Ok(Box::new(SimPresentation::new(64, 64))),
+    )
+    .expect("bring-up");
+    let mut shell = NullShell;
+    app.start_shell(&mut shell).expect("the shell starts");
+    let place = crate::explore::read_place("0xA9B40017 [84 7.1 94] 1 0 0 0").unwrap();
+    app.begin_explore(
+        &mut shell,
+        &ExploreStart {
+            dat_dir,
+            classic_dat_dir: None,
+            era: None,
+            place,
+        },
+    )
+    .expect("explore begins");
+    assert_eq!(app.hud.game_date_time, None, "nothing has run a frame yet");
+    app.frame(&mut shell);
+    let clock = |app: &App<NullShell>| {
+        app.world
+            .as_ref()
+            .and_then(crate::world_state::WorldState::game_date_time)
+    };
+    let first = clock(&app);
+    assert!(first.is_some(), "the world's clock names a day and an hour");
+    assert_eq!(app.hud.game_date_time, first);
+    // The server's time arrives. The HUD syncs before the world steps its clock, so the frame
+    // after shows it.
+    app.timer.set_time(&*app.clock, 1.0e6);
+    app.frame(&mut shell);
+    app.frame(&mut shell);
+    assert_ne!(app.hud.game_date_time, first, "the server's day");
+    assert_eq!(app.hud.game_date_time, clock(&app));
+}

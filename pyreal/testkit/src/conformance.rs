@@ -138,6 +138,8 @@ pub enum Action {
     Bar(String),
     /// The player resizes a window to cells and lines.
     Resize(String, i64, i64),
+    /// The player presses a window's minimize button: it rolls up, or, rolled up, is shown whole.
+    Minimize(String),
     /// A scripted object walks to map coordinates (north-south, east-west).
     MoveObject(u32, f64, f64),
     /// The player presses a plugin's hotkey, by its node's id.
@@ -174,6 +176,9 @@ pub enum Action {
     ),
     /// The server asks the character to confirm a craft: its question's number and text.
     AskCraft(u32, String),
+    /// The server asks the character a question: its type (6 an augmentation's use, 7 a plain
+    /// Yes/No), its number and its text.
+    Ask(i32, u32, String),
 }
 
 /// One timed step.
@@ -418,6 +423,19 @@ pub fn read_case(dir: &Path) -> Case {
                     .and_then(|i| u32::try_from(i).ok())
                     .unwrap_or(1);
                 Action::AskCraft(q, text.to_owned())
+            } else if let Some(text) = s.get("ask").get("text").as_str() {
+                let a = s.get("ask");
+                Action::Ask(
+                    a.get("type")
+                        .as_i64()
+                        .and_then(|t| i32::try_from(t).ok())
+                        .unwrap_or(7),
+                    a.get("question")
+                        .as_i64()
+                        .and_then(|i| u32::try_from(i).ok())
+                        .unwrap_or(1),
+                    text.to_owned(),
+                )
             } else if let Some(id) = s.get("move_object").get("id").as_i64() {
                 let m = s.get("move_object");
                 Action::MoveObject(
@@ -425,6 +443,8 @@ pub fn read_case(dir: &Path) -> Case {
                     m.get("ns").as_f64().unwrap_or_default(),
                     m.get("ew").as_f64().unwrap_or_default(),
                 )
+            } else if let Some(w) = s.get("minimize").as_str() {
+                Action::Minimize(w.to_owned())
             } else if let Some(w) = s.get("resize").as_str() {
                 Action::Resize(
                     w.to_owned(),
@@ -608,6 +628,7 @@ fn scripted_object(o: &Value, path: &Path) -> ScriptedObject {
             .and_then(|(a, b)| Some((u32::try_from(a).ok()?, u32::try_from(b).ok()?))),
         locations: int("locations").and_then(|v| u32::try_from(v).ok()),
         worn: o.get("worn").as_bool() == Some(true),
+        wielder: None,
         door: match o.get("door").as_str() {
             Some("locked") => Some(crate::plugins::ScriptedDoor { locked: true }),
             Some(_) => Some(crate::plugins::ScriptedDoor { locked: false }),
@@ -628,6 +649,9 @@ fn scripted_object(o: &Value, path: &Path) -> ScriptedObject {
             .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(0),
         burden: int("burden").and_then(|v| u16::try_from(v).ok()),
+        icon_underlay: None,
+        combat_use: None,
+        ammo_type: None,
         spell_id: int("spell_id").and_then(|v| u16::try_from(v).ok()),
         useability: int("useability").and_then(|v| u32::try_from(v).ok()),
         target_type: match o.get("target_type") {
@@ -869,6 +893,7 @@ pub fn run(case: &Case) -> Outcome {
             Action::Unload(id) => run.unload(id),
             Action::Bar(id) => run.bar_click(id),
             Action::Resize(w, width, height) => run.resize(&id, w, *width, *height),
+            Action::Minimize(w) => run.minimize(&id, w),
             Action::MoveObject(object, ns, ew) => run.move_object(*object, *ns, *ew),
             Action::Hotkey(node) => run.press_hotkey(&id, node),
             Action::MapClick(click) => run.map_click(click),
@@ -898,6 +923,7 @@ pub fn run(case: &Case) -> Outcome {
                 run.answer_recipes(request, *status, matches.clone());
             }
             Action::AskCraft(question, text) => run.ask_craft(*question, text),
+            Action::Ask(kind, question, text) => run.ask(*kind, *question, text),
         }
     }
     let wait = total - run.since_entry();

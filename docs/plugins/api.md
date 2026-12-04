@@ -54,11 +54,15 @@ Timers run on the host's frame clock, so a replay fires them on the same frames 
 | `task.cancel(id)` | cancels a timer |
 | `task.spawn(fn, ...)` | runs `fn(...)` as a task (a coroutine) that may sleep |
 | `task.sleep(ms)` | inside a task: waits `ms`, then carries on |
+| `task.budget_left()` | the milliseconds of its time budget the entry in progress has left, 0 once it has run out ([README](README.md#how-a-plugin-runs)); a compiled plugin's `task-budget-left` ([wasm.md](wasm.md)) |
 
 A repeating timer that falls behind fires once and resumes its period from then: it does not burst.
 A plugin holds at most 256 timers at once (a sleeping task holds one); past that, starting another
 fails. A timer due while the plugin is past its share of the frame (see the
 [README](README.md#how-a-plugin-runs)) fires at the next frame instead, in its turn.
+
+`os.clock`, on the host's frame clock, does not move within an entry: a task's own long loop reads
+`task.budget_left()` and sleeps (`task.sleep(0)`) before its entry runs out.
 
 ## The stores
 
@@ -150,6 +154,13 @@ choose a combine before it makes it. Any other world gives no such answer, and t
 with a chance of failing; for a combine a plugin sent, the question comes to that plugin as
 `craft.confirm`, with the chance, and `act.confirm(question, yes)` answers it. Nothing is shown to
 the player for it, and a question left 10 seconds is answered No.
+
+**Questions after a give or a use.** Some gives and uses bring a Yes/No question from the server:
+handing a token to a quest giver, using an augmentation gem. When the question follows the
+plugin's own `items.give`, `act.use` or `act.use_on`, and the client has given or used nothing else
+since, it comes to that plugin as `game.confirm` and `act.confirm(question, yes)` answers it, as a
+craft question is answered. Nothing is shown to the player for it, and one left 10 seconds is
+answered No. Every other question is the player's.
 
 Combat (`combat.set_mode`, `combat.attack`, `combat.stop`), metas, VTank meta files, expressions,
 and the heal and debuff helpers are in [automation.md](automation.md).
@@ -270,7 +281,7 @@ profiles store it).
 
 | method | answers |
 |---|---|
-| `obj:int(key)`, `obj:float(key)`, `obj:str(key)`, `obj:bool(key)` | a property by its number: what every client is told (name, value, burden, material, …) and what the last appraisal added. Integer keys from `0x0D000000` and float keys from `0x0A000000` name figures kept outside the property tables, as loot profiles number them (`0x0D000006` the stack size, `0x0D000022` a weapon's maximum damage, `0x0A00000B` its variance, …) |
+| `obj:int(key)`, `obj:float(key)`, `obj:str(key)`, `obj:bool(key)` | a property by its number: what every client is told (name, value, burden, material, …) and what the last appraisal added. Integer keys from `0x0D000000` and float keys from `0x0A000000` name figures kept outside the property tables, as loot profiles number them (`0x0D000000` the weenie class, `0x0D00001A` the item type, `0x0D00002A` the icon underlay without the picture table's `0x06000000`, `0x0D000006` the stack size, `0x0D000022` a weapon's maximum damage, `0x0A00000B` its variance, …) |
 | `obj:int64(key)`, `obj:did(key)`, `obj:iid(key)` | a 64-bit integer, data-id (a number naming game data: an icon, a setup, a palette) or instance-id (another object) property: the object's own qualities (the client keeps them for the player's character) and then the last appraisal (which carries no instance ids) |
 | `obj:prop(type, key)` | any property by its type's name: `int`, `int64`, `float`, `string`, `bool`, `did` or `iid` |
 | `obj:health()` | what the client knows of its health: `{ current, max, fraction }` for the player, a fellow (the fellowship's figures) or a creature it has appraised; `{ fraction }` for the selected object's health bar alone; nil when it knows nothing |
