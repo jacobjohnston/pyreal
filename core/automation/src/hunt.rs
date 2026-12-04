@@ -31,7 +31,8 @@ use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{
-    Activity, After, Answer, Priority, Report, Signal, Step, View, Want, GAVE_WAY, PLAYER_TOOK_OVER,
+    Activity, After, Answer, Priority, Report, Signal, Step, View, Want, GAVE_WAY, LET_GO,
+    PLAYER_TOOK_OVER,
 };
 use crate::clock::Budget;
 use crate::combat::{CombatHandle, FixtureKind};
@@ -1008,7 +1009,7 @@ impl State {
     /// A walk failed for `why`: a door to open, or one more failure toward passing it over.
     /// Answers whether the point or room is to be passed over.
     fn walk_failed(&mut self, why: &str, w: &Observation) -> bool {
-        if why == GAVE_WAY || why == PLAYER_TOOK_OVER {
+        if why == GAVE_WAY || why == PLAYER_TOOK_OVER || why == LET_GO {
             return false;
         }
         self.see_levers(w);
@@ -2694,6 +2695,10 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
         let s = self.s.borrow();
         let here = view.world.position?;
+        // Struck lately: the fight has the turn, and the walk waits.
+        if view.world.threat.struck() {
+            return None;
+        }
         if !s.in_dungeon(&here) {
             return Some(Want::because("Roaming the area."));
         }
@@ -2738,6 +2743,10 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
         }
     }
 
+    fn lets_go(&mut self, view: &View<'_>) -> bool {
+        self.s.borrow().sent == Some(Sent::Walk) && view.world.threat.struck()
+    }
+
     fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
         let mut s = self.s.borrow_mut();
         s.area_speaks = true;
@@ -2748,6 +2757,10 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                 After::Failed(why.clone())
             }
             (Some(Sent::Walk), Answer::Done) => After::More,
+            (Some(Sent::Walk), Answer::Failed(why)) if why == LET_GO => {
+                s.gave_way_at = s.gave_way_at.or(view.world.position);
+                After::More
+            }
             (Some(Sent::Walk), Answer::Failed(why)) => {
                 s.walk_failed(why, view.world);
                 After::More

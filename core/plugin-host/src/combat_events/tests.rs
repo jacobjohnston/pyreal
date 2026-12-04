@@ -147,6 +147,49 @@ fn a_blow_taken_goes_to_the_one_of_its_name_in_sight_and_facing_the_character() 
     assert_eq!(taken_from(&e), vec![Some(4)]);
 }
 
+#[test]
+fn a_blow_taken_goes_to_one_of_its_name_close_by_before_one_far_off_or_with_no_place() {
+    let mut w = Line::default();
+    // The one hitting stands close, read as behind a wall and turned away.
+    w.creature(1, "Tusker Slave", 2.0);
+    w.hidden.insert(1);
+    w.turned.insert(1, 90.0);
+    w.creature(2, "Tusker Slave", 18.0);
+    w.turned.insert(2, 10.0);
+    let e = CombatTracker::new().feed(&[struck("Tusker Slave", 10)], &w, 1.0);
+    assert_eq!(taken_from(&e), vec![Some(1)]);
+    // One the client holds with no place never goes ahead of a placed one.
+    w.objects.insert(3, ("Tusker Slave".into(), true, None));
+    w.turned.insert(2, 90.0);
+    let e = CombatTracker::new().feed(&[struck("Tusker Slave", 10)], &w, 1.0);
+    assert_eq!(taken_from(&e), vec![Some(1)]);
+    w.objects.remove(&1);
+    let e = CombatTracker::new().feed(&[struck("Tusker Slave", 10)], &w, 1.0);
+    assert_eq!(taken_from(&e), vec![Some(2)]);
+}
+
+#[test]
+fn a_death_motion_marks_only_its_own_monster_and_the_next_blow_goes_to_one_alive() {
+    let mut w = Line::default();
+    w.creature(1, "Tusker Slave", 2.0);
+    w.creature(2, "Tusker Slave", 3.0);
+    let mut t = CombatTracker::new();
+    let e = t.feed(&[dies(1)], &w, 1.0);
+    assert_eq!(
+        e,
+        vec![CombatEvent::Health {
+            id: 1,
+            fraction: 0.0
+        }]
+    );
+    let e = t.feed(&[struck("Tusker Slave", 10)], &w, 1.5);
+    assert_eq!(taken_from(&e), vec![Some(2)]);
+    // Gone from the client, the dead one's mark goes with it.
+    w.objects.remove(&1);
+    let e = t.feed(&[struck("Tusker Slave", 10)], &w, 2.0);
+    assert_eq!(taken_from(&e), vec![Some(2)]);
+}
+
 fn notice(text: &str) -> WireMessage {
     event(&pyreal_protocol::combat::VictimNotificationOther {
         message: text.into(),

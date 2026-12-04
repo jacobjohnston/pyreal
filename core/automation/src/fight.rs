@@ -11,7 +11,7 @@ use std::time::Duration;
 use pyreal_plugin_api::combat::{CombatEvent, Side};
 
 use crate::activity::{Fight, FIGHT_RANGE};
-use crate::combat::Monster;
+use crate::combat::{Field, Monster};
 use crate::world::{Observation, Place};
 
 /// How near a reachable monster is close, in metres: combat comes first and loot waits.
@@ -130,6 +130,12 @@ impl Strikes {
     pub fn by(&self, m: &Monster) -> bool {
         self.by_id.contains_key(&m.id) || self.by_name.contains_key(&m.name)
     }
+
+    /// Whether something struck the character lately from no monster `f` holds.
+    #[must_use]
+    pub fn unplaced(&self, f: &Field) -> bool {
+        !self.by_name.is_empty() || self.by_id.keys().any(|id| f.monster(*id).is_none())
+    }
 }
 
 /// What the controller judges of the monsters about, each tick.
@@ -141,6 +147,8 @@ pub struct Threat {
     pub close: bool,
     /// A reachable monster struck the character lately.
     pub striking: bool,
+    /// Something struck the character lately from no monster the field holds.
+    pub unplaced: bool,
     /// Auto-Combat attacked or cast in the last [`LOCKED_FOR`]: its target is locked.
     pub locked: bool,
     /// The reachable monsters, by id.
@@ -159,6 +167,13 @@ impl Threat {
     #[must_use]
     pub const fn pressing(&self) -> bool {
         self.close || self.striking
+    }
+
+    /// The character was struck lately by a reachable monster or one the field doesn't hold: a
+    /// hunt's walk waits for the fight.
+    #[must_use]
+    pub const fn struck(&self) -> bool {
+        self.striking || self.unplaced
     }
 
     /// No reachable monster is close, as far as the client knows.
@@ -182,6 +197,7 @@ pub fn judge(
     let mut near = false;
     if let Some(f) = obs.field.as_ref() {
         t.known = true;
+        t.unplaced = strikes.unplaced(f);
         for m in &f.monsters {
             let struck = strikes.by(m);
             if !reachable(m, here, struck, out_of_reach(m)) {

@@ -88,12 +88,12 @@ pub use clock::{Budget, Clock, FakeClock, SystemClock, WallTime};
 pub use combat::{
     auto_combat, pick_damage, Ammo, Arm, CombatHandle, CombatSettings, CombatSpell, Debuff, Field,
     Fixture, FixtureKind, Monster, MonsterRule, MonsterRules, NoTable, OffHand, Ranking, Shape,
-    Shield, SpellKind, Style, Weaknesses, Weapon, WeaponChoice,
+    Shield, SpellKind, Style, Unlist, Unlisted, Weaknesses, Weapon, WeaponChoice,
 };
 pub use command::Command;
 pub use controller::{
     player_yield, Automation, Hold, InputKind, Keeper, Lease, LeaseNews, MetaSwitch, PlayerInput,
-    Settings,
+    Settings, AUTOMATIONS_OFF,
 };
 pub use follow::{follow_and_assist, FollowSettings, Mate, MateBuff, Party, Vitals};
 pub use heal::{

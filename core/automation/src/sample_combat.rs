@@ -14,6 +14,7 @@ use crate::combat::{
     auto_combat, Ammo, Arm, CombatHandle, CombatSettings, CombatSpell, Debuff, Field, Monster,
     Shape, Shield, SpellKind, Weapon,
 };
+use crate::heal::Vital;
 use crate::sample::SampleWorld;
 use crate::{Automation, Body, Clock, Command, FakeClock, Log, Place, Settings, Status, WallTime};
 
@@ -93,6 +94,21 @@ pub fn shield(id: u32, name: &str, held: bool) -> Shield {
     }
 }
 
+/// Drain Health Other I to VI, Vitality Siphon and the Incantation: the share taken and the share
+/// of that given back, as the 2005 and End of Retail descriptions say.
+const DRAIN_HEALTH: [(f32, f32); 8] = [
+    (0.25, 2.0),
+    (0.25, 1.6),
+    (0.25, 1.33),
+    (0.25, 1.0),
+    (0.3, 1.0),
+    (0.4, 0.75),
+    (0.5, 0.5),
+    (0.6, 0.35),
+];
+/// The stamina and mana drains' shares taken by level; they give all of it back.
+const DRAIN_OTHER: [f32; 8] = [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6];
+
 /// A combat spell of `kind` at `level` (difficulty 50 a level, 10 mana a level).
 #[must_use]
 pub fn spell(id: u32, name: &str, kind: SpellKind, level: u32) -> CombatSpell {
@@ -127,11 +143,11 @@ pub fn spell(id: u32, name: &str, kind: SpellKind, level: u32) -> CombatSpell {
             SpellKind::Attack(Shape::Wall, _) => 5,
             _ => 1,
         },
-        drain: matches!(kind, SpellKind::Drain(_)).then_some(match level {
-            6.. => (0.4, 0.75),
-            5 => (0.3, 1.0),
-            _ => (0.25, 1.0),
-        }),
+        drain: match kind {
+            SpellKind::Drain(Vital::Health) => Some(DRAIN_HEALTH[level.clamp(1, 8) as usize - 1]),
+            SpellKind::Drain(_) => Some((DRAIN_OTHER[level.clamp(1, 8) as usize - 1], 1.0)),
+            _ => None,
+        },
     }
 }
 
@@ -286,6 +302,7 @@ impl Fight {
             shields: Vec::new(),
             spells: spells(),
             fixtures: Vec::new(),
+            unlisted: Vec::new(),
         };
         let mut f = Self {
             clock,

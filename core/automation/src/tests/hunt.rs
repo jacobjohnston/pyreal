@@ -1852,3 +1852,55 @@ fn rooms_behind_a_door_given_up_on_are_left_out_of_a_round_together_not_one_a_ro
         "{log:?}"
     );
 }
+
+/// A blow at the character from `name`, the server's word alone.
+fn blow_from(name: &str, other: Option<u32>) -> pyreal_plugin_api::CombatEvent {
+    pyreal_plugin_api::CombatEvent::Damage {
+        side: pyreal_plugin_api::combat::Side::Taken,
+        other,
+        name: name.into(),
+        amount: 10,
+        damage_type: pyreal_plugin_api::combat::DamageType::Slash,
+        critical: false,
+        share: None,
+        location: None,
+        spell: None,
+    }
+}
+
+#[test]
+fn a_patrol_lets_go_of_its_walk_and_starts_none_while_a_monster_it_cannot_place_strikes() {
+    let mut b = patrol(HuntSettings::default());
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(30.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    b.run_for(1.0);
+    let walks = b.walks().len();
+    // Struck every second for six seconds by a Tusker Slave the field doesn't hold.
+    for i in 0..6 {
+        b.fight
+            .event(blow_from("Tusker Slave", (i % 2 == 0).then_some(0x7777)));
+        b.run_for(1.0);
+    }
+    let log = b.log();
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("Hunting an area let go of walking")),
+        "{log:?}"
+    );
+    assert_eq!(b.walks().len(), walks, "{log:?}");
+    assert!(log.iter().any(|l| {
+        l
+        == "Auto-Combat: Tusker Slave is hitting you but can't be seen, so automation stands still."
+    }));
+    // The blows stop: the patrol walks on.
+    assert!(
+        b.run_until(15.0, |b| b.walks().len() > walks),
+        "{:?}",
+        b.log()
+    );
+}

@@ -324,6 +324,44 @@ pub struct Field {
     pub spells: Vec<CombatSpell>,
     /// The doors, levers and portals near the character, nearest first.
     pub fixtures: Vec<Fixture>,
+    /// Creatures of a name that struck the character lately that `monsters` leaves out.
+    pub unlisted: Vec<Unlisted>,
+}
+
+/// A creature the client holds that the field leaves out of its monsters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unlisted {
+    pub id: u32,
+    pub name: String,
+    /// Metres from the character, where it is placed.
+    pub distance: Option<f32>,
+    pub why: Unlist,
+}
+
+/// Why the field leaves a creature out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlist {
+    /// The client has no place for it.
+    Unplaced,
+    /// Farther than the field looks.
+    Beyond,
+    /// The server does not let it be attacked.
+    Unattackable,
+    /// In a container.
+    Held,
+}
+
+impl Unlist {
+    /// Why, in words.
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Unplaced => "the client has no place for it",
+            Self::Beyond => "it is farther off than monsters are looked for",
+            Self::Unattackable => "the server says it can't be attacked",
+            Self::Held => "it is in a container",
+        }
+    }
 }
 
 impl Field {
@@ -576,6 +614,8 @@ const LOW_MANA: f32 = 0.3;
 const VULNERABLE: f32 = 1.5;
 /// A point of health a drain gives back counts as a point of damage while the character is hurt.
 const HEALTH_WORTH: f32 = 1.0;
+/// Drain Health Other at this level or lower is cast in place of the higher ones.
+const LOW_DRAIN: u32 = 2;
 /// A monster's most health is worked out from the damage dealt once its health is under this
 /// share.
 const ESTIMATE_UNDER: f32 = 0.97;
@@ -684,6 +724,22 @@ pub struct AttackPlan {
     pub reserve: bool,
 }
 
+/// Leaves Drain Health Other I, else II, as the only Drain Health in `plans` when either can be
+/// cast with the components carried: the higher levels take little more and cast slower.
+fn keep_low_drain(plans: &mut Vec<AttackPlan>, c: Option<&Character>) {
+    let health = SpellKind::Drain(Vital::Health);
+    let low = plans
+        .iter()
+        .map(|p| &p.spell)
+        .filter(|sp| sp.kind == health && (1..=LOW_DRAIN).contains(&sp.level))
+        .filter(|sp| c.is_none_or(|c| crate::components::lacking(c, sp.id).is_none()))
+        .min_by_key(|sp| (sp.level, sp.difficulty, sp.id))
+        .map(|sp| sp.id);
+    if let Some(id) = low {
+        plans.retain(|p| p.spell.kind != health || p.spell.id == id);
+    }
+}
+
 /// What the character's kills of one name have taught: their damage and casts all told.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Learned {
@@ -736,6 +792,10 @@ struct State {
     detailed: BTreeSet<(u32, String)>,
     /// When a monster of each name last struck at the character, hit or not.
     attackers: BTreeMap<String, Duration>,
+    /// Each name that struck from no monster the field holds: when that began, and the last.
+    unplaced: BTreeMap<String, (Duration, Duration)>,
+    /// Monsters out of sight standing in for one hitting the character, by id.
+    stand_in: BTreeSet<u32>,
     /// When each monster's hit was last said, by id (0 when not known) and name.
     hit_said: BTreeMap<(u32, String), Duration>,
     /// The monster that last hurt the character.
@@ -746,6 +806,8 @@ struct State {
     drain_ready: bool,
     /// A monster is being fought or waits to be.
     engaged: bool,
+    /// The Drain Health said to be the fight's drain.
+    drain_said: Option<u32>,
     /// Each kill's line for the log, said every time.
     kill_lines: Vec<String>,
     /// Health's share over the last few seconds.
@@ -871,11 +933,14 @@ pub fn auto_combat<C: From<Command> + 'static>(
         details: Vec::new(),
         detailed: BTreeSet::new(),
         attackers: BTreeMap::new(),
+        unplaced: BTreeMap::new(),
+        stand_in: BTreeSet::new(),
         hit_said: BTreeMap::new(),
         last_hit: None,
         melee: true,
         drain_ready: false,
         engaged: false,
+        drain_said: None,
         kill_lines: Vec::new(),
         vitals: VecDeque::new(),
         calm: None,
@@ -1150,17 +1215,21 @@ impl State {
                     }
                     self.struck_at(name, now);
                     self.say_hit(*other, name, *amount, w.field.as_deref(), now);
+                    self.unplaced_hit(*other, name, w.field.as_deref(), now);
                 }
                 CombatEvent::Evaded {
                     side: Side::Taken,
+                    other,
                     name,
-                    ..
                 }
                 | CombatEvent::Resisted {
                     side: Side::Taken,
+                    other,
                     name,
-                    ..
-                } => self.struck_at(name, now),
+                } => {
+                    self.struck_at(name, now);
+                    self.unplaced_hit(*other, name, w.field.as_deref(), now);
+                }
                 CombatEvent::Damage {
                     side: Side::Dealt,
                     other: Some(id),
@@ -1213,6 +1282,9 @@ impl State {
         }
         self.attackers
             .retain(|_, t| now.saturating_sub(*t) < HURT_WITHIN);
+        if let Some(f) = w.field.as_deref() {
+            self.stand_ins(f, now);
+        }
         self.hit_said
             .retain(|_, t| now.saturating_sub(*t) < HIT_SAID_EVERY);
         if let Some(f) = w.field.as_deref() {
@@ -1232,6 +1304,9 @@ impl State {
                     || f.monsters
                         .iter()
                         .any(|m| self.free(m) && rules.rule_for(&m.name).priority >= 0));
+            if !self.engaged {
+                self.drain_said = None;
+            }
         }
     }
 
@@ -1266,6 +1341,122 @@ impl State {
             });
         self.details
             .push(format!("{name} hit you for {amount}{off}."));
+    }
+
+    /// A blow, miss or spell at the character from `id` (as the server's name was put down to)
+    /// that the field holds no monster for: the name is kept for a stand-in, and the log says why
+    /// once for each sender while it keeps on.
+    fn unplaced_hit(&mut self, id: Option<u32>, name: &str, field: Option<&Field>, now: Duration) {
+        let Some(f) = field else {
+            return;
+        };
+        if name.is_empty() || id.is_some_and(|id| f.monster(id).is_some()) {
+            return;
+        }
+        let since = self.unplaced.get(name).map_or(now, |(s, _)| *s);
+        self.unplaced.insert(name.to_owned(), (since, now));
+        let listed = id.and_then(|id| f.unlisted.iter().find(|u| u.id == id));
+        let nearest = f
+            .monsters
+            .iter()
+            .filter(|m| m.name == name)
+            .map(|m| m.distance)
+            .chain(
+                f.unlisted
+                    .iter()
+                    .filter(|u| u.name == name)
+                    .filter_map(|u| u.distance),
+            )
+            .min_by(f32::total_cmp);
+        let why = match (listed, nearest) {
+            (Some(u), _) => format!(
+                "the {name} it was put down to is not among the monsters about: {}",
+                u.why.words()
+            ),
+            (None, None) => format!("no {name} is known to the client"),
+            (None, Some(d)) if d > ON_YOU => format!(
+                "no {name} is known within {ON_YOU} metres (nearest {} m)",
+                d.round()
+            ),
+            (None, Some(_)) => format!("the blow was put down to no {name} about"),
+        };
+        let kind = format!("unmatched {name} {}", since.as_millis());
+        self.detail_on(
+            id.unwrap_or(0),
+            &kind,
+            format!("{name} hit you, and {why}."),
+        );
+    }
+
+    /// For each name that struck lately with none of its name in sight close by or hit by a blow
+    /// in sight, the one the blow was put down to, else (for a blow the field holds no monster
+    /// for) the nearest of the name, within [`ON_YOU`] on the character's floor stands in for the
+    /// sender, out of sight or not. One standing in for a sender the field holds no monster for
+    /// is taken to have hurt the character; with none, the log says automation stands still.
+    fn stand_ins(&mut self, f: &Field, now: Duration) {
+        self.unplaced
+            .retain(|_, (_, last)| now.saturating_sub(*last) < HURT_WITHIN);
+        self.stand_in.clear();
+        let names: Vec<String> = self.attackers.keys().cloned().collect();
+        for name in names {
+            let unplaced = self.unplaced.contains_key(&name);
+            let of = |m: &&Monster| m.name == name;
+            let close = |m: &&Monster| m.distance <= ON_YOU && !self.apart(m);
+            let seen = f.monsters.iter().filter(of).any(|m| {
+                m.seen() && (self.hurting(m.id, now) || (m.distance <= ON_YOU && !self.apart(m)))
+            });
+            let near = f
+                .monsters
+                .iter()
+                .filter(of)
+                .filter(close)
+                .filter(|m| !self.dead.contains(&m.id) && !self.ghosts.contains_key(&m.id))
+                .filter(|m| unplaced || self.hurting(m.id, now))
+                .min_by(|a, b| {
+                    let key = |m: &Monster| (!self.hurting(m.id, now), m.distance);
+                    let (ka, kb) = (key(a), key(b));
+                    ka.0.cmp(&kb.0)
+                        .then(ka.1.total_cmp(&kb.1))
+                        .then(a.id.cmp(&b.id))
+                })
+                .filter(|m| !seen && m.health.is_none_or(|h| h > 0.0))
+                .cloned();
+            let passed = f.monsters.iter().filter(of).filter(close).find_map(|m| {
+                self.bar_of(m, 0.0, BOUND_MARGIN)
+                    .filter(|b| matches!(b, Bar::Dead | Bar::Ghost))
+                    .map(|b| (m.id, m.distance, self.bar_words(b, m)))
+            });
+            let fought = f.monsters.iter().any(|o| o.name == name && self.free(o));
+            if let Some(m) = &near {
+                self.stand_in.insert(m.id);
+            }
+            let Some((since, last)) = self.unplaced.get(&name).copied() else {
+                continue;
+            };
+            let kind = format!("{name} {}", since.as_millis());
+            if let Some(m) = near {
+                let t = self.hurt_by.entry(m.id).or_insert(last);
+                *t = (*t).max(last);
+                let line = format!(
+                    "{name} hit you from no place the client knows, so the {name} {} metres off is fought.",
+                    m.distance.round()
+                );
+                self.detail_on(m.id, &format!("stand-in {kind}"), line);
+                continue;
+            }
+            if let Some((id, d, words)) = passed {
+                let line = format!(
+                    "The {name} {} metres off can't stand in for the one hitting you: {words}.",
+                    d.round()
+                );
+                self.detail_on(id, &format!("no stand-in {kind}"), line);
+            }
+            if !fought {
+                let line =
+                    format!("{name} is hitting you but can't be seen, so automation stands still.");
+                self.note_on(0, &format!("unseen {kind}"), line);
+            }
+        }
     }
 
     /// Whether `sp` is a Drain Health that can be cast now: known, with its components, likely
@@ -1361,12 +1552,13 @@ impl State {
     /// Whether `m` is hitting the character and can be reached: a monster of its name struck at
     /// it within [`HURT_WITHIN`], and `m` stands within [`ON_YOU`], in sight, and (unless it is
     /// the one the hit was put down to) on the character's floor. The server names an attacker
-    /// only by name, so one of that name behind a wall or on another floor is not taken for it.
+    /// only by name, so one of that name behind a wall or on another floor is not taken for it;
+    /// one standing in for the sender (see [`Self::stand_ins`]) counts out of sight too.
     fn attacking_you(&self, m: &Monster) -> bool {
         m.distance <= ON_YOU
-            && m.seen()
             && self.attackers.contains_key(&m.name)
-            && (self.hurting(m.id, self.now) || !self.apart(m))
+            && ((m.seen() && (self.hurting(m.id, self.now) || !self.apart(m)))
+                || self.stand_in.contains(&m.id))
     }
 
     /// Whether `m` stands on another floor or a ledge for a melee fight: far above or below the
@@ -1423,7 +1615,7 @@ impl State {
             .monsters
             .iter()
             .filter(candidate)
-            .filter(|m| !any_seen || m.seen())
+            .filter(|m| !any_seen || m.seen() || self.attacking_you(m))
         {
             let p = rules.rule_for(&m.name).priority;
             let better = best.is_none_or(|(b, bp)| {
@@ -1452,8 +1644,10 @@ impl State {
         let cur = self.target.as_ref().and_then(|t| {
             let m = field.monster(t.id)?;
             let p = rules.rule_for(&m.name).priority;
-            let in_view =
-                m.seen() || !any_seen || t.unseen.is_none_or(|u| now.saturating_sub(u) < GRACE);
+            let in_view = m.seen()
+                || !any_seen
+                || self.attacking_you(m)
+                || t.unseen.is_none_or(|u| now.saturating_sub(u) < GRACE);
             (p >= 0 && self.keeps(m) && in_view).then_some((m, p))
         });
         let Some((b, bp)) = best else {
@@ -1860,7 +2054,8 @@ impl State {
     /// (a point of mana a cast when mana is low): its chance of being cast, the share of its
     /// element that gets through, the monsters its shape reaches, and for a drain the monster's
     /// health left, so a drain opens on a monster with much health and a bolt finishes it. A drain also counts
-    /// the health it gives back while the character's health is under the drain line. The element is the rule's,
+    /// the health it gives back while the character's health is under the drain line; Drain Health
+    /// Other I or II is the only drain while either can be cast. The element is the rule's,
     /// else the held caster's own, else `damage`; another element only when none of that one
     /// can be cast. Spells that would spend the mana reserve come last.
     fn choose_attack(
@@ -2029,6 +2224,7 @@ impl State {
                 });
             }
         }
+        keep_low_drain(&mut plans, c);
         let rank = |sh: Shape| match sh {
             Shape::Bolt => 5,
             Shape::Streak => 4,
@@ -3028,7 +3224,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         }
         // A monster behind a wall is walked round to until it is in sight: a bolt or an arrow
         // would hit the wall.
-        if let (Some(false), Some(place)) = (m.in_sight, m.place) {
+        if let (Some(false), Some(place), false) = (m.in_sight, m.place, s.attacking_you(&m)) {
             s.sent = Some(Sent::Approach(m.id));
             s.say(format!("Going round to {}, out of sight.", m.name), false);
             return Step::Act(act(
@@ -3308,6 +3504,11 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             if plan.reserve {
                 s.say(format!("Waiting for mana to cast {}.", sp.name), true);
                 return Step::Working;
+            }
+            if sp.kind == SpellKind::Drain(Vital::Health) && s.drain_said != Some(sp.id) {
+                s.drain_said = Some(sp.id);
+                s.details
+                    .push(format!("{} is the drain for this fight.", sp.name));
             }
             s.say(format!("Casting {} at {}.", sp.name, m.name), false);
             s.sent = Some(Sent::Bolt {

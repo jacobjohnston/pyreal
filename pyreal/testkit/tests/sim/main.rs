@@ -206,6 +206,7 @@ mod more {
         loot_run_keeps_the_controls => "loot-run-keeps-the-controls",
         left_monster_fought_when_it_hits => "left-monster-fought-when-it-hits",
         attacker_behind_a_wall_not_chased => "attacker-behind-a-wall-not-chased",
+        unplaced_attacker_is_fought => "unplaced-attacker-is-fought",
         drain_heals_in_a_fight => "drain-heals-in-a-fight",
         fight_outranks_a_begun_corpse => "fight-outranks-a-begun-corpse",
         struck_mid_walk_fights => "struck-mid-walk-fights",

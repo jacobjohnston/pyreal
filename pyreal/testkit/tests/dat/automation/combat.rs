@@ -1,6 +1,6 @@
 //! Auto-Combat's spells per era, read from each era's dats: the war and void bolts, streaks,
 //! arcs and rings of each damage type, the debuffs a rule casts, a family's higher levels named
-//! for themselves, and the bolt a character casts for its War Magic.
+//! for themselves, the bolt a character casts for its War Magic, and each drain's shares.
 
 use std::collections::BTreeSet;
 
@@ -275,5 +275,95 @@ fn the_bolt_auto_combat_casts_follows_war_magic_in_each_era() {
         (Era::Retail, 430, "Incantation of Flame Bolt"),
     ] {
         assert_eq!(bolt(era, skill), want, "{era:?} at {skill}");
+    }
+}
+
+/// The share taken and the share of it given back of the drain named `name`.
+fn shares(all: &[CombatSpell], name: &str) -> Option<(f32, f32)> {
+    all.iter().find(|s| s.name == name).and_then(|s| s.drain)
+}
+
+#[test]
+fn each_era_fills_its_drains_shares_from_their_descriptions() {
+    let launch = spells(Era::Launch);
+    let classic = spells(Era::Classic);
+    let retail = spells(Era::Retail);
+    // 1999: a quarter taken at every level, 75 to 150 percent given back.
+    for (name, want) in [
+        ("Drain Health Other I", (0.25, 0.75)),
+        ("Drain Health Other IV", (0.25, 1.2)),
+        ("Drain Health Other VI", (0.25, 1.5)),
+        ("Drain Stamina Other IV", (0.25, 1.2)),
+        ("Drain Mana Other VI", (0.25, 1.5)),
+    ] {
+        assert_eq!(shares(&launch, name), Some(want), "1999: {name}");
+    }
+    // 2005 and End of Retail, as the wiki's Drain Health table: I gives back the most.
+    for (era, all) in [("2005", &classic), ("End of Retail", &retail)] {
+        for (name, want) in [
+            ("Drain Health Other I", (0.25, 2.0)),
+            ("Drain Health Other II", (0.25, 1.6)),
+            ("Drain Health Other IV", (0.25, 1.0)),
+            ("Drain Health Other VI", (0.4, 0.75)),
+            ("Vitality Siphon", (0.5, 0.5)),
+            ("Drain Stamina Other I", (0.1, 1.0)),
+            ("Drain Stamina Other VI", (0.4, 1.0)),
+            ("Drain Mana Other IV", (0.25, 1.0)),
+            ("Essence Void", (0.5, 1.0)),
+        ] {
+            assert_eq!(shares(all, name), Some(want), "{era}: {name}");
+        }
+    }
+    assert_eq!(
+        shares(&retail, "Incantation of Drain Health Other"),
+        Some((0.6, 0.35))
+    );
+    // Every drain of every era has its shares.
+    for (era, all) in [
+        ("1999", &launch),
+        ("2005", &classic),
+        ("End of Retail", &retail),
+    ] {
+        let missing: Vec<&str> = all
+            .iter()
+            .filter(|s| matches!(s.kind, SpellKind::Drain(_)) && s.drain.is_none())
+            .map(|s| s.name.as_str())
+            .collect();
+        assert!(missing.is_empty(), "{era}: {missing:?}");
+    }
+}
+
+#[test]
+fn a_life_caster_knowing_every_drain_of_each_era_casts_drain_health_other_i() {
+    for era in [Era::Launch, Era::Classic, Era::Retail] {
+        let mut f = Fight::new(
+            CombatSettings {
+                weapon: Some("Ivory Wand".into()),
+                rules: pyreal_automation::MonsterRules::new(vec![pyreal_automation::MonsterRule {
+                    name: "Drudge Skulker".into(),
+                    style: pyreal_automation::Style::Drain,
+                    ..pyreal_automation::MonsterRule::default()
+                }]),
+                ..CombatSettings::default()
+            },
+            vec![monster(1, "Drudge Skulker", 5.0)],
+        );
+        // Harm left out: the era's creature-only Smite does more.
+        f.field.spells = spells(era)
+            .into_iter()
+            .filter(|s| s.kind != SpellKind::Harm)
+            .collect();
+        f.field.monsters[0].max_health = Some(1000);
+        for w in &mut f.field.weapons {
+            w.held = w.name == "Ivory Wand";
+        }
+        let field = f.field.clone();
+        let lines = f.handle.test(&field.monsters[0], &field, Some(&fighter()));
+        assert!(
+            lines.contains(
+                &"It would be fought with Drain Health Other I from the Ivory Wand.".to_owned()
+            ),
+            "{era:?}: {lines:?}"
+        );
     }
 }

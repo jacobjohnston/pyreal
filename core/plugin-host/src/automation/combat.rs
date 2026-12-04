@@ -8,11 +8,11 @@ use std::sync::Arc;
 use pyreal_assets::tables::{SpellBase, SpellTable};
 use pyreal_automation::{
     Ammo, Arm, CombatSettings, CombatSpell, Debuff, Field, Fixture, FixtureKind, Monster,
-    MonsterRule, MonsterRules, OffHand, Ranking, School, Shape, Shield, SpellKind, Style, Vital,
-    Weapon, WeaponChoice,
+    MonsterRule, MonsterRules, OffHand, Ranking, School, Shape, Shield, SpellKind, Style, Unlist,
+    Unlisted, Vital, Weapon, WeaponChoice,
 };
 use pyreal_client_runtime::frame_hook::HookFrame;
-use pyreal_plugin_api::combat::{CombatEvent, DamageType, Height};
+use pyreal_plugin_api::combat::{CombatEvent, DamageType, Height, Side};
 use pyreal_primitives::ObjectId;
 use pyreal_rules::slots::loc;
 use pyreal_rules::weenie::{bitfield, item_type};
@@ -35,6 +35,10 @@ pub const SWEEPS_PER_BUILD: usize = 6;
 
 /// How long a line of sight is taken as still holding, seconds.
 pub const SIGHT_KEPT: f64 = 1.0;
+
+/// How long, seconds, the creatures of a name that struck the character are told of when the
+/// field leaves them out.
+pub const STRUCK_KEPT: f64 = 5.0;
 
 /// How near the character a door, lever or portal is looked for, metres.
 pub const FIXTURE_RANGE: f32 = 30.0;
@@ -507,6 +511,8 @@ pub struct Fighting {
     /// The monsters past [`LOOK_RANGE`] at the last look at them, and when it was (frame time).
     far: Vec<Monster>,
     far_at: Option<f64>,
+    /// The names that struck at the character, and when (frame time).
+    struck: BTreeMap<String, f64>,
 }
 
 impl Default for Fighting {
@@ -521,6 +527,7 @@ impl Default for Fighting {
             reach: LOOK_RANGE,
             far: Vec::new(),
             far_at: None,
+            struck: BTreeMap::new(),
         }
     }
 }
@@ -547,10 +554,28 @@ impl Fighting {
         self.reach > LOOK_RANGE && self.far_at.is_none_or(|t| now - t >= FAR_EVERY || now < t)
     }
 
-    /// The fights' events: each monster's health.
-    pub fn note(&mut self, events: &[CombatEvent]) {
+    /// The fights' events at `now` (frame time): each monster's health, and who struck at the
+    /// character.
+    pub fn note(&mut self, events: &[CombatEvent], now: f64) {
         for e in events {
             match e {
+                CombatEvent::Damage {
+                    side: Side::Taken,
+                    name,
+                    ..
+                }
+                | CombatEvent::Evaded {
+                    side: Side::Taken,
+                    name,
+                    ..
+                }
+                | CombatEvent::Resisted {
+                    side: Side::Taken,
+                    name,
+                    ..
+                } if !name.is_empty() => {
+                    self.struck.insert(name.clone(), now);
+                }
                 CombatEvent::Health { id, fraction } => {
                     self.health.insert(*id, fraction.clamp(0.0, 1.0));
                 }
@@ -574,6 +599,9 @@ impl Fighting {
             return field;
         };
         let far_due = self.far_due(frame.local_time);
+        let now = frame.local_time;
+        self.struck
+            .retain(|_, t| now - *t < STRUCK_KEPT && now >= *t);
         let mut far = Vec::new();
         if let Some(here) = frame.places.player() {
             for (id, w) in world.tables.weenies.iter() {
@@ -581,16 +609,39 @@ impl Fighting {
                 if id == me
                     || w.pwd.obj_type & item_type::CREATURE == 0
                     || bits & (bitfield::PLAYER | bitfield::CORPSE) != 0
-                    || bits & bitfield::ATTACKABLE == 0
-                    || w.pwd.container_id.is_some()
                 {
                     continue;
                 }
-                let Some(at) = frame.places.object(id) else {
+                let at = frame.places.object(id);
+                let off = at
+                    .as_ref()
+                    .map(|a| pyreal_primitives::position::distance(&here, a));
+                let why = if bits & bitfield::ATTACKABLE == 0 {
+                    Some(Unlist::Unattackable)
+                } else if w.pwd.container_id.is_some() {
+                    Some(Unlist::Held)
+                } else if off.is_none() {
+                    Some(Unlist::Unplaced)
+                } else if off.is_some_and(|d| d > self.reach) {
+                    Some(Unlist::Beyond)
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    if self.struck.contains_key(&w.pwd.name) {
+                        field.unlisted.push(Unlisted {
+                            id: id.0,
+                            name: w.pwd.name.clone(),
+                            distance: off,
+                            why,
+                        });
+                    }
+                    continue;
+                }
+                let (Some(at), Some(distance)) = (at, off) else {
                     continue;
                 };
-                let distance = pyreal_primitives::position::distance(&here, &at);
-                if distance > self.reach || (distance > LOOK_RANGE && !far_due) {
+                if distance > LOOK_RANGE && !far_due {
                     continue;
                 }
                 let profile = world

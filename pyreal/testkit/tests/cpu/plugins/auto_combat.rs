@@ -518,3 +518,59 @@ fn an_area_hunt_sees_monsters_out_to_175_metres_and_auto_combat_fights_only_with
     );
     dir.cleanup().expect("cleaned up");
 }
+
+/// Every line the automation log holds.
+fn log_lines(run: &mut PluginRun) -> Vec<String> {
+    run.host()
+        .automation()
+        .expect("engine")
+        .engine
+        .log()
+        .lines()
+        .map(|l| l.text.clone())
+        .collect()
+}
+
+#[test]
+fn a_blow_from_a_creature_the_client_has_no_place_for_says_why_it_is_not_fought() {
+    let mut lost = monster(0x8000_0A01, "Tusker Slave", (0.0, 0.0), 60);
+    lost.place = None;
+    let (mut run, mut dir) = rig("combat-unplaced", &[], vec![lost], ScriptedFights::new(30));
+    switch(&mut run, BotFeature::Combat);
+    run.advance(1.0);
+    run.reply_after(
+        0.0,
+        pyreal_testkit::plugins::ui_event(&pyreal_protocol::combat::DefenderNotification {
+            attacker_name: "Tusker Slave".into(),
+            damage_type: 0x1,
+            percent: 0.05,
+            damage: 10,
+            ..Default::default()
+        }),
+    );
+    run.advance(1.0);
+    let unlisted = run
+        .host()
+        .automation()
+        .and_then(|n| n.field().map(|f| f.unlisted.clone()))
+        .unwrap_or_default();
+    assert!(
+        unlisted
+            .iter()
+            .any(|u| u.id == 0x8000_0A01 && u.why == pyreal_automation::Unlist::Unplaced),
+        "{unlisted:?}"
+    );
+    let log = log_lines(&mut run);
+    assert!(
+        log.iter().any(|l| l
+            == "Auto-Combat: Tusker Slave hit you, and the Tusker Slave it was put down to is not among the monsters about: the client has no place for it."),
+        "{log:?}"
+    );
+    assert!(
+        log.iter().any(|l| l
+            == "Auto-Combat: Tusker Slave is hitting you but can't be seen, so automation stands still."),
+        "{log:?}"
+    );
+    assert!(attacked(&run).is_empty());
+    dir.cleanup().expect("cleaned up");
+}

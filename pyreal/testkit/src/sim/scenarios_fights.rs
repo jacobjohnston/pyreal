@@ -1,13 +1,14 @@
 //! Scenarios for the monsters a fight takes on: one hitting the character is fought whatever
-//! passed it over before, a monster of the attacker's name behind a wall is never chased, and
-//! Drain Health tops health off in a fight in place of Heal Self.
+//! passed it over before, a monster of the attacker's name behind a wall is never chased, one
+//! hitting from where the client can't see it holds the patrol and is fought, and Drain Health
+//! tops health off in a fight in place of Heal Self.
 
 use pyreal_plugin_api::BotFeature;
 
 use super::kit::{fighter, mage};
 use super::scenario::{Activity, Pace, Scenario};
 use super::world::{MobKind, MobSpec, Style};
-use super::{Report, Sim};
+use super::{Report, Room, Sim};
 use crate::plugins::PluginRun;
 
 use Activity as A;
@@ -36,6 +37,15 @@ pub const ALL: &[Scenario] = &[
         rows: &[],
         gap: None,
         run: attacker_behind_a_wall_not_chased,
+    },
+    Scenario {
+        name: "unplaced-attacker-is-fought",
+        about: "On a dungeon patrol a Tusker Slave the client has lost hits the character: the patrol stands still and the log says why. Then one hits from behind a screen: Auto-Combat attacks it within 2 s of its first blow, and the patrol makes no walk meanwhile.",
+        features: &[F::Combat, F::CombatRoam],
+        activities: &[],
+        rows: &[],
+        gap: None,
+        run: unplaced_attacker_is_fought,
     },
     Scenario {
         name: "drain-heals-in-a-fight",
@@ -178,6 +188,195 @@ fn attacker_behind_a_wall_not_chased(pace: &Pace) -> Report {
         struck.is_none(),
         format!("at {struck:?}: {}", sim.log_tail(8)),
     );
+    sim.finish()
+}
+
+/// The character's place in the scripted world.
+fn player_at(sim: &Sim) -> Option<pyreal_primitives::Position> {
+    sim.run.player_position()
+}
+
+/// Metres between two places on the ground.
+fn metres(a: &pyreal_primitives::Position, b: &pyreal_primitives::Position) -> f64 {
+    let ((ax, ay, _), (bx, by, _)) = (
+        pyreal_plugin_host::places::global(a),
+        pyreal_plugin_host::places::global(b),
+    );
+    ((ax - bx).powi(2) + (ay - by).powi(2)).sqrt()
+}
+
+/// Until the character is struck again, or `secs` pass: when it was.
+fn next_blow(sim: &mut Sim, secs: f64) -> Option<f64> {
+    let hits = sim.metrics.hits_taken;
+    sim.run_until(secs, |s| s.metrics.hits_taken > hits)
+        .then(|| sim.now())
+}
+
+/// Over `secs`, how far the character moved from where it stood and whether the patrol began a
+/// walk.
+fn held_still(sim: &mut Sim, secs: f64) -> (f64, bool) {
+    let from = player_at(sim);
+    let since = sim.now();
+    let mut most: f64 = 0.0;
+    sim.run_until(secs, |s| {
+        if let (Some(a), Some(b)) = (from.as_ref(), player_at(s)) {
+            most = most.max(metres(a, &b));
+        }
+        false
+    });
+    let walked = sim
+        .metrics
+        .log
+        .iter()
+        .any(|l| l.at() > since && l.text.contains("Hunting an area: walking"));
+    (most, walked)
+}
+
+fn unplaced_attacker_is_fought(pace: &Pace) -> Report {
+    use pyreal_plugin_host::automation::hunt::WhereToHunt;
+    use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
+    const TUSKER: &str = "Tusker Slave";
+    let at = |i: u32| {
+        Position::new(
+            CellId(0x01E3_0100 + i),
+            Frame::new(
+                Vec3::new(
+                    20.0 + 20.0 * f32::from(u16::try_from(i).unwrap_or(0)),
+                    -20.0,
+                    0.0,
+                ),
+                Quat::IDENTITY,
+            ),
+        )
+    };
+    let centres: Vec<Position> = (0..5).map(at).collect();
+    let mut spec = fighter("unplaced-attacker-is-fought");
+    spec.start = Some(centres[2]);
+    spec.rooms = centres
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Room {
+            name: format!("room {}", i + 1),
+            centre: *c,
+            radius: 3.5,
+        })
+        .collect();
+    let mut sim = Sim::new(pace, spec);
+    let rooms = (0..5_u32)
+        .map(|i| pyreal_navigation::Room {
+            centre: at(i),
+            cells: vec![CellId(0x01E3_0100 + i)],
+            area: 100.0,
+            rise: 0.0,
+            neighbours: [i.checked_sub(1), (i < 4).then_some(i + 1)]
+                .into_iter()
+                .flatten()
+                .collect(),
+        })
+        .collect();
+    sim.run
+        .scripted_rooms(Ok(pyreal_navigation::RoomGraph { rooms, start: 2 }));
+    sim.run.host().set_where_to_hunt(WhereToHunt {
+        revisit_minutes: 2,
+        ..WhereToHunt::default()
+    });
+    sim.run_for(0.5);
+    sim.switch(F::Combat, true);
+    sim.switch(F::CombatRoam, true);
+    let walking = sim.run_until(30.0, |s| s.logged("Hunting an area: walking"));
+    sim.check("the patrol walks", walking, sim.log_tail(6));
+    sim.run_for(1.0);
+    let tusker = MobSpec {
+        hp: 90,
+        attack: 400.0,
+        interval: 1.0,
+        aggro_range: 20.0,
+        wander: 0.0,
+        ..MobSpec::drudge().named(TUSKER, None)
+    };
+    // One the client has lost: the server still has it, at the character's side.
+    let beside = |p: Position, east: f32| {
+        let mut p = p;
+        p.frame.origin.x += east;
+        p
+    };
+    let here = player_at(&sim).unwrap_or(centres[2]);
+    let lost = sim
+        .world
+        .spawn_mob_at(&mut sim.run, &tusker, beside(here, 1.5));
+    sim.run.remove(lost);
+    let first = next_blow(&mut sim, 30.0);
+    sim.check("the lost Tusker hits", first.is_some(), sim.log_tail(6));
+    // The walk in flight stops at the next tick; from then on nothing moves.
+    sim.run_for(0.5);
+    let (moved, walked) = held_still(&mut sim, 4.0);
+    sim.check(
+        "the patrol stands still while the lost Tusker hits",
+        moved < 0.3 && !walked,
+        format!("moved {moved:.1} m, walked {walked}: {}", sim.log_tail(8)),
+    );
+    sim.check(
+        "the log says the Tusker can't be seen",
+        sim.logged("Tusker Slave is hitting you but can't be seen, so automation stands still."),
+        sim.log_tail(8),
+    );
+    sim.check(
+        "the log says why the blow was matched to no monster",
+        sim.logged("Tusker Slave hit you, and no Tusker Slave is known to the client."),
+        sim.log_tail(8),
+    );
+    sim.world.mobs.remove(&lost);
+    let again = sim.run_until(30.0, |s| {
+        s.metrics
+            .log
+            .iter()
+            .rev()
+            .take(4)
+            .any(|l| l.text.contains("Hunting an area: walking"))
+    });
+    sim.check(
+        "the patrol walks on once the blows stop",
+        again,
+        sim.log_tail(6),
+    );
+    sim.run_for(1.0);
+    // One hitting from behind a screen the field marks as out of sight.
+    let here = player_at(&sim).unwrap_or(centres[2]);
+    let mut a = beside(here, 0.75);
+    let mut b = a;
+    a.frame.origin.y -= 3.0;
+    b.frame.origin.y += 3.0;
+    sim.run.places_mut().screens.push((a, b));
+    let hidden = sim
+        .world
+        .spawn_mob_at(&mut sim.run, &tusker, beside(here, 1.5));
+    let first = next_blow(&mut sim, 10.0).unwrap_or(f64::MAX);
+    sim.run_until(10.0, |s| attacked_after(s, hidden, first).is_some());
+    sim.run_until(3.0, |s| s.now() >= first + 2.5);
+    let took = attacked_after(&sim, hidden, first).map_or(f64::INFINITY, |t| t - first);
+    sim.check(
+        "the attack on the Tusker behind the screen starts within 2 s of its first blow",
+        took <= 2.0,
+        format!("{took:.1} s: {}", sim.log_tail(8)),
+    );
+    let walks = sim
+        .metrics
+        .log
+        .iter()
+        .filter(|l| {
+            l.at() > first + 0.5
+                && l.at() <= first + 2.5
+                && l.text.contains("Hunting an area: walking")
+        })
+        .count();
+    sim.check(
+        "the patrol makes no walk meanwhile",
+        walks == 0,
+        format!("{walks} walks: {}", sim.log_tail(8)),
+    );
+    sim.run_until(60.0, |s| !s.world.mobs.contains_key(&hidden));
+    let dead = !sim.world.mobs.contains_key(&hidden);
+    sim.check("the Tusker behind the screen dies", dead, sim.log_tail(6));
     sim.finish()
 }
 

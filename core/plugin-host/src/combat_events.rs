@@ -4,8 +4,8 @@
 //!
 //! The server names a monster only by name in its notices, so a name is resolved to an id: the
 //! one attacked when the name is its own, else the nearest of that name not yet named in the same
-//! swing (a cleave or a splash hits several). A blow taken goes to the one of the name in sight
-//! and facing the character, the nearest first. A kill is the killer's notice matched to a death
+//! swing (a cleave or a splash hits several). A blow taken goes to the one of the name close by,
+//! in sight and facing the character, the nearest first. A kill is the killer's notice matched to a death
 //! motion by the name in the notice, preferring a monster the character hit; a death no notice
 //! claims is someone else's kill.
 
@@ -30,6 +30,8 @@ const MAGIC_TEXT: u32 = 7;
 const DEAD: u16 = 0x0011;
 /// A creature turned this many degrees or less from the line to the character faces it.
 const FACING: f32 = 60.0;
+/// A creature this near, in metres, is taken for a blow's sender before any farther off.
+const STRIKES_FROM: f32 = 5.0;
 
 /// What the decoder needs of the world to tell monsters apart.
 pub trait Sight {
@@ -428,34 +430,35 @@ impl CombatTracker {
         id
     }
 
-    /// The monster named `name` that struck the character: of those of the name, one in sight
+    /// The monster named `name` that struck the character: of those of the name, one placed
+    /// before one with no place, one within [`STRIKES_FROM`] before one farther, one in sight
     /// before one behind a wall, one facing the character before one turned away, then the
     /// nearest. With one of the name, that one.
     fn resolve_taken(&mut self, name: &str, sight: &dyn Sight) -> Option<u32> {
-        let c: Vec<(u32, f32)> = sight
+        let c: Vec<(u32, Option<f32>)> = sight
             .named(name)
             .into_iter()
             .filter(|(id, _)| !self.dead.contains(id))
-            .map(|(id, d)| (id, d.unwrap_or(f32::MAX)))
             .collect();
         if c.len() <= 1 {
             return c.first().map(|(id, _)| *id);
         }
-        let mut c: Vec<(bool, bool, f32, u32)> = c
+        let mut c: Vec<(bool, bool, bool, bool, f32, u32)> = c
             .into_iter()
             .map(|(id, d)| {
+                let far = d.is_none_or(|d| d > STRIKES_FROM);
                 let hidden = sight.in_sight(id) == Some(false);
                 let away = sight.facing(id).is_some_and(|a| a > FACING);
-                (hidden, away, d, id)
+                (d.is_none(), far, hidden, away, d.unwrap_or(f32::MAX), id)
             })
             .collect();
         c.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(a.1.cmp(&b.1))
-                .then(a.2.total_cmp(&b.2))
-                .then(a.3.cmp(&b.3))
+            (a.0, a.1, a.2, a.3)
+                .cmp(&(b.0, b.1, b.2, b.3))
+                .then(a.4.total_cmp(&b.4))
+                .then(a.5.cmp(&b.5))
         });
-        c.first().map(|t| t.3)
+        c.first().map(|t| t.5)
     }
 
     /// One of the server's spell lines, as events.

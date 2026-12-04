@@ -612,3 +612,129 @@ fn a_drain_counts_the_health_it_gives_back_under_the_drain_line_whatever_the_res
     assert_eq!(first(0.8, 255), Some(FLAME_BOLT));
     assert!((CombatSettings::default().drain_under - 0.8).abs() < f32::EPSILON);
 }
+
+/// Drain Health Other at `level`'s id.
+fn drain_id(level: u32) -> u32 {
+    0x1030 + level
+}
+
+/// A mage knowing Drain Health Other at `levels`, beside the sample's bolts, against a monster
+/// with `health`.
+fn drain_levels(levels: &[u32], health: i32) -> Fight {
+    let mut f = Fight::new(wand(vec![]), vec![monster(1, "Drudge Skulker", 12.0)]);
+    for &level in levels {
+        let roman = ["I", "II", "III", "IV", "V", "VI"][level as usize - 1];
+        f.field.spells.push(spell(
+            drain_id(level),
+            &format!("Drain Health Other {roman}"),
+            SpellKind::Drain(Vital::Health),
+            level,
+        ));
+    }
+    f.tough(1, health);
+    f.field.monsters[0].max_health = Some(u32::try_from(health).expect("health"));
+    f
+}
+
+/// The pack lacks the component of Drain Health Other at `levels`.
+fn short_of(f: &mut Fight, levels: &[u32]) {
+    let mut book = (*f.character.book).clone();
+    for &level in levels {
+        book.formulas.insert(drain_id(level), vec![0x77]);
+    }
+    f.character.book = std::sync::Arc::new(book);
+    f.character.components_required = true;
+}
+
+fn first_cast(f: &mut Fight) -> Option<u32> {
+    on(f);
+    f.run(5);
+    casts(f).first().map(|(s, _)| *s)
+}
+
+#[test]
+fn a_mage_knowing_drain_health_one_to_six_casts_the_first_level() {
+    let mut f = drain_levels(&[1, 2, 3, 4, 5, 6], 1000);
+    assert_eq!(first_cast(&mut f), Some(drain_id(1)), "{:?}", f.commands());
+    f.run(20);
+    let c = casts(&f);
+    assert!(
+        c.iter()
+            .all(|(s, _)| *s != drain_id(6) && *s != drain_id(2)),
+        "{c:?}"
+    );
+    let said = f
+        .engine
+        .log()
+        .lines()
+        .filter(|l| {
+            l.text
+                .contains("Drain Health Other I is the drain for this fight.")
+        })
+        .count();
+    assert_eq!(said, 1, "said once a fight");
+    // Auto-Heal still hears the fight has a Drain Health.
+    use crate::heal::FightDrain;
+    use crate::Clock;
+    assert!(f.handle.drains(f.clock.now()));
+}
+
+#[test]
+fn drain_health_two_is_cast_when_the_first_level_is_out_of_components() {
+    // The pack lacks the first level's component.
+    let mut f = drain_levels(&[1, 2, 3, 4, 5, 6], 1000);
+    short_of(&mut f, &[1]);
+    assert_eq!(first_cast(&mut f), Some(drain_id(2)), "{:?}", f.commands());
+    // The server refuses the first level for its components.
+    let mut g = drain_levels(&[1, 2, 3, 4, 5, 6], 1000);
+    g.refuse_casts.push_back("failed (0x0400)".into());
+    on(&mut g);
+    g.run(20);
+    let c: Vec<u32> = casts(&g).into_iter().map(|(s, _)| s).collect();
+    assert_eq!(
+        c.get(..2),
+        Some(&[drain_id(1), drain_id(2)][..]),
+        "{c:?} {:?}",
+        g.commands()
+    );
+    // Neither of the first two: the higher drains are weighed again.
+    let mut h = drain_levels(&[1, 2, 6], 1000);
+    short_of(&mut h, &[1, 2]);
+    assert_eq!(first_cast(&mut h), Some(drain_id(6)), "{:?}", h.commands());
+}
+
+#[test]
+fn a_mage_knowing_only_drain_health_five_and_six_casts_the_better_by_score() {
+    // At 400 Life Magic, VI takes 40 percent to V's 30.
+    let mut f = drain_levels(&[5, 6], 1000);
+    assert_eq!(first_cast(&mut f), Some(drain_id(6)), "{:?}", f.commands());
+    // At 305, VI is cast six times in ten and V nearly always: V does more.
+    let mut g = drain_levels(&[5, 6], 1000);
+    g.character
+        .skills
+        .get_mut(&crate::School::Life.skill())
+        .expect("life")
+        .current = 305;
+    assert_eq!(first_cast(&mut g), Some(drain_id(5)), "{:?}", g.commands());
+}
+
+#[test]
+fn drain_health_ones_double_give_back_counts_while_hurt() {
+    // A monster with 100 health: Drain Health Other I takes 25, a Flame Bolt V does 60.
+    let mut healthy = drain_levels(&[1], 100);
+    assert_eq!(first_cast(&mut healthy), Some(FLAME_BOLT));
+    // At half health the 50 it gives back counts too: 75 in all.
+    let mut hurt = drain_levels(&[1], 100);
+    hurt.character.health = (150, 300);
+    assert_eq!(
+        first_cast(&mut hurt),
+        Some(drain_id(1)),
+        "{:?}",
+        hurt.commands()
+    );
+    // Giving back only what it took, it would lose to the bolt.
+    let mut even = drain_levels(&[1], 100);
+    even.field.spells.last_mut().expect("drain").drain = Some((0.25, 1.0));
+    even.character.health = (150, 300);
+    assert_eq!(first_cast(&mut even), Some(FLAME_BOLT));
+}

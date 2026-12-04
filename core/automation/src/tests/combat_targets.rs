@@ -582,3 +582,155 @@ fn a_monster_that_hits_and_is_passed_over_is_said_once_and_hits_are_said_quietly
         .filter(|l| l.text.contains("hit you"))
         .all(|l| l.routine));
 }
+
+/// A blow at the character from `name`, put down to `other`.
+fn blow_from(name: &str, other: Option<u32>) -> pyreal_plugin_api::CombatEvent {
+    pyreal_plugin_api::CombatEvent::Damage {
+        side: pyreal_plugin_api::combat::Side::Taken,
+        other,
+        name: name.into(),
+        amount: 10,
+        damage_type: pyreal_plugin_api::combat::DamageType::Slash,
+        critical: false,
+        share: None,
+        location: None,
+        spell: None,
+    }
+}
+
+#[test]
+fn a_blow_from_a_monster_the_field_leaves_out_is_fought_through_one_of_its_name_close_by() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Tusker Slave", 2.0)]);
+    f.tough(1, 100_000);
+    f.blow = 1;
+    for _ in 0..3 {
+        f.refuse.push_back("refused (0x0036)".into());
+    }
+    on(&mut f);
+    f.run(30);
+    assert!(
+        logged(&f, "Tusker Slave is left alone"),
+        "passed over first"
+    );
+    // Now behind a wall, and the server's blow is put down to one the client has no place for.
+    f.field.monsters[0].in_sight = Some(false);
+    f.field.unlisted.push(crate::combat::Unlisted {
+        id: 0x7777,
+        name: "Tusker Slave".into(),
+        distance: None,
+        why: crate::combat::Unlist::Unplaced,
+    });
+    let before = f.struck().len();
+    f.event(blow_from("Tusker Slave", Some(0x7777)));
+    f.run(10);
+    let after = f.struck()[before..].to_vec();
+    assert!(
+        !after.is_empty() && after.iter().all(|id| *id == 1),
+        "{after:?}"
+    );
+    assert!(logged(
+        &f,
+        "Tusker Slave hit you, and the Tusker Slave it was put down to is not among the monsters about: the client has no place for it."
+    ));
+    assert!(logged(
+        &f,
+        "Tusker Slave hit you from no place the client knows, so the Tusker Slave 2 metres off is fought."
+    ));
+    // No walk round to it: it is hitting the character.
+    assert_eq!(walks(&f), 0, "{:?}", f.commands());
+}
+
+#[test]
+fn one_of_the_attackers_name_alone_out_of_sight_close_by_stands_in_for_it() {
+    // Put down to the hidden one, which is the only one of its name: fought.
+    let mut m = monster(1, "Tusker Slave", 2.0);
+    m.in_sight = Some(false);
+    let mut seen = monster(2, "Drudge Skulker", 12.0);
+    seen.in_sight = Some(true);
+    let mut f = Fight::new(rules(vec![]), vec![m.clone(), seen.clone()]);
+    f.tough(1, 100_000);
+    f.tough(2, 100_000);
+    f.hit_by(1);
+    on(&mut f);
+    f.run(10);
+    assert_eq!(f.struck().first(), Some(&1), "{:?}", f.commands());
+    // With one of the name in sight close by, the hidden one is not taken for the sender.
+    let mut other = monster(3, "Tusker Slave", 4.0);
+    other.in_sight = Some(true);
+    let mut g = Fight::new(rules(vec![]), vec![m, other, seen]);
+    for id in 1..=3 {
+        g.tough(id, 100_000);
+    }
+    g.event(blow_from("Tusker Slave", None));
+    on(&mut g);
+    g.run(10);
+    assert!(
+        !g.struck().is_empty() && g.struck().iter().all(|id| *id == 3),
+        "{:?}",
+        g.struck()
+    );
+}
+
+#[test]
+fn a_blow_with_no_monster_close_by_says_why_and_that_automation_stands_still() {
+    let mut far = monster(1, "Tusker Slave", 41.0);
+    far.in_sight = Some(true);
+    let mut f = Fight::new(rules(vec![]), vec![far]);
+    on(&mut f);
+    f.event(blow_from("Tusker Slave", None));
+    f.run(5);
+    assert!(logged(
+        &f,
+        "Tusker Slave hit you, and no Tusker Slave is known within 5 metres (nearest 41 m)."
+    ));
+    assert_eq!(
+        log_count(
+            &f,
+            "Tusker Slave is hitting you but can't be seen, so automation stands still."
+        ),
+        1
+    );
+    assert!(f.struck().is_empty());
+    // More blows: said once while they keep on.
+    for _ in 0..3 {
+        f.event(blow_from("Tusker Slave", None));
+        f.run(10);
+    }
+    assert_eq!(
+        log_count(&f, "Tusker Slave hit you, and no Tusker Slave is known"),
+        1
+    );
+    // None of the name at all.
+    let mut g = Fight::new(rules(vec![]), vec![]);
+    on(&mut g);
+    g.event(blow_from("Tusker Slave", None));
+    g.run(5);
+    assert!(logged(
+        &g,
+        "Tusker Slave hit you, and no Tusker Slave is known to the client."
+    ));
+}
+
+#[test]
+fn a_dead_one_of_the_attackers_name_never_stands_in_for_it_and_the_log_says_so() {
+    let mut m = monster(1, "Tusker Slave", 2.0);
+    m.in_sight = Some(false);
+    let mut f = Fight::new(rules(vec![]), vec![m]);
+    on(&mut f);
+    // Its death motion came: health nothing, the body not yet gone.
+    f.event(pyreal_plugin_api::CombatEvent::Health {
+        id: 1,
+        fraction: 0.0,
+    });
+    f.event(blow_from("Tusker Slave", None));
+    f.run(5);
+    assert!(f.struck().is_empty(), "{:?}", f.commands());
+    assert!(logged(
+        &f,
+        "The Tusker Slave 2 metres off can't stand in for the one hitting you: it is dead."
+    ));
+    assert!(logged(
+        &f,
+        "Tusker Slave is hitting you but can't be seen, so automation stands still."
+    ));
+}
