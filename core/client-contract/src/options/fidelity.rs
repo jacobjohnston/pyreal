@@ -250,7 +250,6 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
     ),
     (fidelity::GLOBAL_ILLUMINATION, [OFF, ON, ON, ON, ON]),
     (fidelity::AMBIENT_OCCLUSION, [OFF, ON, ON, ON, ON]),
-    (fidelity::WEATHER, [OFF, ON, ON, ON, ON]),
     (fidelity::NO_ANTI_ALIASING, [ON, ON, OFF, OFF, OFF]),
     (
         fidelity::DEPTH_MAPPING,
@@ -350,6 +349,7 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
 
 /// The Graphics tab's options no preset sets: looks, comfort and the display's own settings.
 pub const LEFT_TO_THE_PLAYER: &[&str] = &[
+    fidelity::WEATHER,
     fidelity::VSYNC,
     super::names::DISPLAY_SLOW_DOWN_IN_BACKGROUND,
     fidelity::HDR,
@@ -793,7 +793,6 @@ mod tests {
             (super::super::names::DETAILED_FACES, PrefValue::Bool(false)),
             (fidelity::GLOBAL_ILLUMINATION, PrefValue::Bool(true)),
             (fidelity::AMBIENT_OCCLUSION, PrefValue::Bool(true)),
-            (fidelity::WEATHER, PrefValue::Bool(true)),
             (fidelity::NO_HIGH_RES_TEXTURES, PrefValue::Bool(false)),
             (
                 fidelity::DEPTH_MAPPING,
@@ -889,7 +888,7 @@ mod tests {
             assert!(p.in_use(read), "{}", p.name());
         }
         let own = |name: &str| {
-            if name == fidelity::WEATHER {
+            if name == fidelity::SHADOWS {
                 Some(PrefValue::Bool(false))
             } else {
                 defaults(name)
@@ -959,7 +958,8 @@ mod tests {
             (fidelity::RENDER_SCALE, n([DYNAMIC, DYNAMIC, DYNAMIC, 100])),
             (fidelity::DYNAMIC_RESOLUTION, n([60, 60, 60, 60])),
         ];
-        assert_eq!(earlier.len(), PRESET_VALUES.len());
+        // The weather too, which no preset sets now.
+        assert_eq!(earlier.len(), PRESET_VALUES.len() + 1);
         for (i, shown) in [None, None, None, Some(PRESETS[4])].into_iter().enumerate() {
             let read = |name: &str| {
                 earlier
@@ -968,6 +968,67 @@ mod tests {
                     .map(|(_, v)| v[i].clone())
             };
             assert_eq!(preset_in_use(read), shown, "the earlier preset {i}");
+        }
+    }
+
+    /// Weather Effects, Force Daylight and House Restriction Effects carry no tier: each starts as
+    /// it does (weather and the house sparks on, daylight off) whatever preset is chosen, no preset
+    /// sets one, and a preset still reads as in use whichever way they are.
+    #[test]
+    fn no_preset_sets_or_counts_the_three_world_display_boxes() {
+        use super::super::sheet;
+        use crate::view::PlayerOption as P;
+        let day = sheet::row_of_option(P::PersistentAtDay).expect("Force Daylight");
+        let house =
+            sheet::row_of_option(P::DisableHouseRestrictionEffects).expect("House Restriction");
+        // The two character options are no preference a preset could name.
+        assert_eq!((day.preference(), house.preference()), (None, None));
+        assert!(LEFT_TO_THE_PLAYER.contains(&fidelity::WEATHER));
+        assert_eq!(find(fidelity::WEATHER).map(|o| o.on_by_default), Some(true));
+        for p in PRESETS {
+            let set = p.values();
+            assert!(
+                set.iter().all(|(n, _)| *n != fidelity::WEATHER),
+                "{} sets the weather",
+                p.name()
+            );
+            for weather in [true, false] {
+                let read = |name: &str| {
+                    if name == fidelity::WEATHER {
+                        Some(PrefValue::Bool(weather))
+                    } else {
+                        set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone())
+                    }
+                };
+                assert_eq!(
+                    preset_in_use(read),
+                    Some(p),
+                    "{} weather {weather}",
+                    p.name()
+                );
+            }
+            // Choosing it on a fresh profile leaves the weather on.
+            super::super::store::init();
+            for (name, value) in set {
+                super::super::store::set_value(name, value);
+            }
+            assert_eq!(
+                super::super::store::inq_value(fidelity::WEATHER),
+                Some(PrefValue::Bool(true)),
+                "{}",
+                p.name()
+            );
+        }
+        // A suggested preset for any card leaves them alone too.
+        let card = super::super::auto_quality::Adapter {
+            name: "Some Card".into(),
+            vendor: 0,
+            kind: super::super::auto_quality::Kind::Integrated,
+        };
+        for p in PRESETS {
+            assert!(super::super::auto_quality::values_choosing(p, &card)
+                .iter()
+                .all(|(n, _)| *n != fidelity::WEATHER));
         }
     }
 

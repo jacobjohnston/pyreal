@@ -218,6 +218,9 @@ pub struct Row {
     /// Whether only some hosts offer the row: a host offers it by registering its preference, and
     /// a page leaves it out where the host has not ([`Row::offered`]).
     pub hosted: bool,
+    /// Whether a character option's box is ticked while the option is off: it names what the
+    /// option turns off.
+    pub inverted: bool,
 }
 
 impl Row {
@@ -264,6 +267,7 @@ const fn row(caption: &'static str, value: Value) -> Row {
         note: None,
         impact: None,
         hosted: false,
+        inverted: false,
     }
 }
 
@@ -314,6 +318,14 @@ const fn hosted(r: Row) -> Row {
     Row { hosted: true, ..r }
 }
 
+/// A character option's row whose box is ticked while the option is off.
+const fn inverted(r: Row) -> Row {
+    Row {
+        inverted: true,
+        ..r
+    }
+}
+
 /// Static registered bounds shared by the option rows.
 pub use super::preferences::range as preference_range;
 
@@ -339,7 +351,7 @@ use PrefValueConst::{Bool, Float, Int};
 
 // ---- Character Options -----------------------------------------------------------------------
 
-const CHARACTER: [Heading; 7] = [
+const CHARACTER: [Heading; 6] = [
     Heading {
         title: "Interface Behavior",
         text: Text::preference(
@@ -369,39 +381,6 @@ const CHARACTER: [Heading; 7] = [
             needs(
                 Needs::AfterLaunch,
                 opt("Display Spell Durations", P::SpellDuration),
-            ),
-            needs(
-                Needs::AfterLaunch,
-                opt(
-                    "Use Crafting Chance of Success Dialog",
-                    P::UseCraftSuccessDialog,
-                ),
-            ),
-            needs(
-                Needs::Rares,
-                opt("Confirm Use of Rare Gems", P::ConfirmVolatileRareUse),
-            ),
-        ],
-    },
-    Heading {
-        title: "World Display",
-        text: Text::preference("ID_CharacterOption_UIDisplay_Section", "World Display"),
-        rows: &[
-            opt("Disable Most Weather Effects", P::DisableMostWeatherEffects),
-            needs(
-                Needs::AfterLaunch,
-                opt("Disable Distance Fog", P::DisableDistanceFog),
-            ),
-            needs(
-                Needs::AfterLaunch,
-                opt("Always Daylight Outdoors", P::PersistentAtDay),
-            ),
-            needs(
-                Needs::Housing,
-                opt(
-                    "Disable House Restriction Effects",
-                    P::DisableHouseRestrictionEffects,
-                ),
             ),
         ],
     },
@@ -798,12 +777,26 @@ const CAMERA: Heading = Heading {
 /// The Client page's headings' titles, but the sound's and the camera's. The Quality heading is
 /// the presets' ([`super::fidelity::QUALITY_HEADING`]); Information holds the performance panel.
 pub const GENERAL_HEADING: &str = "General";
+pub const CONFIRMATIONS_HEADING: &str = "Confirmations";
 pub const SCREEN_HEADING: &str = "Screen";
 pub const QUALITY_HEADING: &str = super::fidelity::QUALITY_HEADING;
 pub const LIGHTING_HEADING: &str = "Lighting & Shadows";
 pub const SKY_HEADING: &str = "Sky & Weather";
 pub const SURFACES_HEADING: &str = "Surfaces & Detail";
 pub const INFORMATION_HEADING: &str = "Information";
+
+/// The Interface tab's confirmations, two of the character's options kept by the server.
+pub const CRAFT_CHANCE_CAPTION: &str = "Use Crafting Chance of Success Dialog";
+pub const RARE_GEMS_CAPTION: &str = "Confirm Use of Rare Gems";
+
+/// The Graphics tab's boxes for two of the character's options, kept by the server.
+pub const FORCE_DAYLIGHT_CAPTION: &str = "Force Daylight";
+const FORCE_DAYLIGHT_NOTE: &str =
+    "Lights the world outdoors as it is at midday, at every hour of the game's day. The /day \
+     command turns it on and off too.";
+pub const HOUSE_EFFECTS_CAPTION: &str = "House Restriction Effects";
+const HOUSE_EFFECTS_NOTE: &str =
+    "Shows a burst of sparks when you walk into the barrier around a house you may not enter.";
 
 /// Which tab a Client page heading is shown under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -823,7 +816,7 @@ pub fn topic(title: &str) -> Topic {
     match title {
         t if t == SOUND.title => Topic::Sound,
         t if t == CAMERA.title => Topic::Camera,
-        GENERAL_HEADING | INFORMATION_HEADING => Topic::Interface,
+        GENERAL_HEADING | CONFIRMATIONS_HEADING | INFORMATION_HEADING => Topic::Interface,
         _ => Topic::Graphics,
     }
 }
@@ -844,7 +837,7 @@ pub fn topic_of_preference(preference: &str) -> Option<Topic> {
 
 /// The Client Options page: the sound, the interface's general settings and information, the
 /// graphics' five topics (each most important first), then the game camera's.
-const CLIENT: [Heading; 9] = [
+const CLIENT: [Heading; 10] = [
     SOUND,
     Heading {
         title: GENERAL_HEADING,
@@ -858,6 +851,29 @@ const CLIENT: [Heading; 9] = [
                 Bool(true),
             ),
         )],
+    },
+    Heading {
+        title: CONFIRMATIONS_HEADING,
+        text: Text::literal(CONFIRMATIONS_HEADING),
+        rows: &[
+            needs(
+                Needs::AfterLaunch,
+                tip(
+                    "Before you combine items or apply salvage, shows your chance of success and \
+                     asks you to confirm.",
+                    Impact::None,
+                    opt(CRAFT_CHANCE_CAPTION, P::UseCraftSuccessDialog),
+                ),
+            ),
+            needs(
+                Needs::Rares,
+                tip(
+                    "Asks you to confirm before you use a rare gem.",
+                    Impact::None,
+                    opt(RARE_GEMS_CAPTION, P::ConfirmVolatileRareUse),
+                ),
+            ),
+        ],
     },
     Heading {
         title: INFORMATION_HEADING,
@@ -1010,6 +1026,14 @@ const CLIENT: [Heading; 9] = [
                 ),
             ),
             fidelity_box(3, Impact::Low),
+            needs(
+                Needs::AfterLaunch,
+                tip(
+                    FORCE_DAYLIGHT_NOTE,
+                    Impact::None,
+                    opt(FORCE_DAYLIGHT_CAPTION, P::PersistentAtDay),
+                ),
+            ),
             tip(
                 super::fog_density::NOTE,
                 Impact::None,
@@ -1119,6 +1143,17 @@ const CLIENT: [Heading; 9] = [
                     Int(super::portal_style::DEFAULT),
                 ),
             ),
+            needs(
+                Needs::Housing,
+                tip(
+                    HOUSE_EFFECTS_NOTE,
+                    Impact::None,
+                    inverted(opt(
+                        HOUSE_EFFECTS_CAPTION,
+                        P::DisableHouseRestrictionEffects,
+                    )),
+                ),
+            ),
             tip(
                 super::face_detail::NOTE,
                 Impact::Low,
@@ -1203,23 +1238,34 @@ pub fn row_of_preference(id: PageId, preference: &str) -> Option<&'static Row> {
         })
 }
 
-/// The row of the Character Options page that edits `option`.
+/// The row that edits `option`: on the Character Options page, or for a few on the Client page.
 #[must_use]
 pub fn row_of_option(option: PlayerOption) -> Option<&'static Row> {
-    page(PageId::Character)
-        .headings
-        .iter()
+    [PageId::Character, PageId::Client]
+        .into_iter()
+        .flat_map(|id| page(id).headings.iter())
         .flat_map(|h| h.rows.iter())
         .find(|r| r.value == Value::Option(option))
 }
+
+/// The character's options no page shows: the radar's lock and the friends panel's
+/// appear-offline box, set elsewhere, and two that drew nothing here, whose work the Graphics
+/// tab's Fog Density and Weather Effects do.
+pub const OPTIONS_ON_NO_PAGE: [PlayerOption; 4] = [
+    PlayerOption::LockUI,
+    PlayerOption::AppearOffline,
+    PlayerOption::DisableDistanceFog,
+    PlayerOption::DisableMostWeatherEffects,
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn every_character_option_on_a_page_is_on_the_character_page_once() {
+    fn every_character_option_on_a_page_is_on_one_row() {
         let mut seen: Vec<PlayerOption> = rows_for(PageId::Character)
+            .chain(rows_for(PageId::Client))
             .filter_map(|r| match r.value {
                 Value::Option(o) => Some(o),
                 _ => None,
@@ -1227,17 +1273,15 @@ mod tests {
             .collect();
         seen.sort_unstable();
         seen.dedup();
-        // Every option but the two set elsewhere: the radar's lock and the friends panel's
-        // appear-offline box.
         let mut want: Vec<PlayerOption> = PlayerOption::ALL
             .into_iter()
-            .filter(|o| !matches!(o, P::LockUI | P::AppearOffline))
+            .filter(|o| !OPTIONS_ON_NO_PAGE.contains(o))
             .collect();
         want.sort_unstable();
         assert_eq!(seen, want);
-        let all: Vec<&Row> = page(PageId::Character)
-            .headings
-            .iter()
+        let all: Vec<&Row> = [PageId::Character, PageId::Chat, PageId::Client]
+            .into_iter()
+            .flat_map(|id| page(id).headings.iter())
             .flat_map(|h| h.rows.iter())
             .collect();
         for o in want {
@@ -1357,6 +1401,7 @@ mod tests {
             [
                 "Sound",
                 GENERAL_HEADING,
+                CONFIRMATIONS_HEADING,
                 INFORMATION_HEADING,
                 SCREEN_HEADING,
                 QUALITY_HEADING,
@@ -1366,7 +1411,7 @@ mod tests {
                 "Camera and Mouse"
             ]
         );
-        let display: Vec<&Row> = page(PageId::Client).headings[3..8]
+        let display: Vec<&Row> = page(PageId::Client).headings[4..9]
             .iter()
             .flat_map(|h| h.rows.iter())
             .collect();
@@ -1444,6 +1489,7 @@ mod tests {
         use crate::options::names;
         assert_eq!(topic("Sound"), Topic::Sound);
         assert_eq!(topic(GENERAL_HEADING), Topic::Interface);
+        assert_eq!(topic(CONFIRMATIONS_HEADING), Topic::Interface);
         assert_eq!(topic(INFORMATION_HEADING), Topic::Interface);
         for graphics in [
             SCREEN_HEADING,
@@ -1524,9 +1570,112 @@ mod tests {
     fn every_profile_row_has_a_default_and_a_registered_preference() {
         crate::options::store::init();
         for r in rows_for(PageId::Client) {
+            // The character's own options keep the server's defaults.
+            if matches!(r.value, Value::Option(_)) {
+                assert!(r.default.is_none(), "{}", r.caption);
+                continue;
+            }
             let p = r.preference().unwrap();
             assert!(r.default.is_some(), "{p}");
             assert!(crate::options::store::is_registered(p), "{p}");
         }
+    }
+
+    /// The Character page's display heading is gone: its distance fog and weather boxes with it,
+    /// and its daylight and house boxes moved to the Graphics tab's headings, still the
+    /// character's options, with no preset or default of the profile's.
+    #[test]
+    fn the_display_options_moved_to_the_graphics_tab() {
+        assert!(page(PageId::Character)
+            .headings
+            .iter()
+            .all(|h| h.text.token != Some("ID_CharacterOption_UIDisplay_Section")));
+        for gone in [P::DisableDistanceFog, P::DisableMostWeatherEffects] {
+            assert!(row_of_option(gone).is_none(), "{gone:?}");
+        }
+        let heading_of = |o: PlayerOption| {
+            page(PageId::Client)
+                .headings
+                .iter()
+                .find(|h| h.rows.iter().any(|r| r.value == Value::Option(o)))
+                .map(|h| h.title)
+        };
+        assert_eq!(heading_of(P::PersistentAtDay), Some(SKY_HEADING));
+        assert_eq!(
+            heading_of(P::DisableHouseRestrictionEffects),
+            Some(SURFACES_HEADING)
+        );
+        let day = row_of_option(P::PersistentAtDay).unwrap();
+        assert_eq!(
+            (day.caption, day.inverted, day.needs),
+            (FORCE_DAYLIGHT_CAPTION, false, Needs::AfterLaunch)
+        );
+        let house = row_of_option(P::DisableHouseRestrictionEffects).unwrap();
+        assert_eq!(
+            (house.caption, house.inverted, house.needs),
+            (HOUSE_EFFECTS_CAPTION, true, Needs::Housing)
+        );
+        for r in [day, house] {
+            assert_eq!(topic(heading_of_row(r)), Topic::Graphics);
+            assert_eq!((r.default, r.impact), (None, Some(Impact::None)));
+            assert!(
+                r.note.is_some_and(|n| !n.contains('\u{2014}')),
+                "{}",
+                r.caption
+            );
+        }
+        // Weather Effects is the one weather box: the profile's, beside Force Daylight.
+        let sky = page(PageId::Client)
+            .headings
+            .iter()
+            .find(|h| h.title == SKY_HEADING)
+            .unwrap();
+        let weather = sky
+            .rows
+            .iter()
+            .filter(|r| r.caption.contains("Weather"))
+            .collect::<Vec<_>>();
+        assert_eq!(weather.len(), 1);
+        assert_eq!(
+            weather[0].value,
+            Value::Check(crate::options::names::fidelity::WEATHER)
+        );
+        assert_eq!(weather[0].caption, "Weather Effects");
+        assert_eq!(weather[0].default, Some(Bool(true)));
+    }
+
+    /// The two confirmations moved from the Character tab to their own heading on the Interface
+    /// tab, still the character's options, with no default of the profile's.
+    #[test]
+    fn the_confirmations_moved_to_the_interface_tab() {
+        for (o, caption, needs) in [
+            (
+                P::UseCraftSuccessDialog,
+                CRAFT_CHANCE_CAPTION,
+                Needs::AfterLaunch,
+            ),
+            (P::ConfirmVolatileRareUse, RARE_GEMS_CAPTION, Needs::Rares),
+        ] {
+            assert!(
+                rows_for(PageId::Character).all(|r| r.value != Value::Option(o)),
+                "{o:?}"
+            );
+            let r = row_of_option(o).unwrap();
+            assert_eq!(heading_of_row(r), CONFIRMATIONS_HEADING);
+            assert_eq!(topic(heading_of_row(r)), Topic::Interface);
+            assert_eq!(
+                (r.caption, r.inverted, r.needs, r.default, r.impact),
+                (caption, false, needs, None, Some(Impact::None))
+            );
+            assert!(r.note.is_some_and(|n| !n.contains('\u{2014}')), "{caption}");
+        }
+    }
+
+    fn heading_of_row(row: &Row) -> &'static str {
+        page(PageId::Client)
+            .headings
+            .iter()
+            .find(|h| h.rows.iter().any(|r| r == row))
+            .map_or("", |h| h.title)
     }
 }

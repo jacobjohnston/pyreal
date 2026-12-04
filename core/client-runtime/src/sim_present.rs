@@ -42,6 +42,8 @@ pub struct SimPresentation {
 struct SimWorld {
     cfg: SceneConfig,
     residency: BlockResidency,
+    /// Whether the window's queued blocks are kept waiting ([`SimPresentation::hold_streaming`]).
+    held: bool,
 }
 
 impl SimPresentation {
@@ -54,6 +56,14 @@ impl SimPresentation {
             stream_budget: None,
             steps: StepCounters::default(),
             objects: ObjectCounters::default(),
+        }
+    }
+
+    /// Keep the window's queued blocks waiting, unbuilt, while `held`, as a device that takes
+    /// seconds to build them keeps them; with no world, nothing.
+    pub fn hold_streaming(&mut self, held: bool) {
+        if let Some(w) = self.world.as_mut() {
+            w.held = held;
         }
     }
 
@@ -158,7 +168,11 @@ impl Presentation for SimPresentation {
         let _ = self.device.load_world(store, cfg, world);
         let (ws, residency) = crate::world_build::load(store, &cfg)?;
         *world = Some(ws);
-        self.world = Some(SimWorld { cfg, residency });
+        self.world = Some(SimWorld {
+            cfg,
+            residency,
+            held: false,
+        });
         Ok(())
     }
 
@@ -176,8 +190,10 @@ impl Presentation for SimPresentation {
     ) -> Result<(), pyreal_world_data::landblock::WorldError> {
         let _ = self.device.stream_world(store, None);
         if let (Some(ws), Some(sim)) = (world, self.world.as_mut()) {
-            sim.residency
-                .stream_within(ws, store, &sim.cfg, self.stream_budget);
+            if !sim.held {
+                sim.residency
+                    .stream_within(ws, store, &sim.cfg, self.stream_budget);
+            }
         }
         Ok(())
     }
@@ -610,7 +626,7 @@ impl SceneMut for SimSceneMut<'_> {
     }
 
     fn release_landscape_for_teleport(&mut self, destination: pyreal_primitives::LandblockId) {
-        let SimWorld { cfg, residency } = &mut *self.sim;
+        let SimWorld { cfg, residency, .. } = &mut *self.sim;
         let _ = residency.release_for_teleport(self.ws, cfg, destination);
     }
 
@@ -634,17 +650,6 @@ impl SceneMut for SimSceneMut<'_> {
             return false;
         }
         self.ws.always_daylight = on;
-        true
-    }
-
-    /// Weather is a sky layer, and there is no sky.
-    fn set_weather_enabled(&mut self, _on: bool) {}
-
-    fn set_world_fog(&mut self, on: bool) -> bool {
-        if self.sim.cfg.world_fog == on {
-            return false;
-        }
-        self.sim.cfg.world_fog = on;
         true
     }
 }

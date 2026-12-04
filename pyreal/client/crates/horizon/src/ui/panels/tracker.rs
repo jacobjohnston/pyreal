@@ -591,8 +591,7 @@ impl Windows {
         if rows.is_empty() {
             if self.is_open(WindowId::Layout) {
                 let r = Rect::new(x, y, WIDTH * k, 30.0 * k);
-                kit::plain_ground(p, r);
-                p.text_in(&heading, r.offset(10.0 * k, 0.0), Align::Left, TITLE);
+                crate::ui::layout::stand_in(p, r);
                 self.tracker_bottom = Some(r.bottom());
             }
             return None;

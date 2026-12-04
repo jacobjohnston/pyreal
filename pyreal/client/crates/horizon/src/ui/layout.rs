@@ -5,7 +5,9 @@
 //! the element's own top-left corner (the screen's middle at its top edge for one centred on the
 //! screen, [`CENTRED`]), and hands the element the pointer in its own frame while it
 //! draws, so its buttons still answer where they are shown. An element's outline in the editor is
-//! the box around what it drew.
+//! the box around what it drew. In the editor that box is drawn blank with the element's name on
+//! it, in place of what the element drew; one with nothing to show marks out its place with
+//! [`stand_in`].
 //!
 //! A layout is kept per world and character in a small text file in the client's settings folder
 //! ([`file_name`]): a `version` line, then one line per element, `name dx dy scale`. What the
@@ -142,6 +144,34 @@ pub struct HudLayout {
     /// their own size, whatever the player's placement says (which is kept for when the plugin
     /// lets go).
     pub pinned: std::collections::HashMap<String, (f32, f32)>,
+    /// The editor is open: what the elements draw is hidden behind their boxes.
+    pub editing: bool,
+}
+
+/// Marks out where an element with nothing to show would stand, while the editor is open, so its
+/// box can be taken hold of.
+pub fn stand_in(p: &mut Painter<'_>, r: Rect) {
+    p.list.fill(r, 0x0100_0000);
+}
+
+/// An element's box in the editor: blank, see-through, edged, with its name in the middle (kept on
+/// the screen where the box is narrower than it); gold while it is selected.
+pub fn edit_box(p: &mut Painter<'_>, r: Rect, title: &str, selected: bool, over: bool) {
+    let fill = if selected {
+        0xB040_3418
+    } else if over {
+        0xB030_3840
+    } else {
+        0xA018_1C22
+    };
+    p.fill_as_is(r, fill);
+    let edge = if selected { 0xFFFF_C040 } else { 0xC0FF_FFFF };
+    p.outline(r, 1.5, edge);
+    let label = TextStyle::new(Family::Body, 12.0, WHITE).edge(0xFF00_0000);
+    let w = p.measure(&label, title);
+    let x = (r.x + (r.w - w) / 2.0).clamp(2.0, (p.screen.0 - w - 2.0).max(2.0));
+    let y = p.text_top(&label, r.y, r.h);
+    p.text(&label, x.round(), y, title);
 }
 
 /// The file, in the settings folder, a character's layout is kept in: by its world's address
@@ -329,6 +359,7 @@ impl HudLayout {
         let Some(mut bounds) = quads.first().map(|q| q.dst) else {
             return;
         };
+        let hidden = self.editing;
         for q in quads.iter() {
             let (x0, y0) = (bounds.x.min(q.dst.x), bounds.y.min(q.dst.y));
             let (x1, y1) = (
@@ -369,6 +400,12 @@ impl HudLayout {
                 popup.rect = moved(popup.rect);
             }
         }
+        if hidden {
+            p.list.quads.truncate(open.first_quad);
+            p.list.truncate_backdrops(open.first_backdrop);
+            p.list.anchored.retain(|a| a.quads.start < open.first_quad);
+            ctx.input.popups.truncate(open.first_popup);
+        }
         self.drawn.insert(open.name.clone(), bounds);
         self.nudges.insert(open.name.clone(), nudge);
         self.outlines.push((open.name, moved(bounds)));
@@ -395,11 +432,10 @@ impl HudLayout {
         )
     }
 
-    /// The editor, over the HUD: every element outlined and named, the selected one gold; drag
-    /// to move, the wheel to resize.
+    /// The editor, over the HUD: every element a blank box with its name, the selected one gold;
+    /// drag to move, the wheel to resize.
     pub fn edit(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>) {
         let k = p.scale;
-        let label = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
         let outlines = std::mem::take(&mut self.outlines);
         // Drag the selected element while the button is held.
         if let (Some(name), Some((gx, gy))) = (self.selected.clone(), self.grab) {
@@ -417,24 +453,7 @@ impl HudLayout {
         for (name, r) in &outlines {
             let selected = self.selected.as_deref() == Some(name.as_str());
             let over = ctx.input.hover(r);
-            let fill = if selected {
-                0x40FF_C040
-            } else if over {
-                0x30FF_FFFF
-            } else {
-                0x20FF_FFFF
-            };
-            p.fill(*r, fill);
-            let edge = if selected { 0xFFFF_C040 } else { 0xC0FF_FFFF };
-            for side in [
-                Rect::new(r.x, r.y, r.w, 1.5),
-                Rect::new(r.x, r.bottom() - 1.5, r.w, 1.5),
-                Rect::new(r.x, r.y, 1.5, r.h),
-                Rect::new(r.right() - 1.5, r.y, 1.5, r.h),
-            ] {
-                p.fill(side, edge);
-            }
-            p.text(&label, r.x + 4.0 * k, r.y + 2.0 * k, &element_title(name));
+            edit_box(p, *r, &element_title(name), selected, over);
             if over && ctx.input.pressed[0] && !ctx.input.captured {
                 self.selected = Some(name.clone());
                 self.grab = Some((ctx.input.mouse.0 - r.x, ctx.input.mouse.1 - r.y));
@@ -448,7 +467,6 @@ impl HudLayout {
                 ctx.input.wheel = 0.0;
             }
         }
-        let _ = WHITE;
         self.outlines = outlines;
     }
 
@@ -517,6 +535,8 @@ pub fn element_title(name: &str) -> String {
         "xp-tracker" => crate::ui::panels::xp_tracker::TITLE,
         "counts" => crate::ui::panels::item_counts::TITLE,
         "waypoint" => "Waypoint Card",
+        "split" => "Split Stack",
+        "jump" => "Jump Bar",
         other => other,
     }
     .to_owned()

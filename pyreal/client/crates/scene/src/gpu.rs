@@ -389,12 +389,6 @@ impl SceneMut for View<'_, dyn SceneMut + '_> {
     fn set_always_daylight(&mut self, on: bool) -> bool {
         self.inner.set_always_daylight(on)
     }
-    fn set_weather_enabled(&mut self, on: bool) {
-        self.inner.set_weather_enabled(on);
-    }
-    fn set_world_fog(&mut self, on: bool) -> bool {
-        self.inner.set_world_fog(on)
-    }
 }
 
 /// What the last frames took, for the report and the meter.
@@ -545,6 +539,10 @@ pub struct SceneRenderer {
     above_idle: Option<std::time::Instant>,
     sync: (bool, bool),
     hidden: bool,
+    /// When the surface last turned hidden, for the log.
+    hidden_since: Option<std::time::Instant>,
+    /// The surface was made again because it said it was suboptimal.
+    remade_for_suboptimal: bool,
     pub times: FrameTimes,
     frame_started: Option<std::time::Instant>,
     /// The settings the render preferences were last applied as.
@@ -1073,6 +1071,8 @@ impl SceneRenderer {
             above_idle: None,
             sync: (false, true),
             hidden: false,
+            hidden_since: None,
+            remade_for_suboptimal: false,
             times: FrameTimes::default(),
             frame_started: None,
             applied: None,
@@ -2391,25 +2391,37 @@ impl SceneRenderer {
             return;
         };
         let presenting = Arc::clone(&self.presenting);
-        let _held = presenting
+        let held = presenting
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let t = std::time::Instant::now();
         let got = surface.get_current_texture();
         self.work.gpu_wait_ms += pyreal_engine::frame_work::ms_since(t);
         let t = std::time::Instant::now();
-        let frame = match got {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+        let (frame, suboptimal) = match got {
+            wgpu::CurrentSurfaceTexture::Success(f) => (f, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(f) => (f, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                // `configure` takes the presenting lock itself.
+                drop(held);
                 self.configure();
                 return;
             }
             _ => {
+                if !self.hidden {
+                    tracing::info!("the window can't be seen: frames are drawn but not shown");
+                    self.hidden_since = Some(std::time::Instant::now());
+                }
                 self.hidden = true;
                 return;
             }
         };
+        if let Some(since) = self.hidden_since.take() {
+            tracing::info!(
+                "the window can be seen again after {} ms",
+                since.elapsed().as_millis()
+            );
+        }
         self.hidden = false;
         let mut enc = self
             .gpu
@@ -2430,6 +2442,13 @@ impl SceneRenderer {
         }
         self.gpu.queue.present(frame);
         self.work.present_ms += pyreal_engine::frame_work::ms_since(t);
+        // A suboptimal surface shows its image, then the chain is made again, once: a chain made
+        // for that reason that says so too is kept (Dereth 84839e588).
+        if suboptimal && !self.remade_for_suboptimal {
+            drop(held);
+            self.configure();
+        }
+        self.remade_for_suboptimal = suboptimal;
     }
 
     pub fn window_hidden(&self) -> bool {
@@ -2778,7 +2797,13 @@ impl SceneRenderer {
                 return;
             }
         }
-        let Some(levels) = rgba_levels(data) else {
+        // A one-byte white picture (a glyph page) is kept so: the overlay draws it white.
+        let white_alpha = data.format == pyreal_primitives::TextureFormat::WhiteAlpha8;
+        let levels = if white_alpha {
+            Vec::new()
+        } else if let Some(levels) = rgba_levels(data) {
+            levels
+        } else {
             tracing::warn!("an overlay picture of {:?} would not decode", data.format);
             return;
         };
@@ -2791,8 +2816,13 @@ impl SceneRenderer {
                 k
             }
         };
-        self.overlay
-            .upload(&self.gpu, key, data.width, data.height, &levels);
+        if white_alpha {
+            self.overlay
+                .upload_white_alpha(&self.gpu, key, data.width, data.height, &data.levels);
+        } else {
+            self.overlay
+                .upload(&self.gpu, key, data.width, data.height, &levels);
+        }
     }
 
     pub fn overlay_release(&mut self, texture: OverlayTexture) -> OverlayReleased {
@@ -3169,6 +3199,10 @@ impl SceneRenderer {
 pub(crate) fn rgba_levels(data: &pyreal_primitives::TextureData) -> Option<Vec<Vec<u8>>> {
     use pyreal_codecs::pixel_format::PixelFormatId as P;
     use pyreal_primitives::TextureFormat as F;
+    // A one-byte white picture widened (the overlay keeps its own a byte a texel).
+    if let Some(wide) = data.widened() {
+        return Some(wide.levels);
+    }
     let mut out = Vec::with_capacity(data.levels.len());
     for (k, level) in data.levels.iter().enumerate() {
         let k = u32::try_from(k).unwrap_or(0);
@@ -3300,6 +3334,23 @@ mod tests {
                 .collect(),
             ..SurfaceCapabilities::default()
         }
+    }
+
+    /// A one-byte white picture (a glyph page) decodes to white, its byte the alpha.
+    #[test]
+    fn a_one_byte_white_picture_decodes_to_white_with_its_alpha() {
+        let page = pyreal_primitives::TextureData {
+            width: 3,
+            height: 1,
+            format: pyreal_primitives::TextureFormat::WhiteAlpha8,
+            levels: vec![vec![0, 128, 255]],
+        };
+        assert_eq!(
+            super::rgba_levels(&page),
+            Some(vec![vec![
+                255, 255, 255, 0, 255, 255, 255, 128, 255, 255, 255, 255
+            ]])
+        );
     }
 
     #[test]

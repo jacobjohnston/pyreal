@@ -146,10 +146,8 @@ pub trait SceneMut: Scene {
         state: crate::environment::EnvironmentOverrideState,
     );
     fn sync_environment_override_flags(&mut self);
-    /// The player module's three environment-change arms.
+    /// The player module's daylight arm, the one of its three environment-change arms that draws.
     fn set_always_daylight(&mut self, on: bool) -> bool;
-    fn set_weather_enabled(&mut self, on: bool);
-    fn set_world_fog(&mut self, on: bool) -> bool;
 }
 
 /// A presentation's failure, as the application reports it: the device's own message.

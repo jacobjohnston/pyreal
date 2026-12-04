@@ -51,18 +51,22 @@ fn main() -> std::process::ExitCode {
     }
     // Before anything else, so that a failure inside argument parsing is recorded too.
     crashlog::install::<Pyreal>();
-    match run() {
+    // A panic is caught here only to show it; the hook has already logged it.
+    let Ok(ran) = std::panic::catch_unwind(run) else {
+        crashlog::tell_player::<Pyreal>("Pyreal stopped because of a fault in the program.");
+        return std::process::ExitCode::from(101);
+    };
+    match ran {
         Ok(()) => {
             crashlog::finished::<Pyreal>(0, "ran to the end of main");
             std::process::ExitCode::SUCCESS
         }
         Err(message) => {
-            // The final error display is a modal dialog, after which the
-            // process ends. Without a UI framework the honest equivalent is the same text on stderr
-            // and a non-zero exit. It is the dialog's stand-in rather than a log line, and a parse
-            // failure reaches it before the log is installed, so it is written directly.
+            // The final error display is a modal dialog, after which the process ends: the text
+            // goes to stderr, and to the system's error box when nothing would see stderr.
             eprintln!("{}: {message}", corestrings::CAPTION_ERROR);
             crashlog::finished::<Pyreal>(1, &format!("{}: {message}", corestrings::CAPTION_ERROR));
+            crashlog::tell_player::<Pyreal>(&message);
             std::process::ExitCode::FAILURE
         }
     }

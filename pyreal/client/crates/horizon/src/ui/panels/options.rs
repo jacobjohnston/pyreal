@@ -2525,6 +2525,14 @@ Press Escape to leave it as it is.",
                     }
                 }
             }
+            // One of the character's options, sent to the server as it changes.
+            Value::Option(o) => {
+                let on = state.option(o) != row.inverted;
+                if let Some(on) = kit::checkbox(p, ctx, control, on) {
+                    out.requests
+                        .push(UiRequest::SetPlayerOption(o, on != row.inverted));
+                }
+            }
             _ => {}
         }
     }
@@ -3106,12 +3114,15 @@ const RULE_TRY_FIELD: u32 = 0x0C4A_7191;
 /// The id of the Also Highlight text box.
 const ALSO_HIGHLIGHT_FIELD: u32 = 0x0C4A_7180;
 
-/// The game's settings this interface leaves off its pages: what its own HUD, camera and chat
-/// do their own way, so the setting would change nothing here. The channels the world sends are
-/// always all of them ([`crate::ui::chat::LISTENING`]): the tabs choose what shows. Timestamps
-/// and bad language are the chat's own settings ([`crate::chat_settings`]).
-const HIDDEN_ROWS: [&str; 20] = [
+/// The game's settings this interface leaves off its pages: what its own HUD, camera, chat,
+/// salvage window and pick-ups do their own way, so the setting would change nothing here. The
+/// channels the world sends are always all of them ([`crate::ui::chat::LISTENING`]): the tabs
+/// choose what shows. Timestamps and bad language are the chat's own settings
+/// ([`crate::chat_settings`]).
+const HIDDEN_ROWS: [&str; 22] = [
     "Keep Combat Targets in View",
+    "Salvage Multiple Materials at Once",
+    "Use Main Pack as Default for Picking Up Items",
     "Vivid Targeting Indicator",
     "Display Tooltips",
     "Show Coordinates By the Radar",
@@ -3595,6 +3606,20 @@ mod hidden_tests {
             local.is_none_or(row_on_1999_wire),
             "a profile preference stays"
         );
+    }
+
+    /// Every behaviour row left on the Character page is hidden, so its heading is gone from the
+    /// Character tab.
+    #[test]
+    fn the_character_tab_shows_no_behaviour_row() {
+        let behaviour = sheet::page(PageId::Character)
+            .headings
+            .iter()
+            .find(|h| h.text.token == Some("ID_CharacterOption_UIBehavior_Section"))
+            .unwrap();
+        for r in behaviour.rows {
+            assert!(hidden_row(r), "{}", r.caption);
+        }
     }
 
     #[test]

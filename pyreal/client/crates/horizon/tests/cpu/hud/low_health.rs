@@ -321,7 +321,7 @@ fn write_rgba(path: &std::path::Path, h: &Harness) {
     // Premultiplied colour and alpha.
     let mut px = vec![[0.0f32; 4]; sw * sh];
     for q in &h.list.quads {
-        let image = q.tex.and_then(|t| art.image(t));
+        let image = q.tex.and_then(|t| art.pixels(t));
         if q.tex.is_some() && image.is_none() {
             continue;
         }
@@ -338,10 +338,10 @@ fn write_rgba(path: &std::path::Path, h: &Harness) {
             (q.colour & 0xFF) as f32 / 255.0,
             ((q.colour >> 24) & 0xFF) as f32 / 255.0,
         ];
-        let texel = |img: &pyreal_horizon::art::Image, x: usize, y: usize| {
-            let x = x.min(img.width as usize - 1);
-            let y = y.min(img.height as usize - 1);
-            let b = &img.bgra[(y * img.width as usize + x) * 4..][..4];
+        let texel = |img: &pyreal_horizon::art::Pixels, x: usize, y: usize| {
+            let x = (x as u32).min(img.width() - 1);
+            let y = (y as u32).min(img.height() - 1);
+            let b = img.pixel(x, y);
             [b[2], b[1], b[0], b[3]].map(|c| f32::from(c) / 255.0)
         };
         for y in (r.y.max(0.0) as usize)..(r.bottom().min(sh as f32).max(0.0) as usize) {

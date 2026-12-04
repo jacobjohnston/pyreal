@@ -190,6 +190,20 @@ pub fn error_box(caption: &str, text: &str, style: u32) {
     }
 }
 
+/// Whether nothing will see what the process writes to stderr: on Windows, a start from Explorer
+/// with no console and no redirection. Always `false` off Windows.
+#[must_use]
+pub fn stderr_is_unseen() -> bool {
+    #[cfg(windows)]
+    {
+        !windows::has_stderr()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// What [`attach`] found, or made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Console {

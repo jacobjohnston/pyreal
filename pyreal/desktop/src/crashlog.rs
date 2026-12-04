@@ -128,3 +128,42 @@ pub fn finished<P: Product>(code: i32, detail: &str) {
     }
     append::<P>("EXIT", &format!("code={code} {detail}"));
 }
+
+/// The error box's text for a start that failed out of sight: the reason, then where its log is.
+#[must_use]
+pub fn failure_box_text(reason: &str, log: Option<&std::path::Path>) -> String {
+    match log {
+        Some(log) => format!(
+            "{reason}\n\nA log of this start was saved at {}.",
+            log.display()
+        ),
+        None => reason.to_owned(),
+    }
+}
+
+/// Show `reason` in the system's error box when nothing would see stderr, as in a start from
+/// Explorer. A run started from a terminal or with its output redirected prints it there instead.
+pub fn tell_player<P: Product>(reason: &str) {
+    if pyreal_console::stderr_is_unseen() {
+        pyreal_console::error_box(
+            pyreal_client_runtime::corestrings::CAPTION_ERROR,
+            &failure_box_text(reason, path::<P>().as_deref()),
+            pyreal_client_runtime::connect_failure::ERROR_BOX_STYLE,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_start_names_its_log_in_the_error_box() {
+        let log = std::path::Path::new("C:/Users/p/AppData/Roaming/Pyreal/crash-logs/pyreal-7.log");
+        assert_eq!(
+            failure_box_text("The graphics device could not start.", Some(log)),
+            "The graphics device could not start.\n\nA log of this start was saved at C:/Users/p/AppData/Roaming/Pyreal/crash-logs/pyreal-7.log."
+        );
+        assert_eq!(failure_box_text("No log.", None), "No log.");
+    }
+}

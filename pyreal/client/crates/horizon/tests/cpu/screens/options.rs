@@ -1308,7 +1308,7 @@ fn the_filters_menu_takes_a_press_over_a_window_of_its_own_under_it() {
 }
 
 #[test]
-fn the_hud_layout_s_reset_puts_the_windows_back_in_their_column() {
+fn the_hud_layout_s_default_puts_the_windows_back_in_their_column() {
     let state = with_chat_windows();
     let mut options = HorizonOptions::default();
     let w = in_window(&mut options, 2, (1300.0, 600.0));
@@ -1318,13 +1318,13 @@ fn the_hud_layout_s_reset_puts_the_windows_back_in_their_column() {
     assert_eq!(h.ui.hud.log.popped_at(w), Some((1300.0, 600.0)));
     h.ui.windows.open(WindowId::Layout, -1.0);
     h.frame(&state);
-    // The HUD Layout window's middle button, Reset, at the foot of its body; then Save, at its
-    // left.
+    // The HUD Layout window's first button, Default, at the foot of its body; then Save, at its
+    // right.
     let (x, y) = h.ui.windows.state(WindowId::Layout).pos.expect("placed");
-    let out = click_at(&mut h, &state, x + 240.0, y + 207.0);
+    let out = click_at(&mut h, &state, x + 80.0, y + 207.0);
     assert!(out.settings.is_empty(), "nothing is forgotten before Save");
     assert!(h.ui.hud.layout_unsaved());
-    let mut out = click_at(&mut h, &state, x + 85.0, y + 207.0);
+    let mut out = click_at(&mut h, &state, x + 400.0, y + 207.0);
     out.settings.extend(h.frame(&state).settings);
     assert_eq!(
         out.settings,
@@ -1373,14 +1373,14 @@ fn a_window_over_a_chat_window_of_its_own_takes_the_press() {
 #[test]
 fn the_hud_layout_window_over_a_chat_window_of_its_own_takes_the_press() {
     let state = with_chat_windows();
-    // Where the HUD Layout window shows Reset: the middle of its three buttons.
+    // Where the HUD Layout window shows Default: the first of its three buttons.
     let mut h = Harness::new(Default::default());
     h.frame(&state);
     h.ui.windows.open(WindowId::Layout, -1.0);
     h.frame(&state);
     let (x, y) = h.ui.windows.state(WindowId::Layout).pos.expect("placed");
-    let reset = (x + 240.0, y + 207.0);
-    // The Combat tab in a window with its tab right under Reset.
+    let reset = (x + 80.0, y + 207.0);
+    // The Combat tab in a window with its tab right under Default.
     let mut options = HorizonOptions::default();
     let w = in_window(&mut options, 2, (reset.0 - 10.0, reset.1 - 5.0));
     let mut h = Harness::new(options);
@@ -1391,13 +1391,13 @@ fn the_hud_layout_window_over_a_chat_window_of_its_own_takes_the_press() {
     h.frame(&state);
     let out = click_at(&mut h, &state, reset.0, reset.1);
     assert!(out.settings.is_empty(), "the chat window was not let go");
-    assert!(h.ui.hud.layout_unsaved(), "Reset took the press");
-    // Not dragged: Reset shows it back in its column over the docked window.
+    assert!(h.ui.hud.layout_unsaved(), "Default took the press");
+    // Not dragged: Default shows it back in its column over the docked window.
     let (x, _) = h.ui.hud.log.popped_at(w).unwrap();
     assert!((x - h.ui.hud.log.dock.x).abs() < 0.5 && (x - at.0).abs() > 0.5);
 }
 
-/// What HUD Layout's Reset forgets of log windows `windows`: each one's place and size.
+/// What HUD Layout's Default forgets of log windows `windows`: each one's place and size.
 fn reset_settings(windows: &[u32]) -> Vec<(String, String)> {
     windows
         .iter()
@@ -1765,9 +1765,9 @@ fn hud_layout_moves_the_log_window_alone_and_each_window_of_its_own_on_its_own()
     assert!(out.settings.is_empty());
     let (w2, h2) = h.ui.hud.log.window_size(1, 1.0);
     assert!(w2 > w && h2 > hh, "a notch up makes it larger");
-    // Save, at the left of the HUD Layout window's foot, keeps its place and its size.
+    // Save, at the right of the HUD Layout window's foot, keeps its place and its size.
     let (x, y) = h.ui.windows.state(WindowId::Layout).pos.expect("placed");
-    let mut out = click_at(&mut h, &state, x + 85.0, y + 207.0);
+    let mut out = click_at(&mut h, &state, x + 400.0, y + 207.0);
     out.settings.extend(h.frame(&state).settings);
     assert!(out.settings.contains(&(
         "chat-window-1-at".to_owned(),
@@ -1988,4 +1988,75 @@ fn the_colour_scheme_row_offers_each_scheme_and_a_choice_is_kept_by_its_word() {
     );
     let h = Harness::new(HorizonOptions::default());
     assert!(h.ui.art.scheme().is_none(), "Horizon draws its art as made");
+}
+
+/// Force Daylight and House Restriction Effects are Graphics boxes for the character's own
+/// options: each shows the value the server keeps and sends the change to it. House Restriction
+/// Effects is ticked while its option, which turns the sparks off, is off.
+#[test]
+fn the_graphics_tab_s_daylight_and_house_boxes_set_the_character_s_options() {
+    use pyreal_client_contract::options::sheet::{FORCE_DAYLIGHT_CAPTION, HOUSE_EFFECTS_CAPTION};
+    use pyreal_client_contract::view::PlayerOption as P;
+    store::init();
+    let with = |day: bool, no_sparks: bool| GameState {
+        options: vec![
+            (P::PersistentAtDay, day),
+            (P::DisableHouseRestrictionEffects, no_sparks),
+        ],
+        options_known: true,
+        ..in_world()
+    };
+    for (day, no_sparks) in [(false, false), (true, true)] {
+        let state = with(day, no_sparks);
+        let mut h = options_on("Graphics", &state);
+        scroll_to(&mut h, &state, FORCE_DAYLIGHT_CAPTION);
+        let r = control(&h, FORCE_DAYLIGHT_CAPTION);
+        let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+        assert_eq!(
+            out.requests,
+            [UiRequest::SetPlayerOption(P::PersistentAtDay, !day)]
+        );
+        scroll_to(&mut h, &state, HOUSE_EFFECTS_CAPTION);
+        let r = control(&h, HOUSE_EFFECTS_CAPTION);
+        let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+        assert_eq!(
+            out.requests,
+            [UiRequest::SetPlayerOption(
+                P::DisableHouseRestrictionEffects,
+                !no_sparks
+            )]
+        );
+    }
+}
+
+/// The Interface tab's two confirmations send the character's options as they are clicked.
+#[test]
+fn the_interface_tab_s_confirmations_set_the_character_s_options() {
+    use pyreal_client_contract::options::sheet::{CRAFT_CHANCE_CAPTION, RARE_GEMS_CAPTION};
+    use pyreal_client_contract::view::PlayerOption as P;
+    store::init();
+    for on in [false, true] {
+        let state = GameState {
+            options: vec![
+                (P::UseCraftSuccessDialog, on),
+                (P::ConfirmVolatileRareUse, on),
+            ],
+            options_known: true,
+            ..in_world()
+        };
+        let mut h = options_on("Interface", &state);
+        for (caption, o) in [
+            (CRAFT_CHANCE_CAPTION, P::UseCraftSuccessDialog),
+            (RARE_GEMS_CAPTION, P::ConfirmVolatileRareUse),
+        ] {
+            scroll_to(&mut h, &state, caption);
+            let r = control(&h, caption);
+            let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+            assert_eq!(
+                out.requests,
+                [UiRequest::SetPlayerOption(o, !on)],
+                "{caption}"
+            );
+        }
+    }
 }

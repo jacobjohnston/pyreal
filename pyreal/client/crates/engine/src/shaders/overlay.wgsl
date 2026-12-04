@@ -17,6 +17,8 @@ struct VsOut {
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
+// 1: the picture is kept a byte a texel, the alpha under white (a glyph page); 0: as stored.
+@group(0) @binding(2) var<uniform> white_alpha: u32;
 
 @vertex
 fn vs(v: VsIn) -> VsOut {
@@ -33,28 +35,34 @@ fn vs(v: VsIn) -> VsOut {
     return out;
 }
 
+// The picture's texel at `uv`: a one-byte picture's as (1, 1, 1, a), as its widened twin samples.
+fn texel(uv: vec2<f32>) -> vec4<f32> {
+    let t = textureSample(picture, samp, uv);
+    return select(t, vec4<f32>(1.0, 1.0, 1.0, t.r), white_alpha != 0u);
+}
+
 // The picture times the vertex colour.
 fn image_of(colour: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
-    let c = textureSample(picture, samp, uv) * colour;
+    let c = texel(uv) * colour;
     return vec4<f32>(c.rgb * c.a, c.a);
 }
 
 // Text: the vertex's colour, the picture giving only how much of the pixel a glyph covers.
 fn text_of(colour: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
-    let a = textureSample(picture, samp, uv).a * colour.a;
+    let a = texel(uv).a * colour.a;
     return vec4<f32>(colour.rgb * a, a);
 }
 
 // A selection highlight: the UI's picture cannot see the world under it, so a pale wash stands in
 // for inverting it.
 fn invert_of(colour: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
-    let a = textureSample(picture, samp, uv).a * colour.a * 0.45;
+    let a = texel(uv).a * colour.a * 0.45;
     return vec4<f32>(vec3<f32>(a), a);
 }
 
 // A picture already premultiplied by its alpha (a preview space's), faded by the vertex alpha.
 fn premultiplied_of(colour: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
-    return textureSample(picture, samp, uv) * colour.a;
+    return texel(uv) * colour.a;
 }
 
 @fragment

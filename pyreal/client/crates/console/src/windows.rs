@@ -1,6 +1,6 @@
 //! **The only unsafe code in the client's console path.** One kernel32 call, in one function.
 //!
-//! Scope: `AttachConsole` and `GetLastError`. No memory is allocated, no handle is returned or
+//! Scope: `AttachConsole`, `GetLastError` and `GetStdHandle`. No memory is allocated, no handle is returned or
 //! stored, no pointer crosses the boundary in either direction, and nothing here is public outside
 //! the crate. `lib.rs` re-exports a plain enum.
 //!
@@ -34,6 +34,7 @@ const ERROR_ACCESS_DENIED: u32 = 5;
 extern "system" {
     fn AttachConsole(process_id: u32) -> i32;
     fn GetLastError() -> u32;
+    fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
     #[cfg(test)]
     fn GetConsoleWindow() -> *mut core::ffi::c_void;
 }
@@ -74,6 +75,16 @@ pub fn attach() -> Console {
     }
     // Invariant 3: nothing to borrow, and nothing is made.
     Console::None
+}
+
+/// `STD_ERROR_HANDLE`: `(DWORD)-12`.
+const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+
+/// See [`super::stderr_is_unseen`]. Null or `INVALID_HANDLE_VALUE` means stderr goes nowhere.
+pub fn has_stderr() -> bool {
+    // SAFETY: takes a constant by value; the handle is only compared and never used or closed.
+    let h = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    !h.is_null() && h as isize != -1
 }
 
 #[cfg(test)]

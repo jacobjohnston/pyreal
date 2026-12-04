@@ -853,7 +853,11 @@ mod tests {
                 .into_iter()
                 .find(|o| format!("{o:?}") == name)
                 .expect("named player option");
-            assert!(sheet::row_of_option(option).is_some(), "{name}");
+            assert_eq!(
+                sheet::row_of_option(option).is_some(),
+                !sheet::OPTIONS_ON_NO_PAGE.contains(&option),
+                "{name}"
+            );
         }
         // Era capabilities affect the options page; they do not delete the binding vocabulary.
         let cloak = sheet::row_of_option(PlayerOption::ShowCloak).expect("cloak option");

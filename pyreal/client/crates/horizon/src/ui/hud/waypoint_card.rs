@@ -35,7 +35,7 @@ pub fn card_rect(scale: f32, screen: (f32, f32)) -> Rect {
 }
 
 impl Hud {
-    /// The card, while a waypoint is followed; a sample while the HUD is laid out. Its bottom, at
+    /// The card, while a waypoint is followed; its place while the HUD is laid out. Its bottom, at
     /// its own place, is where the trackers under the radar start.
     pub(super) fn waypoint_card(
         &mut self,
@@ -54,14 +54,7 @@ impl Hud {
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let Some(w) = windows.waypoints.active.clone() else {
             if editing {
-                kit::plain_ground(p, r);
-                p.text(&heading, r.x + 10.0 * k, r.y + 4.0 * k, "Waypoint");
-                p.text(
-                    &dim,
-                    r.x + 10.0 * k,
-                    r.y + 26.0 * k,
-                    "Shows while a waypoint is set.",
-                );
+                crate::ui::layout::stand_in(p, r);
                 windows.waypoint_card_bottom = Some(r.bottom());
             }
             return;

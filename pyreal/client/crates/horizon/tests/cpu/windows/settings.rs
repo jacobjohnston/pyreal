@@ -250,8 +250,8 @@ fn a_quality_preset_sets_its_values_and_shows_until_a_box_changes() {
     assert_eq!(shown, ["Very Low", "Low", "Medium", "High", "Ultra"]);
     assert_eq!(at, 3);
     // A box of the preset's changed: the player's own settings.
-    let asked = tick(&mut h, &state, caption(names::WEATHER));
-    assert_eq!(sets(&asked, names::WEATHER), Some(PrefValue::Bool(false)));
+    let asked = tick(&mut h, &state, caption(names::SHADOWS));
+    assert_eq!(sets(&asked, names::SHADOWS), Some(PrefValue::Bool(false)));
     assert_eq!(presets_shown(&mut h, &state).1, 5);
 }
 
@@ -845,7 +845,7 @@ fn draw_the_effects_section_for_a_person_to_look_at() {
         let (w, hgt) = (1920usize, 1080usize);
         let mut px = vec![[24.0f32, 26.0, 30.0]; w * hgt];
         for q in &h.list.quads {
-            let image = q.tex.and_then(|t| art.image(t));
+            let image = q.tex.and_then(|t| art.pixels(t));
             let mut r = q.dst;
             if let Some(c) = q.clip {
                 match r.intersect(&c) {
@@ -870,10 +870,9 @@ fn draw_the_effects_section_for_a_person_to_look_at() {
                         Some(img) => {
                             let u = q.src.x + (x as f32 + 0.5 - q.dst.x) / q.dst.w * q.src.w;
                             let v = q.src.y + (y as f32 + 0.5 - q.dst.y) / q.dst.h * q.src.h;
-                            let tx = (u.max(0.0) as usize).min(img.width as usize - 1);
-                            let ty = (v.max(0.0) as usize).min(img.height as usize - 1);
-                            let i = (ty * img.width as usize + tx) * 4;
-                            let b = &img.bgra[i..i + 4];
+                            let tx = (u.max(0.0) as u32).min(img.width() - 1);
+                            let ty = (v.max(0.0) as u32).min(img.height() - 1);
+                            let b = img.pixel(tx, ty);
                             [
                                 f32::from(b[2]) / 255.0,
                                 f32::from(b[1]) / 255.0,

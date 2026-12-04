@@ -1,5 +1,6 @@
-//! The HUD Layout window: what it changes shows at once, Save keeps it, and Close with changes
-//! unsaved puts back the layout last kept. A layout is kept per world and character.
+//! The HUD Layout window: what it changes shows at once, Save keeps it, and Discard with changes
+//! unsaved puts back the layout last kept. A layout is kept per world and character. In the
+//! editor every element is a blank box with its name, whether or not it has anything to show.
 
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::chat;
@@ -26,10 +27,16 @@ fn in_world() -> GameState {
     state
 }
 
-/// The HUD Layout window's buttons, left to right: Save, Reset, Close.
-fn button(h: &Harness, which: u8) -> (f32, f32) {
+/// The middle of the HUD Layout window's button `label`: Default, then Discard and Save.
+fn button(h: &Harness, label: &str) -> (f32, f32) {
     let (x, y) = h.ui.windows.state(WindowId::Layout).pos.expect("placed");
-    (x + 85.0 + 155.0 * f32::from(which), y + 207.0)
+    let left = match label {
+        "Default" => 80.0,
+        "Discard" => 256.0,
+        "Save" => 400.0,
+        other => panic!("no button {other}"),
+    };
+    (x + left, y + 207.0)
 }
 
 /// A click at `at`, and what it and the two frames after it asked for.
@@ -103,7 +110,7 @@ fn moving_an_element_lights_save_and_only_save_keeps_it() {
     assert!(h.ui.hud.layout_unsaved(), "Save lights up");
     assert!(!file.exists(), "nothing is kept before Save");
     {
-        let b = button(&h, 0);
+        let b = button(&h, "Save");
         click_at(&mut h, &state, b)
     };
     let kept = std::fs::read_to_string(&file).expect("Save keeps the layout");
@@ -113,7 +120,34 @@ fn moving_an_element_lights_save_and_only_save_keeps_it() {
 }
 
 #[test]
-fn closing_hud_layout_with_changes_unsaved_puts_back_the_layout_last_kept() {
+fn default_puts_every_element_back_and_leaves_the_editor_open_to_save_it() {
+    let state = in_world();
+    let file = layout_file("default");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "version 2\nminimap -40.0 30.0 1.00\n").unwrap();
+    let mut h = in_world_with(&file, HorizonOptions::default(), &state);
+    open_layout(&mut h, &state);
+    {
+        let b = button(&h, "Default");
+        click_at(&mut h, &state, b)
+    };
+    assert!(
+        h.ui.windows.is_open(WindowId::Layout),
+        "the editor stays open"
+    );
+    assert!(h.ui.hud.layout.placements.is_empty(), "every element back");
+    assert!(h.ui.hud.layout_unsaved(), "Save lights up");
+    {
+        let b = button(&h, "Save");
+        click_at(&mut h, &state, b)
+    };
+    let kept = std::fs::read_to_string(&file).expect("Save keeps the layout");
+    assert_eq!(kept, "version 2\n");
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+#[test]
+fn discarding_hud_layout_with_changes_unsaved_puts_back_the_layout_last_kept() {
     let state = in_world();
     let file = layout_file("close");
     let mut h = in_world_with(&file, HorizonOptions::default(), &state);
@@ -121,14 +155,14 @@ fn closing_hud_layout_with_changes_unsaved_puts_back_the_layout_last_kept() {
     let c = minimap_middle(&h);
     drag(&mut h, &state, c, (c.0 - 40.0, c.1 + 30.0));
     {
-        let b = button(&h, 0);
+        let b = button(&h, "Save");
         click_at(&mut h, &state, b)
     };
     let c = minimap_middle(&h);
     drag(&mut h, &state, c, (c.0 - 100.0, c.1));
     assert!(h.ui.hud.layout_unsaved());
     {
-        let b = button(&h, 2);
+        let b = button(&h, "Discard");
         click_at(&mut h, &state, b)
     };
     assert!(!h.ui.windows.is_open(WindowId::Layout));
@@ -139,7 +173,7 @@ fn closing_hud_layout_with_changes_unsaved_puts_back_the_layout_last_kept() {
 }
 
 #[test]
-fn a_chat_window_moved_in_hud_layout_is_kept_by_save_and_put_back_by_close() {
+fn a_chat_window_moved_in_hud_layout_is_kept_by_save_and_put_back_by_discard() {
     let state = in_world();
     let file = layout_file("chat");
     let mut options = HorizonOptions::default();
@@ -154,9 +188,9 @@ fn a_chat_window_moved_in_hud_layout_is_kept_by_save_and_put_back_by_close() {
     assert_eq!(h.ui.hud.log.popped_at(1), Some((at.0 + 50.0, at.1 + 30.0)));
     assert!(out.settings.is_empty(), "not kept on letting go");
     assert!(h.ui.hud.layout_unsaved(), "Save lights up");
-    // Close puts it back.
+    // Discard puts it back.
     {
-        let b = button(&h, 2);
+        let b = button(&h, "Discard");
         click_at(&mut h, &state, b)
     };
     h.frame(&state);
@@ -165,7 +199,7 @@ fn a_chat_window_moved_in_hud_layout_is_kept_by_save_and_put_back_by_close() {
     open_layout(&mut h, &state);
     drag(&mut h, &state, mid, (mid.0 + 50.0, mid.1 + 30.0));
     let out = {
-        let b = button(&h, 0);
+        let b = button(&h, "Save");
         click_at(&mut h, &state, b)
     };
     assert!(out.settings.contains(&(
@@ -214,7 +248,7 @@ fn two_worlds_on_one_host_keep_their_own_layouts_for_characters_of_one_name() {
     let c = minimap_middle(&h);
     drag(&mut h, &one, c, (c.0 - 40.0, c.1 + 30.0));
     {
-        let b = button(&h, 0);
+        let b = button(&h, "Save");
         click_at(&mut h, &one, b)
     };
     assert!(
@@ -303,6 +337,7 @@ fn plugin_hud(window: &str) -> pyreal_horizon::ui::plugins::PluginFrame {
             images: Vec::new(),
             size: None,
             by_player: true,
+            minimized: false,
         }],
         ..Default::default()
     }
@@ -339,13 +374,13 @@ fn a_plugin_s_hud_is_moved_in_hud_layout_kept_by_save_and_answers_where_it_was_p
     let c = (before.x + before.w / 2.0, before.y + before.h / 2.0);
     drag(&mut h, &state, c, (c.0 + 200.0, c.1 + 100.0));
     {
-        let b = button(&h, 0);
+        let b = button(&h, "Save");
         click_at(&mut h, &state, b)
     };
     let kept = std::fs::read_to_string(&file).expect("Save keeps the layout");
     assert_eq!(kept, format!("version 2\n{name} 200.0 100.0 1.00\n"));
     {
-        let b = button(&h, 2);
+        let b = button(&h, "Discard");
         click_at(&mut h, &state, b)
     };
     assert!(!h.ui.windows.is_open(WindowId::Layout));
@@ -448,4 +483,73 @@ fn unlocked_a_plugins_hud_is_moved_by_a_drag_and_kept_at_once() {
         "locked, its button answers"
     );
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// The outline of element `name` in the editor this frame.
+fn outline(h: &Harness, name: &str) -> Option<pyreal_horizon::draw::Rect> {
+    h.ui.hud
+        .layout
+        .outlines
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, r)| *r)
+}
+
+/// With nothing selected, no fellowship, no effects and no waypoint, every element that shows only
+/// when it has something to show still has its box in the editor, and Target Info is moved by it.
+#[test]
+fn an_element_with_nothing_to_show_has_its_box_in_the_editor_and_is_moved_by_it() {
+    let state = in_world();
+    let file = layout_file("empty");
+    let mut h = in_world_with(&file, HorizonOptions::default(), &state);
+    h.frame(&state);
+    for name in ["target", "party", "status", "jump", "waypoint", "tracker"] {
+        assert_eq!(outline(&h, name), None, "{name} is not drawn in play");
+    }
+    open_layout(&mut h, &state);
+    h.frame(&state);
+    for name in [
+        "target", "party", "status", "jump", "waypoint", "tracker", "counts", "split", "ending",
+    ] {
+        assert!(
+            outline(&h, name).is_some(),
+            "{name} has a box in the editor"
+        );
+    }
+    let r = outline(&h, "target").unwrap();
+    let c = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    drag(&mut h, &state, c, (c.0 + 60.0, c.1 + 40.0));
+    assert_eq!(h.ui.hud.layout.selected.as_deref(), Some("target"));
+    let pl = h.ui.hud.layout.placements["target"];
+    assert_eq!((pl.dx, pl.dy), (60.0, 40.0));
+    let moved = outline(&h, "target").unwrap();
+    assert_eq!((moved.x, moved.y), (r.x + 60.0, r.y + 40.0));
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// In the editor what each element draws is hidden: its box is the only thing drawn inside it.
+#[test]
+fn in_the_editor_each_element_s_contents_are_hidden_behind_its_box() {
+    let mut state = GameState::preview();
+    state.in_world = true;
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Layout, 0.0);
+    h.frame(&state);
+    h.frame(&state);
+    let outlines = h.ui.hud.layout.outlines.clone();
+    assert!(outlines.len() > 10, "{outlines:?}");
+    let quads = &h.list.quads;
+    for (name, r) in &outlines {
+        // The box's ground is the last quad over the whole outline; nothing under it is inside.
+        let ground = quads
+            .iter()
+            .rposition(|q| q.dst == *r)
+            .unwrap_or_else(|| panic!("{name}'s box"));
+        let inside = |q: &pyreal_horizon::draw::Rect| {
+            q.x >= r.x && q.y >= r.y && q.right() <= r.right() && q.bottom() <= r.bottom()
+        };
+        let under = quads[..ground].iter().filter(|q| inside(&q.dst)).count();
+        assert_eq!(under, 0, "{name}: {under} quads of its own under its box");
+    }
 }

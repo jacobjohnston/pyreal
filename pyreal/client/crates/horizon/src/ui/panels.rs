@@ -287,8 +287,8 @@ impl WindowId {
             Self::BugReport => ((600.0, 494.0), (420.0, 130.0)),
             Self::Enlightenment => ((520.0, 520.0), (660.0, 120.0)),
             // Tall enough for the Auto-Combat tab's sections over its four rows, and wide enough
-            // for its seven tabs' names.
-            Self::Automation => ((810.0, 820.0), (590.0, 80.0)),
+            // for its eight tabs' names.
+            Self::Automation => ((920.0, 820.0), (620.0, 80.0)),
             // Beside the Automation window, which opens it.
             Self::ClientMonitor => ((520.0, 164.0), (1400.0, 330.0)),
             // Beside the Automation window, whose Log it opens.
@@ -977,13 +977,15 @@ impl Windows {
             .collect()
     }
 
-    /// The plugins' own window `n`'s nodes, in its body; a close of its frame is the plugin's to
-    /// carry out.
+    /// The plugins' own window `n`'s nodes, in its body, unless it is rolled up to its title bar; a
+    /// close of its frame is the plugin's to carry out.
     fn plugin_window(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, n: u32, body: Rect) {
         let Some(view) = self.plugins.view(n).cloned() else {
             return;
         };
-        self.plugins.ui.body(p, &mut ctx.kit, &view, body);
+        if !pyreal_plugin_ui::window::rolled_up(&view) {
+            self.plugins.ui.body(p, &mut ctx.kit, &view, body);
+        }
     }
 
     /// A press on a window, or on a list or menu it opened, brings it to the top, before anything
@@ -1122,10 +1124,7 @@ impl Windows {
         let k = p.scale;
         if self.part_of_stack().is_none() || shown {
             if self.is_open(WindowId::Layout) {
-                kit::plain_ground(p, r);
-                let label =
-                    TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-                p.text_in(&label, r.offset(10.0 * k, 0.0), Align::Left, "Split");
+                crate::ui::layout::stand_in(p, r);
             }
             return;
         }
@@ -1351,10 +1350,13 @@ impl Windows {
                 s.pos = pinned;
                 s.grab = None;
             }
-            // A plugin's window takes the size the player gives it by its edges and corners.
+            // A plugin's window takes the size the player gives it by its edges and corners, and
+            // has a minimize button where it asks for one.
             let size = match id {
                 WindowId::Plugin(n) => match self.plugins.view(n).cloned() {
                     Some(view) => {
+                        s.minimize = pyreal_plugin_ui::window::minimizable(&view);
+                        s.minimized = view.minimized;
                         let at = (pos.0 * k, pos.1 * k);
                         let size = self.plugins.ui.resize(p, &mut ctx.kit, &view, &mut s, at);
                         self.plugin_sizes.insert(n, size);
@@ -1378,6 +1380,17 @@ impl Windows {
                     }
                 }
                 _ => ctx.input.nav.rename(id.title()),
+            }
+            // A plugin's window is rolled up and shown whole by its host, which tells its plugin.
+            if let (WindowId::Plugin(n), true) = (id, win.minimize) {
+                if let Some(v) = self.plugins.view(n) {
+                    let input = pyreal_plugin_ui::Input::Minimize {
+                        plugin: v.plugin.clone(),
+                        window: v.window.clone(),
+                        minimized: !v.minimized,
+                    };
+                    self.plugins.push_input(input);
+                }
             }
             // A plugin's window is closed by its plugin: the player's close is the plugin's to
             // hear, and the window stays until the plugin closes it.

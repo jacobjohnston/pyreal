@@ -19,6 +19,7 @@ use crate::draw::{with_alpha, Anchor, Argb, Rect, WHITE};
 use crate::ui::colours;
 use crate::ui::game::{BlipKind, GameState, Relation};
 use crate::ui::kit::{self, Ctx};
+use crate::ui::layout;
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::panels::{WindowId, Windows};
 use crate::ui::Outcome;
@@ -1029,6 +1030,7 @@ impl Hud {
             &state.desired_components,
         ));
         let editing = windows.is_open(WindowId::Layout);
+        self.layout.editing = editing;
         self.layout.outlines.clear();
         // The names in the world first, under everything of the HUD.
         self.plates.follow(state, ctx.time, p.art);
@@ -1076,7 +1078,8 @@ impl Hud {
         element!("target", self.target_bar(p, ctx, state, windows));
         element!("party", self.party_list(p, ctx, state, out));
         let sent_from = out.requests.len();
-        self.log.follow_automation(&windows.automation.view);
+        self.log
+            .follow_automation(&windows.automation.view, ctx.time);
         element!("chat", self.log.frame(p, ctx, state, out));
         for ask in self.log.take_automation_asks() {
             windows.automation_glyph(ask, ctx.time);
@@ -1208,9 +1211,9 @@ impl Hud {
         out
     }
 
-    /// The HUD Layout window: the element in hand, its size, and Save, Reset and Close. What it
-    /// changes shows at once and is kept by Save; Close, with changes unsaved, puts back the layout
-    /// last kept.
+    /// The HUD Layout window: the element in hand, its size, and Default, Discard and Save. What
+    /// it changes shows at once and is kept by Save; Discard, or closing the window, puts back the
+    /// layout last kept.
     fn layout_panel(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, windows: &mut Windows) {
         let k = p.scale;
         let (sw, _) = p.screen;
@@ -1259,12 +1262,23 @@ impl Hud {
         if ctx.over(&Rect::new(body.x, y, body.w, bh)) {
             self.tip("Spell Bar Rows", vec![SPELL_ROWS_NOTE.into()]);
         }
-        // Three buttons sharing the body's width.
-        let bw = (body.w - 16.0 * k - 2.0 * 8.0 * k) / 3.0;
+        // Default, then Discard and Save together at the right.
+        let gap = 8.0 * k;
+        let apart = 40.0 * k;
+        let bw = (body.w - 16.0 * k - gap - apart) / 3.0;
         let b = Rect::new(body.x + 8.0 * k, body.bottom() - 34.0 * k, bw, 30.0 * k);
+        if kit::button(p, ctx, b, "Default", true) {
+            self.layout.reset();
+            self.log.reset_places();
+            self.rows_edit = Some(SPELL_ROWS.0);
+        }
+        if kit::button_danger(p, ctx, b.offset(bw + apart, 0.0), "Discard", true) || win.closed {
+            state.open = false;
+        }
         // Save is lit while there is something to save.
         let unsaved = self.layout_unsaved();
-        if kit::button_lit(p, ctx, b, "Save", unsaved, unsaved) {
+        let save = b.offset(2.0 * bw + apart + gap, 0.0);
+        if kit::button_lit(p, ctx, save, "Save", unsaved, unsaved) {
             if let Err(e) = self.layout.save() {
                 tracing::warn!("the HUD layout was not saved: {e}");
             }
@@ -1273,14 +1287,6 @@ impl Hud {
                 self.spell_rows = n;
                 self.rows_saved = Some(n);
             }
-        }
-        if kit::button(p, ctx, b.offset(bw + 8.0 * k, 0.0), "Reset", true) {
-            self.layout.reset();
-            self.log.reset_places();
-            self.rows_edit = Some(SPELL_ROWS.0);
-        }
-        if kit::button(p, ctx, b.offset(2.0 * (bw + 8.0 * k), 0.0), "Close", true) || win.closed {
-            state.open = false;
         }
         windows.set_state(WindowId::Layout, state);
     }
@@ -1966,9 +1972,10 @@ impl Hud {
     /// A jump's charge: its own bar above the hotbars (above the spell bar while it is up), a
     /// little wider than they are, twice as tall as the experience bar and coloured as it is.
     fn jump_bar(&mut self, p: &mut Painter<'_>, state: &GameState, pad: bool) {
-        let Some(power) = state.power.filter(|_| state.power_jump) else {
+        let power = state.power.filter(|_| state.power_jump);
+        if power.is_none() && !self.layout.editing {
             return;
-        };
+        }
         let k = p.scale;
         let (sw, sh) = p.screen;
         let top = self.stack_top(state, pad, k, sh);
@@ -1982,6 +1989,10 @@ impl Hud {
             0.0
         };
         let bar = Rect::new(sw / 2.0 - w / 2.0, top - 60.0 * k - lift, w, 16.0 * k);
+        let Some(power) = power else {
+            layout::stand_in(p, bar);
+            return;
+        };
         let fill = power.clamp(0.0, 1.0);
         if !kit::own_gauge(p, bar, fill, 0xFFE8_B84A) {
             p.fill(bar, 0x60FF_FFFF);
@@ -2401,15 +2412,18 @@ impl Hud {
         state: &GameState,
         windows: &mut Windows,
     ) {
-        let Some(t) = self.target_shown(state) else {
-            return;
-        };
         let k = p.scale;
         let (sw, _) = p.screen;
         let w = 440.0 * k;
         let x = sw / 2.0 - w / 2.0;
         // Under the parameter bar.
         let y = 78.0 * k;
+        let Some(t) = self.target_shown(state) else {
+            if self.layout.editing {
+                layout::stand_in(p, Rect::new(x, y - 28.0 * k, w, 42.0 * k));
+            }
+            return;
+        };
         let name_colour: Argb = match t.relation {
             Relation::Hostile => 0xFFF3_D36C,
             Relation::Engaged => 0xFFFF_7B52,
@@ -2487,6 +2501,7 @@ impl Hud {
         // Every icon of the row an even step apart: an icon, or the widest figure under one
         // ("300%"), whichever is wider, and a gap.
         let pitch = size.max(p.measure(&count_style, "300%")) + 8.0 * k;
+        let first = p.list.mark();
         // One icon for the beneficial effects and one for the harmful ones, each showing the
         // effect that ends first and how many there are; a click lists them all.
         let mut x = right - size;
@@ -2559,6 +2574,16 @@ impl Hud {
             }
         }
         self.lamps(p, ctx, state, x, size, pitch);
+        // With nothing in force, the places of both icons.
+        if self.layout.editing && p.list.mark() == first {
+            let r = Rect::new(
+                right - size - pitch,
+                44.0 * k,
+                size + pitch,
+                size + 16.0 * k,
+            );
+            layout::stand_in(p, r);
+        }
     }
 
     /// The list of one kind of effect: each one's icon, name and time left, under its icon.
@@ -3210,13 +3235,16 @@ impl Hud {
         state: &GameState,
         out: &mut Outcome,
     ) {
-        // The list is the fellowship's: with none, there is no party to show.
-        if state.fellowship.is_empty() {
-            return;
-        }
         let k = p.scale;
         let x = 22.0 * k;
         let mut y = 86.0 * k;
+        // The list is the fellowship's: with none, there is no party to show.
+        if state.fellowship.is_empty() {
+            if self.layout.editing {
+                layout::stand_in(p, Rect::new(x, y, 320.0 * k, 46.0 * k));
+            }
+            return;
+        }
         type Vitals = (
             crate::ui::game::Vital,
             crate::ui::game::Vital,

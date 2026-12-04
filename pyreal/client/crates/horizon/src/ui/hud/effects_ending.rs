@@ -210,7 +210,7 @@ fn ends_in(seconds: f64) -> String {
 
 impl Hud {
     /// The row: under the status row's icons, from their right edge leftwards. While the HUD
-    /// Layout window is open and nothing is ending, empty frames stand in so it can be moved.
+    /// Layout window is open and nothing is ending, its place is marked out so it can be moved.
     pub(super) fn effects_ending(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, editing: bool) {
         let k = p.scale;
         let (sw, _) = p.screen;
@@ -220,11 +220,8 @@ impl Hud {
         let right = sw - 260.0 * k;
         if self.ending.shown.is_empty() {
             if editing && self.ending.threshold != EndingSoon::Off {
-                for i in 0..3 {
-                    #[allow(clippy::cast_precision_loss)]
-                    let x = right - size - pitch * i as f32;
-                    p.fill(Rect::new(x, y, size, size), 0x8040_4040);
-                }
+                let w = size + 2.0 * pitch;
+                crate::ui::layout::stand_in(p, Rect::new(right - w, y, w, size));
             }
             return;
         }

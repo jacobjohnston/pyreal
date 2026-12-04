@@ -92,6 +92,8 @@ const VERTEX_SIZE: u64 = 24;
 #[derive(Debug)]
 struct Picture {
     view: wgpu::TextureView,
+    /// Kept a byte a texel, the alpha under white ([`Overlay::upload_white_alpha`]).
+    white_alpha: bool,
     /// Bind groups made for it, by sampling.
     groups: [Option<wgpu::BindGroup>; 8],
 }
@@ -168,6 +170,10 @@ fn gather(list: &mut Vec<Drawn>, surface: u32, ndc: [f32; 4]) {
 #[derive(Debug)]
 pub struct Overlay {
     layout: wgpu::BindGroupLayout,
+    /// The pictures' kinds as the shader reads them: as stored, and white with a byte's alpha.
+    kinds: [wgpu::Buffer; 2],
+    /// The device samples a one-byte texture filtered: a one-byte white picture is kept so.
+    one_byte: bool,
     pipelines: HashMap<Blend, wgpu::RenderPipeline>,
     /// The world's batches' pipelines (laid under what is drawn, against the world's depth), and
     /// the depth's group's layout.
@@ -229,8 +235,37 @@ impl Overlay {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
+        let kinds = [0u32, 1].map(|k| {
+            use wgpu::util::DeviceExt;
+            let mut words = [0u8; 16];
+            words[..4].copy_from_slice(&k.to_le_bytes());
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("overlay picture kind"),
+                contents: &words,
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+        });
+        let r8 = gpu
+            .adapter
+            .get_texture_format_features(wgpu::TextureFormat::R8Unorm);
+        let one_byte = r8
+            .allowed_usages
+            .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+            && r8
+                .flags
+                .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
         let module = gpu.shader("overlay", sources()[0]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("overlay"),
@@ -407,6 +442,8 @@ impl Overlay {
         });
         Self {
             layout,
+            kinds,
+            one_byte,
             pipelines,
             world_pipelines,
             depth_layout,
@@ -554,6 +591,50 @@ impl Overlay {
     /// Uploads `levels` (tightly packed RGBA8 rows, the first `width` by `height`, each next one
     /// half the last) under `key`, replacing what was there.
     pub fn upload(&mut self, gpu: &Gpu, key: u64, width: u32, height: u32, levels: &[Vec<u8>]) {
+        self.upload_as(gpu, key, (width, height), levels, false);
+    }
+
+    /// [`Self::upload`] for a white picture of `levels` a byte a texel, each its alpha (a glyph
+    /// page): kept so and sampled as `(1, 1, 1, a)`, or widened to white RGBA8 where the device
+    /// can't sample a one-byte texture ([`Self::takes_white_alpha`]).
+    pub fn upload_white_alpha(
+        &mut self,
+        gpu: &Gpu,
+        key: u64,
+        width: u32,
+        height: u32,
+        levels: &[Vec<u8>],
+    ) {
+        if self.one_byte {
+            self.upload_as(gpu, key, (width, height), levels, true);
+        } else {
+            let wide: Vec<Vec<u8>> = levels
+                .iter()
+                .map(|l| l.iter().flat_map(|&a| [255, 255, 255, a]).collect())
+                .collect();
+            self.upload_as(gpu, key, (width, height), &wide, false);
+        }
+    }
+
+    /// Whether [`Self::upload_white_alpha`] keeps a picture a byte a texel on this device.
+    #[must_use]
+    pub fn takes_white_alpha(&self) -> bool {
+        self.one_byte
+    }
+
+    fn upload_as(
+        &mut self,
+        gpu: &Gpu,
+        key: u64,
+        (width, height): (u32, u32),
+        levels: &[Vec<u8>],
+        white_alpha: bool,
+    ) {
+        let (format, texel) = if white_alpha {
+            (wgpu::TextureFormat::R8Unorm, 1)
+        } else {
+            (FORMAT, 4)
+        };
         let count = u32::try_from(levels.len().max(1)).unwrap_or(1);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("overlay picture"),
@@ -565,14 +646,14 @@ impl Overlay {
             mip_level_count: count,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         for (level, bytes) in levels.iter().enumerate() {
             let level = u32::try_from(level).unwrap_or(0);
             let (w, h) = ((width >> level).max(1), (height >> level).max(1));
-            if bytes.len() < (w * h * 4) as usize {
+            if bytes.len() < (w * h * texel) as usize {
                 break;
             }
             gpu.queue.write_texture(
@@ -585,7 +666,7 @@ impl Overlay {
                 bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(w * 4),
+                    bytes_per_row: Some(w * texel),
                     rows_per_image: Some(h),
                 },
                 wgpu::Extent3d {
@@ -595,7 +676,14 @@ impl Overlay {
                 },
             );
         }
-        self.insert_view(key, texture.create_view(&Default::default()));
+        self.pictures.insert(
+            key,
+            Picture {
+                view: texture.create_view(&Default::default()),
+                white_alpha,
+                groups: Default::default(),
+            },
+        );
     }
 
     /// Names `view` (a picture of [`FORMAT`] made elsewhere) `key`.
@@ -604,9 +692,22 @@ impl Overlay {
             key,
             Picture {
                 view,
+                white_alpha: false,
                 groups: Default::default(),
             },
         );
+    }
+
+    /// The device memory `key`'s picture takes, bytes, every level, from its size and format.
+    #[must_use]
+    pub fn picture_bytes(&self, key: u64) -> Option<u64> {
+        let t = self.pictures.get(&key)?.view.texture();
+        Some(
+            (0..t.mip_level_count())
+                .map(|level| t.size().mip_level_size(level, t.dimension()))
+                .map(|size| t.format().theoretical_memory_footprint(size))
+                .sum(),
+        )
     }
 
     /// Forgets `key`'s picture; whether there was one.
@@ -957,6 +1058,11 @@ impl Overlay {
                             wgpu::BindGroupEntry {
                                 binding: 1,
                                 resource: wgpu::BindingResource::Sampler(&self.samplers[k]),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource:
+                                    self.kinds[usize::from(p.white_alpha)].as_entire_binding(),
                             },
                         ],
                     }));

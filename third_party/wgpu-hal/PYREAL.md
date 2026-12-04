@@ -50,6 +50,20 @@ private. A third change hands it out:
 - `src/dx12/mod.rs`: `CommandEncoder::raw_list`, the open list of an encoder Pyreal reaches
   through `wgpu::CommandEncoder::as_hal_mut` (`pyreal-engine`'s `vendor_scale`).
 
+## The first frame on macOS
+
+wgpu-hal 30.0.1 skips `nextDrawable` and reports the surface occluded whenever the window's
+`occlusionState` lacks the Visible bit (the workaround for gfx-rs/wgpu#8309). A window just put on
+the screen can lack that bit until AppKit updates it, and on some Macs (an M2 on Sequoia was
+reported) it stayed that way for seconds or minutes, with nothing presented and the window grey.
+A fourth change is upstream's fix for it, gfx-rs/wgpu#10302 (merged for wgpu 31, not in 30.0.2):
+
+- `src/metal/mod.rs`: `Surface::has_been_visible`.
+- `src/metal/surface.rs`: `acquire_texture` reports occlusion only once the window has been
+  visible; until then it acquires a drawable, which returns at once.
+
+Remove this change when wgpu moves to a release that includes #10302.
+
 ## Updating wgpu
 
 When wgpu moves to a new wgpu-hal, copy the new version from crates.io over this folder in a
