@@ -11,7 +11,7 @@ use super::Windows;
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::kit::{self, Ctx};
-use crate::ui::paint::{Painter, TextStyle};
+use crate::ui::paint::{Align, Painter, TextStyle};
 use pyreal_plugin_api::BotFeature;
 
 /// One player in the line.
@@ -51,33 +51,30 @@ pub struct BuffOthersView {
     pub cooldown_minutes: u32,
     pub line_max: u32,
     pub friends_first: bool,
+    /// How often it advertises, in minutes, and the advert's own words (empty: from the
+    /// profiles).
+    pub advertise_minutes: u32,
+    pub advert: String,
     /// The owner's report in sentences.
     pub report: Vec<String>,
     /// A Claude key is kept, for the AI row's button.
     pub ai_key: bool,
-    /// The tells heard and told lately, oldest first.
-    pub talk: Vec<TalkRow>,
 }
-
-/// One line of the conversation.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TalkRow {
-    pub player: String,
-    /// The player said it; else the bot told it to them.
-    pub heard: bool,
-    pub text: String,
-    /// How it was answered or who answered: "keyword", "AI", "declined", "fixed reply", "not
-    /// answered", "waiting".
-    pub how: String,
-}
-
-/// Lines of the conversation the page shows.
-pub const TALK_SHOWN: usize = 8;
 
 /// The cooldowns the page offers, in minutes.
 pub const COOLDOWNS: [u32; 8] = [0, 2, 5, 10, 15, 20, 30, 60];
 /// The longest lines the page offers.
 pub const LINE_MAXES: [u32; 9] = [2, 3, 4, 5, 6, 8, 10, 12, 15];
+/// The advert intervals the page offers, in minutes: never under five.
+pub const ADVERTS: [u32; 8] = [5, 10, 15, 20, 30, 45, 60, 120];
+/// Profiles the page's box shows at once; the rest scroll.
+pub const PROFILES_SHOWN: usize = 5;
+/// The text box id the advert's words take the keyboard under.
+pub const ADVERT_FIELD: u32 = 1230;
+/// The advert box's words while it is empty.
+pub const ADVERT_HINT: &str = "From the profiles";
+/// The longest advert the box takes.
+pub const ADVERT_MAX: usize = 300;
 
 /// A cooldown as the picker says it.
 #[must_use]
@@ -249,25 +246,140 @@ impl Windows {
             ly += 16.0 * k;
         }
         self.automation.texts.push(v.restock.clone());
+        // Advertising: how often, and in whose words.
+        let pick_w = (170.0 * k).min(col);
+        ly += 10.0 * k;
+        p.text(&head, lx, ly, "Advertising");
+        self.automation.texts.push("Advertising".into());
+        ly += 22.0 * k;
+        let label = "Says that it buffs every";
+        p.text(&small, lx, ly, label);
+        ly += 18.0 * k;
+        self.automation.texts.push(label.into());
+        let names: Vec<String> = ADVERTS.iter().map(|m| cooldown_words(*m)).collect();
+        let at = ADVERTS
+            .iter()
+            .position(|m| *m >= v.advertise_minutes)
+            .unwrap_or(ADVERTS.len() - 1);
+        let r = Rect::new(lx, ly, pick_w, 22.0 * k);
+        self.automation.controls.push(("advert interval".into(), r));
+        self.automation.texts.push(names[at].clone());
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        if seen(&r) {
+            if let Some(i) = kit::stepper(p, ctx, r, &refs, at) {
+                self.automation.request(AutomationRequest::BuffOthers(
+                    BuffOthersAsk::AdvertiseMinutes(ADVERTS[i]),
+                ));
+                if let Some(b) = self.automation.view.buff_others.as_mut() {
+                    b.advertise_minutes = ADVERTS[i];
+                }
+            }
+        } else {
+            ctx.input.nav.note_hidden(r);
+        }
+        ly += 28.0 * k;
+        let label = "The advert's words";
+        p.text(&small, lx, ly, label);
+        ly += 18.0 * k;
+        self.automation.texts.push(label.into());
+        let r = Rect::new(lx, ly, col, 22.0 * k);
+        self.automation.controls.push(("advert words".into(), r));
+        if seen(&r) {
+            let had = self.typing_field == ADVERT_FIELD;
+            let mut text = self
+                .automation
+                .advert_typed
+                .take()
+                .unwrap_or_else(|| v.advert.clone());
+            let entered = kit::text_box_holding(
+                p,
+                ctx,
+                r,
+                &mut text,
+                &mut self.typing_field,
+                ADVERT_FIELD,
+                Align::Left,
+                ADVERT_MAX,
+            );
+            let has = self.typing_field == ADVERT_FIELD;
+            if entered || (had && !has) {
+                if entered {
+                    self.typing_field = 0;
+                }
+                let words = text.trim().to_owned();
+                if words != v.advert {
+                    self.automation
+                        .request(AutomationRequest::BuffOthers(BuffOthersAsk::Advert(
+                            words.clone(),
+                        )));
+                    if let Some(b) = self.automation.view.buff_others.as_mut() {
+                        b.advert = words;
+                    }
+                }
+            } else if has {
+                self.automation.advert_typed = Some(text.clone());
+            }
+            if text.is_empty() && self.typing_field != ADVERT_FIELD {
+                p.text_in(&small, r.offset(8.0 * k, 0.0), Align::Left, ADVERT_HINT);
+                self.automation.texts.push(ADVERT_HINT.into());
+            } else {
+                self.automation.texts.push(text);
+            }
+        } else {
+            ctx.input.nav.note_hidden(r);
+        }
+        ly += 30.0 * k;
         // Right: the profiles, the fair-turn rules, Low-Power.
         let mut ry = y;
         p.text(&head, rx, ry, "Profiles");
         self.automation.texts.push("Profiles".into());
         ry += 20.0 * k;
-        for (name, n) in &v.profiles {
-            p.text(&body, rx, ry, name);
+        // A box of a few rows; the rest scroll inside it, so the page doesn't.
+        #[allow(clippy::cast_precision_loss)]
+        let rows = PROFILES_SHOWN.min(v.profiles.len().max(1)) as f32;
+        // The window's list ground, padded as its other lists are, holding whole rows exactly.
+        let pad = kit::well_rim(p) + 2.0 * k;
+        let boxr = Rect::new(rx, ry, col, rows * row_h + 2.0 * pad);
+        kit::well(p, boxr);
+        let inner = boxr.inset(pad);
+        #[allow(clippy::cast_precision_loss)]
+        let content = v.profiles.len() as f32 * row_h;
+        self.automation.controls.push(("profiles box".into(), boxr));
+        let offset = if seen(&boxr) {
+            kit::scroll(p, ctx, inner, content, &mut self.automation.profiles_scroll)
+        } else {
+            ctx.input.nav.note_hidden(boxr);
+            self.automation.profiles_scroll
+        };
+        // Whole rows only: the offset falls on a row's top.
+        let offset = (offset / row_h).round() * row_h;
+        self.automation.profiles_scroll = offset;
+        let bar = if content > inner.h {
+            kit::scrollbar_width(p).map_or(6.0 * k, |w| (w + 4.0) * k)
+        } else {
+            0.0
+        };
+        p.list.push_clip(inner);
+        for (i, (name, n)) in v.profiles.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let y = inner.y - offset + i as f32 * row_h;
+            if y < inner.y - 0.5 || y + row_h > inner.bottom() + 0.5 {
+                continue;
+            }
+            let rr = Rect::new(inner.x + 6.0 * k, y, inner.w - 6.0 * k, row_h);
+            p.text_in(&body, rr, Align::Left, name);
             let spells = match n {
                 0 => "none it can cast".to_owned(),
                 1 => "1 spell".to_owned(),
                 _ => format!("{n} spells"),
             };
-            let sw = p.measure(&small, &spells);
-            p.text(&small, rx + col - sw, ry + 1.0 * k, &spells);
+            let sr = Rect::new(inner.x, y, inner.w - bar - 6.0 * k, row_h);
+            p.text_in(&small, sr, Align::Right, &spells);
             self.automation.texts.push(name.clone());
             self.automation.texts.push(spells);
-            ry += row_h;
         }
-        ry += 8.0 * k;
+        p.list.pop_clip();
+        ry = boxr.bottom() + 8.0 * k;
         p.text(&head, rx, ry, "Fair Turns");
         self.automation.texts.push("Fair Turns".into());
         ry += 22.0 * k;
@@ -384,39 +496,6 @@ impl Windows {
         self.automation
             .row_details
             .push(("Buff Others Report".into(), v.report.clone()));
-        // The conversation: what players said and what they were told, newest last.
-        y += 8.0 * k;
-        p.text(&head, left, y, "Conversation");
-        self.automation.texts.push("Conversation".into());
-        y += 20.0 * k;
-        if v.talk.is_empty() {
-            let none = "No one has told the bot anything yet.";
-            p.text(&small, left, y, none);
-            self.automation.texts.push(none.into());
-            y += 16.0 * k;
-        }
-        let tag_w = 84.0 * k;
-        let skip = v.talk.len().saturating_sub(TALK_SHOWN);
-        for t in v.talk.iter().skip(skip) {
-            let line = if t.heard {
-                format!("{}: {}", t.player, t.text)
-            } else {
-                format!("To {}: {}", t.player, t.text)
-            };
-            let st = if t.heard { body } else { small.colour(OK) };
-            let tag_style = match t.how.as_str() {
-                "declined" | "not answered" => small.colour(AT),
-                _ => small,
-            };
-            let tw = p.measure(&tag_style, &t.how);
-            p.text(&tag_style, left + width - tw, y + 1.0 * k, &t.how);
-            for w in p.wrap(&st, &line, width - tag_w) {
-                p.text(&st, left, y, &w);
-                y += 16.0 * k;
-            }
-            self.automation.texts.push(line);
-            self.automation.texts.push(t.how.clone());
-        }
         y + 8.0 * k - top
     }
 }

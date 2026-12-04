@@ -361,3 +361,119 @@ fn a_world_that_refuses_buff_others_leaves_it_off_and_says_why() {
     );
     dir.cleanup().expect("cleaned up");
 }
+
+// What another player holds, as a live server sends it: a create naming only the physics parent,
+// and a create in the open followed by a parent event when they wield it later.
+
+const LIDASAYA: pyreal_primitives::ObjectId = pyreal_primitives::ObjectId(0x5000_3001);
+const BOW: pyreal_primitives::ObjectId = pyreal_primitives::ObjectId(0x5000_3002);
+const HOLDER_SETUP: u32 = 0x0200_0001;
+const RIGHT_HAND: u32 = 1;
+const CELL: u32 = 0xA9B3_0020;
+
+fn create(
+    id: pyreal_primitives::ObjectId,
+    name: &str,
+    obj_type: u32,
+    bitfield: u32,
+    physics: pyreal_protocol::types::physicsdesc::PhysicsDesc,
+) -> pyreal_protocol::objects::ItemCreateObject {
+    pyreal_protocol::objects::ItemCreateObject(pyreal_protocol::objects::ObjectCreatePayload {
+        id,
+        objdesc: pyreal_protocol::types::ObjDesc::default(),
+        physicsdesc: physics,
+        wdesc: pyreal_protocol::types::PublicWeenieDesc {
+            name: name.into(),
+            obj_type,
+            bitfield,
+            ..pyreal_protocol::types::PublicWeenieDesc::default()
+        },
+    })
+}
+
+/// A model client that knows Lidasaya, standing in the world with a body that has a right hand.
+fn with_lidasaya() -> pyreal_testkit::HeadlessClient {
+    use pyreal_protocol::types::physicsdesc::{flags, PhysicsDesc};
+    let mut c = pyreal_testkit::HeadlessClient::model();
+    c.world_mut().register_physics_setup(
+        HOLDER_SETUP,
+        pyreal_client_model::objects::PhysicsSetupFacts::Ready {
+            holding_locations: [RIGHT_HAND].into_iter().collect(),
+        },
+    );
+    c.when(pyreal_testkit::Inbound::world_view(&create(
+        LIDASAYA,
+        "Lidasaya",
+        item_type::CREATURE,
+        bitfield::PLAYER,
+        PhysicsDesc {
+            bitfield: flags::SETUP | flags::POSITION,
+            setup_id: Some(HOLDER_SETUP),
+            position: Some(pyreal_protocol::types::PositionWire {
+                objcell_id: CELL,
+                frame: pyreal_protocol::types::Frame::default(),
+            }),
+            ..PhysicsDesc::default()
+        },
+    )));
+    c
+}
+
+fn held(c: &mut pyreal_testkit::HeadlessClient) -> Vec<u32> {
+    pyreal_plugin_host::automation::buff_others::held_by(c.world_mut(), LIDASAYA)
+        .into_iter()
+        .map(|h| h.id)
+        .collect()
+}
+
+#[test]
+fn a_weapon_created_in_a_players_hand_by_its_physics_parent_alone_is_seen_as_held() {
+    use pyreal_protocol::types::physicsdesc::{flags, PhysicsDesc};
+    let mut c = with_lidasaya();
+    c.when(pyreal_testkit::Inbound::world_view(&create(
+        BOW,
+        "Yumi",
+        item_type::MISSILE_WEAPON,
+        0,
+        PhysicsDesc {
+            bitfield: flags::PARENT,
+            parent: Some((LIDASAYA, RIGHT_HAND)),
+            ..PhysicsDesc::default()
+        },
+    )));
+    assert_eq!(held(&mut c), [BOW.0]);
+}
+
+#[test]
+fn a_weapon_a_player_wields_later_is_seen_as_held_from_the_parent_event() {
+    use pyreal_protocol::types::physicsdesc::{flags, PhysicsDesc};
+    let mut c = with_lidasaya();
+    c.when(pyreal_testkit::Inbound::world_view(&create(
+        BOW,
+        "Yumi",
+        item_type::MISSILE_WEAPON,
+        0,
+        PhysicsDesc {
+            bitfield: flags::POSITION,
+            position: Some(pyreal_protocol::types::PositionWire {
+                objcell_id: CELL,
+                frame: pyreal_protocol::types::Frame::default(),
+            }),
+            ..PhysicsDesc::default()
+        },
+    )));
+    assert!(held(&mut c).is_empty(), "on the ground, not held");
+    c.when(pyreal_testkit::Inbound::world_view(
+        &pyreal_protocol::objects::ItemParentEvent {
+            creature: LIDASAYA,
+            item: BOW,
+            location: RIGHT_HAND,
+            placement_frame: 0,
+            timestamps: pyreal_protocol::types::physicsdesc::PhysicsEventStamp {
+                instance: 0,
+                event: 1,
+            },
+        },
+    ));
+    assert_eq!(held(&mut c), [BOW.0]);
+}

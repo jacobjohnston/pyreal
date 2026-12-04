@@ -61,25 +61,24 @@ fn the_default_profiles_are_spells_cast_on_another_and_the_shared_ones_are_in_ev
         for name in EVERY_ERA {
             assert!(on_another(name), "{era:?}: {name}");
         }
-        // The End of Retail's weapon masteries are its own; earlier eras name each weapon.
+        // Only masteries differ: End of Retail names its weapon classes, earlier eras each weapon;
+        // buffs and protections are whole everywhere.
         let missing: Vec<String> = default_profiles()
             .iter()
             .flat_map(|p| p.families.clone())
-            .filter(|f| !on_another(f))
+            .filter(|f| pyreal_automation::buff_others::family_for(&cat, f).is_none())
             .collect();
-        if era == Era::Retail {
-            assert!(missing.is_empty(), "{missing:?}");
-        } else {
-            assert!(
-                missing.iter().all(|m| m.contains("Weapon Mastery")
-                    || m.contains("Armor Other")
-                    || m.contains("Regeneration")
-                    || m.contains("Mana Renewal")
-                    || m.contains("Magic Mastery")
-                    || m.contains("Enchantment Mastery")),
-                "{era:?}: {missing:?}"
-            );
-        }
+        // Launch has no Hermetic Link or Spirit Drinker in either form.
+        assert!(
+            missing.iter().all(|m| m.contains("Mastery")
+                || m.contains("Hermetic Link")
+                || m.contains("Spirit Drinker")),
+            "{era:?}: {missing:?}"
+        );
+        assert!(
+            !missing.is_empty(),
+            "{era:?}: each world lacks the other's masteries"
+        );
     }
 }
 

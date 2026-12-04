@@ -76,7 +76,8 @@ pub fn profiles() -> Vec<Profile> {
 pub fn settings() -> BuffOthersSettings {
     BuffOthersSettings {
         profiles: profiles(),
-        own_profile: None,
+        own_buffs: false,
+        bundles: Vec::new(),
         ..BuffOthersSettings::default()
     }
 }
@@ -96,6 +97,7 @@ pub fn person(name: &str, id: u32, metres: f32) -> Person {
         level: Some(80),
         player_killer: Some(false),
         buffs: None,
+        wielded: Vec::new(),
     }
 }
 
@@ -131,6 +133,8 @@ pub struct BuffOthersSample {
     pub inv: Option<Inventory>,
     /// Casts the server refuses, by spell id, with its answer.
     pub refuse: Vec<(u32, String)>,
+    /// Players whose tells the client won't send, with why.
+    pub refuse_tells: Vec<(String, String)>,
     /// What the client keeps of its AI answers.
     pub ai: AiHandle,
     /// Claude as the tests script it; it answers each request handed to the world.
@@ -183,6 +187,7 @@ impl BuffOthersSample {
         let mut s = Self {
             inv: None,
             refuse: Vec::new(),
+            refuse_tells: Vec::new(),
             ai: handle,
             claude: FakeClaude::default(),
             answered_out: 0,
@@ -307,8 +312,18 @@ impl BuffOthersSample {
                 .find(|(i, _)| *i == id)
                 .map(|(_, a)| a.body.clone());
             let mut answer = Ok(());
-            if let Some(Body::Command(c)) = body {
-                answer = self.carry_out(&c);
+            match body {
+                Some(Body::Command(c)) => answer = self.carry_out(&c),
+                Some(Body::Line(l)) => {
+                    if let Some((_, why)) = self
+                        .refuse_tells
+                        .iter()
+                        .find(|(n, _)| l.starts_with(&format!("/t {n}, ")))
+                    {
+                        answer = Err(why.clone());
+                    }
+                }
+                None => {}
             }
             self.sample.world.answer(id, answer);
         }
@@ -397,6 +412,17 @@ impl BuffOthersSample {
             .into_iter()
             .filter(|(to, _)| to == name)
             .map(|(_, t)| t)
+            .collect()
+    }
+
+    /// The log's lines so far.
+    #[must_use]
+    pub fn log_lines(&self) -> Vec<String> {
+        self.sample
+            .engine
+            .log()
+            .lines()
+            .map(|l| l.text.clone())
             .collect()
     }
 

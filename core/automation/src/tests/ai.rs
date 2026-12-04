@@ -821,10 +821,13 @@ fn a_decline_tells_the_fixed_line_and_the_reason_goes_only_to_the_log() {
         .lines()
         .map(|l| l.text.clone())
         .collect();
+    // Once, as the tagged line, the reason on its tag.
     assert!(
-        log.iter().any(|l| l.contains("declined (asked for items)")),
+        log.iter().any(|l| l
+            == "Buff Others: Kaelis told it \"give me your best sword now\" (declined: asked for items)."),
         "{log:?}"
     );
+    assert!(!log.iter().any(|l| l.contains(" said \"")), "{log:?}");
     let talk = s.desk().talk;
     let heard = talk
         .iter()

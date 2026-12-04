@@ -79,7 +79,7 @@ impl State {
     }
 
     fn keyword_list_words(&self) -> String {
-        self.s.keyword_list()
+        self.keyword_list()
     }
 
     /// The player's place, in words.
@@ -144,8 +144,8 @@ impl State {
 
     fn status_words(&self, who: &Speaker) -> String {
         let mut parts = vec![format!("{}: {}.", who.name, self.place_words(&who.name))];
-        for p in &self.s.profiles {
-            let spells = self.plans.get(&p.name.to_lowercase());
+        for p in self.single_offers() {
+            let spells = self.plans.get(&p.key);
             parts.push(match spells {
                 Some(v) if !v.is_empty() => {
                     let names: Vec<&str> = v.iter().map(|s| s.name.as_str()).collect();
@@ -169,16 +169,15 @@ impl State {
     /// The profile `name` names, by its key.
     fn profile_key(&self, name: &str) -> Option<String> {
         let k = name.trim().to_lowercase();
-        self.s
-            .profiles
+        self.offers
             .iter()
-            .find(|p| p.name.to_lowercase() == k)
-            .map(|p| p.name.to_lowercase())
+            .find(|p| p.key == k)
+            .map(|p| p.key.clone())
     }
 
     fn queue(&mut self, who: &Speaker, profile: &str) -> Done {
         let Some(key) = self.profile_key(profile) else {
-            let names: Vec<String> = self.s.profiles.iter().map(|p| p.name.clone()).collect();
+            let names: Vec<String> = self.single_offers().map(|p| p.name.clone()).collect();
             return Done::no(format!(
                 "There is no profile named {}. The profiles are {}.",
                 crate::ai::clean::heard(profile),
@@ -207,7 +206,7 @@ impl State {
             .outbox
             .iter()
             .skip(before)
-            .map(|(_, t)| t.clone())
+            .map(|t| t.text.clone())
             .collect();
         let k = line::key(&who.name);
         let queued = self.line.place_of(&who.name).is_some()
@@ -229,8 +228,16 @@ impl Helper for State {
     fn system(&self) -> String {
         let mut text = PROMPT.to_owned();
         text.push_str("\n# The profiles\n\n");
-        for p in &self.s.profiles {
+        for p in self.single_offers() {
             text.push_str(&format!("- {}: {}.\n", p.name, p.families.join(", ")));
+        }
+        for (b, picks) in &self.which {
+            text.push_str(&format!(
+                "- {b} followed by one of {}: buffs and protections with that mastery (\"{b} {}\").{}\n",
+                picks.join(", "),
+                picks.first().cloned().unwrap_or_default(),
+                self.extras_words(b)
+            ));
         }
         text.push_str(
             "\nThe bot casts each spell at the highest level its character knows. A player may ask \
@@ -313,24 +320,26 @@ impl Helper for State {
         } else {
             TalkHow::Ai
         };
-        self.talked(&who.name, false, &line, how);
-        if after.is_zero() {
-            self.outbox.push_back((who.name.clone(), line));
-        } else {
-            self.later.push((self.now + after, who.name.clone(), line));
+        for told in super::tells(&who.name, &line, how) {
+            if after.is_zero() {
+                self.send(told);
+            } else {
+                self.later.push((self.now + after, told));
+            }
         }
     }
 
-    fn answered(&mut self, who: &Speaker, how: How, log: String) {
-        self.talk_answered(
+    fn answered(&mut self, who: &Speaker, how: How, _log: String, detail: String) {
+        // The Log has the exchange once, as the tagged lines; what Claude did rides on the tag.
+        self.talk_answered_with(
             &who.name,
             match how {
                 How::Ai => TalkHow::Ai,
                 How::Declined => TalkHow::Declined,
                 How::Fallback => TalkHow::Fixed,
             },
+            Some(detail).filter(|d| !d.is_empty()),
         );
-        self.notes.push(log);
     }
 
     fn disclosure(&self) -> &'static str {

@@ -22,6 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pyreal_plugin_api::pace::CHAT_LINE_MAX;
 use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind, Body};
@@ -64,6 +65,19 @@ pub struct Person {
     /// The buffs on them, when their own client says (one of the player's characters in another
     /// Pyreal on this computer); the client sees no one else's.
     pub buffs: Option<Vec<crate::follow::MateBuff>>,
+    /// What they hold that the client sees: a weapon, a caster or a shield.
+    pub wielded: Vec<Held>,
+}
+
+/// Something another player holds, as the client sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Held {
+    pub id: u32,
+    pub name: String,
+    /// Its item type bits.
+    pub item_type: u32,
+    /// Its appraisal says Unenchantable.
+    pub unenchantable: bool,
 }
 
 /// The players about and the character's friends.
@@ -110,8 +124,9 @@ pub struct BuffOthersSettings {
     pub max_level: Option<u32>,
     /// Extra friends besides the friends list, by name.
     pub friends: Vec<String>,
-    /// Keep the character's own buffs up by an Auto-Buff profile (none: not at all).
-    pub own_profile: Option<String>,
+    /// Keep the buffs its casting needs up between players: Focus, Willpower, its schools'
+    /// masteries, Mana Conversion and mana renewal. The rest of its own buffs are Auto-Buff's.
+    pub own_buffs: bool,
     /// Get mana back under this percent.
     pub mana_below: u32,
     /// Warn, and restock, when components last fewer players than this.
@@ -128,69 +143,379 @@ pub struct BuffOthersSettings {
     pub walk_reach: f32,
     /// About how long one cast takes, for the wait players are told.
     pub cast_time: Duration,
+    /// How often to advertise in local chat, in minutes; never less than five.
+    pub advertise_minutes: u32,
+    /// The advert's own words; none for the line made from the profiles.
+    pub advert: Option<String>,
+    /// Words that ask for several profiles and a mastery at once ("melee sword").
+    pub bundles: Vec<Bundle>,
 }
 
-/// The profiles a new buff bot offers.
+/// The profiles a new buff bot offers: buffs, protections, and one word for each weapon's or
+/// magic school's mastery. Each world offers those whose spells it has: End of Retail its weapon
+/// masteries (heavy, light, finesse, two-handed, missile), the earlier worlds theirs (sword, axe,
+/// mace, spear, staff, dagger, unarmed, bow, crossbow, thrown).
 #[must_use]
 pub fn default_profiles() -> Vec<Profile> {
     let p = |name: &str, families: &[&str]| Profile {
         name: name.to_owned(),
         families: families.iter().map(|f| (*f).to_owned()).collect(),
     };
-    vec![
+    let mut v = vec![
         p(
-            "Buffs",
+            "buffs",
             &[
                 "Strength Other",
                 "Endurance Other",
                 "Coordination Other",
                 "Quickness Other",
-                "Invulnerability Other",
-                "Armor Other",
-                "Regeneration Other",
-            ],
-        ),
-        p(
-            "Melee",
-            &[
-                "Strength Other",
-                "Endurance Other",
-                "Coordination Other",
-                "Quickness Other",
-                "Invulnerability Other",
-                "Heavy Weapon Mastery Other",
-                "Light Weapon Mastery Other",
-                "Finesse Weapon Mastery Other",
-                "Armor Other",
-            ],
-        ),
-        p(
-            "Missile",
-            &[
-                "Coordination Other",
-                "Quickness Other",
-                "Endurance Other",
-                "Invulnerability Other",
-                "Impregnability Other",
-                "Missile Weapon Mastery Other",
-                "Armor Other",
-            ],
-        ),
-        p(
-            "Mage",
-            &[
                 "Focus Other",
                 "Willpower Other",
-                "Endurance Other",
-                "Mana Renewal Other",
-                "War Magic Mastery Other",
-                "Life Magic Mastery Other",
-                "Creature Enchantment Mastery Other",
+                "Invulnerability Other",
+                "Impregnability Other",
                 "Magic Resistance Other",
                 "Armor Other",
+                "Regeneration Other",
+                "Rejuvenation Other",
+                "Mana Renewal Other",
             ],
         ),
+        p(
+            "protections",
+            &[
+                "Blade Protection Other",
+                "Piercing Protection Other",
+                "Bludgeoning Protection Other",
+                "Fire Protection Other",
+                "Cold Protection Other",
+                "Acid Protection Other",
+                "Lightning Protection Other",
+            ],
+        ),
+    ];
+    for (word, family) in MASTERIES {
+        v.push(p(word, &[family]));
+    }
+    v.push(p("weapon", &WEAPON_BUFFS));
+    v
+}
+
+/// What the help and an ask for armor say: another player's worn armor is out of the bot's reach.
+pub const ARMOR_OUT_OF_REACH: &str =
+    "I can't cast on the armor you wear: the game only lets me reach what you hold.";
+
+/// Whether a tell asks for armor or item buffs by name.
+fn asks_for_armor(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["armor", "armour", "items", "banes", "impen"]
+        .iter()
+        .any(|w| t.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w))
+}
+
+/// The words for buffs on what a player holds.
+pub const ITEM_WORDS: [&str; 1] = ["weapon"];
+
+/// The weapon and caster buffs, each as an aura on the player (End of Retail) or on the held
+/// item itself (the earlier worlds).
+pub const WEAPON_BUFFS: [&str; 6] = [
+    "Aura of Blood Drinker Other|Blood Drinker",
+    "Aura of Swift Killer Other|Swift Killer",
+    "Aura of Heart Seeker Other|Heart Seeker",
+    "Aura of Defender Other|Defender",
+    "Aura of Hermetic Link Other|Hermetic Link",
+    "Aura of Spirit Drinker Other|Spirit Drinker",
+];
+
+/// The mastery words and their families, for every world: each offers those it has.
+pub const MASTERIES: [(&str, &str); 27] = [
+    ("heavy", "Heavy Weapon Mastery Other"),
+    ("light", "Light Weapon Mastery Other"),
+    ("finesse", "Finesse Weapon Mastery Other"),
+    ("two-handed", "Two Handed Combat Mastery Other"),
+    ("missile", "Missile Weapon Mastery Other"),
+    ("sword", "Sword Mastery Other"),
+    ("axe", "Axe Mastery Other"),
+    ("mace", "Mace Mastery Other"),
+    ("spear", "Spear Mastery Other"),
+    ("staff", "Staff Mastery Other"),
+    ("dagger", "Dagger Mastery Other"),
+    ("unarmed", "Unarmed Combat Mastery Other"),
+    ("bow", "Bow Mastery Other"),
+    ("crossbow", "Crossbow Mastery Other"),
+    ("thrown", "Thrown Weapons Mastery Other"),
+    ("war", "War Magic Mastery Other"),
+    ("void", "Void Magic Mastery Other"),
+    ("life", "Life Magic Mastery Other"),
+    ("creature", "Creature Enchantment Mastery Other"),
+    ("item", "Item Enchantment Mastery Other"),
+    ("shield", "Shield Mastery Other"),
+    ("dual-wield", "Dual Wield Mastery Other"),
+    ("recklessness", "Recklessness Mastery Other"),
+    ("sneak-attack", "Sneak Attack Mastery Other"),
+    ("dirty-fighting", "Dirty Fighting Mastery Other"),
+    ("summoning", "Summoning Mastery Other"),
+    ("mana-conversion", "Mana Conversion Mastery Other"),
+];
+
+/// The masteries a bundle takes besides its weapon or school, as more words after it ("melee
+/// heavy shield").
+pub const EXTRAS: [&str; 8] = [
+    "weapon",
+    "shield",
+    "dual-wield",
+    "recklessness",
+    "sneak-attack",
+    "dirty-fighting",
+    "summoning",
+    "mana-conversion",
+];
+
+/// A word that asks for several profiles at once, and one mastery the player names after it
+/// ("melee sword"): its buffs, protections and the weapon's mastery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bundle {
+    pub name: String,
+    /// The profiles it always casts, by name.
+    pub profiles: Vec<String>,
+    /// The profiles a second word may name, one of which it casts too.
+    pub picks: Vec<String>,
+    /// The profiles more words may name, any of which it casts too.
+    pub extras: Vec<String>,
+}
+
+/// The bundles a new buff bot offers: melee, missile and mage.
+#[must_use]
+pub fn default_bundles() -> Vec<Bundle> {
+    let b = |name: &str, picks: &[&str]| Bundle {
+        name: name.to_owned(),
+        profiles: vec!["buffs".to_owned(), "protections".to_owned()],
+        picks: picks.iter().map(|p| (*p).to_owned()).collect(),
+        extras: EXTRAS.iter().map(|e| (*e).to_owned()).collect(),
+    };
+    vec![
+        b(
+            "melee",
+            &[
+                "heavy",
+                "light",
+                "finesse",
+                "two-handed",
+                "sword",
+                "axe",
+                "mace",
+                "spear",
+                "staff",
+                "dagger",
+                "unarmed",
+            ],
+        ),
+        b("missile", &["missile", "bow", "crossbow", "thrown"]),
+        b("mage", &["war", "void", "life", "creature", "item"]),
     ]
+}
+
+/// The spells of `families` the character casts on another now, and their components' burn.
+fn plan_one(
+    c: &Character,
+    casting: &BuffSettings,
+    families: &[String],
+) -> (Vec<Planned>, BTreeMap<u32, Burn>) {
+    let cat = &c.book.catalogue;
+    let mut spells = Vec::new();
+    let mut casts = Vec::new();
+    for name in families {
+        let Some((key, base)) = family_for(cat, name) else {
+            continue;
+        };
+        if let Ok((sp, _)) = buff::choose(c, key, casting) {
+            spells.push(Planned {
+                spell: sp.id,
+                name: sp.name.clone(),
+                mana: sp.mana,
+                types: buff::item_buff_types(&base).unwrap_or(0),
+                on_item: key.aim == Aim::Item,
+                target: None,
+            });
+            casts.push(components::cast_of(c, sp));
+        }
+    }
+    (spells, components::per_round(&casts))
+}
+
+/// The family a profile names in this world, and its buff's plain name: a spell cast on another,
+/// or a weapon or caster buff cast on the item another holds. A name may give several forms, `|`
+/// between them, the first this world has winning ("Aura of Blood Drinker Other|Blood Drinker").
+#[must_use]
+pub fn family_for(cat: &crate::Catalogue, name: &str) -> Option<(crate::FamilyKey, String)> {
+    name.split('|').map(str::trim).find_map(|alt| {
+        let plain = alt
+            .strip_prefix("Aura of ")
+            .unwrap_or(alt)
+            .trim_end_matches(" Other")
+            .to_owned();
+        let keys = cat.family_named(alt);
+        keys.iter()
+            .copied()
+            .find(|k| k.aim == Aim::Other)
+            .or_else(|| {
+                // A weapon or caster buff aimed at an item: the item another player holds.
+                buff::item_buff_types(&plain)
+                    .filter(|t| t & 0x0000_8101 != 0)
+                    .and_then(|_| keys.iter().copied().find(|k| k.aim == Aim::Item))
+            })
+            .map(|k| (k, plain))
+    })
+}
+
+/// The weapon and caster buffs a player's held item takes: aimed at the item itself, or, as an
+/// aura on the player, for the kind of item they hold, every aura when nothing held is seen. A
+/// buff for another kind than they hold is left out quietly; why only when none is left.
+fn fit_to_hands(
+    planned: Vec<Planned>,
+    person: Option<&Person>,
+    refused: &BTreeSet<u32>,
+) -> (Vec<Planned>, Option<String>) {
+    const HELD_KINDS: u32 = 0x0000_8101;
+    let wielded: &[Held] = person.map_or(&[], |x| x.wielded.as_slice());
+    let holds_any = wielded.iter().any(|h| h.item_type & HELD_KINDS != 0);
+    let typed = planned.iter().filter(|p| p.types != 0).count();
+    let mut dropped = 0;
+    let mut cant_take = false;
+    let kept: Vec<Planned> = planned
+        .into_iter()
+        .filter_map(|mut p| {
+            if p.types == 0 {
+                return Some(p);
+            }
+            let held = wielded.iter().find(|h| {
+                h.item_type & p.types != 0 && !h.unenchantable && !refused.contains(&h.id)
+            });
+            if let Some(h) = held {
+                if p.on_item {
+                    p.target = Some(h.id);
+                }
+                return Some(p);
+            }
+            // An aura goes on the player: with nothing seen in their hands, it goes anyway.
+            if !p.on_item && !holds_any {
+                return Some(p);
+            }
+            cant_take |= wielded.iter().any(|h| h.item_type & p.types != 0);
+            dropped += 1;
+            None
+        })
+        .collect();
+    let why = (typed > 0 && dropped == typed).then(|| {
+        if cant_take {
+            "what you hold can't take my spells".to_owned()
+        } else {
+            "I can't see a weapon or caster in your hands".to_owned()
+        }
+    });
+    (kept, why)
+}
+
+/// One word a player may ask for in this world, with the families it casts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    /// As players tell it, in lower case: "buffs", "heavy", "melee sword".
+    pub key: String,
+    /// As the owner named it.
+    pub name: String,
+    pub families: Vec<String>,
+    /// Named in the help, the advert and the window (not a mastery alone, not a bundle with its
+    /// weapon).
+    pub main: bool,
+}
+
+/// What a bot with `s` offers: in the world of `cat` only the words whose spells it has (a
+/// profile keeps the families the world has), before the world is known every word. A bundle
+/// with one weapon in this world needs no second word.
+#[must_use]
+pub fn offers(
+    s: &BuffOthersSettings,
+    cat: Option<&crate::Catalogue>,
+) -> (Vec<Offer>, Vec<(String, Vec<String>)>) {
+    let has = |f: &str| cat.is_none_or(|c| family_for(c, f).is_some());
+    let picked: BTreeSet<String> = s
+        .bundles
+        .iter()
+        .flat_map(|b| b.picks.iter().chain(&b.extras).map(|p| p.to_lowercase()))
+        .collect();
+    let mut out: Vec<Offer> = Vec::new();
+    for p in &s.profiles {
+        let families: Vec<String> = p.families.iter().filter(|f| has(f)).cloned().collect();
+        if families.is_empty() {
+            continue;
+        }
+        let key = p.name.to_lowercase();
+        out.push(Offer {
+            main: !picked.contains(&key) || ITEM_WORDS.contains(&key.as_str()),
+            key,
+            name: p.name.clone(),
+            families,
+        });
+    }
+    let mut which = Vec::new();
+    for b in &s.bundles {
+        let name = b.name.to_lowercase();
+        // A plain profile of the same name that isn't one of its picks is the owner's: it wins.
+        if out.iter().any(|o| o.key == name)
+            && !b.picks.iter().any(|p| p.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        let base: Vec<String> = b
+            .profiles
+            .iter()
+            .filter_map(|n| out.iter().find(|o| o.key.eq_ignore_ascii_case(n)))
+            .flat_map(|o| o.families.clone())
+            .collect();
+        let picks: Vec<Offer> = b
+            .picks
+            .iter()
+            .filter_map(|n| out.iter().find(|o| o.key.eq_ignore_ascii_case(n)))
+            .cloned()
+            .collect();
+        // A bundle whose weapons this world has none of is not offered.
+        if (base.is_empty() && picks.is_empty()) || (!b.picks.is_empty() && picks.is_empty()) {
+            continue;
+        }
+        let mut add = Vec::new();
+        for pk in &picks {
+            let mut families = base.clone();
+            families.extend(pk.families.iter().cloned());
+            add.push(Offer {
+                key: format!("{name} {}", pk.key),
+                name: format!("{} {}", b.name, pk.name),
+                families: families.clone(),
+                main: false,
+            });
+            if picks.len() == 1 {
+                add.push(Offer {
+                    key: name.clone(),
+                    name: b.name.clone(),
+                    families,
+                    main: true,
+                });
+            }
+        }
+        if picks.is_empty() {
+            add.push(Offer {
+                key: name.clone(),
+                name: b.name.clone(),
+                families: base,
+                main: true,
+            });
+        } else if picks.len() > 1 {
+            which.push((name.clone(), picks.iter().map(|p| p.key.clone()).collect()));
+        }
+        for a in add {
+            out.retain(|o| o.key != a.key);
+            out.push(a);
+        }
+    }
+    (out, which)
 }
 
 impl Default for BuffOthersSettings {
@@ -204,7 +529,7 @@ impl Default for BuffOthersSettings {
             skill_margin: 20,
             max_level: None,
             friends: Vec::new(),
-            own_profile: Some(buff::STANDARD.to_owned()),
+            own_buffs: true,
             mana_below: 30,
             low_players: 5,
             vendor: None,
@@ -213,6 +538,9 @@ impl Default for BuffOthersSettings {
             post_reach: 5.0,
             walk_reach: 400.0,
             cast_time: Duration::from_secs(3),
+            advertise_minutes: 15,
+            advert: None,
+            bundles: default_bundles(),
         }
     }
 }
@@ -243,11 +571,6 @@ impl BuffOthersSettings {
             .collect()
     }
 
-    /// "buffs, melee, missile or mage".
-    fn keyword_list(&self) -> String {
-        or_list(&self.keywords())
-    }
-
     /// The row's settings line.
     #[must_use]
     pub fn line(&self) -> String {
@@ -267,6 +590,14 @@ fn minutes_words(m: u64) -> String {
         "minute".to_owned()
     } else {
         format!("{m} minutes")
+    }
+}
+
+/// "any of a, b or c", or the one word alone.
+fn any_of(words: &[String]) -> String {
+    match words {
+        [one] => one.clone(),
+        _ => format!("any of {}", or_list(words)),
     }
 }
 
@@ -386,6 +717,10 @@ pub struct Desk {
     pub cooldown_minutes: u32,
     pub line_max: u32,
     pub friends_first: bool,
+    /// How often it advertises, in minutes, and the advert's own words (empty: from the
+    /// profiles).
+    pub advertise_minutes: u32,
+    pub advert: String,
     /// The last player who told it something, and how long ago.
     pub last_tell: Option<(String, String)>,
     /// The owner's report since it was turned on.
@@ -443,6 +778,8 @@ pub struct TalkLine {
     pub heard: bool,
     pub text: String,
     pub how: TalkHow,
+    /// What Claude did that the told lines don't show: what it queued, why it declined.
+    pub detail: Option<String>,
 }
 
 impl Desk {
@@ -484,6 +821,12 @@ struct Planned {
     spell: u32,
     name: String,
     mana: u32,
+    /// The kinds of held item a weapon or caster buff is for (0 for any other buff).
+    types: u32,
+    /// Cast on the held item itself, not on the player.
+    on_item: bool,
+    /// The item it is cast on this turn.
+    target: Option<u32>,
 }
 
 /// What was sent last for the turn.
@@ -528,7 +871,7 @@ struct State {
     s: BuffOthersSettings,
     line: Line,
     serving: Option<Serving>,
-    outbox: VecDeque<(String, String)>,
+    outbox: VecDeque<Told>,
     post: Option<Post>,
     /// The character's place at the last look.
     here: Option<Place>,
@@ -578,15 +921,36 @@ struct State {
     /// AI answers are on and allowed now.
     ai_live: bool,
     /// Lines told later, each with when it goes.
-    later: Vec<(Duration, String, String)>,
-    /// The conversation the page shows, oldest first.
+    later: Vec<(Duration, Told)>,
+    /// The conversation, oldest first.
     talk: VecDeque<TalkLine>,
+    /// Lines heard and not yet in the log: each goes once it is known how it was answered.
+    heard_unlogged: Vec<TalkLine>,
+    /// The conversation's lines for the Log, as they settle.
+    details: Vec<String>,
     /// The engine's time at the last look.
     now: Duration,
+    /// The world's least minutes between adverts (0: none).
+    server_advertise: u32,
+    /// The words players may ask for in this world, and the bundles that need a second word.
+    offers: Vec<Offer>,
+    /// Items another player holds that refused a spell, never cast on again.
+    refused_items: BTreeSet<u32>,
+    which: Vec<(String, Vec<String>)>,
+    /// When the next advert goes.
+    next_advert: Option<Duration>,
 }
 
-/// Lines of conversation the page keeps.
+/// Lines of conversation kept.
 const TALK_KEPT: usize = 40;
+
+/// One tell waiting to go, and how it came to be said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Told {
+    pub name: String,
+    pub text: String,
+    pub how: TalkHow,
+}
 
 /// How the lines saying where the post is begin.
 const POST_LINE: &str = "Its post is ";
@@ -642,25 +1006,57 @@ impl State {
             ai_live: false,
             later: Vec::new(),
             talk: VecDeque::new(),
+            heard_unlogged: Vec::new(),
+            details: Vec::new(),
             now: Duration::ZERO,
+            server_advertise: 0,
+            next_advert: None,
+            offers: Vec::new(),
+            refused_items: BTreeSet::new(),
+            which: Vec::new(),
         }
     }
 
-    /// A line of the conversation.
+    /// A line of the conversation: a heard one goes in the log once it is answered, a told one
+    /// once it was sent.
     fn talked(&mut self, player: &str, heard: bool, text: &str, how: TalkHow) {
-        self.talk.push_back(TalkLine {
+        let line = TalkLine {
             player: player.to_owned(),
             heard,
             text: text.to_owned(),
             how,
-        });
+            detail: None,
+        };
+        if heard {
+            self.heard_unlogged.push(line.clone());
+        } else {
+            self.details.push(talk_detail(&line));
+        }
+        self.talk.push_back(line);
         while self.talk.len() > TALK_KEPT {
             self.talk.pop_front();
         }
     }
 
+    /// The heard lines whose answer is known, for the log, in the order heard.
+    fn settle_heard(&mut self) {
+        let (done, waiting): (Vec<TalkLine>, Vec<TalkLine>) =
+            std::mem::take(&mut self.heard_unlogged)
+                .into_iter()
+                .partition(|t| t.how != TalkHow::Waiting);
+        self.heard_unlogged = waiting;
+        for t in done {
+            self.details.push(talk_detail(&t));
+        }
+    }
+
     /// The last line `player` said waits on how it is answered: now `how`.
     fn talk_answered(&mut self, player: &str, how: TalkHow) {
+        self.talk_answered_with(player, how, None);
+    }
+
+    /// As [`Self::talk_answered`], with what Claude did besides.
+    fn talk_answered_with(&mut self, player: &str, how: TalkHow, detail: Option<String>) {
         let k = line::key(player);
         if let Some(t) = self
             .talk
@@ -669,6 +1065,16 @@ impl State {
             .find(|t| t.heard && line::key(&t.player) == k)
         {
             t.how = how;
+            t.detail.clone_from(&detail);
+        }
+        if let Some(t) = self
+            .heard_unlogged
+            .iter_mut()
+            .rev()
+            .find(|t| line::key(&t.player) == k)
+        {
+            t.how = how;
+            t.detail.clone_from(&detail);
         }
     }
 
@@ -677,11 +1083,11 @@ impl State {
         if self.later.is_empty() {
             return;
         }
-        self.later.sort_by_key(|(at, _, _)| *at);
-        while self.later.first().is_some_and(|(at, _, _)| *at <= now) {
-            let (_, name, text) = self.later.remove(0);
+        self.later.sort_by_key(|(at, _)| *at);
+        while self.later.first().is_some_and(|(at, _)| *at <= now) {
+            let (_, told) = self.later.remove(0);
             if self.outbox.len() < OUTBOX_MAX {
-                self.outbox.push_back((name, text));
+                self.outbox.push_back(told);
             }
         }
     }
@@ -704,18 +1110,20 @@ impl State {
 
     /// A reply to `name`, within the limits.
     fn reply(&mut self, name: &str, text: String) {
-        if !request::tellable(name) {
-            return;
+        for told in tells(name, &text, TalkHow::Keyword) {
+            self.send(told);
         }
+    }
+
+    /// `told` into the replies, unless they are full.
+    fn send(&mut self, told: Told) {
         if self.outbox.len() >= OUTBOX_MAX {
             self.note(
                 "Replies are coming faster than they can be sent, so some were dropped.".into(),
             );
             return;
         }
-        self.talked(name, false, &text, TalkHow::Keyword);
-        self.outbox
-            .push_back((name.trim_start_matches('+').to_owned(), text));
+        self.outbox.push_back(told);
     }
 
     /// Whether `name` may draw another reply at `now`, counting it.
@@ -735,9 +1143,14 @@ impl State {
     }
 
     fn display(&self, key: &str) -> String {
-        self.s
-            .profile(key)
-            .map_or_else(|| key.to_owned(), |p| p.name.clone())
+        self.offers.iter().find(|o| o.key == key).map_or_else(
+            || {
+                self.s
+                    .profile(key)
+                    .map_or_else(|| key.to_owned(), |p| p.name.clone())
+            },
+            |o| o.name.clone(),
+        )
     }
 
     /// How long the player at `place` (1 the next) waits, about.
@@ -758,30 +1171,233 @@ impl State {
         self.burns.clear();
         let casting = self.s.casting();
         let cat = &c.book.catalogue;
-        for p in &self.s.profiles {
-            let mut spells = Vec::new();
-            let mut casts = Vec::new();
-            for name in &p.families {
-                let Some(key) = cat
-                    .family_named(name)
-                    .into_iter()
-                    .find(|k| k.aim == Aim::Other)
-                else {
-                    continue;
-                };
-                if let Ok((sp, _)) = buff::choose(c, key, &casting) {
-                    spells.push(Planned {
-                        spell: sp.id,
-                        name: sp.name.clone(),
-                        mana: sp.mana,
-                    });
-                    casts.push(components::cast_of(c, sp));
-                }
-            }
-            let k = p.name.to_lowercase();
-            self.burns.insert(k.clone(), components::per_round(&casts));
-            self.plans.insert(k, spells);
+        let (offers, which) = offers(&self.s, Some(cat));
+        self.offers = offers;
+        self.which = which;
+        for p in &self.offers {
+            let (spells, burn) = plan_one(c, &casting, &p.families);
+            self.burns.insert(p.key.clone(), burn);
+            self.plans.insert(p.key.clone(), spells);
         }
+        // Bundles with more masteries, asked for by players in line: planned again.
+        let asked: Vec<String> = self
+            .line
+            .waiting
+            .iter()
+            .map(|e| e.profile.clone())
+            .chain(self.serving.as_ref().map(|s| s.entry.profile.clone()))
+            .collect();
+        for key in asked {
+            self.ensure(&key);
+        }
+    }
+
+    /// A bundle asked for with masteries besides its weapon ("melee heavy shield"): an offer of
+    /// its own, planned, while the character is known. Nothing for a key already planned.
+    fn ensure(&mut self, key: &str) {
+        if self.plans.contains_key(key) {
+            return;
+        }
+        let words: Vec<&str> = key.split(' ').collect();
+        let [bundle, rest @ ..] = words.as_slice() else {
+            return;
+        };
+        // The bundle with its weapon, else the bundle's own word in a world with one weapon for it.
+        let with = rest.first().map(|w| format!("{bundle} {w}"));
+        let (base, skip) = match with.and_then(|k| self.offers.iter().find(|o| o.key == k)) {
+            Some(o) => (o, 1),
+            None => match self.offers.iter().find(|o| o.key == *bundle) {
+                Some(o) => (o, 0),
+                None => return,
+            },
+        };
+        let mut families = base.families.clone();
+        for extra in rest.iter().skip(skip) {
+            let Some(e) = self.offers.iter().find(|o| o.key == *extra) else {
+                return;
+            };
+            families.extend(e.families.iter().cloned());
+        }
+        let Some(c) = self.character.clone() else {
+            return;
+        };
+        let (spells, burn) = plan_one(&c, &self.s.casting(), &families);
+        self.burns.insert(key.to_owned(), burn);
+        self.plans.insert(key.to_owned(), spells);
+        self.offers.push(Offer {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            families,
+            main: false,
+        });
+    }
+
+    /// What a bundle and the words after it ask for: the key of its weapon and masteries, or the
+    /// one tell saying what this world offers.
+    fn resolve(&mut self, bundle: &str, rest: &[String]) -> Result<String, String> {
+        let picks: Vec<String> = match self.which.iter().find(|(b, _)| b == bundle) {
+            Some((_, p)) => p.clone(),
+            None => Vec::new(),
+        };
+        let extras: Vec<String> = self
+            .s
+            .bundles
+            .iter()
+            .find(|b| b.name.eq_ignore_ascii_case(bundle))
+            .map(|b| {
+                b.extras
+                    .iter()
+                    .map(|e| e.to_lowercase())
+                    .filter(|e| self.offers.iter().any(|o| o.key == *e))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let named: Vec<&String> = rest.iter().filter(|w| picks.contains(w)).collect();
+        let more: Vec<&String> = rest.iter().filter(|w| extras.contains(w)).collect();
+        let bad = rest.len() != named.len() + more.len() || named.len() > 1;
+        let options = || {
+            let with = if extras.is_empty() {
+                String::new()
+            } else {
+                format!(", and {}", any_of(&extras))
+            };
+            if picks.is_empty() {
+                format!("Tell me {bundle}{with}.")
+            } else {
+                let what = if bundle == "mage" { "school" } else { "weapon" };
+                format!(
+                    "Tell me {bundle} with your {what}, one of {}{with}.",
+                    or_list(&picks)
+                )
+            }
+        };
+        if bad {
+            return Err(format!("I can't add that here. {}", options()));
+        }
+        let pick = match named.first() {
+            Some(p) => Some((*p).clone()),
+            None if picks.is_empty() => None,
+            None => return Err(format!("Which one? {}", options())),
+        };
+        // The bundle's own word in a world with one weapon for it, or with its weapon.
+        let mut key = match &pick {
+            Some(p) => format!("{bundle} {p}"),
+            None => bundle.to_owned(),
+        };
+        for e in &extras {
+            if more.contains(&e) {
+                key.push(' ');
+                key.push_str(e);
+            }
+        }
+        self.ensure(&key);
+        if !self.offers.iter().any(|o| o.key == key) {
+            return Err(format!("I can't add that here. {}", options()));
+        }
+        Ok(key)
+    }
+
+    /// The words in the help and the advert: the profiles and bundles this world offers.
+    fn main_words(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .offers
+            .iter()
+            .filter(|o| o.main)
+            .map(|o| o.key.clone())
+            .collect();
+        for (b, _) in &self.which {
+            if !v.contains(b) {
+                v.push(b.clone());
+            }
+        }
+        let order = |w: &String| {
+            self.s
+                .bundles
+                .iter()
+                .position(|b| b.name.eq_ignore_ascii_case(w))
+                .map(|i| i + self.s.profiles.len())
+                .or_else(|| {
+                    self.s
+                        .profiles
+                        .iter()
+                        .position(|p| p.name.eq_ignore_ascii_case(w))
+                })
+                .unwrap_or(usize::MAX)
+        };
+        v.sort_by_key(order);
+        v
+    }
+
+    /// "buffs, protections, melee, missile or mage".
+    fn keyword_list(&self) -> String {
+        or_list(&self.main_words())
+    }
+
+    /// The row's settings line, with the words this world offers.
+    fn settings_line(&self) -> String {
+        let minutes = self.s.rules.cooldown.as_secs().div_ceil(60);
+        let mut words = self.main_words();
+        words.extend(self.mastery_words());
+        let words: Vec<String> = words.iter().map(|w| self.display(w)).collect();
+        format!(
+            "Profiles {}. One request per player every {}, at most {} in line.",
+            buff::join(&words),
+            minutes_words(minutes),
+            self.s.rules.line_max
+        )
+    }
+
+    /// What more masteries a bundle takes here, as a sentence after its line; empty for none.
+    fn extras_words(&self, bundle: &str) -> String {
+        let extras: Vec<String> = self
+            .s
+            .bundles
+            .iter()
+            .find(|b| b.name.eq_ignore_ascii_case(bundle))
+            .map(|b| {
+                b.extras
+                    .iter()
+                    .map(|e| e.to_lowercase())
+                    .filter(|e| self.offers.iter().any(|o| o.key == *e))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if extras.is_empty() {
+            String::new()
+        } else {
+            format!(" Add {} after it.", any_of(&extras))
+        }
+    }
+
+    /// The masteries alone this world offers: "heavy", "war".
+    fn mastery_words(&self) -> Vec<String> {
+        self.offers
+            .iter()
+            .filter(|o| !o.main && !o.key.contains(' '))
+            .map(|o| o.key.clone())
+            .collect()
+    }
+
+    /// Every word a tell may ask for, a bundle's with its second word too.
+    fn ask_keys(&self) -> Vec<String> {
+        self.offers.iter().map(|o| o.key.clone()).collect()
+    }
+
+    /// The bundles that need a second word, by name.
+    fn bundle_names(&self) -> Vec<String> {
+        self.s
+            .bundles
+            .iter()
+            .map(|b| b.name.to_lowercase())
+            .filter(|b| {
+                self.which.iter().any(|(w, _)| w == b) || self.offers.iter().any(|o| o.key == *b)
+            })
+            .collect()
+    }
+
+    /// The offers the page and the list name: every word but a bundle with its second word.
+    fn single_offers(&self) -> impl Iterator<Item = &Offer> {
+        self.offers.iter().filter(|o| !o.key.contains(' '))
     }
 
     /// The burn of the line as it stands: the one being served and each one waiting.
@@ -871,6 +1487,7 @@ impl State {
         let now = view.now;
         self.now = now;
         let w = view.world;
+        self.server_advertise = w.server_advertise_minutes;
         self.here = w.position;
         if self.post.is_none() {
             if let Some(p) = w.position {
@@ -1004,7 +1621,7 @@ impl State {
             return;
         }
         self.last_tell = Some((t.from.clone(), now));
-        let asked = request::read(&t.text, &self.s.keywords());
+        let asked = request::read(&t.text, &self.ask_keys(), &self.bundle_names());
         let shown_words = crate::ai::clean::heard(&t.text);
         self.talked(
             &t.from,
@@ -1039,55 +1656,89 @@ impl State {
             return;
         }
         let name = t.from.clone();
-        let keys = self.s.keyword_list();
+        let keys = self.keyword_list();
         match asked {
-            Asked::Help => self.reply(
-                &name,
-                format!(
-                    "Tell me {keys} to join the line for those buffs. Tell me list for each one's spells, place for your place in line, or cancel to leave it."
-                ),
-            ),
+            Asked::Help => {
+                let masteries = self.mastery_words();
+                let more = if masteries.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Or one mastery: {}.", or_list(&masteries))
+                };
+                self.reply(
+                    &name,
+                    format!(
+                        "Tell me {keys} to join the line.{more} Tell me list for the spells, place for your place, or cancel to leave."
+                    ),
+                );
+            }
+            Asked::Which(bundle) => {
+                let picks = self
+                    .which
+                    .iter()
+                    .find(|(b, _)| *b == bundle)
+                    .map(|(_, p)| p.clone())
+                    .unwrap_or_default();
+                let what = if bundle == "mage" { "school" } else { "weapon" };
+                self.reply(
+                    &name,
+                    format!(
+                        "Which {what}? Tell me {bundle} and one of {}, such as {bundle} {}.",
+                        or_list(&picks),
+                        picks.first().cloned().unwrap_or_default()
+                    ),
+                );
+            }
+            Asked::Unknown if asks_for_armor(&t.text) => {
+                let weapon = if self.offers.iter().any(|o| o.key == "weapon") {
+                    " Tell me weapon for the buffs on what you hold."
+                } else {
+                    ""
+                };
+                self.reply(&name, format!("{ARMOR_OUT_OF_REACH}{weapon}"));
+            }
             Asked::Unknown => self.reply(
                 &name,
-                format!("I can only cast buffs. Tell me {keys} to join the line, or help for more."),
+                format!(
+                    "I can only cast buffs. Tell me {keys} to join the line, or help for more."
+                ),
             ),
             Asked::List => {
-                let lines: Vec<String> = self
-                    .s
-                    .profiles
-                    .iter()
+                let mut lines: Vec<String> = self
+                    .single_offers()
                     .map(|p| {
-                        let spells = self.plans.get(&p.name.to_lowercase());
+                        let spells = self.plans.get(&p.key);
                         match spells {
                             Some(v) if !v.is_empty() => {
-                                let names: Vec<&str> =
-                                    v.iter().map(|s| s.name.as_str()).collect();
+                                let names: Vec<&str> = v.iter().map(|s| s.name.as_str()).collect();
                                 format!("{}: {}.", p.name, names.join(", "))
                             }
                             _ => format!("{}: nothing I can cast right now.", p.name),
                         }
                     })
                     .collect();
+                for (b, picks) in &self.which {
+                    lines.push(format!(
+                        "{b}: buffs and protections with the mastery you name, {}.{}",
+                        or_list(picks),
+                        self.extras_words(b)
+                    ));
+                }
                 for l in lines {
-                    for part in split_line(&l, 300) {
-                        self.reply(&name, part);
-                    }
+                    self.reply(&name, l);
                 }
             }
             Asked::Cancel => {
                 if self.line.leave(&name) {
                     self.reply(&name, "You have left the line.".into());
                     self.notes.push(format!("{name} left the line."));
-                } else if self
-                    .serving
-                    .as_ref()
-                    .is_some_and(|s| s.entry.key() == k)
-                {
+                } else if self.serving.as_ref().is_some_and(|s| s.entry.key() == k) {
                     if let Some(s) = self.serving.as_mut() {
                         s.cancelled = true;
                     }
                     self.reply(&name, "Stopping your buffs.".into());
-                    self.notes.push(format!("{name} asked to stop their buffs."));
+                    self.notes
+                        .push(format!("{name} asked to stop their buffs."));
                 } else {
                     self.reply(&name, "You are not in the line.".into());
                 }
@@ -1109,6 +1760,10 @@ impl State {
                 }
             }
             Asked::Profile(p) => self.request(t, &p, now),
+            Asked::Combo(bundle, rest) => match self.resolve(&bundle, &rest) {
+                Ok(key) => self.request(t, &key, now),
+                Err(why) => self.reply(&name, why),
+            },
         }
     }
 
@@ -1214,6 +1869,51 @@ impl State {
                     .push(format!("{name} asked while the line was full."));
             }
         }
+    }
+
+    /// How often the advert may go: the owner's setting, never under five minutes nor the
+    /// world's own limit.
+    fn advertise_every(&self) -> Duration {
+        let mins = self.s.advertise_minutes.max(self.server_advertise);
+        Duration::from_secs(u64::from(mins) * 60).max(crate::shop::ADVERTISE_LEAST)
+    }
+
+    /// The advert: the owner's words, or what it casts and how to ask, as a line said aloud.
+    fn advert(&self) -> String {
+        let words = match self.s.advert.as_deref().map(str::trim) {
+            Some(w) if !w.is_empty() => w.to_owned(),
+            _ => format!(
+                "I cast buffs on anyone who asks. Send me a tell saying {} to join the line.",
+                self.keyword_list()
+            ),
+        };
+        let line = if words.starts_with('/') {
+            words
+        } else {
+            format!("/s {words}")
+        };
+        line.chars().take(400).collect()
+    }
+
+    /// Why no advert goes now, if one doesn't: Buff Others off, away from its post, buying
+    /// components, or a fight.
+    fn advert_held(&self, view: &View<'_>) -> Option<&'static str> {
+        if self
+            .looked_at
+            .is_none_or(|t| view.now.saturating_sub(t) > Duration::from_secs(1))
+        {
+            return Some("Buff Others is off");
+        }
+        if view.world.fight.on() {
+            return Some("a fight");
+        }
+        if self.restocking {
+            return Some("buying components");
+        }
+        if self.post_distance().is_some_and(|d| d > self.s.post_reach) {
+            return Some("away from its post");
+        }
+        None
     }
 
     /// Metres from the character to its post.
@@ -1334,19 +2034,38 @@ impl State {
             ),
             (None, _) => "Restocking is off: no vendor is set.".to_owned(),
         };
-        let profiles = self
-            .s
-            .profiles
-            .iter()
+        let count = |key: &str, families: usize| match &self.character {
+            Some(_) => self.plans.get(key).map_or(0, Vec::len),
+            // Before the character is read, the spells the profile names.
+            None => families,
+        };
+        let mut profiles: Vec<(String, u32)> = self
+            .single_offers()
             .map(|p| {
-                // Before the character is read, the spells the profile names.
-                let n = match &self.character {
-                    Some(_) => self.plans.get(&p.name.to_lowercase()).map_or(0, Vec::len),
-                    None => p.families.len(),
-                };
+                let n = count(&p.key, p.families.len());
                 (p.name.clone(), u32::try_from(n).unwrap_or(u32::MAX))
             })
             .collect();
+        // A bundle that needs a mastery named: its own spells, the mastery besides.
+        for (b, _) in &self.which {
+            let base: usize = self
+                .s
+                .bundles
+                .iter()
+                .find(|x| x.name.eq_ignore_ascii_case(b))
+                .map(|x| {
+                    x.profiles
+                        .iter()
+                        .filter_map(|n| self.offers.iter().find(|o| o.key.eq_ignore_ascii_case(n)))
+                        .map(|o| count(&o.key, o.families.len()))
+                        .sum()
+                })
+                .unwrap_or(0);
+            profiles.push((
+                format!("{b} + mastery"),
+                u32::try_from(base).unwrap_or(u32::MAX),
+            ));
+        }
         let used = self
             .used
             .iter()
@@ -1399,6 +2118,8 @@ impl State {
                 .unwrap_or(u32::MAX),
             line_max: u32::try_from(self.s.rules.line_max).unwrap_or(u32::MAX),
             friends_first: self.s.rules.friends_first,
+            advertise_minutes: self.s.advertise_minutes,
+            advert: self.s.advert.clone().unwrap_or_default(),
             last_tell,
             served: self.served,
             buffs_cast: self.cast,
@@ -1431,10 +2152,11 @@ impl State {
         }
         self.served += 1;
         let total = s.spells.len();
-        let had = if s.had.is_empty() {
-            String::new()
-        } else {
-            format!(" You already had {}.", buff::join(&s.had))
+        // The player's line names a few buffs; more are counted.
+        let had = match s.had.len() {
+            0 => String::new(),
+            1..=3 => format!(" You already had {}.", buff::join(&s.had)),
+            n => format!(" You already had {n} of them."),
         };
         if s.failed.is_empty() {
             self.reply(&name, format!("Done: {} buffs cast on you.{had}", s.landed));
@@ -1442,12 +2164,14 @@ impl State {
                 .push(format!("Buffed {name}: {} buffs.", s.landed));
         } else {
             let failed = buff::join(&s.failed);
+            let not_cast = if s.failed.len() <= 3 {
+                format!("Not cast: {failed}.")
+            } else {
+                format!("{} could not be cast.", s.failed.len())
+            };
             self.reply(
                 &name,
-                format!(
-                    "Done: {} of {total} buffs. Not cast: {failed}.{had}",
-                    s.landed
-                ),
+                format!("Done: {} of {total} buffs. {not_cast}{had}", s.landed),
             );
             self.notes.push(format!(
                 "Buffed {name}: {} of {total} buffs. Not cast: {failed}.",
@@ -1503,12 +2227,112 @@ fn already(
     (cast, had)
 }
 
-/// `text` cut into pieces of at most `most` characters at its commas or spaces.
+/// `text` to `name` as tells that each fit a chat line, its /tell included: whole sentences
+/// where they fit, else cut between words. None to a name a tell can't reach.
+pub(crate) fn tells(name: &str, text: &str, how: TalkHow) -> Vec<Told> {
+    if !request::tellable(name) {
+        return Vec::new();
+    }
+    let name = name.trim_start_matches('+');
+    let room = CHAT_LINE_MAX
+        .saturating_sub(tell_line(name, "").len())
+        .max(40);
+    fit_line(text, room)
+        .into_iter()
+        .map(|text| Told {
+            name: name.to_owned(),
+            text,
+            how,
+        })
+        .collect()
+}
+
+/// `text` in pieces of at most `most` bytes: whole sentences together where they fit, a longer
+/// sentence cut between words, a longer word cut where it must.
+fn fit_line(text: &str, most: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for sentence in sentences(text) {
+        if !cur.is_empty() && cur.len() + 1 + sentence.len() > most {
+            out.push(std::mem::take(&mut cur));
+        }
+        if sentence.len() > most {
+            for piece in split_line(&sentence, most) {
+                if !cur.is_empty() && cur.len() + 1 + piece.len() > most {
+                    out.push(std::mem::take(&mut cur));
+                }
+                if !cur.is_empty() {
+                    cur.push(' ');
+                }
+                cur.push_str(&piece);
+            }
+            continue;
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(&sentence);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// `text`'s sentences: each ends at a full stop, question or exclamation mark before a space.
+fn sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut words = text.split(' ').filter(|w| !w.is_empty()).peekable();
+    while let Some(w) = words.next() {
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(w);
+        if w.ends_with(['.', '?', '!']) && words.peek().is_some() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// A conversation line as the log shows it, with how it was answered.
+fn talk_detail(t: &TalkLine) -> String {
+    let tag = match (&t.detail, t.how) {
+        (None, how) => how.words().to_owned(),
+        // A reason after a colon, what was done after a comma.
+        (Some(d), TalkHow::Declined | TalkHow::Fixed) => format!("{}: {d}", t.how.words()),
+        (Some(d), how) => format!("{}, {d}", how.words()),
+    };
+    if t.heard {
+        format!("{} told it \"{}\" ({tag}).", t.player, t.text)
+    } else {
+        format!("Told {} \"{}\" ({tag}).", t.player, t.text)
+    }
+}
+
+/// `text` cut into pieces of at most `most` bytes between its words, a longer word where it must.
 fn split_line(text: &str, most: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    for word in text.split(' ') {
-        if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > most {
+    for word in text.split(' ').filter(|w| !w.is_empty()) {
+        let mut word = word;
+        // A word longer than a piece: cut at a character's edge.
+        while word.len() > most {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            let mut at = most;
+            while !word.is_char_boundary(at) {
+                at -= 1;
+            }
+            out.push(word[..at].to_owned());
+            word = &word[at..];
+        }
+        if !cur.is_empty() && cur.len() + 1 + word.len() > most {
             out.push(std::mem::take(&mut cur));
         }
         if !cur.is_empty() {
@@ -1541,7 +2365,10 @@ pub fn buff_others_with<C: From<Command> + 'static>(
     ai: crate::ai::AiSettings,
     clock: Arc<dyn crate::clock::Clock>,
 ) -> (Vec<Box<dyn Activity<C>>>, AiHandle) {
-    let own = settings.own_profile.clone();
+    let own = settings.own_buffs.then(|| BuffSettings {
+        items: false,
+        ..settings.casting()
+    });
     let mana_below = settings.mana_below;
     let restock = SellSettings {
         junk: false,
@@ -1553,6 +2380,9 @@ pub fn buff_others_with<C: From<Command> + 'static>(
     };
     let mut state = State::new(settings);
     state.ai = Some(crate::ai::Bridge::new(BotFeature::BuffBotAi, ai, clock));
+    let (o, w) = offers(&state.s, None);
+    state.offers = o;
+    state.which = w;
     state.update_desk(Duration::ZERO);
     let s: Shared = Rc::new(RefCell::new(state));
     let handle = AiHandle { s: Rc::clone(&s) };
@@ -1569,21 +2399,19 @@ pub fn buff_others_with<C: From<Command> + 'static>(
                 health_below: 0,
                 stamina_below: 0,
                 mana_below: Some(mana_below),
-                ..HealSettings::default()
+                ..HealSettings::fight_lines_only()
             }),
             line: mana_below,
         }),
     ];
-    if let Some(profile) = own {
+    if let Some(casting) = own {
         v.push(Box::new(OwnBuffs {
             s: Rc::clone(&s),
-            inner: AutoBuff::new(BuffSettings {
-                profile,
-                ..BuffSettings::default()
-            }),
+            inner: AutoBuff::new(casting),
         }));
     }
     v.push(Box::new(BackToPost { s: Rc::clone(&s) }));
+    v.push(Box::new(Advertising { s: Rc::clone(&s) }));
     v.push(Box::new(Restocking {
         s,
         inner: AutoSell::new(restock).buying_only(),
@@ -1592,6 +2420,67 @@ pub fn buff_others_with<C: From<Command> + 'static>(
 }
 
 const NAME: &str = "Buff Others";
+
+/// Advertising in local chat: what Buff Others casts and how to ask, every so often within the
+/// world's own limit, only while Buff Others is on, at its post and not in a fight.
+#[derive(Debug)]
+pub struct Advertising {
+    s: Shared,
+}
+
+impl<C: From<Command>> Activity<C> for Advertising {
+    fn id(&self) -> &str {
+        "buff-others-advertise"
+    }
+
+    fn name(&self) -> &str {
+        "Advertising for Buff Others"
+    }
+
+    fn priority(&self) -> Priority {
+        Priority::Errands
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::BuffBotAdvertise)
+    }
+
+    fn want(&mut self, view: &View<'_>) -> Option<Want> {
+        let mut s = self.s.borrow_mut();
+        if s.advert_held(view) == Some("Buff Others is off") {
+            s.next_advert = None;
+            return None;
+        }
+        let every = s.advertise_every();
+        let due = *s.next_advert.get_or_insert(view.now + every);
+        if view.now < due || s.advert_held(view).is_some() {
+            return None;
+        }
+        Some(Want::because("It is time to say that it buffs."))
+    }
+
+    fn next(&mut self, view: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
+        let mut s = self.s.borrow_mut();
+        let every = s.advertise_every();
+        s.next_advert = Some(view.now + every);
+        Step::Act(Action::say(s.advert(), "saying that it buffs"))
+    }
+
+    fn answered(&mut self, answer: &Answer, _: &View<'_>) -> After {
+        if let Answer::Failed(why) | Answer::Refused(why) = answer {
+            self.s
+                .borrow_mut()
+                .notes
+                .push(format!("The advert did not go: {why}"));
+            return After::Done(String::new());
+        }
+        After::Done("Advertised.".into())
+    }
+
+    fn reset(&mut self) {
+        self.s.borrow_mut().next_advert = None;
+    }
+}
 
 /// The turns of the line: each player's buffs in turn.
 #[derive(Debug)]
@@ -1725,7 +2614,7 @@ impl Turns {
             Some(AutoDomain::Support),
             C::from(Command::Cast {
                 spell: p.spell,
-                target: Some(person.id),
+                target: Some(p.target.unwrap_or(person.id)),
             }),
             format!("casting {} on {name}", p.name),
         ))
@@ -1747,6 +2636,10 @@ impl<C: From<Command>> Activity<C> for Turns {
 
     fn feature(&self) -> Option<BotFeature> {
         Some(BotFeature::BuffBot)
+    }
+
+    fn gives_way_to_heals(&self) -> bool {
+        true
     }
 
     fn observe(&mut self, view: &View<'_>) {
@@ -1816,6 +2709,16 @@ impl<C: From<Command>> Activity<C> for Turns {
                 .and_then(|p| p.find(&e.name, e.id))
                 .and_then(|p| p.buffs.clone());
             let (spells, had) = already(&c, planned, on.as_deref());
+            let person = s
+                .people
+                .as_ref()
+                .and_then(|p| p.find(&e.name, e.id))
+                .cloned();
+            let (spells, empty_hands) = fit_to_hands(spells, person.as_ref(), &s.refused_items);
+            if let Some(why) = empty_hands {
+                let name = e.name.clone();
+                s.reply(&name, format!("No weapon buffs for you: {why}."));
+            }
             if spells.is_empty() && !had.is_empty() {
                 let name = e.name.clone();
                 s.line.done();
@@ -1879,6 +2782,10 @@ impl<C: From<Command>> Activity<C> for Turns {
         let Some(sent) = sv.sent.take() else {
             return After::More;
         };
+        // It goes again once the player or the activity it gave way to is done.
+        if answer.gave_way() {
+            return After::More;
+        }
         match sent {
             Sent::Appraise => return After::More,
             Sent::Stance => {
@@ -1912,7 +2819,38 @@ impl<C: From<Command>> Activity<C> for Turns {
                     _ => "no answer came".to_owned(),
                 };
                 let code = buff::code_of(&why);
-                if code == Some(0x0401) {
+                // An item that won't take the spell never will: left alone for the session.
+                let item_refused = spell.target.is_some()
+                    && (why.contains("cannot be cast on")
+                        || why.contains("refused by the client")
+                        || code == Some(0x03FF));
+                if item_refused {
+                    let item = spell.target;
+                    if let Some(i) = item {
+                        s.refused_items.insert(i);
+                    }
+                    let mut name = String::new();
+                    if let Some(sv) = s.serving.as_mut() {
+                        sv.failed.push(spell.name.clone());
+                        // The rest aimed at that item go too.
+                        sv.next += 1;
+                        let mut i = sv.next;
+                        while i < sv.spells.len() {
+                            if sv.spells[i].target == item {
+                                sv.spells.remove(i);
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        sv.tries = 0;
+                        name.clone_from(&sv.entry.name);
+                    }
+                    s.failed += 1;
+                    s.reply(
+                        &name,
+                        "What you hold can't take my spells, so I leave it be.".into(),
+                    );
+                } else if code == Some(0x0401) {
                     s.need_mana = true;
                 } else if code.and_then(buff::hopeless).is_some() {
                     sv.failed.push(spell.name.clone());
@@ -1956,7 +2894,7 @@ impl<C: From<Command>> Activity<C> for Turns {
     fn report(&self) -> Report {
         let s = self.s.borrow();
         Report {
-            settings: Some(s.s.line()),
+            settings: Some(s.settings_line()),
             doing: s.doing.clone(),
             warning: !s.desk.taking,
             notes: s.shown.iter().rev().take(3).rev().cloned().collect(),
@@ -2012,6 +2950,17 @@ impl<C: From<Command>> Activity<C> for Turns {
                 s.s.rules.cooldown = Duration::from_secs(u64::from(number()?.min(24 * 60)) * 60);
             }
             "line_max" => s.s.rules.line_max = usize::try_from(number()?.clamp(1, 50)).unwrap_or(8),
+            "advertise_minutes" => {
+                s.s.advertise_minutes = number()?.clamp(5, 24 * 60);
+                s.next_advert = None;
+            }
+            "advert" => {
+                let v = value.trim();
+                if v.contains('\n') || v.chars().count() > 300 {
+                    return Err("The advert is one line of at most 300 characters.".into());
+                }
+                s.s.advert = (!v.is_empty()).then(|| v.to_owned());
+            }
             "friends_first" => s.s.rules.friends_first = yes()?,
             "pk" => s.s.rules.pk = PkRule::parse(value).ok_or("pk is everyone, non-pk or pk.")?,
             "min_level" => s.s.rules.min_level = number()?,
@@ -2041,7 +2990,7 @@ impl<C: From<Command>> Activity<C> for Turns {
 #[derive(Debug)]
 pub struct Replies {
     s: Shared,
-    sending: Option<(String, String)>,
+    sending: Option<Told>,
 }
 
 /// What the client answers a line its chat limit holds back, which goes again.
@@ -2074,17 +3023,18 @@ impl<C: From<Command>> Activity<C> for Replies {
         let mut s = self.s.borrow_mut();
         s.look(view);
         s.release(view.now);
-        let (name, _) = s.outbox.front()?;
+        let name = &s.outbox.front()?.name;
         Some(Want::because(format!("A reply to {name} waits.")))
     }
 
     fn next(&mut self, _: &View<'_>, _: &mut Budget<'_>) -> Step<C> {
         let mut s = self.s.borrow_mut();
-        let Some((name, text)) = s.outbox.pop_front() else {
+        let Some(told) = s.outbox.pop_front() else {
             return Step::Working;
         };
-        let line = tell_line(&name, &text);
-        self.sending = Some((name.clone(), text));
+        let line = tell_line(&told.name, &told.text);
+        let name = told.name.clone();
+        self.sending = Some(told);
         Step::Act(Action {
             kind: ActionKind::Chat,
             domain: Some(AutoDomain::Support),
@@ -2092,6 +3042,7 @@ impl<C: From<Command>> Activity<C> for Replies {
             timeout: ActionKind::Chat.default_timeout(),
             what: format!("telling {name}"),
             routine: false,
+            yields: false,
         })
     }
 
@@ -2102,11 +3053,21 @@ impl<C: From<Command>> Activity<C> for Replies {
             (Answer::Failed(why), Some(line)) if why.contains(CHAT_LIMIT) => {
                 self.s.borrow_mut().outbox.push_front(line);
             }
-            (Answer::Failed(why) | Answer::Refused(why), Some((name, _))) => {
+            // Sent: only now is it part of the conversation.
+            (Answer::Done, Some(t)) => {
+                self.s.borrow_mut().talked(&t.name, false, &t.text, t.how);
+            }
+            (Answer::Failed(why) | Answer::Refused(why), Some(t)) => {
                 self.s
                     .borrow_mut()
                     .notes
-                    .push(format!("A tell to {name} did not go: {why}"));
+                    .push(format!("A tell to {} did not go: {why}", t.name));
+            }
+            (Answer::TimedOut, Some(t)) => {
+                self.s.borrow_mut().notes.push(format!(
+                    "A tell to {} had no answer, so it may not have gone.",
+                    t.name
+                ));
             }
             _ => {}
         }
@@ -2116,6 +3077,12 @@ impl<C: From<Command>> Activity<C> for Replies {
     fn reset(&mut self) {
         self.sending = None;
         self.s.borrow_mut().outbox.clear();
+    }
+
+    fn take_details(&mut self) -> Vec<String> {
+        let mut s = self.s.borrow_mut();
+        s.settle_heard();
+        std::mem::take(&mut s.details)
     }
 }
 
@@ -2182,11 +3149,71 @@ impl<C: From<Command>> Activity<C> for Mana {
     }
 }
 
-/// The character's own buffs, by an Auto-Buff profile, while Auto-Buff itself is off.
+/// The profile name of Buff Others' own casting buffs.
+const CASTING: &str = "Casting";
+
+/// The self buffs that make casting for others work, of the families this era has: Focus,
+/// Willpower, the mastery of each school `profiles` cast from, Mana Conversion while trained, and
+/// mana renewal. Never an item buff.
+#[must_use]
+pub fn casting_families(c: &Character, profiles: &[Profile]) -> Vec<String> {
+    let cat = &c.book.catalogue;
+    let schools: BTreeSet<crate::character::School> = profiles
+        .iter()
+        .flat_map(|p| &p.families)
+        .flat_map(|f| cat.family_named(f))
+        .map(|k| k.school)
+        .collect();
+    let mut skills: Vec<&str> = schools.iter().map(|s| s.skill_name()).collect();
+    if c.skills
+        .values()
+        .any(|s| s.trained && s.name == "Mana Conversion")
+    {
+        skills.push("Mana Conversion");
+    }
+    let mut out: Vec<String> = vec!["Focus Self".into(), "Willpower Self".into()];
+    for skill in skills {
+        if let Some(n) = buff::skill_buff_names(skill)
+            .into_iter()
+            .find(|n| !cat.family_named(n).is_empty())
+        {
+            out.push(n);
+        }
+    }
+    out.push("Mana Renewal Self".into());
+    out.retain(|n| cat.family_named(n).iter().any(|k| k.aim == Aim::Caster));
+    out
+}
+
+/// The buffs its casting needs, kept up between players, beside Auto-Buff when that is on: a
+/// buff either has up is up for both.
 #[derive(Debug)]
 pub struct OwnBuffs {
     s: Shared,
     inner: AutoBuff,
+}
+
+impl OwnBuffs {
+    /// The casting families for the character as it is now, in the profile it keeps up; whether
+    /// there is any.
+    fn plan(&mut self, view: &View<'_>) -> bool {
+        let Some(c) = view.world.character.as_ref() else {
+            return false;
+        };
+        let families = casting_families(c, &self.s.borrow().s.profiles);
+        if families.is_empty() {
+            return false;
+        }
+        let st = &mut self.inner.settings;
+        if st.profile != CASTING || st.chosen().families != families {
+            st.profiles = vec![Profile {
+                name: CASTING.to_owned(),
+                families,
+            }];
+            st.profile = CASTING.to_owned();
+        }
+        true
+    }
 }
 
 impl<C: From<Command>> Activity<C> for OwnBuffs {
@@ -2206,8 +3233,8 @@ impl<C: From<Command>> Activity<C> for OwnBuffs {
         Some(BotFeature::BuffBot)
     }
 
-    fn yields_to(&self) -> Option<BotFeature> {
-        Some(BotFeature::SelfBuff)
+    fn gives_way_to_heals(&self) -> bool {
+        true
     }
 
     fn signals(&self) -> &[Signal] {
@@ -2216,6 +3243,9 @@ impl<C: From<Command>> Activity<C> for OwnBuffs {
 
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
         self.s.borrow_mut().look(view);
+        if !self.plan(view) {
+            return None;
+        }
         Activity::<C>::want(&mut self.inner, view)
     }
 

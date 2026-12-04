@@ -7,11 +7,12 @@ use std::time::Duration;
 use pyreal_automation::{ActivityState, Held, LineKind, Phase, Status};
 use pyreal_horizon::ui::panels::automation::{
     AutomationRequest, AutomationView, BuffOthersAsk, CombatPage, CombatRequest, FeatureView,
-    HuntAsk, HuntView, LogKind, LogLine, RowToggle, RuleView, RunState, SafeChoice, SafeView,
+    HuntAsk, HuntView, LogKind, LogLine, LootAsk, LootView, MetaRequest, MetaRule, MetaState,
+    MetasView, RowToggle, RuleLine, RuleView, RunState, SafeChoice, SafeView, SellAsk, SellView,
     WeaponPick,
 };
 use pyreal_horizon::ui::panels::away_report::AwayReportView;
-use pyreal_horizon::ui::panels::buff_others::{BuffOthersView, ComponentLine, LineRow, TalkRow};
+use pyreal_horizon::ui::panels::buff_others::{BuffOthersView, ComponentLine, LineRow};
 use pyreal_horizon::ui::panels::connect_claude::{ConnectRequest, ConnectView, TestShown};
 use pyreal_horizon::ui::panels::shop::{
     Coin, PlayerShopRow, PlayerShopStage, PlayerShopView, ShopAsk, ShopView, StockLine, TradeLine,
@@ -19,7 +20,8 @@ use pyreal_horizon::ui::panels::shop::{
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::away::{AfterDeath, StaySafe};
 use pyreal_plugin_host::automation::claude::Tested;
-use pyreal_plugin_host::automation::{Ask, Native};
+use pyreal_plugin_host::automation::metas::{MetaAsk, MetaView};
+use pyreal_plugin_host::automation::{Ask, LootChange, Native, SellChange};
 
 /// The most log lines the Log tab is handed.
 pub(crate) const LOG_SHOWN: usize = 500;
@@ -42,13 +44,28 @@ pub(crate) struct AutomationSurface {
     last: Option<AutomationView>,
     /// The character and the count of the interface's marks last handed to the engine.
     marks_seen: Option<(String, u64)>,
+    /// Auto-Loot's and Auto-Sell's settings, with the engine's settings serial and when the
+    /// loot folder was listed.
+    settings: Option<(u64, std::time::Instant, LootView, SellView)>,
+    /// The player's hold at the last frame: when they last acted, and how much is left. It goes
+    /// to the interface every frame, apart from the view.
+    hold: (Option<Duration>, Option<Duration>),
 }
+
+/// How long the loot folder's listing serves before it is read again.
+const PROFILES_FRESH: Duration = Duration::from_secs(2);
 
 /// A request of the window's as the engine takes it: a request, or a feature's setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ToEngine {
     Ask(Ask),
     Setting(BotFeature, &'static str, String),
+    Loot(LootChange),
+    Sell(SellChange),
+    /// A request of the Metas tab's.
+    Meta(MetaAsk),
+    /// Open the metas folder in the system's file window.
+    MetasFolder,
 }
 
 /// A request of the window's as the engine takes it.
@@ -58,6 +75,7 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
     ToEngine::Ask(match r {
         AutomationRequest::Pause => Ask::Pause,
         AutomationRequest::Resume => Ask::Resume,
+        AutomationRequest::HandBack => Ask::HandBack,
         AutomationRequest::StopAll => Ask::StopAll,
         AutomationRequest::Panic => Ask::Panic,
         AutomationRequest::Switch { feature, on } => Ask::Switch(feature, on),
@@ -70,6 +88,8 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
                 BuffOthersAsk::FriendsFirst(on) => {
                     bot("friends_first", if on { "yes" } else { "no" }.into())
                 }
+                BuffOthersAsk::AdvertiseMinutes(m) => bot("advertise_minutes", m.to_string()),
+                BuffOthersAsk::Advert(words) => bot("advert", words),
             }
         }
         AutomationRequest::Shop(a) => {
@@ -88,7 +108,84 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
                 ShopAsk::Add(item) => shop("price", format!("{item:08X} add")),
             };
         }
+        AutomationRequest::Loot(a) => {
+            return ToEngine::Loot(match a {
+                LootAsk::Profile(n) => LootChange::Profile(n),
+                LootAsk::Fellows(on) => LootChange::Fellows(on),
+                LootAsk::Chests(on) => LootChange::Chests(on),
+                LootAsk::Salvage(on) => LootChange::Salvage(on),
+                LootAsk::CombineBags(on) => LootChange::CombineBags(on),
+                LootAsk::Tidy(on) => LootChange::Tidy(on),
+                LootAsk::KeepUnlearned(on) => LootChange::KeepUnlearned(on),
+                LootAsk::ViiiComponents(on) => LootChange::ViiiComponents(on),
+                LootAsk::Range(m) => LootChange::Range(m),
+            })
+        }
+        AutomationRequest::Meta(m) => {
+            return match m {
+                MetaRequest::Choose(f) => ToEngine::Meta(MetaAsk::Choose(f)),
+                MetaRequest::Switch(on) => ToEngine::Meta(MetaAsk::Switch(on)),
+                MetaRequest::Reload => ToEngine::Meta(MetaAsk::Reload),
+                MetaRequest::Reset => ToEngine::Meta(MetaAsk::Reset),
+                MetaRequest::GoTo(s) => ToEngine::Meta(MetaAsk::GoTo(s)),
+                MetaRequest::CheckOnce => ToEngine::Meta(MetaAsk::CheckOnce),
+                MetaRequest::Add(p, replace) => ToEngine::Meta(MetaAsk::Add(p, replace)),
+                MetaRequest::OpenFolder => ToEngine::MetasFolder,
+            }
+        }
+        AutomationRequest::Sell(a) => {
+            return ToEngine::Sell(match a {
+                SellAsk::Junk(on) => SellChange::Junk(on),
+                SellAsk::Profile(on) => SellChange::Profile(on),
+                SellAsk::FreeSlots(n) => SellChange::FreeSlots(n),
+                SellAsk::Restock { name, count } => SellChange::Restock { name, count },
+            })
+        }
     })
+}
+
+/// Auto-Loot's settings for its row, from the character's file and the profile in use.
+#[must_use]
+pub(crate) fn loot_view(n: &Native) -> LootView {
+    let (s, profile) = n.loot_choice();
+    let rules = if profile.is_some() {
+        n.loot_rules()
+            .into_iter()
+            .map(|r| RuleLine {
+                name: r.name,
+                action: r.action,
+                conditions: r.conditions,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    LootView {
+        profiles: n.loot_profiles(),
+        profile,
+        fellows: s.fellows,
+        chests: s.chests,
+        salvage: s.salvage,
+        combine_bags: s.combine_bags,
+        tidy: s.tidy,
+        keep_unlearned: s.keep_unlearned,
+        viii_components: s.viii_components,
+        // Whole metres, as the row's stepper names them.
+        range: u32::try_from(pyreal_primitives::num::to_i32(s.range.round())).unwrap_or(20),
+        rules,
+    }
+}
+
+/// Auto-Sell's settings for its row, from the character's file.
+#[must_use]
+pub(crate) fn sell_view(n: &Native) -> SellView {
+    let s = n.sell_choice();
+    SellView {
+        junk: s.junk,
+        profile: s.profile,
+        free_slots: s.free_slots,
+        restock: s.restock.into_iter().map(|r| (r.name, r.count)).collect(),
+    }
 }
 
 /// What the Shop's page says while it is off.
@@ -221,18 +318,24 @@ pub(crate) fn buff_others_view(d: &pyreal_automation::Desk, on: bool) -> BuffOth
         cooldown_minutes: d.cooldown_minutes,
         line_max: d.line_max,
         friends_first: d.friends_first,
+        advertise_minutes: d.advertise_minutes,
+        advert: d.advert.clone(),
         report: d.report_lines(),
         ai_key: d.ai.key == pyreal_automation::ai::KeyState::Kept,
-        talk: d
-            .talk
-            .iter()
-            .map(|t| TalkRow {
-                player: t.player.clone(),
-                heard: t.heard,
-                text: t.text.clone(),
-                how: t.how.words().to_owned(),
-            })
-            .collect(),
+    }
+}
+
+/// One line of the engine's log as the Log tab shows it.
+pub(crate) fn log_line(l: &pyreal_automation::LogLine) -> LogLine {
+    LogLine {
+        at: l.at.unix_ms / 1000,
+        kind: match l.kind {
+            LineKind::Stop => LogKind::Stop,
+            LineKind::Refusal => LogKind::Refusal,
+            LineKind::Decision | LineKind::Note => LogKind::Plain,
+        },
+        text: l.text.clone(),
+        routine: l.routine,
     }
 }
 
@@ -417,6 +520,10 @@ pub(crate) fn combat_page(n: &Native) -> CombatPage {
             s.power,
             s.range.round()
         ),
+        drain_under: u32::try_from(pyreal_primitives::num::to_i32(
+            (s.drain_under * 100.0).round(),
+        ))
+        .unwrap_or(0),
         safe: safe_view(&n.away_host.stay_safe),
         hunt: hunt_view(n),
     }
@@ -475,6 +582,154 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
         revisit: w.revisit_minutes,
         progress,
         testing: n.hunt.testing(),
+        meta_says: n.engine.meta().map(|m| {
+            let from = m
+                .state
+                .as_ref()
+                .map_or_else(String::new, |s| format!(", from its state {s}"));
+            match &m.route {
+                Some(r) => format!("The meta chooses where to hunt. Now: the route {r}{from}."),
+                None => "The meta chooses where to hunt. Now it walks no route.".to_owned(),
+            }
+        }),
+    }
+}
+
+/// A length of time, rounded as a row says it: "40 seconds", "4 minutes", "2 hours".
+fn about(secs: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let s = secs.max(0.0).round() as u64;
+    let (n, one, many) = if s >= 7200 {
+        (s / 3600, "an hour", "hours")
+    } else if s >= 120 {
+        (s / 60, "a minute", "minutes")
+    } else {
+        (s, "a second", "seconds")
+    };
+    if n == 1 {
+        one.to_owned()
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// The Metas tab's view: the host's meta, its row's lines, and what the world says of its chain.
+#[must_use]
+pub(crate) fn metas_view(m: &MetaView, status: &Status) -> MetasView {
+    use pyreal_automation::GateKind;
+    let paused = matches!(status.phase, Phase::Paused { .. });
+    let refused = [BotFeature::Combat, BotFeature::Vitals, BotFeature::SelfBuff]
+        .into_iter()
+        .find(|f| {
+            status
+                .feature(*f)
+                .is_some_and(|s| s.gate == GateKind::NotAllowed)
+        })
+        .map(|f| {
+            if f == BotFeature::Combat {
+                "The meta needs Auto-Combat, which this server doesn't allow.".to_owned()
+            } else {
+                format!(
+                    "The meta needs Auto-Combat, which needs {}. This server doesn't allow {}.",
+                    f.name(),
+                    f.name()
+                )
+            }
+        });
+    let status_line = match (&m.chosen, m.on, &m.state) {
+        (None, ..) => "Choose a meta from your metas folder.".to_owned(),
+        (Some(_), true, Some(s)) => {
+            let mut line = format!(
+                "In state {s} for {}.",
+                about(m.seconds_in_state.unwrap_or(0.0))
+            );
+            if let Some(c) = &m.last_change {
+                let mut ch = c.chars();
+                let lower: String = ch
+                    .next()
+                    .map(|f| f.to_lowercase().chain(ch).collect())
+                    .unwrap_or_default();
+                line.push_str(&format!(" Last, it {lower}"));
+            }
+            line
+        }
+        (Some(_), true, None) => "On. Reading its first state.".to_owned(),
+        (Some(_), false, _) => {
+            "Off. Turning it on keeps Auto-Combat, Auto-Heal and Auto-Buff on with it.".to_owned()
+        }
+    };
+    let cannot = m.waiting.iter().filter(|r| r.cannot).count();
+    let warning = refused
+        .clone()
+        .or_else(|| {
+            m.error
+                .as_ref()
+                .map(|e| format!("{} can't run: {e}", m.name.clone().unwrap_or_default()))
+        })
+        .or_else(|| (m.on && paused).then(|| "Paused from the chat's Automation tab.".to_owned()))
+        .or_else(|| {
+            (m.on && cannot > 0).then(|| match cannot {
+                1 => "1 rule can't run in Pyreal and never holds.".to_owned(),
+                n => format!("{n} rules can't run in Pyreal and never hold."),
+            })
+        });
+    let mut details = Vec::new();
+    if let Some(f) = &m.chosen {
+        details.push(format!("From {f} in your metas folder."));
+    }
+    if m.changed {
+        details.push("The file changed since it was read. Reload reads it again.".to_owned());
+    }
+    if m.on {
+        details.extend(m.report.iter().skip(1).take(4).cloned());
+    }
+    MetasView {
+        files: m
+            .files
+            .iter()
+            .map(|f| (f.file.clone(), f.name.clone(), f.states))
+            .collect(),
+        chosen: m.chosen.clone(),
+        name: m.name.clone(),
+        on: m.on,
+        status: status_line,
+        warning,
+        details,
+        report: m.report.clone(),
+        states: m
+            .states
+            .iter()
+            .map(|s| MetaState {
+                name: s.name.clone(),
+                rules: s.rules,
+                now: s.now,
+                when: if s.now {
+                    "Now".to_owned()
+                } else {
+                    s.last_here.map_or_else(
+                        || "Not visited".to_owned(),
+                        |t| format!("Last here {} ago", about(t)),
+                    )
+                },
+            })
+            .collect(),
+        waiting: m
+            .waiting
+            .iter()
+            .map(|r| MetaRule {
+                words: r.words.clone(),
+                reading: r.reading.clone(),
+                ran: r.ran,
+                disabled: r.disabled,
+                cannot: r.cannot,
+            })
+            .collect(),
+        last_rule: m
+            .last_rule
+            .as_ref()
+            .map(|(w, ago)| format!("Last rule run: {w}, {} ago.", about(*ago))),
+        paused,
+        folder: m.folder.clone(),
     }
 }
 
@@ -553,6 +808,7 @@ pub(crate) fn combat_request(
         }
         CombatRequest::ShowReport => return Some(host.away_report().as_ref().map(report_view)),
         CombatRequest::Hunt(a) => hunt_request(host, a),
+        CombatRequest::DrainUnder(percent) => host.set_drain_under(percent),
     }
     None
 }
@@ -598,6 +854,11 @@ impl AutomationSurface {
         true
     }
 
+    /// The player's hold at the last view: when they last acted, and how much is left.
+    pub(crate) const fn hold(&self) -> (Option<Duration>, Option<Duration>) {
+        self.hold
+    }
+
     /// Whether a view was handed over since it was made.
     pub(crate) fn has_shown(&self) -> bool {
         self.last.is_some()
@@ -612,23 +873,30 @@ impl AutomationSurface {
             self.log_key = key;
             let skip = log.lines().len().saturating_sub(LOG_SHOWN);
             self.log_dropped = skip;
-            self.log = log
-                .lines()
-                .skip(skip)
-                .map(|l| LogLine {
-                    at: l.at.unix_ms / 1000,
-                    kind: match l.kind {
-                        LineKind::Stop => LogKind::Stop,
-                        LineKind::Refusal => LogKind::Refusal,
-                        LineKind::Decision | LineKind::Note => LogKind::Plain,
-                    },
-                    text: l.text.clone(),
-                    routine: l.routine,
-                })
-                .collect();
+            self.log = log.lines().skip(skip).map(log_line).collect();
         }
-        let mut view = self.view_of(&native.status());
+        let status = native.status();
+        self.hold = (status.controls_since, status.hold_left);
+        let mut view = self.view_of(&status);
         view.combat = combat_page(native);
+        view.metas = Some(metas_view(&native.meta_view(), &status));
+        let serial = native.settings_serial();
+        let fresh = self
+            .settings
+            .as_ref()
+            .is_some_and(|(s, at, _, _)| *s == serial && at.elapsed() < PROFILES_FRESH);
+        if !fresh {
+            self.settings = Some((
+                serial,
+                std::time::Instant::now(),
+                loot_view(native),
+                sell_view(native),
+            ));
+        }
+        if let Some((_, _, loot, sell)) = &self.settings {
+            view.loot = Some(loot.clone());
+            view.sell = Some(sell.clone());
+        }
         let same = self.last.as_ref().is_some_and(|last| {
             last.features == view.features
                 && last.run == view.run
@@ -637,6 +905,9 @@ impl AutomationSurface {
                 && last.combat == view.combat
                 && last.buff_others == view.buff_others
                 && last.shop == view.shop
+                && last.loot == view.loot
+                && last.sell == view.sell
+                && last.metas == view.metas
         });
         if same && !log_changed {
             return None;
@@ -684,6 +955,8 @@ impl AutomationSurface {
                             tip: t.tip.clone(),
                         })
                         .collect(),
+                    kept_for: f.kept_for.clone(),
+                    resting: f.resting.clone(),
                 },
             );
         }
@@ -715,6 +988,8 @@ impl AutomationSurface {
             .features
             .iter()
             .any(|f| f.lease.as_ref().is_some_and(|l| l.runs));
+        view.held_since = status.controls_since;
+        view.held_left = status.hold_left;
         view.run = match &status.phase {
             Phase::Running => match status.held {
                 Some(Held::Controls) => RunState::HeldByControls,
@@ -899,30 +1174,94 @@ mod tests {
     }
 
     #[test]
-    fn the_buff_others_page_carries_the_conversation_and_whether_a_key_is_kept() {
+    fn the_buff_others_conversation_reaches_the_log_tab_with_how_each_line_was_answered() {
         use pyreal_automation::buff_others::sample::{settings, BuffOthersSample};
         let mut s = BuffOthersSample::new_with_ai(settings(), Default::default(), |_| {});
         s.ai_on();
         s.claude
             .then(pyreal_automation::ai::fake::reply("Mage suits you."));
         s.tell("Kaelis", "what do you have for casters");
+        s.tell("Alba", "help");
         s.run(14, 0.5);
-        let d = s.desk();
-        let v = super::buff_others_view(&d, true);
+        let v = super::buff_others_view(&s.desk(), true);
         assert!(v.ai_key);
-        let heard = v.talk.iter().find(|t| t.heard).expect("heard");
-        assert_eq!(
-            (
-                heard.player.as_str(),
-                heard.text.as_str(),
-                heard.how.as_str()
-            ),
-            ("Kaelis", "what do you have for casters", "AI")
-        );
-        assert!(v
-            .talk
+        let log: Vec<pyreal_horizon::ui::panels::automation::LogLine> =
+            s.sample.engine.log().lines().map(super::log_line).collect();
+        let text: Vec<&str> = log.iter().map(|l| l.text.as_str()).collect();
+        for want in [
+            "Buff Others: Kaelis told it \"what do you have for casters\" (AI).",
+            "Buff Others: Told Kaelis \"Mage suits you.\" (AI).",
+            "Buff Others: Alba told it \"help\" (keyword).",
+        ] {
+            assert!(text.contains(&want), "{want} in {text:#?}");
+        }
+        // In the Log tab only, off the chat's Automation tab.
+        assert!(log
             .iter()
-            .any(|t| !t.heard && t.text == pyreal_automation::ai::DISCLOSURE));
+            .filter(|l| l.text.contains(" told it ") || l.text.contains(": Told "))
+            .all(|l| l.routine));
+    }
+
+    #[test]
+    fn the_loot_and_sell_rows_settings_go_to_the_host_and_come_back_from_the_characters_file() {
+        use pyreal_horizon::ui::panels::automation::{LootAsk, SellAsk};
+        use pyreal_plugin_host::automation::{LootChange, SellChange};
+        let pairs = [
+            (
+                LootAsk::Profile(Some("Loot.utl".into())),
+                LootChange::Profile(Some("Loot.utl".into())),
+            ),
+            (LootAsk::Profile(None), LootChange::Profile(None)),
+            (LootAsk::Fellows(true), LootChange::Fellows(true)),
+            (LootAsk::Chests(false), LootChange::Chests(false)),
+            (LootAsk::Salvage(true), LootChange::Salvage(true)),
+            (LootAsk::CombineBags(false), LootChange::CombineBags(false)),
+            (LootAsk::Tidy(true), LootChange::Tidy(true)),
+            (LootAsk::Range(35), LootChange::Range(35)),
+        ];
+        for (a, c) in pairs {
+            assert_eq!(ask_of(AutomationRequest::Loot(a)), ToEngine::Loot(c));
+        }
+        let pairs = [
+            (SellAsk::Junk(false), SellChange::Junk(false)),
+            (SellAsk::Profile(true), SellChange::Profile(true)),
+            (SellAsk::FreeSlots(5), SellChange::FreeSlots(5)),
+            (
+                SellAsk::Restock {
+                    name: "Mana Scarab".into(),
+                    count: 20,
+                },
+                SellChange::Restock {
+                    name: "Mana Scarab".into(),
+                    count: 20,
+                },
+            ),
+        ];
+        for (a, c) in pairs {
+            assert_eq!(ask_of(AutomationRequest::Sell(a)), ToEngine::Sell(c));
+        }
+        let (mut n, _) = native();
+        let mut surface = AutomationSurface::default();
+        let first = surface.view(&n).expect("a view");
+        let loot = first.loot.expect("Auto-Loot's settings");
+        assert_eq!((loot.profile, loot.range, loot.tidy), (None, 20, true));
+        assert!(first.sell.expect("Auto-Sell's settings").junk);
+        n.set_loot(LootChange::Range(35)).expect("taken");
+        n.set_sell(SellChange::Restock {
+            name: "Mana Scarab".into(),
+            count: 20,
+        })
+        .expect("taken");
+        let next = surface.view(&n).expect("changed, so handed over");
+        assert_eq!(next.loot.expect("loot").range, 35);
+        assert_eq!(
+            next.sell.expect("sell").restock,
+            [("Mana Scarab".to_owned(), 20)]
+        );
+        assert!(
+            surface.view(&n).is_none(),
+            "the same view is not handed over twice"
+        );
     }
 
     #[test]
@@ -1055,7 +1394,45 @@ mod tests {
         let view = surface.view_of(&n.status());
         let page = view.buff_others.expect("the page");
         let names: Vec<&str> = page.profiles.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["Buffs", "Melee", "Missile", "Mage"]);
+        // No world is known here, so every era's words are offered.
+        assert_eq!(
+            names,
+            [
+                "buffs",
+                "protections",
+                "heavy",
+                "light",
+                "finesse",
+                "two-handed",
+                "missile",
+                "sword",
+                "axe",
+                "mace",
+                "spear",
+                "staff",
+                "dagger",
+                "unarmed",
+                "bow",
+                "crossbow",
+                "thrown",
+                "war",
+                "void",
+                "life",
+                "creature",
+                "item",
+                "shield",
+                "dual-wield",
+                "recklessness",
+                "sneak-attack",
+                "dirty-fighting",
+                "summoning",
+                "mana-conversion",
+                "weapon",
+                "melee + mastery",
+                "missile + mastery",
+                "mage + mastery",
+            ]
+        );
         assert_eq!((page.cooldown_minutes, page.line_max), (10, 8));
         assert_eq!(page.restock, "Restocking is off: no vendor is set.");
         assert_eq!(page.headline, super::OFF);

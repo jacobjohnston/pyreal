@@ -1,0 +1,232 @@
+# Bot simulator coverage: each feature, activity and high-impact gap row, and its scenarios.
+# Written by `cargo xtask sim --write-coverage` from pyreal/testkit/src/sim/scenarios.rs; don't edit.
+# A scenario under [gaps] fails on today's engine for the rows it names; the lane that
+# closes them clears its `gap` and writes this file again.
+
+[features]
+self_buff = ["self-buff-round", "armor-banes-cast-on-oneself", "buffs-wait-for-the-fight", "dead-character-holds"]
+vitals = ["poor-network-fight", "heal-kit-under-fire", "failed-kits-are-used-again", "potions-without-healing", "heal-spells-through-fizzles", "keep-hunting-hour", "keep-hunting-8h-soak"]
+loot = ["loot-own-kills-only", "fellowship-kills-are-looted", "rares-are-kept", "unknown-scrolls-are-read", "unlearned-scroll-kept-unread", "level-viii-components-for-unknown-spells", "full-pack-stops-looting-not-the-run", "vendor-trip", "keep-hunting-hour", "keep-hunting-8h-soak"]
+vendor_trip = ["vendor-trip", "never-sells-a-rare"]
+follow = ["follow-the-leader"]
+macros = ["repeating-commands-keep-their-own-meaning"]
+buff_bot = ["buff-others-three-players", "buff-others-protections", "buff-others-melee-sword", "buff-others-melee-heavy-shield", "buff-others-replies-fit", "buff-others-wields-after-seen", "buff-others-weapon-2005", "buff-others-melee-asks-which", "buff-others-casting-buffs-only", "buff-others-ai-answers", "buff-others-advertises"]
+buff_bot_ai = ["buff-others-ai-answers"]
+buff_bot_advertise = ["buff-others-advertises"]
+shop = ["shop-sells-by-trade", "shop-ai-answers", "shop-advertises"]
+shop_ai = ["shop-ai-answers"]
+shop_advertise = ["shop-advertises"]
+multi_client = ["four-clients"]
+combat = ["drudges-melee", "poor-network-fight", "ghost-is-left-quickly", "monster-on-another-floor", "bow-wields-its-arrows", "player-takes-the-controls", "heal-kit-under-fire", "stay-alive-steps-back", "buffs-wait-for-the-fight", "loot-own-kills-only", "rares-are-kept", "unknown-scrolls-are-read", "unlearned-scroll-kept-unread", "level-viii-components-for-unknown-spells", "full-pack-stops-looting-not-the-run", "hunt-a-route", "patrol-covers-every-room", "death-recovery-walks-back", "dead-character-holds", "keep-hunting-hour", "keep-hunting-8h-soak"]
+combat_route = ["hunt-a-route"]
+combat_roam = ["patrol-covers-every-room"]
+combat_unattended = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hunting-8h-soak"]
+
+[activities]
+"Auto-Heal" = ["poor-network-fight", "heal-kit-under-fire", "failed-kits-are-used-again", "potions-without-healing", "heal-spells-through-fizzles", "keep-hunting-hour"]
+"Auto-Buff" = ["self-buff-round", "armor-banes-cast-on-oneself", "buffs-wait-for-the-fight"]
+"Stay alive" = ["stay-alive-steps-back"]
+"Auto-Loot" = ["loot-own-kills-only", "fellowship-kills-are-looted", "rares-are-kept", "unknown-scrolls-are-read", "unlearned-scroll-kept-unread", "level-viii-components-for-unknown-spells", "full-pack-stops-looting-not-the-run", "keep-hunting-hour"]
+"Auto-Sell" = ["vendor-trip", "never-sells-a-rare"]
+"Buff Others" = ["buff-others-three-players", "buff-others-protections", "buff-others-melee-sword", "buff-others-melee-heavy-shield", "buff-others-replies-fit", "buff-others-wields-after-seen", "buff-others-weapon-2005", "buff-others-melee-asks-which", "buff-others-casting-buffs-only", "buff-others-ai-answers", "buff-others-advertises"]
+"Shop" = ["shop-sells-by-trade", "shop-ai-answers", "shop-advertises"]
+"Follow and assist" = ["follow-the-leader"]
+"Keep Hunting While Away" = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hunting-8h-soak"]
+"Death recovery" = ["death-recovery-walks-back", "dead-character-holds"]
+"Metas" = ["repeating-commands-keep-their-own-meaning", "metas-skip-disabled-rules", "metas-keep-vt-lines-off-chat"]
+
+[gaps]
+
+# High-impact rows: status in the review, then the scenarios that cover them.
+[rows]
+"combatmanager:1" = { status = "Have", scenarios = ["drudges-melee"] }
+"combatmanager:27" = { status = "Have", scenarios = [] }
+"combatmanager:47" = { status = "Have", scenarios = ["drudges-melee"] }
+"combatmanager:55" = { status = "Partial", scenarios = [] }
+"combatmanager:88" = { status = "Better", scenarios = [] }
+"combatmanager:125" = { status = "Missing", scenarios = [] }
+"combatmanager:132" = { status = "Missing", scenarios = ["bow-wields-its-arrows"] }
+"combatmanager:133" = { status = "Missing", scenarios = ["bow-wields-its-arrows"] }
+"combatmanager:149" = { status = "Have", scenarios = [] }
+"combatmanager:153" = { status = "Partial", scenarios = [] }
+"combatmanager:154" = { status = "Missing", scenarios = [] }
+"combatmanager:163" = { status = "Missing", scenarios = [] }
+"combatmanager:183" = { status = "Missing", scenarios = [] }
+"combatmanager:186" = { status = "Missing", scenarios = ["bow-wields-its-arrows"] }
+"combatmanager:193" = { status = "Missing", scenarios = [] }
+"combatmanager:205" = { status = "Better", scenarios = ["stay-alive-steps-back"] }
+"combatparts:6" = { status = "Partial", scenarios = [] }
+"combatparts:7" = { status = "Partial", scenarios = ["drudges-melee", "poor-network-fight"] }
+"combatparts:10" = { status = "Partial", scenarios = ["poor-network-fight"] }
+"combatparts:25" = { status = "Partial", scenarios = ["ghost-is-left-quickly"] }
+"combatparts:31" = { status = "Partial", scenarios = [] }
+"combatparts:39" = { status = "Better", scenarios = [] }
+"combatparts:40" = { status = "Better", scenarios = [] }
+"combatparts:53" = { status = "Missing", scenarios = [] }
+"combatparts:70" = { status = "Better", scenarios = [] }
+"combatparts:85" = { status = "Better", scenarios = [] }
+"combatparts:86" = { status = "Have", scenarios = [] }
+"combatparts:91" = { status = "Planned", scenarios = [] }
+"combatparts:96" = { status = "Partial", scenarios = [] }
+"combatparts:101" = { status = "Planned", scenarios = [] }
+"combatparts:136" = { status = "Missing", scenarios = [] }
+"combatparts:139" = { status = "Missing", scenarios = [] }
+"combatparts:144" = { status = "Have", scenarios = [] }
+"combatparts:147" = { status = "Missing", scenarios = [] }
+"combatparts:149" = { status = "Partial", scenarios = [] }
+"combatparts:158" = { status = "Missing", scenarios = [] }
+"combatparts:159" = { status = "Missing", scenarios = [] }
+"combatparts:160" = { status = "Missing", scenarios = [] }
+"combatparts:165" = { status = "Missing", scenarios = [] }
+"combatparts:168" = { status = "Missing", scenarios = [] }
+"combatparts:176" = { status = "Missing", scenarios = [] }
+"combatparts:177" = { status = "Unclear", scenarios = [] }
+"combatparts:203" = { status = "Missing", scenarios = [] }
+"combatparts:204" = { status = "Missing", scenarios = [] }
+"combatparts:206" = { status = "Missing", scenarios = [] }
+"combatparts:207" = { status = "Missing", scenarios = [] }
+"combatparts:209" = { status = "Partial", scenarios = [] }
+"combatparts:232" = { status = "Planned", scenarios = [] }
+"combatparts:241" = { status = "Planned", scenarios = [] }
+"combatparts:242" = { status = "Planned", scenarios = [] }
+"combatparts:244" = { status = "Planned", scenarios = [] }
+"combatparts:285" = { status = "Better", scenarios = [] }
+"combatparts:291" = { status = "Have", scenarios = [] }
+"combatparts:300" = { status = "Have", scenarios = [] }
+"combatparts:302" = { status = "Missing", scenarios = [] }
+"combatparts:305" = { status = "Missing", scenarios = [] }
+"combatparts:316" = { status = "Better", scenarios = [] }
+"combatparts:319" = { status = "Better", scenarios = [] }
+"combatparts:330" = { status = "Better", scenarios = [] }
+"combatparts:332" = { status = "Better", scenarios = [] }
+"combatparts:340" = { status = "Missing", scenarios = [] }
+"combatparts:341" = { status = "Missing", scenarios = [] }
+"buffheal:1" = { status = "Missing", scenarios = [] }
+"buffheal:7" = { status = "Planned", scenarios = [] }
+"buffheal:22" = { status = "Missing", scenarios = [] }
+"buffheal:37" = { status = "Partial", scenarios = ["heal-kit-under-fire", "failed-kits-are-used-again"] }
+"buffheal:46" = { status = "Missing", scenarios = [] }
+"buffheal:47" = { status = "Missing", scenarios = [] }
+"buffheal:48" = { status = "Missing", scenarios = [] }
+"buffheal:59" = { status = "Missing", scenarios = [] }
+"buffheal:60" = { status = "Missing", scenarios = [] }
+"buffheal:61" = { status = "Missing", scenarios = [] }
+"buffheal:62" = { status = "Missing", scenarios = [] }
+"buffheal:63" = { status = "Missing", scenarios = [] }
+"buffheal:132" = { status = "Missing", scenarios = ["buffs-wait-for-the-fight"] }
+"nav:1" = { status = "Have", scenarios = ["hunt-a-route"] }
+"nav:14" = { status = "Have", scenarios = ["hunt-a-route"] }
+"nav:50" = { status = "Have", scenarios = ["hunt-a-route"] }
+"nav:54" = { status = "Partial", scenarios = [] }
+"nav:59" = { status = "Planned", scenarios = [] }
+"nav:60" = { status = "Planned", scenarios = [] }
+"nav:70" = { status = "Have", scenarios = [] }
+"nav:80" = { status = "Partial", scenarios = [] }
+"nav:120" = { status = "Have", scenarios = [] }
+"nav:127" = { status = "Planned", scenarios = [] }
+"nav:128" = { status = "Partial", scenarios = [] }
+"nav:130" = { status = "Have", scenarios = [] }
+"nav:149" = { status = "Missing", scenarios = [] }
+"nav:152" = { status = "Have", scenarios = [] }
+"nav:153" = { status = "Better", scenarios = [] }
+"nav:160" = { status = "Partial", scenarios = ["patrol-covers-every-room"] }
+"nav:173" = { status = "Better", scenarios = [] }
+"nav:189" = { status = "Better", scenarios = [] }
+"nav:203" = { status = "Missing", scenarios = [] }
+"nav:210" = { status = "Planned", scenarios = [] }
+"nav:214" = { status = "Missing", scenarios = [] }
+"nav:223" = { status = "Better", scenarios = [] }
+"nav:224" = { status = "Partial", scenarios = [] }
+"nav:225" = { status = "Partial", scenarios = [] }
+"nav:241" = { status = "Missing", scenarios = [] }
+"nav:243" = { status = "Missing", scenarios = [] }
+"nav:244" = { status = "Missing", scenarios = [] }
+"nav:253" = { status = "Partial", scenarios = ["patrol-covers-every-room"] }
+"nav:262" = { status = "Partial", scenarios = [] }
+"nav:340" = { status = "Missing", scenarios = [] }
+"nav:346" = { status = "Missing", scenarios = [] }
+"nav:356" = { status = "Missing", scenarios = [] }
+"nav:357" = { status = "Missing", scenarios = [] }
+"nav:367" = { status = "Partial", scenarios = [] }
+"nav:375" = { status = "Missing", scenarios = ["monster-on-another-floor"] }
+"nav:390" = { status = "Missing", scenarios = [] }
+"nav:429" = { status = "Partial", scenarios = [] }
+"nav:432" = { status = "Planned", scenarios = [] }
+"nav:433" = { status = "Planned", scenarios = [] }
+"nav:485" = { status = "Planned", scenarios = [] }
+"nav:499" = { status = "Partial", scenarios = ["patrol-covers-every-room"] }
+"nav:511" = { status = "Have", scenarios = ["hunt-a-route"] }
+"nav:512" = { status = "Missing", scenarios = [] }
+"nav:515" = { status = "Partial", scenarios = [] }
+"nav:522" = { status = "Partial", scenarios = [] }
+"nav:526" = { status = "Partial", scenarios = [] }
+"nav:530" = { status = "Partial", scenarios = [] }
+"session:3" = { status = "Partial", scenarios = ["keep-hunting-hour"] }
+"session:7" = { status = "Partial", scenarios = [] }
+"session:26" = { status = "Partial", scenarios = ["keep-hunting-hour"] }
+"session:29" = { status = "Missing", scenarios = [] }
+"session:32" = { status = "Missing", scenarios = [] }
+"session:36" = { status = "Missing", scenarios = [] }
+"session:41" = { status = "Missing", scenarios = [] }
+"session:56" = { status = "Missing", scenarios = [] }
+"session:57" = { status = "Partial", scenarios = ["player-takes-the-controls"] }
+"session:66" = { status = "Partial", scenarios = ["death-recovery-walks-back", "dead-character-holds"] }
+"session:68" = { status = "Partial", scenarios = ["dead-character-holds"] }
+"session:84" = { status = "Missing", scenarios = [] }
+"session:94" = { status = "Partial", scenarios = ["full-pack-stops-looting-not-the-run"] }
+"session:191" = { status = "Partial", scenarios = ["metas-keep-vt-lines-off-chat"] }
+"session:297" = { status = "Missing", scenarios = ["metas-keep-vt-lines-off-chat"] }
+"loot:18" = { status = "Partial", scenarios = ["fellowship-kills-are-looted"] }
+"loot:19" = { status = "Missing", scenarios = ["loot-own-kills-only"] }
+"loot:23" = { status = "Partial", scenarios = ["fellowship-kills-are-looted"] }
+"loot:67" = { status = "Missing", scenarios = [] }
+"loot:103" = { status = "Missing", scenarios = ["rares-are-kept"] }
+"loot:118" = { status = "Have", scenarios = ["loot-own-kills-only"] }
+"loot:180" = { status = "Missing", scenarios = ["rares-are-kept"] }
+"loot:204" = { status = "Partial", scenarios = [] }
+"loot:206" = { status = "Missing", scenarios = [] }
+"loot:245" = { status = "Have", scenarios = [] }
+"loot:267" = { status = "Missing", scenarios = [] }
+"loot:338" = { status = "Missing", scenarios = ["unknown-scrolls-are-read", "unlearned-scroll-kept-unread"] }
+"loot:339" = { status = "Missing", scenarios = ["unknown-scrolls-are-read"] }
+"loot:352" = { status = "Missing", scenarios = ["unknown-scrolls-are-read"] }
+"loot:454" = { status = "Missing", scenarios = [] }
+"loot:486" = { status = "Planned", scenarios = [] }
+"loot:512" = { status = "Partial", scenarios = [] }
+"loot:518" = { status = "Missing", scenarios = [] }
+"loot:542" = { status = "Partial", scenarios = [] }
+"loot:559" = { status = "Planned", scenarios = [] }
+"loot:581" = { status = "Missing", scenarios = [] }
+"loot:634" = { status = "Partial", scenarios = ["death-recovery-walks-back"] }
+"loot:667" = { status = "Missing", scenarios = ["rares-are-kept"] }
+"loot:674" = { status = "Missing", scenarios = [] }
+"loot:677" = { status = "Better", scenarios = ["vendor-trip"] }
+"loot:704" = { status = "Partial", scenarios = [] }
+"loot:705" = { status = "Missing", scenarios = [] }
+"loot:714" = { status = "Missing", scenarios = ["never-sells-a-rare"] }
+"loot:715" = { status = "Partial", scenarios = [] }
+"loot:735" = { status = "Partial", scenarios = [] }
+"loot:741" = { status = "Missing", scenarios = ["never-sells-a-rare"] }
+"loot:745" = { status = "Missing", scenarios = ["never-sells-a-rare"] }
+"loot:746" = { status = "Missing", scenarios = ["never-sells-a-rare"] }
+"loot:793" = { status = "Better", scenarios = ["vendor-trip"] }
+"loot:818" = { status = "Planned", scenarios = [] }
+"loot:826" = { status = "Planned", scenarios = [] }
+"loot:827" = { status = "Planned", scenarios = [] }
+"loot:837" = { status = "Planned", scenarios = [] }
+"loot:851" = { status = "Planned", scenarios = [] }
+"loot:852" = { status = "Planned", scenarios = [] }
+"loot:853" = { status = "Planned", scenarios = [] }
+"loot:861" = { status = "Planned", scenarios = [] }
+"loot:864" = { status = "Planned", scenarios = [] }
+"loot:868" = { status = "Planned", scenarios = [] }
+"loot:919" = { status = "Have", scenarios = [] }
+"loot:920" = { status = "Have", scenarios = [] }
+"loot:922" = { status = "Have", scenarios = [] }
+"loot:951" = { status = "Have", scenarios = ["shop-sells-by-trade"] }
+"loot:952" = { status = "Have", scenarios = ["shop-sells-by-trade"] }
+"loot:953" = { status = "Have", scenarios = ["shop-sells-by-trade"] }
+"loot:954" = { status = "Have", scenarios = [] }
+"loot:959" = { status = "Have", scenarios = ["shop-sells-by-trade"] }
+"loot:964" = { status = "Have", scenarios = [] }
+"loot:967" = { status = "Have", scenarios = ["shop-sells-by-trade"] }

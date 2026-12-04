@@ -228,7 +228,7 @@ impl Helper for State {
         }
     }
 
-    fn answered(&mut self, _who: &Speaker, _how: How, log: String) {
+    fn answered(&mut self, _who: &Speaker, _how: How, log: String, _detail: String) {
         self.notes.push(log);
     }
 

@@ -229,8 +229,9 @@ pub trait Helper {
     fn most_lines(&self) -> usize;
     /// Tell `who` `line`, `after` from now.
     fn say(&mut self, who: &Speaker, line: String, after: Duration);
-    /// How `who`'s line was answered, and a line for the owner's log.
-    fn answered(&mut self, who: &Speaker, how: How, log: String);
+    /// How `who`'s line was answered, a line for the owner's log, and what Claude did that its
+    /// told lines don't show (what it queued, why it declined or didn't answer).
+    fn answered(&mut self, who: &Speaker, how: How, log: String, detail: String);
     /// The fixed line saying the answers are automated and the player's words go to Anthropic,
     /// told once to each player whose words were sent. Never the owner's to change.
     fn disclosure(&self) -> &'static str;
@@ -764,6 +765,7 @@ impl Bridge {
             &who,
             How::Fallback,
             format!("{} said \"{line}\". Claude did not answer: {why}", who.name),
+            format!("Claude did not answer: {}", why.trim_end_matches('.')),
         );
     }
 
@@ -1013,6 +1015,16 @@ impl Bridge {
             a.push_back(now);
             self.spend.replies += 1;
         }
+        // The told lines show the reply; the rest is said with the tag.
+        let detail = match &declined {
+            Some(reason) => reason.clone(),
+            None => did
+                .iter()
+                .filter(|d| !d.starts_with("replied "))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
         helper.answered(
             &who,
             how,
@@ -1025,6 +1037,7 @@ impl Bridge {
                     did.join(", ")
                 }
             ),
+            detail,
         );
     }
 

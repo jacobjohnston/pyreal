@@ -138,6 +138,7 @@ pub fn person(name: &str, id: u32, metres: f32) -> Person {
         level: Some(60),
         player_killer: Some(false),
         buffs: None,
+        wielded: Vec::new(),
     }
 }
 

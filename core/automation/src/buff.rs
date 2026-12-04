@@ -6,6 +6,15 @@
 //! first, so the rest are cast at the levels the raised skills reach), each again a set time
 //! before it runs out, or earlier while the character is idle. What can't be cast is skipped with
 //! the reason, and the components a round needs are counted before it starts.
+//!
+//! No new buff starts in a fight, and a round under way pauses until it is over; after two
+//! minutes of a fight that does not end a round goes in it. A round also waits until the corpses
+//! near are looted, unless a buff runs out within a minute. A cast that would leave mana under
+//! the reserve for Stamina to Mana waits up to a minute for a refill first.
+//!
+//! Worn items are read beside the turn, one every few seconds at most and none in a fight: each
+//! one's mana every 10 minutes, and what is on an item before a buff goes on it. A read never
+//! takes the turn.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -14,7 +23,7 @@ use std::time::Duration;
 use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind};
-use crate::activity::{Activity, After, Answer, Priority, Report, Signal, Step, View, Want};
+use crate::activity::{Activity, After, Answer, Fight, Priority, Report, Signal, Step, View, Want};
 use crate::character::{Aim, Character, FamilyKey, Spell, Stance};
 use crate::clock::Budget;
 use crate::command::Command;
@@ -39,7 +48,7 @@ pub struct Recharge {
     pub below_percent: u32,
     /// What to refill from, by name (a name contains one of these), first first.
     pub sources: Vec<String>,
-    /// How often a worn item's mana is read again.
+    /// How often a worn item's mana is read again, beside the turn.
     pub read_every: Duration,
 }
 
@@ -49,7 +58,7 @@ impl Default for Recharge {
             on: true,
             below_percent: 25,
             sources: vec!["Mana Charge".into(), "Mana Stone".into()],
-            read_every: Duration::from_secs(300),
+            read_every: Duration::from_secs(600),
         }
     }
 }
@@ -218,7 +227,7 @@ pub fn item_buff_types(name: &str) -> Option<u32> {
 }
 
 /// The family names a skill's buff goes by, most likely first.
-fn skill_buff_names(skill: &str) -> Vec<String> {
+pub(crate) fn skill_buff_names(skill: &str) -> Vec<String> {
     let fixed: &[&str] = match skill {
         "Melee Defense" => &["Invulnerability Self"],
         "Missile Defense" => &["Impregnability Self"],
@@ -282,6 +291,9 @@ pub struct Wanted {
     pub name: String,
     pub family: FamilyKey,
     pub item: Option<u32>,
+    /// Cast on the character, the armor pieces it lands on: an armor spell that lands on all
+    /// equipped armor. Empty for any other.
+    pub armor: Vec<u32>,
 }
 
 /// The buffs the profile wants of `c`, in pyramid order, and the names it gives that are no spell
@@ -334,6 +346,7 @@ pub fn wanted(c: &Character, s: &BuffSettings) -> (Vec<Wanted>, Vec<String>) {
                 name,
                 family: key,
                 item: None,
+                armor: Vec::new(),
             }),
             Aim::Item => {
                 if standard && !s.items {
@@ -347,21 +360,46 @@ pub fn wanted(c: &Character, s: &BuffSettings) -> (Vec<Wanted>, Vec<String>) {
                             .map(|sp| sp.item_types)
                     })
                     .unwrap_or(0);
-                for it in &c.equipped {
-                    // An item named for item buffs takes only those it names.
-                    let named = s.buffed.iter().find(|b| b.names(it));
-                    let takes = named.is_none_or(|b| {
-                        !b.never
-                            && (b.families.is_empty()
-                                || b.families.iter().any(|f| {
-                                    f.eq_ignore_ascii_case(n) || f.eq_ignore_ascii_case(&name)
-                                }))
-                    });
-                    if it.item_type & types != 0 && takes {
+                // Cast on oneself in this era, it lands on every enchantable piece of armor.
+                let all_armor = cat.family(&key).is_some_and(|f| {
+                    f.spells
+                        .iter()
+                        .filter_map(|id| cat.spells.get(id))
+                        .any(|sp| sp.on_all_armor)
+                });
+                let pieces: Vec<u32> = c
+                    .equipped
+                    .iter()
+                    .filter(|it| {
+                        // An item named for item buffs takes only those it names.
+                        let named = s.buffed.iter().find(|b| b.names(it));
+                        let takes = named.is_none_or(|b| {
+                            !b.never
+                                && (b.families.is_empty()
+                                    || b.families.iter().any(|f| {
+                                        f.eq_ignore_ascii_case(n) || f.eq_ignore_ascii_case(&name)
+                                    }))
+                        });
+                        it.item_type & types != 0 && takes && !it.unenchantable
+                    })
+                    .map(|it| it.id)
+                    .collect();
+                if all_armor {
+                    if !pieces.is_empty() {
                         out.push(Wanted {
                             name: name.clone(),
                             family: key,
-                            item: Some(it.id),
+                            item: None,
+                            armor: pieces,
+                        });
+                    }
+                } else {
+                    for id in pieces {
+                        out.push(Wanted {
+                            name: name.clone(),
+                            family: key,
+                            item: Some(id),
+                            armor: Vec::new(),
                         });
                     }
                 }
@@ -406,6 +444,10 @@ pub enum Skip {
     Refused { family: String, why: String },
     /// It failed again and again.
     KeptFailing { spell: String, tries: u32 },
+    /// It was cast again and again and never showed long enough on the character.
+    NeverShowed { spell: String, tries: u32 },
+    /// The game won't let it be cast on this item.
+    ItemRefused { family: String, item: String },
 }
 
 impl Skip {
@@ -434,6 +476,12 @@ impl Skip {
             Self::KeptFailing { spell, tries } => {
                 format!("{spell} failed {tries} times in a row. It is tried again in 2 minutes.")
             }
+            Self::ItemRefused { family, item } => format!(
+                "{family} can't be cast on your {item}, so it is not tried on it again."
+            ),
+            Self::NeverShowed { spell, tries } => format!(
+                "{spell} was cast {tries} times and never showed on you for long. It is tried again in 2 minutes."
+            ),
         }
     }
 }
@@ -575,7 +623,34 @@ pub enum Standing {
 const READ_WAIT: Duration = Duration::from_secs(30);
 
 /// How long an appraisal of an item tells what is on it before it is read again.
-pub const ITEM_READ_EVERY: Duration = Duration::from_secs(120);
+pub const ITEM_READ_EVERY: Duration = Duration::from_secs(600);
+
+/// A round of buffs waits for the loot run unless a buff due runs out within this long.
+const SOON: Duration = Duration::from_secs(60);
+/// A read with no answer is tried again after this long.
+const READ_RETRY: Duration = Duration::from_secs(60);
+/// Mana reads begin this long after Auto-Buff starts, so a read another makes first counts.
+const READS_AFTER: Duration = Duration::from_secs(5);
+/// An appraisal this fresh (Auto-Combat reading a weapon) counts as an item's first mana read.
+const READ_FRESH: Duration = Duration::from_secs(30);
+
+/// Whether the buff `w`, due, runs out within [`SOON`]: not on at all, or on with less left.
+fn runs_out_soon(
+    c: &Character,
+    w: &Wanted,
+    items: &BTreeMap<(u32, FamilyKey), ItemCast>,
+    now: Duration,
+) -> bool {
+    let soon = |left: Option<Duration>| left.is_some_and(|l| l <= SOON);
+    if w.item.is_none() && w.armor.is_empty() {
+        return c.effect_in(w.family.category).is_none_or(|e| soon(e.left));
+    }
+    w.item.into_iter().chain(w.armor.iter().copied()).any(|p| {
+        items
+            .get(&(p, w.family))
+            .is_none_or(|ic| soon(ic.lasts.map(|l| (ic.at + l).saturating_sub(now))))
+    })
+}
 
 /// A family's name as the row says it covered: "Strength Self" is "Strength".
 fn plain(family: &str) -> &str {
@@ -621,6 +696,7 @@ pub fn plan(
                 Ok((sp, _)) => {
                     let m = margin(sp.duration, before);
                     match w.item {
+                        None if !w.armor.is_empty() => armor_standing(c, &w, sp, items, now, m),
                         None => match c.effect_in(w.family.category) {
                             // A worn item's own spell at this level or higher: nothing to cast.
                             Some(e) if e.source.is_some() && e.difficulty >= sp.difficulty => {
@@ -757,6 +833,58 @@ fn item_standing(
     }
 }
 
+/// Where an armor spell cast on oneself stands: as it stands on the piece that needs it most.
+fn armor_standing(
+    c: &Character,
+    w: &Wanted,
+    sp: &Spell,
+    items: &BTreeMap<(u32, FamilyKey), ItemCast>,
+    now: Duration,
+    m: Duration,
+) -> Standing {
+    let rank = |s: &Standing| match s {
+        Standing::Unread { .. } => 0,
+        Standing::Due { .. } | Standing::Skipped(_) => 1,
+        Standing::Fine { .. } => 2,
+        Standing::Covered { .. } => 3,
+    };
+    let mut worst: Option<Standing> = None;
+    for &piece in &w.armor {
+        let one = Wanted {
+            item: Some(piece),
+            armor: Vec::new(),
+            ..w.clone()
+        };
+        let st = item_standing(c, &one, sp, piece, items.get(&(piece, w.family)), now, m);
+        worst = Some(match worst {
+            None => st,
+            Some(Standing::Fine { spell, next_in: a }) if matches!(st, Standing::Fine { .. }) => {
+                let Standing::Fine { next_in: b, .. } = st else {
+                    unreachable!()
+                };
+                Standing::Fine {
+                    spell,
+                    next_in: a.min(b),
+                }
+            }
+            Some(old) if rank(&st) < rank(&old) => st,
+            Some(old) => old,
+        });
+    }
+    match worst {
+        Some(Standing::Due { spell, .. }) => Standing::Due {
+            spell,
+            why: format!("{} is due on your armor.", w.name),
+        },
+        Some(s) => s,
+        None => Standing::Covered {
+            spell: sp.id,
+            why: format!("No armor you wear can take {}.", w.name),
+            by: None,
+        },
+    }
+}
+
 /// The buff's name, and on which item.
 fn target_name(c: &Character, w: &Wanted) -> String {
     match w.item.and_then(|i| c.item(i)) {
@@ -817,6 +945,28 @@ pub fn short_of(c: &Character, entries: &[Entry]) -> Option<String> {
     (!short.is_empty()).then(|| join(&short))
 }
 
+/// The components the profile's buffs take that none is left of, by name in the plural; none when
+/// components aren't needed.
+#[must_use]
+pub fn ran_out(c: &Character, entries: &[Entry]) -> Vec<String> {
+    if !c.components_required {
+        return Vec::new();
+    }
+    let spells = entries.iter().filter_map(|e| cast_by(&e.standing));
+    let burn = components::per_round(&casts(c, spells));
+    let mut out: BTreeSet<String> = burn
+        .keys()
+        .filter(|k| c.components.get(k).copied().unwrap_or(0) == 0)
+        .map(|k| plural(&c.book.catalogue.component_name(*k)))
+        .collect();
+    for e in entries {
+        if let Standing::Skipped(Skip::NoComponent { component, .. }) = &e.standing {
+            out.insert(plural(component));
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// How many whole rounds of the profile the components carried last for on average, by how often
 /// each burns; `None` when components aren't needed, nothing is cast or nothing it takes burns.
 #[must_use]
@@ -864,6 +1014,8 @@ enum Job {
         family: FamilyKey,
         spell: u32,
         item: Option<u32>,
+        /// Cast on the character, the armor it lands on.
+        armor: Vec<u32>,
         why: String,
     },
     Recharge {
@@ -871,7 +1023,6 @@ enum Job {
         source: u32,
         why: String,
     },
-    Appraise(u32),
 }
 
 /// A cast that ended well, waiting for its buff to show.
@@ -899,12 +1050,12 @@ enum Sent {
         family: FamilyKey,
         spell: u32,
         item: Option<u32>,
+        armor: Vec<u32>,
     },
     Recharge {
         item: u32,
         source: u32,
     },
-    Appraise(u32),
     Stance,
     Wield,
     PutBack,
@@ -914,6 +1065,18 @@ enum Sent {
 const SHOW_WAIT: Duration = Duration::from_secs(4);
 /// Tries in a row before a spell is left for a while.
 const TRIES: u32 = 5;
+/// How long buffs wait for a fight that does not end before a round goes in it.
+pub const FIGHT_WAIT: Duration = Duration::from_secs(120);
+/// A round in a fight never goes under this share of health, in percent: Auto-Heal's line.
+const PASS_HEALTH: u32 = 60;
+/// How long a cast waits for mana over the reserve before it goes anyway.
+pub const MANA_WAIT: Duration = Duration::from_secs(60);
+/// How long the client may stay busy before Auto-Buff steps aside.
+const BUSY_STALE: Duration = Duration::from_secs(10);
+/// Wanting to cast this long with nothing cast is stuck.
+const COMA: Duration = Duration::from_secs(90);
+/// Tries to go into the magic stance before Auto-Buff steps aside.
+const STANCE_TRIES: u32 = 3;
 
 /// The Auto-Buff activity.
 #[derive(Debug)]
@@ -941,6 +1104,16 @@ pub struct AutoBuff {
     no_mana: BTreeSet<u32>,
     /// When each worn item's mana was last read.
     read_at: BTreeMap<u32, Duration>,
+    /// Items to read for what is on them before a buff goes on them, as the last look saw.
+    unread: Vec<u32>,
+    /// The item being read beside the turn.
+    reading: Option<u32>,
+    /// Items whose read had no answer, and when they are tried again.
+    read_retry: BTreeMap<u32, Duration>,
+    /// A buff due runs out within a minute, as the last look saw: the round goes before the loot.
+    soon: bool,
+    /// Mana reads begin then.
+    reads_from: Option<Duration>,
     /// Lines for the log.
     notes: Vec<String>,
     /// What was last said of each skip and shortage, so each is said once.
@@ -948,6 +1121,29 @@ pub struct AutoBuff {
     report: Report,
     last_look: Option<Duration>,
     job: Option<Job>,
+    /// The fight holds new casts, as the last ask saw.
+    fight_held: bool,
+    /// Since when buffs due have waited for the fight.
+    fight_wait: Option<Duration>,
+    /// A round let through a fight that does not end.
+    fight_pass: bool,
+    /// Since when a cast has waited for mana over the reserve.
+    mana_wait: Option<Duration>,
+    /// What the cast waiting for mana waits on, while it does.
+    mana_line: Option<String>,
+    /// Since when the client has been busy.
+    busy_since: Option<Duration>,
+    /// Since when a cast has been wanted, and when one was last sent.
+    cast_wanted: Option<Duration>,
+    last_cast: Option<Duration>,
+    /// When it was last asked what it wants.
+    asked: Option<Duration>,
+    /// Stance changes sent without the magic stance showing.
+    stance_tries: u32,
+    /// Routine lines for the log.
+    details: Vec<String>,
+    /// Item buffs the client refused once on an item, by family and item.
+    item_refusals: BTreeSet<(FamilyKey, u32)>,
 }
 
 impl AutoBuff {
@@ -968,11 +1164,28 @@ impl AutoBuff {
             refills: BTreeMap::new(),
             no_mana: BTreeSet::new(),
             read_at: BTreeMap::new(),
+            unread: Vec::new(),
+            reading: None,
+            read_retry: BTreeMap::new(),
+            soon: false,
+            reads_from: None,
             notes: Vec::new(),
             said: BTreeSet::new(),
             report: Report::default(),
             last_look: None,
             job: None,
+            fight_held: false,
+            fight_wait: None,
+            fight_pass: false,
+            mana_wait: None,
+            mana_line: None,
+            busy_since: None,
+            cast_wanted: None,
+            last_cast: None,
+            asked: None,
+            stance_tries: 0,
+            details: Vec::new(),
+            item_refusals: BTreeSet::new(),
         }
     }
 
@@ -1102,39 +1315,58 @@ impl AutoBuff {
             self.said
                 .retain(|l| !l.starts_with("This round is short of"));
         }
+        for name in ran_out(c, &entries) {
+            let line = format!(
+                "You have run out of {name}. Buffs that need this component wait until you carry more."
+            );
+            notes.push(line.clone());
+            self.note_once(line);
+        }
         if let Some((_, why)) = &self.hold_casting {
             notes.push(why.clone());
         }
         // Recharge Items first: an item out of mana loses its spells.
         self.job = self.recharge_job(c, &mut notes);
-        // What is on an item, read before a buff goes on it.
-        if self.job.is_none() && self.hold_casting.is_none() {
-            self.job = unread.first().map(|i| Job::Appraise(*i));
-        }
+        // What is on an item, read beside the turn before a buff goes on it.
+        self.unread = if self.hold_casting.is_none() {
+            unread
+        } else {
+            Vec::new()
+        };
+        self.soon = due
+            .iter()
+            .any(|(w, ..)| runs_out_soon(c, w, &self.items, now));
         if self.job.is_none() && self.hold_casting.is_none() {
             self.job = due.first().map(|(w, spell, why)| Job::Cast {
                 name: w.name.clone(),
                 family: w.family,
                 spell: *spell,
                 item: w.item,
+                armor: w.armor.clone(),
                 why: why.clone(),
             });
         }
-        if self.job.is_none() {
-            self.job = self.appraise_job(c, now);
-        }
+        self.wait_for_mana(c, now);
         let mut doing = Vec::new();
         match (&self.job, due.len()) {
-            (Some(Job::Cast { spell, item, .. }), n) => {
+            (
+                Some(Job::Cast {
+                    spell, item, armor, ..
+                }),
+                n,
+            ) => {
                 let name = c
                     .book
                     .catalogue
                     .spells
                     .get(spell)
                     .map_or_else(String::new, |s| s.name.clone());
-                let on = item
-                    .and_then(|i| c.item(i))
-                    .map_or_else(String::new, |it| format!(" on {}", it.name));
+                let on = if armor.is_empty() {
+                    item.and_then(|i| c.item(i))
+                        .map_or_else(String::new, |it| format!(" on {}", it.name))
+                } else {
+                    " on your armor".to_owned()
+                };
                 doing.push(if n > 1 {
                     format!("Casting {name}{on}. {} more to go.", n - 1)
                 } else {
@@ -1149,6 +1381,9 @@ impl AutoBuff {
                     .find(|m| m.id == *source)
                     .map_or("a mana stone", |m| m.name.as_str());
                 doing.push(format!("Refilling {it} from {src}."));
+            }
+            _ if self.mana_line.is_some() => {
+                doing.push(self.mana_line.clone().unwrap_or_default());
             }
             _ => {
                 if let Some((t, name)) = &next {
@@ -1188,6 +1423,119 @@ impl AutoBuff {
             notes,
             ..Report::default()
         };
+    }
+
+    /// A cast that would leave mana under the reserve kept for Stamina to Mana, or that mana can't
+    /// pay for, waits up to [`MANA_WAIT`] for a refill.
+    fn wait_for_mana(&mut self, c: &Character, now: Duration) {
+        let Some(Job::Cast { spell, name, .. }) = &self.job else {
+            self.mana_line = None;
+            return;
+        };
+        let sp = c.book.catalogue.spells.get(spell);
+        let cost = sp.map_or(0, |s| s.mana);
+        if !c.spends_reserve(cost) {
+            if self.mana_wait.take().is_some() {
+                self.details.push("Mana is back over the reserve.".into());
+            }
+            self.mana_line = None;
+            return;
+        }
+        let name = sp.map_or_else(|| name.clone(), |s| s.name.clone());
+        let since = *self.mana_wait.get_or_insert(now);
+        if now.saturating_sub(since) >= MANA_WAIT {
+            if self.mana_line.take().is_some() {
+                self.details
+                    .push(format!("{name} goes after a minute of waiting for mana."));
+            }
+            return;
+        }
+        let (cur, reserve) = (c.mana.0, c.mana_reserve());
+        let line = if cur < cost {
+            format!("{name} waits for mana: it costs {cost} and you have {cur}.")
+        } else {
+            format!(
+                "{name} waits for mana: it costs {cost} of your {cur}, and {reserve} is kept for Stamina to Mana."
+            )
+        };
+        if self.mana_line.is_none() {
+            self.details.push(line.clone());
+        }
+        self.mana_line = Some(line);
+        self.job = None;
+    }
+
+    /// Whether the fight holds new casts now: a monster near, the character fighting or its
+    /// health falling. After [`FIGHT_WAIT`] of one fight a round goes in it, but never under
+    /// [`PASS_HEALTH`].
+    fn hold_for_fight(&mut self, c: &Character, fight: Fight, now: Duration) -> bool {
+        let due = matches!(self.job, Some(Job::Cast { .. }));
+        if !fight.on() {
+            if let Some(since) = self.fight_wait.take() {
+                self.details.push(format!(
+                    "Buffs go on because the fight is over. They waited {}.",
+                    crate::watchdog::spoken(Duration::from_secs(
+                        now.saturating_sub(since).as_secs().max(1)
+                    ))
+                ));
+            }
+            if std::mem::take(&mut self.fight_pass) {
+                self.details
+                    .push("The round in the fight ended with the fight.".into());
+            }
+            return false;
+        }
+        let hurt = c.health.1 > 0
+            && u64::from(c.health.0) * 100 < u64::from(c.health.1) * u64::from(PASS_HEALTH);
+        if self.fight_pass {
+            if due {
+                return hurt;
+            }
+            self.fight_pass = false;
+            self.details.push("The round in the fight is done.".into());
+            return true;
+        }
+        if !due {
+            return true;
+        }
+        let since = *self.fight_wait.get_or_insert_with(|| {
+            self.details.push(format!(
+                "Buffs wait for the fight because {}.",
+                fight.words()
+            ));
+            now
+        });
+        if now.saturating_sub(since) >= FIGHT_WAIT && !hurt {
+            self.fight_wait = None;
+            self.fight_pass = true;
+            self.notes.push(
+                "Buffs waited 2 minutes for a fight that does not end, so a round goes now.".into(),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Wanting to cast for a long while with nothing cast: Auto-Buff steps aside a while so the
+    /// others can act.
+    fn check_coma(&mut self, now: Duration) {
+        let asked = self.asked.replace(now);
+        let gap = asked.is_none_or(|t| now.saturating_sub(t) > Duration::from_secs(5));
+        if gap || !matches!(self.job, Some(Job::Cast { .. })) {
+            self.cast_wanted = None;
+        }
+        if !matches!(self.job, Some(Job::Cast { .. })) {
+            return;
+        }
+        let since = *self.cast_wanted.get_or_insert(now);
+        let since = self.last_cast.map_or(since, |t| t.max(since));
+        if now.saturating_sub(since) >= COMA {
+            let line = "Auto-Buff has wanted to cast for 90 seconds and cast nothing, so it steps aside for 10 seconds. The stance may be stuck.".to_owned();
+            self.notes.push(line.clone());
+            self.hold_casting = Some((now + Duration::from_secs(10), line));
+            self.cast_wanted = None;
+            self.job = None;
+        }
     }
 
     /// A worn item under the line and a source to refill it from.
@@ -1230,14 +1578,18 @@ impl AutoBuff {
     }
 
     /// A worn item whose mana is due to be read.
-    fn appraise_job(&mut self, c: &Character, now: Duration) -> Option<Job> {
+    fn mana_due(&self, c: &Character, now: Duration) -> Option<u32> {
         if !self.settings.recharge.on {
             return None;
         }
         let every = self.settings.recharge.read_every;
+        if self.reads_from.is_some_and(|t| now < t) {
+            return None;
+        }
         c.equipped
             .iter()
             .filter(|it| !self.no_mana.contains(&it.id))
+            .filter(|it| self.read_retry.get(&it.id).is_none_or(|t| now >= *t))
             .find(|it| {
                 self.reread.contains(&it.id)
                     || self
@@ -1245,7 +1597,23 @@ impl AutoBuff {
                         .get(&it.id)
                         .is_none_or(|t| now.saturating_sub(*t) >= every)
             })
-            .map(|it| Job::Appraise(it.id))
+            .map(|it| it.id)
+    }
+
+    /// A worn item never read here whose appraisal is fresh (another's read) counts as read.
+    fn note_fresh_reads(&mut self, c: &Character, now: Duration) {
+        for it in &c.equipped {
+            if self.read_at.contains_key(&it.id) || self.reread.contains(&it.id) {
+                continue;
+            }
+            let Some(a) = it.appraised.as_ref().filter(|a| a.ago < READ_FRESH) else {
+                continue;
+            };
+            self.read_at.insert(it.id, now.saturating_sub(a.ago));
+            if it.mana.is_none_or(|(_, most)| most == 0) {
+                self.no_mana.insert(it.id);
+            }
+        }
     }
 
     /// Note what an appraisal told: an item with no mana is not read again.
@@ -1324,6 +1692,10 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         Some(BotFeature::SelfBuff)
     }
 
+    fn gives_way_to_heals(&self) -> bool {
+        true
+    }
+
     fn signals(&self) -> &[Signal] {
         &[Signal::BuffLanded]
     }
@@ -1342,17 +1714,30 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         {
             self.look(&c, now);
         }
+        self.fight_held = self.hold_for_fight(&c, view.world.fight, now);
+        if self.fight_held {
+            self.cast_wanted = None;
+            return self
+                .round
+                .filter(|r| r.weapon.is_some() && c.caster.is_some())
+                .map(|_| Want::because("The weapon goes back in hand for the fight."));
+        }
+        self.check_coma(now);
         if self.showing.is_some() {
             return Some(Want::because("A buff was cast and is about to show."));
         }
         match &self.job {
+            // A round waits until the corpses near are looted, unless a buff runs out soon.
+            Some(Job::Cast { why, .. }) if !self.soon => {
+                return Some(Want::because(why.clone()).after_loot())
+            }
             Some(Job::Cast { why, .. } | Job::Recharge { why, .. }) => {
                 return Some(Want::because(why.clone()))
             }
-            Some(Job::Appraise(_)) => {
-                return Some(Want::because("A worn item's mana is due to be read."))
-            }
             None => {}
+        }
+        if self.mana_line.is_some() {
+            return None;
         }
         let r = self.round?;
         Some(Want::because(if r.weapon.is_some() {
@@ -1369,6 +1754,22 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             return Step::Working;
         };
         let now = view.now;
+        if self.fight_held {
+            return match self.round.and_then(|r| r.weapon) {
+                Some(w) if c.caster.is_some() => {
+                    self.sent = Some(Sent::PutBack);
+                    Step::Act(
+                        command(
+                            ActionKind::Use,
+                            Command::Wield(w),
+                            "putting the weapon back in hand for the fight",
+                        )
+                        .yielding(),
+                    )
+                }
+                _ => Step::Working,
+            };
+        }
         if let Some(sh) = self.showing.clone() {
             let shown = c.effect_in(sh.family.category).is_some_and(|e| {
                 let sp = c.book.catalogue.spells.get(&sh.spell);
@@ -1390,18 +1791,49 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                     .spells
                     .get(&sh.spell)
                     .map_or_else(String::new, |s| s.name.clone());
-                self.notes.push(format!(
-                    "{name} was cast and did not show on you, so it is cast again."
-                ));
                 self.showing = None;
                 self.last_look = None;
+                let key = (sh.family, None);
+                let n = self.tries.entry(key).or_insert(0);
+                *n += 1;
+                if *n >= TRIES {
+                    let tries = *n;
+                    self.tries.remove(&key);
+                    self.skip(
+                        key,
+                        now + Duration::from_secs(120),
+                        Skip::NeverShowed { spell: name, tries },
+                    );
+                } else {
+                    self.notes.push(format!(
+                        "{name} was cast and did not show on you, so it is cast again."
+                    ));
+                }
             }
         }
         if c.busy {
+            let since = *self.busy_since.get_or_insert(now);
+            if now.saturating_sub(since) < BUSY_STALE {
+                return Step::Working;
+            }
+            let line =
+                "The client has been busy for 10 seconds, so Auto-Buff steps aside for 30 seconds."
+                    .to_owned();
+            self.notes.push(line.clone());
+            self.hold_casting = Some((now + Duration::from_secs(30), line));
+            self.busy_since = None;
+            self.last_look = None;
             return Step::Working;
+        }
+        self.busy_since = None;
+        if c.stance == Stance::Magic {
+            self.stance_tries = 0;
         }
         if self.last_look != Some(now) {
             self.look(&c, now);
+        }
+        if self.mana_line.is_some() {
+            return Step::Working;
         }
         let Some(job) = self.job.clone() else {
             // Nothing more to do: put back what the round changed.
@@ -1410,11 +1842,14 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             };
             if let Some(w) = r.weapon {
                 self.sent = Some(Sent::PutBack);
-                return Step::Act(command(
-                    ActionKind::Use,
-                    Command::Wield(w),
-                    "putting the weapon back in hand",
-                ));
+                return Step::Act(
+                    command(
+                        ActionKind::Use,
+                        Command::Wield(w),
+                        "putting the weapon back in hand",
+                    )
+                    .yielding(),
+                );
             }
             if r.from_peace && c.stance != Stance::Peace {
                 self.sent = Some(Sent::Stance);
@@ -1435,20 +1870,6 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             });
         };
         match job {
-            Job::Appraise(item) => {
-                self.sent = Some(Sent::Appraise(item));
-                self.spells_read.insert(item, now);
-                let name = c.item(item).map_or("an item", |i| i.name.as_str());
-                Step::Act(
-                    Action::command(
-                        ActionKind::Use,
-                        None,
-                        C::from(Command::Appraise(item)),
-                        format!("reading the mana of {name}"),
-                    )
-                    .routine(),
-                )
-            }
             Job::Recharge { item, source, .. } => {
                 self.sent = Some(Sent::Recharge { item, source });
                 let it = c.item(item).map_or("an item", |i| i.name.as_str());
@@ -1471,8 +1892,20 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 family,
                 spell,
                 item,
+                armor,
                 ..
             } => {
+                if c.stance != Stance::Magic
+                    && c.caster.is_some()
+                    && self.stance_tries >= STANCE_TRIES
+                {
+                    let line = format!("Auto-Buff could not get into the magic stance after {STANCE_TRIES} tries, so it steps aside for 30 seconds.");
+                    self.notes.push(line.clone());
+                    self.hold_casting = Some((now + Duration::from_secs(30), line));
+                    self.stance_tries = 0;
+                    self.last_look = None;
+                    return Step::Working;
+                }
                 let round = self.round.get_or_insert(Round {
                     cast: 0,
                     from_peace: c.stance == Stance::Peace,
@@ -1480,6 +1913,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 });
                 if c.stance != Stance::Magic {
                     if c.caster.is_some() {
+                        self.stance_tries += 1;
                         self.sent = Some(Sent::Stance);
                         return Step::Act(command(
                             ActionKind::Mode,
@@ -1497,11 +1931,14 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                             round.weapon = c.weapon;
                         }
                         self.sent = Some(Sent::Wield);
-                        return Step::Act(command(
-                            ActionKind::Use,
-                            Command::Wield(caster),
-                            "holding a caster to cast",
-                        ));
+                        return Step::Act(
+                            command(
+                                ActionKind::Use,
+                                Command::Wield(caster),
+                                "holding a caster to cast",
+                            )
+                            .yielding(),
+                        );
                     }
                     let why = "Auto-Buff needs a wand, staff or orb to cast, and none is held or in the pack.".to_owned();
                     self.note_once(why.clone());
@@ -1513,20 +1950,24 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 let spell_name = sp.map_or_else(|| name.clone(), |s| s.name.clone());
                 let what = match item.and_then(|i| c.item(i)) {
                     Some(it) => format!("casting {spell_name} on {}", it.name),
+                    None if !armor.is_empty() => {
+                        format!("casting {spell_name} on yourself for all your armor")
+                    }
                     None => format!("casting {spell_name}"),
                 };
+                // An armor spell cast on oneself names the character as its target.
+                let target = item.or_else(|| (!armor.is_empty()).then_some(c.id));
+                self.last_cast = Some(now);
                 self.sent = Some(Sent::Cast {
                     name,
                     family,
                     spell,
                     item,
+                    armor,
                 });
                 Step::Act(command(
                     ActionKind::Cast,
-                    Command::Cast {
-                        spell,
-                        target: item,
-                    },
+                    Command::Cast { spell, target },
                     &what,
                 ))
             }
@@ -1540,6 +1981,10 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         let Some(sent) = self.sent.take() else {
             return After::More;
         };
+        // It goes again once the player or the activity it gave way to is done.
+        if answer.gave_way() {
+            return After::More;
+        }
         let failure = match answer {
             Answer::Done => None,
             Answer::Failed(why) | Answer::Refused(why) => Some(why.clone()),
@@ -1557,6 +2002,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 family,
                 spell,
                 item,
+                armor,
             } => {
                 let key = (family, item);
                 let Some(why) = failure else {
@@ -1564,7 +2010,18 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                         r.cast += 1;
                     }
                     let sp = c.book.catalogue.spells.get(&spell);
+                    let cast = ItemCast {
+                        at: now,
+                        lasts: sp.and_then(|s| s.duration),
+                        difficulty: sp.map_or(0, |s| s.difficulty),
+                    };
                     match item {
+                        None if !armor.is_empty() => {
+                            for piece in armor {
+                                self.items.insert((piece, family), cast);
+                            }
+                            self.tries.remove(&key);
+                        }
                         Some(i) => {
                             self.items.insert(
                                 (i, family),
@@ -1593,6 +2050,29 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                     self.hold_casting = Some((now + Duration::from_secs(10), line));
                     return After::More;
                 }
+                // An item that won't take the spell never will: it is left alone for the session.
+                if let Some(i) = item {
+                    let named = why.contains("cannot be cast on") || code == Some(0x03FF);
+                    let again = why.contains("refused by the client")
+                        && self.item_refusals.contains(&(family, i));
+                    if named || again {
+                        let it = c
+                            .item(i)
+                            .map_or_else(|| "item".to_owned(), |x| x.name.clone());
+                        self.skip(
+                            key,
+                            Duration::MAX,
+                            Skip::ItemRefused {
+                                family: name,
+                                item: it,
+                            },
+                        );
+                        return After::More;
+                    }
+                    if why.contains("refused by the client") {
+                        self.item_refusals.insert((family, i));
+                    }
+                }
                 if let Some(h) = code.and_then(hopeless) {
                     self.skip(
                         key,
@@ -1618,7 +2098,11 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 if why.contains("magic mode") || why.contains("magic stance") {
                     return After::More;
                 }
-                // A fizzle, a timeout: the same spell again, a few times.
+                // A fizzle, too busy or no answer says nothing of the spell.
+                if answer.is_soft() {
+                    return After::More;
+                }
+                // A refusal of the server's: the same spell again, a few times.
                 let n = self.tries.entry(key).or_insert(0);
                 *n += 1;
                 if *n >= TRIES {
@@ -1661,14 +2145,6 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 }
                 After::More
             }
-            Sent::Appraise(item) => {
-                if failure.is_some() {
-                    self.no_mana.insert(item);
-                } else {
-                    self.after_read(&c, item, now);
-                }
-                After::More
-            }
             Sent::Stance | Sent::Wield => {
                 if let Some(why) = failure {
                     let line = format!("Auto-Buff could not get ready to cast: {why}");
@@ -1690,16 +2166,83 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         }
     }
 
+    // Worn items are read beside the turn: what is on one before a buff goes on it, then each
+    // one's mana when it is due.
+    fn background(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        // Nothing goes in the host's queue beside combat's attacks.
+        if self.reading.is_some() || (view.world.fight.on() && !self.fight_pass) {
+            return None;
+        }
+        let c = Self::character(view)?.clone();
+        let now = view.now;
+        if self
+            .last_look
+            .is_none_or(|t| now.saturating_sub(t) >= Duration::from_secs(1))
+        {
+            self.look(&c, now);
+        }
+        self.reads_from.get_or_insert(now + READS_AFTER);
+        self.note_fresh_reads(&c, now);
+        let ready = |i: &u32| self.read_retry.get(i).is_none_or(|t| now >= *t);
+        let (item, what) = match self.unread.iter().copied().find(ready) {
+            Some(i) => {
+                self.spells_read.insert(i, now);
+                (i, "reading what is on")
+            }
+            None => (self.mana_due(&c, now)?, "reading the mana of"),
+        };
+        self.reading = Some(item);
+        let name = c.item(item).map_or("an item", |i| i.name.as_str());
+        Some(
+            Action::command(
+                ActionKind::Use,
+                None,
+                C::from(Command::Appraise(item)),
+                format!("{what} {name}"),
+            )
+            .routine(),
+        )
+    }
+
+    fn background_answered(&mut self, answer: &Answer, view: &View<'_>) {
+        let Some(item) = self.reading.take() else {
+            return;
+        };
+        let now = view.now;
+        self.last_look = None;
+        match answer {
+            Answer::Done => {
+                self.read_retry.remove(&item);
+                let c = Self::character(view).cloned().unwrap_or_default();
+                self.after_read(&c, item, now);
+            }
+            Answer::Failed(_) => {
+                self.no_mana.insert(item);
+            }
+            // Lost on the way or refused: tried again in a while.
+            Answer::TimedOut | Answer::Refused(_) => {
+                self.read_retry.insert(item, now + READ_RETRY);
+            }
+        }
+    }
+
     fn reset(&mut self) {
         self.showing = None;
         self.sent = None;
+        self.reading = None;
+        self.reads_from = None;
         self.round = None;
         self.job = None;
         self.last_look = None;
+        self.busy_since = None;
     }
 
     fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
+    }
+
+    fn take_details(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.details)
     }
 
     fn report(&self) -> Report {

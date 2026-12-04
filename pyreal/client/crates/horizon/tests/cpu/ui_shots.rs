@@ -116,6 +116,14 @@ fn draw_every_options_tab_and_dropdown_for_a_person_to_look_at() {
         .chain(OWN_MENUS)
         .chain(extra.iter().map(String::as_str))
         .collect();
+    // `PYREAL_UI_CHARACTER_DATS`: the data files the Character tab's captions are read from.
+    if let Some(dats) = std::env::var_os("PYREAL_UI_CHARACTER_DATS") {
+        let store = pyreal_dat::RetailDatStore::open_dir(Path::new(&dats)).expect("the data files");
+        h.ui.windows.character_options = pyreal_horizon::state::character_options(
+            &store,
+            &mut pyreal_horizon::strings::Strings::default(),
+        );
+    }
     h.frame(&state);
     h.ui.windows.open(WindowId::Options, 0.0);
     let tabs = h.ui.windows.options_page.scroll.len();
@@ -413,7 +421,7 @@ fn paint(
     cover: &mut [f32],
 ) {
     for q in quads {
-        let image = q.tex.and_then(|t| art.image(t));
+        let image = q.tex.and_then(|t| art.pixels(t));
         // A turned quad covers its corners' bounds; each pixel is turned back into its own.
         let (sin, cos) = (
             pyreal_primitives::num::math::sinf(q.turn),
@@ -463,10 +471,9 @@ fn paint(
                     Some(img) => {
                         let u = q.src.x + (fx - q.dst.x) / q.dst.w * q.src.w;
                         let v = q.src.y + (fy - q.dst.y) / q.dst.h * q.src.h;
-                        let tx = (u.max(0.0) as usize).min(img.width as usize - 1);
-                        let ty = (v.max(0.0) as usize).min(img.height as usize - 1);
-                        let i = (ty * img.width as usize + tx) * 4;
-                        let b = &img.bgra[i..i + 4];
+                        let tx = (u.max(0.0) as u32).min(img.width() - 1);
+                        let ty = (v.max(0.0) as u32).min(img.height() - 1);
+                        let b = img.pixel(tx, ty);
                         [
                             f32::from(b[2]) / 255.0,
                             f32::from(b[1]) / 255.0,
@@ -1228,6 +1235,8 @@ fn draw_every_admin_section_for_a_person_to_look_at() {
 /// `PYREAL_MAP_SPAWNS` draws made-up spawn regions about the view's middle, three of them picked.
 /// `PYREAL_MAP_WALK` (`42.1,33.6;41.4,33.3`) walks a player through those places first, a step
 /// every 50 metres between them, so the places come across join the map.
+/// `PYREAL_MAP_COORDS` (`42.1,33.6`) gives the player's coordinates, and `PYREAL_MAP_TIME`
+/// (`Morningthaw 3, 10 P.Y.;Midsong`) the game's date and time of day.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS and PYREAL_MAP_DATS"]
 fn draw_the_map_and_its_places_for_a_person_to_look_at() {
@@ -1257,6 +1266,10 @@ fn draw_the_map_and_its_places_for_a_person_to_look_at() {
             b.trim().parse::<f64>().expect("ew"),
         )
     };
+    #[allow(clippy::cast_possible_truncation)]
+    let coords = env("PYREAL_MAP_COORDS")
+        .map(pair)
+        .map(|(ns, ew)| (ns as f32, ew as f32));
     let mut state = GameState {
         in_world: true,
         name: "Tester".into(),
@@ -1268,6 +1281,11 @@ fn draw_the_map_and_its_places_for_a_person_to_look_at() {
         },
         map_places: env("PYREAL_MAP_PLACES")
             .map(|f| Arc::from(std::fs::read_to_string(f).expect("the places document"))),
+        coords,
+        game_time: env("PYREAL_MAP_TIME").map(|t| {
+            let (date, time) = t.split_once(';').expect("date;time");
+            (date.to_owned(), time.to_owned())
+        }),
         ..GameState::default()
     };
     let scale: f32 = env("PYREAL_MAP_SCALE")
@@ -10253,6 +10271,16 @@ fn draw_low_power_and_the_client_monitor_for_a_person_to_look_at() {
             ..FeatureView::default()
         },
     );
+    // Its AI answers and its advertising on too: the card's longest names.
+    for f in [BotFeature::BuffBotAi, BotFeature::BuffBotAdvertise] {
+        h.ui.windows.automation.view.features.insert(
+            f,
+            FeatureView {
+                on: true,
+                ..FeatureView::default()
+            },
+        );
+    }
     h.ui.low_power.rows = vec![
         ("Components".into(), "Enough for about 5 players".into()),
         ("AI today".into(), "4 cents".into()),
@@ -10470,6 +10498,8 @@ fn draw_follow_and_assist_for_a_person_to_look_at() {
                 holder: holder.map(str::to_owned),
                 held: holder.is_some(),
                 toggles: Vec::new(),
+                kept_for: f.kept_for.clone(),
+                resting: f.resting.clone(),
             },
         );
         v.run = if f.on {
@@ -10906,6 +10936,7 @@ fn draw_auto_combat_for_a_person_to_look_at() {
         selected: Some((1, "Drudge Skulker".into())),
         tested,
         attack: "Attacks high at 85 percent power within 20 metres, with what you hold.".into(),
+        drain_under: 80,
         safe: pyreal_horizon::ui::panels::automation::SafeView {
             choice: pyreal_horizon::ui::panels::automation::SafeChoice::default(),
             stop: "After 3 deaths in an hour, a full pack with nowhere to sell, after 8 hours, or when you stop it.".into(),
@@ -11007,6 +11038,151 @@ fn draw_auto_combat_for_a_person_to_look_at() {
     h.ui.windows.automation.rule_at = 1;
     show(&mut h, &f, Vec::new());
     shot(&mut h, &state, "auto-combat-rules-editor-leave-alone.png");
+}
+
+/// The Buff Others tab's profile box with End of Retail's words, scrolled and not, and its
+/// advertising controls, for a person to look at, into `PYREAL_UI_SHOTS`.
+#[test]
+#[ignore = "an instrument: renders the Buff Others profile box when PYREAL_UI_SHOTS is set"]
+fn draw_buff_others_profile_box_and_advert_for_a_person_to_look_at() {
+    use pyreal_automation::buff_others::sample::{settings, BuffOthersSample};
+    use pyreal_automation::Page;
+    use pyreal_horizon::ui::panels::automation::{FeatureView, RunState, Tab};
+    use pyreal_plugin_api::BotFeature;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = GameState {
+        in_world: true,
+        connected: true,
+        name: "Aldric".into(),
+        world: Some("Thistledown".into()),
+        ..GameState::preview()
+    };
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    let window = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Automation)
+            .map(|(_, r)| r)
+            .expect("the window is open")
+    };
+    let pad = |r: pyreal_horizon::draw::Rect| {
+        pyreal_horizon::draw::Rect::new(r.x - 16.0, r.y - 16.0, r.w + 32.0, r.h + 32.0)
+    };
+    let mut s = BuffOthersSample::new(settings());
+    s.sample
+        .engine
+        .set_option(BotFeature::BuffBot, "post", "here|the Holtburg Lifestone")
+        .expect("a post");
+    s.run(2, 0.5);
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Automation, 0.0);
+    h.ui.windows.show_automation_tab(Tab::BuffOthers, 0.0);
+    let status = s.status();
+    {
+        let v = &mut h.ui.windows.automation.view;
+        for f in [
+            BotFeature::BuffBot,
+            BotFeature::BuffBotAi,
+            BotFeature::BuffBotAdvertise,
+        ] {
+            let st = status.feature(f).expect("a row");
+            v.features.insert(
+                f,
+                FeatureView {
+                    on: st.on,
+                    doing: st.report.doing.clone(),
+                    detail: st.report.settings.clone(),
+                    ..FeatureView::default()
+                },
+            );
+            if let Some(Page::BuffOthers(d)) = &st.report.page {
+                let mut page = panes::buff_others::page_of(d, st.on);
+                // End of Retail's words, as the engine lists them there.
+                page.profiles = [
+                    ("buffs", 13),
+                    ("protections", 7),
+                    ("heavy", 1),
+                    ("light", 1),
+                    ("finesse", 1),
+                    ("two-handed", 1),
+                    ("war", 1),
+                    ("void", 1),
+                    ("life", 1),
+                    ("creature", 1),
+                    ("item", 1),
+                    ("shield", 1),
+                    ("missile", 21),
+                    ("melee + mastery", 20),
+                    ("mage + mastery", 20),
+                ]
+                .iter()
+                .map(|(n, c)| ((*n).to_owned(), *c))
+                .collect();
+                v.buff_others = Some(page);
+            }
+        }
+        v.run = RunState::Running;
+    }
+    h.move_to(0.0, 0.0);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("buff-others-profile-box.png"),
+        &h,
+        &art,
+        Some(pad(window(&h))),
+    );
+    // The box scrolled to its foot, the page where it was.
+    let boxr =
+        h.ui.windows
+            .automation
+            .controls
+            .iter()
+            .find(|(l, _)| l == "profiles box")
+            .map(|(_, r)| *r)
+            .expect("the box");
+    h.move_to(boxr.x + 20.0, boxr.y + boxr.h / 2.0);
+    for _ in 0..8 {
+        h.input.wheel = -1.0;
+        h.frame(&state);
+    }
+    h.input.wheel = 0.0;
+    h.move_to(0.0, 0.0);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("buff-others-profile-box-scrolled.png"),
+        &h,
+        &art,
+        Some(pad(window(&h))),
+    );
+    // The page further down: the advertising controls.
+    let r = window(&h);
+    h.move_to(r.x + 40.0, r.y + r.h / 2.0);
+    for _ in 0..4 {
+        h.input.wheel = -1.0;
+        h.frame(&state);
+    }
+    h.input.wheel = 0.0;
+    h.move_to(0.0, 0.0);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("buff-others-advert-controls.png"),
+        &h,
+        &art,
+        Some(pad(window(&h))),
+    );
 }
 
 /// The Buff Others tab from the sample engine for a person to look at, into `PYREAL_UI_SHOTS`:
@@ -11295,6 +11471,49 @@ fn draw_the_world_list_for_a_person_to_look_at() {
         settle(&mut h, &GameState::default());
         write(&dir.join(name), &h, &art);
     }
+}
+
+/// The sign-in for a world with three accounts kept, with their list closed and open, and the
+/// question its minus asks, into `<PYREAL_UI_SHOTS>/sign-in-{accounts,accounts-open,remove-account}.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_sign_in_with_several_accounts_for_a_person_to_look_at() {
+    use crate::screens::sign_in::{control, kept, view};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let mut h = Harness::with_built_in_art();
+    h.ui.front_door = Some(view(vec![
+        kept("admin", true),
+        kept("alt", true),
+        kept("wren", false),
+    ]));
+    let art = Arc::clone(&h.ui.art);
+    h.move_to(4.0, 4.0);
+    settle(&mut h, &GameState::default());
+    write(&dir.join("sign-in-accounts.png"), &h, &art);
+    let open = control(&h, pyreal_horizon::ui::worlds::KEPT_ACCOUNTS).expect("the list's button");
+    h.move_to(open.x + open.w / 2.0, open.y + open.h / 2.0);
+    h.frame(&GameState::default());
+    h.press();
+    h.frame(&GameState::default());
+    h.release();
+    h.frame(&GameState::default());
+    let alt = control(&h, "account alt").expect("alt's row");
+    h.move_to(alt.x + alt.w / 2.0, alt.y + alt.h / 2.0);
+    settle(&mut h, &GameState::default());
+    write(&dir.join("sign-in-accounts-open.png"), &h, &art);
+    let remove = control(&h, "remove alt").expect("alt's minus");
+    h.move_to(remove.x + remove.w / 2.0, remove.y + remove.h / 2.0);
+    h.frame(&GameState::default());
+    h.press();
+    h.frame(&GameState::default());
+    h.release();
+    h.move_to(4.0, 4.0);
+    settle(&mut h, &GameState::default());
+    write(&dir.join("sign-in-remove-account.png"), &h, &art);
 }
 
 /// Play Several in the front door (characters ticked, a world that allows one at a time, clients
@@ -11738,6 +11957,7 @@ fn draw_keep_hunting_for_a_person_to_look_at() {
             selected: None,
             tested: Vec::new(),
             attack: "Attacks high at 85 percent power within 20 metres, with what you hold.".into(),
+            drain_under: 80,
             safe: SafeView {
                 choice: SafeChoice {
                     log_out_minutes: 5,
@@ -11848,10 +12068,11 @@ fn draw_keep_hunting_for_a_person_to_look_at() {
 }
 
 /// Buff Others' AI answers from the sample engine and a scripted Claude for a person to look at,
-/// into `PYREAL_UI_SHOTS`: the AI row with today's replies and spend over the conversation, and
-/// Connect Claude with no key, with a key pasted that works, and with a key refused.
+/// into `PYREAL_UI_SHOTS`: the AI row with today's replies and spend over the report, the
+/// conversation in the Log tab, and Connect Claude with no key, with a key pasted that works, and
+/// with a key refused.
 #[test]
-#[ignore = "an instrument: renders the AI row, the conversation and Connect Claude when PYREAL_UI_SHOTS is set"]
+#[ignore = "an instrument: renders the AI row, the Log tab's conversation and Connect Claude when PYREAL_UI_SHOTS is set"]
 #[allow(clippy::too_many_lines)]
 fn draw_buff_others_ai_for_a_person_to_look_at() {
     use pyreal_automation::ai::fake;
@@ -11970,11 +12191,61 @@ fn draw_buff_others_ai_for_a_person_to_look_at() {
     h.move_to(0.0, 0.0);
     settle(&mut h, &state);
     write_part(
-        &dir.join("buff-others-ai-conversation.png"),
+        &dir.join("buff-others-ai-report.png"),
         &h,
         &art,
         Some(pad(window(&h, WindowId::Automation))),
     );
+    // The conversation in the Log tab, among the engine's other lines, as the shell hands it over.
+    h.ui.windows.automation.view.log = s
+        .sample
+        .engine
+        .log()
+        .lines()
+        .map(|l| pyreal_horizon::ui::panels::automation::LogLine {
+            at: l.at.unix_ms / 1000,
+            kind: pyreal_horizon::ui::panels::automation::LogKind::Plain,
+            text: l.text.clone(),
+            routine: l.routine,
+        })
+        .collect();
+    h.ui.windows.show_automation_tab(Tab::Log, 0.0);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("automation-log-conversation.png"),
+        &h,
+        &art,
+        Some(pad(window(&h, WindowId::Automation))),
+    );
+    // A cut line under the pointer shows whole.
+    let cut =
+        h.ui.windows
+            .automation
+            .view
+            .log
+            .iter()
+            .enumerate()
+            .rev()
+            .skip(12)
+            .find(|(_, l)| l.text.len() > 110)
+            .map(|(i, _)| i);
+    if let Some(i) = cut {
+        let shown = h.ui.windows.automation.view.log.len();
+        let r = window(&h, WindowId::Automation);
+        // The tab keeps its foot in view: the row's place from the bottom.
+        let from_foot = (shown - 1 - i) as f32 * 20.0;
+        h.move_to(r.x + r.w / 2.0, r.bottom() - 20.0 - from_foot);
+        settle(&mut h, &state);
+        write_part(
+            &dir.join("automation-log-long-line.png"),
+            &h,
+            &art,
+            Some(pad(window(&h, WindowId::Automation))),
+        );
+        h.move_to(0.0, 0.0);
+    }
+    h.ui.windows.show_automation_tab(Tab::BuffOthers, 0.0);
+    settle(&mut h, &state);
     for _ in 0..8 {
         h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
         h.input.wheel = -1.0;
@@ -12566,10 +12837,32 @@ fn draw_the_automation_tab_for_a_person_to_look_at() {
         )),
     );
     h.move_to(0.0, 0.0);
-    // Held while the player has the controls.
+    // Held while the player has the controls: the line along the top drains to the end of the
+    // hold, here with six seconds of it left, and Go stands after the glyph.
     h.ui.windows.automation.view.run = RunState::HeldByControls;
-    settle(&mut h, &state);
+    h.ui.windows.automation.view.held_since = Some(std::time::Duration::from_secs(100));
+    h.ui.windows.automation.view.held_left = Some(std::time::Duration::from_secs(6));
+    h.frame(&state);
     write_part(&dir.join(name("held")), &h, &art, Some(log_window(&h)));
+    // Go's tooltip.
+    let go = h.ui.hud.log.control("Automation Go").expect("Go");
+    h.move_to(go.x + go.w / 2.0, go.y + go.h / 2.0);
+    settle(&mut h, &state);
+    let w = log_window(&h);
+    write_part(
+        &dir.join(name("held-go-tip")),
+        &h,
+        &art,
+        Some(Rect::new(
+            w.x,
+            w.y - 40.0 * step,
+            w.w + 200.0,
+            w.h + 40.0 * step,
+        )),
+    );
+    h.move_to(0.0, 0.0);
+    h.ui.windows.automation.view.held_since = None;
+    h.ui.windows.automation.view.held_left = None;
     // Paused by the player.
     let mut paused = running[..6].to_vec();
     paused.push(line(wall + 30, LogKind::Stop, "Paused by you."));
@@ -12748,6 +13041,7 @@ fn draw_hunting_for_a_person_to_look_at() {
             selected: None,
             tested: Vec::new(),
             attack: "Attacks high at 85 percent power within 20 metres, with what you hold.".into(),
+            drain_under: 80,
             safe: SafeView {
                 choice: SafeChoice::default(),
                 stop: "After 3 deaths in an hour, a full pack with nowhere to sell, after 8 hours, or when you stop it.".into(),
@@ -13511,4 +13805,360 @@ fn draw_the_spell_bar_over_the_shortcut_bar_for_a_person_to_look_at() {
         }
         write(&dir.join(format!("{name}-{n:03}.png")), &h, &art);
     }
+}
+
+/// Not a claim: the settings under Auto-Loot's and Auto-Sell's rows on Play Assistance, with the
+/// profile's rules shown and on a world that does not allow either, into
+/// `<PYREAL_UI_SHOTS>/loot-settings-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+#[allow(clippy::too_many_lines)]
+fn draw_the_loot_and_sell_settings_for_a_person_to_look_at() {
+    use pyreal_horizon::ui::panels::automation::{
+        FeatureView, LootView, RuleLine, RunState, SellView, Tab,
+    };
+    use pyreal_plugin_api::{BotFeature, BotRule, PolicyOrigin, PolicySource, WorldPolicy};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let wall = 1_800_000_000 + 12 * 3600;
+    let world = |deny: bool| {
+        let mut policy = WorldPolicy::unpublished();
+        policy.published = true;
+        policy.bots.default_published = true;
+        if deny {
+            for f in [BotFeature::Loot, BotFeature::VendorTrip] {
+                policy.bots.rules.insert(f.key().to_owned(), BotRule::Deny);
+            }
+        }
+        policy.notes = Some("Looting and selling are yours to do by hand here.".into());
+        GameState {
+            in_world: true,
+            connected: true,
+            name: "Tester".into(),
+            world: Some("Thistledown".into()),
+            wall,
+            world_policy: Arc::new(policy),
+            policy_origin: Arc::new(PolicyOrigin::new(
+                PolicySource::Server,
+                None,
+                Some(wall - 60),
+            )),
+            ..GameState::preview()
+        }
+    };
+    let rule = |name: &str, action: &str, conditions: &[&str]| RuleLine {
+        name: name.into(),
+        action: action.into(),
+        conditions: conditions.iter().map(|c| (*c).to_owned()).collect(),
+    };
+    let fill = |h: &mut Harness| {
+        let v = &mut h.ui.windows.automation.view;
+        v.run = RunState::Running;
+        v.features.insert(
+            BotFeature::Loot,
+            FeatureView {
+                on: true,
+                doing: Some("Waiting for a kill.".into()),
+                detail: Some("Items you marked Keep, and Direlands.utl. Chests too.".into()),
+                ..FeatureView::default()
+            },
+        );
+        v.features.insert(
+            BotFeature::VendorTrip,
+            FeatureView {
+                on: true,
+                doing: Some("Waiting until 2 slots are free.".into()),
+                ..FeatureView::default()
+            },
+        );
+        v.loot = Some(LootView {
+            profiles: vec!["Direlands.utl".into(), "Salvage Only.utl".into()],
+            profile: Some("Direlands.utl".into()),
+            fellows: false,
+            chests: true,
+            salvage: true,
+            combine_bags: true,
+            tidy: true,
+            keep_unlearned: false,
+            viii_components: true,
+            range: 30,
+            rules: vec![
+                rule(
+                    "Pyreal Motes",
+                    "Keep",
+                    &["its name matches \"Pyreal Mote\""],
+                ),
+                rule(
+                    "Major weapons",
+                    "Keep",
+                    &[
+                        "its class is melee weapon",
+                        "at least 1 spells matching \"Major\"",
+                    ],
+                ),
+                rule(
+                    "Peerless Healing Kits",
+                    "Keep up to 5",
+                    &["its name matches \"Peerless Healing Kit\""],
+                ),
+                rule(
+                    "Iron salvage",
+                    "Salvage",
+                    &["its material is 64", "its workmanship at least 7"],
+                ),
+                rule("Valuable", "Sell", &["its value at least 2000"]),
+            ],
+        });
+        v.sell = Some(SellView {
+            junk: true,
+            profile: true,
+            free_slots: 2,
+            restock: vec![
+                ("Mana Scarab".into(), 50),
+                ("Prismatic Taper".into(), 100),
+                ("Peerless Healing Kit".into(), 5),
+            ],
+        });
+    };
+    let window = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Automation)
+            .map(|(_, r)| r)
+            .expect("the window is open")
+    };
+    let pad = |r: pyreal_horizon::draw::Rect| {
+        pyreal_horizon::draw::Rect::new(r.x - 16.0, r.y - 16.0, r.w + 32.0, r.h + 32.0)
+    };
+    // Scroll until `label` stands near the top of the window's list.
+    let scroll_to = |h: &mut Harness, state: &GameState, label: &str| {
+        let w = window(h);
+        for _ in 0..80 {
+            let r =
+                h.ui.windows
+                    .automation
+                    .controls
+                    .iter()
+                    .find(|(l, _)| l == label)
+                    .map(|(_, r)| *r)
+                    .unwrap_or_else(|| panic!("no {label}"));
+            let wheel = if r.y > w.y + 220.0 {
+                -1.0
+            } else if r.y < w.y + 120.0 {
+                1.0
+            } else {
+                break;
+            };
+            h.move_to(w.x + w.w / 2.0, w.y + w.h / 2.0);
+            h.input.wheel = wheel;
+            h.frame(state);
+        }
+        h.move_to(0.0, 0.0);
+        settle(h, state);
+    };
+    for (name, deny) in [("allowed", false), ("refused", true)] {
+        let state = world(deny);
+        let mut h = Harness::with_built_in_art();
+        h.frame(&state);
+        let art = h.ui.art.clone();
+        h.ui.windows.open(WindowId::Automation, 0.0);
+        h.ui.windows.show_automation_tab(Tab::PlayAssistance, 0.0);
+        fill(&mut h);
+        settle(&mut h, &state);
+        scroll_to(&mut h, &state, "switch Auto-Loot");
+        write_part(
+            &dir.join(format!("loot-settings-{name}-loot.png")),
+            &h,
+            &art,
+            Some(pad(window(&h))),
+        );
+        scroll_to(&mut h, &state, "switch Auto-Sell");
+        write_part(
+            &dir.join(format!("loot-settings-{name}-sell.png")),
+            &h,
+            &art,
+            Some(pad(window(&h))),
+        );
+        if !deny {
+            h.ui.windows.automation.loot_rules_shown = true;
+            scroll_to(&mut h, &state, "loot range");
+            write_part(
+                &dir.join("loot-settings-allowed-rules.png"),
+                &h,
+                &art,
+                Some(pad(window(&h))),
+            );
+        } else {
+            // A greyed switch's tooltip quotes the server.
+            let r =
+                h.ui.windows
+                    .automation
+                    .controls
+                    .iter()
+                    .find(|(l, _)| l == "sell junk")
+                    .map(|(_, r)| *r)
+                    .expect("the switch");
+            h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            settle(&mut h, &state);
+            let w = window(&h);
+            write_part(
+                &dir.join("loot-settings-refused-tip.png"),
+                &h,
+                &art,
+                Some(pyreal_horizon::draw::Rect::new(
+                    w.x - 16.0,
+                    w.y - 16.0,
+                    w.w + 460.0,
+                    w.h + 32.0,
+                )),
+            );
+        }
+    }
+}
+
+/// Not a claim: the Metas tab and what a switch keeps on, as players see them: a meta chosen and
+/// read, Choose a Meta open, the meta running with its states and what its state waits on, paused
+/// with Check Once, an empty folder, and the Play Assistance and Auto-Combat tabs with Auto-Heal
+/// and Auto-Buff kept on for Auto-Combat, Auto-Loot resting and the meta choosing where to hunt,
+/// into `<PYREAL_UI_SHOTS>/automation-metas-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_metas_tab_for_a_person_to_look_at() {
+    use crate::windows as panes;
+    use panes::automation::metas::{chosen, hunting};
+    use pyreal_horizon::ui::panels::automation::{FeatureView, MetasView, RunState, Tab};
+    use pyreal_plugin_api::{BotFeature, PolicyOrigin, PolicySource, WorldPolicy};
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let wall = 1_800_000_000 + 12 * 3600;
+    let mut policy = WorldPolicy::unpublished();
+    policy.published = true;
+    policy.bots.default_published = true;
+    let state = GameState {
+        in_world: true,
+        connected: true,
+        name: "Tester".into(),
+        world: Some("Thistledown".into()),
+        wall,
+        world_policy: Arc::new(policy),
+        policy_origin: Arc::new(PolicyOrigin::new(
+            PolicySource::Server,
+            None,
+            Some(wall - 60),
+        )),
+        ..GameState::preview()
+    };
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    let art = h.ui.art.clone();
+    h.ui.windows.open(WindowId::Automation, 0.0);
+    let on = |doing: &str| FeatureView {
+        on: true,
+        doing: Some(doing.into()),
+        ..FeatureView::default()
+    };
+    let window = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Automation)
+            .map(|(_, r)| r)
+            .expect("the window is open")
+    };
+    let pad = |r: pyreal_horizon::draw::Rect| {
+        pyreal_horizon::draw::Rect::new(r.x - 16.0, r.y - 16.0, r.w + 32.0, r.h + 32.0)
+    };
+    let shot = |h: &mut Harness, tab: Tab, metas: MetasView, name: &str, choosing: bool| {
+        h.ui.windows.automation.view.metas = Some(metas);
+        h.ui.windows.automation.metas.choosing = choosing;
+        h.ui.windows.show_automation_tab(tab, 0.0);
+        h.move_to(0.0, 0.0);
+        settle(h, &state);
+        write_part(
+            &dir.join(format!("automation-metas-{name}.png")),
+            h,
+            &art,
+            Some(pad(window(h))),
+        );
+    };
+    shot(&mut h, Tab::Metas, MetasView::default(), "empty", false);
+    shot(&mut h, Tab::Metas, chosen(), "chosen", false);
+    shot(&mut h, Tab::Metas, chosen(), "choose", true);
+    {
+        let v = &mut h.ui.windows.automation.view;
+        v.run = RunState::Running;
+        v.features.insert(
+            BotFeature::Combat,
+            FeatureView {
+                kept_for: Some("the meta".into()),
+                ..on("Fighting Mine Golem. 3 more in range.")
+            },
+        );
+        v.features.insert(
+            BotFeature::CombatRoute,
+            FeatureView {
+                kept_for: Some("the meta".into()),
+                ..on("Walking Colier Loop for the meta, point 7 of 22.")
+            },
+        );
+        v.features.insert(
+            BotFeature::Vitals,
+            FeatureView {
+                kept_for: Some("Auto-Combat".into()),
+                ..on("Watching your vitals. Heals at 60 percent health.")
+            },
+        );
+        v.features.insert(
+            BotFeature::SelfBuff,
+            FeatureView {
+                kept_for: Some("Auto-Combat".into()),
+                ..on("Next is Strength Self VII in 4 minutes.")
+            },
+        );
+        v.features.insert(
+            BotFeature::Loot,
+            FeatureView {
+                resting: Some("Resting: the meta's state Sell turned looting off.".into()),
+                ..on("Looting Drudge Prowler.")
+            },
+        );
+        v.combat.hunt.routes = vec!["Colier Loop.nav".into()];
+        v.combat.hunt.meta_says = Some(
+            "The meta chooses where to hunt. Now: the route Colier Loop, from its state Hunt."
+                .into(),
+        );
+    }
+    shot(&mut h, Tab::Metas, hunting(), "running", false);
+    shot(
+        &mut h,
+        Tab::Metas,
+        MetasView {
+            paused: true,
+            warning: Some("Paused from the chat's Automation tab.".into()),
+            ..hunting()
+        },
+        "paused",
+        false,
+    );
+    shot(
+        &mut h,
+        Tab::PlayAssistance,
+        hunting(),
+        "kept-play-assistance",
+        false,
+    );
+    shot(
+        &mut h,
+        Tab::AutoCombat,
+        hunting(),
+        "kept-auto-combat",
+        false,
+    );
 }

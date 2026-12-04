@@ -19,6 +19,7 @@ brought in by Import Settings, and what Export Settings writes. The code is
     lists/<kind>/<name>.toml      lists shared between characters
     loot/*.utl                    loot profiles, as VTClassic and the tools after it write them
     routes/*.nav                  routes, as VTank, UtilityBelt and RynthAi write them
+    metas/*.met, *.af             metas, as VTank and RynthAi write them, for the Metas tab
     old/                          earlier test builds' files, once moved into this layout
     <character>.log               the automation log
   plugin-data/dereth.plugins/import/   the import folder (the same one `files.import` uses)
@@ -64,8 +65,14 @@ families = ["Blood Drinker", "Defender"]
 [auto_sell]                  # junk, profile, free_slots, burden_percent, vendor, [[restock]]
 [follow]                     # leader, lead, range, reach, assist, the vitals' lines, buffs
 [buff_others]                # range, cooldown_minutes, line_max, friends_first, pk, levels, ...
+                             # advertise_minutes (15), advert (its own words)
+                             # own_buffs (on: keep its casting buffs up; the rest are
+                             # Auto-Buff's; an older own_profile reads as on, false as off)
 [keep_hunting]               # Staying Safe: after_death (go_back, leave_corpse, stop), deaths,
-                             # within_minutes, hours (0 for none), log_out_minutes (0 stays)
+                             # within_minutes, hours (0 for none), log_out_minutes (0 stays);
+                             # recall_after_death (off, spell, item), recall_spell (48),
+                             # recall_item, recall_low_components, low_tapers (10),
+                             # low_scarabs (2)
 [hunt]                       # Where to Hunt: route (a file in routes/), radius (metres),
                              # revisit_minutes, centre = { cell, x, y, z } (none: where the
                              # character stands when Hunting an area goes on)
@@ -109,6 +116,33 @@ missing line and skipped.
 name the kits, potions and food to use first: for a vital, where the pack holds any of the named
 ones, only those are used for it; where it holds none, any that fits serves.
 
+### Buff Others' words
+
+With no `[[profiles]]` of its own, Buff Others offers these words, each world only those whose spells
+it has:
+
+| Word | Casts | Worlds |
+|---|---|---|
+| `buffs` | Strength, Endurance, Coordination, Quickness, Focus, Willpower, Invulnerability, Impregnability, Magic Resistance, Armor, Regeneration, Rejuvenation and Mana Renewal Other | all |
+| `protections` | Blade, Piercing, Bludgeoning, Fire, Cold, Acid and Lightning Protection Other | all |
+| `heavy`, `light`, `finesse`, `two-handed`, `missile` | that weapon's mastery | End of Retail |
+| `sword`, `axe`, `mace`, `spear`, `staff`, `dagger`, `unarmed`, `bow`, `crossbow`, `thrown` | that weapon's mastery | 2005 and launch |
+| `war`, `life`, `creature`, `item` | that school's mastery | all |
+| `void` | Void Magic Mastery | End of Retail |
+| `shield`, `dual-wield`, `recklessness`, `sneak-attack`, `dirty-fighting`, `summoning` | that mastery | End of Retail |
+| `mana-conversion` | Mana Conversion Mastery | all |
+| `melee`, `missile`, `mage` | buffs and protections with the mastery a second word names (`melee sword`, `mage war`); with no second word Buff Others asks which, and a world with one such mastery needs none (`missile` at the end of retail); any of the masteries in the two rows above may follow too (`melee heavy shield`, `mage war mana-conversion`) | all |
+
+| `weapon` | Blood Drinker, Swift Killer, Heart Seeker and Defender, with Hermetic Link and Spirit Drinker for a caster: auras on the player at the end of retail, on the weapon or caster the player holds in 2005 and at launch (no Hermetic Link or Spirit Drinker at launch); it may follow a bundle too (`melee sword weapon`) | all |
+
+Another player's worn armor never reaches the client, so there is no `armor` or `items` word: asking
+for armor, items, banes or impen gets one tell saying so. An item the server refuses a spell on is
+left alone for the rest of the session.
+
+The Buff Others tab lists the bundles as `melee + mastery`, `missile + mastery` and `mage + mastery`.
+
+A file with its own `[[profiles]]` offers those alone, as written, and no bundles.
+
 ## What is kept between logins
 
 `[kept.automation]` holds the switches the player turned on, by the key a world's `[bots]` table
@@ -129,6 +163,45 @@ because it stopped after 3 deaths in an hour."; the next login asks the switches
 world's rules and pauses with that line. Switching a feature on after a stop begins a new run: the
 file then keeps what is on, not paused. Test Mode's switches are never kept, nor is a timed pause. A
 file without `[kept.automation]` starts with everything off, as before.
+
+Auto-Loot's and Auto-Sell's rows on the Play Assistance tab set `[auto_loot]` (`profile`, one of
+the files in `loot/`, left out for the Keep marks only; `fellows`, `chests`, `salvage`,
+`combine_bags`, `tidy`, `keep_unlearned`, `viii_components`, `range`) and `[auto_sell]` (`junk`, `profile`, `free_slots` and the
+`[[restock]]` rows of `name` and `count`) as Import does, keeping the table's other keys. Each change
+is in force at once, without a new login, and is refused, with nothing written, on a world that
+does not allow the feature. A loot profile's salvage combining goes with the profile.
+
+`[auto_loot]` also reads `loot_from` (`my kills`, `fellowship` or `all corpses`), `all_corpses`,
+`own_corpse` (on), `reserve` (free slots kept, 2), `learn_spells` (loot and read scrolls of spells the
+character can learn now, on), `keep_unlearned` (also keep, unread, one scroll of each unknown spell
+it can't learn yet, off), `viii_components` (loot the quills, inks and glyphs the unknown level VIII
+spells of trained schools need, up to what their scrolls need, on; End of Retail only) and `boost`.
+
+### Pyreal's own loot profile requirements
+
+A `.utl` rule may use three requirement types VTank has not: 7000 a scroll of a spell the character
+doesn't know, 7001 a scroll of a spell it doesn't know and can learn now, 7002 a quill, ink or glyph
+an unknown level VIII spell in a trained school needs. Each has one line, `1` (the item must be so)
+or `0` (it must not), written with its length like every version 1 requirement:
+
+```text
+Keep for later
+                        (the custom expression line)
+0;1;7000                priority, action Keep, type 7000
+3                       the body's length
+1
+```
+
+VTank and RynthAi use no type from 7000 up. A reader that skips an unknown type by its length, as
+Pyreal's does, reads past them. VTank and RynthAi don't match them, so a profile using them is
+meant for Pyreal. The level VIII recipes come from the community wiki's "VIII ... Scrolls" tables
+(`core/plugin-host/src/loot/viii.rs`); 7002 counts no carried items, so a rule wanting a cap uses
+Keep #.
+
+`docs/examples/loot/Level 45 Learner.utl` is an example profile for a character near level 45 that
+is still learning spells: rares, scrolls to read and to keep, its spell components, consumables
+and money with Keep # caps, salvage of the tinkering materials a levelling character uses, and
+weapons, armor and jewelry worth selling at that level. Its rule names say what each does.
 
 A character with no file starts from `defaults.toml` and writes its own file the first time
 something of its settings changes (a monster rule edited, Buff Others' post set, an import).
@@ -185,7 +258,7 @@ a line saying the line where it stopped making sense; it can be picked again aft
 | `.utl`, a loot profile | Copied to `loot/` and named Auto-Loot's profile | Nothing; each rule naming a colour, a palette or a value computed from buffs is named, as it never matches here |
 | `.nav`, a route | Copied to `routes/` | Nothing; Hunting a route walks its points, waits at its pauses and uses its portals, and passes over its recall, chat, vendor, NPC and jump points with a line in the log |
 | `ub-mob-seed.json`, RynthSuite's damage seed | Each creature's elements, best first, kept in `<world>/damage-seed.toml` with the source (`seed: RynthSuite damage data (UtilityBelt)` or `(Mag-Tools)`) and each damage type's blows and damage total (`tallies`, `hits:damage` in the weakness table's order). Auto-Combat's weakness table reads it at login and after each import or undo as a seed beside the rows the character's own blows teach ([weakness-table.md](weakness-table.md)), and a creature known only from it says "From the damage records you imported." | Creatures with fewer than two elements; a newer seed version is refused |
-| `.met`, `.af` metas | Not imported: they run in a meta plugin. `meta.parse` reads a `.af` (Metaf text) into the same form as a `.met` | |
+| `.met`, `.af` metas | Copied to `metas/`, never turned on | Nothing until the player chooses it on the Metas tab and turns it on |
 | Mag-Tools' XML settings | Not read until players' real files are checked; its loot profiles are `.utl` | |
 | Decal plugins (`.dll`) | Never: Windows programs that change the retail client's memory | |
 
@@ -197,21 +270,27 @@ units, a larger one in metres; a percent up to 1 is a share of 100):
 | `AttackDistance` | `auto_combat.range`, metres |
 | `DefaultMeleeAttackHeight` | `auto_combat.height`: 1 high, 2 medium, 3 low |
 | `SpellDiffExcessThreshold-Hunt` | `auto_combat.spell_margin` |
-| `TargetLock` | `auto_combat.selected_first` |
-| `BlacklistMonsterTimeoutSeconds` | `auto_combat.give_up_seconds` |
 | `SpellDiffExcessThreshold-Buff` | `auto_buff.skill_margin` |
 | `RebuffTimeRemainingSeconds`, `IdleBuffTopoffTimeSeconds` | `auto_buff.rebuff_minutes`, `idle_minutes` |
 | `RefillWornMana`, `RefillWornMana-Item-ManaPercent` | `auto_buff.recharge.on`, `below_percent` |
 | `Recharge-Norm-HitP`, `-Stam`, `-Mana` | `auto_heal.health_below`, `stamina_below`, `mana_below` |
+| `Recharge-NoTarg-HitP`, `-Stam`, `-Mana` | `auto_heal.health_idle_below`, `stamina_idle_below`, `mana_idle_below` |
 | `MinimumHealKitSuccessChance` | `auto_heal.min_chance` |
 | `LootFellowCorpses`, `CorpseApproachRange-Max`, `CombineSalvage` | `auto_loot.fellows`, `range`, `combine_bags` |
 | `NavCloseStopRange` | `follow.range` |
+| `StopMacroOnDeath` | `keep_hunting.after_death`: on is `stop` |
 
-RynthAi's: `HealAt`, `RestamAt`, `GetManaAt`, `KitMinSuccessPct` to Auto-Heal's lines and chance;
-`MonsterRange` (metres), `TargetLock`, `MeleeAttackHeight` (0 high, 1 medium, 2 low),
-`BlacklistTimeoutSec` to Auto-Combat; `RebuffSecondsRemaining` to Auto-Buff; `LootOwnership` (1 or
-2 loots fellows' kills), `CorpseApproachRangeMax`, `EnableCombineSalvage` to Auto-Loot;
-`NavCloseStopRange` to Follow and Assist.
+RynthAi's: `HealAt`, `RestamAt`, `GetManaAt`, `KitMinSuccessPct`, `TopOffHP`, `TopOffStam`,
+`TopOffMana`, `EmergencyHealAt`, `StaminaToHealthAt`, `StaminaToHealthMinStamina` and `RestamTo` to
+Auto-Heal's lines and chance;
+`MonsterRange` (metres), `FightSelectedTarget`, `MeleeAttackHeight` (0 low, 1 medium, 2 high),
+`TargetNoProgressTimeoutSec` (its 0, off, is left out) to Auto-Combat; `RebuffSecondsRemaining` to Auto-Buff; `LootOwnership` (Loot From:
+0 my kills, 1 fellowship, 2 all corpses, as `fellows` and `all_corpses`), `CorpseApproachRangeMax`, `EnableCombineSalvage` to Auto-Loot;
+`NavCloseStopRange` to Follow and Assist; `StopMacroOnDeath`, `DeathRecallMode` (1 a spell, 2 an
+item), `DeathRecallSpellId`, `DeathRecallItem`, `LowCompsRecall`, `LowCompsTaperMin` and
+`LowCompsScarabMin` to Staying Safe. Options RynthAi saves and never reads
+itself (`ApproachRange`, `HealOthersAt`, the Tier 2 tuning and the like) are passed over without a
+mention.
 
 ## Exporting
 
@@ -234,3 +313,34 @@ only from the feature tables, with the private keys of the import table above ta
 depth, so it never holds the Claude key (which is in the system keychain), the Shop's ledger,
 buyers' names, tells or chat. Loot profiles and routes need no export: they are `.utl` and `.nav`
 files other tools read.
+
+## Command words
+
+Players coming from Virindi Tank or RynthAi can type their command words in chat, and the client's
+automation answers the common ones. A plugin that claims one of these verbs answers it instead.
+
+| Typed | Does |
+|---|---|
+| `/vt start`, `/ra start`, `/ra resume` | carries on after a stop or a pause |
+| `/vt stop`, `/ra stop` | stops until started again; what is switched on stays on |
+| `/vt pause [seconds]`, `/ra pause [seconds]` | pauses for that long (60 seconds when none is given, at most an hour) |
+| `/ra panic` | switches everything off and asks for peace mode |
+| `/vt opt set <option> <value>`, `/mt opt set …` | switches `EnableCombat`, `EnableLooting`, `EnableBuffing` or `EnableNav` |
+| `/vt opt get <option>` | says whether it is on |
+
+Any other `/vt`, `/ra`, `/mt` or `/ub` line is answered with what the client does answer, and none
+is sent to the world.
+
+## Recalls
+
+With `recall_after_death` chosen and automation running, a death is followed by a recall once the
+character has been back for 5 seconds: the spell (cast from the magic stance) is tried every 4
+seconds, or the item (found by its name, exactly or else by part of it) every 6 seconds, at most 5
+times in a minute, until portal space or a new landblock has lasted 3 seconds. The watchdog's
+recall step uses the same recall; with none chosen it passes over that step.
+
+With `recall_low_components` on, a run in which tapers (all kinds together) fall to `low_tapers`,
+or any one kind of scarab but Diamond falls to `low_scarabs`, is paused and recalls to the
+lifestone, once a run. A recall the game refuses (too busy with a cast, say) is tried again every 8
+seconds, at most 5 times in a minute, until it lands. A kind counts only once it has been seen in the pack during that run, and a
+line of 0 is off.

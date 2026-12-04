@@ -350,6 +350,7 @@ fn auto_buff_timings_on_the_end_of_retail_tables() {
         item_type: 1,
         mana: None,
         appraised: None,
+        unenchantable: false,
     }];
     let settings = BuffSettings::default();
     let n = 200;
@@ -434,6 +435,139 @@ fn follow_and_assists_buffs_for_the_leader_are_spells_cast_on_another_in_every_e
                 keys.iter().any(|k| k.aim == Aim::Other),
                 "{era:?}: {name} is cast on another: {keys:?}"
             );
+        }
+    }
+}
+
+/// Impenetrability and the armor banes say "Target yourself to cast this spell on all of your
+/// equipped armor" from 2005 on: cast on oneself they land on every piece. At launch they land only
+/// on the piece aimed at.
+#[test]
+fn armor_spells_land_on_all_armor_from_oneself_in_2005_and_at_the_end_of_retail_not_at_launch() {
+    for (era, all) in [
+        (Era::Launch, false),
+        (Era::Classic, true),
+        (Era::Retail, true),
+    ] {
+        let cat = catalogue(era);
+        for name in ["Impenetrability", "Piercing Bane", "Blade Bane"] {
+            let key = family(&cat, name);
+            let spells: Vec<bool> = cat.families[&key]
+                .spells
+                .iter()
+                .map(|id| cat.spells[id].on_all_armor)
+                .collect();
+            assert!(!spells.is_empty(), "{era:?} {name}");
+            assert_eq!(spells.iter().any(|b| *b), all, "{era:?} {name}: {spells:?}");
+        }
+        // A caster's buff never does.
+        let key = family(&cat, "Defender");
+        assert!(cat.families[&key]
+            .spells
+            .iter()
+            .all(|id| !cat.spells[id].on_all_armor));
+    }
+}
+
+/// Buff Others' default words in each era: every family a word casts is a spell the era has,
+/// buffs and protections whole, and each world's own weapon masteries.
+#[test]
+fn buff_others_default_words_resolve_in_every_era() {
+    use pyreal_automation::buff_others::{default_profiles, offers, BuffOthersSettings};
+    let st = BuffOthersSettings::default();
+    let old_weapons = [
+        "sword", "axe", "mace", "spear", "staff", "dagger", "unarmed", "bow", "crossbow", "thrown",
+    ];
+    for era in [Era::Launch, Era::Classic, Era::Retail] {
+        let cat = catalogue(era);
+        let (o, which) = offers(&st, Some(&cat));
+        for offer in &o {
+            for f in &offer.families {
+                assert!(
+                    pyreal_automation::buff_others::family_for(&cat, f).is_some(),
+                    "{era:?} {}: {f}",
+                    offer.key
+                );
+            }
+        }
+        // The weapon buffs: auras cast on the player at the end of retail, spells cast on the held
+        // item before; each era has all six one way or the other.
+        let weapon = o.iter().find(|x| x.key == "weapon").expect("weapon");
+        let forms: Vec<String> = weapon
+            .families
+            .iter()
+            .filter_map(|f| pyreal_automation::buff_others::family_for(&cat, f))
+            .map(|(k, plain)| format!("{plain}: {:?}", k.aim))
+            .collect();
+        println!("{era:?}: weapon {forms:?}");
+        let aim = if era == Era::Retail {
+            Aim::Other
+        } else {
+            Aim::Item
+        };
+        let resolved: Vec<_> = weapon
+            .families
+            .iter()
+            .filter_map(|f| pyreal_automation::buff_others::family_for(&cat, f))
+            .collect();
+        assert!(
+            !resolved.is_empty() && resolved.iter().all(|(k, _)| k.aim == aim),
+            "{era:?}: {forms:?}"
+        );
+        for whole in ["buffs", "protections"] {
+            let want = default_profiles()
+                .into_iter()
+                .find(|p| p.name == whole)
+                .expect("a default")
+                .families;
+            let got = &o.iter().find(|x| x.key == whole).expect(whole).families;
+            assert_eq!(got, &want, "{era:?} {whole}");
+        }
+        let words: Vec<&str> = o
+            .iter()
+            .filter(|x| !x.main && !x.key.contains(' '))
+            .map(|x| x.key.as_str())
+            .collect();
+        let main: Vec<&str> = o
+            .iter()
+            .filter(|x| x.main)
+            .map(|x| x.key.as_str())
+            .collect();
+        let which: Vec<String> = which
+            .iter()
+            .map(|(b, p)| format!("{b}: {}", p.join(" ")))
+            .collect();
+        println!("{era:?}: main {main:?}; masteries {words:?}; second word {which:?}");
+        if era == Era::Retail {
+            assert_eq!(
+                words,
+                [
+                    "heavy",
+                    "light",
+                    "finesse",
+                    "two-handed",
+                    "war",
+                    "void",
+                    "life",
+                    "creature",
+                    "item",
+                    "shield",
+                    "dual-wield",
+                    "recklessness",
+                    "sneak-attack",
+                    "dirty-fighting",
+                    "summoning",
+                    "mana-conversion"
+                ]
+            );
+            assert!(
+                main.contains(&"missile"),
+                "one missile mastery: no second word"
+            );
+        } else {
+            let mut want: Vec<&str> = old_weapons.to_vec();
+            want.extend(["war", "life", "creature", "item", "mana-conversion"]);
+            assert_eq!(words, want, "{era:?}");
         }
     }
 }

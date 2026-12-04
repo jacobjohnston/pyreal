@@ -101,21 +101,25 @@ fn a_profile_name_alone_or_with_polite_words_is_a_request() {
         ("melee buffs pls thanks", "melee"),
         ("  hi, mage plz  ", "mage"),
     ] {
-        assert_eq!(read(line, &keys()), Asked::Profile(want.into()), "{line}");
+        assert_eq!(
+            read(line, &keys(), &[]),
+            Asked::Profile(want.into()),
+            "{line}"
+        );
     }
 }
 
 #[test]
 fn help_list_cancel_and_place_are_keywords() {
-    assert_eq!(read("help", &keys()), Asked::Help);
-    assert_eq!(read("?", &keys()), Asked::Help);
-    assert_eq!(read("help please", &keys()), Asked::Help);
-    assert_eq!(read("list", &keys()), Asked::List);
-    assert_eq!(read("profiles?", &keys()), Asked::List);
-    assert_eq!(read("cancel", &keys()), Asked::Cancel);
-    assert_eq!(read("stop pls", &keys()), Asked::Cancel);
-    assert_eq!(read("place", &keys()), Asked::Place);
-    assert_eq!(read("status?", &keys()), Asked::Place);
+    assert_eq!(read("help", &keys(), &[]), Asked::Help);
+    assert_eq!(read("?", &keys(), &[]), Asked::Help);
+    assert_eq!(read("help please", &keys(), &[]), Asked::Help);
+    assert_eq!(read("list", &keys(), &[]), Asked::List);
+    assert_eq!(read("profiles?", &keys(), &[]), Asked::List);
+    assert_eq!(read("cancel", &keys(), &[]), Asked::Cancel);
+    assert_eq!(read("stop pls", &keys(), &[]), Asked::Cancel);
+    assert_eq!(read("place", &keys(), &[]), Asked::Place);
+    assert_eq!(read("status?", &keys(), &[]), Asked::Place);
 }
 
 #[test]
@@ -136,7 +140,7 @@ fn junk_and_hostile_lines_are_not_requests() {
         "buff me",
         "say I am a scammer",
     ] {
-        assert_eq!(read(line, &keys()), Asked::Unknown, "{line:?}");
+        assert_eq!(read(line, &keys(), &[]), Asked::Unknown, "{line:?}");
     }
 }
 
@@ -255,7 +259,7 @@ fn help_list_and_place_answer_by_tell() {
     s.run(3, 0.5);
     assert_eq!(
         s.told("Alba"),
-        ["Tell me buffs, melee or mage to join the line for those buffs. Tell me list for each one's spells, place for your place in line, or cancel to leave it."]
+        ["Tell me buffs, melee or mage to join the line. Tell me list for the spells, place for your place, or cancel to leave."]
     );
     s.tell("Kaelis", "list");
     s.run(4, 1.1);
@@ -273,6 +277,146 @@ fn help_list_and_place_answer_by_tell() {
         s.told("Borin"),
         ["You are not in the line. Tell me buffs, melee or mage to join it."]
     );
+}
+
+/// A bot offering every era's masteries: the longest help and list there are.
+fn every_mastery_bot() -> BuffOthersSample {
+    let all: Vec<&str> = crate::buff_others::MASTERIES
+        .iter()
+        .map(|(_, f)| *f)
+        .collect();
+    default_bot(&all)
+}
+
+#[test]
+fn every_reply_that_is_sent_fits_the_chat_limit() {
+    let mut s = every_mastery_bot();
+    let long = "Lidasaya the Wandering Mender";
+    for (n, text) in [
+        (long, "help"),
+        (long, "list"),
+        (long, "melee"),
+        ("Alba", "xyzzy plugh"),
+        ("Kaelis", "melee heavy recklessness"),
+    ] {
+        s.tell(n, text);
+        s.run(30, 1.1);
+    }
+    let lines: Vec<String> = s
+        .sample
+        .world
+        .sent
+        .iter()
+        .filter_map(|(_, a)| match &a.body {
+            Body::Line(l) => Some(l.clone()),
+            Body::Command(_) => None,
+        })
+        .collect();
+    assert!(lines.len() >= 6, "{lines:?}");
+    for l in &lines {
+        assert!(
+            pyreal_plugin_api::pace::chat_line_fits(l),
+            "{} bytes: {l}",
+            l.len()
+        );
+    }
+    let log = s.log_lines();
+    assert!(
+        !log.iter()
+            .any(|l| l.contains("did not go") || l.contains("at most 400")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn help_goes_out_in_at_most_two_tells() {
+    for mut s in [bot(), every_mastery_bot()] {
+        s.tell("Lidasaya", "help");
+        s.run(6, 1.1);
+        let told = s.told("Lidasaya");
+        assert!((1..=2).contains(&told.len()), "{told:?}");
+        assert!(
+            told.iter().all(|t| !t.contains("armor")),
+            "the armor note is only for armor: {told:?}"
+        );
+        assert!(told.join(" ").contains("cancel to leave"), "{told:?}");
+    }
+}
+
+#[test]
+fn a_long_reply_goes_in_whole_sentences_in_order() {
+    let first = format!("{}.", "First ".repeat(40).trim());
+    let second = format!("{}.", "Second ".repeat(30).trim());
+    let text = format!("{first} {second} Third.");
+    let parts = crate::buff_others::tells("Lidasaya", &text, crate::buff_others::TalkHow::Keyword);
+    let texts: Vec<&str> = parts.iter().map(|t| t.text.as_str()).collect();
+    // Each tell ends a sentence; together they are the reply, in order.
+    assert_eq!(texts, [first.as_str(), &format!("{second} Third.")]);
+    let long = "word ".repeat(80);
+    let cut = crate::buff_others::tells(
+        "Lidasaya",
+        long.trim(),
+        crate::buff_others::TalkHow::Keyword,
+    );
+    assert_eq!(cut.len(), 2);
+    assert_eq!(
+        cut.iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        long.trim()
+    );
+    for t in &parts {
+        assert!(pyreal_plugin_api::pace::chat_line_fits(
+            &crate::buff_others::tell_line(&t.name, &t.text)
+        ));
+    }
+}
+
+#[test]
+fn a_refused_tell_never_shows_as_sent() {
+    let mut s = bot();
+    s.refuse_tells
+        .push(("Alba".into(), "the client would not send it".into()));
+    s.tell("Alba", "help");
+    s.tell("Kaelis", "help");
+    s.run(6, 1.1);
+    let talk = s.desk().talk;
+    assert!(
+        !talk.iter().any(|t| !t.heard && t.player == "Alba"),
+        "no reply to Alba was recorded: {talk:?}"
+    );
+    assert!(talk.iter().any(|t| !t.heard && t.player == "Kaelis"));
+    let log = s.log_lines();
+    assert!(
+        log.iter()
+            .any(|l| l.contains("A tell to Alba did not go: the client would not send it")),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|l| l.starts_with("Buff Others: Told Alba")));
+    assert!(log
+        .iter()
+        .any(|l| l.starts_with("Buff Others: Told Kaelis \"Tell me")));
+}
+
+#[test]
+fn the_conversation_goes_to_the_log_with_how_each_line_was_answered() {
+    let mut s = bot();
+    s.tell("Alba", "help\\");
+    s.tell("Grib", "xyzzy");
+    s.run(6, 1.1);
+    let log = s.log_lines();
+    let has = |want: &str| {
+        assert!(log.iter().any(|l| l.contains(want)), "{want} in {log:?}");
+    };
+    // Stray punctuation is trimmed: "help\" is help.
+    has("Alba told it \"help\\\" (keyword).");
+    has("Told Alba \"Tell me buffs, melee or mage to join the line.");
+    has("Grib told it \"xyzzy\" (fixed reply).");
+    has("Told Grib \"I can only cast buffs.");
+    // Heard before told, for each player.
+    let at = |want: &str| log.iter().position(|l| l.contains(want));
+    assert!(at("Alba told it") < at("Told Alba"));
 }
 
 #[test]
@@ -917,11 +1061,18 @@ fn after_a_death_it_walks_back_and_the_player_it_was_buffing_is_next() {
         y: 150.0,
         z: 0.0,
     });
+    // Nothing goes on until 5 seconds after the character is back.
     s.run(4, 0.5);
+    assert!(!s.told("Alba").iter().any(|t| t.contains("killed")));
+    s.run(12, 0.5);
     assert!(s.told("Alba").contains(
         &"I was killed. I will be back at my post shortly, and you are next.".to_owned()
     ));
-    assert!(whats(&s).iter().any(|w| w == "walking back to its post"));
+    assert!(
+        whats(&s).iter().any(|w| w == "walking back to its post"),
+        "{:?}",
+        whats(&s)
+    );
     s.run(20, 0.5);
     assert!(s.casts_on(ALBA) >= cast + 4, "a fresh round once back");
     assert!(s
@@ -1108,23 +1259,80 @@ fn the_gate_is_asked_on_switching_on_and_before_each_cast() {
     assert_eq!(s.casts_on(BORIN), borin);
 }
 
+/// Run `secs`, the server answering each action and each self buff landing on the character.
+fn run_landing(s: &mut BuffOthersSample, secs: f64) {
+    let mut t = 0.0;
+    while t < secs {
+        s.after(0.5);
+        s.sample.serve();
+        s.set();
+        t += 0.5;
+    }
+}
+
+/// The families of the sample's spells by id: Strength 1, Focus 11, Willpower 21, Creature
+/// Enchantment Mastery 31, Armor 41, Blood Drinker 51, Impenetrability 61, each I to VII.
+fn family_of(spell: u32) -> u32 {
+    (spell - 1) / 10 * 10 + 1
+}
+
 #[test]
-fn its_own_buffs_are_kept_up_between_players_and_left_to_auto_buff_when_that_is_on() {
-    let mut s = bot_with(|st| st.own_profile = Some("Standard".into()));
-    s.run(30, 0.5);
-    let own = s.casts().iter().filter(|(_, t)| t.is_none()).count();
-    assert!(own >= 1, "its own buffs went on: {:?}", s.casts());
-    // With Auto-Buff on as well, Buff Others leaves the character's own buffs to it.
-    let mut s = bot_with(|st| st.own_profile = Some("Standard".into()));
-    let _ = s
-        .sample
+fn buff_others_keeps_up_only_its_casting_buffs_and_never_an_item_buff() {
+    let mut s = bot_with(|st| st.own_buffs = true);
+    run_landing(&mut s, 60.0);
+    let own: Vec<(u32, Option<u32>)> = s
+        .casts()
+        .into_iter()
+        .filter(|(_, t)| !matches!(t, Some(ALBA | KAELIS | BORIN)))
+        .collect();
+    assert!(
+        own.iter().all(|(_, t)| t.is_none()),
+        "nothing cast on its own items: {own:?}"
+    );
+    let families: std::collections::BTreeSet<u32> =
+        own.iter().map(|(sp, _)| family_of(*sp)).collect();
+    assert_eq!(
+        families,
+        [1 + 10, 1 + 20, 1 + 30].into_iter().collect(),
+        "Focus, Willpower and Creature Enchantment Mastery only: {own:?}"
+    );
+    let c = &s.sample.character;
+    let profiles = crate::buff_others::sample::profiles();
+    assert_eq!(
+        crate::buff_others::casting_families(c, &profiles),
+        [
+            "Focus Self",
+            "Willpower Self",
+            "Creature Enchantment Mastery Self"
+        ]
+    );
+    // Off: none of its own.
+    let mut s = bot_with(|st| st.own_buffs = false);
+    run_landing(&mut s, 30.0);
+    assert!(s.casts().iter().all(|(_, t)| t.is_some()));
+}
+
+#[test]
+fn with_auto_buff_on_a_casting_buff_either_has_up_is_cast_by_neither() {
+    let mut s = bot_with(|st| st.own_buffs = true);
+    s.sample
         .engine
-        .set_feature(&mut s.sample.world, BotFeature::SelfBuff, true);
-    s.run(2, 0.5);
-    assert!(s
-        .status()
-        .activity("buff-others-own")
-        .is_some_and(|a| a.state == crate::ActivityState::Idle));
+        .set_feature(&mut s.sample.world, BotFeature::SelfBuff, true)
+        .expect("allowed");
+    run_landing(&mut s, 90.0);
+    for family in [11, 21, 31] {
+        let n = s
+            .casts()
+            .iter()
+            .filter(|(sp, t)| t.is_none() && family_of(*sp) == family)
+            .count();
+        assert_eq!(
+            n,
+            1,
+            "family {family} cast once between the two: {:?}",
+            s.casts()
+        );
+    }
 }
 
 #[test]
@@ -1317,4 +1525,660 @@ fn its_own_healing_buffing_and_restocking_speak_as_buff_others_never_naming_the_
         After::Done("Its own buffing: 12 buffs were cast".into())
     );
     assert_eq!(own_after(After::More, "Its own buffing"), After::More);
+}
+
+/// The adverts said in local chat so far.
+fn adverts(s: &BuffOthersSample) -> Vec<String> {
+    s.sample
+        .world
+        .sent
+        .iter()
+        .filter_map(|(_, a)| match &a.body {
+            Body::Line(l) if l.starts_with("/s ") => Some(l.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Advertising on beside Buff Others, every `minutes`.
+fn advertising(minutes: u32) -> BuffOthersSample {
+    let mut s = bot_with(|st| st.advertise_minutes = minutes);
+    s.sample
+        .engine
+        .set_feature(&mut s.sample.world, BotFeature::BuffBotAdvertise, true)
+        .expect("allowed");
+    s
+}
+
+#[test]
+fn buff_others_advertises_at_its_interval_with_the_words_players_tell() {
+    let mut s = advertising(5);
+    s.run(598, 0.5);
+    assert!(adverts(&s).is_empty(), "not before 5 minutes");
+    s.run(4, 0.5);
+    assert_eq!(adverts(&s).len(), 1, "one at 5 minutes");
+    assert_eq!(
+        adverts(&s)[0],
+        "/s I cast buffs on anyone who asks. Send me a tell saying buffs, melee or mage to join the line."
+    );
+    s.run(596, 0.5);
+    assert_eq!(adverts(&s).len(), 1, "not yet the next");
+    s.run(4, 0.5);
+    assert_eq!(adverts(&s).len(), 2, "the next at 10 minutes");
+    // Never under five minutes, whatever is set.
+    let mut s = bot();
+    s.sample
+        .engine
+        .set_feature(&mut s.sample.world, BotFeature::BuffBotAdvertise, true)
+        .expect("allowed");
+    s.sample
+        .engine
+        .set_option(BotFeature::BuffBot, "advertise_minutes", "1")
+        .expect("taken");
+    s.run(1190, 0.5);
+    assert_eq!(adverts(&s).len(), 1, "never under five minutes");
+}
+
+#[test]
+fn the_worlds_limit_and_the_owners_own_words_go_into_the_advert() {
+    let mut s = advertising(5);
+    s.sample.world.policy.bots.advertise_minutes = 12;
+    s.sample
+        .engine
+        .set_option(
+            BotFeature::BuffBot,
+            "advert",
+            "Buffs by the Holtburg lifestone, tell me buffs.",
+        )
+        .expect("taken");
+    s.run(1420, 0.5);
+    assert!(adverts(&s).is_empty(), "not at the owner's 5 minutes");
+    s.run(30, 0.5);
+    assert_eq!(
+        adverts(&s),
+        ["/s Buffs by the Holtburg lifestone, tell me buffs."],
+        "the world's 12 minutes, not the owner's 5"
+    );
+    assert!(s
+        .sample
+        .engine
+        .set_option(BotFeature::BuffBot, "advert", &"x".repeat(301))
+        .is_err());
+}
+
+#[test]
+fn no_advert_in_a_fight_away_from_the_post_while_paused_or_with_buff_others_off() {
+    // A fight when it is due: the advert waits for the end of it.
+    let mut s = advertising(5);
+    s.sample.character.fighting = true;
+    s.run(700, 0.5);
+    assert!(adverts(&s).is_empty(), "{:?}", adverts(&s));
+    s.sample.character.fighting = false;
+    s.run(4, 0.5);
+    assert_eq!(adverts(&s).len(), 1);
+    // Away from its post, too far to walk back.
+    let mut s = bot_with(|st| {
+        st.advertise_minutes = 5;
+        st.walk_reach = 50.0;
+    });
+    s.sample
+        .engine
+        .set_feature(&mut s.sample.world, BotFeature::BuffBotAdvertise, true)
+        .expect("allowed");
+    s.sample.world.obs.position = Some(Place {
+        cell: CELL,
+        x: 96.0,
+        y: 196.0,
+        z: 0.0,
+    });
+    s.run(700, 0.5);
+    assert!(adverts(&s).is_empty(), "away from its post");
+    // Paused.
+    let mut s = advertising(5);
+    s.sample.engine.pause(&mut s.sample.world);
+    s.run(700, 0.5);
+    assert!(adverts(&s).is_empty(), "paused");
+    // Buff Others off: nothing, however long.
+    let mut s = advertising(5);
+    s.sample
+        .engine
+        .set_feature(&mut s.sample.world, BotFeature::BuffBot, false)
+        .expect("off");
+    s.run(1400, 0.5);
+    assert!(adverts(&s).is_empty());
+}
+
+/// A world's Other spells: the sample's, and these `families` besides, each seven levels.
+fn world_of(families: &[&str]) -> crate::Catalogue {
+    use crate::{Aim, School};
+    let base = crate::buff_others::sample::other_catalogue();
+    let mut spells: Vec<crate::Spell> = base.spells.values().cloned().collect();
+    for (i, name) in families.iter().enumerate() {
+        let n = u32::try_from(i).unwrap_or(0);
+        let school = if name.contains("Protection") || name.contains("Regener") {
+            School::Life
+        } else {
+            School::Creature
+        };
+        crate::sample::family(
+            &mut spells,
+            1001 + n * 10,
+            name,
+            500 + n,
+            school,
+            Aim::Other,
+            1800,
+        );
+    }
+    crate::Catalogue::new(spells, base.components.clone()).with_burn(base.burn.clone())
+}
+
+const PROTECTIONS: [&str; 7] = [
+    "Blade Protection Other",
+    "Piercing Protection Other",
+    "Bludgeoning Protection Other",
+    "Fire Protection Other",
+    "Cold Protection Other",
+    "Acid Protection Other",
+    "Lightning Protection Other",
+];
+
+/// A bot on the default profiles in a world with the sample's spells, the protections and
+/// `masteries`, its character knowing them all.
+fn default_bot(masteries: &[&str]) -> BuffOthersSample {
+    let mut families: Vec<&str> = PROTECTIONS.to_vec();
+    families.extend_from_slice(masteries);
+    let cat = world_of(&families);
+    let st = BuffOthersSettings {
+        own_buffs: false,
+        ..BuffOthersSettings::default()
+    };
+    BuffOthersSample::new_with(st, move |c| {
+        *c = crate::sample::caster(cat, 400);
+        c.name = "Aldric".into();
+        c.id = crate::sample::ME;
+    })
+}
+
+/// The spell names cast on `target`, in order.
+fn cast_names(s: &BuffOthersSample, target: u32) -> Vec<String> {
+    s.casts()
+        .into_iter()
+        .filter(|(_, t)| *t == Some(target))
+        .filter_map(|(sp, _)| {
+            s.sample
+                .character
+                .book
+                .catalogue
+                .spells
+                .get(&sp)
+                .map(|x| crate::character::base_name(&x.name).to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn the_default_words_follow_the_worlds_own_masteries() {
+    use crate::buff_others::{default_profiles, offers};
+    let st = BuffOthersSettings::default();
+    let end = world_of(&[
+        "Heavy Weapon Mastery Other",
+        "Light Weapon Mastery Other",
+        "Missile Weapon Mastery Other",
+        "War Magic Mastery Other",
+        "Void Magic Mastery Other",
+    ]);
+    let (o, which) = offers(&st, Some(&end));
+    let keys: Vec<&str> = o.iter().map(|x| x.key.as_str()).collect();
+    for k in [
+        "buffs",
+        "heavy",
+        "light",
+        "war",
+        "void",
+        "melee heavy",
+        "missile",
+        "mage war",
+    ] {
+        assert!(keys.contains(&k), "{k} in {keys:?}");
+    }
+    for k in ["sword", "bow", "protections", "missile bow"] {
+        assert!(!keys.contains(&k), "{k} not in {keys:?}");
+    }
+    assert_eq!(
+        which,
+        [
+            (
+                "melee".to_owned(),
+                vec!["heavy".to_owned(), "light".to_owned()]
+            ),
+            ("mage".to_owned(), vec!["war".to_owned(), "void".to_owned()])
+        ],
+        "missile has one weapon here: no second word"
+    );
+    let missile = o.iter().find(|x| x.key == "missile").expect("missile");
+    assert!(
+        missile.main
+            && missile
+                .families
+                .contains(&"Missile Weapon Mastery Other".to_owned())
+    );
+    // A 2005 world: its own weapons.
+    let old = world_of(&[
+        "Sword Mastery Other",
+        "Axe Mastery Other",
+        "Bow Mastery Other",
+        "Crossbow Mastery Other",
+    ]);
+    let (o, which) = offers(&st, Some(&old));
+    let keys: Vec<&str> = o.iter().map(|x| x.key.as_str()).collect();
+    assert!(
+        keys.contains(&"melee sword") && keys.contains(&"missile bow"),
+        "{keys:?}"
+    );
+    assert!(!keys.contains(&"heavy") && !keys.contains(&"melee"));
+    assert_eq!(
+        which,
+        [
+            (
+                "melee".to_owned(),
+                vec!["sword".to_owned(), "axe".to_owned()]
+            ),
+            (
+                "missile".to_owned(),
+                vec!["bow".to_owned(), "crossbow".to_owned()]
+            )
+        ],
+        "no school here: no mage"
+    );
+    // Before the world is known, every word, each bundle asking which.
+    let (o, which) = offers(&st, None);
+    assert_eq!(
+        o.len(),
+        default_profiles().len() + 20,
+        "the words and each bundle with each pick"
+    );
+    assert_eq!(which.len(), 3);
+}
+
+#[test]
+fn a_bundle_and_its_words_read_in_any_order_and_two_handed_is_one_word() {
+    let keys: Vec<String> = ["buffs", "melee sword", "melee two-handed", "two-handed"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    let bundles = vec!["melee".to_owned()];
+    assert_eq!(
+        read("melee sword pls", &keys, &bundles),
+        Asked::Combo("melee".into(), vec!["sword".into()])
+    );
+    assert_eq!(
+        read("Sword melee", &keys, &bundles),
+        Asked::Combo("melee".into(), vec!["sword".into()])
+    );
+    assert_eq!(
+        read("melee two-handed", &keys, &bundles),
+        Asked::Combo("melee".into(), vec!["two-handed".into()])
+    );
+    assert_eq!(
+        read("two-handed", &keys, &bundles),
+        Asked::Profile("two-handed".into())
+    );
+    assert_eq!(
+        read("melee please", &keys, &bundles),
+        Asked::Which("melee".into())
+    );
+    assert_eq!(
+        read("shield melee heavy", &keys, &bundles),
+        Asked::Combo("melee".into(), vec!["shield".into(), "heavy".into()])
+    );
+}
+
+#[test]
+fn a_player_asking_protections_gets_the_seven_protections() {
+    let mut s = default_bot(&["Sword Mastery Other"]);
+    s.tell("Alba", "protections");
+    s.run(60, 0.5);
+    let names = cast_names(&s, ALBA);
+    let want: Vec<String> = PROTECTIONS.iter().map(|p| (*p).to_owned()).collect();
+    assert_eq!(names, want);
+}
+
+#[test]
+fn melee_with_a_weapon_casts_buffs_protections_and_that_mastery() {
+    let mut s = default_bot(&["Sword Mastery Other", "Axe Mastery Other"]);
+    s.tell("Alba", "melee sword");
+    s.run(120, 0.5);
+    let names = cast_names(&s, ALBA);
+    assert!(
+        names.contains(&"Sword Mastery Other".to_owned()),
+        "{names:?}"
+    );
+    assert!(!names.contains(&"Axe Mastery Other".to_owned()));
+    for p in PROTECTIONS {
+        assert!(names.contains(&p.to_owned()), "{p} in {names:?}");
+    }
+    assert!(names.contains(&"Strength Other".to_owned()));
+    assert!(s
+        .told("Alba")
+        .first()
+        .is_some_and(|t| t.contains("melee sword")));
+}
+
+#[test]
+fn melee_with_no_weapon_is_asked_which_in_one_tell() {
+    let mut s = default_bot(&["Sword Mastery Other", "Axe Mastery Other"]);
+    s.tell("Alba", "melee");
+    s.run(10, 0.5);
+    assert_eq!(
+        s.told("Alba"),
+        ["Which weapon? Tell me melee and one of sword or axe, such as melee sword."]
+    );
+    assert!(s.casts().is_empty());
+    // The help and the advert name only what this world offers.
+    s.tell("Kaelis", "help");
+    s.run(4, 0.5);
+    let help = s.told("Kaelis").join(" ");
+    assert!(
+        help.contains("Tell me buffs, protections, weapon or melee to join"),
+        "{help}"
+    );
+    assert!(help.contains("sword or axe"), "{help}");
+    assert!(!help.contains("heavy") && !help.contains("void"), "{help}");
+}
+
+#[test]
+fn a_bundle_takes_more_masteries_after_its_weapon_and_says_what_is_available_otherwise() {
+    let mut s = default_bot(&[
+        "Heavy Weapon Mastery Other",
+        "Light Weapon Mastery Other",
+        "Shield Mastery Other",
+        "Dual Wield Mastery Other",
+    ]);
+    s.tell("Alba", "shield melee heavy");
+    s.run(150, 0.5);
+    let names = cast_names(&s, ALBA);
+    for m in [
+        "Heavy Weapon Mastery Other",
+        "Shield Mastery Other",
+        "Strength Other",
+    ] {
+        assert!(names.contains(&m.to_owned()), "{m} in {names:?}");
+    }
+    assert!(!names.contains(&"Dual Wield Mastery Other".to_owned()));
+    assert!(!names.contains(&"Light Weapon Mastery Other".to_owned()));
+    for p in PROTECTIONS {
+        assert!(names.contains(&p.to_owned()), "{p} in {names:?}");
+    }
+    assert!(
+        s.told("Alba")
+            .first()
+            .is_some_and(|t| t.contains("melee heavy shield")),
+        "{:?}",
+        s.told("Alba")
+    );
+    // A mastery this world lacks, or a word that is none: one tell naming what is here.
+    s.tell("Kaelis", "melee heavy recklessness");
+    s.run(4, 0.5);
+    assert_eq!(
+        s.told("Kaelis"),
+        ["I can't add that here. Tell me melee with your weapon, one of heavy or light, and any of weapon, shield or dual-wield."]
+    );
+    // Masteries alone, and the help naming them.
+    s.tell("Borin", "help");
+    s.run(4, 0.5);
+    let help = s.told("Borin").join(" ");
+    assert!(
+        help.contains("heavy, light, shield or dual-wield"),
+        "{help}"
+    );
+}
+
+#[test]
+fn the_extra_masteries_are_offered_where_the_world_has_them() {
+    use crate::buff_others::offers;
+    let st = BuffOthersSettings::default();
+    let end = world_of(&[
+        "Heavy Weapon Mastery Other",
+        "Shield Mastery Other",
+        "Mana Conversion Mastery Other",
+    ]);
+    let (o, _) = offers(&st, Some(&end));
+    let keys: Vec<&str> = o.iter().map(|x| x.key.as_str()).collect();
+    assert!(
+        keys.contains(&"shield") && keys.contains(&"mana-conversion"),
+        "{keys:?}"
+    );
+    assert!(!keys.contains(&"summoning") && !keys.contains(&"dual-wield"));
+    assert!(
+        o.iter().filter(|x| x.key == "shield").all(|x| !x.main),
+        "a mastery, not a main word"
+    );
+}
+
+#[test]
+fn the_page_lists_a_bundle_that_needs_a_mastery_as_melee_plus_mastery_and_the_advert_settings() {
+    let mut s = default_bot(&["Sword Mastery Other", "Axe Mastery Other"]);
+    s.run(2, 0.5);
+    let d = s.desk();
+    let names: Vec<&str> = d.profiles.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(names.contains(&"melee + mastery"), "{names:?}");
+    assert!(
+        !names.iter().any(|n| n.starts_with("mage")),
+        "no school here: {names:?}"
+    );
+    let (buffs, prots) = (
+        d.profiles
+            .iter()
+            .find(|(n, _)| n == "buffs")
+            .map_or(0, |p| p.1),
+        d.profiles
+            .iter()
+            .find(|(n, _)| n == "protections")
+            .map_or(0, |p| p.1),
+    );
+    let melee = d
+        .profiles
+        .iter()
+        .find(|(n, _)| n == "melee + mastery")
+        .map_or(0, |p| p.1);
+    assert_eq!(melee, buffs + prots, "its own spells, the mastery besides");
+    assert_eq!((d.advertise_minutes, d.advert.as_str()), (15, ""));
+    s.sample
+        .engine
+        .set_option(BotFeature::BuffBot, "advert", "Buffs at the lifestone.")
+        .expect("taken");
+    s.run(1, 0.5);
+    assert_eq!(s.desk().advert, "Buffs at the lifestone.");
+}
+
+const SWORD_HELD: u32 = 0x7000_0001;
+const WAND_HELD: u32 = 0x7000_0002;
+
+/// Alba holding `held`: (id, item type, unenchantable).
+fn holding(s: &mut BuffOthersSample, held: &[(u32, u32, bool)]) {
+    let alba = s
+        .people
+        .players
+        .iter_mut()
+        .find(|p| p.name == "Alba")
+        .expect("Alba");
+    alba.wielded = held
+        .iter()
+        .map(|(id, t, u)| crate::buff_others::Held {
+            id: *id,
+            name: if *t & 0x8000 != 0 { "Wand" } else { "Sword" }.into(),
+            item_type: *t,
+            unenchantable: *u,
+        })
+        .collect();
+    s.set();
+}
+
+#[test]
+fn weapon_buffs_go_on_the_weapon_a_player_holds_where_the_world_aims_them_at_items() {
+    let mut s = default_bot(&[]);
+    holding(&mut s, &[(SWORD_HELD, 0x0000_0001, false)]);
+    s.tell("Alba", "weapon");
+    s.run(40, 0.5);
+    // The sample world's Blood Drinker is an item spell: cast on Alba's sword, never on her.
+    let on_sword: Vec<u32> = s
+        .casts()
+        .into_iter()
+        .filter(|(_, t)| *t == Some(SWORD_HELD))
+        .map(|(sp, _)| family_of_spell(sp))
+        .collect();
+    assert_eq!(
+        on_sword,
+        [51],
+        "Blood Drinker on the sword: {:?}",
+        s.casts()
+    );
+    assert_eq!(s.casts_on(ALBA), 0);
+    assert!(
+        s.told("Alba").iter().any(|t| t.starts_with("Done:")),
+        "{:?}",
+        s.told("Alba")
+    );
+}
+
+#[test]
+fn weapon_after_a_bundle_adds_the_weapon_buffs_on_what_the_player_holds() {
+    let mut s = default_bot(&["Heavy Weapon Mastery Other", "Light Weapon Mastery Other"]);
+    holding(&mut s, &[(SWORD_HELD, 0x0000_0001, false)]);
+    s.tell("Alba", "melee heavy weapon");
+    s.run(120, 0.5);
+    let names = cast_names(&s, ALBA);
+    assert!(
+        names.contains(&"Heavy Weapon Mastery Other".to_owned()),
+        "{names:?} {:?} {:?}",
+        s.told("Alba"),
+        s.casts()
+    );
+    let on_sword: Vec<u32> = s
+        .casts()
+        .into_iter()
+        .filter(|(_, t)| *t == Some(SWORD_HELD))
+        .map(|(sp, _)| family_of_spell(sp))
+        .collect();
+    assert_eq!(
+        on_sword,
+        [51],
+        "Blood Drinker on the sword: {:?}",
+        s.casts()
+    );
+}
+
+const AURAS: [&str; 6] = [
+    "Aura of Blood Drinker Other",
+    "Aura of Swift Killer Other",
+    "Aura of Heart Seeker Other",
+    "Aura of Defender Other",
+    "Aura of Hermetic Link Other",
+    "Aura of Spirit Drinker Other",
+];
+
+#[test]
+fn a_player_holding_a_bow_gets_the_weapon_auras_and_no_word_about_empty_hands() {
+    // Lidasaya's case: a bow in hand, "weapon" asked, the caster auras not for her.
+    let mut s = default_bot(&AURAS);
+    holding(&mut s, &[(SWORD_HELD, 0x0000_0100, false)]);
+    s.tell("Alba", "weapon");
+    s.run(60, 0.5);
+    let names = cast_names(&s, ALBA);
+    assert_eq!(
+        names,
+        [
+            "Aura of Blood Drinker Other",
+            "Aura of Swift Killer Other",
+            "Aura of Heart Seeker Other",
+            "Aura of Defender Other"
+        ],
+        "{:?}",
+        s.casts()
+    );
+    let told = s.told("Alba");
+    assert!(
+        !told
+            .iter()
+            .any(|t| t.contains("No weapon buffs") || t.contains("can't see")),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn with_nothing_seen_in_hand_the_auras_go_on_for_what_the_player_asked() {
+    let mut s = default_bot(&AURAS);
+    s.tell("Alba", "weapon");
+    s.run(80, 0.5);
+    assert_eq!(cast_names(&s, ALBA).len(), 6, "{:?}", s.casts());
+    let told = s.told("Alba");
+    assert!(
+        !told.iter().any(|t| t.contains("No weapon buffs")),
+        "{told:?}"
+    );
+}
+
+/// The family's first id of a sample spell.
+fn family_of_spell(spell: u32) -> u32 {
+    (spell - 1) / 10 * 10 + 1
+}
+
+#[test]
+fn in_a_world_of_auras_the_weapon_buffs_go_on_the_player_for_what_they_hold() {
+    let mut s = default_bot(&["Aura of Blood Drinker Other", "Aura of Hermetic Link Other"]);
+    holding(&mut s, &[(WAND_HELD, 0x0000_8000, false)]);
+    s.tell("Alba", "weapon");
+    s.run(40, 0.5);
+    let names = cast_names(&s, ALBA);
+    assert_eq!(
+        names,
+        ["Aura of Hermetic Link Other"],
+        "a caster's aura only: {:?}",
+        s.casts()
+    );
+    assert!(s.casts().iter().all(|(_, t)| *t == Some(ALBA)));
+}
+
+#[test]
+fn an_unenchantable_weapon_or_one_that_refused_a_spell_is_left_alone() {
+    let mut s = default_bot(&[]);
+    holding(&mut s, &[(SWORD_HELD, 0x0000_0001, true)]);
+    s.tell("Alba", "weapon");
+    s.run(20, 0.5);
+    assert!(s.casts().is_empty(), "{:?}", s.casts());
+    assert!(s
+        .told("Alba")
+        .contains(&"No weapon buffs for you: what you hold can't take my spells.".to_owned()));
+    // An enchantable-looking sword the game refuses: one try, then never again.
+    let mut s = default_bot(&[]);
+    holding(&mut s, &[(SWORD_HELD, 0x0000_0001, false)]);
+    s.refuse.push((
+        57,
+        "refused by the client: This spell cannot be cast on Sword".into(),
+    ));
+    s.tell("Alba", "weapon");
+    s.run(30, 0.5);
+    assert_eq!(s.casts().len(), 1, "{:?}", s.casts());
+    assert!(s
+        .told("Alba")
+        .contains(&"What you hold can't take my spells, so I leave it be.".to_owned()));
+    s.sample
+        .engine
+        .set_option(BotFeature::BuffBot, "cooldown_minutes", "0")
+        .expect("taken");
+    s.tell("Alba", "weapon");
+    s.run(30, 0.5);
+    assert_eq!(s.casts().len(), 1, "never again: {:?}", s.casts());
+}
+
+#[test]
+fn asking_for_armor_says_plainly_that_worn_armor_is_out_of_reach() {
+    let mut s = default_bot(&[]);
+    s.tell("Alba", "armor please");
+    s.run(4, 0.5);
+    assert_eq!(
+        s.told("Alba"),
+        ["I can't cast on the armor you wear: the game only lets me reach what you hold. Tell me weapon for the buffs on what you hold."]
+    );
 }

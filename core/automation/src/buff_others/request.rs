@@ -1,12 +1,17 @@
-//! What a player's tell asks of Buff Others, by keyword: a profile's name, help, list, cancel or
-//! where they are in the line. Anything else is not understood; the bot never says a player's
+//! What a player's tell asks of Buff Others, by keyword: a profile's name, a bundle with the
+//! mastery it adds ("melee sword"), help, list, cancel or where they are in the line. Anything else is not understood; the bot never says a player's
 //! words back.
 
 /// What a tell asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    /// A profile's buffs, by the profile's name as the bot keeps it.
+    /// A profile's buffs, by the word as the bot keeps it ("buffs", "melee sword").
     Profile(String),
+    /// A bundle named without the weapon or school it needs: the bot asks which.
+    Which(String),
+    /// A bundle and the words after it: its weapon or school and more masteries ("melee heavy
+    /// shield"), in any order.
+    Combo(String, Vec<String>),
     Help,
     /// Each profile and its spells.
     List,
@@ -41,7 +46,7 @@ fn words(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut w = String::new();
     for ch in text.chars() {
-        if ch.is_alphanumeric() || ch == '\'' {
+        if ch.is_alphanumeric() || ch == '\'' || (ch == '-' && !w.is_empty()) {
             w.extend(ch.to_lowercase());
         } else {
             if !w.is_empty() {
@@ -58,12 +63,14 @@ fn words(text: &str) -> Vec<String> {
     out
 }
 
-/// What `text` asks, with `profiles` the profiles' names.
+/// What `text` asks, with `profiles` the words offered (a bundle with its second word among them:
+/// "melee sword") and `bundles` the bundles that need a second word.
 ///
 /// A request is one keyword with only polite words around it: "mage", "Mage pls", "buffs
-/// please!". A profile named like a polite word ("buffs") still counts when it is the only word.
+/// please!", or a bundle and its second word in either order: "melee sword", "sword melee pls".
+/// A profile named like a polite word ("buffs") still counts when it is the only word.
 #[must_use]
-pub fn read(text: &str, profiles: &[String]) -> Asked {
+pub fn read(text: &str, profiles: &[String], bundles: &[String]) -> Asked {
     let text = text.trim();
     if text.is_empty() || text.chars().count() > LONGEST || text.chars().any(char::is_control) {
         return Asked::Unknown;
@@ -74,6 +81,12 @@ pub fn read(text: &str, profiles: &[String]) -> Asked {
             .iter()
             .find(|p| p.eq_ignore_ascii_case(w))
             .map(|p| p.to_lowercase())
+    };
+    let bundle_of = |w: &str| {
+        bundles
+            .iter()
+            .find(|b| b.eq_ignore_ascii_case(w))
+            .map(|b| b.to_lowercase())
     };
     // A single word, whatever it is.
     if let [only] = all.as_slice() {
@@ -100,6 +113,8 @@ pub fn read(text: &str, profiles: &[String]) -> Asked {
             let one = one.as_str();
             if let Some(p) = profile_of(one) {
                 Asked::Profile(p)
+            } else if let Some(b) = bundle_of(one) {
+                Asked::Which(b)
             } else if HELP.contains(&one) {
                 Asked::Help
             } else if LIST.contains(&one) {
@@ -112,7 +127,23 @@ pub fn read(text: &str, profiles: &[String]) -> Asked {
                 Asked::Unknown
             }
         }
-        _ => Asked::Unknown,
+        many => {
+            // A bundle and the words after it, in any order.
+            let Some(b) = many.iter().find_map(|w| bundle_of(w)) else {
+                return Asked::Unknown;
+            };
+            let mut seen = false;
+            let rest: Vec<String> = many
+                .iter()
+                .filter(|w| {
+                    let first = !seen && w.eq_ignore_ascii_case(&b);
+                    seen |= first;
+                    !first
+                })
+                .map(|w| (*w).clone())
+                .collect();
+            Asked::Combo(b, rest)
+        }
     }
 }
 

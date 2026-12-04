@@ -22,9 +22,10 @@ const LANDMARK_RANGE: f32 = 15.0;
 /// Buff Others' settings from `<settings>/automation/buff-others.toml`: `[[profiles]]` with
 /// `name` and `families`, `range`, `come_closer_seconds`, `tries`, `cooldown_minutes`,
 /// `line_max`, `ignore`, `friends`, `friends_first`, `pk` (everyone, non-pk or pk), `min_level`,
-/// `max_level`, `own_profile` (an Auto-Buff profile, or false), `mana_below`, `low_players`,
-/// `vendor`, `restock_players`, `[[restock]]` with `name` and `count`, `post_reach` and
-/// `walk_reach`.
+/// `max_level`, `own_buffs` (keep its casting buffs up; an older file's `own_profile` reads as
+/// on for a profile's name and off for false), `mana_below`, `low_players`,
+/// `vendor`, `restock_players`, `[[restock]]` with `name` and `count`, `post_reach`,
+/// `walk_reach`, `advertise_minutes` and `advert` (the advert's own words).
 #[must_use]
 pub fn settings(text: &str) -> (BuffOthersSettings, Option<String>) {
     let mut s = BuffOthersSettings::default();
@@ -76,7 +77,9 @@ pub fn settings(text: &str) -> (BuffOthersSettings, Option<String>) {
             })
             .collect();
         if !profiles.is_empty() {
+            // The owner's own profiles: the default bundles name the default ones.
             s.profiles = profiles;
+            s.bundles = Vec::new();
         }
     }
     if let Some(m) = metres("range", 2.0, 60.0) {
@@ -116,11 +119,9 @@ pub fn settings(text: &str) -> (BuffOthersSettings, Option<String>) {
     if let Some(n) = int("max_level", 0, 999) {
         s.rules.max_level = (n > 0).then_some(n);
     }
-    match doc.get("own_profile") {
-        Some(toml::Value::Boolean(false)) => s.own_profile = None,
-        Some(toml::Value::String(p)) if !p.trim().is_empty() => {
-            s.own_profile = Some(p.trim().to_owned());
-        }
+    match doc.get("own_buffs").or_else(|| doc.get("own_profile")) {
+        Some(toml::Value::Boolean(on)) => s.own_buffs = *on,
+        Some(toml::Value::String(p)) if !p.trim().is_empty() => s.own_buffs = true,
         _ => {}
     }
     if let Some(n) = int("mana_below", 0, 95) {
@@ -157,6 +158,22 @@ pub fn settings(text: &str) -> (BuffOthersSettings, Option<String>) {
     if let Some(m) = metres("walk_reach", 0.0, 2000.0) {
         s.walk_reach = m;
     }
+    if let Some(n) = int("advertise_minutes", 5, 24 * 60) {
+        s.advertise_minutes = n;
+    }
+    s.advert = doc
+        .get("advert")
+        .and_then(toml::Value::as_str)
+        .map(|a| {
+            a.lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(300)
+                .collect::<String>()
+        })
+        .filter(|a| !a.is_empty());
     (s, None)
 }
 
@@ -208,8 +225,40 @@ fn place_of(p: &pyreal_primitives::Position) -> Place {
     }
 }
 
+/// What player `id` holds that the client sees: a weapon, a caster or a shield, each with its
+/// type and whether its appraisal says Unenchantable (ResistMagic 9999 or more). Held by its
+/// description's wielder, or drawn in their hand (the physics parent a create or `0xF749` gives).
+#[must_use]
+pub fn held_by(
+    world: &pyreal_client_model::World,
+    id: ObjectId,
+) -> Vec<pyreal_automation::buff_others::Held> {
+    let mut items: Vec<ObjectId> = world
+        .tables
+        .weenies
+        .iter()
+        .filter(|(_, w)| w.pwd.wielder_id == Some(id))
+        .map(|(item, _)| item)
+        .collect();
+    items.extend(world.physics_children(id));
+    items.sort_by_key(|i| i.0);
+    items.dedup();
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let w = world.weenie(item)?;
+            Some(pyreal_automation::buff_others::Held {
+                id: item.0,
+                name: w.pwd.name.clone(),
+                item_type: w.inq_type(),
+                unenchantable: crate::reads::int(world, item, 0x24).is_some_and(|r| r >= 9999),
+            })
+        })
+        .collect()
+}
+
 /// The players in sight, with their level once appraised and whether each is a player killer,
-/// and the friends list.
+/// what each holds, and the friends list.
 #[must_use]
 pub fn people(frame: &HookFrame<'_>) -> People {
     let world = frame.world;
@@ -238,6 +287,7 @@ pub fn people(frame: &HookFrame<'_>) -> People {
                 level,
                 player_killer: Some(w.pwd.bitfield & bitfield::PLAYER_KILLER_ANY != 0),
                 buffs: None,
+                wielded: held_by(world, id),
             });
         }
     }
@@ -382,8 +432,10 @@ pub struct Kept {
 }
 
 /// The settings the window changes, which are kept per character.
-pub const KEPT_OPTIONS: [&str; 9] = [
+pub const KEPT_OPTIONS: [&str; 11] = [
     "cooldown_minutes",
+    "advertise_minutes",
+    "advert",
     "line_max",
     "friends_first",
     "pk",
@@ -551,7 +603,7 @@ mod tests {
         assert!(s.rules.friends_first);
         assert_eq!(s.rules.pk, PkRule::NonPkOnly);
         assert_eq!((s.rules.min_level, s.rules.max_level), (20, None));
-        assert_eq!(s.own_profile, None);
+        assert!(!s.own_buffs, "an older file's own_profile = false");
         assert_eq!(
             (s.mana_below, s.low_players, s.restock_players),
             (40, 8, 30)
@@ -562,10 +614,45 @@ mod tests {
         // A profile named with two words can't be told, so it is left out.
         let names: Vec<&str> = s.profiles.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Archer"]);
+        assert!(
+            s.bundles.is_empty(),
+            "the owner's own profiles: no default bundles"
+        );
         let (d, why) = settings("line_max = [");
         assert!(why.is_some());
         assert_eq!(d.rules.line_max, 8);
-        assert_eq!(d.profiles.len(), 4, "the four default profiles");
+        assert_eq!(
+            d.profiles,
+            pyreal_automation::buff_others::default_profiles(),
+            "the default profiles"
+        );
+        assert_eq!(d.bundles.len(), 3, "melee, missile and mage");
+    }
+
+    #[test]
+    fn own_buffs_reads_as_set_and_an_older_files_own_profile_still_reads() {
+        assert!(settings("").0.own_buffs, "on by default");
+        assert!(!settings("own_buffs = false\n").0.own_buffs);
+        assert!(settings("own_buffs = true\n").0.own_buffs);
+        assert!(settings("own_profile = \"Standard\"\n").0.own_buffs);
+        assert!(!settings("own_profile = false\n").0.own_buffs);
+        assert!(
+            !settings("own_buffs = false\nown_profile = \"Standard\"\n")
+                .0
+                .own_buffs,
+            "the new key first"
+        );
+    }
+
+    #[test]
+    fn buff_others_toml_sets_the_advert_and_its_interval_within_bounds() {
+        let (s, _) = settings("advertise_minutes = 2\nadvert = \"  Buffs at the lifestone.  \"\n");
+        assert_eq!(s.advertise_minutes, 5, "never under five minutes");
+        assert_eq!(s.advert.as_deref(), Some("Buffs at the lifestone."));
+        let (s, _) = settings("advertise_minutes = 30\nadvert = \"\"\n");
+        assert_eq!((s.advertise_minutes, s.advert), (30, None));
+        let (s, _) = settings("");
+        assert_eq!((s.advertise_minutes, s.advert), (15, None), "the defaults");
     }
 
     #[test]
