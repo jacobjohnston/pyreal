@@ -206,6 +206,112 @@ fn pauses_wait_portals_are_used_and_other_points_are_passed_over_and_said() {
 }
 
 #[test]
+fn a_route_says_its_line_jumps_and_recalls_at_its_points() {
+    let home = Place {
+        cell: 0xA8B2_0021,
+        x: 84.0,
+        y: 7.0,
+        z: 94.0,
+    };
+    let route = Arc::new(Route {
+        name: "Points".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Walk(Beat::off(10.0, 0.0)),
+            Waypoint::Chat("Hello there".into()),
+            Waypoint::Chat("/vt nav load Somewhere".into()),
+            Waypoint::Jump {
+                heading: 90.0,
+                hold: 0.4,
+                walk: false,
+            },
+            Waypoint::Recall { spell: 1635 },
+            Waypoint::Walk(home.offset(10.0, 0.0)),
+        ],
+    });
+    let mut b = Beat::new(vec![]);
+    b.recalls.push((1635, home));
+    // In the magic stance already, a caster in hand.
+    b.fight.character.caster = Some(0x5000_5001);
+    b.fight.character.stance = crate::character::Stance::Magic;
+    route_on(&mut b, route);
+    assert!(
+        b.run_until(90.0, |b| b.here().across(&home.offset(10.0, 0.0)) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(b.said, ["Hello there"], "another bot's command is not said");
+    assert!(b
+        .log()
+        .iter()
+        .any(|l| l.contains("Point 3 says /vt, another bot's command, which is not sent.")));
+    assert!(b.commands().contains(&Command::Jump {
+        heading: Some(90.0),
+        hold: 0.4,
+        walk: false
+    }));
+    assert!(b.commands().contains(&Command::Cast {
+        spell: 1635,
+        target: None
+    }));
+    assert!(
+        b.log().iter().any(|l| l.contains("Recalled at point 5.")),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn a_route_joins_again_at_the_nearest_point_ahead_never_past_one_that_is_not_a_walk() {
+    use crate::hunt::rejoin;
+    let walk = |x: f32| Waypoint::Walk(Beat::off(x, 0.0));
+    let route = Route {
+        name: "Line".into(),
+        kind: RouteKind::Circular,
+        points: vec![
+            walk(0.0),
+            walk(20.0),
+            walk(40.0),
+            walk(60.0),
+            Waypoint::Pause(Duration::from_secs(5)),
+            walk(100.0),
+        ],
+    };
+    // Going to point 2 (20 m), taken off to beside point 4 (60 m): on from there.
+    assert_eq!(rejoin(&route, 1, false, &Beat::off(61.0, 5.0)), Some(3));
+    // Beside the point after the pause: the pause is not skipped.
+    assert_eq!(rejoin(&route, 1, false, &Beat::off(100.0, 5.0)), Some(3));
+    // Nearer the point it was going to: that one.
+    assert_eq!(rejoin(&route, 1, false, &Beat::off(15.0, 5.0)), Some(1));
+    // Going to the pause itself: no rejoin.
+    assert_eq!(rejoin(&route, 4, false, &Beat::off(0.0, 0.0)), None);
+}
+
+#[test]
+fn a_shut_door_with_no_lever_is_tried_with_each_key_carried_until_one_fits() {
+    let beyond = Beat::off(20.0, 0.0);
+    let mut b = through_a_door(false, None);
+    b.keys = vec![
+        (0x5000_4001, "Bronze Key".into(), 0x7200_0099),
+        (0x5000_4002, "Iron Key".into(), 0x7200_0001),
+    ];
+    assert!(
+        b.run_until(60.0, |b| b.here().across(&beyond) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+    let tried: Vec<u32> = b
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::UseOn { item, target } if *target == 0x7200_0001 => Some(*item),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tried, [0x5000_4001, 0x5000_4002], "each key once, in turn");
+}
+
+#[test]
 fn a_point_that_cant_be_reached_is_passed_over_after_two_tries() {
     let mut b = Beat::new(vec![]);
     let r = square(RouteKind::Circular);
@@ -281,6 +387,101 @@ fn roaming_stays_inside_its_radius_and_fights_only_what_is_inside() {
     assert!(b.walks().len() >= 15, "{} places", b.walks().len());
 }
 
+/// An outdoor hunt over `monsters` within 60 m of [`HERE`], choosing by `pick`.
+fn hunt_by(pick: crate::hunt::HuntPick, monsters: Vec<crate::combat::Monster>) -> Beat {
+    let b = Beat::with(
+        CombatSettings::default(),
+        HuntSettings {
+            pick,
+            ..HuntSettings::default()
+        },
+        monsters,
+    );
+    b.hunt.set_area(Area {
+        centre: Some(HERE),
+        radius: 60.0,
+    });
+    b
+}
+
+#[test]
+fn an_outdoor_hunt_walks_to_the_nearest_monster_it_sees_beyond_auto_combats_reach() {
+    let near = Beat::at(0x8000_0011, "Drudge Skulker", Beat::off(-35.0, 0.0));
+    let far = Beat::at(0x8000_0012, "Drudge Skulker", Beat::off(45.0, 0.0));
+    let mut b = hunt_by(crate::hunt::HuntPick::Nearest, vec![near, far]);
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(120.0, |b| b.fight.hp(0x8000_0011) <= 0),
+        "{:?}",
+        b.log()
+    );
+    assert!(b
+        .log()
+        .iter()
+        .any(|l| l.contains("Hunting an area: walking to the Drudge Skulker")));
+    let first = b.walks()[0];
+    assert!(
+        first.across(&Beat::off(-35.0, 0.0)) < 1.0,
+        "the first walk is to the nearer: {first:?}"
+    );
+    assert!(
+        b.run_until(240.0, |b| b.fight.hp(0x8000_0012) <= 0),
+        "then the other: {:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn an_outdoor_hunt_by_pack_walks_to_the_biggest_group() {
+    let lone = Beat::at(0x8000_0021, "Drudge Skulker", Beat::off(-30.0, 0.0));
+    let pack = (0..3)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let y = i as f32 * 3.0;
+            Beat::at(0x8000_0022 + i, "Drudge Skulker", Beat::off(45.0, y))
+        })
+        .collect::<Vec<_>>();
+    let mut b = hunt_by(
+        crate::hunt::HuntPick::Pack,
+        std::iter::once(lone).chain(pack).collect(),
+    );
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(b.run_until(30.0, |b| !b.walks().is_empty()));
+    let first = b.walks()[0];
+    assert!(
+        first.across(&Beat::off(45.0, 3.0)) < 4.0,
+        "the first walk is to the pack: {first:?}"
+    );
+}
+
+#[test]
+fn an_outdoor_hunt_leaves_a_monster_on_another_floor_out_of_sight() {
+    let mut up = Beat::off(-30.0, 0.0);
+    up.z += 10.0;
+    let above = Beat::at(0x8000_0031, "Drudge Skulker", up);
+    let mut b = hunt_by(crate::hunt::HuntPick::Nearest, vec![above]);
+    // Walled round, so it is never in sight.
+    let corner = |x: f32, y: f32| Beat::off(-30.0 + x, y);
+    for (a, c) in [
+        (corner(-5.0, -5.0), corner(5.0, -5.0)),
+        (corner(5.0, -5.0), corner(5.0, 5.0)),
+        (corner(5.0, 5.0), corner(-5.0, 5.0)),
+        (corner(-5.0, 5.0), corner(-5.0, -5.0)),
+    ] {
+        b.walls.push((a, c));
+    }
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(30.0);
+    // Auto-Combat may go round to it once near; the hunt never walks to it.
+    assert!(
+        !b.log()
+            .iter()
+            .any(|l| l.contains("Hunting an area: walking to the Drudge Skulker")),
+        "{:?}",
+        b.log()
+    );
+}
+
 /// Which quarter of the area a place lies in.
 fn pyreal_primitives_quadrant(dx: f32, dy: f32) -> i32 {
     i32::from(dx >= 0.0) * 2 + i32::from(dy >= 0.0)
@@ -350,18 +551,15 @@ fn patrol(settings: HuntSettings) -> Beat {
 }
 
 #[test]
-fn a_patrol_visits_every_room_comes_back_and_goes_out_again_after_the_revisit_time() {
-    let mut b = patrol(HuntSettings {
-        revisit: Duration::from_secs(240),
-        ..HuntSettings::default()
-    });
+fn a_patrol_visits_every_room_smaller_branch_first_comes_back_and_goes_out_again_at_once() {
+    let mut b = patrol(HuntSettings::default());
     let (rooms, start) = ring();
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(20.0, |b| b.fight.world.obs.rooms.is_some()),
         "the rooms were asked for"
     );
-    assert!(b.commands().contains(&Command::FindRooms));
+    assert_eq!(b.rooms_asked, 1);
     assert!(b
         .log()
         .iter()
@@ -372,12 +570,9 @@ fn a_patrol_visits_every_room_comes_back_and_goes_out_again_after_the_revisit_ti
         b.log()
     );
     let centres: Vec<Place> = rooms.rooms.iter().map(|r| r.centre).collect();
-    let order = visited(&b.walks(), &centres);
-    // Out along one side of the ring and back the shortest way.
-    assert_eq!(order[0], 1, "{order:?}");
-    let seen: std::collections::BTreeSet<usize> = order.iter().copied().collect();
-    assert_eq!(seen.len(), 6, "every room: {order:?}");
-    assert_eq!(*order.last().expect("walked"), 0, "came back: {order:?}");
+    // Round the ring each way from the start, room 3 the far end of the larger side: the side of
+    // two rooms first, then the side of three, then back.
+    assert_eq!(visited(&b.walks(), &centres), [5, 4, 1, 2, 3, 0]);
     assert!(b.here().across(&start) <= 3.5);
     assert!(
         b.log()
@@ -386,26 +581,189 @@ fn a_patrol_visits_every_room_comes_back_and_goes_out_again_after_the_revisit_ti
         "{:?}",
         b.log()
     );
-    // It rests until the oldest room is due, then goes out again.
+    // No rest: out again at once.
     let walks = b.walks().len();
-    b.run_for(30.0);
-    assert_eq!(b.walks().len(), walks, "rests between rounds");
-    let rested_from = b.fight.clock.now();
-    assert!(b.run_until(400.0, |b| b.walks().len() > walks), "out again");
-    let rested = b.fight.clock.now().saturating_sub(rested_from);
-    assert!(rested >= Duration::from_secs(120), "rested {rested:?}");
-    // Resting is not being stuck: the watchdog never stepped in.
     assert!(
-        !b.log().iter().any(|l| l.contains("made no progress")),
-        "{:?}",
-        b.log()
+        b.run_until(5.0, |b| b.walks().len() > walks),
+        "out again at once"
     );
     assert!(!b.fight.world.calls.contains(&"unstick"));
     assert!(
-        b.run_until(400.0, |b| b.hunt.progress().rounds == 2),
+        b.run_until(200.0, |b| b.hunt.progress().rounds == 2),
         "a second round"
     );
-    assert!(b.walks().len() > walks + 5);
+}
+
+/// A row of rooms 0-1-2-3 with a closet 4 off room 1 and a hall 5 off room 3, rooms 15 m apart.
+fn branches() -> Rooms {
+    let cell = |i: u32| 0x01E3_0100 + i;
+    let at = |x: f32, y: f32, i: u32| Place {
+        cell: cell(i),
+        x,
+        y,
+        z: 0.0,
+    };
+    let spot = |i: u32, x: f32, y: f32, n: &[u32]| RoomSpot {
+        centre: at(x, y, i),
+        cells: vec![cell(i)],
+        neighbours: n.to_vec(),
+    };
+    Rooms {
+        dungeon: 0x01E3,
+        rooms: vec![
+            spot(0, 0.0, 0.0, &[1]),
+            spot(1, 15.0, 0.0, &[0, 2, 4]),
+            spot(2, 30.0, 0.0, &[1, 3]),
+            spot(3, 45.0, 0.0, &[2, 5]),
+            spot(4, 15.0, 15.0, &[1]),
+            spot(5, 45.0, 40.0, &[3]),
+        ],
+        start: 0,
+    }
+}
+
+#[test]
+fn a_round_takes_the_closet_before_the_way_on() {
+    use crate::hunt::Coverage;
+    let r = branches();
+    let none = std::collections::BTreeSet::new();
+    assert_eq!(r.tour(0, &none, Coverage::Patrol), [1, 4, 2, 3, 5]);
+    assert_eq!(r.tour(0, &none, Coverage::Explore), [1, 4, 2, 3, 5]);
+    // The join from 2 to 3 closed: 3 and the hall beyond it are left out, and 2 and the closet
+    // are equal branches as near, taken by number.
+    let closed = std::collections::BTreeSet::from([(2, 3)]);
+    assert_eq!(r.tour(0, &closed, Coverage::Patrol), [1, 2, 4]);
+}
+
+#[test]
+fn a_sweep_stops_only_where_it_sees_the_rest() {
+    use crate::hunt::Coverage;
+    let r = branches();
+    let none = std::collections::BTreeSet::new();
+    // From room 1 it sees 0, 2 and the closet; from 2, room 3; the hall, 40 m off, only from
+    // where it stands.
+    let stops = r.tour(0, &none, Coverage::Sweep);
+    assert_eq!(stops, [1, 2, 5], "{stops:?}");
+}
+
+#[test]
+fn an_explore_enters_every_room_once_then_stops() {
+    let mut b = patrol(HuntSettings {
+        coverage: crate::hunt::Coverage::Explore,
+        ..HuntSettings::default()
+    });
+    let (rooms, _) = ring();
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(300.0, |b| b
+            .log()
+            .iter()
+            .any(|l| l.contains("Explored all 6 rooms"))),
+        "{:?}",
+        b.log()
+    );
+    let centres: Vec<Place> = rooms.rooms.iter().map(|r| r.centre).collect();
+    assert_eq!(
+        visited(&b.walks(), &centres),
+        [5, 4, 1, 2, 3],
+        "no walk back"
+    );
+    let walks = b.walks().len();
+    b.run_for(60.0);
+    assert_eq!(b.walks().len(), walks, "it stops");
+}
+
+#[test]
+fn a_round_ends_by_walking_to_a_monster_left_in_the_dungeon() {
+    // A drudge 30 m south of room 4, out of Auto-Combat's reach from every room's middle.
+    let drudge = Beat::at(
+        0x8000_0077,
+        "Drudge Skulker",
+        Place {
+            cell: 0x01E3_0104,
+            x: 40.0,
+            y: -70.0,
+            z: 0.0,
+        },
+    );
+    let (rooms, start) = ring();
+    let mut b = Beat::with(
+        CombatSettings::default(),
+        HuntSettings::default(),
+        vec![drudge],
+    );
+    b.rooms = Ok(rooms);
+    b.stand(start);
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(400.0, |b| b.fight.hp(0x8000_0077) <= 0),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("Walking to the Drudge Skulker left in the dungeon")),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn a_room_no_walk_reaches_closes_the_way_there_for_the_round() {
+    let mut b = patrol(HuntSettings::default());
+    let (rooms, _) = ring();
+    // Room 4 can't be got into: a walk there stops short of half way from either side.
+    b.stuck.push((rooms.rooms[4].centre, 16.0));
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(400.0, |b| b.hunt.progress().rounds == 1),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("Room 5 could not be reached")),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("is blocked, so the patrol goes round it")),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn a_hunt_in_a_building_roams_it_rather_than_standing_still() {
+    let mut b = Beat::new(vec![]);
+    b.rooms = Err("outdoors".into());
+    // A cottage's room in Holtburg's landblock.
+    b.stand(Place {
+        cell: 0xA9B4_0105,
+        x: 40.0,
+        y: 40.0,
+        z: 0.0,
+    });
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(30.0, |b| !b.walks().is_empty()),
+        "it roams: {:?}",
+        b.log()
+    );
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("This is a building, not a dungeon")),
+        "{:?}",
+        b.log()
+    );
+    let asked = b.rooms_asked;
+    b.run_for(120.0);
+    assert_eq!(b.rooms_asked, asked, "the rooms are not asked for again");
 }
 
 #[test]
@@ -414,24 +772,155 @@ fn a_dungeon_whose_rooms_are_not_found_says_why_and_asks_again_a_minute_later() 
     b.rooms = Err("no_place".into());
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(10.0);
-    let asked = |b: &Beat| {
-        b.commands()
-            .iter()
-            .filter(|c| **c == Command::FindRooms)
-            .count()
-    };
-    assert_eq!(asked(&b), 1);
-    assert!(
+    assert_eq!(b.rooms_asked, 1);
+    let said = |b: &Beat| {
         b.log()
             .iter()
-            .any(|l| l.contains("The rooms of this dungeon were not found (no_place).")),
+            .filter(|l| l.contains("The rooms of this dungeon were not found (no_place)."))
+            .count()
+    };
+    assert_eq!(said(&b), 1, "{:?}", b.log());
+    b.run_for(30.0);
+    assert_eq!(b.rooms_asked, 1, "not asked again at once");
+    b.run_for(40.0);
+    assert_eq!(b.rooms_asked, 2, "asked again after a minute");
+    b.run_for(70.0);
+    assert_eq!(b.rooms_asked, 3);
+    assert_eq!(said(&b), 1, "said once: {:?}", b.log());
+    assert!(b.walks().is_empty(), "it takes no turn meanwhile");
+}
+
+/// A stand-in for another activity's turn: it wants one while `on` holds and works without
+/// sending anything.
+struct Turn {
+    id: &'static str,
+    priority: crate::Priority,
+    feature: BotFeature,
+    on: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl crate::Activity<Command> for Turn {
+    fn id(&self) -> &str {
+        self.id
+    }
+
+    fn name(&self) -> &str {
+        self.id
+    }
+
+    fn priority(&self) -> crate::Priority {
+        self.priority
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(self.feature)
+    }
+
+    fn want(&mut self, _: &crate::View<'_>) -> Option<crate::Want> {
+        self.on.get().then(|| crate::Want::because("its turn"))
+    }
+
+    fn next(&mut self, _: &crate::View<'_>, _: &mut crate::Budget<'_>) -> crate::Step<Command> {
+        crate::Step::Working
+    }
+
+    fn answered(&mut self, _: &crate::Answer, _: &crate::View<'_>) -> crate::After {
+        crate::After::More
+    }
+}
+
+fn turn(
+    b: &mut Beat,
+    id: &'static str,
+    priority: crate::Priority,
+    feature: BotFeature,
+) -> std::rc::Rc<std::cell::Cell<bool>> {
+    let on = std::rc::Rc::new(std::cell::Cell::new(false));
+    b.fight.engine.add(Box::new(Turn {
+        id,
+        priority,
+        feature,
+        on: std::rc::Rc::clone(&on),
+    }));
+    b.switch(feature, true).expect("allowed");
+    on
+}
+
+#[test]
+fn the_rooms_search_goes_on_through_a_heal_a_loot_and_the_players_hold_and_the_patrol_starts_after()
+{
+    let mut b = patrol(HuntSettings::default());
+    b.rooms_take = Duration::from_secs(12);
+    let heal = turn(&mut b, "heal", crate::Priority::Vitals, BotFeature::Vitals);
+    let loot = turn(&mut b, "loot", crate::Priority::Loot, BotFeature::Loot);
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(1.0);
+    assert_eq!(b.rooms_asked, 1);
+    assert!(b.hunt.rooms_wanted().is_some());
+    heal.set(true);
+    b.run_for(3.0);
+    heal.set(false);
+    loot.set(true);
+    b.run_for(3.0);
+    loot.set(false);
+    b.fight.engine.note_input(InputKind::Movement);
+    b.run_for(3.0);
+    assert_eq!(b.rooms_asked, 1, "asked once: {:?}", b.log());
+    assert!(b.hunt.rooms_wanted().is_some(), "still looked for");
+    assert!(
+        b.run_until(10.0, |b| b.hunt.progress().rooms.is_some()),
         "{:?}",
         b.log()
     );
-    b.run_for(30.0);
-    assert_eq!(asked(&b), 1, "not asked again at once");
-    b.run_for(40.0);
-    assert_eq!(asked(&b), 2, "asked again after a minute");
+    let log = b.log();
+    assert!(
+        log.iter()
+            .any(|l| l.contains("Found this dungeon's 6 rooms in 12.")),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("were not found")), "{log:?}");
+    let (rooms, _) = ring();
+    let centres: Vec<Place> = rooms.rooms.iter().map(|r| r.centre).collect();
+    assert!(
+        b.run_until(120.0, |b| visited(&b.walks(), &centres).len() >= 2),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(b.rooms_asked, 1);
+}
+
+#[test]
+fn rooms_found_during_a_fight_start_the_patrol_after_it_and_a_dungeon_entered_again_keeps_them() {
+    let (rooms, start) = ring();
+    let drudge = Beat::at(0x8000_0078, "Drudge Skulker", start.offset(4.0, 0.0));
+    let mut b = Beat::with(
+        CombatSettings::default(),
+        HuntSettings::default(),
+        vec![drudge],
+    );
+    b.rooms = Ok(rooms.clone());
+    b.rooms_take = Duration::from_secs(3);
+    b.stand(start);
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(60.0, |b| b.fight.hp(0x8000_0078) <= 0),
+        "{:?}",
+        b.log()
+    );
+    let centres: Vec<Place> = rooms.rooms.iter().map(|r| r.centre).collect();
+    assert!(
+        b.run_until(120.0, |b| visited(&b.walks(), &centres).len() >= 2),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(b.rooms_asked, 1);
+    // Out to the land and back in: the rooms kept are used, not looked for again.
+    b.stand(HERE);
+    b.run_for(5.0);
+    b.stand(start);
+    b.run_for(5.0);
+    assert_eq!(b.rooms_asked, 1, "{:?}", b.log());
+    assert!(b.hunt.progress().rooms.is_some());
 }
 
 /// A route through a doorway 10 m east, its door shut.
@@ -444,6 +933,7 @@ fn through_a_door(lever: bool, picks: Option<u32>) -> Beat {
         open: false,
         lever: lever.then(|| (0x7200_0002, Beat::off(8.0, 5.0))),
         picks,
+        lever_only: None,
     });
     let r = Arc::new(Route {
         name: "Door".into(),
@@ -949,4 +1439,416 @@ fn a_patrol_goes_to_the_room_fewest_steps_away_and_not_by_number() {
     assert!(b.run_until(200.0, |b| b.hunt.progress().rounds == 1));
     let centres: Vec<Place> = (0..5).map(at).collect();
     assert_eq!(visited(&b.walks(), &centres), [1, 0, 3, 4, 2]);
+}
+
+#[test]
+fn the_servers_line_for_lava_or_acid_is_read() {
+    use crate::hazard::HazardHit;
+    let hit = |l: &str| HazardHit::read(l);
+    assert_eq!(
+        hit("You suffer 12 points of damage from the lava!"),
+        Some(HazardHit {
+            amount: 12,
+            what: "lava".into()
+        })
+    );
+    assert_eq!(
+        hit("You suffer 7 damage from acid."),
+        Some(HazardHit {
+            amount: 7,
+            what: "acid".into()
+        })
+    );
+    assert_eq!(
+        hit("The Drudge Skulker hits you for 12 points of damage."),
+        None
+    );
+}
+
+#[test]
+fn a_route_through_lava_walks_back_out_of_it_and_everything_else_waits() {
+    // A pool 4 m across on the way to the route's second point.
+    let route = Arc::new(Route {
+        name: "Lava".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Walk(Beat::off(5.0, 0.0)),
+            Waypoint::Walk(Beat::off(30.0, 0.0)),
+        ],
+    });
+    let pool = Beat::off(15.0, 0.0);
+    let mut b = Beat::new(vec![]);
+    b.lava.push((pool, 2.0));
+    route_on(&mut b, route);
+    assert!(
+        b.run_until(30.0, |b| b.log().iter().any(
+            |l| l.contains("Hurt by the lava for 12: walking back out of it.")
+        )),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        b.run_until(30.0, |b| b
+            .log()
+            .iter()
+            .any(|l| l.contains("Out of the lava."))),
+        "{:?}",
+        b.log()
+    );
+    // The route waits: its next walk comes only after the walk back out.
+    let log = b.log();
+    let hurt = log
+        .iter()
+        .position(|l| l.contains("Hurt by the lava"))
+        .expect("hurt");
+    let back = log
+        .iter()
+        .position(|l| l.contains("Escape Hazards: walking back out of the lava"))
+        .expect("walked back");
+    let (lo, hi) = (hurt.min(back), hurt.max(back));
+    assert!(
+        !log[lo..hi]
+            .iter()
+            .any(|l| l.starts_with("Hunting a route: walking")),
+        "{:?}",
+        &log[lo..]
+    );
+    // It walked back the way it came, out of the pool.
+    let back = b
+        .trail
+        .iter()
+        .rev()
+        .find(|p| p.across(&pool) > 2.0)
+        .copied()
+        .expect("out of it");
+    assert!(back.x < pool.x, "back the way it came: {back:?}");
+    assert!(b.commands().iter().any(|c| matches!(
+        c,
+        Command::Walk { within, .. } if (*within - 0.6).abs() < 1e-3
+    )));
+}
+
+#[test]
+fn rooms_passed_over_behind_a_shut_door_are_walked_to_once_it_stands_open() {
+    // Four rooms in a row, 20 m apart, a door across the way between the second and the third
+    // with no lever and no lock to pick.
+    let cell = |i: u32| 0x01E3_0100 + i;
+    let at = |i: u32| Place {
+        cell: cell(i),
+        x: 10.0 + 20.0 * f32::from(u16::try_from(i).expect("small")),
+        y: -10.0,
+        z: 0.0,
+    };
+    let rooms = (0..4_u32)
+        .map(|i| RoomSpot {
+            centre: at(i),
+            cells: vec![cell(i)],
+            neighbours: [i.checked_sub(1), (i < 3).then_some(i + 1)]
+                .into_iter()
+                .flatten()
+                .collect(),
+        })
+        .collect();
+    let mut b = Beat::new(vec![]);
+    b.rooms = Ok(Rooms {
+        dungeon: 0x01E3,
+        rooms,
+        start: 0,
+    });
+    let door_at = |y: f32| Place {
+        cell: cell(1),
+        x: 40.0,
+        y,
+        z: 0.0,
+    };
+    b.doors.push(Door {
+        id: 0x7200_0011,
+        name: "Iron Door".into(),
+        across: (door_at(-14.0), door_at(-6.0)),
+        open: false,
+        lever: None,
+        picks: None,
+        lever_only: None,
+    });
+    b.stand(at(0));
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(120.0, |b| b
+            .log()
+            .iter()
+            .any(|l| l.contains("Room 3 could not be reached"))),
+        "{:?}",
+        b.log()
+    );
+    b.doors[0].open = true;
+    assert!(
+        b.run_until(120.0, |b| b.here().across(&at(3)) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn a_route_past_lava_that_hurt_goes_round_it_and_is_not_hurt_again() {
+    let end = Beat::off(40.0, 0.0);
+    let route = Arc::new(Route {
+        name: "Lava".into(),
+        kind: RouteKind::Once,
+        points: vec![Waypoint::Walk(Beat::off(5.0, 0.0)), Waypoint::Walk(end)],
+    });
+    let pool = Beat::off(20.0, 0.0);
+    let mut b = Beat::new(vec![]);
+    b.lava.push((pool, 4.0));
+    route_on(&mut b, route);
+    assert!(
+        b.run_until(120.0, |b| b.here().across(&end) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+    let hurt = b
+        .log()
+        .iter()
+        .filter(|l| l.contains("Hurt by the lava"))
+        .count();
+    assert_eq!(hurt, 1, "{:?}", b.log());
+    assert!(b
+        .log()
+        .iter()
+        .any(|l| l.contains("going round the floor that hurt")));
+}
+
+#[test]
+fn a_patrol_walks_through_the_next_rooms_in_one_walk() {
+    let mut b = patrol(HuntSettings::default());
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(200.0, |b| b.hunt.progress().rounds == 1),
+        "{:?}",
+        b.log()
+    );
+    let moves: Vec<Command> = b
+        .commands()
+        .into_iter()
+        .filter(|c| matches!(c, Command::Walk { .. } | Command::WalkThrough(_)))
+        .collect();
+    assert!(
+        moves
+            .iter()
+            .any(|c| matches!(c, Command::WalkThrough(p) if p.len() >= 2)),
+        "{moves:?}"
+    );
+    // Six rooms and back home, in fewer walks.
+    assert!(moves.len() < 6, "{} walks: {moves:?}", moves.len());
+}
+
+#[test]
+fn a_door_ahead_with_a_lever_by_it_has_its_lever_pulled_before_the_walk_meets_it() {
+    let beyond = Beat::off(20.0, 0.0);
+    let mut b = through_a_door(true, None);
+    assert!(
+        b.run_until(60.0, |b| b.here().across(&beyond) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("The Iron Door ahead opens by its lever")),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        !b.log().iter().any(|l| l.contains("Door_shut")),
+        "the walk never met the shut door: {:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn a_recall_point_takes_the_magic_stance_first_and_with_no_caster_is_passed_over() {
+    let route = |spell: u32| {
+        Arc::new(Route {
+            name: "Recall".into(),
+            kind: RouteKind::Once,
+            points: vec![
+                Waypoint::Walk(Beat::off(5.0, 0.0)),
+                Waypoint::Recall { spell },
+                Waypoint::Walk(Beat::off(10.0, 0.0)),
+            ],
+        })
+    };
+    // A caster in hand, in peace: the stance is asked for before any cast.
+    let mut b = Beat::new(vec![]);
+    b.fight.character.caster = Some(0x5000_5001);
+    b.fight.character.stance = crate::character::Stance::Peace;
+    route_on(&mut b, route(1635));
+    b.run_for(20.0);
+    let cmds = b.commands();
+    let stance = cmds.iter().position(|c| *c == Command::Fight(true));
+    assert!(stance.is_some(), "{cmds:?}");
+    let cast = cmds
+        .iter()
+        .position(|c| matches!(c, Command::Cast { spell: 1635, .. }));
+    assert!(cast.is_none_or(|c| Some(c) > stance), "{cmds:?}");
+    // No caster at all: said, and the route goes on without casting.
+    let mut b = Beat::new(vec![]);
+    route_on(&mut b, route(1635));
+    assert!(
+        b.run_until(30.0, |b| b.here().across(&Beat::off(10.0, 0.0)) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+    assert!(!b
+        .commands()
+        .iter()
+        .any(|c| matches!(c, Command::Cast { .. })));
+    assert!(b
+        .log()
+        .iter()
+        .any(|l| l.contains("there is no wand, staff or orb to cast it with")));
+}
+
+#[test]
+fn the_servers_lever_only_flag_decides_a_door_ahead_and_the_lever_by_it_is_the_guess() {
+    let pulled_first = |flag: Option<bool>| {
+        let beyond = Beat::off(20.0, 0.0);
+        let mut b = through_a_door(true, None);
+        b.doors[0].lever_only = flag;
+        b.run_until(60.0, |b| b.here().across(&beyond) <= 3.0);
+        b.log()
+            .iter()
+            .any(|l| l.contains("The Iron Door ahead opens by its lever"))
+    };
+    assert!(
+        pulled_first(Some(true)),
+        "the server says its lever opens it"
+    );
+    assert!(
+        !pulled_first(Some(false)),
+        "the server says it is used itself, though a lever stands by"
+    );
+    assert!(
+        pulled_first(None),
+        "nothing said: the lever by it is the guess"
+    );
+}
+
+#[test]
+fn a_door_whose_lever_stands_far_off_is_opened_by_trying_the_levers_seen_in_turn() {
+    let beyond = Beat::off(20.0, 0.0);
+    let mut b = through_a_door(false, None);
+    // Its own lever 25 m off; another door's lever right by it.
+    b.doors[0].lever = Some((0x7200_0002, Beat::off(10.0, 25.0)));
+    b.doors[0].lever_only = Some(true);
+    b.doors.push(Door {
+        id: 0x7200_0011,
+        name: "Far Door".into(),
+        across: (Beat::off(-60.0, -3.0), Beat::off(-60.0, 3.0)),
+        open: false,
+        lever: Some((0x7200_0012, Beat::off(12.0, 4.0))),
+        picks: None,
+        lever_only: Some(true),
+    });
+    assert!(
+        b.run_until(120.0, |b| b.here().across(&beyond) <= 3.0),
+        "{:?}",
+        b.log()
+    );
+    let pulled: Vec<u32> = b
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Use(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let (wrong, own) = (
+        pulled.iter().position(|&i| i == 0x7200_0012),
+        pulled.iter().position(|&i| i == 0x7200_0002),
+    );
+    assert!(own.is_some(), "its own lever was pulled: {pulled:?}");
+    assert!(wrong < own, "the nearer, wrong one first: {pulled:?}");
+    assert!(
+        !b.log().iter().any(|l| l.contains("would not open")),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn rooms_behind_a_door_given_up_on_are_left_out_of_a_round_together_not_one_a_round() {
+    // Four rooms in a row, a door between the second and the third that nothing opens.
+    let cell = |i: u32| 0x01E3_0100 + i;
+    let at = |i: u32| Place {
+        cell: cell(i),
+        x: 10.0 + 20.0 * f32::from(u16::try_from(i).expect("small")),
+        y: -10.0,
+        z: 0.0,
+    };
+    let rooms = (0..4_u32)
+        .map(|i| RoomSpot {
+            centre: at(i),
+            cells: vec![cell(i)],
+            neighbours: [i.checked_sub(1), (i < 3).then_some(i + 1)]
+                .into_iter()
+                .flatten()
+                .collect(),
+        })
+        .collect();
+    let mut b = Beat::new(vec![]);
+    b.rooms = Ok(Rooms {
+        dungeon: 0x01E3,
+        rooms,
+        start: 0,
+    });
+    let door_at = |y: f32| Place {
+        cell: cell(1),
+        x: 40.0,
+        y,
+        z: 0.0,
+    };
+    b.doors.push(Door {
+        id: 0x7200_0021,
+        name: "Iron Door".into(),
+        across: (door_at(-14.0), door_at(-6.0)),
+        open: false,
+        lever: None,
+        picks: None,
+        lever_only: None,
+    });
+    b.stand(at(0));
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(400.0, |b| b.hunt.progress().rounds >= 4),
+        "{:?}",
+        b.log()
+    );
+    // Given up on once, the rooms behind it are left out of a round together, not one a round:
+    // one walk a round fails at it.
+    let log = b.log();
+    let rounds = log
+        .iter()
+        .filter(|l| l.contains("A round of the rooms"))
+        .count();
+    let failed = log
+        .iter()
+        .filter(|l| l.contains("did not work. Door_shut"))
+        .count();
+    assert!(
+        failed <= rounds + 1,
+        "{failed} walks failed in {rounds} rounds: {log:?}"
+    );
+    let written_off = log
+        .iter()
+        .filter(|l| l.contains("could not be reached"))
+        .count();
+    assert!(
+        written_off <= rounds + 1,
+        "one room named a round, the rest left with it: {written_off} in {rounds} rounds"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.contains("stands between rooms 2 and 3")),
+        "{log:?}"
+    );
 }

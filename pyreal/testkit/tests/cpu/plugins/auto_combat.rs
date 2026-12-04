@@ -481,3 +481,40 @@ fn the_client_is_asked_for_the_frames_messages_while_auto_combat_or_auto_loot_is
     assert!(run.host().wants_messages(), "Auto-Loot reads the kills");
     dir.cleanup().expect("cleaned up");
 }
+
+#[test]
+fn an_area_hunt_sees_monsters_out_to_175_metres_and_auto_combat_fights_only_within_its_range() {
+    // 120 metres north: past the 60 metres Auto-Combat looks alone, within an area hunt's look.
+    let far = monster(0x8000_0901, "Drudge Skulker", (0.5, 0.0), 60);
+    let (mut run, mut dir) = rig("combat-far", &[], vec![far], ScriptedFights::new(30));
+    let fielded = |run: &mut PluginRun| {
+        run.host()
+            .automation()
+            .and_then(|n| {
+                n.field()
+                    .map(|f| f.monster(0x8000_0901).map(|m| m.distance))
+            })
+            .flatten()
+    };
+    switch(&mut run, BotFeature::Combat);
+    run.advance(2.0);
+    assert_eq!(fielded(&mut run), None, "Auto-Combat alone looks 60 metres");
+    let centre = run
+        .player_position()
+        .map(|p| pyreal_plugin_host::automation::inventory::place_of(&p));
+    run.host()
+        .set_where_to_hunt(pyreal_plugin_host::automation::hunt::WhereToHunt {
+            centre,
+            radius: 200,
+            ..Default::default()
+        });
+    switch(&mut run, BotFeature::CombatRoam);
+    run.advance(2.0);
+    let d = fielded(&mut run).expect("the area hunt sees it");
+    assert!((100.0..140.0).contains(&d), "{d}");
+    assert!(
+        !attacked(&run).contains(&0x8000_0901) || d <= 20.0,
+        "never attacked from afar"
+    );
+    dir.cleanup().expect("cleaned up");
+}

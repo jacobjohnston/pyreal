@@ -8,7 +8,9 @@
 //! movement. A path of the plugin's own points (`nav.move_along`) is run with the forward key
 //! instead, steered as a journey's walk is (the same follower), and waypoint routes
 //! (`dereth.nav`) are walked so; the way round what stands in between is the client's own
-//! planner's, asked for as a journey or a path (below).
+//! planner's, asked for as a journey or a path (below). A follow (`nav.follow`) runs by the run
+//! lock and steers by that follower too, turning with the turn keys as it runs and walking to
+//! keep pace near its range (see [`crate::chase`]).
 //!
 //! One movement runs at a time across all plugins. Each is a promise:
 //!
@@ -65,11 +67,15 @@ use pyreal_plugin_api::Value;
 use pyreal_primitives::{ObjectId, Position};
 
 use crate::actions::Settled;
+use crate::chase::{Chase, Drive};
 use crate::overlay::Anchor;
 use crate::places;
 
-/// How far off the target's bearing, in degrees, the character may be and still run; beyond it,
-/// it stops and turns in place.
+mod escape;
+pub use escape::{near_portal, nearest_named, on_foot, portals, PORTAL_KEEP_OUT};
+
+/// How far off the target's bearing, in degrees, a move to may be and still run; beyond it, it
+/// stops and turns in place.
 pub const TURN_TOLERANCE: f64 = 15.0;
 /// Seconds without coming half a metre closer before a move fails as `stuck`.
 pub const STUCK_SECS: f64 = 6.0;
@@ -111,6 +117,9 @@ pub const CHAIN_FRAMES: u32 = 2;
 /// And at most this long, in seconds, however few frames that is: at a low frame rate the
 /// plugin has the one frame it hears of the arrival in.
 pub const CHAIN_SECS: f64 = 0.1;
+/// How long, in seconds, a change of the run lock asked of the client stands for the lock
+/// before the client shows it: it takes the change a frame or more later.
+pub const LOCK_ASKED_SECS: f64 = 0.5;
 
 /// A movement.
 #[derive(Debug, Clone, PartialEq)]
@@ -201,6 +210,10 @@ struct Running {
     /// The shut door a move along is opening: the door, when it was last used, and how many
     /// times.
     door: Option<(ObjectId, f64, u32)>,
+    /// A follow's reckoning of its object and its steering.
+    chase: Option<Chase>,
+    /// A hunt's straight walk: how it gets itself unstuck.
+    walk: Option<escape::Escape>,
 }
 
 /// The appraised property a door's lock is picked against (its resistance, as an appraisal
@@ -248,7 +261,7 @@ pub struct Nav {
     plans: std::collections::BTreeMap<u64, (String, i64)>,
     /// Walking routes asked for (`nav.path`) and not yet answered, the same way.
     routes: std::collections::BTreeMap<u64, (String, i64)>,
-    /// Dungeon rooms asked for by the engine: travel id to the host's action id.
+    /// Dungeon rooms asked for by the engine: travel id to the asker's id (the dungeon).
     rooms: std::collections::BTreeMap<u64, i64>,
     /// Rooms the travel answered, for the engine to take.
     rooms_news: Vec<(
@@ -260,6 +273,10 @@ pub struct Nav {
     travel_out: Vec<TravelRequest>,
     /// The plugin the run lock is on for, when the host set it: only this is let go.
     run_owner: Option<String>,
+    /// The run lock last asked of the client, and when, until the client shows it.
+    lock_asked: Option<(bool, f64)>,
+    /// The run lock the host wants and the client does not show yet.
+    lock_wanted: Option<bool>,
     /// The run lock a plugin asked for directly (`nav.autorun`), applied at the next step.
     asked_run: Option<(String, bool)>,
     /// A let-go of the run lock the host set, due at the next step.
@@ -288,6 +305,8 @@ pub struct Nav {
     /// The door each failed move along could not get through, by plugin and promise: what its
     /// `action.failed` carries.
     shut_doors: std::collections::BTreeMap<(String, i64), Value>,
+    /// Where straight walks stopped getting closer.
+    snags: Vec<escape::SnagSpot>,
 }
 
 fn settled(r: &Running, result: Result<Value, String>) -> Settled {
@@ -360,6 +379,8 @@ impl Nav {
             follower: None,
             before,
             door: None,
+            chase: None,
+            walk: None,
         });
         old.map(|r| settled(&r, Err("replaced".into())))
     }
@@ -497,6 +518,35 @@ impl Nav {
         out
     }
 
+    /// Start a walk through `places` in turn for `plugin` as action `id`, without stopping
+    /// between them ([`TravelRequest::Through`]): any movement or journey running fails
+    /// `replaced`.
+    pub fn start_through(
+        &mut self,
+        plugin: &str,
+        id: i64,
+        places: Vec<Position>,
+        allow: TravelAllow,
+    ) -> Vec<Settled> {
+        let mut out = self.start_journey(plugin, id, TravelTarget::Place(places[0]), allow, false);
+        // The journey just asked for is the walk through: its request is replaced.
+        if let Some(TravelRequest::Go { id: travel, .. }) = self.travel_out.pop() {
+            self.travel_out.push(TravelRequest::Through {
+                id: travel,
+                places,
+                allow,
+            });
+        } else {
+            out.clear();
+        }
+        out
+    }
+
+    /// The floor at `at` hurt the character: the travel keeps walks out of floors like it.
+    pub fn tell_hazard(&mut self, at: Position) {
+        self.travel_out.push(TravelRequest::Hazard { at });
+    }
+
     /// How many plans and walking routes `plugin` is waiting on.
     #[must_use]
     pub fn waiting_plans(&self, plugin: &str) -> usize {
@@ -526,15 +576,15 @@ impl Nav {
         self.routes.insert(travel, (plugin.to_owned(), id));
     }
 
-    /// Ask the travel for the rooms of the dungeon the character stands in, for the host's action
-    /// `id`; the answer comes back through [`Nav::take_rooms`].
+    /// Ask the travel for the rooms of the dungeon the character stands in, under `id`; the
+    /// answer comes back through [`Nav::take_rooms`]. Nothing a movement does stops the search.
     pub fn ask_rooms(&mut self, id: i64) {
         let travel = self.travel_id();
         self.travel_out.push(TravelRequest::Rooms { id: travel });
         self.rooms.insert(travel, id);
     }
 
-    /// The rooms the travel answered since the last call, by the action that asked.
+    /// The rooms the travel answered since the last call, by the id they were asked under.
     pub fn take_rooms(
         &mut self,
     ) -> Vec<(
@@ -773,15 +823,52 @@ impl Nav {
     /// Set the run lock on for `plugin`, or let go of it when the host set it.
     fn run(&mut self, frame: &mut HookFrame<'_>, plugin: &str, on: bool) {
         if on {
-            if !frame.places.autorun() {
-                frame.nav(NavRequest::Autorun(true));
-            }
+            self.set_lock(frame, true);
             self.run_owner = Some(plugin.to_owned());
         } else if self.run_owner.as_deref() == Some(plugin) {
-            if frame.places.autorun() {
-                frame.nav(NavRequest::Autorun(false));
-            }
+            self.set_lock(frame, false);
             self.run_owner = None;
+        }
+    }
+
+    /// The change of the run lock asked of the client that it has yet to show.
+    fn lock_asked(&mut self, frame: &HookFrame<'_>) -> Option<bool> {
+        let shown = frame.places.autorun();
+        match self.lock_asked {
+            Some((asked, at)) if asked != shown && frame.local_time - at < LOCK_ASKED_SECS => {
+                Some(asked)
+            }
+            _ => {
+                self.lock_asked = None;
+                None
+            }
+        }
+    }
+
+    /// Whether the run lock is on, or has been asked to be and the client has yet to show it.
+    fn lock(&mut self, frame: &HookFrame<'_>) -> bool {
+        self.lock_asked(frame)
+            .unwrap_or_else(|| frame.places.autorun())
+    }
+
+    /// Have the run lock on or off.
+    fn set_lock(&mut self, frame: &mut HookFrame<'_>, on: bool) {
+        self.lock_wanted = Some(on);
+        self.ask_lock(frame);
+    }
+
+    /// Ask the client for the run lock wanted when it is not already so, or asked to be. The
+    /// client takes the state asked, the latest ask winning, so an ask made while another is on
+    /// its way stands; one the client has not shown in time is asked again.
+    fn ask_lock(&mut self, frame: &mut HookFrame<'_>) {
+        let Some(on) = self.lock_wanted else {
+            return;
+        };
+        if on != self.lock(frame) {
+            frame.nav(NavRequest::Autorun(on));
+            self.lock_asked = Some((on, frame.local_time));
+        } else if on == frame.places.autorun() {
+            self.lock_wanted = None;
         }
     }
 
@@ -810,12 +897,14 @@ impl Nav {
             .trip
             .as_ref()
             .is_some_and(|t| t.id & NATIVE_TRIP != 0);
-        if frame.player_input {
+        if frame.player_input || frame.player_moving {
             self.chain = None;
-            // The player has the controls: the run lock is theirs, and a movement ends with
-            // whatever it held let go.
+            // The player has the controls, pressing or holding them: the run lock is theirs, and
+            // a movement ends with whatever it held let go.
             self.player_moved = Some(now);
             self.run_owner = None;
+            self.lock_asked = None;
+            self.lock_wanted = None;
             self.release = false;
             self.asked_run = None;
             Self::let_go_of(frame, &mut self.held);
@@ -838,11 +927,12 @@ impl Nav {
                 .take()
                 .map(|r| settled(&r, Err("travelling".into())));
         }
+        self.ask_lock(frame);
         if let Some((plugin, on)) = self.asked_run.take() {
             self.run(frame, &plugin, on);
         }
-        if std::mem::take(&mut self.release) && self.run_owner.is_none() && frame.places.autorun() {
-            frame.nav(NavRequest::Autorun(false));
+        if std::mem::take(&mut self.release) && self.run_owner.is_none() && self.lock(frame) {
+            self.set_lock(frame, false);
             stopping = true;
         }
         if let Some(mut c) = self.chain.take() {
@@ -916,13 +1006,26 @@ impl Nav {
                         }
                         let (_, best_at) = *best;
                         let first = *r.from.get_or_insert(d);
+                        let escaping = r
+                            .walk
+                            .as_ref()
+                            .is_some_and(|e| e.busy() || now - best_at > escape::ESCAPE_AFTER);
                         if d <= range {
                             self.arrived(&r, now);
                             Some(Ok(Value::map().with("distance", (d * 10.0).round() / 10.0)))
+                        } else if escaping {
+                            if self.escape(&mut r, frame, &me, &at, range, now) {
+                                return None;
+                            }
+                            None
                         } else if now - best_at > STUCK_SECS {
                             self.run(frame, &plugin, false);
                             Some(Err("stuck".to_owned()))
-                        } else if now - r.started > first / SLOWEST_PACE + 20.0 {
+                        } else if now - r.started
+                            > first / SLOWEST_PACE
+                                + 20.0
+                                + if r.walk.is_some() { 30.0 } else { 0.0 }
+                        {
                             self.run(frame, &plugin, false);
                             Some(Err("timeout".to_owned()))
                         } else {
@@ -1002,21 +1105,31 @@ impl Nav {
             Goal::Follow { object, range } => match frame.places.object(object) {
                 None if now - r.seen > LOST_SECS => {
                     self.run(frame, &plugin, false);
+                    Self::let_go_of(frame, &mut self.held);
                     Some(Err("lost".to_owned()))
                 }
                 None => {
-                    self.run(frame, &plugin, false);
+                    self.drive(frame, &plugin, Drive::default());
                     None
                 }
                 Some(at) => {
                     r.seen = now;
-                    let d = places::ground_distance(&me, &at);
-                    if d <= range {
-                        self.run(frame, &plugin, false);
-                    } else if !stopping
-                        && (d > range + 1.0 || self.run_owner.as_deref() == Some(plugin.as_str()))
-                    {
-                        self.steer(&mut r, frame, &me, &at, range, now);
+                    if !stopping {
+                        let sight = frame.places;
+                        let drive = r.chase.get_or_insert_with(Chase::default).step(
+                            &me,
+                            at,
+                            frame.places.moving(object),
+                            range,
+                            now,
+                            |a, b| {
+                                sight.sight(
+                                    &places::raised(a, places::SIGHT_HEIGHT),
+                                    &places::raised(b, places::SIGHT_HEIGHT),
+                                )
+                            },
+                        );
+                        self.drive(frame, &plugin, drive);
                     }
                     None
                 }
@@ -1028,6 +1141,16 @@ impl Nav {
                 self.running = Some(r);
                 None
             }
+        }
+    }
+
+    /// A follow's controls this frame: the run lock, the walk key, a turn key, and the heading.
+    fn drive(&mut self, frame: &mut HookFrame<'_>, plugin: &str, drive: Drive) {
+        self.set_held(frame, NavKey::Walk, drive.walk);
+        self.set_turn(frame, drive.turn);
+        self.run(frame, plugin, drive.run);
+        if let Some(heading) = drive.face {
+            frame.nav(NavRequest::Heading(heading));
         }
     }
 
@@ -1235,7 +1358,7 @@ impl Nav {
         let b = places::bearing(me, at);
         let off = places::turn(places::heading(me), b).abs();
         let plugin = r.plugin.clone();
-        let running = self.run_owner.as_deref() == Some(plugin.as_str()) && frame.places.autorun();
+        let running = self.run_owner.as_deref() == Some(plugin.as_str()) && self.lock(frame);
         // How near it passes, running on as it faces.
         let passes =
             places::ground_distance(me, at) * pyreal_primitives::num::math::sin(off.to_radians());
@@ -1305,6 +1428,10 @@ pub fn leg_value(leg: &TravelLeg) -> Value {
             .with("token", token.as_str())
             .with("from", place(at))
             .with("to", place(to)),
+        TravelLeg::Drop { from, to, height } => v
+            .with("from", place(from))
+            .with("to", place(to))
+            .with("height", f64::from(*height)),
     }
 }
 
@@ -1363,3 +1490,8 @@ fn learned_value(what: &Learned) -> Value {
             .with("to", places::to_value(to)),
     }
 }
+
+#[cfg(test)]
+mod follow_tests;
+#[cfg(test)]
+mod walk_tests;

@@ -1,14 +1,16 @@
 //! Follow and Assist and the control lease through the real client in the scripted world: clients
 //! on one bus find each other through the host's local peers, a follower keeps up with the one
-//! that leads and helps it, the player's movement comes first, the world's rules hold; a Luau
-//! plugin takes an activity, switches native features and reads them, and a `.met` meta's "set
-//! option" switches them by VTank's names.
+//! that leads (steering while it runs, at its pace, stopping behind it) and helps it, the
+//! player's movement comes first, the world's rules hold; a Luau plugin takes an activity,
+//! switches native features and reads them, and a `.met` meta's "set option" switches them by
+//! VTank's names.
 
 use pyreal_automation::LineKind;
 use pyreal_dat::testing::ScratchDir;
 use pyreal_plugin_api::{BotFeature, BotRule, WorldPolicy};
 use pyreal_plugin_host::automation::Ask;
 use pyreal_plugin_host::{LocalBus, Package};
+use pyreal_primitives::num::math;
 use pyreal_testkit::plugins::{PluginRun, ScriptedObject, START_EW, START_NS};
 
 /// Metres to map units: a map unit is 240 metres.
@@ -103,9 +105,11 @@ fn a_follower_finds_the_client_that_leads_and_keeps_within_range_of_it() {
     together(&mut leader, &mut [&mut follower], 1.5, true, LEADER);
     let r = row(&mut follower);
     assert!(r.on);
-    assert_eq!(
-        r.report.doing.as_deref(),
-        Some("Following Leader, 25 metres behind."),
+    assert!(
+        r.report
+            .doing
+            .as_deref()
+            .is_some_and(|d| d.starts_with("Following Leader, 2") && d.ends_with(" metres behind.")),
         "{r:?}"
     );
     together(&mut leader, &mut [&mut follower], 10.0, true, LEADER);
@@ -259,6 +263,252 @@ fn the_players_own_trip_from_travel_comes_before_following() {
     follower.player_stops_trip();
     together(&mut leader, &mut [&mut follower], 15.0, true, LEADER);
     assert!(apart(&leader, &follower) <= 5.0, "and follows once it ends");
+}
+
+/// A tenth of a second of a run behind a leader on a course.
+struct Tick {
+    t: f64,
+    /// Metres from the follower to the leader.
+    gap: f64,
+    /// The leader moved during it.
+    moving: bool,
+    /// Metres north of the start: the follower's, and the leader's; and the follower's east.
+    me_north: f64,
+    leader_north: f64,
+    me_east: f64,
+    /// What the follower's body was asked to do during it.
+    lines: Vec<String>,
+}
+
+/// Metres north and east of the start, as map coordinates.
+fn at(north: f64, east: f64) -> (f64, f64) {
+    (START_NS + north * UNIT, START_EW + east * UNIT)
+}
+
+/// The follower switched on `behind` metres south of the leader, `aside` metres west of it; the
+/// leader stands `wait` seconds then runs `legs` (each a heading clockwise from north and metres)
+/// at `pace` metres a second and stands at the end; `secs` in all, the follower seeing the
+/// leader's character where the leader's client has it.
+fn course(
+    behind: f64,
+    aside: f64,
+    legs: &[(f64, f64)],
+    pace: f64,
+    wait: f64,
+    secs: f64,
+) -> (PluginRun, Vec<Tick>) {
+    let dir = ScratchDir::new("follow-course").expect("a scratch folder");
+    let bus = LocalBus::new();
+    let mut leader = client(&bus, "Leader", LEADER, true, &dir);
+    let mut follower = client(&bus, "Follower", FOLLOWER, false, &dir);
+    let mut points = vec![(behind, aside)];
+    for &(heading, metres) in legs {
+        let (n, e) = points[points.len() - 1];
+        let r = heading.to_radians();
+        points.push((n + math::cos(r) * metres, e + math::sin(r) * metres));
+    }
+    let length: f64 = legs.iter().map(|l| l.1).sum();
+    let place_at = |s: f64| {
+        let mut left = s.clamp(0.0, length);
+        for (w, &(_, metres)) in points.windows(2).zip(legs) {
+            if left <= metres {
+                let f = left / metres;
+                return (
+                    w[0].0 + (w[1].0 - w[0].0) * f,
+                    w[0].1 + (w[1].1 - w[0].1) * f,
+                );
+            }
+            left -= metres;
+        }
+        points[points.len() - 1]
+    };
+    let (ns, ew) = at(behind, aside);
+    leader.place_player(ns, ew);
+    follower.place_player(START_NS, START_EW);
+    follower
+        .host()
+        .ask_automation(Ask::Switch(BotFeature::Follow, true));
+    let mut ticks = Vec::new();
+    let mut said = follower.moves().len();
+    let mut was = place_at(0.0);
+    // The follower's own clock: a run's steps of a tenth of a second hold a whole number of
+    // frames, so it may run behind the steps asked of it.
+    let t0 = follower.since_entry();
+    loop {
+        let t = follower.since_entry() - t0 + 0.1;
+        if t > secs {
+            break;
+        }
+        let now = place_at((t - wait).max(0.0) * pace);
+        let (ns, ew) = at(now.0, now.1);
+        leader.place_player(ns, ew);
+        leader.advance(0.1);
+        follower.move_object(LEADER, ns, ew);
+        follower.advance(0.1 + 1e-9);
+        let lines = follower.moves()[said..].to_vec();
+        said += lines.len();
+        let me = follower.player_place().expect("a place");
+        ticks.push(Tick {
+            t,
+            gap: apart(&leader, &follower),
+            moving: now != was,
+            me_north: (me.0 - START_NS) / UNIT,
+            leader_north: now.0,
+            me_east: (me.1 - START_EW) / UNIT,
+            lines,
+        });
+        was = now;
+    }
+    (follower, ticks)
+}
+
+/// When the leader set off and when it stopped.
+fn ran(ticks: &[Tick]) -> (f64, f64) {
+    let first = ticks.iter().find(|k| k.moving).map_or(0.0, |k| k.t);
+    let last = ticks.iter().rev().find(|k| k.moving).map_or(0.0, |k| k.t);
+    (first, last)
+}
+
+/// The times the follower's body was asked `line` between `from` and `to` seconds.
+fn asked(ticks: &[Tick], line: &str, from: f64, to: f64) -> Vec<f64> {
+    ticks
+        .iter()
+        .filter(|k| k.t >= from && k.t <= to && k.lines.iter().any(|l| l.starts_with(line)))
+        .map(|k| k.t)
+        .collect()
+}
+
+/// The least and the most gap between `from` and `to` seconds.
+fn gaps(ticks: &[Tick], from: f64, to: f64) -> (f64, f64) {
+    ticks
+        .iter()
+        .filter(|k| k.t >= from && k.t <= to)
+        .fold((f64::MAX, f64::MIN), |(lo, hi), k| {
+            (lo.min(k.gap), hi.max(k.gap))
+        })
+}
+
+#[test]
+fn automation_follow_steers_after_a_leader_off_to_the_side_and_round_corners_without_stopping_to_turn(
+) {
+    for aside in [8.0, -8.0] {
+        // The leader 12 metres ahead and 8 to one side weaves 45 degrees each way, then turns a
+        // right-angled corner and another.
+        let legs = [
+            (0.0, 10.0),
+            (45.0, 12.0),
+            (-45.0, 12.0),
+            (0.0, 10.0),
+            (90.0, 15.0),
+            (0.0, 15.0),
+        ];
+        let (_, ticks) = course(12.0, aside, &legs, 3.0, 8.0, 36.0);
+        let (set_off, stopped) = ran(&ticks);
+        // Once it has started after the leader.
+        let from = asked(&ticks, "autorun on", set_off, stopped)
+            .first()
+            .copied()
+            .expect("it follows the leader that sets off");
+        // The weave, 44 metres: no stop at all.
+        let corner = set_off + 44.0 / 3.0;
+        assert!(
+            asked(&ticks, "autorun off", from, corner).is_empty(),
+            "{aside} m aside: it never stops while the leader weaves"
+        );
+        // At the corners, inside the range, the leader crossing in front may have the run let go
+        // of for a moment; it is taken up again at once and the follower never stands.
+        for off in asked(&ticks, "autorun off", corner, stopped) {
+            assert!(
+                !asked(&ticks, "autorun on", off, off + 0.2).is_empty(),
+                "{aside} m aside: it stood at {off:.1} s while the leader ran"
+            );
+        }
+        assert!(
+            asked(&ticks, "face", from, stopped).is_empty(),
+            "{aside} m aside: it never stands to turn"
+        );
+        // The ways it ran, clockwise from north: through the weave and the corner, as it ran.
+        let ways: Vec<f64> = ticks
+            .windows(2)
+            .filter(|w| w[1].t >= from && w[1].t <= stopped)
+            .filter_map(|w| {
+                let (n, e) = (w[1].me_north - w[0].me_north, w[1].me_east - w[0].me_east);
+                (math::hypot(n, e) > 0.2).then(|| math::atan2(e, n).to_degrees())
+            })
+            .collect();
+        let (left, right) = ways
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, r), w| (l.min(*w), r.max(*w)));
+        assert!(
+            left <= -20.0 && right >= 45.0,
+            "{aside} m aside: it steers after the leader while running: {left:.0}..{right:.0}"
+        );
+        let (_, worst) = gaps(&ticks, from + 3.0, stopped);
+        assert!(
+            worst <= 9.0,
+            "{aside} m aside: it keeps up, worst gap {worst:.1} m"
+        );
+    }
+}
+
+#[test]
+fn automation_follow_keeps_pace_near_its_range_behind_a_running_leader() {
+    // The leader runs north at three quarters of the follower's running pace.
+    let (follower, ticks) = course(8.0, 0.0, &[(0.0, 120.0)], 3.0, 8.0, 46.0);
+    let (set_off, stopped) = ran(&ticks);
+    let from = asked(&ticks, "autorun on", set_off, stopped)
+        .first()
+        .copied()
+        .expect("it follows");
+    assert!(
+        asked(&ticks, "autorun off", from, stopped).is_empty(),
+        "it never stops while the leader runs"
+    );
+    let (least, most) = gaps(&ticks, from + 8.0, stopped);
+    assert!(
+        least >= 2.0 && most <= 5.5,
+        "it holds the range of 3 metres: {least:.1}..{most:.1} m"
+    );
+    assert!(
+        !asked(&ticks, "hold walk", from, stopped).is_empty(),
+        "it eases off to a walk near the range"
+    );
+    drop(follower);
+}
+
+#[test]
+fn automation_follow_stops_behind_a_leader_that_stops_and_stays_there() {
+    let (mut follower, ticks) = course(8.0, 0.0, &[(0.0, 30.0)], 3.0, 2.0, 25.0);
+    let (_, stopped) = ran(&ticks);
+    let last_off = asked(&ticks, "autorun off", stopped, 25.0);
+    let off = last_off.first().copied().expect("it stops");
+    assert!(
+        off - stopped <= 1.5,
+        "it stops soon after the leader: {:.1} s",
+        off - stopped
+    );
+    for k in ticks.iter().filter(|k| k.t >= stopped) {
+        assert!(
+            k.me_north < k.leader_north - 1.0,
+            "at {:.1} s it is behind the leader, never past it: {:.1} m north, the leader {:.1}",
+            k.t,
+            k.me_north,
+            k.leader_north
+        );
+    }
+    let (least, most) = gaps(&ticks, stopped + 3.0, 25.0);
+    assert!(
+        least >= 1.0 && most <= 5.0,
+        "it stands within reach of the range: {least:.1}..{most:.1} m"
+    );
+    assert!(
+        asked(&ticks, "autorun on", off, 25.0).is_empty(),
+        "it stays standing"
+    );
+    assert_eq!(
+        row(&mut follower).report.doing.as_deref(),
+        Some("Next to Leader.")
+    );
 }
 
 #[test]

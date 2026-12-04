@@ -45,6 +45,8 @@ pub struct Door {
     pub lever: Option<(u32, Place)>,
     /// A lockpick opens it after this many tries; `None`: it can't be picked.
     pub picks: Option<u32>,
+    /// Whether the server says it opens only by its lever; `None`: it hasn't said.
+    pub lever_only: Option<bool>,
 }
 
 /// A portal and where it leads.
@@ -86,6 +88,10 @@ pub struct Beat {
     pub frozen: bool,
     /// The dungeon's rooms the world finds, or why it doesn't.
     pub rooms: Result<Rooms, String>,
+    /// How long a search for the rooms takes, and how many the hunt asked for.
+    pub rooms_take: Duration,
+    pub rooms_asked: usize,
+    searching: bool,
     /// Metres a second.
     pub pace: f32,
     /// Every monster of the beat, where it stands, alive or dead.
@@ -94,6 +100,8 @@ pub struct Beat {
     pub respawn: Option<Duration>,
     deaths_at: Vec<(Monster, Duration)>,
     walking: Option<Walking>,
+    /// The places a walk through several goes on to after the one walked to.
+    through: std::collections::VecDeque<Place>,
     /// Uses that finish later: the action, when, and what they do.
     later: Vec<(ActionId, Duration, Later)>,
     /// Where the character stood each second.
@@ -105,6 +113,15 @@ pub struct Beat {
     pub per_kill: u64,
     /// Doors a pick was tried on, how many times.
     pub picked: Vec<(u32, u32)>,
+    /// The keys the character carries, each with its name and the door it opens.
+    pub keys: Vec<(u32, String, u32)>,
+    /// Recall spells the character casts, and where each lands it.
+    pub recalls: Vec<(u32, Place)>,
+    /// The chat lines automation said.
+    pub said: Vec<String>,
+    /// Pools of lava, each a middle and a radius: standing in one hurts every second.
+    pub lava: Vec<(Place, f32)>,
+    burnt_at: Duration,
 }
 
 /// What a use does once it finishes.
@@ -112,7 +129,7 @@ pub struct Beat {
 enum Later {
     Open(u32),
     Teleport(Place),
-    Rooms,
+    Rooms(u16),
     Journey(Place),
 }
 
@@ -160,17 +177,26 @@ impl Beat {
             stuck: Vec::new(),
             frozen: false,
             rooms: Err("no_place".into()),
+            rooms_take: Duration::from_secs(1),
+            rooms_asked: 0,
+            searching: false,
             pace: 4.0,
             monsters,
             respawn: None,
             deaths_at: Vec::new(),
             walking: None,
+            through: std::collections::VecDeque::new(),
             later: Vec::new(),
             trail: Vec::new(),
             trail_at: Duration::ZERO,
             dead_since: None,
             per_kill: 1_000,
             picked: Vec::new(),
+            keys: Vec::new(),
+            recalls: Vec::new(),
+            said: Vec::new(),
+            lava: Vec::new(),
+            burnt_at: Duration::ZERO,
         };
         b.set();
         b
@@ -290,6 +316,7 @@ impl Beat {
                 kind: FixtureKind::Door { open: d.open },
                 place: mid,
                 distance: mid.distance(&here),
+                lever_only: d.lever_only,
             });
             if let Some((id, at)) = d.lever {
                 fixtures.push(Fixture {
@@ -298,6 +325,7 @@ impl Beat {
                     kind: FixtureKind::Lever,
                     place: at,
                     distance: at.distance(&here),
+                    lever_only: None,
                 });
             }
         }
@@ -308,6 +336,7 @@ impl Beat {
                 kind: FixtureKind::Portal,
                 place: p.at,
                 distance: p.at.distance(&here),
+                lever_only: None,
             });
         }
         fixtures.retain(|f| f.distance <= 30.0);
@@ -332,6 +361,10 @@ impl Beat {
                 LOCKPICK,
                 crate::sample_loot::thing(LOCKPICK, "Reliable Lockpick", ME),
             );
+        }
+        for (id, name, _) in &self.keys {
+            inv.items
+                .insert(*id, crate::sample_loot::thing(*id, name, ME));
         }
         self.fight.world.obs.inventory = Some(Arc::new(inv));
         self.fight.set();
@@ -375,6 +408,27 @@ impl Beat {
             self.fight.world.obs.position = Some(LIFESTONE);
         }
         self.step(secs);
+        let here = self.here();
+        if self.lava.iter().any(|(c, r)| here.across(c) < *r)
+            && now.saturating_sub(self.burnt_at) >= Duration::from_secs(1)
+        {
+            self.burnt_at = now;
+            self.fight
+                .world
+                .obs
+                .hazard_hits
+                .push(crate::hazard::HazardHit {
+                    amount: 12,
+                    what: "lava".into(),
+                });
+        }
+        // A search for the rooms runs in the background, whatever the engine does meanwhile.
+        if let Some(d) = self.hunt.rooms_wanted().filter(|_| !self.searching) {
+            self.searching = true;
+            self.rooms_asked += 1;
+            self.later
+                .push((ActionId(0), now + self.rooms_take, Later::Rooms(d)));
+        }
         let due: Vec<(ActionId, Later)> = self
             .later
             .iter()
@@ -399,18 +453,16 @@ impl Beat {
                         });
                     }
                 }
-                Later::Rooms => {
-                    if let Ok(r) = &self.rooms {
-                        self.fight.world.obs.rooms = Some(Arc::new(r.clone()));
+                Later::Rooms(d) => {
+                    self.searching = false;
+                    match &self.rooms {
+                        Ok(r) => self.fight.world.obs.rooms = Some(Arc::new(r.clone())),
+                        Err(why) => self.hunt.rooms_not_found(d, why),
                     }
                 }
             }
             if id != ActionId(0) {
-                let r = match (l, &self.rooms) {
-                    (Later::Rooms, Err(why)) => Err(why.clone()),
-                    _ => Ok(()),
-                };
-                self.fight.world.answer(id, r);
+                self.fight.world.answer(id, Ok(()));
             }
         }
         // The dead come back where they stood, as new monsters.
@@ -462,6 +514,24 @@ impl Beat {
         let left = here.across(&w.to);
         if left <= w.within {
             self.walking = None;
+            // On to the next of a walk through several, without a stop.
+            if let Some(next) = self.through.pop_front() {
+                if self.door_between(&here, &next).is_some() {
+                    self.through.clear();
+                    self.fight.world.answer(w.id, Err("door_shut".into()));
+                    return;
+                }
+                let d = here.across(&next);
+                self.walking = Some(Walking {
+                    to: next,
+                    detour: if self.sight(&here, &next) { 1.0 } else { 1.5 },
+                    nearer_at: now,
+                    best: d,
+                    length: d,
+                    ..w
+                });
+                return;
+            }
             self.fight.world.answer(w.id, Ok(()));
             return;
         }
@@ -535,6 +605,23 @@ impl Beat {
     /// lockpicks and portals do what they do, and the fight answers the rest.
     pub fn serve(&mut self) {
         let now = self.fight.clock.now();
+        // Lines said are said.
+        for id in self.fight.world.outstanding().to_vec() {
+            let line = self
+                .fight
+                .world
+                .sent
+                .iter()
+                .find(|(i, _)| *i == id)
+                .and_then(|(_, a)| match &a.body {
+                    Body::Line(l) => Some(l.clone()),
+                    Body::Command(_) => None,
+                });
+            if let Some(l) = line {
+                self.said.push(l);
+                self.fight.world.answer(id, Ok(()));
+            }
+        }
         for id in self.fight.world.outstanding().to_vec() {
             let Some(cmd) = self
                 .fight
@@ -571,10 +658,32 @@ impl Beat {
                         length: here.across(&to),
                     });
                 }
-                Command::FindRooms => {
+                Command::WalkThrough(points) => {
                     self.fight.world.hold(id);
-                    self.later
-                        .push((id, now + Duration::from_secs(1), Later::Rooms));
+                    if let Some(w) = self.walking.take() {
+                        self.fight.world.answer(w.id, Err("replaced".into()));
+                    }
+                    let mut points: std::collections::VecDeque<Place> = points.into();
+                    let Some(first) = points.pop_front() else {
+                        self.fight.world.answer(id, Err("no_target".into()));
+                        continue;
+                    };
+                    let here = self.here();
+                    if self.door_between(&here, &first).is_some() {
+                        self.fight.world.answer(id, Err("door_shut".into()));
+                        continue;
+                    }
+                    let detour = if self.sight(&here, &first) { 1.0 } else { 1.5 };
+                    self.through = points;
+                    self.walking = Some(Walking {
+                        id,
+                        to: first,
+                        within: 1.0,
+                        detour,
+                        nearer_at: now,
+                        best: here.across(&first),
+                        length: here.across(&first),
+                    });
                 }
                 Command::Use(target) => {
                     if let Some(d) = self
@@ -601,6 +710,38 @@ impl Beat {
                             Later::Teleport(to),
                         ));
                     }
+                }
+                Command::UseOn { item, target } if self.keys.iter().any(|(k, _, _)| *k == item) => {
+                    self.fight.world.hold(id);
+                    let fits = self.keys.iter().any(|(k, _, d)| *k == item && *d == target);
+                    if fits {
+                        if let Some(d) = self.doors.iter_mut().find(|d| d.id == target) {
+                            d.open = true;
+                        }
+                        self.fight.world.answer(id, Ok(()));
+                    } else {
+                        self.fight
+                            .world
+                            .answer(id, Err("the key does not fit".into()));
+                    }
+                }
+                Command::Cast {
+                    spell,
+                    target: None,
+                } if self.recalls.iter().any(|(s, _)| *s == spell) => {
+                    self.fight.world.hold(id);
+                    let to = self
+                        .recalls
+                        .iter()
+                        .find(|(s, _)| *s == spell)
+                        .map(|(_, p)| *p)
+                        .unwrap_or(LIFESTONE);
+                    self.fight.world.answer(id, Ok(()));
+                    self.later.push((
+                        ActionId(0),
+                        now + Duration::from_secs(3),
+                        Later::Teleport(to),
+                    ));
                 }
                 Command::UseOn { item, target } if item == LOCKPICK => {
                     self.fight.world.hold(id);
@@ -656,9 +797,10 @@ impl Beat {
     pub fn walks(&self) -> Vec<Place> {
         self.commands()
             .into_iter()
-            .filter_map(|c| match c {
-                Command::Walk { to, .. } => Some(to),
-                _ => None,
+            .flat_map(|c| match c {
+                Command::Walk { to, .. } => vec![to],
+                Command::WalkThrough(points) => points,
+                _ => Vec::new(),
             })
             .collect()
     }

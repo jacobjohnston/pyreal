@@ -3,10 +3,16 @@
 //! Two activities share one state. **Hunting a route** (`combat_route`) follows a route's points
 //! in turn: walks to each, waits out a pause, uses a portal; a circular route starts over, a
 //! linear one turns back at each end, and one walked once ends. **Hunting an area**
-//! (`combat_roam`) roams outdoors to place after place within a radius of a centre, Auto-Combat
-//! fighting only what is inside it, and in a dungeon patrols its rooms: the nearest room not yet
-//! visited this round, then back to where the patrol began, and out again once the room seen
-//! longest ago was last seen the revisit time before.
+//! (`combat_roam`) roams outdoors, or in a building, to place after place within a radius of a
+//! centre, Auto-Combat fighting only what is inside it, and in a dungeon patrols its rooms. The
+//! client finds a dungeon's rooms in the background ([`HuntHandle::rooms_wanted`]), with no turn
+//! taken, and they are kept for the run. A round of the rooms is laid out when it begins (see [`Coverage`]): every room, dead ends and
+//! closets first so the walk doubles back least; a sweep that stops only where it sees the rest;
+//! or an explore that enters each room once and then stops. A room walked through counts as
+//! visited. At a round's end the patrol walks to the monsters still known in the dungeon, then
+//! walks back to where it began and goes out again at once; a room seen within the revisit time
+//! when a round begins is passed over that round. A join between two rooms that no walk gets
+//! through is closed for the rest of the hunt, and the round laid out round it.
 //!
 //! Both come after fighting and looting: a walk stops for Auto-Combat, Auto-Loot or anything
 //! before them that wants a turn, and the same point or room is walked to again after. A walk is
@@ -16,7 +22,7 @@
 //! same way while Auto-Combat says what it would fight and fights nothing.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,18 +31,51 @@ use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{
-    Activity, After, Answer, Priority, Report, Signal, Step, View, Want, GAVE_WAY,
+    Activity, After, Answer, Priority, Report, Signal, Step, View, Want, GAVE_WAY, PLAYER_TOOK_OVER,
 };
 use crate::clock::Budget;
 use crate::combat::{CombatHandle, FixtureKind};
 use crate::command::Command;
 use crate::world::{Observation, Place};
 
-/// How near a room's middle the character still counts as in it, metres.
-const NEAR_ROOM: f32 = 25.0;
-
-/// How long after pulling a lever or picking a lock the door is looked at again.
+/// How long after picking a lock or trying a key the door is looked at again.
 const DOOR_WAIT: Duration = Duration::from_secs(2);
+
+/// How long after a lever is pulled its door is watched before the lever is pulled again (a pull
+/// before the door has swung shuts it again), and after the second pull before the door is
+/// given up on: doors open about four and a half seconds after the pull.
+const LEVER_WATCH: Duration = Duration::from_secs(8);
+const LEVER_WATCH_AGAIN: Duration = Duration::from_secs(8);
+
+/// How far from its door a lever may stand and still be tried for it, metres: some stand across
+/// the dungeon from their door.
+const LEVER_FAR: f32 = 80.0;
+
+/// How long after stepping on a pressure plate its door is watched.
+const PLATE_WATCH: Duration = Duration::from_secs(4);
+
+/// How far off the straight way a shut door may stand and still be across it, metres.
+const DOOR_ACROSS_WAY: f32 = 3.0;
+
+/// How many carried keys are tried on a locked door.
+const KEY_TRIES: usize = 4;
+
+/// How many times a recall point tries to take up a caster or the magic stance.
+const READY_TRIES: u32 = 4;
+
+/// How long a recall takes to land before it counts as refused.
+const RECALL_WAIT: Duration = Duration::from_secs(40);
+
+/// How far a fight or a loot must have taken the character from where its walk gave way for the
+/// route to be joined again at the nearest point, metres.
+const REJOIN_AFTER: f32 = 10.0;
+
+/// How many points ahead a route is joined again at, at most.
+const REJOIN_AHEAD: usize = 8;
+
+/// Chat lines a route's chat point does not send: other bots' commands, which the server would
+/// take as chat.
+const BOT_COMMANDS: [&str; 4] = ["/vt", "/ra", "/mt", "/ub"];
 
 /// The skill picking a lock takes.
 pub const LOCKPICK_SKILL: u32 = 23;
@@ -72,7 +111,22 @@ pub enum Waypoint {
     Pause(Duration),
     /// Use the portal of this name standing there, and go through.
     Portal { at: Place, name: String },
-    /// A point Hunting a route passes over (a recall, a chat line, a vendor, a jump), named.
+    /// Cast this recall spell, and wait to land.
+    Recall { spell: u32 },
+    /// Say this line in chat.
+    Chat(String),
+    /// Face `heading` (degrees clockwise from north) and jump, charged `hold` seconds, walking
+    /// when `walk`.
+    Jump { heading: f32, hold: f32, walk: bool },
+    /// Walk to this vendor and open its shop, for Auto-Sell.
+    Vendor {
+        at: Place,
+        id: Option<u32>,
+        name: String,
+    },
+    /// Walk to this person and use them.
+    Npc { at: Place, name: String },
+    /// A point Hunting a route passes over, named.
     Other { at: Option<Place>, what: String },
 }
 
@@ -81,9 +135,12 @@ impl Waypoint {
     #[must_use]
     pub const fn place(&self) -> Option<&Place> {
         match self {
-            Self::Walk(p) | Self::Portal { at: p, .. } => Some(p),
+            Self::Walk(p)
+            | Self::Portal { at: p, .. }
+            | Self::Vendor { at: p, .. }
+            | Self::Npc { at: p, .. } => Some(p),
             Self::Other { at, .. } => at.as_ref(),
-            Self::Pause(_) => None,
+            Self::Pause(_) | Self::Recall { .. } | Self::Chat(_) | Self::Jump { .. } => None,
         }
     }
 }
@@ -96,6 +153,104 @@ pub struct Route {
     pub kind: RouteKind,
     pub points: Vec<Waypoint>,
 }
+
+/// How a dungeon patrol covers the rooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Coverage {
+    /// Every room each round, dead ends first, round after round.
+    #[default]
+    Patrol,
+    /// Only the rooms that see the rest: every room is a stop or joins one whose middle is within
+    /// [`SWEEP_SIGHT`] of its own; round after round.
+    Sweep,
+    /// Every room once, dead ends first, then the monsters still known; then the patrol stops.
+    Explore,
+}
+
+impl Coverage {
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Patrol => "patrol",
+            Self::Sweep => "sweep",
+            Self::Explore => "explore",
+        }
+    }
+
+    /// The coverage a word names.
+    #[must_use]
+    pub fn from_word(w: &str) -> Option<Self> {
+        [Self::Patrol, Self::Sweep, Self::Explore]
+            .into_iter()
+            .find(|c| c.word() == w)
+    }
+}
+
+/// How near a room's middle the character must be for the room it stands in to count, metres:
+/// a room reaches about 12 m from its first patch.
+const NEAR_ROOM: f32 = 25.0;
+
+/// How a hunt outdoors chooses the monster it walks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HuntPick {
+    /// The one the walk there is shortest to.
+    #[default]
+    Nearest,
+    /// The one with the most others near it.
+    Pack,
+    /// The one with the most health, as an appraisal told it: the most experience for its kill.
+    Experience,
+}
+
+impl HuntPick {
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Nearest => "nearest",
+            Self::Pack => "pack",
+            Self::Experience => "experience",
+        }
+    }
+
+    /// The pick a word names.
+    #[must_use]
+    pub fn from_word(w: &str) -> Option<Self> {
+        [Self::Nearest, Self::Pack, Self::Experience]
+            .into_iter()
+            .find(|p| p.word() == w)
+    }
+}
+
+/// How far off a monster an outdoor hunt walks to, metres: Auto-Combat takes it from there.
+const HUNT_NEAR: f32 = 12.0;
+
+/// How far an outdoor hunt looks for monsters, metres (192 yards).
+const HUNT_RANGE: f32 = 175.0;
+
+/// How far above or below the character a monster out of sight may be and still be walked to,
+/// metres: farther, it is on another floor.
+const HUNT_RISE: f32 = 3.0;
+
+/// How long a monster no walk reached, or that Auto-Combat did not take once walked to, is left.
+const HUNT_SKIP: Duration = Duration::from_secs(120);
+
+/// How long after the walk to a monster ends Auto-Combat has to take it.
+const HUNT_TAKE: Duration = Duration::from_secs(2);
+
+/// How near one another monsters count as one pack, metres.
+const PACK: f32 = 10.0;
+
+/// How long after a failed search a dungeon's rooms are looked for again.
+const ROOMS_AGAIN: Duration = Duration::from_secs(60);
+
+/// How many rooms one walk of a patrol goes through without stopping.
+const THROUGH_ROOMS: usize = 6;
+
+/// How far a sweep's stop sees into a joined room, metres between the rooms' middles.
+pub const SWEEP_SIGHT: f32 = 20.0;
+
+/// How near a monster left in the dungeon the end of a round walks, metres.
+const SWEEP_NEAR: f32 = 8.0;
 
 /// One room of a dungeon, as a patrol visits it.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +274,14 @@ pub struct Rooms {
 }
 
 impl Rooms {
+    /// The room `p` stands in, when its middle is near: of those holding its cell, the one with
+    /// the nearest middle.
+    #[must_use]
+    pub fn room_near(&self, p: &Place) -> Option<u32> {
+        self.room_at(p)
+            .filter(|&r| self.rooms[r as usize].centre.distance(p) < NEAR_ROOM)
+    }
+
     /// The room `p` stands in: of those holding its cell, the one with the nearest middle.
     #[must_use]
     pub fn room_at(&self, p: &Place) -> Option<u32> {
@@ -138,6 +301,12 @@ impl Rooms {
     /// Steps through joined rooms from `from` to each room; `u32::MAX` for one none reach.
     #[must_use]
     pub fn hops(&self, from: u32) -> Vec<u32> {
+        self.hops_open(from, &BTreeSet::new())
+    }
+
+    /// [`Self::hops`] with the joins in `closed` (each `(a, b)` with `a < b`) taken out.
+    #[must_use]
+    pub fn hops_open(&self, from: u32, closed: &BTreeSet<(u32, u32)>) -> Vec<u32> {
         let mut out = vec![u32::MAX; self.rooms.len()];
         let Some(first) = out.get_mut(from as usize) else {
             return out;
@@ -147,6 +316,9 @@ impl Rooms {
         while let Some(i) = queue.pop_front() {
             let next = out[i as usize] + 1;
             for &j in &self.rooms[i as usize].neighbours {
+                if closed.contains(&(i.min(j), i.max(j))) {
+                    continue;
+                }
                 if out.get(j as usize) == Some(&u32::MAX) {
                     out[j as usize] = next;
                     queue.push_back(j);
@@ -154,6 +326,142 @@ impl Rooms {
             }
         }
         out
+    }
+
+    /// The rooms a round visits from `from`, in order, `from` left out: a walk through the rooms
+    /// reached over joins not `closed`, each room's rooms beyond it taken smallest branch first
+    /// (dead ends and closets before the way on), nearer first among equals. A sweep keeps only
+    /// its stops and orders them shorter way first.
+    #[must_use]
+    pub fn tour(&self, from: u32, closed: &BTreeSet<(u32, u32)>, coverage: Coverage) -> Vec<u32> {
+        let n = self.rooms.len();
+        let hops = self.hops_open(from, closed);
+        let open = |a: u32, b: u32| !closed.contains(&(a.min(b), a.max(b)));
+        // The tree of first steps from `from`, and the size of each room's branch.
+        let mut parent = vec![u32::MAX; n];
+        let mut by_hops: Vec<u32> = (0..n)
+            .filter(|&r| hops[r] != u32::MAX)
+            .filter_map(|r| u32::try_from(r).ok())
+            .collect();
+        by_hops.sort_by_key(|&r| (hops[r as usize], r));
+        for &r in &by_hops {
+            if r == from {
+                continue;
+            }
+            parent[r as usize] = self.rooms[r as usize]
+                .neighbours
+                .iter()
+                .copied()
+                .filter(|&q| open(q, r) && hops.get(q as usize) == Some(&(hops[r as usize] - 1)))
+                .min()
+                .unwrap_or(from);
+        }
+        let mut size = vec![1_u32; n];
+        for &r in by_hops.iter().rev() {
+            if r != from {
+                let p = parent[r as usize] as usize;
+                size[p] += size[r as usize];
+            }
+        }
+        let mut order = Vec::new();
+        let mut stack = vec![from];
+        while let Some(r) = stack.pop() {
+            if r != from {
+                order.push(r);
+            }
+            let at = &self.rooms[r as usize].centre;
+            let mut kids: Vec<u32> = (0..n)
+                .filter_map(|k| u32::try_from(k).ok())
+                .filter(|&k| parent[k as usize] == r)
+                .collect();
+            kids.sort_by(|&a, &b| {
+                size[a as usize]
+                    .cmp(&size[b as usize])
+                    .then(
+                        self.rooms[a as usize]
+                            .centre
+                            .distance(at)
+                            .total_cmp(&self.rooms[b as usize].centre.distance(at)),
+                    )
+                    .then(a.cmp(&b))
+            });
+            // The first to walk is popped first.
+            stack.extend(kids.into_iter().rev());
+        }
+        if coverage != Coverage::Sweep {
+            return order;
+        }
+        // Stops greedily by the rooms each sees, the round's order breaking ties.
+        let sees = |r: u32| -> Vec<u32> {
+            let room = &self.rooms[r as usize];
+            std::iter::once(r)
+                .chain(room.neighbours.iter().copied().filter(|&q| {
+                    open(q, r)
+                        && self
+                            .rooms
+                            .get(q as usize)
+                            .is_some_and(|o| o.centre.distance(&room.centre) <= SWEEP_SIGHT)
+                }))
+                .collect()
+        };
+        let mut unseen: BTreeSet<u32> = order.iter().copied().collect();
+        for q in sees(from) {
+            unseen.remove(&q);
+        }
+        let mut stops = Vec::new();
+        while !unseen.is_empty() {
+            let Some(best) = order.iter().copied().max_by_key(|&r| {
+                let k = sees(r).into_iter().filter(|q| unseen.contains(q)).count();
+                (k, std::cmp::Reverse(order.iter().position(|&o| o == r)))
+            }) else {
+                break;
+            };
+            let seen: Vec<u32> = sees(best);
+            if !seen.iter().any(|q| unseen.contains(q)) {
+                break;
+            }
+            for q in seen {
+                unseen.remove(&q);
+            }
+            stops.push(best);
+        }
+        stops.sort_by_key(|&r| order.iter().position(|&o| o == r));
+        two_opt(
+            &mut stops,
+            |a, b| {
+                self.rooms[a as usize]
+                    .centre
+                    .distance(&self.rooms[b as usize].centre)
+            },
+            from,
+        );
+        stops
+    }
+}
+
+/// Shorten the closed walk from `home` through `stops` and back by reversing stretches of it
+/// while that shortens it.
+fn two_opt(stops: &mut [u32], d: impl Fn(u32, u32) -> f32, home: u32) {
+    let n = stops.len();
+    if n < 3 {
+        return;
+    }
+    let at = |s: &[u32], i: usize| if i == 0 || i > n { home } else { s[i - 1] };
+    for _ in 0..8 {
+        let mut better = false;
+        for i in 1..n {
+            for j in i + 1..=n {
+                let before = d(at(stops, i - 1), at(stops, i)) + d(at(stops, j), at(stops, j + 1));
+                let after = d(at(stops, i - 1), at(stops, j)) + d(at(stops, i), at(stops, j + 1));
+                if after + 0.01 < before {
+                    stops[i - 1..j].reverse();
+                    better = true;
+                }
+            }
+        }
+        if !better {
+            break;
+        }
     }
 }
 
@@ -182,9 +490,10 @@ pub struct HuntSettings {
     pub arrive: f32,
     /// Failed walks to one point or room before it is passed over.
     pub tries: u32,
-    /// How long it stands in a room or at a roaming place, for what is near to show itself.
+    /// How long it stands at a roaming place, for what is near to show itself.
     pub linger: Duration,
-    /// A room is visited again once it was last seen this long ago.
+    /// A room seen this recently when a round begins is passed over that round, unless every
+    /// room was.
     pub revisit: Duration,
     /// The least distance between two roaming places, metres.
     pub roam_step: f32,
@@ -192,6 +501,10 @@ pub struct HuntSettings {
     pub reach: f32,
     /// Tries at picking a door's lock.
     pub picks: u32,
+    /// How a dungeon patrol covers the rooms.
+    pub coverage: Coverage,
+    /// How a hunt outdoors chooses the monster it walks to.
+    pub pick: HuntPick,
 }
 
 impl Default for HuntSettings {
@@ -204,6 +517,8 @@ impl Default for HuntSettings {
             roam_step: 15.0,
             reach: 12.0,
             picks: 3,
+            coverage: Coverage::Patrol,
+            pick: HuntPick::Nearest,
         }
     }
 }
@@ -217,7 +532,12 @@ pub type Resume = Rc<RefCell<Option<Place>>>;
 struct DoorWork {
     door: u32,
     name: String,
+    /// The lever by it, whether it is a pressure plate, and how many times it was pulled.
     lever: Option<u32>,
+    plate: bool,
+    pulls: u32,
+    /// The keys tried on it.
+    keys: Vec<u32>,
     picks: u32,
 }
 
@@ -226,9 +546,14 @@ struct DoorWork {
 enum Sent {
     Walk,
     Portal,
-    Rooms,
     Lever,
+    Plate,
+    Key,
     Pick,
+    Recall,
+    Point,
+    /// A caster taken up or the magic stance asked for, for a recall point.
+    Ready,
 }
 
 /// A dungeon patrol's progress.
@@ -248,9 +573,21 @@ struct Patrol {
     rounds: u32,
     /// Walking back to `home` at the end of a round.
     homeward: bool,
-    /// When the rooms were last asked for, and why they were not found.
-    asked: Option<Duration>,
-    missing: Option<String>,
+    /// The round's rooms in the order they are walked to.
+    order: Vec<u32>,
+    /// Joins between rooms no walk got through, each `(a, b)` with `a < b`.
+    closed: BTreeSet<(u32, u32)>,
+    /// Walking to the monsters left at a round's end: the one walked to, and those already.
+    sweeping: Option<u32>,
+    swept: BTreeSet<u32>,
+    /// An explore has been round every room.
+    explored: bool,
+    /// The rooms given up on this round.
+    given_up: Vec<u32>,
+    /// Joins a door given up on stands in, closed for the rest of the round.
+    door_closed: BTreeSet<(u32, u32)>,
+    /// A door was opened: the round is laid out again from where the character stands.
+    relay: bool,
 }
 
 #[derive(Debug, Default)]
@@ -267,13 +604,39 @@ struct State {
     laps: u32,
     /// A pause or a linger runs until then.
     until: Option<Duration>,
-    /// A portal used: waiting to come out somewhere else, from where and until when.
+    /// A portal used or a recall cast: waiting to come out somewhere else, from where and until
+    /// when.
     through: Option<(Place, Duration)>,
+    /// Where a walk to a route point gave way to a fight or a loot.
+    gave_way_at: Option<Place>,
+    /// How long to stay after a route point's step is done.
+    point_wait: Option<Duration>,
+    /// Tries at taking up a caster and going into the magic stance for a recall point.
+    ready_tries: u32,
     // An area's progress.
     centre: Option<Place>,
     roam: Option<Place>,
     seed: u64,
     patrol: Patrol,
+    /// Landblocks whose interior cells are a building's, not a dungeon's: the travel found no
+    /// dungeon rooms there.
+    buildings: BTreeSet<u16>,
+    /// The rooms found of each dungeon this run, by landblock.
+    known_rooms: BTreeMap<u16, Arc<Rooms>>,
+    /// The dungeon whose rooms the client looks for in the background, and since when.
+    rooms_wanted: Option<(u16, Duration)>,
+    /// Dungeons whose rooms were not found: the line that said why, and when to look again.
+    rooms_trouble: BTreeMap<u16, (String, Duration)>,
+    /// Searches the client said failed since the last tick, and why.
+    rooms_failed: Vec<(u16, String)>,
+    /// Routine lines for the window's Log.
+    details: Vec<String>,
+    /// Escape Hazards' hold on the spots lava or acid hurt the character, which walks go round.
+    hazards: Option<crate::hazard::HazardHandle>,
+    /// The monster an outdoor hunt walks to, and when the walk there ended.
+    hunting: Option<(u32, Option<Duration>)>,
+    /// Monsters left alone until then: no walk reached them, or Auto-Combat did not take them.
+    hunt_skips: Vec<(u32, Duration)>,
     // Both.
     sent: Option<Sent>,
     fails: u32,
@@ -282,6 +645,14 @@ struct State {
     door_wait: Option<Duration>,
     /// Doors that would not open this run.
     shut: BTreeSet<u32>,
+    /// Every lever seen this run, where it stands and its name: a door's lever can stand far
+    /// from it, out of sight of the door.
+    levers_seen: std::collections::BTreeMap<u32, (Place, String)>,
+    /// The levers pulled for each door that stayed shut.
+    levers_tried: std::collections::BTreeMap<u32, Vec<u32>>,
+    /// The last walk failed at a door given up on, and where that door stands.
+    at_shut_door: bool,
+    shut_door_at: Option<Place>,
     route_live: bool,
     area_live: bool,
     doing: Option<String>,
@@ -294,16 +665,18 @@ struct State {
 
 type Shared = Rc<RefCell<State>>;
 
-/// The two hunting activities on one shared state, and a handle the client keeps to set the
-/// route and the area. `combat` is Auto-Combat's, whose bounds and Test Mode the hunt sets.
+/// The two hunting activities on one shared state, with Escape Hazards ([`crate::hazard`]), and
+/// a handle the client keeps to set the route and the area. `combat` is Auto-Combat's, whose bounds and Test Mode the hunt sets.
 #[must_use]
 pub fn hunting<C: From<Command> + 'static>(
     settings: HuntSettings,
     combat: Option<CombatHandle>,
 ) -> (Vec<Box<dyn Activity<C>>>, HuntHandle) {
+    let (escape, hazards) = crate::hazard::escape_hazards();
     let s: Shared = Rc::new(RefCell::new(State {
         settings,
         combat,
+        hazards: Some(hazards),
         seed: 0x9E37_79B9_7F4A_7C15,
         ..State::default()
     }));
@@ -311,6 +684,7 @@ pub fn hunting<C: From<Command> + 'static>(
         vec![
             Box::new(RouteHunt { s: Rc::clone(&s) }),
             Box::new(AreaHunt { s: Rc::clone(&s) }),
+            Box::new(escape),
         ],
         HuntHandle { s },
     )
@@ -396,6 +770,23 @@ impl HuntHandle {
             .is_some_and(CombatHandle::testing)
     }
 
+    /// The dungeon whose rooms the patrol waits for. The client looks for them in the background,
+    /// takes no turn for it, and puts them in [`Observation::rooms`] or says why not with
+    /// [`Self::rooms_not_found`].
+    #[must_use]
+    pub fn rooms_wanted(&self) -> Option<u16> {
+        self.s.borrow().rooms_wanted.map(|(d, _)| d)
+    }
+
+    /// The client found no rooms in `dungeon`, and why (`outdoors` for a building's cells).
+    pub fn rooms_not_found(&self, dungeon: u16, why: &str) {
+        let mut s = self.s.borrow_mut();
+        if s.rooms_wanted.is_some_and(|(d, _)| d == dungeon) {
+            s.rooms_wanted = None;
+        }
+        s.rooms_failed.push((dungeon, why.to_owned()));
+    }
+
     /// Where the hunt goes on from after a death.
     #[must_use]
     pub fn resume(&self) -> Resume {
@@ -452,7 +843,142 @@ fn walk<C: From<Command>>(to: Place, within: f32, metres: f32, what: &str) -> St
     )
 }
 
+/// How far a walk keeps from a spot where lava or acid hurt the character, metres: the floor
+/// that hurts reaches beyond where it was first felt.
+const HAZARD_KEEP: f32 = 6.0;
+
+/// How far round a spot that hurt a walk steps at a time: the cosine of 45 degrees.
+const HAZARD_ARC_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
 impl State {
+    /// The walk to `to` from `here`, round the spots where lava or acid hurt the character: a
+    /// way that passes within [`HAZARD_KEEP`] of one walks first to its edge and round it, a
+    /// step at a time, toward the side `to` lies on. A target that is itself in one is walked to.
+    fn walk_round<C: From<Command>>(
+        &self,
+        here: Option<Place>,
+        to: Place,
+        within: f32,
+        metres: f32,
+        what: &str,
+    ) -> Step<C> {
+        let hurt = self.hazards.as_ref().map(crate::hazard::HazardHandle::hurt);
+        match here
+            .zip(hurt)
+            .and_then(|(h, hurt)| round_hazards(&h, &to, &hurt))
+        {
+            Some(step) => walk(
+                step,
+                0.5,
+                step.distance(&to),
+                "going round the floor that hurt",
+            ),
+            None => walk(to, within, metres, what),
+        }
+    }
+
+    /// A shut door opened: the rooms given up on this round, and the joins closed, are tried
+    /// again, so the rooms behind the door are walked to this round.
+    fn door_opened(&mut self) {
+        let given_up = std::mem::take(&mut self.patrol.given_up);
+        self.patrol.door_closed.clear();
+        if given_up.is_empty() && self.patrol.closed.is_empty() {
+            return;
+        }
+        self.patrol.missed = self.patrol.missed.saturating_sub(given_up.len());
+        for r in given_up {
+            if let Some(v) = self.patrol.visits.get_mut(r as usize) {
+                *v = None;
+            }
+        }
+        self.patrol.closed.clear();
+        self.patrol.homeward = false;
+        self.patrol.target = None;
+        self.patrol.relay = true;
+    }
+
+    /// Whether `p` is in a dungeon, not outdoors or in a building.
+    fn in_dungeon(&self, p: &Place) -> bool {
+        p.indoors() && u16::try_from(p.cell >> 16).is_ok_and(|b| !self.buildings.contains(&b))
+    }
+
+    /// The rooms and failures the client found since the last tick, kept by dungeon; and, in a
+    /// dungeon whose rooms are not known, the search asked for, once.
+    fn see_rooms(&mut self, w: &Observation, now: Duration) {
+        if let Some(r) = w.rooms.as_ref() {
+            if !self
+                .known_rooms
+                .get(&r.dungeon)
+                .is_some_and(|k| Arc::ptr_eq(k, r))
+            {
+                self.known_rooms.insert(r.dungeon, Arc::clone(r));
+                self.rooms_trouble.remove(&r.dungeon);
+                if let Some((_, since)) = self.rooms_wanted.filter(|(d, _)| *d == r.dungeon) {
+                    self.rooms_wanted = None;
+                    self.details.push(format!(
+                        "Found this dungeon's {} rooms in {:.1} seconds.",
+                        r.rooms.len(),
+                        now.saturating_sub(since).as_secs_f64()
+                    ));
+                }
+            }
+        }
+        for (block, why) in std::mem::take(&mut self.rooms_failed) {
+            if why == "outdoors" {
+                // Interior cells with no dungeon round them: a building, roamed as the land is.
+                self.buildings.insert(block);
+                self.note(
+                    "This is a building, not a dungeon, so the hunt roams it as the land round it.",
+                );
+                continue;
+            }
+            let line = format!("The rooms of this dungeon were not found ({why}).");
+            let again = now + ROOMS_AGAIN;
+            // Said once; a search that fails the same way again only waits again.
+            if self
+                .rooms_trouble
+                .get(&block)
+                .is_none_or(|(l, _)| *l != line)
+            {
+                self.note(line.clone());
+                self.details.push(format!(
+                    "The rooms of this dungeon are looked for again in {}.",
+                    spoken(ROOMS_AGAIN)
+                ));
+            }
+            self.rooms_trouble.insert(block, (line, again));
+        }
+        let Some(here) = w.position.filter(|h| self.in_dungeon(h)) else {
+            self.rooms_wanted = None;
+            return;
+        };
+        let Ok(block) = u16::try_from(here.cell >> 16) else {
+            return;
+        };
+        if self.known_rooms.contains_key(&block) {
+            return;
+        }
+        if let Some((line, again)) = self.rooms_trouble.get(&block) {
+            if now < *again {
+                let line = line.clone();
+                self.say(line, true);
+                return;
+            }
+        }
+        if self.rooms_wanted.is_none_or(|(d, _)| d != block) {
+            self.rooms_wanted = Some((block, now));
+            self.details
+                .push("Looking for this dungeon's rooms.".into());
+        }
+        self.say("Finding this dungeon's rooms.", false);
+    }
+
+    /// In a dungeon whose rooms are not found yet: the patrol takes no turn meanwhile.
+    fn rooms_pending(&self, here: &Place) -> bool {
+        self.in_dungeon(here)
+            && u16::try_from(here.cell >> 16).is_ok_and(|b| !self.known_rooms.contains_key(&b))
+    }
+
     fn say(&mut self, doing: impl Into<String>, warning: bool) {
         self.doing = Some(doing.into());
         self.warning = warning;
@@ -482,17 +1008,103 @@ impl State {
     /// A walk failed for `why`: a door to open, or one more failure toward passing it over.
     /// Answers whether the point or room is to be passed over.
     fn walk_failed(&mut self, why: &str, w: &Observation) -> bool {
-        if why == GAVE_WAY {
+        if why == GAVE_WAY || why == PLAYER_TOOK_OVER {
             return false;
         }
+        self.see_levers(w);
         if why.contains("door") && self.door.is_none() {
             if let Some(d) = self.shut_door(w) {
                 self.door = Some(d);
                 return false;
             }
+            // At a door already given up on: no second try, the way through it is closed.
+            let given_up = w.field.as_ref().and_then(|f| {
+                f.fixtures
+                    .iter()
+                    .find(|x| {
+                        x.kind == FixtureKind::Door { open: false }
+                            && x.distance <= self.settings.reach
+                            && self.shut.contains(&x.id)
+                    })
+                    .map(|x| x.place)
+            });
+            if let Some(at) = given_up {
+                self.at_shut_door = true;
+                self.shut_door_at = Some(at);
+                self.fails = self.settings.tries;
+                return true;
+            }
         }
         self.fails += 1;
         self.fails >= self.settings.tries
+    }
+
+    /// A shut door across the straight way from `here` to `to`, within reach, that opens by its
+    /// lever, whose lever is pulled before the walk rather than after it fails at the door: one
+    /// the server says is used only by its lever, else (where it hasn't said) one with a lever by
+    /// it. Only the lever nearest the door is taken.
+    fn lever_door_ahead(&self, w: &Observation, here: &Place, to: &Place) -> Option<DoorWork> {
+        let f = w.field.as_ref()?;
+        let (hx, hy, _) = here.global();
+        let (tx, ty, _) = to.global();
+        let (dx, dy) = (tx - hx, ty - hy);
+        let len2 = dx * dx + dy * dy;
+        if len2 < 1.0 {
+            return None;
+        }
+        let door = f
+            .fixtures
+            .iter()
+            .filter(|x| {
+                x.kind == FixtureKind::Door { open: false }
+                    && x.lever_only != Some(false)
+                    && x.distance <= self.settings.reach
+                    && !self.shut.contains(&x.id)
+            })
+            .find(|x| {
+                let (px, py, _) = x.place.global();
+                let t = ((px - hx) * dx + (py - hy) * dy) / len2;
+                let off = ((hx + dx * t - px).powi(2) + (hy + dy * t - py).powi(2)).sqrt();
+                (0.0..1.0).contains(&t) && off <= DOOR_ACROSS_WAY
+            })?;
+        let lever = f
+            .fixtures
+            .iter()
+            .filter(|x| x.kind == FixtureKind::Lever)
+            .filter(|x| x.place.distance(&door.place) <= self.settings.reach)
+            .min_by(|a, b| {
+                a.place
+                    .distance(&door.place)
+                    .total_cmp(&b.place.distance(&door.place))
+            })?;
+        Some(DoorWork {
+            door: door.id,
+            name: door.name.clone(),
+            lever: Some(lever.id),
+            plate: lever.name.to_lowercase().contains("plate"),
+            pulls: 0,
+            keys: Vec::new(),
+            picks: 0,
+        })
+    }
+
+    /// Before a walk from `here` to `to`: the lever of a door across the way, pulled first.
+    fn open_ahead<C: From<Command>>(
+        &mut self,
+        w: &Observation,
+        here: Option<Place>,
+        to: &Place,
+    ) -> Option<Step<C>> {
+        if self.door.is_some() {
+            return None;
+        }
+        let d = self.lever_door_ahead(w, &here?, to)?;
+        self.note(format!(
+            "The {} ahead opens by its lever: pulling it before walking on.",
+            d.name
+        ));
+        self.door = Some(d);
+        self.open_door(w)
     }
 
     /// The nearest shut door near the character not yet given up on.
@@ -503,45 +1115,147 @@ impl State {
                 && x.distance <= self.settings.reach
                 && !self.shut.contains(&x.id)
         })?;
-        let lever = f
-            .fixtures
-            .iter()
-            .filter(|x| x.kind == FixtureKind::Lever)
-            .find(|x| x.place.distance(&door.place) <= self.settings.reach)
-            .map(|x| x.id);
+        let lever = (door.lever_only != Some(false))
+            .then(|| self.next_lever(door.id, &door.place))
+            .flatten();
         Some(DoorWork {
             door: door.id,
             name: door.name.clone(),
-            lever,
+            lever: lever.map(|(id, _)| id),
+            plate: lever.is_some_and(|(_, plate)| plate),
+            pulls: 0,
+            keys: Vec::new(),
             picks: 0,
         })
     }
 
-    /// The next step at a shut door: its lever, then a lockpick; `None` once nothing more can be
-    /// tried, the door given up on.
+    /// The levers in the field, kept with every one seen before.
+    fn see_levers(&mut self, w: &Observation) {
+        if let Some(f) = w.field.as_ref() {
+            for x in f.fixtures.iter().filter(|x| x.kind == FixtureKind::Lever) {
+                self.levers_seen.insert(x.id, (x.place, x.name.clone()));
+            }
+        }
+    }
+
+    /// The lever to try next for the door at `at`: of the levers seen on its level in its
+    /// landblock and not yet tried for it, the nearest it, up to [`LEVER_FAR`] off; and whether
+    /// it is a pressure plate.
+    fn next_lever(&self, door: u32, at: &Place) -> Option<(u32, bool)> {
+        let tried = self.levers_tried.get(&door);
+        self.levers_seen
+            .iter()
+            .filter(|(id, _)| tried.is_none_or(|t| !t.contains(id)))
+            .filter(|(_, (p, _))| {
+                p.cell >> 16 == at.cell >> 16
+                    && (p.z - at.z).abs() < 6.0
+                    && p.distance(at) <= LEVER_FAR
+            })
+            .min_by(|a, b| a.1 .0.distance(at).total_cmp(&b.1 .0.distance(at)))
+            .map(|(id, (_, name))| (*id, name.to_lowercase().contains("plate")))
+    }
+
+    /// The next step at a shut door: its lever (pulled again once if the door stays shut), else
+    /// the keys carried, then a lockpick; `None` once nothing more can be tried, the door given
+    /// up on.
     fn open_door<C: From<Command>>(&mut self, w: &Observation) -> Option<Step<C>> {
-        let d = self.door.clone()?;
-        let open = w
+        let mut d = self.door.clone()?;
+        self.see_levers(w);
+        let seen = w
             .field
             .as_ref()
-            .and_then(|f| f.fixtures.iter().find(|x| x.id == d.door))
-            .is_none_or(|x| x.kind == FixtureKind::Door { open: true });
-        if open {
+            .and_then(|f| f.fixtures.iter().find(|x| x.id == d.door).cloned());
+        let Some(door) = seen else {
+            // Out of sight of the door (at a lever far from it): the walk on finds out whether it
+            // opened, and comes back to the next lever if not.
+            self.door = None;
+            return None;
+        };
+        if door.kind == (FixtureKind::Door { open: true }) {
             self.door = None;
             self.note(format!("The {} is open.", d.name));
+            self.door_opened();
             return None;
         }
-        if let Some(lever) = d.lever {
-            if let Some(dw) = self.door.as_mut() {
-                dw.lever = None;
+        // The lever pulled did not open it: the next one seen, nearest the door first. Only a
+        // lever by the door is pulled twice.
+        let by_door = |id: u32| {
+            self.levers_seen
+                .get(&id)
+                .is_some_and(|(p, _)| p.distance(&door.place) <= self.settings.reach)
+        };
+        if let Some(l) = d.lever {
+            let done = d.pulls >= if d.plate || !by_door(l) { 1 } else { 2 };
+            if done {
+                self.levers_tried.entry(d.door).or_default().push(l);
+                let next = (door.lever_only != Some(false))
+                    .then(|| self.next_lever(d.door, &door.place))
+                    .flatten();
+                d.lever = next.map(|(id, _)| id);
+                d.plate = next.is_some_and(|(_, plate)| plate);
+                d.pulls = 0;
+                self.door = Some(d.clone());
             }
-            self.sent = Some(Sent::Lever);
-            self.say(format!("Pulling the lever by the {}.", d.name), false);
+        }
+        if let Some(lever) = d.lever.filter(|_| d.pulls < if d.plate { 1 } else { 2 }) {
+            if let Some(dw) = self.door.as_mut() {
+                dw.pulls += 1;
+            }
+            let (sent, what) = if d.plate {
+                (
+                    Sent::Plate,
+                    format!("stepping on the plate by the {}", d.name),
+                )
+            } else if !by_door(lever) {
+                (
+                    Sent::Lever,
+                    format!("pulling a lever farther off for the {}", d.name),
+                )
+            } else if d.pulls == 0 {
+                (Sent::Lever, format!("pulling the lever by the {}", d.name))
+            } else {
+                (
+                    Sent::Lever,
+                    format!("pulling the lever by the {} again", d.name),
+                )
+            };
+            let words = format!("{}{}.", what[..1].to_uppercase(), &what[1..]);
+            self.sent = Some(sent);
+            self.say(words.clone(), false);
+            // A plate is stepped on: walked onto.
+            if d.plate {
+                let at = w
+                    .field
+                    .as_ref()
+                    .and_then(|f| f.fixtures.iter().find(|x| x.id == lever))
+                    .map(|x| x.place)?;
+                return Some(walk(at, 0.5, 5.0, &what));
+            }
             return Some(Step::Act(Action::command(
                 ActionKind::Use,
                 Some(AutoDomain::Nav),
                 C::from(Command::Use(lever)),
-                format!("pulling the lever by the {}", d.name),
+                what,
+            )));
+        }
+        if let Some(key) = keys(w)
+            .into_iter()
+            .find(|k| !d.keys.contains(k))
+            .filter(|_| d.keys.len() < KEY_TRIES)
+        {
+            if let Some(dw) = self.door.as_mut() {
+                dw.keys.push(key);
+            }
+            self.sent = Some(Sent::Key);
+            self.say(format!("Trying a key on the {}.", d.name), false);
+            return Some(Step::Act(Action::command(
+                ActionKind::Use,
+                Some(AutoDomain::Nav),
+                C::from(Command::UseOn {
+                    item: key,
+                    target: d.door,
+                }),
+                format!("trying a key on the {}", d.name),
             )));
         }
         let pick = lockpick(w);
@@ -563,16 +1277,33 @@ impl State {
                 )));
             }
         }
+        let pulled = self.levers_tried.get(&d.door).map_or(0, Vec::len);
         let why = if pick.is_some() {
             "its lock did not give"
+        } else if pulled > 0 {
+            "none of the levers seen opened it, and there is no lockpick to pick it with"
+        } else if !d.keys.is_empty() {
+            "no key fits it and there is no lockpick to pick it with"
         } else {
             "there is no lever by it and no lockpick to pick it with"
         };
         self.note(format!("The {} would not open: {why}.", d.name));
         self.shut.insert(d.door);
+        self.at_shut_door = true;
+        self.shut_door_at = Some(door.place);
         self.door = None;
         self.fails = self.settings.tries;
         None
+    }
+
+    /// How long after a door step was answered the door is looked at again.
+    fn door_watch(&self, sent: &Sent) -> Duration {
+        match sent {
+            Sent::Plate => PLATE_WATCH,
+            Sent::Lever if self.door.as_ref().is_some_and(|d| d.pulls >= 2) => LEVER_WATCH_AGAIN,
+            Sent::Lever => LEVER_WATCH,
+            _ => DOOR_WAIT,
+        }
     }
 
     /// The route point nearest `here` that has a place.
@@ -587,8 +1318,59 @@ impl State {
             .map_or(0, |(i, _)| i)
     }
 
+    /// Before a recall point's cast: a caster taken up, then the magic stance, as a player
+    /// casts; `None` once in it. With no caster, or the stance not taken after a few tries, the
+    /// point is passed over.
+    fn ready_to_cast<C: From<Command>>(&mut self, w: &Observation, i: usize) -> Option<Step<C>> {
+        let c = w.character.as_ref()?;
+        if c.stance == crate::character::Stance::Magic {
+            self.ready_tries = 0;
+            return None;
+        }
+        if !c.items_ready {
+            return Some(Step::Working);
+        }
+        self.ready_tries += 1;
+        let step = |what: &str, cmd: Command, kind: ActionKind| {
+            Step::Act(Action::command(
+                kind,
+                Some(AutoDomain::Nav),
+                C::from(cmd),
+                what,
+            ))
+        };
+        let next = match (c.caster, c.pack_casters.first()) {
+            _ if self.ready_tries > READY_TRIES => None,
+            (Some(_), _) => Some(step(
+                "going into the magic stance to recall",
+                Command::Fight(true),
+                ActionKind::Mode,
+            )),
+            (None, Some(&caster)) => Some(step(
+                "holding a caster to recall",
+                Command::Wield(caster),
+                ActionKind::Use,
+            )),
+            (None, None) => None,
+        };
+        if next.is_none() {
+            let why = if c.caster.is_none() && c.pack_casters.is_empty() {
+                "there is no wand, staff or orb to cast it with"
+            } else {
+                "the magic stance could not be taken"
+            };
+            self.note(format!("Point {} was not recalled at: {why}.", i + 1));
+            self.ready_tries = 0;
+            self.fails = self.settings.tries;
+            return Some(Step::Working);
+        }
+        self.sent = Some(Sent::Ready);
+        next
+    }
+
     /// Go on to the route's next point; `false` at the end of a route walked once.
     fn advance(&mut self) -> bool {
+        self.ready_tries = 0;
         self.fails = 0;
         self.door = None;
         let Some(route) = self.route.clone() else {
@@ -671,6 +1453,133 @@ fn lockpick(w: &Observation) -> Option<u32> {
         .next()
 }
 
+/// The point to go on from at `here` after a fight took the character away: of the point
+/// it was going to and the walk points after it in the route's direction, up to
+/// [`REJOIN_AHEAD`] and never past a point that is not a walk, the nearest.
+pub(crate) fn rejoin(route: &Route, from: usize, backward: bool, here: &Place) -> Option<usize> {
+    let n = route.points.len();
+    let mut best: Option<(f32, usize)> = None;
+    let mut i = from;
+    for k in 0..=REJOIN_AHEAD {
+        let Waypoint::Walk(p) = route.points.get(i)? else {
+            if k == 0 {
+                return None;
+            }
+            break;
+        };
+        let d = p.distance(here);
+        if best.is_none_or(|(b, _)| d < b) {
+            best = Some((d, i));
+        }
+        i = match (route.kind, backward) {
+            (RouteKind::Circular, _) => (i + 1) % n,
+            (_, false) if i + 1 < n => i + 1,
+            (RouteKind::Linear, true) if i > 0 => i - 1,
+            _ => break,
+        };
+        if i == from {
+            break;
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
+/// The keys the character carries, by name.
+fn keys(w: &Observation) -> Vec<u32> {
+    let Some(inv) = w.inventory.as_ref() else {
+        return Vec::new();
+    };
+    inv.carried()
+        .filter(|t| {
+            let n = t.name.to_lowercase();
+            (n.ends_with(" key") || n == "key" || n.contains(" key ")) && !n.contains("keyring")
+        })
+        .map(|t| t.id)
+        .collect()
+}
+
+/// The join between two rooms a door at `door` stands in: of the joined rooms on its level, the
+/// pair whose middles' line passes nearest it.
+fn door_join(rooms: &Rooms, door: &Place) -> Option<(u32, u32)> {
+    let (dx, dy, dz) = door.global();
+    let mut best: Option<(f32, (u32, u32))> = None;
+    for (a, room) in rooms.rooms.iter().enumerate() {
+        let a = u32::try_from(a).ok()?;
+        for &b in room.neighbours.iter().filter(|&&b| b > a) {
+            let Some(other) = rooms.rooms.get(b as usize) else {
+                continue;
+            };
+            let (ax, ay, az) = room.centre.global();
+            let (bx, by, bz) = other.centre.global();
+            if (az - dz).abs() > 4.0 && (bz - dz).abs() > 4.0 {
+                continue;
+            }
+            let (ux, uy) = (bx - ax, by - ay);
+            let len2 = (ux * ux + uy * uy).max(1e-6);
+            let t = (((dx - ax) * ux + (dy - ay) * uy) / len2).clamp(0.0, 1.0);
+            let off = ((ax + ux * t - dx).powi(2) + (ay + uy * t - dy).powi(2)).sqrt();
+            if best.is_none_or(|(d, _)| off < d) {
+                best = Some((off, (a, b)));
+            }
+        }
+    }
+    best.filter(|(d, _)| *d < 15.0).map(|(_, j)| j)
+}
+
+/// The next place on the way from `here` to `to` round the spots in `hurt` (see
+/// [`State::walk_round`]); `None` when the way passes none.
+pub(crate) fn round_hazards(here: &Place, to: &Place, hurt: &[Place]) -> Option<Place> {
+    let (hx, hy, hz) = here.global();
+    let (tx, ty, _) = to.global();
+    let (dx, dy) = (tx - hx, ty - hy);
+    let len2 = (dx * dx + dy * dy).max(1e-6);
+    let keep = HAZARD_KEEP + 0.5;
+    // The spot the way meets first.
+    let spot = hurt
+        .iter()
+        .filter(|s| (s.global().2 - hz).abs() < 3.0 && s.across(to) > HAZARD_KEEP)
+        .filter_map(|s| {
+            let (sx, sy, _) = s.global();
+            let t = (((sx - hx) * dx + (sy - hy) * dy) / len2).clamp(0.0, 1.0);
+            let off = ((hx + dx * t - sx).powi(2) + (hy + dy * t - sy).powi(2)).sqrt();
+            (off < HAZARD_KEEP).then_some((t, *s))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, s)| s)?;
+    let (sx, sy, _) = spot.global();
+    let (ox, oy) = (hx - sx, hy - sy);
+    let d = (ox * ox + oy * oy).sqrt();
+    // The side `to` lies on, going round from here.
+    let side = if (ox * (ty - sy) - oy * (tx - sx)) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let (cx, cy) = if d < 1e-3 {
+        (0.0, -1.0)
+    } else {
+        (ox / d, oy / d)
+    };
+    // Turned by the angle whose cosine is `c` toward `side`.
+    let turn = |c: f32| {
+        let sn = (1.0 - c * c).max(0.0).sqrt() * side;
+        (keep * (cx * c - cy * sn), keep * (cx * sn + cy * c))
+    };
+    let (east, north) = if d < keep - 0.25 {
+        // Inside its reach: straight out from it first, to just past its edge.
+        (cx * (keep + 0.5), cy * (keep + 0.5))
+    } else if d > keep + 1.0 {
+        // Off it: to where the way touches its edge.
+        turn((keep / d).clamp(-1.0, 1.0))
+    } else {
+        // At its edge: a step round.
+        turn(HAZARD_ARC_COS)
+    };
+    let mut p = spot.offset(east, north);
+    p.z = here.z;
+    Some(p)
+}
+
 /// Whether `p` counts as reached from `here`.
 fn reached(p: &Place, here: Option<&Place>, within: f32) -> bool {
     here.is_some_and(|h| h.across(p) <= within && (h.z - p.z).abs() <= 3.0)
@@ -711,6 +1620,10 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
 
     fn set_live(&mut self, live: bool) {
         self.s.borrow_mut().route_live = live;
+    }
+
+    fn observe(&mut self, view: &View<'_>) {
+        self.s.borrow_mut().see_levers(view.world);
     }
 
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
@@ -762,6 +1675,27 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
         let Some(route) = s.route.clone() else {
             return Step::Done("no route".into());
         };
+        // Taken well away by a fight: on from the nearest of the next few points to walk to.
+        if let (Some(from), Some(here)) = (s.gave_way_at, w.position) {
+            if here.distance(&from) >= REJOIN_AFTER {
+                s.gave_way_at = None;
+                if let Some(j) = rejoin(&route, s.next.unwrap_or(0), s.backward, &here) {
+                    if Some(j) != s.next {
+                        s.note(format!(
+                            "Back on {} at point {} of {}, the nearest.",
+                            route.name,
+                            j + 1,
+                            route.points.len()
+                        ));
+                        s.next = Some(j);
+                        s.fails = 0;
+                        s.door = None;
+                    }
+                }
+            } else if s.sent.is_none() {
+                s.gave_way_at = None;
+            }
+        }
         let i = s.next.unwrap_or(0);
         let Some(point) = route.points.get(i).cloned() else {
             s.next = Some(0);
@@ -799,6 +1733,9 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                     }
                     return Step::Working;
                 }
+                if let Some(step) = s.open_ahead(w, here, &p) {
+                    return step;
+                }
                 let metres = here.map_or(30.0, |h| h.distance(&p));
                 s.sent = Some(Sent::Walk);
                 s.say(
@@ -806,7 +1743,8 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                     false,
                 );
                 let within = s.settings.arrive;
-                walk(
+                s.walk_round(
+                    here,
                     p,
                     within,
                     metres,
@@ -880,6 +1818,137 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                     format!("using {name}"),
                 ))
             }
+            Waypoint::Recall { spell } => {
+                if let Some((from, until)) = s.through {
+                    let moved = here.is_some_and(|h| {
+                        h.distance(&from) > 20.0 || h.cell >> 16 != from.cell >> 16
+                    });
+                    if moved {
+                        s.through = None;
+                        s.note(format!("Recalled at point {}.", i + 1));
+                        if !s.advance() {
+                            return Step::Done("came to the route's end".into());
+                        }
+                        return Step::Working;
+                    }
+                    if now < until {
+                        return Step::Working;
+                    }
+                    s.through = None;
+                    s.fails += 1;
+                    return Step::Working;
+                }
+                // A spell is cast from the magic stance, with a caster in hand.
+                if let Some(step) = s.ready_to_cast(w, i) {
+                    return step;
+                }
+                s.sent = Some(Sent::Recall);
+                s.say(format!("Recalling at point {}.", i + 1), false);
+                Step::Act(Action::command(
+                    ActionKind::Cast,
+                    Some(AutoDomain::Nav),
+                    C::from(Command::Cast {
+                        spell,
+                        target: None,
+                    }),
+                    format!("recalling at point {}", i + 1),
+                ))
+            }
+            Waypoint::Chat(line) => {
+                let first = line
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if BOT_COMMANDS.contains(&first.as_str()) {
+                    s.note(format!(
+                        "Point {} says {first}, another bot's command, which is not sent.",
+                        i + 1
+                    ));
+                    if !s.advance() {
+                        return Step::Done("came to the route's end".into());
+                    }
+                    return Step::Working;
+                }
+                s.sent = Some(Sent::Point);
+                s.say(format!("Saying point {}'s line.", i + 1), false);
+                let mut a: Action<C> = Action::say(line, format!("saying point {}'s line", i + 1));
+                a.domain = Some(AutoDomain::Nav);
+                Step::Act(a)
+            }
+            Waypoint::Jump {
+                heading,
+                hold,
+                walk: walking,
+            } => {
+                s.sent = Some(Sent::Point);
+                s.say(format!("Jumping at point {}.", i + 1), false);
+                Step::Act(Action::command(
+                    ActionKind::Move,
+                    Some(AutoDomain::Nav),
+                    C::from(Command::Jump {
+                        heading: Some(heading),
+                        hold,
+                        walk: walking,
+                    }),
+                    format!("jumping at point {}", i + 1),
+                ))
+            }
+            Waypoint::Vendor { at, id, name } => {
+                if !reached(&at, here.as_ref(), s.settings.arrive + 2.0) {
+                    let metres = here.map_or(30.0, |h| h.distance(&at));
+                    s.sent = Some(Sent::Walk);
+                    s.say(format!("Walking to {name}."), false);
+                    return walk(at, s.settings.arrive, metres, &format!("walking to {name}"));
+                }
+                let vendor = w.inventory.as_ref().and_then(|inv| {
+                    inv.vendors
+                        .iter()
+                        .filter(|v| v.distance <= s.settings.reach)
+                        .find(|v| Some(v.id) == id || v.name.eq_ignore_ascii_case(&name))
+                        .map(|v| v.id)
+                });
+                let Some(vendor) = vendor else {
+                    s.note(format!(
+                        "{name} is not near point {}, so it was passed over.",
+                        i + 1
+                    ));
+                    if !s.advance() {
+                        return Step::Done("came to the route's end".into());
+                    }
+                    return Step::Working;
+                };
+                s.sent = Some(Sent::Point);
+                // The shop stays open a moment, for Auto-Sell.
+                s.point_wait = Some(Duration::from_secs(10));
+                s.say(format!("Opening {name}'s shop."), false);
+                Step::Act(Action::command(
+                    ActionKind::Use,
+                    Some(AutoDomain::Nav),
+                    C::from(Command::Use(vendor)),
+                    format!("opening {name}'s shop"),
+                ))
+            }
+            Waypoint::Npc { at, name } => {
+                if !reached(&at, here.as_ref(), s.settings.arrive + 2.0) {
+                    let metres = here.map_or(30.0, |h| h.distance(&at));
+                    s.sent = Some(Sent::Walk);
+                    s.say(format!("Walking to {name}."), false);
+                    return walk(at, s.settings.arrive, metres, &format!("walking to {name}"));
+                }
+                s.sent = Some(Sent::Point);
+                s.point_wait = Some(Duration::from_secs(3));
+                s.say(format!("Talking to {name}."), false);
+                Step::Act(Action::command(
+                    ActionKind::Use,
+                    Some(AutoDomain::Nav),
+                    C::from(Command::UseNamed {
+                        name: name.clone(),
+                        within: s.settings.reach,
+                    }),
+                    format!("talking to {name}"),
+                ))
+            }
             Waypoint::Other { what, .. } => {
                 s.note(format!(
                     "Point {} is a {what} point, which Hunting a route passes over.",
@@ -903,6 +1972,10 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 After::Failed(why.clone())
             }
             (Some(Sent::Walk), Answer::Done) => After::More,
+            (Some(Sent::Walk), Answer::Failed(why)) if why == GAVE_WAY => {
+                s.gave_way_at = s.gave_way_at.or(view.world.position);
+                After::More
+            }
             (Some(Sent::Walk), Answer::Failed(why)) => {
                 s.walk_failed(why, view.world);
                 After::More
@@ -911,13 +1984,29 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 s.walk_failed("timeout", view.world);
                 After::More
             }
+            // A point's step done: on to the next point, after a vendor's shop has a moment.
+            (Some(Sent::Point), Answer::Done) => {
+                s.until = Some(view.now + s.point_wait.take().unwrap_or_default());
+                After::More
+            }
             (Some(Sent::Portal), Answer::Done) => {
                 let from = view.world.position.unwrap_or_default();
                 s.through = Some((from, view.now + Duration::from_secs(15)));
                 After::More
             }
-            (Some(Sent::Lever | Sent::Pick), _) => {
-                s.door_wait = Some(view.now + DOOR_WAIT);
+            (Some(sent @ (Sent::Lever | Sent::Plate | Sent::Key | Sent::Pick)), a) => {
+                // A key that does not fit is answered at once: the next is tried at once.
+                let wait = if sent == Sent::Key && !matches!(a, Answer::Done) {
+                    Duration::ZERO
+                } else {
+                    s.door_watch(&sent)
+                };
+                s.door_wait = Some(view.now + wait);
+                After::More
+            }
+            (Some(Sent::Recall), Answer::Done) => {
+                let from = view.world.position.unwrap_or_default();
+                s.through = Some((from, view.now + RECALL_WAIT));
                 After::More
             }
             (_, Answer::Failed(_) | Answer::TimedOut) => {
@@ -971,28 +2060,134 @@ fn take_notes(s: &Shared, area: bool) -> Vec<String> {
 }
 
 impl AreaHunt {
-    /// The patrol's next room: the nearest not yet visited this round, by steps through the
-    /// rooms then straight distance; `None` once every room has been.
-    fn next_room(p: &Patrol, from: u32, here: Option<&Place>) -> Option<u32> {
-        let rooms = p.rooms.as_ref()?;
-        let hops = rooms.hops(from);
-        (0..rooms.rooms.len())
-            .filter(|&r| {
-                p.visits
-                    .get(r)
-                    .copied()
-                    .flatten()
-                    .is_none_or(|t| t < p.round_from)
-            })
-            .filter(|&r| hops[r] != u32::MAX)
-            .min_by(|&a, &b| {
-                let d = |r: usize| here.map_or(0.0, |h| rooms.rooms[r].centre.distance(h));
-                hops[a]
-                    .cmp(&hops[b])
-                    .then(d(a).total_cmp(&d(b)))
-                    .then(a.cmp(&b))
-            })
-            .and_then(|r| u32::try_from(r).ok())
+    /// The round's next room: the first in its order not visited since the round began.
+    fn next_room(p: &Patrol) -> Option<u32> {
+        p.order.iter().copied().find(|&r| {
+            p.visits
+                .get(r as usize)
+                .copied()
+                .flatten()
+                .is_none_or(|t| t < p.round_from)
+        })
+    }
+
+    /// Begin a round from room `at`: lay its rooms out, and pass over those seen within the
+    /// revisit time, unless every room was.
+    fn begin_round(s: &mut State, rooms: &Rooms, at: u32, now: Duration) {
+        // Each round tries every way again: a door may have opened, or another way round it.
+        s.patrol.closed.clear();
+        s.patrol.door_closed.clear();
+        s.patrol.given_up.clear();
+        s.patrol.order = rooms.tour(at, &s.patrol.closed, s.settings.coverage);
+        // The rooms seen within the revisit time are passed over, unless every room this round
+        // can reach was.
+        let revisit = s.settings.revisit;
+        let recent = |r: &u32| {
+            s.patrol
+                .visits
+                .get(*r as usize)
+                .copied()
+                .flatten()
+                .is_some_and(|t| now.saturating_sub(t) < revisit)
+        };
+        let every = s.patrol.order.iter().all(recent);
+        s.patrol.round_from = if every || s.patrol.rounds == 0 {
+            now
+        } else {
+            now.saturating_sub(revisit)
+        };
+        s.patrol.swept.clear();
+        s.patrol.sweeping = None;
+        s.patrol.homeward = false;
+    }
+
+    /// The rooms not visited since the round began.
+    fn unvisited(p: &Patrol) -> usize {
+        p.visits
+            .iter()
+            .filter(|v| v.is_none_or(|t| t < p.round_from))
+            .count()
+    }
+
+    /// A walk to `target` from room `at` was given up: the join from `at` on the way there is
+    /// closed for the rest of the round, so the rooms only it leads to are passed over too, and
+    /// the round is laid out again round it.
+    fn close_way(s: &mut State, rooms: &Rooms, at: u32, target: u32) {
+        // At a door that won't open: the join the door stands in, kept closed round after round.
+        if std::mem::take(&mut s.at_shut_door) {
+            if let Some(join) = s.shut_door_at.take().and_then(|d| door_join(rooms, &d)) {
+                s.patrol.door_closed.insert(join);
+                s.note(format!(
+                    "A door that won't open stands between rooms {} and {}, so the patrol goes round it this round.",
+                    join.0 + 1,
+                    join.1 + 1
+                ));
+                s.patrol.closed.insert(join);
+                s.patrol.order = rooms.tour(at, &s.patrol.closed, s.settings.coverage);
+                return;
+            }
+        }
+        let to_target = rooms.hops_open(target, &s.patrol.closed);
+        let next = rooms.rooms.get(at as usize).and_then(|r| {
+            r.neighbours
+                .iter()
+                .copied()
+                .filter(|&q| !s.patrol.closed.contains(&(q.min(at), q.max(at))))
+                .filter(|&q| to_target.get(q as usize).is_some_and(|&h| h != u32::MAX))
+                .min_by_key(|&q| (to_target[q as usize], q))
+        });
+        if let Some(q) = next {
+            s.patrol.closed.insert((q.min(at), q.max(at)));
+            s.note(format!(
+                "The way from room {} to room {} is blocked, so the patrol goes round it.",
+                at + 1,
+                q + 1
+            ));
+        }
+        s.patrol.order = rooms.tour(at, &s.patrol.closed, s.settings.coverage);
+    }
+
+    /// At a round's end, a walk to the nearest monster still known in the dungeon and not yet
+    /// walked to, for Auto-Combat to fight; `None` once there is none.
+    fn sweep<C: From<Command>>(s: &mut State, view: &View<'_>) -> Option<Step<C>> {
+        let w = view.world;
+        let here = w.position?;
+        let f = w.field.as_ref()?;
+        if let Some(id) = s.patrol.sweeping.take() {
+            let left = f.monster(id).and_then(|m| m.place);
+            if s.fails > 0 || left.is_none_or(|p| p.distance(&here) <= SWEEP_NEAR) {
+                s.patrol.swept.insert(id);
+                s.fails = 0;
+            } else {
+                s.patrol.sweeping = Some(id);
+            }
+        }
+        let dungeon = here.cell >> 16;
+        let m = match s.patrol.sweeping.and_then(|id| f.monster(id)) {
+            Some(m) => m,
+            None => f
+                .monsters
+                .iter()
+                .filter(|m| !s.patrol.swept.contains(&m.id) && m.health != Some(0.0))
+                .filter(|m| {
+                    m.place
+                        .is_some_and(|p| p.cell >> 16 == dungeon && p.distance(&here) > SWEEP_NEAR)
+                })
+                .min_by(|a, b| a.distance.total_cmp(&b.distance))?,
+        };
+        let place = m.place?;
+        s.patrol.sweeping = Some(m.id);
+        s.sent = Some(Sent::Walk);
+        let line = format!("Walking to the {} left in the dungeon.", m.name);
+        s.note(line.clone());
+        s.say(line, false);
+        Some(s.walk_round(
+            Some(here),
+            place,
+            SWEEP_NEAR,
+            here.distance(&place),
+            &format!("walking to the {} left in the dungeon", m.name),
+        ))
     }
 
     fn patrol<C: From<Command>>(s: &mut State, view: &View<'_>) -> Step<C> {
@@ -1000,11 +2195,10 @@ impl AreaHunt {
         let w = view.world;
         let here = w.position;
         let dungeon = here.map_or(0, |h| u16::try_from(h.cell >> 16).unwrap_or(0));
-        let fresh = w.rooms.as_ref().filter(|r| r.dungeon == dungeon);
+        s.see_rooms(w, now);
         if s.patrol.rooms.as_ref().is_none_or(|r| r.dungeon != dungeon) {
-            match fresh {
+            match s.known_rooms.get(&dungeon).cloned() {
                 Some(r) => {
-                    let r = Arc::clone(r);
                     let home = here.and_then(|h| r.room_at(&h)).unwrap_or(r.start);
                     s.note(format!(
                         "This dungeon has {} rooms to patrol.",
@@ -1012,36 +2206,18 @@ impl AreaHunt {
                     ));
                     s.patrol = Patrol {
                         visits: vec![None; r.rooms.len()],
-                        rooms: Some(r),
+                        rooms: Some(Arc::clone(&r)),
                         home: Some(home),
                         at: Some(home),
-                        round_from: now,
                         ..Patrol::default()
                     };
                     if let Some(v) = s.patrol.visits.get_mut(home as usize) {
                         *v = Some(now);
                     }
+                    Self::begin_round(s, &r, home, now);
                 }
-                None => {
-                    if s.patrol
-                        .asked
-                        .is_some_and(|t| now.saturating_sub(t) < Duration::from_secs(60))
-                    {
-                        return Step::Working;
-                    }
-                    s.patrol.asked = Some(now);
-                    s.sent = Some(Sent::Rooms);
-                    s.say("Finding this dungeon's rooms.", false);
-                    return Step::Act(
-                        Action::command(
-                            ActionKind::Move,
-                            None,
-                            C::from(Command::FindRooms),
-                            "finding this dungeon's rooms",
-                        )
-                        .with_timeout(Duration::from_secs(120)),
-                    );
-                }
+                // The client looks for them in the background (see_rooms).
+                None => return Step::Working,
             }
         }
         let Some(rooms) = s.patrol.rooms.clone() else {
@@ -1054,21 +2230,48 @@ impl AreaHunt {
             s.until = None;
         }
         let home = s.patrol.home.unwrap_or(rooms.start);
-        // The room last reached, while the character is still near it; else the room it is in.
-        let at = s
-            .patrol
-            .at
-            .filter(|&a| {
-                rooms
-                    .rooms
-                    .get(a as usize)
-                    .zip(here.as_ref())
-                    .is_some_and(|(r, h)| r.centre.distance(h) < NEAR_ROOM)
-            })
-            .or_else(|| here.and_then(|h| rooms.room_at(&h)))
-            .unwrap_or(home);
-        // A room given up on is passed over this round.
+        // The room the character stands in counts as visited, walked through or not.
+        let standing = here.and_then(|h| rooms.room_near(&h));
+        if let Some(r) = standing {
+            if let Some(v) = s.patrol.visits.get_mut(r as usize) {
+                *v = Some(now);
+            }
+            s.patrol.at = Some(r);
+        }
+        let at = standing.or(s.patrol.at).unwrap_or(home);
+        // A door given up on stands open now (opened by someone, or by its lever at last).
+        let opened: Vec<u32> = w.field.as_ref().map_or_else(Vec::new, |f| {
+            f.fixtures
+                .iter()
+                .filter(|x| x.kind == FixtureKind::Door { open: true } && s.shut.contains(&x.id))
+                .map(|x| x.id)
+                .collect()
+        });
+        for d in opened {
+            s.shut.remove(&d);
+            s.note(
+                "A door that would not open stands open now, so the rooms behind it are walked to.",
+            );
+            s.door_opened();
+        }
+        if std::mem::take(&mut s.patrol.relay) {
+            s.patrol.order = rooms.tour(at, &s.patrol.closed, s.settings.coverage);
+        }
+        // A room given up on is passed over this round, with what only its way leads to.
         if s.fails >= s.settings.tries {
+            // A walk through several rooms that got to the first fails on the way to a later
+            // one: that one is given up on.
+            let reached_first = s.patrol.target.is_some_and(|t| {
+                s.patrol
+                    .visits
+                    .get(t as usize)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|v| v >= s.patrol.round_from)
+            });
+            if reached_first {
+                s.patrol.target = Self::next_room(&s.patrol);
+            }
             if let Some(t) = s.patrol.target.take() {
                 s.note(format!(
                     "Room {} could not be reached, so the patrol goes on without it.",
@@ -1078,64 +2281,40 @@ impl AreaHunt {
                     *v = Some(now);
                 }
                 s.patrol.missed += 1;
+                s.patrol.given_up.push(t);
+                Self::close_way(s, &rooms, at, t);
             }
             s.fails = 0;
             s.door = None;
         }
-        let target = match s.patrol.target {
+        let target = match s.patrol.target.filter(|&t| {
+            s.patrol.homeward
+                || s.patrol
+                    .visits
+                    .get(t as usize)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|v| v < s.patrol.round_from)
+        }) {
             Some(t) => t,
-            None => match Self::next_room(&s.patrol, at, here.as_ref()) {
+            None => match Self::next_room(&s.patrol).filter(|_| !s.patrol.homeward) {
                 Some(t) => {
                     s.patrol.target = Some(t);
                     t
                 }
-                None if !s.patrol.homeward && at != home => {
-                    s.patrol.homeward = true;
-                    s.patrol.target = Some(home);
-                    home
-                }
                 None => {
-                    let took = now.saturating_sub(s.patrol.round_from);
-                    let n = rooms.rooms.len();
-                    let missed = std::mem::take(&mut s.patrol.missed);
-                    s.patrol.homeward = false;
-                    if n > 1 && missed + 1 >= n {
-                        // Nothing was reached: no rest, the watchdog sees no progress.
-                        s.note("No room could be reached this round, so the patrol tries again.");
-                        s.patrol.round_from = now;
-                        s.until = Some(now + Duration::from_secs(10));
-                        return Step::Working;
+                    s.patrol.target = None;
+                    if let Some(step) = Self::sweep(s, view) {
+                        return step;
                     }
-                    s.patrol.rounds += 1;
-                    let line = if missed == 0 {
-                        format!("Visited all {n} rooms and came back in {}.", spoken(took))
+                    let explore = s.settings.coverage == Coverage::Explore;
+                    if !explore && !s.patrol.homeward && at != home {
+                        s.patrol.homeward = true;
+                        s.patrol.target = Some(home);
+                        home
                     } else {
-                        format!(
-                            "Visited {} of {n} rooms and came back in {}. {missed} could not be reached.",
-                            n - missed,
-                            spoken(took)
-                        )
-                    };
-                    s.note(line);
-                    // The next round begins once the room seen longest ago is due again.
-                    let oldest = s
-                        .patrol
-                        .visits
-                        .iter()
-                        .flatten()
-                        .min()
-                        .copied()
-                        .unwrap_or(now);
-                    s.until = Some(oldest + s.settings.revisit);
-                    s.patrol.round_from = oldest + s.settings.revisit;
-                    s.say(
-                        format!(
-                            "Back where the patrol began. Out again in {}.",
-                            spoken(s.settings.revisit)
-                        ),
-                        false,
-                    );
-                    return Step::Done("a round of the rooms".into());
+                        return Self::round_done(s, &rooms, at, now);
+                    }
                 }
             },
         };
@@ -1152,8 +2331,13 @@ impl AreaHunt {
             s.patrol.target = None;
             s.patrol.at = Some(target);
             s.fails = 0;
-            s.until = Some(now + s.settings.linger);
+            if s.patrol.homeward {
+                return Self::round_done(s, &rooms, target, now);
+            }
             return Step::Working;
+        }
+        if let Some(step) = s.open_ahead(w, here, &room.centre) {
+            return step;
         }
         let metres = here.map_or(30.0, |h| h.distance(&room.centre));
         s.sent = Some(Sent::Walk);
@@ -1164,12 +2348,226 @@ impl AreaHunt {
         };
         s.say(words, false);
         let within = s.settings.arrive;
-        walk(
-            room.centre,
-            within,
-            metres,
-            &format!("walking to room {}", target + 1),
+        // The rooms after it in the round's order, walked through on the same walk.
+        let due = |r: u32| {
+            s.patrol
+                .visits
+                .get(r as usize)
+                .copied()
+                .flatten()
+                .is_none_or(|v| v < s.patrol.round_from)
+        };
+        let rest: Vec<Place> = if s.patrol.homeward {
+            Vec::new()
+        } else {
+            s.patrol
+                .order
+                .iter()
+                .skip_while(|&&r| r != target)
+                .skip(1)
+                .copied()
+                .filter(|&r| due(r))
+                .take(THROUGH_ROOMS - 1)
+                .filter_map(|r| rooms.rooms.get(r as usize).map(|x| x.centre))
+                .collect()
+        };
+        let detour = here.is_some_and(|h| {
+            s.hazards
+                .as_ref()
+                .is_some_and(|z| round_hazards(&h, &room.centre, &z.hurt()).is_some())
+        });
+        if rest.is_empty() || detour {
+            return s.walk_round(
+                here,
+                room.centre,
+                within,
+                metres,
+                &format!("walking to room {}", target + 1),
+            );
+        }
+        let points: Vec<Place> = std::iter::once(room.centre).chain(rest).collect();
+        let length = points.windows(2).map(|w| w[0].distance(&w[1])).sum::<f32>() + metres;
+        let secs = (length * 1.5 + 30.0).min(600.0);
+        Step::Act(
+            Action::command(
+                ActionKind::Move,
+                Some(AutoDomain::Nav),
+                C::from(Command::WalkThrough(points.clone())),
+                format!(
+                    "walking through rooms {}",
+                    points
+                        .iter()
+                        .filter_map(|p| rooms.room_near(p).map(|r| (r + 1).to_string()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+            .with_timeout(Duration::from_secs_f32(secs)),
         )
+    }
+
+    /// A round ended at room `at`: said, and the next laid out at once; an explore stops.
+    fn round_done<C: From<Command>>(
+        s: &mut State,
+        rooms: &Rooms,
+        at: u32,
+        now: Duration,
+    ) -> Step<C> {
+        let took = now.saturating_sub(s.patrol.round_from);
+        let n = rooms.rooms.len();
+        // A sweep is judged by its stops; the others by every room.
+        let (missed, of) = if s.settings.coverage == Coverage::Sweep {
+            let p = &s.patrol;
+            let due = |&r: &u32| {
+                p.visits
+                    .get(r as usize)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|t| t < p.round_from)
+            };
+            (p.order.iter().filter(|r| due(r)).count(), p.order.len() + 1)
+        } else {
+            // Rooms given up on count as visited, so as not to be tried again this round.
+            (Self::unvisited(&s.patrol) + s.patrol.missed, n)
+        };
+        s.patrol.missed = 0;
+        s.patrol.homeward = false;
+        if of > 1 && missed + 1 >= of {
+            // Nothing was reached: the watchdog sees no progress.
+            s.note("No room could be reached this round, so the patrol tries again.");
+            Self::begin_round(s, rooms, at, now);
+            s.until = Some(now + Duration::from_secs(10));
+            return Step::Working;
+        }
+        s.patrol.rounds += 1;
+        let line = match (s.settings.coverage, missed) {
+            (Coverage::Explore, 0) => format!("Explored all {n} rooms in {}.", spoken(took)),
+            (Coverage::Explore, m) => format!(
+                "Explored {} of {n} rooms in {}. {m} could not be reached.",
+                n - m,
+                spoken(took)
+            ),
+            (Coverage::Sweep, _) => format!(
+                "Swept the {n} rooms in {} from {} stops.",
+                spoken(took),
+                s.patrol.order.len()
+            ),
+            (Coverage::Patrol, 0) => {
+                format!("Visited all {n} rooms and came back in {}.", spoken(took))
+            }
+            (Coverage::Patrol, m) => format!(
+                "Visited {} of {n} rooms and came back in {}. {m} could not be reached.",
+                n - m,
+                spoken(took)
+            ),
+        };
+        s.note(line);
+        if s.settings.coverage == Coverage::Explore {
+            s.patrol.explored = true;
+            s.say("Explored the dungeon.", false);
+            return Step::Done("exploring the dungeon".into());
+        }
+        Self::begin_round(s, rooms, at, now);
+        Step::Done("a round of the rooms".into())
+    }
+
+    /// The walk to the best monster in the area farther than [`HUNT_NEAR`], by the hunt's pick;
+    /// `None` when there is none to walk to, and the hunt roams. One out of sight more than
+    /// [`HUNT_RISE`] above or below is on another floor and left out; one no walk reaches, or
+    /// that Auto-Combat does not take within [`HUNT_TAKE`] of the walk's end, is left alone for
+    /// [`HUNT_SKIP`].
+    fn hunt<C: From<Command>>(
+        s: &mut State,
+        view: &View<'_>,
+        centre: Place,
+        here: &Place,
+    ) -> Option<Step<C>> {
+        let now = view.now;
+        let f = view.world.field.as_ref()?;
+        s.hunt_skips.retain(|(_, until)| now < *until);
+        // The walk to the one chosen: failed, or ended and not taken.
+        if let Some((id, ended)) = s.hunting {
+            let m = f.monster(id).filter(|m| m.health != Some(0.0));
+            let gone = m.is_none();
+            let near = m
+                .and_then(|m| m.place)
+                .is_some_and(|p| p.distance(here) <= HUNT_NEAR + 1.0);
+            if s.fails > 0 || (near && ended.is_some_and(|t| now.saturating_sub(t) > HUNT_TAKE)) {
+                if let Some(m) = m {
+                    s.note(format!(
+                        "Leaving the {} alone for two minutes: {}.",
+                        m.name,
+                        if s.fails > 0 {
+                            "no walk reached it"
+                        } else {
+                            "it was not fought"
+                        }
+                    ));
+                }
+                s.hunt_skips.push((id, now + HUNT_SKIP));
+                s.hunting = None;
+                s.fails = 0;
+            } else if gone {
+                s.hunting = None;
+            } else if near {
+                if ended.is_none() {
+                    s.hunting = Some((id, Some(now)));
+                }
+                return Some(Step::Working);
+            }
+        }
+        let radius = s.area.radius;
+        let skips = &s.hunt_skips;
+        let candidates: Vec<&crate::combat::Monster> = f
+            .monsters
+            .iter()
+            .filter(|m| m.health != Some(0.0) && !skips.iter().any(|(id, _)| *id == m.id))
+            .filter(|m| {
+                m.place.is_some_and(|p| {
+                    p.across(&centre) <= radius
+                        && m.distance > HUNT_NEAR
+                        && p.distance(here) <= HUNT_RANGE
+                        && (m.seen() || (p.z - here.z).abs() <= HUNT_RISE)
+                })
+            })
+            .collect();
+        // A walk round a wall is about half as long again.
+        let cost = |m: &crate::combat::Monster| m.distance * if m.seen() { 1.0 } else { 1.5 };
+        let pack = |m: &crate::combat::Monster| {
+            let p = m.place.unwrap_or_default();
+            candidates
+                .iter()
+                .filter(|o| o.place.is_some_and(|q| q.distance(&p) <= PACK))
+                .count()
+        };
+        let best = match s.settings.pick {
+            HuntPick::Nearest => candidates.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))),
+            HuntPick::Pack => candidates
+                .iter()
+                .max_by(|a, b| pack(a).cmp(&pack(b)).then(cost(b).total_cmp(&cost(a)))),
+            HuntPick::Experience => candidates.iter().max_by(|a, b| {
+                a.max_health
+                    .unwrap_or(0)
+                    .cmp(&b.max_health.unwrap_or(0))
+                    .then(cost(b).total_cmp(&cost(a)))
+            }),
+        }?;
+        let place = best.place?;
+        let (id, name) = (best.id, best.name.clone());
+        if s.hunting.map(|(h, _)| h) != Some(id) {
+            s.hunting = Some((id, None));
+            s.fails = 0;
+        }
+        s.roam = None;
+        s.sent = Some(Sent::Walk);
+        s.say(format!("Walking to the {name}."), false);
+        Some(s.walk_round(
+            Some(*here),
+            place,
+            HUNT_NEAR,
+            here.distance(&place),
+            &format!("walking to the {name}"),
+        ))
     }
 
     fn roam<C: From<Command>>(s: &mut State, view: &View<'_>) -> Step<C> {
@@ -1184,15 +2582,18 @@ impl AreaHunt {
             }
             s.until = None;
         }
+        let Some(h) = here else {
+            return Step::Working;
+        };
+        if let Some(step) = Self::hunt(s, view, centre, &h) {
+            return step;
+        }
         if s.fails >= s.settings.tries {
             s.note("A roaming place could not be reached, so another was chosen.");
             s.roam = None;
             s.fails = 0;
             s.door = None;
         }
-        let Some(h) = here else {
-            return Step::Working;
-        };
         // Outside the area (a fight ran on past its edge), the way back is to the middle.
         let to = match s.roam {
             Some(p) => p,
@@ -1212,7 +2613,7 @@ impl AreaHunt {
         s.sent = Some(Sent::Walk);
         s.say("Roaming the area.", false);
         let within = s.settings.arrive;
-        walk(to, within, h.distance(&to), "roaming the area")
+        s.walk_round(Some(h), to, within, h.distance(&to), "roaming the area")
     }
 }
 
@@ -1255,11 +2656,23 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
     fn observe(&mut self, view: &View<'_>) {
         let mut s = self.s.borrow_mut();
         s.area_speaks = true;
+        s.see_levers(view.world);
         if !s.area_live {
             return;
         }
+        s.see_rooms(view.world, view.now);
         let here = view.world.position;
-        let outdoors = here.is_some_and(|h| !h.indoors());
+        let outdoors = here.is_some_and(|h| !s.in_dungeon(&h));
+        // A room walked through, or fought in, counts as visited.
+        if let (Some(h), Some(rooms)) = (here.filter(|_| !outdoors), s.patrol.rooms.clone()) {
+            if u32::from(rooms.dungeon) == h.cell >> 16 {
+                if let Some(r) = rooms.room_near(&h) {
+                    if let Some(v) = s.patrol.visits.get_mut(r as usize) {
+                        *v = Some(view.now);
+                    }
+                }
+            }
+        }
         if outdoors && s.centre.is_none() {
             s.centre = s.area.centre.or(here);
             if let Some(c) = s.centre {
@@ -1279,22 +2692,30 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
     }
 
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
-        let now = view.now;
         let s = self.s.borrow();
         let here = view.world.position?;
-        if s.until.is_some_and(|u| now < u)
-            && here.indoors()
-            && s.patrol.target.is_none()
-            && s.patrol.rounds > 0
-        {
-            // Resting where the patrol began until the next round is due.
+        if !s.in_dungeon(&here) {
+            return Some(Want::because("Roaming the area."));
+        }
+        if s.rooms_pending(&here) {
+            // The rooms are looked for in the background; the turn is left to the rest meanwhile.
             return None;
         }
-        if here.indoors() {
-            Some(Want::because("Patrolling the dungeon's rooms."))
-        } else {
-            Some(Want::because("Roaming the area."))
+        let dungeon = here.cell >> 16;
+        if s.patrol.explored
+            && s.patrol
+                .rooms
+                .as_ref()
+                .is_some_and(|r| u32::from(r.dungeon) == dungeon)
+        {
+            // An explore walks each room once.
+            return None;
         }
+        Some(Want::because(match s.settings.coverage {
+            Coverage::Explore => "Exploring the dungeon's rooms.",
+            Coverage::Sweep => "Sweeping the dungeon's rooms.",
+            Coverage::Patrol => "Patrolling the dungeon's rooms.",
+        }))
     }
 
     fn next(&mut self, view: &View<'_>, _budget: &mut Budget<'_>) -> Step<C> {
@@ -1309,7 +2730,7 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                 return step;
             }
         }
-        let indoors = view.world.position.is_some_and(|h| h.indoors());
+        let indoors = view.world.position.is_some_and(|h| s.in_dungeon(&h));
         if indoors {
             Self::patrol(&mut s, view)
         } else {
@@ -1326,21 +2747,6 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                 s.say(format!("Held: {why}"), true);
                 After::Failed(why.clone())
             }
-            (Some(Sent::Rooms), Answer::Done) => After::More,
-            (Some(Sent::Rooms), Answer::Failed(why)) => {
-                let line = match why.as_str() {
-                    "outdoors" => "This place has no rooms to patrol.".to_owned(),
-                    w => format!("The rooms of this dungeon were not found ({w})."),
-                };
-                s.patrol.missing = Some(line.clone());
-                s.note(line.clone());
-                s.say(line, true);
-                After::More
-            }
-            (Some(Sent::Rooms), _) => {
-                s.note("The rooms of this dungeon took too long to find.");
-                After::More
-            }
             (Some(Sent::Walk), Answer::Done) => After::More,
             (Some(Sent::Walk), Answer::Failed(why)) => {
                 s.walk_failed(why, view.world);
@@ -1350,8 +2756,13 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                 s.walk_failed("timeout", view.world);
                 After::More
             }
-            (Some(Sent::Lever | Sent::Pick), _) => {
-                s.door_wait = Some(view.now + DOOR_WAIT);
+            (Some(sent @ (Sent::Lever | Sent::Plate | Sent::Key | Sent::Pick)), a) => {
+                let wait = if sent == Sent::Key && !matches!(a, Answer::Done) {
+                    Duration::ZERO
+                } else {
+                    s.door_watch(&sent)
+                };
+                s.door_wait = Some(view.now + wait);
                 After::More
             }
             _ => After::More,
@@ -1367,15 +2778,27 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
         take_notes(&self.s, true)
     }
 
+    fn take_details(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.s.borrow_mut().details)
+    }
+
     fn report(&self) -> Report {
         let s = self.s.borrow();
         let settings = Some(
             match (s.patrol.rooms.as_ref(), s.centre.or(s.area.centre)) {
-                (Some(r), _) => format!(
-                    "This dungeon's {} rooms, each visited again after {}.",
-                    r.rooms.len(),
-                    spoken(s.settings.revisit)
-                ),
+                (Some(r), _) => match s.settings.coverage {
+                    Coverage::Explore => format!("Exploring this dungeon's {} rooms once.", r.rooms.len()),
+                    Coverage::Sweep => format!(
+                        "Sweeping this dungeon's {} rooms, passing over a room seen in the last {}.",
+                        r.rooms.len(),
+                        spoken(s.settings.revisit)
+                    ),
+                    Coverage::Patrol => format!(
+                        "Patrolling this dungeon's {} rooms, passing over a room seen in the last {}.",
+                        r.rooms.len(),
+                        spoken(s.settings.revisit)
+                    ),
+                },
                 (None, Some(c)) => format!(
                     "Within {} metres of {}.",
                     s.area.radius.round(),

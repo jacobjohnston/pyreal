@@ -41,7 +41,10 @@
 //! Doors, creatures and other objects the world places come and go through
 //! [`NavWorld::set_obstacle`]. A closed door is a gate the route may pass at a cost, with a
 //! [`WaypointAction::OpenDoor`] before it; a locked one, and any solid object, is not passed; a
-//! creature is passed only where there is no way round.
+//! creature is passed only where there is no way round. The cells a house's barrier keeps the
+//! body out of are handed over with [`NavWorld::set_fenced_cells`]: a route keeps the body clear
+//! of a fenced land cell's edges and ends in no fenced cell. The barriers are built into the
+//! outdoor windows they reach, so a window whose barriers change is built again.
 //!
 //! Routes through portals between places are not made yet: a dungeon and the outdoors are
 //! [`NoPath::Disconnected`] from each other, and two ends farther apart than one window are
@@ -71,13 +74,15 @@ mod world;
 pub use export::{path_json, region_json, svg};
 pub use follow::{FollowConfig, Follower, Steer};
 pub use journey::{
-    land_realm, plan_journey, plan_journey_with, CharacterState, HandBack, Journey, JourneyConfig,
-    Leg, Realm, Teleport,
+    affordable_drop, fall_damage, land_realm, plan_journey, plan_journey_or_drop,
+    plan_journey_with, plan_journey_with_drops, survivable_drop, CharacterState, DropLink,
+    FallCost, HandBack, Journey, JourneyConfig, Leg, Realm, Teleport, FALL_POINT_SECONDS,
+    HARMLESS_LANDING, LEAST_FALL_DAMAGE, LEAST_JUMP_RISE,
 };
 pub use path::{global, global_distance};
 pub use path::{End, NavPath, NoPath, Waypoint, WaypointAction};
 pub use places::{
-    KnownPlace, MarkKind, PlaceKind, PlaceMark, PlaceStore, PortalUseWatch, PLACES_VERSION,
+    KnownPlace, MarkKind, PlaceKind, PlaceMark, PlaceStore, PortalUseWatch, Sending, PLACES_VERSION,
 };
 pub use portals::{
     EdgeSource, PortalEdge, PortalSighting, PortalStore, Recall, RecallEdge, StoreError,
@@ -91,4 +96,4 @@ pub use source::{
 };
 pub use task::{Done, Task, Want};
 pub use walk::{stand, CheckReport, PhysicsWalker, SegmentCheck, WalkOutcome, WalkerConfig};
-pub use world::{DoorState, NavWorld, Obstacle, ObstacleKind};
+pub use world::{fence_near_way, DoorState, NavWorld, Obstacle, ObstacleKind};

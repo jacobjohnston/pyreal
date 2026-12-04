@@ -42,7 +42,9 @@ pub mod combat;
 pub mod command;
 pub mod components;
 pub mod controller;
+pub mod fight;
 pub mod follow;
+pub mod hazard;
 pub mod heal;
 pub mod hunt;
 pub mod inventory;
@@ -72,8 +74,8 @@ mod tests;
 
 pub use action::{Action, ActionId, ActionKind, Body, RateLimits};
 pub use activity::{
-    Activity, ActivityState, After, Answer, IdleActivity, Page, Priority, Report, Signal, Step,
-    Toggle, View, Want, GAVE_WAY,
+    Activity, ActivityState, After, Answer, Fight, IdleActivity, Page, Priority, Report, Signal,
+    Step, Toggle, View, Want, FIGHT_RANGE, GAVE_WAY, LET_GO, PLAYER_TOOK_OVER,
 };
 pub use away::{keep_hunting, AwayHandle, AwaySettings, Recovering};
 pub use buff::{AutoBuff, BuffSettings, BuffedItem, Profile, Recharge};
@@ -84,24 +86,27 @@ pub use character::{
 };
 pub use clock::{Budget, Clock, FakeClock, SystemClock, WallTime};
 pub use combat::{
-    auto_combat, pick_damage, Arm, CombatHandle, CombatSettings, CombatSpell, Debuff, Field,
-    Fixture, FixtureKind, Monster, MonsterRule, MonsterRules, NoTable, Shape, SpellKind,
-    Weaknesses, Weapon, WeaponChoice,
+    auto_combat, pick_damage, Ammo, Arm, CombatHandle, CombatSettings, CombatSpell, Debuff, Field,
+    Fixture, FixtureKind, Monster, MonsterRule, MonsterRules, NoTable, OffHand, Ranking, Shape,
+    Shield, SpellKind, Style, Weaknesses, Weapon, WeaponChoice,
 };
 pub use command::Command;
-pub use controller::{player_yield, Automation, Hold, InputKind, Lease, LeaseNews, Settings};
+pub use controller::{
+    player_yield, Automation, Hold, InputKind, Keeper, Lease, LeaseNews, MetaSwitch, PlayerInput,
+    Settings,
+};
 pub use follow::{follow_and_assist, FollowSettings, Mate, MateBuff, Party, Vitals};
 pub use heal::{
     spell_for_other, AutoHeal, HealSettings, KitRules, Method, Restorative, RestorativeKind, Vital,
     VitalEffect, VitalSpell,
 };
 pub use hunt::{
-    hunting, Area, HuntHandle, HuntSettings, Progress, Resume, RoomSpot, Rooms, Route, RouteKind,
-    Waypoint,
+    hunting, Area, Coverage, HuntHandle, HuntPick, HuntSettings, Progress, Resume, RoomSpot, Rooms,
+    Route, RouteKind, Waypoint,
 };
 pub use inventory::{
-    Bag, Container, Inventory, Judgement, Mark, Pack, Room, Shop, Source, Thing, Vendor, Verdict,
-    Ware,
+    Bag, Container, Inventory, Judgement, KeepMatch, KeptBy, Mark, NeverSell, Pack, Room, Shop,
+    Source, Thing, Vendor, Verdict, Ware,
 };
 pub use log::{CrashRecord, LineKind, Log, LogFile, LogLine};
 pub use loot::{AutoLoot, Combine, LootSettings};

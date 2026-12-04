@@ -195,7 +195,7 @@ pub(crate) struct Search {
     toward: Vec3,
     steps: Steps,
     /// One-way drops off ledges the search may take: from a place to the places it lands on.
-    drops: HashMap<u32, Vec<u32>>,
+    drops: std::sync::Arc<HashMap<u32, Vec<u32>>>,
 }
 
 impl Search {
@@ -222,12 +222,12 @@ impl Search {
             ends,
             toward,
             steps,
-            drops: HashMap::new(),
+            drops: std::sync::Arc::default(),
         }
     }
 
     /// The same search, allowed these drops off ledges besides walking.
-    pub(crate) fn with_drops(mut self, drops: HashMap<u32, Vec<u32>>) -> Self {
+    pub(crate) fn with_drops(mut self, drops: std::sync::Arc<HashMap<u32, Vec<u32>>>) -> Self {
         self.drops = drops;
         self
     }

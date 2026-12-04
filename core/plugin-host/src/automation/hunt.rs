@@ -2,14 +2,18 @@
 //! automation folder, the rooms the travel finds, and the route recorder.
 //!
 //! The character's `[hunt]` table holds what the Auto-Combat tab's Where to Hunt section sets: the
-//! route's file name in `routes/`, the area's middle and radius, and how long a dungeon's room
-//! waits to be visited again.
+//! route's file name in `routes/`, the area's middle and radius, how long a dungeon's room waits
+//! to be visited again, how a dungeon's rooms are covered (`coverage`: `patrol`, `sweep` or
+//! `explore`), and which monster a hunt outdoors walks to (`pick`: `nearest`, `pack` or
+//! `experience`).
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pyreal_automation::{Area, HuntSettings, Place, RoomSpot, Rooms, Route, RouteKind, Waypoint};
+use pyreal_automation::{
+    Area, Coverage, HuntPick, HuntSettings, Place, RoomSpot, Rooms, Route, RouteKind, Waypoint,
+};
 use pyreal_plugin_api::Value;
 
 /// The settings' file name, whose table the character's settings keep them in.
@@ -33,6 +37,8 @@ pub struct WhereToHunt {
     pub centre: Option<Place>,
     pub radius: u32,
     pub revisit_minutes: u32,
+    pub coverage: Coverage,
+    pub pick: HuntPick,
 }
 
 impl Default for WhereToHunt {
@@ -42,6 +48,8 @@ impl Default for WhereToHunt {
             centre: None,
             radius: 60,
             revisit_minutes: 10,
+            coverage: Coverage::Patrol,
+            pick: HuntPick::Nearest,
         }
     }
 }
@@ -61,6 +69,8 @@ impl WhereToHunt {
     pub fn settings(&self) -> HuntSettings {
         HuntSettings {
             revisit: Duration::from_secs(u64::from(self.revisit_minutes.max(1)) * 60),
+            coverage: self.coverage,
+            pick: self.pick,
             ..HuntSettings::default()
         }
     }
@@ -86,6 +96,18 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         w.revisit_minutes = u32::try_from(m.clamp(1, 240)).unwrap_or(10);
     }
     let mut why = None;
+    if let Some(c) = doc.get("coverage").and_then(toml::Value::as_str) {
+        match Coverage::from_word(c) {
+            Some(c) => w.coverage = c,
+            None => why = Some(format!("{FILE}: coverage is patrol, sweep or explore.")),
+        }
+    }
+    if let Some(p) = doc.get("pick").and_then(toml::Value::as_str) {
+        match HuntPick::from_word(p) {
+            Some(p) => w.pick = p,
+            None => why = Some(format!("{FILE}: pick is nearest, pack or experience.")),
+        }
+    }
     if let Some(c) = doc.get("centre").and_then(toml::Value::as_table) {
         // A metre's place in a landblock fits a float.
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
@@ -122,6 +144,12 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         "revisit_minutes".into(),
         i64::from(w.revisit_minutes).into(),
     );
+    if w.coverage != Coverage::Patrol {
+        doc.insert("coverage".into(), w.coverage.word().into());
+    }
+    if w.pick != HuntPick::Nearest {
+        doc.insert("pick".into(), w.pick.word().into());
+    }
     if let Some(c) = w.centre {
         let mut t = toml::Table::new();
         t.insert("cell".into(), i64::from(c.cell).into());
@@ -170,9 +198,34 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
                     .as_str()
                     .map_or_else(|| "the portal".to_owned(), str::to_owned),
             },
-            ("use_npc", _) => Waypoint::Other {
+            ("recall", _) => match p.get("spell").as_i64().and_then(|n| u32::try_from(n).ok()) {
+                Some(spell) => Waypoint::Recall { spell },
+                None => Waypoint::Other {
+                    at,
+                    what: "recall".into(),
+                },
+            },
+            ("chat", _) => Waypoint::Chat(p.get("text").as_str().unwrap_or_default().to_owned()),
+            #[allow(clippy::cast_possible_truncation)]
+            ("jump", _) => Waypoint::Jump {
+                heading: p.get("heading").as_f64().unwrap_or(0.0) as f32,
+                hold: (p.get("ms").as_f64().unwrap_or(0.0) / 1000.0).clamp(0.0, 1.0) as f32,
+                walk: p.get("shift").as_bool().unwrap_or(false),
+            },
+            ("vendor", Some(at)) => Waypoint::Vendor {
                 at,
-                what: "talk to someone".into(),
+                id: p.get("id").as_i64().and_then(|n| u32::try_from(n).ok()),
+                name: p.get("name").as_str().unwrap_or("the vendor").to_owned(),
+            },
+            ("use_npc", _) => match place_of(p.get("at")).or(at) {
+                Some(at) => Waypoint::Npc {
+                    at,
+                    name: p.get("name").as_str().unwrap_or_default().to_owned(),
+                },
+                None => Waypoint::Other {
+                    at,
+                    what: "talk to someone".into(),
+                },
             },
             (kind, at) => Waypoint::Other {
                 at,
@@ -344,6 +397,8 @@ mod tests {
             }),
             radius: 80,
             revisit_minutes: 15,
+            coverage: pyreal_automation::Coverage::Sweep,
+            pick: pyreal_automation::HuntPick::Pack,
         };
         let (back, why) = where_to_hunt(&where_to_hunt_toml(&w));
         assert_eq!(why, None);
@@ -355,6 +410,16 @@ mod tests {
         assert_eq!(
             why.as_deref(),
             Some("hunt.toml: the centre needs a cell, x, y and z.")
+        );
+        let (w, why) = where_to_hunt("coverage = \"explore\"\n");
+        assert_eq!(
+            (w.coverage, why),
+            (pyreal_automation::Coverage::Explore, None)
+        );
+        let (_, why) = where_to_hunt("coverage = \"everything\"\n");
+        assert_eq!(
+            why.as_deref(),
+            Some("hunt.toml: coverage is patrol, sweep or explore.")
         );
         let (w, why) = where_to_hunt("not toml");
         assert!(why.is_some());
@@ -376,6 +441,17 @@ mod tests {
                 Waypoint::Walk(_) => "walk".to_owned(),
                 Waypoint::Pause(d) => format!("pause {}", d.as_millis()),
                 Waypoint::Portal { name, .. } => format!("portal {name}"),
+                Waypoint::Recall { spell } => format!("recall {spell}"),
+                Waypoint::Chat(line) => format!("chat {line}"),
+                Waypoint::Jump {
+                    heading,
+                    hold,
+                    walk,
+                } => {
+                    format!("jump {heading:.0} {:.0} {walk}", hold * 1000.0)
+                }
+                Waypoint::Vendor { name, .. } => format!("vendor {name}"),
+                Waypoint::Npc { name, .. } => format!("talk to {name}"),
                 Waypoint::Other { what, .. } => what.clone(),
             })
             .collect();
@@ -386,12 +462,12 @@ mod tests {
                 "walk",
                 "portal the portal",
                 "portal A Portal",
-                "recall",
+                "recall 1635",
                 "pause 900",
-                "chat",
-                "vendor",
-                "talk to someone",
-                "jump",
+                "chat /say hi",
+                "vendor A Vendor",
+                "talk to An NPC",
+                "jump 90 400 true",
             ][..kinds.len()]
         );
         // Each point stands where the file says: 2N 1E on the map.

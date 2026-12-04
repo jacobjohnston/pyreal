@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use pyreal_dat::RetailDatStore;
 use pyreal_navigation::{
-    plan_journey_with, Done, HandBack, Journey, JourneyConfig, NavPath, NoPath, Obstacle,
-    PortalEdge, Realm, RoomBuild, RoomGraph, Task, Teleport,
+    plan_journey_or_drop, Done, FallCost, HandBack, Journey, JourneyConfig, NavPath, NoPath,
+    Obstacle, PortalEdge, Realm, RoomBuild, RoomGraph, Task, Teleport,
 };
 use pyreal_primitives::{CellId, ObjectId, Position};
 use pyreal_world_data::land_source::DatLandSource;
@@ -57,13 +57,25 @@ pub enum Job {
         teleports: Vec<Teleport>,
         hand_backs: Vec<HandBack>,
         reach: Option<f32>,
+        /// The highest drop off a ledge the journey may take, metres: one the character lands
+        /// from unhurt, or that costs it no more than the share of its health allowed; `0.0` for
+        /// none. A journey takes a drop only where nothing else reaches the goal.
+        highest_drop: f32,
+        /// What the journey's drops cost the character in health, and the most they may cost
+        /// together.
+        falls: Option<FallCost>,
     },
     /// The objects in the world now (doors, other solid objects, creatures), replacing the last.
     Obstacles(Vec<Obstacle>),
+    /// The cells a house's barrier keeps the character out of now, replacing the last.
+    Fences(Vec<CellId>),
     /// Take out the places just ahead of where a walk stopped.
     Block { at: Position, toward: Position },
     /// Put back every place a stopped walk took out.
     Unblock,
+    /// The floor at this interior place hurt the character (lava, acid): the planner learns its
+    /// surfaces and keeps the cells floored with them out of routes.
+    Hazard(Position),
     /// The rooms of the dungeon `at` stands in, a patrol starting there.
     Rooms { id: u64, at: Position },
 }
@@ -152,6 +164,8 @@ struct Ask {
     teleports: Vec<Teleport>,
     hand_backs: Vec<HandBack>,
     reach: Option<f32>,
+    highest_drop: f32,
+    falls: Option<FallCost>,
 }
 
 /// The planner and its jobs, wherever they run.
@@ -203,7 +217,11 @@ impl Worker {
                 v.extend(blocks_round(cell(to), cell(to)));
                 v
             }
-            Job::Obstacles(_) | Job::Block { .. } | Job::Unblock => Vec::new(),
+            Job::Obstacles(_)
+            | Job::Fences(_)
+            | Job::Block { .. }
+            | Job::Unblock
+            | Job::Hazard(_) => Vec::new(),
         }
     }
 
@@ -217,6 +235,17 @@ impl Worker {
                 for o in list {
                     self.obstacles.push(o.id);
                     self.nav.set_obstacle(o);
+                }
+            }
+            Job::Fences(cells) => self.nav.set_fenced_cells(cells),
+            Job::Hazard(at) => {
+                let learned = self.nav.learn_hazard(&at);
+                if !learned.is_empty() {
+                    tracing::info!(
+                        target: "travel",
+                        "the floor at {:08X} hurts: surfaces {learned:08X?} kept out of routes",
+                        at.cell.0
+                    );
                 }
             }
             Job::Block { at, toward } => {
@@ -277,6 +306,8 @@ impl Worker {
                 teleports,
                 hand_backs,
                 reach,
+                highest_drop,
+                falls,
             } => {
                 let Some(to) = self.place_of(to) else {
                     out.push(Answer::Journey {
@@ -296,6 +327,8 @@ impl Worker {
                         teleports,
                         hand_backs,
                         reach,
+                        highest_drop,
+                        falls,
                     },
                 });
             }
@@ -309,22 +342,38 @@ impl Worker {
         // An interior cell of a landblock that is not loaded is taken for a dungeon, as nearly
         // every portal's far end is: loading every landblock a portal names would cost more than
         // the plan. The landblocks round the body and the goal are loaded, so a building's inside
-        // there is told from a dungeon.
+        // there is told from a dungeon. Where the dungeon's places are built, the stretch of floor
+        // a walk joins: a part's floors under holes in its upper ones are apart.
         let realm = |p: &Position| {
-            nav.realm(p).or_else(|| {
+            nav.walk_set(p).or_else(|| nav.realm(p)).or_else(|| {
                 (p.cell.0 & 0xFFFF >= 0x0100)
                     .then(|| Realm::Dungeon(u16::try_from(p.cell.0 >> 16).unwrap_or(0)))
             })
         };
         let portals: Vec<&PortalEdge> = ask.portals.iter().collect();
-        let j = plan_journey_with(
+        // A drop off a ledge only where nothing else reaches the goal: one way, and only within
+        // the highest drop asked for.
+        let drops = || {
+            if ask.highest_drop <= 0.0 {
+                return Vec::new();
+            }
+            [&ask.from, to]
+                .into_iter()
+                .flat_map(|p| nav.drops(p, ask.highest_drop))
+                .collect()
+        };
+        let j = plan_journey_or_drop(
             &ask.from,
             to,
             &portals,
             &ask.teleports,
             &ask.hand_backs,
+            drops,
             &realm,
-            &JourneyConfig::default(),
+            &JourneyConfig {
+                falls: ask.falls,
+                ..JourneyConfig::default()
+            },
         )?;
         Some((j, clock.elapsed().as_secs_f64() * 1000.0))
     }
@@ -502,8 +551,9 @@ impl Worker {
         let started = self
             .nav
             .region(at.cell)
+            .map(|_| ())
             .map_err(|_| String::from("no_place"))
-            .and_then(|r| RoomBuild::new(r, &at).map_err(|e| e.word().to_owned()));
+            .and_then(|()| self.nav.room_build(&at));
         match started {
             Ok(build) => Some(Running::Rooms {
                 id,
@@ -678,7 +728,10 @@ impl Planning {
 
     /// Ask for `job`; its answer comes from a later [`Self::answers`].
     pub fn ask(&mut self, job: Job) {
-        let answered = matches!(job, Job::Route { .. } | Job::Journey { .. } | Job::Unblock);
+        let answered = matches!(
+            job,
+            Job::Route { .. } | Job::Journey { .. } | Job::Unblock | Job::Rooms { .. }
+        );
         match &mut self.backend {
             Backend::Thread { jobs, .. } => {
                 let _ = jobs.send(job);
@@ -741,5 +794,61 @@ impl Planning {
         };
         self.asked = self.asked.saturating_sub(got.len());
         got
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use pyreal_primitives::{Frame, Quat, Vec3};
+
+    fn at(cell: u32, x: f32, y: f32, z: f32) -> Position {
+        Position::new(CellId(cell), Frame::new(Vec3::new(x, y, z), Quat::IDENTITY))
+    }
+
+    /// From Colier Mine's entrance to its floor at -12 m, only a 12-metre drop down a hole leads,
+    /// which costs a character jumping at 10 metres a second a point: the planning takes it with
+    /// points to spend, and not with none, however high a drop it was told it may take.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_journey_down_a_hole_that_hurts_is_planned_only_with_health_to_spend_on_it() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let entrance = at(0x01AE_032C, 76.59, -97.36, 0.0);
+        let below = at(0x01AE_01FE, 97.99, -28.29, -11.99);
+        let ask = |budget: f32| {
+            let mut planning = Planning::in_frame(&land, &store).expect("a planner");
+            planning.ask(Job::Journey {
+                id: 1,
+                from: entrance,
+                to: Goal::Place(below),
+                portals: Vec::new(),
+                teleports: Vec::new(),
+                hand_backs: Vec::new(),
+                reach: None,
+                highest_drop: 20.0,
+                falls: Some(FallCost {
+                    jump_speed: 10.0,
+                    budget,
+                    point_seconds: pyreal_navigation::FALL_POINT_SECONDS,
+                }),
+            });
+            match planning.answers_waited().as_slice() {
+                [Answer::Journey { journey, .. }] => journey.as_ref().map(|(j, _)| j.clone()),
+                other => panic!("{other:?}"),
+            }
+        };
+        let j = ask(10.0).expect("down the hole, with points to spend");
+        assert!(
+            j.legs
+                .iter()
+                .any(|l| matches!(l, pyreal_navigation::Leg::Drop { .. })),
+            "{j:?}"
+        );
+        assert!(ask(0.0).is_none(), "no point to spend on the fall");
     }
 }

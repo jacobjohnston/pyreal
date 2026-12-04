@@ -105,23 +105,16 @@ fn following_catches_up_with_the_leader_and_keeps_within_range() {
     );
     assert_eq!(
         last_command(&s),
-        Command::MoveTo {
-            object: Some(LEADER),
-            place: Place {
-                cell: CELL,
-                x: 96.0,
-                y: 116.0,
-                z: 0.0
-            },
+        Command::Follow {
+            object: LEADER,
             range: 3.0
         },
-        "its object, in view, to within the range"
+        "its object, in view, followed within the range"
     );
-    // The leader is 20 metres off: 15 seconds to get there.
     assert_eq!(
         s.sample.world.sent[0].1.timeout,
-        Duration::from_secs(15),
-        "the move is given its distance at a walk and 5 seconds"
+        Duration::from_secs(600),
+        "a follow runs until it is stopped"
     );
     assert_eq!(doing(&s), "Following Hamar, 20 metres behind.");
     // Arrived: within range, nothing more is sent.
@@ -141,6 +134,136 @@ fn following_catches_up_with_the_leader_and_keeps_within_range() {
     s.after(0.5);
     assert_eq!(moves(&s), 2);
     assert_eq!(doing(&s), "Following Hamar, 12 metres behind.");
+}
+
+fn halts(s: &FollowSample) -> usize {
+    s.sample
+        .world
+        .calls
+        .iter()
+        .filter(|c| **c == "halt")
+        .count()
+}
+
+/// Hamar at `(east, north)` metres from the character's start, the character `behind` metres
+/// south of it.
+fn both_at(s: &mut FollowSample, east: f32, north: f32, behind: f32) {
+    if let Some(p) = s.party.mates[0].place.as_mut() {
+        (p.x, p.y) = (96.0 + east, 96.0 + north);
+    }
+    s.sample.world.obs.position = Some(Place {
+        cell: CELL,
+        x: 96.0 + east,
+        y: 96.0 + north - behind,
+        z: 0.0,
+    });
+}
+
+#[test]
+fn a_leader_in_view_is_followed_by_one_follow_that_runs_while_it_moves_and_ends_once_it_stands() {
+    let mut s = run(20.0);
+    s.after(0.1);
+    assert_eq!(moves(&s), 1);
+    // The leader runs on, weaving from side to side, the follower some metres behind and at
+    // times within the range and its slack: the one follow goes on, never stopped or sent again.
+    for i in 0..40u8 {
+        let t = f32::from(i);
+        let east = if i % 8 < 4 { 6.0 } else { -6.0 };
+        let behind = if i % 3 == 1 { 4.0 } else { 9.0 };
+        both_at(&mut s, east, 20.0 + 2.0 * t, behind);
+        s.after(0.5);
+    }
+    assert_eq!(moves(&s), 1, "one follow for the whole run");
+    assert_eq!(halts(&s), 0, "never stopped while the leader moves");
+    assert_eq!(doing(&s), "Following Hamar, 9 metres behind.");
+    // The leader stands 4 metres ahead: the follow goes on a moment, then ends.
+    both_at(&mut s, 0.0, 110.0, 4.0);
+    s.after(0.5);
+    s.after(1.0);
+    assert_eq!(halts(&s), 0, "not yet: the leader may only be slowing");
+    assert_eq!(doing(&s), "Next to Hamar.");
+    s.after(1.0);
+    assert_eq!(halts(&s), 1, "standing next to a leader that stands");
+    assert_eq!(doing(&s), "Next to Hamar.");
+    for _ in 0..10 {
+        s.after(0.5);
+    }
+    assert_eq!(moves(&s), 1, "nothing more while it stands");
+    // It moves off again: a new follow.
+    hamar_at(&mut s, 125.0);
+    s.after(0.5);
+    assert_eq!(moves(&s), 2);
+    assert!(matches!(last_command(&s), Command::Follow { .. }));
+}
+
+#[test]
+fn a_follow_lets_go_of_a_leader_gone_out_of_view_for_its_place_and_follows_it_again_in_view() {
+    let mut s = run(20.0);
+    s.after(0.1);
+    assert_eq!(moves(&s), 1);
+    s.party.mates[0].in_view = false;
+    hamar_at(&mut s, 30.0);
+    s.after(0.5);
+    assert_eq!(halts(&s), 1, "the follow is stopped");
+    assert_eq!(moves(&s), 2);
+    match last_command(&s) {
+        Command::MoveTo { object, place, .. } => {
+            assert_eq!(object, None);
+            assert!((place.y - 126.0).abs() < 1e-3, "its place: {place:?}");
+        }
+        c => panic!("{c:?}"),
+    }
+    // Back in view: the move to its place gives way to a follow of the leader.
+    s.party.mates[0].in_view = true;
+    s.after(0.5);
+    assert_eq!(halts(&s), 2);
+    assert_eq!(moves(&s), 3);
+    assert_eq!(
+        last_command(&s),
+        Command::Follow {
+            object: LEADER,
+            range: 3.0
+        }
+    );
+}
+
+#[test]
+fn a_follow_stops_for_a_heal_on_the_leader_and_follows_again_at_once() {
+    let mut s = run(20.0);
+    s.after(0.1);
+    assert_eq!(moves(&s), 1);
+    // Hurt and within casting reach: the follow gives way to the heal.
+    hamar_at(&mut s, 10.0);
+    s.party.mates[0].vitals.as_mut().expect("vitals").health = (160, 400);
+    s.after(0.1);
+    assert_eq!(halts(&s), 1);
+    assert_eq!(
+        sent(&s).last().map(|(k, _, _)| *k),
+        Some(ActionKind::Cast),
+        "{:?}",
+        sent(&s)
+    );
+    s.party.mates[0].vitals.as_mut().expect("vitals").health = (400, 400);
+    s.sample.serve();
+    s.after(0.1);
+    assert_eq!(moves(&s), 2, "following goes on without a wait");
+    assert!(matches!(last_command(&s), Command::Follow { .. }));
+}
+
+#[test]
+fn a_paused_follow_is_stopped_and_follows_again_once_resumed() {
+    let mut s = run(20.0);
+    s.after(0.1);
+    assert_eq!(moves(&s), 1);
+    s.sample.engine.pause(&mut s.sample.world);
+    assert_eq!(halts(&s), 1);
+    for _ in 0..10 {
+        s.after(0.5);
+    }
+    assert_eq!(moves(&s), 1, "nothing while paused");
+    s.sample.engine.resume();
+    s.after(0.1);
+    assert_eq!(moves(&s), 2, "the halted follow is not waited on");
 }
 
 #[test]
@@ -397,8 +520,8 @@ fn assist_heals_with_the_level_the_skill_and_components_allow_and_says_why_not()
         }
     );
     s.sample.serve();
-    // Out of every reliable level's scarab: Auto-Heal's rule then takes the hardest spell it has
-    // components for, at its lower chance, Heal Other VII.
+    // Out of every reliable level's scarab: Auto-Heal's rule then takes the unreliable spell it
+    // has components for with the best chance, Heal Other V.
     for comp in 1..=3 {
         s.sample.character.components.insert(comp, 0);
     }
@@ -406,7 +529,7 @@ fn assist_heals_with_the_level_the_skill_and_components_allow_and_says_why_not()
     assert_eq!(
         last_command(&s),
         Command::Cast {
-            spell: 87,
+            spell: 85,
             target: Some(LEADER)
         }
     );

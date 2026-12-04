@@ -126,6 +126,12 @@ pub struct HookFrame<'a> {
     /// Whether the player moved the character themselves this frame (a movement key or button,
     /// pressed or released): the player's own movement takes precedence over a hook's.
     pub player_input: bool,
+    /// Whether the player is moving the character: a movement key held down that moves it, or
+    /// the player's own run lock on. Automation waits until a few seconds after it ends.
+    pub player_moving: bool,
+    /// What has the player moving the character, when [`Self::player_input`] or
+    /// [`Self::player_moving`] is set and the client knows.
+    pub player_control: Option<PlayerControl>,
     /// Whether the server took control of the character's movement since the hook last ran (to
     /// walk it to something used or attacked, or through a stance change or a teleport): a hook's
     /// movement gives way to it.
@@ -222,11 +228,28 @@ pub trait Places {
     fn player(&self) -> Option<pyreal_primitives::Position>;
     /// An object's last known position; `None` for one held in a container, or not placed.
     fn object(&self, id: pyreal_primitives::ObjectId) -> Option<pyreal_primitives::Position>;
+    /// Whether an object's latest movement update has it moving over the ground (stepping,
+    /// running or moving to something, not standing or turning on the spot); `None` where none
+    /// has come, or it cannot tell. It changes the moment the update arrives, ahead of the
+    /// object's position.
+    fn moving(&self, _id: pyreal_primitives::ObjectId) -> Option<bool> {
+        None
+    }
     /// Whether the run lock (autorun) is on.
     fn autorun(&self) -> bool;
     /// Whether a straight line from `from` to `to` is clear of the world (its walls, the ground,
     /// and the objects that stop a body, creatures aside); `None` where it cannot tell.
     fn sight(
+        &self,
+        _from: &pyreal_primitives::Position,
+        _to: &pyreal_primitives::Position,
+    ) -> Option<bool> {
+        None
+    }
+    /// Whether a body standing at `from` walks straight to `to`, both on the floor: clear at its
+    /// width from its knees to its head, with floor under it the whole way (see
+    /// [`crate::sight::Sight::walkable`]); `None` where it cannot tell.
+    fn walkable(
         &self,
         _from: &pyreal_primitives::Position,
         _to: &pyreal_primitives::Position,
@@ -277,6 +300,10 @@ impl Places for StreamPlaces<'_> {
         self.objects.presence(id).and_then(|p| p.position)
     }
 
+    fn moving(&self, id: pyreal_primitives::ObjectId) -> Option<bool> {
+        self.objects.presence(id).and_then(|p| p.moving)
+    }
+
     fn autorun(&self) -> bool {
         self.autorun
     }
@@ -287,6 +314,14 @@ impl Places for StreamPlaces<'_> {
         to: &pyreal_primitives::Position,
     ) -> Option<bool> {
         self.sight?.clear(from, to)
+    }
+
+    fn walkable(
+        &self,
+        from: &pyreal_primitives::Position,
+        to: &pyreal_primitives::Position,
+    ) -> Option<bool> {
+        self.sight?.walkable(from, to)
     }
 }
 
@@ -364,7 +399,8 @@ pub enum NavRequest {
     /// doing: a frame's part of steering round while it runs, which a turn-to-heading would
     /// stop.
     Heading(f32),
-    /// Set the run lock on or off.
+    /// Set the run lock on or off: a state, not a turn of the lock, so asking twice for one
+    /// state leaves it in that state, and of two asks before the client acts the later stands.
     Autorun(bool),
     /// Press (`true`) or let go of one of the game's movement controls, as the game's own
     /// movement: held, a step or a turn goes on until it is let go; the jump charges while held
@@ -404,6 +440,48 @@ impl NavKey {
             Self::Walk => m::TOGGLE_RUN_WALK,
             Self::Jump => m::JUMP,
         }
+    }
+}
+
+/// What has the player moving the character, for automation's log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerControl {
+    /// A movement control pressed (`true`) or let go this frame.
+    Pressed(pyreal_client_contract::actions::ActionId, bool),
+    /// A movement control held down.
+    Held(pyreal_client_contract::actions::ActionId),
+    /// The player's own run lock on.
+    RunLock,
+}
+
+impl PlayerControl {
+    /// What it is, in a few words: "a movement key is held (Strafe Left)".
+    #[must_use]
+    pub fn describe(self) -> String {
+        match self {
+            Self::Pressed(id, true) => format!("a movement key was pressed ({})", control_name(id)),
+            Self::Pressed(id, false) => format!("a movement key was let go ({})", control_name(id)),
+            Self::Held(id) => format!("a movement key is held ({})", control_name(id)),
+            Self::RunLock => "the run lock is on".to_owned(),
+        }
+    }
+}
+
+/// A movement control's name, as the keyboard options call it.
+fn control_name(id: pyreal_client_contract::actions::ActionId) -> &'static str {
+    use pyreal_client_contract::actions::movement as m;
+    match id {
+        m::MOVE_FORWARD => "Forward",
+        m::MOVE_BACKWARD => "Backward",
+        m::STRAFE_LEFT => "Strafe Left",
+        m::STRAFE_RIGHT => "Strafe Right",
+        m::TURN_LEFT => "Turn Left",
+        m::TURN_RIGHT => "Turn Right",
+        m::TOGGLE_RUN_WALK => "Walk",
+        m::AUTORUN => "Run Lock",
+        m::JUMP => "Jump",
+        m::STOP_MOVING => "Stop",
+        _ => "another movement",
     }
 }
 
@@ -478,6 +556,8 @@ impl<'a> HookFrame<'a> {
             session: &NO_SESSION,
             places: &NO_PLACES,
             player_input: false,
+            player_moving: false,
+            player_control: None,
             server_moving: false,
             locked: &[],
             messages: &[],
@@ -530,6 +610,20 @@ impl<'a> HookFrame<'a> {
     pub fn with_control(mut self, player_input: bool, server_moving: bool) -> Self {
         self.player_input = player_input;
         self.server_moving = server_moving;
+        self
+    }
+
+    /// The same frame, saying whether the player is moving the character.
+    #[must_use]
+    pub const fn with_player_moving(mut self, moving: bool) -> Self {
+        self.player_moving = moving;
+        self
+    }
+
+    /// The same frame, saying what has the player moving the character.
+    #[must_use]
+    pub const fn with_player_control(mut self, control: Option<PlayerControl>) -> Self {
+        self.player_control = control;
         self
     }
 

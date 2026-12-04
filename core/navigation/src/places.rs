@@ -18,6 +18,9 @@
 //! a map from everything it places, such as a dungeon's entrance and what it holds, the areas
 //! where creatures spawn, and the towns and landmarks of its era. A server publishes them to a
 //! client that asks for version 2.
+//!
+//! A world's places may also say where each spell that sends to a fixed place sends ([`Sending`]),
+//! a recall gem's among them, so a journey can use a recall the character has never used.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -241,6 +244,18 @@ pub struct PlaceMark {
     pub detail: Option<String>,
 }
 
+/// A spell that sends whoever it is cast on to one place, the same for everyone (a recall gem's
+/// spell, say), as a world's places say: where a recall the character has never used lands it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sending {
+    pub spell: u32,
+    pub name: String,
+    /// Where it sends.
+    pub to: Position,
+    /// Where this knowledge came from.
+    pub source: EdgeSource,
+}
+
 /// The landblock a place stands in.
 const fn block(at: &Position) -> u32 {
     at.cell.0 >> 16
@@ -254,6 +269,8 @@ pub struct PlaceStore {
     places: Vec<KnownPlace>,
     /// The world's map marks, as its server published them.
     marks: Vec<PlaceMark>,
+    /// The spells that send to a fixed place, as the document read says them.
+    sendings: Vec<Sending>,
     /// Each kind's places by the landblock they stand in, so a place is found among its
     /// neighbours alone: a world's server may publish thousands.
     index: HashMap<(PlaceKind, u32), Vec<usize>>,
@@ -281,6 +298,7 @@ impl PlaceStore {
             world,
             places,
             marks,
+            sendings: Vec::new(),
             index,
             revision,
         }
@@ -319,6 +337,12 @@ impl PlaceStore {
     #[must_use]
     pub fn marks(&self) -> &[PlaceMark] {
         &self.marks
+    }
+
+    /// The spells that send to a fixed place, every source.
+    #[must_use]
+    pub fn sendings(&self) -> &[Sending] {
+        &self.sendings
     }
 
     /// Goes up by one each time the store changes.
@@ -387,16 +411,24 @@ impl PlaceStore {
     /// The store less the places of one source.
     #[must_use]
     pub fn without(&self, source: EdgeSource) -> Self {
-        Self::of(
-            self.world.clone(),
-            self.places
+        Self {
+            sendings: self
+                .sendings
                 .iter()
-                .filter(|p| p.source != source)
+                .filter(|x| x.source != source)
                 .cloned()
                 .collect(),
-            self.marks.clone(),
-            self.revision,
-        )
+            ..Self::of(
+                self.world.clone(),
+                self.places
+                    .iter()
+                    .filter(|p| p.source != source)
+                    .cloned()
+                    .collect(),
+                self.marks.clone(),
+                self.revision,
+            )
+        }
     }
 
     /// The store as text:
@@ -406,6 +438,7 @@ impl PlaceStore {
     /// world<TAB><identity>
     /// place<TAB>kind<TAB>source<TAB>wcid<TAB>name<TAB>at<TAB>first seen<TAB>last seen<TAB>owner<TAB>to
     /// mark<TAB>kind<TAB>name<TAB>at<TAB>detail
+    /// sending<TAB>source<TAB>spell<TAB>name<TAB>to
     /// ```
     ///
     /// A position is `0xCELLID x y z`; an absent value is `-`; names and details have their tabs,
@@ -450,6 +483,16 @@ impl PlaceStore {
                     .map_or_else(|| String::from("-"), escape),
             );
         }
+        for x in &self.sendings {
+            let _ = writeln!(
+                out,
+                "sending\t{}\t{}\t{}\t{}",
+                x.source.word(),
+                x.spell,
+                escape(&x.name),
+                write_position(&x.to),
+            );
+        }
         out
     }
 
@@ -458,8 +501,8 @@ impl PlaceStore {
     /// it knows are passed over, so a later client's or server's store still reads.
     ///
     /// # Errors
-    /// [`StoreError`] for text that is not a place store, a newer version, or a `place` or `mark`
-    /// line that does not read.
+    /// [`StoreError`] for text that is not a place store, a newer version, or a `place`, `mark` or
+    /// `sending` line that does not read.
     pub fn from_text(text: &str) -> Result<Self, StoreError> {
         let mut lines = text.lines().enumerate();
         let (_, first) = lines.next().ok_or(StoreError::NotAStore)?;
@@ -515,15 +558,20 @@ impl PlaceStore {
                     });
                 }
                 Some("place" | "mark") => return Err(bad("not a place line")),
+                Some("sending") if f.len() >= 5 => store.sendings.push(Sending {
+                    source: EdgeSource::parse(f[1]).ok_or_else(|| bad("source"))?,
+                    spell: f[2].parse().map_err(|_| bad("spell"))?,
+                    name: unescape(f[3]),
+                    to: read_position(f[4]).ok_or_else(|| bad("to"))?,
+                }),
+                Some("sending") => return Err(bad("not a sending line")),
                 _ => {}
             }
         }
-        Ok(Self::of(
-            store.world,
-            store.places,
-            store.marks,
-            store.revision,
-        ))
+        Ok(Self {
+            sendings: store.sendings,
+            ..Self::of(store.world, store.places, store.marks, store.revision)
+        })
     }
 }
 

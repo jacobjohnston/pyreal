@@ -53,6 +53,12 @@ pub trait NavSource {
     fn land_statics(&self, _block: LandblockId) -> Vec<StaticPlacement> {
         Vec::new()
     }
+
+    /// The surfaces an interior cell's floors are drawn with, for telling lava and acid
+    /// ([`NavWorld::learn_hazard`](crate::NavWorld::learn_hazard)); empty where unknown.
+    fn floor_surfaces(&self, _cell: CellId) -> Vec<u32> {
+        Vec::new()
+    }
 }
 
 /// A source of outdoor placements, per landblock.
@@ -125,6 +131,9 @@ where
     }
     fn land_statics(&self, block: LandblockId) -> Vec<StaticPlacement> {
         self.land_statics.statics(block)
+    }
+    fn floor_surfaces(&self, cell: CellId) -> Vec<u32> {
+        self.land.floor_surfaces(cell)
     }
 }
 
@@ -201,6 +210,12 @@ pub struct NavConfig {
     pub spacing: f32,
     /// Extra room kept between the body and anything solid, beyond its radius.
     pub margin: f32,
+    /// Room kept between a standing body's middle and terrain too steep to stand on, beyond its
+    /// radius. A body steered along a route by its keys drifts up to about a quarter of a metre
+    /// off the straight line between the route's corners, and a body that drifts onto the foot
+    /// of a slope too steep to stand on stops there; a route that keeps its radius and this much
+    /// from such terrain is walked past it.
+    pub steep_margin: f32,
     /// Solid geometry lower than this above the floor is treated as something the body steps over
     /// rather than walks into. Never more than the body's step-up height.
     pub step_allowance: f32,
@@ -239,6 +254,7 @@ impl NavConfig {
             agent,
             spacing: 0.25,
             margin: 0.07,
+            steep_margin: 0.25,
             step_allowance,
             max_rise,
             max_drop: max_rise,

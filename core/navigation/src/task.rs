@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use pyreal_primitives::num::floor_to_i32;
 use pyreal_primitives::{CellId, ObjectId, Position, Quat, Vec3};
 
 use crate::mesh::MeshSearch;
@@ -16,6 +17,10 @@ use crate::search::{Gate, Gates, Pull, Search};
 use crate::source::NavSource;
 use crate::vmath::dist;
 use crate::world::{build_path, NavWorld, NEAR_RISE, SHORT_COST};
+
+/// How far a route's end where the body may not stand (in the ring round a portal) is walked out
+/// to one where it may, metres.
+const WALK_OUT: f32 = 6.0;
 
 /// What a task is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -231,7 +236,9 @@ impl<S: NavSource> NavWorld<S> {
         let region = match self.locate(from, to)? {
             Located::Have(i) => return Ok(i),
             Located::Interior(cell) => Region::build_interior(&self.source, cell, &self.config),
-            Located::Outdoor(window) => Region::build_outdoor(&self.source, window, &self.config),
+            Located::Outdoor(window) => {
+                Region::build_outdoor(&self.source, window, &self.config, &self.fences_for(window))
+            }
         };
         let region = region.ok_or(NoPath::NoCell(from.cell))?;
         Ok(self.insert(region))
@@ -281,19 +288,32 @@ impl<S: NavSource> NavWorld<S> {
                 to: to.cell,
             });
         }
-        let (gates, door_ids) = self.gates(region);
+        // The cell the route starts in is never kept out of it: the body walks out of it.
+        let spare = region
+            .nearest_place(from, 1.5)
+            .map(|i| region.place(i).cell)
+            .or(Some(from.cell));
+        let (gates, door_ids) = self.gates(region, spare);
         let gates = Gates::new(region, gates);
         let gate = |i: u32| gates.of(i);
         let steps = self.steps();
+        // A body standing where it may not (in a portal's ring) walks out first, the nearest way.
         let start = region
             .nearest_clear(region.to_region(from), 1.5, |i| gate(i) != Gate::Blocked)
+            .or_else(|| {
+                region.walk_out(region.to_region(from), WALK_OUT, |i| {
+                    gate(i) != Gate::Blocked
+                })
+            })
             .ok_or(NoPath::NoStandingPlace(End::Start))?;
+        // No route ends in a cell a house's barrier keeps the body out of.
+        let open = |i: u32| gate(i) != Gate::Blocked && !self.fenced_place(region, i);
         let (ends, toward) = match task.want {
             Want::Approach(reach) => {
                 let target = region.to_region(to);
                 let ends: HashMap<u32, f32> = region
                     .clear_near(target, reach, NEAR_RISE)
-                    .filter(|&i| gate(i) != Gate::Blocked)
+                    .filter(|&i| open(i))
                     .map(|i| (i, SHORT_COST * dist(region.node_point(i), target)))
                     .collect();
                 if ends.is_empty() {
@@ -302,8 +322,10 @@ impl<S: NavSource> NavWorld<S> {
                 (ends, target)
             }
             Want::Route | Want::Place => {
+                // A goal where the body may not stand ends where it may, nearest along the floor.
                 let goal = region
-                    .nearest_clear(region.to_region(to), 1.5, |i| gate(i) != Gate::Blocked)
+                    .nearest_clear(region.to_region(to), 1.5, open)
+                    .or_else(|| region.walk_out(region.to_region(to), WALK_OUT, open))
                     .ok_or(NoPath::NoStandingPlace(End::Goal))?;
                 (HashMap::from([(goal, 0.0)]), region.node_point(goal))
             }
@@ -326,16 +348,24 @@ impl<S: NavSource> NavWorld<S> {
         gates: &mut Gates,
     ) -> Option<Phase> {
         let region = &self.regions[i];
-        let solids = region.dungeon_solids(&self.source, &self.config)?;
-        let drops = region.ledge_drops(&solids, &self.config);
+        // Worked out once a region, not once a plan.
+        if region.window().is_some() {
+            return None;
+        }
+        let drops = self.drops_of(region);
         if drops.is_empty() {
             return None;
         }
         let gates = std::mem::take(gates);
         let gate = |p: u32| gates.of(p);
         let steps = self.steps();
-        let start =
-            region.nearest_clear(region.to_region(from), 1.5, |p| gate(p) != Gate::Blocked)?;
+        let start = region
+            .nearest_clear(region.to_region(from), 1.5, |p| gate(p) != Gate::Blocked)
+            .or_else(|| {
+                region.walk_out(region.to_region(from), WALK_OUT, |p| {
+                    gate(p) != Gate::Blocked
+                })
+            })?;
         let (ends, toward) = match want {
             Want::Approach(reach) => {
                 let target = region.to_region(to);
@@ -405,7 +435,8 @@ impl<S: NavSource> NavWorld<S> {
                         }
                     }
                     Ok(Located::Outdoor(window)) => {
-                        match Region::start_outdoor(&self.source, window, &self.config) {
+                        let fences = self.fences_for(window);
+                        match Region::start_outdoor(&self.source, window, &self.config, &fences) {
                             Some(f) => task.phase = Phase::Build(Box::new(f)),
                             None => {
                                 return Some(Self::failed(task, NoPath::NoCell(task.from.cell)))
@@ -429,7 +460,13 @@ impl<S: NavSource> NavWorld<S> {
                 },
                 Phase::Build(finishing) => {
                     let region = finishing.step(budget)?;
-                    self.insert(region);
+                    // A window built with barriers that have changed since is built again.
+                    let stale = region
+                        .window()
+                        .is_some_and(|w| region.fences != self.fences_for(w));
+                    if !stale {
+                        self.insert(region);
+                    }
                     task.phase = Phase::Locate;
                 }
                 Phase::Search {
@@ -524,9 +561,75 @@ impl<S: NavSource> NavWorld<S> {
 
     /// Run a route task to its end.
     pub(crate) fn run_route(&mut self, task: Task) -> Result<(NavPath, bool), NoPath> {
-        match self.run(task) {
+        // With only the floor deciding, a start counts by the stretch of floor it stands on.
+        let stretch = self.floor_only().then(|| {
+            let region = self.dungeon_at(&task.from)?;
+            let place = region.nearest_clear(region.to_region(&task.from), 1.5, |_| true)?;
+            self.sets_of(region)
+                .get(&place)
+                .map(|l| (region.serial, *l))
+        });
+        let key = FailKey::of(&task, stretch.flatten());
+        if let Some(e) = self.failed.get(&key) {
+            return Err(e.clone());
+        }
+        let out = match self.run(task) {
             Done::Route(r) => r,
             Done::Place(p) => p.and(Err(NoPath::Unreachable)),
+        };
+        // Only a failure the floor and what stands on it decide: one for want of a loaded cell
+        // may go once the cell loads.
+        if let Err(
+            e @ (NoPath::Unreachable | NoPath::OnlyByDrop { .. } | NoPath::NoStandingPlace(_)),
+        ) = &out
+        {
+            if self.failed.len() > 4096 {
+                self.failed.clear();
+            }
+            self.failed.insert(key, e.clone());
+        }
+        out
+    }
+}
+
+/// A route's ends as a failed route is remembered by: the start to two metres (or, with only
+/// the floor deciding, the stretch of floor it stands on), the goal to half a metre, and what
+/// was wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FailKey {
+    from: (u32, i32, i32, i32),
+    to: (u32, i32, i32, i32),
+    want: (u8, i32),
+}
+
+impl FailKey {
+    /// The key of `task`, its start told by `stretch` (a region's serial and the label of the
+    /// stretch of floor it stands on) where given.
+    fn of(task: &Task, stretch: Option<(u64, u32)>) -> Self {
+        let grid = |p: &Position, step: f32| {
+            let o = p.frame.origin;
+            (
+                p.cell.0,
+                floor_to_i32(o.x / step),
+                floor_to_i32(o.y / step),
+                floor_to_i32(o.z / step),
+            )
+        };
+        let want = match task.want {
+            Want::Route => (0, 0),
+            Want::Approach(r) => (1, floor_to_i32(r * 10.0)),
+            Want::Place => (2, 0),
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        // LINT-OK: whole numbers split into key fields, no float.
+        let from = stretch.map_or_else(
+            || grid(&task.from, 2.0),
+            |(serial, label)| (u32::MAX, serial as i32, (serial >> 32) as i32, label as i32),
+        );
+        Self {
+            from,
+            to: grid(&task.to, 0.5),
+            want,
         }
     }
 }

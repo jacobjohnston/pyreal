@@ -20,8 +20,10 @@
 //!    crowds the space it occupies. A building's shell counts only for places outdoors: it stops
 //!    a body standing outside the building, and none in its rooms, which their own walls bound
 //!    (a room sunk below the ground the building stands on is inside the shell's footprint and
-//!    under its floor). Terrain too steep to stand on is never clear; terrain under
-//!    wading-deep water is clear but costs more to cross, unless the route may not wade.
+//!    under its floor). Terrain too steep to stand on is never clear, nor terrain within the
+//!    body's radius and a margin of it ([`NavConfig::steep_margin`]); terrain under
+//!    wading-deep water is clear but costs more to cross, unless the route may not wade. No
+//!    outdoor place within the body's radius and the margin of a fenced land cell's edge is clear.
 //! 5. **Patches.** The clear places are merged into rectangles of columns, a place to a column,
 //!    each place a step up or down from its neighbours and alone on its floor in its column: from
 //!    each place not yet in one, as far east as places join, then north a row at a time while the
@@ -53,6 +55,9 @@ const OUTDOORS: u32 = 0xFFFF_FFFF;
 
 /// A landblock's side, in metres.
 pub(crate) const BLOCK_LENGTH: f32 = 192.0;
+
+/// The side of a land cell, metres.
+pub(crate) const LAND_CELL: f32 = 24.0;
 
 /// The bit that marks a place id as a terrain place: the rest is its index in the ground grid.
 pub(crate) const GROUND: u32 = 1 << 31;
@@ -379,7 +384,7 @@ pub struct BuildReport {
     pub ground: usize,
     /// Of those, the clear ones.
     pub clear_ground: usize,
-    /// Terrain places too steep to stand on.
+    /// Terrain places too steep to stand on, or too near such terrain to stand at.
     pub steep_ground: usize,
     /// Terrain places under water the route leaves out: an all-water landblock, or wading
     /// water when the route may not wade.
@@ -424,6 +429,134 @@ fn set_bit(v: &mut [u64], i: u32) {
     if let Some(w) = v.get_mut((i >> 6) as usize) {
         *w |= 1 << (i & 63);
     }
+}
+
+/// Which of a landblock's terrain squares hold a triangle too steep to stand on, by square
+/// (`side_polygon_count * sx + sy`), and the squares' side in metres; `None` for a landblock not
+/// held.
+type SteepSquares = Option<(Arc<[bool]>, f32, u32)>;
+
+/// The landblock `block`'s [`SteepSquares`], read off `lands` once and kept in `squares`.
+fn steep_squares_of(
+    lands: &GridMap<(i32, i32), Arc<LandblockCollision>>,
+    squares: &mut HashMap<(i32, i32), SteepSquares>,
+    block: (i32, i32),
+) -> SteepSquares {
+    squares
+        .entry(block)
+        .or_insert_with(|| {
+            let land = lands.get(&block)?;
+            let n = land.side_polygon_count;
+            let steep: Arc<[bool]> = (0..(n * n) as usize)
+                .map(|k| {
+                    land.polygons[2 * k..]
+                        .iter()
+                        .take(2)
+                        .any(|p| p.plane.normal.z < FLOOR_Z)
+                })
+                .collect();
+            #[allow(clippy::cast_precision_loss)]
+            Some((steep, BLOCK_LENGTH / n.max(1) as f32, n))
+        })
+        .clone()
+}
+
+/// Whether a terrain square within `reach` of column `ix, iy` (across) holds a triangle too steep
+/// to stand on: those at the corners of the square `reach` round it, which are all of them where a
+/// terrain square is wider than that; where it is not (or its landblock is not held), `true`, so
+/// the columns round are looked at one by one. `last` keeps the landblock looked at last.
+fn steep_square_near(
+    lands: &GridMap<(i32, i32), Arc<LandblockCollision>>,
+    squares: &mut HashMap<(i32, i32), SteepSquares>,
+    last: &mut Option<((i32, i32), SteepSquares)>,
+    origin: (i32, i32),
+    s: f32,
+    (ix, iy): (i32, i32),
+    reach: f32,
+) -> bool {
+    #[allow(clippy::cast_precision_loss)]
+    let (gx, gy) = (
+        ix as f32 * s + origin.0 as f32 * BLOCK_LENGTH,
+        iy as f32 * s + origin.1 as f32 * BLOCK_LENGTH,
+    );
+    for (cx, cy) in [
+        (gx - reach, gy - reach),
+        (gx + reach, gy - reach),
+        (gx - reach, gy + reach),
+        (gx + reach, gy + reach),
+    ] {
+        let block = (
+            floor_to_i32(cx / BLOCK_LENGTH),
+            floor_to_i32(cy / BLOCK_LENGTH),
+        );
+        if !matches!(last, Some((b, _)) if *b == block) {
+            *last = Some((block, steep_squares_of(lands, squares, block)));
+        }
+        let Some((_, Some((steep, side, n)))) = last.as_ref() else {
+            return true;
+        };
+        let (side, n) = (*side, *n);
+        if side <= 2.0 * reach {
+            return true;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let (lx, ly) = (
+            cx - block.0 as f32 * BLOCK_LENGTH,
+            cy - block.1 as f32 * BLOCK_LENGTH,
+        );
+        let square = |v: f32| {
+            u32::try_from(floor_to_i32(v / side))
+                .unwrap_or(0)
+                .min(n.saturating_sub(1))
+        };
+        if steep
+            .get((n * square(lx) + square(ly)) as usize)
+            .copied()
+            .unwrap_or(true)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the terrain at column `ix, iy` is too steep to stand on: read off `g`'s lands once a
+/// column, kept in `known` and `steep` by its index.
+fn steep_at(
+    g: &Ground,
+    (known, steep): (&mut [u64], &mut [u64]),
+    origin: (i32, i32),
+    s: f32,
+    (ix, iy): (i32, i32),
+) -> bool {
+    let of = || terrain_at(&g.lands, origin, s, ix, iy).is_some_and(|t| t.normal_z < FLOOR_Z);
+    let Some(i) = g.index(ix, iy) else {
+        return of();
+    };
+    if !get_bit(known, i) {
+        set_bit(known, i);
+        if of() {
+            set_bit(steep, i);
+        }
+    }
+    get_bit(steep, i)
+}
+
+/// The columns round a column, as offsets, whose middles are within `reach` metres of its middle
+/// on a grid of `spacing`: itself left out.
+fn steep_reach(reach: f32, spacing: f32) -> Vec<(i32, i32)> {
+    let r = floor_to_i32(reach / spacing);
+    let mut out = Vec::new();
+    for dy in -r..=r {
+        for dx in -r..=r {
+            #[allow(clippy::cast_precision_loss)]
+            let d = ((dx * dx + dy * dy) as f32).sqrt() * spacing;
+            if (dx, dy) != (0, 0) && d <= reach {
+                out.push((dx, dy));
+            }
+        }
+    }
+    out
 }
 
 impl Ground {
@@ -476,6 +609,68 @@ pub struct Region {
     /// Patches one of whose places was taken out after a walk through it failed: searched place by
     /// place until the places are put back.
     pub(crate) dirty: HashSet<u32>,
+    /// The fenced land cells an outdoor window's places were decided with: no outdoor place within
+    /// the room the route keeps of their edges is clear. Empty for a window none reaches, and for
+    /// a dungeon.
+    pub(crate) fences: Vec<u32>,
+}
+
+/// The columns a house's barrier round a fenced land cell keeps the body out of: every column
+/// within the room the route keeps of the cell's edges, on either side.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FenceBand {
+    /// The columns as far out as the room kept beyond the edges, `(x0, y0, x1, y1)` inclusive.
+    outer: (i32, i32, i32, i32),
+    /// The columns further in than the room kept from every edge, inclusive.
+    inner: (i32, i32, i32, i32),
+}
+
+impl FenceBand {
+    /// The band round fenced land cell `cell` in the space of a region whose origin is landblock
+    /// `origin`, at `spacing`, keeping `clear` metres; `None` for a cell that is not a land cell.
+    pub(crate) fn of(cell: u32, origin: (i32, i32), spacing: f32, clear: f32) -> Option<Self> {
+        let index = cell & 0xFFFF;
+        if !(1..=0x40).contains(&index) {
+            return None;
+        }
+        let (bx, by) = block_xy(cell >> 16);
+        let (cx, cy) = ((index - 1) / 8, (index - 1) % 8);
+        #[allow(clippy::cast_precision_loss)]
+        let (ox, oy) = (
+            (bx - origin.0) as f32 * BLOCK_LENGTH + cx as f32 * LAND_CELL,
+            (by - origin.1) as f32 * BLOCK_LENGTH + cy as f32 * LAND_CELL,
+        );
+        let s = spacing;
+        Some(Self {
+            outer: (
+                floor_to_i32((ox - clear) / s),
+                floor_to_i32((oy - clear) / s),
+                floor_to_i32((ox + LAND_CELL + clear) / s) + 1,
+                floor_to_i32((oy + LAND_CELL + clear) / s) + 1,
+            ),
+            inner: (
+                floor_to_i32((ox + clear) / s) + 1,
+                floor_to_i32((oy + clear) / s) + 1,
+                floor_to_i32((ox + LAND_CELL - clear) / s),
+                floor_to_i32((oy + LAND_CELL - clear) / s),
+            ),
+        })
+    }
+
+    /// Whether the band reaches into the columns `(x0, y0)` to `(x1, y1)`, inclusive.
+    pub(crate) const fn meets(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+        let (bx0, by0, bx1, by1) = self.outer;
+        bx1 >= x0 && bx0 <= x1 && by1 >= y0 && by0 <= y1
+    }
+
+    /// Whether column `(ix, iy)` is in the band.
+    pub(crate) const fn holds(&self, ix: i32, iy: i32) -> bool {
+        let (x0, y0, x1, y1) = self.outer;
+        let (ix0, iy0, ix1, iy1) = self.inner;
+        let out = ix >= x0 && ix <= x1 && iy >= y0 && iy <= y1;
+        let inner = ix >= ix0 && ix <= ix1 && iy >= iy0 && iy <= iy1;
+        out && !inner
+    }
 }
 
 /// A landblock id's block coordinates.
@@ -682,6 +877,10 @@ impl<'s, S: NavSource + ?Sized> Builder<'s, S> {
             patches: Vec::new(),
             ground_tiles: Vec::new(),
             next: 0,
+            steep: None,
+            steep_squares: HashMap::new(),
+            fences: Vec::new(),
+            bands: Vec::new(),
         }
     }
 }
@@ -725,6 +924,14 @@ pub(crate) struct Finishing {
     ground_tiles: Vec<u32>,
     /// The next floor, place, terrain tile or place to merge to work on.
     next: usize,
+    /// Which terrain places are too steep to stand on, as far as asked while deciding the terrain's
+    /// clearance: whether each is known, and whether it is steep, by the ground's index.
+    steep: Option<(Vec<u64>, Vec<u64>)>,
+    /// Which terrain squares hold a triangle too steep to stand on, by landblock, as far as asked.
+    steep_squares: HashMap<(i32, i32), SteepSquares>,
+    /// The fenced land cells whose barriers the outdoor places are kept clear of, and their bands.
+    fences: Vec<u32>,
+    bands: Vec<FenceBand>,
 }
 
 /// The places a narrow gap between two floors leaves out. Where two floors a step apart in height
@@ -802,6 +1009,21 @@ impl Finishing {
                 }
             }
         }
+    }
+
+    /// Keep the outdoor places clear of the barriers round fenced land cells `fences`.
+    fn fence_off(&mut self, fences: &[u32]) {
+        let clear = self.config.agent.radius + self.config.margin;
+        self.fences = fences.to_vec();
+        self.bands = fences
+            .iter()
+            .filter_map(|&c| FenceBand::of(c, self.origin, self.config.spacing, clear))
+            .collect();
+    }
+
+    /// Whether column `(ix, iy)` is in a fenced land cell's band.
+    fn fenced(&self, ix: i32, iy: i32) -> bool {
+        self.bands.iter().any(|b| b.holds(ix, iy))
     }
 
     /// Standing places on the floors.
@@ -930,7 +1152,12 @@ impl Finishing {
                 let dz = self.nodes[j as usize].z - n.z;
                 dz > SAME_LEVEL && dz < headroom
             });
-            if crowded {
+            // A house's barrier stops a body outdoors near a fenced cell's edge.
+            let outdoors = self
+                .cell_ids
+                .get(usize::from(n.cell))
+                .is_some_and(|id| id.0 & 0xFFFF < 0x0100);
+            if crowded || (outdoors && self.fenced(i32::from(n.ix), i32::from(n.iy))) {
                 self.nodes[i].flags = BLOCKED_BY_CELL;
                 continue;
             }
@@ -973,9 +1200,19 @@ impl Finishing {
         let (join, apart) = joins(config);
         let mut points = Vec::with_capacity(heights.len());
         let origin = self.origin;
+        // The columns round a place within the body's radius and the steep margin of it.
+        let reach = agent.radius + config.steep_margin;
+        let near = steep_reach(reach, s);
+        let mut last_block = None;
+        let (mut known, mut steep) = self
+            .steep
+            .take()
+            .unwrap_or_else(|| (vec![0; g.clear.len()], vec![0; g.clear.len()]));
         let (tw, th) = ((g.w + TILE - 1) / TILE, (g.h + TILE - 1) / TILE);
         let tiles = usize::try_from(tw * th).unwrap_or(0);
         let mut floor = TileFloor::default();
+        // The bands of the fenced land cells that reach the tile being decided.
+        let mut bands: Vec<FenceBand> = Vec::new();
         let done = loop {
             let t = self.next;
             if t >= tiles {
@@ -991,6 +1228,12 @@ impl Finishing {
             let t = i32::try_from(t).unwrap_or(0);
             let (bx, by) = (g.x0 + (t % tw) * TILE, g.y0 + (t / tw) * TILE);
             floor.clear();
+            bands.clear();
+            bands.extend(
+                self.bands
+                    .iter()
+                    .filter(|b| b.meets(bx, by, bx + TILE - 1, by + TILE - 1)),
+            );
             for ly in 0..TILE {
                 for lx in 0..TILE {
                     let (ix, iy) = (bx + lx, by + ly);
@@ -1007,6 +1250,23 @@ impl Finishing {
                     }
                     if t.normal_z < FLOOR_Z {
                         self.report.steep_ground += 1;
+                        continue;
+                    }
+                    if steep_square_near(
+                        &g.lands,
+                        &mut self.steep_squares,
+                        &mut last_block,
+                        origin,
+                        s,
+                        (ix, iy),
+                        reach,
+                    ) && near.iter().any(|&(dx, dy)| {
+                        steep_at(&g, (&mut known, &mut steep), origin, s, (ix + dx, iy + dy))
+                    }) {
+                        self.report.steep_ground += 1;
+                        continue;
+                    }
+                    if bands.iter().any(|b| b.holds(ix, iy)) {
                         continue;
                     }
                     // A floor over the terrain: indoors (the interior floor is the place), or an
@@ -1075,6 +1335,9 @@ impl Finishing {
         if done {
             self.ground_tiles
                 .push(u32::try_from(self.patches.len()).unwrap_or(u32::MAX));
+        }
+        if !done {
+            self.steep = Some((known, steep));
         }
         self.ground = Some(g);
         done
@@ -1218,6 +1481,7 @@ impl Finishing {
             patches: std::mem::take(&mut self.patches),
             ground_tiles: std::mem::take(&mut self.ground_tiles),
             dirty: HashSet::new(),
+            fences: std::mem::take(&mut self.fences),
         }
     }
 }
@@ -1393,22 +1657,26 @@ impl Region {
     }
 
     /// Build the outdoor region over the window of landblocks `(x0, y0, x1, y1)`: their terrain,
-    /// buildings, outdoor objects, and every interior their buildings open onto.
+    /// buildings, outdoor objects, and every interior their buildings open onto, its outdoor
+    /// places kept clear of the barriers round the fenced land cells `fences`.
     pub(crate) fn build_outdoor<S: NavSource + ?Sized>(
         source: &S,
         window: (i32, i32, i32, i32),
         config: &NavConfig,
+        fences: &[u32],
     ) -> Option<Self> {
         let mut all = u64::MAX;
-        Self::start_outdoor(source, window, config)?.step(&mut all)
+        Self::start_outdoor(source, window, config, fences)?.step(&mut all)
     }
 
     /// Start building the outdoor region over the window of landblocks `(x0, y0, x1, y1)`: its
-    /// pieces gathered, the rest to do a slice at a time.
+    /// pieces gathered, the rest to do a slice at a time. Its outdoor places are kept clear of the
+    /// barriers round the fenced land cells `fences`.
     pub(crate) fn start_outdoor<S: NavSource + ?Sized>(
         source: &S,
         window: (i32, i32, i32, i32),
         config: &NavConfig,
+        fences: &[u32],
     ) -> Option<Finishing> {
         let (x0, y0, x1, y1) = window;
         let mut b = Builder::new(source, config, (x0, y0));
@@ -1447,7 +1715,9 @@ impl Region {
         for g in &geometry {
             b.add_cell(g);
         }
-        Some(b.finishing(Some(window), lands))
+        let mut f = b.finishing(Some(window), lands);
+        f.fence_off(fences);
+        Some(f)
     }
 
     /// The number its planner gave it when it was built: a region built again gets a new one.
@@ -1740,6 +2010,32 @@ impl Region {
             })
     }
 
+    /// The place nearest a body standing at `p` that `usable` takes, walked to from the clear
+    /// place it stands on through clear places, within `reach` across of `p`: the way out of
+    /// what keeps a body out (the ring round a portal it stands in). `None` where the body stands
+    /// on no clear place, or none is walked to.
+    pub(crate) fn walk_out(
+        &self,
+        p: Vec3,
+        reach: f32,
+        usable: impl Fn(u32) -> bool,
+    ) -> Option<u32> {
+        let own = self.nearest_clear(p, 1.5, |_| true)?;
+        let mut seen = std::collections::HashSet::from([own]);
+        let mut frontier = std::collections::VecDeque::from([own]);
+        while let Some(i) = frontier.pop_front() {
+            if usable(i) {
+                return Some(i);
+            }
+            for j in self.neighbours(i) {
+                if crate::vmath::dist_xy(p, self.node_point(j)) <= reach && seen.insert(j) {
+                    frontier.push_back(j);
+                }
+            }
+        }
+        None
+    }
+
     /// The clear place nearest to `p`, within `reach` across and a body height up or down.
     pub(crate) fn nearest_clear(
         &self,
@@ -1880,11 +2176,15 @@ impl Region {
     }
 
     /// The drops off the region's ledges: from each clear stored place at a ledge's edge, the
-    /// clear place a body jumping off it lands on, more than a step below, a metre out. A
-    /// ledge is a place a body could step off: a metre of air beyond it at its height (no floor
+    /// clear place a body jumping off it lands on, more than a step below, a metre out or, where
+    /// the floor there cannot hold a body (at the foot of a wall), the first place of the same
+    /// floor further out that can, up to three metres, which a body carried on by its stride
+    /// reaches.
+    /// A ledge is a place a body could step off: a metre of air beyond it at its height (no floor
     /// within a step of it, nothing solid where the body would be), so a crack between two
-    /// floors, or a gap a stride crosses, is none. Between the ledge's height and the landing
-    /// there is no floor to catch the body first.
+    /// floors, or a gap a stride crosses, is none. The air goes on at the ledge's height out to
+    /// the landing, and between the ledge's height and the landing there is no floor to catch
+    /// the body first.
     pub(crate) fn ledge_drops(
         &self,
         solids: &SolidIndex,
@@ -1892,8 +2192,10 @@ impl Region {
     ) -> HashMap<u32, Vec<u32>> {
         /// Columns of air beyond a ledge: a metre.
         const AIR: i32 = 4;
-        /// The column the body lands in, out from the ledge: clear of the edge.
+        /// The first column the body may land in, out from the ledge: clear of the edge.
         const OUT: i32 = AIR;
+        /// The farthest: three metres.
+        const FAR: i32 = 3 * AIR;
         let agent = &config.agent;
         let clear = agent.radius + config.margin;
         let heights = agent.test_heights(config.step_allowance);
@@ -1906,33 +2208,54 @@ impl Region {
             }
             let (ix, iy, z) = self.column_and_z(i);
             'way: for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                // A metre of air beyond the edge at the ledge's height.
-                for k in 1..=AIR {
+                // Air beyond the edge at the ledge's height, a metre of it at least and on out to
+                // the landing: no floor within a step of it, nothing solid where the body would be.
+                let air = |k: i32, points: &mut Vec<Vec3>| -> bool {
                     let (nx, ny) = (ix + dx * k, iy + dy * k);
                     let near = self.column(nx, ny).any(|j| {
                         let zj = self.column_and_z(j).2;
                         zj >= z - self.steps.max_drop && zj <= z + agent.top_center
                     });
-                    if near {
-                        continue 'way;
-                    }
                     #[allow(clippy::cast_precision_loss)]
                     let (x, y) = (nx as f32 * s, ny as f32 * s);
                     points.clear();
                     points.extend(heights.iter().map(|h| Vec3::new(x, y, z + h)));
-                    if !solids.clear_of(&points, clear, |o| o == Owner::Shell) {
+                    !near && solids.clear_of(points, clear, |o| o == Owner::Shell)
+                };
+                for k in 1..=AIR {
+                    if !air(k, &mut points) {
                         continue 'way;
                     }
                 }
-                // The highest place below, a metre out, and it clear.
-                let (nx, ny) = (ix + dx * OUT, iy + dy * OUT);
-                let landing = self
-                    .column(nx, ny)
-                    .map(|j| (self.column_and_z(j).2, j))
-                    .filter(|&(zj, _)| zj < z - self.steps.max_drop)
-                    .max_by(|a, b| a.0.total_cmp(&b.0));
-                if let Some((_, j)) = landing.filter(|&(_, j)| self.is_clear(j)) {
-                    out.entry(i).or_default().push(j);
+                // The highest place below, a metre out, and it clear; or, where it cannot hold a
+                // body, the first column further out whose highest place below can, on the same
+                // floor (within a step of those passed over): the foot of a wall, a floor's edge.
+                let mut passed: Vec<f32> = Vec::new();
+                for k in OUT..=FAR {
+                    if k > AIR && !air(k, &mut points) {
+                        continue 'way;
+                    }
+                    let (nx, ny) = (ix + dx * k, iy + dy * k);
+                    let landing = self
+                        .column(nx, ny)
+                        .map(|j| (self.column_and_z(j).2, j))
+                        .filter(|&(zj, _)| zj < z - self.steps.max_drop)
+                        .max_by(|a, b| a.0.total_cmp(&b.0));
+                    match landing {
+                        Some((zl, j)) if self.is_clear(j) => {
+                            if passed
+                                .iter()
+                                .all(|&zp| (zp - zl).abs() <= self.steps.max_rise)
+                            {
+                                out.entry(i).or_default().push(j);
+                            }
+                            continue 'way;
+                        }
+                        // Nothing below to hold a body yet: on out.
+                        Some((zp, _)) => passed.push(zp),
+                        // Nothing below at all here: no landing.
+                        None => continue 'way,
+                    }
                 }
             }
         }

@@ -53,7 +53,7 @@ pub type Planner = NavWorld<LandNavSource<Arc<DatLandSource>, Setups, Placements
 pub const NATIVE_TRIP: u64 = 1 << 63;
 
 /// Which kinds of leg a journey may use besides walking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TravelAllow {
     /// Portals.
     pub portals: bool,
@@ -63,6 +63,9 @@ pub struct TravelAllow {
     pub items: bool,
     /// The recalls every character has by command.
     pub commands: bool,
+    /// How much of the character's health now (0 to 1) the journey's drops off ledges may cost
+    /// together; 0 takes only drops it lands from unhurt.
+    pub fall_share: f32,
 }
 
 impl Default for TravelAllow {
@@ -72,6 +75,7 @@ impl Default for TravelAllow {
             spells: true,
             items: true,
             commands: true,
+            fall_share: 0.0,
         }
     }
 }
@@ -96,6 +100,14 @@ pub enum TravelRequest {
         target: TravelTarget,
         allow: TravelAllow,
     },
+    /// Go to each place in turn, without stopping between them: the walk on from each is
+    /// planned while the walk to it is under way. It arrives at the last; a journey already
+    /// running ends `replaced`.
+    Through {
+        id: u64,
+        places: Vec<Position>,
+        allow: TravelAllow,
+    },
     /// The journey there, planned but not carried out.
     Plan {
         id: u64,
@@ -111,6 +123,9 @@ pub enum TravelRequest {
     Rooms { id: u64 },
     /// End journey `id` with `reason`.
     Cancel { id: u64, reason: String },
+    /// The floor where the character stands hurt it (lava, acid): walks keep out of the cells
+    /// floored like it, for the rest of the session.
+    Hazard { at: Position },
 }
 
 /// One leg of a journey, as shown and told.
@@ -143,6 +158,12 @@ pub enum TravelLeg {
         at: Position,
         to: Position,
     },
+    /// Step off the ledge at `from` and come down at `to`, `height` metres below.
+    Drop {
+        from: Position,
+        to: Position,
+        height: f32,
+    },
 }
 
 impl TravelLeg {
@@ -155,6 +176,7 @@ impl TravelLeg {
             Self::Portal { .. } => "portal",
             Self::Recall { .. } => "recall",
             Self::HandBack { .. } => "hand_back",
+            Self::Drop { .. } => "drop",
         }
     }
 
@@ -165,7 +187,9 @@ impl TravelLeg {
             Self::Walk { to, .. } => Some(*to),
             Self::Door { at, .. } => Some(*at),
             Self::Portal { to, .. } => *to,
-            Self::Recall { to, .. } | Self::HandBack { to, .. } => Some(*to),
+            Self::Recall { to, .. } | Self::HandBack { to, .. } | Self::Drop { to, .. } => {
+                Some(*to)
+            }
         }
     }
 
@@ -193,6 +217,11 @@ impl TravelLeg {
                 token: hand_back.token.clone(),
                 at: hand_back.at,
                 to: hand_back.to,
+            },
+            Leg::Drop { drop } => Self::Drop {
+                from: drop.stand,
+                to: drop.land,
+                height: drop.height,
             },
         }
     }
@@ -331,6 +360,10 @@ pub struct TravelStatus {
 pub enum TravelCommand {
     /// Hold or release the forward key.
     Forward(bool),
+    /// Hold or release the walk key: forward walks rather than runs while it is held.
+    Walk(bool),
+    /// Jump, the least a jump can: the key pressed and let go at once.
+    Jump,
     /// Hold the turn-left key (`Some(false)`), the turn-right key (`Some(true)`), or neither.
     Turn(Option<bool>),
     /// Face this heading at once, degrees clockwise from north: this frame's part of a bend
@@ -462,9 +495,14 @@ const UNWALKABLE_NEAR: f32 = 8.0;
 /// What a journey fails with when the only portals that lead on stand where no walk reaches.
 const UNWALKABLE: &str = "no walk reaches";
 
-/// How near a portal the body stands, or a walk ends, metres, for the walk not to keep off it: the
-/// body did not go through it (it was refused, or not touched), or the walk goes to it.
+/// How near a portal of the journey's own the walk to it may come, metres: the leg's portal may
+/// stand a few metres off where the store has it.
 const PORTAL_KEPT_NEAR: f32 = 6.0;
+
+/// How near a portal's middle a walk's end is for the walk to go to that portal, metres: within
+/// its touch. A walk that only ends near a portal, or starts by one, keeps off it; one that starts
+/// in its ring walks out of it first.
+const PORTAL_TOUCH: f32 = 3.0;
 
 /// The most portals one trip learns no walk reaches before it gives up.
 const MAX_UNWALKABLE: usize = 4;
@@ -531,6 +569,16 @@ enum Step {
     HandBack {
         hand_back: HandBack,
         tries: HandBackTries,
+    },
+    /// At a ledge: walking at it since `since` (wall seconds), hopping off it (`hops` so far),
+    /// then, once `off`, falling until the body stops coming down (`still` steps at `last_z`).
+    Drop {
+        drop: pyreal_navigation::DropLink,
+        since: f64,
+        hops: u32,
+        off: bool,
+        last_z: f32,
+        still: u32,
     },
 }
 
@@ -648,6 +696,9 @@ struct Trip {
     lock_answers: BTreeSet<u32>,
     /// Doors that have had their second go: if they stay shut, the journey has no way through them.
     tried_again: BTreeSet<u32>,
+    /// Whether the journey was planned again because only a drop led on from a walk: once the
+    /// walk's places are built, its floors no walk joins are told apart.
+    drop_replanned: bool,
     /// Recalls that did not land on this trip: not offered again.
     disabled: BTreeSet<Recall>,
     /// Where portals stand that no walk reaches from the land the trip walked on (a portal on a
@@ -672,10 +723,31 @@ struct Trip {
     /// The route on from the end of the one being followed, which ends at a window's edge,
     /// asked for before the body gets there: the job, and its answer once it has come.
     ahead: Option<(u64, Option<Walked>)>,
+    /// The places to go on to, in turn, once at the goal ([`TravelRequest::Through`]).
+    then: std::collections::VecDeque<Position>,
+    /// Where the walk stopped getting closer on this trip, and how many times at each.
+    snags: Vec<(Position, u32)>,
+    /// A side-step or a back-out under way: until when (game seconds).
+    escape: Option<f64>,
 }
 
 /// How many times a journey is planned again before it gives up.
 const MAX_REPLANS: u32 = 8;
+/// How near an earlier stop on a trip a walk's stop counts as the same spot, metres.
+const SNAG_NEAR: f32 = 5.0;
+/// Game seconds a side-step or a back-out runs.
+const BURST_SECS: f64 = 1.5;
+/// How far a side-step or a back-out is judged against the portals, metres.
+const BURST_LENGTH: f32 = 4.0;
+/// The side-steps and the back-out of a walk stopped at one spot, after its jump: degrees off
+/// the heading to where it was going.
+const BURSTS: [f32; 3] = [75.0, -75.0, 165.0];
+/// The headings tried when a step's own runs at a portal, in order.
+const BURST_FALLBACKS: [f32; 12] = [
+    75.0, -75.0, 165.0, -165.0, 120.0, -120.0, 40.0, -40.0, 100.0, -100.0, 20.0, -20.0,
+];
+/// How near a portal's middle a side-step or a back-out may come, metres.
+const PORTAL_KEEP_OUT: f32 = 3.5;
 /// A creature farther than this from the body is not planned round: it will have moved.
 const CREATURE_REACH: f32 = 20.0;
 /// A creature moving faster than this (metres per second of game time) is not planned round.
@@ -857,6 +929,8 @@ pub struct Travel {
     portals: PortalStore,
     /// What the server publishes, kept to merge into each world's store as it loads.
     published: Vec<pyreal_navigation::PortalEdge>,
+    /// The spells the server's places say send to a fixed place.
+    published_sendings: Vec<pyreal_navigation::Sending>,
     planning: Option<Planning>,
     /// The planning's next job number.
     jobs: u64,
@@ -868,6 +942,13 @@ pub struct Travel {
     plans_asked: BTreeMap<u64, u64>,
     /// The objects last handed to the planning: id, kind and where, to tell when they change.
     obstacles_sent: Vec<(u32, ObstacleKind, u32, [i32; 3])>,
+    /// The cells a house's barrier keeps the character out of, in order.
+    fences: Vec<CellId>,
+    /// The fences last handed to the planning; `None` before any were.
+    fences_sent: Option<Vec<CellId>>,
+    /// Where floors hurt the character this session, and how many the planning has been told.
+    hazards: Vec<Position>,
+    hazards_sent: usize,
     /// The dungeon whose region was last built ahead of need.
     prepared: Option<u32>,
     character: CharacterState,
@@ -891,6 +972,8 @@ pub struct Travel {
     pub wait_for_plans: bool,
     forward: bool,
     turning: Option<bool>,
+    /// Whether the walk key is held: a drop is stepped off at a walk.
+    walk_held: bool,
     /// When the character was first seen in the magic stance, while getting ready to cast.
     magic_since: Option<f64>,
     obstacles: Vec<WorldObstacle>,
@@ -898,9 +981,6 @@ pub struct Travel {
     creatures_seen: Vec<(String, Vec3)>,
     /// Where each creature was, and when, to tell standing from running.
     creature_track: HashMap<u32, (Vec3, f64, f32)>,
-    /// Where the body last stood, as the objects were last set: a portal it stands at is not kept
-    /// off.
-    body_at: Option<Position>,
     now: f64,
     wall: f64,
     wall_before: f64,
@@ -924,12 +1004,17 @@ impl Travel {
             files,
             portals: PortalStore::default(),
             published: Vec::new(),
+            published_sendings: Vec::new(),
             planning: None,
             jobs: 0,
             routes_asked: BTreeMap::new(),
             rooms_asked: BTreeMap::new(),
             plans_asked: BTreeMap::new(),
             obstacles_sent: Vec::new(),
+            fences: Vec::new(),
+            fences_sent: None,
+            hazards: Vec::new(),
+            hazards_sent: 0,
             prepared: None,
             character: CharacterState::default(),
             stance: Stance::default(),
@@ -944,11 +1029,11 @@ impl Travel {
             wait_for_plans: false,
             forward: false,
             turning: None,
+            walk_held: false,
             magic_since: None,
             obstacles: Vec::new(),
             creatures_seen: Vec::new(),
             creature_track: HashMap::new(),
-            body_at: None,
             now: 0.0,
             wall: 0.0,
             wall_before: 0.0,
@@ -1017,9 +1102,14 @@ impl Travel {
             self.prepared = Some(dungeon);
             planning.ask(Job::Prepare(*p));
         }
-        // Where the planning shares the frame's thread, this is its slice; nothing is asked, so
-        // nothing is answered.
-        let _ = planning.answers();
+        // Where the planning shares the frame's thread, this is its slice; a search for rooms
+        // answered meanwhile is kept.
+        let answers = planning.answers();
+        for a in answers {
+            if let Answer::Rooms { id, rooms, ms } = a {
+                self.rooms_answered(id, rooms, ms);
+            }
+        }
     }
 
     /// The planning's next job number.
@@ -1064,6 +1154,7 @@ impl Travel {
                 Leg::Portal { edge } => edge.from,
                 Leg::Teleport { teleport } => teleport.to,
                 Leg::HandBack { hand_back } => hand_back.at,
+                Leg::Drop { drop } => drop.stand,
             });
         let mut shown = t.leg;
         if let Some(j) = t.journey.as_ref() {
@@ -1072,6 +1163,7 @@ impl Travel {
                 Leg::Portal { edge } => edge.to,
                 Leg::Teleport { teleport } => Some(teleport.to),
                 Leg::HandBack { hand_back } => Some(hand_back.to),
+                Leg::Drop { drop } => Some(drop.land),
             }));
             // The shown legs split the first walk at its doors: past it, the index moves on by as
             // many legs as that split added.
@@ -1100,6 +1192,10 @@ impl Travel {
                     // goes round them as any later one does.
                     self.obstacles_sent.clear();
                     self.send_obstacles();
+                    self.fences_sent = None;
+                    self.send_fences();
+                    self.hazards_sent = 0;
+                    self.send_hazards();
                 }
                 Err(e) => {
                     tracing::warn!(target: "travel", "no planner: {e}");
@@ -1110,22 +1206,20 @@ impl Travel {
         true
     }
 
-    /// Whether the walk keeps off `o`: anything but a portal, and a portal only where neither the
-    /// body (where it stood as the objects were last set) nor where a walk of the journey goes is
-    /// within [`PORTAL_KEPT_NEAR`] of it. A portal the journey takes, or one the body stands at,
-    /// is no obstacle.
+    /// Whether the walk keeps off `o`: anything but a portal, and every portal but one the
+    /// journey takes (within [`PORTAL_KEPT_NEAR`] of where its leg has it) or one a walk of the
+    /// journey ends at (within [`PORTAL_TOUCH`]). One the body stands by is kept off too: the walk
+    /// starts by walking out of its ring.
     fn kept_off(&self, o: &WorldObstacle) -> bool {
         if o.obstacle.kind != ObstacleKind::Portal {
             return true;
         }
         let q = global(&o.obstacle.position);
-        let near = |p: &Position| {
+        let within = |p: &Position, r: f32| {
             let g = global(p);
-            hypotf(g.x - q.x, g.y - q.y) < PORTAL_KEPT_NEAR && (g.z - q.z).abs() < 3.0
+            hypotf(g.x - q.x, g.y - q.y) < r && (g.z - q.z).abs() < 3.0
         };
-        if self.body_at.as_ref().is_some_and(near) {
-            return false;
-        }
+        let near = |p: &Position| within(p, PORTAL_KEPT_NEAR);
         let Some(t) = self.trip.as_ref() else {
             return true;
         };
@@ -1141,13 +1235,13 @@ impl Travel {
                 Leg::Portal { edge } => Some(edge.from),
                 _ => None,
             });
-        !t.walking
+        let ends_at = t
+            .walking
             .map(|(_, to)| to)
             .into_iter()
             .chain(t.goal)
-            .chain(approach)
-            .chain(taken)
-            .any(|p| near(&p))
+            .any(|p| within(&p, PORTAL_TOUCH));
+        !ends_at && !approach.into_iter().chain(taken).any(|p| near(&p))
     }
 
     /// Hand the planning the objects in the world, when they have changed since it was last
@@ -1260,6 +1354,32 @@ impl Travel {
         self.portals = self.portals.without(EdgeSource::Published);
     }
 
+    /// Take in the places the server publishes (a place store's text): the spells they say send
+    /// to a fixed place, of source `published`, are where a recall never used lands.
+    ///
+    /// # Errors
+    /// The text is not a place store.
+    pub fn set_published_places(&mut self, text: &str) -> Result<usize, String> {
+        let table = pyreal_navigation::PlaceStore::from_text(text).map_err(|e| e.to_string())?;
+        self.published_sendings = table
+            .sendings()
+            .iter()
+            .filter(|x| x.source == EdgeSource::Published)
+            .cloned()
+            .collect();
+        tracing::info!(
+            target: "travel",
+            "the server's places say where {} spells send",
+            self.published_sendings.len()
+        );
+        Ok(self.published_sendings.len())
+    }
+
+    /// Forget the server's published places: the next world's server publishes its own.
+    pub fn forget_published_places(&mut self) {
+        self.published_sendings.clear();
+    }
+
     fn save_store(&self) {
         let Some(path) = self.store_path(&file_name(&self.portals.world)) else {
             return;
@@ -1291,9 +1411,6 @@ impl Travel {
     /// within reach of the body at `at`.
     pub fn set_obstacles(&mut self, list: Vec<WorldObstacle>, at: Option<&Position>) {
         let now = self.now;
-        if at.is_some() {
-            self.body_at = at.copied();
-        }
         let locked = self
             .trip
             .as_ref()
@@ -1384,6 +1501,60 @@ impl Travel {
         self.send_obstacles();
     }
 
+    /// The cells a house's barrier keeps the character out of now, replacing the last. A newly
+    /// fenced cell the way ahead runs into sends the walk round it by a new route before the body
+    /// is stopped at the barrier.
+    pub fn set_fences(&mut self, mut cells: Vec<CellId>) {
+        cells.sort_unstable_by_key(|c| c.0);
+        cells.dedup();
+        if cells == self.fences {
+            return;
+        }
+        if let Some(t) = self.trip.as_mut().filter(|t| t.route_dirty.is_none()) {
+            if let Some(f) = t.follower.as_ref() {
+                let way: Vec<Position> = f
+                    .path()
+                    .waypoints
+                    .iter()
+                    .skip(f.next_waypoint().saturating_sub(1))
+                    .map(|w| w.position)
+                    .collect();
+                let clear = NavConfig::default().agent.radius;
+                if let Some(c) = cells.iter().find(|c| {
+                    self.fences.binary_search_by_key(&c.0, |f| f.0).is_err()
+                        && pyreal_navigation::fence_near_way(**c, &way, clear)
+                }) {
+                    t.route_dirty = Some(format!("a house's barrier {:08X}", c.0));
+                }
+            }
+        }
+        self.fences = cells;
+        self.send_fences();
+    }
+
+    /// Hand the planning the fenced cells, when they have changed since it was last handed them.
+    /// Hand the planning the places floors hurt the character, once each.
+    fn send_hazards(&mut self) {
+        let Some(planning) = self.planning.as_mut() else {
+            return;
+        };
+        for at in self.hazards.iter().skip(self.hazards_sent) {
+            planning.ask(Job::Hazard(*at));
+        }
+        self.hazards_sent = self.hazards.len();
+    }
+
+    fn send_fences(&mut self) {
+        if self.fences_sent.as_ref() == Some(&self.fences) {
+            return;
+        }
+        let Some(planning) = self.planning.as_mut() else {
+            return;
+        };
+        self.fences_sent = Some(self.fences.clone());
+        planning.ask(Job::Fences(self.fences.clone()));
+    }
+
     /// The objects and creatures within `reach` across of `p`, nearest first, for the log.
     fn near(&self, p: &Position, reach: f32) -> Vec<String> {
         let here = global(p);
@@ -1418,6 +1589,10 @@ impl Travel {
         if self.forward {
             out.push(TravelCommand::Forward(false));
             self.forward = false;
+        }
+        if self.walk_held {
+            out.push(TravelCommand::Walk(false));
+            self.walk_held = false;
         }
         if self.turning.is_some() {
             out.push(TravelCommand::Turn(None));
@@ -1489,7 +1664,7 @@ impl Travel {
         if !allow.commands {
             c.recall_commands.clear();
         }
-        c.teleports(&self.portals)
+        c.teleports(&self.portals, &self.published_sendings)
             .into_iter()
             .filter(|t| !disabled.contains(&t.recall))
             .collect()
@@ -1539,6 +1714,11 @@ impl Travel {
             teleports,
             hand_backs,
             reach: object.then_some(OBJECT_REACH),
+            // Only a drop the character lands from unhurt, or that costs it no more than its
+            // share of health; none with its jump unknown.
+            highest_drop: self.character.highest_drop(allow.fall_share),
+            // Every drop together within that share.
+            falls: self.character.fall_cost(allow.fall_share),
         });
         Some(id)
     }
@@ -1610,13 +1790,16 @@ impl Travel {
         tracing::info!(
             target: "travel",
             "recalls for {:?}: spells {:?}, items {:?}, by command {}; can cast {}, mana {:?}; \
-             allowed {allow:?}; stance {:?}",
+             jump {:?} m/s, health {:?}, drops to {:.1} m; allowed {allow:?}; stance {:?}",
             c.name,
             c.recall_spells,
             c.recall_items,
             c.recall_commands.len(),
             c.can_cast,
             c.mana,
+            c.jump_speed,
+            c.health,
+            c.highest_drop(allow.fall_share),
             self.stance
         );
         let Some(job) = self.ask_journey(from, goal, allow, disabled, object) else {
@@ -1716,11 +1899,64 @@ impl Travel {
     }
 
     /// Start the trip's leg `leg` from `here`.
+    /// At a goal with more places to go through: on to the next, walking, by the route asked for
+    /// on the way here when it has come, without a stop. `false` with none left.
+    fn go_on_through(&mut self, here: &Position, out: &mut Vec<TravelCommand>) -> bool {
+        let Some(t) = self.trip.as_mut() else {
+            return false;
+        };
+        let Some(next) = t.then.pop_front() else {
+            return false;
+        };
+        tracing::info!(
+            target: "travel",
+            "through: on to {:08X} {:?}, {} more after",
+            next.cell.0,
+            next.frame.origin,
+            t.then.len()
+        );
+        t.goal = Some(next);
+        t.target = TravelTarget::Place(next);
+        t.journey = Some(Journey {
+            legs: vec![Leg::Walk { to: next }],
+            seconds: 0.0,
+        });
+        t.leg = 0;
+        let ahead = t.ahead.take();
+        let id = t.id;
+        self.events.push(TravelEvent::Leg {
+            id,
+            index: 0,
+            leg: TravelLeg::Walk {
+                to: next,
+                path: Vec::new(),
+            },
+        });
+        self.set_step(Step::Walk {
+            target: next,
+            last: true,
+        });
+        match ahead {
+            Some((_, Some(Ok((path, last))))) => self.follow_route(path, last),
+            Some((job, None)) => {
+                // Still being planned: taken up when it comes.
+                self.release_keys(out);
+                if let Some(t) = self.trip.as_mut() {
+                    t.walking = Some((job, next));
+                }
+            }
+            _ => self.walk_toward(here, &next, out),
+        }
+        true
+    }
+
     fn start_leg(&mut self, here: &Position, out: &mut Vec<TravelCommand>) {
         let Some(t) = self.trip.as_ref() else { return };
         let (id, index) = (t.id, t.leg);
         let Some(leg) = t.journey.as_ref().and_then(|j| j.legs.get(index)).cloned() else {
-            self.end(out, Some(here), None);
+            if !self.go_on_through(here, out) {
+                self.end(out, Some(here), None);
+            }
             return;
         };
         self.events.push(TravelEvent::Leg {
@@ -1759,6 +1995,40 @@ impl Travel {
                 self.release_keys(out);
                 self.start_recall(here, teleport.recall, teleport.item, out);
             }
+            Leg::Drop { drop } => {
+                // Facing where it lands, walk at the ledge and hop off it with the least jump (the
+                // edge holds a walking body back): at a walk, so it comes down near there rather
+                // than carried on past it.
+                self.release_keys(out);
+                if let Some(t) = self.trip.as_mut() {
+                    t.follower = None;
+                }
+                let (a, b) = (global(here), global(&drop.land));
+                let heading = pyreal_primitives::num::math::atan2f(b.x - a.x, b.y - a.y)
+                    .to_degrees()
+                    .rem_euclid(360.0);
+                tracing::info!(
+                    target: "travel",
+                    "stepping off the ledge at {:08X} {:?}, {:.1} m down to {:08X}",
+                    drop.stand.cell.0,
+                    drop.stand.frame.origin,
+                    drop.height,
+                    drop.land.cell.0
+                );
+                out.push(TravelCommand::Face(heading));
+                out.push(TravelCommand::Walk(true));
+                out.push(TravelCommand::Forward(true));
+                self.walk_held = true;
+                self.forward = true;
+                self.set_step(Step::Drop {
+                    drop,
+                    since: self.wall,
+                    hops: 0,
+                    off: false,
+                    last_z: a.z,
+                    still: 0,
+                });
+            }
             Leg::HandBack { hand_back } => {
                 let at = hand_back.at;
                 self.set_step(Step::HandBack {
@@ -1771,6 +2041,99 @@ impl Travel {
                     self.walk_toward(here, &at, out);
                 }
             }
+        }
+    }
+
+    /// A step at a ledge: walking off it, then falling. Once the body has stopped coming down,
+    /// near where the drop lands the journey goes on; landed elsewhere, it is planned again
+    /// from there. A ledge it cannot step off, or a fall that does not end, ends the journey.
+    fn drop_frame(&mut self, p: &Position, out: &mut Vec<TravelCommand>) {
+        /// Seconds walking at the ledge before the first hop, between hops, the most hops, and
+        /// seconds to come down after.
+        const FIRST_HOP: f64 = 0.3;
+        const NEXT_HOP: f64 = 1.5;
+        const HOPS: u32 = 3;
+        const FALL: f64 = 10.0;
+        let Some(Step::Drop {
+            drop,
+            since,
+            mut hops,
+            mut off,
+            mut last_z,
+            mut still,
+        }) = self.trip.as_ref().and_then(|t| t.step.clone())
+        else {
+            return;
+        };
+        let (here, stand, land) = (global(p), global(&drop.stand), global(&drop.land));
+        let step_off = FIRST_HOP + f64::from(HOPS) * NEXT_HOP;
+        if !off {
+            if stand.z - here.z > 1.0 {
+                // Off the ledge: its keys go, and the fall is the world's.
+                self.release_keys(out);
+                off = true;
+            } else if hops < HOPS && self.wall - since >= FIRST_HOP + f64::from(hops) * NEXT_HOP {
+                out.push(TravelCommand::Jump);
+                hops += 1;
+            } else if self.wall - since > step_off {
+                self.end(
+                    out,
+                    Some(p),
+                    Some(&format!(
+                        "drop_blocked: the ledge at {:08X} did not let the body step off",
+                        drop.stand.cell.0
+                    )),
+                );
+                return;
+            }
+        } else {
+            still = if (here.z - last_z).abs() < 0.02 {
+                still + 1
+            } else {
+                0
+            };
+            if still >= 3 {
+                let across = hypotf(here.x - land.x, here.y - land.y);
+                tracing::info!(
+                    target: "travel",
+                    "came down at {:08X} {:?}, {across:.1} m across from where the drop lands",
+                    p.cell.0,
+                    p.frame.origin
+                );
+                if across <= 6.0 && (here.z - land.z).abs() <= 1.5 {
+                    if let Some(t) = self.trip.as_mut() {
+                        t.step = None;
+                        t.leg += 1;
+                    }
+                    self.start_leg(p, out);
+                } else {
+                    if let Some(t) = self.trip.as_mut() {
+                        t.step = None;
+                        t.stats.replans += 1;
+                    }
+                    self.carry_on(p, out, Some(String::from("came down elsewhere")));
+                }
+                return;
+            }
+            if self.wall - since > step_off + FALL {
+                self.end(
+                    out,
+                    Some(p),
+                    Some("drop_failed: the body did not come down"),
+                );
+                return;
+            }
+        }
+        last_z = here.z;
+        if let Some(t) = self.trip.as_mut() {
+            t.step = Some(Step::Drop {
+                drop,
+                since,
+                hops,
+                off,
+                last_z,
+                still,
+            });
         }
     }
 
@@ -1960,8 +2323,7 @@ impl Travel {
             .filter(|t| matches!(t.target, TravelTarget::Object(_)) && t.goal == Some(*to))
             .map(|_| OBJECT_REACH);
         let id = self.job();
-        // The portals the walk keeps off as it starts from here, toward where it goes.
-        self.body_at = Some(*here);
+        // The portals the walk keeps off, toward where it goes.
         self.send_obstacles();
         let Some(planning) = self.planning.as_mut() else {
             self.end(out, Some(here), Some("no_route"));
@@ -2009,6 +2371,17 @@ impl Travel {
             }
             Err(e) => {
                 tracing::warn!(target: "travel", "no route from {:?}: {e}", here.frame.origin);
+                // Only a drop leads on: the walk's places are built now, and its floors no walk
+                // joins are told apart, so the journey is planned again once, to find a portal
+                // round or, with nothing else, the drop.
+                if matches!(e, NoPath::OnlyByDrop { .. }) {
+                    if let Some(t) = self.trip.as_mut().filter(|t| !t.drop_replanned) {
+                        t.drop_replanned = true;
+                        t.stats.replans += 1;
+                        self.plan_trip(here, out, Some(format!("only a drop leads on: {e}")));
+                        return;
+                    }
+                }
                 // A walk to a portal that the land does not join to where the body is: the
                 // journey took the land for one place. It is planned again without that portal.
                 if e == NoPath::Unreachable {
@@ -2306,23 +2679,32 @@ impl Travel {
                         self.planned(p, to, journey, first.as_ref(), reason, out);
                     }
                 }
-                Answer::Rooms { id, rooms, ms } => {
-                    if let Some(request) = self.rooms_asked.remove(&id) {
-                        if let Ok(g) = &rooms {
-                            tracing::info!(target: "travel", "{} rooms in {ms:.0} ms", g.len());
-                        }
-                        self.events.push(TravelEvent::Rooms {
-                            id: request,
-                            rooms: rooms.map(Arc::new),
-                        });
-                    }
-                }
+                Answer::Rooms { id, rooms, ms } => self.rooms_answered(id, rooms, ms),
                 Answer::Unblocked(n) => {
                     if n > 0 {
                         tracing::info!(target: "travel", "put back {n} places taken out");
                     }
                 }
             }
+        }
+    }
+
+    /// A search for a dungeon's rooms answered: the event for the request that asked.
+    fn rooms_answered(
+        &mut self,
+        id: u64,
+        rooms: Result<pyreal_navigation::RoomGraph, String>,
+        ms: f64,
+    ) {
+        if let Some(request) = self.rooms_asked.remove(&id) {
+            match &rooms {
+                Ok(g) => tracing::info!(target: "travel", "{} rooms in {ms:.0} ms", g.len()),
+                Err(e) => tracing::info!(target: "travel", "no rooms ({e}) after {ms:.0} ms"),
+            }
+            self.events.push(TravelEvent::Rooms {
+                id: request,
+                rooms: rooms.map(Arc::new),
+            });
         }
     }
 
@@ -2333,6 +2715,12 @@ impl Travel {
                 TravelRequest::Cancel { id, reason } => {
                     if self.trip.as_ref().is_some_and(|t| t.id == id) {
                         self.end(out, input.at.as_ref(), Some(&reason));
+                    }
+                }
+                TravelRequest::Hazard { at } => {
+                    if at.cell.0 & 0xFFFF >= 0x0100 {
+                        self.hazards.push(at);
+                        self.send_hazards();
                     }
                 }
                 TravelRequest::Plan { id, target, allow } => {
@@ -2365,6 +2753,30 @@ impl Travel {
                         self.now,
                         self.wall,
                     ));
+                }
+                TravelRequest::Through { id, places, allow } => {
+                    if self.trip.is_some() {
+                        self.end(out, input.at.as_ref(), Some("replaced"));
+                    }
+                    let mut then: std::collections::VecDeque<Position> = places.into();
+                    let Some(first) = then.pop_front() else {
+                        self.events.push(TravelEvent::Failed {
+                            id,
+                            reason: String::from("no_target"),
+                            stats: TripStats::default(),
+                        });
+                        continue;
+                    };
+                    let mut trip = Trip::new(
+                        id,
+                        Purpose::Go,
+                        TravelTarget::Place(first),
+                        allow,
+                        self.now,
+                        self.wall,
+                    );
+                    trip.then = then;
+                    self.trip = Some(trip);
                 }
                 TravelRequest::Route { id, target } => {
                     let asked = (|| {
@@ -2596,11 +3008,26 @@ impl Travel {
                 self.wait_frame(p, idle, &what, &watch, out);
                 return;
             }
+            Step::Drop { .. } => {
+                self.drop_frame(p, out);
+                return;
+            }
             Step::Approach { portal } if global_distance(p, &portal) < PORTAL_REACH => {
                 self.use_portal(p, &portal, out);
                 return;
             }
             _ => {}
+        }
+        if let Some(until) = self.trip.as_ref().and_then(|t| t.escape) {
+            // A side-step or a back-out runs out, then the walk is planned from where it ends.
+            if self.now < until {
+                return;
+            }
+            if let Some(t) = self.trip.as_mut() {
+                t.escape = None;
+            }
+            self.replan_leg(p, out);
+            return;
         }
         let dirty = self.trip.as_mut().and_then(|t| t.route_dirty.take());
         if let Some(why) = dirty {
@@ -2884,26 +3311,31 @@ impl Travel {
         }
     }
 
-    /// Halfway along a route that ends at a window's edge, ask for the route on from its end,
-    /// so it is there when the body is.
+    /// Halfway along a route that ends at a window's edge, or at a goal a walk through several
+    /// goes on from, ask for the route on from its end, so it is there when the body is.
     fn ask_ahead(&mut self) {
         let Some(t) = self.trip.as_ref() else { return };
-        let (
-            Some(Step::Walk {
-                target,
-                last: false,
-            }),
-            Some(f),
-            None,
-        ) = (t.step.as_ref(), t.follower.as_ref(), t.ahead.as_ref())
+        let (Some(Step::Walk { target, last }), Some(f), None) =
+            (t.step.as_ref(), t.follower.as_ref(), t.ahead.as_ref())
         else {
             return;
+        };
+        // On from a window's edge to the same goal; or, at the journey's last walk, on to the
+        // next place a walk through several goes to.
+        let on = if *last {
+            let final_leg = t.journey.as_ref().is_none_or(|j| t.leg + 1 >= j.legs.len());
+            match t.then.front() {
+                Some(next) if final_leg => *next,
+                _ => return,
+            }
+        } else {
+            *target
         };
         let w = &f.path().waypoints;
         if f.next_waypoint() * 2 < w.len() {
             return;
         }
-        let (Some(end), target) = (w.last().map(|w| w.position), *target) else {
+        let Some(end) = w.last().map(|w| w.position) else {
             return;
         };
         let id = self.job();
@@ -2913,7 +3345,7 @@ impl Travel {
         planning.ask(Job::Route {
             id,
             from: end,
-            to: Goal::Place(target),
+            to: Goal::Place(on),
             reach: None,
             snap: Some(6.0),
         });
@@ -2970,13 +3402,71 @@ impl Travel {
                 }
             }
             Steer::Stuck { waypoint } => {
+                let toward = f.path().waypoints.get(waypoint).map(|w| w.position);
+                t.stats.stuck += 1;
+                // At a spot not stopped at before it jumps, then steps aside to the right and the
+                // left and backs out, each away from the portals, then plans again from there.
+                let here = global(p);
+                let n = match t.snags.iter_mut().find(|(q, _)| {
+                    let g = global(q);
+                    hypotf(g.x - here.x, g.y - here.y) < SNAG_NEAR && (g.z - here.z).abs() < 3.0
+                }) {
+                    Some((_, n)) => {
+                        *n += 1;
+                        *n
+                    }
+                    None => {
+                        t.snags.push((*p, 1));
+                        1
+                    }
+                };
+                let portals: Vec<Position> = self
+                    .obstacles
+                    .iter()
+                    .filter(|o| o.obstacle.kind == ObstacleKind::Portal)
+                    .map(|o| o.obstacle.position)
+                    .collect();
+                let burst = toward.and_then(|w| {
+                    let o = *BURSTS.get(usize::try_from(n).ok()?.checked_sub(2)?)?;
+                    Some(escape_heading(p, &w, o, &portals))
+                });
+                match (n, burst) {
+                    (1, _) | (_, Some(None)) => {
+                        tracing::info!(
+                            target: "travel",
+                            "stuck at {:08X} {:?}: jumping",
+                            p.cell.0,
+                            p.frame.origin
+                        );
+                        out.push(TravelCommand::Jump);
+                        return;
+                    }
+                    (_, Some(Some(heading))) => {
+                        tracing::info!(
+                            target: "travel",
+                            "stuck at {:08X} {:?}: stepping {heading:.0}°",
+                            p.cell.0,
+                            p.frame.origin
+                        );
+                        t.escape = Some(now + BURST_SECS);
+                        if self.turning.is_some() {
+                            out.push(TravelCommand::Turn(None));
+                            self.turning = None;
+                        }
+                        out.push(TravelCommand::Face(heading));
+                        if !self.forward {
+                            out.push(TravelCommand::Forward(true));
+                            self.forward = true;
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
                 // Where the body stopped is no way through, whatever the floor says: the route is
                 // planned again round it.
-                let toward = f.path().waypoints.get(waypoint).map(|w| w.position);
                 if let (Some(planning), Some(toward)) = (self.planning.as_mut(), toward) {
                     planning.ask(Job::Block { at: *p, toward });
                 }
-                t.stats.stuck += 1;
                 let give_up = t.stats.replans >= MAX_REPLANS;
                 if !give_up {
                     t.stats.replans += 1;
@@ -3112,6 +3602,7 @@ impl Trip {
             locked: BTreeSet::new(),
             lock_answers: BTreeSet::new(),
             tried_again: BTreeSet::new(),
+            drop_replanned: false,
             disabled: BTreeSet::new(),
             unwalkable: Vec::new(),
             route_dirty: None,
@@ -3125,8 +3616,51 @@ impl Trip {
             walking: None,
             unblocked: false,
             ahead: None,
+            then: std::collections::VecDeque::new(),
+            snags: Vec::new(),
+            escape: None,
         }
     }
+}
+
+/// The heading a walk stopped at `p` on its way to `toward` steps on, `offset` degrees off the
+/// heading there: that one, else the first of the others, that keeps [`PORTAL_KEEP_OUT`] from
+/// every portal on its level (or no nearer than the body is); `None` when none does.
+fn escape_heading(
+    p: &Position,
+    toward: &Position,
+    offset: f32,
+    portals: &[Position],
+) -> Option<f32> {
+    let (here, to) = (global(p), global(toward));
+    let base =
+        pyreal_primitives::num::math::atan2(f64::from(to.x - here.x), f64::from(to.y - here.y))
+            .to_degrees();
+    std::iter::once(offset)
+        .chain(
+            BURST_FALLBACKS
+                .into_iter()
+                .filter(|o| (o - offset).abs() > 1e-3),
+        )
+        .find_map(|o| {
+            #[allow(clippy::cast_possible_truncation)]
+            let h = (base as f32 + o).rem_euclid(360.0);
+            let r = f64::from(h).to_radians();
+            #[allow(clippy::cast_possible_truncation)]
+            let (dx, dy) = (
+                pyreal_primitives::num::math::sin(r) as f32 * BURST_LENGTH,
+                pyreal_primitives::num::math::cos(r) as f32 * BURST_LENGTH,
+            );
+            let clear = portals.iter().all(|q| {
+                let g = global(q);
+                let now = hypotf(g.x - here.x, g.y - here.y);
+                let (vx, vy) = (g.x - here.x, g.y - here.y);
+                let t = ((vx * dx + vy * dy) / (BURST_LENGTH * BURST_LENGTH)).clamp(0.0, 1.0);
+                let off = hypotf(vx - dx * t, vy - dy * t);
+                (g.z - here.z).abs() >= 3.0 || off >= PORTAL_KEEP_OUT.min(now) - 0.05
+            });
+            clear.then_some(h)
+        })
 }
 
 /// A walk to `to` as shown: its route's corners, with each door on the way a leg of its own.
@@ -3178,6 +3712,10 @@ fn describe(j: &Journey) -> String {
             Leg::HandBack { hand_back } => format!(
                 "hand the {:?} back to {:?} to {:08X}",
                 hand_back.token, hand_back.name, hand_back.to.cell.0
+            ),
+            Leg::Drop { drop } => format!(
+                "drop {:.1} m from {:08X} to {:08X}",
+                drop.height, drop.stand.cell.0, drop.land.cell.0
             ),
         })
         .collect::<Vec<_>>()
@@ -3303,6 +3841,91 @@ mod tests {
         next.load_store("Litmus@127.0.0.1:9800");
         assert!(next.store().routable(None).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The server's places for the recall tests: one hint and one published sending of the
+    /// Facility Hub's spell.
+    const HUB_SENDINGS: &str = "dereth-places-store\t1\nworld\tDereth\n\
+        sending\thint\t5175\tFacility Hub Recall\t0x8A020100 10 -10 6\n\
+        sending\tpublished\t5175\tFacility Hub Recall\t0x8A020212 58.639 -89.923 6.005\n";
+
+    fn hub_gem(t: &mut Travel) {
+        t.character.name = String::from("Tester");
+        t.character.recall_items = vec![(
+            ObjectId(0x8000_0001),
+            5175,
+            String::from("Facility Hub Portal Gem"),
+        )];
+    }
+
+    #[test]
+    fn a_recall_gem_never_used_lands_where_the_servers_places_say_its_spell_sends() {
+        let mut t = Travel::new(StoreFiles::default());
+        hub_gem(&mut t);
+        let gem = |t: &Travel| {
+            t.teleports(TravelAllow::default(), &BTreeSet::new())
+                .iter()
+                .find(|p| p.recall == Recall::Spell(5175))
+                .map(|p| (p.item, p.to.cell.0))
+        };
+        assert_eq!(gem(&t), None, "nothing says where it lands");
+        // Only the server's own sendings are taken.
+        assert_eq!(t.set_published_places(HUB_SENDINGS), Ok(1));
+        assert_eq!(gem(&t), Some((Some(ObjectId(0x8000_0001)), 0x8A02_0212)));
+        assert!(t.set_published_places("not a store").is_err());
+        t.forget_published_places();
+        assert_eq!(gem(&t), None, "the next world's server says its own");
+        assert_eq!(t.set_published_places(HUB_SENDINGS), Ok(1));
+        // Used, it lands where it was seen to.
+        let landed = Position::new(
+            CellId(0x8A02_0213),
+            Frame::new(Vec3::new(60.0, -88.0, 6.0), Quat::IDENTITY),
+        );
+        t.portals
+            .learn_recall("Tester", Recall::Spell(5175), &landed, 1);
+        assert_eq!(gem(&t).map(|g| g.1), Some(0x8A02_0213));
+    }
+
+    #[test]
+    fn a_journey_uses_a_recall_gem_never_used_when_the_servers_places_say_where_it_sends() {
+        let mut t = Travel::new(StoreFiles::default());
+        hub_gem(&mut t);
+        let realm = |p: &Position| {
+            pyreal_navigation::land_realm(p.cell).or_else(|| {
+                u16::try_from(p.cell.0 >> 16)
+                    .ok()
+                    .map(pyreal_navigation::Realm::Dungeon)
+            })
+        };
+        let holtburg = Position::new(
+            CellId(0xA9B4_0021),
+            Frame::new(Vec3::new(96.0, 96.0, 94.0), Quat::IDENTITY),
+        );
+        let hub = Position::new(
+            CellId(0x8A02_0212),
+            Frame::new(Vec3::new(70.0, -89.9, 6.0), Quat::IDENTITY),
+        );
+        let plan = |t: &Travel| {
+            pyreal_navigation::plan_journey(
+                &holtburg,
+                &hub,
+                &[],
+                &t.teleports(TravelAllow::default(), &BTreeSet::new()),
+                &realm,
+                &pyreal_navigation::JourneyConfig::default(),
+            )
+        };
+        assert!(plan(&t).is_none(), "no way into the Hub");
+        assert_eq!(t.set_published_places(HUB_SENDINGS), Ok(1));
+        let j = plan(&t).expect("a journey by the gem");
+        assert!(
+            matches!(
+                &j.legs[0],
+                Leg::Teleport { teleport } if teleport.item == Some(ObjectId(0x8000_0001))
+            ),
+            "{:?}",
+            j.legs
+        );
     }
 
     #[test]
@@ -3477,6 +4100,217 @@ mod tests {
                 Ok((through_the_door(), true))
             }
         }
+    }
+
+    /// A walk through `at(9)` and on to `at(18)`: halfway to the first the route on from it is
+    /// asked for, and at it the walk goes on by that route with no wait for a plan, arriving at
+    /// the second.
+    #[test]
+    fn a_walk_through_two_places_asks_the_way_on_before_the_first_and_does_not_stop_there() {
+        use at_a_door::at;
+        let straight = |a: f32, b: f32| NavPath {
+            waypoints: vec![
+                pyreal_navigation::Waypoint {
+                    position: at(a),
+                    action: None,
+                },
+                pyreal_navigation::Waypoint {
+                    position: at(b),
+                    action: None,
+                },
+            ],
+            legs: Vec::new(),
+            goal_offset: 0.0,
+            cuts: Vec::new(),
+        };
+        let mut travel = Travel::new(StoreFiles::default());
+        travel.planning = Some(Planning::held());
+        let mut trip = Trip::new(
+            1,
+            Purpose::Go,
+            TravelTarget::Place(at(9.0)),
+            TravelAllow::default(),
+            0.0,
+            0.0,
+        );
+        trip.goal = Some(at(9.0));
+        trip.journey = Some(Journey {
+            legs: vec![Leg::Walk { to: at(9.0) }],
+            seconds: 0.0,
+        });
+        trip.then = std::collections::VecDeque::from([at(18.0)]);
+        trip.step = Some(Step::Walk {
+            target: at(9.0),
+            last: true,
+        });
+        travel.trip = Some(trip);
+        travel.follow_route(straight(0.0, 9.0), true);
+        let mut asked_at = None;
+        let mut on_at = None;
+        let mut x = 0.0_f32;
+        for frame in 0..200 {
+            x += 0.25;
+            let mut here = at(x.min(30.0));
+            pyreal_primitives::frame::set_heading(&mut here.frame, 90.0);
+            travel.now = f64::from(frame) * 0.1;
+            travel.wall = travel.now;
+            let mut out = Vec::new();
+            travel.trip_frame(&here, true, &mut out);
+            if asked_at.is_none() {
+                if let Some(Job::Route {
+                    to: Goal::Place(p), ..
+                }) = travel.planning.as_ref().and_then(Planning::last_asked)
+                {
+                    if *p == at(18.0) {
+                        asked_at = Some(x);
+                        // The planning answers it at once.
+                        if let Some(t) = travel.trip.as_mut() {
+                            if let Some((job, None)) = t.ahead {
+                                t.ahead = Some((job, Some(Ok((straight(9.0, 18.0), true)))));
+                            }
+                        }
+                    }
+                }
+            }
+            if on_at.is_none() && travel.trip.as_ref().and_then(|t| t.goal) == Some(at(18.0)) {
+                on_at = Some(x);
+                let t = travel.trip.as_ref().expect("going on");
+                assert!(t.walking.is_none(), "no wait for a plan at the first place");
+                assert!(t.follower.is_some(), "walking on at once");
+            }
+            if travel.trip.is_none() {
+                break;
+            }
+        }
+        let asked = asked_at.expect("the way on was asked for");
+        assert!(asked < 9.0, "asked at {asked} m, before the first place");
+        assert!(on_at.is_some_and(|o| o < 10.0), "went on at {on_at:?}");
+        assert!(travel.trip.is_none(), "arrived");
+        assert!(travel
+            .take_events()
+            .iter()
+            .any(|e| matches!(e, TravelEvent::Arrived { .. })));
+    }
+
+    /// A floor that hurt the character in a dungeon is handed to the planning once, and again to
+    /// a planning started over; one outdoors is not.
+    #[test]
+    fn a_floor_that_hurt_is_handed_to_the_planning_once_and_again_after_a_restart() {
+        use at_a_door::at;
+        let mut travel = Travel::new(StoreFiles::default());
+        travel.planning = Some(Planning::held());
+        travel.hazards.push(at(4.0));
+        travel.send_hazards();
+        assert!(matches!(
+            travel.planning.as_ref().and_then(Planning::last_asked),
+            Some(Job::Hazard(p)) if *p == at(4.0)
+        ));
+        travel.planning = Some(Planning::held());
+        travel.send_hazards();
+        assert!(
+            travel
+                .planning
+                .as_ref()
+                .and_then(Planning::last_asked)
+                .is_none(),
+            "told once"
+        );
+        travel.hazards_sent = 0;
+        travel.send_hazards();
+        assert!(matches!(
+            travel.planning.as_ref().and_then(Planning::last_asked),
+            Some(Job::Hazard(_))
+        ));
+    }
+
+    /// A walk east from `at(0)` to `at(9)` whose body never moves, among `portals`: per frame
+    /// of a tenth of a second, the headings it stepped on (other than east, the way it goes),
+    /// and when it took the spot out of the routes, for `secs` seconds.
+    fn stopped_walk(portals: &[(f32, f32)], secs: f64) -> (Vec<f32>, Vec<f64>, u32) {
+        use at_a_door::{at, round_the_door};
+        let mut travel = Travel::new(StoreFiles::default());
+        travel.planning = Some(Planning::held());
+        let mut trip = Trip::new(
+            1,
+            Purpose::Go,
+            TravelTarget::Place(at(9.0)),
+            TravelAllow::default(),
+            0.0,
+            0.0,
+        );
+        trip.step = Some(Step::Walk {
+            target: at(9.0),
+            last: true,
+        });
+        travel.trip = Some(trip);
+        let portals = portals
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| WorldObstacle {
+                obstacle: Obstacle {
+                    id: ObjectId(0x7000_0000 + u32::try_from(i).unwrap_or(0)),
+                    position: Position::new(
+                        CellId(0x0106_0104),
+                        Frame::new(Vec3::new(x, y, 0.0), Quat::IDENTITY),
+                    ),
+                    setup: Arc::new(SetupGeometry::default()),
+                    scale: 1.0,
+                    kind: ObstacleKind::Portal,
+                },
+                name: String::from("Portal"),
+            })
+            .collect();
+        travel.set_obstacles(portals, Some(&at(0.0)));
+        travel.follow_route(round_the_door(), true);
+        // Facing east, the way it goes.
+        let mut here = at(0.0);
+        pyreal_primitives::frame::set_heading(&mut here.frame, 90.0);
+        let (mut steps, mut blocks, mut jumps) = (Vec::new(), Vec::new(), 0);
+        let mut now = 0.0;
+        while now < secs && travel.trip.is_some() {
+            now += 0.1;
+            travel.now = now;
+            travel.wall = now;
+            let mut out = Vec::new();
+            travel.trip_frame(&here, true, &mut out);
+            if matches!(
+                travel.planning.as_ref().and_then(Planning::last_asked),
+                Some(Job::Block { .. })
+            ) {
+                blocks.push(now);
+                travel.planning = Some(Planning::held());
+            }
+            while let Some((_, toward)) = travel.trip.as_mut().and_then(|t| t.walking.take()) {
+                travel.walked(&here, toward, Ok((round_the_door(), true)), 0.0, &mut out);
+            }
+            for c in out {
+                match c {
+                    TravelCommand::Face(h) if (h - 90.0).abs() > 1.0 => steps.push(h),
+                    TravelCommand::Jump => jumps += 1,
+                    _ => {}
+                }
+            }
+        }
+        (steps, blocks, jumps)
+    }
+
+    /// A walk stopped at one spot jumps first, then steps aside to the right and to the left and
+    /// backs out, each step's end planned again from; only after the ladder is the spot taken out
+    /// of the routes.
+    #[test]
+    fn a_walk_stopped_at_one_spot_jumps_steps_aside_and_backs_out_before_planning_round_it() {
+        let (steps, blocks, jumps) = stopped_walk(&[], 40.0);
+        assert_eq!(jumps, 1, "one jump at the spot");
+        let first: Vec<i32> = steps.iter().take(3).map(|h| to_i32(*h)).collect();
+        assert_eq!(first, vec![165, 15, 255], "right, left, then back out");
+        assert!(!blocks.is_empty(), "then the spot is planned round");
+    }
+
+    /// With a portal to the right of the way, the step to the right goes left instead.
+    #[test]
+    fn a_walks_step_aside_keeps_off_a_portal() {
+        let (steps, ..) = stopped_walk(&[(3.0, -3.0)], 40.0);
+        assert_eq!(steps.first().map(|h| to_i32(*h)), Some(15), "{steps:?}");
     }
 
     #[test]
@@ -4022,6 +4856,105 @@ mod tests {
         assert!(sliced.frames > 50, "{} frames", sliced.frames);
     }
 
+    /// The rooms of Glenden Wood Dungeon asked from a cell's middle, the frames going on as the
+    /// app's do (an idle frame when the travel wants nothing): the answer and the frames it took.
+    fn glenden_wood_rooms(
+        travel: &mut Travel,
+        land: &Arc<DatLandSource>,
+        store: &Arc<RetailDatStore>,
+        then: impl Fn(&mut Travel, u32),
+    ) -> (
+        Option<Result<Arc<pyreal_navigation::RoomGraph>, String>>,
+        u32,
+    ) {
+        land.load_block_cells(LandblockId(0x01E3));
+        let at = middle(land, CellId(0x01E3_0100)).expect("the cell");
+        travel.request(TravelRequest::Rooms { id: 7 });
+        let object = |_: ObjectId| None;
+        let holds = |_: &str| None;
+        let started = std::time::Instant::now();
+        let mut frames = 0;
+        while started.elapsed().as_secs_f64() < 120.0 {
+            let input = TravelInput {
+                now: f64::from(frames) / 30.0,
+                wall: f64::from(frames) / 30.0,
+                at: Some(at),
+                idle: true,
+                land: Some(land),
+                store,
+                character: CharacterState::default(),
+                stance: Stance::default(),
+                portals: Vec::new(),
+                world: Some(String::from("rooms")),
+                player_input: false,
+                fizzled: false,
+                object: &object,
+                hand_backs: Vec::new(),
+                holds: &holds,
+                answer: None,
+                dead: false,
+            };
+            if travel.wanted() || travel.planning.is_none() {
+                let _ = travel.use_time(&input);
+            } else {
+                travel.idle(Some(&at));
+            }
+            frames += 1;
+            for e in travel.take_events() {
+                if let TravelEvent::Rooms { id: 7, rooms } = e {
+                    return (Some(rooms), frames);
+                }
+            }
+            then(travel, frames);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        (None, frames)
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_dungeons_rooms_are_answered_while_other_plans_come_and_go() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let mut travel = Travel::new(StoreFiles::default());
+        // A walk asked and stopped meanwhile, as a halt does, leaves the search to finish.
+        let (rooms, frames) = glenden_wood_rooms(&mut travel, &land, &store, |t, f| {
+            if f == 2 {
+                let to = middle(&land, CellId(0x01E3_0120)).expect("the cell");
+                t.request(TravelRequest::Route {
+                    id: 8,
+                    target: TravelTarget::Place(to),
+                });
+                t.request(TravelRequest::Cancel {
+                    id: 8,
+                    reason: String::from("stopped"),
+                });
+            }
+        });
+        let g = rooms.expect("answered").expect("found");
+        assert!(g.len() > 100, "{} rooms in {frames} frames", g.len());
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_dungeons_rooms_are_answered_with_nothing_else_asked() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let mut travel = Travel::new(StoreFiles::default());
+        // The search keeps the travel wanted, so no idle frame takes its answer and drops it.
+        let (rooms, frames) = glenden_wood_rooms(&mut travel, &land, &store, |_, _| {});
+        let g = rooms.expect("answered").expect("found");
+        assert!(g.len() > 100, "{} rooms in {frames} frames", g.len());
+    }
+
     #[test]
     #[ignore = "instrument: prints the frames a walking route costs, over the retail dats"]
     fn frames_a_walking_route_costs() {
@@ -4143,11 +5076,87 @@ mod tests {
         );
     }
 
-    /// A walk keeps off the portals it is not taking: of three in sight, the one beside its way is
-    /// handed to the planning as an obstacle; the one the body stands at (it did not take the
-    /// body) and the one the walk goes to are not.
+    /// A house's barrier that comes to stand across the way ahead (the land cell of a villa shut
+    /// to the character, its corner cut by the way) sends the walk round it by a new route before
+    /// the body is stopped there, and the planning is handed the fenced cells; the same barrier
+    /// 2 m clear of the way, or one already known, does not.
     #[test]
-    fn a_walk_keeps_off_a_portal_it_is_not_taking_and_not_one_it_starts_or_ends_at() {
+    fn a_house_barrier_across_the_way_ahead_sends_the_walk_round_it() {
+        // Outdoors in landblock 0x9390, at (x, y) metres.
+        let land = |x: f32, y: f32| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let index = (x / 24.0) as u32 * 8 + (y / 24.0) as u32 + 1;
+            Position::new(
+                CellId(0x9390_0000 | index),
+                Frame::new(Vec3::new(x, y, 30.0), Quat::IDENTITY),
+            )
+        };
+        // The villa's land cell: 96 to 120 m east, 24 to 48 m north.
+        let villa = CellId(0x9390_0022);
+        let walking = |x: f32| {
+            let mut travel = Travel::new(StoreFiles::default());
+            travel.planning = Some(Planning::held());
+            let mut trip = Trip::new(
+                1,
+                Purpose::Go,
+                TravelTarget::Place(land(x, 10.0)),
+                TravelAllow::default(),
+                0.0,
+                0.0,
+            );
+            trip.step = Some(Step::Walk {
+                target: land(x, 10.0),
+                last: true,
+            });
+            travel.trip = Some(trip);
+            let straight = NavPath {
+                waypoints: [70.0, 10.0]
+                    .into_iter()
+                    .map(|y| pyreal_navigation::Waypoint {
+                        position: land(x, y),
+                        action: None,
+                    })
+                    .collect(),
+                legs: Vec::new(),
+                goal_offset: 0.0,
+                cuts: Vec::new(),
+            };
+            travel.follow_route(straight, true);
+            travel
+        };
+        let dirty = |t: &Travel| t.trip.as_ref().and_then(|t| t.route_dirty.clone());
+        // South along x = 96.3: the body's width reaches into the villa's cell.
+        let mut crossing = walking(96.3);
+        crossing.set_fences(vec![villa]);
+        assert_eq!(
+            dirty(&crossing).as_deref(),
+            Some("a house's barrier 93900022"),
+            "planned again round it"
+        );
+        assert!(
+            matches!(
+                crossing.planning.as_ref().and_then(Planning::last_asked),
+                Some(Job::Fences(f)) if f == &vec![villa]
+            ),
+            "the planning has the fenced cell"
+        );
+        // South along x = 94: 2 m clear of it.
+        let mut clear = walking(94.0);
+        clear.set_fences(vec![villa]);
+        assert_eq!(dirty(&clear), None);
+        // Known before the walk began, the route planned round it already: another fenced far off
+        // changes nothing.
+        let mut known = walking(96.3);
+        known.fences = vec![villa];
+        known.set_fences(vec![villa, CellId(0x9390_0001)]);
+        assert_eq!(dirty(&known), None);
+    }
+
+    /// A walk keeps off every portal but the one it goes to: of four in sight, the one beside its
+    /// way, the one the body stands by and the one 5 m past where it ends are handed to the
+    /// planning as obstacles; the one it ends at is not.
+    #[test]
+    fn a_walk_keeps_off_every_portal_but_the_one_it_ends_at() {
         use at_a_door::at;
         let mut travel = Travel::new(StoreFiles::default());
         travel.planning = Some(Planning::held());
@@ -4175,20 +5184,229 @@ mod tests {
             Some(Job::Obstacles(o)) => o.iter().map(|o| o.id.0).collect::<Vec<_>>(),
             other => panic!("the objects were not handed on: {other:?}"),
         };
-        travel.set_obstacles(
-            vec![portal(1, 15.0), portal(2, 2.0), portal(3, 31.0)],
-            Some(&at(0.0)),
-        );
-        assert_eq!(sent(&travel), vec![1], "the one beside the way only");
-        // Walked on past the first: the body now stands at it, and it is no longer kept off.
-        travel.set_obstacles(
-            vec![portal(1, 15.0), portal(2, 2.0), portal(3, 31.0)],
-            Some(&at(14.0)),
-        );
+        let four = || {
+            vec![
+                portal(1, 15.0),
+                portal(2, 2.0),
+                portal(3, 31.0),
+                portal(4, 35.0),
+            ]
+        };
+        travel.set_obstacles(four(), Some(&at(0.0)));
+        assert_eq!(sent(&travel), vec![1, 2, 4], "all but the one it ends at");
+        // Walked on past the first, it stands by it: still kept off.
+        travel.set_obstacles(four(), Some(&at(14.0)));
+        assert_eq!(sent(&travel), vec![1, 2, 4]);
+    }
+
+    /// A held planning's journey for a character jumping at `jump` with `health`, on a trip that
+    /// lets drops cost `share` of it: the highest drop and the falls' cost the travel asked for.
+    fn falls_asked(
+        jump: Option<f32>,
+        health: Option<u32>,
+        share: f32,
+    ) -> (f32, Option<pyreal_navigation::FallCost>) {
+        let at = |cell: u32, x: f32, y: f32| {
+            Position::new(
+                CellId(cell),
+                Frame::new(Vec3::new(x, y, 0.005), Quat::IDENTITY),
+            )
+        };
+        let (hall, shop) = (at(0x8602_0273, 70.0, -40.0), at(0x8602_032A, 70.7, -59.1));
+        let mut travel = Travel::new(StoreFiles::default());
+        travel.planning = Some(Planning::held());
+        travel.character = CharacterState {
+            name: String::from("+Climber"),
+            level: Some(40),
+            jump_speed: jump,
+            health,
+            ..CharacterState::default()
+        };
+        let allow = TravelAllow {
+            fall_share: share,
+            ..TravelAllow::default()
+        };
+        let mut trip = Trip::new(1, Purpose::Go, TravelTarget::Place(shop), allow, 0.0, 0.0);
+        trip.goal = Some(shop);
+        travel.trip = Some(trip);
+        let mut out = Vec::new();
+        travel.plan_trip(&hall, &mut out, None);
+        match travel.planning.as_ref().and_then(Planning::last_asked) {
+            Some(Job::Journey {
+                highest_drop,
+                falls,
+                ..
+            }) => (*highest_drop, *falls),
+            j => panic!("no journey asked for: {j:?}"),
+        }
+    }
+
+    /// The journey asked of the planning may take drops as high as the character's jump lands it
+    /// unhurt from, unless the trip lets a drop cost a share of its health now: then as high as
+    /// costs no more than that share. With its health not known, or its jump, as before.
+    #[test]
+    fn a_journey_asks_for_drops_that_cost_no_more_than_the_share_of_health_it_allows() {
+        let asked =
+            |jump: Option<f32>, health: Option<u32>, share: f32| falls_asked(jump, health, share).0;
+        let unhurt = pyreal_navigation::survivable_drop(7.0);
+        assert_eq!(asked(Some(7.0), Some(40), 0.0), unhurt);
+        assert_eq!(asked(Some(7.0), None, 0.25), unhurt);
+        assert_eq!(asked(None, Some(40), 0.25), 0.0);
+        let quarter = asked(Some(7.0), Some(40), 0.25);
+        assert_eq!(quarter, pyreal_navigation::affordable_drop(7.0, 10.0));
+        assert!(quarter > unhurt + 1.0, "{quarter} against {unhurt}");
+        assert!(pyreal_navigation::fall_damage(quarter - 0.05, 7.0) <= 10.0);
+        assert!(pyreal_navigation::fall_damage(quarter + 0.05, 7.0) > 10.0);
+    }
+
+    /// The journey asked of the planning counts what its drops cost: the character's jump, and
+    /// the trip's share of its health now as what they may cost together (none with no share or
+    /// its health not known); with its jump not known, no drop is counted, as none is taken.
+    #[test]
+    fn a_journey_asks_that_its_drops_together_cost_no_more_than_the_share_of_health() {
+        let asked =
+            |jump: Option<f32>, health: Option<u32>, share: f32| falls_asked(jump, health, share).1;
+        let budget = |f: Option<pyreal_navigation::FallCost>| f.map(|f| (f.jump_speed, f.budget));
+        assert_eq!(budget(asked(Some(7.0), Some(40), 0.25)), Some((7.0, 10.0)));
+        assert_eq!(budget(asked(Some(7.0), Some(40), 0.0)), Some((7.0, 0.0)));
+        assert_eq!(budget(asked(Some(7.0), None, 0.25)), Some((7.0, 0.0)));
+        assert_eq!(asked(None, Some(40), 0.25), None);
+    }
+
+    /// Colier Mine's hole: a ledge on the entrance's floor, 12 metres over the floor below.
+    mod hole {
+        use super::*;
+
+        pub(super) fn at(cell: u32, x: f32, y: f32, z: f32) -> Position {
+            Position::new(CellId(cell), Frame::new(Vec3::new(x, y, z), Quat::IDENTITY))
+        }
+
+        pub(super) fn drop() -> pyreal_navigation::DropLink {
+            pyreal_navigation::DropLink {
+                stand: at(0x01AE_0369, 139.0, -95.0, 0.0),
+                land: at(0x01AE_024F, 139.0, -96.0, -12.0),
+                height: 12.0,
+            }
+        }
+
+        /// A journey from the ledge, down the hole and on to the floor below; at its drop.
+        pub(super) fn at_the_ledge() -> Travel {
+            let mut travel = Travel::new(StoreFiles::default());
+            travel.planning = Some(Planning::held());
+            let goal = at(0x01AE_01FE, 98.0, -28.3, -12.0);
+            let mut trip = Trip::new(
+                1,
+                Purpose::Go,
+                TravelTarget::Place(goal),
+                TravelAllow::default(),
+                0.0,
+                0.0,
+            );
+            trip.goal = Some(goal);
+            trip.journey = Some(Journey {
+                legs: vec![
+                    Leg::Walk { to: drop().stand },
+                    Leg::Drop { drop: drop() },
+                    Leg::Walk { to: goal },
+                ],
+                seconds: 20.0,
+            });
+            trip.leg = 1;
+            travel.trip = Some(trip);
+            let mut out = Vec::new();
+            travel.start_leg(&drop().stand, &mut out);
+            assert_eq!(
+                out,
+                [
+                    TravelCommand::Face(180.0),
+                    TravelCommand::Walk(true),
+                    TravelCommand::Forward(true)
+                ],
+                "faces where it lands and walks at the ledge"
+            );
+            travel
+        }
+
+        pub(super) fn frame(travel: &mut Travel, wall: f64, p: &Position) -> Vec<TravelCommand> {
+            travel.wall = wall;
+            let mut out = Vec::new();
+            travel.trip_frame(p, true, &mut out);
+            out
+        }
+    }
+
+    /// At a drop: faced where it lands and walking at the ledge, the body hops off it with the
+    /// least jump; off the ledge its keys go; come to rest near where the drop lands, the journey
+    /// walks on.
+    #[test]
+    fn a_drop_is_hopped_off_and_the_journey_walks_on_from_where_the_body_comes_down() {
+        let mut travel = hole::at_the_ledge();
+        let ledge = hole::drop().stand;
+        assert_eq!(hole::frame(&mut travel, 0.1, &ledge), []);
         assert_eq!(
-            sent(&travel),
-            vec![2],
-            "the one left behind is kept off now"
+            hole::frame(&mut travel, 0.35, &ledge),
+            [TravelCommand::Jump]
+        );
+        let falling = hole::at(0x01AE_024F, 139.0, -97.0, -4.0);
+        assert_eq!(
+            hole::frame(&mut travel, 0.8, &falling),
+            [TravelCommand::Forward(false), TravelCommand::Walk(false)],
+            "off the ledge, its keys go"
+        );
+        let down = hole::at(0x01AE_024F, 139.0, -101.6, -12.0);
+        for k in 0..4 {
+            let _ = hole::frame(&mut travel, 2.0 + f64::from(k) * 0.1, &down);
+        }
+        let t = travel.trip.as_ref().expect("the journey goes on");
+        assert_eq!(t.leg, 2, "on to the walk below");
+        assert!(
+            matches!(t.step, Some(Step::Walk { .. })),
+            "walking on: {:?}",
+            t.step
+        );
+        // The guard leaves the body the least a jump rises, the client's own feather-touch jump.
+        assert_eq!(
+            pyreal_rules::movement::get_jump_height(0.0, 0, 0.0, 1.0),
+            pyreal_navigation::LEAST_JUMP_RISE
+        );
+    }
+
+    /// A ledge the body cannot leave, hop as it may, ends the journey saying so; one that sets
+    /// it down far from where the drop lands has the journey planned again from there.
+    #[test]
+    fn a_ledge_that_holds_the_body_ends_the_journey_and_one_far_off_plans_again() {
+        let mut travel = hole::at_the_ledge();
+        let ledge = hole::drop().stand;
+        let mut hops = 0;
+        let mut wall = 0.0;
+        while travel.trip.is_some() && wall < 10.0 {
+            wall += 0.1;
+            hops += hole::frame(&mut travel, wall, &ledge)
+                .iter()
+                .filter(|c| **c == TravelCommand::Jump)
+                .count();
+        }
+        assert_eq!(hops, 3);
+        assert!(
+            travel.events.iter().any(|e| matches!(
+                e,
+                TravelEvent::Failed { reason, .. } if reason.starts_with("drop_blocked")
+            )),
+            "{:?}",
+            travel.events
+        );
+
+        let mut travel = hole::at_the_ledge();
+        let _ = hole::frame(&mut travel, 0.35, &ledge);
+        let elsewhere = hole::at(0x01AE_024F, 150.0, -80.0, -12.0);
+        for k in 0..5 {
+            let _ = hole::frame(&mut travel, 1.0 + f64::from(k) * 0.1, &elsewhere);
+        }
+        let t = travel.trip.as_ref().expect("the journey goes on");
+        assert!(
+            matches!(&t.step, Some(Step::Planning { reason: Some(r), .. }) if r == "came down elsewhere"),
+            "{:?}",
+            t.step
         );
     }
 }

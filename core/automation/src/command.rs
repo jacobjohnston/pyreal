@@ -23,6 +23,8 @@ pub enum Command {
     Fight(bool),
     /// Into the stance the held weapon gives, to fight with it.
     Ready,
+    /// Stop the attack under way, so the server's attack lets go of its target.
+    CancelAttack,
     /// Attack a monster: a swing or a shot at `height`, at `power` (0 to 1).
     Attack {
         target: u32,
@@ -35,6 +37,8 @@ pub enum Command {
         place: Place,
         range: f32,
     },
+    /// Follow an object in view, keeping within `range` metres of it, until stopped.
+    Follow { object: u32, range: f32 },
     /// Move an item into one of the character's packs.
     Take { item: u32, container: u32 },
     /// Put an item onto a stack of the same thing.
@@ -58,8 +62,18 @@ pub enum Command {
     /// Walk to within `within` metres of a place: straight where the line there is clear, else
     /// by the walking route round walls and through doors.
     Walk { to: Place, within: f32 },
-    /// Find the rooms of the dungeon the character is in; they come in the observation.
-    FindRooms,
+    /// Walk to each place in turn by the walking route, without stopping between them.
+    WalkThrough(Vec<Place>),
+    /// Charge a jump for `hold` seconds and leap: facing `heading` (degrees clockwise from north)
+    /// with the forward key held (and the walk key when `walk`), or with no heading, in place
+    /// as the character faces ([`Command::JUMP_IN_PLACE`]).
+    Jump {
+        heading: Option<f32>,
+        hold: f32,
+        walk: bool,
+    },
+    /// Use the nearest object named `name` within `within` metres (a person to talk to).
+    UseNamed { name: String, within: f32 },
     /// Split `count` off a carried stack, into the main pack.
     Split { item: u32, count: u32 },
     /// Open a trade with a player.
@@ -72,6 +86,15 @@ pub enum Command {
     TradeReset,
     /// Close the trade window.
     TradeClose,
+}
+
+impl Command {
+    /// A jump in place: it breaks a cast the server is stuck on.
+    pub const JUMP_IN_PLACE: Self = Self::Jump {
+        heading: None,
+        hold: 0.2,
+        walk: false,
+    };
 }
 
 impl From<Command> for String {

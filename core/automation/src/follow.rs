@@ -2,10 +2,12 @@
 //! client on the machine), keep within range of it, and help it with heals and buffs.
 //!
 //! The feature is three activities over one shared state: following (travel priority), heals on
-//! the leader (vitals priority) and buffs on the leader (buffs priority). The world tells them who
-//! is about in a [`Party`]: the fellows the fellowship panel lists, the characters the player's
-//! other clients say they are, where each one is and, where known, its vitals and buffs. Buffs are
-//! chosen as Auto-Buff chooses its own ([`buff::choose`]), heals as Auto-Heal chooses its spells
+//! the leader (vitals priority) and buffs on the leader (buffs priority). A leader in view is
+//! followed by one [`Command::Follow`] that runs until the leader stands next to the character or
+//! goes out of view; out of view, by a move to its place. The world tells them who is about in a
+//! [`Party`]: the fellows the fellowship panel lists, the characters the player's other clients
+//! say they are, where each one is and, where known, its vitals and buffs. Buffs are chosen as
+//! Auto-Buff chooses its own ([`buff::choose`]), heals as Auto-Heal chooses its spells
 //! ([`heal::spell_for_other`]).
 
 #[cfg(any(test, feature = "test-support"))]
@@ -193,6 +195,11 @@ const PORTAL_PACE: f32 = 40.0;
 const TRIES: u32 = 5;
 /// Spells on the leader wait until it is this close, in metres; following closes the rest.
 const CAST_REACH: f32 = 20.0;
+/// A leader that has not moved this many metres in this long stands: a follow next to it ends.
+const STIR: f32 = 0.3;
+const STILL: Duration = Duration::from_secs(2);
+/// A follow runs until stopped; past this it is asked for again.
+const FOLLOW_FOR: Duration = Duration::from_secs(600);
 
 /// A whole number of metres for a sentence.
 fn metres(m: f32) -> String {
@@ -268,6 +275,15 @@ struct Planned {
     lasts: Option<Duration>,
 }
 
+/// The walk in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    /// A follow of the leader's object.
+    Leader(u32),
+    /// A move to the leader's place.
+    Place,
+}
+
 /// What the three activities share.
 #[derive(Debug)]
 struct State {
@@ -281,6 +297,9 @@ struct State {
     waiting: Option<String>,
     /// The leader's place at the last look, and when.
     last_seen: Option<(Place, Duration)>,
+    /// Where the leader last moved from, and when.
+    still: Option<(Place, Duration)>,
+    walk: Option<Walk>,
     /// What the row says it is doing.
     doing: Option<String>,
     /// Lines for the log, and the row's notes.
@@ -328,6 +347,7 @@ impl State {
             });
             self.leader = None;
             self.last_seen = None;
+            self.still = None;
             return;
         };
         if !m.in_view && m.local && m.quiet_for.is_some_and(|q| q > QUIET) {
@@ -344,6 +364,9 @@ impl State {
             d > 30.0 && d / secs > PORTAL_PACE
         });
         self.last_seen = Some((place, view.now));
+        if self.still.is_none_or(|(p, _)| distance(&p, &place) > STIR) {
+            self.still = Some((place, view.now));
+        }
         let d = me.map(|me| distance(&me, &place));
         self.away = d;
         if jumped && d.is_none_or(|d| d > self.settings.reach) {
@@ -370,6 +393,21 @@ impl State {
     /// The leader, when it can be followed and helped.
     fn reachable(&self) -> Option<&Mate> {
         self.leader.as_ref().filter(|_| self.waiting.is_none())
+    }
+
+    /// The leader stands, and has for a while.
+    fn standing(&self, now: Duration) -> bool {
+        self.still
+            .is_some_and(|(_, t)| now.saturating_sub(t) >= STILL)
+    }
+
+    /// The row's line while following, `d` metres from the leader.
+    fn following(&mut self, name: &str, d: f32) {
+        self.doing = Some(if d <= self.settings.range + SLACK {
+            format!("Next to {name}.")
+        } else {
+            format!("Following {name}, {} metres behind.", metres(d))
+        });
     }
 
     /// The leader's object, when it is in view and in reach.
@@ -475,6 +513,8 @@ pub fn follow_and_assist<C: From<Command> + 'static>(
         away: None,
         waiting: None,
         last_seen: None,
+        still: None,
+        walk: None,
         doing: None,
         notes: Vec::new(),
         shown: Vec::new(),
@@ -535,6 +575,33 @@ impl<C: From<Command>> Activity<C> for Follow {
         &[Signal::Moved]
     }
 
+    fn gives_way(&self) -> bool {
+        true
+    }
+
+    fn lets_go(&mut self, view: &View<'_>) -> bool {
+        let mut s = self.s.borrow_mut();
+        s.look(view);
+        let Some(walk) = s.walk else {
+            return false;
+        };
+        let target = s.target().map(|(_, id)| id);
+        let (name, d) = match (s.reachable(), s.away) {
+            (Some(m), Some(d)) if !s.settings.lead => (m.name.clone(), d),
+            _ => return true,
+        };
+        s.following(&name, d);
+        match walk {
+            // Out of view it goes to the leader's place instead; next to a leader that stands,
+            // it stands.
+            Walk::Leader(id) => {
+                target != Some(id) || (d <= s.settings.range + SLACK && s.standing(view.now))
+            }
+            // Back in view: it follows the leader itself.
+            Walk::Place => target.is_some(),
+        }
+    }
+
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
         let mut s = self.s.borrow_mut();
         s.look(view);
@@ -579,18 +646,32 @@ impl<C: From<Command>> Activity<C> for Follow {
             m.name,
             metres(d)
         ));
-        let object = m.id.filter(|_| m.in_view);
+        let what = format!("following {}", m.name);
+        // In view, one follow that steers and keeps pace; else a move to where it is.
+        if let Some(object) = m.id.filter(|_| m.in_view) {
+            s.walk = Some(Walk::Leader(object));
+            return Step::Act(
+                Action::command(
+                    ActionKind::Move,
+                    Some(AutoDomain::Nav),
+                    C::from(Command::Follow { object, range }),
+                    what,
+                )
+                .with_timeout(FOLLOW_FOR),
+            );
+        }
+        s.walk = Some(Walk::Place);
         let secs = (d / 2.0 + 5.0).clamp(10.0, 60.0);
         Step::Act(
             Action::command(
                 ActionKind::Move,
                 Some(AutoDomain::Nav),
                 C::from(Command::MoveTo {
-                    object,
+                    object: None,
                     place,
                     range,
                 }),
-                format!("following {}", m.name),
+                what,
             )
             .with_timeout(Duration::from_secs_f32(secs)),
         )
@@ -598,6 +679,7 @@ impl<C: From<Command>> Activity<C> for Follow {
 
     fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
         let mut s = self.s.borrow_mut();
+        let walk = s.walk.take();
         match answer {
             Answer::Done => {}
             Answer::Refused(_) => s.move_again = view.now + crate::player_yield(),
@@ -605,11 +687,15 @@ impl<C: From<Command>> Activity<C> for Follow {
                 // The player moving the character ends a movement; it starts again once they let go.
                 let wait = if why.contains("interrupted") || why.contains("player_moving") {
                     crate::player_yield()
+                } else if [crate::GAVE_WAY, crate::LET_GO, "lost"].contains(&why.as_str()) {
+                    Duration::ZERO
                 } else {
                     Duration::from_secs(2)
                 };
                 s.move_again = view.now + wait;
             }
+            // A follow that ran its time is asked for again at once.
+            Answer::TimedOut if matches!(walk, Some(Walk::Leader(_))) => {}
             Answer::TimedOut => s.move_again = view.now + Duration::from_secs(2),
         }
         After::More
@@ -617,6 +703,7 @@ impl<C: From<Command>> Activity<C> for Follow {
 
     fn reset(&mut self) {
         let mut s = self.s.borrow_mut();
+        s.walk = None;
         s.heal = None;
         s.buff = None;
         s.stance_sent = false;

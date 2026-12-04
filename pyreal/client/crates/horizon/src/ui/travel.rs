@@ -353,12 +353,17 @@ fn step_of(leg: &pyreal_client_runtime::travel::TravelLeg) -> Step {
             text: format!("Hand the token back to {name}."),
             detail: Some("You cannot come back to the Academy.".to_owned()),
         },
+        L::Drop { .. } => Step {
+            kind: StepKind::Walk,
+            text: "Drop off the ledge.".to_owned(),
+            detail: Some("You land on the floor below.".to_owned()),
+        },
     }
 }
 
 /// Why a trip found no way or stopped, in a sentence.
 fn no_way(reason: &str) -> String {
-    match reason {
+    match reason.split(':').next().unwrap_or(reason) {
         "no_path" => "No known way reaches that place.".to_owned(),
         "no_route" => "No walk reaches that place.".to_owned(),
         "interrupted" => "You moved, so the trip stopped.".to_owned(),
@@ -367,8 +372,10 @@ fn no_way(reason: &str) -> String {
         "stuck" => "The trip stopped. Something is in the way.".to_owned(),
         "door_shut" => "A door on the way would not open.".to_owned(),
         "declined" => "You chose to stay in the Academy.".to_owned(),
+        "only_by_drop" => "Only a fall that would hurt you reaches that place.".to_owned(),
+        "drop_blocked" | "drop_failed" => "The trip stopped at a ledge.".to_owned(),
         "no_position" | "no_world" => "The trip cannot start yet.".to_owned(),
-        other => format!("The trip stopped ({}).", other.replace('_', " ")),
+        _ => format!("The trip stopped ({}).", reason.replace('_', " ")),
     }
 }
 

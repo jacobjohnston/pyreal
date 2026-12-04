@@ -4,16 +4,17 @@
 //! is stopped by them. Doors and other placed objects gate the places they stand on: a closed door
 //! is passed with an instruction to open it, a locked one and a solid object are not passed. A low
 //! object is stepped over where that is shortest, and a creature standing in the way is walked
-//! round once the route knows of it. Fixtures: the rooms of pillars and furniture of block
-//! `0x0106` and other dungeons, Holtburg's streets (`0xA9B4`) and the land the Unified Heart
-//! Villas portal sets a body down on (`0x9390`), from the retail dats.
+//! round once the route knows of it. A closed house's barrier is kept clear of. Fixtures: the
+//! rooms of pillars and furniture of block `0x0106` and other dungeons, Holtburg's streets
+//! (`0xA9B4`) and the land the Unified Heart Villas portal sets a body down on (`0x9390`), from
+//! the retail dats.
 
 use std::sync::Arc;
 
 use pyreal_navigation::{
     DoorState, NavConfig, NoPath, Obstacle, ObstacleKind, SegmentCheck, WaypointAction,
 };
-use pyreal_physics::{CylSphere, SetupGeometry};
+use pyreal_physics::{CylSphere, PhysicsNotice, SetupGeometry};
 use pyreal_primitives::{Frame, ObjectId, Position, Quat, Vec3};
 
 use crate::common::*;
@@ -466,6 +467,75 @@ fn a_portal_the_walk_is_not_taking_is_walked_round_further_off_than_a_solid() {
     );
 }
 
+/// A body standing in the ring a portal it is not taking keeps a walk out of (just over half a
+/// metre off it, in Holtburg's fields, farther in than the nearest place to stand is looked for)
+/// walks out of it first and keeps off it after; and a walk whose
+/// end lies in such a ring ends outside it, the nearest way along the ground.
+#[test]
+fn a_walk_starting_or_ending_in_a_portals_ring_walks_out_of_it_and_keeps_off_it() {
+    let mut d = outdoors(0xA9B4, 1);
+    let ground = |d: &Dungeon, x: f32, y: f32| {
+        let z = d
+            .nav
+            .source()
+            .land
+            .ground_height(pyreal_primitives::LandblockId(0xA9B4), x, y)
+            .expect("terrain");
+        let mut c = pyreal_primitives::CellId(0xA9B4_0001);
+        let mut o = Vec3::new(x, y, z);
+        assert!(pyreal_physics::landdefs::adjust_to_outside(&mut c, &mut o));
+        Position::new(c, Frame::new(o, Quat::IDENTITY))
+    };
+    let setup = Arc::new(SetupGeometry {
+        cyl_spheres: vec![CylSphere {
+            low_pt: Vec3::new(0.0, 0.0, 0.0),
+            radius: 1.0,
+            height: 2.0,
+        }],
+        ..SetupGeometry::default()
+    });
+    let (from, to) = (ground(&d, 60.0, 60.0), ground(&d, 90.0, 90.0));
+    for (portal, end) in [
+        (ground(&d, 60.5, 59.7), "start"),
+        (ground(&d, 89.5, 90.3), "end"),
+    ] {
+        let id = ObjectId(0x7A00_0043);
+        d.nav.set_obstacle(Obstacle {
+            id,
+            position: portal,
+            setup: Arc::clone(&setup),
+            scale: 1.0,
+            kind: ObstacleKind::Portal,
+        });
+        let route = d.nav.plan(&from, &to);
+        d.nav.remove_obstacle(id);
+        let route = route.unwrap_or_else(|e| panic!("a route with the portal at the {end}: {e:?}"));
+        let m = pyreal_navigation::global(&portal);
+        let off = |q: &Position| {
+            let g = pyreal_navigation::global(q);
+            pyreal_primitives::num::math::hypotf(g.x - m.x, g.y - m.y)
+        };
+        // Past where the body stands, its first waypoint.
+        let nearest = route
+            .waypoints
+            .iter()
+            .skip(1)
+            .map(|w| &w.position)
+            .chain(route.legs.iter().flatten())
+            .map(off)
+            .fold(f32::MAX, f32::min);
+        assert!(
+            nearest >= 2.4,
+            "with the portal at the {end}, the route keeps off it: {nearest:.2} m"
+        );
+        let last = route.waypoints.last().expect("an end").position;
+        assert!(
+            pyreal_navigation::global_distance(&last, &to) < 4.0,
+            "with the portal at the {end}, the route ends by the goal"
+        );
+    }
+}
+
 /// Where the Unified Heart Villas portal sets a body down (`0x9390`), on the walk south-west
 /// toward Sylsfear Dungeon: a fence of posts 8 m long that comes in sight across the planned way,
 /// its middle 3.5 m off it (where it stands is more than 3 m from every place the way passes
@@ -554,5 +624,134 @@ fn a_fence_across_the_walk_from_the_villas_portal_is_found_in_the_way_and_walked
             .iter()
             .map(pyreal_navigation::global)
             .collect::<Vec<_>>()
+    );
+}
+
+/// The landblocks round the Unified Heart Villas portal's landing (`0x9390`), the landing first,
+/// every villa there someone else's and shut.
+fn the_shut_villas() -> (Dungeon, Vec<pyreal_primitives::CellId>) {
+    let mut blocks = Vec::new();
+    for x in 0x90_u16..=0x94 {
+        for y in 0x8C_u16..=0x91 {
+            blocks.push((x << 8) | y);
+        }
+    }
+    blocks.sort_by_key(|b| u16::from(*b != 0x9390));
+    let mut d = load(&blocks, true, NavConfig::default());
+    let (houses, fenced) = shut_houses(&mut d, &blocks);
+    assert_eq!(houses, 6, "the six villas");
+    assert_eq!(fenced.len(), 6, "each villa's cell: {fenced:?}");
+    (d, fenced)
+}
+
+/// The walk from the villas portal's landing to the land south of the villa beside it.
+fn past_the_villa(d: &Dungeon) -> (Position, Position) {
+    (
+        ground(d, 0x9390, 123.574, 79.763),
+        ground(d, 0x9390, 100.0, 10.0),
+    )
+}
+
+/// From where the Unified Heart Villas portal sets a body down (`0x9390`) to the land south of
+/// the villa beside it, with each villa there someone else's and shut: its barrier stands at the
+/// edges of its land cell. A planner not told of the barriers cuts across the villa's cell
+/// (`0x93900022`); told of them, the route keeps a body's width clear of every barrier, and the
+/// body walks it at 60 and 20 frames a second without once being stopped by one.
+#[test]
+fn the_walk_past_the_villas_keeps_clear_of_the_shut_villas_barriers() {
+    let (mut d, fenced) = the_shut_villas();
+    let (from, to) = past_the_villa(&d);
+    let radius = NavConfig::default().agent.radius;
+    let villa = pyreal_primitives::CellId(0x9390_0022);
+    let open = d.nav.plan(&from, &to).expect("a route, no barriers known");
+    let open_way: Vec<Position> = open.waypoints.iter().map(|w| w.position).collect();
+    assert!(
+        pyreal_navigation::fence_near_way(villa, &open_way, radius),
+        "without the barriers the way crosses the villa's cell"
+    );
+    d.nav.set_fenced_cells(fenced.iter().copied());
+
+    let path = d.nav.plan(&from, &to).expect("a route");
+    let way: Vec<Position> = path.waypoints.iter().map(|w| w.position).collect();
+    for &cell in &fenced {
+        assert!(
+            !pyreal_navigation::fence_near_way(cell, &way, radius),
+            "the way comes within a body's width of the barrier round {:08X}: {:?}",
+            cell.0,
+            way.iter()
+                .map(pyreal_navigation::global)
+                .collect::<Vec<_>>()
+        );
+    }
+    for fps in [60.0, 20.0] {
+        let _ = d.world.drain_notices().count();
+        let player = Arc::clone(&d.player);
+        let Dungeon { world, nav, .. } = &mut d;
+        let mut replan = |p: &Position, _: &Position| nav.plan(p, &to).ok();
+        let r = crate::drive::drive(world, &player, path.clone(), fps, &mut replan);
+        let stopped = world
+            .drain_notices()
+            .filter(|n| matches!(n, PhysicsNotice::MoveRestricted { .. }))
+            .count();
+        assert!(r.arrived, "at {fps} frames a second: {r:?}");
+        assert_eq!(
+            stopped, 0,
+            "at {fps} frames a second, stopped by a barrier: {r:?}"
+        );
+    }
+}
+
+/// The barriers a planner is told of are built into the outdoor window they reach: the same
+/// barriers told again build nothing, a barrier that comes or goes within the window or across
+/// its edge builds it again, and one whose cell's edges reach none of its landblocks does not.
+#[test]
+fn a_barrier_that_comes_or_goes_builds_again_only_the_windows_it_reaches() {
+    let (mut d, fenced) = the_shut_villas();
+    let (from, to) = past_the_villa(&d);
+    let serial = |d: &mut Dungeon| {
+        d.nav.plan(&from, &to).expect("a route");
+        d.nav
+            .region_between(&from, &to)
+            .expect("the window")
+            .serial()
+    };
+    d.nav.set_fenced_cells(fenced.iter().copied());
+    let first = serial(&mut d);
+    let window = d
+        .nav
+        .region_between(&from, &to)
+        .expect("the window")
+        .window();
+    assert_eq!(
+        window,
+        Some((0x92, 0x8F, 0x94, 0x91)),
+        "the window round the villas"
+    );
+
+    d.nav.set_fenced_cells(fenced.iter().copied());
+    assert_eq!(serial(&mut d), first, "the same barriers build nothing");
+
+    let villa = pyreal_primitives::CellId(0x9390_0022);
+    let without: Vec<_> = fenced.iter().copied().filter(|&c| c != villa).collect();
+    d.nav.set_fenced_cells(without.iter().copied());
+    let opened = serial(&mut d);
+    assert_ne!(opened, first, "the villa opened builds the window again");
+
+    // A land cell on the west edge of the landblock east of the window reaches into it; one in
+    // the middle of that landblock, and one on its east edge, do not.
+    let beside = |index: u32| pyreal_primitives::CellId(0x9590_0000 | index);
+    let far = [beside(0x1C), beside(0x3C)];
+    d.nav.set_fenced_cells(without.iter().copied().chain(far));
+    assert_eq!(
+        serial(&mut d),
+        opened,
+        "barriers out of reach build nothing"
+    );
+    d.nav
+        .set_fenced_cells(without.iter().copied().chain(far).chain([beside(0x04)]));
+    assert_ne!(
+        serial(&mut d),
+        opened,
+        "a barrier across the window's edge builds it again"
     );
 }

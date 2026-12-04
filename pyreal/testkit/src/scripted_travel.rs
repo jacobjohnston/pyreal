@@ -8,7 +8,8 @@
 //! refusing) leaves it standing, which the travel learns as a refusal before planning again. A
 //! recall the case lists lands the body at its destination two seconds after it is used. The
 //! journey search is the client's own ([`pyreal_navigation::plan_journey`]); what the travel
-//! tells is what the client's travel tells.
+//! tells is what the client's travel tells. A walk through several places goes on from each to
+//! the next as soon as it gets there.
 //!
 //! A walking route (`nav.path`) is planned round the case's walls: the shortest way from the
 //! character to the target over the corners just off each wall's ends, each leg clear of every
@@ -75,12 +76,49 @@ fn unflat((x, y): (f64, f64), z: f64) -> Option<Position> {
 /// The walking route from `from` to `goal` round the walls and ledges of `places`: the shortest
 /// over the corners off each one's ends, each leg clear of every one.
 fn walking_route(from: &Position, goal: &Position, places: &ScriptedPlaces) -> Option<TravelRoute> {
-    let walls: Vec<Segment> = places
+    if let Some(g) = &places.geometry {
+        let points = g.0.route(from, goal)?;
+        #[allow(clippy::cast_possible_truncation)]
+        let length = points
+            .windows(2)
+            .map(|w| distance(&w[0], &w[1]) as f32)
+            .sum();
+        return Some(TravelRoute {
+            points,
+            doors: Vec::new(),
+            length,
+            complete: true,
+        });
+    }
+    let mut walls: Vec<Segment> = places
         .walls
         .iter()
         .map(|(a, b)| (flat(a), flat(b)))
         .chain(places.ledges.iter().map(|(a, b, _)| (flat(a), flat(b))))
         .collect();
+    // Each portal's ring, as a square the route goes round, but the one it goes to or starts in.
+    let keep = pyreal_plugin_host::nav::PORTAL_KEEP_OUT;
+    for p in places
+        .portals
+        .iter()
+        .filter_map(|id| places.objects.get(id))
+    {
+        let (px, py) = flat(p);
+        let inside = |q: &Position| {
+            let (x, y) = flat(q);
+            (x - px).abs() <= keep && (y - py).abs() <= keep
+        };
+        if inside(from) || inside(goal) {
+            continue;
+        }
+        let c = [
+            (px - keep, py - keep),
+            (px + keep, py - keep),
+            (px + keep, py + keep),
+            (px - keep, py + keep),
+        ];
+        walls.extend((0..4).map(|i| (c[i], c[(i + 1) % 4])));
+    }
     route_round(from, goal, &walls, places)
 }
 
@@ -258,6 +296,8 @@ struct Trip {
     phase: Option<Phase>,
     stats: TripStats,
     started: f64,
+    /// The places a walk through several goes on to, in turn, once at the goal.
+    then: VecDeque<Position>,
 }
 
 /// The scripted travel.
@@ -274,6 +314,9 @@ pub struct ScriptedTravel {
     pub moves: Vec<String>,
     /// The rooms it finds for a dungeon, or why it finds none.
     pub rooms: Result<pyreal_navigation::RoomGraph, String>,
+    /// Seconds a search for the rooms takes, and the searches under way: each id and when it ends.
+    pub rooms_take: f64,
+    searching: Vec<(u64, f64)>,
 }
 
 impl Default for ScriptedTravel {
@@ -287,6 +330,8 @@ impl Default for ScriptedTravel {
             status: TravelStatus::default(),
             moves: Vec::new(),
             rooms: Err(String::from("no_place")),
+            rooms_take: 0.0,
+            searching: Vec::new(),
         }
     }
 }
@@ -419,6 +464,11 @@ impl ScriptedTravel {
                         at: hand_back.at,
                         to: hand_back.to,
                     },
+                    Leg::Drop { drop } => TravelLeg::Drop {
+                        from: drop.stand,
+                        to: drop.land,
+                        height: drop.height,
+                    },
                 })
                 .collect(),
             seconds: j.seconds,
@@ -490,6 +540,12 @@ impl ScriptedTravel {
     fn start_leg(&mut self, events: &mut Vec<TravelEvent>, now: f64, here: &Position) {
         let Some(t) = self.trip.as_mut() else { return };
         let Some(leg) = t.journey.legs.get(t.leg).cloned() else {
+            // A walk through several goes on to the next without a stop.
+            if let Some(next) = t.then.pop_front() {
+                t.goal = next;
+                self.replan(events, now, here, None);
+                return;
+            }
             self.end(events, now, Some(here), None);
             return;
         };
@@ -506,8 +562,9 @@ impl ScriptedTravel {
         t.phase = Some(match leg {
             Leg::Walk { to } => Phase::Walk { to },
             Leg::Portal { edge } => Phase::Walk { to: edge.from },
-            // A scripted case offers no hand-backs: its journeys never plan one.
+            // A scripted case offers no hand-backs or drops: its journeys never plan one.
             Leg::HandBack { hand_back } => Phase::Walk { to: hand_back.at },
+            Leg::Drop { drop } => Phase::Walk { to: drop.land },
             Leg::Teleport { teleport } => {
                 self.moves
                     .push(format!("travel recall {}", teleport.recall.word()));
@@ -525,6 +582,15 @@ impl ScriptedTravel {
     /// it told for the next frame's hook.
     pub fn step(&mut self, now: f64, dt: f64, places: &mut ScriptedPlaces, player_moved: bool) {
         let mut events = Vec::new();
+        // A search for the rooms runs on whatever the character does meanwhile.
+        let (done, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.searching)
+            .into_iter()
+            .partition(|(_, at)| now >= *at);
+        self.searching = left;
+        for (id, _) in done {
+            let rooms = self.rooms.clone().map(std::sync::Arc::new);
+            events.push(TravelEvent::Rooms { id, rooms });
+        }
         while let Some(r) = self.requests.pop_front() {
             let here = places.player;
             match r {
@@ -568,6 +634,38 @@ impl ScriptedTravel {
                         phase: None,
                         stats: TripStats::default(),
                         started: now,
+                        then: VecDeque::new(),
+                    });
+                    self.replan(&mut events, now, &from, None);
+                }
+                TravelRequest::Through { id, places, allow } => {
+                    if self.trip.is_some() {
+                        self.end(&mut events, now, here.as_ref(), Some("replaced"));
+                    }
+                    let mut then: VecDeque<Position> = places.into();
+                    let (Some(from), Some(goal)) = (here, then.pop_front()) else {
+                        events.push(TravelEvent::Failed {
+                            id,
+                            reason: String::from("no_target"),
+                            stats: TripStats::default(),
+                        });
+                        continue;
+                    };
+                    self.moves
+                        .push(format!("travel through {}", then.len() + 1));
+                    self.trip = Some(Trip {
+                        id,
+                        goal,
+                        allow,
+                        journey: Journey {
+                            legs: Vec::new(),
+                            seconds: 0.0,
+                        },
+                        leg: 0,
+                        phase: None,
+                        stats: TripStats::default(),
+                        started: now,
+                        then,
                     });
                     self.replan(&mut events, now, &from, None);
                 }
@@ -587,7 +685,17 @@ impl ScriptedTravel {
                         None => Err(String::from("no_position")),
                     };
                     self.moves.push(String::from("travel rooms"));
-                    events.push(TravelEvent::Rooms { id, rooms });
+                    if self.rooms_take > 0.0 && rooms.is_ok() {
+                        self.searching.push((id, now + self.rooms_take));
+                    } else {
+                        events.push(TravelEvent::Rooms { id, rooms });
+                    }
+                }
+                // Only real floors can be learned.
+                TravelRequest::Hazard { at } => {
+                    if let Some(g) = &places.geometry {
+                        g.0.hazard(&at);
+                    }
                 }
                 TravelRequest::LearnRecalls { id } => events.push(TravelEvent::Failed {
                     id,
@@ -631,6 +739,7 @@ impl ScriptedTravel {
                         Leg::Portal { edge } => edge.to,
                         Leg::Teleport { teleport } => Some(teleport.to),
                         Leg::HandBack { hand_back } => Some(hand_back.to),
+                        Leg::Drop { drop } => Some(drop.land),
                     })
                     .collect(),
                 goal: t.goal,
@@ -689,6 +798,13 @@ impl ScriptedTravel {
                         t.stats.walked += distance(&p, &next) as f32;
                     }
                 }
+                let next = match &places.geometry {
+                    Some(g) => g.0.stand(&next).map_or(next, |mut s| {
+                        s.frame.rotation = next.frame.rotation;
+                        s
+                    }),
+                    None => next,
+                };
                 places.player = Some(next);
                 if distance(&next, &to) > REACH {
                     return;

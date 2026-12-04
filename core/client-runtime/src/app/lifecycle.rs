@@ -244,14 +244,16 @@ impl<S: Shell> App<S> {
     }
 
     /// What the world's server publishes, read from the documents its status names off the
-    /// frame's thread ([`crate::published`]): its places for the map, handed to the interface when
-    /// they come, its portal table for the travel when `--nav-published` gives none, and its art
-    /// pack for the host to draw ([`crate::served_pack`]). A fetch for an earlier world lands
-    /// nowhere, and the table and pack an earlier world published are forgotten.
+    /// frame's thread ([`crate::published`]): its places for the map and the travel's recalls,
+    /// handed over when they come, its portal table for the travel when `--nav-published` gives
+    /// none, and its art pack for the host to draw ([`crate::served_pack`]). A fetch for an
+    /// earlier world lands nowhere, and the places, table and pack an earlier world published are
+    /// forgotten.
     fn fetch_map_places(&mut self) {
         use crate::served_pack::{PackState, WorldPack};
         self.host_state.map_places = None;
         self.published_places = std::sync::Arc::default();
+        self.travel.forget_published_places();
         if self.cfg.nav_published.is_none() {
             self.published_portals = std::sync::Arc::default();
             self.travel.forget_published();

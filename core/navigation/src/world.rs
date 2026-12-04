@@ -1,6 +1,6 @@
 //! The planner: regions built on first use and kept, the objects that come and go, and the plan.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use pyreal_physics::globals::FLOOR_Z;
@@ -9,7 +9,7 @@ use pyreal_primitives::num::floor_to_i32;
 use pyreal_primitives::{CellId, ObjectId, Position, Quat, Vec3};
 
 use crate::path::{global, global_distance, NavPath, NoPath, Waypoint, WaypointAction};
-use crate::region::{block_xy, Region};
+use crate::region::{block_xy, Region, LAND_CELL};
 use crate::search::{Gate, Gates, Steps};
 use crate::solids::{object_shapes, Shape};
 use crate::source::{NavConfig, NavSource};
@@ -150,6 +150,90 @@ impl Obstacle {
     }
 }
 
+/// Whether the way through `way` (places walked in order) comes within `clear` metres of the
+/// fenced cell `cell`: into its square, `clear` further out, for a land cell; through it, for an
+/// interior cell.
+#[must_use]
+pub fn fence_near_way(cell: CellId, way: &[Position], clear: f32) -> bool {
+    /// How far apart the way is looked at, metres.
+    const STEP: f32 = 0.5;
+    let index = cell.0 & 0xFFFF;
+    if index >= 0x0100 {
+        return way.iter().any(|p| p.cell == cell);
+    }
+    if !(1..=0x40).contains(&index) {
+        return false;
+    }
+    let (cx, cy) = ((index - 1) / 8, (index - 1) % 8);
+    #[allow(clippy::cast_precision_loss)]
+    let lo = global(&Position::new(
+        cell,
+        pyreal_primitives::Frame::new(
+            Vec3::new(cx as f32 * LAND_CELL, cy as f32 * LAND_CELL, 0.0),
+            Quat::IDENTITY,
+        ),
+    ));
+    let inside = |p: Vec3| {
+        p.x > lo.x - clear
+            && p.x < lo.x + LAND_CELL + clear
+            && p.y > lo.y - clear
+            && p.y < lo.y + LAND_CELL + clear
+    };
+    let points: Vec<Vec3> = way
+        .iter()
+        .filter(|p| p.cell.0 & 0xFFFF < 0x0100)
+        .map(global)
+        .collect();
+    if let [only] = points.as_slice() {
+        return inside(*only);
+    }
+    points.windows(2).any(|w| {
+        let d = sub(w[1], w[0]);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // LINT-OK: a count of half-metre steps along one stretch of a walk.
+        let steps = (dist(w[0], w[1]) / STEP).ceil().max(1.0) as u32;
+        (0..=steps).any(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let f = i as f32 / steps as f32;
+            inside(Vec3::new(w[0].x + d.x * f, w[0].y + d.y * f, 0.0))
+        })
+    })
+}
+
+/// Whether the barrier round land cell `cell` reaches the land of the landblock `(dx, dy)` from
+/// its own: its own landblock's always, the one beside it only across the edge the cell lies on.
+/// The room a route keeps is far less than a land cell.
+fn reaches(cell: u32, (dx, dy): (i32, i32)) -> bool {
+    let index = cell & 0xFFFF;
+    #[allow(clippy::cast_possible_wrap)]
+    let (cx, cy) = (((index - 1) / 8) as i32, ((index - 1) % 8) as i32);
+    let along = |d: i32, c: i32| match d {
+        0 => true,
+        -1 => c == 0,
+        1 => c == 7,
+        _ => false,
+    };
+    along(dx, cx) && along(dy, cy)
+}
+
+/// Whether the barrier round land cell `cell` reaches the land of a landblock of window
+/// `(x0, y0, x1, y1)`.
+fn reaches_window(cell: u32, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> bool {
+    if !(1..=0x40).contains(&(cell & 0xFFFF)) {
+        return false;
+    }
+    let (bx, by) = block_xy(cell >> 16);
+    (-1..=1).any(|dx| {
+        (-1..=1).any(|dy| {
+            let (x, y) = (bx + dx, by + dy);
+            (x0..=x1).contains(&x) && (y0..=y1).contains(&y) && reaches(cell, (dx, dy))
+        })
+    })
+}
+
+/// The drops off a region's ledges: the places a body lands on, by the place it stands at.
+type LedgeDrops = HashMap<u32, Vec<u32>>;
+
 /// The planner over one source.
 #[derive(Debug)]
 pub struct NavWorld<S> {
@@ -157,8 +241,24 @@ pub struct NavWorld<S> {
     pub(crate) config: NavConfig,
     pub(crate) regions: Vec<Region>,
     obstacles: BTreeMap<u32, Obstacle>,
+    /// The cells a house's barrier keeps the body out of: land cells and interior cells.
+    fenced: BTreeSet<u32>,
+    /// The floor surfaces known to hurt (lava, acid), by landblock: the dungeon cells floored
+    /// with one are kept out of routes.
+    hazards: BTreeMap<u16, BTreeSet<u32>>,
+    /// Routes found to have no way since anything changed, by their ends to two metres at the
+    /// start and half a metre at the goal: a walk asking again each step is answered at once.
+    pub(crate) failed: HashMap<crate::task::FailKey, NoPath>,
+    /// Places were taken out ([`Self::block_ahead`]) and not yet put back.
+    pub(crate) blocked: bool,
     /// The serial number the last region built was given.
     pub(crate) serial: u64,
+    /// The stretches of floor of each dungeon region asked about, by its serial: a label per
+    /// clear place ([`Region::components`]).
+    sets: std::cell::RefCell<HashMap<u64, Arc<HashMap<u32, u32>>>>,
+    /// The drops off the ledges of each dungeon region asked about, by its serial: the places
+    /// each ledge place lands on ([`Region::ledge_drops`]).
+    ledges: std::cell::RefCell<HashMap<u64, Arc<LedgeDrops>>>,
 }
 
 impl<S: NavSource> NavWorld<S> {
@@ -169,7 +269,13 @@ impl<S: NavSource> NavWorld<S> {
             config,
             regions: Vec::new(),
             obstacles: BTreeMap::new(),
+            fenced: BTreeSet::new(),
+            hazards: BTreeMap::new(),
+            failed: HashMap::new(),
+            blocked: false,
             serial: 0,
+            sets: std::cell::RefCell::new(HashMap::new()),
+            ledges: std::cell::RefCell::new(HashMap::new()),
         }
     }
 
@@ -242,6 +348,137 @@ impl<S: NavSource> NavWorld<S> {
             Joined::Outdoors => crate::journey::Realm::Outdoors,
             Joined::Part(lowest) => crate::journey::Realm::Part(CellId(lowest)),
         })
+    }
+
+    /// The dungeon region built round `p`, if one is.
+    pub(crate) fn dungeon_at(&self, p: &Position) -> Option<&Region> {
+        self.regions
+            .iter()
+            .find(|r| r.window.is_none() && r.covers(p))
+    }
+
+    /// Whether nothing but the floor decides a route: no object, fence, hurting floor or place
+    /// taken out stands in the way, so every start on one stretch of floor fares alike.
+    pub(crate) fn floor_only(&self) -> bool {
+        self.obstacles.is_empty()
+            && self.fenced.is_empty()
+            && self.hazards.is_empty()
+            && !self.blocked
+    }
+
+    /// The labels of the stretches of floor of a dungeon region, worked out once.
+    pub(crate) fn sets_of(&self, region: &Region) -> Arc<HashMap<u32, u32>> {
+        let mut sets = self.sets.borrow_mut();
+        // A region built again is a new serial; the old ones' labels go with them.
+        sets.retain(|serial, _| self.regions.iter().any(|r| r.serial == *serial));
+        Arc::clone(
+            sets.entry(region.serial)
+                .or_insert_with(|| Arc::new(region.components().0)),
+        )
+    }
+
+    /// The rooms of the dungeon region round `at`, a patrol starting there, to be built a slice
+    /// at a time: through its doorways, and on down the drops off its ledges.
+    ///
+    /// # Errors
+    /// The region is not built ([`NoPath`] as [`Self::region`] answers), or has no rooms
+    /// ([`crate::NoRooms`], as a word).
+    pub fn room_build(&mut self, at: &Position) -> Result<crate::RoomBuild, String> {
+        let i = self
+            .regions
+            .iter()
+            .position(|r| r.covers(at) && r.window().is_none())
+            .ok_or_else(|| String::from("no_place"))?;
+        let region = &self.regions[i];
+        let drops = self.drops_of(region);
+        crate::RoomBuild::new(region, at)
+            .map(|b| b.with_drops(region, &drops))
+            .map_err(|e| e.word().to_owned())
+    }
+
+    /// The drops off a dungeon region's ledges, by the place a body stands at, worked out once.
+    pub(crate) fn drops_of(&self, region: &Region) -> Arc<LedgeDrops> {
+        let mut ledges = self.ledges.borrow_mut();
+        ledges.retain(|serial, _| self.regions.iter().any(|r| r.serial == *serial));
+        Arc::clone(ledges.entry(region.serial).or_insert_with(|| {
+            Arc::new(
+                region
+                    .dungeon_solids(&self.source, &self.config)
+                    .map(|solids| region.ledge_drops(&solids, &self.config))
+                    .unwrap_or_default(),
+            )
+        }))
+    }
+
+    /// Every drop off the ledges of the dungeon region built round `p`: where a body stands at
+    /// the edge and where it lands, by the places' numbers.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn drop_ends(&self, p: &Position) -> Vec<(Position, Position)> {
+        let Some(region) = self.dungeon_at(p) else {
+            return Vec::new();
+        };
+        let mut links: Vec<(u32, u32)> = self
+            .drops_of(region)
+            .iter()
+            .flat_map(|(&from, to)| to.iter().map(move |&to| (from, to)))
+            .collect();
+        links.sort_unstable();
+        links
+            .into_iter()
+            .map(|(from, to)| (region.position(from), region.position(to)))
+            .collect()
+    }
+
+    /// Where a body standing at `p` can walk to, finer than [`Self::realm`] where the dungeon's
+    /// places are built: the stretch of floor of its part that a walk joins. `None` outdoors, or
+    /// where no dungeon region is built round `p`.
+    #[must_use]
+    pub fn walk_set(&self, p: &Position) -> Option<crate::journey::Realm> {
+        let crate::journey::Realm::Part(part) = self.realm(p)? else {
+            return None;
+        };
+        let region = self.dungeon_at(p)?;
+        let place = region.nearest_place(p, 2.0)?;
+        let set = *self.sets_of(region).get(&place)?;
+        Some(crate::journey::Realm::Set { part, set })
+    }
+
+    /// The drops off the ledges of the dungeon region built round `p`, falls of at most
+    /// `highest` metres: for each two stretches of floor one leads down between, the lowest.
+    #[must_use]
+    pub fn drops(&self, p: &Position, highest: f32) -> Vec<crate::journey::DropLink> {
+        let Some(region) = self.dungeon_at(p) else {
+            return Vec::new();
+        };
+        let sets = self.sets_of(region);
+        let mut lowest: HashMap<(u32, u32), (f32, u32, u32)> = HashMap::new();
+        for (&stand, lands) in self.drops_of(region).iter() {
+            let Some(&from) = sets.get(&stand) else {
+                continue;
+            };
+            for &land in lands {
+                let Some(&to) = sets.get(&land) else { continue };
+                let height = region.node_point(stand).z - region.node_point(land).z;
+                if from == to || height > highest {
+                    continue;
+                }
+                let e = lowest.entry((from, to)).or_insert((f32::MAX, stand, land));
+                if height < e.0 {
+                    *e = (height, stand, land);
+                }
+            }
+        }
+        let mut out: Vec<crate::journey::DropLink> = lowest
+            .into_values()
+            .map(|(height, stand, land)| crate::journey::DropLink {
+                stand: region.position(stand),
+                land: region.position(land),
+                height,
+            })
+            .collect();
+        out.sort_by(|a, b| a.height.total_cmp(&b.height));
+        out
     }
 
     /// The landblocks a walk from landblock `from` to landblock `to` crosses, both included: the
@@ -372,6 +609,7 @@ impl<S: NavSource> NavWorld<S> {
 
     /// Forget every region in a landblock: its cells were released or changed.
     pub fn forget_landblock(&mut self, landblock: u16) {
+        self.failed.clear();
         let (x, y) = block_xy(u32::from(landblock));
         self.regions.retain(|r| {
             let inside = r.window().map_or(r.origin == (x, y), |(x0, y0, x1, y1)| {
@@ -385,6 +623,8 @@ impl<S: NavSource> NavWorld<S> {
     /// far round as the body is wide: walking through there failed, whatever the floor and the
     /// walls said. Routes planned from then on go another way. Answers how many places went out.
     pub fn block_ahead(&mut self, at: &Position, toward: &Position) -> usize {
+        self.failed.clear();
+        self.blocked = true;
         let Ok(ri) = self.region_index(at, at) else {
             return 0;
         };
@@ -397,17 +637,124 @@ impl<S: NavSource> NavWorld<S> {
 
     /// Put back every place [`Self::block_ahead`] took out: with them out, no route remains.
     pub fn unblock(&mut self) -> usize {
+        self.failed.clear();
+        self.blocked = false;
         self.regions.iter_mut().map(Region::restore_repaired).sum()
     }
 
     /// Add or replace an object in the way.
     pub fn set_obstacle(&mut self, o: Obstacle) {
+        self.failed.clear();
         self.obstacles.insert(o.id.0, o);
     }
 
     /// Take an object away.
     pub fn remove_obstacle(&mut self, id: ObjectId) {
+        self.failed.clear();
         self.obstacles.remove(&id.0);
+    }
+
+    /// The cells a house's barrier keeps the body out of, replacing the last set: the route keeps
+    /// the body's width and the margin clear of a fenced land cell's edges, and ends in no fenced
+    /// cell, land or interior (a house's rooms open only onto its own land cell).
+    ///
+    /// An outdoor window a barrier that came or went reaches is built again when next wanted,
+    /// with the barriers in it.
+    /// The floor at `at`, an interior place, hurt the character: of the surfaces its cell's
+    /// floors are drawn with, those few of the landblock's floors use (no more than a quarter of
+    /// its cells the regions built hold, with a floor drawn at all) are marked as hurting there,
+    /// and every cell floored with one is kept out of routes from then on, unless a route starts
+    /// in it. The surfaces newly marked.
+    pub fn learn_hazard(&mut self, at: &Position) -> Vec<u32> {
+        self.failed.clear();
+        if at.cell.0 & 0xFFFF < 0x0100 {
+            return Vec::new();
+        }
+        let block = u16::try_from(at.cell.0 >> 16).unwrap_or(0);
+        let own = self.source.floor_surfaces(at.cell);
+        let cells: BTreeSet<u32> = self
+            .regions
+            .iter()
+            .flat_map(Region::cells)
+            .map(|c| c.0)
+            .filter(|c| c >> 16 == u32::from(block) && c & 0xFFFF >= 0x0100)
+            .collect();
+        let floors: Vec<Vec<u32>> = cells
+            .iter()
+            .map(|&c| self.source.floor_surfaces(CellId(c)))
+            .filter(|f| !f.is_empty())
+            .collect();
+        let known = self.hazards.entry(block).or_default();
+        let mut new = Vec::new();
+        for s in own {
+            let used = floors.iter().filter(|f| f.contains(&s)).count();
+            if used * 4 <= floors.len().max(1) && known.insert(s) {
+                new.push(s);
+            }
+        }
+        new
+    }
+
+    /// The floor surfaces known to hurt in landblock `block`.
+    #[must_use]
+    pub fn hazard_surfaces(&self, block: u16) -> Vec<u32> {
+        self.hazards
+            .get(&block)
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Mark `surfaces` as hurting in landblock `block`, as learned before.
+    pub fn set_hazard_surfaces(&mut self, block: u16, surfaces: impl IntoIterator<Item = u32>) {
+        self.failed.clear();
+        self.hazards.entry(block).or_default().extend(surfaces);
+    }
+
+    /// The cells of `region` floored with a surface known to hurt.
+    fn hazard_cells(&self, region: &Region) -> BTreeSet<u32> {
+        if self.hazards.is_empty() {
+            return BTreeSet::new();
+        }
+        region
+            .cells()
+            .filter(|c| c.0 & 0xFFFF >= 0x0100)
+            .filter(|c| {
+                let block = u16::try_from(c.0 >> 16).unwrap_or(0);
+                self.hazards
+                    .get(&block)
+                    .is_some_and(|h| self.source.floor_surfaces(*c).iter().any(|s| h.contains(s)))
+            })
+            .map(|c| c.0)
+            .collect()
+    }
+
+    pub fn set_fenced_cells(&mut self, cells: impl IntoIterator<Item = CellId>) {
+        self.failed.clear();
+        let fenced: BTreeSet<u32> = cells.into_iter().map(|c| c.0).collect();
+        let changed: Vec<u32> = fenced
+            .symmetric_difference(&self.fenced)
+            .copied()
+            .filter(|c| (1..=0x40).contains(&(c & 0xFFFF)))
+            .collect();
+        self.fenced = fenced;
+        self.regions.retain(|r| {
+            r.window()
+                .is_none_or(|w| !changed.iter().any(|&c| reaches_window(c, w)))
+        });
+    }
+
+    /// The fenced land cells whose barriers reach the land of window `window`, in order.
+    pub(crate) fn fences_for(&self, window: (i32, i32, i32, i32)) -> Vec<u32> {
+        self.fenced
+            .iter()
+            .copied()
+            .filter(|&c| reaches_window(c, window))
+            .collect()
+    }
+
+    /// Whether place `i` of `region` stands in a fenced cell: no route ends there.
+    pub(crate) fn fenced_place(&self, region: &Region, i: u32) -> bool {
+        !self.fenced.is_empty() && self.fenced.contains(&region.position(i).cell.0)
     }
 
     pub(crate) fn steps(&self) -> Steps {
@@ -417,9 +764,25 @@ impl<S: NavSource> NavWorld<S> {
         }
     }
 
-    /// The places each object stands on, with what passing it costs.
-    pub(crate) fn gates(&self, region: &Region) -> (HashMap<u32, Gate>, Vec<ObjectId>) {
+    /// The places each object stands on, with what passing it costs; and every place on a floor
+    /// that hurts ([`Self::learn_hazard`]), but in the cell `spare` (where the route starts).
+    pub(crate) fn gates(
+        &self,
+        region: &Region,
+        spare: Option<CellId>,
+    ) -> (HashMap<u32, Gate>, Vec<ObjectId>) {
         let mut gates = HashMap::new();
+        let mut hurt = self.hazard_cells(region);
+        if let Some(c) = spare {
+            hurt.remove(&c.0);
+        }
+        if !hurt.is_empty() {
+            for i in region.places().filter(|i| i & crate::region::GROUND == 0) {
+                if hurt.contains(&region.place(i).cell.0) {
+                    gates.insert(i, Gate::Blocked);
+                }
+            }
+        }
         let mut ids = Vec::new();
         let agent = &self.config.agent;
         let clear = agent.radius + self.config.margin;
@@ -917,6 +1280,33 @@ mod tests {
         );
     }
 
+    /// A route with no way is remembered: asked again from a step on, it is answered from memory,
+    /// until anything in the world changes.
+    #[test]
+    fn a_route_with_no_way_is_answered_from_memory_until_the_world_changes() {
+        let mut nav = room_with_booth(12.0);
+        let off_the_floor =
+            Position::new(CELL, Frame::new(Vec3::new(30.0, 30.0, 0.0), Quat::IDENTITY));
+        assert!(
+            nav.plan(&at(2.0, 2.0), &at(5.0, 2.0)).is_ok(),
+            "the region built"
+        );
+        assert!(nav.failed.is_empty(), "a way is never remembered");
+        let first = nav.plan(&at(2.0, 2.0), &off_the_floor);
+        assert!(first.is_err());
+        assert_eq!(nav.failed.len(), 1, "remembered");
+        assert_eq!(nav.plan(&at(2.3, 2.0), &off_the_floor), first, "a step on");
+        assert_eq!(nav.failed.len(), 1, "answered from memory");
+        nav.set_obstacle(Obstacle {
+            id: ObjectId(1),
+            position: at(6.0, 5.0),
+            setup: Arc::new(SetupGeometry::default()),
+            scale: 1.0,
+            kind: ObstacleKind::Solid,
+        });
+        assert!(nav.failed.is_empty(), "forgotten when the world changes");
+    }
+
     /// A dungeon of three rooms: the first and second joined by a doorway, the third apart from
     /// both, though only a wall's width from the first.
     fn dungeon_of_two_parts() -> NavWorld<Rooms> {
@@ -994,6 +1384,97 @@ mod tests {
         );
     }
 
+    /// Rooms in a row, each with the surfaces its floor is drawn with.
+    struct Floored {
+        rooms: Vec<Arc<EnvCellGeometry>>,
+        floors: HashMap<u32, Vec<u32>>,
+    }
+
+    impl NavSource for Floored {
+        fn env_cell(&self, cell: CellId) -> Option<Arc<EnvCellGeometry>> {
+            self.rooms.iter().find(|c| c.id == cell).cloned()
+        }
+        fn setup(&self, _id: DataId) -> Option<Arc<SetupGeometry>> {
+            None
+        }
+        fn floor_surfaces(&self, cell: CellId) -> Vec<u32> {
+            self.floors.get(&cell.0).cloned().unwrap_or_default()
+        }
+    }
+
+    /// Five rooms 12 m by 6 m in a row along `x`, each joined to the next by a doorway the width
+    /// of the room; the middle one floored with lava (`0x0800_0002`), the others with stone.
+    fn row_with_lava() -> NavWorld<Floored> {
+        let id = |i: u32| CellId(0x0001_0100 + i);
+        let doorway = |x: f32, to: u32| CellPortal {
+            other_cell_id: id(to).0,
+            portal: wall(x, 0.0, x, 6.0),
+            portal_side: true,
+            other_portal_id: 0,
+            exact_match: false,
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let rooms = (0..5_u32)
+            .map(|i| {
+                let x = 12.0 * i as f32;
+                let mut portals = Vec::new();
+                if i > 0 {
+                    portals.push(doorway(x, i - 1));
+                }
+                if i < 4 {
+                    portals.push(doorway(x + 12.0, i + 1));
+                }
+                Arc::new(EnvCellGeometry {
+                    id: id(i),
+                    frame: Frame::default(),
+                    physics_polygons: vec![floor(x, 0.0, x + 12.0, 6.0)],
+                    portals,
+                    ..EnvCellGeometry::default()
+                })
+            })
+            .collect();
+        let floors = (0..5_u32)
+            .map(|i| {
+                (
+                    id(i).0,
+                    vec![if i == 2 { 0x0800_0002 } else { 0x0800_0001 }],
+                )
+            })
+            .collect();
+        NavWorld::new(Floored { rooms, floors }, NavConfig::default())
+    }
+
+    /// Hurt in the lava room, the planner marks its floor's surface, which one room in five uses,
+    /// and keeps routes out of every room floored with it; a route starting in it walks out. Hurt
+    /// on the stone, used by most rooms, nothing is marked.
+    #[test]
+    fn a_floor_that_hurt_is_learned_by_its_surface_and_its_rooms_kept_out_of_routes() {
+        let mut nav = row_with_lava();
+        let cell = |i: u32| CellId(0x0001_0100 + i);
+        let (start, end) = (in_cell(cell(0), 2.0, 3.0), in_cell(cell(4), 56.0, 3.0));
+        assert!(
+            nav.plan(&start, &end).is_ok(),
+            "through the lava room at first"
+        );
+        assert!(
+            nav.learn_hazard(&in_cell(cell(1), 20.0, 3.0)).is_empty(),
+            "stone is the dungeon's common floor"
+        );
+        assert_eq!(
+            nav.learn_hazard(&in_cell(cell(2), 30.0, 3.0)),
+            [0x0800_0002]
+        );
+        assert_eq!(nav.hazard_surfaces(0x0001), [0x0800_0002]);
+        assert!(
+            nav.plan(&start, &end).is_err(),
+            "no way but through the lava"
+        );
+        assert!(
+            nav.plan(&in_cell(cell(2), 30.0, 3.0), &end).is_ok(),
+            "from inside it, out"
+        );
+    }
+
     /// A floor from `(x0, y0)` to `(x1, y1)`, rising from `z0` along `x0` to `z1` along `x1`.
     fn slope(x0: f32, y0: f32, x1: f32, y1: f32, z0: f32, z1: f32) -> Polygon {
         Polygon::new(vec![
@@ -1067,5 +1548,29 @@ mod tests {
     fn nav_steps() -> f32 {
         let c = NavConfig::default();
         c.max_rise.min(c.max_drop)
+    }
+
+    #[test]
+    fn a_barrier_reaches_its_own_landblock_and_those_across_the_edges_its_cell_lies_on() {
+        let mut nav = ledge(true);
+        // A cell inside landblock 0x1010, and the one in its far corner.
+        let (inner, corner) = (0x1010_001B, 0x1010_0040);
+        let alone = |x: i32, y: i32| (x, y, x, y);
+        nav.set_fenced_cells([CellId(inner), CellId(corner)]);
+        assert_eq!(nav.fences_for(alone(0x10, 0x10)), vec![inner, corner]);
+        let across: Vec<(i32, i32)> = (0x0F..=0x11)
+            .flat_map(|x| (0x0F..=0x11).map(move |y| (x, y)))
+            .filter(|&(x, y)| (x, y) != (0x10, 0x10) && !nav.fences_for(alone(x, y)).is_empty())
+            .collect();
+        assert_eq!(
+            across,
+            vec![(0x10, 0x11), (0x11, 0x10), (0x11, 0x11)],
+            "the corner cell's barrier reaches the three across its corner"
+        );
+        assert_eq!(nav.fences_for(alone(0x11, 0x11)), vec![corner]);
+        assert_eq!(nav.fences_for((0x0E, 0x0E, 0x0F, 0x0F)), Vec::<u32>::new());
+        // An interior cell fences no land.
+        nav.set_fenced_cells([CellId(0x1010_0105)]);
+        assert!(nav.fences_for(alone(0x10, 0x10)).is_empty());
     }
 }

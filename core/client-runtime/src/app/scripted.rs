@@ -33,6 +33,9 @@ impl<S: Shell> App<S> {
         }
         let places = self.published_places.lock().ok().and_then(|mut p| p.take());
         if let Some(text) = places {
+            if let Err(e) = self.travel.set_published_places(&text) {
+                tracing::warn!("the server's places: {e}");
+            }
             self.host_state.map_places = Some(text.into());
         }
         let published = self
@@ -74,6 +77,8 @@ impl<S: Shell> App<S> {
             .map(crate::character::Character::position);
         let land = character.map(|c| std::sync::Arc::clone(c.land()));
         let obstacles = character.map(|c| nav_obstacles(&self.objects.world, c));
+        // The cells a house's barrier would stop the character at: routes go round them.
+        let fences = character.map(|c| c.world.fenced_cells(c.handle));
         let portals = nav_portals(&self.objects.world, character);
         let idle = self.teleport.anim.state == crate::teleport::TeleportAnimState::Off;
         let world = self.travel_world();
@@ -135,6 +140,9 @@ impl<S: Shell> App<S> {
         if let Some(list) = obstacles {
             self.travel.set_obstacles(list, at.as_ref());
         }
+        if let Some(cells) = fences {
+            self.travel.set_fences(cells);
+        }
         // A door the server answered as locked is planned round; one only slow to open is not.
         for door in self.objects.take_lock_answers() {
             self.travel.door_answered_locked(door);
@@ -151,11 +159,19 @@ impl<S: Shell> App<S> {
             idle,
             land: land.as_ref(),
             store: &self.store,
-            character: nav_character(
-                &self.objects.world,
-                self.nav_spells.as_deref(),
-                self.hud.era.features(),
-            ),
+            character: pyreal_navigation::CharacterState {
+                jump_speed: super::nav_jump_speed(
+                    self.hud.player_desc(&self.objects.world),
+                    self.hud.skill_table.as_ref(),
+                    self.hud.quality_filter.as_ref(),
+                    &self.objects.world.world_rules,
+                ),
+                ..nav_character(
+                    &self.objects.world,
+                    self.nav_spells.as_deref(),
+                    self.hud.era.features(),
+                )
+            },
             stance: nav_stance(&self.objects.world),
             portals,
             world,
@@ -197,6 +213,20 @@ impl<S: Shell> App<S> {
                 } else {
                     crate::actions::Action::end(MOVE_FORWARD)
                 }),
+                TravelCommand::Walk(on) => self.actions.steer(if on {
+                    crate::actions::Action::begin(
+                        pyreal_client_contract::actions::movement::TOGGLE_RUN_WALK,
+                    )
+                } else {
+                    crate::actions::Action::end(
+                        pyreal_client_contract::actions::movement::TOGGLE_RUN_WALK,
+                    )
+                }),
+                TravelCommand::Jump => {
+                    use pyreal_client_contract::actions::movement::JUMP;
+                    self.actions.steer(crate::actions::Action::begin(JUMP));
+                    self.actions.steer(crate::actions::Action::end(JUMP));
+                }
                 TravelCommand::Turn(turn) => {
                     // Release both, then hold the one asked for.
                     self.actions.steer(crate::actions::Action::end(TURN_LEFT));

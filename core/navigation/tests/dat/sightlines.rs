@@ -435,7 +435,7 @@ fn region_pos(region: &Region, cell: CellId, p: Vec3) -> Position {
 
 /// The dungeons of `era` the tests read: Glenden Wood Dungeon and the many-level one in every
 /// era; the six-cell one and the rooms of pillars only from 2005 on.
-fn dungeons_of(era: Era) -> &'static [u16] {
+pub fn dungeons_of(era: Era) -> &'static [u16] {
     match era {
         Era::Launch1999 => &[0x01E3, 0x01EE],
         _ => &DUNGEONS,
@@ -493,8 +493,8 @@ fn a_line_over_floor_through_a_doorway_is_clear_in_each_era() {
 
 /// The pillar of the many-level dungeon: setup `0x0200028F`, standing in cell `0x01EE02E9` on
 /// the floor at -42 m, its footprint's middle at (60.04, -169.58).
-const PILLAR_CELL: CellId = CellId(0x01EE_02E9);
-const PILLAR: Vec3 = Vec3::new(60.04, -169.58, -42.0);
+pub const PILLAR_CELL: CellId = CellId(0x01EE_02E9);
+pub const PILLAR: Vec3 = Vec3::new(60.04, -169.58, -42.0);
 
 #[test]
 fn the_pillar_blocks_a_line_of_sight_both_ways_and_one_beside_it_is_clear_in_each_era() {
@@ -837,5 +837,189 @@ fn draw_the_rooms_of_each_dungeon() {
         );
         std::fs::write(dir.join(&name), svg).expect("the picture is written");
         println!("{name}: {} rooms, {} squares", g.len(), squares.len());
+    }
+}
+
+#[test]
+#[ignore = "instrument: Grievous Vault's region, its walkable parts and the rooms from its portal's end"]
+fn explore_grievous_vault() {
+    for era in [Era::Launch1999, Era::Feb2005, Era::EndOfRetail] {
+        let mut d = dungeon_of(era, 0x0189);
+        let entry = CellId(0x0189_0321);
+        let links: std::collections::HashMap<u32, Vec<u32>> = (0x0100..0x0400_u32)
+            .filter_map(|i| {
+                let c = CellId(0x0189_0000 | i);
+                pyreal_navigation::NavSource::env_cell(d.nav.source(), c)
+                    .map(|g| (c.0, g.portals.iter().map(|p| p.other_cell_id).collect()))
+            })
+            .collect();
+        for i in [0x0310_u32, 0x0312, 0x0324, 0x0325, 0x0311, 0x0313] {
+            let c = CellId(0x0189_0000 | i);
+            if let Some(g) = pyreal_navigation::NavSource::env_cell(d.nav.source(), c) {
+                let ups: Vec<(f32, f32, f32)> = g
+                    .physics_polygons
+                    .iter()
+                    .filter(|p| p.plane.normal.z > 0.1)
+                    .map(|p| {
+                        let zs = p.vertices.iter().map(|v| v.z);
+                        (
+                            (p.plane.normal.z * 100.0).round() / 100.0,
+                            zs.clone().fold(f32::MAX, f32::min),
+                            zs.fold(f32::MIN, f32::max),
+                        )
+                    })
+                    .collect();
+                println!(
+                    "  {i:04X}: {} polygons, frame {:?}, up-facing (nz, z0, z1): {ups:?}",
+                    g.physics_polygons.len(),
+                    g.frame.origin
+                );
+            }
+        }
+        let Ok(region) = d.nav.region(entry) else {
+            println!("{}: no region", era.name());
+            continue;
+        };
+        let (label, sizes) = region.components();
+        let mut big: Vec<(usize, usize)> = sizes.iter().enumerate().map(|(i, s)| (i, *s)).collect();
+        big.sort_by_key(|x| std::cmp::Reverse(x.1));
+        let near = region
+            .places()
+            .find(|&i| region.place(i).cell == entry && region.is_clear(i));
+        let start_label = near.and_then(|i| label.get(&i).copied());
+        println!(
+            "{}: {} cells, {} places, {} parts, biggest {:?}, entry's part {start_label:?} of size {:?}",
+            era.name(),
+            region.cells().count(),
+            region.place_count(),
+            sizes.len(),
+            &big[..big.len().min(6)],
+            start_label.and_then(|l| sizes.get(l as usize))
+        );
+        // Cells per part.
+        for &(part, n) in big.iter().take(6) {
+            let cells: std::collections::BTreeSet<u32> = region
+                .places()
+                .filter(|i| label.get(i) == Some(&u32::try_from(part).unwrap_or(0)))
+                .map(|i| region.place(i).cell.0 & 0xFFFF)
+                .collect();
+            println!(
+                "  part {part} ({n} places): {} cells, e.g. {:04X?}",
+                cells.len(),
+                cells.iter().take(8).collect::<Vec<_>>()
+            );
+        }
+        if let Some(l) = start_label {
+            let cells_of = |part: u32| -> std::collections::BTreeMap<u32, (f32, f32)> {
+                let mut m: std::collections::BTreeMap<u32, (f32, f32)> = Default::default();
+                for i in region.places().filter(|i| label.get(i) == Some(&part)) {
+                    let p = region.place(i);
+                    let e = m.entry(p.cell.0).or_insert((f32::MAX, f32::MIN));
+                    e.0 = e.0.min(p.z);
+                    e.1 = e.1.max(p.z);
+                }
+                m
+            };
+            let mine = cells_of(l);
+            println!(
+                "  entry part cells: {:04X?}",
+                mine.iter()
+                    .map(|(c, z)| (c & 0xFFFF, z))
+                    .collect::<Vec<_>>()
+            );
+            for c in mine.keys() {
+                for &o in links.get(c).into_iter().flatten() {
+                    if o == u32::MAX || mine.contains_key(&o) {
+                        continue;
+                    }
+                    let theirs: Vec<(u32, f32, f32)> = region
+                        .places()
+                        .filter(|&i| region.place(i).cell.0 == o)
+                        .filter_map(|i| label.get(&i).map(|lab| (*lab, region.place(i).z)))
+                        .fold(
+                            std::collections::BTreeMap::<u32, (f32, f32)>::new(),
+                            |mut m, (lab, z)| {
+                                let e = m.entry(lab).or_insert((f32::MAX, f32::MIN));
+                                e.0 = e.0.min(z);
+                                e.1 = e.1.max(z);
+                                m
+                            },
+                        )
+                        .into_iter()
+                        .map(|(lab, (a, b))| (lab, a, b))
+                        .collect();
+                    let clear = region
+                        .places()
+                        .filter(|&i| region.place(i).cell.0 == o)
+                        .filter(|&i| region.is_clear(i))
+                        .count();
+                    let all = region
+                        .places()
+                        .filter(|&i| region.place(i).cell.0 == o)
+                        .count();
+                    println!(
+                        "    {:04X} -> {:04X}: {clear} of {all} places clear, parts {theirs:?}",
+                        c & 0xFFFF,
+                        o & 0xFFFF
+                    );
+                }
+            }
+        }
+        if let Some(i) = near {
+            let start = region.position(i);
+            println!(
+                "  entry place {:08X} {:?}",
+                start.cell.0, start.frame.origin
+            );
+            let mut build = RoomBuild::new(region, &start).expect("rooms");
+            let g = loop {
+                let mut budget = u64::MAX;
+                if let Some(g) = build.advance(region, &mut budget) {
+                    break g;
+                }
+            };
+            println!("  rooms from the entry: {}", g.len());
+        }
+    }
+}
+
+/// Grievous Vault's portal sets a body down on a landing 6 m above the rest of the dungeon, joined
+/// to it only by the drop off its edge (the cells beside it have no floor): the rooms from there
+/// go on down the drop.
+#[test]
+fn grievous_vaults_rooms_from_its_portals_end_go_on_down_the_drop_in_each_era() {
+    for era in [Era::Launch1999, Era::Feb2005, Era::EndOfRetail] {
+        let mut d = dungeon_of(era, 0x0189);
+        let entry = CellId(0x0189_0321);
+        let start = {
+            let region = d.nav.region(entry).expect("the vault's region");
+            let i = region
+                .places()
+                .find(|&i| region.place(i).cell == entry && region.is_clear(i))
+                .expect("a floor at the portal's end");
+            region.position(i)
+        };
+        let mut build = d.nav.room_build(&start).expect("rooms");
+        let g = loop {
+            let mut budget = u64::MAX;
+            let region = d.nav.region(entry).expect("built");
+            if let Some(g) = build.advance(region, &mut budget) {
+                break g;
+            }
+        };
+        println!("{}: {} rooms from the portal's end", era.name(), g.len());
+        assert!(
+            g.len() >= 100,
+            "{}: {} rooms from the portal's end",
+            era.name(),
+            g.len()
+        );
+        let landing = g.room_at(&start).expect("the landing is a room");
+        let below = g.hops(landing);
+        assert!(
+            below.iter().filter(|&&h| h != u32::MAX).count() >= 100,
+            "{}: the rooms below are reached from the landing",
+            era.name()
+        );
     }
 }

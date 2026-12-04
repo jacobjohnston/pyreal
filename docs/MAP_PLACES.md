@@ -37,6 +37,7 @@ dereth-places-store	2
 world	<world name>
 place	<kind>	published	<wcid>	<name>	<at>	0	0	-	<to or ->
 mark	<kind>	<name>	<at>	<detail or ->
+sending	published	<spell>	<name>	<to>
 ```
 
 - `place` lines are what the world puts down: its lifestones, portals, vendors and people that
@@ -44,6 +45,9 @@ mark	<kind>	<name>	<at>	<detail or ->
 - `mark` lines are the world's map, as its server works it out: towns, landmarks, houses, dungeon
   entrances with what each dungeon holds, portals, drops, meeting halls, apartments, vendors,
   people, collectors, bindstones, spawn areas and camps. Version 2 adds them.
+- `sending` lines, in either version, are the spells that send whoever they are cast on to one
+  place, a recall gem's among them. The map does not draw them: a journey takes a recall spell or
+  gem the character has never used to where they say (`Travel::set_published_places`).
 - A position is `0xCELL x y z`. A detail is sentences joined by an escaped line feed. A line of a
   kind Pyreal does not know is passed over, and so are fields past those it knows.
 

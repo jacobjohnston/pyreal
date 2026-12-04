@@ -3,7 +3,9 @@
 //! A room is a set of the region's patches on about one floor, near enough to its first patch
 //! that a character standing at its middle sees most of it. Rooms are grown in walking order from
 //! the patch the patrol starts on, so a room never spans two floors a stair joins and the rooms
-//! a body can't walk to are left out. Two rooms join where a place of one steps into the other.
+//! a body can't walk to are left out. Two rooms join where a place of one steps into the other,
+//! and, given the region's drops off its ledges ([`RoomBuild::with_drops`]), one leads to another
+//! it drops into: so the rooms below a landing a portal sets the body down on are rooms too.
 //!
 //! The graph is built a slice at a time, as the region is ([`RoomBuild::advance`]): a unit of work
 //! is a place of a patch read, a place on a patch's rim looked out from, or a patch put in a room.
@@ -153,6 +155,8 @@ pub struct RoomBuild {
     phase: Phase,
     tallies: Vec<Tally>,
     joins: Vec<BTreeSet<u32>>,
+    /// The patches each patch drops into off a ledge: one way.
+    drops: Vec<BTreeSet<u32>>,
     /// The patches in walking order from the start, and how far the walk has got.
     order: Vec<u32>,
     /// Each patch's room.
@@ -179,10 +183,34 @@ impl RoomBuild {
             phase: Phase::Tally { next: 0 },
             tallies: vec![Tally::default(); n],
             joins: vec![BTreeSet::new(); n],
+            drops: vec![BTreeSet::new(); n],
             order: Vec::new(),
             room_of: vec![u32::MAX; n],
             rooms: Vec::new(),
         })
+    }
+
+    /// The drops off the region's ledges, by the place a body stands at and the places it lands
+    /// on: a room leads to the rooms it drops into, one way.
+    #[must_use]
+    pub fn with_drops(
+        mut self,
+        region: &Region,
+        drops: &std::collections::HashMap<u32, Vec<u32>>,
+    ) -> Self {
+        for (&ledge, lands) in drops {
+            let Some(p) = region.patch_of(ledge) else {
+                continue;
+            };
+            for &land in lands {
+                if let Some(q) = region.patch_of(land).filter(|&q| q != p) {
+                    if let Some(d) = self.drops.get_mut(p as usize) {
+                        d.insert(q);
+                    }
+                }
+            }
+        }
+        self
     }
 
     /// The region's serial number the build is over.
@@ -210,7 +238,7 @@ impl RoomBuild {
                 }
                 Phase::Join { next, col } => {
                     if *next >= n {
-                        self.order = walking_order(&self.joins, self.start);
+                        self.order = walking_order(&self.joins, &self.drops, self.start);
                         self.phase = Phase::Grow;
                         continue;
                     }
@@ -361,7 +389,7 @@ impl RoomBuild {
                 .collect();
             let mut neighbours: BTreeSet<u32> = BTreeSet::new();
             for &p in members {
-                for &q in &self.joins[p as usize] {
+                for &q in self.joins[p as usize].iter().chain(&self.drops[p as usize]) {
                     let other = self.room_of[q as usize] as usize;
                     if other != r && other < index.len() && index[other] != u32::MAX {
                         neighbours.insert(index[other]);
@@ -434,8 +462,9 @@ fn tally(region: &Region, p: u32) -> Tallied {
     }
 }
 
-/// The patches joined to `start`, in the order a walk from it reaches them.
-fn walking_order(joins: &[BTreeSet<u32>], start: u32) -> Vec<u32> {
+/// The patches joined to `start`, or dropped into on the way, in the order a walk from it
+/// reaches them.
+fn walking_order(joins: &[BTreeSet<u32>], drops: &[BTreeSet<u32>], start: u32) -> Vec<u32> {
     let mut seen = vec![false; joins.len()];
     let mut out = Vec::new();
     let Some(s) = seen.get_mut(start as usize) else {
@@ -445,7 +474,7 @@ fn walking_order(joins: &[BTreeSet<u32>], start: u32) -> Vec<u32> {
     let mut queue = VecDeque::from([start]);
     while let Some(p) = queue.pop_front() {
         out.push(p);
-        for &q in &joins[p as usize] {
+        for &q in joins[p as usize].iter().chain(&drops[p as usize]) {
             if !seen[q as usize] {
                 seen[q as usize] = true;
                 queue.push_back(q);
