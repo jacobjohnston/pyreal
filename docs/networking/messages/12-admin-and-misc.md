@@ -192,6 +192,16 @@ the other has not asked for.
   session, and shows it to staff with `@automation [character]` (Sentinel and up). It is the
   client's own word: a modified client can lie. The bytes both sides test against are
   `core/protocol/tests/fixtures/automation_status.txt`, the same file in both repositories.
+- **`0xF7FE` character looks** (`character_looks`; server to client, queue 9, at character
+  select): how each listed character looks, sent right after the handshake's answer and again
+  after a character list the server sends later. A packed list of the guid (dword, as in
+  `0xF658`), the setup and motion table (full data ids, the motion table 0 when none), the
+  heritage group and level (dwords), the scale (float) and the object description packed as in
+  `0xF745`. A character the server cannot describe is left out. A reader ignores bytes after the
+  list. The client keeps each look as it keeps the one seen in the world, so character select
+  shows a character never played on this computer. Retail's `0xF658` names the characters only,
+  and retail's character select showed no model, so a world without the extension leaves those
+  characters bare until each has entered the world once.
 
 ## 7. Where reimplementations differ
 

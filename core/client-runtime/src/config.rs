@@ -234,7 +234,8 @@ pub struct Config {
     pub preferences_named: bool,
     /// `-u` / `-user`: the character a scripted entry (`--enter-world`) plays.
     pub start_char: String,
-    /// `-r` / `-create`. Stored and never read; vestigial in this build.
+    /// `-r` / `-create`: the character a scripted entry makes, or enters when the account has it
+    /// already.
     pub create_char: String,
     /// `-glsticketdirect`, or the value `-glsticket` read out of the registry.
     pub gls_ticket: String,

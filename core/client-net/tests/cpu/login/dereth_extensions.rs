@@ -5,8 +5,8 @@ use crate::common::session_fixture::*;
 use pyreal_client_net::client_session::testing::MockTransport;
 use pyreal_client_net::client_session::Session;
 use pyreal_protocol::extensions::{
-    AutomationStatus, DerethExtensions, ADVOCATE_OFFERS, AI_FELLOWS, AUTOMATION_STATUS,
-    QUEST_TIMERS,
+    AutomationStatus, CharacterLook, CharacterLooks, DerethExtensions, ADVOCATE_OFFERS, AI_FELLOWS,
+    AUTOMATION_STATUS, CHARACTER_LOOKS, QUEST_TIMERS,
 };
 
 fn character_select(s: &mut Session<MockTransport>) {
@@ -34,7 +34,13 @@ fn a_session_offering_extensions_names_them_once_on_queue_5_before_entering() {
         pyreal_protocol::read_body(&s.transport.sent[0].payload[4..]).unwrap();
     assert_eq!(
         hello.names,
-        [AI_FELLOWS, ADVOCATE_OFFERS, QUEST_TIMERS, AUTOMATION_STATUS]
+        [
+            AI_FELLOWS,
+            ADVOCATE_OFFERS,
+            QUEST_TIMERS,
+            AUTOMATION_STATUS,
+            CHARACTER_LOOKS
+        ]
     );
 }
 
@@ -121,4 +127,52 @@ fn a_status_an_honest_client_would_not_send_is_not_sent() {
     };
     assert!(!s.send_automation_status(&twice));
     assert_eq!(s.transport.sent_opcodes(), vec![0xF7F8]);
+}
+
+fn looks() -> CharacterLooks {
+    CharacterLooks {
+        looks: vec![CharacterLook {
+            guid: 0x5000_0001,
+            setup: 0x0200_0001,
+            motion_table: 0x0900_0001,
+            heritage: 1,
+            level: 12,
+            scale: 1.0,
+            desc: pyreal_protocol::types::ObjDesc::default(),
+        }],
+    }
+}
+
+fn looks_events(s: &mut Session<MockTransport>) -> Vec<CharacterLooks> {
+    s.drain_events()
+        .filter_map(|e| match e {
+            SessionEvent::CharacterLooks(m) => Some(*m),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_world_that_agreed_to_character_looks_has_them_taken_at_character_select() {
+    let mut s = session();
+    s.offer_extensions(true);
+    character_select(&mut s);
+    answer(&mut s, &[CHARACTER_LOOKS], 2.0);
+    s.drain_events().for_each(drop);
+    s.transport
+        .deliver_blob(NetQueue::UiQueue, &write_blob(&looks()).unwrap());
+    s.tick(t(3.0));
+    assert_eq!(looks_events(&mut s), [looks()]);
+}
+
+#[test]
+fn character_looks_from_a_world_that_did_not_agree_to_them_are_dropped() {
+    let mut s = session();
+    s.offer_extensions(true);
+    character_select(&mut s);
+    answer(&mut s, &[AI_FELLOWS], 2.0);
+    s.transport
+        .deliver_blob(NetQueue::UiQueue, &write_blob(&looks()).unwrap());
+    s.tick(t(3.0));
+    assert!(looks_events(&mut s).is_empty());
 }

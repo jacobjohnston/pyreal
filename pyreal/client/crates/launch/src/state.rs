@@ -134,6 +134,8 @@ pub enum CustomWorldError {
     NoHost,
     BadHost,
     BadPort,
+    /// Another world on the list is at that host and port: its name.
+    Listed(String),
 }
 
 impl core::fmt::Display for CustomWorldError {
@@ -142,11 +144,21 @@ impl core::fmt::Display for CustomWorldError {
             CustomWorldError::NoHost => "Enter the world's host name or address.",
             CustomWorldError::BadHost => "The host cannot contain spaces, a colon or a slash.",
             CustomWorldError::BadPort => "The port must be a number from 1 to 65535.",
+            CustomWorldError::Listed(name) => return f.write_str(&listed_text(name)),
         })
     }
 }
 
 impl std::error::Error for CustomWorldError {}
+
+/// What adding or moving a world to the address of `name`, already on the list, says.
+#[must_use]
+pub fn listed_text(name: &str) -> String {
+    format!(
+        "{name} is already on the list at this address. Log in to it with each account you play \
+         there, and they are kept together under it."
+    )
+}
 
 /// A world's host as the player gives it, trimmed: a host name or an IPv4 address, with no space,
 /// colon or slash in it.
@@ -543,7 +555,35 @@ impl LauncherState {
         }
     }
 
-    /// Add a world, or change the one at the same host and port; its slug.
+    /// The world kept at `host` and `port`, the host in any case.
+    #[must_use]
+    pub fn world_at(&self, host: &str, port: u16) -> Option<&CustomWorld> {
+        self.worlds
+            .iter()
+            .find(|w| w.host.eq_ignore_ascii_case(host.trim()) && w.port == port)
+    }
+
+    /// Take `username` off world `slug`'s accounts, with its characters, and as the account last
+    /// played there. False when it was not kept.
+    pub fn remove_account(&mut self, slug: &str, username: &str) -> bool {
+        let before = self.accounts.len();
+        self.accounts
+            .retain(|a| !(a.world_slug == slug && a.username.eq_ignore_ascii_case(username)));
+        self.characters
+            .retain(|c| !(c.world_slug == slug && c.account.eq_ignore_ascii_case(username)));
+        if let Some(p) = self.world_prefs.get_mut(slug) {
+            if p.account
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(username))
+            {
+                p.account = None;
+            }
+        }
+        self.accounts.len() != before
+    }
+
+    /// Add a world; the one already at the same host and port stays as it is, its accounts with
+    /// it. Its slug.
     ///
     /// # Errors
     /// [`CustomWorldError`] for a missing or malformed host, or a port outside 1..=65535.
@@ -567,14 +607,7 @@ impl LauncherState {
             .map(str::trim)
             .filter(|r| !r.is_empty())
             .map(str::to_owned);
-        if let Some(w) = self
-            .worlds
-            .iter_mut()
-            .find(|w| w.host.eq_ignore_ascii_case(host) && w.port == port)
-        {
-            w.name = name;
-            w.ruleset = ruleset;
-            w.emulator = emulator;
+        if let Some(w) = self.world_at(host, port) {
             return Ok(w.slug.clone());
         }
         let slug = self.free_slug("custom-");
@@ -595,7 +628,8 @@ impl LauncherState {
     /// Change the world kept under `slug`: its name, host and port. False when there is none.
     ///
     /// # Errors
-    /// [`CustomWorldError`] as [`Self::add_custom_world`].
+    /// [`CustomWorldError`] as [`Self::add_custom_world`], and [`CustomWorldError::Listed`] for
+    /// the address of another world on the list.
     pub fn edit_custom_world(
         &mut self,
         slug: &str,
@@ -605,6 +639,9 @@ impl LauncherState {
     ) -> Result<bool, CustomWorldError> {
         let host = custom_host(host)?.to_owned();
         let port = custom_port(port)?;
+        if let Some(other) = self.world_at(&host, port).filter(|w| w.slug != slug) {
+            return Err(CustomWorldError::Listed(other.name.clone()));
+        }
         let Some(w) = self.worlds.iter_mut().find(|w| w.slug == slug) else {
             return Ok(false);
         };
@@ -630,11 +667,7 @@ impl LauncherState {
         let ep = listed.endpoint.as_ref().ok_or(CustomWorldError::NoHost)?;
         let host = custom_host(&ep.address)?;
         let port = custom_port(&ep.port.to_string())?;
-        if let Some(w) = self
-            .worlds
-            .iter()
-            .find(|w| w.host.eq_ignore_ascii_case(host) && w.port == port)
-        {
+        if let Some(w) = self.world_at(host, port) {
             return Ok(w.slug.clone());
         }
         let slug = if listed.slug.is_empty() || self.world(&listed.slug).is_some() {
@@ -1081,12 +1114,19 @@ mod tests {
         let a = s
             .add_custom_world("One", "example.org", "9000", None, Emulator::Unknown)
             .unwrap();
+        s.upsert_account(account(&a, "lark"));
         let b = s
             .add_custom_world("Two", "EXAMPLE.org", "9000", None, Emulator::Unknown)
             .unwrap();
         assert_eq!(a, b);
         assert_eq!(s.worlds.len(), 1);
-        assert_eq!(s.worlds[0].name, "Two");
+        assert_eq!(s.worlds[0].name, "One", "the world there keeps its name");
+        assert_eq!(s.accounts_for(&a).count(), 1);
+        assert_eq!(
+            s.world_at(" example.ORG", 9000).map(|w| w.slug.as_str()),
+            Some(a.as_str())
+        );
+        s.accounts.clear();
         assert!(s.edit_custom_world(&a, "", "other.org", "9050").unwrap());
         assert_eq!(s.worlds[0].name, "other.org");
         assert_eq!(s.worlds[0].port, 9050);
@@ -1094,9 +1134,55 @@ mod tests {
             s.edit_custom_world(&a, "x", "a b", "1"),
             Err(CustomWorldError::BadHost)
         );
+        // Moved onto another world's address, it is refused with that world's name.
+        let c = s
+            .add_custom_world("Three", "third.org", "9000", None, Emulator::Unknown)
+            .unwrap();
+        let moved = s.edit_custom_world(&c, "Three", "Other.org", "9050");
+        assert_eq!(moved, Err(CustomWorldError::Listed("other.org".into())));
+        assert!(moved
+            .unwrap_err()
+            .to_string()
+            .starts_with("other.org is already on the list"));
+        assert!(s
+            .edit_custom_world(&c, "Three, renamed", "third.org", "9000")
+            .unwrap());
+        s.remove_custom_world(&c);
         s.upsert_account(account(&a, "lark"));
         s.remove_custom_world(&a);
         assert!(s.worlds.is_empty() && s.accounts.is_empty());
+    }
+
+    /// An account taken off a world goes with its characters and as the world's last account;
+    /// the same name on another world stays.
+    #[test]
+    fn an_account_removed_goes_with_its_characters_and_as_the_last_played() {
+        let mut s = LauncherState::default();
+        for slug in ["home", "away"] {
+            s.upsert_account(account(slug, "lark"));
+            s.remember_characters(slug, "lark", &["Aldric".into()]);
+        }
+        s.upsert_account(account("home", "wren"));
+        s.remember_characters("home", "wren", &["Mira".into()]);
+        s.remember_launch("home", "lark", 1);
+        assert!(s.remove_account("home", "LARK"));
+        assert!(!s.remove_account("home", "lark"), "gone already");
+        assert_eq!(
+            s.accounts
+                .iter()
+                .map(|a| (a.world_slug.as_str(), a.username.as_str()))
+                .collect::<Vec<_>>(),
+            [("away", "lark"), ("home", "wren")]
+        );
+        assert_eq!(
+            s.characters
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Aldric", "Mira"]
+        );
+        assert_eq!(s.characters[0].world_slug, "away");
+        assert_eq!(s.world_prefs["home"].account, None);
     }
 
     /// The 0.4.9 launcher's file comes over: its Dereth worlds and their accounts and choices, its

@@ -7,7 +7,7 @@
 //! the switch between full screen and a window at their top right, where the host can make the
 //! window full screen; Alt and Enter switch it too.
 
-use pyreal_client_contract::pregame::CharacterAction;
+use pyreal_client_contract::pregame::{names_character, CharacterAction};
 use pyreal_primitives::ObjectId;
 
 use crate::art::Family;
@@ -40,6 +40,8 @@ pub struct Pregame {
     /// Where the selected character stands this frame, and the mark in the draw list it is
     /// drawn over, while character select shows one.
     pub doll: Option<(Rect, usize)>,
+    /// Character select says, in place of the selected character, how to see it this frame.
+    pub no_look_shown: bool,
     /// The character being made, while the creation screen is up.
     pub creation: Option<crate::ui::creation::Creation>,
     /// What creation is made from: the world's creation tables and their texts. `None` where the
@@ -101,6 +103,9 @@ pub fn anchor(
 
 /// The line, in layout units from the top, the world's name and the character count stand on.
 const COUNT_LINE: f32 = 160.0;
+
+/// Shown where the selected character would stand when its look is not known yet.
+pub const NO_LOOK: &str = "Enter the world with this character once to see it here.";
 
 /// Where character select puts its parts on a screen of `screen` at `scale`: the news on the
 /// left, the characters and their buttons on the right, the selected character between.
@@ -180,6 +185,7 @@ impl Pregame {
             self.drive_auto_login(screen, ctx, state, options, out);
         }
         self.doll = None;
+        self.no_look_shown = false;
         match screen {
             Screen::Lobby => self.lobby(screen, p, ctx, state, out),
             Screen::Entering => self.entering(p, ctx, state),
@@ -245,14 +251,12 @@ impl Pregame {
         }
         let wait = ctx.time - self.auto.at;
         // A character to make, when the account has none of that name: made as the Create
-        // button and the wizard's Create make one, with the wizard's first choices.
-        let make = options.create_character.as_deref().filter(|n| {
-            !state.characters.iter().any(|c| {
-                c.name.eq_ignore_ascii_case(n)
-                    || (options.immediate_entry
-                        && c.name.trim_start_matches('+').eq_ignore_ascii_case(n))
-            })
-        });
+        // button and the wizard's Create make one, with the wizard's first choices. A privileged
+        // account's character is listed with a mark before its name, and is still the one named.
+        let make = options
+            .create_character
+            .as_deref()
+            .filter(|n| !state.characters.iter().any(|c| names_character(&c.name, n)));
         if let (Some(name), 0, Screen::Lobby) = (make, self.auto.step, &*screen) {
             if (options.immediate_entry || wait > 1.5) && state.free_slot.is_some() {
                 if let Some((tables, texts)) = self.creation_source.clone() {
@@ -284,11 +288,10 @@ impl Pregame {
                     .as_deref()
                     .or(options.create_character.as_deref());
                 let found = wanted.and_then(|n| {
-                    state.characters.iter().position(|c| {
-                        c.name.eq_ignore_ascii_case(n)
-                            || (options.immediate_entry
-                                && c.name.trim_start_matches('+').eq_ignore_ascii_case(n))
-                    })
+                    state
+                        .characters
+                        .iter()
+                        .position(|c| names_character(&c.name, n))
                 });
                 if found.is_none() && options.only_named {
                     // The character is gone from the account: the player chooses.
@@ -537,6 +540,23 @@ impl Pregame {
         if let Some(c) = state.characters.get(self.selected) {
             if state.known_looks.contains(&c.id) {
                 self.doll = Some((layout.doll, p.list.mark()));
+            } else if layout.doll.w > 0.0 {
+                // This world does not describe its characters: the look comes from the world.
+                self.no_look_shown = true;
+                let hint = TextStyle::new(Family::Body, 15.0, 0xFFC8_D8E8).edge(0xFF00_0000);
+                let lines = p.wrap(&hint, NO_LOOK, layout.doll.w.min(360.0 * k));
+                #[allow(clippy::cast_precision_loss)]
+                let top = layout.doll.y + layout.doll.h / 2.0 - 11.0 * k * lines.len() as f32;
+                for (i, line) in lines.iter().enumerate() {
+                    #[allow(clippy::cast_precision_loss)]
+                    let y = top + 22.0 * k * i as f32;
+                    p.text_in(
+                        &hint,
+                        Rect::new(layout.doll.x, y, layout.doll.w, 22.0 * k),
+                        Align::Centre,
+                        line,
+                    );
+                }
             }
         }
         // A shade along the top and the foot, so the words read over the world.
@@ -1215,6 +1235,18 @@ mod tests {
         immediate: bool,
         phase: crate::ui::game::ConnectPhase,
     ) -> (Vec<String>, Vec<ObjectId>) {
+        scripted_entry_named(characters, immediate, phase, None, Some("Builder"))
+    }
+
+    /// A scripted entry naming `start` to log in (`-u`) and `create` to make (`-r`): what it
+    /// sends over 600 frames, as [`scripted_entry_with_clock`].
+    fn scripted_entry_named(
+        characters: &[&str],
+        immediate: bool,
+        phase: crate::ui::game::ConnectPhase,
+        start: Option<&str>,
+        create: Option<&str>,
+    ) -> (Vec<String>, Vec<ObjectId>) {
         use pyreal_client_contract::pregame::CharGenAction;
         use std::rc::Rc;
         let mut ui = crate::ui::HorizonUi::new(
@@ -1222,7 +1254,8 @@ mod tests {
             crate::options::HorizonOptions {
                 auto_login: true,
                 immediate_entry: immediate,
-                create_character: Some("Builder".into()),
+                start_character: start.map(str::to_owned),
+                create_character: create.map(str::to_owned),
                 ..crate::options::HorizonOptions::default()
             },
         );
@@ -1333,5 +1366,62 @@ mod tests {
             scripted_entry(&["Other", "builder"]),
             (vec![], vec![ObjectId(0x5000_0002)])
         );
+    }
+
+    /// A privileged account's character is listed with a mark before its name. Whether the run
+    /// is a playtest or not, the name to make finds it, so nothing is made a second time and it
+    /// is the one logged in, and the name to log in finds it rather than the list's first.
+    #[test]
+    fn a_scripted_entry_finds_a_privileged_accounts_marked_character_by_its_name() {
+        use crate::ui::game::ConnectPhase::Ready;
+        for immediate in [false, true] {
+            assert_eq!(
+                scripted_entry_named(
+                    &["Other", "+Builder"],
+                    immediate,
+                    Ready,
+                    None,
+                    Some("Builder")
+                ),
+                (vec![], vec![ObjectId(0x5000_0002)]),
+                "made again (playtest: {immediate})"
+            );
+            assert_eq!(
+                scripted_entry_named(
+                    &["Other", "+Builder"],
+                    immediate,
+                    Ready,
+                    Some("builder"),
+                    None
+                ),
+                (vec![], vec![ObjectId(0x5000_0002)]),
+                "logged in another (playtest: {immediate})"
+            );
+        }
+    }
+
+    /// Only the mark is set aside: a character whose name merely begins with the one named is
+    /// not it, so the named one is made, and a name to log in falls back to the list's first.
+    #[test]
+    fn a_scripted_entry_does_not_take_a_longer_name_for_the_one_named() {
+        use crate::ui::game::ConnectPhase::Ready;
+        for immediate in [false, true] {
+            assert_eq!(
+                scripted_entry_named(&["+Builder2"], immediate, Ready, None, Some("Builder")),
+                (vec!["Builder".to_owned()], vec![]),
+                "playtest: {immediate}"
+            );
+            assert_eq!(
+                scripted_entry_named(
+                    &["Other", "+Builder2"],
+                    immediate,
+                    Ready,
+                    Some("Builder"),
+                    None
+                ),
+                (vec![], vec![ObjectId(0x5000_0001)]),
+                "playtest: {immediate}"
+            );
+        }
     }
 }

@@ -838,6 +838,9 @@ op! {
         /// `0xF7FD` Dereth_AutomationStatus: not a retail message
         /// ([`crate::extensions::AutomationStatus`]).
         DERETH_AUTOMATION_STATUS = 0xF7FD;
+        /// `0xF7FE` Dereth_CharacterLooks: not a retail message
+        /// ([`crate::extensions::CharacterLooks`]).
+        DERETH_CHARACTER_LOOKS = 0xF7FE;
     }
 }
 

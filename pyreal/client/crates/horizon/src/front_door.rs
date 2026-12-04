@@ -15,6 +15,16 @@ pub struct WorldRow {
     pub account: Option<String>,
     /// Whether that account's password is kept.
     pub password_saved: bool,
+    /// Every account kept for it, in the order first used.
+    pub accounts: Vec<KeptAccount>,
+}
+
+/// An account kept for a world.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeptAccount {
+    pub name: String,
+    /// Whether its password is kept.
+    pub password_saved: bool,
 }
 
 /// One world of the list of known worlds.
@@ -154,6 +164,11 @@ pub enum FrontDoorRequest {
     },
     RemoveWorld {
         slug: String,
+    },
+    /// Take an account off a world's list, with its kept password and characters.
+    RemoveAccount {
+        slug: String,
+        account: String,
     },
     /// Move a world one place up the list (`up`) or down it.
     MoveWorld {

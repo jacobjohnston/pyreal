@@ -86,6 +86,7 @@ pub(crate) fn view(characters: Vec<CharacterRow>, clients: ClientsView) -> Front
             port: 9000,
             account: Some("acct".into()),
             password_saved: true,
+            ..WorldRow::default()
         }],
         last_world: Some("leafcull".into()),
         dats: DatsView {
@@ -398,4 +399,22 @@ fn every_line_of_play_several_follows_the_text_rules() {
     for line in all.iter().filter(|l| !figure(l)) {
         assert!(breaks_text_rules(line).is_none(), "{line:?}");
     }
+}
+
+/// While every world's characters are of one account, Play Several says how to add another
+/// account's; a world with characters of two accounts needs no such line.
+#[test]
+fn characters_of_one_account_say_how_to_add_another() {
+    let one = vec![
+        character("Leafcull", "admin", "Aldric", None),
+        character("Leafcull", "admin", "Mira", None),
+    ];
+    let h = at_play_several(view(one.clone(), ClientsView::default()));
+    assert!(texts(&h).iter().any(|t| t == worlds::ONE_ACCOUNT));
+    let mut two = one;
+    two.push(character("Leafcull", "alt", "Borin", None));
+    let h = at_play_several(view(two, ClientsView::default()));
+    assert!(!texts(&h).iter().any(|t| t == worlds::ONE_ACCOUNT));
+    let h = at_play_several(view(Vec::new(), ClientsView::default()));
+    assert!(!texts(&h).iter().any(|t| t == worlds::ONE_ACCOUNT));
 }

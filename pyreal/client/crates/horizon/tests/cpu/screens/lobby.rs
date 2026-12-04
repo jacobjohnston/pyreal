@@ -235,8 +235,13 @@ fn the_selected_character_stands_between_the_news_and_the_list_only_when_its_loo
     let mut h = Harness::new(HorizonOptions::default());
     h.frame(&state);
     assert_eq!(h.ui.pregame.doll, None, "no look is remembered");
+    assert!(
+        h.ui.pregame.no_look_shown,
+        "it says how to see the character"
+    );
     state.known_looks = vec![ObjectId(0x5000_0001)];
     h.frame(&state);
+    assert!(!h.ui.pregame.no_look_shown);
     let (at, _) =
         h.ui.pregame
             .doll
@@ -246,6 +251,7 @@ fn the_selected_character_stands_between_the_news_and_the_list_only_when_its_loo
     h.input.keys.push(vk::DOWN);
     h.frame(&state);
     assert_eq!(h.ui.pregame.doll, None, "the second's is not");
+    assert!(h.ui.pregame.no_look_shown);
 }
 
 /// A press and release at `at`, and what each of the two frames asked of the game.

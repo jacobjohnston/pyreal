@@ -97,6 +97,9 @@ pub struct PregameView {
     /// The world's places for the map, as its server publishes them (`/places`); `None` until
     /// they come, and on a world that publishes none.
     pub map_places: Option<std::sync::Arc<str>>,
+    /// The listed characters' looks as the world describes them before the world (Dereth's
+    /// `0xF7FE`); empty from a world that sends none.
+    pub served_looks: Vec<ServedLook>,
     /// `DDD_PatchtimeEnd`: there is nothing to patch.
     pub patch_finished: bool,
     /// Data-patch notifications, in arrival order, since the last frame.
@@ -117,6 +120,27 @@ pub struct PregameView {
     /// its own `(1, 1)` — which is what a headless run ends up with anyway, and is why a headless
     /// roll is reproducible.
     pub chargen_seeds: Option<(i32, u32)>,
+}
+
+/// A listed character's look as its world describes it at character select.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServedLook {
+    /// The character, as in the character list.
+    pub id: ObjectId,
+    pub setup: pyreal_primitives::DataId,
+    /// 0 when the world named none.
+    pub motion_table: pyreal_primitives::DataId,
+    pub heritage: u32,
+    pub level: u32,
+    /// The scale's bits, so the view stays comparable.
+    pub scale_bits: u32,
+    pub palette: pyreal_primitives::DataId,
+    /// Each palette set with its offset and length, as sent.
+    pub subpalettes: Vec<(pyreal_primitives::DataId, u32, u32)>,
+    /// Each part with its old and new texture.
+    pub texture_changes: Vec<(u32, pyreal_primitives::DataId, pyreal_primitives::DataId)>,
+    /// Each part with the model put in it.
+    pub part_changes: Vec<(u32, pyreal_primitives::DataId)>,
 }
 
 /// Where the game is, as every UI follows it.
@@ -180,6 +204,23 @@ pub enum DddEvent {
     /// `DDD_PatchtimeEnd` → unregister the plugin, force the patch level to 1.0,
     /// `ID_DataPatch_PatchingDone`.
     PatchtimeEnd,
+}
+
+/// The mark a server puts before every listed name of a privileged account's characters (an
+/// administrator's, say). The character's own name, the one it was made with, has none.
+pub const PRIVILEGED_MARK: char = '+';
+
+/// Whether `wanted`, a character's name as the player or a run's switches give it, names the
+/// character the character list shows as `listed`: the same name ignoring ASCII case, with or
+/// without the [`PRIVILEGED_MARK`] before it. Nothing else is loosened: `Playtester` names neither
+/// `Playtester2` nor `+Playtester2`, and an empty name names nothing.
+#[must_use]
+pub fn names_character(listed: &str, wanted: &str) -> bool {
+    !wanted.is_empty()
+        && (listed.eq_ignore_ascii_case(wanted)
+            || listed
+                .strip_prefix(PRIVILEGED_MARK)
+                .is_some_and(|own| own.eq_ignore_ascii_case(wanted)))
 }
 
 /// A player-session operation the character-management screen asks for. The screen has no
@@ -249,4 +290,33 @@ pub struct CharGenResultData {
     pub start_area: u32,
     pub is_admin: i32,
     pub is_envoy: i32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A privileged account's character is listed with the mark and named without it; either
+    /// spelling names it, in any case.
+    #[test]
+    fn a_name_names_its_character_with_or_without_the_privileged_mark() {
+        assert!(names_character("+Playtester", "Playtester"));
+        assert!(names_character("+Playtester", "playtester"));
+        assert!(names_character("+Playtester", "+Playtester"));
+        assert!(names_character("Playtester", "PLAYTESTER"));
+    }
+
+    /// Only the mark is set aside: a longer name, a mark in the wrong place, two marks and an empty
+    /// name name nothing.
+    #[test]
+    fn a_name_does_not_name_a_character_whose_name_only_begins_with_it() {
+        assert!(!names_character("Playtester2", "Playtester"));
+        assert!(!names_character("+Playtester2", "Playtester"));
+        assert!(!names_character("Playtester", "Playtester2"));
+        assert!(!names_character("Play+tester", "Playtester"));
+        assert!(!names_character("++Playtester", "Playtester"));
+        assert!(!names_character("Playtester", "+Playtester"));
+        assert!(!names_character("+", ""));
+        assert!(!names_character("", ""));
+    }
 }

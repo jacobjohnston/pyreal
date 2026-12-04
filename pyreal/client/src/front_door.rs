@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 use pyreal_client_runtime::app::SessionStart;
 use pyreal_horizon::clients::{ClientsRequest, ClientsView};
 use pyreal_horizon::front_door::{
-    CharacterRow, DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, SeveralView, WorldRow,
+    CharacterRow, DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, KeptAccount, SeveralView,
+    WorldRow,
 };
 use pyreal_launch::choices::MissingSet;
 use pyreal_launch::datset::{
@@ -373,6 +374,14 @@ impl FrontDoor {
                         port: w.port,
                         account,
                         password_saved,
+                        accounts: self
+                            .state
+                            .accounts_for(&w.slug)
+                            .map(|a| KeptAccount {
+                                name: a.username.clone(),
+                                password_saved: a.remember,
+                            })
+                            .collect(),
                     }
                 })
                 .collect(),
@@ -532,6 +541,43 @@ impl FrontDoor {
         }
     }
 
+    /// The world form saved: the world under `slug` changed, else a world added; an address
+    /// already on the list selects the world there and says so.
+    fn save_world(
+        &mut self,
+        slug: Option<&str>,
+        name: &str,
+        host: &str,
+        port: &str,
+    ) -> Result<(), String> {
+        if let Some(slug) = slug {
+            self.state
+                .edit_custom_world(slug, name, host, port)
+                .map_err(|e| e.to_string())?;
+            self.save();
+            return Ok(());
+        }
+        // A second world at a listed address would split its accounts: the one there is
+        // selected instead.
+        let at = pyreal_launch::state::custom_host(host)
+            .and_then(|h| Ok((h, pyreal_launch::state::custom_port(port)?)))
+            .ok()
+            .and_then(|(h, p)| self.state.world_at(h, p))
+            .map(|w| (w.slug.clone(), w.name.clone()));
+        if let Some((slug, listed)) = at {
+            self.state.last_world = Some(slug);
+            self.save();
+            return Err(pyreal_launch::state::listed_text(&listed));
+        }
+        let slug = self
+            .state
+            .add_custom_world(name, host, port, None, pyreal_launch::Emulator::Unknown)
+            .map_err(|e| e.to_string())?;
+        self.state.last_world = Some(slug);
+        self.save();
+        Ok(())
+    }
+
     fn apply(&mut self, app: &mut crate::app::App, r: FrontDoorRequest) -> Result<(), String> {
         match r {
             FrontDoorRequest::SaveWorld {
@@ -539,30 +585,11 @@ impl FrontDoor {
                 name,
                 host,
                 port,
-            } => {
-                match slug {
-                    Some(slug) => {
-                        self.state
-                            .edit_custom_world(&slug, &name, &host, &port)
-                            .map_err(|e| e.to_string())?;
-                    }
-                    None => {
-                        let slug = self
-                            .state
-                            .add_custom_world(
-                                &name,
-                                &host,
-                                &port,
-                                None,
-                                pyreal_launch::Emulator::Unknown,
-                            )
-                            .map_err(|e| e.to_string())?;
-                        self.state.last_world = Some(slug);
-                    }
-                }
-                self.save();
-            }
+            } => self.save_world(slug.as_deref(), &name, &host, &port)?,
             FrontDoorRequest::RemoveWorld { slug } => self.remove_world(&slug),
+            FrontDoorRequest::RemoveAccount { slug, account } => {
+                self.remove_account(&slug, &account)?;
+            }
             FrontDoorRequest::MoveWorld { slug, up } => {
                 if self.state.move_world(&slug, up) {
                     self.save();
@@ -706,6 +733,18 @@ impl FrontDoor {
     }
 
     /// Forget the password kept for `account` on `slug`.
+    /// Take `account` off world `slug`'s list: its kept password forgotten first, then the
+    /// account and its characters.
+    fn remove_account(&mut self, slug: &str, account: &str) -> Result<(), String> {
+        let imported = self.imported(slug);
+        pyreal_launch::vault::forget(self.vault.as_mut(), slug, account, imported)
+            .map_err(|e| e.to_string())?;
+        if self.state.remove_account(slug, account) {
+            self.save();
+        }
+        Ok(())
+    }
+
     fn forget_password(&mut self, slug: &str, account: &str) -> Result<(), String> {
         let imported = self.imported(slug);
         pyreal_launch::vault::forget(self.vault.as_mut(), slug, account, imported)
@@ -1699,6 +1738,114 @@ mod tests {
         assert_eq!(door.password_for(&slug, "lark", "typed").unwrap(), "typed");
         assert_eq!(reads.get(), 1);
         assert!(door.password_for(&slug, "wren", "").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A world added at an address already on the list selects the world there, which keeps its
+    /// name and accounts, and the view offers each of them.
+    #[test]
+    fn a_world_added_at_a_listed_address_selects_that_world_and_keeps_its_accounts() {
+        let dir = tmp("listed-address");
+        let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
+        door.save_world(None, "Local", "127.0.0.1", "9000").unwrap();
+        door.save_world(None, "Away", "away.example", "9000")
+            .unwrap();
+        let local = door.state.worlds[0].slug.clone();
+        for name in ["admin", "alt"] {
+            door.state.upsert_account(pyreal_launch::state::Account {
+                world_slug: local.clone(),
+                username: name.into(),
+                label: None,
+                remember: name == "alt",
+                created_by_launcher: false,
+            });
+        }
+        let said = door
+            .save_world(None, "Local, second account", " 127.0.0.1", "9000")
+            .unwrap_err();
+        assert_eq!(said, pyreal_launch::state::listed_text("Local"));
+        assert_eq!(door.state.worlds.len(), 2);
+        assert_eq!(
+            door.state.worlds[0].name, "Local",
+            "the world there keeps its name"
+        );
+        assert_eq!(door.state.last_world.as_deref(), Some(local.as_str()));
+        let row = door
+            .view()
+            .worlds
+            .into_iter()
+            .find(|w| w.slug == local)
+            .unwrap();
+        assert_eq!(
+            row.accounts,
+            [("admin", false), ("alt", true)].map(|(n, kept)| KeptAccount {
+                name: n.into(),
+                password_saved: kept,
+            })
+        );
+        // Moving the other world onto the address is refused the same way.
+        let away = door.state.worlds[1].slug.clone();
+        let moved = door.save_world(Some(&away), "Away", "127.0.0.1", "9000");
+        assert_eq!(moved, Err(pyreal_launch::state::listed_text("Local")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An account removed from a world forgets its kept password, its characters and that it
+    /// was the world's last account; the world's other accounts stay.
+    #[test]
+    fn an_account_removed_forgets_its_password_and_characters() {
+        let dir = tmp("remove-account");
+        let mut vault = MemoryVault::default();
+        for name in ["admin", "alt"] {
+            pyreal_launch::vault::Vault::set(
+                &mut vault,
+                &pyreal_launch::vault::target("local", name),
+                name,
+                "secret",
+            )
+            .unwrap();
+        }
+        let mut door = FrontDoor::open(&dir, None, Box::new(vault), None);
+        door.save_world(None, "Local", "127.0.0.1", "9000").unwrap();
+        let local = door.state.worlds[0].slug.clone();
+        assert_eq!(local, "custom-1");
+        door.state.worlds[0].slug = "local".into();
+        door.state.last_world = Some("local".into());
+        for name in ["admin", "alt"] {
+            door.state.upsert_account(pyreal_launch::state::Account {
+                world_slug: "local".into(),
+                username: name.into(),
+                label: None,
+                remember: true,
+                created_by_launcher: false,
+            });
+            door.state
+                .remember_characters("local", name, &[format!("{name}'s character")]);
+        }
+        door.state.remember_launch("local", "alt", 1);
+        door.remove_account("local", "ALT").unwrap();
+        let row = door.view().worlds.remove(0);
+        assert_eq!(row.account, None, "alt was the account last played");
+        assert_eq!(row.accounts.len(), 1);
+        assert_eq!(row.accounts[0].name, "admin");
+        assert_eq!(
+            door.view()
+                .characters
+                .iter()
+                .map(|c| c.account.as_str())
+                .collect::<Vec<_>>(),
+            ["admin"]
+        );
+        let kept = |door: &FrontDoor, name: &str| {
+            door.vault
+                .get(&pyreal_launch::vault::target("local", name))
+                .unwrap()
+        };
+        assert_eq!(kept(&door, "alt"), None);
+        assert_eq!(kept(&door, "admin").as_deref(), Some("secret"));
+        // Kept on disk: the next run reads the same.
+        let again = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
+        assert_eq!(again.state.accounts.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -10,8 +10,8 @@
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::front_door::{
-    CharacterRow, DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, ListedRow, UpdateNotice,
-    WorldRow,
+    CharacterRow, DatsFolder, DatsView, FrontDoorRequest, FrontDoorView, KeptAccount, ListedRow,
+    UpdateNotice, WorldRow,
 };
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -63,6 +63,11 @@ pub struct Worlds {
     /// The kept password stands in the password box ([`SAVED`]), for this account.
     saved_for: Option<String>,
     filled_for: Option<String>,
+    /// The kept accounts' list beside the Account box, while open: its first row shown.
+    accounts_menu: Option<usize>,
+    /// The account whose minus was pressed, while its question stands: the world's slug and the
+    /// account.
+    removing_account: Option<(String, String)>,
     focus: u32,
     form: Option<WorldForm>,
     removing: Option<(String, String)>,
@@ -98,6 +103,9 @@ pub struct Worlds {
     clients_scroll: f32,
     /// What Play Several and the world list's Play Several button drew last frame, for tests.
     pub several_drawn: crate::ui::clients::Drawn,
+    /// The sign-in's boxes and buttons last frame, and the kept accounts' rows while their list
+    /// is open, for tests.
+    pub sign_in_drawn: crate::ui::clients::Drawn,
 }
 
 /// Play Several's button and heading.
@@ -108,8 +116,40 @@ pub const SEVERAL_INTRO: &str =
 /// Play Several with no characters kept.
 pub const NO_CHARACTERS: &str =
     "No characters yet. Log in to a world once and its characters are kept here.";
+/// The Remove button of the question a kept account's minus asks.
+const REMOVE: &str = "Remove";
+
+/// What removing `account` from a world's list asks.
+#[must_use]
+pub fn remove_account_text(account: &str) -> String {
+    format!("Remove the account \"{account}\" and its saved password?")
+}
+
+/// The sign-in's button that opens the list of accounts kept for the world, for tests.
+pub const KEPT_ACCOUNTS: &str = "Kept accounts";
+/// Play Several while no world has characters of two accounts.
+pub const ONE_ACCOUNT: &str =
+    "One character plays per account. To add another account's characters, log in with it from \
+     the world list.";
 /// While the worlds' rules are checked.
 pub const CHECKING: &str = "Checking each world's rules...";
+
+/// The account among `kept` named `typed`, in any case, when its password is kept.
+fn kept_password<'a>(kept: &'a [KeptAccount], typed: &str) -> Option<&'a KeptAccount> {
+    kept.iter()
+        .find(|a| a.password_saved && a.name.eq_ignore_ascii_case(typed.trim()))
+}
+
+/// Whether there are characters and each world's are all of one account.
+fn one_account_each(characters: &[CharacterRow]) -> bool {
+    !characters.is_empty()
+        && characters.iter().all(|c| {
+            characters
+                .iter()
+                .filter(|o| o.world_slug == c.world_slug)
+                .all(|o| o.account.eq_ignore_ascii_case(&c.account))
+        })
+}
 
 /// What Play Several says of the clients still to start.
 #[must_use]
@@ -170,7 +210,8 @@ impl Worlds {
         let mut asked = Asked::default();
         let logo = logo(p);
         self.fill_dats(&view.dats);
-        let modal = self.form.is_some() || self.removing.is_some();
+        let modal =
+            self.form.is_some() || self.removing.is_some() || self.removing_account.is_some();
         if !view.dats.ready || self.dats_open {
             self.data_files(p, ctx, view, requests);
         } else if self.plugins_open && self.plugins.is_some() {
@@ -206,6 +247,24 @@ impl Worlds {
                     self.selected = None;
                 }
                 Some(_) => self.removing = None,
+                None => {}
+            }
+        }
+        if let Some((slug, account)) = self.removing_account.clone() {
+            match message_box(
+                p,
+                ctx,
+                "Remove Account",
+                &remove_account_text(&account),
+                &[REMOVE, "Cancel"],
+            ) {
+                Some(0) => {
+                    requests.push(FrontDoorRequest::RemoveAccount { slug, account });
+                    self.removing_account = None;
+                    // The sign-in is filled again from what the world keeps after.
+                    self.filled_for = None;
+                }
+                Some(_) => self.removing_account = None,
                 None => {}
             }
         }
@@ -431,6 +490,7 @@ impl Worlds {
             update_notice(p, ctx, u, r, modal, requests);
         }
         // Signing in to the selected world.
+        self.sign_in_drawn = crate::ui::clients::Drawn::default();
         let Some(w) = selected else {
             return;
         };
@@ -447,14 +507,54 @@ impl Worlds {
         );
         p.text(&label, x, sign.y + 70.0 * k, "Account");
         let account = Rect::new(x, sign.y + 90.0 * k, fw, 28.0 * k);
+        // With an account kept here, a list of them opens from the box's end.
+        let names: Vec<&str> = w.accounts.iter().map(|a| a.name.as_str()).collect();
+        let (account, pick) = if !names.is_empty() {
+            let side = account.h;
+            (
+                Rect::new(account.x, account.y, account.w - side - 4.0 * k, account.h),
+                Some(Rect::new(account.right() - side, account.y, side, side)),
+            )
+        } else {
+            (account, None)
+        };
+        if modal || pick.is_none() {
+            self.accounts_menu = None;
+        }
+        let anchor = Rect::new(x, account.y, fw, account.h);
+        let occluders = ctx.input.occluders.len();
+        if self.accounts_menu.is_some() {
+            if kit::dropdown_dismissed(p, ctx, anchor, names.len()) {
+                self.accounts_menu = None;
+            } else {
+                ctx.input
+                    .occluders
+                    .push(kit::dropdown_list_rect(p, anchor, names.len()));
+            }
+        }
         let mut enter = false;
+        let (before_account, before_password) = (self.account.clone(), self.password.clone());
         if !modal {
             enter |= kit::text_box(p, ctx, account, &mut self.account, &mut self.focus, ACCOUNT);
         }
+        self.sign_in_drawn
+            .controls
+            .push(("Account".to_owned(), account));
+        if let Some(pick) = pick {
+            self.sign_in_drawn
+                .controls
+                .push((KEPT_ACCOUNTS.to_owned(), pick));
+            let open = self.accounts_menu.is_some();
+            if kit::dropdown_box(p, ctx, pick, "", open, !modal) {
+                self.accounts_menu = if open { None } else { Some(0) };
+            }
+        }
         p.text(&label, x, sign.y + 128.0 * k, "Password");
         let password = Rect::new(x, sign.y + 148.0 * k, fw, 28.0 * k);
+        self.sign_in_drawn
+            .controls
+            .push(("Password".to_owned(), password));
         if !modal {
-            let before = self.password.clone();
             enter |= kit::password_box(
                 p,
                 ctx,
@@ -463,7 +563,7 @@ impl Worlds {
                 &mut self.focus,
                 PASSWORD,
             );
-            self.typed(&before);
+            self.typed(&before_account, &before_password, &w.accounts);
         }
         let remember = Rect::new(x, sign.y + 188.0 * k, 22.0 * k, 22.0 * k);
         if !modal {
@@ -480,8 +580,65 @@ impl Worlds {
         let go = Rect::new(x, sign.y + 236.0 * k, fw, 36.0 * k);
         ctx.input.nav.home(go);
         let can = !modal && !self.account.trim().is_empty();
+        self.sign_in_drawn.controls.push(("Log In".to_owned(), go));
         if (kit::button(p, ctx, go, "Log In", can) || (enter && can)) && !modal {
             self.sign_in(&w, requests);
+        }
+        ctx.input.occluders.truncate(occluders);
+        // The kept accounts' list, over the password under it.
+        if let Some(top) = self.accounts_menu.as_mut() {
+            let at = names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(self.account.trim()))
+                .unwrap_or(0);
+            let list = kit::dropdown_list_rect(p, anchor, names.len());
+            let row_h = anchor.h.max(24.0 * k);
+            let mut removes = Vec::new();
+            for (n, name) in names.iter().enumerate().skip(*top).take(kit::DROPDOWN_ROWS) {
+                #[allow(clippy::cast_precision_loss)]
+                let row = Rect::new(
+                    list.x + 3.0 * k,
+                    list.y + 3.0 * k + (n - *top) as f32 * row_h,
+                    list.w - 6.0 * k,
+                    row_h,
+                );
+                // A square minus at the row's right end.
+                let side = row.h - 6.0 * k;
+                let remove = Rect::new(row.right() - side - 3.0 * k, row.y + 3.0 * k, side, side);
+                self.sign_in_drawn.controls.extend([
+                    (format!("account {name}"), row),
+                    (format!("remove {name}"), remove),
+                ]);
+                removes.push((n, remove));
+            }
+            // A press on a row's minus is taken before the list reads it as a pick.
+            let removing = removes
+                .iter()
+                .find(|(_, r)| ctx.input.clicked(r))
+                .map(|(n, _)| *n);
+            if let Some(i) = kit::dropdown_list(p, ctx, anchor, &names, at, top) {
+                self.accounts_menu = None;
+                self.pick_account(&w.accounts[i]);
+            }
+            if self.accounts_menu.is_some() {
+                for (_, r) in &removes {
+                    kit::button_danger(p, ctx, *r, "", true);
+                    let (bar_w, bar_h) = ((r.w * 0.4).round(), (2.0 * k).round().max(2.0));
+                    p.fill(
+                        Rect::new(
+                            (r.x + (r.w - bar_w) / 2.0).round(),
+                            (r.y + (r.h - bar_h) / 2.0).round(),
+                            bar_w,
+                            bar_h,
+                        ),
+                        ctx.colours.text(),
+                    );
+                }
+            }
+            if let Some(i) = removing {
+                self.accounts_menu = None;
+                self.removing_account = Some((w.slug.clone(), names[i].to_owned()));
+            }
         }
     }
 
@@ -548,24 +705,46 @@ impl Worlds {
         self.filled_for = Some(w.slug.clone());
     }
 
-    /// After the boxes took this frame's keys (`before` the password box's text): typing over
-    /// the dots replaces them, and another account has no kept password here.
-    fn typed(&mut self, before: &str) {
-        let Some(account) = self.saved_for.as_deref() else {
-            return;
-        };
-        if self.password != before {
-            // What was typed after the dots, or nothing for a deletion.
-            self.password = self
-                .password
-                .strip_prefix(SAVED)
-                .unwrap_or_default()
-                .to_owned();
-            self.saved_for = None;
-        } else if self.account.trim() != account.trim() {
-            self.password.clear();
-            self.saved_for = None;
+    /// After the boxes took this frame's keys (the account and the password as they were
+    /// `before`): typing over the dots replaces them, another account has no kept password, and
+    /// an account typed whose password is kept among `kept` shows its dots.
+    fn typed(&mut self, before_account: &str, before: &str, kept: &[KeptAccount]) {
+        if let Some(account) = self.saved_for.as_deref() {
+            if self.password != before {
+                // What was typed after the dots, or nothing for a deletion.
+                self.password = self
+                    .password
+                    .strip_prefix(SAVED)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.saved_for = None;
+                return;
+            } else if self.account.trim() != account.trim() {
+                self.password.clear();
+                self.saved_for = None;
+            }
         }
+        if self.account != before_account
+            && self.saved_for.is_none()
+            && self.password.is_empty()
+            && kept_password(kept, &self.account).is_some()
+        {
+            self.saved_for = Some(self.account.trim().to_owned());
+            self.password = SAVED.to_owned();
+            self.remember = true;
+        }
+    }
+
+    /// Sign in as `a` next: its name, and its kept password's dots when it has one.
+    fn pick_account(&mut self, a: &KeptAccount) {
+        a.name.clone_into(&mut self.account);
+        self.saved_for = a.password_saved.then(|| a.name.clone());
+        self.password = if a.password_saved {
+            self.remember = true;
+            SAVED.to_owned()
+        } else {
+            String::new()
+        };
     }
 
     /// Remember the password or not: not, and the kept one is no longer offered.
@@ -651,6 +830,10 @@ impl Worlds {
                 host: form.host.clone(),
                 port: form.port.clone(),
             });
+            if form.slug.is_none() {
+                // The world added, or the one already at its address, is selected next frame.
+                self.selected = None;
+            }
             self.form = None;
             self.focus = 0;
             return;
@@ -869,6 +1052,11 @@ impl Worlds {
         p.list.pop_clip();
         // The switch for every client, Play, and how it goes.
         let mut y = list.bottom() + 12.0 * k;
+        if one_account_each(&view.characters) {
+            p.text(&dim, x, y, &p.fit(&dim, ONE_ACCOUNT, w));
+            drawn.texts.push(ONE_ACCOUNT.to_owned());
+            y += 24.0 * k;
+        }
         let mut asked = Vec::new();
         crate::ui::clients::switch(
             p,
@@ -1773,6 +1961,14 @@ mod saved_password_tests {
             port: 9000,
             account: Some("lark".into()),
             password_saved: true,
+            accounts: vec![kept_account("lark", true)],
+        }
+    }
+
+    fn kept_account(name: &str, password_saved: bool) -> KeptAccount {
+        KeptAccount {
+            name: name.into(),
+            password_saved,
         }
     }
 
@@ -1847,10 +2043,10 @@ mod saved_password_tests {
         let mut w = Worlds::default();
         w.fill_for(&kept());
         w.password.push('x');
-        w.typed(SAVED);
+        w.typed("lark", SAVED, &[]);
         assert_eq!(w.password, "x");
         w.password.push('y');
-        w.typed("x");
+        w.typed("lark", "x", &[]);
         assert_eq!(w.password_to_send(), "xy");
         // A deletion clears them.
         w.fill_for(&WorldRow {
@@ -1858,7 +2054,7 @@ mod saved_password_tests {
             ..kept()
         });
         w.password.pop();
-        w.typed(SAVED);
+        w.typed("lark", SAVED, &[]);
         assert_eq!(w.password, "");
     }
 
@@ -1871,7 +2067,7 @@ mod saved_password_tests {
         let mut w = Worlds::default();
         w.fill_for(&kept());
         w.account = "wren".into();
-        w.typed(SAVED);
+        w.typed("lark", SAVED, &[]);
         assert_eq!(w.password, "");
         let none = WorldRow {
             password_saved: false,
@@ -1879,6 +2075,90 @@ mod saved_password_tests {
         };
         w.fill_for(&none);
         assert_eq!((w.password.as_str(), w.remember), ("", false));
+    }
+}
+
+#[cfg(test)]
+mod kept_account_tests {
+    use super::*;
+
+    fn kept(name: &str, password_saved: bool) -> KeptAccount {
+        KeptAccount {
+            name: name.into(),
+            password_saved,
+        }
+    }
+
+    fn home() -> WorldRow {
+        WorldRow {
+            slug: "home".into(),
+            name: "Home".into(),
+            host: "127.0.0.1".into(),
+            port: 9000,
+            account: Some("lark".into()),
+            password_saved: true,
+            accounts: vec![kept("lark", true), kept("Wren", true), kept("finch", false)],
+        }
+    }
+
+    /// Another account kept for the world, typed in any case or picked from the list, shows its
+    /// kept password's dots and signs in with none typed; one with no kept password asks for it.
+    #[test]
+    fn another_kept_account_typed_or_picked_shows_its_dots() {
+        let world = home();
+        let mut w = Worlds::default();
+        w.fill_for(&world);
+        w.account = "wren".into();
+        w.typed("lark", SAVED, &world.accounts);
+        assert_eq!((w.password.as_str(), w.remember), (SAVED, true));
+        let mut asked = Vec::new();
+        w.sign_in(&world, &mut asked);
+        let [FrontDoorRequest::SignIn {
+            account,
+            password,
+            remember,
+            ..
+        }] = asked.as_slice()
+        else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(
+            (account.as_str(), password.as_str(), *remember),
+            ("wren", "", true)
+        );
+        w.fill_for(&world);
+        w.account = "finch".into();
+        w.typed("lark", SAVED, &world.accounts);
+        assert_eq!(w.password, "", "finch's password is not kept");
+        w.pick_account(&world.accounts[1]);
+        assert_eq!((w.account.as_str(), w.password.as_str()), ("Wren", SAVED));
+        // Deleting the dots leaves the box empty while the account stays.
+        w.password.pop();
+        w.typed("Wren", SAVED, &world.accounts);
+        assert_eq!(w.password, "");
+        w.pick_account(&world.accounts[2]);
+        assert_eq!((w.account.as_str(), w.password.as_str()), ("finch", ""));
+    }
+
+    fn character(world: &str, account: &str) -> CharacterRow {
+        CharacterRow {
+            world_slug: world.into(),
+            world: world.into(),
+            account: account.into(),
+            name: format!("{account} of {world}"),
+            ..CharacterRow::default()
+        }
+    }
+
+    /// Play Several says how to add another account's characters until a world has two.
+    #[test]
+    fn the_one_account_line_shows_until_a_world_has_two_accounts() {
+        assert!(!one_account_each(&[]));
+        let mut chars = vec![character("home", "admin"), character("away", "lark")];
+        chars.push(character("home", "ADMIN"));
+        assert!(one_account_each(&chars));
+        chars.push(character("home", "wren"));
+        assert!(!one_account_each(&chars));
     }
 }
 

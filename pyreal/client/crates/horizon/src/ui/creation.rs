@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use pyreal_chargen::presets::{self, Fit, Preset};
 use pyreal_chargen::{Attr, CharGenState, CreationEntry, CreationPolicy, CreationTables};
-use pyreal_client_contract::pregame::CharGenAction;
+use pyreal_client_contract::pregame::{names_character, CharGenAction};
 use pyreal_client_contract::UiRequest;
 use pyreal_primitives::{EraFeatures, EraId};
 use pyreal_rules::chargen::SkillAdvancementClass;
@@ -464,11 +464,11 @@ impl Creation {
             return false;
         };
         // A server may put a mark before a privileged account's names.
-        if let Some(c) = state.characters.iter().find(|c| {
-            c.id.0 != 0
-                && c.delete_seconds == 0
-                && c.name.trim_start_matches('+').eq_ignore_ascii_case(name)
-        }) {
+        if let Some(c) = state
+            .characters
+            .iter()
+            .find(|c| c.id.0 != 0 && c.delete_seconds == 0 && names_character(&c.name, name))
+        {
             out.requests
                 .push(UiRequest::CharGenAction(CharGenAction::LogOn(c.id)));
             self.sent_name = None;
