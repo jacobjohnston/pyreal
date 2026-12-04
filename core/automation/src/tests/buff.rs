@@ -714,10 +714,10 @@ fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_l
     c.stance = Stance::Peace;
     let mut r = rig(&c, settings(&["Strength Self"]));
     for _ in 0..10 {
-        r.auto.note_input(InputKind::Action);
+        r.auto.note_input(InputKind::Movement);
         r.run(2.0, 0.5);
     }
-    assert!(r.world.sent.is_empty(), "nothing while the player acts");
+    assert!(r.world.sent.is_empty(), "nothing while the player moves");
     r.run(7.5, 0.5);
     assert!(r.world.sent.is_empty(), "nothing until 10 s after the last");
     r.run(1.0, 0.5);
@@ -728,8 +728,8 @@ fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_l
     r.world.answer_last(Ok(()));
     r.after(0.5);
     assert_eq!(commands(&r)[1], String::from(crate::Command::Fight(true)));
-    // The player swings while the stance change is under way: it stops, and nothing else goes.
-    r.auto.note_input(InputKind::Action);
+    // The player steps while the stance change is under way: it stops, and nothing else goes.
+    r.auto.note_input(InputKind::Movement);
     r.after(0.1);
     assert_eq!(r.world.count("halt"), 1);
     r.run(9.5, 0.5);
@@ -750,7 +750,7 @@ fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_l
     assert_eq!(commands(&r)[3], cast(7, None));
     // Each time the player gives way a cast, it is tried again in full, never set aside.
     for _ in 0..5 {
-        r.auto.note_input(InputKind::Action);
+        r.auto.note_input(InputKind::Movement);
         r.run(10.5, 0.5);
     }
     assert!(commands(&r).iter().skip(3).all(|c| *c == cast(7, None)));

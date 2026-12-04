@@ -140,6 +140,7 @@ impl Client {
             std::sync::Arc::new(pyreal_horizon::art::Art::empty()),
             pyreal_horizon::options::HorizonOptions {
                 screen: pyreal_horizon::options::StartScreen::Game,
+                automation_menu: true,
                 ..Default::default()
             },
             None,
@@ -597,6 +598,7 @@ const W: Key = Key::new(0x57, 0x11);
 const R: Key = Key::new(0x52, 0x13);
 const X: Key = Key::new(0x58, 0x2D);
 const LEFT_ARROW: Key = Key::new(0x25, 0xCB);
+const SHIFT: Key = Key::new(0x10, 0x2A);
 /// Frames in a second of the headless clock.
 const SECOND: usize = 30;
 
@@ -722,7 +724,56 @@ fn the_players_run_lock_keeps_automation_waiting_until_ten_seconds_after_it_stop
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn every_key_the_player_presses_starts_the_wait_again_and_turning_the_camera_does_not() {
+fn one_middle_click_on_the_world_turns_the_run_lock_on_and_the_next_turns_it_off() {
+    let mut c = Client::automating("middle");
+    let world = (400.0, 250.0);
+    let middle = |c: &mut Client| {
+        c.event(HostEvent::CursorMoved {
+            x: world.0,
+            y: world.1,
+        });
+        c.frame();
+        for pressed in [true, false] {
+            c.event(HostEvent::MouseInput {
+                button: MouseButton::Middle,
+                pressed,
+            });
+            c.frame();
+        }
+        c.frames(2);
+    };
+    c.frames(2);
+    assert!(
+        !c.horizon().ui.pointer_over_ui,
+        "the pointer is on the world"
+    );
+    middle(&mut c);
+    let mut last = None;
+    for second in 1..=5 {
+        c.frames(SECOND);
+        assert!(
+            c.app.ui_context().movement_controls().auto_run,
+            "{second} s: the run lock on"
+        );
+        let (held, since) = c.hold();
+        assert!(
+            held && since > last,
+            "{second} s of running: held {held} since {since:?} after {last:?}"
+        );
+        last = since;
+    }
+    middle(&mut c);
+    assert!(
+        !c.app.ui_context().movement_controls().auto_run,
+        "the second click turns it off"
+    );
+    c.hold_ends_after_ten_seconds("the run lock off");
+    c.finish();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn keys_that_move_nothing_take_no_controls_and_the_camera_keys_do() {
     let mut c = Client::automating("keys");
     // G examines, I and C open windows, 1 is the first shortcut and F uses.
     let keys = [
@@ -732,26 +783,32 @@ fn every_key_the_player_presses_starts_the_wait_again_and_turning_the_camera_doe
         Key::new(0x31, 0x02),
         Key::new(0x46, 0x21),
     ];
-    let mut last = None;
     for (i, key) in keys.iter().cycle().take(10).enumerate() {
-        if i > 0 {
-            c.frames(2 * SECOND);
-        }
         c.tap(*key);
+        c.frames(SECOND);
+        assert_eq!(c.hold(), (false, None), "press {i}");
+    }
+    // The walk key held alone moves nothing.
+    c.key(SHIFT, true);
+    c.frames(3 * SECOND);
+    c.key(SHIFT, false);
+    c.frames(2);
+    assert_eq!(c.hold(), (false, None), "the walk key held");
+    // The arrows turn the camera, for as long as they are held.
+    c.key(LEFT_ARROW, true);
+    let mut last = None;
+    for second in 1..=3 {
+        c.frames(SECOND);
         let (held, since) = c.hold();
         assert!(
             held && since > last,
-            "press {i}: held {held} since {since:?} after {last:?}"
+            "{second} s of turning: held {held} since {since:?} after {last:?}"
         );
         last = since;
     }
-    c.hold_ends_after_ten_seconds("the last key");
-    // The arrows turn the camera.
-    c.key(LEFT_ARROW, true);
-    c.frames(2 * SECOND);
     c.key(LEFT_ARROW, false);
     c.frame();
-    assert_eq!(c.hold(), (false, None), "the camera turned");
+    c.hold_ends_after_ten_seconds("the camera turned");
     c.finish();
 }
 
@@ -798,11 +855,11 @@ impl Client {
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn a_click_in_a_window_on_the_hotbar_or_on_the_chat_starts_the_wait_again() {
+fn a_click_in_a_window_on_the_hotbar_or_on_the_chat_takes_no_controls() {
     let mut c = Client::automating("window-clicks");
     c.tap(I_KEY);
     c.frames(3);
-    c.wait_out("the inventory opened");
+    assert_eq!(c.hold(), (false, None), "the inventory opened");
     let (targets, layers) = c.controls();
     let at = 1 + layers
         .iter()
@@ -814,8 +871,8 @@ fn a_click_in_a_window_on_the_hotbar_or_on_the_chat_starts_the_wait_again() {
         .map(|t| t.rect)
         .expect("a slot");
     c.click_on(slot);
-    assert!(c.hold().0, "a click in the inventory");
-    c.wait_out("the inventory clicked");
+    c.frames(SECOND);
+    assert_eq!(c.hold(), (false, None), "a click in the inventory");
     let bars = c
         .horizon()
         .ui
@@ -827,50 +884,67 @@ fn a_click_in_a_window_on_the_hotbar_or_on_the_chat_starts_the_wait_again() {
         .map(|(_, r)| *r)
         .expect("the hotbars are drawn");
     c.click_on(bars);
-    assert!(c.hold().0, "a click on the hotbar");
-    c.wait_out("the hotbar clicked");
+    c.frames(SECOND);
+    assert_eq!(c.hold(), (false, None), "a click on the hotbar");
     let main = c.log_control("Main");
     c.click_on(main);
-    assert!(c.hold().0, "a click on the chat's tab");
+    c.frames(SECOND);
+    assert_eq!(c.hold(), (false, None), "a click on the chat's tab");
     c.finish();
 }
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn typing_in_the_chat_box_keeps_automation_waiting_until_ten_seconds_after_the_last_key() {
+fn w_typed_in_the_chat_box_takes_no_controls_and_w_in_the_world_does_once_the_character_runs() {
     let mut c = Client::automating("typing");
     c.tap(ENTER);
     assert!(c.horizon().ui.hud.log.typing(), "the chat box is open");
-    c.wait_out("the chat box opened");
-    let a = Key::new(0x41, 0x1E);
-    let mut last = None;
     for i in 0..10 {
-        if i > 0 {
-            c.frames(2 * SECOND);
-        }
         c.event(HostEvent::KeyboardInput {
-            key: a,
+            key: W,
             pressed: true,
-            text: Some("a".into()),
+            text: Some("w".into()),
         });
-        c.frame();
-        c.key(a, false);
-        c.frames(2);
-        let (held, since) = c.hold();
+        c.frames(SECOND / 2);
         assert!(
-            held && since > last,
-            "key {i}: held {held} since {since:?} after {last:?}"
+            !c.app.ui_context().movement_controls().forward,
+            "key {i}: W typed ran the character"
         );
-        last = since;
+        c.key(W, false);
+        c.frames(2);
+        assert_eq!(c.hold(), (false, None), "key {i}: W typed");
     }
     assert!(c.horizon().ui.hud.log.typing(), "still typing");
-    c.hold_ends_after_ten_seconds("the last key typed");
+    c.tap(ENTER);
+    assert!(!c.horizon().ui.hud.log.typing(), "the line sent");
+    c.frames(SECOND);
+    assert_eq!(c.hold(), (false, None), "the line sent");
+    // W in the world runs the character, and that takes the controls.
+    c.key(W, true);
+    c.frames(SECOND);
+    assert!(c.app.ui_context().movement_controls().forward, "running");
+    assert!(c.hold().0, "W in the world");
+    let took: Vec<String> = c
+        .host()
+        .automation()
+        .expect("an engine")
+        .engine
+        .log()
+        .lines()
+        .filter(|l| l.text.starts_with("You took the controls"))
+        .map(|l| l.text.clone())
+        .collect();
+    assert_eq!(took, ["You took the controls: you moved forward."]);
+    c.key(W, false);
+    c.frame();
+    c.hold_ends_after_ten_seconds("W let go");
     c.finish();
 }
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn a_click_on_the_world_starts_the_wait_and_turning_the_camera_with_the_mouse_does_not() {
+fn a_drag_or_the_wheel_on_the_world_takes_the_controls_and_a_click_or_the_wheel_over_a_window_does_not(
+) {
     let mut c = Client::automating("world-clicks");
     let world = (400.0, 250.0);
     c.event(HostEvent::CursorMoved {
@@ -882,7 +956,9 @@ fn a_click_on_the_world_starts_the_wait_and_turning_the_camera_with_the_mouse_do
         !c.horizon().ui.pointer_over_ui,
         "the pointer is on the world"
     );
-    // The drags first: the wall clock times a double-click, and the frames here run faster.
+    c.click(world);
+    c.frames(SECOND);
+    assert_eq!(c.hold(), (false, None), "a click on the world");
     for button in [MouseButton::Left, MouseButton::Right] {
         c.event(HostEvent::CursorMoved {
             x: world.0,
@@ -906,22 +982,53 @@ fn a_click_on_the_world_starts_the_wait_and_turning_the_camera_with_the_mouse_do
             pressed: false,
         });
         c.frames(3);
-        assert_eq!(c.hold(), (false, None), "{button:?} dragged the camera");
+        assert!(c.hold().0, "{button:?} dragged the camera");
+        c.wait_out(&format!("{button:?} dragged"));
     }
-    c.click(world);
+    // The wheel over the world zooms the camera.
+    c.event(HostEvent::CursorMoved {
+        x: world.0,
+        y: world.1,
+    });
+    c.frame();
+    c.event(HostEvent::MouseWheel { notches: 1.0 });
     c.frames(3);
-    assert!(c.hold().0, "a click on the world");
-    c.hold_ends_after_ten_seconds("the world clicked");
+    assert!(c.hold().0, "the wheel on the world");
+    c.wait_out("the wheel on the world");
+    // Over a window it scrolls the window.
+    c.tap(I_KEY);
+    c.frames(3);
+    let (targets, layers) = c.controls();
+    let at = 1 + layers
+        .iter()
+        .position(|l| l.name == "Inventory")
+        .expect("the inventory is open");
+    let slot = targets
+        .iter()
+        .find(|t| t.layer == at)
+        .map(|t| t.rect)
+        .expect("a slot");
+    c.event(HostEvent::CursorMoved {
+        x: f64::from(slot.x + slot.w / 2.0),
+        y: f64::from(slot.y + slot.h / 2.0),
+    });
+    c.frame();
+    assert!(c.horizon().ui.pointer_over_ui, "over the inventory");
+    c.event(HostEvent::MouseWheel { notches: -1.0 });
+    c.frames(SECOND);
+    assert_eq!(c.hold(), (false, None), "the wheel over a window");
     c.finish();
 }
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn the_bar_shows_the_engines_hold_and_fills_again_with_each_key_while_held() {
+fn the_bar_shows_the_engines_hold_and_fills_again_with_each_step_while_held() {
     let mut c = Client::automating("bar");
     let tab = c.log_control("Automation");
     c.click_on(tab);
-    assert!(c.hold().0, "the press on the tab");
+    assert_eq!(c.hold(), (false, None), "the press on the tab");
+    c.tap(W);
+    assert!(c.hold().0, "the step forward");
     let full = c.hold_line();
     assert!(full > 0.0, "the line is drawn");
     for second in 1..=4 {
@@ -933,8 +1040,8 @@ fn the_bar_shows_the_engines_hold_and_fills_again_with_each_key_while_held() {
             "{second} s: drawn {drawn}, the engine's {left}"
         );
     }
-    // A key while it is held: the engine's hold starts again, and so does the line.
-    c.tap(Key::new(0x47, 0x22));
+    // A step while it is held: the engine's hold starts again, and so does the line.
+    c.tap(W);
     let drawn = c.hold_line() / full;
     assert!(drawn > 0.97, "full again: {drawn}");
     c.finish();
@@ -947,8 +1054,9 @@ fn go_ends_the_hold_at_once_and_nothing_restarts_it() {
     let mut c = Client::automating("go");
     let tab = c.log_control("Automation");
     c.click_on(tab);
+    c.tap(W);
     c.frames(2 * SECOND);
-    assert!(c.hold().0, "held after the press on the tab");
+    assert!(c.hold().0, "held after the step forward");
     let go = c.log_control(GO);
     c.click_on(go);
     assert_eq!(c.hold(), (false, None), "Go ends the hold at once");
@@ -971,5 +1079,31 @@ fn go_ends_the_hold_at_once_and_nothing_restarts_it() {
         c.frames(SECOND);
         assert_eq!(c.hold(), (false, None), "{second} s after Go");
     }
+    c.finish();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_automations_switch_in_options_stops_the_run_and_a_start_is_refused_while_it_is_off() {
+    let off =
+        pyreal_automation::Phase::Stopped("Stopped because Automations was turned off.".into());
+    let mut c = Client::automating("switch");
+    let set = |c: &mut Client, on: bool| {
+        let ui = c.shell.horizon.ui.as_mut().expect("Horizon");
+        ui.apply_settings(&[("automation-menu".to_owned(), on.to_string())]);
+    };
+    set(&mut c, false);
+    c.frames(3);
+    assert_eq!(c.status().phase, off);
+    c.host()
+        .ask_automation(pyreal_plugin_host::automation::Ask::Switch(
+            pyreal_plugin_api::BotFeature::SelfBuff,
+            true,
+        ));
+    c.frames(3);
+    assert_eq!(c.status().phase, off, "a key or a button starts nothing");
+    set(&mut c, true);
+    c.frames(3);
+    assert_eq!(c.status().phase, off, "turning it on starts nothing");
     c.finish();
 }

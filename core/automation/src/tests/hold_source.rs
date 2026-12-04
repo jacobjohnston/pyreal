@@ -66,7 +66,7 @@ fn each_hold_names_what_started_it_once() {
     );
     r.on(BotFeature::Combat).unwrap();
     r.tick();
-    let held = InputKind::Movement.from_source("a movement key is held (Strafe Left)");
+    let held = InputKind::Movement.from_source("you are holding Strafe Left");
     // Held for 20 seconds, the hold goes on with one line.
     for _ in 0..20 {
         r.auto.note_input(held.clone());
@@ -74,7 +74,7 @@ fn each_hold_names_what_started_it_once() {
     }
     // Over, the next hold has a line of its own.
     r.after(11.0);
-    r.auto.note_input(InputKind::WorldClick);
+    r.auto.note_input(InputKind::Camera);
     r.after(0.1);
     let said: Vec<_> = r
         .lines(LineKind::Note)
@@ -84,14 +84,16 @@ fn each_hold_names_what_started_it_once() {
     assert_eq!(
         said,
         [
-            "You took the controls: a movement key is held (Strafe Left).",
-            "You took the controls: a click on the world.",
+            "You took the controls: you are holding Strafe Left.",
+            "You took the controls: you moved the camera.",
         ]
     );
     // Input that leaves the controls with automation says nothing.
     r.after(11.0);
-    r.auto.note_input(InputKind::Camera);
-    r.after(0.1);
+    for input in [InputKind::Other, InputKind::Command] {
+        r.auto.note_input(input);
+        r.after(0.1);
+    }
     assert_eq!(
         r.lines(LineKind::Note)
             .iter()

@@ -129,8 +129,9 @@ pub struct HookFrame<'a> {
     /// Whether the player is moving the character: a movement key held down that moves it, or
     /// the player's own run lock on. Automation waits until a few seconds after it ends.
     pub player_moving: bool,
-    /// What has the player moving the character, when [`Self::player_input`] or
-    /// [`Self::player_moving`] is set and the client knows.
+    /// What the player did to the character's movement or the camera since the hook last ran, or
+    /// holds now: only the player's own input that moved them, never automation's, a plugin's,
+    /// nav's or the server's. Automation's hold on the controls starts from this alone.
     pub player_control: Option<PlayerControl>,
     /// Whether the server took control of the character's movement since the hook last ran (to
     /// walk it to something used or attacked, or through a stance change or a teleport): a hook's
@@ -443,26 +444,63 @@ impl NavKey {
     }
 }
 
-/// What has the player moving the character, for automation's log.
+/// The player's own movement of the character or the camera, for automation's hold and its log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerControl {
-    /// A movement control pressed (`true`) or let go this frame.
-    Pressed(pyreal_client_contract::actions::ActionId, bool),
+    /// A movement control that moved the character: pressed (`true`) or let go. For the run lock,
+    /// whether it is now on.
+    Moved(pyreal_client_contract::actions::ActionId, bool),
     /// A movement control held down.
     Held(pyreal_client_contract::actions::ActionId),
     /// The player's own run lock on.
     RunLock,
+    /// The camera moved.
+    Camera(CameraMove),
+}
+
+/// How the player moved the camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraMove {
+    /// Turned or tilted, by the mouse, a stick or the camera keys.
+    Turned,
+    /// Zoomed, by the wheel, a stick or the camera keys.
+    Zoomed,
+    /// Another view chosen: the default view, the first person view, the map or the front view.
+    View,
 }
 
 impl PlayerControl {
-    /// What it is, in a few words: "a movement key is held (Strafe Left)".
+    /// Whether it is the camera rather than the character.
+    #[must_use]
+    pub const fn is_camera(self) -> bool {
+        matches!(self, Self::Camera(_))
+    }
+
+    /// What the player did, in a few words: "you moved forward".
     #[must_use]
     pub fn describe(self) -> String {
+        use pyreal_client_contract::actions::movement as m;
         match self {
-            Self::Pressed(id, true) => format!("a movement key was pressed ({})", control_name(id)),
-            Self::Pressed(id, false) => format!("a movement key was let go ({})", control_name(id)),
-            Self::Held(id) => format!("a movement key is held ({})", control_name(id)),
-            Self::RunLock => "the run lock is on".to_owned(),
+            Self::Moved(m::AUTORUN, on) => {
+                format!("you turned the run lock {}", if on { "on" } else { "off" })
+            }
+            Self::Moved(id, true) => match id {
+                m::MOVE_FORWARD => "you moved forward".to_owned(),
+                m::MOVE_BACKWARD => "you moved back".to_owned(),
+                m::STRAFE_LEFT => "you stepped left".to_owned(),
+                m::STRAFE_RIGHT => "you stepped right".to_owned(),
+                m::TURN_LEFT => "you turned left".to_owned(),
+                m::TURN_RIGHT => "you turned right".to_owned(),
+                m::JUMP => "you jumped".to_owned(),
+                m::STOP_MOVING => "you stopped".to_owned(),
+                _ => format!("you moved ({})", control_name(id)),
+            },
+            Self::Moved(id, false) => format!("you let go of {}", control_name(id)),
+            Self::Held(id) => format!("you are holding {}", control_name(id)),
+            Self::RunLock => "your run lock is on".to_owned(),
+            Self::Camera(CameraMove::Turned) => "you turned the camera".to_owned(),
+            Self::Camera(CameraMove::Zoomed) => "you zoomed the camera".to_owned(),
+            Self::Camera(CameraMove::View) => "you changed the camera's view".to_owned(),
         }
     }
 }
@@ -620,7 +658,7 @@ impl<'a> HookFrame<'a> {
         self
     }
 
-    /// The same frame, saying what has the player moving the character.
+    /// The same frame, saying what the player did to the character's movement or the camera.
     #[must_use]
     pub const fn with_player_control(mut self, control: Option<PlayerControl>) -> Self {
         self.player_control = control;

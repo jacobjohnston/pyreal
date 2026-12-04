@@ -353,10 +353,12 @@ impl<H: Host> ClientShell<H> {
         // The world's policy also says which of the client's own features it turns off.
         ui.set_world_policy(host.policy());
         ui.set_policy_origin(host.policy_origin());
+        host.set_automations_allowed(ui.automations_allowed());
         // The automation engine: the player's presses and the window's requests go to it, and
-        // its status comes back to the window and the Automation tab.
+        // its status comes back to the window and the Automation tab. Presses here only say the
+        // player is at the keyboard; the hold comes from the player's movement, at the frame.
         let input = ui.take_player_input();
-        if input.acted {
+        if input.deed {
             host.note_automation_input(pyreal_automation::InputKind::Action);
         } else if input.world_click {
             host.note_automation_input(pyreal_automation::InputKind::WorldClick);

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use pyreal_plugin_api::pace::{chat_line_fits, PLAYER_YIELD_SECS};
+use pyreal_plugin_api::pace::{chat_line_fits, PLAYER_ACTIONS_TAKE_CONTROLS, PLAYER_YIELD_SECS};
 use pyreal_plugin_api::{gate, AutoDomain, BotFeature, Gate, GateContext, Reason, WorldPolicy};
 
 use crate::action::{Action, ActionId, ActionKind, Body, RateLimits, HOST_TIMEOUT};
@@ -81,7 +81,7 @@ pub const ONE_AT_A_TIME: [(BotFeature, BotFeature, &str); 2] = [
 /// The player's input, as the client reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InputKind {
-    /// A movement key.
+    /// The player's own movement of the character: a key, a stick or a button that moved it.
     Movement,
     /// A click on the world.
     WorldClick,
@@ -89,24 +89,26 @@ pub enum InputKind {
     Command,
     /// An action in the game: an attack, a cast, a use, a target chosen, a stance or a wield.
     Action,
-    /// The camera moved.
+    /// The player moved the camera.
     Camera,
     /// Any other key or click.
     Other,
 }
 
 impl InputKind {
-    /// Whether it takes the controls from automation for a few seconds.
+    /// Whether it takes the controls from automation for a few seconds: the player's movement and
+    /// camera, and their game actions only while [`PLAYER_ACTIONS_TAKE_CONTROLS`] is on.
     #[must_use]
     pub const fn takes_controls(self) -> bool {
-        matches!(
-            self,
-            Self::Movement | Self::WorldClick | Self::Command | Self::Action
-        )
+        match self {
+            Self::Movement | Self::Camera => true,
+            Self::WorldClick | Self::Action => PLAYER_ACTIONS_TAKE_CONTROLS,
+            Self::Command | Self::Other => false,
+        }
     }
 }
 
-/// The player's input with what it was, for the log: "a movement key is held (Strafe Left)".
+/// The player's input with what it was, for the log: "you moved forward".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerInput {
     pub kind: InputKind,
@@ -134,12 +136,12 @@ impl PlayerInput {
     /// What it was, in a few words.
     fn describe(&self) -> &str {
         self.source.as_deref().unwrap_or(match self.kind {
-            InputKind::Movement => "a movement",
-            InputKind::WorldClick => "a click on the world",
-            InputKind::Command => "a typed command",
-            InputKind::Action => "an action or a press in the interface",
-            InputKind::Camera => "the camera moved",
-            InputKind::Other => "a key or a click",
+            InputKind::Movement => "you moved",
+            InputKind::WorldClick => "you clicked on the world",
+            InputKind::Command => "you typed a command",
+            InputKind::Action => "you acted in the game",
+            InputKind::Camera => "you moved the camera",
+            InputKind::Other => "you pressed a key or a button",
         })
     }
 }
@@ -205,6 +207,8 @@ const fn interruptible(kind: ActionKind) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ending {
     Player,
+    /// The Automations switch in Options was turned off.
+    Disabled,
     Panic,
     Hard(HardStop),
 }
@@ -304,7 +308,12 @@ pub struct Automation<W: World> {
     meta: Option<MetaSwitch>,
     /// Features turned on or off with another, for its one log line.
     joined: Vec<BotFeature>,
+    /// The player's Automations switch: while it is off nothing starts.
+    allowed: bool,
 }
+
+/// Why a start is refused while the Automations switch is off.
+pub const AUTOMATIONS_OFF: &str = "Automations is turned off in Options.";
 
 impl<W: World> Automation<W> {
     #[must_use]
@@ -360,6 +369,7 @@ impl<W: World> Automation<W> {
             resting: BTreeMap::new(),
             meta: None,
             joined: Vec::new(),
+            allowed: true,
         }
     }
 
@@ -487,6 +497,9 @@ impl<W: World> Automation<W> {
         }
         if self.on.contains(&f) {
             return Ok(());
+        }
+        if !self.allowed {
+            return Err(AUTOMATIONS_OFF.to_owned());
         }
         if let Some((other, rule)) = ONE_AT_A_TIME
             .iter()
@@ -726,6 +739,24 @@ impl<W: World> Automation<W> {
         if self.paused.take().is_some() {
             self.line(LineKind::Note, "Resumed by you.");
         }
+    }
+
+    /// The Automations switch: turning it off stops everything that runs and refuses every start
+    /// until it is turned on, which starts nothing by itself.
+    pub fn set_allowed(&mut self, world: &mut W, allowed: bool) {
+        if self.allowed == allowed {
+            return;
+        }
+        self.allowed = allowed;
+        if !allowed && (!self.on.is_empty() || !self.leases.is_empty() || self.meta.is_some()) {
+            self.end(world, Ending::Disabled);
+        }
+    }
+
+    /// Whether the Automations switch is on.
+    #[must_use]
+    pub const fn is_allowed(&self) -> bool {
+        self.allowed
     }
 
     /// Stop every feature, and every activity a plugin runs.
@@ -2125,10 +2156,11 @@ impl<W: World> Automation<W> {
         world.halt();
         let sentence = match &ending {
             Ending::Player => "Stopped by you.".to_owned(),
+            Ending::Disabled => "Stopped because Automations was turned off.".to_owned(),
             Ending::Panic => "Stopped by the panic key. Peace mode was asked for.".to_owned(),
             Ending::Hard(stop) => stop.sentence(),
         };
-        if !matches!(ending, Ending::Player) {
+        if !matches!(ending, Ending::Player | Ending::Disabled) {
             world.peace();
         }
         let held: Vec<BotFeature> = self.leases.keys().copied().collect();
@@ -2144,7 +2176,7 @@ impl<W: World> Automation<W> {
         self.stopped = Some(sentence);
         self.hard = match ending {
             Ending::Hard(stop) => Some(stop),
-            Ending::Player | Ending::Panic => None,
+            Ending::Player | Ending::Disabled | Ending::Panic => None,
         };
     }
 

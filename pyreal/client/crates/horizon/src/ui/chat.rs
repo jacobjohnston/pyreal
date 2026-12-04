@@ -812,6 +812,8 @@ pub struct ChatLog {
     auto: automation_tab::Feed,
     /// The Automation tab as it last stood, to put it back there.
     auto_was: Option<Tab>,
+    /// The Automations switch in Options: off, the Automation tab stays out of every chat window.
+    pub automations_on: bool,
     /// How many automation lines the Automation tab has shown, counted from the first.
     auto_seen: usize,
     /// The Automation tab showed a stop with nothing left on, and then the player left it.
@@ -826,8 +828,6 @@ pub struct ChatLog {
     glyph_tip: Option<&'static str>,
     /// The Automation tab's lines and sentence as drawn this frame, for tests.
     auto_shown: Vec<(String, Argb)>,
-    /// Where the Automation tab's bar was drawn last frame.
-    auto_bar: Option<Rect>,
 }
 
 /// The least time between two chat alerts, in seconds.
@@ -1589,7 +1589,6 @@ impl ChatLog {
         self.follow_automation_tab();
         self.auto_shown.clear();
         self.glyph_tip = None;
-        self.auto_bar = None;
         self.follow_windows(ctx.time);
         self.carry_over(state, out);
         if std::mem::take(&mut self.write_places) {
@@ -3012,7 +3011,6 @@ impl ChatLog {
                     text: self.entry_text(&text),
                     window: window::MAIN,
                 });
-                out.typed = true;
             }
             self.told.clear();
             let shown = self.shown_in(0);

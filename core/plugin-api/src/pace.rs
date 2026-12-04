@@ -12,6 +12,9 @@ pub const CHAT_WINDOW_SECS: f64 = 3.0;
 /// Seconds after the player moves the character themselves during which automated movement (and,
 /// for the native engine, casting) waits.
 pub const PLAYER_YIELD_SECS: f64 = 10.0;
+/// Whether the player's game actions that move nothing (a cast, an attack, a use, a target chosen,
+/// a click on the world) start that wait too. Off, only the player's movement and camera do.
+pub const PLAYER_ACTIONS_TAKE_CONTROLS: bool = false;
 
 /// How long the host's action queue waits for an action's answer, in seconds after it is sent:
 /// the one table the queue and the native engine both time actions by.

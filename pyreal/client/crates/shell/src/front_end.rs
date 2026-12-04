@@ -829,7 +829,8 @@ pub(crate) fn route_host_event<H: Host>(
         } if forward || !*pressed => {
             cx.orbit_button(*button == pyreal_input::keys::MouseButton::Right, *pressed);
         }
-        // The middle button over the world locks or frees the run.
+        // The middle button over the world locks or frees the run: one edge, since each edge of the
+        // run lock turns it over.
         HostEvent::MouseInput {
             button: pyreal_input::keys::MouseButton::Middle,
             pressed: true,
@@ -837,7 +838,6 @@ pub(crate) fn route_host_event<H: Host>(
             use pyreal_client_runtime::actions::{Action, ActionId};
             const AUTORUN: ActionId = pyreal_client_contract::actions::movement::AUTORUN;
             cx.inject_action(Action::begin(AUTORUN));
-            cx.inject_action(Action::end(AUTORUN));
         }
         HostEvent::KeyboardInput { key, pressed, .. } if forward => {
             flycam_key(cx, shell, *key, *pressed);

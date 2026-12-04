@@ -151,18 +151,15 @@ fn the_players_movement_holds_casting_a_few_seconds() {
     assert!(!casts(&run).is_empty());
     let status = run.host().automation().expect("engine").status();
     assert_eq!(status.held, None);
-    // A click on the world from the interface takes the controls too, and says so on the bar
-    // alone, never in the log.
+    // A click on the world from the interface moves nothing and takes no controls.
     run.host().note_automation_input(InputKind::WorldClick);
     run.advance(0.1);
     let status = run.host().automation().expect("engine").status();
-    assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
-    let took = "You took the controls. Automated movement and casting wait a few seconds.";
-    assert_eq!(count(&mut run, LineKind::Note, took), 0);
+    assert_eq!(status.held, None);
 }
 
 #[test]
-fn a_player_who_attacks_or_casts_standing_still_keeps_the_hold() {
+fn a_player_who_attacks_or_casts_standing_still_takes_no_controls_and_the_camera_does() {
     let mut run = caster_run();
     run.host()
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
@@ -171,23 +168,14 @@ fn a_player_who_attacks_or_casts_standing_still_keeps_the_hold() {
         run.host().note_automation_input(InputKind::Action);
         run.advance(2.0);
         let status = run.host().automation().expect("engine").status();
-        assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
-        assert!(status.controls_since.is_some());
+        assert_eq!(status.held, None);
     }
-    assert!(casts(&run).is_empty(), "{:?}", run.sent());
-    run.advance(7.0);
-    assert!(
-        casts(&run).is_empty(),
-        "10 s after the last: {:?}",
-        run.sent()
-    );
-    run.advance(5.0);
-    assert!(!casts(&run).is_empty());
-    // The camera keeps the player at the keyboard but never holds.
+    assert!(!casts(&run).is_empty(), "casting went on: {:?}", run.sent());
+    // The player turning the camera holds.
     run.host().note_automation_input(InputKind::Camera);
     run.advance(0.1);
     let status = run.host().automation().expect("engine").status();
-    assert_eq!(status.held, None);
+    assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
 }
 
 #[test]
@@ -642,4 +630,35 @@ fn impenetrability_on_the_coat_is_read_first_and_never_cast_over_a_stronger_one(
     );
     assert!(run.sent().contains(&format!("appraise {COAT:#x}")));
     dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn turning_automations_off_stops_the_run_and_a_hotkey_or_button_then_starts_nothing() {
+    let mut run = caster_run();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(2.0);
+    assert!(run.host().automation().expect("engine").engine.any_on());
+    run.host().set_automations_allowed(false);
+    run.advance(2.0);
+    let sentence = "Stopped because Automations was turned off.";
+    assert_eq!(count(&mut run, LineKind::Stop, sentence), 1);
+    assert!(!run.host().automation().expect("engine").engine.any_on());
+    // A key or a Command Button asks the same switch; the engine refuses it.
+    let sent = casts(&run).len();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.host().ask_automation(Ask::Resume);
+    run.advance(30.0);
+    assert!(!run.host().automation().expect("engine").engine.any_on());
+    assert_eq!(casts(&run).len(), sent, "nothing was cast");
+    // Turning it on starts nothing by itself.
+    run.host().set_automations_allowed(true);
+    run.advance(30.0);
+    assert!(!run.host().automation().expect("engine").engine.any_on());
+    assert_eq!(casts(&run).len(), sent);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(2.0);
+    assert!(run.host().automation().expect("engine").engine.any_on());
 }

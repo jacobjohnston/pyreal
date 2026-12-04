@@ -658,7 +658,7 @@ fn at_the_keyboard_the_fight_waits_when_the_player_is_away_and_goes_on_at_a_key(
         away,
         "waits once 10 minutes pass with no input"
     );
-    f.engine.note_input(InputKind::Camera);
+    f.engine.note_input(InputKind::Other);
     f.run(20);
     assert!(
         attacks(&f).len() > away,

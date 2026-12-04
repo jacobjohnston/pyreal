@@ -153,7 +153,7 @@ fn an_attended_feature_waits_when_the_player_is_away_and_resumes_on_input() {
     let sent = r.world.sent.len();
     r.run(5.0, 0.5);
     assert_eq!(r.world.sent.len(), sent, "nothing while away");
-    r.auto.note_input(InputKind::Camera);
+    r.auto.note_input(InputKind::Other);
     r.after(0.1);
     assert!(!r.auto.status().feature(BotFeature::Combat).unwrap().away);
     assert_eq!(r.auto.status().held, None);

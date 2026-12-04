@@ -3153,6 +3153,7 @@ impl PluginRun {
                 .with_places(places)
                 .with_control(self.player_moves, self.server_takes_control)
                 .with_player_moving(self.player_moving)
+                .with_player_control(player_control(self.player_moves, self.player_moving))
                 .with_travel(&self.travel.status, Some(&self.travel.store));
             self.host.step(&mut frame);
             frame.into_output()
@@ -4172,5 +4173,20 @@ impl PluginRun {
             .weenie(ObjectId(id))
             .and_then(|w| w.pwd.container_id)
             .map(|c| c.0)
+    }
+}
+
+/// What the fake client says the player did: a forward press when they moved, Forward held while
+/// they keep moving.
+fn player_control(
+    moved: bool,
+    moving: bool,
+) -> Option<pyreal_client_runtime::frame_hook::PlayerControl> {
+    use pyreal_client_contract::actions::movement::MOVE_FORWARD;
+    use pyreal_client_runtime::frame_hook::PlayerControl;
+    if moved {
+        Some(PlayerControl::Moved(MOVE_FORWARD, true))
+    } else {
+        moving.then_some(PlayerControl::Held(MOVE_FORWARD))
     }
 }

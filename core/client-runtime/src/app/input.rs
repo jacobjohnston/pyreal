@@ -88,6 +88,7 @@ impl<S: Shell> App<S> {
         self.last_mouse_move = self.timer.cur_time;
         // A fresh hold starts from the cursor's next sample, never from where it was left.
         self.last_cursor = None;
+        self.look_from = None;
     }
 
     /// The `CursorMoved` arm, split out with [`Self::mouse_look_button`] and for the same reason.
@@ -101,6 +102,17 @@ impl<S: Shell> App<S> {
                 let (dx, dy) = ((now.0 - prev.0) as f32, (now.1 - prev.1) as f32);
                 if dx != 0.0 || dy != 0.0 {
                     self.last_mouse_move = self.timer.cur_time;
+                    // The player turns the camera once the pointer has gone a drag's distance, so
+                    // a click on the world is no turn.
+                    let from = *self.look_from.get_or_insert(prev);
+                    let (fx, fy) = (now.0 - from.0, now.1 - from.1);
+                    if fx * fx + fy * fy
+                        > f64::from(pyreal_client_contract::actions::ui::DRAG_THRESHOLD_SQUARED)
+                    {
+                        self.note_player_control(crate::frame_hook::PlayerControl::Camera(
+                            crate::frame_hook::CameraMove::Turned,
+                        ));
+                    }
                 }
                 if let Some(mut world) = self.present.scene_mut(self.world.as_mut()) {
                     // With a body this is camera-set mouse look through
@@ -265,26 +277,16 @@ impl<S: Shell> App<S> {
             self.play_transient_motions();
         }
         // The client's own steering (a journey's keys, a frame hook's run lock) first, as the
-        // game's own movement under any interface; then the player's.
-        let mut events = self.actions.take_steered();
+        // game's own movement under any interface; then the player's. Each is tagged with whose it
+        // is (`true` the player's) as far as the movement and the camera.
+        let mut events: Vec<(bool, Steer)> = self
+            .actions
+            .take_steered()
+            .into_iter()
+            .map(|s| (false, s))
+            .collect();
         let pending = std::mem::take(&mut self.orbit_pending);
         let taken = self.actions.take();
-        // The player moved the character: a key, or an interface's stick or mouse buttons.
-        if let Some(a) = pending
-            .iter()
-            .chain(&taken)
-            .find(|a| crate::actions::is_movement(a))
-        {
-            self.player_moves += 1;
-            self.player_moved = Some((a.id, a.is_start()));
-        }
-        // A turn of the run lock.
-        if pending.iter().chain(&taken).any(|a| {
-            a.id == pyreal_client_contract::actions::movement::AUTORUN
-                && a.phase == pyreal_client_contract::actions::ActionPhase::Begin
-        }) {
-            self.player_lock_turned = true;
-        }
         // Under the orbit camera the movement keys are turned into the game's movement as it reads
         // them; the mouse's asks are already the game's.
         let mut player = pending;
@@ -300,25 +302,13 @@ impl<S: Shell> App<S> {
             }
             None => player.extend(taken),
         }
-        // The movement controls the player holds, read from what the game is asked, so a control
-        // re-keyed (a turn into a sidestep) is ended by its own end.
-        for a in &player {
-            if crate::actions::held_control(a.id)
-                && a.phase != pyreal_client_contract::actions::ActionPhase::Repeat
-            {
-                self.player_held.retain(|id| *id != a.id);
-                if a.phase == pyreal_client_contract::actions::ActionPhase::Begin {
-                    self.player_held.push(a.id);
-                }
-            }
-        }
-        events.extend(player.into_iter().map(Steer::Action));
+        events.extend(player.into_iter().map(|a| (true, Steer::Action(a))));
         if events.is_empty() {
             return;
         }
         self.read_toggle_run();
         let mut declined = Vec::with_capacity(events.len());
-        for e in events {
+        for (by_player, e) in events {
             let e = match e {
                 Steer::Action(a) => a,
                 // A run lock wanted: turned over by its own action only when it is not already
@@ -352,12 +342,19 @@ impl<S: Shell> App<S> {
             // rather than duplicated.
             let m =
                 crate::actions::movement::on_action(&e, crate::actions::emote::command_for_action);
+            let before = self.movement.is_enabled().then_some(self.char_input);
             if self.apply_jump_action(shell, m) {
+                if by_player {
+                    self.note_player_movement(&e, before);
+                }
                 self.events
                     .push(FrameEvent::ActionRouted(ActionRoute::Jump));
                 continue;
             }
             if self.movement.on_action(m, &mut self.char_input) {
+                if by_player {
+                    self.note_player_movement(&e, before);
+                }
                 self.events
                     .push(FrameEvent::ActionRouted(ActionRoute::Movement));
                 // Accepting a new movement substate or listless motion invokes the movement
@@ -373,12 +370,18 @@ impl<S: Shell> App<S> {
             }
             let cmd = crate::actions::camera::on_action(&e);
             if Self::apply_camera_action(&mut self.input, cmd) {
+                if by_player {
+                    self.note_player_camera(cmd);
+                }
                 self.events
                     .push(FrameEvent::ActionRouted(ActionRoute::Camera));
                 continue;
             }
             // The other eight camera commands, which need the world.
             if self.apply_world_camera_action(shell, cmd) {
+                if by_player {
+                    self.note_player_camera(cmd);
+                }
                 self.events
                     .push(FrameEvent::ActionRouted(ActionRoute::WorldCamera));
                 continue;
@@ -795,5 +798,72 @@ impl<S: Shell> App<S> {
             _ => return false,
         }
         true
+    }
+
+    /// The player's movement control `a`, taken by the movement stage, with the character's
+    /// movement `before` it (`None` while the stage is off and moves nothing). It moved the
+    /// character when it changed that movement, jumped, or pressed a held control that adds to it;
+    /// the walk key alone moves nothing. A held control is kept as held only once it moved them.
+    fn note_player_movement(
+        &mut self,
+        a: &crate::actions::Action,
+        before: Option<crate::character::CharacterInput>,
+    ) {
+        use pyreal_client_contract::actions::{movement as m, ActionPhase};
+        if a.phase == ActionPhase::Repeat {
+            return;
+        }
+        if a.id == m::AUTORUN {
+            self.player_run_lock = self.char_input.auto_run;
+        }
+        let held = crate::actions::held_control(a.id) && a.id != m::TOGGLE_RUN_WALK;
+        if held {
+            self.player_held.retain(|id| *id != a.id);
+        }
+        let Some(before) = before else {
+            return;
+        };
+        let moves = |i: crate::character::CharacterInput| {
+            [
+                i.forward,
+                i.back,
+                i.step_left,
+                i.step_right,
+                i.turn_left,
+                i.turn_right,
+                i.auto_run,
+            ]
+        };
+        let begun = a.phase == ActionPhase::Begin;
+        if moves(before) == moves(self.char_input) && !(held && begun) && a.id != m::JUMP {
+            return;
+        }
+        if held && begun {
+            self.player_held.push(a.id);
+        }
+        let start = if a.id == m::AUTORUN {
+            self.char_input.auto_run
+        } else {
+            begun
+        };
+        self.note_player_control(crate::frame_hook::PlayerControl::Moved(a.id, start));
+    }
+
+    /// The player's camera command `cmd`, taken by the camera: noted when it moves the camera, not
+    /// when a camera key is let go.
+    fn note_player_camera(&mut self, cmd: crate::actions::camera::CameraCommand) {
+        use crate::actions::camera::CameraCommand as C;
+        use crate::frame_hook::CameraMove;
+        let what = match cmd {
+            C::Rotate { .. } | C::Raise { .. } | C::Lower { .. } => CameraMove::Turned,
+            C::Closer { .. } | C::Farther { .. } => CameraMove::Zoomed,
+            C::SetDefaultOffsets
+            | C::SetInHead
+            | C::ToggleLookDown
+            | C::ToggleMapMode
+            | C::FrontView(true) => CameraMove::View,
+            _ => return,
+        };
+        self.note_player_control(crate::frame_hook::PlayerControl::Camera(what));
     }
 }

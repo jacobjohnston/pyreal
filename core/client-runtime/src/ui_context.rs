@@ -654,6 +654,12 @@ impl<'a, S: Shell> UiContext<'a, S> {
         };
         let asks = self.app.orbit_keys.stick(movement, settings);
         self.app.orbit_pending.extend(asks);
+        if look != (0.0, 0.0) {
+            self.app
+                .note_player_control(crate::frame_hook::PlayerControl::Camera(
+                    crate::frame_hook::CameraMove::Turned,
+                ));
+        }
         // While a spell is cast the look stick turns the player across, the camera following;
         // it still tilts the camera.
         if self.app.orbit_keys.locked() && !self.app.orbit_keys.mouse_turns_player() {
@@ -687,6 +693,12 @@ impl<'a, S: Shell> UiContext<'a, S> {
         }
         if let Some(c) = self.app.world.as_mut().and_then(|w| w.character.as_mut()) {
             c.camera.orbit.zoom(notches);
+            if notches != 0.0 {
+                self.app
+                    .note_player_control(crate::frame_hook::PlayerControl::Camera(
+                        crate::frame_hook::CameraMove::Zoomed,
+                    ));
+            }
         }
     }
 

@@ -67,7 +67,7 @@ impl<S: Shell> App<S> {
             .filter(|a| !a.is_empty());
         let session = self.hook_session_facts();
         let player_moving = self.player_moving();
-        let player_control = self.player_control(player_moving);
+        let player_control = self.player_control();
         let output = {
             let view = self.hud.view(&self.objects);
             let player = self
@@ -108,7 +108,7 @@ impl<S: Shell> App<S> {
             )
             .with_control(
                 // The player's own movement since the hook last ran, carried out or still to be
-                // offered, under any interface.
+                // offered, under any interface: the player's movement comes before a hook's.
                 self.player_moves != self.hook_player_moves || self.actions.player_movement(),
                 // The server took control of the character's movement since the hook last ran.
                 // (Being under its control is a latch the player's next movement lifts, set
@@ -302,43 +302,34 @@ impl<S: Shell> App<S> {
         }
     }
 
-    /// Whether the player is moving the character: they hold a movement key other than the walk
-    /// key, or the run lock is on and was last turned by them. The character's movement input is
-    /// not read: automation's own steering sets it too.
+    /// Whether the player is moving the character: they hold a movement key that moved it, or the
+    /// run lock is on and was last turned by them.
     pub(super) fn player_moving(&mut self) -> bool {
-        let auto_run = self.char_input.auto_run;
-        if std::mem::take(&mut self.player_lock_turned) {
-            self.player_run_lock = auto_run;
-        }
-        self.player_run_lock &= auto_run;
-        self.player_run_lock || self.player_moving_key().is_some()
+        self.player_run_lock &= self.char_input.auto_run;
+        self.player_run_lock || !self.player_held.is_empty()
     }
 
-    /// The movement key the player holds that moves the character: any but the walk key.
-    fn player_moving_key(&self) -> Option<pyreal_client_contract::actions::ActionId> {
-        self.player_held
-            .iter()
-            .copied()
-            .find(|id| *id != pyreal_client_contract::actions::movement::TOGGLE_RUN_WALK)
+    /// What the player did to the character's movement or the camera since the hook last ran, or
+    /// holds now. See [`Self::note_player_control`] for where it is noted.
+    fn player_control(&mut self) -> Option<crate::frame_hook::PlayerControl> {
+        use crate::frame_hook::{CameraMove, PlayerControl};
+        let look = &self.input;
+        let looking = look.look_left || look.look_right || look.look_up || look.look_down;
+        self.player_took
+            .take()
+            .or_else(|| self.player_held.first().copied().map(PlayerControl::Held))
+            .or_else(|| self.player_run_lock.then_some(PlayerControl::RunLock))
+            .or_else(|| looking.then_some(PlayerControl::Camera(CameraMove::Turned)))
     }
 
-    /// What has the player moving the character this frame, for the hook to name.
-    fn player_control(&self, moving: bool) -> Option<crate::frame_hook::PlayerControl> {
-        use crate::frame_hook::PlayerControl;
-        if moving {
-            return Some(
-                self.player_moving_key()
-                    .map_or(PlayerControl::RunLock, PlayerControl::Held),
-            );
+    /// The player moved the character or the camera: the one place the player's own movement is
+    /// noted for the frame hook, always where the movement or the camera change happened, never
+    /// where a key was only pressed.
+    pub(crate) fn note_player_control(&mut self, control: crate::frame_hook::PlayerControl) {
+        if !control.is_camera() {
+            self.player_moves += 1;
         }
-        if self.player_moves != self.hook_player_moves {
-            if let Some((id, start)) = self.player_moved {
-                return Some(PlayerControl::Pressed(id, start));
-            }
-        }
-        self.actions
-            .player_movement_action()
-            .map(|a| PlayerControl::Pressed(a.id, a.is_start()))
+        self.player_took.get_or_insert(control);
     }
 
     /// A heading the client's own steering sets at once, a journey's or a plugin's. The server

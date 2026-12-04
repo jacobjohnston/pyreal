@@ -145,13 +145,6 @@ impl ChatLog {
         self.glyph_tip
     }
 
-    /// Whether `(x, y)` is on the Automation tab's bar as last drawn: a press there talks to
-    /// automation and takes no controls.
-    #[must_use]
-    pub fn on_automation_bar(&self, (x, y): (f32, f32)) -> bool {
-        self.auto_bar.is_some_and(|r| r.contains(x, y))
-    }
-
     /// Each line the Automation tab drew this frame, its tag and text, with its text's colour;
     /// the bar's sentence last.
     #[must_use]
@@ -197,7 +190,17 @@ impl ChatLog {
             self.stop_seen = false;
             self.stop_read = false;
         }
-        if run.is_on() && !self.stop_read {
+        if !self.automations_on {
+            // Hidden by the switch: the tab goes, its place stays for when the switch is on again.
+            if let Some(t) = self.tabs.automation().cloned() {
+                self.tabs.automation_window = t.window;
+                self.auto_was = Some(t);
+                self.tabs.remove_automation();
+            }
+            if run == RunState::Stopped {
+                self.stop_read = true;
+            }
+        } else if run.is_on() && !self.stop_read {
             if self.tabs.automation().is_none() {
                 let was = self.auto_was.clone();
                 self.tabs.add_automation(was.as_ref());
@@ -279,7 +282,6 @@ impl ChatLog {
     ) {
         let k = p.scale;
         let run = self.auto.run;
-        self.auto_bar = Some(input);
         p.fill(input, 0xE020_1C14);
         p.fill(Rect::new(input.x, input.y, input.w, k), 0x80C8_B27A);
         let glyph = glyph_rect(row, k);
