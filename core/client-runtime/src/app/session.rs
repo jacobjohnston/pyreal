@@ -589,7 +589,11 @@ impl<S: Shell> App<S> {
         let scripted = self.cfg.enter_world;
         let no_ui = !shell.has_ui();
         let runtime_enters = !shell.drives_scripted_entry();
-        let wanted = self.cfg.start_char.clone();
+        let wanted = if self.cfg.start_char.is_empty() {
+            self.cfg.create_char.clone()
+        } else {
+            self.cfg.start_char.clone()
+        };
 
         // The `--linger` deadline, checked before the batch so a run with no traffic still ends.
         if scripted && self.script == EnterWorldScript::Entering && self.cfg.linger > 0.0 {
@@ -608,6 +612,9 @@ impl<S: Shell> App<S> {
                 SessionEvent::Extensions(names) => {
                     tracing::info!("the world has Dereth's extensions {names:?}");
                     self.interaction.set_extensions(names.clone());
+                }
+                SessionEvent::CharacterLooks(m) => {
+                    self.host_state.served_looks = served_looks(&m);
                 }
                 SessionEvent::CharacterSet(set) => {
                     // The persistent-data object's character-set notice is the hinge between
@@ -812,8 +819,24 @@ impl<S: Shell> App<S> {
                         // in a folder of its own at its server, which names itself as another
                         // than the one the files read through, is read through its own folder
                         // from now on, before the server asks again.
+                        // A manifest overtaken by its `0xF7E7` writes its deletions when it comes:
+                        // the patch's `0xF7EA` waits for the rest of one sent in parts, and one
+                        // that comes after the patch's end has the files read again.
                         pyreal_client_net::client_session::DddEvent::OverlayManifest(m) => {
-                            self.ddd.on_manifest(m);
+                            if self.ddd.on_manifest_part(m).send_end {
+                                link.net.session.send_ddd_end();
+                            }
+                            let late = self.ddd.take_late_changes();
+                            if !late.is_empty() {
+                                let summary = self
+                                    .ddd_invalidation
+                                    .get_or_insert_with(crate::ddd::DddSummary::default);
+                                for t in late {
+                                    if !summary.changed.contains(&t) {
+                                        summary.changed.push(t);
+                                    }
+                                }
+                            }
                             let rebase = self.ddd.take_rebase();
                             if self.ddd.take_switched() {
                                 // A world made over another set of files than those open is
@@ -908,11 +931,9 @@ impl<S: Shell> App<S> {
                                     tracing::warn!(
                                         "the patch stream cannot be opened; it comes as 0xF7E2s"
                                     );
-                                    link.net.session.send_ddd_bulk_decline(
-                                        &pyreal_protocol::admin::DddBulkDecline {
-                                            pending: self.ddd.pending_wire(),
-                                        },
-                                    );
+                                    link.net
+                                        .session
+                                        .send_ddd_bulk_decline(&self.ddd.pending_wire());
                                 }
                             }
                             None
@@ -1045,11 +1066,12 @@ impl<S: Shell> App<S> {
             && self.host_state.patch_finished;
         if let Some(set) = self.host_state.character_set.as_ref().filter(|_| ready) {
             // `-u`/`-user` names the character in the retail switch set and this build is the
-            // first thing to read it; without one, the first slot.
+            // first thing to read it. Nothing here makes a character, so `-r`/`-create`'s is
+            // entered when the account has it. A privileged account's characters are listed with
+            // a mark before the name, and are still the ones named. Without a name, or with one
+            // the account does not have, the first slot.
             let pick = set
-                .set
-                .iter()
-                .find(|c| !wanted.is_empty() && c.name.eq_ignore_ascii_case(&wanted))
+                .named(&wanted)
                 .or_else(|| set.set.first())
                 .map(|c| (c.id, c.name.clone()));
             let account = set.account.clone();
@@ -1071,9 +1093,11 @@ impl<S: Shell> App<S> {
     /// [`App::patch_clock`]), so the screens go on drawing the patch's progress while it is
     /// written. They wait for the world's manifest and its `0xF7E7`: the server sends both ahead of
     /// its offer, but the manifest is large and can come after the stream has begun, and a record
-    /// saved before it would be kept for a world the client had not yet been told of. Once a
-    /// stream has ended and every record it brought is applied, one that broke, or ended with
-    /// records still pending, is declined, and the server sends what is pending as `0xF7E2`s.
+    /// saved before it would be kept for a world the client had not yet been told of; a stream
+    /// that has brought all it can and still waits for them after
+    /// [`crate::bulk_patch::PATCH_START_WAIT`] is declined. Once a stream has ended and every
+    /// record it brought is applied, one that broke, or ended with records still pending, is
+    /// declined, and the server sends what is pending as `0xF7E2`s.
     pub(super) fn apply_bulk_records(&mut self) {
         use pyreal_client_contract::pregame::DddEvent as UiDdd;
         let Some(download) = self.bulk.as_mut() else {
@@ -1082,6 +1106,33 @@ impl<S: Shell> App<S> {
         let ready = (self.ddd.manifest_seen() || self.ddd.refusal().is_some())
             && self.ddd.phase() == crate::ddd::DddPhase::Patching;
         if !ready {
+            // A stream that has brought all it can, and whose records still wait after
+            // [`crate::bulk_patch::PATCH_START_WAIT`], is declined: what is pending comes as
+            // `0xF7E2`s, which wait for neither. With no start of the patch, nothing is pending, and
+            // the decline names nothing: the whole offer.
+            let now = self.patch_clock.now();
+            let Some(held) = download
+                .held_for(now)
+                .filter(|h| *h >= crate::bulk_patch::PATCH_START_WAIT)
+            else {
+                return;
+            };
+            self.bulk = None;
+            let pending = self.ddd.pending_wire();
+            let missing = if self.ddd.manifest_seen() {
+                "the start of the patch (0xF7E7)"
+            } else {
+                "the world's manifest (0xF7EC)"
+            };
+            tracing::warn!(
+                "the patch stream has brought what it can, and {missing} has not come in {:.0} s \
+                 since: the stream is declined, and the {} records pending come as 0xF7E2s",
+                held.as_secs_f64(),
+                pending.len()
+            );
+            if let Some(link) = self.link.as_mut() {
+                link.net.session.send_ddd_bulk_decline(&pending);
+            }
             return;
         }
         let began = self.patch_clock.now();
@@ -1124,9 +1175,28 @@ impl<S: Shell> App<S> {
         }
         if !pending.is_empty() {
             if let Some(link) = self.link.as_mut() {
-                link.net
-                    .session
-                    .send_ddd_bulk_decline(&pyreal_protocol::admin::DddBulkDecline { pending });
+                link.net.session.send_ddd_bulk_decline(&pending);
+            }
+        }
+    }
+
+    /// A patch whose `0xF7EA` has waited [`crate::bulk_patch::PATCH_START_WAIT`] by
+    /// [`App::patch_clock`] for the rest of a manifest sent in parts, with no part coming in, sends
+    /// it: the parts that came are dropped, and the world is patched without the manifest's checks
+    /// and deletions, as a stream declined for want of the manifest is. A minute is the stream's
+    /// own wait, and the parts were sent ahead of the patch's start.
+    pub(super) fn end_patch_whose_manifest_stalls(&mut self) {
+        if !self.ddd.end_held() {
+            return;
+        }
+        let now = self.patch_clock.now();
+        if self
+            .ddd
+            .end_if_parts_stall(now, crate::bulk_patch::PATCH_START_WAIT)
+            .send_end
+        {
+            if let Some(link) = self.link.as_mut() {
+                link.net.session.send_ddd_end();
             }
         }
     }
@@ -1911,8 +1981,12 @@ pub fn ddd_interrogation_response(
             }
         }
     }
+    // A client that keeps the world's records joins a manifest too long for one message sent in
+    // parts.
     let mut flags = if keeps_overlay {
-        DddInterrogationResponse::FLAG_OVERLAY | DddInterrogationResponse::FLAG_RECORDS
+        DddInterrogationResponse::FLAG_OVERLAY
+            | DddInterrogationResponse::FLAG_RECORDS
+            | DddInterrogationResponse::FLAG_MANIFEST_PARTS
     } else {
         0
     };
@@ -1968,6 +2042,55 @@ fn players_said(connections: i32, max_connections: i32) -> Option<u32> {
         return (connections > 0).then_some(players);
     }
     (connections <= max_connections).then_some(players)
+}
+
+/// The characters' looks of Dereth's `0xF7FE`, as the pre-game view holds them.
+fn served_looks(
+    m: &pyreal_protocol::extensions::CharacterLooks,
+) -> Vec<pyreal_client_contract::pregame::ServedLook> {
+    use pyreal_primitives::DataId;
+    m.looks
+        .iter()
+        .map(|l| pyreal_client_contract::pregame::ServedLook {
+            id: pyreal_primitives::ObjectId(l.guid),
+            setup: DataId(l.setup),
+            motion_table: DataId(l.motion_table),
+            heritage: l.heritage,
+            level: l.level,
+            scale_bits: l.scale.to_bits(),
+            palette: DataId(l.desc.palette_id),
+            subpalettes: l
+                .desc
+                .subpalettes
+                .iter()
+                .map(|p| {
+                    (
+                        DataId(p.sub_id),
+                        u32::from(p.offset),
+                        u32::from(p.num_colors),
+                    )
+                })
+                .collect(),
+            texture_changes: l
+                .desc
+                .texture_changes
+                .iter()
+                .map(|t| {
+                    (
+                        u32::from(t.part_index),
+                        DataId(t.old_tex_id),
+                        DataId(t.new_tex_id),
+                    )
+                })
+                .collect(),
+            part_changes: l
+                .desc
+                .anim_part_changes
+                .iter()
+                .map(|c| (u32::from(c.part_index), DataId(c.part_id)))
+                .collect(),
+        })
+        .collect()
 }
 
 #[cfg(test)]

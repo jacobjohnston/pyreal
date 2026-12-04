@@ -238,6 +238,7 @@ fn a_served_record_replaces_a_retail_one_a_new_one_is_added_and_the_pack_still_l
                 .collect(),
             tombstones: Vec::new(),
         }],
+        part: None,
     };
     feed(
         &mut app,

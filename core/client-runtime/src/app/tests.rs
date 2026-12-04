@@ -438,10 +438,110 @@ fn a_scripted_entry_with_no_interface_waits_for_the_data_files_to_be_updated() {
     );
 }
 
+/// The character a scripted entry with no interface (or the classic one, which leaves the entry to
+/// the runtime) enters on an account holding `names`, with `-u start` and `-r create`.
+fn entered_with_no_interface(names: &[&str], start: &str, create: &str) -> Option<String> {
+    use pyreal_client_net::client_session::{DddEvent, SessionEvent};
+    use pyreal_protocol::login::{CharacterIdentity, LoginCharacterSet};
+    let store = std::sync::Arc::new(pyreal_dat::testing::open_store().unwrap_or_else(|| {
+        panic!(
+            "the retail dats are this test's oracle and they are not under {}",
+            pyreal_dat::testing::dat_dir().display()
+        )
+    }));
+    let cfg = Config {
+        headless: true,
+        frames: None,
+        connect: false,
+        sound: false,
+        enter_world: true,
+        start_char: start.into(),
+        create_char: create.into(),
+        dat_dir: std::path::PathBuf::from("a directory that does not exist"),
+        ..Config::default()
+    };
+    let mut app = App::<NullShell>::bring_up_with_store(
+        cfg,
+        Some(store),
+        |_| Ok(Platform::headless(64, 64)),
+        |_, _, _, _| Ok(Box::new(crate::present::NullPresentation::new(64, 64))),
+    )
+    .expect("bring-up");
+    let net = crate::net::ClientNetwork::new("127.0.0.1", 9000, "admin", "password", 1)
+        .expect("an endpoint");
+    assert!(app.attach_replay_network(net).is_ok());
+    let mut shell = NullShell;
+    let set = LoginCharacterSet {
+        characters: names
+            .iter()
+            .zip(0x5000_0001u32..)
+            .map(|(name, gid)| CharacterIdentity {
+                gid: pyreal_primitives::ObjectId(gid),
+                name: (*name).into(),
+                seconds_greyed_out: 0,
+            })
+            .collect(),
+        account: "admin".into(),
+        ..LoginCharacterSet::default()
+    };
+    app.process_logon_event_queue(
+        &mut shell,
+        vec![
+            SessionEvent::CharacterSet(Box::new(set)),
+            SessionEvent::Ddd(DddEvent::End),
+        ],
+    );
+    assert_eq!(app.script, EnterWorldScript::Entering);
+    app.host_state().entered_character.clone()
+}
+
+/// A privileged account's characters are listed with a mark before the name. With no interface to
+/// drive, `-u Builder` and `-r Builder` each enter `+Builder` rather than the list's first; nothing
+/// here makes a character, so `-r` enters the one the account has.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_scripted_entry_with_no_interface_enters_the_marked_character_of_the_name() {
+    let names = ["Other", "+Builder"];
+    assert_eq!(
+        entered_with_no_interface(&names, "builder", "").as_deref(),
+        Some("+Builder"),
+        "-u"
+    );
+    assert_eq!(
+        entered_with_no_interface(&names, "", "Builder").as_deref(),
+        Some("+Builder"),
+        "-r"
+    );
+}
+
+/// Only the mark is set aside: `+Builder2` is not `Builder`, so a run naming `Builder` enters the
+/// list's first, as it does for any name the account does not have.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_scripted_entry_with_no_interface_does_not_take_a_longer_name_for_the_one_named() {
+    let names = ["Other", "+Builder2"];
+    assert_eq!(
+        entered_with_no_interface(&names, "Builder", "").as_deref(),
+        Some("Other")
+    );
+    assert_eq!(
+        entered_with_no_interface(&names, "", "Builder").as_deref(),
+        Some("Other")
+    );
+}
+
 mod bulk_patch;
 mod explore;
 mod kept_appraisals;
 mod patch_rebuild;
+mod teleport_arrival;
+mod travel_rounds;
 mod world_refusal;
 
 /// A minimized window, which the host reports as having no extent, rests a frame at full rate, and
@@ -1764,4 +1864,132 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
     // Nothing runs: the hold was given back the moment automation stopped.
     assert_eq!(*held.0.lock().unwrap(), ["hold", "release"]);
     pyreal_client_contract::options::store::clear();
+}
+
+/// A frame hook that asks for the movement the test sets, and keeps what each frame said of the
+/// player.
+#[derive(Debug, Default)]
+struct Steering {
+    next: Vec<crate::frame_hook::NavRequest>,
+    /// Each frame's `player_input` and `player_moving`.
+    seen: Vec<(bool, bool)>,
+}
+
+impl crate::frame_hook::FrameHook for Steering {
+    fn step(&mut self, frame: &mut crate::frame_hook::HookFrame<'_>) {
+        self.seen.push((frame.player_input, frame.player_moving));
+        for r in std::mem::take(&mut self.next) {
+            frame.nav(r);
+        }
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn steering(app: &mut App<NullShell>) -> &mut Steering {
+    app.frame_hook_mut()
+        .and_then(|h| h.as_any_mut().downcast_mut::<Steering>())
+        .expect("the steering hook")
+}
+
+/// Automation walking the character while the player has walking on is not the player moving:
+/// no frame tells the hook of player input or player movement, and nothing is left held.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn automation_steering_is_not_the_players_movement() {
+    use crate::frame_hook::{NavKey, NavRequest};
+    use crate::orbit::{MovementMode, OrbitSettings};
+    use pyreal_client_contract::actions::{movement as m, Action};
+    let store = std::sync::Arc::new(pyreal_dat::testing::open_store().expect("retail dats"));
+    let mut app = App::<NullShell>::bring_up_with_store(
+        Config {
+            headless: true,
+            frames: None,
+            connect: false,
+            sound: false,
+            dat_dir: std::path::PathBuf::from("a directory that does not exist"),
+            ..Config::default()
+        },
+        Some(store),
+        |_| {
+            let mut p = Platform::headless(64, 64);
+            p.clock = Box::new(crate::platform::clock::FixedStepClock::new(1.0 / 60.0));
+            Ok(p)
+        },
+        |_, _, _, _| Ok(Box::new(crate::sim_present::SimPresentation::new(64, 64))),
+    )
+    .expect("bring-up");
+    let mut shell = NullShell;
+    app.start_shell(&mut shell).expect("the shell starts");
+    app.load_static_scene(crate::scene::SceneConfig {
+        landblock: 0xA9B4,
+        character: true,
+        ..crate::scene::SceneConfig::default()
+    })
+    .expect("the world loads");
+    app.orbit = Some(OrbitSettings {
+        movement: MovementMode::Character,
+        ..OrbitSettings::default()
+    });
+    app.install_frame_hook(Box::new(Steering::default()));
+    // The player turns walking on, as a pad's walk button does, and lets the frames settle.
+    crate::ui_context::UiContext::new(&mut app).orbit_toggle_walk();
+    for _ in 0..10 {
+        assert!(app.frame(&mut shell));
+    }
+    assert_eq!(app.player_held, [m::TOGGLE_RUN_WALK], "walking is on");
+    let from = steering(&mut app).seen.len();
+    // Automation holds Forward for 60 frames, then lets go.
+    steering(&mut app).next = vec![NavRequest::Hold(NavKey::Forward, true)];
+    let mut walked = false;
+    for _ in 0..60 {
+        assert!(app.frame(&mut shell));
+        walked |= app.char_input.forward;
+        assert!(
+            !app.player_moving(),
+            "automation's walk read as the player's"
+        );
+    }
+    steering(&mut app).next = vec![NavRequest::Hold(NavKey::Forward, false)];
+    for _ in 0..5 {
+        assert!(app.frame(&mut shell));
+    }
+    assert!(walked, "automation's walk never reached the movement input");
+    let seen = &steering(&mut app).seen[from..];
+    assert!(
+        seen.iter().all(|&(input, moving)| !input && !moving),
+        "a frame told the hook the player moved: {seen:?}"
+    );
+    // The player holds a turn, the right button re-keys it into a sidestep, and both are let go:
+    // nothing is left held.
+    crate::ui_context::UiContext::new(&mut app).orbit_toggle_walk();
+    app.inject_action(Action::begin(m::TURN_LEFT));
+    assert!(app.frame(&mut shell));
+    assert_eq!(app.player_held, [m::TURN_LEFT]);
+    crate::ui_context::UiContext::new(&mut app).orbit_button(true, true);
+    assert!(app.frame(&mut shell));
+    assert_eq!(
+        app.player_held,
+        [m::STRAFE_LEFT],
+        "the turn went on as a sidestep"
+    );
+    app.inject_action(Action::end(m::TURN_LEFT));
+    assert!(app.frame(&mut shell));
+    crate::ui_context::UiContext::new(&mut app).orbit_button(true, false);
+    for _ in 0..5 {
+        assert!(app.frame(&mut shell));
+    }
+    assert!(
+        app.player_held.is_empty(),
+        "left held: {:?}",
+        app.player_held
+    );
+    assert!(!app.player_moving());
 }

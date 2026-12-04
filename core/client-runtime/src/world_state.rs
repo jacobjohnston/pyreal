@@ -302,6 +302,9 @@ pub struct WorldState {
     /// sounds, and what a click on them hits. Where they are, what they collide with and what is
     /// sent are the same either way.
     pub smooth_movement: bool,
+    /// Whether the client is blocking for the cells round the player after a portal trip: the
+    /// physics step waits meanwhile ([`crate::world_step::step_physics`]).
+    pub blocking_for_cells: bool,
     /// Every object physics holds still (past its active radius, or a static one) keeps its
     /// animation going, a presentation's choice (a far portal's spin): the animation alone, so
     /// where it is and what it collides with are the same either way. Off, it stands still.

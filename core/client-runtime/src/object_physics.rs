@@ -377,8 +377,24 @@ impl ObjectPhysics {
         let Some(position) = world.get(handle).map(|body| body.position) else {
             return false;
         };
-        let entered = world.set_position(handle, &position)
-            && world.get(handle).is_some_and(|body| body.cell.is_some());
+        let placed = world.set_position(handle, &position);
+        let mut entered = placed && world.get(handle).is_some_and(|body| body.cell.is_some());
+        // A place the body cannot be put down at, in a block that is whole, keeps the body there,
+        // in its cells and live, as an arrival refused there does
+        // (CD-refused-arrival-stays-at-its-spot): it can walk out, rather than wait out of the
+        // world for ever.
+        let block = position.cell.landblock();
+        if !placed
+            && world.land().landblock_resident(block)
+            && !world.land().cells_loaded_ahead(block)
+        {
+            world.enter_cell(handle, position.cell);
+            if let Some(body) = world.get_mut(handle) {
+                body.position = position;
+            }
+            world.calc_cross_cells(handle, false);
+            entered = world.get(handle).is_some_and(|body| body.cell.is_some());
+        }
         if entered {
             self.lost.remove(&id);
         }
@@ -620,7 +636,17 @@ impl ObjectPhysics {
             // received-position handling exactly as it hands a `0xF748`'s, ground contact set, so
             // it arrives here as an ordinary update and takes move-or-teleport. A newer instance
             // or a `0xF7DB` is a new object, retired and created again, and has no row.
-            let outcome = if self.placed.contains_key(&id) && !p.position_from_create {
+            // A block whose cells the local body's arrival loaded before the window built it has
+            // none of its static objects yet. Retail never has such a block: a block's static
+            // objects are in before any other object enters it, and an object sent into a block
+            // that is not yet whole waits outside the world for it. So does this one, retried each
+            // frame like any other object with no cell, rather than be put down on whatever lies
+            // under the missing statics and stay there once they come. That holds for a body
+            // already placed too: the window builds the arrival over several frames, and a
+            // position sent meanwhile would move it in.
+            let outcome = if world.land().cells_loaded_ahead(pos.cell.landblock()) {
+                false
+            } else if self.placed.contains_key(&id) && !p.position_from_create {
                 let arm = world.move_or_teleport(h, &pos, p.teleported, p.contact);
                 match arm {
                     pyreal_physics::MoveOrTeleport::Teleported { .. } => {

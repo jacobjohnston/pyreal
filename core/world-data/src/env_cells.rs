@@ -111,6 +111,22 @@ impl EnvCellLoader {
         Self::default()
     }
 
+    /// Take in `other`'s counts and the environments it decoded, as if this loader had done its
+    /// work.
+    pub fn absorb(&mut self, other: Self) {
+        let (s, o) = (&mut self.stats, other.stats);
+        s.blocks += o.blocks;
+        s.loaded += o.loaded;
+        s.missing += o.missing;
+        s.undecodable += o.undecodable;
+        s.no_environment += o.no_environment;
+        s.released += o.released;
+        s.blocks_released += o.blocks_released;
+        for (id, environment) in other.environments {
+            self.environments.entry(id).or_insert(environment);
+        }
+    }
+
     /// pull the interior cells of one landblock.
     ///
     /// The ids are `blockId << 16 | (0x0100 + i)` for `i` in `0 .. num_cells` of the landblock info, which is the
@@ -326,6 +342,39 @@ pub fn gfxobj_physics_bsp(g: &GfxObj) -> Option<BspTree> {
         .collect();
     let ids: Vec<i16> = g.physics_polygons.iter().map(|p| p.poly_id).collect();
     Some(convert_bsp(src, polygons, &ids))
+}
+
+/// The surfaces (`0x08……`) a decoded cell's floors are drawn with: those of its drawn polygons
+/// that face up, at no steeper than a floor a body stands on, in id order.
+#[must_use]
+pub fn floor_surfaces(d: &DecodedCell) -> Vec<u32> {
+    let cs = &d.structure;
+    let mut out: Vec<u32> = cs
+        .polygons
+        .iter()
+        .filter(|p| {
+            let v = vertices(&cs.vertex_array, p);
+            if v.len() < 3 {
+                return false;
+            }
+            let (a, b, c) = (v[0], v[1], v[2]);
+            let (u, w) = (
+                Vec3::new(b.x - a.x, b.y - a.y, b.z - a.z),
+                Vec3::new(c.x - a.x, c.y - a.y, c.z - a.z),
+            );
+            let n = Vec3::new(
+                u.y * w.z - u.z * w.y,
+                u.z * w.x - u.x * w.z,
+                u.x * w.y - u.y * w.x,
+            );
+            let len = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+            len > 1e-6 && n.z / len >= pyreal_physics::get_walkable_z()
+        })
+        .filter_map(|p| d.cell.surfaces.get(usize::from(p.pos_surface)).map(|s| s.0))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// One decoded cell as [`pyreal_physics::LandSource`] wants it.
@@ -1131,6 +1180,42 @@ fn load_static_geometry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ported from Dereth f8842cd4c.
+    /// Two loaders that each read some blocks, one taken into the other, hold what one loader that
+    /// read them all holds: the same counts. Taken into it again, the environments it had are
+    /// kept. Fixture: the training dungeon, Holtburg's buildings and two dungeons.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn loaders_put_together_count_what_one_loader_counts() {
+        let store = pyreal_dat::testing::open_store().expect("the retail dats");
+        let (first, second) = ([0x8602_u16, 0xA9B4], [0x7F03_u16, 0x01D9]);
+        let mut one = EnvCellLoader::new();
+        let mut a = EnvCellLoader::new();
+        let mut b = EnvCellLoader::new();
+        let mut cells = (Vec::new(), Vec::new());
+        for &block in &first {
+            cells.0.extend(one.load_block(&store, block));
+            cells.1.extend(a.load_block(&store, block));
+        }
+        for &block in &second {
+            cells.0.extend(one.load_block(&store, block));
+            cells.1.extend(b.load_block(&store, block));
+        }
+        a.absorb(b);
+        assert!(one.stats.loaded > 0, "there are cells to count");
+        assert_eq!(a.stats, one.stats);
+        assert_eq!(cells.0.len(), cells.1.len());
+        // And what it decoded then is decoded as it was.
+        let again = a.load_block(&store, first[0]);
+        assert_eq!(
+            again.len(),
+            EnvCellLoader::new().load_block(&store, first[0]).len()
+        );
+    }
 
     #[test]
     fn a_drawn_trunk_is_added_beside_a_trees_own_cylinders_and_mesh() {

@@ -651,6 +651,10 @@ impl DddInterrogationResponse {
     /// The client asks what the character's items make together ([`RecipeQuery`]); a server
     /// that answers such questions says so with [`ExtensionOffer`].
     pub const FLAG_RECIPES: u32 = 0x0000_0010;
+    /// The client joins a world's manifest sent in parts ([`DddOverlayManifest::part`]); a
+    /// server sends any other client its manifest in one message. (Dereth's 0x20, its places
+    /// document, is not taken.)
+    pub const FLAG_MANIFEST_PARTS: u32 = 0x0000_0040;
 
     /// The world the iteration lists are of, by [`OverlayBase::world`]'s hash, when the client
     /// names one.
@@ -982,6 +986,21 @@ pub struct DddOverlayManifest {
     /// The bytes the patch will send.
     pub total_bytes: u32,
     pub files: Vec<OverlayFileManifest>,
+    /// Which part this is of a manifest too long for one message, sent in parts only to a client
+    /// that set [`DddInterrogationResponse::FLAG_MANIFEST_PARTS`]; `None` for a whole manifest.
+    /// It follows the files, and a whole manifest ends without it.
+    pub part: Option<ManifestPart>,
+}
+
+/// Where one part of a [`DddOverlayManifest`] sent in parts belongs: its index from 0, of
+/// `count`. Each part names the world and carries some of the files' records and deletions; a file
+/// whose records run on into a later part is named again there, and its revisions come once, in
+/// the first part that names it. The client joins the parts, which may arrive in any order, once
+/// it holds all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ManifestPart {
+    pub index: u32,
+    pub count: u32,
 }
 
 impl Message for DddOverlayManifest {
@@ -1028,10 +1047,20 @@ impl Message for DddOverlayManifest {
                 })?,
             })
         })?;
+        // A part says which it is after the files; a whole manifest ends with them.
+        let part = if r.remaining() >= 8 {
+            Some(ManifestPart {
+                index: r.u32()?,
+                count: r.u32()?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             world_key,
             total_bytes,
             files,
+            part,
         })
     }
 
@@ -1072,7 +1101,12 @@ impl Message for DddOverlayManifest {
                 w.u32(t.iteration);
                 Ok(())
             })
-        })
+        })?;
+        if let Some(part) = self.part {
+            w.u32(part.index);
+            w.u32(part.count);
+        }
+        Ok(())
     }
 }
 
@@ -1125,10 +1159,16 @@ impl Message for DddBulkOffer {
 
 /// `0xF7EE DDD_BulkDeclineMessage`: not a retail message. A client that could not take or
 /// finish [`DddBulkOffer`]'s stream names the records it still waits for, by
-/// `(dat_file_type, dat_file_id, id)`, and the server sends those as `0xF7E2`s.
+/// `(dat_file_type, dat_file_id, id)`, and the server sends those as `0xF7E2`s; a long list may
+/// come as several messages. An empty list declines the whole offer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DddBulkDecline {
     pub pending: Vec<(u32, u32, u32)>,
+}
+
+impl DddBulkDecline {
+    /// The records one message names at most; a client splits a longer list.
+    pub const MOST: usize = 1024;
 }
 
 impl Message for DddBulkDecline {
@@ -1552,6 +1592,7 @@ mod tests {
                     iteration: 983,
                 }],
             }],
+            part: None,
         };
         let plain = write_body(&m).unwrap();
         let back: DddOverlayManifest = round_trip(&plain);
@@ -1564,6 +1605,16 @@ mod tests {
         assert_eq!(bytes.len(), plain.len() + 32);
         let back: DddOverlayManifest = round_trip(&bytes);
         assert_eq!(back, named);
+        // A part of a manifest sent in parts: its index and count after the files, 8 bytes that a
+        // whole manifest goes without.
+        let mut part = m.clone();
+        part.part = Some(ManifestPart { index: 2, count: 5 });
+        let bytes = write_body(&part).unwrap();
+        assert_eq!(bytes.len(), plain.len() + 8);
+        assert_eq!(bytes[..plain.len()], plain[..]);
+        assert_eq!(&bytes[plain.len()..], &[2, 0, 0, 0, 5, 0, 0, 0]);
+        let back: DddOverlayManifest = round_trip(&bytes);
+        assert_eq!(back, part);
     }
 
     #[test]

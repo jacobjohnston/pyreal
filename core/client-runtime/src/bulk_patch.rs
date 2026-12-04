@@ -13,9 +13,9 @@
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
-#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError, TrySendError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,15 @@ const LARGEST: usize = 64 << 20;
 /// messages are answered while the patch is written. A frame that may apply any applies at least
 /// one.
 pub const FRAME_SHARE: Duration = Duration::from_millis(8);
+
+/// How long a stream that has brought all it can waits for what its records wait for, the
+/// world's manifest and the start of the patch, before it is declined, so that its records come
+/// as `0xF7E2`s, which wait for neither. The server sends both ahead of its offer, so by the time
+/// a stream has brought every record, or as many as the client holds, they have had the whole
+/// stream's time already; a minute more lets the longest manifest, about 28 MiB, cross a slow
+/// line, and declines well before the server gives up on a stream the client has stopped reading
+/// (five minutes). Measured by [`App::patch_clock`](crate::app::App::patch_clock).
+pub const PATCH_START_WAIT: Duration = Duration::from_secs(60);
 
 /// The clock a frame's share of the stream is measured by: the time since some fixed moment.
 /// The client's reads the machine's clock; a test's moves as the test says.
@@ -79,6 +88,12 @@ pub struct BulkDownload {
     started: Instant,
     records: u64,
     bytes: u64,
+    /// The stream's thread waits for room for its next record.
+    waiting: Arc<AtomicBool>,
+    /// The stream has ended, with every record or not.
+    done: Arc<AtomicBool>,
+    /// When [`Self::held_for`] first found the stream held up, by the caller's clock.
+    held_since: Option<Duration>,
     /// The record bytes the stream's thread has read.
     #[cfg(test)]
     read: Arc<AtomicUsize>,
@@ -95,17 +110,31 @@ impl BulkDownload {
         let read_bytes = Arc::new(AtomicUsize::new(0));
         #[cfg(test)]
         let counted = Arc::clone(&read_bytes);
+        let waiting = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let (waits, ends) = (Arc::clone(&waiting), Arc::clone(&done));
         std::thread::Builder::new()
             .name("patch stream".to_owned())
             .spawn(move || {
                 let end = match read(addr, token, |d| {
                     #[cfg(test)]
                     counted.fetch_add(d.data.len(), Ordering::Relaxed);
-                    tx.send(Msg::Record(d)).is_ok()
+                    // A full channel holds the reader until the frame loop takes a record.
+                    match tx.try_send(Msg::Record(d)) {
+                        Ok(()) => true,
+                        Err(TrySendError::Full(m)) => {
+                            waits.store(true, Ordering::Release);
+                            let sent = tx.send(m).is_ok();
+                            waits.store(false, Ordering::Release);
+                            sent
+                        }
+                        Err(TrySendError::Disconnected(_)) => false,
+                    }
                 }) {
                     Ok(()) => Msg::Done,
                     Err(e) => Msg::Failed(e.to_string()),
                 };
+                ends.store(true, Ordering::Release);
                 let _ = tx.send(end);
             })?;
         Ok(Self {
@@ -114,6 +143,9 @@ impl BulkDownload {
             started: Instant::now(),
             records: 0,
             bytes: 0,
+            waiting,
+            done,
+            held_since: None,
             #[cfg(test)]
             read: read_bytes,
         })
@@ -143,6 +175,28 @@ impl BulkDownload {
                 self.end = Some(Err("the stream's thread ended".to_owned()));
                 None
             }
+        }
+    }
+
+    /// Whether the stream can bring nothing more until records are taken from it: it has
+    /// ended, with every record or not, or its reader waits for room for the next.
+    #[must_use]
+    pub fn held_up(&self) -> bool {
+        self.end.is_some()
+            || self.done.load(Ordering::Acquire)
+            || self.waiting.load(Ordering::Acquire)
+    }
+
+    /// How long, by the caller's clock at `now`, the stream has been [held
+    /// up](Self::held_up) without a break, as far as the calls have seen; `None` while it is
+    /// not.
+    pub fn held_for(&mut self, now: Duration) -> Option<Duration> {
+        if self.held_up() {
+            let since = *self.held_since.get_or_insert(now);
+            Some(now.saturating_sub(since))
+        } else {
+            self.held_since = None;
+            None
         }
     }
 
@@ -272,6 +326,59 @@ mod tests {
         let mut d = BulkDownload::start(addr, token).unwrap();
         assert_eq!(all(&mut d), vec![7, 8]);
         assert!(matches!(d.ended(), Some(Err(_))), "closed without its 0");
+    }
+
+    /// A stream is held up, bringing nothing more until records are taken from it, while its
+    /// reader waits for room and once it has ended, and not while records can still come; how
+    /// long it has been held up is counted by the caller's clock from the first call that found
+    /// it so.
+    #[test]
+    fn a_stream_is_held_up_while_its_reader_waits_for_room_and_once_it_has_ended() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let (go_tx, go) = std::sync::mpsc::channel::<()>();
+        let more = u32::try_from(QUEUED).unwrap() + 4;
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut hello = [0u8; 24];
+            s.read_exact(&mut hello).unwrap();
+            let send = |s: &mut TcpStream, id| {
+                let body = pyreal_protocol::write_body(&record(id)).unwrap();
+                s.write_all(&u32::try_from(body.len()).unwrap().to_le_bytes())
+                    .unwrap();
+                s.write_all(&body).unwrap();
+            };
+            send(&mut s, 1);
+            // The rest only once the test says, so the first is all there is for now.
+            let _ = go.recv();
+            for id in 2..=more {
+                send(&mut s, id);
+            }
+            s.write_all(&0u32.to_le_bytes()).unwrap();
+        });
+        let mut d = BulkDownload::start(addr, [9; 16]).unwrap();
+        let guard = Instant::now() + Duration::from_secs(10);
+        while d.queued() == 0 {
+            assert!(Instant::now() < guard, "the first record");
+            std::thread::yield_now();
+        }
+        assert!(!d.held_up(), "more can come");
+        assert_eq!(d.held_for(Duration::from_secs(5)), None);
+        go_tx.send(()).unwrap();
+        // More records than the channel holds: the reader comes to wait for room.
+        while !d.held_up() {
+            assert!(Instant::now() < guard, "the reader comes to wait for room");
+            std::thread::yield_now();
+        }
+        assert_eq!(d.held_for(Duration::from_secs(7)), Some(Duration::ZERO));
+        assert_eq!(
+            d.held_for(Duration::from_secs(9)),
+            Some(Duration::from_secs(2))
+        );
+        // Taking the records lets the rest come, and the stream ends: held up again.
+        assert_eq!(all(&mut d), (1..=more).collect::<Vec<_>>());
+        assert_eq!(d.ended(), Some(&Ok(())));
+        assert!(d.held_up(), "ended");
     }
 
     #[test]

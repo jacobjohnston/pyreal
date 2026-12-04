@@ -1,5 +1,7 @@
 //! The patch stream as the frame loop applies it (CD-044): its records wait for the world's
-//! manifest, and a frame applies only its share of them.
+//! manifest, and a frame applies only its share of them; a stream whose manifest never comes is
+//! declined a minute after it has brought all it can. A manifest overtaken by the start of the
+//! patch still deletes what it names, whichever way the records come.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -13,9 +15,10 @@ use pyreal_client_net::client_session::{DddEvent, SessionEvent};
 use pyreal_dat::RetailDatStore;
 use pyreal_primitives::DataId;
 use pyreal_protocol::admin::{
-    DddBeginDdd, DddData, DddInterrogation, DddOverlayManifest, OverlayFileManifest, OverlayRecord,
-    PatchRevision,
+    DddBeginDdd, DddBulkDecline, DddData, DddEndDdd, DddInterrogation, DddOverlayManifest,
+    OverlayFileManifest, OverlayRecord, PatchRevision,
 };
+use pyreal_protocol::Message;
 
 use super::*;
 
@@ -61,7 +64,37 @@ fn app(store: &Arc<RetailDatStore>, settings: &Path, folder: PathBuf) -> App<Nul
     let net = crate::net::ClientNetwork::new("127.0.0.1", 9000, "builder", "password", 1)
         .expect("an endpoint");
     assert!(app.attach_replay_network(net).is_ok());
+    if let Some(link) = app.link.as_mut() {
+        link.net.session.keep_sent(true);
+    }
     app
+}
+
+/// What the client sent since the last look, each `[opcode][body]`.
+fn sent(app: &mut App<NullShell>) -> Vec<Vec<u8>> {
+    app.link
+        .as_mut()
+        .map(|l| l.net.session.take_sent())
+        .unwrap_or_default()
+}
+
+fn opcode(blob: &[u8]) -> u32 {
+    u32::from_le_bytes(blob[..4].try_into().unwrap())
+}
+
+/// The client's sends that are `0xF7EA`.
+fn ends(sent: &[Vec<u8>]) -> usize {
+    sent.iter()
+        .filter(|b| opcode(b) == DddEndDdd::OPCODE.0)
+        .count()
+}
+
+/// The stream declines among `sent`.
+fn declines(sent: &[Vec<u8>]) -> Vec<DddBulkDecline> {
+    sent.iter()
+        .filter(|b| opcode(b) == DddBulkDecline::OPCODE.0)
+        .map(|b| pyreal_protocol::read_body(&b[4..]).expect("a decline"))
+        .collect()
 }
 
 /// One frame of the server's `events`.
@@ -111,6 +144,7 @@ fn world(store: &RetailDatStore, n: u32) -> (DddOverlayManifest, DddBeginDdd, Ve
                 .collect(),
             tombstones: Vec::new(),
         }],
+        part: None,
     };
     let next = pyreal_dat::overlay::base_iterations(store.portal())
         .last()
@@ -283,4 +317,243 @@ fn a_streamed_patch_is_applied_a_frames_share_at_a_time() {
         "three a frame, the last frame what is left"
     );
     assert_eq!(app.ddd().pending(), 0, "every record is applied");
+}
+
+/// A stream that has brought every record while the world's manifest has not come waits for it
+/// for a minute by the patch's clock, applying nothing; then it is declined with every record
+/// still pending, the server sends them as `0xF7E2`s, and the patch completes with them in the
+/// world's overlay.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_streamed_patch_whose_manifest_never_comes_is_declined_a_minute_after_the_stream_has_all_it_can_bring(
+) {
+    let store = retail_store();
+    let scratch = pyreal_dat::testing::ScratchDir::new("bulk-lost-manifest").expect("scratch");
+    let (_manifest, begin, records) = world(&store, 12);
+    let settings = scratch.path().join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let mut app = app(&store, &settings, scratch.path().join("overlay"));
+    let millis = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&millis);
+    app.patch_clock = crate::bulk_patch::WorkClock::new(move || {
+        Duration::from_millis(clock.load(Ordering::Relaxed))
+    });
+    frame(
+        &mut app,
+        vec![DddEvent::Interrogation(DddInterrogation::default())],
+    );
+    let _ = sent(&mut app);
+    // The begin and the stream come; the manifest, sent ahead of them, never does.
+    frame(&mut app, vec![DddEvent::Begin(begin)]);
+    let _ = downloaded(&mut app);
+    streamed(&mut app, &records);
+    let since = Instant::now();
+    while !app
+        .bulk
+        .as_ref()
+        .is_some_and(crate::bulk_patch::BulkDownload::held_up)
+    {
+        assert!(
+            since.elapsed() < GUARD,
+            "the stream brings every record and ends"
+        );
+        std::thread::yield_now();
+    }
+
+    // A minute by the patch's clock, less a millisecond: still waiting, nothing applied or sent.
+    for at in [0, 1_000, 30_000, 59_999] {
+        millis.store(at, Ordering::Relaxed);
+        app.apply_bulk_records();
+        assert!(app.bulk.is_some(), "{at} ms: the stream waits");
+        assert_eq!(downloaded(&mut app), 0, "{at} ms: nothing is applied");
+        assert!(
+            declines(&sent(&mut app)).is_empty(),
+            "{at} ms: nothing is declined"
+        );
+    }
+
+    // The minute is up: declined with every record, none of them applied.
+    millis.store(60_000, Ordering::Relaxed);
+    app.apply_bulk_records();
+    assert!(app.bulk.is_none(), "the stream is done with");
+    let mut named: Vec<(u32, u32, u32)> = declines(&sent(&mut app))
+        .into_iter()
+        .flat_map(|d| d.pending)
+        .collect();
+    named.sort_unstable();
+    let want: Vec<(u32, u32, u32)> = records.iter().map(|d| (0, 1, d.resource_id)).collect();
+    assert_eq!(named, want, "every record, once");
+    assert_eq!(downloaded(&mut app), 0);
+
+    // The server sends them the old way, and the patch completes.
+    frame(
+        &mut app,
+        records
+            .iter()
+            .map(|d| DddEvent::Data(Box::new(d.clone())))
+            .collect(),
+    );
+    assert_eq!(ends(&sent(&mut app)), 1, "the client ends the patch");
+    frame(&mut app, vec![DddEvent::End]);
+    assert!(app.host_state().patch_finished);
+    assert_eq!(app.world_refused(), None, "{:?}", app.ddd().notices());
+    for d in &records {
+        assert_eq!(
+            app.store.read_portal(DataId(d.resource_id)).unwrap(),
+            d.data,
+            "{:#010X}",
+            d.resource_id
+        );
+    }
+}
+
+/// A patch that only deletes, whose manifest is overtaken by its `0xF7E7`: sent in parts on either
+/// side of it, the client's `0xF7EA` waits for the last part, and the records it names read no
+/// more once the patch ends; sent whole after the patch's end, the records go when it comes, and
+/// the files are read again.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_manifest_that_comes_after_the_start_of_the_patch_still_deletes_what_it_names() {
+    use pyreal_protocol::admin::{ManifestPart, OverlayTombstone};
+    let store = retail_store();
+    let scratch = pyreal_dat::testing::ScratchDir::new("late-manifest-deletions").expect("scratch");
+    let (mut manifest, begin, _) = world(&store, 0);
+    let iteration = begin.revisions[0].iteration;
+    let gone: Vec<DataId> = store
+        .portal()
+        .iter_ids()
+        .filter(|id| id.raw() >> 24 == 0x06)
+        .take(2)
+        .collect();
+    let tombstone = |id: DataId| OverlayTombstone {
+        id: id.raw(),
+        mask: 0,
+        iteration,
+    };
+    manifest.files[0].revisions = vec![iteration];
+    manifest.files[0].tombstones = gone.iter().copied().map(tombstone).collect();
+    let mut parts = [manifest.clone(), manifest.clone()];
+    parts[0].files[0].tombstones.truncate(1);
+    parts[1].files[0].revisions.clear();
+    parts[1].files[0].tombstones.remove(0);
+    for (index, p) in (0..).zip(&mut parts) {
+        p.part = Some(ManifestPart { index, count: 2 });
+    }
+    let readable = |app: &App<NullShell>| -> Vec<bool> {
+        gone.iter()
+            .map(|id| app.store.read_portal(*id).is_ok())
+            .collect()
+    };
+    let of = |m: &DddOverlayManifest| DddEvent::OverlayManifest(Box::new(m.clone()));
+
+    for late in [false, true] {
+        let tag = if late { "after-the-end" } else { "in-parts" };
+        let settings = scratch.path().join(format!("{tag}-settings"));
+        std::fs::create_dir_all(&settings).unwrap();
+        let mut app = app(&store, &settings, scratch.path().join(tag));
+        frame(
+            &mut app,
+            vec![DddEvent::Interrogation(DddInterrogation::default())],
+        );
+        sent(&mut app);
+        assert_eq!(readable(&app), [true, true], "{tag}: the base holds both");
+        if late {
+            frame(&mut app, vec![DddEvent::Begin(begin.clone())]);
+            assert_eq!(ends(&sent(&mut app)), 1, "{tag}: nothing to download");
+            frame(&mut app, vec![DddEvent::End]);
+            assert!(app.host_state().patch_finished, "{tag}");
+            assert_eq!(readable(&app), [true, true], "{tag}: before the manifest");
+            frame(&mut app, vec![of(&manifest)]);
+        } else {
+            frame(
+                &mut app,
+                vec![of(&parts[1]), DddEvent::Begin(begin.clone())],
+            );
+            assert_eq!(ends(&sent(&mut app)), 0, "{tag}: the 0xF7EA waits");
+            frame(&mut app, vec![of(&parts[0])]);
+            assert_eq!(ends(&sent(&mut app)), 1, "{tag}: the last part sends it");
+            frame(&mut app, vec![DddEvent::End]);
+            assert!(app.host_state().patch_finished, "{tag}");
+        }
+        assert_eq!(
+            app.world_refused(),
+            None,
+            "{tag}: {:?}",
+            app.ddd().notices()
+        );
+        assert_eq!(readable(&app), [false, false], "{tag}: both are deleted");
+    }
+}
+
+/// A patch whose manifest was sent in parts and one never comes: the client's `0xF7EA` waits for
+/// it a minute by the patch's clock, then goes, and the patch ends without the deletions the
+/// manifest names, so the player is not left on the patch screen.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_patch_whose_manifest_part_never_comes_ends_a_minute_later() {
+    use pyreal_protocol::admin::{ManifestPart, OverlayTombstone};
+    let store = retail_store();
+    let scratch = pyreal_dat::testing::ScratchDir::new("stalled-manifest-parts").expect("scratch");
+    let (mut manifest, begin, _) = world(&store, 0);
+    let iteration = begin.revisions[0].iteration;
+    let gone = store
+        .portal()
+        .iter_ids()
+        .find(|id| id.raw() >> 24 == 0x06)
+        .expect("a picture");
+    manifest.files[0].revisions = vec![iteration];
+    manifest.files[0].tombstones = vec![OverlayTombstone {
+        id: gone.raw(),
+        mask: 0,
+        iteration,
+    }];
+    // The second of two parts; the first never comes.
+    manifest.part = Some(ManifestPart { index: 1, count: 2 });
+    let settings = scratch.path().join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let mut app = app(&store, &settings, scratch.path().join("overlay"));
+    let millis = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&millis);
+    app.patch_clock = crate::bulk_patch::WorkClock::new(move || {
+        Duration::from_millis(clock.load(Ordering::Relaxed))
+    });
+    frame(
+        &mut app,
+        vec![DddEvent::Interrogation(DddInterrogation::default())],
+    );
+    sent(&mut app);
+    frame(
+        &mut app,
+        vec![
+            DddEvent::OverlayManifest(Box::new(manifest)),
+            DddEvent::Begin(begin),
+        ],
+    );
+    for at in [0, 30_000, 59_999] {
+        millis.store(at, Ordering::Relaxed);
+        app.end_patch_whose_manifest_stalls();
+        assert_eq!(ends(&sent(&mut app)), 0, "{at} ms: the 0xF7EA waits");
+    }
+    millis.store(60_000, Ordering::Relaxed);
+    app.end_patch_whose_manifest_stalls();
+    assert_eq!(ends(&sent(&mut app)), 1, "a minute: the 0xF7EA goes");
+    millis.store(120_000, Ordering::Relaxed);
+    app.end_patch_whose_manifest_stalls();
+    assert_eq!(ends(&sent(&mut app)), 0, "once");
+    frame(&mut app, vec![DddEvent::End]);
+    assert!(app.host_state().patch_finished);
+    assert_eq!(app.world_refused(), None, "{:?}", app.ddd().notices());
+    assert!(
+        app.store.read_portal(gone).is_ok(),
+        "the missing part's deletion is not made"
+    );
 }

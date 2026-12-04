@@ -688,14 +688,12 @@ pub struct App<S: Shell> {
         pyreal_client_model::combat::CombatMode,
         Option<pyreal_primitives::ObjectId>,
     )>,
-    /// `(PersistentAtDay, DisableMostWeatherEffects, DisableDistanceFog)` as
-    /// [`Self::apply_player_option_effects`] last applied them.
+    /// `PersistentAtDay` as [`Self::apply_player_option_effects`] last applied it.
     ///
-    /// The same shape, and for the same reason, as [`Self::last_target_tracking`]: this build has
-    /// no notice bus that reaches the landscape, so changes to the three landscape override values
-    /// and their initialization copies are detected as one edge
-    /// over the three bits instead of being delivered. `None` until the first scene exists.
-    pub last_option_environment: Option<(bool, bool, bool)>,
+    /// The same reason as [`Self::last_target_tracking`]: this build has no notice bus that
+    /// reaches the landscape, so a change to the option and its initialization copy is detected as
+    /// an edge instead of being delivered. `None` until the first scene exists.
+    pub last_option_environment: Option<bool>,
     /// The landscape environment-override globals written by visual `Admin_Environs`. The scene owns
     /// a clone of this handle so landscape replacement preserves an in-flight transition.
     pub environment_override: crate::environment::EnvironmentOverrideState,
@@ -754,6 +752,13 @@ pub struct App<S: Shell> {
     player_moves: u64,
     hook_player_moves: u64,
     travel_player_moves: u64,
+    /// The movement controls the player holds down, and whether the run lock on is the player's.
+    player_held: Vec<pyreal_client_contract::actions::ActionId>,
+    player_run_lock: bool,
+    /// The player turned the run lock over since the frame hook last ran.
+    player_lock_turned: bool,
+    /// The last movement the player made that the movement stage carried out.
+    player_moved: Option<(pyreal_client_contract::actions::ActionId, bool)>,
     /// When the server was last told of a heading the client's own steering set.
     steered_heading_sent: f64,
     /// The last reported, so a transition is logged once.
@@ -778,6 +783,9 @@ pub struct App<S: Shell> {
     pub connect_failure: Option<crate::connect_failure::ConnectFailure>,
     /// The object tables and the render facts that go with them.
     pub objects: crate::objects::ObjectStream,
+    /// Whether the client is blocking for the cells round the player: from a portal trip's
+    /// landing until they are in. Object maintenance and the physics step wait meanwhile.
+    pub(crate) blocking_for_cells: bool,
     /// A scene waiting for the player's position.
     ///
     /// With `--connect` the landscape is not built at startup, because the block to build it
@@ -1177,6 +1185,30 @@ mod tests;
 /// Spell kinds that teleport the caster from anywhere: a recall, and a sending to a fixed place.
 const NAV_RECALL_KINDS: [u32; 2] = [6, 8];
 
+/// How fast the character's full-power jump leaves the ground, metres a second, as the jump
+/// itself works it out (burden, jump skill and the world's jump scale): how high a drop a journey
+/// may take. `None` while its qualities or the skill table are not known, or it is too burdened
+/// to jump.
+fn nav_jump_speed(
+    qualities: Option<&pyreal_client_model::Qualities>,
+    skills: Option<&pyreal_assets::tables::SkillTable>,
+    filter: Option<&pyreal_assets::tables::QualityFilter>,
+    rules: &pyreal_primitives::WorldRules,
+) -> Option<f32> {
+    let qualities = qualities?;
+    let load = pyreal_rules::burden::inq_load_in(qualities, rules);
+    if load >= 2.0 {
+        return None;
+    }
+    let skill = pyreal_rules::skills::inq_jump_skill(qualities, skills?, filter)?;
+    Some(pyreal_rules::movement::jump_velocity(
+        load,
+        skill,
+        1.0,
+        rules.jump_scale,
+    ))
+}
+
 /// What `--nav-proof` needs of the player for choosing teleports: name, level, mana, the
 /// recall-type spells in its spellbook and the recall items it carries.
 fn nav_character(
@@ -1186,6 +1218,8 @@ fn nav_character(
 ) -> pyreal_navigation::CharacterState {
     /// The character's level.
     const LEVEL: u32 = 25;
+    /// Current health.
+    const HEALTH: u32 = 2;
     /// Current mana.
     const MANA: u32 = 6;
     let mut out = pyreal_navigation::CharacterState::default();
@@ -1206,6 +1240,7 @@ fn nav_character(
     if let Some(q) = world.player_qualities() {
         out.level = q.ints.as_ref().and_then(|i| i.get(&LEVEL).copied());
         out.mana = q.attribute_2nd(MANA).map(|a| a.current_level);
+        out.health = q.attribute_2nd(HEALTH).map(|a| a.current_level);
         for spell in q.spell_book.iter().flat_map(|b| b.keys()) {
             if let Some(b) = recall(*spell) {
                 out.recall_spells.push((

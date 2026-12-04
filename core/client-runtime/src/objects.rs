@@ -512,11 +512,42 @@ pub struct Presence {
     pub position_from_create: bool,
     /// The last movement buffer the server sent that the renderer has not applied yet.
     pub pending_movement: Option<MovementBuffer>,
+    /// Whether the latest movement the object accepted has it moving over the ground
+    /// ([`moves_over_ground`]); `None` until one arrives. Unlike [`Self::pending_movement`] it is
+    /// kept once applied, so a reader learns of a stop when the movement arrives rather than from
+    /// its position going still.
+    pub moving: Option<bool>,
     /// The object description — part swaps, texture-map swaps, and the shift palette.
     ///
     /// Object-description unpacking opens by clearing the description, so this always *replaces* rather than
     /// merges, whether it arrived on a `0xF745` or on a `0xF625`.
     pub objdesc: pyreal_protocol::types::ObjDesc,
+}
+
+/// Whether a movement has its object moving over the ground: stepping forward, back or sideways
+/// (running included) or moving to an object or a place. Standing, turning on the spot, turning to
+/// something and the poses are not.
+#[must_use]
+pub fn moves_over_ground(
+    body: &MovementBody,
+    numbering: pyreal_world_data::command_numbering::CommandNumbering,
+) -> bool {
+    use pyreal_animation::MotionCommand as C;
+    use pyreal_protocol::movement::movement_type;
+    match body.movement_type {
+        movement_type::MOVE_TO_OBJECT | movement_type::MOVE_TO_POSITION => true,
+        movement_type::INVALID => body.interpreted.as_ref().is_some_and(|s| {
+            let cmd = |i: Option<u16>| i.and_then(|i| numbering.command_from_wire(i));
+            matches!(
+                cmd(s.forward_command),
+                Some(C::WALK_FORWARD | C::RUN_FORWARD | C::WALK_BACKWARDS)
+            ) || matches!(
+                cmd(s.sidestep_command),
+                Some(C::SIDE_STEP_RIGHT | C::SIDE_STEP_LEFT)
+            )
+        }),
+        _ => false,
+    }
 }
 
 /// One position as received-position handling takes it: the destination, the placement to
@@ -584,6 +615,7 @@ impl Default for Presence {
             contact: false,
             position_from_create: false,
             pending_movement: None,
+            moving: None,
             objdesc: pyreal_protocol::types::ObjDesc::default(),
         }
     }
@@ -802,14 +834,18 @@ impl ObjectStream {
         now: LocalTime,
     ) {
         // Initializing a loaded interior consumes its lost-object list before each
-        // visibility reentry. Do not infer availability from a saved wire position.
+        // visibility reentry. Do not infer availability from a saved wire position. A cell the
+        // local body's arrival loaded ahead of its block's static objects is not initialized yet.
         let loaded: Vec<_> = self
             .world
             .tables
             .lost_cells
             .iter()
             .filter_map(|(cell, _)| {
-                (!cell.is_outdoor() && world.land().env_cell(cell).is_some()).then_some(cell)
+                (!cell.is_outdoor()
+                    && world.land().env_cell(cell).is_some()
+                    && !world.land().cells_loaded_ahead(cell.landblock()))
+                .then_some(cell)
             })
             .collect();
         let mut reentering = Vec::new();
@@ -839,7 +875,8 @@ impl ObjectStream {
                 .find_map(|(cell, lost)| {
                     (cell.is_outdoor()
                         && lost.objects.contains(&player)
-                        && world.land().landblock_resident(cell.landblock()))
+                        && world.land().landblock_resident(cell.landblock())
+                        && !world.land().cells_loaded_ahead(cell.landblock()))
                     .then_some(player)
                 })
         });
@@ -1003,11 +1040,56 @@ impl ObjectStream {
                 Some((id, body.cell, body.position))
             })
             .collect();
+        #[cfg(debug_assertions)]
+        self.assert_none_stands_where_statics_are_missing(world, &cells);
         for (id, cell, position) in cells {
             self.world.publish_physics_cell(id, cell);
             if let Some(p) = self.presences.get_mut(&id) {
                 p.position = Some(position);
             }
+        }
+    }
+
+    /// **No server object stands in a block whose static objects are not in.** A block can be
+    /// held, and in the body's physics, without them (the local body's arrival loads its cells
+    /// before the window builds it, and the window grows none beyond the scenery radius); an
+    /// object put down there would stand on whatever lies under its missing statics and keep that
+    /// spot when they come. Every way an object gets or keeps a cell (placement, a position
+    /// update, re-entry, the placement retry, a physics step) is published here, once a frame and
+    /// after each object sync, so this is where the rule is checked; the local player, whose body
+    /// arrives ahead of the block by design, is not a server object here. Checked in test and
+    /// debug builds only.
+    #[cfg(debug_assertions)]
+    fn assert_none_stands_where_statics_are_missing(
+        &self,
+        world: &pyreal_physics::PhysicsWorld,
+        cells: &[(ObjectId, Option<pyreal_primitives::CellId>, Position)],
+    ) {
+        for (id, cell, position) in cells {
+            if self.world.player == Some(*id) {
+                continue;
+            }
+            if let Some(cell) = cell {
+                assert!(
+                    !world.land().cells_loaded_ahead(cell.landblock()),
+                    "object {:#010X} stands in cell {:#010X} at {:?}, in a block whose static \
+                     objects are not in",
+                    id.0,
+                    cell.0,
+                    position.frame.origin
+                );
+            }
+        }
+    }
+
+    /// The local body arrived where its block's static objects are not in yet, and waits out of
+    /// the world: lost under `cell`, the cell it was sent to, with the destruction deadline that
+    /// leaving the world gives it, until the block is whole and it enters there
+    /// ([`Self::sync_physics_at`]).
+    pub fn player_waits_for_cells(&mut self, cell: pyreal_primitives::CellId, now: LocalTime) {
+        if let Some(player) = self.world.player {
+            self.world
+                .failed_physics_reentry(player, cell, ServerTime(now.0));
         }
     }
 
@@ -2228,6 +2310,7 @@ impl ObjectStream {
                             self.player_motion_dispatches
                                 .push(PlayerMotionDispatch::Movement(movement.clone()));
                         }
+                        e.moving = Some(moves_over_ground(&movement.body, self.command_numbering));
                         e.pending_movement = Some(movement);
                         self.stats.create_movements += 1;
                     }
@@ -2832,7 +2915,9 @@ impl ObjectStream {
         }
         // `self.presences` was borrowed above; re-take it so the two `is_the_player` reads above
         // could use `self.world`. The entry cannot have gone away in between.
+        let moving = moves_over_ground(&buf.body, self.command_numbering);
         if let Some(e) = self.presences.get_mut(&id) {
+            e.moving = Some(moving);
             e.pending_movement = Some(buf);
         }
         self.stats.movement_updates += 1;
@@ -3857,5 +3942,102 @@ mod tests {
         );
         assert_eq!(objects.stats.objdesc_asks, 3);
         assert_eq!(objects.stats.objdesc_asks_undeliverable, 0);
+    }
+
+    /// A `0xF74C` for `id` stamped `ts`, its interpreted state with the forward and sidestep
+    /// commands given (final wire indices), or a turn to a heading.
+    fn movement_blob(id: u32, ts: u16, forward: Option<u16>, sidestep: Option<u16>) -> Vec<u8> {
+        use pyreal_protocol::movement::{movement_type, InterpretedMotionState, MovementBody};
+        let body = if forward.is_none() && sidestep.is_none() {
+            MovementBody {
+                movement_type: movement_type::INVALID,
+                interpreted: Some(InterpretedMotionState {
+                    turn_command: Some(0x000D),
+                    ..InterpretedMotionState::default()
+                }),
+                ..MovementBody::default()
+            }
+        } else {
+            MovementBody {
+                movement_type: movement_type::INVALID,
+                interpreted: Some(InterpretedMotionState {
+                    forward_command: forward,
+                    sidestep_command: sidestep,
+                    ..InterpretedMotionState::default()
+                }),
+                ..MovementBody::default()
+            }
+        };
+        let buf = MovementBuffer {
+            movement_timestamp: ts,
+            server_control_timestamp: 0,
+            autonomous: false,
+            body,
+        };
+        write_body(&MovementSetObjectMovement {
+            id: ObjectId(id),
+            instance_sequence: 9,
+            movement: MovementSetObjectMovement::encode_movement(&buf).expect("encode"),
+        })
+        .expect("encode")
+    }
+
+    #[test]
+    fn an_objects_latest_movement_says_whether_it_moves_over_the_ground_and_is_kept_once_applied() {
+        use crate::frame_hook::Places;
+        let id = ObjectId(0x5000_0001);
+        let mut s = ObjectStream::new();
+        let mut arrived = Vec::new();
+        s.apply(
+            &ev(
+                Opcode::ITEM_CREATE_OBJECT,
+                create_blob(id.0, 9, 0x0200_0001, Some(0x00A9_B401)),
+            ),
+            LocalTime(0.0),
+            &mut arrived,
+        );
+        let moving = |s: &ObjectStream| {
+            crate::frame_hook::StreamPlaces {
+                player: None,
+                objects: s,
+                autorun: false,
+                sight: None,
+            }
+            .moving(id)
+        };
+        assert_eq!(moving(&s), None, "no movement heard yet");
+        // Running (`RunForward`, index 7), standing (`Ready`, 3), turning on the spot, then
+        // stepping sideways (`SideStepRight`, 15) and walking back (`WalkBackwards`, 6).
+        for (ts, forward, sidestep, says) in [
+            (1, Some(0x0007), None, true),
+            (2, Some(0x0003), None, false),
+            (3, None, None, false),
+            (4, Some(0x0003), Some(0x000F), true),
+            (5, Some(0x0006), None, true),
+            (6, Some(0x0003), None, false),
+        ] {
+            s.apply(
+                &ev(
+                    Opcode::MOVEMENT_SET_OBJECT_MOVEMENT,
+                    movement_blob(id.0, ts, forward, sidestep),
+                ),
+                LocalTime(0.0),
+                &mut arrived,
+            );
+            assert_eq!(moving(&s), Some(says), "movement {ts}");
+            // The renderer taking the movement leaves what it said.
+            assert!(s.take_movement(id).is_some());
+            assert_eq!(moving(&s), Some(says), "movement {ts}, once applied");
+        }
+        // A stale movement says nothing new.
+        s.apply(
+            &ev(
+                Opcode::MOVEMENT_SET_OBJECT_MOVEMENT,
+                movement_blob(id.0, 5, Some(0x0007), None),
+            ),
+            LocalTime(0.0),
+            &mut arrived,
+        );
+        assert_eq!(moving(&s), Some(false), "a stale movement is ignored");
     }
 }

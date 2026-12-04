@@ -200,6 +200,33 @@ fn the_ddd_exchange_completes_and_replies_with_f7ea() {
     );
 }
 
+/// The patch stream's decline goes on queue 5 though it has no row in the opcode table, a long
+/// list in messages of at most `DddBulkDecline::MOST`, and an empty one as one message.
+#[test]
+fn the_patch_stream_decline_goes_on_queue_5_in_messages_of_at_most_its_most() {
+    use pyreal_protocol::admin::DddBulkDecline;
+    let mut s = session();
+    let pending: Vec<(u32, u32, u32)> = (0..2500).map(|i| (0, 1, 0x0600_0000 + i)).collect();
+    s.send_ddd_bulk_decline(&pending);
+    s.send_ddd_bulk_decline(&[]);
+    assert_eq!(s.transport.sent_opcodes(), vec![0xF7EE; 4]);
+    let lists: Vec<Vec<(u32, u32, u32)>> = s
+        .transport
+        .sent_on(NetQueue::ClientCache)
+        .iter()
+        .map(|b| {
+            pyreal_protocol::read_body::<DddBulkDecline>(&b[4..])
+                .unwrap()
+                .pending
+        })
+        .collect();
+    assert_eq!(
+        lists.iter().map(Vec::len).collect::<Vec<_>>(),
+        [1024, 1024, 452, 0]
+    );
+    assert_eq!(lists.concat(), pending);
+}
+
 #[test]
 fn create_player_establishes_the_player_id() {
     let mut s = session();

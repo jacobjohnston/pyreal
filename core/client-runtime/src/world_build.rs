@@ -83,6 +83,7 @@ impl WorldState {
             player_movement_applied: false,
             smooth_animation: false,
             smooth_movement: false,
+            blocking_for_cells: false,
             far_animation: false,
             far_animated: std::collections::BTreeMap::new(),
             player_object: None,
@@ -501,16 +502,23 @@ pub fn body_sound_table(c: &crate::character::Character) -> Option<DataId> {
 /// into its land source (the window was built before the body existed, so nothing has prefetched
 /// them), and it becomes the world's body. The caller registers the blocks' statics and
 /// restrictions next, because those were built with no physics world to add them to.
+///
+/// Each block comes with whether the window has built it with its static objects: a block whose
+/// objects are still being made, or one beyond the scenery radius that grows none, is loaded ahead
+/// of them, and the server's objects wait to enter it until they are in.
 pub fn place_body(
     ws: &mut WorldState,
     character: crate::character::Character,
-    resident: impl IntoIterator<Item = (i32, i32)>,
+    resident: impl IntoIterator<Item = ((i32, i32), bool)>,
 ) {
-    for (bx, by) in resident {
+    for ((bx, by), built) in resident {
         if let Some(id) = block_id(bx, by) {
-            character
-                .land()
-                .load_block_cells(pyreal_primitives::LandblockId(id));
+            let id = pyreal_primitives::LandblockId(id);
+            if built {
+                character.land().load_built_block_cells(id);
+            } else {
+                character.land().load_block_cells_before_statics(id);
+            }
         }
     }
     ws.character = Some(character);
@@ -904,7 +912,14 @@ impl BlockResidency {
         {
             for (bx, by) in touched {
                 if let Some(id) = block_id(bx, by) {
-                    land.load_block_cells(pyreal_primitives::LandblockId(id));
+                    let id = pyreal_primitives::LandblockId(id);
+                    // A block beyond the scenery radius grows no statics, so the server's objects
+                    // do not enter it.
+                    if self.blocks.get(&(bx, by)).is_some_and(|b| b.with_objects) {
+                        land.load_built_block_cells(id);
+                    } else {
+                        land.load_block_cells_before_statics(id);
+                    }
                 }
             }
         }
@@ -1111,7 +1126,12 @@ pub fn attach_body(
     let character = body_for(store, &residency.region, cfg)
         .map_err(|e| pyreal_world_data::landblock::WorldError::Render(e.to_string()))?;
     ws.character_sound_table = body_sound_table(&character);
-    let resident: Vec<(i32, i32)> = residency.resident().collect();
+    // This world builds every block it holds in one call, statics and all where it grows them.
+    let resident: Vec<((i32, i32), bool)> = residency
+        .blocks
+        .iter()
+        .map(|(&b, r)| (b, r.with_objects))
+        .collect();
     place_body(ws, character, resident);
     residency.register(ws, store, cfg);
     stand_at_start_cell(ws, store, cfg);
@@ -1357,5 +1377,409 @@ mod tests {
             BlockResidency::sound_room(&ws),
             pyreal_audio::Room::Outdoors
         );
+    }
+
+    /// `Item_CreateObject` (`0xF745`) for a portal at `pos`, as the server describes one: its own
+    /// setup, ethereal, falling, lit.
+    fn portal_created_at(
+        id: ObjectId,
+        pos: pyreal_primitives::Position,
+    ) -> pyreal_client_net::client_session::SessionEvent {
+        use pyreal_protocol::Message as _;
+        let payload = pyreal_protocol::objects::ObjectCreatePayload {
+            id,
+            objdesc: Default::default(),
+            physicsdesc: pyreal_protocol::types::PhysicsDesc {
+                bitfield: pyreal_protocol::types::physicsdesc::flags::POSITION
+                    | pyreal_protocol::types::physicsdesc::flags::SETUP,
+                setup_id: Some(0x0200_01B3),
+                position: Some(pyreal_protocol::types::PositionWire {
+                    objcell_id: pos.cell.raw(),
+                    frame: pyreal_protocol::types::Frame {
+                        origin: pos.frame.origin.into(),
+                        orientation: pos.frame.rotation.into(),
+                    },
+                }),
+                state: 0x0C0C,
+                ..Default::default()
+            },
+            wdesc: pyreal_protocol::types::PublicWeenieDesc {
+                name: "Portal".into(),
+                obj_type: 0x0001_0000,
+                ..Default::default()
+            },
+        };
+        pyreal_client_net::client_session::SessionEvent::WorldObject {
+            opcode: pyreal_protocol::objects::ItemCreateObject::OPCODE,
+            body: pyreal_protocol::write_body(&pyreal_protocol::objects::ItemCreateObject(payload))
+                .expect("the create encodes"),
+        }
+    }
+
+    /// A portal the server sends onto the dais of the Holtburg Redoubt's hall in the frames after
+    /// the player has been teleported into the dungeon, before the window has built the block and
+    /// given the dais its body, waits outside the world, and once the block is whole it is put down
+    /// on the dais, 0.92 m above the floor, and stays there. Put down at once, it lands on the
+    /// floor under the missing dais and stays sunk in it. Once built, the block keeps the dais's
+    /// body while the window holds it without drawing it, so a second portal sent then stands on
+    /// the dais at once.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn an_object_sent_into_the_arrival_block_before_it_is_built_stands_on_its_statics() {
+        use pyreal_physics::LandSource as _;
+        use pyreal_primitives::{Frame, LandblockId, LocalTime, Position, Quat};
+
+        const PORTAL: ObjectId = ObjectId(0x7000_0001);
+        const REDOUBT: LandblockId = LandblockId(0x0163);
+        let at = |cell: u32, x: f32, y: f32, z: f32| {
+            Position::new(CellId(cell), Frame::new(Vec3::new(x, y, z), Quat::IDENTITY))
+        };
+        // The dais's top, and the floor beside it where the player arrives.
+        let dais = at(0x0163_0137, 47.0, -25.75, -11.08);
+        let floor = at(0x0163_0136, 48.75, -23.0, -12.0);
+        let create = |id: ObjectId| portal_created_at(id, dais);
+
+        let store = retail_store();
+        let cfg = SceneConfig {
+            landblock: 0xA9B4,
+            character: true,
+            ..SceneConfig::default()
+        };
+        let (mut ws, mut residency) = load(&store, &cfg).expect("the world loads");
+        let mut stream = crate::objects::ObjectStream::new();
+        let mut counters = crate::world_objects::ObjectCounters::default();
+        let now = std::cell::Cell::new(2.0);
+        // One frame: the objects synchronised and placed, then a physics step.
+        let mut frame = |ws: &mut WorldState, stream: &mut crate::objects::ObjectStream| {
+            now.set(now.get() + 1.0 / 20.0);
+            crate::world_objects::sync_objects(
+                ws,
+                &store,
+                &cfg,
+                stream,
+                &mut counters,
+                &mut crate::world_objects::NoAppearance,
+            )
+            .expect("the objects synchronise");
+            let c = ws.character.as_mut().expect("a body");
+            stream.sync_physics_at(&store, &mut c.world, LocalTime(now.get()));
+            c.update(LocalTime(now.get()));
+        };
+        let portal = |ws: &WorldState, id: ObjectId| {
+            let c = ws.character.as_ref().expect("a body");
+            let o = c.world.get(c.world.by_object_id(id)?)?;
+            o.cell.map(|_| o.position.frame.origin)
+        };
+
+        // The teleport the server sent, then the window scrolled onto the dungeon, as the client
+        // takes them: the body stands in the dungeon's cells before the window has built it.
+        {
+            let c = ws.character.as_mut().expect("a body");
+            crate::app::complete_player_teleport_at(
+                floor,
+                c,
+                &mut crate::character::MovementCommands::default(),
+                &mut crate::character::CharacterInput::default(),
+                |_| {},
+            );
+            assert!(
+                c.land().landblock_resident(REDOUBT) && c.land().cells_loaded_ahead(REDOUBT),
+                "the arrival loads the dungeon's cells ahead of the window"
+            );
+        }
+        let _ = residency.release_for_teleport(&mut ws, &cfg, REDOUBT);
+        stream.apply_event(&create(PORTAL), LocalTime(now.get()));
+        for _ in 0..40 {
+            frame(&mut ws, &mut stream);
+        }
+        let waited = portal(&ws, PORTAL);
+        assert_eq!(waited, None, "the portal entered a block with no statics");
+
+        // The window builds the block; the portal goes in, onto the dais.
+        residency.stream(&mut ws, &store, &cfg);
+        assert!(!ws
+            .character
+            .as_ref()
+            .expect("a body")
+            .land()
+            .cells_loaded_ahead(REDOUBT));
+        for _ in 0..80 {
+            frame(&mut ws, &mut stream);
+        }
+        let stood =
+            portal(&ws, PORTAL).expect("the portal is in the world once the block is whole");
+        assert!(
+            (stood.z - dais.frame.origin.z).abs() < 0.1
+                && (stood.x - dais.frame.origin.x).abs() < 0.01
+                && (stood.y - dais.frame.origin.y).abs() < 0.01,
+            "the portal stands at {stood:?}, not on the dais at {:?} (the floor is {:.2} m lower)",
+            dais.frame.origin,
+            dais.frame.origin.z - floor.frame.origin.z
+        );
+
+        // The window can later hold the block without drawing its objects, beyond the scenery
+        // radius, or while they are made again; the bodies it gave them stay until it lets the
+        // block go, so the block stays whole, and a second portal sent then stands on the dais.
+        const SECOND: ObjectId = ObjectId(0x7000_0002);
+        let land = std::sync::Arc::clone(ws.character.as_ref().expect("a body").land());
+        land.load_block_cells_before_statics(REDOUBT);
+        assert!(
+            !land.cells_loaded_ahead(REDOUBT),
+            "the block lost its whole state"
+        );
+        stream.apply_event(&create(SECOND), LocalTime(now.get()));
+        for _ in 0..20 {
+            frame(&mut ws, &mut stream);
+        }
+        assert!(
+            portal(&ws, SECOND).is_some_and(|at| (at.z - stood.z).abs() < 0.01),
+            "the second portal stands on the dais: {:?}",
+            portal(&ws, SECOND)
+        );
+    }
+
+    /// A portal standing on the dais of the Holtburg Redoubt's hall, left behind by a portal trip
+    /// to a block two away (still in the window, but beyond the scenery it grows), stays out of
+    /// the world while the player is there, and once the player is back it stands on the dais
+    /// again. Put down in the block while the window holds it without its statics, it lands on
+    /// the floor under the missing dais, that becomes where it stands, and back home it is pushed
+    /// off the dais onto the floor beside it.
+    ///
+    /// Behaviour: world.landblock-arrival.an-object-sent-before-the-block-is-whole-waits-and-stands-on-its-statics
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_portal_left_behind_on_a_trip_inside_the_window_stands_on_its_statics_when_the_player_returns(
+    ) {
+        use pyreal_primitives::{Frame, LandblockId, LocalTime, Position, Quat};
+
+        const PORTAL: ObjectId = ObjectId(0x7000_0001);
+        const REDOUBT: LandblockId = LandblockId(0x0163);
+        // Two blocks east of the Redoubt: inside a window of radius 3 round either, outside the
+        // scenery radius of 1 round the other.
+        const AWAY: LandblockId = LandblockId(0x0363);
+        let at = |cell: u32, x: f32, y: f32, z: f32| {
+            Position::new(CellId(cell), Frame::new(Vec3::new(x, y, z), Quat::IDENTITY))
+        };
+        let dais = at(0x0163_0137, 47.0, -25.75, -11.08);
+        let floor = at(0x0163_0136, 48.75, -23.0, -12.0);
+
+        let store = retail_store();
+        let cfg = SceneConfig {
+            landblock: 0xA9B4,
+            character: true,
+            land_radius: 3,
+            scenery_radius: 1,
+            ..SceneConfig::default()
+        };
+        let (mut ws, mut residency) = load(&store, &cfg).expect("the world loads");
+        let mut stream = crate::objects::ObjectStream::new();
+        let mut counters = crate::world_objects::ObjectCounters::default();
+        let now = std::cell::Cell::new(2.0);
+        let mut frames = |ws: &mut WorldState, stream: &mut crate::objects::ObjectStream, n| {
+            for _ in 0..n {
+                now.set(now.get() + 1.0 / 20.0);
+                crate::world_objects::sync_objects(
+                    ws,
+                    &store,
+                    &cfg,
+                    stream,
+                    &mut counters,
+                    &mut crate::world_objects::NoAppearance,
+                )
+                .expect("the objects synchronise");
+                let c = ws.character.as_mut().expect("a body");
+                stream.sync_physics_at(&store, &mut c.world, LocalTime(now.get()));
+                c.update(LocalTime(now.get()));
+            }
+        };
+        // The server's teleport, then the window rebuilt round its destination, as the client
+        // takes them.
+        let teleport = |ws: &mut WorldState, residency: &mut BlockResidency, to: Position| {
+            let c = ws.character.as_mut().expect("a body");
+            crate::app::complete_player_teleport_at(
+                to,
+                c,
+                &mut crate::character::MovementCommands::default(),
+                &mut crate::character::CharacterInput::default(),
+                |_| {},
+            );
+            let _ = residency.release_for_teleport(ws, &cfg, to.cell.landblock());
+            residency.stream(ws, &store, &cfg);
+        };
+        let portal = |ws: &WorldState| {
+            let c = ws.character.as_ref().expect("a body");
+            let o = c.world.get(c.world.by_object_id(PORTAL)?)?;
+            o.cell.map(|_| o.position.frame.origin)
+        };
+        let on_the_dais = |at: Vec3| {
+            (at.z - dais.frame.origin.z).abs() < 0.1
+                && (at.x - dais.frame.origin.x).abs() < 0.01
+                && (at.y - dais.frame.origin.y).abs() < 0.01
+        };
+
+        // In the Redoubt, the portal stands on its dais.
+        teleport(&mut ws, &mut residency, floor);
+        stream.apply_event(&portal_created_at(PORTAL, dais), LocalTime(now.get()));
+        frames(&mut ws, &mut stream, 20);
+        let home = portal(&ws).expect("the portal stands in the Redoubt");
+        assert!(on_the_dais(home), "the portal stands at {home:?}");
+
+        // A portal trip two blocks east. The Redoubt is still in the window, and resident, but
+        // its statics are not: it lies beyond the scenery radius.
+        let land = std::sync::Arc::clone(ws.character.as_ref().expect("a body").land());
+        let ground = land.ground_height(AWAY, 96.0, 96.0).expect("the ground") + 0.5;
+        teleport(&mut ws, &mut residency, at(0x0363_0021, 96.0, 96.0, ground));
+        assert!(
+            pyreal_physics::LandSource::landblock_resident(land.as_ref(), REDOUBT),
+            "the window holds the Redoubt"
+        );
+        frames(&mut ws, &mut stream, 40);
+        assert_eq!(
+            portal(&ws),
+            None,
+            "the portal entered the Redoubt while it has no dais"
+        );
+
+        // Back in the Redoubt: the portal is on its dais, not beside it.
+        teleport(&mut ws, &mut residency, floor);
+        frames(&mut ws, &mut stream, 40);
+        let back = portal(&ws).expect("the portal stands in the Redoubt again");
+        assert!(
+            on_the_dais(back),
+            "back in the Redoubt the portal stands at {back:?}, not on the dais at {:?}",
+            dais.frame.origin
+        );
+    }
+
+    /// A portal standing on the dais of the Holtburg Redoubt's hall stays on the dais while the
+    /// player walks two blocks away and back. The window then holds the Redoubt beyond the scenery
+    /// radius, without drawing its objects, but the dais keeps its body until the block is let go,
+    /// so the block stays whole: nothing under the portal goes, and the portal is not moved.
+    ///
+    /// Behaviour: world.landblock-arrival.an-object-sent-before-the-block-is-whole-waits-and-stands-on-its-statics
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_portal_on_a_dais_stays_on_it_while_the_player_walks_out_of_the_scenery_radius_and_back() {
+        use pyreal_physics::LandSource as _;
+        use pyreal_primitives::{Frame, LandblockId, LocalTime, Position, Quat};
+
+        const PORTAL: ObjectId = ObjectId(0x7000_0001);
+        const REDOUBT: LandblockId = LandblockId(0x0163);
+        let at = |cell: u32, x: f32, y: f32, z: f32| {
+            Position::new(CellId(cell), Frame::new(Vec3::new(x, y, z), Quat::IDENTITY))
+        };
+        let dais = at(0x0163_0137, 47.0, -25.75, -11.08);
+        let floor = at(0x0163_0136, 48.75, -23.0, -12.0);
+
+        let store = retail_store();
+        let cfg = SceneConfig {
+            landblock: 0xA9B4,
+            character: true,
+            land_radius: 3,
+            scenery_radius: 1,
+            ..SceneConfig::default()
+        };
+        let (mut ws, mut residency) = load(&store, &cfg).expect("the world loads");
+        let mut stream = crate::objects::ObjectStream::new();
+        let mut counters = crate::world_objects::ObjectCounters::default();
+        let now = std::cell::Cell::new(2.0);
+        let mut frames = |ws: &mut WorldState, stream: &mut crate::objects::ObjectStream, n| {
+            for _ in 0..n {
+                now.set(now.get() + 1.0 / 20.0);
+                crate::world_objects::sync_objects(
+                    ws,
+                    &store,
+                    &cfg,
+                    stream,
+                    &mut counters,
+                    &mut crate::world_objects::NoAppearance,
+                )
+                .expect("the objects synchronise");
+                let c = ws.character.as_mut().expect("a body");
+                stream.sync_physics_at(&store, &mut c.world, LocalTime(now.get()));
+                c.update(LocalTime(now.get()));
+                stream.publish_physics_cells(&c.world);
+            }
+        };
+        // A walk: the body moves on, and the window follows it.
+        let walk = |ws: &mut WorldState, residency: &mut BlockResidency, to: Position| {
+            ws.character
+                .as_mut()
+                .expect("a body")
+                .set_position_simple(to);
+            if let (_, Some(actions)) = crate::world_step::recenter(ws, &cfg) {
+                let _ = residency.queue(ws, &cfg, &actions);
+            }
+            residency.stream(ws, &store, &cfg);
+        };
+        let portal = |ws: &WorldState| {
+            let c = ws.character.as_ref().expect("a body");
+            let o = c.world.get(c.world.by_object_id(PORTAL)?)?;
+            o.cell.map(|_| o.position.frame.origin)
+        };
+
+        {
+            let c = ws.character.as_mut().expect("a body");
+            crate::app::complete_player_teleport_at(
+                floor,
+                c,
+                &mut crate::character::MovementCommands::default(),
+                &mut crate::character::CharacterInput::default(),
+                |_| {},
+            );
+        }
+        let _ = residency.release_for_teleport(&mut ws, &cfg, REDOUBT);
+        residency.stream(&mut ws, &store, &cfg);
+        stream.apply_event(&portal_created_at(PORTAL, dais), LocalTime(now.get()));
+        frames(&mut ws, &mut stream, 20);
+        let stood = portal(&ws).expect("the portal stands on the dais");
+        assert!((stood.z - dais.frame.origin.z).abs() < 0.1, "{stood:?}");
+
+        // Two blocks east, on foot: the Redoubt drops out of the scenery radius.
+        let land = std::sync::Arc::clone(ws.character.as_ref().expect("a body").land());
+        let ground = land
+            .ground_height(LandblockId(0x0363), 96.0, 96.0)
+            .expect("the ground");
+        walk(
+            &mut ws,
+            &mut residency,
+            at(0x0363_0021, 96.0, 96.0, ground + 0.5),
+        );
+        assert_eq!(
+            ws.viewer_block(),
+            Some((3, 0x63)),
+            "the window followed the walk"
+        );
+        assert!(
+            residency
+                .blocks
+                .get(&(1, 0x63))
+                .is_some_and(|b| !b.with_objects),
+            "the Redoubt is held without its objects"
+        );
+        assert!(
+            !land.cells_loaded_ahead(REDOUBT),
+            "the Redoubt still has its statics' bodies, and is whole"
+        );
+        frames(&mut ws, &mut stream, 100);
+        assert_eq!(
+            portal(&ws),
+            Some(stood),
+            "the portal moved while the player was away"
+        );
+
+        // And back.
+        walk(&mut ws, &mut residency, floor);
+        frames(&mut ws, &mut stream, 40);
+        assert_eq!(portal(&ws), Some(stood), "the portal moved on the way back");
     }
 }

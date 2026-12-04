@@ -136,6 +136,8 @@ pub enum SessionEvent {
     Ddd(DddEvent),
     /// `0xF7F8` answered: the Dereth extensions the world agreed to.
     Extensions(Vec<String>),
+    /// `0xF7FE`: the listed characters' looks, from a world that agreed to send them.
+    CharacterLooks(Box<pyreal_protocol::extensions::CharacterLooks>),
     /// A UI-queue message with its ordering resolved: the blob **without** any `OrderedEventHeader`, so it
     /// begins with its own type dword.
     UiEvent { opcode: Opcode, blob: Vec<u8> },
@@ -967,6 +969,15 @@ impl<T: Transport> Session<T> {
                 self.events
                     .push(SessionEvent::Extensions(self.extensions.clone()));
             }
+            Opcode::DERETH_CHARACTER_LOOKS
+                if self
+                    .extensions
+                    .iter()
+                    .any(|n| n == pyreal_protocol::extensions::CHARACTER_LOOKS) =>
+            {
+                let m = decode!(pyreal_protocol::extensions::CharacterLooks);
+                self.events.push(SessionEvent::CharacterLooks(Box::new(m)));
+            }
             Opcode::LOGIN_WORLD_INFO => {
                 let w = decode!(pyreal_protocol::login::LoginWorldInfo);
                 self.world_name = Some(w.world_name.clone());
@@ -1177,10 +1188,27 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    /// `0xF7EE`: the patch stream could not be taken or finished; the server sends what
-    /// `decline` names as `0xF7E2`s (CD-044).
-    pub fn send_ddd_bulk_decline(&mut self, decline: &pyreal_protocol::admin::DddBulkDecline) {
-        self.send_bare(decline);
+    /// `0xF7EE` on queue 5: the patch stream could not be taken or finished; the server sends
+    /// what `pending` names as `0xF7E2`s, or the whole offer when it names nothing (CD-044). A long
+    /// list goes as several messages of [`pyreal_protocol::admin::DddBulkDecline::MOST`] each. It
+    /// has no row in the master opcode table, so it is framed here rather than by
+    /// [`outbound::build`].
+    pub fn send_ddd_bulk_decline(&mut self, pending: &[(u32, u32, u32)]) {
+        use pyreal_protocol::admin::DddBulkDecline;
+        let mut send = |pending: &[(u32, u32, u32)]| {
+            let decline = DddBulkDecline {
+                pending: pending.to_vec(),
+            };
+            if let Ok(blob) = pyreal_protocol::write_blob(&decline) {
+                self.transmit(NetQueue::ClientCache, false, &blob);
+            }
+        };
+        if pending.is_empty() {
+            send(&[]);
+        }
+        for part in pending.chunks(DddBulkDecline::MOST) {
+            send(part);
+        }
     }
 
     /// `0xF7FD` on queue 5: the automation features running and whether the player is at the

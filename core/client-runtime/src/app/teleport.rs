@@ -472,6 +472,19 @@ impl<S: Shell> App<S> {
                         },
                     );
                     self.events.push(FrameEvent::PlayerTeleportApplied);
+                    // A body waiting out of the world for its block's statics is lost there, as a
+                    // body whose destination is not loaded is: it enters when the block is whole.
+                    let waiting = character
+                        .world
+                        .get(character.handle)
+                        .filter(|body| body.cell.is_none())
+                        .map(|body| body.position.cell);
+                    if let Some(cell) = waiting {
+                        self.objects.player_waits_for_cells(
+                            cell,
+                            pyreal_primitives::LocalTime(self.timer.cur_time),
+                        );
+                    }
                     if !had_previous_cell || pos.cell != previous_cell {
                         // Cell-release processing sees the body after the simple position set has
                         // committed the destination. Publish that live membership before the
@@ -479,6 +492,7 @@ impl<S: Shell> App<S> {
                         // the ordinary post-physics publication is later than this edge.
                         self.objects.publish_physics_cells(&character.world);
                         world.release_landscape_for_teleport(pos.cell.landblock());
+                        self.blocking_for_cells = true;
                     }
                     world.world_mut().follow_character_now();
                     tracing::info!(

@@ -101,6 +101,8 @@ pub struct DatLandSource {
     /// The interior cells of every block that has been prefetched,
     /// keyed by the full cell id.
     cells: Mutex<BTreeMap<u32, Arc<EnvCellGeometry>>>,
+    /// The surfaces each prefetched interior cell's floors are drawn with.
+    floors: Mutex<BTreeMap<u32, Vec<u32>>>,
     /// Which land cell of a block owns which building's interior cells: from the land cell's
     /// building entry to each portal's other-cell id.
     building_cells: Mutex<BTreeMap<u32, Vec<CellId>>>,
@@ -113,6 +115,17 @@ pub struct DatLandSource {
     loader: Mutex<EnvCellLoader>,
     /// Blocks whose cells have already been pulled, so a second scroll over the same block is free.
     prefetched: Mutex<std::collections::BTreeSet<u16>>,
+    /// Of those, the blocks the window has built with their static objects
+    /// ([`Self::load_built_block_cells`]). A block leaves the set only when it is released, which
+    /// is when its static objects' bodies go: one the window later holds without drawing them
+    /// (beyond the scenery radius) keeps their bodies, and stays whole.
+    built: Mutex<std::collections::BTreeSet<u16>>,
+    /// The resident blocks whose static objects are still to come: pulled for the local body's
+    /// arrival before the window built them ([`Self::load_block_cells_ahead`]), or held by the
+    /// window without them, while they are made or where it grows none
+    /// ([`Self::load_block_cells_before_statics`]). Each leaves the set when the window builds it
+    /// with its statics, or releases it.
+    ahead: Mutex<std::collections::BTreeSet<u16>>,
     /// **The run-time cache miss.** Cell-dat records this source asked for and the
     /// store did not have, as `(DbType, DataID)`.
     ///
@@ -152,11 +165,14 @@ impl DatLandSource {
             table: Box::new(table),
             blocks: Mutex::new(BTreeMap::new()),
             cells: Mutex::new(BTreeMap::new()),
+            floors: Mutex::new(BTreeMap::new()),
             building_cells: Mutex::new(BTreeMap::new()),
             buildings: Mutex::new(BTreeMap::new()),
             building_stats: Mutex::new(BuildingLoadStats::default()),
             loader: Mutex::new(EnvCellLoader::new()),
             prefetched: Mutex::new(std::collections::BTreeSet::new()),
+            built: Mutex::new(std::collections::BTreeSet::new()),
+            ahead: Mutex::new(std::collections::BTreeSet::new()),
             missing: Mutex::new(std::collections::BTreeSet::new()),
             patched: Mutex::new(None),
         })
@@ -235,6 +251,46 @@ impl DatLandSource {
             .map_or(0, |b| b.values().filter(|v| v.is_some()).count())
     }
 
+    /// [`Self::load_block_cells`] for the local body arriving in `block`. The body stands in the
+    /// cells at once; a block the window has not built yet has none of its static objects, so
+    /// until the window builds it ([`Self::load_built_block_cells`]) or releases it, its cells are
+    /// loaded ahead of them ([`LandSource::cells_loaded_ahead`]), whatever else pulled them first.
+    pub fn load_block_cells_ahead(&self, block: LandblockId) {
+        if !self.built.lock().is_ok_and(|b| b.contains(&block.0)) {
+            if let Ok(mut ahead) = self.ahead.lock() {
+                ahead.insert(block.0);
+            }
+        }
+        self.load_block_cells(block);
+    }
+
+    /// [`Self::load_block_cells`] for a block the window holds without drawing its static objects,
+    /// while they are still being made or where it grows none (beyond the scenery it grows): its
+    /// cells are loaded ahead of them until the window builds it with them
+    /// ([`Self::load_built_block_cells`]) or releases it. A block already built with them keeps
+    /// their bodies until it is released, so it stays whole.
+    pub fn load_block_cells_before_statics(&self, block: LandblockId) {
+        if !self.built.lock().is_ok_and(|b| b.contains(&block.0)) {
+            if let Ok(mut ahead) = self.ahead.lock() {
+                ahead.insert(block.0);
+            }
+        }
+        self.load_block_cells(block);
+    }
+
+    /// [`Self::load_block_cells`] for the window building `block` with its static objects: they
+    /// get their bodies next, before any other object is placed, so its cells are no longer loaded
+    /// ahead of them.
+    pub fn load_built_block_cells(&self, block: LandblockId) {
+        self.load_block_cells(block);
+        if let Ok(mut built) = self.built.lock() {
+            built.insert(block.0);
+        }
+        if let Ok(mut ahead) = self.ahead.lock() {
+            ahead.remove(&block.0);
+        }
+    }
+
     /// Prefetch the block's cells and wire its buildings to those cells.
     ///
     /// **This is the only thing that reads an env cell off disk**, and it is called from the
@@ -252,13 +308,25 @@ impl DatLandSource {
                 return;
             }
         }
-        let decoded = match self.loader.lock() {
-            Ok(mut l) => l.load_block(&self.store(), block.0),
-            Err(_) => return,
+        // Decoded with the loader taken out of its lock, so another thread loading a block
+        // meanwhile (the frame, the travel planner) finds a loader of its own there and never
+        // waits on this decode. The two are put back together after.
+        let Ok(mut loader) = self.loader.lock().map(|mut l| std::mem::take(&mut *l)) else {
+            return;
         };
+        let decoded = loader.load_block(&self.store(), block.0);
+        if let Ok(mut l) = self.loader.lock() {
+            let meanwhile = std::mem::replace(&mut *l, loader);
+            l.absorb(meanwhile);
+        }
         if let Ok(mut cells) = self.cells.lock() {
             for d in &decoded {
                 cells.insert(d.id.0, Arc::new(physics_geometry(d)));
+            }
+        }
+        if let Ok(mut floors) = self.floors.lock() {
+            for d in &decoded {
+                floors.insert(d.id.0, crate::env_cells::floor_surfaces(d));
             }
         }
         // Each building portal's other-cell id is the interior cell behind the
@@ -365,6 +433,12 @@ impl DatLandSource {
         // this type's locks are ever held at once.
         if let Ok(mut done) = self.prefetched.lock() {
             done.remove(&block.0);
+        }
+        if let Ok(mut built) = self.built.lock() {
+            built.remove(&block.0);
+        }
+        if let Ok(mut ahead) = self.ahead.lock() {
+            ahead.remove(&block.0);
         }
         let mut cells_released = 0u64;
         if let Ok(mut cells) = self.cells.lock() {
@@ -596,8 +670,20 @@ impl LandSource for DatLandSource {
         self.prefetched.lock().is_ok_and(|p| p.contains(&id.0))
     }
 
+    fn cells_loaded_ahead(&self, id: LandblockId) -> bool {
+        self.ahead.lock().is_ok_and(|a| a.contains(&id.0))
+    }
+
     fn height_table(&self) -> &[f32; LAND_HEIGHT_TABLE_LEN] {
         &self.table
+    }
+
+    fn floor_surfaces(&self, cell: CellId) -> Vec<u32> {
+        self.floors
+            .lock()
+            .ok()
+            .and_then(|f| f.get(&cell.0).cloned())
+            .unwrap_or_default()
     }
 
     fn env_cell(&self, cell: CellId) -> Option<Arc<EnvCellGeometry>> {
@@ -697,6 +783,36 @@ mod tests {
             s.env_cell(CellId(0xA9B4_0100)).is_none(),
             "env_cell loaded from disk; it is GetVisible, not "
         );
+    }
+
+    /// Blocks loaded on two threads at once, each decoding outside the loader's lock, leave the
+    /// counts and the cells one thread loading them in turn leaves. Fixture: the training
+    /// dungeon, Holtburg's buildings and two dungeons.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn blocks_loaded_on_two_threads_count_what_one_thread_counts() {
+        let blocks = [0x8602_u16, 0xA9B4, 0x7F03, 0x01D9];
+        let serial = source();
+        for &b in &blocks {
+            serial.load_block_cells(LandblockId(b));
+        }
+        let shared = source();
+        std::thread::scope(|scope| {
+            for half in blocks.chunks(2) {
+                let shared = &shared;
+                scope.spawn(move || {
+                    for &b in half {
+                        shared.load_block_cells(LandblockId(b));
+                    }
+                });
+            }
+        });
+        assert!(serial.cell_stats().loaded > 0, "there are cells to count");
+        assert_eq!(shared.cell_stats(), serial.cell_stats());
+        assert_eq!(shared.resident_cells(), serial.resident_cells());
     }
 
     /// **A departed block gives up the land source's collision-cache ownership.**

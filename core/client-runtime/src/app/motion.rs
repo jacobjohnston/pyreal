@@ -71,11 +71,22 @@ pub(super) fn apply_player_teleport_at(
     // (`character.land().load_block_cells(..)`). A teleport moves the body into a block
     // the window has never held, so the same prefetch has to happen here or the body enters a cell
     // with no interior geometry under it. Cheap and idempotent: the source caches per block.
+    //
+    // The block's static objects come only when the window builds it, so until then its cells are
+    // loaded *ahead*: the body stands in them, and the server's other objects wait to enter the
+    // block until it is whole, as they do in retail. Placed before the statics are in, an object
+    // sent onto a dais is put down on the floor under it and stays sunk in the dais.
     #[allow(clippy::cast_possible_truncation)]
     // LINT-OK: a cell id's top 16 bits are its landblock. Not a float conversion.
     let block = pyreal_primitives::LandblockId((pos.cell.0 >> 16) as u16);
-    character.land().load_block_cells(block);
-    character.teleport(pos);
+    character.land().load_block_cells_ahead(block);
+    // A block whose static objects are not in yet is, for the body, a block not loaded: it waits
+    // out of the world for them, and enters at its destination once they are.
+    if pyreal_physics::LandSource::cells_loaded_ahead(character.land().as_ref(), block) {
+        character.wait_for_cells_at(pos);
+    } else {
+        character.teleport(pos);
+    }
     // The player-position-updated (teleport) path calls teleport_hook after the position set. Keep
     // this on the accepted TELEPORT_TS edge, not Character::teleport's initial-placement callers.
     character.player_teleport_hook();
@@ -117,7 +128,7 @@ pub fn complete_player_blip_at(
     #[allow(clippy::cast_possible_truncation)]
     // LINT-OK: a cell id's top 16 bits are its landblock. Not a float conversion.
     let block = pyreal_primitives::LandblockId((pos.cell.0 >> 16) as u16);
-    character.land().load_block_cells(block);
+    character.land().load_block_cells_ahead(block);
     character.set_position_simple(pos);
     let far = character
         .world

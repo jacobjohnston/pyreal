@@ -256,6 +256,7 @@ fn manifest(world: &str, base_fingerprint: [u8; 32], sha256: [u8; 32]) -> DddOve
             }],
             tombstones: Vec::new(),
         }],
+        part: None,
     }
 }
 
@@ -986,6 +987,7 @@ fn manifest_over(world: &str, base_name: &str, base: &DatFile) -> DddOverlayMani
             records: Vec::new(),
             tombstones: Vec::new(),
         }],
+        part: None,
     }
 }
 
