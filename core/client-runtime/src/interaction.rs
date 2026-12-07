@@ -273,6 +273,9 @@ pub struct Interaction {
     /// What the mouse and the screens asked for this frame, queued by [`Self::queue`].
     mouse: Vec<UiMouseEvent>,
     ui_requests: Vec<UiRequest>,
+    /// Objects a plugin or automation selected this frame: selecting them is not the player
+    /// looking at them, so they are not assessed for it.
+    behalf_selects: Vec<ObjectId>,
     /// The command verbs an installed frame hook claims (see [`crate::frame_hook`]).
     extension_verbs: Vec<String>,
     /// Typed lines whose verb is claimed, waiting for the frame hook's next step.
@@ -542,6 +545,8 @@ pub struct Interaction {
     /// Uses of things in the world made while [`Self::arrival_pending`], in order. They go out
     /// with the first send pass after the arrival is reported, which the final client did not do.
     held_uses: Vec<Request>,
+    /// Requests sent that the server answers by walking the player to a thing in the world first.
+    pub approach_requests_sent: u64,
     /// Ordered notices for the current gameplay subscriber; App drains even without a UI.
     pending_external_container: Vec<ExternalContainerNotice>,
     /// The open-salvage-panel notice and the two item notices, in
@@ -1054,6 +1059,16 @@ impl Interaction {
     /// client's per-frame interaction update sits.
     pub fn queue(&mut self, mouse: Vec<UiMouseEvent>, requests: Vec<UiRequest>) {
         self.mouse.extend(mouse);
+        self.ui_requests.extend(requests);
+    }
+
+    /// [`Self::queue`] for requests a plugin or automation made on the player's behalf.
+    pub fn queue_on_behalf(&mut self, requests: Vec<UiRequest>) {
+        self.behalf_selects
+            .extend(requests.iter().filter_map(|r| match r {
+                UiRequest::Select(id) => Some(*id),
+                _ => None,
+            }));
         self.ui_requests.extend(requests);
     }
 

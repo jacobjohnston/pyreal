@@ -3,6 +3,10 @@
 use super::*;
 use crate::actions::Steer;
 
+/// How far, in degrees, facing the character where the view looks must turn them to count as
+/// turning them.
+const STEERED_BY: f32 = 0.01;
+
 impl<S: Shell> App<S> {
     /// What a window's focus loss does to the controls the runtime itself latches.
     ///
@@ -236,6 +240,13 @@ impl<S: Shell> App<S> {
             .and_then(|w| w.character.as_ref())
             .is_some_and(crate::character::Character::is_dead);
         self.movement.set_player_dead(dead);
+        // Every frame, so a walk key held back for the server's walk is applied when the wait ends.
+        self.read_toggle_run();
+        self.movement.note_approach_requests(
+            self.interaction.approach_requests_sent,
+            self.timer.cur_time,
+            &mut self.char_input,
+        );
         // **This must run before the two early returns below.**
         //
         // A typed pose plays through the command interpreter's motion entry point, the same one
@@ -592,6 +603,7 @@ impl<S: Shell> App<S> {
     pub(super) fn apply_orbit_camera(&mut self) {
         let settings = self.orbit;
         let keys = self.orbit_keys;
+        let looked = std::mem::take(&mut self.player_looked) || self.looking();
         let Some(c) = self.world.as_mut().and_then(|w| w.character.as_mut()) else {
             return;
         };
@@ -662,8 +674,16 @@ impl<S: Shell> App<S> {
         // Turned by the game itself (a move or turn toward something used, cast at or fought)
         // while the player neither steers nor holds a mouse button: the camera comes behind.
         c.camera.orbit.follow_behind = keys.camera_follows_game_turn(face, c.is_moving_to());
-        if let Some(face) = face {
-            c.face_heading(face);
+        let Some(face) = face else {
+            return;
+        };
+        let turned = c
+            .camera
+            .player_heading()
+            .is_some_and(|h| ((face - h + 540.0).rem_euclid(360.0) - 180.0).abs() > STEERED_BY);
+        c.face_heading(face);
+        if turned && keys.player_turns_by_view(settings, eyes, looked) {
+            self.note_player_control(crate::frame_hook::PlayerControl::Steered);
         }
     }
 
@@ -682,6 +702,14 @@ impl<S: Shell> App<S> {
         if turn.is_none() && !send {
             return;
         }
+        // Only the player's camera keys and mouse ask the camera to turn the body.
+        let steered = matches!(
+            turn,
+            Some(
+                crate::camera::CameraTurn::TurnToHeading { .. }
+                    | crate::camera::CameraTurn::MovePlayer { .. }
+            )
+        );
         match turn {
             Some(crate::camera::CameraTurn::TurnToHeading { heading }) => {
                 c.turn_to_heading(heading);
@@ -695,6 +723,9 @@ impl<S: Shell> App<S> {
         drop(world);
         if turn.is_some() {
             self.events.push(FrameEvent::WorldCameraTurnApplied);
+        }
+        if steered {
+            self.note_player_control(crate::frame_hook::PlayerControl::Steered);
         }
         if send {
             if let Some(motion) = self.player_motion() {

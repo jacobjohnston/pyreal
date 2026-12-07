@@ -15,6 +15,14 @@ use std::collections::BTreeMap;
 /// it does not poll at all.
 pub const COMBAT_REASSESS_INTERVAL: f64 = 0.75;
 
+/// How long after the last request for an item a look at it (a selection or an examine) asks
+/// again, in seconds. A look sooner shows the answer in hand.
+pub const LOOK_GAP: f64 = 2.0;
+
+/// How long a request is waited on before a look may ask again, in seconds: until then a look at
+/// the same item waits on the request already sent.
+pub const LOOK_WAIT: f64 = 5.0;
+
 /// Which of the three highlight bitfields a property is drawn from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HighlightField {
@@ -189,6 +197,19 @@ pub struct AppraisalCache {
     stamps: BTreeMap<ObjectId, crate::appraisal_store::Stamp>,
     /// The answers kept between sessions.
     pub kept: crate::appraisal_store::AppraisalStore,
+    /// The local clock, in seconds, as of the last world tick: what the look limit is timed by.
+    pub clock: f64,
+    /// When each item was last asked about, and whether that request has been answered.
+    asks: BTreeMap<ObjectId, Ask>,
+    /// The item the player selected, to be looked at on the next tick.
+    pub look_pending: Option<ObjectId>,
+}
+
+/// The last request sent for an object.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ask {
+    at: f64,
+    answered: bool,
 }
 
 /// Where a cached profile came from.
@@ -214,6 +235,9 @@ impl AppraisalCache {
 
     /// `Item_SetAppraiseInfo` (0x00C9) arrived.
     pub fn set(&mut self, id: ObjectId, p: AppraisalProfile) {
+        if let Some(a) = self.asks.get_mut(&id) {
+            a.answered = true;
+        }
         self.profiles.insert(id, p);
         self.delivered += 1;
         self.deliveries.insert(id, self.delivered);
@@ -273,6 +297,36 @@ impl AppraisalCache {
         self.kept.forget(id);
     }
 
+    /// A request for `id` was sent at `now`.
+    pub fn asked(&mut self, id: ObjectId, now: f64) {
+        self.asks.insert(
+            id,
+            Ask {
+                at: now,
+                answered: false,
+            },
+        );
+    }
+
+    /// A request for `id` is out and waited on at `now`.
+    #[must_use]
+    pub fn in_flight(&self, id: ObjectId, now: f64) -> bool {
+        self.asks
+            .get(&id)
+            .is_some_and(|a| !a.answered && now - a.at < LOOK_WAIT)
+    }
+
+    /// Whether a look at `id` at `now` sends a request: none is out for it, and the last went at
+    /// least [`LOOK_GAP`] ago, or nothing is known of it.
+    #[must_use]
+    pub fn may_look(&self, id: ObjectId, now: f64) -> bool {
+        if self.in_flight(id, now) {
+            return false;
+        }
+        !self.profiles.contains_key(&id)
+            || self.asks.get(&id).is_none_or(|a| now - a.at >= LOOK_GAP)
+    }
+
     /// Which delivery the cached profile for `id` came in on, or 0 for an object never appraised.
     /// See the field.
     #[must_use]
@@ -281,6 +335,7 @@ impl AppraisalCache {
     }
 
     pub fn clear(&mut self, id: ObjectId) {
+        self.asks.remove(&id);
         self.profiles.remove(&id);
         self.deliveries.remove(&id);
         self.origins.remove(&id);
@@ -359,8 +414,19 @@ impl World {
     ///
     /// The `id == 0` guard is the client's first line and matters: `ObjectId(0)` is what a pick
     /// that found nothing carries.
+    ///
+    /// Unlike retail, the answer in hand is kept and shown while the new one is on its way, and
+    /// the request is held back by [`AppraisalCache::may_look`]: one out per item, and none within
+    /// [`LOOK_GAP`] of the last.
     pub fn examine_object(&mut self, req: &mut dyn RequestSink, id: ObjectId) {
         if id.0 == 0 {
+            return;
+        }
+        self.appraisal.examining = Some(id);
+        self.appraisal.examine_serial += 1;
+        let now = self.appraisal.clock;
+        let send = self.appraisal.may_look(id, now);
+        if !send && !self.appraisal.in_flight(id, now) {
             return;
         }
         // The busy cursor goes up for the first outstanding examine only; a second look before
@@ -369,17 +435,24 @@ impl World {
             self.magic.busy_count += 1;
         }
         self.appraisal.awaiting_answer = Some(id);
-        self.appraisal.examining = Some(id);
-        self.appraisal.examine_serial += 1;
-        // `current_appraisal = 0` — the client's last line, and here it has to reach the cache
-        // as well as the panel. The client holds no profile store: the set-appraise-info path runs
-        // **by** the reply, so a profile from an earlier look at this object cannot possibly answer
-        // the new question. This build's panel *pulls*, so a stale cached profile would answer it —
-        // and would re-open the window on the frame of the notice, before the request had even left
-        // the machine. Dropping the entry is what makes the pull see what the client sees: nothing,
-        // until the new `0x00C9` lands.
-        self.appraisal.clear(id);
+        if send {
+            self.attempt_appraise(req, id);
+        }
+    }
+
+    /// The player looked at `id` by selecting it: an item is asked about again, with the answer in
+    /// hand shown until the new one comes, as [`AppraisalCache::may_look`] allows. Creatures and
+    /// what cannot be picked up are left alone. Whether a request was sent.
+    pub fn look_at(&mut self, req: &mut dyn RequestSink, id: ObjectId) -> bool {
+        use pyreal_rules::weenie::{bitfield, item_type};
+        let item = self.tables.weenies.get(id).is_some_and(|w| {
+            w.pwd.obj_type & item_type::CREATURE == 0 && w.pwd.bitfield & bitfield::STUCK == 0
+        });
+        if !item || !self.appraisal.may_look(id, self.appraisal.clock) {
+            return false;
+        }
         self.attempt_appraise(req, id);
+        true
     }
 
     /// The examine-spell's first block — an appraise request for object `0`,
@@ -763,6 +836,149 @@ mod tests {
         assert_eq!(
             w.magic.busy_count, 0,
             "and a second cancel has nothing to give up"
+        );
+    }
+
+    /// The appraise requests `req` holds, by target.
+    fn appraises(req: &crate::RecordingRequests) -> Vec<ObjectId> {
+        req.0
+            .iter()
+            .filter_map(|r| match r {
+                crate::Request::Appraise(a) => Some(a.target),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An item, a creature and a door in the world.
+    fn a_world_with_things() -> (World, ObjectId, ObjectId, ObjectId) {
+        use pyreal_rules::weenie::{bitfield, item_type};
+        let mut w = World::new();
+        let (ring, rat, door) = (
+            ObjectId(0x8000_0001),
+            ObjectId(0x8000_0002),
+            ObjectId(0x8000_0003),
+        );
+        let mut r = crate::weenie::Weenie::new(ring);
+        r.pwd.obj_type = item_type::JEWELRY;
+        let mut c = crate::weenie::Weenie::new(rat);
+        c.pwd.obj_type = item_type::CREATURE;
+        let mut d = crate::weenie::Weenie::new(door);
+        d.pwd.obj_type = item_type::MISC;
+        d.pwd.bitfield = bitfield::STUCK;
+        w.tables.weenies.insert(ring, r);
+        w.tables.weenies.insert(rat, c);
+        w.tables.weenies.insert(door, d);
+        (w, ring, rat, door)
+    }
+
+    /// Examining an item asks again every time, and the answer in hand stays shown until the new
+    /// one replaces it.
+    #[test]
+    fn an_examine_asks_again_and_keeps_the_old_answer_until_the_new_one_comes() {
+        let (mut w, ring, _, _) = a_world_with_things();
+        let mut req = crate::RecordingRequests::default();
+        let mut out = crate::RecordingSink::default();
+        w.examine_object(&mut req, ring);
+        let old = AppraisalProfile {
+            success_flag: 1,
+            ..AppraisalProfile::default()
+        };
+        w.set_appraise_info(ring, old.clone(), &mut out);
+        let first = w.appraisal.delivery(ring);
+        w.appraisal.clock = 10.0;
+        w.examine_object(&mut req, ring);
+        assert_eq!(
+            appraises(&req),
+            vec![ring, ring],
+            "the second look asks again"
+        );
+        assert_eq!(
+            w.appraisal.get(ring),
+            Some(&old),
+            "the old answer shows while it waits"
+        );
+        assert_eq!(w.appraisal.delivery(ring), first);
+        assert_eq!(w.magic.busy_count, 1, "the look waits on its answer");
+        let new = AppraisalProfile {
+            success_flag: 1,
+            spell_book: Some(vec![0x0A2B]),
+            ..AppraisalProfile::default()
+        };
+        w.set_appraise_info(ring, new.clone(), &mut out);
+        assert_eq!(
+            w.appraisal.get(ring),
+            Some(&new),
+            "the new answer takes its place"
+        );
+        assert!(w.appraisal.delivery(ring) > first, "as a newer delivery");
+        assert_eq!(w.magic.busy_count, 0);
+    }
+
+    /// One request is out per item, and a look within [`LOOK_GAP`] of the last request shows the
+    /// answer in hand. A request with no answer is given up on after [`LOOK_WAIT`].
+    #[test]
+    fn looks_at_one_item_send_one_request_at_a_time_and_none_within_the_gap() {
+        let (mut w, ring, _, _) = a_world_with_things();
+        let mut req = crate::RecordingRequests::default();
+        let mut out = crate::RecordingSink::default();
+        w.appraisal.clock = 100.0;
+        assert!(w.look_at(&mut req, ring));
+        w.appraisal.clock = 101.0;
+        assert!(!w.look_at(&mut req, ring), "one out already");
+        w.examine_object(&mut req, ring);
+        assert_eq!(
+            appraises(&req),
+            vec![ring],
+            "the examine waits on the one out"
+        );
+        assert_eq!(w.appraisal.awaiting_answer, Some(ring));
+        w.set_appraise_info(ring, AppraisalProfile::default(), &mut out);
+        w.appraisal.clock = 101.5;
+        assert!(!w.look_at(&mut req, ring), "answered, but within the gap");
+        w.examine_object(&mut req, ring);
+        assert_eq!(w.magic.busy_count, 0, "nothing sent, so nothing waited on");
+        assert_eq!(w.appraisal.examine_serial, 2, "the window still opens");
+        w.appraisal.clock = 100.0 + LOOK_GAP;
+        assert!(w.look_at(&mut req, ring), "past the gap it asks again");
+        w.appraisal.clock = 100.0 + LOOK_GAP + LOOK_WAIT - 0.1;
+        assert!(!w.look_at(&mut req, ring), "still waiting");
+        w.appraisal.clock = 100.0 + LOOK_GAP + LOOK_WAIT;
+        assert!(w.look_at(&mut req, ring), "no answer came: asked again");
+        assert_eq!(appraises(&req).len(), 3);
+    }
+
+    /// Selecting an item asks about it on the next tick. A creature, a door and the same item
+    /// selected again within the gap ask nothing.
+    #[test]
+    fn selecting_an_item_asks_about_it_on_the_next_tick() {
+        use pyreal_primitives::ServerTime;
+        let (mut w, ring, rat, door) = a_world_with_things();
+        let mut req = crate::RecordingRequests::default();
+        let mut out = crate::RecordingSink::default();
+        w.set_selected_object(Some(ring), false, &mut out);
+        assert!(appraises(&req).is_empty(), "nothing before the tick");
+        w.use_time(ServerTime(50.0), &mut out, &mut req);
+        assert_eq!(appraises(&req), vec![ring]);
+        w.set_appraise_info(ring, AppraisalProfile::default(), &mut out);
+        for id in [rat, door] {
+            w.set_selected_object(Some(id), false, &mut out);
+            w.use_time(ServerTime(50.5), &mut out, &mut req);
+        }
+        w.set_selected_object(Some(ring), false, &mut out);
+        w.use_time(ServerTime(51.0), &mut out, &mut req);
+        assert_eq!(
+            appraises(&req),
+            vec![ring],
+            "creatures, doors and a quick reselect ask nothing"
+        );
+        w.set_selected_object(None, false, &mut out);
+        w.set_selected_object(Some(ring), false, &mut out);
+        w.use_time(ServerTime(50.0 + LOOK_GAP), &mut out, &mut req);
+        assert_eq!(
+            appraises(&req),
+            vec![ring, ring],
+            "past the gap it asks again"
         );
     }
 }

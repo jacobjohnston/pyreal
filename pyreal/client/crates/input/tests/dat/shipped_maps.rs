@@ -219,3 +219,37 @@ fn every_row_the_interface_does_not_use_has_no_default_key() {
         }
     }
 }
+
+/// **Closest Monster is the apostrophe**, as the original game shipped it: keymap `0x14000000`
+/// binds `DIK_APOSTROPHE` with no modifier in the item-selection map, and nothing else; DefaultMap
+/// binds it nowhere.
+#[test]
+fn the_game_selects_the_closest_monster_with_the_apostrophe() {
+    let f = shipped();
+    let gm = MasterInputMap::read(&f.keymap_gm).expect("keymap 0x14000000 must decode");
+    let dm = MasterInputMap::read(&f.keymap_default).expect("DefaultMap must decode");
+    let action =
+        pyreal_client_contract::actions::names::action_for_enum_name("SelectionClosestMonster")
+            .expect("a known action");
+    let keys: Vec<_> = gm
+        .sections
+        .iter()
+        .flat_map(|s| {
+            s.keys_for_action(action)
+                .into_iter()
+                .map(|k| (s.input_map_id, k))
+        })
+        .collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    let (map, key) = keys[0];
+    assert_eq!(map, InputMapId(0x1000_0007));
+    assert_eq!(
+        key.control,
+        ControlCode::new(0, SubControlIndex::None, 0x28)
+    );
+    assert_eq!(key.meta_mode, 0);
+    assert!(dm
+        .sections
+        .iter()
+        .all(|s| s.keys_for_action(action).is_empty()));
+}

@@ -269,6 +269,97 @@ fn a_keep_item_dropped_on_the_world_asks_first_and_goes_on_yes() {
 }
 
 #[test]
+fn a_keep_item_dropped_on_an_npc_is_picked_on_yes_where_it_was_let_go() {
+    let state = carrying();
+    let mut h = open(&state, &[WindowId::Inventory]);
+    h.ui.windows
+        .marks
+        .set(&held(&state, SWORD), Some(Mark::Keep));
+    let from = centre(zone(&h, slot(0)));
+    let requests = drag(&mut h, &state, from, (300.0, 500.0));
+    assert!(requests
+        .iter()
+        .all(|r| !matches!(r, UiRequest::DragDrop { .. })));
+    // The pointer goes to the question before Yes, and the drop is still aimed where it was let
+    // go: at the NPC, a player or a chest there, or the ground.
+    h.move_to(640.0, 360.0);
+    h.frame(&state);
+    h.input.keys.push(vk::ENTER);
+    let out = h.frame(&state);
+    let drop = UiRequest::DragDrop {
+        item: SWORD,
+        target: DropTarget::World,
+    };
+    assert_eq!(
+        out.requests.iter().filter(|r| **r == drop).count(),
+        1,
+        "{:?}",
+        out.requests
+    );
+    assert_eq!(out.drops_at, vec![(300.0, 500.0)]);
+    // An unmarked item goes at once, picked where the pointer is.
+    let mut requests = vec![UiRequest::DragDrop {
+        item: HELM,
+        target: DropTarget::World,
+    }];
+    let drops_at = h.ui.windows.hold_keep(&state, (20.0, 30.0), &mut requests);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(drops_at, vec![(20.0, 30.0)]);
+}
+
+#[test]
+fn yes_to_a_keep_question_carries_out_the_request_as_it_was_made() {
+    use pyreal_client_contract::panels::salvage::SalvageAction;
+    let mut state = carrying();
+    state.shop = Some(ShopView {
+        open: true,
+        sell_mode: true,
+        ..ShopView::default()
+    });
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    h.ui.windows
+        .marks
+        .set(&held(&state, SWORD), Some(Mark::Keep));
+    let player = ObjectId(0x5000_0002);
+    for request in [
+        UiRequest::GiveTo {
+            item: SWORD,
+            target: player,
+            amount: 1,
+        },
+        UiRequest::PutInWorld(SWORD),
+        UiRequest::TradeAddItem {
+            item: SWORD,
+            position: 3,
+        },
+        UiRequest::VendorAddToSell { item: SWORD },
+        UiRequest::SalvageList(SalvageAction::Add(SWORD)),
+    ] {
+        let mut requests = vec![request.clone()];
+        let drops_at =
+            h.ui.windows
+                .hold_keep(&state, (300.0, 500.0), &mut requests);
+        assert!(requests.is_empty(), "{request:?} waits for the question");
+        assert!(drops_at.is_empty());
+        h.move_to(640.0, 360.0);
+        h.input.keys.push(vk::ENTER);
+        let out = h.frame(&state);
+        assert!(out.requests.contains(&request), "{:?}", out.requests);
+        assert!(out.drops_at.is_empty(), "{request:?} picks nothing");
+        assert!(h.ui.windows.keep_asked.is_empty());
+    }
+    // A move into a pack of the character's own asks nothing.
+    let into = UiRequest::DragDrop {
+        item: SWORD,
+        target: DropTarget::Container(SACK),
+    };
+    let mut requests = vec![into.clone()];
+    h.ui.windows.hold_keep(&state, (0.0, 0.0), &mut requests);
+    assert_eq!(requests, vec![into]);
+}
+
+#[test]
 fn a_keep_item_put_on_the_sell_list_stays_off_it_on_no() {
     let mut state = carrying();
     state.shop = Some(ShopView {
@@ -304,7 +395,7 @@ fn a_pack_holding_a_keep_item_asks_too() {
     h.frame(&state);
     h.ui.windows.marks.set(&held(&state, GEM), Some(Mark::Keep));
     let mut requests = vec![UiRequest::PutInWorld(SACK), UiRequest::Select(SACK)];
-    h.ui.windows.hold_keep(&state, &mut requests);
+    h.ui.windows.hold_keep(&state, (0.0, 0.0), &mut requests);
     assert_eq!(requests, vec![UiRequest::Select(SACK)]);
     assert!(h.ui.windows.keep_asked[0]
         .text

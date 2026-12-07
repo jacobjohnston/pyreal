@@ -1,6 +1,7 @@
 //! Loot sorting: new items in the main pack go to the side pack a rule names once they have
 //! settled and the player is not busy; a split stack or an item moved in by hand stays; a world
-//! that does not let items move without a click stops it, and Sort Now still works.
+//! that does not let items move without a click stops it, and Sort Now still works. What a
+//! combine makes moves as soon as the use is over.
 
 use pyreal_client_contract::view::{ItemRunKind, ItemStep, SlotDecoration};
 use pyreal_client_contract::UiRequest;
@@ -194,6 +195,56 @@ fn an_item_moved_in_by_hand_or_split_off_a_stack_is_not_new() {
     h.frame(&state);
     assert!(h.ui.windows.sorter.new_loot.is_empty());
     assert!(sort_runs(&after(&mut h, &state, 10.0)).is_empty());
+}
+
+fn ruby_to_the_sack() -> UiRequest {
+    UiRequest::ItemRun {
+        kind: ItemRunKind::Sort,
+        steps: vec![ItemStep::Move {
+            item: RUBY,
+            container: SACK,
+        }],
+    }
+}
+
+#[test]
+fn an_item_a_combine_makes_moves_as_soon_as_the_use_is_over() {
+    let mut state = carrying();
+    let mut h = settled(&state);
+    // A tool is aimed, then used on an item.
+    state.targeting = true;
+    h.frame(&state);
+    state.targeting = false;
+    state.combines += 1;
+    after(&mut h, &state, 0.3);
+    // What it made comes a moment later.
+    state.pack.push(item(RUBY, "Ruby", item_type::GEM, 1));
+    after(&mut h, &state, 0.4);
+    assert!(h.ui.windows.sorter.made.contains(&RUBY));
+    assert!(
+        sort_runs(&after(&mut h, &state, 0.2)).is_empty(),
+        "it has only just come"
+    );
+    let out = after(&mut h, &state, 0.4);
+    assert_eq!(sort_runs(&out), [&ruby_to_the_sack()]);
+    assert!(h.ui.windows.sorter.made.is_empty());
+}
+
+#[test]
+fn an_item_that_comes_long_after_a_combine_waits_as_loot_does() {
+    let mut state = carrying();
+    let mut h = settled(&state);
+    state.combines += 1;
+    h.frame(&state);
+    state.pack.push(item(RUBY, "Ruby", item_type::GEM, 1));
+    after(&mut h, &state, 6.0);
+    assert!(h.ui.windows.sorter.made.is_empty());
+    assert!(
+        sort_runs(&after(&mut h, &state, 1.0)).is_empty(),
+        "not settled"
+    );
+    let out = after(&mut h, &state, 2.5);
+    assert_eq!(sort_runs(&out), [&ruby_to_the_sack()]);
 }
 
 #[test]

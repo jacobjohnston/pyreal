@@ -343,15 +343,25 @@ fn pick_up_in_the_world_menu_takes_its_own_thing_not_a_later_selection() {
     );
 }
 
-/// The item menu's Split row, chosen with the mouse, opens the split box on that stack; its
-/// Split button then splits the chosen amount off. The Split Selected splitter stays shut.
-#[test]
-fn the_item_menu_s_split_row_opens_the_split_box_and_splits_what_is_chosen() {
+/// The item menu's Split row, chosen with the mouse on a stack in the main pack while `selected`
+/// is the selection, opens the split box on that stack; the box's Split button then splits the
+/// chosen amount off that stack. What the requests of that press were, and the gems' id.
+fn split_from_the_menu(selected: Option<ObjectId>) -> (Vec<UiRequest>, ObjectId) {
     let mut state = carrying();
     let gems = ObjectId(0x8000_0303);
     state.pack.push(Item {
         stack: Some(10),
         ..item(gems, "Gem", item_type::GEM)
+    });
+    let notes = ObjectId(0x8000_0304);
+    state.pack.push(Item {
+        stack: Some(3),
+        ..item(notes, "Trade Note (250)", item_type::MISC)
+    });
+    state.target = selected.map(|id| pyreal_horizon::ui::game::Target {
+        id,
+        name: "It".into(),
+        ..Default::default()
     });
     let mut h = open(&state);
     let r = slot(&h, 2);
@@ -380,17 +390,136 @@ fn the_item_menu_s_split_row_opens_the_split_box_and_splits_what_is_chosen() {
         requests.extend(h.frame(&state).requests);
         requests
     };
-    assert!(
-        requests.contains(&UiRequest::StackSliderChanged { split: 5, max: 10 }),
-        "{requests:?}"
-    );
-    assert!(
-        requests
-            .iter()
-            .any(|q| matches!(q, UiRequest::DragDrop { item, .. } if *item == gems)),
-        "{requests:?}"
-    );
     assert!(h.ui.windows.split_box.is_none(), "the box closed");
+    (requests, gems)
+}
+
+/// The menu's split names its own stack and amount, at the end of the main pack, and sends no
+/// plain drag and no splitter change, whatever is selected: nothing, the stack itself, or another
+/// stack (as with trade notes selected and gems split).
+#[test]
+fn the_item_menu_s_split_splits_its_own_stack_whatever_is_selected() {
+    for selected in [
+        None,
+        Some(ObjectId(0x8000_0303)),
+        Some(ObjectId(0x8000_0304)),
+        Some(SWORD),
+    ] {
+        let (requests, gems) = split_from_the_menu(selected);
+        let split = requests.iter().find_map(|q| match q {
+            UiRequest::SplitStack {
+                item,
+                split,
+                target,
+            } => Some((*item, *split, *target)),
+            _ => None,
+        });
+        assert!(
+            matches!(
+                split,
+                Some((item, 5, DropTarget::ItemListSlot { container, index: 4, .. }))
+                    if item == gems && container == ME
+            ),
+            "{selected:?}: {requests:?}"
+        );
+        assert!(
+            !requests.iter().any(|q| matches!(
+                q,
+                UiRequest::DragDrop { .. } | UiRequest::StackSliderChanged { .. }
+            )),
+            "{selected:?}: {requests:?}"
+        );
+    }
+}
+
+/// A key shown on a row of the open menu chooses that row, on the menu's own stack while another
+/// is selected: the split key opens the split box on it, and the drop key drops it.
+#[test]
+fn a_menu_row_s_key_acts_on_the_menu_s_own_item() {
+    const SPLIT_KEY: u32 = 0x1000_002D;
+    const DROP_KEY: u32 = 0x1000_0041;
+    let gems = ObjectId(0x8000_0303);
+    let notes = ObjectId(0x8000_0304);
+    let mut state = carrying();
+    state.pack.push(Item {
+        stack: Some(10),
+        ..item(gems, "Gem", item_type::GEM)
+    });
+    state.pack.push(Item {
+        stack: Some(3),
+        ..item(notes, "Trade Note (250)", item_type::MISC)
+    });
+    let state = GameState {
+        target: Some(pyreal_horizon::ui::game::Target {
+            id: notes,
+            name: "Trade Note (250)".into(),
+            ..Default::default()
+        }),
+        ..state
+    };
+    let press = |key: u32| {
+        let mut h = open(&state);
+        let r = slot(&h, 2);
+        right_click(&mut h, &state, r);
+        assert_eq!(
+            h.ui.windows.item_menu.as_ref().map(|m| m.item.id),
+            Some(gems)
+        );
+        assert!(
+            h.ui.windows.menu_keys.contains(&key),
+            "the row's key is the menu's"
+        );
+        h.ui.windows.menu_key_pressed = Some(key);
+        let requests = h.frame(&state).requests;
+        assert!(h.ui.windows.item_menu.is_none(), "the menu closed");
+        (h, requests)
+    };
+    let (mut h, _) = press(SPLIT_KEY);
+    h.frame(&state);
+    let (held, _) = h.ui.windows.split_box.clone().expect("the split box opens");
+    assert_eq!(held.id, gems);
+    let (_, requests) = press(DROP_KEY);
+    assert!(
+        requests.contains(&UiRequest::PutInWorld(gems)),
+        "{requests:?}"
+    );
+    assert!(
+        !requests.contains(&UiRequest::PutInWorld(notes)),
+        "{requests:?}"
+    );
+}
+
+/// A split puts what it takes off at the end of the stack's own pack: a side pack's for a stack
+/// there, and the backpack button's for one worn.
+#[test]
+fn a_split_lands_at_the_end_of_the_stack_s_own_pack() {
+    let bag = ObjectId(0x8000_0400);
+    let arrows = ObjectId(0x8000_0401);
+    let worn = ObjectId(0x8000_0402);
+    let mut state = carrying();
+    state.side_packs = vec![(
+        item(bag, "Bag", item_type::CONTAINER),
+        vec![
+            item(ObjectId(0x8000_0403), "Apple", item_type::FOOD),
+            Item {
+                stack: Some(40),
+                ..item(arrows, "Arrow", item_type::MISSILE_WEAPON)
+            },
+        ],
+    )];
+    state.equipped = vec![Item {
+        stack: Some(20),
+        ..item(worn, "Arrow", item_type::MISSILE_WEAPON)
+    }];
+    let in_bag = state.side_packs[0].1[1].clone();
+    assert!(matches!(
+        pad_items::split_place(&state, &in_bag),
+        DropTarget::ItemListSlot { container, index: 2, .. } if container == bag
+    ));
+    assert_eq!(
+        pad_items::split_place(&state, &state.equipped[0]),
+        DropTarget::BackpackButton
+    );
 }
 
 /// The selection's bar at the top of the screen, at the default layout on the harness's screen.

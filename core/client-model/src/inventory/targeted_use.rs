@@ -147,6 +147,16 @@ mod feedback_tests {
         );
         assert!(req.0.is_empty());
     }
+
+    #[test]
+    fn each_combine_sent_is_counted_for_the_loot_sorter() {
+        let mut world = world();
+        let mut req = RecordingRequests::default();
+        world.attempt_use_with_target(&mut req, ObjectId(1), ObjectId(2));
+        world.attempt_use_with_target(&mut req, ObjectId(1), ObjectId(2));
+        assert_eq!(world.crafting.uses_sent, 2);
+        assert_eq!(req.0.len(), 2);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

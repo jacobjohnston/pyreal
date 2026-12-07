@@ -161,7 +161,13 @@ pub(super) fn the_shipped_key_carries_the_picked_stacks_own_count_into_the_merge
     let mark = c.outbound().len();
     press_the_pick_up_key(&mut c);
     c.tick(2);
-    let sent: Vec<Request> = c.outbound()[mark..].to_vec();
+    // The selection moves on to the carried stack, which asks for its mana as a selection of the
+    // player's own does; only what the key sent is this scenario's.
+    let sent: Vec<Request> = c.outbound()[mark..]
+        .iter()
+        .filter(|r| !matches!(r, Request::QueryItemMana(_) | Request::QueryHealth(_)))
+        .cloned()
+        .collect();
     let merged = matches!(
         sent.as_slice(),
         [Request::StackableMerge(m)]

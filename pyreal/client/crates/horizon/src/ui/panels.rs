@@ -26,20 +26,17 @@ pub mod admin;
 mod art_packs;
 pub mod automation;
 pub mod away_report;
-pub mod buff_others;
 pub mod bug_report;
-pub mod client_monitor;
-pub mod clients_window;
 pub mod command_buttons;
 mod commerce;
 pub mod component_watch;
-pub mod connect_claude;
 mod enlighten;
 mod examine;
 pub mod file_exchange;
 pub mod group;
 pub mod info;
 pub mod item_counts;
+pub mod item_rules;
 pub mod item_tip;
 mod items;
 pub mod shop;
@@ -48,18 +45,24 @@ mod journal;
 pub use journal::{timer_rows, timer_rows_with, JournalTab, TimerAction, TimerRow};
 pub use reading::{component_columns, component_list_rect, ComponentColumns};
 pub use spells::{spell_level_row, spell_list_rect};
+pub mod loot_editor;
 pub mod map;
 mod map_spawns;
 pub mod marks;
+pub mod monster_rules;
 pub mod monsters_tab;
+pub mod navigation;
 mod notebook;
 pub mod options;
 pub mod pack_filter;
 pub mod pack_names;
 pub mod pack_search;
 pub mod pad_items;
+pub mod popout;
 mod reading;
 pub mod recap;
+pub mod rynth_settings;
+pub mod rynthai;
 mod sense;
 mod social;
 pub mod sort;
@@ -117,22 +120,23 @@ pub enum WindowId {
     FilterItems,
     /// The enlightenment planner.
     Enlightenment,
-    /// Automation: its features, the world's rules for them and the log.
-    Automation,
-    /// The client's own CPU, memory, frames and power.
-    ClientMonitor,
     /// What a run of Keep Hunting While I Am Away did.
     AwayReport,
-    /// Every Pyreal running on this machine.
-    Clients,
-    /// The owner's Claude key and limits for Buff Others' AI answers.
-    ConnectClaude,
-    /// Settings brought in from other tools' files, with a report first.
-    ImportSettings,
-    /// Settings written out for another tool or another Pyreal player.
-    ExportSettings,
     /// Another player's Shop, as their Pyreal lists it.
     PlayerShop,
+    /// RynthAi's dashboard, over the run controller.
+    RynthAi,
+    /// RynthAi's Monsters panel, over Auto-Combat's monster rules.
+    Monsters,
+    /// RynthAi's Navigation tab, over the route Hunting a route follows.
+    Navigation,
+    /// RynthAi's Items panel: the weapons and consumables automation uses.
+    Items,
+    /// RynthAi's Loot Editor, over Auto-Loot's loot profiles.
+    LootEditor,
+    /// RynthAi's Settings, with a row for everything it has: ported rows work, the rest say they
+    /// are not ported yet.
+    RynthSettings,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
@@ -166,17 +170,31 @@ impl WindowId {
         Self::Travel,
         Self::BugReport,
         Self::Enlightenment,
-        Self::Automation,
         Self::LootSorting,
         Self::FilterItems,
-        Self::ClientMonitor,
         Self::AwayReport,
-        Self::Clients,
-        Self::ConnectClaude,
-        Self::ImportSettings,
-        Self::ExportSettings,
         Self::PlayerShop,
+        Self::RynthAi,
+        Self::Monsters,
+        Self::Navigation,
+        Self::Items,
+        Self::LootEditor,
+        Self::RynthSettings,
     ];
+
+    /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
+    #[must_use]
+    pub const fn is_rynthsuite(self) -> bool {
+        matches!(
+            self,
+            Self::RynthAi
+                | Self::Monsters
+                | Self::Navigation
+                | Self::Items
+                | Self::LootEditor
+                | Self::RynthSettings
+        )
+    }
 
     /// The name `--horizon-open` uses.
     #[must_use]
@@ -198,13 +216,13 @@ impl WindowId {
             "travel" => Self::Travel,
             "bug-report" | "report-a-bug" => Self::BugReport,
             "enlightenment" => Self::Enlightenment,
-            "automation" => Self::Automation,
-            "client-monitor" | "monitor" => Self::ClientMonitor,
+            "rynthai" | "rynth" => Self::RynthAi,
+            "monsters" | "monster-rules" => Self::Monsters,
+            "navigation" | "nav" | "routes" => Self::Navigation,
+            "items" | "item-rules" => Self::Items,
+            "loot-editor" | "loot-rules" => Self::LootEditor,
+            "rynth-settings" | "rynthai-settings" | "advanced-settings" => Self::RynthSettings,
             "away-report" | "while-you-were-away" => Self::AwayReport,
-            "clients" => Self::Clients,
-            "connect-claude" | "claude" => Self::ConnectClaude,
-            "import-settings" => Self::ImportSettings,
-            "export-settings" => Self::ExportSettings,
             "player-shop" => Self::PlayerShop,
             "loot-sorting" => Self::LootSorting,
             "filter-items" | "filter" => Self::FilterItems,
@@ -240,16 +258,16 @@ impl WindowId {
             Self::Travel => "Travel",
             Self::BugReport => "Report a Bug",
             Self::Enlightenment => "Enlightenment",
-            Self::Automation => "Automation",
-            Self::ClientMonitor => "Client Monitor",
             Self::AwayReport => "While You Were Away",
-            Self::Clients => "Clients",
-            Self::ConnectClaude => "Connect Claude",
-            Self::ImportSettings => "Import Settings",
-            Self::ExportSettings => "Export Settings",
             Self::PlayerShop => "Player Shop",
+            Self::RynthAi => "RynthAi",
             Self::LootSorting => "Loot Sorting",
             Self::FilterItems => "Filter Items",
+            Self::Monsters => "Monsters",
+            Self::Navigation => "Navigation",
+            Self::Items => "Items",
+            Self::LootEditor => "Loot Editor",
+            Self::RynthSettings => "RynthAi Settings",
             Self::Plugin(_) => "Plugin",
         }
     }
@@ -266,7 +284,8 @@ impl WindowId {
             Self::Social => ((600.0, 454.0), (560.0, 200.0)),
             Self::Allegiance => ((520.0, 474.0), (640.0, 160.0)),
             Self::Map => ((562.0, 594.0), (680.0, 120.0)),
-            Self::Options => ((760.0, 554.0), (580.0, 180.0)),
+            // Wide enough for its eight tabs' names.
+            Self::Options => ((840.0, 554.0), (560.0, 180.0)),
             Self::Layout => ((420.0, 254.0), (760.0, 300.0)),
             Self::Examine => ((440.0, 514.0), (1180.0, 160.0)),
             Self::Loot => ((440.0, 374.0), (560.0, 260.0)),
@@ -286,20 +305,21 @@ impl WindowId {
             Self::Travel => ((440.0, 534.0), (1160.0, 210.0)),
             Self::BugReport => ((600.0, 494.0), (420.0, 130.0)),
             Self::Enlightenment => ((520.0, 520.0), (660.0, 120.0)),
-            // Tall enough for the Auto-Combat tab's sections over its four rows, and wide enough
-            // for its eight tabs' names.
-            Self::Automation => ((920.0, 820.0), (620.0, 80.0)),
-            // Beside the Automation window, which opens it.
-            Self::ClientMonitor => ((520.0, 164.0), (1400.0, 330.0)),
-            // Beside the Automation window, whose Log it opens.
             Self::AwayReport => ((600.0, 580.0), (20.0, 150.0)),
-            Self::Clients => ((940.0, 330.0), (490.0, 160.0)),
-            // Over the Automation window, which opens it.
-            Self::ConnectClaude => ((600.0, 520.0), (660.0, 140.0)),
-            // Beside the Automation window, which opens them.
-            Self::ImportSettings => ((560.0, 520.0), (1360.0, 110.0)),
-            Self::ExportSettings => ((560.0, 500.0), (1360.0, 130.0)),
             Self::PlayerShop => ((520.0, 420.0), (300.0, 160.0)),
+            // Sized by its panel and drawers: [`Windows::geometry_of`].
+            // Room on its left for the widest drawer to slide out.
+            Self::RynthAi => ((340.0, 230.0), (340.0, 120.0)),
+            // Wide enough for the table's thirteen columns, as RynthAi's Damage panel.
+            Self::Monsters => ((1220.0, 640.0), (350.0, 150.0)),
+            // Wide enough for the add bar's tiles in a row, tall enough for a dozen steps.
+            Self::Navigation => ((980.0, 780.0), (380.0, 90.0)),
+            // A row's name, its arrows, its element and its switches, as RynthAi's Items panel.
+            Self::Items => ((660.0, 880.0), (700.0, 60.0)),
+            // Wide enough for a rule's requirements in words beside its name and action.
+            Self::LootEditor => ((1000.0, 640.0), (300.0, 120.0)),
+            // RynthAi's sidebar of fourteen tabs and, beside it, rows with room for a badge.
+            Self::RynthSettings => ((900.0, 700.0), (330.0, 70.0)),
             Self::LootSorting => ((520.0, 360.0), (550.0, 220.0)),
             // Opened from the inventory, it first stands beside it: [`Windows::filter_button`].
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
@@ -489,6 +509,14 @@ pub struct Windows {
     /// says of the last ask.
     pub asked_quests: Vec<pyreal_client_contract::journal::QuestTimerView>,
     pub asked_note: Option<String>,
+    /// Whether the player can pop panels out into windows of their own here ([`popout`]), the
+    /// panels they have, where their windows last stood and what is kept of both for the
+    /// character; and where each panel's Pop Out pip or Dock button was last drawn, for tests.
+    pub popouts_offered: bool,
+    pub popped: std::collections::BTreeSet<WindowId>,
+    pub popout_places: std::collections::BTreeMap<WindowId, (i32, i32)>,
+    popout_saved: popout::saved::Saved,
+    pub popout_buttons: std::collections::BTreeMap<WindowId, Rect>,
     /// The windows a plugin hides ([`crate::retail_ui`]): open still, but neither drawn nor
     /// taking the pointer while it does.
     pub retail_hidden: std::collections::BTreeSet<WindowId>,
@@ -497,6 +525,10 @@ pub struct Windows {
     pub retail_at: std::collections::BTreeMap<WindowId, (f32, f32)>,
     /// The pad's item menu, open on an item.
     pub item_menu: Option<pad_items::ItemMenu>,
+    /// The game actions bound to the open item menu's rows that can be chosen, as last drawn.
+    pub menu_keys: Vec<u32>,
+    /// One of those pressed, to choose its row on the menu's own item.
+    pub menu_key_pressed: Option<u32>,
     /// The window being drawn, while one is.
     drawing: Option<WindowId>,
     /// Where a mouse button went down this frame, seen before any window took the press: a press
@@ -541,7 +573,7 @@ pub struct Windows {
     pub automation_marks: (u64, std::collections::BTreeMap<u32, marks::Mark>),
     /// Auto-Loot asked for the main pack to be tidied.
     pub auto_tidy: bool,
-    keep_released: Vec<pyreal_client_contract::UiRequest>,
+    keep_released: Vec<(pyreal_client_contract::UiRequest, (f32, f32))>,
     /// When Add Junk last asked for a Junk item's appraisal.
     junk_asked_at: f64,
     /// Each cooling item's countdown, run down every frame between the game's reports.
@@ -727,19 +759,24 @@ pub struct Windows {
     /// Sort Into list open on an item, how far the Loot Sorting window's rules are scrolled, its
     /// open list and where that list is scrolled, and the rule the pointer rested on.
     pub sort_rules: sort::SortRules,
-    /// The Automation window and the status strip: what the run controller says, the player's
-    /// requests, the tab and the window's place.
+    /// What the run controller says, the player's requests and the Low-Power switch.
     pub automation: automation::Automation,
-    /// The Clients window's list as the host last handed it over, what the player asked of it
-    /// for the host, and how far it is scrolled.
-    pub clients: Option<crate::clients::ClientsView>,
-    pub clients_requests: Vec<crate::clients::ClientsRequest>,
-    clients_scroll: f32,
-    /// What the Clients window drew last frame, for tests.
-    pub clients_drawn: crate::ui::clients::Drawn,
-    /// The Shop tab's chosen item and whether its Add Item list is open.
-    shop_chosen: Option<u32>,
-    shop_adding: bool,
+    /// The Enable RynthSuite switch: off, RynthSuite's windows stay shut and leave the menu.
+    pub rynthsuite: bool,
+    /// What the While You Were Away window drew this frame, for tests.
+    pub away_drawn: away_report::AwayDrawn,
+    /// The RynthAi window: its panel's state and size.
+    pub rynthai: rynthai::RynthAiWindow,
+    /// The Monsters window: RynthAi's panel over the monster rules.
+    pub monster_rules: monster_rules::MonsterRulesPanel,
+    /// The Navigation window: RynthAi's Navigation tab over the route open in it.
+    pub navigation: navigation::NavigationPanel,
+    /// The Items window: RynthAi's panel over the weapons and consumables automation uses.
+    pub item_rules: item_rules::ItemRulesPanel,
+    /// The Loot Editor window: RynthAi's editor over the loot profiles.
+    pub loot_editor: loot_editor::LootEditorPanel,
+    /// The RynthAi Settings window: RynthAi's Settings with a row for each of its settings.
+    pub rynth_settings: rynth_settings::RynthSettingsPanel,
     /// The buyer's Player Shop window: what the host handed over, what the player asked of it,
     /// how far it is scrolled, the item chosen and how many, and what it drew, for tests.
     pub player_shop: Option<shop::PlayerShopView>,
@@ -748,7 +785,7 @@ pub struct Windows {
     pub player_shop_chosen: Option<u32>,
     pub player_shop_count: u32,
     pub player_shop_drawn: shop::PlayerShopDrawn,
-    /// The Command Buttons tab's lists, whether it is editing, how far it is scrolled, and its
+    /// The Settings window's Command Buttons tab's lists, whether it is editing, how far it is scrolled, and its
     /// open list.
     pub command_buttons: command_buttons::CommandButtons,
     pub buttons_editing: bool,
@@ -805,12 +842,12 @@ pub struct Windows {
     pub map_journal_hidden: bool,
     /// The places written on the open page this frame, each a link to the map: where, and which.
     pub notebook_links: Vec<(Rect, (f64, f64))>,
+    /// The chosen contract's places this frame, each a link that sets the waypoint: where, and which.
+    pub contract_places: Vec<(Rect, (f64, f64))>,
     /// The Admin window's own state.
     pub admin: admin::AdminWindow,
     /// The Report a Bug window's own state, and its ways to the client.
     pub bug_report: bug_report::BugReportWindow,
-    /// The Connect Claude window's own state, and its way to the client.
-    pub connect_claude: connect_claude::ConnectWindow,
     /// The world's services' windows.
     pub world: world::WorldWindows,
     /// The plugins' windows, HUDs, bar and marks.
@@ -850,7 +887,7 @@ pub struct Windows {
 
 impl Windows {
     /// Open the window named `name` (as `--horizon-open` spells it) once the world is up. The
-    /// Journal's Deaths tab is `deaths`, its Sense tab `sense`, and the Automation window's
+    /// Journal's Deaths tab is `deaths`, its Sense tab `sense`, and the Settings window's
     /// Command Buttons tab `command-buttons`.
     pub fn open_by_name(&mut self, name: &str) {
         if matches!(name, "deaths" | "death-recap") {
@@ -860,8 +897,8 @@ impl Windows {
             self.pending.push(WindowId::Journal);
             self.show_journal_tab(JournalTab::Sense);
         } else if matches!(name, "command-buttons" | "buttons") {
-            self.pending.push(WindowId::Automation);
-            self.automation.show_tab(automation::Tab::CommandButtons);
+            self.pending.push(WindowId::Options);
+            self.options_page.tab = options::tab::COMMAND_BUTTONS;
         } else if let Some(id) = WindowId::from_name(name) {
             if id == WindowId::FilterItems {
                 self.pending.push(WindowId::Inventory);
@@ -891,7 +928,10 @@ impl Windows {
         self.order
             .iter()
             .filter(|id| {
-                self.is_open(**id) && **id != WindowId::Layout && !self.retail_hidden.contains(id)
+                self.is_open(**id)
+                    && **id != WindowId::Layout
+                    && !self.retail_hidden.contains(id)
+                    && !self.is_popped(**id)
             })
             .map(|id| {
                 let ((w, h), (x, y)) = self.geometry_of(*id);
@@ -913,6 +953,7 @@ impl Windows {
         match id {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
             WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
+            WindowId::RynthAi => (self.rynthai.size.unwrap_or(size), pos),
             _ => (size, pos),
         }
     }
@@ -1088,8 +1129,29 @@ impl Windows {
 
     /// Whether one of the windows' text boxes has the keyboard.
     #[must_use]
-    pub const fn has_text_focus(&self) -> bool {
-        self.typing_field != 0 || self.book_writing.is_some()
+    pub fn has_text_focus(&self) -> bool {
+        self.typing_field != 0
+            || self.book_writing.is_some()
+            || (self.is_open(WindowId::Monsters) && self.monster_rules.typing())
+            || (self.is_open(WindowId::Navigation) && self.navigation.typing())
+            || (self.is_open(WindowId::Items) && self.item_rules.typing())
+            || (self.is_open(WindowId::LootEditor) && self.loot_editor.typing())
+            || (self.is_open(WindowId::RynthSettings) && self.rynth_settings.typing())
+    }
+
+    /// Which of the windows' text boxes has the keyboard, taken before the windows are drawn.
+    #[must_use]
+    pub const fn text_focus_mark(&self) -> (u32, Option<i32>) {
+        (self.typing_field, self.book_writing)
+    }
+
+    /// The text box that had the keyboard at `mark` lets it go when no focused box was `drawn`:
+    /// its window closed or no longer shows it.
+    pub fn let_go_undrawn_text(&mut self, mark: (u32, Option<i32>), drawn: bool) {
+        if !drawn && self.text_focus_mark() == mark {
+            self.typing_field = 0;
+            self.book_writing = None;
+        }
     }
 
     /// Whether any window is open.
@@ -1184,9 +1246,12 @@ impl Windows {
             .max_by(f64::total_cmp)
     }
 
+    /// Whether any window is open over the game's window: one popped out is not.
     #[must_use]
     pub fn any_open(&self) -> bool {
-        self.states.values().any(|s| s.open)
+        self.states
+            .iter()
+            .any(|(id, s)| s.open && !self.is_popped(*id))
     }
 
     #[must_use]
@@ -1231,7 +1296,6 @@ impl Windows {
         self.follow_learned_spells(ctx, state);
         self.follow_admin(ctx, state);
         self.follow_bug_report(state);
-        self.follow_connect_claude();
         for id in std::mem::take(&mut self.pending) {
             // Kept for when the flag comes: it reaches the client after the world does.
             if id == WindowId::Admin && !state.is_admin {
@@ -1259,8 +1323,8 @@ impl Windows {
             self.sort_menu = None;
         }
         // Escape closes the window on top, but for a key the key bindings page is waiting for, a
-        // dropdown list open in the settings, Filter Items or Command Buttons, and a text box with
-        // the keyboard, which take it themselves.
+        // dropdown list open in the settings, Filter Items, Command Buttons or the RynthAi panel,
+        // and a text box with the keyboard, which take it themselves.
         let capturing = state
             .key_bindings
             .as_ref()
@@ -1268,12 +1332,24 @@ impl Windows {
             || self.options_page.menu.is_some()
             || self.filter_list.is_some()
             || self.buttons_list.is_some()
+            || (self.is_open(WindowId::RynthAi) && self.rynthai.state.popup.is_some())
+            || (self.is_open(WindowId::Monsters) && self.monster_rules.takes_escape())
+            || (self.is_open(WindowId::Navigation) && self.navigation.takes_escape())
+            || (self.is_open(WindowId::Items) && self.item_rules.takes_escape())
+            || (self.is_open(WindowId::LootEditor) && self.loot_editor.takes_escape())
+            || (self.is_open(WindowId::RynthSettings) && self.rynth_settings.takes_escape())
             || self.has_text_focus();
         if !capturing && self.menu_open() && ctx.input.take_key(vk::ESCAPE) {
             // An item menu, its Sort Into list and the split box close before any window.
             self.close_menus();
         } else if !capturing && ctx.input.take_key(vk::ESCAPE) {
-            if let Some(top) = self.order.iter().rev().find(|w| self.is_open(**w)).copied() {
+            let top = self
+                .order
+                .iter()
+                .rev()
+                .find(|w| self.is_open(**w) && !self.is_popped(**w))
+                .copied();
+            if let Some(top) = top {
                 match top {
                     // A plugin's window is closed by its plugin, which hears the player's close.
                     WindowId::Plugin(n) => {
@@ -1308,6 +1384,21 @@ impl Windows {
             }
         }
         let order: Vec<WindowId> = self.order.clone();
+        if !self.is_open(WindowId::Monsters) {
+            self.monster_rules.closed();
+        }
+        if !self.is_open(WindowId::Navigation) {
+            self.navigation.closed();
+        }
+        if !self.is_open(WindowId::Items) {
+            self.item_rules.closed();
+        }
+        if !self.is_open(WindowId::LootEditor) {
+            self.loot_editor.closed();
+        }
+        if !self.is_open(WindowId::RynthSettings) {
+            self.rynth_settings.closed();
+        }
         self.map_picture = None;
         if !self.is_open(WindowId::Map) {
             self.map_closed(p);
@@ -1317,6 +1408,10 @@ impl Windows {
             // The HUD draws its own layout window, over the element outlines; a window a plugin
             // hides is not drawn.
             if !self.is_open(id) || id == WindowId::Layout || self.retail_hidden.contains(&id) {
+                continue;
+            }
+            // One popped out is drawn on its own window ([`popout`]).
+            if self.is_popped(id) {
                 continue;
             }
             // The windows over this one take the pointer where they cover it.
@@ -1366,7 +1461,14 @@ impl Windows {
                 },
                 _ => size,
             };
-            let win = kit::window(p, ctx, &mut s, &title, size, (pos.0 * k, pos.1 * k));
+            s.pop_out = self.can_pop_out(id);
+            let win = if id == WindowId::RynthAi && !rynthai::FRAMED {
+                let saved = self.rynthai.state.prefs.at;
+                let keep = rynthai::keep(&self.rynthai.state);
+                rynthai::bare_window(p, ctx, &mut s, size, (pos.0 * k, pos.1 * k), saved, keep)
+            } else {
+                kit::window(p, ctx, &mut s, &title, size, (pos.0 * k, pos.1 * k))
+            };
             if pinned.is_some() {
                 s.pos = left;
             }
@@ -1405,50 +1507,71 @@ impl Windows {
                 s.open = true;
             }
             self.states.insert(id, s);
-            let body = win.body;
-            self.drawing = Some(id);
-            match id {
-                WindowId::Character => self.character(p, ctx, state, body, out),
-                WindowId::Inventory => self.inventory(p, ctx, state, body, out),
-                WindowId::Actions => self.actions(p, ctx, state, body, out),
-                WindowId::Social => self.social(p, ctx, state, body, out),
-                WindowId::Allegiance => self.allegiance(p, ctx, state, body, out),
-                WindowId::Map => self.map(p, ctx, state, body, out),
-                WindowId::Options => self.options(p, ctx, state, body, out),
-                WindowId::Layout => {}
-                WindowId::Examine => self.examine(p, ctx, state, body, out),
-                WindowId::Loot => self.loot(p, ctx, state, body, out),
-                WindowId::Vendor => self.vendor(p, ctx, state, body, out),
-                WindowId::Trade => self.trade(p, ctx, state, body, out),
-                WindowId::Journal => self.journal(p, ctx, state, body, out),
-                WindowId::Book => self.book(p, ctx, state, body, out),
-                WindowId::Salvage => self.salvage(p, ctx, state, body, out),
-                WindowId::Maintenance => self.maintenance(p, ctx, state, body, out),
-                WindowId::House => self.house(p, ctx, state, body, out),
-                WindowId::GameCenter => self.chess(p, ctx, state, body, out),
-                WindowId::Barber => self.barber(p, ctx, state, body, out),
-                WindowId::SpellInfo => self.spell_info(p, ctx, state, body, out),
-                WindowId::Vitae => self.vitae(p, ctx, state, body),
-                WindowId::Burden => self.burden(p, ctx, state, body),
-                WindowId::Admin => self.admin_window(p, ctx, state, body, out),
-                WindowId::Travel => self.travel_window(p, ctx, state, body, out),
-                WindowId::BugReport => self.bug_report_window(p, ctx, body),
-                WindowId::LootSorting => self.loot_sorting_window(p, ctx, state, body, out),
-                WindowId::FilterItems => self.filter_items_window(p, ctx, state, body),
-                WindowId::Enlightenment => self.enlightenment_window(p, ctx, state, body),
-                WindowId::Automation => self.automation_window(p, ctx, state, body, out),
-                WindowId::ImportSettings => self.import_window(p, ctx, body),
-                WindowId::ExportSettings => self.export_window(p, ctx, body),
-                WindowId::ClientMonitor => self.client_monitor_window(p, ctx, state, body),
-                WindowId::AwayReport => self.away_report_window(p, ctx, body),
-                WindowId::Clients => self.clients_window(p, ctx, body),
-                WindowId::ConnectClaude => self.connect_claude_window(p, ctx, body, out),
-                WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
-                WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
+            if let Some(pip) = win.pop_out_at {
+                self.popout_buttons.insert(id, pip);
+                if ctx.input.hover(&pip) {
+                    self.tip = Some(("Pop Out".to_owned(), Vec::new()));
+                }
+            }
+            self.window_body(p, ctx, state, id, win.body, out);
+            if win.pop_out {
+                self.pop_out(id);
             }
         }
         ctx.input.occluders.clear();
         ctx.input.surface = surface::OVER_WINDOWS;
+    }
+
+    /// Window `id`'s contents in `body`, on the game's window or its own.
+    fn window_body(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        id: WindowId,
+        body: Rect,
+        out: &mut Outcome,
+    ) {
+        self.drawing = Some(id);
+        match id {
+            WindowId::Character => self.character(p, ctx, state, body, out),
+            WindowId::Inventory => self.inventory(p, ctx, state, body, out),
+            WindowId::Actions => self.actions(p, ctx, state, body, out),
+            WindowId::Social => self.social(p, ctx, state, body, out),
+            WindowId::Allegiance => self.allegiance(p, ctx, state, body, out),
+            WindowId::Map => self.map(p, ctx, state, body, out),
+            WindowId::Options => self.options(p, ctx, state, body, out),
+            WindowId::Layout => {}
+            WindowId::Examine => self.examine(p, ctx, state, body, out),
+            WindowId::Loot => self.loot(p, ctx, state, body, out),
+            WindowId::Vendor => self.vendor(p, ctx, state, body, out),
+            WindowId::Trade => self.trade(p, ctx, state, body, out),
+            WindowId::Journal => self.journal(p, ctx, state, body, out),
+            WindowId::Book => self.book(p, ctx, state, body, out),
+            WindowId::Salvage => self.salvage(p, ctx, state, body, out),
+            WindowId::Maintenance => self.maintenance(p, ctx, state, body, out),
+            WindowId::House => self.house(p, ctx, state, body, out),
+            WindowId::GameCenter => self.chess(p, ctx, state, body, out),
+            WindowId::Barber => self.barber(p, ctx, state, body, out),
+            WindowId::SpellInfo => self.spell_info(p, ctx, state, body, out),
+            WindowId::Vitae => self.vitae(p, ctx, state, body),
+            WindowId::Burden => self.burden(p, ctx, state, body),
+            WindowId::Admin => self.admin_window(p, ctx, state, body, out),
+            WindowId::Travel => self.travel_window(p, ctx, state, body, out),
+            WindowId::BugReport => self.bug_report_window(p, ctx, body),
+            WindowId::LootSorting => self.loot_sorting_window(p, ctx, state, body, out),
+            WindowId::FilterItems => self.filter_items_window(p, ctx, state, body),
+            WindowId::Enlightenment => self.enlightenment_window(p, ctx, state, body),
+            WindowId::AwayReport => self.away_report_window(p, ctx, body),
+            WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
+            WindowId::RynthAi => self.rynthai_window(p, ctx, state, body, out),
+            WindowId::Monsters => self.monster_rules_window(p, ctx, state, body),
+            WindowId::Navigation => self.navigation_window(p, ctx, state, body),
+            WindowId::Items => self.item_rules_window(p, ctx, state, body),
+            WindowId::LootEditor => self.loot_editor_window(p, ctx, state, body),
+            WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body, out),
+            WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
+        }
     }
 
     /// What stands over every window: the item menu, the split box, a pack being moved and the

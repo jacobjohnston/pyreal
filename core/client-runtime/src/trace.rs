@@ -2,7 +2,7 @@
 //!
 //! Each is a `tracing` target at `debug` level, off unless the log filter asks for it (the
 //! client's `--log`, or `[Log] Level=`), and free when it is off: a site checks
-//! `tracing::enabled!` before it builds anything. `--log info,pyreal::trace=debug` turns all four
+//! `tracing::enabled!` before it builds anything. `--log info,pyreal::trace=debug` turns them all
 //! on; one of them alone is `--log info,pyreal::trace::camera=debug`.
 //!
 //! - [`RAISE`](crate::trace::RAISE), `pyreal::trace::raise` -- the `+10` enable inputs on the
@@ -19,6 +19,10 @@
 //!   fields that decide the eye and the render frame, every 30th frame
 //!   (`camera::trace_live_camera`).
 //! - [`NET`](crate::trace::NET), `pyreal::trace::net` -- every received datagram's header.
+//! - [`ITEMS`](crate::trace::ITEMS), `pyreal::trace::items` -- every stack count the server sends
+//!   (`0x0197` and the stack-size quality), every create of a stack and every contain, move and
+//!   remove, with the stack before and whether it was applied or refused and why, and every
+//!   blob the session dropped.
 //!
 //! The targets are not module paths because the UI crate emits `raise` and `notice` lines too, and
 //! one filter has to reach both halves.
@@ -31,6 +35,8 @@ pub const NOTICE: &str = "pyreal::trace::notice";
 pub const CAMERA: &str = "pyreal::trace::camera";
 /// The received-datagram trace's target.
 pub const NET: &str = "pyreal::trace::net";
+/// The item and stack-count trace's target.
+pub const ITEMS: &str = "pyreal::trace::items";
 
 /// Whether the log filter has [`RAISE`] on.
 #[must_use]
@@ -56,6 +62,33 @@ pub fn net() -> bool {
     tracing::enabled!(target: "pyreal::trace::net", tracing::Level::DEBUG)
 }
 
+/// Whether the log filter has [`ITEMS`] on.
+#[must_use]
+pub fn items() -> bool {
+    tracing::enabled!(target: "pyreal::trace::items", tracing::Level::DEBUG)
+}
+
+/// An object as the item trace names it: its name, id, stack, largest stack, container and the
+/// stamp it holds for the stack-size key.
+#[must_use]
+pub fn item(world: &pyreal_client_model::World, id: pyreal_primitives::ObjectId) -> String {
+    let Some(w) = world.weenie(id) else {
+        return format!("{:#010x} (unknown)", id.0);
+    };
+    let stamp = w
+        .stamper
+        .as_ref()
+        .and_then(|s| s.stamp(pyreal_protocol::items::ItemUpdateStackSize::STAMPER_KEY));
+    format!(
+        "{:?} {:#010x} stack={:?} max={:?} in={:#010x} stamp={stamp:?}",
+        w.pwd.name,
+        id.0,
+        w.pwd.stack_size,
+        w.pwd.max_stack_size,
+        w.pwd.container_id.unwrap_or_default().0,
+    )
+}
+
 /// The first `max` bytes as lower-case hex, with a `..` when truncated.
 #[must_use]
 pub fn hex(bytes: &[u8], max: usize) -> String {
@@ -69,8 +102,14 @@ pub fn hex(bytes: &[u8], max: usize) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_four_targets_share_the_prefix_one_filter_turns_on() {
-        for t in [super::RAISE, super::NOTICE, super::CAMERA, super::NET] {
+    fn the_targets_share_the_prefix_one_filter_turns_on() {
+        for t in [
+            super::RAISE,
+            super::NOTICE,
+            super::CAMERA,
+            super::NET,
+            super::ITEMS,
+        ] {
             assert!(t.starts_with("pyreal::trace::"), "{t}");
         }
     }

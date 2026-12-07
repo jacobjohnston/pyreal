@@ -2,6 +2,7 @@ mod command_lists;
 mod death_stays_down;
 mod door_turn_and_open;
 mod emote_motion_keys;
+mod far_pickup;
 mod focus_loss;
 mod hook_held_controls;
 mod jump_charge_release;

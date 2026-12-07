@@ -51,6 +51,8 @@ pub struct Crafting {
     pub plugin_use: Option<(ObjectId, ObjectId, f64)>,
     /// The last combine the client sent, whoever asked for it.
     pub last_use: Option<(ObjectId, ObjectId)>,
+    /// How many combines the client has sent, so a frame can tell that one went.
+    pub uses_sent: u32,
 }
 
 impl Crafting {

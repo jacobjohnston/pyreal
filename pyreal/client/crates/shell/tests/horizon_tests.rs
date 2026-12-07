@@ -486,6 +486,55 @@ fn an_item_the_horizon_interface_drops_on_the_world_is_picked_for_where_it_was_l
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_keep_item_the_horizon_interface_drops_on_the_world_is_picked_on_yes_where_it_was_let_go() {
+    let state =
+        std::env::temp_dir().join(format!("pyreal-horizon-keep-drop-{}", std::process::id()));
+    let mut c = Client::new(&state);
+    c.frame();
+    let horizon = c.shell.horizon.ui.as_mut().unwrap();
+    // The Keep question for a drop let go at (412, 233), answered with the pointer elsewhere.
+    horizon
+        .ui
+        .windows
+        .keep_asked
+        .push(pyreal_horizon::ui::panels::marks::KeepAsked {
+            request: pyreal_client_contract::UiRequest::DragDrop {
+                item: pyreal_primitives::ObjectId(0x8000_0042),
+                target: pyreal_client_contract::view::DropTarget::World,
+            },
+            text: "Ivory Long Sword is marked Keep. Do you still want to give or drop it?".into(),
+            at: (412.0, 233.0),
+        });
+    horizon.frame_input.mouse = (600.0, 400.0);
+    c.frame();
+    let horizon = c.shell.horizon.ui.as_mut().unwrap();
+    assert_eq!(
+        horizon.ui.windows.keep_asked.len(),
+        1,
+        "asked, not yet answered"
+    );
+    horizon
+        .frame_input
+        .keys
+        .push(pyreal_horizon::ui::input::vk::ENTER);
+    c.frame();
+    assert!(c
+        .shell
+        .horizon
+        .ui
+        .as_ref()
+        .unwrap()
+        .ui
+        .windows
+        .keep_asked
+        .is_empty());
+    assert_eq!(c.app.interaction.cursor(), (412, 233));
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
 fn with_nothing_selected_horizon_lays_no_ring_on_the_ground() {
     let state = std::env::temp_dir().join(format!("pyreal-horizon-ring-{}", std::process::id()));
     let mut c = Client::new(&state);
@@ -1476,7 +1525,7 @@ fn a_saved_horizon_key_map_loses_the_game_s_alt_keys_for_the_last_shortcuts_gain
 ) {
     use crate::input::horizon_scheme::{CTRL, HORIZON_KEYMAP_FILE};
     let state = std::env::temp_dir().join(format!("pyreal-horizon-alt-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&state);
+    modern_player(&state);
     let mut c = Client::new(&state);
     let named = |n| pyreal_client_contract::actions::names::action_for_enum_name(n).expect(n);
     let alt = 0x2000_0000;
@@ -2451,17 +2500,20 @@ fn a_colour_scheme_chosen_while_playing_is_drawn_from_the_next_frame() {
     let mut c = Client::before_the_world(&state);
     let ui = c.shell.horizon.ui.as_mut().expect("brought up");
     assert!(ui.ui.art.scheme().is_none());
-    ui.ui.options.colour_scheme = ColourScheme::Midnight;
+    ui.ui.options.colour_scheme = ColourScheme::EmpyreanBlue;
     c.frame();
     let ui = &c.shell.horizon.ui.as_ref().expect("up").ui;
-    assert_eq!(ui.art.scheme(), ColourScheme::Midnight.scheme().as_ref());
+    assert_eq!(
+        ui.art.scheme(),
+        ColourScheme::EmpyreanBlue.scheme().as_ref()
+    );
     assert!(
         ui.art.has_piece("window.tl"),
         "its own pieces are still behind it"
     );
     assert_eq!(
         ui.colours.heading(),
-        ColourScheme::Midnight.colours().heading()
+        ColourScheme::EmpyreanBlue.colours().heading()
     );
     c.shell
         .horizon
@@ -2483,5 +2535,398 @@ fn a_colour_scheme_chosen_while_playing_is_drawn_from_the_next_frame() {
         .scheme()
         .is_none());
     c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn with_inverted_camera_keys_the_modern_arrows_and_the_classic_keypad_turn_the_other_ways() {
+    let state = std::env::temp_dir().join(format!("pyreal-inverted-keys-{}", std::process::id()));
+    let inverted = |layout| pyreal_horizon::options::HorizonOptions {
+        key_layout: Some(layout),
+        inverted_camera_keys: true,
+        ..pyreal_horizon::options::HorizonOptions::default()
+    };
+    let c = Client::with(&state, inverted(pyreal_horizon::options::KeyLayout::Modern));
+    assert!(key_does(&c, 0xCB, "CameraRotateRight"), "left arrow");
+    assert!(key_does(&c, 0xCD, "CameraRotateLeft"), "right arrow");
+    assert!(key_does(&c, 0xC8, "CameraRotateDown"), "up arrow");
+    assert!(key_does(&c, 0xD0, "CameraRotateUp"), "down arrow");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+    let c = Client::with(
+        &state,
+        inverted(pyreal_horizon::options::KeyLayout::Classic),
+    );
+    let input = c.shell.shared.input.as_ref().expect("input");
+    let live = input.manager.keymap.clone();
+    let does = |scan| bindings_of(&live, &live, scan, 0);
+    assert_eq!(does(0x4B), ["CameraRotateRight"], "keypad 4");
+    assert_eq!(does(0x4D), ["CameraRotateLeft"], "keypad 6");
+    assert_eq!(does(0x48), ["CameraRotateDown"], "keypad 8");
+    assert_eq!(does(0x50), ["CameraRotateUp"], "keypad 2");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn turning_inverted_camera_keys_on_turns_the_arrows_round_keeps_a_rebound_one_and_is_saved() {
+    let state = std::env::temp_dir().join(format!("pyreal-invert-live-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    let mut c = Client::new(&state);
+    let set = |c: &mut Client, on| {
+        c.shell
+            .horizon
+            .ui
+            .as_mut()
+            .expect("up")
+            .ui
+            .options
+            .inverted_camera_keys = on;
+        c.frame();
+    };
+    // Jump on the down arrow, as the key page would.
+    let down = {
+        let input = c.shell.shared.input.as_mut().expect("input");
+        let jump =
+            pyreal_client_contract::actions::names::action_for_enum_name("MovementJump").unwrap();
+        let map = pyreal_input::presentation::rows_of(jump)
+            .next()
+            .unwrap()
+            .input_map();
+        let down = pyreal_input::scheme::keyboard_key(&input.manager.keymap, 0xD0, 0).unwrap();
+        assert!(input.set_binding(map, jump, None, down));
+        down
+    };
+    set(&mut c, true);
+    assert!(c
+        .shell
+        .shared
+        .input
+        .as_ref()
+        .expect("input")
+        .camera_keys_inverted());
+    assert!(key_does(&c, 0xCB, "CameraRotateRight"), "left arrow");
+    assert!(key_does(&c, 0xC8, "CameraRotateDown"), "up arrow");
+    assert!(!key_does(&c, 0xD0, "CameraRotateUp"), "the rebound arrow");
+    assert!(jumps_on(
+        c.shell.shared.input.as_ref().expect("input"),
+        &down
+    ));
+    let saved =
+        std::fs::read_to_string(state.join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE))
+            .expect("the key map is kept");
+    assert!(
+        saved
+            .lines()
+            .any(|l| l.trim_start().starts_with("CameraRotateRight") && l.contains("DIK_LEFT")),
+        "the left arrow turns right in the file"
+    );
+    // Off again: the arrows as they were.
+    set(&mut c, false);
+    assert!(key_does(&c, 0xCB, "CameraRotateLeft"), "left arrow");
+    assert!(key_does(&c, 0xC8, "CameraRotateUp"), "up arrow");
+    assert!(jumps_on(
+        c.shell.shared.input.as_ref().expect("input"),
+        &down
+    ));
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// Whether the Horizon chat line is open, and whether it has the keyboard.
+fn chat_line(c: &Client) -> (bool, bool) {
+    let ui = &c.shell.horizon.ui.as_ref().expect("up").ui;
+    (ui.hud.log.typing(), ui.text_focus)
+}
+
+/// The left (`0`) or right button pressed at `from`, moved to `to` over a few frames and let go.
+fn mouse_drag(c: &mut Client, right: bool, from: (f64, f64), to: (f64, f64)) {
+    let button = if right {
+        crate::platform::keys::MouseButton::Right
+    } else {
+        crate::platform::keys::MouseButton::Left
+    };
+    c.shell.queue_window_event(HostEvent::CursorMoved {
+        x: from.0,
+        y: from.1,
+    });
+    c.frame();
+    c.shell.queue_window_event(HostEvent::MouseInput {
+        button,
+        pressed: true,
+    });
+    c.frame();
+    for step in 1..=6 {
+        let t = f64::from(step) / 6.0;
+        c.shell.queue_window_event(HostEvent::CursorMoved {
+            x: from.0 + (to.0 - from.0) * t,
+            y: from.1 + (to.1 - from.1) * t,
+        });
+        c.shell.queue_window_event(HostEvent::PointerMotion {
+            dx: (to.0 - from.0) / 6.0,
+            dy: (to.1 - from.1) / 6.0,
+        });
+        c.frame();
+    }
+    c.shell.queue_window_event(HostEvent::MouseInput {
+        button,
+        pressed: false,
+    });
+    for _ in 0..3 {
+        c.frame();
+    }
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn enter_opens_the_horizon_chat_line_with_the_keyboard_every_time() {
+    let state = std::env::temp_dir().join(format!("pyreal-horizon-enter-{}", std::process::id()));
+    let mut c = Client::new(&state);
+    for _ in 0..2 {
+        c.frame();
+    }
+    let enter = |c: &mut Client| tap(c, 0x0D, 0x1C, None);
+    for round in 0..3 {
+        enter(&mut c);
+        assert_eq!(chat_line(&c), (true, true), "round {round}: Enter opens it");
+        tap(&mut c, 0x48, 0x23, Some("h"));
+        enter(&mut c);
+        assert_eq!(chat_line(&c), (false, false), "round {round}: Enter sends");
+    }
+    // Escape shuts it, and Enter opens it again.
+    enter(&mut c);
+    tap(&mut c, 0x1B, 0x01, None);
+    assert_eq!(chat_line(&c), (false, false), "Escape shuts it");
+    enter(&mut c);
+    assert_eq!(chat_line(&c), (true, true), "Enter after Escape");
+    tap(&mut c, 0x1B, 0x01, None);
+    // A click on the world, a camera turn with the right button and a drag with the left.
+    c.shell
+        .queue_window_event(HostEvent::CursorMoved { x: 400.0, y: 250.0 });
+    c.frame();
+    for pressed in [true, false] {
+        c.shell.queue_window_event(HostEvent::MouseInput {
+            button: crate::platform::keys::MouseButton::Left,
+            pressed,
+        });
+        c.frame();
+    }
+    enter(&mut c);
+    assert_eq!(
+        chat_line(&c),
+        (true, true),
+        "Enter after a click on the world"
+    );
+    tap(&mut c, 0x1B, 0x01, None);
+    mouse_drag(&mut c, true, (400.0, 250.0), (520.0, 300.0));
+    enter(&mut c);
+    assert_eq!(chat_line(&c), (true, true), "Enter after a camera turn");
+    tap(&mut c, 0x1B, 0x01, None);
+    mouse_drag(&mut c, false, (400.0, 250.0), (520.0, 300.0));
+    enter(&mut c);
+    assert_eq!(
+        chat_line(&c),
+        (true, true),
+        "Enter after a drag on the world"
+    );
+    tap(&mut c, 0x1B, 0x01, None);
+    // The line open, a quick click on the world lets it go, and Enter on the next frame.
+    enter(&mut c);
+    tap(&mut c, 0x48, 0x23, Some("h"));
+    for pressed in [true, false] {
+        c.shell.queue_window_event(HostEvent::MouseInput {
+            button: crate::platform::keys::MouseButton::Left,
+            pressed,
+        });
+    }
+    c.frame();
+    enter(&mut c);
+    assert_eq!(chat_line(&c), (true, true), "Enter just after a click away");
+    tap(&mut c, 0x1B, 0x01, None);
+    // Enter held down over several frames, as the keyboard repeats it, opens the line once.
+    for _ in 0..4 {
+        c.shell.queue_window_event(HostEvent::KeyboardInput {
+            key: pyreal_input::keys::Key::new(0x0D, 0x1C),
+            pressed: true,
+            text: None,
+        });
+        c.frame();
+    }
+    c.shell.queue_window_event(HostEvent::KeyboardInput {
+        key: pyreal_input::keys::Key::new(0x0D, 0x1C),
+        pressed: false,
+        text: None,
+    });
+    c.frame();
+    c.frame();
+    assert_eq!(chat_line(&c), (true, true), "a held Enter");
+    tap(&mut c, 0x1B, 0x01, None);
+    enter(&mut c);
+    assert_eq!(chat_line(&c), (true, true), "Enter after a held Enter");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// Under the Horizon interface, selecting a thing on the ground that is no one's asks the server
+/// nothing about it, and selecting a creature the player may attack asks for its health once, as
+/// the final client's selection asks.
+///
+/// Behaviour: selection.query.what-the-client-asks-about-a-selected-thing-has-four-outcomes
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn under_horizon_a_thing_on_the_ground_is_not_asked_about_and_a_creature_is() {
+    use pyreal_primitives::ObjectId;
+    // `pyreal_rules::weenie`'s item types and bitfield bits, which this crate does not depend on.
+    const CREATURE: u32 = 0x0000_0010;
+    const MISC: u32 = 0x0000_0080;
+    const PLAYER: u32 = 0x0000_0008;
+    const ATTACKABLE: u32 = 0x0000_0010;
+    let state =
+        std::env::temp_dir().join(format!("pyreal-horizon-selection-{}", std::process::id()));
+    let mut c = Client::new(&state);
+    c.frame();
+    let put = |c: &mut Client, id: u32, obj_type: u32, bits: u32| {
+        let mut o = pyreal_client_model::weenie::Weenie::new(ObjectId(id));
+        o.pwd = pyreal_protocol::types::PublicWeenieDesc {
+            name: format!("subject {id:#x}"),
+            obj_type,
+            bitfield: bits,
+            ..Default::default()
+        };
+        c.app.objects.world.tables.weenies.insert(ObjectId(id), o);
+        ObjectId(id)
+    };
+    // The player, whom the attack rule reads, a lantern of no one's, and a drudge.
+    let me = put(&mut c, 0x5000_0001, CREATURE, PLAYER);
+    c.app.objects.world.player = Some(me);
+    // The end of retail's rules, which ask a thing of no one's for nothing.
+    c.app.objects.world.world_rules.selection_asks_any_mana = false;
+    let lantern = put(&mut c, 0x7000_0005, MISC, 0);
+    let drudge = put(&mut c, 0x7000_0001, CREATURE, ATTACKABLE);
+    let select = |c: &mut Client, id: ObjectId| {
+        let mut out = pyreal_client_model::RecordingSink::default();
+        c.app
+            .objects
+            .world
+            .set_selected_object(Some(id), false, &mut out);
+        c.frame();
+        c.frame();
+    };
+    let asked = |c: &Client| c.app.interaction.stats.vital_queries;
+    let before = asked(&c);
+    select(&mut c, lantern);
+    assert_eq!(asked(&c), before, "the lantern is not asked about");
+    select(&mut c, drudge);
+    assert_eq!(
+        asked(&c),
+        before + 1,
+        "the drudge is asked for its health, once"
+    );
+    c.frame();
+    assert_eq!(asked(&c), before + 1, "and only once");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// Settings as an existing Modern player's: the key map is read in Modern from the start.
+fn modern_player(state: &std::path::Path) {
+    std::fs::create_dir_all(state).unwrap();
+    std::fs::write(
+        state.join(pyreal_horizon::options::FILE_NAME),
+        "key-layout=modern\n",
+    )
+    .unwrap();
+}
+
+/// Bind `name` to the key with `scan` and `meta` as the key page would, beside its other keys,
+/// and keep the file.
+fn bind_and_keep(
+    input: &mut crate::input::InputShell,
+    name: &str,
+    scan: u16,
+    meta: u32,
+) -> pyreal_input::ControlChord {
+    let action = pyreal_client_contract::actions::names::action_for_enum_name(name).unwrap();
+    let map = pyreal_input::presentation::rows_of(action)
+        .next()
+        .unwrap()
+        .input_map();
+    let key = pyreal_input::scheme::keyboard_key(&input.manager.keymap, scan, meta).unwrap();
+    assert!(input.set_binding(map, action, None, key), "{name}");
+    input.save_active_keymap().expect("saved");
+    key
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_modern_player_s_own_keys_are_read_back_at_the_next_start_even_the_original_game_s() {
+    let state = std::env::temp_dir().join(format!("pyreal-modern-again-{}", std::process::id()));
+    modern_player(&state);
+    let mut c = Client::new(&state);
+    let input = c.shell.shared.input.as_mut().expect("input");
+    // The original game's keys for actions Modern leaves without them or gives other keys, and X
+    // to examine, as an earlier Modern layout had it.
+    let chosen = [
+        ("MovementStrafeLeft", 0x2C, 0),
+        ("SelectionPreviousMonster", 0x26, 0),
+        ("SelectionLastAttacker", 0xC7, 0),
+        ("MovementRunLock", 0x10, 0),
+        ("MovementStop", 0x1F, 0),
+        ("SelectionClosestPlayer", 0x35, 0),
+        ("SelectionExamine", 0x2D, 0),
+    ];
+    for (name, scan, meta) in chosen {
+        bind_and_keep(input, name, scan, meta);
+    }
+    c.finish();
+    let saved =
+        std::fs::read_to_string(state.join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE))
+            .expect("the key map is kept");
+    assert!(saved.contains(crate::input::horizon_scheme::HORIZON_KEYMAP_NAME));
+    for _ in 0..2 {
+        let c = Client::new(&state);
+        let live = c
+            .shell
+            .shared
+            .input
+            .as_ref()
+            .expect("input")
+            .manager
+            .keymap
+            .clone();
+        for (name, scan, meta) in chosen {
+            assert!(
+                bindings_of(&live, &live, scan, meta).contains(&name.to_owned()),
+                "{name} on {scan:#04X}: {:?}",
+                bindings_of(&live, &live, scan, meta)
+            );
+        }
+        c.finish();
+    }
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn both_layouts_select_the_closest_monster_with_the_apostrophe_as_the_original_game() {
+    let state = std::env::temp_dir().join(format!("pyreal-closest-monster-{}", std::process::id()));
+    for c in [Client::new(&state), classic(&state)] {
+        let live = c
+            .shell
+            .shared
+            .input
+            .as_ref()
+            .expect("input")
+            .manager
+            .keymap
+            .clone();
+        assert_eq!(
+            bindings_of(&live, &live, 0x28, 0),
+            ["SelectionClosestMonster"]
+        );
+        c.finish();
+    }
     let _ = std::fs::remove_dir_all(&state);
 }

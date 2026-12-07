@@ -121,8 +121,14 @@ feedback,channel: 0x1A, text},
                     // Escape key's `(0, 0)` call below is one caller, and
                     // the toolbar header's `(0, 0)` tail call is another. The world's selection is
                     // an `Option`, so the `ulong` 0 is `None` here.
+                    let behalf = self.behalf_selects.iter().position(|b| *b == id);
                     let id = (id != ObjectId(0)).then_some(id);
                     game.set_selected_object(id, false, &mut out);
+                    // A plugin's selection is not the player looking at the item.
+                    if let Some(i) = behalf {
+                        self.behalf_selects.swap_remove(i);
+                        game.appraisal.look_pending = None;
+                    }
                     self.stats.selections += 1;
                 }
                 // The busy-count increment has one owner and is also read
@@ -345,6 +351,23 @@ feedback,channel: 0x1A, text},
                 }
                 UiRequest::DragDrop { item, target } => {
                     self.drag_drop(item, target, game, &mut req, &mut out, now);
+                }
+                // The item menu's Split: its own stack and amount, not the selection's splitter.
+                UiRequest::SplitStack {
+                    item,
+                    split,
+                    target,
+                } => {
+                    let max = game
+                        .weenie(item)
+                        .map_or(1, |w| u32::from(w.pwd.stack_size.unwrap_or(1)).max(1));
+                    let split = SplitState {
+                        split_size: split.clamp(1, max),
+                        max_split_size: max,
+                    };
+                    game.with_split_on(item, split, |game| {
+                        self.drag_drop(item, target, game, &mut req, &mut out, now);
+                    });
                 }
                 // The toolbar's item-list drag-start notice has one
                 // effect: remove the shortcut with server notification, which updates the retained
@@ -1251,6 +1274,10 @@ feedback,channel: 0x1A, text},
                     game.query_health(&mut req, id);
                     self.stats.vital_queries += 1;
                 }
+                UiRequest::QueryItemMana(id) => {
+                    game.query_item_mana(&mut req, id);
+                    self.stats.vital_queries += 1;
+                }
                 // ---- the allegiance panel's update request -------------------------------------
                 //
                 // The display path from `0x0020` to the roster depends on this send: nothing
@@ -1464,6 +1491,7 @@ feedback,channel: 0x1A, text},
             }
             self.stats.ui_requests_handled += 1;
         }
+        self.behalf_selects.clear();
         // The Loot All run sends its next move once the last one is answered.
         game.loot_all_step(&mut req, &mut out, now);
         // So does an item run.

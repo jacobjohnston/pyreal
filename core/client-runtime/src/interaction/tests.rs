@@ -2201,3 +2201,34 @@ fn a_use_of_the_world_made_before_the_arrival_waits_for_it_and_the_players_own_d
     assert_eq!(frame(&mut inter, &mut game, 14.0, None), vec![]);
     assert_eq!(inter.held_uses(), 0);
 }
+
+/// The player selecting an item has it assessed again on the next tick; a plugin or automation
+/// selecting it (an item buff naming its target) does not.
+#[test]
+fn only_the_player_s_selection_of_an_item_asks_for_a_new_assessment() {
+    use pyreal_client_model::{RecordingRequests, RecordingSink, Request, Weenie};
+    let (ring, sword) = (ObjectId(0x8000_0001), ObjectId(0x8000_0002));
+    let mut game = pyreal_client_model::World::new();
+    for id in [ring, sword] {
+        let mut w = Weenie::new(id);
+        w.pwd.obj_type = pyreal_rules::weenie::item_type::JEWELRY;
+        game.tables.weenies.insert(id, w);
+    }
+    let mut inter = Interaction::new();
+    let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+    inter.queue_on_behalf(vec![UiRequest::Select(ring)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    game.use_time(ServerTime(1.0), &mut out, &mut req);
+    inter.queue(vec![], vec![UiRequest::Select(sword)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    game.use_time(ServerTime(2.0), &mut out, &mut req);
+    let asked: Vec<ObjectId> = req
+        .0
+        .iter()
+        .filter_map(|r| match r {
+            Request::Appraise(a) => Some(a.target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![sword]);
+}

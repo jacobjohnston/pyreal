@@ -248,6 +248,7 @@ pub fn snapshot<S: Shell>(
         armed: (cx.target_mode() != pyreal_client_runtime::interaction::TargetMode::None)
             .then(|| cx.objects().world.targeting_object)
             .filter(|id| id.0 != 0),
+        combines: cx.objects().world.crafting.uses_sent,
         connected: pregame.connected || pregame.has_packet_controller,
         session: phase_words(&pregame.phase),
         entering: pregame.phase == GamePhase::EnteringWorld,
@@ -945,17 +946,28 @@ pub fn examined(
             .filter(|_| view.player() != Some(id)),
         // A known spell in red, so a scroll not worth buying stands out; likewise an item the
         // character cannot equip or activate.
-        note: ex::scroll_spell_line(&p)
-            .map(|t| {
-                (
-                    t.to_owned(),
-                    if p.spell_known == Some(true) { 2 } else { 0 },
+        notes: {
+            let mut notes: Vec<(String, u8)> = ex::scroll_spell_line(&p)
+                .map(|t| {
+                    (
+                        t.to_owned(),
+                        if p.spell_known == Some(true) { 2 } else { 0 },
+                    )
+                })
+                .into_iter()
+                .chain(
+                    p.spell_untrained_school
+                        .map(|s| (pyreal_presentation::spell::untrained_school_line(s), 2)),
                 )
-            })
-            .or_else(|| {
-                pyreal_presentation::equip::blocked_line(&p)
-                    .map(|t| (t.to_owned(), ex::MOD_LOW_FONT))
-            }),
+                .collect();
+            if notes.is_empty() {
+                notes.extend(
+                    pyreal_presentation::equip::blocked_line(&p)
+                        .map(|t| (t.to_owned(), ex::MOD_LOW_FONT)),
+                );
+            }
+            notes
+        },
     };
     match pane {
         ExaminePane::Item => {

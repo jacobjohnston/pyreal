@@ -342,6 +342,9 @@ impl World {
     /// The appraise send — 0x00C8. **Not** gated by the inventory lock: examination is not
     /// an inventory request.
     pub fn attempt_appraise(&mut self, req: &mut dyn RequestSink, target: ObjectId) {
+        if target.0 != 0 {
+            self.appraisal.asked(target, self.appraisal.clock);
+        }
         req.send(Request::Appraise(ItemAppraise { target }));
     }
 
@@ -394,6 +397,7 @@ impl World {
         target: ObjectId,
     ) {
         self.crafting.last_use = Some((object, target));
+        self.crafting.uses_sent = self.crafting.uses_sent.wrapping_add(1);
         self.plugin_questions.last_act = Some((crate::questions::Act::Use, object));
         req.send(Request::UseWithTargetEvent(InventoryUseWithTargetEvent {
             object,

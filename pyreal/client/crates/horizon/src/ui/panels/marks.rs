@@ -424,17 +424,36 @@ pub fn keep_in(state: &GameState, marks: &Marks, item: ObjectId) -> Option<Strin
         })
 }
 
-/// The question before a Keep item goes: the held request and the question's words.
+/// The question before a Keep item goes: the held request, the question's words, and where the
+/// pointer was when the request was made, which a drop on the world picks from on yes.
 #[derive(Debug, Clone)]
 pub struct KeepAsked {
     pub request: UiRequest,
     pub text: String,
+    pub at: (f32, f32),
+}
+
+/// Whether `request` drops an item on the world, to be picked for what is under the pointer.
+fn is_world_drop(request: &UiRequest) -> bool {
+    matches!(
+        request,
+        UiRequest::DragDrop {
+            target: DropTarget::World,
+            ..
+        }
+    )
 }
 
 impl Windows {
     /// Hold back this frame's requests that would sell, salvage, trade, give or drop a Keep item,
-    /// each to be asked about in turn, and let through those the player said yes to.
-    pub fn hold_keep(&mut self, state: &GameState, requests: &mut Vec<UiRequest>) {
+    /// each to be asked about in turn, and let through those the player said yes to. `at` is the
+    /// pointer now; the result is where each drop on the world left in `requests` was let go.
+    pub fn hold_keep(
+        &mut self,
+        state: &GameState,
+        at: (f32, f32),
+        requests: &mut Vec<UiRequest>,
+    ) -> Vec<(f32, f32)> {
         let mut kept = Vec::with_capacity(requests.len());
         for r in requests.drain(..) {
             let held = guarded(&r).and_then(|(item, verb)| {
@@ -451,12 +470,18 @@ impl Windows {
                 })
             });
             match held {
-                Some((request, text)) => self.keep_asked.push(KeepAsked { request, text }),
-                None => kept.push(r),
+                Some((request, text)) => self.keep_asked.push(KeepAsked { request, text, at }),
+                None => kept.push((r, at)),
             }
         }
         kept.append(&mut self.keep_released);
-        *requests = kept;
+        let drops_at = kept
+            .iter()
+            .filter(|(r, _)| is_world_drop(r))
+            .map(|(_, at)| *at)
+            .collect();
+        *requests = kept.into_iter().map(|(r, _)| r).collect();
+        drops_at
     }
 
     /// The question before a Keep item goes, over everything else; Yes lets its request through.
@@ -476,7 +501,7 @@ impl Windows {
         {
             let asked = self.keep_asked.remove(0);
             if b == 0 {
-                self.keep_released.push(asked.request);
+                self.keep_released.push((asked.request, asked.at));
             }
         }
     }

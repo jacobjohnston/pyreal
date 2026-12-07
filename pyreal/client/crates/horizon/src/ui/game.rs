@@ -202,8 +202,9 @@ pub struct Examined {
     pub allegiance: Option<String>,
     /// Another player's name, for the Tell button; `None` for anything else and for oneself.
     pub tell: Option<String>,
-    /// The first line under the rule, and its colour: a spell scroll's known spell.
-    pub note: Option<(String, u8)>,
+    /// The first lines under the rule, and their colours: a spell scroll's known spell and its
+    /// untrained school.
+    pub notes: Vec<(String, u8)>,
 }
 
 /// A chat line, as the log window shows it.
@@ -679,6 +680,8 @@ pub struct GameState {
     pub targeting: bool,
     /// The item whose use waits for what it is used on, while it does.
     pub armed: Option<ObjectId>,
+    /// How many combines (a use of one item on another) the client has sent.
+    pub combines: u32,
     /// How far the radar reaches, in metres: further outdoors than in.
     pub radar_range: f32,
     /// The boxes the game has put up, messages first and then the question on screen.
@@ -1142,6 +1145,16 @@ impl GameState {
 }
 
 impl GameState {
+    /// The line saying the character has not trained `school`'s skill. `None` while it is
+    /// trained, or before the character's skills are known.
+    #[must_use]
+    pub fn untrained_school_line(&self, school: u32) -> Option<String> {
+        let skill = pyreal_client_runtime::scroll_learning::school_skill(school)?;
+        let trained = self.skills.iter().any(|s| s.id == skill && s.training >= 2);
+        (!self.skills.is_empty() && !trained)
+            .then(|| pyreal_presentation::spell::untrained_school_line(school))
+    }
+
     /// Whether the player's option `o` is on.
     #[must_use]
     pub fn option(&self, o: pyreal_client_contract::view::PlayerOption) -> bool {
@@ -1182,7 +1195,35 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
-    use super::ChatLine;
+    use super::{ChatLine, GameState, Skill};
+
+    #[test]
+    fn a_school_is_untrained_until_its_skill_is_trained_or_specialized() {
+        let skill = |id, training| Skill {
+            id,
+            training,
+            ..Skill::default()
+        };
+        let mut g = GameState::default();
+        assert_eq!(g.untrained_school_line(1), None, "no skills yet");
+        g.skills = vec![skill(34, 2), skill(33, 3), skill(32, 1)];
+        assert_eq!(g.untrained_school_line(1), None, "War trained");
+        assert_eq!(g.untrained_school_line(2), None, "Life specialized");
+        assert_eq!(
+            g.untrained_school_line(3).as_deref(),
+            Some("You are not trained in Item Enchantment.")
+        );
+        assert_eq!(
+            g.untrained_school_line(4).as_deref(),
+            Some("You are not trained in Creature Enchantment."),
+            "a skill missing from the list"
+        );
+        assert_eq!(
+            g.untrained_school_line(5).as_deref(),
+            Some("You are not trained in Void Magic.")
+        );
+        assert_eq!(g.untrained_school_line(0), None, "no school");
+    }
 
     #[test]
     fn a_line_the_game_ends_with_a_line_break_shows_without_an_empty_line_after_it() {

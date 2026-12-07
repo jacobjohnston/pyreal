@@ -207,6 +207,8 @@ pub struct World {
     /// Shared stack quantity used by inventory actions and both toolbars.
     pub split: crate::inventory::SplitState,
     pub(crate) split_selection: Option<ObjectId>,
+    /// The item a split is aimed at in place of the selection, for one request.
+    pub(crate) split_aim: Option<ObjectId>,
     /// The live contract trackers — see [`crate::quests`].
     pub contracts: crate::quests::ContractTrackerTable,
     /// The current book id, pages, and inscription — see [`crate::book`].
@@ -360,6 +362,7 @@ impl World {
             shop: crate::vendor::Shop::default(),
             split: crate::inventory::SplitState::default(),
             split_selection: None,
+            split_aim: None,
             contracts: crate::quests::ContractTrackerTable::default(),
             book: crate::book::BookState::default(),
             journal: crate::journal::JournalStore::default(),
@@ -1047,6 +1050,8 @@ impl World {
             });
             if matches {
                 self.set_selected_object(Some(id), false, out);
+                // The game chose it, not the player: nothing is asked.
+                self.appraisal.look_pending = None;
                 self.pending_split = None;
             } else if SPLIT_WINDOW < now.0 - pending.at.0 {
                 self.pending_split = None;
@@ -1365,6 +1370,10 @@ impl World {
         dispatch: &mut dyn FnMut(&mut Self, Notice),
         req: &mut dyn RequestSink,
     ) {
+        self.appraisal.clock = now.0;
+        if let Some(id) = self.appraisal.look_pending.take() {
+            self.look_at(req, id);
+        }
         if !self.maintenance_active {
             return;
         }
@@ -1603,6 +1612,8 @@ impl World {
             if old.is_some() {
                 self.prev_selected_valid = old;
             }
+            // A selected item is asked about again on the next tick.
+            self.appraisal.look_pending = id;
             out.emit(Notice::SelectionChanged {
                 previous: old,
                 current: id,

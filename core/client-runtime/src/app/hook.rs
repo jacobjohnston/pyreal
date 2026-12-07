@@ -143,7 +143,7 @@ impl<S: Shell> App<S> {
             .pending_chat
             .extend(output.printed.into_iter().map(|m| (None, m)));
         if !output.requests.is_empty() {
-            self.interaction.queue(Vec::new(), output.requests);
+            self.interaction.queue_on_behalf(output.requests);
         }
         if let Some(verbs) = output.verbs {
             self.interaction.set_extension_verbs(verbs);
@@ -310,26 +310,45 @@ impl<S: Shell> App<S> {
     }
 
     /// What the player did to the character's movement or the camera since the hook last ran, or
-    /// holds now. See [`Self::note_player_control`] for where it is noted.
+    /// holds now: the character's movement before the camera, as only that holds automation. See
+    /// [`Self::note_player_control`] for where it is noted.
     fn player_control(&mut self) -> Option<crate::frame_hook::PlayerControl> {
         use crate::frame_hook::{CameraMove, PlayerControl};
-        let look = &self.input;
-        let looking = look.look_left || look.look_right || look.look_up || look.look_down;
-        self.player_took
-            .take()
+        let looking = self.looking();
+        let took = self.player_took.take();
+        took.filter(|c| !c.is_camera())
             .or_else(|| self.player_held.first().copied().map(PlayerControl::Held))
             .or_else(|| self.player_run_lock.then_some(PlayerControl::RunLock))
+            .or(took)
             .or_else(|| looking.then_some(PlayerControl::Camera(CameraMove::Turned)))
+    }
+
+    /// Whether a camera key that turns or tilts the view is held.
+    pub(super) fn looking(&self) -> bool {
+        let look = &self.input;
+        look.look_left || look.look_right || look.look_up || look.look_down
     }
 
     /// The player moved the character or the camera: the one place the player's own movement is
     /// noted for the frame hook, always where the movement or the camera change happened, never
     /// where a key was only pressed.
     pub(crate) fn note_player_control(&mut self, control: crate::frame_hook::PlayerControl) {
-        if !control.is_camera() {
+        use crate::frame_hook::{CameraMove, PlayerControl};
+        // A journey or a plugin gives way to the movement keys and buttons, not to the mouse
+        // turning the player.
+        if matches!(
+            control,
+            PlayerControl::Moved(..) | PlayerControl::Held(_) | PlayerControl::RunLock
+        ) {
             self.player_moves += 1;
         }
-        self.player_took.get_or_insert(control);
+        if control == PlayerControl::Camera(CameraMove::Turned) {
+            self.player_looked = true;
+        }
+        match self.player_took {
+            Some(was) if !was.is_camera() || control.is_camera() => {}
+            _ => self.player_took = Some(control),
+        }
     }
 
     /// A heading the client's own steering sets at once, a journey's or a plugin's. The server

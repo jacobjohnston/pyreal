@@ -446,6 +446,7 @@ impl Windows {
             world: false,
             window: self.drawing,
         });
+        self.menu_keys.clear();
         // The press that opened it does not close it.
         self.press_at = None;
     }
@@ -486,6 +487,7 @@ impl Windows {
             world: true,
             window: None,
         });
+        self.menu_keys.clear();
         self.press_at = None;
     }
 
@@ -547,6 +549,17 @@ impl Windows {
         if !self.is_open(WindowId::Inventory) {
             self.sort_menu = None;
         }
+        self.item_boxes(p, ctx, state, out);
+    }
+
+    /// The item menu, the Sort Into list, the Rename box and the split box, each while open.
+    pub(super) fn item_boxes(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) {
         self.item_menu_box(p, ctx, state, out);
         self.sort_menu_box(p, ctx, state, out);
         self.rename_box(p, ctx, state);
@@ -685,6 +698,17 @@ impl Windows {
                     .and_then(|a| crate::ui::hud::bound_key(state.key_bindings.as_ref(), a))
             })
             .collect();
+        self.menu_keys = list
+            .iter()
+            .filter(|(_, enabled)| *enabled)
+            .filter_map(|(act, _)| act.key_action())
+            .collect();
+        // A row's key chooses that row, on the menu's own item rather than the selection.
+        let mut chosen = self.menu_key_pressed.take().and_then(|a| {
+            list.iter()
+                .find(|(act, enabled)| *enabled && act.key_action() == Some(a))
+                .map(|(act, _)| *act)
+        });
         let gutter = if list.iter().any(|(act, _)| act.mark().is_some()) {
             20.0 * k
         } else {
@@ -729,7 +753,6 @@ impl Windows {
         p.fill(rect, 0xFF12_161C);
         kit::plain_ground(p, rect);
         let off = row_style.colour(ctx.colours.dim());
-        let mut chosen = None;
         for (i, (act, enabled)) in list.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let r = Rect::new(
@@ -965,11 +988,11 @@ impl Windows {
         let split = Rect::new(r.x + r.w / 2.0 - bw - 5.0 * k, by, bw, 30.0 * k);
         let cancel = Rect::new(r.x + r.w / 2.0 + 5.0 * k, by, bw, 30.0 * k);
         ctx.input.nav.home(split);
+        // The box's own stack, whatever is selected: the shared splitter is the selection's.
         if kit::button(p, ctx, split, "Split", true) {
-            out.requests
-                .push(UiRequest::StackSliderChanged { split: next, max });
-            out.requests.push(UiRequest::DragDrop {
+            out.requests.push(UiRequest::SplitStack {
                 item: item.id,
+                split: next,
                 target: split_place(state, &item),
             });
             self.split_box = None;

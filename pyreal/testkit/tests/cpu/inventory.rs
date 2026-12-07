@@ -694,7 +694,11 @@ pyreal_testkit::scenarios! {
     scenario_a_split_leaves_the_source_at_its_new_count => a_split_leaves_the_source_at_its_new_count ["inventory.split.the-source-stack-shows-its-new-count-once-the-shard-answers"],
     scenario_a_second_split_waits_for_the_first_answer => a_second_split_waits_for_the_first_answer ["inventory.split.until-that-answer-arrives-every-later-request-is-refused"],
     scenario_a_whole_stack_drop_is_a_move => a_whole_stack_drop_is_a_move ["inventory.split.dragging-a-whole-stack-is-a-move-and-not-a-split"],
+    scenario_the_menu_split_splits_its_own_stack_whatever_is_selected => the_menu_split_splits_its_own_stack_whatever_is_selected ["inventory.split.the-item-menu-splits-its-own-stack-whatever-is-selected"],
     scenario_a_stale_or_oversized_stack_count_is_ignored => a_stale_or_oversized_stack_count_is_ignored ["inventory.stack-size.a-stale-or-oversized-update-is-ignored"],
+    scenario_a_split_pea_shows_both_counts_at_once => a_split_pea_shows_both_counts_at_once ["inventory.splitting-tool.the-pea-and-its-components-show-their-counts-at-once"],
+    scenario_split_components_merged_into_another_pack_show_the_new_count => split_components_merged_into_another_pack_show_the_new_count ["inventory.splitting-tool.components-joined-onto-a-stack-in-another-pack-show-its-new-count"],
+    scenario_a_stack_grown_by_a_quality_update_shows_its_count => a_stack_grown_by_a_quality_update_shows_its_count ["inventory.splitting-tool.a-stack-grown-in-place-by-a-quality-shows-its-count"],
     scenario_the_shards_message_opens_the_shop => the_shards_message_opens_the_shop ["vendor.shop.the-shards-own-message-opens-the-shop-and-replaces-it"],
     scenario_a_pyreal_shop_counts_in_pyreals => a_pyreal_shop_counts_in_pyreals ["vendor.currency.a-pyreal-shop-prices-and-purse-are-in-pyreals"],
     scenario_an_alternate_currency_shop_counts_in_its_currency => an_alternate_currency_shop_counts_in_its_currency ["vendor.currency.an-alternate-currency-shop-prices-its-buy-side-in-that-currency-and-follows-the-players-stack"],
@@ -1390,6 +1394,7 @@ pub fn every_refusal_keeps_its_own_reason() {
 const PYREAL: ObjectId = ObjectId(0x7000_0020);
 const NEW_STACK: ObjectId = ObjectId(0x7000_0021);
 const SPLIT_PACK: ObjectId = ObjectId(0x7000_0022);
+const ARROWS_PACK: ObjectId = ObjectId(0x7000_0025);
 /// How many are in the stack to begin with.
 const WHOLE_STACK: u32 = 20;
 
@@ -1619,6 +1624,88 @@ pub fn a_whole_stack_drop_is_a_move() {
     c.assert_behaviour(
         "inventory.split.dragging-a-whole-stack-is-a-move-and-not-a-split",
         move |_| whole && moved && split,
+    );
+}
+
+const NOTES: ObjectId = ObjectId(0x7000_0023);
+const ARROWS: ObjectId = ObjectId(0x7000_0024);
+
+/// The end of `container`'s list, as the item menu's split aims at it.
+fn end_of(container: ObjectId, n: u32) -> DropTarget {
+    DropTarget::ItemListSlot {
+        container,
+        under: None,
+        index: n,
+        num_ui_items: n,
+        dragged_is_container: false,
+        container_list: false,
+    }
+}
+
+/// The item menu's split asks for part of its own stack, whatever is selected, from the main
+/// pack or a side pack, onto a pack slot or the backpack button; the selection's splitter is left
+/// as it was.
+pub fn the_menu_split_splits_its_own_stack_whatever_is_selected() {
+    let split = |item: ObjectId, selected: Option<ObjectId>, target: DropTarget, into: ObjectId| {
+        let mut c = a_player_with_a_stack();
+        let w = c.world_mut();
+        put(
+            w,
+            NOTES,
+            "Trade Note (250)",
+            PublicWeenieDesc {
+                wcid: 2621,
+                stack_size: Some(3),
+                max_stack_size: Some(250),
+                container_id: Some(PLAYER),
+                ..PublicWeenieDesc::default()
+            },
+        );
+        side_pack(w, ARROWS_PACK, 24, &[ARROWS]);
+        let arrows = w.weenie_mut(ARROWS).expect("side_pack put it");
+        arrows.pwd.wcid = 300;
+        arrows.pwd.stack_size = Some(40);
+        arrows.pwd.max_stack_size = Some(250);
+        let mut asked = Vec::new();
+        if let Some(id) = selected {
+            asked.push(UiRequest::Select(id));
+        }
+        // The selected notes' splitter is set to one of three.
+        if selected == Some(NOTES) {
+            asked.push(UiRequest::StackSliderChanged { split: 1, max: 3 });
+        }
+        c.when(Player::Ui(asked));
+        let kept = c.view().world().split;
+        let mark = c.outbound().len();
+        c.when(Player::ui(UiRequest::SplitStack {
+            item,
+            split: 5,
+            target,
+        }));
+        let sent = c.outbound()[mark..].iter().any(|r| {
+            matches!(r, Request::StackableSplitToContainer(m)
+                if m.stack == item && m.container == into && m.amount == 5)
+        });
+        let moved = c.outbound()[mark..]
+            .iter()
+            .any(|r| matches!(r, Request::PutItemInContainer(_)));
+        let splitter_kept = c.view().world().split == kept;
+        sent && !moved && splitter_kept
+    };
+    let main = end_of(PLAYER, 3);
+    let nothing = split(PYREAL, None, main, PLAYER);
+    let itself = split(PYREAL, Some(PYREAL), main, PLAYER);
+    let notes = split(PYREAL, Some(NOTES), main, PLAYER);
+    let side = split(ARROWS, Some(NOTES), end_of(ARROWS_PACK, 1), ARROWS_PACK);
+    let button = split(ARROWS, Some(PYREAL), DropTarget::BackpackButton, PLAYER);
+    assert!(nothing, "with nothing selected");
+    assert!(itself, "with the stack selected");
+    assert!(notes, "with the notes selected");
+    assert!(side, "from a side pack");
+    assert!(button, "onto the backpack button");
+    HeadlessClient::model().assert_behaviour(
+        "inventory.split.the-item-menu-splits-its-own-stack-whatever-is-selected",
+        move |_| nothing && itself && notes && side && button,
     );
 }
 
@@ -4155,5 +4242,337 @@ pub fn sell_item_reads_only_its_own_split() {
     HeadlessClient::model().assert_behaviour(
         "vendor.sell.sell-item-reads-the-split-of-the-item-it-sells",
         move |_| another && !part && whole,
+    );
+}
+
+// =============================================================================================
+// The splitting tool: a pea goes down by one and its components land in the packs.
+// =============================================================================================
+
+const PEA: ObjectId = ObjectId(0x9000_0100);
+const COMP_PACK: ObjectId = ObjectId(0x9000_0101);
+const OLD_SCARABS: ObjectId = ObjectId(0x9000_0102);
+const NEW_SCARABS: ObjectId = ObjectId(0x9000_0103);
+/// Pyreal Scarab's weenie class.
+const PYREAL_SCARAB: u32 = 690;
+
+/// A player carrying seven Pyreal Peas in the main pack and 47 Pyreal Scarabs in a side pack.
+fn a_player_with_peas_and_scarabs() -> HeadlessClient {
+    let mut c = HeadlessClient::model();
+    a_player(&mut c);
+    let w = c.world_mut();
+    side_pack(w, COMP_PACK, 24, &[OLD_SCARABS]);
+    let scarabs = w.weenie_mut(OLD_SCARABS).expect("side_pack put it");
+    scarabs.pwd.name = "Pyreal Scarab".into();
+    scarabs.pwd.wcid = PYREAL_SCARAB;
+    scarabs.pwd.obj_type = item_type::SPELL_COMPONENTS;
+    scarabs.pwd.stack_size = Some(47);
+    scarabs.pwd.max_stack_size = Some(100);
+    put(
+        w,
+        PEA,
+        "Pyreal Pea",
+        PublicWeenieDesc {
+            wcid: 8330,
+            obj_type: item_type::SPELL_COMPONENTS,
+            stack_size: Some(7),
+            max_stack_size: Some(100),
+            container_id: Some(PLAYER),
+            ..PublicWeenieDesc::default()
+        },
+    );
+    w.tables
+        .inventories
+        .get_mut(PLAYER)
+        .expect("a_player made one")
+        .add_content(PEA, false, 0);
+    w.update_spell_component(OLD_SCARABS);
+    w.update_spell_component(PEA);
+    c
+}
+
+/// How many of a component class the component tracker counts.
+fn components_of(c: &HeadlessClient, wcid: u32) -> i64 {
+    (0..=pyreal_client_model::magic::component_category::UNDEF)
+        .flat_map(|k| c.view().world().magic.components.category(k).to_vec())
+        .filter(|d| d.class_id == wcid)
+        .map(|d| d.num_items())
+        .sum()
+}
+
+fn stack_count(c: &HeadlessClient, id: ObjectId) -> Option<u16> {
+    c.view().world().weenie(id).and_then(|w| w.pwd.stack_size)
+}
+
+/// The shard's answer to a split pea: the pea's new count, then twenty scarabs made in the main
+/// pack, as `0xF745` and `0x0022`.
+fn the_pea_splits(c: &mut HeadlessClient) {
+    use pyreal_protocol::objects::{ItemCreateObject, ObjectCreatePayload};
+    c.when(Inbound::message(&new_count(1, PEA, 6, 6)));
+    let created = ItemCreateObject(ObjectCreatePayload {
+        id: NEW_SCARABS,
+        wdesc: PublicWeenieDesc {
+            header: pwd_header::STACK_SIZE | pwd_header::MAX_STACK_SIZE | pwd_header::CONTAINER_ID,
+            name: "Pyreal Scarab".into(),
+            wcid: PYREAL_SCARAB,
+            obj_type: item_type::SPELL_COMPONENTS,
+            stack_size: Some(20),
+            max_stack_size: Some(100),
+            container_id: Some(PLAYER),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    c.when(Inbound::world_view(&created));
+    c.when(Inbound::message(
+        &pyreal_protocol::objects::ItemServerSaysContainId {
+            item: NEW_SCARABS,
+            container: PLAYER,
+            slot: 1,
+            container_properties: 0,
+        },
+    ));
+}
+
+/// The pea drops by one and the twenty scarabs show as their own stack and in the component count
+/// as soon as the shard answers.
+pub fn a_split_pea_shows_both_counts_at_once() {
+    let mut c = a_player_with_peas_and_scarabs();
+    the_pea_splits(&mut c);
+    let pea = stack_count(&c, PEA) == Some(6);
+    let new_stack = stack_count(&c, NEW_SCARABS) == Some(20)
+        && c.view().world().is_owned_by_player(NEW_SCARABS)
+        && c.view()
+            .world()
+            .inventory(PLAYER)
+            .is_some_and(|i| i.items.contains(&NEW_SCARABS));
+    let counted = components_of(&c, PYREAL_SCARAB) == 67 && components_of(&c, 8330) == 6;
+    c.assert_behaviour(
+        "inventory.splitting-tool.the-pea-and-its-components-show-their-counts-at-once",
+        move |_| pea && new_stack && counted,
+    );
+}
+
+/// Loot sorting joins the new scarabs onto the stack in the components pack, and that stack shows
+/// its new count when the shard answers the merge, with the joined stack gone from the main pack.
+pub fn split_components_merged_into_another_pack_show_the_new_count() {
+    use pyreal_client_contract::view::{ItemRunKind, ItemStep};
+    let mut c = a_player_with_peas_and_scarabs();
+    the_pea_splits(&mut c);
+    let asked = {
+        let w = c.world_mut();
+        w.start_item_run(
+            ItemRunKind::Sort,
+            vec![ItemStep::Move {
+                item: NEW_SCARABS,
+                container: COMP_PACK,
+            }],
+        );
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.item_run_step(&mut req, &mut out, ServerTime(5.0));
+        matches!(req.0.as_slice(), [Request::StackableMerge(m)]
+            if m.merge_from == NEW_SCARABS && m.merge_to == OLD_SCARABS && m.amount == 20)
+    };
+    // The whole stack joins: the shard removes it, then says what the other stack holds.
+    c.when(Inbound::message(
+        &pyreal_protocol::objects::ItemServerSaysRemove {
+            object: NEW_SCARABS,
+        },
+    ));
+    c.when(Inbound::message(&new_count(1, OLD_SCARABS, 67, 67)));
+    let joined = stack_count(&c, OLD_SCARABS) == Some(67)
+        && !c
+            .view()
+            .world()
+            .inventory(PLAYER)
+            .is_some_and(|i| i.items.contains(&NEW_SCARABS))
+        && components_of(&c, PYREAL_SCARAB) == 67
+        && c.view().world().request_lock.pending == InventoryRequest::None;
+    c.assert_behaviour(
+        "inventory.splitting-tool.components-joined-onto-a-stack-in-another-pack-show-its-new-count",
+        move |_| asked && joined,
+    );
+}
+
+/// A shard that grows the carried stack in place with a stack-size quality rather than `0x0197`
+/// is followed too, and the pack's later contents do not undo it.
+pub fn a_stack_grown_by_a_quality_update_shows_its_count() {
+    let mut c = a_player_with_peas_and_scarabs();
+    c.when(Inbound::message(&new_count(1, PEA, 6, 6)));
+    c.when(Inbound::message(
+        &pyreal_protocol::qualities::QualitiesUpdateInt(pyreal_protocol::qualities::PublicUpdate {
+            sequence: 1,
+            object: OLD_SCARABS,
+            property_id: 12,
+            value: 67,
+        }),
+    ));
+    let grown = stack_count(&c, OLD_SCARABS) == Some(67) && components_of(&c, PYREAL_SCARAB) == 67;
+    c.assert_behaviour(
+        "inventory.splitting-tool.a-stack-grown-in-place-by-a-quality-shows-its-count",
+        move |_| grown,
+    );
+}
+
+// =============================================================================================
+// Taken off, and no longer wielded.
+//
+// The client keeps "wielded by nobody" as a zero id once the shard has moved something off the
+// player, so the examine panel's question is whether that id is a wielder, not whether one is
+// written down at all.
+// =============================================================================================
+
+/// The weapon the player puts on and takes off.
+const WORN_BLADE: ObjectId = ObjectId(0x8000_0C01);
+/// The melee weapon place, which is where the shard wields it.
+const MELEE_PLACE: u32 = 0x0010_0000;
+
+/// The examine panel's answer to "is it wielded?", from the view every front end reads.
+fn reads_wielded(c: &HeadlessClient) -> bool {
+    use pyreal_client_contract::GameView as _;
+    let v = c.view();
+    v.hud()
+        .view(v.objects())
+        .appraisal(WORN_BLADE)
+        .expect("the blade was appraised")
+        .wielded
+}
+
+/// What the shard sends when the player wields the blade: the wielder and place written back
+/// as nobody and nowhere, then the wield itself.
+fn the_shard_wields_it(c: &mut HeadlessClient, sequence: u8) {
+    use pyreal_protocol::qualities::{PublicUpdate, QualitiesUpdateInstanceId, QualitiesUpdateInt};
+    c.when(Inbound::message(&QualitiesUpdateInstanceId(PublicUpdate {
+        sequence,
+        object: WORN_BLADE,
+        property_id: 3,
+        value: ObjectId(0),
+    })));
+    c.when(Inbound::message(&QualitiesUpdateInt(PublicUpdate {
+        sequence,
+        object: WORN_BLADE,
+        property_id: 10,
+        value: 0,
+    })));
+    c.when(Inbound::message(&pyreal_protocol::objects::ItemWearItem {
+        item: WORN_BLADE,
+        slot: MELEE_PLACE,
+    }));
+}
+
+/// What the shard sends first when the player takes the blade off, wherever it goes next.
+fn the_shard_unwields_it(c: &mut HeadlessClient, sequence: u8) {
+    use pyreal_protocol::qualities::{PublicUpdate, QualitiesUpdateInstanceId, QualitiesUpdateInt};
+    c.when(Inbound::message(&QualitiesUpdateInstanceId(PublicUpdate {
+        sequence,
+        object: WORN_BLADE,
+        property_id: 3,
+        value: ObjectId(0),
+    })));
+    c.when(Inbound::message(&QualitiesUpdateInt(PublicUpdate {
+        sequence,
+        object: WORN_BLADE,
+        property_id: 10,
+        value: 0,
+    })));
+}
+
+/// Behaviour: inventory.body.something-taken-off-no-longer-reads-as-wielded
+#[test]
+fn something_taken_off_no_longer_reads_as_wielded() {
+    use pyreal_protocol::qualities::{PublicUpdate, QualitiesUpdateInstanceId};
+    let mut c = HeadlessClient::model();
+    a_player(&mut c);
+    put(
+        c.world_mut(),
+        WORN_BLADE,
+        "Blade",
+        PublicWeenieDesc {
+            obj_type: item_type::MELEE_WEAPON,
+            valid_locations: Some(MELEE_PLACE),
+            ..PublicWeenieDesc::default()
+        },
+    );
+    c.when(Inbound::message(
+        &pyreal_protocol::objects::ItemServerSaysContainId {
+            item: WORN_BLADE,
+            container: PLAYER,
+            slot: 0,
+            container_properties: 0,
+        },
+    ));
+    c.when(Inbound::message(
+        &pyreal_protocol::objects::ItemSetAppraiseInfo {
+            object: WORN_BLADE,
+            profile: pyreal_protocol::types::appraisal::AppraisalProfile {
+                success_flag: 1,
+                ..Default::default()
+            },
+        },
+    ));
+    assert!(!reads_wielded(&c), "carried in the pack, it is not wielded");
+
+    the_shard_wields_it(&mut c, 1);
+    assert_eq!(
+        c.view()
+            .world()
+            .weenie(WORN_BLADE)
+            .expect("held")
+            .pwd
+            .wielder_id,
+        Some(PLAYER)
+    );
+    assert!(reads_wielded(&c), "wielded, it reads as wielded");
+
+    // Taken off into the pack.
+    the_shard_unwields_it(&mut c, 2);
+    c.when(Inbound::message(&QualitiesUpdateInstanceId(PublicUpdate {
+        sequence: 1,
+        object: WORN_BLADE,
+        property_id: 2,
+        value: PLAYER,
+    })));
+    c.when(Inbound::message(
+        &pyreal_protocol::objects::ItemServerSaysContainId {
+            item: WORN_BLADE,
+            container: PLAYER,
+            slot: 0,
+            container_properties: 0,
+        },
+    ));
+    assert_eq!(
+        c.view()
+            .world()
+            .weenie(WORN_BLADE)
+            .expect("held")
+            .pwd
+            .wielder_id,
+        Some(ObjectId(0)),
+        "the client keeps the wielder it took the blade off as a zero id"
+    );
+    assert!(
+        !reads_wielded(&c),
+        "taken off into the pack, it no longer reads as wielded"
+    );
+
+    // Wielded again, then dropped on the ground straight from the hand.
+    the_shard_wields_it(&mut c, 3);
+    assert!(reads_wielded(&c), "wielded again, it reads as wielded");
+    the_shard_unwields_it(&mut c, 4);
+    c.when(Inbound::message(
+        &pyreal_protocol::objects::ItemServerSaysMoveItem { item: WORN_BLADE },
+    ));
+    assert_eq!(
+        c.view()
+            .world()
+            .weenie(WORN_BLADE)
+            .expect("held")
+            .pwd
+            .wielder_id,
+        Some(ObjectId(0))
+    );
+    assert!(
+        !reads_wielded(&c),
+        "dropped from the hand, it no longer reads as wielded"
     );
 }

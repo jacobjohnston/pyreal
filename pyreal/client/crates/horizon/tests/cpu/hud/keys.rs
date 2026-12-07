@@ -251,7 +251,7 @@ fn in_the_classic_layout_the_fellowship_keys_are_shift_with_f1_to_f9() {
 }
 
 #[test]
-fn a_new_player_is_asked_for_a_key_layout_once_in_the_world_and_enter_takes_modern() {
+fn a_new_player_is_asked_for_a_key_layout_once_in_the_world_and_enter_takes_classic() {
     use pyreal_horizon::options::{HorizonOptions, KeyLayout};
     let state = world();
     let mut asked = Harness::new(HorizonOptions {
@@ -263,7 +263,7 @@ fn a_new_player_is_asked_for_a_key_layout_once_in_the_world_and_enter_takes_mode
     let answered = asked.frame(&state);
     assert!(answered
         .settings
-        .contains(&("key-layout".into(), KeyLayout::Modern.word().into())));
+        .contains(&("key-layout".into(), KeyLayout::Classic.word().into())));
     let mut chosen = Harness::new(HorizonOptions::default());
     chosen.frame(&state);
     chosen.input.keys.push(0x0D);

@@ -116,6 +116,7 @@ pyreal_testkit::scenarios! {
     scenario_two_bodies_cannot_share_one_id => two_bodies_cannot_share_one_id ["login.player-identity.two-bodies-cannot-share-one-id"],
     scenario_any_front_end_tells_the_server_the_character_arrived => any_front_end_tells_the_server_the_character_arrived ["login.arrival.any-front-end-tells-the-server-the-character-arrived"],
     scenario_any_front_end_logs_the_character_off_when_it_quits => any_front_end_logs_the_character_off_when_it_quits ["logout.quit.leaving-the-game-logs-the-character-off-before-the-client-stops"],
+    scenario_closing_the_window_in_the_world_logs_the_character_off_first => closing_the_window_in_the_world_logs_the_character_off_first ["logout.quit.closing-the-window-logs-the-character-off-before-the-client-stops"],
     scenario_a_front_ends_own_exit_from_the_world_saves_the_settings_then_logs_off => a_front_ends_own_exit_from_the_world_saves_the_settings_then_logs_off ["logout.quit.an-exit-from-the-world-saves-the-characters-settings-before-the-client-stops"],
     scenario_an_exit_before_the_world_stops_at_once_and_sends_nothing => an_exit_before_the_world_stops_at_once_and_sends_nothing ["logout.quit.an-exit-before-the-world-stops-the-client-at-once"],
     scenario_every_front_end_follows_one_game_flow => every_front_end_follows_one_game_flow ["login.phase.every-front-end-follows-one-game-flow"],
@@ -533,6 +534,31 @@ pub fn any_front_end_logs_the_character_off_when_it_quits() {
     );
     pyreal_testkit::claims::note_asserted(
         "logout.quit.leaving-the-game-logs-the-character-off-before-the-client-stops",
+    );
+}
+
+/// The window's close button, pressed in the world: the log-off goes out as for Exit Game, and
+/// the client stops after it.
+pub fn closing_the_window_in_the_world_logs_the_character_off_first() {
+    let mut bare = BareLayer;
+    let mut seen = Seen::default();
+    let mut app = logged_in(&mut bare, true, &mut seen);
+    let before = seen.wire.messages().len();
+    app.handle_window_event(
+        &mut bare,
+        &pyreal_client_runtime::platform::window::HostEvent::CloseRequested,
+        0,
+    );
+    let running = run_frames(&mut app, &mut bare, &mut seen, 10);
+    let after: Vec<u32> = seen.wire.messages()[before..].to_vec();
+    app.shutdown(&mut bare);
+    assert!(!running, "the client stops after the window is closed");
+    assert!(
+        after.contains(&LOG_OFF),
+        "the character's log-off went out before the client stopped: {after:08X?}"
+    );
+    pyreal_testkit::claims::note_asserted(
+        "logout.quit.closing-the-window-logs-the-character-off-before-the-client-stops",
     );
 }
 

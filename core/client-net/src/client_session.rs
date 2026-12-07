@@ -606,6 +606,16 @@ impl<T: Transport> Session<T> {
                 self.player_id,
                 m,
             );
+            // The item trace's own target (`pyreal::trace::items`), for the stale ones this drops
+            // without an event.
+            if d.outcome == pyreal_protocol::objects::ObjectDispatchOutcome::OldInstance {
+                tracing::debug!(
+                    target: "pyreal::trace::items",
+                    "dropped {:?} {}: an older instance",
+                    Opcode(m.opcode),
+                    m.body.get(..4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                );
+            }
             if let Some(e) = d.event {
                 if let SessionEvent::PlayerCreated(id) = e {
                     self.player_id = Some(id);

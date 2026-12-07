@@ -197,6 +197,13 @@ pub const MOST_CAMERA_STEP: f32 = 4.0;
 /// `crate::actions::camera::ROTATE_MIN_INTERVAL` is the same number, named for `Rotate` alone.
 pub const ZOOM_MIN_INTERVAL: f64 = 0.0002;
 
+/// After Reset View, zooms are ignored until none has come for this long, so a scroll still
+/// gliding on (a trackpad's or a Magic Mouse's) does not undo it.
+pub const ZOOM_HUSH_QUIET: f64 = 0.25;
+
+/// The longest Reset View keeps zooms ignored, so a zoom key held on is not shut out for long.
+pub const ZOOM_HUSH_LONGEST: f64 = 3.0;
+
 /// The first-person step, in **degrees**, is `8.0f`, added
 /// to or subtracted before the turn-to-heading call. It is [`CAMERA_ANGLE_STEP`] in radians —
 /// 0.13962634 rad *is* 8 degrees — but the first-person arm works in the heading's own degrees
@@ -1914,6 +1921,11 @@ pub struct CameraControl {
     /// The body's velocity over its last few ticks, which the orbit camera's lean with the ground
     /// reads as the game camera's does.
     orbit_velocities: VelocityWindow,
+    /// When Reset View was last pressed and when the last zoom since was ignored
+    /// ([`ZOOM_HUSH_QUIET`]).
+    zoom_hush: Option<(f64, f64)>,
+    /// The zoom begun last was ignored, so its end is too: the game camera steps on a zoom's end.
+    zoom_ignored: bool,
 }
 
 /// Counters for the log line and for the tests. Rebuild-only.
@@ -1974,6 +1986,8 @@ impl CameraControl {
             orbit_mouse_turn: None,
             orbit_last_heading: None,
             orbit_velocities: VelocityWindow::default(),
+            zoom_hush: None,
+            zoom_ignored: false,
         }
     }
 
@@ -2122,7 +2136,8 @@ impl CameraControl {
         }
     }
 
-    /// Dispatch one camera command produced by the `crate::actions::camera` event decoder.
+    /// Dispatch one camera command produced by the `crate::actions::camera` event decoder. Reset
+    /// View ignores the zooms that keep coming after it ([`ZOOM_HUSH_QUIET`]).
     pub fn on_action(
         &mut self,
         cmd: crate::actions::camera::CameraCommand,
@@ -2131,6 +2146,26 @@ impl CameraControl {
     ) {
         use crate::actions::camera::CameraCommand as C;
         self.sync_camera_mode();
+        match cmd {
+            C::SetDefaultOffsets => self.zoom_hush = Some((now, now)),
+            C::SetInHead | C::ToggleLookDown | C::ToggleMapMode => self.zoom_hush = None,
+            C::Closer { .. } | C::Farther { .. } => {
+                self.zoom_ignored = false;
+                if let Some((pressed, last)) = self.zoom_hush {
+                    if now - last < ZOOM_HUSH_QUIET && now - pressed < ZOOM_HUSH_LONGEST {
+                        self.zoom_hush = Some((pressed, now));
+                        self.zoom_ignored = true;
+                        return;
+                    }
+                    self.zoom_hush = None;
+                }
+            }
+            C::StopCloser | C::StopFarther if self.zoom_ignored => {
+                self.zoom_ignored = false;
+                return;
+            }
+            _ => {}
+        }
         if let C::FrontView(on) = cmd {
             self.orbit.front_view = on;
             return;
@@ -2630,7 +2665,8 @@ impl CameraControl {
         let to = Position::new(start_cell, sought.frame);
 
         self.stats.sweeps += 1;
-        if let Some(t) = world.sweep_sphere(
+        // The camera's own sweep, which also stops at caps nothing else collides with.
+        if let Some(t) = world.sweep_camera(
             player_handle,
             pyreal_physics::globals::VIEWER_OBJECT_INFO_STATE,
             viewer_sphere(),
@@ -3538,6 +3574,83 @@ mod tests {
         let distance = c.orbit.distance;
         frames(&mut c, &mut world, player, CameraInput::default(), now, 30);
         assert_eq!(c.orbit.distance, distance, "the orbit camera keeps zooming");
+    }
+
+    /// One turn of the wheel, `at` seconds.
+    fn notch(c: &mut CameraControl, at: f64) {
+        use crate::actions::camera::CameraCommand as C;
+        c.on_action(C::Farther { extent: 1.0 }, PLAYER, at);
+        c.on_action(C::StopFarther, PLAYER, at);
+    }
+
+    /// A scroll still gliding when Reset View is pressed does not zoom the orbit camera back out;
+    /// the next scroll after a pause does, as does one going on past the longest hush or one
+    /// after another view key.
+    #[test]
+    fn reset_view_ignores_a_scroll_still_gliding_in_the_orbit_camera() {
+        use crate::actions::camera::CameraCommand as C;
+        use crate::orbit::{DEFAULT_DISTANCE, MAX_DISTANCE, ZOOM_STEP};
+        let mut c = CameraControl::new(PLAYER);
+        c.orbit_active = true;
+        let mut now = 1.0;
+        for _ in 0..12 {
+            notch(&mut c, now);
+            now += 1.0 / 30.0;
+        }
+        assert_eq!(c.orbit.distance, MAX_DISTANCE);
+        c.on_action(C::SetDefaultOffsets, PLAYER, now);
+        for _ in 0..60 {
+            notch(&mut c, now);
+            now += 1.0 / 30.0;
+        }
+        assert_eq!(
+            c.orbit.distance, DEFAULT_DISTANCE,
+            "the glide undid Reset View"
+        );
+        now += ZOOM_HUSH_QUIET;
+        notch(&mut c, now);
+        assert_eq!(
+            c.orbit.distance,
+            DEFAULT_DISTANCE + ZOOM_STEP,
+            "a fresh scroll"
+        );
+
+        c.on_action(C::SetDefaultOffsets, PLAYER, now);
+        let pressed = now;
+        while now - pressed < ZOOM_HUSH_LONGEST + 0.1 {
+            notch(&mut c, now);
+            now += 1.0 / 30.0;
+        }
+        assert!(c.orbit.distance > DEFAULT_DISTANCE, "still shut out");
+
+        c.on_action(C::SetDefaultOffsets, PLAYER, now);
+        c.on_action(C::SetInHead, PLAYER, now);
+        notch(&mut c, now);
+        assert_eq!(
+            c.orbit.distance,
+            crate::orbit::MIN_DISTANCE,
+            "out of first person"
+        );
+    }
+
+    /// The game camera ignores a scroll still gliding after Reset View too.
+    #[test]
+    fn reset_view_ignores_a_scroll_still_gliding_in_the_game_camera() {
+        use crate::actions::camera::CameraCommand as C;
+        let (mut world, player) = world_with(false);
+        let mut c = CameraControl::new(PLAYER);
+        let mut now = frames(&mut c, &mut world, player, CameraInput::default(), 1.0, 3);
+        c.on_action(C::SetDefaultOffsets, PLAYER, now);
+        let reset = c.manager.viewer_offset;
+        for _ in 0..30 {
+            notch(&mut c, now);
+            now = frames(&mut c, &mut world, player, CameraInput::default(), now, 1);
+        }
+        assert_eq!(c.manager.viewer_offset, reset, "the glide undid Reset View");
+        now += ZOOM_HUSH_QUIET;
+        notch(&mut c, now);
+        frames(&mut c, &mut world, player, CameraInput::default(), now, 1);
+        assert_ne!(c.manager.viewer_offset, reset, "a fresh scroll");
     }
 
     /// The pitch of any direction is a number, straight up and down included.

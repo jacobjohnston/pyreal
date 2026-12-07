@@ -84,6 +84,25 @@ pub fn apply_events_at_boundary(
         // operation and therefore the same notice listener. Record it here and act
         // after the match, rather than attaching another consumer only to `0x019A`.
         let mut moved: Option<(ObjectId, ObjectId)> = None;
+        // Each of these four names its item first.
+        if crate::trace::items()
+            && matches!(
+                opcode,
+                Opcode::ITEM_SERVER_SAYS_CONTAIN_ID
+                    | Opcode::ITEM_WEAR_ITEM
+                    | Opcode::ITEM_SERVER_SAYS_MOVE_ITEM
+                    | Opcode::ITEM_SERVER_SAYS_REMOVE
+            )
+        {
+            if let Some(id) = body.get(..4).and_then(|b| <[u8; 4]>::try_from(b).ok()) {
+                tracing::debug!(
+                    target: crate::trace::ITEMS,
+                    "{opcode:?} {} on {}",
+                    crate::trace::hex(body, 16),
+                    crate::trace::item(game, ObjectId(u32::from_le_bytes(id))),
+                );
+            }
+        }
         match opcode {
             Opcode::ITEM_SERVER_SAYS_CONTAIN_ID => {
                 let Ok(m) = pyreal_protocol::objects::ItemServerSaysContainId::read(&mut r) else {
@@ -197,14 +216,32 @@ pub fn apply_events_at_boundary(
                 let Ok(m) = pyreal_protocol::items::ItemUpdateStackSize::read(&mut r) else {
                     continue;
                 };
-                if game.server_says_set_stack_size(
+                let before = crate::trace::items().then(|| crate::trace::item(game, m.item));
+                let taken = game.server_says_set_stack_size(
                     m.item,
                     m.sequence,
                     m.amount,
                     m.new_value,
                     &mut out,
-                ) {
+                );
+                if taken {
                     inter.stats.stack_sizes_applied += 1;
+                }
+                if let Some(before) = before {
+                    let now = game.weenie(m.item).and_then(|w| w.pwd.stack_size);
+                    let result = match (taken, now) {
+                        (false, None) => "refused: unknown object",
+                        (false, Some(_)) => "refused: stale sequence",
+                        (true, n) if n.map(u32::from) == Some(m.amount) => "applied",
+                        (true, _) => "refused: over the largest stack",
+                    };
+                    tracing::debug!(
+                        target: crate::trace::ITEMS,
+                        "0x0197 seq={} amount={} value={} on {before}: {result}",
+                        m.sequence,
+                        m.amount,
+                        m.new_value,
+                    );
                 }
             }
             // **The id substitution.**
@@ -1204,10 +1241,25 @@ pub fn apply_events_at_boundary(
                     continue;
                 };
                 let Some(subject) = u.subject else { continue };
-                if game.apply_stat_update(subject, u.key, u.value, u.sequence, &mut out) {
+                let stack_key = u.key
+                    == pyreal_client_model::qualities::StatKey(
+                        pyreal_protocol::items::ItemUpdateStackSize::STAMPER_KEY,
+                    );
+                let before = (stack_key && crate::trace::items())
+                    .then(|| (crate::trace::item(game, subject), format!("{:?}", u.value)));
+                let taken = game.apply_stat_update(subject, u.key, u.value, u.sequence, &mut out);
+                if taken {
                     inter.stats.object_quality_updates += 1;
                 } else {
                     inter.stats.object_quality_updates_stale += 1;
+                }
+                if let Some((before, value)) = before {
+                    tracing::debug!(
+                        target: crate::trace::ITEMS,
+                        "{op:?} stack size seq={} value={value} on {before}: {}",
+                        u.sequence,
+                        if taken { "applied" } else { "refused: stale sequence" },
+                    );
                 }
             }
             // **The `Remove` half of the arm above, and the same partition.**

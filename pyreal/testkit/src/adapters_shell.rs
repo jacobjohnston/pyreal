@@ -287,6 +287,14 @@ pub fn build_app(spec: &AppSpec) -> pyreal_client::app::App {
     use pyreal_client_runtime::present::NullPresentation;
     use {pyreal_client::app::App, pyreal_client_runtime::app::Platform};
 
+    if let Some(dir) = spec
+        .preferences_file
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .filter(|d| !d.as_os_str().is_empty())
+    {
+        crate::client::modern_keys(dir);
+    }
     let mut cfg = Config {
         headless: true,
         frames: spec.frames,

@@ -1,8 +1,8 @@
 //! The HUD: the log window, the hotbars and the selection's marks.
 
-mod automation_tab;
 mod centred;
 mod chat;
+mod chat_enter;
 mod combat_ammo;
 mod combat_numbers;
 mod corpse;

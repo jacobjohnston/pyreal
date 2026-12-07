@@ -86,14 +86,16 @@ pub struct HorizonOptions {
     pub low_health: crate::ui::low_health::LowHealthAt,
     /// The Journal opens at its Deaths tab on a death.
     pub death_recap_opens: bool,
-    /// Automation is listed in the Character menu.
-    pub automation_menu: bool,
+    /// RynthSuite's automation and its windows are on.
+    pub rynthsuite: bool,
     /// How many rows the spell bar shows ([`crate::ui::hud::SPELL_ROWS`]).
     pub spell_rows: usize,
     /// What the vitals' bars read.
     pub status_style: crate::ui::hud::StatusStyle,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// Whether a route's points are marked on the ground, and how far from the character.
+    pub nav_marks: crate::nav_marks::Settings,
     /// The radar's rings, markers and land.
     pub awareness: crate::ui::awareness::Settings,
     /// How the chat input line works: Modern or the original game's Classic.
@@ -102,6 +104,8 @@ pub struct HorizonOptions {
     pub colour_scheme: crate::ui::scheme::ColourScheme,
     /// The keys the interface plays with; `None` until a new player has been asked.
     pub key_layout: Option<KeyLayout>,
+    /// The camera keys turn and tilt the camera the opposite ways.
+    pub inverted_camera_keys: bool,
     /// The log's tabs, the windows that hold them and the windows' places and opacities.
     pub chat: crate::chat_tabs::ChatTabs,
     /// How the log reads: its text size, timestamps, highlights and file.
@@ -148,14 +152,16 @@ impl Default for HorizonOptions {
             combat_numbers: crate::ui::combat_numbers::Switches::default(),
             low_health: crate::ui::low_health::LowHealthAt::default(),
             death_recap_opens: false,
-            automation_menu: false,
+            rynthsuite: false,
             spell_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
+            nav_marks: crate::nav_marks::Settings::default(),
             awareness: crate::ui::awareness::Settings::default(),
             chat_style: crate::ui::chat::ChatStyle::default(),
             colour_scheme: crate::ui::scheme::ColourScheme::default(),
             key_layout: Some(KeyLayout::Modern),
+            inverted_camera_keys: false,
             chat: crate::chat_tabs::ChatTabs::default(),
             chat_look: crate::chat_settings::ChatSettings::default(),
             chat_rules: crate::chat_rules::ChatRules::default(),
@@ -172,6 +178,17 @@ impl HorizonOptions {
         self.key_layout.is_none() && self.script.is_empty() && !self.immediate_entry
     }
 
+    /// The layout the keys follow: the one chosen, the default while a new player is still to be
+    /// asked, and Modern in a scripted or captured run.
+    #[must_use]
+    pub fn key_layout_in_effect(&self) -> KeyLayout {
+        match self.key_layout {
+            Some(layout) => layout,
+            None if self.asks_key_layout() => KeyLayout::default(),
+            None => KeyLayout::Modern,
+        }
+    }
+
     /// The camera's settings in effect: the pad's movement scheme in gamepad mode, the
     /// keyboard's otherwise.
     #[must_use]
@@ -184,11 +201,12 @@ impl HorizonOptions {
     }
 }
 
-/// The keys the interface plays with: Pyreal's own, or the original game's.
+/// The keys the interface plays with: Pyreal's own, or the original game's. A new player starts
+/// with Classic; a player whose settings were kept before the layouts came has Modern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeyLayout {
-    #[default]
     Modern,
+    #[default]
     Classic,
 }
 
@@ -311,13 +329,15 @@ impl HorizonOptions {
                 }
                 key if o.combat_numbers.set(key, value) => {}
                 key if o.awareness.set(key, value) => {}
+                key if o.nav_marks.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         o.low_health = at;
                     }
                 }
                 crate::ui::death_recap::OPENS_KEY => o.death_recap_opens = parse_switch(value),
-                "automation-menu" => o.automation_menu = parse_switch(value),
+                // The Automations switch's key, before it became Enable RynthSuite.
+                RYNTHSUITE_KEY | "automation-menu" => o.rynthsuite = parse_switch(value),
                 "spell-rows" => {
                     if let Some(n) = parse_rows(value) {
                         o.spell_rows = n;
@@ -351,6 +371,7 @@ impl HorizonOptions {
                         KeyLayout::from_word(value).or(Some(KeyLayout::Modern))
                     };
                 }
+                INVERTED_CAMERA_KEYS => o.inverted_camera_keys = parse_switch(value),
                 "chat-left" => o.chat_left = crate::ui::channels::parse(value),
                 // Bodies are always drawn smoothly: an older file's switches are read as nothing.
                 "smooth-animation" | "smooth-movement" => {}
@@ -417,13 +438,14 @@ sort-loot={}
 effects-ending={}
 low-health={}
 death-recap-opens={}
-automation-menu={}
+rynthsuite={}
 spell-rows={}
 status-bar-style={}
 waypoints={}
 chat-input={}
 colour-scheme={}
 key-layout={}
+{INVERTED_CAMERA_KEYS}={}
 ",
             scale_word(self.scale),
             movement_word(self.orbit.movement),
@@ -456,16 +478,18 @@ key-layout={}
             self.effects_ending.word(),
             self.low_health.word(),
             self.death_recap_opens,
-            self.automation_menu,
+            self.rynthsuite,
             self.spell_rows,
             self.status_style.word(),
             self.waypoint_style.word(),
             self.chat_style.word(),
             self.colour_scheme.word(),
             self.key_layout.map_or(KeyLayout::ASK, KeyLayout::word),
+            self.inverted_camera_keys,
         );
         text.push_str(&self.combat_numbers.to_text());
         text.push_str(&self.awareness.to_text());
+        text.push_str(&self.nav_marks.to_text());
         let _ = writeln!(text, "{VERSION_KEY}={VERSION}");
         for (key, value) in self.chat_look.entries() {
             let _ = writeln!(text, "{key}={value}");
@@ -550,13 +574,19 @@ key-layout={}
     }
 }
 
+/// The settings file's word for Inverted Camera Keys.
+pub const INVERTED_CAMERA_KEYS: &str = "inverted-camera-keys";
+
 /// The settings file's version, which says which defaults it was written with.
 pub const VERSION_KEY: &str = "settings-version";
 pub const VERSION: u32 = 2;
 
+/// The Enable RynthSuite switch's key.
+pub const RYNTHSUITE_KEY: &str = "rynthsuite";
+
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 17] = [
+pub const INTERFACE_KEYS: [&str; 19] = [
     "scale",
     "colour-scheme",
     "assess-on-hover",
@@ -571,9 +601,11 @@ pub const INTERFACE_KEYS: [&str; 17] = [
     "spell-dimming",
     "combat-ammo",
     crate::ui::death_recap::OPENS_KEY,
-    "automation-menu",
+    RYNTHSUITE_KEY,
     "status-bar-style",
     "waypoints",
+    crate::nav_marks::ON_KEY,
+    crate::nav_marks::REACH_KEY,
 ];
 
 /// A spell bar row count from the settings, held to the rows the spell bar offers.
@@ -661,18 +693,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_automation_menu_is_off_by_default_and_an_older_file_reads_as_off() {
-        assert!(!HorizonOptions::default().automation_menu);
-        assert!(!HorizonOptions::parse("death-recap-opens=true\n").automation_menu);
-        assert!(HorizonOptions::parse("automation-menu=true\n").automation_menu);
-        let shown = HorizonOptions {
-            automation_menu: true,
-            ..HorizonOptions::default()
-        };
-        assert!(shown.to_text().contains("automation-menu=true"));
-        assert!(HorizonOptions::parse(&shown.to_text()).automation_menu);
+    fn rynthsuite_is_off_by_default_and_the_old_automations_key_still_turns_it_on() {
+        assert!(!HorizonOptions::default().rynthsuite);
+        assert!(!HorizonOptions::parse("death-recap-opens=true\n").rynthsuite);
+        assert!(HorizonOptions::parse("rynthsuite=true\n").rynthsuite);
+        // A player who turned Automations on stays on, and the old keys go at the next save.
+        let old = HorizonOptions::parse("automation-menu=true\nchat-automation-window=3\n");
+        assert!(old.rynthsuite);
+        let text = old.to_text();
+        assert!(text.contains("rynthsuite=true"));
+        assert!(!text.contains("automation-menu") && !text.contains("chat-automation-window"));
+        assert!(HorizonOptions::parse(&text).rynthsuite);
         assert!(HorizonOptions::interface_defaults()
-            .contains(&("automation-menu".to_owned(), "false".to_owned())));
+            .contains(&("rynthsuite".to_owned(), "false".to_owned())));
     }
 
     #[test]
@@ -792,7 +825,14 @@ camera-height=lots",
     fn a_new_player_is_asked_for_a_key_layout_and_an_existing_one_keeps_modern() {
         let missing =
             std::env::temp_dir().join(format!("pyreal-no-horizon-{}.txt", std::process::id()));
-        assert_eq!(HorizonOptions::load(&missing).key_layout, None);
+        let new = HorizonOptions::load(&missing);
+        assert_eq!(new.key_layout, None);
+        assert_eq!(new.key_layout_in_effect(), KeyLayout::Classic);
+        let captured = HorizonOptions {
+            immediate_entry: true,
+            ..new
+        };
+        assert_eq!(captured.key_layout_in_effect(), KeyLayout::Modern);
         assert_eq!(
             HorizonOptions::parse("scale=1.5").key_layout,
             Some(KeyLayout::Modern)
@@ -808,6 +848,19 @@ camera-height=lots",
             HorizonOptions::parse("key-layout=sideways").key_layout,
             Some(KeyLayout::Modern)
         );
+    }
+
+    #[test]
+    fn the_camera_keys_are_not_inverted_until_the_player_turns_it_on_and_it_is_kept() {
+        assert!(!HorizonOptions::default().inverted_camera_keys);
+        assert!(!HorizonOptions::parse("scale=1.5").inverted_camera_keys);
+        for on in [false, true] {
+            let o = HorizonOptions {
+                inverted_camera_keys: on,
+                ..HorizonOptions::default()
+            };
+            assert_eq!(HorizonOptions::parse(&o.to_text()).inverted_camera_keys, on);
+        }
     }
 
     #[test]

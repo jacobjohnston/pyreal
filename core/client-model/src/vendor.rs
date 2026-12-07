@@ -1552,6 +1552,7 @@ impl crate::world::World {
                 self.shop.sell_list.insert(at, (item, 1));
                 if self.selected == Some(pending.placeholder) {
                     self.set_selected_object(Some(item), false, out);
+                    self.appraisal.look_pending = None;
                 }
                 if let Some(w) = self.weenie_mut(item) {
                     w.sell_state = 1;
@@ -1636,6 +1637,8 @@ impl crate::world::World {
             self.shop.basket_descriptions.insert(item, w.pwd.clone());
             self.shop.sell_list.push((item, 1));
             self.set_selected_object(Some(item), false, out);
+            // Filling the sell list (Auto-Sell among them) asks nothing of each item.
+            self.appraisal.look_pending = None;
             if let Some(w) = self.weenie_mut(item) {
                 w.sell_state = 1;
             }

@@ -321,6 +321,17 @@ fn uses_the_world(world: &pyreal_client_model::World, r: &Request) -> bool {
     }
 }
 
+/// Whether the server walks the player to a thing in the world before it answers `r`.
+fn approaches_the_world(world: &pyreal_client_model::World, r: &Request) -> bool {
+    match r {
+        Request::PutItemInContainer(m) => {
+            !world.is_owned_by_player(m.item) || !world.is_owned_by_player(m.container)
+        }
+        Request::GetAndWieldItem(m) => !world.is_owned_by_player(m.item),
+        _ => uses_the_world(world, r),
+    }
+}
+
 /// Holds this frame's uses of things in the world while the client has yet to tell the server
 /// it has arrived, and puts the held ones back at the head of the outbox once it has.
 ///
@@ -359,6 +370,10 @@ pub(super) fn flush_requests(
         inter.last_sent.clear();
     }
     inter.last_sent.extend(outbox.iter().cloned());
+    inter.approach_requests_sent += outbox
+        .iter()
+        .filter(|r| approaches_the_world(world, r))
+        .count() as u64;
     match net {
         Some(net) => {
             for r in outbox {

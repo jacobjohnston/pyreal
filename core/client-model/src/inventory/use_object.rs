@@ -1443,18 +1443,39 @@ impl World {
     /// what makes a non-stackable object move as one.
     #[must_use]
     pub fn object_split_size(&self, item: ObjectId, split: SplitState) -> u32 {
-        if self.selected == Some(item) {
+        if self.split_aimed_at(item) {
             return split.split_size;
         }
         self.weenie(item)
             .map_or(1, |w| u32::from(w.pwd.stack_size.unwrap_or(0).max(1)))
     }
 
+    /// Whether the splitter is aimed at `item`: the selection, or the item an aimed split names.
+    fn split_aimed_at(&self, item: ObjectId) -> bool {
+        self.split_aim.or(self.selected) == Some(item)
+    }
+
+    /// Run `f` with `split` of `item` in place of the shared splitter, whatever is selected; the
+    /// splitter and its aim are put back after.
+    pub fn with_split_on<R>(
+        &mut self,
+        item: ObjectId,
+        split: SplitState,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let kept = std::mem::replace(&mut self.split, split);
+        self.split_aim = Some(item);
+        let r = f(self);
+        self.split_aim = None;
+        self.split = kept;
+        r
+    }
+
     /// The split a gesture on `item` uses: the slider's for the selected item, its whole stack
     /// otherwise.
     #[must_use]
     pub fn split_for(&self, item: ObjectId, split: SplitState) -> SplitState {
-        if self.selected == Some(item) {
+        if self.split_aimed_at(item) {
             split
         } else {
             SplitState::whole_stack(self.object_split_size(item, split))

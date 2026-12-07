@@ -2,6 +2,7 @@
 //! the player is done looting and trading, in any stance. A rule is made from an item's menu (Sort
 //! Into), names the item's kind or its name, and is kept per world and character in a small text
 //! file. Nothing moves until a rule is made, and an item the player moves by hand is left alone.
+//! What the player makes by using one item on another moves as soon as the use is over.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,6 +31,12 @@ pub const SETTLE: f64 = 3.0;
 
 /// How long the player must have been done looting and trading before anything moves.
 pub const QUIET: f64 = 1.5;
+
+/// How long an item the player made sits, and the player must have been done, before it moves.
+pub const MADE_SETTLE: f64 = 0.5;
+
+/// How long after a combine is sent a new item counts as made by it, in seconds.
+pub const MADE_WINDOW: f64 = 5.0;
 
 /// The colour of the mark on a pack with rules.
 pub const RULED_MARK: u32 = 0xFF8C_D878;
@@ -495,6 +502,11 @@ pub struct Sorter {
     totals: BTreeMap<String, u32>,
     /// Whether `carried` has been filled since the character came in.
     watching: bool,
+    /// The combines sent by last frame, and when the latest was seen to go.
+    combines: u32,
+    combined_at: Option<f64>,
+    /// New items a combine made, which do not wait to settle.
+    pub made: BTreeSet<ObjectId>,
 }
 
 /// Every item the character has, and its side packs.
@@ -531,6 +543,7 @@ impl Windows {
 
     /// One frame of the loot sorter: note the items new to the main pack, and once they have
     /// settled and the player is not busy, send the ones a rule names to their packs as one run.
+    /// An item that comes within [`MADE_WINDOW`] of a combine settles in [`MADE_SETTLE`].
     /// `settled` is whether the character's items have had time to come since it came in.
     pub fn follow_sort(
         &mut self,
@@ -546,6 +559,15 @@ impl Windows {
         }
         let now_carried = carried(state);
         let now_totals = totals(state);
+        // The count the sorter starts with is not a combine.
+        if state.combines != self.sorter.combines && self.sorter.watching {
+            self.sorter.combined_at = Some(now);
+        }
+        self.sorter.combines = state.combines;
+        let making = self
+            .sorter
+            .combined_at
+            .is_some_and(|at| now - at <= MADE_WINDOW);
         if settled && self.sorter.watching {
             for it in &state.pack {
                 // New to the character, and more of its name than before: not a stack split.
@@ -553,6 +575,9 @@ impl Windows {
                 let more = now_totals.get(&name) > self.sorter.totals.get(&name);
                 if !self.sorter.carried.contains(&it.id) && more {
                     self.sorter.new_loot.insert(it.id, now);
+                    if making {
+                        self.sorter.made.insert(it.id);
+                    }
                 }
             }
         }
@@ -563,17 +588,25 @@ impl Windows {
         self.sorter
             .new_loot
             .retain(|id, _| state.pack.iter().any(|i| i.id == *id));
+        let new_loot = &self.sorter.new_loot;
+        self.sorter.made.retain(|id| new_loot.contains_key(id));
         if busy(state, dragging) {
             self.sorter.busy_at = now;
         }
-        if !self.sorting_loot(state) || now - self.sorter.busy_at < QUIET {
+        let quiet = now - self.sorter.busy_at;
+        if !self.sorting_loot(state) || quiet < MADE_SETTLE {
             return;
         }
         let packs: Vec<ObjectId> = state.side_packs.iter().map(|(p, _)| p.id).collect();
         let mut steps = Vec::new();
         let mut done = Vec::new();
         for (id, came) in &self.sorter.new_loot {
-            if now - came < SETTLE {
+            let (settle, rest) = if self.sorter.made.contains(id) {
+                (MADE_SETTLE, MADE_SETTLE)
+            } else {
+                (SETTLE, QUIET)
+            };
+            if now - came < settle || quiet < rest {
                 continue;
             }
             // An item put up for sale waits until it is sold or taken off the list.
@@ -604,6 +637,7 @@ impl Windows {
         // A settled item no rule names stays where it is.
         for id in done {
             self.sorter.new_loot.remove(&id);
+            self.sorter.made.remove(&id);
         }
         if !steps.is_empty() {
             out.requests.push(UiRequest::ItemRun {

@@ -1044,9 +1044,20 @@ fn seed_player(w: &mut World, id: ObjectId) {
         .insert(id, pyreal_client_model::objects::ObjectInventory::new(id));
 }
 
+/// A scenario plays with the Modern keys, as a scripted run does, unless its settings folder
+/// names a layout: a folder with no interface settings would be a new player's, on Classic.
+pub(crate) fn modern_keys(settings_dir: &std::path::Path) {
+    let horizon = settings_dir.join("horizon.txt");
+    if !horizon.exists() {
+        let _ = std::fs::create_dir_all(settings_dir);
+        let _ = std::fs::write(&horizon, "key-layout=modern\n");
+    }
+}
+
 /// `App::with_platform(cfg, NullPresentation, Platform::headless(w, h))`, plus whatever of the
 /// shell the spec asked for.
 fn build_app(spec: &ClientSpec, settings_dir: &std::path::Path) -> App {
+    modern_keys(settings_dir);
     let cfg = Config {
         headless: true,
         frames: None,

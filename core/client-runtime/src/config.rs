@@ -569,8 +569,9 @@ pub struct Config {
     /// The live diagnostic traces are targets of their own at `debug`, off at the default level:
     /// `pyreal::trace::net` (every received datagram's header), `pyreal::trace::camera` (the
     /// camera's fields every 30th frame), `pyreal::trace::raise` (the `+10` raise inputs) and
-    /// `pyreal::trace::notice` (every text-bearing notice and where its chat line went).
-    /// `--log info,pyreal::trace=debug` turns on all four ([`crate::trace`]).
+    /// `pyreal::trace::notice` (every text-bearing notice and where its chat line went) and
+    /// `pyreal::trace::items` (every stack count and item move the server sends).
+    /// `--log info,pyreal::trace=debug` turns them all on ([`crate::trace`]).
     ///
     /// The preference takes a level only: the profile format drops every `=` in a value, so a
     /// directive list cannot survive the file.

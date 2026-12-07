@@ -94,6 +94,12 @@ impl<S: Shell> App<S> {
             }
         }
         self.note_flycam_input(event);
+        // Closing the window leaves as Exit Game does: from the world the character logs off
+        // first. A second close while that log-off is under way ends the client at once.
+        if matches!(event, HostEvent::CloseRequested) {
+            self.quit_game();
+            return;
+        }
         // The window procedure runs its message table over the lifecycle messages the event maps
         // to. A front end whose input layer listens to the same messages (focus loss releases
         // every held control) hands them on itself.
