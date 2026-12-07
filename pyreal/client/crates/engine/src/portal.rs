@@ -590,6 +590,7 @@ fn solid(gpu: &Gpu, label: &str, rgba: [u8; 4]) -> wgpu::TextureView {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     gpu.queue.write_texture(
         t.as_image_copy(),
@@ -735,6 +736,7 @@ impl PortalSpace {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let hdr = make("portal space", size.0, size.1);

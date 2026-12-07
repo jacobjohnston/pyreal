@@ -320,7 +320,8 @@ mod ngx_scaler {
             get(c"DLSS.Get.Dynamic.Min.Render.Width").unwrap_or(optimal.0),
             get(c"DLSS.Get.Dynamic.Min.Render.Height").unwrap_or(optimal.1),
         );
-        (hi.0 > 0 && hi.1 > 0 && lo.0 <= hi.0 && lo.1 <= hi.1).then_some((lo, hi.min(output)))
+        let hi = (hi.0.min(output.0), hi.1.min(output.1));
+        (hi.0 > 0 && hi.1 > 0 && lo.0 <= hi.0 && lo.1 <= hi.1).then_some((lo, hi))
     }
 
     impl Scaler {

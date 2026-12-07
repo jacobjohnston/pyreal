@@ -172,6 +172,7 @@ impl Atmosphere {
                 format: wgpu::TextureFormat::Rgba16Float,
                 usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let t = table("transmittance table", TRANSMITTANCE_SIZE);

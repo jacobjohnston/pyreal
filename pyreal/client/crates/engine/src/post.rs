@@ -183,6 +183,7 @@ impl Post {
                 entry(2, storage(false)),
                 entry(3, storage(false)),
                 entry(4, sampled(false)),
+                entry(5, sampled(false)),
             ],
         });
         let module = gpu.shader("exposure", &crate::renderer::source::exposure());
@@ -264,17 +265,17 @@ impl Post {
         }
     }
 
-    /// The bloom's chains for a `width` by `height` HDR target, `hdr`, with its `depth` (where
+    /// The bloom's chains for a `(width, height)` HDR target, `hdr`, with its `depth` (where
     /// the sky is); the bind groups that read it, the exposure's with the G-buffer's `material`
-    /// beside it. Made again when the size changes.
+    /// and the translucent pass's `added` light beside it. Made again when the size changes.
     pub fn resize(
         &mut self,
         gpu: &Gpu,
         hdr: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         material: &wgpu::TextureView,
-        width: u32,
-        height: u32,
+        added: &wgpu::TextureView,
+        (width, height): (u32, u32),
     ) {
         let device = &gpu.device;
         let half = (width.div_ceil(2).max(1), height.div_ceil(2).max(1));
@@ -295,6 +296,7 @@ impl Post {
                 format: crate::renderer::HDR,
                 usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let down = chain("bloom down");
@@ -393,6 +395,10 @@ impl Post {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(material),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(added),
                 },
             ],
         }));

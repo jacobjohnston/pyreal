@@ -13,6 +13,8 @@ use windows::core::Interface as _;
 use windows::Win32::Foundation;
 use windows::Win32::Graphics::{Direct3D12, Dxgi};
 
+use crate::auxil::dxgi::device_factory::DeviceFactory;
+
 /// Whether devices made from now keep the record.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Operations shown before the first one a list didn't finish.
@@ -33,16 +35,16 @@ pub fn enabled() -> bool {
 }
 
 /// Turns the record on for the process, before a device is made, when [`set_enabled`] asked.
-pub(super) fn configure(lib: &super::D3D12Lib, factory: &super::device_creation::DeviceFactory) {
+pub(super) fn configure(lib: &super::D3D12Lib, factory: &DeviceFactory) {
     if !enabled() {
         return;
     }
     let settings: Option<Direct3D12::ID3D12DeviceRemovedExtendedDataSettings> = match factory {
-        super::device_creation::DeviceFactory::Independent(f) => unsafe {
+        DeviceFactory::Independent(f) => unsafe {
             f.GetConfigurationInterface(&Direct3D12::CLSID_D3D12DeviceRemovedExtendedData)
         }
         .ok(),
-        super::device_creation::DeviceFactory::Legacy => lib.debug_interface_of(),
+        DeviceFactory::Legacy => lib.debug_interface_of(),
     };
     let Some(settings) = settings else {
         log::warn!("Direct3D's removal record is not available");

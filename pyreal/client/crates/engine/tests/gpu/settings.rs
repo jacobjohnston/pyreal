@@ -288,6 +288,7 @@ fn an_edr_output_reaches_past_white() {
         format: float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let shot = |engine: &mut Engine, headroom: f32| -> Vec<f32> {

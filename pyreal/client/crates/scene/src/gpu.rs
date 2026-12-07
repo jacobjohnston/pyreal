@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pyreal_client_contract::overlay::{
-    GroundMarker, OverlayDepth, OverlayItem, OverlayMaterial, OverlayReleased, OverlayTexture,
+    GroundMarker, OverlayDepth, OverlayItem, OverlayReleased, OverlayTexture, PopoutPicture,
     PreviewSpace as PreviewId,
 };
 use pyreal_client_contract::window::WindowHandles;
@@ -83,6 +83,52 @@ const WHITE_KEY: u64 = u64::MAX - 2;
 /// Preview spaces' pictures in the overlay, from here up.
 const PREVIEW_KEYS: u64 = u64::MAX - 64;
 
+/// Preview space `space`'s picture `view` laid into `rect` of a frame `size` big on `overlay`.
+pub(crate) fn lay_preview(
+    overlay: &mut Overlay,
+    space: PreviewId,
+    view: wgpu::TextureView,
+    rect: Viewport,
+    size: (u32, u32),
+) {
+    let key = PREVIEW_KEYS + space as u64;
+    overlay.insert_view(key, view);
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    #[allow(clippy::cast_precision_loss)]
+    let ndc = |x: u32, y: u32| {
+        [
+            x as f32 / w as f32 * 2.0 - 1.0,
+            1.0 - y as f32 / h as f32 * 2.0,
+        ]
+    };
+    let (x0, y0) = (rect.x, rect.y);
+    let (x1, y1) = (rect.x + rect.width, rect.y + rect.height);
+    let v = |p: [f32; 2], u: f32, t: f32| Vertex {
+        position: [p[0], p[1], 0.0],
+        colour: 0xFFFF_FFFF,
+        uv: [u, t],
+    };
+    let quad = [
+        v(ndc(x0, y0), 0.0, 0.0),
+        v(ndc(x1, y0), 1.0, 0.0),
+        v(ndc(x1, y1), 1.0, 1.0),
+        v(ndc(x0, y0), 0.0, 0.0),
+        v(ndc(x1, y1), 1.0, 1.0),
+        v(ndc(x0, y1), 0.0, 1.0),
+    ];
+    overlay.push(
+        key,
+        Blend::Premultiplied,
+        Sampling {
+            point: true,
+            wrap_u: false,
+            wrap_v: false,
+        },
+        &quad,
+        None,
+    );
+}
+
 /// A failure of the presentation's device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceError(pub String);
@@ -147,6 +193,45 @@ pub fn tele_aim_at(hit: (glam::Vec3, f32)) -> Option<pyreal_client_contract::ove
         z: g.z,
         distance,
     })
+}
+
+/// A colour packed `0xAARRGGBB` as the engine packs its highlights' (`0xAABBGGRR`).
+#[must_use]
+pub const fn packed_rgba(argb: u32) -> u32 {
+    let (a, r, g, b) = (
+        argb >> 24,
+        (argb >> 16) & 0xFF,
+        (argb >> 8) & 0xFF,
+        argb & 0xFF,
+    );
+    r | g << 8 | b << 16 | a << 24
+}
+
+/// The engine's navigation mark for `mark`, laid at `at` in render space.
+#[must_use]
+pub fn nav_mark_draw(
+    mark: &pyreal_client_contract::overlay::NavMark,
+    at: glam::Vec3,
+) -> pyreal_engine::renderer::NavMarkDraw {
+    use pyreal_client_contract::overlay::NavGlyph;
+    use pyreal_engine::renderer::nav_glyph;
+    pyreal_engine::renderer::NavMarkDraw {
+        at,
+        radius: mark.radius,
+        colour: packed_rgba(mark.colour),
+        glyph: match mark.glyph {
+            NavGlyph::Point => nav_glyph::POINT,
+            NavGlyph::Pause => nav_glyph::PAUSE,
+            NavGlyph::Portal => nav_glyph::PORTAL,
+            NavGlyph::Recall => nav_glyph::RECALL,
+            NavGlyph::Jump => nav_glyph::JUMP,
+            NavGlyph::Use => nav_glyph::USE,
+            NavGlyph::Chat => nav_glyph::CHAT,
+        },
+        heading: mark.heading,
+        next: mark.next,
+        joined: mark.joined,
+    }
 }
 
 /// What the scene views read beside the world state: the selection the runtime names, the pick
@@ -472,6 +557,8 @@ pub struct SceneRenderer {
     opening: Option<std::thread::JoinHandle<Opened>>,
     pub bridge: Option<Bridge>,
     overlay: Overlay,
+    /// The popped-out windows' surfaces, drawn as each frame ends.
+    popouts: crate::popout::Popouts,
     // ORDER-OK: looked up by key.
     overlay_keys: BTreeMap<OverlayTexture, u64>,
     next_key: u64,
@@ -510,6 +597,8 @@ pub struct SceneRenderer {
     pub world_marks: Vec<crate::marks::WorldMark>,
     ground_markers: Vec<GroundMarker>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
+    /// The navigation marks asked for, laid on the ground each frame.
+    nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
     pub look: Look,
     /// Thunder on its way: when it is heard (the engine's clock), which peal and how loud.
     thunder_due: Vec<(f64, u32, f32)>,
@@ -660,15 +749,12 @@ pub fn keep_pipeline_cache_in(dir: impl Into<std::path::PathBuf>, version: &str)
     pyreal_engine::pipeline_cache::set_dir(dir, version);
 }
 
-/// Reads a device loss the last run kept in the settings folder `dir` and plays this run safe
-/// after one ([`pyreal_engine::gpu_reset`]). Set before the renderer is made.
+/// Reads a device loss the last run kept in the settings folder `dir`
+/// ([`pyreal_engine::gpu_reset`]). Set before the renderer is made.
 pub fn watch_for_resets_in(dir: impl Into<std::path::PathBuf>) -> pyreal_engine::gpu_reset::Start {
     let s = pyreal_engine::gpu_reset::start(dir);
-    if s.rays_off {
-        tracing::warn!(
-            "the last run's graphics device was reset: ray queries are off for this run \
-             (no Global Illumination and no lamp shadows)"
-        );
+    if s.last_lost {
+        tracing::warn!("the last run's graphics device was reset");
     }
     if s.watching {
         tracing::info!(
@@ -676,12 +762,6 @@ pub fn watch_for_resets_in(dir: impl Into<std::path::PathBuf>) -> pyreal_engine:
         );
     }
     s
-}
-
-/// Whether this run's device loss was kept, so the next start plays it safe.
-#[must_use]
-pub fn reset_kept() -> bool {
-    pyreal_engine::gpu_reset::recorded()
 }
 
 /// What start-up made on this thread or is making on another.
@@ -733,7 +813,7 @@ fn fixed_exposure() -> Option<f32> {
 
 /// The window's format: a float one in extended linear sRGB for HDR Output, an sRGB one otherwise.
 #[must_use]
-fn output_format(caps: &wgpu::SurfaceCapabilities, hdr: bool) -> wgpu::TextureFormat {
+pub(crate) fn output_format(caps: &wgpu::SurfaceCapabilities, hdr: bool) -> wgpu::TextureFormat {
     let float = wgpu::TextureFormat::Rgba16Float;
     if hdr
         && caps
@@ -745,12 +825,12 @@ fn output_format(caps: &wgpu::SurfaceCapabilities, hdr: bool) -> wgpu::TextureFo
     caps.formats
         .iter()
         .copied()
-        .find(wgpu::TextureFormat::is_srgb)
+        .find(wgpu::TextureFormat::has_srgb_suffix)
         .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb)
 }
 
 /// The window's configuration: `format` at `size`, waiting on the display when `vsync`.
-fn surface_configuration(
+pub(crate) fn surface_configuration(
     caps: &wgpu::SurfaceCapabilities,
     format: wgpu::TextureFormat,
     size: (u32, u32),
@@ -1031,6 +1111,7 @@ impl SceneRenderer {
             opening: None,
             bridge: None,
             overlay,
+            popouts: crate::popout::Popouts::default(),
             overlay_keys: BTreeMap::new(),
             next_key: 1,
             previews: Previews::default(),
@@ -1056,6 +1137,7 @@ impl SceneRenderer {
             world_marks: Vec::new(),
             ground_markers: Vec::new(),
             waypoint_ring: None,
+            nav_marks: Vec::new(),
             look: Look::default(),
             thunder_due: Vec::new(),
             last_flash: 0.0,
@@ -1229,6 +1311,12 @@ impl SceneRenderer {
             self.pack
                 .as_ref()
                 .map(|p| Arc::new(pyreal_engine::pack::drawn_trunks(&p.pack))),
+        );
+        // The camera stops at the caps the pack draws.
+        pyreal_world_data::camera_caps::set_drawn_pieces(
+            self.pack
+                .as_ref()
+                .map(|p| Arc::new(pyreal_engine::pack::drawn_pieces(&p.pack))),
         );
         if let Some(store) = self.store.as_ref() {
             self.engine.particles.assets = Some(Arc::new(
@@ -1624,19 +1712,29 @@ impl SceneRenderer {
             &self.engine.renderer.weather,
             self.engine.renderer.clock,
             camera.cell.is_some(),
-            self.engine
-                .land
-                .as_ref()
-                .map_or_else(Default::default, |l| {
+            [
+                self.engine
+                    .land
+                    .as_ref()
+                    .map_or_else(Default::default, |l| {
+                        let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
+                        let right = glam::Vec2::new(cos, sin);
+                        pyreal_engine::falls::heard(
+                            &l.brinks,
+                            &self.engine.loud_falls,
+                            camera.position,
+                            right,
+                        )
+                    }),
+                {
                     let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
-                    let right = glam::Vec2::new(cos, sin);
-                    pyreal_engine::falls::heard(
-                        &l.brinks,
-                        &self.engine.loud_falls,
+                    pyreal_engine::fountains::heard(
+                        &self.engine.particles,
                         camera.position,
-                        right,
+                        glam::Vec2::new(cos, sin),
                     )
-                }),
+                },
+            ],
             &mut self.thunder_due,
             &mut self.last_flash,
             &self.look,
@@ -1697,16 +1795,7 @@ impl SceneRenderer {
                 r.clamp(0.2, 8.0),
             ))
         });
-        let colour = marker.map_or(0, |m| {
-            // 0xAARRGGBB to the engine's packed RGBA.
-            let (a, r, g, b) = (
-                m.tint >> 24,
-                (m.tint >> 16) & 0xFF,
-                (m.tint >> 8) & 0xFF,
-                m.tint & 0xFF,
-            );
-            r | g << 8 | b << 16 | a << 24
-        });
+        let colour = marker.map_or(0, |m| packed_rgba(m.tint));
         let hovered = self
             .look
             .picked
@@ -1754,6 +1843,17 @@ impl SceneRenderer {
                 around,
             })
         });
+        // The navigation marks, where the character's own frame puts their places.
+        self.engine.renderer.nav.clear();
+        for m in &self.nav_marks {
+            let at = ws.character.as_ref().map_or_else(
+                || bridge.point_of(&m.at, ws),
+                |c| crate::bridge::frame_point(&c.render_frame_of(m.at)) + offset,
+            );
+            if !self.engine.renderer.nav.push(nav_mark_draw(m, at)) {
+                break;
+            }
+        }
         // The client's viewer light, two metres over the player.
         self.engine.viewer = ws
             .character
@@ -1928,11 +2028,7 @@ impl SceneRenderer {
                     let Some(&key) = self.overlay_keys.get(texture) else {
                         continue;
                     };
-                    let blend = match material {
-                        OverlayMaterial::Image => Blend::Image,
-                        OverlayMaterial::Text => Blend::Text,
-                        OverlayMaterial::Invert => Blend::Invert,
-                    };
+                    let blend = crate::popout::blend_of(*material);
                     // A batch standing in the world carries each vertex's depth as the world's
                     // projection gives it ([`Self::screen_point`]'s): as metres, it is drawn
                     // against the engine's own depth.
@@ -2001,42 +2097,7 @@ impl SceneRenderer {
         ) else {
             return;
         };
-        let key = PREVIEW_KEYS + space as u64;
-        self.overlay.insert_view(key, view);
-        let (w, h) = (self.size.0.max(1), self.size.1.max(1));
-        #[allow(clippy::cast_precision_loss)]
-        let ndc = |x: u32, y: u32| {
-            [
-                x as f32 / w as f32 * 2.0 - 1.0,
-                1.0 - y as f32 / h as f32 * 2.0,
-            ]
-        };
-        let (x0, y0) = (rect.x, rect.y);
-        let (x1, y1) = (rect.x + rect.width, rect.y + rect.height);
-        let v = |p: [f32; 2], u: f32, t: f32| Vertex {
-            position: [p[0], p[1], 0.0],
-            colour: 0xFFFF_FFFF,
-            uv: [u, t],
-        };
-        let quad = [
-            v(ndc(x0, y0), 0.0, 0.0),
-            v(ndc(x1, y0), 1.0, 0.0),
-            v(ndc(x1, y1), 1.0, 1.0),
-            v(ndc(x0, y0), 0.0, 0.0),
-            v(ndc(x1, y1), 1.0, 1.0),
-            v(ndc(x0, y1), 0.0, 1.0),
-        ];
-        self.overlay.push(
-            key,
-            Blend::Premultiplied,
-            Sampling {
-                point: true,
-                wrap_u: false,
-                wrap_v: false,
-            },
-            &quad,
-            None,
-        );
+        lay_preview(&mut self.overlay, space, view, rect, self.size);
     }
 
     fn back_buffer(&mut self) -> wgpu::Texture {
@@ -2061,6 +2122,7 @@ impl SceneRenderer {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.back = Some(t.clone());
         t
@@ -2265,6 +2327,8 @@ impl SceneRenderer {
             self.paced = None;
             self.present(&back);
         }
+        // After the game window's picture is done with the overlay's list.
+        self.draw_popouts();
         if let Some(t) = self.frame_started.take() {
             self.times.cpu_ms = t.elapsed().as_secs_f64() * 1e3;
         }
@@ -2372,6 +2436,32 @@ impl SceneRenderer {
             w.textures,
             w.meshes,
         );
+        let r = &self.engine.renderer;
+        report.push_str(&format!(
+            "\n  the world was drawn at {}x{} and rebuilt by {}; ray queries {}",
+            r.internal.0,
+            r.internal.1,
+            r.temporal
+                .used
+                .map_or_else(|| "nothing yet".to_owned(), |u| format!("{u:?}")),
+            if pyreal_engine::gpu::ray_queries_turned_off() {
+                "off"
+            } else {
+                "on"
+            },
+        ));
+        let bodies = self.engine.particles.vapour_bodies();
+        if !bodies.is_empty() {
+            let list: Vec<String> = bodies
+                .iter()
+                .take(12)
+                .map(|(kind, sprite, n)| format!("{kind} {sprite:#010X} x{n}"))
+                .collect();
+            report.push_str(&format!(
+                "\n  marched vapour balls drawn: {}",
+                list.join(", ")
+            ));
+        }
         if let Some(r) = pyreal_engine::gpu::removal_report(&self.gpu.device) {
             report.push('\n');
             report.push_str(&r);
@@ -2833,6 +2923,95 @@ impl SceneRenderer {
         }
     }
 
+    /// Each popped-out window that is due drawn and presented, with the preview spaces they show.
+    fn draw_popouts(&mut self) {
+        let store = self.store.clone();
+        let world_fov = self.look.prefs.borrow().game_fov_rad();
+        let (generation, view_distance) = (self.generation, self.view_distance);
+        let (previews, engine, preview_pass, loader) = (
+            &mut self.previews,
+            &mut self.engine,
+            &mut self.preview_pass,
+            &mut self.loader,
+        );
+        self.popouts.draw(
+            &self.gpu,
+            &mut self.overlay,
+            &self.overlay_keys,
+            &self.presenting,
+            &mut |space, size| {
+                previews.draw(
+                    space,
+                    engine,
+                    preview_pass,
+                    loader,
+                    store.as_ref()?,
+                    generation,
+                    size,
+                    world_fov,
+                    view_distance,
+                )
+            },
+        );
+    }
+
+    /// The popped-out windows, by id, that no surface could be made for since the last call.
+    pub fn take_popout_failures(&mut self) -> Vec<u32> {
+        self.popouts.take_failures()
+    }
+
+    /// What each popped-out window shows from this frame on, drawn as the frame ends
+    /// ([`crate::popout`]); a window left out has its surface dropped now.
+    pub fn set_popout_pictures(&mut self, pictures: Vec<PopoutPicture>) {
+        self.popouts.set(&self.gpu, pictures);
+    }
+
+    /// Whether any popped-out window is there to be drawn on.
+    #[must_use]
+    pub fn draws_popouts(&self) -> bool {
+        self.popouts.drawing()
+    }
+
+    /// Whether popped-out window `id` has had a frame presented since its surface was made.
+    #[must_use]
+    pub fn popout_presented(&self, id: u32) -> bool {
+        self.popouts.presented(id)
+    }
+
+    /// What a popped-out window `size` big showing `items` would hold, as RGBA rows: drawn
+    /// offscreen with the pictures uploaded so far, for a test or a capture. Not inside the frame
+    /// bracket: it uses up the overlay's list.
+    #[must_use]
+    pub fn capture_popout(&mut self, size: (u32, u32), items: &[OverlayItem]) -> Vec<u8> {
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let to = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("popped-out window capture"),
+            size: wgpu::Extent3d {
+                width: size.0.max(1),
+                height: size.1.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = to.create_view(&Default::default());
+        crate::popout::draw_picture(
+            &self.gpu,
+            &mut self.overlay,
+            &self.overlay_keys,
+            (items, size),
+            &mut pyreal_engine::overlay::Target::default(),
+            (&view, format),
+            &mut |_, _| None,
+        );
+        pyreal_engine::read_texture(&self.gpu, &to, 4)
+    }
+
     pub fn set_ground_markers(&mut self, markers: &[GroundMarker]) {
         self.ground_markers = markers.to_vec();
     }
@@ -2844,6 +3023,13 @@ impl SceneRenderer {
         ring: Option<pyreal_client_contract::overlay::WaypointRing>,
     ) {
         self.waypoint_ring = ring;
+    }
+
+    /// The navigation marks laid on the ground for the frames until the next call, in the route's
+    /// order; none takes them away.
+    pub fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
+        self.nav_marks.clear();
+        self.nav_marks.extend_from_slice(marks);
     }
 
     /// Aim an administrator's teleport at window pixel `at` for the frames until the next call;
@@ -3106,6 +3292,23 @@ impl SceneRenderer {
         })
     }
 
+    /// The video memory the game holds: the device's figure where it gives one, and the
+    /// engine's count of its big owners.
+    #[must_use]
+    pub fn video_memory(&self) -> Option<pyreal_client_runtime::perf::VideoMemory> {
+        let device = pyreal_engine::memory::device_memory(&self.gpu).map(|d| {
+            pyreal_client_runtime::perf::DeviceFigure {
+                api: d.api,
+                used: d.used,
+                budget: d.budget,
+            }
+        });
+        Some(pyreal_client_runtime::perf::VideoMemory {
+            device,
+            parts: self.engine.memory_use(&self.loader).parts().to_vec(),
+        })
+    }
+
     /// The share of the frame's pixels the world is drawn at, percent.
     #[must_use]
     pub fn render_scale_in_use(&self) -> Option<u32> {
@@ -3228,13 +3431,13 @@ pub(crate) fn rgba_levels(data: &pyreal_primitives::TextureData) -> Option<Vec<V
 }
 
 /// The weather's sound from the weather the engine drew last: its rain (none of its snow), the
-/// storm and its gusts, whether the eye is indoors, and the waterfalls as heard from it (`falls`). A strike of lightning is heard as thunder
+/// storm and its gusts, whether the eye is indoors, and the waterfalls and fountains as heard from it. A strike of lightning is heard as thunder
 /// one to five seconds later, a peal and a loudness of its own.
 fn hear_weather(
     w: &pyreal_engine::weather::Weather,
     clock: f64,
     indoors: bool,
-    falls: pyreal_engine::falls::Heard,
+    [falls, fountains]: [pyreal_engine::falls::Heard; 2],
     due: &mut Vec<(f64, u32, f32)>,
     last_flash: &mut f32,
     look: &Look,
@@ -3250,6 +3453,12 @@ fn hear_weather(
             level: falls.level,
             pan: falls.pan,
             near: falls.near,
+            gain: 0.0,
+        },
+        fountains: pyreal_audio::FountainSound {
+            level: fountains.level,
+            pan: fountains.pan,
+            near: fountains.near,
             gain: 0.0,
         },
     });
@@ -3320,6 +3529,46 @@ mod tests {
         SurfaceCapabilities, SurfaceColorSpaces as Cs, SurfaceFormatCapabilities,
         TextureFormat as F,
     };
+
+    /// A navigation mark reaches the engine in its colour packed as the selection's, with its
+    /// picture's code and its flags.
+    #[test]
+    fn a_navigation_mark_reaches_the_engine_as_asked() {
+        use pyreal_client_contract::overlay::{NavGlyph, NavMark};
+        use pyreal_engine::renderer::nav_glyph;
+        let mark = NavMark {
+            at: pyreal_primitives::Position {
+                cell: pyreal_primitives::CellId(0xA9B4_0001),
+                frame: pyreal_primitives::Frame::default(),
+            },
+            radius: 1.1,
+            colour: 0xFF11_2233,
+            glyph: NavGlyph::Jump,
+            heading: 0.5,
+            next: true,
+            joined: true,
+        };
+        let at = glam::Vec3::new(1.0, 2.0, 3.0);
+        let d = super::nav_mark_draw(&mark, at);
+        assert_eq!(d.at, at);
+        assert_eq!(d.colour, 0xFF33_2211);
+        assert_eq!(d.glyph, nav_glyph::JUMP);
+        assert!(d.next && d.joined && (d.radius - 1.1).abs() < 1e-6);
+        assert_eq!(super::packed_rgba(0x8040_2010), 0x8010_2040);
+        for (g, code) in [
+            (NavGlyph::Point, nav_glyph::POINT),
+            (NavGlyph::Pause, nav_glyph::PAUSE),
+            (NavGlyph::Portal, nav_glyph::PORTAL),
+            (NavGlyph::Recall, nav_glyph::RECALL),
+            (NavGlyph::Use, nav_glyph::USE),
+            (NavGlyph::Chat, nav_glyph::CHAT),
+        ] {
+            assert_eq!(
+                super::nav_mark_draw(&NavMark { glyph: g, ..mark }, at).glyph,
+                code
+            );
+        }
+    }
 
     /// Capabilities listing `formats`, each with its colour spaces.
     fn caps(formats: &[(F, Cs)]) -> SurfaceCapabilities {

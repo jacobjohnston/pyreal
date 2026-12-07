@@ -83,6 +83,7 @@ fn marks_in_the_world_hide_behind_it() {
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let mut frame = |overlay: &mut Overlay, items: &dyn Fn(&mut Overlay)| {

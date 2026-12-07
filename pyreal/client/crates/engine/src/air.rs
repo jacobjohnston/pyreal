@@ -101,6 +101,7 @@ impl Air {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let storage = volume.create_view(&Default::default());
         let sampled = volume.create_view(&Default::default());

@@ -49,8 +49,6 @@ pyreal-scene.workspace = true
 pyreal-console.workspace = true
 # The headless replay translates recorded host events and physical controls.
 pyreal-input.workspace = true
-# Buff Others' AI answers: the bridge's types (`src/claude.rs`).
-pyreal-automation.workspace = true
 # Plugins: the host, the interface and the Luau engine (`src/plugins.rs`).
 pyreal-plugin-api.workspace = true
 pyreal-plugin-host.workspace = true
@@ -123,7 +121,7 @@ pyreal-art-pack.workspace = true
 pyreal-ui-logic.workspace = true
 glam.workspace = true
 # Surface capabilities offered a headless renderer, for the HDR Output test.
-wgpu = "30"
+wgpu = "31"
 winit = { workspace = true, features = ["rwh_06"] }
 # Capture tests inspect PNGs; production encoding belongs to the scene and icon decoding
 # belongs to the desktop host.

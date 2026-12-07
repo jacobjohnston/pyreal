@@ -18,21 +18,11 @@ pub const REQUIRED: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
 pub const OPTIONAL: wgpu::Features =
     wgpu::Features::TIMESTAMP_QUERY.union(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
 
-/// Ray queries turned off for this run ([`turn_off_ray_queries`]).
-static RAYS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// `PYREAL_NO_RAY_QUERIES=1` leaves ray queries off for a driver that mishandles them: lamps cast
-/// no shadows and light no bounce, as on a device without them. So does a start after a device
-/// loss ([`crate::gpu_reset`]).
+/// no shadows and light no bounce, as on a device without them.
 #[must_use]
 pub fn ray_queries_turned_off() -> bool {
-    RAYS_OFF.load(std::sync::atomic::Ordering::Relaxed)
-        || std::env::var_os("PYREAL_NO_RAY_QUERIES").is_some_and(|v| !v.is_empty() && v != "0")
-}
-
-/// Leaves ray queries off for devices made from now on.
-pub fn turn_off_ray_queries() {
-    RAYS_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+    std::env::var_os("PYREAL_NO_RAY_QUERIES").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// Has Direct3D 12 keep its record of where a removed device's work stopped, for devices made
@@ -295,6 +285,27 @@ impl Gpu {
             let gpu = Self::pick(instance, Some(&surface), only_preferred)?;
             Ok((gpu, surface))
         })
+    }
+
+    /// Another surface for this device, on `window` (a window popped out of the game's), not yet
+    /// configured. The surface holds the window, so the window outlasts it.
+    ///
+    /// # Errors
+    /// No surface for the window, or one this device's adapter cannot present to.
+    pub fn surface_for(
+        &self,
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+    ) -> Result<wgpu::Surface<'static>, EngineError> {
+        let surface = self
+            .instance
+            .create_surface(window)
+            .map_err(|e| EngineError::Device(format!("no surface: {e}")))?;
+        if !self.adapter.is_surface_supported(&surface) {
+            return Err(EngineError::Device(
+                "the graphics card cannot draw to that window".into(),
+            ));
+        }
+        Ok(surface)
     }
 
     /// An offscreen device, from an instance configured by the `WGPU_*` environment, on the first

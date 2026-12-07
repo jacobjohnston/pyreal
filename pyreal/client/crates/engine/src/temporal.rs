@@ -454,6 +454,18 @@ pub struct Drawn<'a> {
 }
 
 impl Temporal {
+    /// The bytes of the output-sized history and upscaled pictures.
+    #[must_use]
+    pub fn picture_bytes(&self) -> u64 {
+        self.out.as_ref().map_or(0, |o| {
+            o.history
+                .iter()
+                .chain([&o.upscaled])
+                .map(crate::memory::texture_bytes)
+                .sum()
+        })
+    }
+
     /// The pipelines, the composite drawing to `output_format`.
     #[must_use]
     pub fn new(gpu: &crate::gpu::Gpu, output_format: wgpu::TextureFormat) -> Self {
@@ -577,6 +589,7 @@ impl Temporal {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
         let no_frost = device
@@ -593,6 +606,7 @@ impl Temporal {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -660,6 +674,7 @@ impl Temporal {
                         wgpu::TextureUsages::empty()
                     },
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         self.out = Some(OutputTargets {
@@ -719,8 +734,9 @@ impl Temporal {
     }
 
     /// Whether DLSS or FSR (`which`) runs this frame: asked for `first`, with the anti-aliasing
-    /// `aa`, made for `output` (once a size; a new size's is made before the old one goes), it
-    /// takes `input`, and none of its frames was refused. Not asked for, it is let go.
+    /// `aa`, not turned off after a device loss, made for `output` (once a size; a new size's is
+    /// made before the old one goes), it takes `input`, and none of its frames was refused. Not
+    /// asked for, it is let go.
     fn vendor(
         &mut self,
         gpu: &crate::gpu::Gpu,

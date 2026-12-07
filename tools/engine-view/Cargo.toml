@@ -27,7 +27,7 @@ pyreal-chargen.workspace = true
 pyreal-assets.workspace = true
 # A headless run takes a heavy hold on the machine lock.
 pyreal-machine-lock.workspace = true
-wgpu = "30"
+wgpu = "31"
 glam.workspace = true
 png.workspace = true
 winit = { workspace = true, features = ["rwh_06"] }

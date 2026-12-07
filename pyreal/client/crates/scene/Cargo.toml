@@ -50,14 +50,14 @@ png.workspace = true
 pyreal-art-pack.workspace = true
 # The engine the world is drawn by, and the device it draws with.
 pyreal-engine.workspace = true
-wgpu = "30"
+wgpu = "31"
 pyreal-codecs.workspace = true
 
 [dev-dependencies]
 # `pyreal_dat::testing`: where the tests find the retail dats.
 pyreal-dat = { workspace = true, features = ["test-support"] }
 # Validates the splash's shader, without a device.
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
 
 [lints]
 workspace = true

@@ -24,6 +24,7 @@ fn the_tunnel_at_4k_costs_a_few_milliseconds() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let mut space = PortalSpace::new(&gpu);

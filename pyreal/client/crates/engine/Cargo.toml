@@ -33,7 +33,7 @@ pyreal-animation.workspace = true
 pyreal-codecs.workspace = true
 # The art pack: opened by the reader the client's presentation uses.
 pyreal-art-pack.workspace = true
-wgpu = "30"
+wgpu = "31"
 glam.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
@@ -50,17 +50,23 @@ objc2-metal-fx = { version = "0.3", default-features = false, features = ["std",
 # them over in, and FSR's loader, opened at run time (`src/fsr.rs`).
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
+# The adapter's video memory budget and use (`src/memory.rs`).
+windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Dxgi"] }
 libloading = "0.8"
+
+# Vulkan's device-local heaps' budget and use (`src/memory.rs`), at the version `wgpu`'s backend uses.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+ash = "0.38"
 
 # DX12 compiles shaders with DXC linked in (shader model 6.5, ray queries) rather than falling back to
 # FXC. Not offered for Windows on ARM.
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-wgpu = { version = "30", features = ["static-dxc"] }
+wgpu = { version = "31", features = ["static-dxc"] }
 
 [dev-dependencies]
 pyreal-dat = { workspace = true, features = ["test-support"] }
 # Validates every shader this crate carries, without a device.
-naga = { version = "30", features = ["wgsl-in", "spv-out", "hlsl-out"] }
+naga = { version = "31", features = ["wgsl-in", "spv-out", "hlsl-out"] }
 # The creation tables a dressed body is tested with.
 pyreal-chargen.workspace = true
 

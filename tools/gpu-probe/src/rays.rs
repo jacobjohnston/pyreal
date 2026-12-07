@@ -302,6 +302,8 @@ fn tlas(gpu: &Gpu, blas: &wgpu::Blas, n: u32, offset: impl Fn(u32) -> [f32; 2]) 
             [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, 0.0],
             0,
             0xFF,
+            0,
+            wgpu::AccelerationStructureInstanceFlags::empty(),
         ));
     }
     tlas

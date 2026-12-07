@@ -670,6 +670,7 @@ impl FarTerrain {
                 format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let heights = texture("far heights", wgpu::TextureFormat::R32Float, mips);
@@ -718,6 +719,7 @@ impl FarTerrain {
             format: wgpu::TextureFormat::Rgba32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         if field.water_side > 0 {
             write(&water, 0, side, &field.water, 16);

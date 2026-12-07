@@ -275,6 +275,7 @@ impl Clouds {
             format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut side = DETAIL_SIZE;
         for (k, level) in levels.iter().enumerate() {
@@ -374,6 +375,7 @@ impl Clouds {
             format: FORMAT,
             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let shadow = shadow_texture.create_view(&Default::default());
         let module = gpu.shader("clouds", &crate::renderer::source::clouds());

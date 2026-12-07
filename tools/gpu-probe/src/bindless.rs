@@ -162,6 +162,7 @@ fn make_textures(gpu: &Gpu) -> (Vec<wgpu::Texture>, Vec<wgpu::TextureView>) {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         gpu.queue.write_texture(
             t.as_image_copy(),
@@ -319,6 +320,7 @@ fn texture_array(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut enc = gpu.encoder();
     for (k, t) in textures.iter().take(layers as usize).enumerate() {

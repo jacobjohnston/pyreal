@@ -115,6 +115,7 @@ fn particle_pictures(
         format: pyreal_engine::overlay::FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut picture = |draws: &[_], fire: &[_]| {
         pass.draw(

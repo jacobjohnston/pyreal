@@ -662,6 +662,7 @@ fn hiz(gpu: &Gpu) -> Result<String, String> {
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let init: Vec<f32> = (0..64 * 64).map(|i| i as f32).collect();
     gpu.queue.write_texture(
@@ -756,6 +757,7 @@ fn bc1(gpu: &Gpu) -> Result<String, String> {
         format: wgpu::TextureFormat::Bc1RgbaUnorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     // color0 = pure red (565), color1 = black, every index 0.
     let block = [0x00, 0xF8, 0x00, 0x00, 0, 0, 0, 0];

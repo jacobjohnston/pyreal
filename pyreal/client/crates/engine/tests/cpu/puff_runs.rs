@@ -40,3 +40,13 @@ fn each_body_of_vapour_is_a_run_at_its_balls_mean_distance_far_to_near() {
     covered.sort_unstable();
     assert_eq!(covered, (first..first + count).collect::<Vec<_>>());
 }
+
+#[test]
+fn a_frames_vapour_bodies_are_named_by_kind_and_picture() {
+    let mut p = Particles {
+        external: vec![ball(1, 8.0), ball(2, 30.0), ball(1, 12.0)],
+        ..Particles::default()
+    };
+    p.collect(Vec3::ZERO, &[], |_| true);
+    assert_eq!(p.vapour_bodies(), vec![("steam", 0x0100_0FC3, 3)]);
+}

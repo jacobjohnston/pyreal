@@ -335,6 +335,7 @@ fn scene(gpu: &Gpu) -> Scene {
         format: wgpu::TextureFormat::R8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let index = gpu.buffer_init("quad", &gpu::bytes_u32(&[0, 1, 2, 2, 1, 3]), B::INDEX);

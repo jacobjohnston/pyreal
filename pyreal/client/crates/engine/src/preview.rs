@@ -527,6 +527,7 @@ impl PreviewPass {
             format: DEPTH,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let depth_view = depth.create_view(&Default::default());
         let target_view = target.create_view(&Default::default());

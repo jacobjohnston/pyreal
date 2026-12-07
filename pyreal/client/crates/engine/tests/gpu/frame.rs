@@ -346,6 +346,7 @@ fn the_ui_lands_texel_for_texel_whatever_the_render_scale() {
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     engine.gpu.queue.write_texture(
         t.as_image_copy(),

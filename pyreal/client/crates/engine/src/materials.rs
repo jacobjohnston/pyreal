@@ -288,6 +288,7 @@ impl MaterialTable {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let block = if pixels.layout.is_block() { 4 } else { 1 };
         for (level, bytes) in pixels.levels.iter().enumerate() {
@@ -500,6 +501,17 @@ impl MaterialTable {
     #[must_use]
     pub fn texture_bytes(&self) -> u64 {
         self.texture_bytes
+    }
+
+    /// The bytes of the texture in `slot`; nought for a free or unknown one.
+    #[must_use]
+    pub fn slot_bytes(&self, slot: u32) -> u64 {
+        let i = slot as usize;
+        if self.textures.get(i).is_some_and(Option::is_some) {
+            self.sizes[i]
+        } else {
+            0
+        }
     }
 
     #[must_use]

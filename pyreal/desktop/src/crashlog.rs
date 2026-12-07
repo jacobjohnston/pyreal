@@ -9,7 +9,7 @@
 //!
 //! | the log says | what happened |
 //! |---|---|
-//! | `START` then `EXIT code=N` | `main` returned an error; the client itself decided to stop |
+//! | `START`, `LOG` then `EXIT code=N` | `main` returned an error; `LOG` holds the last log lines |
 //! | `START` then `PANIC` with a backtrace | a Rust panic unwound out of `main` (exit code **101**) |
 //! | `START` and nothing else | the process was **killed**; it never reached the end of `main` |
 //!
@@ -126,7 +126,29 @@ pub fn finished<P: Product>(code: i32, detail: &str) {
         }
         return;
     }
+    let lines = pyreal_client_runtime::bug_report::ring::RECENT.lines();
+    if !lines.is_empty() {
+        append::<P>("LOG", &log_tail(&lines, LOG_TAIL_BYTES));
+    }
     append::<P>("EXIT", &format!("code={code} {detail}"));
+}
+
+/// The most of the run's last log lines an error exit keeps, bytes.
+pub const LOG_TAIL_BYTES: usize = 256 * 1024;
+
+/// The newest of `lines` that fit in `max` bytes, oldest first: the log's end, where a device
+/// loss's report and the last events are.
+#[must_use]
+pub fn log_tail(lines: &[String], max: usize) -> String {
+    let mut used = 0;
+    let from = lines
+        .iter()
+        .rposition(|l| {
+            used += l.len() + 1;
+            used > max
+        })
+        .map_or(0, |i| i + 1);
+    lines[from..].join("\n")
 }
 
 /// The error box's text for a start that failed out of sight: the reason, then where its log is.
@@ -165,5 +187,15 @@ mod tests {
             "The graphics device could not start.\n\nA log of this start was saved at C:/Users/p/AppData/Roaming/Pyreal/crash-logs/pyreal-7.log."
         );
         assert_eq!(failure_box_text("No log.", None), "No log.");
+    }
+
+    #[test]
+    fn an_error_exit_keeps_the_logs_newest_lines() {
+        let lines: Vec<String> = ["one", "two", "three", "lost the device"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(log_tail(&lines, 1000), "one\ntwo\nthree\nlost the device");
+        assert_eq!(log_tail(&lines, 22), "three\nlost the device");
+        assert_eq!(log_tail(&lines, 3), "");
     }
 }

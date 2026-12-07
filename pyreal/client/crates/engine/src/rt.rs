@@ -125,6 +125,8 @@ pub fn warm_up(gpu: &Gpu) {
             [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             0,
             0xFF,
+            0,
+            wgpu::AccelerationStructureInstanceFlags::empty(),
         ));
     }
     let geometry: Vec<wgpu::BlasTriangleGeometry<'_>> = sizes
@@ -436,6 +438,8 @@ impl RayScene {
                 ],
                 object & 0xFF_FFFF,
                 0xFF,
+                0,
+                wgpu::AccelerationStructureInstanceFlags::empty(),
             ));
         }
         to_build.sort_unstable();
