@@ -8,6 +8,8 @@ pub const CAMERA_ALIGN_TO_SLOPE: &str = "Camera.AlignToSlope";
 pub const CAMERA_STIFFNESS: &str = "Camera.Stiffness";
 /// `Debug.PerformancePanel`.
 pub const PERFORMANCE_PANEL: &str = "Debug.PerformancePanel";
+/// `Debug.PerformancePanelDetailed`.
+pub const PERFORMANCE_PANEL_DETAILED: &str = "Debug.PerformancePanelDetailed";
 /// `Display.DetailedFaces`.
 pub const DETAILED_FACES: &str = "Display.DetailedFaces";
 /// `Display.FullScreen`.

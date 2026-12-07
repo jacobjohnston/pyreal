@@ -17,7 +17,8 @@ struct Lamp {
     retail: vec3<f32>,
     // Bits 0-7 its ray-traced shadow's slot (255 none); above, a seed.
     slot: u32,
-    // The object it belongs to (its fixture never shadows it), low 24 bits.
+    // The object it belongs to (its fixture never shadows it), low 24 bits; above, how many lamps
+    // alike in one place it stands for, less one.
     object: u32,
     // The rooms it lights, as box records after the lamps (first, count); no count for everywhere.
     rooms_first: u32,
@@ -28,8 +29,15 @@ struct Lamp {
 
 // A beam's lamp (`lamps::LampKind::Beam`, bit 19): its rod's half in place of the client's light.
 const LAMP_BEAM: u32 = 524288u;
+// A room's own authored lamp (`lamps::LampKind::Authored`, bit 20).
+const LAMP_AUTHORED: u32 = 1048576u;
 
 // Where lamp `l` lights `p` from: its place, or a beam's rod's nearest point.
+// How many lamps alike in one place `l` stands for (`lamps::merge_copies`).
+fn lamp_copies(l: Lamp) -> f32 {
+    return f32((l.object >> 24u) + 1u);
+}
+
 fn lamp_at(l: Lamp, p: vec3<f32>) -> vec3<f32> {
     if ((l.flags & LAMP_BEAM) == 0u) {
         return l.position;

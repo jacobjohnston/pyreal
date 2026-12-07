@@ -78,6 +78,17 @@ fn cluster_of(px: vec2<f32>, depth: f32) -> u32 {
     return t.x + t.y * frame.cluster.x + s * frame.cluster.x * frame.cluster.y;
 }
 
+// A lamp's flicker; a steady authored lamp in a room flickers as a flame does by the rooms' share
+// of it (`frame.rooms_sway.y`).
+fn room_flicker(l: Lamp) -> vec3<f32> {
+    let kind = l.flags & 255u;
+    let share = frame.rooms_sway.y;
+    if (kind == 0u && share > 0.0 && (l.flags & 256u) != 0u && (l.flags & LAMP_AUTHORED) != 0u) {
+        return mix(vec3<f32>(1.0), flicker(1u, l.slot >> 8u, l.range), share);
+    }
+    return flicker(kind, l.slot >> 8u, l.range);
+}
+
 // A lamp's light as the client lights a room, unshadowed and steady, in its own colour space:
 // only the dats' own lights. A moving object's (and the viewer's) is Direct3D's, its colour over
 // the distance facing it, to its range. Any other is burned into the room: wrapped half way round,
@@ -198,7 +209,9 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
         } else if (volume) {
             lit = 1.0;
         }
-        let flame = flicker(l.flags & 255u, l.slot >> 8u, l.range);
+        let flame = room_flicker(l);
+        // Lamps alike in one place (a fixture placed twice) are one record, counted for each.
+        let copies = lamp_copies(l);
         var vis = 1.0;
         let slot = l.slot & 255u;
         if (slot < 4u) {
@@ -210,11 +223,11 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             let took = select(clamp((dot(face, dir) + 0.1) / 1.1, 0.0, 1.0), lit, volume);
             // Grass over the ground takes no more of it than the ground's darker face would.
             let share = select(1.0, 0.45, foliage);
-            outdoors += outdoor_lamp(l, d) * flame * took * vis * share;
+            outdoors += outdoor_lamp(l, d) * flame * took * vis * share * copies;
             if (lamp_wet > LAMP_WET_LEAST) {
                 let fdl = dot(lamp_film_n, dir);
                 if (fdl > 0.0) {
-                    mirrored += ggx(lamp_film_n, v, dir, lamp_rough(rough, d), f0) * fdl * outdoor_lamp(l, d) * flame * vis;
+                    mirrored += ggx(lamp_film_n, v, dir, lamp_rough(rough, d), f0) * fdl * outdoor_lamp(l, d) * flame * vis * copies;
                 }
             }
             // Its glass and flame, a hand round it (render-hifi's glowing part).
@@ -231,14 +244,14 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             // The rooms may deepen a flame's flicker (`frame.rooms.w`), as a candle's shadows dance.
             let deeper = frame.rooms.w;
             let room_flame = select(flame, max(mix(vec3<f32>(1.0), flame, deeper), vec3<f32>(0.0)), deeper != 1.0);
-            let e = room_lamp(l, d2) * room_flame * vis;
+            let e = room_lamp(l, d2) * room_flame * vis * copies;
             {
                 // The client's burn of a cell's lights: wrapped half way round, over the square
                 // of the distance past a metre, to 1.3 of its falloff, each no more than its colour.
                 let wrapped = select(max(ndl + 0.5, 0.0) * 0.6666667, lit, volume);
                 let reach = max(1.0 - d / (l.range * (1.3 / 1.5)), 0.0);
                 let strength = select(top, min(top, MAGIC_INTENSITY), magic(l));
-                let one = min(tint * strength * reach * wrapped / max(d2, 1.0), tint) * room_flame;
+                let one = min(tint * strength * reach * wrapped / max(d2, 1.0), tint) * room_flame * copies;
                 if (magic(l)) {
                     magic_summed += one;
                 } else {
@@ -251,9 +264,9 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             }
         } else if (volume) {
             // A volume takes the client's light as its colour over the distance, to its range.
-            out.diffuse += lamp_retail(l) * flame * (lit / max(d, 1.0)) * (1.0 - smoothstep(0.85, 1.0, d / l.range)) * vis;
+            out.diffuse += lamp_retail(l) * flame * (lit / max(d, 1.0)) * (1.0 - smoothstep(0.85, 1.0, d / l.range)) * vis * copies;
         } else {
-            out.diffuse += retail_lamp(l, n, to, d);
+            out.diffuse += retail_lamp(l, n, to, d) * copies;
         }
     }
     if (!indoor && has(F_PHYSICAL)) {

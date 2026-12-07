@@ -477,6 +477,32 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// The bytes of the pools and the tables the cull pass reads.
+    #[must_use]
+    pub fn buffer_bytes(&self) -> u64 {
+        let pools = [
+            &self.vertices,
+            &self.indices,
+            &self.instances,
+            &self.terrain_cells,
+            &self.cuts,
+            &self.cut_lists,
+        ];
+        let tables = [
+            &self.cell_rects,
+            &self.mesh_table,
+            &self.mesh_buckets,
+            &self.bucket_table,
+            &self.args,
+            &self.args_template,
+            &self.visible,
+            &self.shadow_args,
+            &self.shadow_args_template,
+        ];
+        pools.iter().map(|p| p.buffer.size()).sum::<u64>()
+            + tables.iter().map(|b| b.size()).sum::<u64>()
+    }
+
     /// Allocates every pool once.
     ///
     /// # Errors

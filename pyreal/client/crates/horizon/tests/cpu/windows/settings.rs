@@ -486,7 +486,7 @@ fn the_client_page_is_an_interface_tab_a_graphics_tab_and_a_sound_tab() {
         assert!(has(&interface, row), "{row}");
         assert!(!has(&sound, row) && !has(&graphics, row), "{row}");
     }
-    // Automations sits at the bottom of the Interface tab, past the first screenful.
+    // Enable RynthSuite sits at the bottom of the Interface tab, past the first screenful.
     h.ui.windows.options_page.tab = tab::INTERFACE;
     h.ui.windows.options_page.scroll[tab::INTERFACE] = f32::MAX;
     h.frame(&state);
@@ -498,8 +498,8 @@ fn the_client_page_is_an_interface_tab_a_graphics_tab_and_a_sound_tab() {
             .iter()
             .map(|(c, _)| c.clone())
             .collect();
-    assert!(has(&bottom, "Automations"));
-    assert!(!has(&sound, "Automations") && !has(&graphics, "Automations"));
+    assert!(has(&bottom, "Enable RynthSuite"));
+    assert!(!has(&sound, "Enable RynthSuite") && !has(&graphics, "Enable RynthSuite"));
     for row in [RESOLUTION_CAPTION, "VSync", fidelity::PRESET_CAPTION] {
         assert!(has(&graphics, row), "{row}");
         assert!(!has(&sound, row) && !has(&interface, row), "{row}");
@@ -542,7 +542,7 @@ fn defaults_on(
 }
 
 /// Defaults puts back each tab's own rows alone: the sounds, the interface's settings with UI Blur
-/// and the Performance Panel, or the graphics' without the hidden game camera's.
+/// and the Performance Panel with its detail, or the graphics' without the hidden game camera's.
 #[test]
 fn each_tab_s_defaults_put_back_its_own_rows() {
     use pyreal_client_contract::options::names as all;
@@ -553,7 +553,14 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
     assert!(own.is_empty(), "{own:?}");
 
     let (named, own) = defaults_on(&mut h, &state, tab::INTERFACE);
-    assert_eq!(named, [all::UI_BLUR, all::PERFORMANCE_PANEL]);
+    assert_eq!(
+        named,
+        [
+            all::UI_BLUR,
+            all::PERFORMANCE_PANEL,
+            all::PERFORMANCE_PANEL_DETAILED
+        ]
+    );
     let keys: Vec<&str> = own.iter().map(|(k, _)| k.as_str()).collect();
     for key in [
         "scale",
@@ -569,7 +576,7 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
         "spell-dimming",
         "combat-ammo",
         "death-recap-opens",
-        "automation-menu",
+        "rynthsuite",
         "combat-numbers",
         "combat-numbers-healing",
         "radar-rings",

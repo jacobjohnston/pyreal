@@ -43,6 +43,7 @@ fn the_engines_frame_graph_validates() {
             "water merge",
             "puddles",
             "ice",
+            "vapour half",
             "translucent",
             "translucent objects",
             "oit",

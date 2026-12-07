@@ -878,15 +878,28 @@ const CLIENT: [Heading; 10] = [
     Heading {
         title: INFORMATION_HEADING,
         text: Text::literal(INFORMATION_HEADING),
-        rows: &[tip(
-            "Shows the frame rate and frame times in a small panel on screen.",
-            Impact::Information,
-            pref(
-                super::performance::CAPTION,
-                Value::Check(crate::options::performance::PERFORMANCE_PANEL),
-                Bool(false),
+        rows: &[
+            tip(
+                "Shows the frame rate, the frame times and the video memory in use in a small \
+                 panel on screen.",
+                Impact::Information,
+                pref(
+                    super::performance::CAPTION,
+                    Value::Check(crate::options::performance::PERFORMANCE_PANEL),
+                    Bool(false),
+                ),
             ),
-        )],
+            tip(
+                "Adds the time each part of the frame takes, the render scale and where the \
+                 video memory goes to the performance panel.",
+                Impact::Information,
+                pref(
+                    super::performance::DETAILED_CAPTION,
+                    Value::Check(crate::options::performance::DETAILED),
+                    Bool(false),
+                ),
+            ),
+        ],
     },
     Heading {
         title: SCREEN_HEADING,
@@ -1501,7 +1514,11 @@ mod tests {
             assert_eq!(topic(graphics), Topic::Graphics, "{graphics}");
         }
         assert_eq!(topic("Camera and Mouse"), Topic::Camera);
-        for interface in [names::UI_BLUR, names::PERFORMANCE_PANEL] {
+        for interface in [
+            names::UI_BLUR,
+            names::PERFORMANCE_PANEL,
+            names::PERFORMANCE_PANEL_DETAILED,
+        ] {
             assert_eq!(
                 topic_of_preference(interface),
                 Some(Topic::Interface),

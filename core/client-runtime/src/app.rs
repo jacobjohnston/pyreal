@@ -164,7 +164,7 @@ fn scripted_preference(setting: &str) -> Option<(&'static str, pyreal_client_con
     let name: &'static str = preferences::UI_PREFERENCES
         .iter()
         .map(|p| p.name)
-        .chain([performance::PERFORMANCE_PANEL])
+        .chain([performance::PERFORMANCE_PANEL, performance::DETAILED])
         .find(|n| n.eq_ignore_ascii_case(key))?;
     let (section, bare) = name.rsplit_once('.')?;
     let ini = pyreal_client_contract::persist::preferences::UserPreferences::parse(&format!(
@@ -585,6 +585,14 @@ impl Platform {
     }
 }
 
+/// A patch record waiting for its frame's share ([`App::waiting_records`]): the record, and whether
+/// it was joined from parts, which told the patch screen their bytes as they came.
+#[derive(Debug)]
+pub struct WaitingRecord {
+    pub record: Box<pyreal_protocol::admin::DddData>,
+    pub joined: bool,
+}
+
 /// The application: everything the frame needs that is not drawing, a device, a UI or an OS
 /// window, and the frame loop over it.
 ///
@@ -757,8 +765,11 @@ pub struct App<S: Shell> {
     /// run lock on is the player's.
     player_held: Vec<pyreal_client_contract::actions::ActionId>,
     player_run_lock: bool,
-    /// The first time the player moved the character or the camera since the frame hook last ran.
+    /// The first time the player moved the character since the frame hook last ran, or else the
+    /// camera.
     player_took: Option<crate::frame_hook::PlayerControl>,
+    /// The player turned or tilted the view since the orbit camera last faced the character.
+    player_looked: bool,
     /// Where the pointer was when mouse look began: it turns the camera for the player once it
     /// has gone a drag's distance from there.
     look_from: Option<(f64, f64)>,
@@ -840,6 +851,8 @@ pub struct App<S: Shell> {
     perf_steps: [f32; crate::frame::STEPS],
     /// Whether the performance panel's font is on the device.
     perf_font: bool,
+    /// The video memory the panel shows, and when it was asked for (monotonic seconds).
+    video_memory: Option<(f64, Option<crate::perf::VideoMemory>)>,
     /// The host's last size for the window had no extent: it is minimized, where a display shows
     /// nothing and some renderers can't tell.
     window_has_no_extent: bool,
@@ -893,6 +906,10 @@ pub struct App<S: Shell> {
     pub patch_share: std::time::Duration,
     /// The clock [`Self::patch_share`] is measured by.
     pub patch_clock: crate::bulk_patch::WorkClock,
+    /// The patch's `0xF7E2` records received and not yet applied, oldest first, a record joined
+    /// from parts among them in its turn: each frame applies them for its share of the frame, as
+    /// the stream's ([`Self::patch_share`]).
+    pub waiting_records: std::collections::VecDeque<WaitingRecord>,
     /// The shared asset cache's DDD patch state, and the writers it patches through.
     ///
     /// Aimed at [`crate::config::Config::dat_dir`], which in a normal run is the retail

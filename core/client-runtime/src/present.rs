@@ -242,6 +242,10 @@ pub trait Presentation: std::fmt::Debug {
     fn render_scale_in_use(&self) -> Option<u32> {
         None
     }
+    /// The video memory the game holds, for the performance panel; asked once a second.
+    fn video_memory(&self) -> Option<crate::perf::VideoMemory> {
+        None
+    }
     /// The device-owned `Render.*` names alone.
     fn apply_device_preference_requests(
         &mut self,
@@ -409,6 +413,25 @@ pub trait Presentation: std::fmt::Debug {
     ) -> Result<(), PresentError>;
     /// Release the texture uploaded under `texture`.
     fn overlay_release(&mut self, texture: OverlayTexture) -> OverlayReleased;
+    /// What each popped-out window shows from this frame on, drawn as the frame ends; a window
+    /// left out is let go of at once, before its host closes it. A presentation with no device
+    /// draws none.
+    fn set_popout_pictures(
+        &mut self,
+        pictures: Vec<pyreal_client_contract::overlay::PopoutPicture>,
+    ) {
+        drop(pictures);
+    }
+    /// The popped-out windows, by id, that no surface could be made for since the last call: what
+    /// they were to show goes back into the game's window.
+    fn take_popout_failures(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
+    /// Whether a popped-out window is being drawn on, so a hidden game window does not rest the
+    /// frames.
+    fn draws_popouts(&self) -> bool {
+        false
+    }
     /// Draw the overlay over the finished world, inside the frame bracket, in order. A batch
     /// naming a texture that is not resident draws nothing.
     ///
@@ -424,6 +447,12 @@ pub trait Presentation: std::fmt::Debug {
     /// it away. A presentation with no world draws nothing.
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         let _ = ring;
+    }
+    /// Lay the navigation marks on the ground at a route's points, in the route's order, for the
+    /// frames until the next call; none takes them away. A presentation with no world draws
+    /// nothing.
+    fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
+        let _ = marks;
     }
     /// Aim an administrator's teleport at window pixel `at` and mark the surface drawn there, for
     /// the frames until the next call; `None` takes the mark away. A presentation with no world
@@ -569,6 +598,7 @@ pub struct NullPresentation {
     counts: NullPresentationCounts,
     ground_markers: Vec<pyreal_client_contract::overlay::GroundMarker>,
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
+    nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
     /// Told when this presentation is dropped.
     #[cfg(test)]
     pub(crate) drop_log: Option<std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>>,
@@ -595,6 +625,7 @@ impl NullPresentation {
             counts: NullPresentationCounts::default(),
             ground_markers: Vec::new(),
             waypoint_ring: None,
+            nav_marks: Vec::new(),
             #[cfg(test)]
             drop_log: None,
             #[cfg(test)]
@@ -623,6 +654,12 @@ impl NullPresentation {
     #[must_use]
     pub const fn waypoint_ring(&self) -> Option<pyreal_client_contract::overlay::WaypointRing> {
         self.waypoint_ring
+    }
+
+    /// The navigation marks last asked for, as a world would draw them.
+    #[must_use]
+    pub fn nav_marks(&self) -> &[pyreal_client_contract::overlay::NavMark] {
+        &self.nav_marks
     }
 }
 
@@ -700,6 +737,10 @@ impl Presentation for NullPresentation {
     }
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         self.waypoint_ring = ring;
+    }
+    fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
+        self.nav_marks.clear();
+        self.nav_marks.extend_from_slice(marks);
     }
 
     fn preview_ensure(

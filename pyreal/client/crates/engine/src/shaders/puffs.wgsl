@@ -205,6 +205,12 @@ struct PuffOut {
     @location(0) world: vec3<f32>,
     @location(1) @interpolate(flat) index: u32,
     @location(2) @interpolate(flat) steps: u32,
+    // The body's own (`puff_body_of`), alike over its pixels.
+    @location(3) @interpolate(flat) body: vec4<f32>,
+    // Its lamp points' light (`puff_lamps_once`).
+    @location(4) @interpolate(flat) lamp0: vec4<f32>,
+    @location(5) @interpolate(flat) lamp1: vec4<f32>,
+    @location(6) @interpolate(flat) lamp2: vec4<f32>,
 }
 
 // Particle `i` as a ball: its centre and reach.
@@ -474,9 +480,18 @@ fn puff_bounds(i: u32) -> vec4<f32> {
     mid /= n;
     var lo = vec2<f32>(1e9);
     var hi = vec2<f32>(-1e9);
+    // Vapour and smoke draw nothing past their balls: each ball by its outline. A portal reaches
+    // to its balls' boxes.
+    let outlined = kind != GATE_KIND;
     for (var k = 0u; k < count; k++) {
         let b = puff_reach(first + k, kind);
         if (b.w <= 0.0 || distance(b.xyz, mid) > PUFF_STRAY) {
+            continue;
+        }
+        if (outlined) {
+            if (!puff_outline(b, &lo, &hi)) {
+                return vec4<f32>(-1.0, -1.0, 1.0, 1.0);
+            }
             continue;
         }
         for (var c = 0u; c < 8u; c++) {
@@ -492,18 +507,163 @@ fn puff_bounds(i: u32) -> vec4<f32> {
     return vec4<f32>(max(lo, vec2<f32>(-1.0)), min(hi, vec2<f32>(1.0)));
 }
 
+// Whether a kind is marched by `puff_seen` (not smoke's or a portal's own way).
+fn puff_marched_here(kind: u32) -> bool {
+    return kind < PUFF_SMOKE || kind == PUFF_SNOW || kind == PUFF_HAZE || kind == PUFF_GAS || kind == PUFF_FUME
+        || kind == PUFF_WISP;
+}
+
+// An octagon's corners out over the circle it holds.
+const PUFF_OUTLINE_WIDEN: f32 = 1.0823922;
+
+// Grows `lo`..`hi` (clip space) by ball `b`'s outline, the circle the eye sees it by (not at all
+// when it is wholly behind the eye); false when the eye is in it or its outline reaches from in
+// front of the eye to behind it (the whole screen).
+fn puff_outline(b: vec4<f32>, lo: ptr<function, vec2<f32>>, hi: ptr<function, vec2<f32>>) -> bool {
+    let to = b.xyz - frame.camera.xyz;
+    let d2 = dot(to, to);
+    let r2 = b.w * b.w;
+    if (d2 <= r2 * 1.0001) {
+        return false;
+    }
+    let d = sqrt(d2);
+    let n = to / d;
+    let centre = b.xyz - n * (r2 / d);
+    let rho = b.w * sqrt(1.0 - r2 / d2) * PUFF_OUTLINE_WIDEN;
+    let across = normalize(cross(n, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.9)));
+    let up = cross(n, across);
+    var corners: array<vec4<f32>, 8>;
+    var behind = 0u;
+    for (var c = 0u; c < 8u; c++) {
+        let a = f32(c) * 0.7853982;
+        corners[c] = frame.view_proj * vec4<f32>(centre + (across * cos(a) + up * sin(a)) * rho, 1.0);
+        behind += select(0u, 1u, corners[c].w <= 0.0);
+    }
+    if (behind == 8u) {
+        return true;
+    }
+    for (var c = 0u; c < 8u; c++) {
+        let h = corners[c];
+        if (h.w <= 0.05) {
+            return false;
+        }
+        *lo = min(*lo, h.xy / h.w);
+        *hi = max(*hi, h.xy / h.w);
+    }
+    return true;
+}
+
+// How many points over its body a kind takes the lamps at: steam three; gas, low over its vent,
+// a fume and wisps one, halfway up; acid (lit where it is seen) and haze (its own glow) none.
+fn puff_lamp_points(kind: u32) -> u32 {
+    var n = select(0u, STEAM_LAMP_POINTS, kind != 0u && kind != PUFF_HAZE && has(F_LAMPS));
+    if (kind == PUFF_GAS || kind == PUFF_FUME || kind == PUFF_WISP) {
+        n = min(n, 1u);
+    }
+    return n;
+}
+
+// Lamp point `k` of a body standing at `foot` (`body`: `puff_body_of`'s), and how far round it
+// its light holds: as high as its balls stand over its body, no higher (a vent's steam takes no
+// lamp from the shaft over it).
+fn puff_lamp_at(foot: vec3<f32>, body: vec4<f32>, kind: u32, k: u32) -> vec4<f32> {
+    let span = clamp(body.z * 0.5, 0.25, max(body.y, 0.5));
+    let heights = array<f32, STEAM_LAMP_POINTS>(0.3, 1.0, 2.0);
+    let h = select(heights[k], 1.0, kind == PUFF_GAS || kind == PUFF_FUME || kind == PUFF_WISP);
+    return vec4<f32>(foot + vec3<f32>(0.0, 0.0, h * span), span);
+}
+
+// Where lamp point `b` stands on screen, a pixel; none (-1) behind the eye.
+fn puff_lamp_px(b: vec4<f32>) -> vec2<f32> {
+    let c = frame.view_proj * vec4<f32>(b.xyz, 1.0);
+    if (c.w <= 0.05) {
+        return vec2<f32>(-1.0);
+    }
+    return clamp(vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * frame.params.zw,
+                 vec2<f32>(0.0), frame.params.zw - 1.0);
+}
+
+// The lamps' light at point `b`, found by the clusters at pixel `px` (a volume takes a lamp alike
+// from every side, so not by the view).
+fn puff_lamp_light(b: vec4<f32>, px: vec2<f32>, indoor: bool) -> vec3<f32> {
+    let at = puff_lamp_px(b);
+    let up = vec3<f32>(0.0, 0.0, 1.0);
+    return lamps_held_open(lamp_light(b.xyz, up, up, 1.0, vec3<f32>(0.0),
+                                      G_VOLUME | select(0u, G_INDOOR, indoor), max(view_depth_at(b.xyz), 0.1),
+                                      select(px, at, at.x >= 0.0), false).diffuse, indoor);
+}
+
+// Body `first`'s lamp points' light (w 1), found once for the body; where one stands behind the
+// eye (w 0) each pixel finds it by its own cluster.
+fn puff_lamps_once(first: u32, body: vec4<f32>) -> array<vec4<f32>, STEAM_LAMP_POINTS> {
+    var out = array<vec4<f32>, STEAM_LAMP_POINTS>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    let kind = (particles[first].material >> 23u) & PUFF_KINDS;
+    if (!puff_marched_here(kind)) {
+        return out;
+    }
+    let indoor = particles[first].cell != 0u;
+    let foot = puff_body(first);
+    for (var k = 0u; k < puff_lamp_points(kind); k++) {
+        let b = puff_lamp_at(foot, body, kind, k);
+        if (puff_lamp_px(b).x >= 0.0) {
+            out[k] = vec4<f32>(puff_lamp_light(b, vec2<f32>(0.0), indoor), 1.0);
+        }
+    }
+    return out;
+}
+
+// Body `first`'s own, alike over its pixels: how much larger than a metre's its noise is laid
+// (x), its emitters' largest puff's reach (y, steam's), how high its balls stand over it (z) and
+// whether it is heavy gas, sinking through its churn (w, 1).
+fn puff_body_of(first: u32) -> vec4<f32> {
+    let m = particles[first].material;
+    let count = puff_count(first, (m >> 15u) & 0xFFu);
+    let kind = (m >> 23u) & PUFF_KINDS;
+    let foot = puff_body(first);
+    var widest = 0.0;
+    var largest = 0.0;
+    var top = 0.0;
+    var sinks = false;
+    for (var k = 0u; k < count; k++) {
+        let b = puff_ball(first + k);
+        widest = max(widest, b.w);
+        largest = max(largest, particles[first + k].m1.x);
+        if (b.w > 0.0) {
+            top = max(top, b.z - foot.z);
+        }
+        sinks = sinks || (kind == PUFF_GAS && gas_pools(first + k));
+    }
+    var scale = select(1.0, PUFF_SCALE_LARGE, widest > PUFF_SCALE_FROM);
+    // Steam's noise is sized by its emitters' largest puff (carried in a ball's empty transform
+    // entry), so it holds still as its puffs come and go.
+    let reach = largest * PUFF_SIZE;
+    if (kind != 0u) {
+        scale = clamp(reach / STEAM_SCALE_FROM, 1.0, select(12.0, GAS_SCALE_MOST, kind == PUFF_GAS));
+    }
+    return vec4<f32>(scale, reach, top, select(0.0, 1.0, sinks));
+}
+
 @vertex
 fn vs_puff(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> PuffOut {
     // A card a body, by its first ball.
     var b = vec4<f32>(0.0);
+    var body = vec4<f32>(0.0);
+    var lamps = array<vec4<f32>, STEAM_LAMP_POINTS>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     if ((particles[i].material & 0x7FFFu) == i) {
         b = puff_bounds(i);
+        body = puff_body_of(i);
+        // Its lamps once a body (a corner of its card each), not each pixel.
+        lamps = puff_lamps_once(i, body);
     }
     let corners = array<vec2<f32>, 6>(vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
                                       vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0));
     let q = mix(b.xy, b.zw, corners[vi]);
     var out: PuffOut;
     out.index = i;
+    out.body = body;
+    out.lamp0 = lamps[0];
+    out.lamp1 = lamps[1];
+    out.lamp2 = lamps[2];
     out.clip = vec4<f32>(q, 0.5, 1.0);
     let h = frame.inv_view_proj * out.clip;
     out.world = h.xyz / h.w;
@@ -537,21 +697,52 @@ var<private> gas_sinks: bool;
 
 // How much of the light from `l` the gathered balls let reach `x` (their analytic thickness), and
 // from `l2`.
-fn puff_through(x: vec3<f32>, l: vec3<f32>, l2: vec3<f32>) -> vec2<f32> {
+fn puff_through(x: vec3<f32>, l: vec3<f32>, l2: vec3<f32>, both: bool) -> vec2<f32> {
     var depth = vec2<f32>(0.0);
     for (var k = 0u; k < puff_n; k++) {
         let s = puff_at[k].w;
         let thick = puff_span[k].x * s;
         let o = puff_at[k].xyz - x;
-        let a1 = dot(o, l);
         let a2 = dot(o, l2);
         // Along the ray past the nearest point, a Gaussian's integral: its thickness over its
         // spread times the share past `x`.
-        depth += thick * 1.2533141 * vec2<f32>(
-            exp(-(dot(o, o) - a1 * a1) / (2.0 * s * s)) * (1.0 + puff_erf(a1 / (s * 1.4142136))),
-            exp(-(dot(o, o) - a2 * a2) / (2.0 * s * s)) * (1.0 + puff_erf(a2 / (s * 1.4142136))));
+        depth.y += thick * 1.2533141 * exp(-(dot(o, o) - a2 * a2) / (2.0 * s * s))
+            * (1.0 + puff_erf(a2 / (s * 1.4142136)));
+        if (both) {
+            let a1 = dot(o, l);
+            depth.x += thick * 1.2533141 * exp(-(dot(o, o) - a1 * a1) / (2.0 * s * s))
+                * (1.0 + puff_erf(a1 / (s * 1.4142136)));
+        }
     }
     return exp(-depth);
+}
+
+// A march's pieces: where each starts and ends along the view, and its steps.
+struct PuffPieces {
+    enter: vec3<f32>,
+    leave: vec3<f32>,
+    n: vec3<u32>,
+}
+
+// The march from `t0` to `t1` in `steps`, or (`pooled`) in three pieces: before the heavy gas
+// crossed from `p0` to `p1`, across it in steps no longer than `GAS_POOL_STEP` (to a most, and no
+// fewer than its share of `steps`), and after it, each piece with its share of `steps`.
+fn puff_pieces(t0: f32, t1: f32, p0: f32, p1: f32, steps: i32, pooled: bool) -> PuffPieces {
+    var out: PuffPieces;
+    out.enter = vec3<f32>(t0, t0, t1);
+    out.leave = vec3<f32>(t0, t1, t1);
+    out.n = vec3<u32>(0u, u32(steps), 0u);
+    if (!pooled || p1 <= p0) {
+        return out;
+    }
+    let a = clamp(p0, t0, t1);
+    let b = clamp(p1, t0, t1);
+    let each = f32(steps) / max(t1 - t0, 1e-4);
+    let fine = clamp(max(i32(ceil((b - a) / GAS_POOL_STEP)), i32(ceil((b - a) * each))), 1, GAS_POOL_STEPS);
+    out.enter = vec3<f32>(t0, a, b);
+    out.leave = vec3<f32>(a, b, t1);
+    out.n = vec3<u32>(u32(ceil((a - t0) * each)), u32(fine), u32(ceil((t1 - b) * each)));
+    return out;
 }
 
 // How thick ball `c` (spread in w, `thick` at its heart) is along the view, from the eye's offset
@@ -659,11 +850,84 @@ const PUFF_REACTIVE: f32 = 0.3;
 
 @fragment
 fn fs_puff(in: PuffOut) -> PuffDrawn {
-    let c = puff_seen(in);
+    // A big body was marched at half size (`fs_puff_half`): laid in from its quarter.
+    let quarter = particles[in.index].material >> PUFF_HALF_SHIFT;
+    var c: vec4<f32>;
+    if (quarter != 0u) {
+        c = puff_half_laid(in.clip.xy, quarter - 1u);
+    } else {
+        c = puff_seen(in);
+    }
     var out: PuffDrawn;
     out.colour = c;
     out.reactive = vec4<f32>(clamp((1.0 - c.a) * PUFF_REACTIVE + puff_flashed, 0.0, 1.0));
     return out;
+}
+
+// The big bodies marched at half size, each in a quarter (`puffs::half_bodies`); where a run's
+// word marks its quarter, one more.
+@group(3) @binding(19) var vapour_half: texture_2d<f32>;
+const PUFF_HALF_SHIFT: u32 = 28u;
+const PUFF_HALF_COLUMNS: u32 = 4u;
+
+// A quarter's size: half the frame's, rounded up.
+fn puff_half_size() -> vec2<i32> {
+    return (vec2<i32>(frame.params.zw) + 1) / 2;
+}
+
+// Where quarter `quarter` starts in the half-size picture.
+fn puff_half_origin(quarter: u32) -> vec2<i32> {
+    return vec2<i32>(i32(quarter % PUFF_HALF_COLUMNS), i32(quarter / PUFF_HALF_COLUMNS)) * puff_half_size();
+}
+
+// A big body marched at half size, each texel along the view of its 2x2 block's first pixel: the
+// march of that pixel's view.
+@fragment
+fn fs_puff_half(in: PuffOut) -> @location(0) vec4<f32> {
+    let quarter = (particles[in.index].material >> PUFF_HALF_SHIFT) - 1u;
+    let texel = floor(in.clip.xy - vec2<f32>(puff_half_origin(quarter)));
+    let px = texel * 2.0 + 0.5;
+    var at = in;
+    at.clip = vec4<f32>(px, in.clip.zw);
+    let ndc = vec2<f32>(px.x / frame.params.z * 2.0 - 1.0, 1.0 - px.y / frame.params.w * 2.0);
+    let h = frame.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
+    at.world = h.xyz / h.w;
+    return puff_seen(at);
+}
+
+// Pixel `px`'s share of a big body marched at half size in `quarter`: the four texels round it by
+// nearness, each counted by how like the pixel's its depth is, so none crosses an edge (the
+// likest alone where none is like it).
+fn puff_half_laid(px: vec2<f32>, quarter: u32) -> vec4<f32> {
+    let size = puff_half_size();
+    let origin = puff_half_origin(quarter);
+    let edge = vec2<i32>(frame.params.zw) - 1;
+    let p = clamp(vec2<i32>(px), vec2<i32>(0), edge);
+    let here = textureLoad(g_depth, p, 0);
+    let b = p / 2;
+    let f = vec2<f32>(p - b * 2) * 0.5;
+    var sum = vec4<f32>(0.0);
+    var weight = 0.0;
+    var likest = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    var least = 1e9;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1u);
+        let at = min(b + o, size - 1);
+        let gap = abs(textureLoad(g_depth, min(at * 2, edge), 0) - here);
+        let c = textureLoad(vapour_half, origin + at, 0);
+        let near = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+        let w = near * exp(-gap / max(here * 0.02, 1e-7));
+        sum += c * w;
+        weight += w;
+        if (gap < least) {
+            least = gap;
+            likest = c;
+        }
+    }
+    if (weight < 1e-4) {
+        return likest;
+    }
+    return sum / weight;
 }
 
 // How much a strike lit the pixel's volume this frame (set by `smokes_volume`), for the mask.
@@ -690,28 +954,15 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
 
     // The body's balls the view crosses before what is behind.
     puff_n = 0u;
-    var widest = 0.0;
-    for (var k = 0u; k < count; k++) {
-        widest = max(widest, puff_ball(first + k).w);
-    }
-    puff_scale = select(1.0, PUFF_SCALE_LARGE, widest > PUFF_SCALE_FROM);
+    puff_scale = in.body.x;
     puff_from = puff_body(first);
-    if (kind != 0u) {
-        // Steam's noise is sized by its emitters' largest puff (carried in a ball's empty
-        // transform entry), so it holds still as its puffs come and go.
-        var largest = 0.0;
-        for (var k = 0u; k < count; k++) {
-            largest = max(largest, particles[first + k].m1.x);
-        }
-        steam_reach = largest * PUFF_SIZE;
-        gas_sinks = false;
-        for (var k = 0u; k < count && kind == PUFF_GAS; k++) {
-            gas_sinks = gas_sinks || gas_pools(first + k);
-        }
-        puff_scale = clamp(steam_reach / STEAM_SCALE_FROM, 1.0, select(12.0, GAS_SCALE_MOST, kind == PUFF_GAS));
-    }
+    steam_reach = in.body.y;
+    gas_sinks = in.body.w > 0.5;
     var t0 = 1e9;
     var t1 = 0.0;
+    // Where the view crosses heavy gas's balls.
+    var pool0 = 1e9;
+    var pool1 = 0.0;
     for (var k = 0u; k < count; k++) {
         let j = first + k;
         let reach = puff_reach(j, kind);
@@ -797,6 +1048,10 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
             puff_w[slot] = strength;
             t0 = min(t0, tin);
             t1 = max(t1, tout);
+            if (kind == PUFF_GAS && gas_pools(j)) {
+                pool0 = min(pool0, tin);
+                pool1 = max(pool1, tout);
+            }
         }
     }
     if (t1 <= t0) {
@@ -852,38 +1107,20 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
             * ACID_LAMPS, indoor);
     }
     // Steam takes the lamps at a few heights over where its body stands, alike over all its
-    // pixels and from frame to frame, blended by nearness as it is marched.
+    // pixels and from frame to frame, blended by nearness as it is marched: found once for the
+    // body (`puff_lamps_once`) where they stand in view.
     var lamp_at: array<vec4<f32>, STEAM_LAMP_POINTS>;
     var lamp_of: array<vec3<f32>, STEAM_LAMP_POINTS>;
-    // Gas, low over its vent, takes them at one, halfway up.
-    var lamp_balls = select(0u, STEAM_LAMP_POINTS, steam && kind != PUFF_HAZE && has(F_LAMPS));
-    if (kind == PUFF_GAS || kind == PUFF_FUME || kind == PUFF_WISP) {
-        lamp_balls = min(lamp_balls, 1u);
-    }
-    // As high as its balls stand over its body, no higher: a vent's steam takes no lamp from the
-    // shaft over it.
-    var top = 0.0;
-    for (var k = 0u; k < count; k++) {
-        let b = puff_ball(first + k);
-        if (b.w > 0.0) {
-            top = max(top, b.z - puff_from.z);
-        }
-    }
-    let lamp_span = clamp(top * 0.5, 0.25, max(steam_reach, 0.5));
-    let heights = array<f32, STEAM_LAMP_POINTS>(0.3, 1.0, 2.0);
+    let lamp_balls = puff_lamp_points(kind);
+    let held = array<vec4<f32>, STEAM_LAMP_POINTS>(in.lamp0, in.lamp1, in.lamp2);
     for (var k = 0u; k < lamp_balls; k++) {
-        let h = select(heights[k], 1.0, kind == PUFF_GAS || kind == PUFF_FUME || kind == PUFF_WISP);
-        let b = vec4<f32>(puff_from + vec3<f32>(0.0, 0.0, h * lamp_span), lamp_span);
+        let b = puff_lamp_at(puff_from, in.body, kind, k);
         lamp_at[k] = b;
-        let c = frame.view_proj * vec4<f32>(b.xyz, 1.0);
-        var at = px;
-        if (c.w > 0.05) {
-            at = clamp(vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * frame.params.zw,
-                       vec2<f32>(0.0), frame.params.zw - 1.0);
+        if (held[k].w > 0.5) {
+            lamp_of[k] = held[k].xyz;
+        } else {
+            lamp_of[k] = puff_lamp_light(b, px, indoor);
         }
-        lamp_of[k] = lamps_held_open(lamp_light(b.xyz, -dir, -dir, 1.0, vec3<f32>(0.0),
-                                G_VOLUME | select(0u, G_INDOOR, indoor), max(view_depth_at(b.xyz), 0.1), at,
-                                false).diffuse, indoor);
     }
     var tint = vec4<f32>(1.0, 1.0, 1.0, 0.0);
     var steam_sun = sun * sun_vis * smoothstep(-0.05, 0.05, frame.sun_dir.z);
@@ -911,15 +1148,13 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
 
     // March it front to back.
     var steps = select(i32(in.steps), min(i32(in.steps), HAZE_STEPS), kind == PUFF_HAZE);
-    if (kind == PUFF_GAS && gas_sinks) {
-        // Heavy gas's tongue is thin: a step no longer than it, to a most.
-        steps = clamp(i32(ceil((t1 - t0) / GAS_POOL_STEP)), steps, GAS_POOL_STEPS);
-    }
     if (kind == PUFF_WISP) {
         steps = clamp(i32(ceil((t1 - t0) / WISP_STEP)), steps, WISP_STEPS);
     }
-    let dt = (t1 - t0) / f32(steps);
-    var t = t0 + dt * fract(ign(px) + frame.wind.w * 7.31);
+    // In up to three pieces: heavy gas's tongue is thin, so across it a step is no longer than it,
+    // to a most; the haze before and after it takes the body's own steps.
+    let pieces = puff_pieces(t0, t1, pool0, pool1, steps, kind == PUFF_GAS && gas_sinks);
+    let jitter = fract(ign(px) + frame.wind.w * 7.31);
     var through = 1.0;
     var light = vec3<f32>(0.0);
     var seen_at = t1;
@@ -930,105 +1165,115 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
     var shade1 = vec2<f32>(1.0);
     var shade2 = vec2<f32>(1.0);
     if (kind != PUFF_HAZE) {
-        shade0 = puff_through(eye + dir * t0, frame.sun_dir.xyz, up);
-        shade1 = puff_through(mid, frame.sun_dir.xyz, up);
-        shade2 = puff_through(eye + dir * t1, frame.sun_dir.xyz, up);
+        // In a room the sun's share is never used (but for snow's ice).
+        let sunned = !indoor || kind == PUFF_SNOW;
+        shade0 = puff_through(eye + dir * t0, frame.sun_dir.xyz, up, sunned);
+        shade1 = puff_through(mid, frame.sun_dir.xyz, up, sunned);
+        shade2 = puff_through(eye + dir * t1, frame.sun_dir.xyz, up, sunned);
     }
-    for (var s = 0; s < steps; s++) {
-        let x = eye + dir * t;
-        let f = puff_field(x, t);
-        if (f.x > 1e-3 && steam) {
-            let shape = steam_shape(x, f.y, kind);
-            let sigma = f.x * shape.x;
-            let u = clamp((t - t0) / (t1 - t0) * 2.0, 0.0, 2.0);
-            let shade = mix(mix(shade0, shade1, min(u, 1.0)), shade2, max(u - 1.0, 0.0));
-            let sun_depth = -log(max(shade.x, 1e-6)) * STEAM_SHADE_SHARE;
-            let over_depth = -log(max(shade.y, 1e-6)) * STEAM_SHADE_SHARE;
-            // Light scattered many times gets deeper than once: a few octaves of it.
-            let sunlit = (exp(-sun_depth) * steam_phase + 0.6 * exp(-sun_depth * 0.25) * mix(1.0, steam_phase, 0.5))
-                * shape.y + 0.3 * exp(-sun_depth * 0.08);
-            let skylit = mix(0.2, 1.0, exp(-over_depth * 0.6)) * shape.z;
-            var lamp = vec3<f32>(0.0);
-            var near = 1e-4;
-            for (var k = 0u; k < lamp_balls; k++) {
-                let b = lamp_at[k];
-                let wk = exp(-dot(x - b.xyz, x - b.xyz) / max(b.w * b.w, 1e-4)) + 1e-3;
-                lamp += lamp_of[k] * wk;
-                near += wk;
+    var done = false;
+    for (var g = 0; g < 3 && !done; g++) {
+        let n = i32(pieces.n[g]);
+        let dt = (pieces.leave[g] - pieces.enter[g]) / f32(max(n, 1));
+        var t = pieces.enter[g] + dt * jitter;
+        for (var s = 0; s < n; s++) {
+            let x = eye + dir * t;
+            let f = puff_field(x, t);
+            if (f.x > 1e-3 && steam) {
+                let shape = steam_shape(x, f.y, kind);
+                let sigma = f.x * shape.x;
+                let u = clamp((t - t0) / (t1 - t0) * 2.0, 0.0, 2.0);
+                let shade = mix(mix(shade0, shade1, min(u, 1.0)), shade2, max(u - 1.0, 0.0));
+                let sun_depth = -log(max(shade.x, 1e-6)) * STEAM_SHADE_SHARE;
+                let over_depth = -log(max(shade.y, 1e-6)) * STEAM_SHADE_SHARE;
+                // Light scattered many times gets deeper than once: a few octaves of it.
+                let sunlit = (exp(-sun_depth) * steam_phase + 0.6 * exp(-sun_depth * 0.25) * mix(1.0, steam_phase, 0.5))
+                    * shape.y + 0.3 * exp(-sun_depth * 0.08);
+                let skylit = mix(0.2, 1.0, exp(-over_depth * 0.6)) * shape.z;
+                var lamp = vec3<f32>(0.0);
+                var near = 1e-4;
+                for (var k = 0u; k < lamp_balls; k++) {
+                    let b = lamp_at[k];
+                    let wk = exp(-dot(x - b.xyz, x - b.xyz) / max(b.w * b.w, 1e-4)) + 1e-3;
+                    lamp += lamp_of[k] * wk;
+                    near += wk;
+                }
+                let lamp_shade = select(mix(0.4, 1.0, exp(-over_depth * 0.3)),
+                                        mix(0.2, 1.0, exp(-over_depth * GAS_SHADE)), kind == PUFF_GAS);
+                lamp *= lamp_shade / near;
+                // Snow is rime where it is thin and ice where it is deep, light inside it bluer.
+                var colour = tint.rgb;
+                if (kind == PUFF_SNOW) {
+                    let deep = smoothstep(0.7, SNOW_DEEP, f.y * shape.x + sun_depth * 0.25);
+                    colour = mix(SNOW_RIME, SNOW_ICE, deep);
+                }
+                // Its glow, too, shows its lobes and is deeper in its folds.
+                var lit = (steam_sun * sunlit + sky * skylit + lamp) * colour * STEAM_ALBEDO
+                    + steam_glow * skylit * 1.5;
+                var hides = 1.0;
+                if (kind == PUFF_FUME) {
+                    // Fume is lit as a picture retail draws unlit is: never darker than its own colour.
+                    // Its foot, over the grate, glows warm.
+                    let hue = colour / max(max(colour.r, max(colour.g, colour.b)), 1e-4);
+                    let world = (steam_sun * sunlit + sky * skylit + lamp) * hue * FUME_ALBEDO;
+                    let foot = exp(-max(x.z - puff_from.z, 0.0) / FUME_GLOW_HEIGHT);
+                    lit = max(world, colour / pre)
+                        + mix(vec3<f32>(luma(hue)), hue, FUME_GLOW_HUE) * (tint.w / pre) * foot * shape.z;
+                }
+                if (kind == PUFF_WISP) {
+                    // Wisps glow faintly of their colour as retail adds its pictures, day or night, and
+                    // take a little of the light round them; they hide little of what is behind.
+                    let hue = colour / max(max(colour.r, max(colour.g, colour.b)), 1e-4);
+                    let sat = max(1.0 - min(hue.r, min(hue.g, hue.b)), 1e-4);
+                    let deep = vec3<f32>(1.0) - (vec3<f32>(1.0) - hue) * max(WISP_SATURATION / sat, 1.0);
+                    let pink = mix(deep, vec3<f32>(1.0), WISP_WHITE);
+                    lit = (steam_sun * sunlit + sky * skylit + lamp) * pink * WISP_ALBEDO + pink * (tint.w / pre);
+                    hides = WISP_HIDES;
+                }
+                if (kind == PUFF_HAZE) {
+                    // Haze is its own glow, as retail adds its pictures, and hides little of what is
+                    // behind it.
+                    lit = steam_glow * shape.z;
+                    hides = HAZE_HIDES;
+                }
+                let a = 1.0 - exp(-sigma * dt);
+                light += through * a * lit;
+                if (through > 0.5 && through * (1.0 - a * hides) <= 0.5) {
+                    seen_at = t;
+                }
+                through *= 1.0 - a * hides;
+                if (through < 0.01) {
+                    done = true;
+                    break;
+                }
+            } else if (f.x > 1e-3) {
+                let shape = acid_shape(x, f.y);
+                let sigma = f.x * shape.x;
+                let rho = f.y * shape.x;
+                let u = clamp((t - t0) / (t1 - t0) * 2.0, 0.0, 2.0);
+                let shade = mix(mix(shade0, shade1, min(u, 1.0)), shade2, max(u - 1.0, 0.0));
+                // Light scattered on through it keeps some of the shaded side lit.
+                // The billows' tops lit, the folds between them dark.
+                let fold = mix(0.45, 1.25, clamp((shape.w - 0.3) / 0.6, 0.0, 1.0));
+                let lit = ACID_ALBEDO * fold
+                    * (sun_in * (0.25 + 0.75 * shade.x) + sky * (0.4 + 0.6 * shade.y) + lamps);
+                let heat = clamp(smoothstep(0.1, 1.1, f.y) * shape.w, 0.0, 1.0);
+                let glow = glow_of(mix(ACID_EDGE, ACID_HEART, heat), mix(ACID_GLOW.x, ACID_GLOW.y, heat)) * fold;
+                let a = 1.0 - exp(-sigma * dt);
+                let own = glow_of(ACID_HEART, ACID_BUBBLE_GLOW) * shape.y * shape.x
+                    + glow_of(mix(ACID_EDGE, ACID_HEART, 0.5), ACID_SHIMMER) * shape.z;
+                light += through * (a * (lit + glow) + dt * (own * f.y + glow_of(ACID_HEART, f.z)));
+                if (through > 0.5 && through * (1.0 - a) <= 0.5) {
+                    seen_at = t;
+                }
+                through *= 1.0 - a;
+                if (through < 0.01) {
+                    done = true;
+                    break;
+                }
             }
-            let lamp_shade = select(mix(0.4, 1.0, exp(-over_depth * 0.3)),
-                                    mix(0.2, 1.0, exp(-over_depth * GAS_SHADE)), kind == PUFF_GAS);
-            lamp *= lamp_shade / near;
-            // Snow is rime where it is thin and ice where it is deep, light inside it bluer.
-            var colour = tint.rgb;
-            if (kind == PUFF_SNOW) {
-                let deep = smoothstep(0.7, SNOW_DEEP, f.y * shape.x + sun_depth * 0.25);
-                colour = mix(SNOW_RIME, SNOW_ICE, deep);
-            }
-            // Its glow, too, shows its lobes and is deeper in its folds.
-            var lit = (steam_sun * sunlit + sky * skylit + lamp) * colour * STEAM_ALBEDO
-                + steam_glow * skylit * 1.5;
-            var hides = 1.0;
-            if (kind == PUFF_FUME) {
-                // Fume is lit as a picture retail draws unlit is: never darker than its own colour.
-                // Its foot, over the grate, glows warm.
-                let hue = colour / max(max(colour.r, max(colour.g, colour.b)), 1e-4);
-                let world = (steam_sun * sunlit + sky * skylit + lamp) * hue * FUME_ALBEDO;
-                let foot = exp(-max(x.z - puff_from.z, 0.0) / FUME_GLOW_HEIGHT);
-                lit = max(world, colour / pre)
-                    + mix(vec3<f32>(luma(hue)), hue, FUME_GLOW_HUE) * (tint.w / pre) * foot * shape.z;
-            }
-            if (kind == PUFF_WISP) {
-                // Wisps glow faintly of their colour as retail adds its pictures, day or night, and
-                // take a little of the light round them; they hide little of what is behind.
-                let hue = colour / max(max(colour.r, max(colour.g, colour.b)), 1e-4);
-                let sat = max(1.0 - min(hue.r, min(hue.g, hue.b)), 1e-4);
-                let deep = vec3<f32>(1.0) - (vec3<f32>(1.0) - hue) * max(WISP_SATURATION / sat, 1.0);
-                let pink = mix(deep, vec3<f32>(1.0), WISP_WHITE);
-                lit = (steam_sun * sunlit + sky * skylit + lamp) * pink * WISP_ALBEDO + pink * (tint.w / pre);
-                hides = WISP_HIDES;
-            }
-            if (kind == PUFF_HAZE) {
-                // Haze is its own glow, as retail adds its pictures, and hides little of what is
-                // behind it.
-                lit = steam_glow * shape.z;
-                hides = HAZE_HIDES;
-            }
-            let a = 1.0 - exp(-sigma * dt);
-            light += through * a * lit;
-            if (through > 0.5 && through * (1.0 - a * hides) <= 0.5) {
-                seen_at = t;
-            }
-            through *= 1.0 - a * hides;
-            if (through < 0.01) {
-                break;
-            }
-        } else if (f.x > 1e-3) {
-            let shape = acid_shape(x, f.y);
-            let sigma = f.x * shape.x;
-            let rho = f.y * shape.x;
-            let u = clamp((t - t0) / (t1 - t0) * 2.0, 0.0, 2.0);
-            let shade = mix(mix(shade0, shade1, min(u, 1.0)), shade2, max(u - 1.0, 0.0));
-            // Light scattered on through it keeps some of the shaded side lit.
-            // The billows' tops lit, the folds between them dark.
-            let fold = mix(0.45, 1.25, clamp((shape.w - 0.3) / 0.6, 0.0, 1.0));
-            let lit = ACID_ALBEDO * fold
-                * (sun_in * (0.25 + 0.75 * shade.x) + sky * (0.4 + 0.6 * shade.y) + lamps);
-            let heat = clamp(smoothstep(0.1, 1.1, f.y) * shape.w, 0.0, 1.0);
-            let glow = glow_of(mix(ACID_EDGE, ACID_HEART, heat), mix(ACID_GLOW.x, ACID_GLOW.y, heat)) * fold;
-            let a = 1.0 - exp(-sigma * dt);
-            let own = glow_of(ACID_HEART, ACID_BUBBLE_GLOW) * shape.y * shape.x
-                + glow_of(mix(ACID_EDGE, ACID_HEART, 0.5), ACID_SHIMMER) * shape.z;
-            light += through * (a * (lit + glow) + dt * (own * f.y + glow_of(ACID_HEART, f.z)));
-            if (through > 0.5 && through * (1.0 - a) <= 0.5) {
-                seen_at = t;
-            }
-            through *= 1.0 - a;
-            if (through < 0.01) {
-                break;
-            }
+            t += dt;
         }
-        t += dt;
     }
     light *= pre;
     if (frame.umbrae[0].w > 0.0) {
@@ -1046,5 +1291,16 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
             light = light * (1.0 - fog) + sky_colour(dir) * pre * fog * (1.0 - through);
         }
     }
+    return puff_copies(vec4<f32>(min(light, vec3<f32>(HDR_MOST)), through), particles[first].m2.x);
+}
+
+// A body standing for `n` copies of one setup in one place (`particles::twin_key`), its light and
+// its share of what is behind (`c`) laid over themselves once for each copy.
+fn puff_copies(c: vec4<f32>, n: f32) -> vec4<f32> {
+    if (n < 1.5) {
+        return c;
+    }
+    let through = pow(c.a, n);
+    let light = c.rgb * select((1.0 - through) / (1.0 - c.a), n, c.a > 0.9999);
     return vec4<f32>(min(light, vec3<f32>(HDR_MOST)), through);
 }

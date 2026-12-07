@@ -172,6 +172,10 @@ mod imp {
             self.device.render_scale_in_use()
         }
 
+        fn video_memory(&self) -> Option<pyreal_client_runtime::perf::VideoMemory> {
+            self.device.video_memory()
+        }
+
         fn graphics_adapter(
             &self,
         ) -> Option<pyreal_client_contract::options::auto_quality::Adapter> {
@@ -327,6 +331,21 @@ mod imp {
             Ok(())
         }
 
+        fn set_popout_pictures(
+            &mut self,
+            pictures: Vec<pyreal_client_contract::overlay::PopoutPicture>,
+        ) {
+            self.device.set_popout_pictures(pictures);
+        }
+
+        fn take_popout_failures(&mut self) -> Vec<u32> {
+            self.device.take_popout_failures()
+        }
+
+        fn draws_popouts(&self) -> bool {
+            self.device.draws_popouts()
+        }
+
         fn overlay_release(&mut self, texture: OverlayTexture) -> OverlayReleased {
             self.device.overlay_release(texture)
         }
@@ -348,6 +367,10 @@ mod imp {
             ring: Option<pyreal_client_contract::overlay::WaypointRing>,
         ) {
             self.device.set_waypoint_ring(ring);
+        }
+
+        fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
+            self.device.set_nav_marks(marks);
         }
 
         fn set_tele_aim(&mut self, at: Option<(f32, f32)>) {

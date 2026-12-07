@@ -320,6 +320,7 @@ pub fn lamp(at: Vec3, colour: Vec3, flash: f32, cell: u32) -> crate::lamps::Lamp
     let room = crate::renderer::ROOM_LUX / crate::sky::SCENE_LUX;
     let range = LAMP_FALLOFF * crate::lamps::RANGE_OF_FALLOFF;
     crate::lamps::Lamp {
+        copies: 1,
         position: at,
         colour,
         candela: LAMP_INTENSITY * flash * room,

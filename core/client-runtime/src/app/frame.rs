@@ -163,6 +163,8 @@ impl<S: Shell> App<S> {
         // all four conditional on this frame having had traffic.
         // CD-044: this frame's share of what the patch stream brought goes in as its `0xF7E2`s.
         self.apply_bulk_records();
+        // And of the records that came as `0xF7E2`s.
+        self.apply_waiting_records();
         // A patch's end waits for the rest of a manifest sent in parts for a minute at most.
         self.end_patch_whose_manifest_stalls();
         self.process_logon_event_queue(shell, Vec::new());
@@ -509,9 +511,19 @@ impl<S: Shell> App<S> {
             }
             // The performance panel, over whatever the interface drew.
             if perf_panel && self.perf_font && !low {
+                let now = self.clock.monotonic_secs();
+                if self
+                    .video_memory
+                    .as_ref()
+                    .is_none_or(|(at, _)| now - at >= crate::perf::MEMORY_EVERY)
+                {
+                    self.video_memory = Some((now, self.present.video_memory()));
+                }
                 let lines = crate::perf::panel_lines(
                     &self.perf.summary(),
                     self.present.render_scale_in_use(),
+                    self.video_memory.as_ref().and_then(|(_, m)| m.as_ref()),
+                    pyreal_client_contract::options::performance::detailed(),
                     self.build_hash,
                 );
                 let items = crate::perf::panel_items(&lines, self.present.size());
@@ -538,7 +550,8 @@ impl<S: Shell> App<S> {
                 self.pacer.as_mut(),
                 self.window.as_ref(),
                 self.pump.state.is_active_app,
-                self.window_has_no_extent || self.present.window_hidden(),
+                (self.window_has_no_extent || self.present.window_hidden())
+                    && !self.present.draws_popouts(),
                 arriving,
             );
         }
