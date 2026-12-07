@@ -1,7 +1,7 @@
-//! The Shop's stock: the owner's prices, which carried items can be listed, and the numbered
-//! listings buyers ask for by name or number. A stack sells by the unit, so a stackable item's
-//! price is kept for its kind (its class and name) and follows the stack as it is split or joined;
-//! an item that does not stack keeps its own price.
+//! Another Pyreal's shop stock as its lines carry it: the owner's prices, which carried items can
+//! be listed, and the numbered listings the buyer's window shows. A stack sells by the unit, so a
+//! stackable item's price is kept for its kind (its class and name) and follows the stack as it is
+//! split or joined; an item that does not stack keeps its own price.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,8 +148,7 @@ impl PriceKey {
     }
 }
 
-/// The owner's prices, as set in the Shop tab, and the items added to the stock with no price
-/// yet, which are never offered.
+/// The owner's prices, and the items added to the stock with no price yet, which are never offered.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Prices {
     pub rows: BTreeMap<PriceKey, Price>,
@@ -309,83 +308,6 @@ pub fn listings(inv: &Inventory, prices: &Prices) -> Vec<Listing> {
     out
 }
 
-/// What a buyer's name for an item finds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Found<'a> {
-    One(&'a Listing),
-    /// Several match: their names.
-    Several(Vec<String>),
-    None,
-}
-
-/// The words of a name, lower case, each singular.
-fn name_words(s: &str) -> Vec<String> {
-    s.split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .map(|w| singular(&w.to_lowercase()))
-        .collect()
-}
-
-/// A word without its plural ending: "keys" to "key", "tapers" to "taper", "bodies" to "body".
-fn singular(w: &str) -> String {
-    if let Some(s) = w.strip_suffix("ies").filter(|s| s.len() > 1) {
-        format!("{s}y")
-    } else if let Some(s) = w
-        .strip_suffix("es")
-        .filter(|s| s.ends_with("sh") || s.ends_with("ch") || s.ends_with('x'))
-    {
-        s.to_owned()
-    } else if let Some(s) = w
-        .strip_suffix('s')
-        .filter(|s| !s.ends_with('s') && s.len() > 1)
-    {
-        s.to_owned()
-    } else {
-        w.to_owned()
-    }
-}
-
-/// The listing `asked` names: `#3` or `3` by number, else by name (plurals and case aside), else
-/// the one listing whose name holds every word asked.
-#[must_use]
-pub fn find<'a>(list: &'a [Listing], asked: &str) -> Found<'a> {
-    let asked = asked.trim();
-    let digits = asked.strip_prefix('#').unwrap_or(asked);
-    if let Ok(n) = digits.trim().parse::<u32>() {
-        return list
-            .iter()
-            .find(|l| l.number == n)
-            .map_or(Found::None, Found::One);
-    }
-    let want = name_words(asked);
-    if want.is_empty() {
-        return Found::None;
-    }
-    let exact: Vec<&Listing> = list
-        .iter()
-        .filter(|l| name_words(&l.name) == want)
-        .collect();
-    let holding: Vec<&Listing> = if exact.is_empty() {
-        list.iter()
-            .filter(|l| {
-                let have = name_words(&l.name);
-                want.iter().all(|w| have.contains(w))
-            })
-            .collect()
-    } else {
-        exact
-    };
-    match holding.as_slice() {
-        [] => Found::None,
-        [one] => Found::One(one),
-        many => Found::Several(
-            many.iter()
-                .map(|l| format!("#{} {}", l.number, l.name))
-                .collect(),
-        ),
-    }
-}
-
 /// A number with commas: 1,500.
 #[must_use]
 pub fn grouped(n: u64) -> String {
@@ -446,46 +368,4 @@ pub fn units(name: &str, n: u32) -> String {
     } else {
         format!("{} {}", grouped(u64::from(n)), plural(name))
     }
-}
-
-/// The carried items added to the stock with no price yet: one item of each, its name, how many
-/// and its icon.
-#[must_use]
-pub fn unpriced(inv: &Inventory, prices: &Prices) -> Vec<(u32, String, u32, u32)> {
-    let mut by_key: BTreeMap<&PriceKey, (u32, String, u32, u32)> = BTreeMap::new();
-    for t in inv.carried() {
-        let Some(k) = prices.unpriced_of(t) else {
-            continue;
-        };
-        if prices.of(t).is_some() || unlistable(t).is_some() {
-            continue;
-        }
-        let row = by_key
-            .entry(k)
-            .or_insert_with(|| (t.id, t.name.clone(), 0, t.icon));
-        row.2 = row.2.saturating_add(t.stack.max(1));
-    }
-    let mut out: Vec<_> = by_key.into_values().collect();
-    out.sort_by_key(|a| a.1.to_lowercase());
-    out
-}
-
-/// Every carried item that could be listed and is not yet, with why not for those that can't:
-/// what the Shop tab offers to add.
-#[must_use]
-pub fn candidates(inv: &Inventory, prices: &Prices) -> Vec<(u32, String, Option<&'static str>)> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for t in inv
-        .items
-        .values()
-        .filter(|t| t.worn || inv.is_pack(t.container))
-    {
-        let key = PriceKey::of(t);
-        if prices.of(t).is_some() || prices.unpriced_of(t).is_some() || !seen.insert(key) {
-            continue;
-        }
-        out.push((t.id, t.name.clone(), unlistable(t)));
-    }
-    out
 }

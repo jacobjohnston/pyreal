@@ -4,12 +4,12 @@
 lines are plain tells, so any client or plugin can send and read them; this page is the format
 for a shop that wants Pyreal buyers to see its stock in a window.
 
-Pyreal's Shop sells by tell (`list`, `price`, `buy`, `buy <count>`). A buyer on Pyreal can open
-the **Player Shop** window on another player (`/shop Name`, or `/shop` with the player selected),
-which asks that player's shop for its stock and lists it with names, prices, counts and icons,
-and a Buy button. The window reads two kinds of shop:
+A shop that sells by tell answers `list`, `price`, `buy` and `buy <count>`. A buyer on Pyreal can
+open the **Player Shop** window on another player (`/shop Name`, or `/shop` with the player
+selected), which asks that player's shop for its stock and lists it with names, prices, counts and
+icons, and a Buy button. The window reads two kinds of shop:
 
-- a shop that answers the window's own lines, below; Pyreal's Shop does, and so can a plugin;
+- a shop that answers the window's own lines, below, such as a plugin's;
 - a RynthSuite Trade Shop, read from its own price sheet ([below](#trade-shops)).
 
 The window only shows what a shop says. Anyone can send lines in this shape, so a shop's trade
@@ -90,8 +90,8 @@ under the buyer: the window drops what it had and asks for page 1 again. A page 
 ### Pacing
 
 The window sends no more than one line every 2.5 seconds, inside a shop that answers one command
-per buyer every 2 seconds. A shop should still limit what it sends: Pyreal's Shop sends at most 30
-lines a minute in all, and the window's lines count toward that.
+per buyer every 2 seconds. A shop should still limit what it sends, to about 30 lines a minute in
+all, and the window's lines count toward that.
 
 ### Buy
 

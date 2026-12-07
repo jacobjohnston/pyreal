@@ -128,7 +128,6 @@ pub const ACTIONS: &[DerethAction] = {
             class::INTERFACE,
             "Command Buttons",
         ),
-        one_shot(a::TOGGLE_AUTOMATION, class::INTERFACE, "Automation"),
         one_shot(
             a::STOP_ALL_AUTOMATION,
             class::INTERFACE,

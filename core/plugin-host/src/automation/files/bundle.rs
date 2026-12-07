@@ -43,21 +43,17 @@ pub enum Part {
     BuffedItems,
     Heal,
     ItemLists,
-    BuffOthers,
-    Shop,
     Options,
 }
 
 impl Part {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 7] = [
         Self::Monsters,
         Self::BuffProfiles,
         Self::BuffChanges,
         Self::BuffedItems,
         Self::Heal,
         Self::ItemLists,
-        Self::BuffOthers,
-        Self::Shop,
         Self::Options,
     ];
 
@@ -71,8 +67,6 @@ impl Part {
             Self::BuffedItems => "Items to keep buffed",
             Self::Heal => "Kits, potions and food for Auto-Heal",
             Self::ItemLists => "Item lists",
-            Self::BuffOthers => "Buff Others profiles",
-            Self::Shop => "Shop stock and prices",
             Self::Options => "Options",
         }
     }
@@ -87,8 +81,6 @@ impl Part {
             Self::BuffedItems => &[("auto_buff", "item")],
             Self::Heal => &[("auto_heal", "item"), ("auto_heal", "methods")],
             Self::ItemLists => &[("items", "assist"), ("items", "use")],
-            Self::BuffOthers => &[("buff_others", "profiles")],
-            Self::Shop => &[("shop", "stock")],
             Self::Options => &[],
         }
     }
@@ -104,7 +96,7 @@ impl Part {
 }
 
 /// The feature tables a file may set, with the feature each belongs to.
-pub const SECTIONS: [(&str, pyreal_plugin_api::BotFeature); 11] = {
+pub const SECTIONS: [(&str, pyreal_plugin_api::BotFeature); 9] = {
     use pyreal_plugin_api::BotFeature as F;
     [
         ("auto_combat", F::Combat),
@@ -113,8 +105,6 @@ pub const SECTIONS: [(&str, pyreal_plugin_api::BotFeature); 11] = {
         ("auto_loot", F::Loot),
         ("auto_sell", F::VendorTrip),
         ("follow", F::Follow),
-        ("buff_others", F::BuffBot),
-        ("shop", F::Shop),
         ("items", F::Vitals),
         ("keep_hunting", F::CombatUnattended),
         ("hunt", F::CombatRoute),

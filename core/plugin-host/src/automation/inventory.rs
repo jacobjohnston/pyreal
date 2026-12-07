@@ -5,10 +5,11 @@
 //! house storage or a dropped pack), and the vendors in sight.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 use pyreal_automation::{
-    Bag, Combine, Container, Inventory, Judgement, LootSettings, Mark, NeverSell, Pack, Restock,
-    SellSettings, Shop, Source, Thing, Vendor, Verdict, Ware,
+    Bag, Combine, Container, Inventory, Judgement, LootSettings, Mark, NeverSell, Pack, Shop,
+    Source, Thing, Vendor, Verdict, Ware,
 };
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_primitives::{ObjectId, Position};
@@ -132,8 +133,9 @@ impl Looting {
             }
             None => {
                 self.profile = None;
-                self.profile_error =
-                    Some(format!("{name} was not found in the automation folder."));
+                self.profile_error = Some(format!(
+                    "{name} was not found in the RynthSuite Loot folder."
+                ));
             }
         }
     }
@@ -358,8 +360,6 @@ impl Looting {
                     appraised: safety.appraised,
                     never_sell: never_sell(&safety, w.pwd.obj_type),
                     learn,
-                    unknown_spell,
-                    viii_need,
                     key: w.pwd.obj_type & item_type::KEY != 0
                         && w.pwd.bitfield & bitfield::LOCKPICK == 0,
                 },
@@ -624,6 +624,91 @@ impl Looting {
         ch
     }
 
+    /// The loot editor's test: what `profile` (the one being edited, not the one in use) does with
+    /// each item carried and in the open corpse or chest, and, for `focus` (the item selected),
+    /// how each requirement of each rule fares on it.
+    pub(crate) fn test_items(
+        &mut self,
+        frame: &HookFrame<'_>,
+        profile: &Profile,
+        focus: Option<ObjectId>,
+    ) -> (
+        Vec<super::loot_edit::TestedItem>,
+        Option<super::loot_edit::FocusTest>,
+    ) {
+        use super::loot_edit::{FocusTest, TestedItem};
+        let world = frame.world;
+        let view = frame.view;
+        let Some(me) = world.player else {
+            return (Vec::new(), None);
+        };
+        let ch = self.matcher_character(frame);
+        let viii = self.viii_needs(frame);
+        // The item's own facts and spell names, as Auto-Loot judges it.
+        let char_for = |id: ObjectId| {
+            let mut c = ch.clone();
+            if let Some(w) = world.weenie(id) {
+                c.item_spell_unknown =
+                    pyreal_client_model::inventory::scrolls::scroll_spell(&w.pwd)
+                        .is_some_and(|s| world.knows_spell(s) == Some(false));
+                c.item_learnable = learn_of(frame, &w.pwd).is_some();
+                c.item_viii_needed = viii.get(w.pwd.name.as_str()).is_some_and(|n| *n > 0);
+            }
+            for s in crate::reads::spells(world, id) {
+                if let Some(e) = view.spell(s) {
+                    c.spell_names.insert(s, e.name);
+                }
+            }
+            c
+        };
+        let mut places: Vec<(ObjectId, String)> = Vec::new();
+        if let Some(c) = world.ground_object {
+            let name = world
+                .weenie(c)
+                .map_or_else(|| "The open container".to_owned(), |w| w.pwd.name.clone());
+            if let Some(contents) = world.inventory(c) {
+                places.extend(contents.items.iter().map(|i| (*i, name.clone())));
+            }
+        }
+        let mut packs = vec![me];
+        packs.extend(view.contained_containers(me).iter().copied());
+        for (n, p) in packs.iter().enumerate() {
+            let name = if n == 0 {
+                "Main pack".to_owned()
+            } else {
+                format!("Side pack {n}")
+            };
+            places.extend(
+                view.container_contents(*p)
+                    .iter()
+                    .filter(|i| !packs.contains(i))
+                    .map(|i| (*i, name.clone())),
+            );
+        }
+        let mut items = Vec::new();
+        for (id, place) in &places {
+            let Some(w) = world.weenie(*id) else { continue };
+            items.push(TestedItem {
+                id: id.0,
+                name: w.pwd.name.clone(),
+                place: place.clone(),
+                decided: profile.decide(world, &char_for(*id), *id),
+            });
+        }
+        let focus = focus.and_then(|id| {
+            let w = world.weenie(id)?;
+            let c = char_for(id);
+            Some(FocusTest {
+                id: id.0,
+                name: w.pwd.name.clone(),
+                appraised: world.appraisal.get(id).is_some(),
+                decided: profile.decide(world, &c, id),
+                reqs: profile.check(world, &c, id),
+            })
+        });
+        (items, focus)
+    }
+
     /// The profile's verdict on `item`; for a Sell verdict, also whether it is sure and whether a
     /// Keep rule may keep the item.
     fn judge(
@@ -819,9 +904,8 @@ pub fn position_of(p: &pyreal_automation::Place) -> Position {
 }
 
 /// Auto-Loot's settings and its profile's file name, from `auto-loot.toml`: `profile`,
-/// `fellows`, `all_corpses`, `own_corpse`, `chests`, `range`, `salvage`, `combine_bags`, `tidy`,
-/// `reserve`, `learn_spells`, `keep_unlearned`, `viii_components`, `boost` and `loot_from` (my
-/// kills, fellowship or all corpses).
+/// `fellows`, `all_corpses`, `own_corpse`, `chests`, `range`, `combine_bags`, `tidy`, `reserve`,
+/// `learn_spells`, `boost` and `loot_from` (my kills, fellowship or all corpses).
 #[must_use]
 pub fn loot_settings(text: &str) -> (LootSettings, Option<String>, Option<String>) {
     let mut s = LootSettings::default();
@@ -841,16 +925,39 @@ pub fn loot_settings(text: &str) -> (LootSettings, Option<String>, Option<String
     s.own_corpse = flag("own_corpse", s.own_corpse);
     s.learn_spells = flag("learn_spells", s.learn_spells);
     s.boost = flag("boost", s.boost);
-    s.keep_unlearned = flag("keep_unlearned", s.keep_unlearned);
-    s.viii_components = flag("viii_components", s.viii_components);
     // Loot From, by name, over the two switches.
     if let Some(v) = doc.get("loot_from").and_then(toml::Value::as_str) {
         s.set_loot_from(v);
     }
     s.chests = flag("chests", s.chests);
-    s.salvage = flag("salvage", s.salvage);
     s.combine_bags = flag("combine_bags", s.combine_bags);
     s.tidy = flag("tidy", s.tidy);
+    let whole = |k: &str, lo: i64, hi: i64| {
+        doc.get(k)
+            .and_then(toml::Value::as_integer)
+            .map(|v| u64::try_from(v.clamp(lo, hi)).unwrap_or(0))
+    };
+    if let Some(n) = whole("chest_reset_seconds", 5, 600) {
+        s.chest_reset = Duration::from_secs(n);
+    }
+    if let Some(n) = whole("empty_wait_ms", 500, 10_000) {
+        s.open_wait = Duration::from_millis(n);
+    }
+    if let Some(n) = whole("assess_wait_ms", 500, 10_000) {
+        s.appraisal_wait = Duration::from_millis(n);
+    }
+    if let Some(n) = whole("open_retry_ms", 1000, 60_000) {
+        s.open_retry = Duration::from_millis(n);
+    }
+    if let Some(m) = doc
+        .get("walk_within")
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+        .filter(|m| m.is_finite())
+    {
+        #[allow(clippy::cast_possible_truncation)]
+        let m = m.clamp(0.5, 20.0) as f32;
+        s.walk_within = m;
+    }
     if let Some(n) = doc.get("reserve").and_then(toml::Value::as_integer) {
         s.reserve = u32::try_from(n.clamp(0, 10)).unwrap_or(2);
     }
@@ -869,50 +976,11 @@ pub fn loot_settings(text: &str) -> (LootSettings, Option<String>, Option<String
     (s, profile, None)
 }
 
-/// Auto-Sell's settings, from `auto-sell.toml`: `junk`, `profile`, `free_slots`,
-/// `burden_percent`, `vendor`, and `[[restock]]` rows of `name` and `count`.
-#[must_use]
-pub fn sell_settings(text: &str) -> (SellSettings, Option<String>) {
-    let mut s = SellSettings::default();
-    let doc: toml::Table = match text.parse() {
-        Ok(d) => d,
-        Err(e) => return (s, Some(format!("auto-sell.toml could not be read: {e}"))),
-    };
-    let flag = |k: &str, d: bool| doc.get(k).and_then(toml::Value::as_bool).unwrap_or(d);
-    let int = |k: &str| doc.get(k).and_then(toml::Value::as_integer);
-    s.junk = flag("junk", s.junk);
-    s.profile = flag("profile", s.profile);
-    if let Some(n) = int("free_slots") {
-        s.free_slots = u32::try_from(n.clamp(0, 100)).unwrap_or(2);
-    }
-    if let Some(n) = int("burden_percent") {
-        s.burden_percent = u32::try_from(n.clamp(0, 300)).unwrap_or(0);
-    }
-    s.vendor = doc
-        .get("vendor")
-        .and_then(toml::Value::as_str)
-        .map(str::to_owned);
-    if let Some(rows) = doc.get("restock").and_then(toml::Value::as_array) {
-        for r in rows.iter().filter_map(toml::Value::as_table) {
-            if let (Some(name), Some(count)) = (
-                r.get("name").and_then(toml::Value::as_str),
-                r.get("count").and_then(toml::Value::as_integer),
-            ) {
-                s.restock.push(Restock {
-                    name: name.to_owned(),
-                    count: u32::try_from(count.clamp(0, 10_000)).unwrap_or(0),
-                });
-            }
-        }
-    }
-    (s, None)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{is_chest, loot_settings, never_sell, sell_settings, verdict_of};
+    use super::{is_chest, loot_settings, never_sell, verdict_of};
     use crate::loot::LootAction;
-    use pyreal_automation::{NeverSell, Restock, Verdict};
+    use pyreal_automation::{NeverSell, Verdict};
     use pyreal_client_contract::SellSafety;
     use pyreal_client_model::Weenie;
     use pyreal_primitives::ObjectId;
@@ -1035,14 +1103,15 @@ mod tests {
         );
         assert_eq!(profile.as_deref(), Some("Loot.utl"));
         assert!(why.is_none());
-        assert!(s.fellows && s.chests && !s.salvage && s.combine_bags && s.tidy);
+        // An older file's salvage switch is passed over: salvaging follows the profile.
+        assert!(s.fellows && s.chests && s.combine_bags && s.tidy);
         assert!((s.range - 35.0).abs() < f32::EPSILON);
         // A range past what is sensible is held to 60 metres.
         let (s, _, _) = loot_settings("range = 900\n");
         assert!((s.range - 60.0).abs() < f32::EPSILON);
         let (s, profile, why) = loot_settings("profile = [");
         assert!(profile.is_none() && why.is_some());
-        assert!(!s.fellows && s.salvage);
+        assert!(!s.fellows);
         assert!(!s.all_corpses && s.own_corpse && s.reserve == 2 && s.learn_spells);
         let (s, _, _) = loot_settings("all_corpses = true\nown_corpse = false\nreserve = 4\n");
         assert!(s.all_corpses && !s.own_corpse && s.reserve == 4);
@@ -1065,25 +1134,6 @@ mod tests {
         assert_eq!(
             from("fellows = true\nloot_from = \"friends\"\n"),
             (true, false)
-        );
-    }
-
-    #[test]
-    fn auto_sell_toml_reads_its_options_and_restock_list() {
-        let (s, why) = sell_settings(
-            "junk = true\nprofile = false\nfree_slots = 5\nburden_percent = 150\nvendor = \"Agnes the Grocer\"\n[[restock]]\nname = \"Mana Charge\"\ncount = 5\n[[restock]]\nname = \"Healing Kit\"\n",
-        );
-        assert!(why.is_none());
-        assert!(s.junk && !s.profile);
-        assert_eq!((s.free_slots, s.burden_percent), (5, 150));
-        assert_eq!(s.vendor.as_deref(), Some("Agnes the Grocer"));
-        // A row with no count is left out.
-        assert_eq!(
-            s.restock,
-            [Restock {
-                name: "Mana Charge".into(),
-                count: 5
-            }]
         );
     }
 

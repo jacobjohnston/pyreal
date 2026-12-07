@@ -143,7 +143,6 @@ fn patrol(name: &str, pace: &Pace, d: &Named) -> Report {
     sim.world.era = d.era.weakness();
     sim.run.scripted_rooms(Ok(dungeon.rooms.clone()));
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 30,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);
@@ -204,7 +203,6 @@ fn hunt_eor(pace: &Pace) -> Report {
         .map(|r| sim.world.spawn_mob_at(&mut sim.run, &guard, r.centre))
         .collect();
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 30,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);
@@ -250,7 +248,6 @@ fn kills_looted_eor(pace: &Pace) -> Report {
         .map(|r| sim.world.spawn_mob_at(&mut sim.run, &guard, r.centre))
         .collect();
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 30,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);
@@ -385,7 +382,6 @@ fn furnished_patrol(name: &str, pace: &Pace, d: &Named) -> (Sim, Furnished, f64)
     let furnished = furnish(&mut sim, &dungeon);
     sim.run.scripted_rooms(Ok(dungeon.rooms.clone()));
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 30,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);

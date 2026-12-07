@@ -3,7 +3,7 @@
 -- Do not edit: regenerate it (`docs/plugins/wasm.md` says how).
 
 declare automation: {
-	-- The native automation features as the Automation window shows them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them.
+	-- The native automation features as the RynthAi windows show them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them.
 	state: (activity: string?) -> any,
 	-- Take an activity to run it yourself: `{ ok = true }`, or `{ ok = false, why }` when the world refuses it, its native feature is on, or another plugin holds it. Needs the `auto.` permission of each domain it acts in.
 	take: (activity: string) -> any,
@@ -13,7 +13,7 @@ declare automation: {
 	set: (activity: string, on: boolean) -> any,
 	-- `automation.set` by a VTank option's name (`EnableBuffing`, `EnableCombat`, `EnableLooting`, `EnableNav`), the value true, false or a number.
 	set_option: (name: string, value: any) -> any,
-	-- What this plugin is doing with an activity it holds, for the Automation window: `{ ok = true }` or `{ ok = false, why }`.
+	-- What this plugin is doing with an activity it holds, for the RynthAi windows: `{ ok = true }` or `{ ok = false, why }`.
 	publish: (activity: string, doing: string?) -> any,
 }
 

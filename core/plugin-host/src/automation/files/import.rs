@@ -1,6 +1,6 @@
-//! Importing a file the player put in the import folder: read it into what it brings, report
-//! what comes in, what is left out and how the world's rules apply, and only when the player says
-//! so write it into the character's settings, as one step that can be undone.
+//! Importing a file from the import folder: read it into what it brings, report what comes in,
+//! what is left out and how the world's rules apply, and write it into the character's settings
+//! as one step that can be undone. No window calls it since the import desk went.
 
 use std::path::PathBuf;
 
@@ -29,7 +29,7 @@ pub enum Content {
     },
     /// Learned damage rows for the weakness table.
     Seed { rows: Vec<SeedRow>, world: String },
-    /// A meta, kept as it is in the metas folder and never turned on: its states and rules, and
+    /// A meta, kept as it is in the Meta folder and never turned on: its states and rules, and
     /// its file's extension.
     Meta {
         states: usize,
@@ -195,10 +195,12 @@ pub fn pyreal_bundle(text: &str) -> Result<Bundle, String> {
                     .flatten()
                     .filter_map(toml::Value::as_table)
                 {
+                    // A part of a name names no one creature.
+                    let part = r.get("match").and_then(toml::Value::as_str) == Some("part");
                     if let Some(n) = r
                         .get("name")
                         .and_then(toml::Value::as_str)
-                        .filter(|n| !n.is_empty())
+                        .filter(|n| !part && !n.is_empty())
                     {
                         b.names.push(("monster", n.to_owned()));
                     }
@@ -263,8 +265,6 @@ fn what_for(f: BotFeature) -> &'static str {
         BotFeature::Loot => "The loot settings are",
         BotFeature::VendorTrip => "The selling settings are",
         BotFeature::Follow => "The follow settings are",
-        BotFeature::BuffBot => "The Buff Others profiles are",
-        BotFeature::Shop => "The Shop's stock is",
         _ => "The settings are",
     }
 }
@@ -352,7 +352,7 @@ pub fn report(
             }
         }
         Content::Meta { states, rules, .. } => {
-            r.kind = "A meta. It goes to your metas folder, and nothing turns it on".into();
+            r.kind = "A meta. It goes to your Meta folder, and nothing turns it on".into();
             r.rows.push(("States".into(), states.to_string()));
             r.rows.push(("Rules".into(), rules.to_string()));
         }
@@ -568,7 +568,7 @@ pub fn assist_names(doc: &super::layout::Doc) -> Vec<String> {
         .filter(|r| {
             matches!(
                 r.get("kind").and_then(toml::Value::as_str),
-                Some("kit" | "health" | "stamina")
+                Some("kit" | "health" | "stamina" | "mana")
             )
         })
         .filter_map(|r| {

@@ -1,6 +1,5 @@
 # Writes the recorded night the report tests read: one character's Keep Hunting run with a death,
-# stuck spells, loot, two vendor trips and a stop at its 8 hour limit, its crash record, and a shop
-# on another character the same night.
+# stuck spells, loot, two vendor trips and a stop at its 8 hour limit, and its crash record.
 import sys, datetime
 out = sys.argv[1]
 OFF = -8 * 3600
@@ -91,18 +90,3 @@ with open(f'{out}/automation/Ethangar.last-stop.txt', 'w') as f:
     for d, k, x in lines:
         if k == 'decision' and d <= end:
             f.write(f'{fmt(d)}\t{k}\t{x}\n')
-with open(f'{out}/automation/Mira.log', 'w') as f:
-    shop = [
-        (t(21, 0), 'note', 'Shop was turned on.'),
-        (t(21, 30), 'note', 'Shop: Sold 3 items to Kaelis for 2000 pyreals.'),
-    ]
-    sales = [(23, 10, 4, 5200), (0, 5, 2, 3000), (1, 40, 5, 7400), (2, 55, 3, 4100), (4, 20, 6, 8800), (5, 30, 3, 6100)]
-    for hh, mm, n, p in sales:
-        d = datetime.datetime(2026, 11, 30 if hh >= 12 else 1, hh, mm, tzinfo=tz) if hh >= 12 else datetime.datetime(2026, 12, 1, hh, mm, tzinfo=tz)
-        shop.append((d, 'note', f'Shop: Sold {n} items to Borin for {p} pyreals.'))
-    for hh, mm in [(23, 9), (1, 39), (4, 18)]:
-        d = datetime.datetime(2026, 11, 30, hh, mm, tzinfo=tz) if hh >= 12 else datetime.datetime(2026, 12, 1, hh, mm, tzinfo=tz)
-        shop.append((d, 'note', 'Shop: A trade with Borin started over because the offer changed.'))
-    shop.sort(key=lambda l: l[0])
-    for d, k, x in shop:
-        f.write(f'{fmt(d)}\t{k}\t{x}\n')

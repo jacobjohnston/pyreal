@@ -263,15 +263,6 @@ pub struct Report {
     pub notes: Vec<String>,
     /// Buttons on its row the player can press in and out (Auto-Heal's hold on each vital).
     pub toggles: Vec<Toggle>,
-    /// A feature with a page of its own: what the page shows.
-    pub page: Option<Page>,
-}
-
-/// What a feature's own page shows, beyond its row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Page {
-    BuffOthers(Box<crate::buff_others::Desk>),
-    Shop(Box<crate::shop::ShopDesk>),
 }
 
 /// A button on a feature's row that stays pressed in until pressed again.
@@ -282,6 +273,13 @@ pub struct Toggle {
     pub on: bool,
     /// Its tooltip.
     pub tip: String,
+}
+
+/// A round of buffs under way, which Auto-Heal keeps out of the way of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BuffRun {
+    /// The mana a buff waits to have, in points, while one waits.
+    pub waits_for: Option<u32>,
 }
 
 /// How far a monster in sight counts as a fight, in metres: Auto-Combat's own reach by default.
@@ -346,19 +344,14 @@ pub trait Activity<C> {
     fn signals(&self) -> &[Signal] {
         &[]
     }
-    /// Other features whose gate each of its actions must pass too (a restock trip is a vendor
-    /// trip as well).
+    /// Other features whose gate each of its actions must pass too (Keep Hunting's looting is
+    /// Auto-Loot's as well).
     fn also_gated_by(&self) -> &[BotFeature] {
         &[]
     }
     /// A feature that does its work while on: this activity waits meanwhile.
     fn yields_to(&self) -> Option<BotFeature> {
         None
-    }
-    /// Each of its actions waits for the player's own click, so its feature counts as attended
-    /// while the player is away (the Shop with Confirm Each Sale on).
-    fn attended_by_clicks(&self) -> bool {
-        false
     }
     /// Its walks stop for any activity before it that wants a turn: the walk is answered
     /// [`GAVE_WAY`] and the other has its turn at once.
@@ -387,6 +380,12 @@ pub trait Activity<C> {
     }
     /// Its answers take [`GAVE_WAY`] as "choose again": an action of its own held back is dropped
     /// for an activity before it that wants a turn, rather than sent first.
+    /// The round of buffs it has under way, if it keeps one up: asked of each feature that is on
+    /// and running before any activity observes the tick.
+    fn buff_run(&mut self, _view: &View<'_>) -> Option<BuffRun> {
+        None
+    }
+
     fn replans(&self) -> bool {
         self.gives_way() || self.gives_way_to_heals()
     }
@@ -412,13 +411,6 @@ pub trait Activity<C> {
     /// Each tick's observation while its feature is on, whatever the controller is doing, so
     /// what comes once (a tell) is never missed.
     fn observe(&mut self, _view: &View<'_>) {}
-    /// Requests for Claude due now, while its feature is on and automation isn't paused. The
-    /// controller gates each by its feature and hands it to the world.
-    fn requests(&mut self, _now: Duration) -> Vec<crate::ai::Outgoing> {
-        Vec::new()
-    }
-    /// A request it made was not sent, and why.
-    fn request_refused(&mut self, _id: u64, _why: &str) {}
     /// How long without progress before the watchdog steps in.
     fn stall_after(&self) -> Duration {
         Duration::from_secs(60)

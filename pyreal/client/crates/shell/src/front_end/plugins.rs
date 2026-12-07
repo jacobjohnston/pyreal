@@ -339,7 +339,10 @@ impl<H: Host> ClientShell<H> {
             // No engine to run them: the switches go back off.
             let _ = ui.take_player_input();
             let _ = ui.take_combat_requests();
-            let _ = ui.take_automation_files_requests();
+            super::loot_editor::refuse(ui);
+            if ui.items_wanted() {
+                ui.set_items_view(pyreal_horizon::ui::panels::item_rules::ItemsView::default());
+            }
             let _ = ui.take_player_shop_requests();
             ui.set_player_shop(None, now);
             if !ui.take_automation_requests().is_empty() || self.automation.has_shown() {
@@ -354,9 +357,9 @@ impl<H: Host> ClientShell<H> {
         ui.set_world_policy(host.policy());
         ui.set_policy_origin(host.policy_origin());
         host.set_automations_allowed(ui.automations_allowed());
-        // The automation engine: the player's presses and the window's requests go to it, and
-        // its status comes back to the window and the Automation tab. Presses here only say the
-        // player is at the keyboard; the hold comes from the player's movement, at the frame.
+        // The automation engine: the player's presses and the windows' requests go to it, and
+        // its status comes back to the windows. Presses here only say the player is at the
+        // keyboard; the hold comes from the player's movement, at the frame.
         let input = ui.take_player_input();
         if input.deed {
             host.note_automation_input(pyreal_automation::InputKind::Action);
@@ -372,9 +375,20 @@ impl<H: Host> ClientShell<H> {
                     host.set_automation_option(f, key, &value);
                 }
                 super::automation::ToEngine::Loot(c) => host.set_automation_loot(c),
-                super::automation::ToEngine::Sell(c) => host.set_automation_sell(c),
+                super::automation::ToEngine::Heal(key, value) => {
+                    host.set_automation_heal(key, &value);
+                }
+                super::automation::ToEngine::BuffProfile(name) => {
+                    host.set_automation_buff_profile(&name);
+                }
                 super::automation::ToEngine::Meta(a) => {
                     let _ = host.meta_ask(a);
+                }
+                super::automation::ToEngine::Items(c) => host.set_item_lists(c),
+                super::automation::ToEngine::Knob(key, value) => {
+                    host.set_automation_knob(key, &value);
+                    // The window is told what the engine holds now, refused or held in range.
+                    self.automation.forget_knobs();
                 }
                 super::automation::ToEngine::MetasFolder => {
                     if let Some(dir) = host.meta_view().and_then(|v| v.folder) {
@@ -382,29 +396,54 @@ impl<H: Host> ClientShell<H> {
                         pyreal_client_runtime::hitch::open_folder(&dir);
                     }
                 }
+                super::automation::ToEngine::NamedFolder(kind) => {
+                    if let Some(dir) = host.named_folder(kind) {
+                        let _ = std::fs::create_dir_all(&dir);
+                        pyreal_client_runtime::hitch::open_folder(&dir);
+                    }
+                }
+                super::automation::ToEngine::Named(kind, act) => {
+                    // A layout saved is the HUD and the panel as they are; one loaded is put
+                    // in place and kept in their own files.
+                    let now = (kind == super::automation::NamedFile::Layout).then(|| {
+                        let (hud, panel) = ui.layout_now();
+                        super::automation::LayoutDoc { hud, panel }
+                    });
+                    if let Some(l) = host.named_file(kind, act, now.as_ref()) {
+                        ui.set_layout(&l.hud, &l.panel);
+                    }
+                }
             }
         }
         for r in ui.take_combat_requests() {
-            if let Some(report) = super::automation::combat_request(host, r) {
-                ui.show_away_report(report);
-            }
+            super::automation::combat_request(host, r);
         }
         // A run of Keep Hunting While I Am Away that ended without the player shows its report.
         if let Some(r) = host.take_away_report() {
             ui.show_away_report(Some(super::automation::report_view(&r)));
         }
-        for r in ui.take_connect_requests() {
-            super::automation::connect_request(host, r, &mut self.shared.host_clipboard);
-        }
-        ui.set_connect_view(super::automation::connect_view(host));
-        // The Import Settings and Export Settings windows: their requests, and their views while
-        // open.
-        super::automation_files::carry(host, ui.take_automation_files_requests());
-        let (import, export) = ui.automation_files_shown();
-        if import || export {
-            ui.set_automation_files(super::automation_files::view(host, import, export));
-        }
+        // The Loot Editor: its file requests and tests, their answers.
+        super::loot_editor::carry(host, ui);
         host.show_combat_page(ui.automation_combat_shown());
+        if let Some(names) = ui.monster_facts_wanted() {
+            if let Some(n) = host.automation() {
+                ui.set_monster_facts(super::automation::monster_facts(n, &names));
+            }
+        }
+        // The Navigation window, while open: the route open in the route editor.
+        if ui.navigation_shown() {
+            if let Some(n) = host.automation() {
+                ui.set_navigation(super::navigation::nav_view(n));
+            }
+        }
+        // The Items window's lists, while it is open.
+        if ui.items_wanted() {
+            ui.set_items_view(
+                host.automation()
+                    .map(super::automation::item_lists_view)
+                    .unwrap_or_default(),
+            );
+        }
         // The weakness table's rows: the selected creature's for its tooltip, and the Spawns
         // tab's chosen creature's.
         ui.set_target_weakness(host.selected_weakness());
@@ -433,9 +472,6 @@ impl<H: Host> ClientShell<H> {
                 if let Some(v) = self.automation.view(n) {
                     ui.set_automation(v);
                 }
-                // The hold changes with each action, and the bar shows it every frame.
-                let (since, left) = self.automation.hold();
-                ui.set_automation_hold(since, left);
             }
             None if self.automation.has_shown() => {
                 self.automation = super::automation::AutomationSurface::default();
@@ -745,7 +781,7 @@ pub(super) fn plugin_hotkey<H: Host>(
         .horizon
         .ui
         .as_ref()
-        .is_some_and(|ui| ui.ui.text_focus || ui.host_question().is_some())
+        .is_some_and(|ui| ui.ui.typing() || ui.host_question().is_some())
     {
         return false;
     }

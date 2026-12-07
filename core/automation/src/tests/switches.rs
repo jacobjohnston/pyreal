@@ -173,43 +173,37 @@ fn the_players_movement_takes_the_controls_and_hands_them_back() {
         ActionKind::Recall,
         ActionKind::Mode,
     ] {
-        for input in [InputKind::Movement, InputKind::Camera] {
-            let (mut r, _) = rig_with(kind);
-            r.tick();
-            r.world.answer_last(Ok(()));
-            r.clock.advance(Duration::from_secs(20));
-            r.auto.note_input(input);
-            let before = r.world.sent.len();
-            r.after(0.1);
-            assert_eq!(
-                r.auto.hold(),
-                Some(Hold::PlayerHasControls),
-                "{kind:?} {input:?}"
-            );
-            assert_eq!(
-                r.auto.status().line,
-                "You have the controls. Automated movement and casting wait a few seconds."
-            );
-            assert_eq!(r.auto.status().held, Some(Held::Controls));
-            r.after(9.8);
-            assert_eq!(r.world.sent.len(), before, "{kind:?} {input:?} waits");
-            assert_eq!(r.auto.status().held, Some(Held::Controls), "the whole wait");
-            r.after(0.2);
-            assert_eq!(
-                r.world.sent.len(),
-                before + 1,
-                "{kind:?} {input:?} goes on after 10 seconds"
-            );
-            assert_eq!(r.auto.status().held, None);
-            // The bar says it; the log names what started the hold, once.
-            let said: Vec<_> = r
-                .lines(LineKind::Note)
-                .into_iter()
-                .filter(|l| l.contains("the controls"))
-                .collect();
-            assert_eq!(said.len(), 1, "{kind:?} {input:?}: {said:?}");
-            assert!(said[0].starts_with("You took the controls: "), "{said:?}");
-        }
+        let (mut r, _) = rig_with(kind);
+        r.tick();
+        r.world.answer_last(Ok(()));
+        r.clock.advance(Duration::from_secs(20));
+        r.auto.note_input(InputKind::Movement);
+        let before = r.world.sent.len();
+        r.after(0.1);
+        assert_eq!(r.auto.hold(), Some(Hold::PlayerHasControls), "{kind:?}");
+        assert_eq!(
+            r.auto.status().line,
+            "You have the controls. Automated movement and casting wait a few seconds."
+        );
+        assert_eq!(r.auto.status().held, Some(Held::Controls));
+        r.after(9.8);
+        assert_eq!(r.world.sent.len(), before, "{kind:?} waits");
+        assert_eq!(r.auto.status().held, Some(Held::Controls), "the whole wait");
+        r.after(0.2);
+        assert_eq!(
+            r.world.sent.len(),
+            before + 1,
+            "{kind:?} goes on after 10 seconds"
+        );
+        assert_eq!(r.auto.status().held, None);
+        // The bar says it; the log names what started the hold, once.
+        let said: Vec<_> = r
+            .lines(LineKind::Note)
+            .into_iter()
+            .filter(|l| l.contains("the controls"))
+            .collect();
+        assert_eq!(said.len(), 1, "{kind:?}: {said:?}");
+        assert!(said[0].starts_with("You took the controls: "), "{said:?}");
     }
 }
 
@@ -315,6 +309,29 @@ fn an_action_under_way_gives_way_when_the_player_moves_and_goes_again_after_the_
 }
 
 #[test]
+fn moving_the_camera_never_makes_automation_wait() {
+    for kind in [
+        ActionKind::Move,
+        ActionKind::Cast,
+        ActionKind::Attack,
+        ActionKind::Recall,
+        ActionKind::Mode,
+    ] {
+        let (mut r, _) = rig_with(kind);
+        r.tick();
+        r.world.answer_last(Ok(()));
+        r.clock.advance(Duration::from_secs(20));
+        r.auto.note_input(InputKind::Camera);
+        let before = r.world.sent.len();
+        r.after(0.1);
+        assert_eq!(r.auto.hold(), None, "{kind:?}");
+        assert_eq!(r.auto.status().held, None, "{kind:?}");
+        assert_eq!(r.auto.status().controls_since, None, "{kind:?}");
+        assert_eq!(r.world.sent.len(), before + 1, "{kind:?} goes on");
+    }
+}
+
+#[test]
 fn the_status_says_when_the_player_last_acted_so_the_hold_shows_it_starting_again() {
     let (mut r, _) = rig_with(ActionKind::Cast);
     r.tick();
@@ -325,7 +342,7 @@ fn the_status_says_when_the_player_last_acted_so_the_hold_shows_it_starting_agai
     let first = r.clock.now();
     r.after(3.0);
     assert_eq!(r.auto.status().controls_since, Some(first));
-    r.auto.note_input(InputKind::Camera);
+    r.auto.note_input(InputKind::Movement);
     let again = r.clock.now();
     r.after(3.0);
     assert_eq!(r.auto.status().controls_since, Some(again));
@@ -357,36 +374,6 @@ fn the_status_says_how_much_of_the_hold_is_left_and_nothing_waits_once_it_ends()
     let s = r.auto.status();
     assert_eq!((s.held, s.hold_left), (None, None), "the hold is over");
     assert_eq!(r.world.sent.len(), 1, "the cast went");
-}
-
-#[test]
-fn handing_the_controls_back_ends_the_hold_at_once_and_what_waited_goes() {
-    let mut r = Rig::new();
-    r.add(
-        TestActivity::new("a", Priority::Errands, Some(BotFeature::Macros)),
-        Some("go"),
-        Some(action(ActionKind::Cast, "casting")),
-    );
-    r.on(BotFeature::Macros).unwrap();
-    r.auto.note_input(InputKind::Movement);
-    r.tick();
-    r.after(2.0);
-    assert!(r.world.sent.is_empty());
-    assert_eq!(r.auto.status().held, Some(Held::Controls));
-    r.auto.hand_back();
-    let s = r.auto.status();
-    assert_eq!((s.held, s.controls_since, s.hold_left), (None, None, None));
-    assert!(r
-        .auto
-        .log()
-        .lines()
-        .any(|l| !l.routine && l.text == "You handed the controls back to automation."));
-    r.tick();
-    assert_eq!(r.world.sent.len(), 1, "the cast goes at once");
-    // With no hold there is nothing to hand back, and nothing is said.
-    let lines = r.auto.log().lines().count();
-    r.auto.hand_back();
-    assert_eq!(r.auto.log().lines().count(), lines);
 }
 
 #[test]
@@ -453,10 +440,10 @@ fn automation_waits_while_the_client_recalls_after_a_death_and_goes_on_after() {
     assert_eq!(r.world.sent.len(), 1);
 }
 
-const OFF: &str = "Stopped because Automations was turned off.";
+const OFF: &str = "Stopped because RynthSuite was turned off.";
 
 #[test]
-fn turning_automations_off_stops_every_feature_and_halts_the_walk_in_flight() {
+fn turning_rynthsuite_off_stops_every_feature_and_halts_the_walk_in_flight() {
     let (mut r, a) = rig_with(ActionKind::Move);
     r.add(
         TestActivity::new("buff", Priority::Buffs, Some(BotFeature::SelfBuff)),
@@ -480,7 +467,7 @@ fn turning_automations_off_stops_every_feature_and_halts_the_walk_in_flight() {
 }
 
 #[test]
-fn with_automations_off_no_switch_starts_and_turning_it_on_leaves_it_stopped() {
+fn with_rynthsuite_off_no_switch_starts_and_turning_it_on_leaves_it_stopped() {
     let (mut r, _) = rig_with(ActionKind::Attack);
     r.auto.set_allowed(&mut r.world, false);
     let sent = r.world.sent.len();

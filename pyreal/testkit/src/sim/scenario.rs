@@ -14,8 +14,6 @@ pub enum Activity {
     StayAlive,
     AutoLoot,
     AutoSell,
-    BuffOthers,
-    Shop,
     FollowAndAssist,
     KeepHunting,
     DeathRecovery,
@@ -23,14 +21,12 @@ pub enum Activity {
 }
 
 impl Activity {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 9] = [
         Self::AutoHeal,
         Self::AutoBuff,
         Self::StayAlive,
         Self::AutoLoot,
         Self::AutoSell,
-        Self::BuffOthers,
-        Self::Shop,
         Self::FollowAndAssist,
         Self::KeepHunting,
         Self::DeathRecovery,
@@ -45,8 +41,6 @@ impl Activity {
             Self::StayAlive => "Stay alive",
             Self::AutoLoot => "Auto-Loot",
             Self::AutoSell => "Auto-Sell",
-            Self::BuffOthers => "Buff Others",
-            Self::Shop => "Shop",
             Self::FollowAndAssist => "Follow and assist",
             Self::KeepHunting => "Keep Hunting While Away",
             Self::DeathRecovery => "Death recovery",

@@ -1,11 +1,13 @@
-//! Hunting a route, an area or a dungeon's rooms in the client: its settings, the routes in the
-//! automation folder, the rooms the travel finds, and the route recorder.
+//! Hunting a route, an area or a dungeon's rooms in the client: its settings, the routes in
+//! RynthSuite's `Nav` folder, the rooms the travel finds, and the route recorder.
 //!
 //! The character's `[hunt]` table holds what the Auto-Combat tab's Where to Hunt section sets: the
-//! route's file name in `routes/`, the area's middle and radius, how long a dungeon's room waits
+//! route's file name in `Nav/`, the area's middle and radius, how long a dungeon's room waits
 //! to be visited again, how a dungeon's rooms are covered (`coverage`: `patrol`, `sweep` or
-//! `explore`), and which monster a hunt outdoors walks to (`pick`: `nearest`, `pack` or
-//! `experience`).
+//! `explore`), which monster a hunt outdoors walks to (`pick`: `nearest`, `pack` or
+//! `experience`), how far it goes for one (`range`, metres), whether it roams with none in
+//! range (`roam`), and whether it starts at login (`on_login`, RynthAi's Hunt On Login). A
+//! `radius` of 0 is RynthAi's Hunt Radius "anywhere".
 
 use std::path::Path;
 use std::sync::Arc;
@@ -19,26 +21,47 @@ use pyreal_plugin_api::Value;
 /// The settings' file name, whose table the character's settings keep them in.
 pub const FILE: &str = "hunt.toml";
 
-/// The radii an area can be, metres.
-pub const RADII: [u32; 6] = [30, 45, 60, 80, 100, 150];
+/// The radii the Auto-Combat tab's stepper offers, metres (any other to [`RADIUS_MOST`] is
+/// typed); 0 is anywhere.
+pub const RADII: [u32; 12] = [0, 30, 45, 60, 80, 100, 150, 200, 300, 500, 1000, 2000];
+
+/// The most an area's radius can be, metres; 0 is anywhere (RynthAi's Hunt Radius).
+pub const RADIUS_MOST: u32 = 2000;
+
+/// The least and most the Hunt Range can be, metres (RynthAi's slider).
+pub const RANGE: (u32, u32) = (10, 2000);
 
 /// The waits before a room is visited again, minutes.
 pub const REVISITS: [u32; 6] = [2, 5, 10, 15, 20, 30];
 
-/// How far the character walks before the recorder takes a point, metres.
-pub const RECORD_EVERY: f32 = 8.0;
+/// The least and most a nav reach can be, metres.
+pub const NAV_REACH: (f32, f32) = (0.5, 20.0);
+
+/// How long a dungeon's room waits to be visited again.
+pub const REVISIT: Duration = Duration::from_secs(10 * 60);
+
+/// The Hunt Range a hunt starts with, metres.
+pub const HUNT_RANGE: u32 = 175;
 
 /// Where to Hunt's settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WhereToHunt {
-    /// The route's file name in `routes/`.
+    /// The route's file name in the server's `Nav/` folder.
     pub route: Option<String>,
     /// The area's middle; where the character stands when Hunting an area goes on, with none.
     pub centre: Option<Place>,
+    /// How far from the middle it may roam, metres; 0 for anywhere.
     pub radius: u32,
-    pub revisit_minutes: u32,
+    /// How far it goes for its next monster, metres.
+    pub range: u32,
+    /// With no monster in range it roams the area; off, it waits where it is.
+    pub roam: bool,
     pub coverage: Coverage,
     pub pick: HuntPick,
+    /// How near a route's point or a room's middle is reached, metres.
+    pub arrive: f32,
+    /// Hunting an area, with Auto-Combat, is turned on at login (RynthAi's Hunt On Login).
+    pub on_login: bool,
 }
 
 impl Default for WhereToHunt {
@@ -47,9 +70,12 @@ impl Default for WhereToHunt {
             route: None,
             centre: None,
             radius: 60,
-            revisit_minutes: 10,
+            range: HUNT_RANGE,
+            roam: true,
             coverage: Coverage::Patrol,
             pick: HuntPick::Nearest,
+            arrive: HuntSettings::default().arrive,
+            on_login: false,
         }
     }
 }
@@ -60,17 +86,20 @@ impl WhereToHunt {
     pub fn area(&self) -> Area {
         Area {
             centre: self.centre,
-            radius: f32::from(u16::try_from(self.radius).unwrap_or(500)),
+            radius: f32::from(u16::try_from(self.radius.min(RADIUS_MOST)).unwrap_or(0)),
         }
     }
 
-    /// The hunt's settings, the revisit time from here.
+    /// The hunt's settings; a room waits [`REVISIT`] to be visited again.
     #[must_use]
     pub fn settings(&self) -> HuntSettings {
         HuntSettings {
-            revisit: Duration::from_secs(u64::from(self.revisit_minutes.max(1)) * 60),
+            revisit: REVISIT,
             coverage: self.coverage,
             pick: self.pick,
+            arrive: self.arrive,
+            range: f32::from(u16::try_from(self.range.clamp(RANGE.0, RANGE.1)).unwrap_or(175)),
+            roam: self.roam,
             ..HuntSettings::default()
         }
     }
@@ -90,10 +119,25 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     if let Some(r) = doc.get("radius").and_then(toml::Value::as_integer) {
-        w.radius = u32::try_from(r.clamp(10, 500)).unwrap_or(60);
+        w.radius = u32::try_from(r.clamp(0, i64::from(RADIUS_MOST))).unwrap_or(60);
     }
-    if let Some(m) = doc.get("revisit_minutes").and_then(toml::Value::as_integer) {
-        w.revisit_minutes = u32::try_from(m.clamp(1, 240)).unwrap_or(10);
+    if let Some(r) = doc.get("range").and_then(toml::Value::as_integer) {
+        let (lo, hi) = (i64::from(RANGE.0), i64::from(RANGE.1));
+        w.range = u32::try_from(r.clamp(lo, hi)).unwrap_or(HUNT_RANGE);
+    }
+    if let Some(r) = doc.get("roam").and_then(toml::Value::as_bool) {
+        w.roam = r;
+    }
+    if let Some(on) = doc.get("on_login").and_then(toml::Value::as_bool) {
+        w.on_login = on;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    if let Some(m) = doc
+        .get("arrive")
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+        .filter(|m| m.is_finite())
+    {
+        w.arrive = (m as f32).clamp(NAV_REACH.0, NAV_REACH.1);
     }
     let mut why = None;
     if let Some(c) = doc.get("coverage").and_then(toml::Value::as_str) {
@@ -140,10 +184,19 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         doc.insert("route".into(), r.as_str().into());
     }
     doc.insert("radius".into(), i64::from(w.radius).into());
-    doc.insert(
-        "revisit_minutes".into(),
-        i64::from(w.revisit_minutes).into(),
-    );
+    if w.range != HUNT_RANGE {
+        doc.insert("range".into(), i64::from(w.range).into());
+    }
+    if !w.roam {
+        doc.insert("roam".into(), false.into());
+    }
+    if w.on_login {
+        doc.insert("on_login".into(), true.into());
+    }
+    if (w.arrive - WhereToHunt::default().arrive).abs() > f32::EPSILON {
+        let metres = (f64::from(w.arrive) * 100.0).round() / 100.0;
+        doc.insert("arrive".into(), metres.into());
+    }
     if w.coverage != Coverage::Patrol {
         doc.insert("coverage".into(), w.coverage.word().into());
     }
@@ -207,7 +260,8 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
             },
             ("chat", _) => Waypoint::Chat(p.get("text").as_str().unwrap_or_default().to_owned()),
             #[allow(clippy::cast_possible_truncation)]
-            ("jump", _) => Waypoint::Jump {
+            ("jump", at) => Waypoint::Jump {
+                at,
                 heading: p.get("heading").as_f64().unwrap_or(0.0) as f32,
                 hold: (p.get("ms").as_f64().unwrap_or(0.0) / 1000.0).clamp(0.0, 1.0) as f32,
                 walk: p.get("shift").as_bool().unwrap_or(false),
@@ -293,66 +347,156 @@ pub fn rooms_of(g: &pyreal_navigation::RoomGraph, dungeon: u16) -> Rooms {
     }
 }
 
-/// The route recorder: a point each time the character has walked far enough, and a point where
-/// it went through a portal.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Recorder {
-    pub points: Vec<pyreal_primitives::Position>,
-}
+/// The hunt's options a script sets by name, with `automation.set_option` (lower case):
+/// RynthAi's fence round the hunt (not kept), and Where to Hunt's outdoor settings and Hunt On
+/// Login (kept, as the Auto-Combat tab sets them).
+pub const OPTIONS: [&str; 6] = [
+    "huntfence",
+    "outdoorhuntradius",
+    "outdoorhuntrange",
+    "outdoorhuntroam",
+    "outdoorhuntpick",
+    "huntonlogin",
+];
 
-impl Recorder {
-    /// Take the character's place: a point when it is far enough from the last, or in another
-    /// landblock.
-    pub fn take(&mut self, at: pyreal_primitives::Position) {
-        let far = self.points.last().is_none_or(|last| {
-            last.cell.0 >> 16 != at.cell.0 >> 16
-                || crate::places::distance(last, &at) >= f64::from(RECORD_EVERY)
-        });
-        if far {
-            self.points.push(at);
-        }
-    }
-
-    /// The recorded route as a value `.nav` is written from: circular when it ends near its
-    /// start, else walked once.
-    #[must_use]
-    pub fn route(&self) -> Value {
-        let ends_near = match (self.points.first(), self.points.last()) {
-            (Some(a), Some(b)) if self.points.len() > 2 => {
-                crate::places::distance(a, b) <= f64::from(RECORD_EVERY) * 2.0
-            }
-            _ => false,
-        };
-        let points = self
-            .points
-            .iter()
-            .map(|p| {
-                // Indoors too, the landblock's map coordinates, as VTank records them.
-                let (gx, gy, z) = crate::places::global(p);
-                let (ns, ew) = (
-                    gy / crate::places::UNIT - crate::places::ORIGIN,
-                    gx / crate::places::UNIT - crate::places::ORIGIN,
-                );
-                Value::map().with("kind", "point").with(
-                    "position",
-                    Value::map().with("ns", ns).with("ew", ew).with("z", z),
-                )
-            })
-            .collect();
-        Value::map()
-            .with("kind", if ends_near { "circular" } else { "once" })
-            .with("points", Value::List(points))
-    }
-}
-
-/// A name for a recorded route not yet in `dir`: "Recorded 1.nav", "Recorded 2.nav".
+/// Whether `name` is one of the hunt's [`OPTIONS`].
 #[must_use]
-pub fn recorded_name(dir: &Path) -> String {
-    let taken = route_names(dir);
-    (1..)
-        .map(|n| format!("Recorded {n}.nav"))
-        .find(|n| !taken.iter().any(|t| t.eq_ignore_ascii_case(n)))
-        .unwrap_or_else(|| "Recorded.nav".to_owned())
+pub fn is_option(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    OPTIONS.contains(&name.as_str())
+}
+
+/// A fence as a script writes it (RynthAi's `/ra hunt fence`): `<x> <y> <radius> [walk]` in
+/// global metres, or `here <radius> [walk]` round where the character stands; `off` (or nothing)
+/// lifts it. `Ok(None)` lifts it.
+///
+/// # Errors
+/// The sentence for the script or the player: what a fence is written as.
+pub fn fence_of(
+    words: &str,
+    here: Option<&Place>,
+) -> Result<Option<pyreal_automation::hunt::Fence>, String> {
+    const HOW: &str = "A fence is <x> <y> <radius> [walk], in global metres, or here <radius> \
+                       [walk], or off.";
+    let words: Vec<&str> = words.split_whitespace().collect();
+    match words.first().map(|w| w.to_ascii_lowercase()) {
+        None => return Ok(None),
+        Some(w) if w == "off" || w == "none" => return Ok(None),
+        _ => {}
+    }
+    let n = |w: &str| {
+        w.parse::<f32>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| HOW.to_owned())
+    };
+    let (x, y, rest) = if words[0].eq_ignore_ascii_case("here") {
+        let (x, y, _) = here
+            .ok_or("The fence goes round where the character stands, once in the world.")?
+            .global();
+        (x, y, &words[1..])
+    } else if words.len() >= 3 {
+        (n(words[0])?, n(words[1])?, &words[2..])
+    } else {
+        return Err(HOW.into());
+    };
+    if rest.is_empty() || rest.len() > 2 {
+        return Err(HOW.into());
+    }
+    #[allow(clippy::cast_precision_loss)]
+    // LINT-OK: the most an area's radius is, a few thousand metres.
+    let most = RADIUS_MOST as f32;
+    let radius = n(rest[0])?;
+    if radius < 1.0 || radius > most {
+        return Err(format!("A fence's radius is 1 to {RADIUS_MOST} metres."));
+    }
+    let walk = match rest.get(1) {
+        Some(w) => n(w)?.max(radius),
+        None => radius + pyreal_automation::hunt::Fence::WALK_PAST,
+    };
+    Ok(Some(pyreal_automation::hunt::Fence { x, y, radius, walk }))
+}
+
+/// Whether a script's option value means on.
+fn on_of(value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" => Ok(true),
+        "false" | "off" | "no" => Ok(false),
+        n => n
+            .parse::<f64>()
+            .map(|x| x != 0.0)
+            .map_err(|_| "It is set to true or false.".to_owned()),
+    }
+}
+
+/// A whole number of metres from a script's option value, within `lo..=hi`.
+fn metres_of(value: &str, lo: u32, hi: u32) -> Result<u32, String> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|x| x.is_finite())
+        .map(|x| {
+            let x = x.round().clamp(f64::from(lo), f64::from(hi));
+            u32::try_from(pyreal_primitives::num::to_i64_f64(x)).unwrap_or(lo)
+        })
+        .ok_or_else(|| format!("It is a number of metres, {lo} to {hi}."))
+}
+
+impl super::Native {
+    /// The hunt's option `name` (one of [`OPTIONS`]) set to `value` by a script or a command
+    /// word: what is now so, or why not.
+    ///
+    /// # Errors
+    /// The sentence for the script: the option is unknown or its value isn't one it takes.
+    pub fn hunt_option(&mut self, name: &str, value: &str) -> Result<String, String> {
+        let mut w = self.where_to_hunt.clone();
+        let said = match name.trim().to_ascii_lowercase().as_str() {
+            "huntfence" => {
+                let fence = fence_of(value, self.world.obs.position.as_ref())?;
+                self.hunt.set_fence(fence);
+                return Ok(fence.map_or_else(
+                    || "The fence round the hunt is lifted.".to_owned(),
+                    |f| format!("The hunt keeps inside {}.", f.words()),
+                ));
+            }
+            "outdoorhuntradius" => {
+                w.radius = metres_of(value, 0, RADIUS_MOST)?;
+                if w.radius == 0 {
+                    "Hunt Radius is anywhere.".to_owned()
+                } else {
+                    format!("Hunt Radius is {} metres.", w.radius)
+                }
+            }
+            "outdoorhuntrange" => {
+                w.range = metres_of(value, RANGE.0, RANGE.1)?;
+                format!("Hunt Range is {} metres.", w.range)
+            }
+            "outdoorhuntroam" => {
+                w.roam = on_of(value)?;
+                format!("Roaming is {}.", if w.roam { "on" } else { "off" })
+            }
+            "outdoorhuntpick" => {
+                w.pick = HuntPick::from_word(value.trim())
+                    .ok_or_else(|| "The pick is nearest, pack or experience.".to_owned())?;
+                format!("The hunt picks by {}.", w.pick.word())
+            }
+            "huntonlogin" => {
+                w.on_login = on_of(value)?;
+                format!(
+                    "Hunt On Login is {}.",
+                    if w.on_login { "on" } else { "off" }
+                )
+            }
+            _ => {
+                return Err(format!(
+                    "{name} is not an option this client's automation has."
+                ))
+            }
+        };
+        self.set_where_to_hunt(w);
+        Ok(said)
+    }
 }
 
 /// Where a walk to `to` goes: a place read from a route file's map coordinates in the landblock
@@ -381,9 +525,43 @@ mod tests {
     use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
 
     use super::{
-        load_route, recorded_name, route_names, route_of, walk_target, where_to_hunt,
-        where_to_hunt_toml, Recorder, WhereToHunt,
+        fence_of, is_option, load_route, route_names, route_of, walk_target, where_to_hunt,
+        where_to_hunt_toml, WhereToHunt, REVISIT,
     };
+
+    #[test]
+    fn a_scripts_fence_reads_as_rynthais_and_off_lifts_it() {
+        let f = fence_of("24000.5 33000 120", None)
+            .expect("read")
+            .expect("a fence");
+        assert_eq!(
+            (f.x, f.y, f.radius, f.walk),
+            (24000.5, 33000.0, 120.0, 135.0)
+        );
+        let f = fence_of("24000 33000 120 200", None)
+            .expect("read")
+            .expect("a fence");
+        assert!((f.walk - 200.0).abs() < f32::EPSILON);
+        // Round where the character stands.
+        let here = Place {
+            cell: 0xA9B4_0021,
+            x: 60.0,
+            y: 12.0,
+            z: 4.0,
+        };
+        let f = fence_of("here 80", Some(&here))
+            .expect("read")
+            .expect("a fence");
+        assert_eq!((f.x, f.y), (here.global().0, here.global().1));
+        assert!(fence_of("here 80", None).is_err());
+        assert_eq!(fence_of("off", None), Ok(None));
+        assert_eq!(fence_of("", None), Ok(None));
+        assert!(fence_of("1 2", None).is_err());
+        assert!(fence_of("1 2 0", None).is_err());
+        assert!(fence_of("a b c", None).is_err());
+        assert!(is_option("HuntFence") && is_option("OutdoorHuntRadius"));
+        assert!(!is_option("EnableCombat"));
+    }
 
     #[test]
     fn hunt_toml_reads_every_setting_writes_them_back_and_keeps_numbers_in_bounds() {
@@ -396,16 +574,32 @@ mod tests {
                 z: 4.0,
             }),
             radius: 80,
-            revisit_minutes: 15,
+            range: 400,
+            roam: false,
             coverage: pyreal_automation::Coverage::Sweep,
             pick: pyreal_automation::HuntPick::Pack,
+            arrive: 5.5,
+            on_login: true,
         };
         let (back, why) = where_to_hunt(&where_to_hunt_toml(&w));
         assert_eq!(why, None);
         assert_eq!(back, w);
-        let (w, why) = where_to_hunt("radius = 9000\nrevisit_minutes = 0\n");
+        assert!(!where_to_hunt("").0.on_login, "Hunt On Login starts off");
+        // An older file's revisit_minutes is passed over.
+        let (w, why) = where_to_hunt("radius = 9000\nrevisit_minutes = 2\nrange = 3\n");
         assert_eq!(why, None);
-        assert_eq!((w.radius, w.revisit_minutes), (500, 1));
+        assert_eq!((w.radius, w.range), (2000, 10));
+        assert_eq!(w.settings().revisit, REVISIT);
+        // A radius of 0 is RynthAi's "anywhere"; the range and roaming come as they were set.
+        let (w, _) = where_to_hunt("radius = 0\nrange = 600\nroam = false\n");
+        assert!(w.area().anywhere());
+        assert!((w.settings().range - 600.0).abs() < f32::EPSILON);
+        assert!(!w.settings().roam);
+        assert!(where_to_hunt("").0.settings().roam);
+        let arrive = |text: &str| where_to_hunt(text).0.settings().arrive;
+        assert!((arrive("") - 3.0).abs() < f32::EPSILON, "as set");
+        assert!((arrive("arrive = 90\n") - 20.0).abs() < f32::EPSILON);
+        assert!((arrive("arrive = 0\n") - 0.5).abs() < f32::EPSILON);
         let (_, why) = where_to_hunt("centre = { cell = 5 }\n");
         assert_eq!(
             why.as_deref(),
@@ -430,7 +624,7 @@ mod tests {
 
     #[test]
     fn every_kind_of_waypoint_becomes_a_walk_a_pause_a_portal_or_a_point_passed_over() {
-        let all = "uTank2 NAV 1.2\n1\n9\n0\n1\n2\n0.01\n0\n8\n1\n2\n0\n0\n1\n1\n2\n0\n0\n77\n6\n1\n2\n0\n0\nA Portal\n14\nFalse\n3\n4\n0.02\n2\n1\n2\n0\n0\n1635\n3\n1\n2\n0\n0\n900\n4\n1\n2\n0\n0\n/say hi\n5\n1\n2\n0\n0\n55\nA Vendor\n7\n1\n2\n0\n0\nAn NPC\n37\nFalse\n5\n6\n0\n9\n1\n2\n0\n0\n90\nTrue\n400\n";
+        let all = "uTank2 NAV 1.2\n1\n10\n0\n1\n2\n0.01\n0\n8\n1\n2\n0\n0\n1\n1\n2\n0\n0\n77\n6\n1\n2\n0\n0\nA Portal\n14\nFalse\n3\n4\n0.02\n2\n1\n2\n0\n0\n1635\n3\n1\n2\n0\n0\n900\n4\n1\n2\n0\n0\n/say hi\n5\n1\n2\n0\n0\n55\nA Vendor\n7\n1\n2\n0\n0\nAn NPC\n37\nFalse\n5\n6\n0\n9\n1\n2\n0\n0\n90\nTrue\n400\n";
         let v = crate::navfile::parse(all).expect("reads");
         let r = route_of(&v, "All").expect("a route");
         assert_eq!(r.kind, RouteKind::Circular);
@@ -447,6 +641,7 @@ mod tests {
                     heading,
                     hold,
                     walk,
+                    ..
                 } => {
                     format!("jump {heading:.0} {:.0} {walk}", hold * 1000.0)
                 }
@@ -494,6 +689,21 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_point_keeps_the_place_the_file_gives_it() {
+        let text = "uTank2 NAV 1.2\n4\n2\n0\n1\n2\n0\n0\n9\n1.1\n2.2\n0.01\n0\n90\nTrue\n400\n";
+        let r = route_of(&crate::navfile::parse(text).expect("reads"), "Ledge").expect("a route");
+        let Waypoint::Jump { at: Some(p), .. } = &r.points[1] else {
+            panic!("a jump with a place: {:?}", r.points[1]);
+        };
+        let at = super::super::inventory::position_of(p);
+        let (ns, ew) = crate::places::coords(&at).expect("outdoors");
+        assert!(
+            (ns - 2.2).abs() < 1e-3 && (ew - 1.1).abs() < 1e-3,
+            "{ns} {ew}"
+        );
+    }
+
+    #[test]
     fn every_shared_route_reads_as_a_route_to_hunt_with_each_point_walked() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/routes");
         let names = route_names(&dir);
@@ -518,44 +728,6 @@ mod tests {
             }
         }
         assert!(walked > 100, "{walked} points walked");
-    }
-
-    #[test]
-    fn a_recording_takes_a_point_every_eight_metres_and_is_circular_when_it_comes_back() {
-        let at = |ns: f64, ew: f64| crate::places::from_coords(ns, ew, 0.0).expect("on the map");
-        let mut r = Recorder::default();
-        // A step of 0.01 is 2.4 metres: every fourth is a point.
-        for i in 0..=20 {
-            r.take(at(42.0, 33.0 + f64::from(i) * 0.01));
-        }
-        assert_eq!(r.points.len(), 6);
-        let once = r.route();
-        assert_eq!(once.get("kind").as_str(), Some("once"));
-        for i in (0..20).rev() {
-            r.take(at(42.0, 33.0 + f64::from(i) * 0.01));
-        }
-        let back = r.route();
-        assert_eq!(back.get("kind").as_str(), Some("circular"));
-        // It writes as a route file and reads back as the route recorded.
-        let text = super::super::files::nav::write(&back).expect("writes");
-        let read =
-            route_of(&crate::navfile::parse(&text).expect("reads"), "Recorded 1").expect("a route");
-        assert_eq!(read.points.len(), r.points.len());
-        for (p, q) in read.points.iter().zip(&r.points) {
-            let Waypoint::Walk(p) = p else {
-                panic!("a walk")
-            };
-            let p = super::super::inventory::position_of(p);
-            assert!(crate::places::distance(&p, q) < 0.05);
-        }
-        // Names count up past those taken.
-        let dir = std::env::temp_dir().join(format!("pyreal-hunt-recorded-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a folder");
-        assert_eq!(recorded_name(&dir), "Recorded 1.nav");
-        std::fs::write(dir.join("recorded 1.NAV"), text).expect("written");
-        assert_eq!(recorded_name(&dir), "Recorded 2.nav");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use pyreal_horizon::ui::worlds;
 
 use crate::windows as panels;
 use crate::Harness;
-use panels::automation::breaks_text_rules;
+use panels::common::breaks_text_rules;
 
 pub(crate) fn kept(name: &str, password_saved: bool) -> KeptAccount {
     KeptAccount {

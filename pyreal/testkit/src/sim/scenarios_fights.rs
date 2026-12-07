@@ -277,7 +277,6 @@ fn unplaced_attacker_is_fought(pace: &Pace) -> Report {
     sim.run
         .scripted_rooms(Ok(pyreal_navigation::RoomGraph { rooms, start: 2 }));
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 2,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);

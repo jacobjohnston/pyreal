@@ -1,0 +1,1589 @@
+//! The RynthAi window: it opens from its name, draws RynthAi's dashboard with every section, its
+//! keys switch the Automation window's features, its launchers open Pyreal's windows, its drawers
+//! slide out and widen the window, its options menu opens, and what Pyreal has nothing behind is
+//! greyed and asks for nothing. An instrument draws it, drawers open, beside Pyreal's own windows
+//! in two colour schemes, into PNG files for a person to look at.
+
+use std::sync::Arc;
+
+use pyreal_horizon::art::Art;
+use pyreal_horizon::draw::{DrawList, Rect};
+use pyreal_horizon::options::HorizonOptions;
+use pyreal_horizon::ui::game::GameState;
+use pyreal_horizon::ui::input::{vk, InputFrame};
+use pyreal_horizon::ui::panels::automation::{
+    AutomationRequest, BuffsView, CombatRequest, FeatureView, NamedAct, NamedKind, NamedRow,
+    ReachAsk, ReachView, RechargeAsk, RechargeView, RunState,
+};
+use pyreal_horizon::ui::panels::WindowId;
+use pyreal_horizon::ui::scheme::ColourScheme;
+use pyreal_horizon::ui::HorizonUi;
+use pyreal_plugin_api::BotFeature;
+
+use super::common::in_world;
+use crate::Harness;
+
+fn harness(scheme: ColourScheme) -> Harness {
+    harness_and_art(scheme).0
+}
+
+/// The interface in `scheme` with the client's own pieces, and the art it draws with.
+fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
+    let pieces = pyreal_horizon::pieces::Pieces::built_in();
+    let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
+    let options = HorizonOptions {
+        colour_scheme: scheme,
+        rynthsuite: true,
+        ..HorizonOptions::default()
+    };
+    let h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), options),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (1920.0, 1080.0),
+    };
+    (h, art)
+}
+
+/// A run with Combat, Auto-Buff and Auto-Loot on, Combat fighting.
+fn running(h: &mut Harness) {
+    let v = &mut h.ui.windows.automation.view;
+    v.run = RunState::Running;
+    v.run_line = "Fighting a Drudge Skulker.".into();
+    for f in [BotFeature::Combat, BotFeature::SelfBuff, BotFeature::Loot] {
+        v.features.insert(
+            f,
+            FeatureView {
+                on: true,
+                ..FeatureView::default()
+            },
+        );
+    }
+    if let Some(c) = v.features.get_mut(&BotFeature::Combat) {
+        c.doing = Some("Fighting a Drudge Skulker.".into());
+    }
+}
+
+fn open(h: &mut Harness, state: &GameState) {
+    h.frame(state);
+    h.ui.windows.open_by_name("rynthai");
+    for _ in 0..30 {
+        h.frame(state);
+    }
+}
+
+fn control(h: &Harness, name: &str) -> Rect {
+    h.ui.windows
+        .rynthai
+        .state
+        .controls
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("no control {name}"))
+}
+
+fn click(h: &mut Harness, state: &GameState, r: Rect) {
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(state);
+    h.press();
+    h.frame(state);
+    h.release();
+    h.frame(state);
+}
+
+#[test]
+fn the_window_opens_by_its_name_with_every_section_of_the_dashboard() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    running(&mut h);
+    open(&mut h, &state);
+    assert!(h.ui.windows.is_open(WindowId::RynthAi));
+    let texts = &h.ui.windows.rynthai.state.texts;
+    for t in [
+        "R",
+        "YNTH",
+        "RUNNING",
+        "COMBAT",
+        "STOP",
+        "REPORT A PROBLEM OR FEATURE",
+    ] {
+        assert!(texts.iter().any(|x| x == t), "{t} is not drawn: {texts:?}");
+    }
+    for c in [
+        "lock",
+        "options",
+        "minimize",
+        "close",
+        "activity",
+        "run",
+        "key Combat",
+        "key Buffing",
+        "key Navigation",
+        "key Looting",
+        "key Meta (the macro rules)",
+        "key Sort",
+        "force rebuff",
+        "launcher Lua",
+        "launcher Char",
+        "report",
+        "tab ranges",
+        "tab files",
+        "tab patrol",
+        "tab remote",
+        "tab recharge",
+        "tab quick",
+    ] {
+        control(&h, c);
+    }
+}
+
+#[test]
+fn a_key_switches_its_feature_and_run_pauses() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    running(&mut h);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    let key = control(&h, "key Navigation");
+    click(&mut h, &state, key);
+    let run = control(&h, "run");
+    click(&mut h, &state, run);
+    let asked = h.ui.windows.automation.take_requests();
+    assert!(asked.contains(&AutomationRequest::Switch {
+        feature: BotFeature::CombatRoute,
+        on: true
+    }));
+    assert!(asked.contains(&AutomationRequest::Pause), "{asked:?}");
+}
+
+#[test]
+fn a_greyed_control_asks_for_nothing() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    // Nothing is on: RUN is greyed; Force rebuff has nothing behind it.
+    for c in ["run", "force rebuff"] {
+        let r = control(&h, c);
+        click(&mut h, &state, r);
+    }
+    assert!(h.ui.windows.automation.take_requests().is_empty());
+}
+
+#[test]
+fn the_ranges_pyreal_has_ask_the_client_and_approach_stays_greyed() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.combat.reach = Some(ReachView {
+        monster: 20,
+        ring: 5,
+        blast: 0,
+        nav_tenths: 30,
+    });
+    open(&mut h, &state);
+    let tab = control(&h, "tab ranges");
+    click(&mut h, &state, tab);
+    for _ in 0..30 {
+        h.frame(&state);
+    }
+    let _ = h.ui.windows.automation.take_combat_requests();
+    // A click well along each slider, past its label.
+    let set = |h: &mut Harness, name: &str| {
+        let r = control(h, name);
+        let at = Rect::new(r.x + r.w * 0.7, r.y, 2.0, r.h);
+        click(h, &state, at);
+        h.ui.windows.automation.take_combat_requests()
+    };
+    let asked = set(&mut h, "setting Monster range");
+    assert!(
+        matches!(asked[..], [CombatRequest::Reach(ReachAsk::Monster(m)), ..] if m > 40),
+        "{asked:?}"
+    );
+    let shown = h.ui.windows.automation.view.combat.reach.expect("shown");
+    assert!(shown.monster > 40, "shown at once: {shown:?}");
+    let asked = set(&mut h, "setting Nav point reach");
+    assert!(
+        matches!(asked[..], [CombatRequest::Reach(ReachAsk::Nav(t)), ..] if t > 50),
+        "{asked:?}"
+    );
+    let asked = set(&mut h, "setting Ring range");
+    assert!(
+        matches!(asked[..], [CombatRequest::Reach(ReachAsk::Ring(m)), ..] if m > 10),
+        "{asked:?}"
+    );
+    let asked = set(&mut h, "setting Blast (0 = off)");
+    assert!(
+        matches!(asked[..], [CombatRequest::Reach(ReachAsk::Blast(m)), ..] if m > 20),
+        "{asked:?}"
+    );
+    assert!(set(&mut h, "setting Approach range").is_empty());
+}
+
+#[test]
+fn a_range_is_typed_into_its_box_entered_by_enter_or_a_press_elsewhere() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.combat.reach = Some(ReachView {
+        monster: 20,
+        ring: 5,
+        blast: 0,
+        nav_tenths: 30,
+    });
+    open(&mut h, &state);
+    let tab = control(&h, "tab ranges");
+    click(&mut h, &state, tab);
+    for _ in 0..30 {
+        h.frame(&state);
+    }
+    let _ = h.ui.windows.automation.take_combat_requests();
+    let type_into = |h: &mut Harness, name: &str, text: &str| {
+        let r = control(h, name);
+        click(h, &state, r);
+        h.input.chars = text.chars().collect();
+        h.frame(&state);
+    };
+
+    // The number shown is selected, so what is typed replaces it.
+    type_into(&mut h, "field Monster range", "35");
+    assert!(h.ui.windows.automation.take_combat_requests().is_empty());
+    h.input.keys.push(vk::ENTER);
+    h.frame(&state);
+    let asked = h.ui.windows.automation.take_combat_requests();
+    assert_eq!(asked, [CombatRequest::Reach(ReachAsk::Monster(35))]);
+
+    // A press on another box enters it, and that box takes the keyboard.
+    type_into(&mut h, "field Monster range", "50");
+    type_into(&mut h, "field Ring range", "12");
+    let asked = h.ui.windows.automation.take_combat_requests();
+    assert_eq!(asked, [CombatRequest::Reach(ReachAsk::Monster(50))]);
+
+    // So does a press on a slider drawn before the box.
+    let r = control(&h, "setting Monster range");
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_combat_requests();
+    assert!(
+        asked.contains(&CombatRequest::Reach(ReachAsk::Ring(12))),
+        "{asked:?}"
+    );
+
+    // Escape leaves the number as it was.
+    type_into(&mut h, "field Ring range", "40");
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(h.ui.windows.automation.take_combat_requests().is_empty());
+}
+
+/// Auto-Heal's settings as the shell hands them over: RynthAi's defaults.
+fn recharge_view() -> RechargeView {
+    RechargeView {
+        lines: vec![
+            ("health_below", 60),
+            ("health_emergency_below", 30),
+            ("stamina_to_health_below", 30),
+            ("stamina_to_health_stamina", 20),
+            ("stamina_below", 30),
+            ("restam_to", 0),
+            ("mana_below", 40),
+            ("health_idle_below", 95),
+            ("stamina_idle_below", 0),
+            ("mana_idle_below", 95),
+            ("health_others_below", 50),
+            ("stamina_others_below", 10),
+            ("mana_others_below", 10),
+            ("recovery_retry_ms", 1000),
+        ],
+        failsafe_recall: false,
+        held: [false; 3],
+    }
+}
+
+/// The window open with its drawer `tab` out.
+fn drawer_open(h: &mut Harness, state: &GameState, tab: &str) {
+    open(h, state);
+    let r = control(h, tab);
+    click(h, state, r);
+    for _ in 0..30 {
+        h.frame(state);
+    }
+    let _ = h.ui.windows.automation.take_requests();
+}
+
+fn line(h: &Harness, key: &str) -> u32 {
+    h.ui.windows
+        .automation
+        .view
+        .recharge
+        .as_ref()
+        .and_then(|r| r.lines.iter().find(|(k, _)| *k == key))
+        .map(|(_, v)| *v)
+        .expect("a line")
+}
+
+#[test]
+fn every_line_of_the_recharge_drawer_is_set_with_the_mouse() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.recharge = Some(recharge_view());
+    drawer_open(&mut h, &state, "tab recharge");
+    // Where the window first opens, the whole drawer is on the screen.
+    for (name, r) in &h.ui.windows.rynthai.state.controls {
+        if name.starts_with("setting ") {
+            assert!(
+                r.x >= 0.0 && r.right() <= h.screen.0 && r.bottom() <= h.screen.1,
+                "{name} is off the screen: {r:?}"
+            );
+        }
+    }
+    for (label, key) in [
+        ("Heal At", "health_below"),
+        ("Emergency Heal At", "health_emergency_below"),
+        ("Stamina To Health At", "stamina_to_health_below"),
+        ("Stamina To Health Min Stamina", "stamina_to_health_stamina"),
+        ("Re-stam At", "stamina_below"),
+        ("Re-stam To", "restam_to"),
+        ("Get Mana At", "mana_below"),
+        ("Top HP", "health_idle_below"),
+        ("Top Stam", "stamina_idle_below"),
+        ("Top Mana", "mana_idle_below"),
+        ("Heal Others", "health_others_below"),
+        ("Re-stam Others", "stamina_others_below"),
+        ("Infuse Others", "mana_others_below"),
+    ] {
+        // A click three quarters along its slider.
+        let r = control(&h, &format!("setting {label}"));
+        let at = Rect::new(r.x + r.w * 0.75, r.y, 2.0, r.h);
+        click(&mut h, &state, at);
+        let asked = h.ui.windows.automation.take_requests();
+        assert!(
+            matches!(&asked[..], [AutomationRequest::Recharge(RechargeAsk::Line(k, v)), ..]
+                if *k == key && (60..=90).contains(v)),
+            "{label}: {asked:?}"
+        );
+        assert!((60..=90).contains(&line(&h, key)), "{label} shown at once");
+    }
+    // Recovery Retry runs from 1000 to 5000 milliseconds: three quarters along is about 4000.
+    let r = control(&h, "setting Recovery Retry (ms)");
+    click(&mut h, &state, Rect::new(r.x + r.w * 0.75, r.y, 2.0, r.h));
+    let asked = h.ui.windows.automation.take_requests();
+    assert!(
+        matches!(&asked[..], [AutomationRequest::Recharge(RechargeAsk::Line("recovery_retry_ms", v)), ..]
+            if (3500..=4500).contains(v)),
+        "{asked:?}"
+    );
+    // A number typed into its box and entered.
+    for (label, typed, key, want) in [
+        ("Top Stam", "55", "stamina_idle_below", 55),
+        ("Heal Others", "45", "health_others_below", 45),
+        ("Recovery Retry (ms)", "2500", "recovery_retry_ms", 2500),
+        // Under a second is a second: Pyreal casts at most once a second.
+        ("Recovery Retry (ms)", "200", "recovery_retry_ms", 1000),
+    ] {
+        let r = control(&h, &format!("field {label}"));
+        click(&mut h, &state, r);
+        h.input.chars = typed.chars().collect();
+        h.frame(&state);
+        h.input.keys.push(vk::ENTER);
+        h.frame(&state);
+        assert_eq!(
+            h.ui.windows.automation.take_requests(),
+            [AutomationRequest::Recharge(RechargeAsk::Line(key, want))],
+            "{label} {typed}"
+        );
+    }
+}
+
+#[test]
+fn the_recharge_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.recharge = Some(recharge_view());
+    drawer_open(&mut h, &state, "tab recharge");
+    let tick = |h: &mut Harness, label: &str| {
+        let f = control(h, &format!("field {label}"));
+        click(h, &state, Rect::new(f.x + 4.0, f.y, 8.0, f.h));
+        h.ui.windows.automation.take_requests()
+    };
+    for (label, ask) in [
+        ("No health recharge", RechargeAsk::Hold("health", true)),
+        ("No stamina recharge", RechargeAsk::Hold("stamina", true)),
+        ("No mana recharge", RechargeAsk::Hold("mana", true)),
+        ("HP Failsafe Recall", RechargeAsk::FailsafeRecall(true)),
+        // Ticked, a second click lets go.
+        ("No mana recharge", RechargeAsk::Hold("mana", false)),
+    ] {
+        assert_eq!(
+            tick(&mut h, label),
+            [AutomationRequest::Recharge(ask)],
+            "{label}"
+        );
+    }
+    // The helper lines and Recovery Retry, greyed before, take a typed number too.
+    for (label, key, want) in [
+        ("Heal Others", "health_others_below", 40),
+        ("Re-stam Others", "stamina_others_below", 40),
+        ("Infuse Others", "mana_others_below", 40),
+        ("Recovery Retry (ms)", "recovery_retry_ms", 3000),
+    ] {
+        let r = control(&h, &format!("field {label}"));
+        click(&mut h, &state, r);
+        h.input.chars = want.to_string().chars().collect();
+        h.frame(&state);
+        h.input.keys.push(vk::ENTER);
+        h.frame(&state);
+        assert_eq!(
+            h.ui.windows.automation.take_requests(),
+            [AutomationRequest::Recharge(RechargeAsk::Line(key, want))],
+            "{label} is not greyed"
+        );
+    }
+}
+
+#[test]
+fn no_recharge_for_now_in_the_menu_holds_all_three_and_lets_them_go() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    let mut view = recharge_view();
+    view.held = [true, false, false];
+    h.ui.windows.automation.view.recharge = Some(view);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    // Only some held: the menu's row holds them all; all held: it lets them go.
+    for on in [true, false] {
+        let r = control(&h, "options");
+        click(&mut h, &state, r);
+        let item = control(&h, "menu No recharge for now");
+        click(&mut h, &state, item);
+        assert_eq!(
+            h.ui.windows.automation.take_requests(),
+            [AutomationRequest::Recharge(RechargeAsk::Hold("all", on))]
+        );
+    }
+}
+
+#[test]
+fn force_rebuff_asks_while_buffing_is_on_and_a_right_click_cancels() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    running(&mut h);
+    drawer_open(&mut h, &state, "tab remote");
+    for c in ["force rebuff", "remote Rebuff", "remote Full CFB"] {
+        let r = control(&h, c);
+        click(&mut h, &state, r);
+        assert_eq!(
+            h.ui.windows.automation.take_requests(),
+            [AutomationRequest::Rebuff(true)],
+            "{c}"
+        );
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        h.frame(&state);
+        h.input.pressed[1] = true;
+        h.frame(&state);
+        assert_eq!(
+            h.ui.windows.automation.take_requests(),
+            [AutomationRequest::Rebuff(false)],
+            "{c}, right-clicked"
+        );
+    }
+}
+
+#[test]
+fn the_buffs_row_chooses_a_buff_profile_and_profile_and_layout_are_greyed() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.buffs = Some(BuffsView {
+        profiles: vec!["Mine".to_owned(), "Standard".to_owned()],
+        chosen: "Standard".to_owned(),
+    });
+    drawer_open(&mut h, &state, "tab files");
+    for c in ["file PROFILE", "file LAYOUT"] {
+        let r = control(&h, c);
+        click(&mut h, &state, r);
+        assert!(h.ui.windows.rynthai.state.popup.is_none(), "{c} is greyed");
+    }
+    let r = control(&h, "file BUFFS");
+    click(&mut h, &state, r);
+    h.frame(&state);
+    let pick = control(&h, "pick Mine");
+    click(&mut h, &state, pick);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [AutomationRequest::BuffProfile("Mine".to_owned())]
+    );
+    let chosen = h.ui.windows.automation.view.buffs.as_ref().expect("buffs");
+    assert_eq!(chosen.chosen, "Mine", "shown at once");
+}
+
+/// Two named profiles, Main in use, and two layouts, none in use.
+fn with_profiles(h: &mut Harness) {
+    let v = &mut h.ui.windows.automation.view;
+    v.profiles = Some(NamedRow {
+        items: vec!["Main".to_owned(), "Tank".to_owned()],
+        chosen: Some("Main".to_owned()),
+    });
+    v.layouts = Some(NamedRow {
+        items: vec!["Wide".to_owned(), "Tall".to_owned()],
+        chosen: None,
+    });
+}
+
+/// A row's file menu opened and its row `item` pressed.
+fn file_menu(h: &mut Harness, state: &GameState, row: &str, item: &str) {
+    let r = control(h, &format!("file menu {row}"));
+    click(h, state, r);
+    h.frame(state);
+    let r = control(h, &format!("menu {item}"));
+    click(h, state, r);
+    h.frame(state);
+}
+
+fn named(k: NamedKind, a: NamedAct) -> AutomationRequest {
+    AutomationRequest::Named(k, a)
+}
+
+#[test]
+fn the_profile_row_lists_the_named_profiles_and_loads_the_one_picked() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    with_profiles(&mut h);
+    drawer_open(&mut h, &state, "tab files");
+    let r = control(&h, "file PROFILE");
+    click(&mut h, &state, r);
+    h.frame(&state);
+    let pick = control(&h, "pick Tank");
+    click(&mut h, &state, pick);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [named(NamedKind::Profile, NamedAct::Choose("Tank".into()))]
+    );
+}
+
+#[test]
+fn save_as_takes_a_typed_name_and_asks_before_replacing_another_profile() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    with_profiles(&mut h);
+    drawer_open(&mut h, &state, "tab files");
+    file_menu(&mut h, &state, "PROFILE", "Save As");
+    control(&h, "file name");
+    h.input.chars = "Solo".chars().collect();
+    h.frame(&state);
+    let ok = control(&h, "file yes");
+    click(&mut h, &state, ok);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [named(
+            NamedKind::Profile,
+            NamedAct::SaveAs {
+                name: "Solo".into(),
+                replace: false
+            }
+        )]
+    );
+    assert!(h.ui.windows.rynthai.state.popup.is_none());
+    // Another profile's name: a yes or no first, and only yes replaces it.
+    file_menu(&mut h, &state, "PROFILE", "Save As");
+    h.input.chars = "Tank".chars().collect();
+    h.frame(&state);
+    let ok = control(&h, "file yes");
+    click(&mut h, &state, ok);
+    assert!(h.ui.windows.automation.take_requests().is_empty());
+    assert!(matches!(
+        h.ui.windows.rynthai.state.popup,
+        Some((pyreal_rynthai_panel::Popup::Confirm(..), _))
+    ));
+    h.frame(&state);
+    let yes = control(&h, "file yes");
+    click(&mut h, &state, yes);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [named(
+            NamedKind::Profile,
+            NamedAct::SaveAs {
+                name: "Tank".into(),
+                replace: true
+            }
+        )]
+    );
+}
+
+#[test]
+fn new_and_rename_refuse_a_name_in_use_and_take_another() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    with_profiles(&mut h);
+    drawer_open(&mut h, &state, "tab files");
+    // Rename starts from the name it has.
+    file_menu(&mut h, &state, "PROFILE", "Rename");
+    assert_eq!(h.ui.windows.rynthai.state.file_name, "Main");
+    h.ui.windows.rynthai.state.file_name.clear();
+    h.input.chars = "Tank".chars().collect();
+    h.frame(&state);
+    let ok = control(&h, "file yes");
+    click(&mut h, &state, ok);
+    assert!(
+        h.ui.windows.automation.take_requests().is_empty(),
+        "Tank is another's name"
+    );
+    let no = control(&h, "file no");
+    click(&mut h, &state, no);
+    assert!(h.ui.windows.rynthai.state.popup.is_none());
+    file_menu(&mut h, &state, "PROFILE", "New");
+    h.input.chars = "Solo".chars().collect();
+    h.frame(&state);
+    let ok = control(&h, "file yes");
+    click(&mut h, &state, ok);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [named(NamedKind::Profile, NamedAct::New("Solo".into()))]
+    );
+}
+
+#[test]
+fn move_to_deleted_and_a_profiles_reload_ask_first() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    with_profiles(&mut h);
+    drawer_open(&mut h, &state, "tab files");
+    file_menu(&mut h, &state, "PROFILE", "Move to Deleted");
+    let no = control(&h, "file no");
+    click(&mut h, &state, no);
+    assert!(h.ui.windows.automation.take_requests().is_empty());
+    file_menu(&mut h, &state, "PROFILE", "Move to Deleted");
+    let yes = control(&h, "file yes");
+    click(&mut h, &state, yes);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [named(NamedKind::Profile, NamedAct::Delete)]
+    );
+    file_menu(&mut h, &state, "PROFILE", "Reload");
+    assert!(h.ui.windows.automation.take_requests().is_empty());
+    let yes = control(&h, "file yes");
+    click(&mut h, &state, yes);
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [named(NamedKind::Profile, NamedAct::Reload)]
+    );
+}
+
+#[test]
+fn a_layout_with_none_in_use_saves_as_and_greys_what_needs_one() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    with_profiles(&mut h);
+    drawer_open(&mut h, &state, "tab files");
+    for greyed in ["Save", "Rename", "Move to Deleted", "Reload"] {
+        file_menu(&mut h, &state, "LAYOUT", greyed);
+        assert!(
+            h.ui.windows.automation.take_requests().is_empty(),
+            "{greyed} has no layout to work on"
+        );
+        h.ui.windows.rynthai.state.popup = None;
+        h.frame(&state);
+    }
+    file_menu(&mut h, &state, "LAYOUT", "Open folder");
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [named(NamedKind::Layout, NamedAct::OpenFolder)]
+    );
+}
+
+#[test]
+fn the_nav_menu_greys_save_and_new_and_opens_its_folder() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    with_routes(&mut h);
+    h.ui.windows.automation.view.combat.hunt.route = Some(1);
+    drawer_open(&mut h, &state, "tab files");
+    for greyed in ["Save", "New"] {
+        file_menu(&mut h, &state, "NAV", greyed);
+        assert!(h.ui.windows.automation.take_requests().is_empty());
+        h.ui.windows.rynthai.state.popup = None;
+        h.frame(&state);
+    }
+    file_menu(&mut h, &state, "NAV", "Open folder");
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [named(NamedKind::Nav, NamedAct::OpenFolder)]
+    );
+    // Rename starts from the route's name.
+    file_menu(&mut h, &state, "NAV", "Rename");
+    assert_eq!(h.ui.windows.rynthai.state.file_name, "alpha run");
+}
+
+#[test]
+fn the_buffs_menu_greys_its_file_verbs_and_reloads() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.buffs = Some(BuffsView {
+        profiles: vec!["Mine".to_owned()],
+        chosen: "Mine".to_owned(),
+    });
+    drawer_open(&mut h, &state, "tab files");
+    for greyed in ["Save", "Save As", "New", "Rename", "Move to Deleted"] {
+        file_menu(&mut h, &state, "BUFFS", greyed);
+        assert!(h.ui.windows.automation.take_requests().is_empty());
+        assert!(
+            !matches!(
+                h.ui.windows.rynthai.state.popup,
+                Some((
+                    pyreal_rynthai_panel::Popup::Name(..)
+                        | pyreal_rynthai_panel::Popup::Confirm(..),
+                    _
+                ))
+            ),
+            "{greyed} opens nothing"
+        );
+        h.ui.windows.rynthai.state.popup = None;
+        h.frame(&state);
+    }
+    file_menu(&mut h, &state, "BUFFS", "Reload");
+    assert_eq!(
+        h.ui.windows.automation.take_requests(),
+        [named(NamedKind::Buffs, NamedAct::Reload)]
+    );
+}
+
+#[test]
+fn a_recharge_line_is_pinned_from_the_scrolled_pin_list() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.recharge = Some(recharge_view());
+    drawer_open(&mut h, &state, "tab quick");
+    let plus = control(&h, "pin list");
+    click(&mut h, &state, plus);
+    h.frame(&state);
+    let first = control(&h, "pin Monster range");
+    // The wheel brings the last of the list into view.
+    h.move_to(first.x + 20.0, first.y + 4.0);
+    for _ in 0..40 {
+        h.input.wheel = -1.0;
+        h.frame(&state);
+    }
+    let last = control(&h, "pin HP Failsafe Recall");
+    click(&mut h, &state, last);
+    assert_eq!(
+        h.ui.windows.rynthai.state.prefs.pinned,
+        [pyreal_rynthai_panel::Setting::FailsafeRecall]
+    );
+}
+
+#[test]
+fn a_launcher_opens_the_rynthai_settings_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::Options));
+    let r = control(&h, "launcher Settings");
+    click(&mut h, &state, r);
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert!(!h.ui.windows.is_open(WindowId::Options));
+}
+
+#[test]
+fn a_drawer_slides_out_and_widens_the_window_keeping_the_dashboard_still() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let width = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::RynthAi)
+            .map(|(_, r)| r)
+            .expect("open")
+    };
+    let before = width(&h);
+    let run_before = control(&h, "run");
+    let tab = control(&h, "tab ranges");
+    click(&mut h, &state, tab);
+    for _ in 0..30 {
+        h.frame(&state);
+    }
+    let after = width(&h);
+    assert!(after.w > before.w + 200.0, "{before:?} then {after:?}");
+    let run_after = control(&h, "run");
+    assert!(
+        (run_after.x - run_before.x).abs() < 2.0,
+        "the dashboard moved: {run_before:?} then {run_after:?}"
+    );
+    control(&h, "setting Monster range");
+}
+
+#[test]
+fn the_options_menu_opens_and_its_switches_change_what_shows() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let r = control(&h, "options");
+    click(&mut h, &state, r);
+    let item = control(&h, "menu Show Report button");
+    click(&mut h, &state, item);
+    assert!(!h.ui.windows.rynthai.state.prefs.show_report);
+    control(&h, "menu Pop out");
+}
+
+/// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the RynthAi window running,
+/// each drawer out, the options menu open, and the window beside Automation and the Character
+/// window, in the Horizon and Throne of Destiny schemes, into `<PYREAL_UI_SHOTS>/rynthai-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_rynthai_window_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    for (scheme, name) in [
+        (ColourScheme::Horizon, "horizon"),
+        (ColourScheme::ThroneOfDestiny, "throne"),
+    ] {
+        let state = in_world();
+        let (mut h, art) = harness_and_art(scheme);
+        running(&mut h);
+        h.ui.windows.automation.view.combat.reach = Some(ReachView {
+            monster: 27,
+            ring: 5,
+            blast: 0,
+            nav_tenths: 30,
+        });
+        h.ui.windows.automation.view.recharge = Some(recharge_view());
+        with_profiles(&mut h);
+        with_routes(&mut h);
+        h.ui.windows.automation.view.combat.hunt.route = Some(1);
+        h.ui.windows.automation.view.buffs = Some(BuffsView {
+            profiles: vec!["Mine".to_owned(), "Standard".to_owned()],
+            chosen: "Standard".to_owned(),
+        });
+        open(&mut h, &state);
+        crate::ui_shots::write(&dir.join(format!("rynthai-{name}-dash.png")), &h, &art);
+        for (tab, drawer) in [
+            ("tab ranges", "ranges"),
+            ("tab files", "files"),
+            ("tab patrol", "patrol"),
+            ("tab remote", "remote"),
+            ("tab recharge", "recharge"),
+            ("tab quick", "mysettings"),
+        ] {
+            let r = control(&h, tab);
+            click(&mut h, &state, r);
+            // The pointer away, so no tooltip covers the drawer.
+            h.move_to(1900.0, 600.0);
+            for _ in 0..30 {
+                h.frame(&state);
+            }
+            crate::ui_shots::write(
+                &dir.join(format!("rynthai-{name}-drawer-{drawer}.png")),
+                &h,
+                &art,
+            );
+            if drawer == "files" {
+                // The Profile row's file menu, its Save As box, and the Nav row's menu.
+                let r = control(&h, "file menu PROFILE");
+                click(&mut h, &state, r);
+                h.move_to(1900.0, 600.0);
+                h.frame(&state);
+                crate::ui_shots::write(
+                    &dir.join(format!("rynthai-{name}-files-menu.png")),
+                    &h,
+                    &art,
+                );
+                let r = control(&h, "menu Save As");
+                click(&mut h, &state, r);
+                h.input.chars = "Tank".chars().collect();
+                h.move_to(1900.0, 600.0);
+                h.frame(&state);
+                h.frame(&state);
+                crate::ui_shots::write(
+                    &dir.join(format!("rynthai-{name}-files-save-as.png")),
+                    &h,
+                    &art,
+                );
+                h.ui.windows.rynthai.state.popup = None;
+                h.ui.windows.rynthai.state.file_focus = 0;
+                h.frame(&state);
+                let r = control(&h, "file menu NAV");
+                click(&mut h, &state, r);
+                // Over Save, for its greyed tooltip.
+                h.frame(&state);
+                let save = control(&h, "menu Save");
+                h.move_to(save.x + save.w / 2.0, save.y + save.h / 2.0);
+                for _ in 0..40 {
+                    h.frame(&state);
+                }
+                crate::ui_shots::write(
+                    &dir.join(format!("rynthai-{name}-files-nav-menu.png")),
+                    &h,
+                    &art,
+                );
+                h.ui.windows.rynthai.state.popup = None;
+                h.move_to(1900.0, 600.0);
+                h.frame(&state);
+            }
+        }
+        let r = control(&h, "options");
+        click(&mut h, &state, r);
+        crate::ui_shots::write(&dir.join(format!("rynthai-{name}-options.png")), &h, &art);
+        let r = control(&h, "options");
+        click(&mut h, &state, r);
+        // Beside Pyreal's own windows.
+        h.ui.windows.open(WindowId::Character, 0.0);
+        for _ in 0..30 {
+            h.frame(&state);
+        }
+        crate::ui_shots::write(&dir.join(format!("rynthai-{name}-beside.png")), &h, &art);
+
+        // A file list open over its drawer, then cut by a search.
+        let (mut h, art) = harness_and_art(scheme);
+        running(&mut h);
+        nav_list_open(&mut h, &state);
+        crate::ui_shots::write(&dir.join(format!("rynthai-{name}-list-open.png")), &h, &art);
+        h.input.chars = "ro".chars().collect();
+        h.frame(&state);
+        h.frame(&state);
+        crate::ui_shots::write(
+            &dir.join(format!("rynthai-{name}-list-search.png")),
+            &h,
+            &art,
+        );
+
+        // The Mini Remote's loot list open over its drawer.
+        let (mut h, art) = harness_and_art(scheme);
+        running(&mut h);
+        h.ui.windows.automation.view.loot =
+            Some(pyreal_horizon::ui::panels::automation::loot::LootView {
+                profiles: [
+                    "Salvage",
+                    "(none)",
+                    "Rares only",
+                    "keep pyreals",
+                    "Mana stones",
+                ]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+                ..Default::default()
+            });
+        open(&mut h, &state);
+        let tab = control(&h, "tab remote");
+        click(&mut h, &state, tab);
+        for _ in 0..30 {
+            h.frame(&state);
+        }
+        let field = control(&h, "remote loot");
+        click(&mut h, &state, field);
+        h.frame(&state);
+        crate::ui_shots::write(
+            &dir.join(format!("rynthai-{name}-remote-loot-list.png")),
+            &h,
+            &art,
+        );
+    }
+}
+
+/// The panel's own rect: its run key's left less its padding, to the report key's right.
+fn dash(h: &Harness) -> Rect {
+    let run = control(h, "run");
+    let report = control(h, "report");
+    Rect::new(
+        run.x,
+        run.y,
+        report.right() - run.x,
+        report.bottom() - run.y,
+    )
+}
+
+#[test]
+fn the_drawer_tabs_are_cut_at_the_panels_edge_and_draw_nothing_over_it() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let d = dash(&h);
+    let areas = h.ui.windows.rynthai.state.tab_areas;
+    let left = areas[0].expect("tabs on the left");
+    let right = areas[1].expect("tabs on the right");
+    // The panel's edges are its padding (8 px) out from its controls.
+    assert!(
+        left.right() <= d.x - 8.0 + 0.5,
+        "{left:?} reaches over {d:?}"
+    );
+    assert!(
+        right.x >= d.right() + 8.0 - 0.5,
+        "{right:?} reaches over {d:?}"
+    );
+    // While a drawer slides out too.
+    let tab = control(&h, "tab ranges");
+    click(&mut h, &state, tab);
+    h.frame(&state);
+    let d = dash(&h);
+    let left = h.ui.windows.rynthai.state.tab_areas[0].expect("tabs on the left");
+    assert!(
+        left.right() <= d.x - 8.0 + 0.5,
+        "{left:?} reaches over {d:?}"
+    );
+}
+
+#[test]
+fn bare_it_has_no_title_bar_is_moved_by_its_header_and_closed_by_its_x() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let rect = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::RynthAi)
+            .map(|(_, r)| r)
+            .expect("open")
+    };
+    // The window is the panel and its tabs: nothing over the header.
+    let header = control(&h, "header");
+    let before = rect(&h);
+    assert!(
+        header.y - before.y < 12.0,
+        "a title bar over {header:?} in {before:?}"
+    );
+    // Dragged by the header.
+    h.move_to(header.x + 20.0, header.y + 8.0);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.move_to(header.x + 120.0, header.y + 68.0);
+    h.frame(&state);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let after = rect(&h);
+    assert!(
+        (after.x - before.x - 100.0).abs() < 2.0,
+        "{before:?} then {after:?}"
+    );
+    assert!(
+        (after.y - before.y - 60.0).abs() < 2.0,
+        "{before:?} then {after:?}"
+    );
+    // What is kept is where the dashboard itself stands, its drawers' tabs aside.
+    let left = h.ui.windows.rynthai.state.dash_left;
+    assert_eq!(
+        h.ui.windows.rynthai.state.prefs.at,
+        Some((
+            pyreal_primitives::num::to_i32((after.x + left).round()),
+            pyreal_primitives::num::to_i32(after.y.round())
+        ))
+    );
+    // Locked, the header holds it still.
+    let lock = control(&h, "lock");
+    click(&mut h, &state, lock);
+    let header = control(&h, "header");
+    h.move_to(header.x + 20.0, header.y + 8.0);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.move_to(header.x + 220.0, header.y + 8.0);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    assert!((rect(&h).x - after.x).abs() < 0.5);
+    // Closed by its X, and opened again from the menu's entry.
+    let x = control(&h, "close");
+    click(&mut h, &state, x);
+    assert!(!h.ui.windows.is_open(WindowId::RynthAi));
+}
+
+/// The run key's place, which is the dashboard's: it must not move by a pixel.
+fn run_at(h: &Harness) -> (f32, f32) {
+    let r = control(h, "run");
+    (r.x, r.y)
+}
+
+/// `n` frames, the dashboard where `at` says on each.
+fn still_for(h: &mut Harness, state: &GameState, n: usize, at: (f32, f32), what: &str) {
+    for i in 0..n {
+        h.frame(state);
+        assert_eq!(run_at(h), at, "the dashboard moved on frame {i} of {what}");
+    }
+}
+
+/// A click on the control `name`, the dashboard where `at` says on each of its frames.
+fn click_still(h: &mut Harness, state: &GameState, name: &str, at: (f32, f32)) {
+    let r = control(h, name);
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    still_for(h, state, 1, at, name);
+    h.press();
+    still_for(h, state, 1, at, name);
+    h.release();
+    still_for(h, state, 1, at, name);
+}
+
+/// Open the window with the dashboard left at `saved` (and `left` out on the left), and give
+/// where it stands, checked from its first frame on.
+fn open_at(
+    h: &mut Harness,
+    state: &GameState,
+    saved: Option<(i32, i32)>,
+    left: Option<pyreal_rynthai_panel::Drawer>,
+) -> (f32, f32) {
+    h.ui.windows.rynthai.state.prefs.at = saved;
+    h.ui.windows.rynthai.state.prefs.left = left;
+    h.frame(state);
+    h.ui.windows.open_by_name("rynthai");
+    h.frame(state);
+    let at = run_at(h);
+    still_for(h, state, 40, at, "opening");
+    at
+}
+
+/// Where the dashboard was left, the drawer out on its left, and what that start is.
+type Start = (
+    Option<(i32, i32)>,
+    Option<pyreal_rynthai_panel::Drawer>,
+    &'static str,
+);
+
+#[test]
+fn the_dashboard_stays_still_on_every_frame_as_drawers_open_slide_switch_and_close() {
+    let state = in_world();
+    // Where the window opens of itself, against the left and right edges of the screen, and
+    // where it was left with a drawer out.
+    let starts: [Start; 4] = [
+        (None, None, "the window's own place"),
+        (Some((0, 300)), None, "the screen's left edge"),
+        (Some((1920 - 340, 300)), None, "the screen's right edge"),
+        (
+            Some((700, 200)),
+            Some(pyreal_rynthai_panel::Drawer::Remote),
+            "a saved place with the Mini Remote out",
+        ),
+    ];
+    for (saved, left, what) in starts {
+        let mut h = harness(ColourScheme::Horizon);
+        let at = open_at(&mut h, &state, saved, left);
+        if let Some((x, y)) = saved {
+            // The run key sits inside the dashboard's padding.
+            assert!(
+                (f64::from(at.0) - f64::from(x) - 8.0).abs() < 2.0
+                    && f64::from(at.1) - f64::from(y) < 80.0,
+                "{what}: the dashboard is at {at:?}, not where it was left"
+            );
+        }
+        for (tab, frames) in [
+            ("tab ranges", 30),
+            ("tab files", 30),
+            ("tab patrol", 4),
+            ("tab remote", 30),
+            ("tab remote", 30),
+            ("tab recharge", 30),
+            ("tab quick", 30),
+            ("tab ranges", 30),
+            ("tab quick", 30),
+            ("tab ranges", 30),
+        ] {
+            click_still(&mut h, &state, tab, at);
+            still_for(&mut h, &state, frames, at, &format!("{what}, {tab}"));
+        }
+    }
+}
+
+/// Three routes, out of order, for the Nav row's list.
+fn with_routes(h: &mut Harness) {
+    h.ui.windows.automation.view.combat.hunt.routes = vec![
+        "Zebra loop".to_owned(),
+        "alpha run".to_owned(),
+        "Mid route".to_owned(),
+    ];
+}
+
+/// The Loaded files drawer out and the Nav row's list open over it.
+fn nav_list_open(h: &mut Harness, state: &GameState) {
+    with_routes(h);
+    open(h, state);
+    let tab = control(h, "tab files");
+    click(h, state, tab);
+    for _ in 0..30 {
+        h.frame(state);
+    }
+    let nav = control(h, "file NAV");
+    click(h, state, nav);
+    h.frame(state);
+}
+
+#[test]
+fn an_open_file_list_draws_over_the_drawers_and_takes_the_pointer_before_them() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    nav_list_open(&mut h, &state);
+    let pr =
+        h.ui.windows
+            .rynthai
+            .state
+            .popup_rect
+            .expect("the list is open");
+    // The list's ground is solid: a flat fill of full alpha over its middle. After it, nothing
+    // of the panel or its drawers is drawn over the list: what follows is cut to the list or
+    // lies inside it.
+    let quads = &h.list.quads;
+    let (cx, cy) = (pr.x + pr.w / 2.0, pr.y + pr.h / 2.0);
+    let ground = quads
+        .iter()
+        .position(|q| {
+            q.tex.is_none()
+                && q.colour >> 24 == 0xFF
+                && q.dst.contains(cx, cy)
+                && q.dst.w >= pr.w - 12.0
+                && q.dst.h >= pr.h - 12.0
+        })
+        .expect("a solid ground under the list");
+    let within = |r: &Rect| {
+        r.x >= pr.x - 1.0
+            && r.y >= pr.y - 1.0
+            && r.right() <= pr.right() + 1.0
+            && r.bottom() <= pr.bottom() + 1.0
+    };
+    for q in &quads[ground..] {
+        if q.dst.intersect(&pr).is_some() {
+            assert!(
+                within(&q.dst),
+                "{:?} is drawn over the list at {pr:?}",
+                q.dst
+            );
+            if let Some(c) = q.clip {
+                assert!(
+                    within(&c),
+                    "{:?}, cut to {c:?}, is drawn over the list",
+                    q.dst
+                );
+            }
+        }
+    }
+    // The Loot row's field lies under the list: over it, it neither lights nor shows its
+    // tooltip, and a click there is the list's.
+    let loot = control(&h, "file LOOT");
+    let under = loot
+        .intersect(&pr)
+        .expect("the Loot row lies under the list");
+    h.move_to(under.x + under.w / 2.0, under.y + under.h / 2.0);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(
+        h.ui.windows.tip().is_none(),
+        "a drawer's tooltip over the list: {:?}",
+        h.ui.windows.tip()
+    );
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let popup = h.ui.windows.rynthai.state.popup;
+    assert!(
+        !matches!(
+            popup,
+            Some((
+                pyreal_rynthai_panel::Popup::Pick(pyreal_rynthai_panel::FileKind::Loot),
+                _
+            ))
+        ),
+        "the click went to the Loot row under the list"
+    );
+}
+
+#[test]
+fn a_file_list_opens_on_its_search_with_the_files_in_order_and_cuts_them_as_you_type() {
+    use pyreal_horizon::ui::input::vk;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    nav_list_open(&mut h, &state);
+    // The search box is the list's top line and has the keyboard.
+    let search = control(&h, "pick search");
+    let rows: Vec<Rect> = ["pick alpha run", "pick Mid route", "pick Zebra loop"]
+        .iter()
+        .map(|n| control(&h, n))
+        .collect();
+    assert!(search.bottom() <= rows[0].y, "{search:?} over {rows:?}");
+    assert!(
+        rows[0].y < rows[1].y && rows[1].y < rows[2].y,
+        "not in alphabetical order: {rows:?}"
+    );
+    assert!(h.ui.text_focus, "the search box doesn't have the keyboard");
+    // Typing cuts the list as it goes.
+    h.input.chars = "RO".chars().collect();
+    h.frame(&state);
+    h.frame(&state);
+    let names: Vec<&String> =
+        h.ui.windows
+            .rynthai
+            .state
+            .controls
+            .iter()
+            .map(|(n, _)| n)
+            .collect();
+    assert!(names.iter().any(|n| *n == "pick Mid route"), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|n| *n == "pick alpha run" || *n == "pick Zebra loop"),
+        "{names:?}"
+    );
+    assert!(h.ui.text_focus, "typing let go of the box");
+    // Enter picks the first left: Mid route, the third in the list.
+    h.input.keys.push(vk::ENTER);
+    h.frame(&state);
+    assert!(
+        h.ui.windows.rynthai.state.popup.is_none(),
+        "Enter left the list open"
+    );
+    let asked = format!("{:?}", h.ui.windows.automation.combat_requests());
+    assert!(asked.contains("Route(2)"), "{asked}");
+    // Escape closes it, and opening it again starts the search afresh.
+    let nav = control(&h, "file NAV");
+    click(&mut h, &state, nav);
+    h.frame(&state);
+    assert!(h.ui.windows.rynthai.state.pick_search.is_empty());
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    assert!(
+        h.ui.windows.rynthai.state.popup.is_none(),
+        "Escape left the list open"
+    );
+}
+
+#[test]
+fn every_drawers_labels_end_before_their_fields_in_both_schemes() {
+    let state = in_world();
+    for scheme in [ColourScheme::Horizon, ColourScheme::ThroneOfDestiny] {
+        let (mut h, _art) = harness_and_art(scheme);
+        running(&mut h);
+        h.ui.windows.automation.view.recharge = Some(recharge_view());
+        open(&mut h, &state);
+        for tab in [
+            "tab ranges",
+            "tab files",
+            "tab patrol",
+            "tab remote",
+            "tab recharge",
+            "tab quick",
+        ] {
+            let r = control(&h, tab);
+            click(&mut h, &state, r);
+            for _ in 0..30 {
+                h.frame(&state);
+            }
+            let controls = &h.ui.windows.rynthai.state.controls;
+            let mut checked = 0;
+            for (name, label) in controls {
+                let Some(what) = name.strip_prefix("label ") else {
+                    continue;
+                };
+                let field = control(&h, &format!("field {what}"));
+                assert!(
+                    label.right() <= field.x + 0.5,
+                    "{scheme:?}, {tab}: the label {what} at {label:?} runs into its field at {field:?}"
+                );
+                checked += 1;
+            }
+            assert!(checked > 0, "{scheme:?}, {tab}: no labels drawn");
+        }
+    }
+}
+
+/// A right-click on the Hunt launcher: the hunt's settings from Where to Hunt, as Pyreal keeps them
+/// (Hunting an area on, roaming the area).
+fn hunt_window_open(h: &mut Harness, state: &GameState) {
+    let v = &mut h.ui.windows.automation.view;
+    v.combat.hunt.radius = 80;
+    v.combat.hunt.range = 175;
+    v.features.insert(
+        BotFeature::CombatRoam,
+        FeatureView {
+            on: true,
+            doing: Some("Roaming the area.".into()),
+            notes: vec!["Hunting within 80 metres of 43.9N 54.9E.".into()],
+            ..FeatureView::default()
+        },
+    );
+    open(h, state);
+    let r = control(h, "launcher Hunt");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(state);
+    h.input.down[1] = true;
+    h.input.pressed[1] = true;
+    h.frame(state);
+    h.input.down[1] = false;
+    h.input.released[1] = true;
+    h.frame(state);
+}
+
+/// RynthAi's Outdoor Hunt window opens from the Hunt launcher's right-click with every setting
+/// it has; each asks the client, a number typed or slid.
+#[test]
+fn a_right_click_on_hunt_opens_the_outdoor_hunt_window_and_its_settings_ask_the_client() {
+    use pyreal_horizon::ui::panels::automation::HuntAsk;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    hunt_window_open(&mut h, &state);
+    let texts = h.ui.windows.rynthai.state.texts.clone();
+    for t in [
+        "OUTDOOR HUNT",
+        "Roaming the area for monsters.",
+        "Hunt On Login",
+        "Keep Hunting After Death",
+        "Hunt Range",
+        "Hunt Radius",
+        "Roam when nothing is in range",
+        "Go for",
+        "Nearest",
+        "Biggest pack",
+        "Most XP",
+    ] {
+        assert!(texts.iter().any(|x| x == t), "{t} is not drawn: {texts:?}");
+    }
+    let _ = h.ui.windows.automation.take_combat_requests();
+    let _ = h.ui.windows.automation.take_requests();
+
+    // The range typed: a click on its box, the number, Enter.
+    let field = control(&h, "field Hunt Range");
+    click(&mut h, &state, field);
+    h.input.chars = "250".chars().collect();
+    h.frame(&state);
+    h.input.keys = vec![pyreal_ui_kit::input::vk::ENTER];
+    h.frame(&state);
+    h.frame(&state);
+    let asked = h.ui.windows.automation.take_combat_requests();
+    assert!(
+        asked.contains(&CombatRequest::Hunt(HuntAsk::Range(250))),
+        "{asked:?}"
+    );
+    assert_eq!(
+        h.ui.windows.automation.view.combat.hunt.range, 250,
+        "shown at once"
+    );
+
+    // Anywhere, then a radius slid.
+    let r = control(&h, "preset Anywhere");
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_combat_requests();
+    assert!(
+        asked.contains(&CombatRequest::Hunt(HuntAsk::Radius(0))),
+        "{asked:?}"
+    );
+    let r = control(&h, "setting Hunt Radius");
+    click(&mut h, &state, Rect::new(r.x + r.w * 0.8, r.y, 2.0, r.h));
+    let asked = h.ui.windows.automation.take_combat_requests();
+    assert!(
+        matches!(asked[..], [CombatRequest::Hunt(HuntAsk::Radius(m)), ..] if m > 300),
+        "{asked:?}"
+    );
+
+    // Roaming off, and the biggest pack.
+    let r = control(&h, "check Roam when nothing is in range");
+    click(&mut h, &state, r);
+    let r = control(&h, "go for Biggest pack");
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_combat_requests();
+    assert!(
+        asked.contains(&CombatRequest::Hunt(HuntAsk::Roam(false))),
+        "{asked:?}"
+    );
+    assert!(
+        asked.contains(&CombatRequest::Hunt(HuntAsk::Pick(1))),
+        "{asked:?}"
+    );
+
+    // Keep Hunting After Death is Keep Hunting While I Am Away; Hunt On Login is Where to
+    // Hunt's own, kept with it.
+    let r = control(&h, "check Keep Hunting After Death");
+    click(&mut h, &state, r);
+    let r = control(&h, "check Hunt On Login");
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_requests();
+    assert_eq!(
+        asked,
+        vec![AutomationRequest::Switch {
+            feature: BotFeature::CombatUnattended,
+            on: true
+        }]
+    );
+    let asked = h.ui.windows.automation.take_combat_requests();
+    assert_eq!(asked, [CombatRequest::Hunt(HuntAsk::OnLogin(true))]);
+    assert!(
+        h.ui.windows.automation.view.combat.hunt.on_login,
+        "shown at once"
+    );
+
+    // Stop hunting.
+    let r = control(&h, "hunt start");
+    click(&mut h, &state, r);
+    assert!(h
+        .ui
+        .windows
+        .automation
+        .take_requests()
+        .contains(&AutomationRequest::Switch {
+            feature: BotFeature::CombatRoam,
+            on: false
+        }));
+}
+
+/// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the Outdoor Hunt window open over
+/// the dashboard into `<PYREAL_UI_SHOTS>/rynthai-hunt-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_outdoor_hunt_window_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    for (scheme, name) in [
+        (ColourScheme::Horizon, "horizon"),
+        (ColourScheme::ThroneOfDestiny, "throne"),
+    ] {
+        let state = in_world();
+        let (mut h, art) = harness_and_art(scheme);
+        running(&mut h);
+        hunt_window_open(&mut h, &state);
+        h.move_to(0.0, 0.0);
+        for _ in 0..5 {
+            h.frame(&state);
+        }
+        crate::ui_shots::write(&dir.join(format!("rynthai-hunt-{name}.png")), &h, &art);
+    }
+}
+
+/// A timing, not a check: the interface's frame at 2x while the pointer moves over the
+/// dashboard's controls, each move drawing the dashboard again.
+#[test]
+#[ignore = "a timing: run in release under the machine lock"]
+fn time_the_dashboard_while_the_pointer_moves_over_it() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.screen = (3024.0, 1964.0);
+    h.ui.options.scale = Some(2.0);
+    running(&mut h);
+    open(&mut h, &state);
+    let controls: Vec<Rect> =
+        h.ui.windows
+            .rynthai
+            .state
+            .controls
+            .iter()
+            .map(|(_, r)| *r)
+            .collect();
+    let n = 600;
+    let mut ms = Vec::with_capacity(n);
+    for f in 0..n {
+        let r = controls[(f / 4) % controls.len()];
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let t = std::time::Instant::now();
+        h.frame(&state);
+        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    ms.sort_by(f64::total_cmp);
+    #[allow(clippy::cast_precision_loss)]
+    let mean = ms.iter().sum::<f64>() / n as f64;
+    println!(
+        "2x, pointer over the dashboard: mean {mean:.3} ms, p95 {:.3} ms, max {:.3} ms",
+        ms[n * 95 / 100],
+        ms[n - 1]
+    );
+}

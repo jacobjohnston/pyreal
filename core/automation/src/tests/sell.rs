@@ -1,6 +1,6 @@
 //! Auto-Sell over recorded inventories and the fake clock: when a trip is planned and its sell
-//! list, the walk there, the sale, the restock and the walk back, a vendor that won't buy, the
-//! list spread over ticks, the gate and the player taking the controls, and the row.
+//! list, the walk there, the sale and the walk back, a vendor that won't buy, the list spread over
+//! ticks, the gate and the player taking the controls, and the row.
 
 use pyreal_plugin_api::{
     AutoDomain, BotFeature, BotRule, DomainRule, PolicyOrigin, PolicySource, WorldPolicy,
@@ -8,7 +8,7 @@ use pyreal_plugin_api::{
 
 use crate::inventory::{KeepMatch, KeptBy, Mark, Verdict, Ware};
 use crate::sample_loot::{inventory, judged, put, take_out, thing, vendor, Errands, ME, VENDOR};
-use crate::{Command, LineKind, LootSettings, Place, Restock, SellSettings, Settings};
+use crate::{Command, LineKind, LootSettings, Place, SellSettings, Settings};
 
 /// A pack of 10 slots with 8 used: junk, profile sell items and things never sold.
 fn filling() -> crate::Inventory {
@@ -174,33 +174,10 @@ fn a_trip_is_planned_only_once_the_pack_fills_and_its_list_is_junk_and_profile_s
 }
 
 #[test]
-fn the_trip_walks_there_sells_buys_the_restock_list_and_walks_back() {
+fn the_trip_walks_there_sells_and_walks_back() {
     let mut inv = filling();
-    let mut charges = thing(0x5000_0110, "Mana Charge", ME);
-    charges.stack = 2;
-    charges.max_stack = 100;
-    put(&mut inv, charges);
-    inv.packs[0].slots = 11;
-    let mut e = errands(
-        inv,
-        SellSettings {
-            restock: vec![
-                Restock {
-                    name: "Mana Charge".into(),
-                    count: 5,
-                },
-                Restock {
-                    name: "Healing Kit".into(),
-                    count: 1,
-                },
-                Restock {
-                    name: "Lockpick".into(),
-                    count: 3,
-                },
-            ],
-            ..SellSettings::default()
-        },
-    );
+    inv.packs[0].slots = 10;
+    let mut e = errands(inv, SellSettings::default());
     e.inv.coins = 1000;
     e.run(80);
     assert_eq!(
@@ -212,21 +189,11 @@ fn the_trip_walks_there_sells_buys_the_restock_list_and_walks_back() {
             },
             Command::Use(VENDOR),
             Command::Sell(vec![0x5000_0101, 0x5000_0102]),
-            // 3 more charges; the 2,000 pyreal kit is more than the 1,050 carried after selling.
-            Command::Buy(vec![(0x7000_0001, 3)]),
             Command::CloseShop,
             Command::WalkBack(home()),
         ]
     );
     assert_eq!(e.world.obs.position, Some(home()));
-    let lines = notes(&e);
-    assert!(
-        lines.contains(
-            &"Auto-Sell: There were pyreals for 0 Healing Kit of the 1 wanted.".to_owned()
-        ),
-        "{lines:#?}"
-    );
-    assert!(lines.contains(&"Auto-Sell: Thomas the Shopkeeper does not sell Lockpick.".to_owned()));
     let done = e
         .engine
         .log()
@@ -236,7 +203,7 @@ fn the_trip_walks_there_sells_buys_the_restock_list_and_walks_back() {
         .collect::<Vec<_>>();
     assert_eq!(
         done,
-        ["Auto-Sell finished: Sold 2 items to Thomas the Shopkeeper for 200 pyreals. Bought 3 Mana Charge."]
+        ["Auto-Sell finished: Sold 2 items to Thomas the Shopkeeper for 200 pyreals."]
     );
     let row = e
         .status()
@@ -246,7 +213,7 @@ fn the_trip_walks_there_sells_buys_the_restock_list_and_walks_back() {
         .clone();
     assert_eq!(
         row.settings.as_deref(),
-        Some("Sells Junk-marked items and Loot.utl's sell items at the nearest vendor and walks back. Restocks Mana Charge to 5. Restocks Healing Kit to 1. Restocks Lockpick to 3.")
+        Some("Sells Junk-marked items and Loot.utl's sell items at the nearest vendor and walks back.")
     );
     // The pack has room now: no second trip.
     let sent = e.commands().len();
@@ -521,34 +488,22 @@ fn the_row_says_where_the_trip_stands() {
 }
 
 #[test]
-fn the_rows_settings_change_what_sells_and_the_restock_list_by_name() {
+fn auto_sell_takes_no_settings_of_its_own() {
     use crate::activity::Activity;
     use crate::AutoSell;
     let mut a = AutoSell::new(SellSettings::default());
-    let set = |a: &mut AutoSell, k: &str, v: &str| Activity::<Command>::set_option(a, k, v);
-    set(&mut a, "junk", "no").expect("taken");
-    set(&mut a, "free_slots", "5").expect("taken");
-    set(&mut a, "restock", "10\tMana Scarab").expect("taken");
-    set(&mut a, "restock", "3\tHealing Kit").expect("taken");
-    // A count for a ware on the list changes it, whatever its case; 0 takes it off.
-    set(&mut a, "restock", "20\tmana scarab").expect("taken");
-    set(&mut a, "restock", "0\tHealing Kit").expect("taken");
-    assert!(!a.settings.junk && a.settings.free_slots == 5);
-    assert_eq!(
-        a.settings.restock,
-        [Restock {
-            name: "Mana Scarab".into(),
-            count: 20
-        }]
-    );
     for (k, v) in [
-        ("junk", "maybe"),
-        ("restock", "ten\tKit"),
-        ("restock", "5\t "),
-        ("vendor", "x"),
+        ("junk", "no"),
+        ("profile", "no"),
+        ("free_slots", "5"),
+        ("restock", "10\tMana Scarab"),
     ] {
-        assert!(set(&mut a, k, v).is_err(), "{k} {v}");
+        assert!(
+            Activity::<Command>::set_option(&mut a, k, v).is_err(),
+            "{k} {v}"
+        );
     }
+    assert_eq!(a.settings, SellSettings::default());
 }
 
 /// A pack of 10 with 9 used: a plain Sell item, and items marked or ruled to sell that are

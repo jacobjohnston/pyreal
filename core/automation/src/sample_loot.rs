@@ -56,8 +56,6 @@ pub fn thing(id: u32, name: &str, container: u32) -> Thing {
         never_sell: None,
         learn: None,
         key: false,
-        unknown_spell: None,
-        viii_need: None,
     }
 }
 

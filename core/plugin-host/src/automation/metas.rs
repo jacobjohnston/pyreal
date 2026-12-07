@@ -1,4 +1,4 @@
-//! Metas: the `.met` and `.af` files in `automation/metas/`, the one the character chose, the
+//! Metas: the `.met` and `.af` files in the server's `Meta/` folder, the one the character chose, the
 //! client's own runner that plays it (`pyreal.metas_runner`, loaded as the built-in package
 //! [`RUNNER`]), and what the Metas tab shows of it: a report read before it runs, its states, and
 //! the current state's rules in words with what each reads now.
@@ -130,34 +130,6 @@ pub fn find<'a>(files: &'a [MetaFile], name: &str) -> Option<&'a MetaFile> {
     files
         .iter()
         .find(|m| m.file.eq_ignore_ascii_case(n) || m.name.eq_ignore_ascii_case(n))
-}
-
-/// Copy the file at `from` into `dir`; with `replace` false a file of the same name is kept and the
-/// copy takes a new name. The name it took.
-///
-/// # Errors
-/// It is not a meta, doesn't read, or can't be written.
-pub fn add(dir: &Path, from: &Path, replace: bool) -> Result<String, String> {
-    let file = from
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| "That file has no name.".to_owned())?;
-    if !is_meta_file(file) {
-        return Err(format!("{file} is not a .met or .af file."));
-    }
-    let text = read(from)?;
-    parse(&text).map_err(|e| format!("{file} doesn't read as a meta: {e}"))?;
-    let mut target = file.to_owned();
-    if !replace {
-        let ext = &file[name_of(file).len()..];
-        let mut n = 2;
-        while dir.join(&target).exists() {
-            target = format!("{} ({n}){ext}", name_of(file));
-            n += 1;
-        }
-    }
-    super::files::layout::write_file(&dir.join(&target), text.as_bytes())?;
-    Ok(target)
 }
 
 /// The rules of a parsed meta, in file order.
@@ -595,13 +567,8 @@ pub enum MetaAsk {
     Switch(bool),
     /// Read the chosen file again: back to its first state.
     Reload,
-    /// Back to its first state.
-    Reset,
+    /// To this state (`/vt setmetastate`).
     GoTo(String),
-    /// Run the current state's rules once, while automation is paused.
-    CheckOnce,
-    /// Copy a file into the folder; `replace` a file of the same name, else keep both.
-    Add(PathBuf, bool),
 }
 
 /// One rule of the current state, as Waiting On lists it.
@@ -895,27 +862,10 @@ impl super::Native {
                 };
                 self.metas.choose(&file)?;
             }
-            MetaAsk::Reset => self
-                .metas
-                .to_runner
-                .push_back(Value::map().with("kind", "reset")),
             MetaAsk::GoTo(s) => self
                 .metas
                 .to_runner
                 .push_back(Value::map().with("kind", "goto").with("state", s)),
-            MetaAsk::CheckOnce => {
-                if self.engine.meta().is_none() {
-                    return Err("Turn the meta on first.".into());
-                }
-                self.metas
-                    .to_runner
-                    .push_back(Value::map().with("kind", "check_once"));
-            }
-            MetaAsk::Add(from, replace) => {
-                let dir = self.metas.dir.clone().ok_or("There is no metas folder.")?;
-                add(&dir, &from, replace)?;
-                self.metas.relist();
-            }
         }
         Ok(())
     }
@@ -931,7 +881,7 @@ impl super::Native {
             let names: Vec<String> = self.metas.files.iter().map(|m| m.name.clone()).collect();
             return Err(if names.is_empty() {
                 format!(
-                    "No meta called {name}. There are no metas yet. Add a .met or .af file on the Metas tab."
+                    "No meta called {name}. There are no metas yet. Put a .met or .af file in your metas folder."
                 )
             } else {
                 format!(
@@ -1000,6 +950,8 @@ impl super::Native {
     /// The meta went to `state` (from `old`, by the rule at `rule` in its file).
     pub(crate) fn metas_state(&mut self, state: &str, old: Option<&str>, rule: Option<usize>) {
         self.engine.meta_state(state);
+        // The monster rules' match expressions read it as `metastate`.
+        self.combat.set_meta_state(state);
         if old.is_some() {
             let words = self.metas.change_words(state, rule);
             self.metas.last_change = Some(words.clone());
@@ -1114,19 +1066,13 @@ STATE: {Sell}\n\
     }
 
     #[test]
-    fn a_meta_is_found_by_its_name_or_file_and_added_beside_one_of_the_same_name() {
+    fn a_meta_is_found_by_its_name_or_file() {
         let dir = std::env::temp_dir().join(format!("pyreal-metas-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let into = dir.join("metas");
         std::fs::create_dir_all(&into).unwrap();
-        let from = dir.join("Colier Mines Hunt.af");
-        std::fs::write(&from, HUNT).unwrap();
-        assert_eq!(add(&into, &from, false).unwrap(), "Colier Mines Hunt.af");
-        assert_eq!(
-            add(&into, &from, false).unwrap(),
-            "Colier Mines Hunt (2).af"
-        );
-        assert_eq!(add(&into, &from, true).unwrap(), "Colier Mines Hunt.af");
+        std::fs::write(into.join("Colier Mines Hunt.af"), HUNT).unwrap();
+        std::fs::write(into.join("Colier Mines Hunt (2).af"), HUNT).unwrap();
         let files = list(&into);
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].states, 3);
@@ -1135,8 +1081,6 @@ STATE: {Sell}\n\
             Some("Colier Mines Hunt.af")
         );
         assert!(find(&files, "Lugian Citadl").is_none());
-        std::fs::write(dir.join("notes.txt"), "x").unwrap();
-        assert!(add(&into, &dir.join("notes.txt"), false).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

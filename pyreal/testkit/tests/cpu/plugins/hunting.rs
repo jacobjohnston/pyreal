@@ -276,13 +276,7 @@ fn a_dungeon_patrol_through_the_client_visits_every_room_and_comes_back() {
     let (graph, centres) = row_of_rooms();
     run.scripted_rooms(Ok(graph));
     run.place_player_at(centres[2]);
-    choose(
-        &mut run,
-        WhereToHunt {
-            revisit_minutes: 2,
-            ..WhereToHunt::default()
-        },
-    );
+    choose(&mut run, WhereToHunt::default());
     switch(&mut run, BotFeature::CombatRoam, true);
     let mut seen: BTreeSet<usize> = BTreeSet::new();
     let mut back_at = None;
@@ -417,52 +411,6 @@ fn a_locked_door_on_the_route_is_opened_by_its_lever_through_the_client() {
 }
 
 #[test]
-fn test_mode_through_the_client_walks_the_route_and_fights_nothing() {
-    let drudge = monster(0x8000_0731, (HERE.0 + STEP + 0.02, HERE.1 + STEP));
-    let (mut run, mut dir) = rig(
-        "hunt-test",
-        &[("Square.nav", nav(1, &square()))],
-        vec![drudge],
-    );
-    choose(
-        &mut run,
-        WhereToHunt {
-            route: Some("Square.nav".into()),
-            ..WhereToHunt::default()
-        },
-    );
-    run.host().set_hunt_test(true);
-    run.advance(0.5);
-    assert!(
-        is_on(&mut run, BotFeature::CombatRoute),
-        "Test Mode turned the route on"
-    );
-    let mut alive = vec![0x8000_0731];
-    let (trail, killed) = hunt_for(&mut run, 120, &mut alive);
-    assert_eq!(killed, 0);
-    assert_eq!(
-        run.fights().map(|f| f.struck.len()),
-        Some(0),
-        "nothing struck"
-    );
-    assert!(!run.sent().iter().any(|s| s.contains("Attack")));
-    assert!(has(
-        &mut run,
-        "Test Mode: would fight Drudge Skulker (priority 1)."
-    ));
-    for p in square() {
-        assert!(
-            trail.iter().any(|t| metres(*t, p) <= 4.0),
-            "walked to {p:?}"
-        );
-    }
-    run.host().set_hunt_test(false);
-    run.advance(0.5);
-    assert!(!is_on(&mut run, BotFeature::CombatRoute), "and off with it");
-    dir.cleanup().expect("cleaned up");
-}
-
-#[test]
 fn a_world_that_refuses_routes_or_areas_leaves_them_off_and_says_why() {
     let (mut run, mut dir) = rig("hunt-refused", &[("Square.nav", nav(1, &square()))], vec![]);
     let mut p = pyreal_plugin_api::WorldPolicy::published(std::collections::BTreeMap::new());
@@ -558,31 +506,61 @@ fn keep_hunting_with_a_route_through_the_client_goes_back_to_the_route_after_a_d
 }
 
 #[test]
-fn a_recorded_route_is_kept_as_a_file_chosen_and_followed() {
-    let (mut run, mut dir) = rig("hunt-record", &[], vec![]);
-    run.host().record_route(true);
-    for (ns, ew) in [
-        (0.0, 0.0),
-        (0.0, 0.05),
-        (0.05, 0.05),
-        (0.05, 0.0),
-        (0.0, 0.0),
-    ] {
+fn a_route_recorded_and_edited_in_the_navigation_window_is_followed_as_edited() {
+    use pyreal_plugin_host::automation::route_edit::{At, End, NavAsk, NewStep};
+    let (mut run, mut dir) = rig("hunt-nav-window", &[], vec![]);
+    // Recorded by walking a square: A, B to the east, C to the north-east, D to the north.
+    let corners = [(0.0, 0.0), (0.0, STEP), (STEP, STEP), (STEP, 0.0)];
+    run.host().nav_ask(NavAsk::Record(true));
+    for (ns, ew) in corners {
         run.place_player(HERE.0 + ns, HERE.1 + ew);
-        run.advance(0.2);
+        run.advance(0.5);
     }
-    run.host().record_route(false);
+    run.host().nav_ask(NavAsk::Record(false));
+    let ids = {
+        let n = run.host().automation().expect("an engine");
+        assert_eq!(n.route_edit.points().len(), 4, "{:?}", n.route_edit.value());
+        n.route_edit.ids().to_vec()
+    };
+    // C taken out, a wait after B, walked once, saved under a name.
+    run.host().nav_ask(NavAsk::Remove(vec![ids[2]]));
+    run.host()
+        .nav_ask(NavAsk::Add(NewStep::Pause(1000), At::After(ids[1])));
+    run.host().nav_ask(NavAsk::End(End::Once));
+    run.host().nav_ask(NavAsk::SaveAs("Edited".into()));
     let n = run.host().automation().expect("an engine");
-    assert_eq!(n.where_to_hunt.route.as_deref(), Some("Recorded 1.nav"));
-    assert_eq!(n.recorded.as_deref(), Some("Kept the route as Recorded 1."));
-    let route = n.hunt.route().expect("chosen and read");
-    assert_eq!(route.kind, pyreal_automation::RouteKind::Circular);
-    assert!(route.points.len() >= 4, "{route:?}");
-    let file = dir.path().join("automation/routes/Recorded 1.nav");
-    let text = std::fs::read_to_string(&file).expect("the file");
-    assert!(text.starts_with("uTank2 NAV 1.2"));
+    assert_eq!(n.where_to_hunt.route.as_deref(), Some("Edited.nav"));
+    let route = n.hunt.route().expect("followed");
+    assert_eq!(route.kind, pyreal_automation::RouteKind::Once);
+    assert_eq!(route.points.len(), 4, "A, B, the wait and D: {route:?}");
+    let text = std::fs::read_to_string(dir.path().join("RynthSuite/Conformance/Nav/Edited.nav"))
+        .expect("the file");
+    assert!(text.starts_with("uTank2 NAV 1.2\r\n4\r\n4\r\n"), "{text}");
+    // Started at A and sent straight on to D: it walks there, past neither B nor C.
+    run.place_player(HERE.0, HERE.1);
+    run.advance(0.5);
+    run.host().nav_ask(NavAsk::GoTo(ids[3]));
+    assert_eq!(
+        run.host().automation().and_then(|n| n.hunt.next_point()),
+        Some(3)
+    );
     switch(&mut run, BotFeature::CombatRoute, true);
-    run.advance(30.0);
-    assert!(has(&mut run, "Following Recorded 1 from point"));
+    let (trail, _) = hunt_for(&mut run, 40, &mut Vec::new());
+    let d = (HERE.0 + STEP, HERE.1);
+    assert!(
+        trail.iter().any(|t| metres(*t, d) <= 4.0),
+        "D never reached: {:#?}",
+        log(&mut run)
+    );
+    for (what, p) in [
+        ("B", (HERE.0, HERE.1 + STEP)),
+        ("C", (HERE.0 + STEP, HERE.1 + STEP)),
+    ] {
+        assert!(
+            !trail.iter().any(|t| metres(*t, p) <= 6.0),
+            "{what} was walked to: {:#?}",
+            log(&mut run)
+        );
+    }
     dir.cleanup().expect("cleaned up");
 }

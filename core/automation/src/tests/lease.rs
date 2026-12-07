@@ -63,7 +63,7 @@ fn taking_an_activity_the_native_feature_runs_is_refused() {
     r.on(BotFeature::Follow).expect("on");
     assert_eq!(
         r.auto.take(&r.world, TANK, "Tank", BotFeature::Follow),
-        Err("Follow and Assist is already on in the Automation window.".into())
+        Err("Follow and Assist is already on. The player switched it on.".into())
     );
     assert!(r.auto.lease(BotFeature::Follow).is_none());
 }
@@ -311,7 +311,7 @@ fn the_published_state_reads_back_the_holder_and_what_it_says() {
 }
 
 #[test]
-fn turning_automations_off_ends_what_a_plugin_runs_and_refuses_it_after() {
+fn turning_rynthsuite_off_ends_what_a_plugin_runs_and_refuses_it_after() {
     let mut r = rig();
     r.auto
         .take(&r.world, TANK, "Tank", BotFeature::Follow)
@@ -319,7 +319,7 @@ fn turning_automations_off_ends_what_a_plugin_runs_and_refuses_it_after() {
     r.auto.set_allowed(&mut r.world, false);
     assert!(r.auto.lease(BotFeature::Follow).is_none());
     let news = r.auto.take_lease_news();
-    assert_eq!(news[0].why, "Stopped because Automations was turned off.");
+    assert_eq!(news[0].why, "Stopped because RynthSuite was turned off.");
     assert_eq!(
         r.auto.take(&r.world, TANK, "Tank", BotFeature::Follow),
         Err(crate::AUTOMATIONS_OFF.to_owned())

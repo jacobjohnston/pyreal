@@ -1,0 +1,277 @@
+# The meta harness's expression conformance table: expressions with the answer RynthAi's engine
+# gives (RynthSuite rc/2026.11.next, ExpressionEngine.cs; most rows are cases of its own
+# ExpressionTests.cs). Columns, tab-separated: group, setup, expression, RynthAi's answer, known
+# difference, note. "-" is an empty cell, "<empty>" the empty text; setups run first in the same
+# variables and are joined by " ~then~ ". A RynthAi answer of 1 or 0 is matched by Pyreal's true or
+# false. Rows of a known difference are listed as that difference when the answers differ: they wait
+# for the developer to decide which engine is right. These are sample expressions, no meta's.
+arith	-	1+2*3	7	-	-
+arith	-	(1+2)*3	9	-	-
+arith	-	10-2-3	5	-	left to right
+arith	-	100/10/5	2	-	-
+arith	-	2*3%4	2	-	* and % share a level
+arith	-	7/2	3.5	-	-
+arith	-	1/0	0	-	division by zero is 0
+arith	-	5%0	0	-	-
+arith	-	7%3	1	-	-
+arith	-	-7%3	-1	-	the remainder takes the left side's sign
+arith	-	0.1+0.2	0.30000000000000004	-	-
+arith	-	1e3+1	1001	-	-
+arith	-	2 * ( 3 + 4 )	14	-	-
+arith	-	((((1))))	1	-	-
+arith	-	(1+2	3	-	a missing ) is tolerated
+unary	-	-3+5	2	-	-
+unary	-	2*-3	-6	-	-
+unary	-	5--3	8	-	-
+unary	-	-(2+3)	-5	-	-
+unary	-	- 2	-2	-	-
+unary	-	--2	2	-	-
+unary	-	0xFF	255	-	-
+unary	-	0x10+1	17	-	-
+unary	-	-0x10	-16	-	-
+unary	-	0XfF	255	-	-
+unary	-	~0	-1	-	-
+unary	-	~5	-6	-	-
+unary	-	1.5	1.5	-	-
+compare	-	3>2	1	-	-
+compare	-	2>3	0	-	-
+compare	-	2>=2	1	-	-
+compare	-	2<=1	0	-	-
+compare	-	10>9	1	-	numeric, not as text
+compare	-	abc<5	1	-	text reads as 0
+compare	-	3 < 4 == 1	1	-	-
+compare	-	1 < 2 < 3	1	-	-
+compare	-	3 > 2 > 1	0	-	(3>2) is 1, and 1>1 is false
+equality	-	1==1.0	1	-	-
+equality	-	0x10==16	1	-	-
+equality	-	abc==ABC	1	text-equality-case	-
+equality	-	abc!=abd	1	-	-
+equality	-	abc!=ABC	0	text-equality-case	-
+equality	setvar[nav, Hunt Loop]	getvar[nav] == hunt loop	1	text-equality-case	-
+equality	-	`` == 0	0	-	empty text is not the number 0
+equality	-	1+1==2	1	-	-
+equality	-	2==2&1	1	-	& is below ==
+logic	-	1&&0	0	-	-
+logic	-	0||2	1	-	-
+logic	-	abc&&1	1	-	-
+logic	-	false||0	0	-	-
+logic	-	6|1	7	-	-
+logic	-	7^3	4	-	-
+logic	-	7&3	3	-	-
+logic	-	6 & 3	2	-	-
+logic	-	1<<4	16	-	-
+logic	-	16>>2	4	-	-
+logic	-	3&1&&1	1	-	-
+logic	-	1|2||0	1	-	-
+logic	-	0&&1||1	1	-	&& binds tighter than ||
+logic	-	1||0&&0	1	-	-
+logic	-	5.9|0	5	-	bitwise operators truncate
+regex	-	`Olthoi Soldier`#`^olthoi`	1	regex-order	case-insensitive
+regex	-	`Olthoi Soldier`#`soldier$`	1	regex-order	-
+regex	-	abc#x	0	regex-order	-
+regex	-	abc#b	1	regex-order	a plain word as the pattern
+regex	-	abc#`(`	0	regex-order	a bad pattern is no match
+regex	-	abc#``	0	regex-order	an empty pattern never matches
+regex	-	abc#b == 1	1	regex-order	# binds tighter than ==
+regex	setvar[name, `Virindi Director`]	getvar[name] # ^Virindi	1	regex-order	an unquoted pattern is read raw
+regex	setvar[lastchat, `You killed the olthoi!`]	getvar[lastchat] # killed.*olthoi	1	regex-order	-
+regex	setvar[n, `Pearl of Sorrow`]	$n#`Pearl`	1	regex-order	text first, as metas write it
+text	-	hello+world	helloworld	-	-
+text	-	1+abc	1abc	-	-
+text	-	abc-1	-1	-	-
+text	-	abc*2	0	-	-
+text	-	`2`+`3`	5	-	numeric text adds as numbers
+text	-	`hello world`	hello world	-	-
+text	-	`a\`b`	a`b	-	-
+text	-	`1+2`	1+2	-	not evaluated
+text	-	`unterminated	unterminated	-	-
+text	-	``	<empty>	-	-
+text	-	1 2	1	-	text after a whole expression is ignored
+text	-	hello world	hello world	-	-
+text	-	@	<empty>	-	-
+text	-	!1	<empty>	-	RynthAi has no logical not
+text	-	a.b_c9	a.b_c9	-	-
+text	-	setvar[a, \1\2\3 test]	123 test	-	-
+text	-	setvar[b, p\@cMan\$\)]	p@cMan$)	-	-
+text	-	strlen[some example string]	19	-	-
+text	-	setvar[m, Not in a fellowship\!]	Not in a fellowship!	-	-
+text	-	listcount[listcreate[a\,b, c]]	2	-	-
+text	setvar[nav, Hunt Loop]	\/vt nav load +getvar[nav]	/vt nav load Hunt Loop	-	-
+text	setvar[nav, Hunt Loop]	\/t +getvar[nav]+\, Removed as bell user\.	/t Hunt Loop, Removed as bell user.	-	-
+text	-	\/ub jumpw 180 +cstr[750-5]	/ub jumpw 180 745	-	-
+text	setvar[nav, Hunt Loop]	getvar[nav] == Hunt Loop && 1	1	-	-
+text	-	listcount[listcreate[`a]`, b]]	2	-	-
+text	-	getregexmatch[`test 123`,`\d+`]	123	-	-
+text	-	getregexmatch[`test 123`,`\\d+`]	123	-	inside backticks \\ is one backslash
+text	-	strlen[`a\\b`]	3	-	-
+truth	-	true	1	-	-
+truth	-	false	0	-	-
+truth	-	True == 1	1	-	-
+truth	-	FALSE == 0	1	-	-
+truth	-	setvar[flag, False]	0	-	-
+truth	-	iif[true, yes, no]	yes	-	-
+truth	-	true story	true story	-	-
+truth	-	`true`	true	-	-
+vars	-	getvar[n]	0	-	an unset variable reads 0
+vars	-	$unset == 0	1	-	-
+vars	-	testvar[n]	0	-	-
+vars	-	setvar[n, 1+2]	3	-	-
+vars	setvar[n, 1+2]	getvar[N]	3	-	names ignore case
+vars	setvar[n, 1+2]	$n*2	6	-	-
+vars	setvar[n, 1+2]	testvar[n]	1	-	-
+vars	setvar[n, 1+2]	touchvar[n]	1	-	-
+vars	-	touchvar[fresh]	0	-	-
+vars	setvar[n, 1+2]	clearvar[n]	1	-	-
+vars	-	clearvar[n]	0	-	nothing to clear
+vars	-	setvar[s, `two words`]	two words	-	-
+vars	-	setvar[t, two words]	two words	-	unquoted text keeps all its words
+vars	setvar[a,1] ~then~ setvar[b,2] ~then~ clearallvars[]	testvar[a]+testvar[b]	0	-	-
+vars	-	$x=5	5	-	-
+vars	$x=5	$x == 5	1	-	-
+vars	$x=5	$x = $x + 1	6	-	-
+vars	-	@TotalWins=@TotalWins+1	1	-	-
+vars	-	&g = hello	hello	-	-
+vars	-	$found=listcreate[a,b] && listcount[$found]>0	1	-	-
+vars	-	1 && $later=7	1	-	-
+vars	1 && $later=7	$later	7	-	-
+vars	-	$a=1;$b=$a+1;$b	2	-	-
+vars	-	@unsetPvar	0	-	-
+vars	-	&unsetGvar	0	-	-
+vars	setgvar[myGlobalVariable, hi]	1 && &myGlobalVariable == hi	1	-	-
+vars	setpvar[myPersistentVariable, 5]	@myPersistentVariable * 2	10	-	-
+sequence	-	setvar[myList,listcreate[1,2,3]]; setvar[n,4]	4	-	-
+sequence	setvar[myList,listcreate[1,2,3]]; setvar[n,4]	$myList	[1,2,3]	-	-
+sequence	-	setvar[a,1];;setvar[b,2];	2	-	empty parts are skipped
+sequence	-	1+1; 2+2	4	-	-
+sequence	-	listmap[listcreate[1,2], `setvar[t,$1*10];$t+1`]	[11,21]	-	-
+short	-	0 && setvar[x,1]	0	-	-
+short	0 && setvar[x,1]	testvar[x]	0	-	the right side never ran
+short	-	1 || setvar[y,1]	1	-	-
+short	1 || setvar[y,1]	testvar[y]	0	-	-
+short	0 || setvar[w,5]	getvar[w]	5	-	-
+short	-	setvar[debug,0]; $debug>=2&&setvar[said, `[x], y`]	0	-	-
+short	-	0 && 1 || 1	1	-	-
+lists	-	listcreate[a,b,c]	[a,b,c]	-	-
+lists	-	listcreate[]	[]	-	-
+lists	-	listcreate[1+1, `x y`]	[2,x y]	-	-
+lists	-	listcount[listcreate[a,b,c]]	3	-	-
+lists	-	listcount[listcreate[]]	0	-	-
+lists	-	listcount[notalist]	0	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listgetitem[$l,0]	a	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listgetitem[$l,3]	b	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listgetitem[$l,4]	<empty>	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listadd[listcopy[$l],d]	[a,b,c,b,d]	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listinsert[listcopy[$l],z,0]	[z,a,b,c,b]	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listremove[listcopy[$l],b]	[a,c,b]	-	first match only
+lists	setvar[l, listcreate[a,b,c,b]]	listremoveat[listcopy[$l],1]	[a,c,b]	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listcontains[$l,C]	1	-	ignores case
+lists	setvar[l, listcreate[a,b,c,b]]	listcontains[$l,q]	0	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listindexof[$l,b]	1	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listlastindexof[$l,b]	3	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listindexof[$l,q]	-1	-	-
+lists	-	listcontains[listcreate[1,2],2.0]	1	-	numbers compare as numbers
+lists	setvar[l, listcreate[a,b,c,b]]	listreverse[$l]	[b,c,b,a]	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listpop[listcopy[$l]]	b	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listpop[listcopy[$l],0]	a	-	-
+lists	setvar[l, listcreate[a,b,c,b]]	listclear[listcopy[$l]]	[]	-	-
+lists	-	listfromrange[1,3]	[1,2,3]	-	-
+lists	-	listfromrange[3,1]	[3,2,1]	-	-
+lists	-	listadd[notalist,x]	0	-	-
+lists	setvar[myList,listcreate[1,2,3]]	listadd[$myList,4]	[1,2,3,4]	-	-
+lists	setvar[myList,listcreate[1,2,3]] ~then~ listadd[$myList,4]	$myList	[1,2,3,4]	-	a list changes in its variable
+lists	setvar[q, listcreate[a,b,c]]	listpop[$q]	c	-	-
+lists	setvar[q, listcreate[a,b,c]] ~then~ listpop[$q]	$q	[a,b]	-	-
+lists	-	setvar[lbs, createlist[1,2,3]]	[1,2,3]	-	UtilityBelt's name for listcreate
+lists	-	listcontains[createlist[5,6], 6] == 0	0	-	-
+lists	setvar[l, listcreate[3,1,2]]	listfilter[$l, `$1 > 1`]	[3,2]	-	-
+lists	setvar[l, listcreate[3,1,2]]	listfilter[$l, `$0 == 0`]	[3]	-	$0 is the index
+lists	setvar[l, listcreate[3,1,2]]	listmap[$l, `$1 * 10`]	[30,10,20]	-	-
+lists	setvar[l, listcreate[3,1,2]]	listreduce[$l, `$2 + $1`]	6	-	-
+lists	-	listsort[listcreate[b,a,c]]	[a,b,c]	-	-
+lists	-	listsort[listcreate[10,9,100]]	[10,100,9]	-	text order
+lists	-	listsort[listcreate[10,9,100], `$1 - $2`]	[9,10,100]	-	-
+index	setvar[list, listcreate[a,b,c,d]]	$list{0}	a	-	-
+index	setvar[list, listcreate[a,b,c,d]]	$list{-1}	d	-	-
+index	setvar[list, listcreate[a,b,c,d]]	$list{9}	<empty>	-	-
+index	setvar[list, listcreate[a,b,c,d]]	$list{:-1}	[a,b,c]	-	-
+index	setvar[list, listcreate[a,b,c,d]]	$list{1:3}	[b,c]	-	-
+index	setvar[list, listcreate[a,b,c,d]]	$list{2:}	[c,d]	-	-
+index	setvar[list, listcreate[a,b,c,d]]	$list{3:1}	[]	-	-
+index	-	`hello`{1}	e	-	-
+index	-	listcreate[x,y]{1}	y	-	-
+index	-	setvar[i, 2]; listcreate[a,b,c,d]{$i}	c	-	-
+dicts	-	dictgetitem[dictcreate[a,1,b,2],b]	2	-	-
+dicts	setvar[d, dictcreate[a,1]]	dictadditem[$d,a,9]	1	-	overwrote a key
+dicts	setvar[d, dictcreate[a,1]] ~then~ dictadditem[$d,a,9]	dictgetitem[$d,a]	9	-	-
+dicts	-	listcount[dictkeys[dictcreate[a,1,b,2,c,3]]]	3	-	-
+dicts	-	dictvalues[dictcreate[a,1,b,2]]	[1,2]	-	-
+dicts	-	dicthaskey[dictcreate[Key,1],key]	0	-	keys are case-sensitive
+dicts	-	dictsize[dictclear[dictcreate[a,1]]]	0	-	-
+dicts	-	dictsize[dictcreate[a,b,c,d]]	2	-	-
+dicts	-	setvar[d, dictcreate[a,2,params,p]]; $d{a}+$d{params}	2p	-	-
+dicts	-	setvar[d, dictcreate[c, dictcreate[name,Bob]]]; $d{c}{name}	Bob	-	-
+strings	-	strlen[`hello world`]	11	-	-
+strings	-	strlen[``]	0	-	-
+strings	-	cstr[5]	5	-	-
+strings	-	cstrf[3.14159, `F2`]	3.14	-	-
+strings	-	cstrf[3.14159,`N3`]	3.142	-	-
+strings	-	cnumber[abc]	0	-	-
+strings	-	cnumber[`12.50`]	12.5	-	-
+strings	-	ord[A]	65	-	-
+strings	-	chr[65]	A	-	-
+strings	-	getregexmatch[`abc123`, `[0-9]+`]	123	-	-
+strings	-	getregexmatch[abc123, `X`]	<empty>	-	-
+strings	-	tostring[1+1]	2	-	-
+strings	-	test[1:]	est	-	a slice of text
+math	-	floor[-1.5]	-2	-	-
+math	-	ceiling[1.2]	2	-	-
+math	-	round[2.5]	3	-	-
+math	-	round[-2.5]	-3	-	-
+math	-	round[-0.4]	0	-	-
+math	-	abs[-4]	4	-	-
+math	-	sqrt[16]	4	-	-
+math	-	hexstr[255]	0xFF	-	-
+math	-	atan2[0,1]	0	-	-
+math	-	cos[0]	1	-	-
+logic-fns	-	iif[1,2,3]	2	-	-
+logic-fns	-	iif[0,2,3]	3	-	-
+logic-fns	-	iif[abc,2,3]	3	-	not a number: the third
+logic-fns	-	iif[``,2,3]	3	-	-
+logic-fns	-	iif[-1,2,3]	2	-	-
+logic-fns	-	iif[0.0, yes, no]	no	-	-
+logic-fns	iif[1, setvar[a,1], setvar[b,1]]	testvar[b]	0	-	the other branch never ran
+logic-fns	-	isfalse[0]	1	-	-
+logic-fns	-	isfalse[1]	0	-	-
+logic-fns	-	isfalse[abc]	0	-	text is not false
+logic-fns	-	istrue[1]	1	-	-
+logic-fns	-	istrue[2]	0	-	equal to true (1)
+logic-fns	-	istrue[abc]	0	-	-
+logic-fns	-	istrue[3<10]	1	-	-
+logic-fns	-	ifthen[1, `1+1`, `2+2`]	2	-	picks a branch's text, then evaluates it
+logic-fns	-	ifthen[0, `1+1`, `2+2`]	4	-	-
+logic-fns	-	exec[`2*21`]	42	-	-
+logic-fns	-	exec[``]	<empty>	-	-
+types	-	getobjectinternaltype[``]	0	-	0 none, 1 number, 3 text, 7 object
+types	-	getobjectinternaltype[5]	1	-	-
+types	-	getobjectinternaltype[test]	3	-	-
+types	-	getobjectinternaltype[listcreate[]]	7	-	-
+types	-	getobjectinternaltype[`1|2`]	3	-	-
+unknown	-	nosuchfn[1]	<empty>	-	Pyreal refuses an unknown function when the meta loads
+world	-	getcharintprop[25]	275	-	level
+world	-	getcharintprop[26]	0	-	-
+world	-	getcharintprop[abc]	0	-	-
+world	-	getcharstringprop[1]	Test Toon	-	name
+world	-	getcharstringprop[2]	<empty>	-	-
+world	-	getcharvital_current[1]	150	-	-
+world	-	getcharvital_current[2]	250	-	-
+world	-	getcharvital_current[3]	50	-	-
+world	-	getcharvital_current[4]	0	-	-
+world	-	getcharvital_base[1]	180	-	-
+world	-	getcharvital_base[3]	380	-	-
+world	-	getcharburden[]	10	-	percent
+world	-	getplayerlandcell[]	2847146012	-	-
+world	-	getplayerlandblock[]	2847145984	-	-
+world	-	coordinatetostring[getplayercoordinates[]]	42.45N, 33.65E, 0.20Z	-	-
+world	-	coordinategetz[getplayercoordinates[]]	0.2	-	z in coordinate units
+world	setvar[a, coordinateparse[0N, 0E]] ~then~ setvar[b, coordinateparse[1N, 0E]]	coordinatedistanceflat[$a, $b]	240	-	-
+world	-	chatbox[`/say hi`]	/say hi	-	the line it typed

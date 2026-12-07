@@ -1,0 +1,649 @@
+//! Panels popped out into windows of their own: docked until the player pops one out with the pip
+//! on its title bar, where the window host offers such windows; drawn on its own window with Dock
+//! under it, with its own pointer, keys and drags; its ways back and its closing; and what is kept
+//! of it.
+
+use pyreal_client_contract::view::DropTarget;
+use pyreal_client_contract::window::PopoutEvent;
+use pyreal_client_contract::UiRequest;
+use pyreal_horizon::draw::Rect;
+use pyreal_horizon::ui::game::{GameState, Item};
+use pyreal_horizon::ui::input::vk;
+use pyreal_horizon::ui::kit::{Drop, TITLE_BAR};
+use pyreal_horizon::ui::panels::popout::{self, saved, Host, Pane};
+use pyreal_horizon::ui::panels::WindowId;
+use pyreal_horizon::ui::Outcome;
+use pyreal_primitives::ObjectId;
+
+use crate::Harness;
+
+const ADDRESS: &str = "127.0.0.1:9000";
+const ME: ObjectId = ObjectId(0x5000_0001);
+const SWORD: ObjectId = ObjectId(0x8000_0301);
+const HELM: ObjectId = ObjectId(0x8000_0302);
+
+/// Where the game window's client area is on the desktop, and the first popped-out window's.
+const GAME_AT: (i32, i32) = (100, 100);
+const PANE_AT: (i32, i32) = (4000, 100);
+
+fn carried(id: ObjectId, name: &str) -> Item {
+    Item {
+        id,
+        name: name.into(),
+        stack: Some(1),
+        ..Item::default()
+    }
+}
+
+pub(crate) fn in_world() -> GameState {
+    GameState {
+        in_world: true,
+        connected: true,
+        name: "Aldric".into(),
+        address: ADDRESS.into(),
+        world: Some("Leafcull".into()),
+        player_id: Some(ME),
+        pack: vec![
+            carried(SWORD, "Ivory Long Sword"),
+            carried(HELM, "Bronze Helm"),
+        ],
+        ..GameState::default()
+    }
+}
+
+/// The Settings window open in the world, on a host that offers popped-out windows or does not.
+pub(crate) fn settings_open(offered: bool) -> Harness {
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = offered;
+    let state = in_world();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Options, h.ui.time - 1.0);
+    h.frame(&state);
+    h.frame(&state);
+    h
+}
+
+/// A frame with each popped-out panel's window as the interface asked for it, side by side to the
+/// right of the game's.
+pub(crate) fn hosted_frame(h: &mut Harness, state: &GameState) -> Outcome {
+    h.ui.panes.game_origin = Some(GAME_AT);
+    let mut left = PANE_AT.0;
+    for pane in h.ui.panes.by_id.values_mut() {
+        pane.host = Some(Host {
+            size: pane.size,
+            pixels_per_unit: 1.0,
+            origin: Some((left, PANE_AT.1)),
+        });
+        left += 2000;
+    }
+    h.frame(state)
+}
+
+/// Panel `id` popped out and its window drawn.
+pub(crate) fn popped(h: &mut Harness, state: &GameState, id: WindowId) {
+    h.ui.windows.open(id, h.ui.time - 1.0);
+    h.ui.windows.pop_out(id);
+    for _ in 0..3 {
+        hosted_frame(h, state);
+    }
+}
+
+pub(crate) fn pane(h: &mut Harness, id: WindowId) -> &mut Pane {
+    h.ui.panes.by_id.get_mut(&id).expect("popped out")
+}
+
+fn press_at(h: &mut Harness, state: &GameState, r: Rect) {
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(state);
+    h.press();
+    h.frame(state);
+    h.release();
+    h.frame(state);
+    h.frame(state);
+}
+
+fn moved(x: f32, y: f32) -> PopoutEvent {
+    PopoutEvent::PointerMoved {
+        x: f64::from(x),
+        y: f64::from(y),
+    }
+}
+
+const fn left(pressed: bool) -> PopoutEvent {
+    PopoutEvent::Button { button: 0, pressed }
+}
+
+fn pane_events(h: &mut Harness, state: &GameState, id: WindowId, events: &[PopoutEvent]) {
+    for event in events {
+        assert!(!pane(h, id).event(*event, 1000));
+        hosted_frame(h, state);
+    }
+}
+
+fn pane_press(h: &mut Harness, state: &GameState, id: WindowId, r: Rect) {
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    pane_events(h, state, id, &[moved(x, y), left(true), left(false)]);
+}
+
+fn placed(h: &Harness, id: WindowId) -> Option<Rect> {
+    let k = h.ui.layout_scale(h.screen);
+    h.ui.windows
+        .rects(k)
+        .into_iter()
+        .find(|(w, _)| *w == id)
+        .map(|(_, r)| r)
+}
+
+fn control(h: &Harness, name: &str) -> Rect {
+    h.ui.windows
+        .options_page
+        .control(name)
+        .unwrap_or_else(|| panic!("no {name:?}"))
+}
+
+/// A folder of the test's own, empty, under the system's temporary folder.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("pyreal-popout-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder of the test's own");
+    dir
+}
+
+/// A session of `state`'s character with its files under `dir`, a few frames in.
+fn session(dir: &std::path::Path, offered: bool, state: &GameState) -> Harness {
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = offered;
+    h.ui.hud.settings_dir = Some(dir.to_owned());
+    for _ in 0..4 {
+        hosted_frame(&mut h, state);
+    }
+    h
+}
+
+fn kept_file(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join(saved::file_name(ADDRESS, "Aldric"))
+}
+
+#[test]
+fn every_window_with_a_title_bar_but_the_layout_pops_out_under_a_name_of_its_own() {
+    let mut names = std::collections::BTreeSet::new();
+    for id in WindowId::ALL {
+        let name = popout::kept_name(id);
+        // RynthAi's dashboard stands bare: it has no title bar to pop it out from.
+        let stays = matches!(id, WindowId::Layout | WindowId::RynthAi);
+        assert_eq!(name.is_none(), stays, "{id:?}");
+        if let Some(name) = name {
+            assert!(names.insert(name), "{name} twice");
+            let n = popout::host_id(id).expect("a window of the host's");
+            assert_eq!(popout::panel_of(n), Some(id));
+        }
+    }
+    assert_eq!(popout::kept_name(WindowId::Plugin(3)), None);
+    assert_eq!(popout::host_id(WindowId::Layout), None);
+    assert_eq!(popout::panel_of(u32::MAX), None);
+}
+
+#[test]
+fn each_panel_draws_on_a_window_of_its_own_with_dock_inside_it() {
+    let state = in_world();
+    let mut drawn = 0;
+    for id in WindowId::ALL {
+        if popout::kept_name(id).is_none() {
+            continue;
+        }
+        let mut h = Harness::with_built_in_art();
+        h.ui.popouts_offered = true;
+        h.frame(&state);
+        popped(&mut h, &state, id);
+        // One the game has nothing to show in closes itself, docked or not.
+        if !h.ui.windows.is_open(id) {
+            assert!(!h.ui.panes.by_id.contains_key(&id), "{id:?}");
+            continue;
+        }
+        assert!(placed(&h, id).is_none(), "{id:?} is not the game window's");
+        let dock = h.ui.windows.popout_buttons[&id];
+        let p = pane(&mut h, id);
+        let (w, ht) = p.size;
+        assert!(!p.list.quads.is_empty(), "{id:?}");
+        assert!(p.title.ends_with("Pyreal"), "{}", p.title);
+        #[allow(clippy::cast_precision_loss)]
+        let all = Rect::new(0.0, 0.0, w as f32, ht as f32);
+        assert!(
+            all.contains(dock.x, dock.y) && all.contains(dock.right() - 1.0, dock.bottom() - 1.0),
+            "{id:?}: Dock {dock:?} in {all:?}"
+        );
+        drawn += 1;
+    }
+    assert!(drawn >= 15, "only {drawn} panels stayed open to be drawn");
+}
+
+#[test]
+fn every_window_starts_docked_and_nothing_is_kept_until_one_is_popped_out() {
+    let dir = scratch("first-run");
+    let state = in_world();
+    let mut h = session(&dir, true, &state);
+    for id in [WindowId::Inventory, WindowId::Map, WindowId::Options] {
+        h.ui.windows.open(id, h.ui.time);
+    }
+    for _ in 0..90 {
+        hosted_frame(&mut h, &state);
+    }
+    h.ui.windows.keep_popouts_now();
+    assert!(h.ui.popped_out().is_empty() && h.ui.panes.by_id.is_empty());
+    assert!(placed(&h, WindowId::Inventory).is_some());
+    assert!(!kept_file(&dir).exists(), "nothing to keep");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_garbled_file_leaves_every_panel_docked() {
+    let dir = scratch("garbled");
+    std::fs::write(
+        kept_file(&dir),
+        b"\x00\x01\xff not a window\nwindow\tinventory\nwindow\tmap\tmaybe\topen\n",
+    )
+    .expect("written");
+    let state = in_world();
+    let mut h = session(&dir, true, &state);
+    assert!(h.ui.popped_out().is_empty());
+    assert!(h.ui.windows.popped.is_empty());
+    h.ui.windows.open(WindowId::Inventory, h.ui.time);
+    h.frame(&state);
+    assert!(placed(&h, WindowId::Inventory).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn what_is_popped_out_and_where_comes_back_with_the_character() {
+    let dir = scratch("comes-back");
+    let state = in_world();
+    let mut h = session(&dir, true, &state);
+    popped(&mut h, &state, WindowId::Inventory);
+    popped(&mut h, &state, WindowId::Map);
+    h.ui.windows
+        .popout_places
+        .insert(WindowId::Inventory, (-1500, 40));
+    h.ui.windows.close(WindowId::Map);
+    hosted_frame(&mut h, &state);
+    h.ui.windows.keep_popouts_now();
+
+    let mut h = session(&dir, true, &state);
+    assert_eq!(h.ui.popped_out(), [WindowId::Inventory]);
+    assert_eq!(
+        h.ui.windows.popout_places.get(&WindowId::Inventory),
+        Some(&(-1500, 40))
+    );
+    // Shut when it was left, it stays shut, and opens in its own window.
+    assert!(!h.ui.windows.is_open(WindowId::Map));
+    h.ui.windows.open(WindowId::Map, h.ui.time);
+    hosted_frame(&mut h, &state);
+    assert!(h.ui.popped_out().contains(&WindowId::Map));
+
+    // Another character has every panel docked.
+    let other = GameState {
+        name: "Brea".into(),
+        ..in_world()
+    };
+    hosted_frame(&mut h, &other);
+    hosted_frame(&mut h, &other);
+    assert!(h.ui.popped_out().is_empty() && h.ui.windows.popped.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn what_the_game_opens_is_not_opened_again_from_the_file() {
+    let dir = scratch("game-opened");
+    std::fs::write(
+        kept_file(&dir),
+        "window\tloot\tout\topen\nwindow\tshop\tout\topen\nwindow\tjournal\tout\topen\n",
+    )
+    .expect("written");
+    let state = in_world();
+    let h = session(&dir, true, &state);
+    assert_eq!(h.ui.popped_out(), [WindowId::Journal]);
+    assert!(!h.ui.windows.is_open(WindowId::Loot) && !h.ui.windows.is_open(WindowId::Vendor));
+    assert!(
+        h.ui.windows.popped.contains(&WindowId::Loot),
+        "out when next opened"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_host_with_no_windows_to_give_docks_everything_and_leaves_the_file_as_it_found_it() {
+    let dir = scratch("not-offered");
+    let text = "window\tinventory\tout\topen\t10\t20\nwindow\tclients\tout\tshut\n";
+    std::fs::write(kept_file(&dir), text).expect("written");
+    let state = in_world();
+    let mut h = session(&dir, false, &state);
+    assert!(h.ui.popped_out().is_empty());
+    assert!(!h.ui.windows.is_open(WindowId::Inventory), "nothing opened");
+    h.ui.windows.open(WindowId::Inventory, h.ui.time - 1.0);
+    h.ui.windows.pop_out(WindowId::Inventory);
+    for _ in 0..90 {
+        h.frame(&state);
+    }
+    h.ui.windows.keep_popouts_now();
+    assert!(placed(&h, WindowId::Inventory).is_some(), "docked");
+    assert!(h.ui.panes.by_id.is_empty());
+    assert!(h.ui.windows.popout_buttons.is_empty(), "no pip");
+    assert_eq!(
+        std::fs::read_to_string(kept_file(&dir)).expect("there"),
+        text
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_pip_takes_the_panel_from_the_game_s_window_and_its_escape() {
+    let state = in_world();
+    let docked = settings_open(false);
+    let mut h = settings_open(true);
+    let pip = h.ui.windows.popout_buttons[&WindowId::Options];
+    let frame = placed(&h, WindowId::Options).expect("the window");
+    assert_eq!(
+        Some(frame),
+        placed(&docked, WindowId::Options),
+        "the pip takes no room"
+    );
+    assert!(
+        frame.contains(pip.x, pip.y) && frame.contains(pip.right() - 1.0, pip.bottom() - 1.0),
+        "on its title bar"
+    );
+    press_at(&mut h, &state, pip);
+    assert_eq!(h.ui.popped_out(), [WindowId::Options]);
+    assert!(h.ui.windows.is_open(WindowId::Options), "open still");
+    assert!(placed(&h, WindowId::Options).is_none());
+    assert!(!h.ui.windows.any_open(), "nothing over the game's window");
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Options), "Escape is not its");
+}
+
+#[test]
+fn a_popped_out_panel_takes_its_own_pointer_and_dock_puts_it_back_where_it_stood() {
+    let state = in_world();
+    let id = WindowId::Options;
+    let mut h = settings_open(true);
+    let stood = placed(&h, id).expect("the window");
+    popped(&mut h, &state, id);
+    let chat = control(&h, "Chat");
+    let dock = h.ui.windows.popout_buttons[&id];
+    assert!(chat.bottom() <= dock.y);
+    // The same place on the game's window is not the panel's.
+    press_at(&mut h, &state, chat);
+    assert_eq!(h.ui.windows.options_page.tab, 0);
+    h.move_to(0.0, 0.0);
+    hosted_frame(&mut h, &state);
+    pane_press(&mut h, &state, id, chat);
+    assert_eq!(
+        h.ui.windows.options_page.tab,
+        pyreal_horizon::ui::panels::options::tab::CHAT
+    );
+    let dock = h.ui.windows.popout_buttons[&id];
+    pane_press(&mut h, &state, id, dock);
+    assert!(h.ui.popped_out().is_empty() && h.ui.panes.by_id.is_empty());
+    h.frame(&state);
+    let back = placed(&h, id).expect("back in the game's window");
+    assert!((back.x - stood.x).abs() < 0.5 && (back.y - stood.y).abs() < 0.5);
+}
+
+/// The height of popped-out panel `id`'s title bar and the width of its window, in its pixels.
+fn title_bar(h: &mut Harness, id: WindowId) -> (f32, f32) {
+    let bar = TITLE_BAR * h.ui.layout_scale(h.screen);
+    #[allow(clippy::cast_precision_loss)]
+    let wide = pane(h, id).size.0 as f32;
+    (bar, wide)
+}
+
+#[test]
+fn closing_a_popped_out_panel_closes_it_and_opened_again_it_is_out_where_it_was() {
+    let state = in_world();
+    let id = WindowId::Options;
+    let n = popout::host_id(id).expect("poppable");
+    let mut h = settings_open(true);
+    popped(&mut h, &state, id);
+    h.ui.windows.popout_places.insert(id, (2000, 300));
+    for by_its_button in [false, true] {
+        if by_its_button {
+            let (bar, wide) = title_bar(&mut h, id);
+            let close = (wide - bar / 2.0, bar / 2.0);
+            pane_events(&mut h, &state, id, &[moved(close.0, close.1)]);
+            assert!(!pane(&mut h, id).event(left(true), 1000));
+            hosted_frame(&mut h, &state);
+        } else {
+            // The system's own way of closing it.
+            h.ui.popout_heard(n, PopoutEvent::CloseRequested, 0);
+        }
+        hosted_frame(&mut h, &state);
+        assert!(!h.ui.windows.is_open(id), "closed {by_its_button}");
+        assert!(h.ui.popped_out().is_empty() && h.ui.panes.by_id.is_empty());
+        assert!(placed(&h, id).is_none(), "not docked");
+
+        h.ui.windows.toggle(id, h.ui.time);
+        hosted_frame(&mut h, &state);
+        hosted_frame(&mut h, &state);
+        assert_eq!(h.ui.popped_out(), [id], "out again {by_its_button}");
+        assert!(placed(&h, id).is_none());
+        assert_eq!(h.ui.windows.popout_places.get(&id), Some(&(2000, 300)));
+    }
+    // At character select there are none.
+    let lobby = GameState {
+        in_world: false,
+        ..in_world()
+    };
+    h.frame(&lobby);
+    assert!(h.ui.popped_out().is_empty() && h.ui.panes.by_id.is_empty());
+}
+
+#[test]
+fn a_window_the_system_will_not_make_puts_its_panel_back_in_the_game_s() {
+    let state = in_world();
+    let id = WindowId::Options;
+    let mut h = settings_open(true);
+    h.ui.windows.pop_out(id);
+    h.frame(&state);
+    h.ui.popout_heard(
+        popout::host_id(id).expect("poppable"),
+        PopoutEvent::Refused,
+        0,
+    );
+    h.frame(&state);
+    assert!(h.ui.popped_out().is_empty() && h.ui.panes.by_id.is_empty());
+    assert!(placed(&h, id).is_some(), "docked, open");
+}
+
+#[test]
+fn pulling_a_popped_out_window_by_its_title_bar_asks_for_it_to_be_moved() {
+    let state = in_world();
+    let id = WindowId::Options;
+    let mut h = settings_open(true);
+    popped(&mut h, &state, id);
+    let (bar, wide) = title_bar(&mut h, id);
+    let (x, y) = (wide / 2.0, bar / 2.0);
+    pane_events(&mut h, &state, id, &[moved(x, y), left(true)]);
+    assert!(!pane(&mut h, id).moving, "a press alone");
+    pane_events(&mut h, &state, id, &[moved(x + 1.0, y)]);
+    assert!(!pane(&mut h, id).moving, "hardly moved");
+    pane_events(&mut h, &state, id, &[moved(x + 30.0, y + 10.0)]);
+    assert!(pane(&mut h, id).moving, "pulled");
+    hosted_frame(&mut h, &state);
+    assert!(!pane(&mut h, id).moving, "asked once");
+    pane_events(&mut h, &state, id, &[left(false)]);
+    // Let go before the pull, or taken hold of under the bar, it stays.
+    pane_events(
+        &mut h,
+        &state,
+        id,
+        &[moved(x, y), left(true), left(false), moved(x + 40.0, y)],
+    );
+    assert!(!pane(&mut h, id).moving, "a click");
+    pane_events(
+        &mut h,
+        &state,
+        id,
+        &[moved(x, bar * 1.5), left(true), moved(x + 40.0, bar * 1.5)],
+    );
+    assert!(!pane(&mut h, id).moving, "under the bar");
+    assert!(h.ui.windows.is_open(id) && h.ui.popped_out() == [id]);
+}
+
+#[test]
+fn escape_in_a_popped_out_window_closes_its_panel_and_other_keys_stay_the_game_s() {
+    let state = in_world();
+    let id = WindowId::Options;
+    let mut h = settings_open(true);
+    popped(&mut h, &state, id);
+    assert!(h.ui.panes.takes_key(vk::ESCAPE).is_none(), "not active");
+    pane_events(&mut h, &state, id, &[PopoutEvent::Focused]);
+    assert!(h.ui.panes.takes_key(0x57).is_none(), "W walks");
+    let to = h.ui.panes.takes_key(vk::ESCAPE).expect("its own");
+    to.input.keys.push(vk::ESCAPE);
+    hosted_frame(&mut h, &state);
+    assert!(!h.ui.windows.is_open(id));
+}
+
+#[test]
+fn a_text_box_in_a_popped_out_window_takes_what_is_typed_there_until_the_window_is_left() {
+    let state = in_world();
+    let id = WindowId::Inventory;
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    popped(&mut h, &state, id);
+    pane_events(&mut h, &state, id, &[PopoutEvent::Focused]);
+    let search = pane(&mut h, id)
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .find(|t| t.kind == pyreal_horizon::ui::nav::Kind::Text)
+        .expect("the search box")
+        .rect;
+    pane_press(&mut h, &state, id, search);
+    assert!(pane(&mut h, id).typing && h.ui.typing());
+    assert!(!h.ui.text_focus, "not the game window's box");
+    let to = h.ui.panes.takes_key(0x48).expect("typing there");
+    to.input.chars.extend("helm".chars());
+    hosted_frame(&mut h, &state);
+    assert_eq!(h.ui.windows.pack_search, "helm");
+    pane_events(&mut h, &state, id, &[PopoutEvent::Unfocused]);
+    hosted_frame(&mut h, &state);
+    assert!(!h.ui.typing() && !h.ui.windows.has_text_focus(), "let go");
+}
+
+/// The slot `index` of the main pack as popped-out panel `id` last drew it.
+fn pane_slot(h: &mut Harness, id: WindowId, index: u32) -> Rect {
+    pane(h, id)
+        .drops
+        .iter()
+        .rev()
+        .find(|(_, t)| {
+            matches!(t, Some(Drop::Target(DropTarget::ItemListSlot { index: i, container, .. }))
+                if *i == index && *container == ME)
+        })
+        .expect("the slot")
+        .0
+}
+
+fn drops(out: &Outcome) -> Vec<(ObjectId, DropTarget)> {
+    out.requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::DragDrop { item, target } => Some((*item, *target)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where point `at` of the popped-out window `id` is in the game window's pixels.
+#[allow(clippy::cast_precision_loss)]
+fn seen_from_game(h: &mut Harness, id: WindowId, at: (f32, f32)) -> (f32, f32) {
+    let origin = pane(h, id).host.and_then(|p| p.origin).expect("hosted");
+    (
+        at.0 + (origin.0 - GAME_AT.0) as f32,
+        at.1 + (origin.1 - GAME_AT.1) as f32,
+    )
+}
+
+#[test]
+fn an_item_dragged_out_of_a_popped_out_pack_drops_where_it_is_let_go_in_the_game() {
+    let state = in_world();
+    let id = WindowId::Inventory;
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    popped(&mut h, &state, id);
+    let from = pane_slot(&mut h, id, 0);
+    // The middle of the game's window, in the popped-out window's pixels.
+    let corner = seen_from_game(&mut h, id, (0.0, 0.0));
+    let to = (960.0 - corner.0, 500.0 - corner.1);
+    pane_events(
+        &mut h,
+        &state,
+        id,
+        &[
+            moved(from.x + from.w / 2.0, from.y + from.h / 2.0),
+            left(true),
+            moved(to.0, to.1),
+        ],
+    );
+    assert!(pane(&mut h, id).drag.as_ref().is_some_and(|d| d.active));
+    pane(&mut h, id).event(left(false), 2000);
+    let out = hosted_frame(&mut h, &state);
+    assert_eq!(drops(&out), [(SWORD, DropTarget::World)]);
+    assert!(h.ui.drag.is_none() && pane(&mut h, id).drag.is_none());
+}
+
+#[test]
+fn an_item_dragged_from_the_game_s_window_lands_in_a_popped_out_one() {
+    let state = in_world();
+    let id = WindowId::Inventory;
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    popped(&mut h, &state, id);
+    let slot = pane_slot(&mut h, id, 1);
+    // In hand in the game's window, let go over the slot in the popped-out one.
+    let from = pane_slot(&mut h, id, 0);
+    pane_events(
+        &mut h,
+        &state,
+        id,
+        &[
+            moved(from.x + from.w / 2.0, from.y + from.h / 2.0),
+            left(true),
+            moved(from.x + from.w, from.y + from.h),
+        ],
+    );
+    h.ui.drag = pane(&mut h, id).drag.take();
+    pane(&mut h, id).input.down[0] = false;
+    let at = seen_from_game(&mut h, id, (slot.x + slot.w / 2.0, slot.y + slot.h / 2.0));
+    h.move_to(at.0, at.1);
+    let out = hosted_frame(&mut h, &state);
+    let landed = drops(&out);
+    assert!(
+        matches!(
+            landed[..],
+            [(SWORD, DropTarget::ItemListSlot { index: 1, container, .. })] if container == ME
+        ),
+        "{landed:?}"
+    );
+}
+
+#[test]
+fn a_held_button_keeps_the_pointer_and_leaving_the_window_lets_it_go() {
+    let mut pane = Pane::default();
+    pane.event(moved(5.0, 6.0), 0);
+    pane.event(left(true), 0);
+    pane.event(PopoutEvent::PointerLeft, 0);
+    assert_eq!(pane.input.mouse, (5.0, 6.0), "a drag keeps it");
+    pane.input.next_frame();
+    pane.event(PopoutEvent::Unfocused, 0);
+    assert!(!pane.input.down[0] && pane.input.released[0]);
+    pane.event(PopoutEvent::PointerLeft, 0);
+    assert!(pane.input.mouse.0 < 0.0, "over nothing");
+    pane.event(PopoutEvent::Wheel { notches: -2.0 }, 0);
+    assert!((pane.input.wheel + 2.0).abs() < 1e-6);
+}

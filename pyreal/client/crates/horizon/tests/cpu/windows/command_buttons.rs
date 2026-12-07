@@ -1,20 +1,16 @@
-//! Command Buttons, a tab of the Automation window: each button sends its one chat line on a
+//! Command Buttons, a tab of the Settings window: each button sends its one chat line on a
 //! click, the three lists show in order (this character, this world, every character), the edit
-//! view adds, changes, moves and removes buttons, and the key, the System menu and the
-//! `command-buttons` name open the tab. A button takes a colour from the palette, shown as a tile
+//! view adds, changes, moves and removes buttons, and the key and the `command-buttons` name open
+//! the tab. A button takes a colour from the palette, shown as a tile
 //! with its first letter, and can stand in a shortcut bar slot, kept with the character.
-
-use std::sync::Arc;
 
 use pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS;
 use pyreal_client_contract::view::DropTarget;
 use pyreal_client_contract::UiRequest;
-use pyreal_horizon::art::{Art, Family};
-use pyreal_horizon::draw::{DrawList, Rect};
+use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{GameState, Shortcut};
-use pyreal_horizon::ui::paint::{Painter, TextStyle};
-use pyreal_horizon::ui::panels::automation::{self, Tab};
 use pyreal_horizon::ui::panels::command_buttons::{self, CommandButton, Scope, PALETTE};
+use pyreal_horizon::ui::panels::options::tab;
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::Outcome;
 use pyreal_primitives::ObjectId;
@@ -74,9 +70,9 @@ fn type_into(h: &mut Harness, state: &GameState, label: &str, text: &str) {
     h.frame(state);
 }
 
-/// Whether the Automation window is open at its Command Buttons tab.
+/// Whether the Settings window is open at its Command Buttons tab.
 fn on_the_tab(h: &Harness) -> bool {
-    h.ui.windows.is_open(WindowId::Automation) && h.ui.windows.automation.tab == Tab::CommandButtons
+    h.ui.windows.is_open(WindowId::Options) && h.ui.windows.options_page.tab == tab::COMMAND_BUTTONS
 }
 
 /// The tab opened by its key and drawn.
@@ -90,16 +86,13 @@ fn opened(state: &GameState) -> Harness {
     h
 }
 
-/// Click the Automation window's control `label`.
-fn click_automation(h: &mut Harness, state: &GameState, label: &str) {
+/// Click the Settings window's control `label`.
+fn click_settings(h: &mut Harness, state: &GameState, label: &str) {
     let r =
         h.ui.windows
-            .automation
-            .controls
-            .iter()
-            .find(|(l, _)| l == label)
-            .unwrap_or_else(|| panic!("no {label:?}"))
-            .1;
+            .options_page
+            .control(label)
+            .unwrap_or_else(|| panic!("no {label:?}"));
     h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
     h.frame(state);
     h.press();
@@ -109,38 +102,26 @@ fn click_automation(h: &mut Harness, state: &GameState, label: &str) {
 }
 
 #[test]
-fn the_key_the_menu_and_the_name_open_the_automation_window_at_command_buttons() {
+fn the_key_and_the_name_open_the_settings_window_at_command_buttons() {
     let state = in_world();
     // The key opens the tab, and shuts the window while it shows it.
     let mut h = opened(&state);
     h.input.actions.push(TOGGLE_COMMAND_BUTTONS.0);
     h.frame(&state);
-    assert!(!h.ui.windows.is_open(WindowId::Automation));
+    assert!(!h.ui.windows.is_open(WindowId::Options));
     // On another tab the key turns to Command Buttons rather than shutting the window.
-    h.ui.windows.show_automation_tab(Tab::Log, 0.0);
+    h.ui.windows.open(WindowId::Options, 0.0);
+    h.ui.windows.options_page.tab = tab::CHAT;
     h.frame(&state);
     h.input.actions.push(TOGGLE_COMMAND_BUTTONS.0);
     h.frame(&state);
     assert!(on_the_tab(&h));
-    // The tab sits after Metas and before Server Rules, and its strip click shows it.
-    let names: Vec<&str> = Tab::ALL.iter().map(|t| t.name()).collect();
-    assert_eq!(
-        names,
-        [
-            "Play Assistance",
-            "Buff Others",
-            "Shop",
-            "Auto-Combat",
-            "Metas",
-            "Command Buttons",
-            "Server Rules",
-            "Log"
-        ]
-    );
-    click_automation(&mut h, &state, "tab Log");
-    assert_eq!(h.ui.windows.automation.tab, Tab::Log);
-    click_automation(&mut h, &state, "tab Command Buttons");
+    // The tab is the last of the window's, and its strip click shows it.
+    click_settings(&mut h, &state, "Chat");
+    assert_eq!(h.ui.windows.options_page.tab, tab::CHAT);
+    click_settings(&mut h, &state, "Command Buttons");
     assert!(on_the_tab(&h));
+    h.frame(&state);
     assert!(labels(&h).contains(&"Edit".to_owned()));
     // `--horizon-open command-buttons` and `buttons`.
     for name in ["command-buttons", "buttons"] {
@@ -155,43 +136,29 @@ fn the_key_the_menu_and_the_name_open_the_automation_window_at_command_buttons()
 }
 
 #[test]
-fn the_tab_s_strip_fits_its_seven_names_and_its_page_fits_the_window() {
+fn the_settings_strip_fits_its_eight_names_and_the_page_fits_the_window() {
     let state = in_world();
     let mut h = opened(&state);
     let window =
         h.ui.windows
             .rects(1.0)
             .into_iter()
-            .find(|(w, _)| *w == WindowId::Automation)
+            .find(|(w, _)| *w == WindowId::Options)
             .map(|(_, r)| r)
             .expect("the window is open");
-    let tabs: Vec<Rect> = Tab::ALL
-        .iter()
-        .map(|t| {
-            h.ui.windows
-                .automation
-                .controls
-                .iter()
-                .find(|(l, _)| *l == format!("tab {}", t.name()))
-                .expect("a tab")
-                .1
-        })
-        .collect();
-    // Each tab as wide as its name needs, none squeezed to share the strip.
-    let art = Art::new(Arc::new(pyreal_horizon::pieces::Pieces::built_in()));
-    let mut list = DrawList::default();
-    let p = Painter {
-        list: &mut list,
-        art: &art,
-        scale: 1.0,
-        screen: h.screen,
-        fade: 1.0,
-    };
-    let style = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF);
-    for (t, r) in Tab::ALL.iter().zip(&tabs) {
-        assert!(r.right() <= window.right(), "{t:?} {r:?} in {window:?}");
-        let need = (p.measure(&style, t.name()) + 34.0).max(70.0);
-        assert!(r.w >= need - 0.5, "{t:?} is squeezed: {} for {need}", r.w);
+    let names = [
+        "Character",
+        "Chat",
+        "Interface",
+        "Graphics",
+        "Sound",
+        "Controls",
+        "Key Bindings",
+        "Command Buttons",
+    ];
+    for n in names {
+        let r = h.ui.windows.options_page.control(n).expect("a tab");
+        assert!(r.right() <= window.right(), "{n} {r:?} in {window:?}");
     }
     click(&mut h, &state, "Edit");
     h.ui.windows
@@ -318,7 +285,7 @@ fn editing_adds_changes_moves_and_removes_buttons() {
 }
 
 #[test]
-fn the_lists_are_kept_per_character_and_the_window_comes_back_at_the_tab() {
+fn the_lists_are_kept_per_character() {
     let dir = std::env::temp_dir().join(format!("pyreal-command-buttons-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a settings folder");
@@ -338,7 +305,7 @@ fn the_lists_are_kept_per_character_and_the_window_comes_back_at_the_tab() {
         said(h.ui.windows.command_buttons.list(Scope::Character)),
         [("Old", "/old")]
     );
-    assert!(!h.ui.windows.is_open(WindowId::Automation));
+    assert!(!h.ui.windows.is_open(WindowId::Options));
     h.ui.windows.show_command_buttons(0.0);
     h.frame(&state);
     let b = &mut h.ui.windows.command_buttons;
@@ -352,21 +319,12 @@ fn the_lists_are_kept_per_character_and_the_window_comes_back_at_the_tab() {
     assert!(text.contains("button\tSnow\t*snow angel*"), "{text}");
     assert!(!text.contains("place") && !text.contains("shown"), "{text}");
     assert!(dir.join(world).exists() && dir.join(everyone).exists());
-    let kept =
-        std::fs::read_to_string(dir.join(automation::file_name(&state.address, &state.name)))
-            .expect("the Automation window's file");
-    assert!(
-        kept.contains("shown\tyes")
-            && kept.contains(&format!("tab\t{}", Tab::CommandButtons.saved())),
-        "{kept}"
-    );
 
-    // The same character comes back to its buttons and the Automation window at the tab.
+    // The same character comes back to its buttons.
     let mut again = Harness::with_built_in_art();
     again.ui.hud.settings_dir = Some(dir.clone());
     again.frame(&state);
     again.frame(&state);
-    assert!(on_the_tab(&again));
     assert_eq!(again.ui.windows.command_buttons.all().len(), 3);
     // Another character on the same world shares the world's and everyone's, not this one's.
     let other = GameState {
@@ -376,7 +334,7 @@ fn the_lists_are_kept_per_character_and_the_window_comes_back_at_the_tab() {
     let mut theirs = Harness::with_built_in_art();
     theirs.ui.hud.settings_dir = Some(dir.clone());
     theirs.frame(&other);
-    assert!(!theirs.ui.windows.is_open(WindowId::Automation));
+    assert!(!theirs.ui.windows.is_open(WindowId::Options));
     let names: Vec<&str> = theirs
         .ui
         .windows

@@ -1,0 +1,678 @@
+//! What a meta (or the player) asks of the client's automation by VTank's option names and the
+//! bots' command words beyond the four switches: each option a meta sets mapped to one of
+//! Pyreal's own settings, with its value read as VTank writes it, and the command words that load a
+//! route or a loot profile, force a rebuff or set the attack bar.
+//!
+//! A meta's settings are in force at once and are not written to the character's files: the
+//! player's own settings are what the windows keep. An option or word Pyreal has nothing for is
+//! answered with why, never taken silently.
+
+use pyreal_plugin_api::{combat::Height, BotFeature};
+
+use super::{files, hunt, Ask, Native};
+use crate::botwords::Word;
+
+/// How a VTank option's value is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    /// True or false: `true`, `on`, `yes`, or a number not 0.
+    Bool,
+    /// A distance: map units up to 1 (as VTank writes them), metres over.
+    Metres,
+    /// A percent; a fraction under 1 is a share of 100.
+    Percent,
+    /// Seconds, carried as minutes.
+    Minutes,
+    /// A whole number, 0 or more.
+    Count,
+    /// 1 high, 2 medium, 3 low (or the word).
+    Height,
+}
+
+/// Which of Pyreal's settings a VTank option sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// One of Auto-Combat's settings, by its name in `auto-combat.toml`.
+    Combat(&'static str),
+    /// A feature's setting the engine takes (`Automation::set_option`).
+    Engine(BotFeature, &'static str),
+    /// One of Auto-Heal's lines.
+    Heal(&'static str),
+    /// The nav reach: how near a route's point (or a leader followed) is reached.
+    NavReach,
+    /// Whether buffs are topped up earlier while idle.
+    IdleTopUp,
+    /// The meta's own switch.
+    MetaSwitch,
+}
+
+/// A VTank option Pyreal has a setting for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Setting {
+    /// VTank's name, lower case.
+    pub name: &'static str,
+    pub target: Target,
+    pub unit: Unit,
+}
+
+const fn setting(name: &'static str, target: Target, unit: Unit) -> Setting {
+    Setting { name, target, unit }
+}
+
+/// VTank's options beyond the four switches that set one of Pyreal's own settings.
+pub const SETTINGS: [Setting; 22] = [
+    setting("attackdistance", Target::Combat("range"), Unit::Metres),
+    setting(
+        "defaultmeleeattackheight",
+        Target::Combat("height"),
+        Unit::Height,
+    ),
+    setting("summonpets", Target::Combat("summon"), Unit::Bool),
+    setting(
+        "petmonsterdensity",
+        Target::Combat("pet_monsters"),
+        Unit::Count,
+    ),
+    setting("autoattackpower", Target::Combat("power_auto"), Unit::Bool),
+    setting(
+        "lootpriorityboost",
+        Target::Engine(BotFeature::Loot, "boost"),
+        Unit::Bool,
+    ),
+    setting(
+        "lootfellowcorpses",
+        Target::Engine(BotFeature::Loot, "fellows"),
+        Unit::Bool,
+    ),
+    setting(
+        "lootallcorpses",
+        Target::Engine(BotFeature::Loot, "all_corpses"),
+        Unit::Bool,
+    ),
+    setting(
+        "combinesalvage",
+        Target::Engine(BotFeature::Loot, "combine_bags"),
+        Unit::Bool,
+    ),
+    setting(
+        "readunknownscrolls",
+        Target::Engine(BotFeature::Loot, "learn_spells"),
+        Unit::Bool,
+    ),
+    setting(
+        "corpseapproachrange-max",
+        Target::Engine(BotFeature::Loot, "range"),
+        Unit::Metres,
+    ),
+    setting("navclosestoprange", Target::NavReach, Unit::Metres),
+    setting(
+        "recharge-norm-hitp",
+        Target::Heal("health_below"),
+        Unit::Percent,
+    ),
+    setting(
+        "recharge-norm-stam",
+        Target::Heal("stamina_below"),
+        Unit::Percent,
+    ),
+    setting(
+        "recharge-norm-mana",
+        Target::Heal("mana_below"),
+        Unit::Percent,
+    ),
+    setting(
+        "recharge-notarg-hitp",
+        Target::Heal("health_idle_below"),
+        Unit::Percent,
+    ),
+    setting(
+        "recharge-notarg-stam",
+        Target::Heal("stamina_idle_below"),
+        Unit::Percent,
+    ),
+    setting(
+        "recharge-notarg-mana",
+        Target::Heal("mana_idle_below"),
+        Unit::Percent,
+    ),
+    setting(
+        "rebufftimeremainingseconds",
+        Target::Engine(BotFeature::SelfBuff, "rebuff_minutes"),
+        Unit::Minutes,
+    ),
+    setting(
+        "idlebufftopofftimeseconds",
+        Target::Engine(BotFeature::SelfBuff, "idle_minutes"),
+        Unit::Minutes,
+    ),
+    setting("idlebufftopoff", Target::IdleTopUp, Unit::Bool),
+    setting("enablemeta", Target::MetaSwitch, Unit::Bool),
+];
+
+/// VTank's options metas set that Pyreal has nothing for, and why, lower case.
+pub const UNAVAILABLE: [(&str, &str); 12] = [
+    (
+        "navpriorityboost",
+        "Pyreal's hunt has no nav priority to boost",
+    ),
+    ("opendoors", "Pyreal's automation doesn't open doors"),
+    ("dooropenrange", "Pyreal's automation doesn't open doors"),
+    ("dooridrange", "Pyreal's automation doesn't open doors"),
+    (
+        "idlepeacemode",
+        "Pyreal's automation has no idle peace mode",
+    ),
+    ("lootonlyrarecorpses", "Auto-Loot has no rares-only mode"),
+    ("autostack", "Auto-Loot doesn't stack items by itself"),
+    (
+        "autocram",
+        "Auto-Loot's Tidy sorts the main pack but doesn't cram items into side packs",
+    ),
+    (
+        "approachdistance",
+        "Auto-Combat has no approach distance of its own; AttackDistance sets its range",
+    ),
+    (
+        "stopmacroondeath",
+        "what happens after a death is set in Staying Safe (Import carries VTank's setting there)",
+    ),
+    (
+        "inventorymanager.treatstackassingleitem",
+        "Pyreal has no UtilityBelt inventory manager",
+    ),
+    (
+        "vtank.patchexpressionengine",
+        "Pyreal's meta expressions already answer UtilityBelt's functions",
+    ),
+];
+
+/// UtilityBelt options whose asking is answered as done: nothing in Pyreal needs them.
+const NOTHING_TO_DO: [&str; 1] = ["vtank.patchexpressionengine"];
+
+/// The setting VTank's option `name` sets, if Pyreal has one.
+#[must_use]
+pub fn setting_of(name: &str) -> Option<Setting> {
+    let n = name.trim().to_ascii_lowercase();
+    SETTINGS.iter().copied().find(|s| s.name == n)
+}
+
+/// Why VTank's (or UtilityBelt's) option `name` is not available here: the sentence, or `None`
+/// when it is one of Pyreal's settings or switches.
+#[must_use]
+pub fn unavailable(name: &str) -> Option<String> {
+    let n = name.trim().to_ascii_lowercase();
+    if setting_of(&n).is_some() || crate::calls::vtank_option(&n).is_some() {
+        return None;
+    }
+    if let Some((_, why)) = UNAVAILABLE.iter().find(|(o, _)| *o == n) {
+        return Some(format!("{name} is not available here: {why}."));
+    }
+    if files::usd::is_vtank_option(&n) {
+        return Some(format!(
+            "{name} is not available here: Pyreal's automation has no such setting."
+        ));
+    }
+    None
+}
+
+/// Whether asking for option `name` needs nothing done (said, and taken as done).
+#[must_use]
+pub fn nothing_to_do(name: &str) -> bool {
+    NOTHING_TO_DO.contains(&name.trim().to_ascii_lowercase().as_str())
+}
+
+/// True or false as VTank writes it.
+fn truth(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" => Some(true),
+        "false" | "off" | "no" => Some(false),
+        n => n
+            .parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .map(|x| x != 0.0),
+    }
+}
+
+fn number(v: &str) -> Option<f64> {
+    v.trim().parse::<f64>().ok().filter(|x| x.is_finite())
+}
+
+/// `value` read in `unit`: the value in Pyreal's unit, as text (`yes`/`no` for a switch).
+///
+/// # Errors
+/// The value isn't one the unit reads.
+pub fn read_value(name: &str, unit: Unit, value: &str) -> Result<String, String> {
+    let yes = |b: bool| if b { "yes" } else { "no" }.to_owned();
+    let round = |x: f64| (x * 100.0).round() / 100.0;
+    match unit {
+        Unit::Bool => truth(value)
+            .map(yes)
+            .ok_or_else(|| format!("{name} is set to true or false, not {value}.")),
+        Unit::Metres => number(value)
+            .filter(|x| *x >= 0.0)
+            .map(|x| round(files::usd::metres(x)).to_string())
+            .ok_or_else(|| format!("{name} takes a distance, not {value}.")),
+        Unit::Percent => number(value)
+            .map(|p| if p > 0.0 && p < 1.0 { p * 100.0 } else { p })
+            .map(|p| p.round().clamp(0.0, 100.0).to_string())
+            .ok_or_else(|| format!("{name} takes a percent, not {value}.")),
+        Unit::Minutes => number(value)
+            .filter(|s| *s >= 0.0)
+            .map(|s| round(s / 60.0).to_string())
+            .ok_or_else(|| format!("{name} takes a number of seconds, not {value}.")),
+        Unit::Count => number(value)
+            .filter(|n| *n >= 0.0)
+            .map(|n| n.round().min(1000.0).to_string())
+            .ok_or_else(|| format!("{name} takes a whole number, not {value}.")),
+        Unit::Height => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "high" => Ok("high".into()),
+            "2" | "medium" | "mid" => Ok("medium".into()),
+            "3" | "low" => Ok("low".into()),
+            _ => Err(format!(
+                "{name} is 1 (high), 2 (medium) or 3 (low), not {value}."
+            )),
+        },
+    }
+}
+
+/// Who may ask a word of the automation, besides the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    /// Anyone: it changes nothing.
+    Anyone,
+    /// A plugin with the permissions of this feature's domains.
+    Feature(BotFeature),
+    /// Only the client's own meta runner: it starts, stops or chooses the run.
+    Runner,
+}
+
+/// Who may ask `word`.
+#[must_use]
+pub fn asker(word: &Word) -> Asker {
+    Asker::Feature(match word {
+        Word::Get(_) | Word::Noted(_) => return Asker::Anyone,
+        Word::Set(f, _) => *f,
+        Word::Hunt(..) => BotFeature::CombatRoam,
+        Word::NavLoad(_) => BotFeature::CombatRoute,
+        Word::LootLoad(_) => BotFeature::Loot,
+        Word::ForceBuff(_) => BotFeature::SelfBuff,
+        Word::AttackBar(_) => BotFeature::Combat,
+        Word::Setting(name, _) => match setting_of(name).map(|s| s.target) {
+            Some(Target::Combat(_)) => BotFeature::Combat,
+            Some(Target::Engine(f, _)) => f,
+            Some(Target::Heal(_)) => BotFeature::Vitals,
+            Some(Target::NavReach) => BotFeature::CombatRoute,
+            Some(Target::IdleTopUp) => BotFeature::SelfBuff,
+            Some(Target::MetaSwitch) | None => return Asker::Runner,
+        },
+        Word::Start
+        | Word::Stop
+        | Word::Pause(_)
+        | Word::Panic
+        | Word::MetaLoad(_)
+        | Word::MetaState(_) => return Asker::Runner,
+    })
+}
+
+/// The file in `names` that `name` names: the same, any case, with or without `ext`.
+fn file_named(names: &[String], name: &str, ext: &str) -> Option<String> {
+    let want = name.trim().trim_matches('"').to_lowercase();
+    let with_ext = if want.ends_with(&format!(".{ext}")) {
+        want.clone()
+    } else {
+        format!("{want}.{ext}")
+    };
+    names
+        .iter()
+        .find(|n| n.to_lowercase() == with_ext || n.to_lowercase() == want)
+        .cloned()
+}
+
+impl Native {
+    /// A command word, read by [`crate::botwords::read`], carried out: what to tell the player
+    /// (or the meta's log). `by_meta`: the client's meta runner asked it, so an option line rests
+    /// or wakes a feature for the meta rather than switching it.
+    ///
+    /// # Errors
+    /// Why it was not done.
+    pub fn answer_word(&mut self, verb: &str, word: Word, by_meta: bool) -> Result<String, String> {
+        // With the Automations switch off, a word that would start or carry on says so.
+        if !self.engine.is_allowed()
+            && matches!(
+                word,
+                Word::Start
+                    | Word::Set(_, true)
+                    | Word::MetaLoad(_)
+                    | Word::MetaState(_)
+                    | Word::Hunt(..)
+                    | Word::NavLoad(_)
+                    | Word::ForceBuff(true)
+            )
+        {
+            return Err(pyreal_automation::AUTOMATIONS_OFF.to_owned());
+        }
+        let any_on = BotFeature::ALL.iter().any(|f| self.engine.is_on(*f));
+        let onoff = |on: bool| if on { "on" } else { "off" };
+        match word {
+            Word::Start if !any_on => Err("Nothing is switched on. Switch features on in RynthAi, or with /vt opt set EnableCombat true.".to_owned()),
+            Word::Start => {
+                self.ask(Ask::Resume);
+                Ok("Automation carries on.".to_owned())
+            }
+            Word::Stop => {
+                self.ask(Ask::Pause);
+                Ok(format!("Automation is stopped until /{verb} start."))
+            }
+            Word::Pause(secs) => {
+                self.ask(Ask::PauseFor(secs));
+                Ok(format!("Automation is paused for {secs} seconds."))
+            }
+            Word::Panic => {
+                self.ask(Ask::Panic);
+                Ok("Automation is off, at peace.".to_owned())
+            }
+            Word::Set(f, on) => {
+                if by_meta && self.engine.meta().is_some() {
+                    self.engine.meta_option(&mut self.world, f, on)?;
+                } else {
+                    self.ask(Ask::Switch(f, on));
+                }
+                Ok(format!("{} is switched {}.", f.name(), onoff(on)))
+            }
+            Word::Get(f) => Ok(format!("{} is {}.", f.name(), onoff(self.engine.is_on(f)))),
+            Word::MetaLoad(name) => self.meta_load(&name),
+            Word::MetaState(state) => self.meta_go_to(&state),
+            Word::Hunt(option, value) => self.hunt_option(&option, &value),
+            Word::NavLoad(name) => self.nav_load(&name),
+            Word::LootLoad(name) => self.loot_load(&name),
+            Word::ForceBuff(on) => self.force_buff(on),
+            Word::AttackBar(bar) => self.attack_bar(bar),
+            Word::Setting(name, value) => self.meta_setting(&name, &value),
+            Word::Noted(said) => Ok(said),
+        }
+    }
+
+    /// VTank's option `name` (one of [`SETTINGS`]) set to `value` as VTank writes it: in force at
+    /// once, not kept in the character's files. The line saying what it is now.
+    ///
+    /// # Errors
+    /// The option is not one Pyreal has, the value doesn't read, or the setting was not taken.
+    pub fn meta_setting(&mut self, name: &str, value: &str) -> Result<String, String> {
+        let Some(s) = setting_of(name) else {
+            return Err(unavailable(name).unwrap_or_else(|| {
+                format!("{name} is not an option this client's automation has.")
+            }));
+        };
+        let v = read_value(name, s.unit, value)?;
+        let num = || v.parse::<f64>().unwrap_or(0.0);
+        match s.target {
+            Target::Combat(key) => {
+                let mut c = self.combat.settings();
+                #[allow(clippy::cast_possible_truncation)]
+                let said = match key {
+                    "range" => {
+                        c.range = (num() as f32).clamp(2.0, super::combat::MAX_RANGE);
+                        format!("Auto-Combat's range is {} metres.", c.range)
+                    }
+                    "height" => {
+                        c.height = match v.as_str() {
+                            "high" => Height::High,
+                            "low" => Height::Low,
+                            _ => Height::Medium,
+                        };
+                        format!("Auto-Combat attacks {v}.")
+                    }
+                    "summon" => {
+                        c.summon = v == "yes";
+                        format!("Summoning pets is {}.", if c.summon { "on" } else { "off" })
+                    }
+                    "pet_monsters" => {
+                        c.pet_monsters = u32::try_from(pyreal_primitives::num::to_i64_f64(num()))
+                            .unwrap_or(1)
+                            .max(1);
+                        format!("A pet is summoned with {} monsters near.", c.pet_monsters)
+                    }
+                    _ => {
+                        c.power_auto = v == "yes";
+                        format!(
+                            "Auto-Combat's power is {}.",
+                            if c.power_auto { "automatic" } else { "set" }
+                        )
+                    }
+                };
+                self.combat.set_settings(c);
+                Ok(said)
+            }
+            Target::Engine(f, key) => {
+                self.engine.set_option(f, key, &v)?;
+                if f == BotFeature::SelfBuff {
+                    let d = std::time::Duration::from_secs_f64((num() * 60.0).max(0.0));
+                    if key == "rebuff_minutes" {
+                        self.in_force.buff.rebuff_before = d;
+                    } else {
+                        self.in_force.buff.idle_top_up = d;
+                    }
+                }
+                Ok(format!("{}'s {key} is {v}.", f.name()))
+            }
+            Target::Heal(key) => {
+                self.engine.set_option(BotFeature::Vitals, key, &v)?;
+                self.in_force.heal.set(key, &v)?;
+                Ok(format!("Auto-Heal's {key} is {v} percent."))
+            }
+            Target::NavReach => {
+                let (near, far) = hunt::NAV_REACH;
+                #[allow(clippy::cast_possible_truncation)]
+                let m = (num() as f32).clamp(near, far);
+                self.engine
+                    .set_option(BotFeature::Follow, "range", &m.to_string())?;
+                let mut w = self.where_to_hunt.clone();
+                w.arrive = m;
+                self.hunt.set_settings(w.settings());
+                Ok(format!("The nav reach is {m} metres."))
+            }
+            Target::IdleTopUp => {
+                // Off: buffs are cast again at the regular line while idle too.
+                let minutes = if v == "yes" {
+                    self.buff_settings_file().idle_top_up.as_secs_f64() / 60.0
+                } else {
+                    0.0
+                };
+                self.engine.set_option(
+                    BotFeature::SelfBuff,
+                    "idle_minutes",
+                    &minutes.to_string(),
+                )?;
+                self.in_force.buff.idle_top_up = std::time::Duration::from_secs_f64(minutes * 60.0);
+                Ok(format!(
+                    "Auto-Buff's idle top up is {}.",
+                    if v == "yes" { "on" } else { "off" }
+                ))
+            }
+            Target::MetaSwitch => {
+                self.meta_ask(super::metas::MetaAsk::Switch(v == "yes"))?;
+                Ok(format!(
+                    "The meta is {}.",
+                    if v == "yes" { "on" } else { "off" }
+                ))
+            }
+        }
+    }
+
+    /// Auto-Buff's settings as the character's file holds them (the idle top up to go back to).
+    fn buff_settings_file(&self) -> pyreal_automation::BuffSettings {
+        super::buff_settings(&self.doc.feature_text("auto-buff.toml")).0
+    }
+
+    /// `/vt nav load <name>`: the route file of that name in `Nav/`. With a meta on, the meta's
+    /// route (Auto-Combat walks it while the meta keeps it); otherwise Where to Hunt's route, as
+    /// the window chooses it.
+    ///
+    /// # Errors
+    /// No route of that name, or it doesn't read.
+    pub fn nav_load(&mut self, name: &str) -> Result<String, String> {
+        let names = self.route_names();
+        let Some(file) = file_named(&names, name, "nav") else {
+            return Err(if names.is_empty() {
+                format!("No route called {name}: there are no routes in the RynthSuite Nav folder.")
+            } else {
+                format!("No route called {name}. Your routes: {}.", names.join(", "))
+            });
+        };
+        let Some(f) = &self.files else {
+            return Err("There is no RynthSuite folder to read routes from.".into());
+        };
+        let route = hunt::load_route(&f.routes_dir(), &file)?;
+        if self.engine.meta().is_some() {
+            let shown = file.trim_end_matches(".nav").to_owned();
+            self.hunt.set_route(Some(route));
+            self.engine.meta_route(&mut self.world, Some(&shown))?;
+            return Ok(format!("The meta walks the route {shown}."));
+        }
+        let mut w = self.where_to_hunt.clone();
+        w.route = Some(file.clone());
+        self.set_where_to_hunt(w);
+        Ok(format!("Where to Hunt's route is {file}."))
+    }
+
+    /// `/vt loot load <name>`: Auto-Loot's profile, the `.utl` file of that name in `loot/`.
+    ///
+    /// # Errors
+    /// No profile of that name, or the world doesn't allow Auto-Loot.
+    pub fn loot_load(&mut self, name: &str) -> Result<String, String> {
+        let names = self.loot_profiles();
+        let Some(file) = file_named(&names, name, "utl") else {
+            return Err(if names.is_empty() {
+                format!("No loot profile called {name}: the RynthSuite Loot folder has none.")
+            } else {
+                format!(
+                    "No loot profile called {name}. Your loot profiles: {}.",
+                    names.join(", ")
+                )
+            });
+        };
+        self.set_loot(super::LootChange::Profile(Some(file.clone())))?;
+        Ok(format!("Auto-Loot loots by {file}."))
+    }
+
+    /// `/vt forcebuff` (`on`) and `/vt cancelforcebuff` or `/vt cancelbuff`.
+    ///
+    /// # Errors
+    /// Auto-Buff did not take it.
+    pub fn force_buff(&mut self, on: bool) -> Result<String, String> {
+        self.engine.set_option(
+            BotFeature::SelfBuff,
+            "rebuff",
+            if on { "force" } else { "cancel" },
+        )?;
+        Ok(match (on, self.engine.is_on(BotFeature::SelfBuff)) {
+            (true, true) => "Auto-Buff casts every buff again.".to_owned(),
+            (true, false) => {
+                "Auto-Buff casts every buff again once it is switched on (it is off now)."
+                    .to_owned()
+            }
+            (false, _) => "The force rebuff is cancelled.".to_owned(),
+        })
+    }
+
+    /// `/vt setattackbar <0 to 1>`: Auto-Combat's power, set (not automatic).
+    ///
+    /// # Errors
+    /// Never as yet; the bar is clamped.
+    pub fn attack_bar(&mut self, bar: f64) -> Result<String, String> {
+        let pct = if bar > 1.0 { bar } else { bar * 100.0 };
+        let mut c = self.combat.settings();
+        c.power = u8::try_from(pyreal_primitives::num::to_i64_f64(
+            pct.round().clamp(0.0, 100.0),
+        ))
+        .unwrap_or(100);
+        c.power_auto = false;
+        let p = c.power;
+        self.combat.set_settings(c);
+        Ok(format!("Auto-Combat attacks at {p} percent power."))
+    }
+
+    /// A meta's NeedToBuff: Auto-Buff's own reading while it works, otherwise whether one of the
+    /// character's own buffs is due by Auto-Buff's settings (a meta rests Auto-Buff to ask this).
+    #[must_use]
+    pub fn need_to_buff(&self) -> bool {
+        let f = BotFeature::SelfBuff;
+        if self.engine.is_on(f) && self.engine.resting(f).is_none() {
+            return self.buff_need.due();
+        }
+        // The character is read from the next frame on, while nothing is switched on too.
+        self.need_asked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.built.as_ref().is_some_and(|(_, c)| {
+            pyreal_automation::buff::needs_buffing(c, &self.in_force.buff, self.clock.now())
+        })
+    }
+
+    /// The priority Auto-Combat's monster rules give the monster `m` (-1: left alone).
+    #[must_use]
+    pub fn monster_priority(&self, m: &pyreal_automation::Monster) -> i32 {
+        self.combat.rule_of(m).priority
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vtank_values_read_in_pyreals_units() {
+        assert_eq!(read_value("a", Unit::Metres, ".018"), Ok("4.32".into()));
+        assert_eq!(read_value("a", Unit::Metres, "25"), Ok("25".into()));
+        assert_eq!(read_value("a", Unit::Bool, "True"), Ok("yes".into()));
+        assert_eq!(read_value("a", Unit::Bool, "off"), Ok("no".into()));
+        assert_eq!(read_value("a", Unit::Bool, "0"), Ok("no".into()));
+        assert!(read_value("a", Unit::Bool, "maybe").is_err());
+        assert_eq!(read_value("a", Unit::Percent, "30"), Ok("30".into()));
+        assert_eq!(read_value("a", Unit::Percent, "0.5"), Ok("50".into()));
+        assert_eq!(read_value("a", Unit::Minutes, "5400"), Ok("90".into()));
+        assert_eq!(read_value("a", Unit::Height, "3"), Ok("low".into()));
+        assert!(read_value("a", Unit::Metres, "far").is_err());
+    }
+
+    #[test]
+    fn every_option_the_metas_set_is_a_setting_a_switch_or_says_why_not() {
+        for name in [
+            "AttackDistance",
+            "SummonPets",
+            "LootPriorityBoost",
+            "NavCloseStopRange",
+        ] {
+            assert!(setting_of(name).is_some(), "{name}");
+            assert_eq!(unavailable(name), None, "{name}");
+        }
+        assert_eq!(unavailable("EnableCombat"), None);
+        let why = unavailable("OpenDoors").expect("not here");
+        assert_eq!(
+            why,
+            "OpenDoors is not available here: Pyreal's automation doesn't open doors."
+        );
+        let why = unavailable("SwitchWandsToDebuff").expect("a VTank option");
+        assert!(
+            why.starts_with("SwitchWandsToDebuff is not available here"),
+            "{why}"
+        );
+        // A name VTank never had is no option at all (its own sentence elsewhere).
+        assert_eq!(unavailable("EnabeLooting"), None);
+        assert!(nothing_to_do("vtank.PatchExpressionEngine"));
+    }
+
+    #[test]
+    fn a_route_or_profile_is_found_by_its_name_in_any_case_with_or_without_its_extension() {
+        let names = vec!["LifestoneRecall.nav".to_owned(), "Hunt.nav".to_owned()];
+        assert_eq!(
+            file_named(&names, "lifestonerecall", "nav"),
+            Some("LifestoneRecall.nav".into())
+        );
+        assert_eq!(
+            file_named(&names, "Hunt.nav", "nav"),
+            Some("Hunt.nav".into())
+        );
+        assert_eq!(file_named(&names, "Nowhere", "nav"), None);
+    }
+}

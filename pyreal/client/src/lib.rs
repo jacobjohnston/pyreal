@@ -10,8 +10,7 @@
 //! `pyreal-plugin-wasm`), the game data plugins read (`pyreal-dat`) and the player's settings the
 //! plugin host follows (`pyreal-client-contract`), what it knows before it connects
 //! (`pyreal-launch`), the status ping that names a world's era (`pyreal-transport`) and the
-//! screens before the world it fills (`pyreal-horizon`), and the automation engine whose AI requests
-//! it carries (`pyreal-automation`).
+//! screens before the world it fills (`pyreal-horizon`).
 //! **Used by** nothing but the client's test kit (`pyreal-testkit`).
 //!
 //! **Must never** do another crate's work: if something here starts decoding an asset, transforming
@@ -52,8 +51,6 @@ pub mod update_check;
 pub mod bug_report;
 // The log's header, minute line and last events, for reading a crash afterwards.
 pub mod diagnostics;
-// Claude for Buff Others' AI answers: the owner's key in the keychain and HTTPS to the API.
-pub mod claude;
 // The Import and Export buttons' file pickers.
 pub mod import_export;
 // The Linux desktop's entry.

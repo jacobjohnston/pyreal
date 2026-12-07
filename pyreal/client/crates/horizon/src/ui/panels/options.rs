@@ -29,6 +29,7 @@
 use pyreal_client_contract::options::auto_quality;
 use pyreal_client_contract::options::fidelity;
 use pyreal_client_contract::options::names;
+use pyreal_client_contract::options::performance;
 use pyreal_client_contract::options::sheet::{self, Impact, PageId, Row, Value};
 use pyreal_client_contract::options::store;
 use pyreal_client_contract::view::PrefValue;
@@ -45,7 +46,7 @@ use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
 /// The window's tabs, in order.
-const TABS: [&str; 7] = [
+const TABS: [&str; 8] = [
     "Character",
     "Chat",
     "Interface",
@@ -53,6 +54,7 @@ const TABS: [&str; 7] = [
     "Sound",
     "Controls",
     "Key Bindings",
+    "Command Buttons",
 ];
 
 /// The tab index of each page.
@@ -64,6 +66,7 @@ pub mod tab {
     pub const SOUND: usize = 4;
     pub const CONTROLS: usize = 5;
     pub const KEYS: usize = 6;
+    pub const COMMAND_BUTTONS: usize = 7;
 }
 
 /// How many keys a row of the key bindings page shows.
@@ -96,6 +99,14 @@ const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
 const STATUS_STYLE_NOTE: &str = "Sets what the health, stamina and mana bars show.";
 
 /// The caption of the waypoints' row, under the status bar style, and what it does.
+pub const NAV_MARKERS_CAPTION: &str = "Navigation Markers";
+const NAV_MARKERS_NOTE: &str = "Lays rings on the ground at the points of the route automation walks, or the one being recorded. The next point turns in aqua, the points after it are teal and those passed are grey. Portals, recalls, jumps, vendors and waits have colours of their own, and a dashed trail joins the points.";
+pub const NAV_MARKER_REACH_CAPTION: &str = "Navigation Marker Distance";
+const NAV_MARKER_REACH_NOTE: &str = "How far from your character a route's points are marked. The next three points are always marked. Type a distance in the box and press Enter, or drag the slider.";
+/// The Navigation Marker Distance box's name among the page's controls.
+pub const NAV_MARKER_REACH_METRES: &str = "Navigation Marker Distance metres";
+/// The id of the Navigation Marker Distance box.
+pub const NAV_REACH_FIELD: u32 = 0x0C4A_7181;
 const WAYPOINTS_CAPTION: &str = "Waypoints";
 const WAYPOINTS_NOTE: &str =
     "Sets where the arrow to a waypoint is shown. On Character lays a ring with an arrow on the ground around your character. Neither is shown in dungeons.";
@@ -154,17 +165,22 @@ const DEATH_RECAP_CAPTION: &str = "Open Journal on Death";
 const DEATH_RECAP_NOTE: &str =
     "Opens the Journal at its Deaths tab when you die. The tab names what killed you and lists the last hits you took. It keeps your last 10 deaths until you log out.";
 
-/// The heading at the bottom of the Interface tab, its warning, and the Automations row under them.
+/// The heading at the bottom of the Interface tab, its warning, and the RynthSuite row under them.
 const EXPERIMENTAL_HEADING: &str = "Experimental Features";
 const EXPERIMENTAL_WARNING: &str =
     "These features are still under active development and may be incomplete or buggy at this time.";
-pub const AUTOMATION_MENU_CAPTION: &str = "Automations";
-const AUTOMATION_MENU_NOTE: &str =
-    "Shows the Automations menu in the Character menu. Its key opens the Automation window either way.";
+pub const RYNTHSUITE_CAPTION: &str = "Enable RynthSuite";
+pub const RYNTHSUITE_NOTE: &str =
+    "Lets RynthSuite's automation run and puts RynthAi in the Character menu. Turning it off closes its windows and stops everything it runs.";
 
 /// The caption of the chat input's row, at the top of the Chat page, and what it does.
 const KEY_LAYOUT_CAPTION: &str = "Key Layout";
 const KEY_LAYOUT_NOTE: &str = "The layout your keys start from. Modern uses W, A, S and D to move and Q and E to side step. Classic uses the original game's keys, with Z and C to side step and X to walk backwards. The buttons below set your keys to a layout's defaults.";
+
+/// The caption of Inverted Camera Keys, beside the key layout, and what it does.
+pub const INVERTED_CAMERA_KEYS_CAPTION: &str = "Inverted Camera Keys";
+const INVERTED_CAMERA_KEYS_NOTE: &str =
+    "Makes the arrow keys in Modern and the keypad's 4, 6, 8 and 2 in Classic turn and tilt the camera the opposite way.";
 
 /// The key page's button that sets every key to `layout`'s defaults.
 const fn use_defaults_caption(layout: crate::options::KeyLayout) -> &'static str {
@@ -242,8 +258,8 @@ pub struct OptionsState {
     pub low_health: crate::ui::low_health::LowHealthAt,
     /// Whether the Journal opens at its Deaths tab on a death.
     pub death_recap_opens: bool,
-    /// Whether Automation is listed in the Character menu.
-    pub automation_menu: bool,
+    /// Whether RynthSuite is on.
+    pub rynthsuite: bool,
     /// What the vitals' bars read.
     pub status_style: crate::ui::hud::StatusStyle,
     /// The interface's colours.
@@ -252,10 +268,16 @@ pub struct OptionsState {
     pub awareness: crate::ui::awareness::Settings,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// Whether a route's points are marked on the ground, and how far from the character.
+    pub nav_marks: crate::nav_marks::Settings,
+    /// The reach typed into its box, while it is being typed.
+    pub nav_reach_typed: Option<String>,
     /// How the chat input line works.
     pub chat_style: crate::ui::chat::ChatStyle,
     /// The layout the keys start from.
     pub key_layout: crate::options::KeyLayout,
+    /// Whether the camera keys turn and tilt the camera the opposite ways.
+    pub inverted_camera_keys: bool,
     /// The layout whose defaults the player asked for, while the page asks whether to use them.
     pub key_layout_asked: Option<crate::options::KeyLayout>,
     /// The log's tabs and windows as they stand.
@@ -351,6 +373,9 @@ impl Windows {
             self.options_page.menu = None;
         }
         let area = Rect::new(body.x, body.y + 36.0 * k, body.w, body.h - 40.0 * k);
+        if self.options_page.tab != tab::COMMAND_BUTTONS {
+            self.buttons_list = None;
+        }
         match self.options_page.tab {
             tab::CHARACTER => self.character_options_tab(p, ctx, state, body, out),
             tab::CHAT => self.chat_options(p, ctx, state, area, out),
@@ -359,6 +384,7 @@ impl Windows {
             }
             tab::CONTROLS => self.controls_options(p, ctx, area, out),
             tab::KEYS => self.key_bindings(p, ctx, state, area, out),
+            tab::COMMAND_BUTTONS => self.command_buttons_window(p, ctx, state, area),
             _ => {}
         }
         ctx.input.occluders.truncate(occluders);
@@ -2103,6 +2129,86 @@ Press Escape to leave it as it is.",
                                 .push(("waypoints".into(), WaypointStyle::ALL[i].word().into()));
                         }
                     }
+                    Line::NavMarkers => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            NAV_MARKERS_CAPTION,
+                            Some(NAV_MARKERS_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(NAV_MARKERS_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.nav_marks.on)
+                        {
+                            out.settings.push(crate::nav_marks::setting(on));
+                        }
+                    }
+                    Line::NavMarkerReach => {
+                        use crate::nav_marks::{reach_setting, REACH_RANGE};
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            NAV_MARKER_REACH_CAPTION,
+                            Some(NAV_MARKER_REACH_NOTE),
+                            None,
+                            None,
+                        );
+                        // A slider, and beside it a box the metres are typed in.
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        let box_w = 64.0 * k;
+                        let slider = Rect::new(
+                            control.x,
+                            control.y,
+                            (control.w - box_w - 8.0 * k).max(0.0),
+                            control.h,
+                        );
+                        let field = Rect::new(control.right() - box_w, control.y, box_w, control.h);
+                        self.mark(NAV_MARKER_REACH_CAPTION, slider);
+                        self.mark(NAV_MARKER_REACH_METRES, field);
+                        let reach = self.options_page.nav_marks.reach;
+                        if let Some(v) =
+                            kit::slider_whole(p, ctx, slider, reach, REACH_RANGE.0, REACH_RANGE.1)
+                        {
+                            out.settings.push(reach_setting(v));
+                        }
+                        let was = self.typing_field == NAV_REACH_FIELD;
+                        let mut text = match (&self.options_page.nav_reach_typed, was) {
+                            (Some(t), true) => t.clone(),
+                            _ => reach.to_string(),
+                        };
+                        let entered = kit::text_box_aligned(
+                            p,
+                            ctx,
+                            field,
+                            &mut text,
+                            &mut self.typing_field,
+                            NAV_REACH_FIELD,
+                            Align::Right,
+                        );
+                        let typing = self.typing_field == NAV_REACH_FIELD;
+                        // Taken up afresh: the number is typed in place of the one shown.
+                        if typing && !was {
+                            text.clear();
+                        }
+                        if entered {
+                            if let Some(m) =
+                                text.trim().parse::<f32>().ok().filter(|m| m.is_finite())
+                            {
+                                out.settings.push(reach_setting(m));
+                            }
+                            self.typing_field = 0;
+                        }
+                        self.options_page.nav_reach_typed = (typing && !entered).then_some(text);
+                    }
                     Line::AssessOnHover => {
                         self.caption(
                             p,
@@ -2383,25 +2489,25 @@ Press Escape to leave it as it is.",
                                 .push((crate::ui::death_recap::OPENS_KEY.into(), on.to_string()));
                         }
                     }
-                    Line::AutomationMenu => {
+                    Line::RynthSuite => {
                         self.caption(
                             p,
                             ctx,
                             Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
                             list,
-                            AUTOMATION_MENU_CAPTION,
-                            Some(AUTOMATION_MENU_NOTE),
+                            RYNTHSUITE_CAPTION,
+                            Some(RYNTHSUITE_NOTE),
                             None,
                             None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
-                        self.mark(AUTOMATION_MENU_CAPTION, control);
+                        self.mark(RYNTHSUITE_CAPTION, control);
                         if let Some(on) =
-                            kit::checkbox(p, ctx, control, self.options_page.automation_menu)
+                            kit::checkbox(p, ctx, control, self.options_page.rynthsuite)
                         {
                             out.settings
-                                .push(("automation-menu".into(), on.to_string()));
+                                .push((crate::options::RYNTHSUITE_KEY.into(), on.to_string()));
                         }
                     }
                     Line::ExperimentalWarning => {
@@ -2465,6 +2571,11 @@ Press Escape to leave it as it is.",
                     // An effect whose prerequisite is off keeps its tick, greyed, and cannot be
                     // changed until it can draw.
                     if effect_box(row).is_some() && effect_greyed(name, state) {
+                        kit::checkbox_greyed(p, control, on);
+                        return;
+                    }
+                    // The detailed panel keeps its tick, greyed, while the panel is off.
+                    if name == performance::DETAILED && !performance::shown() {
                         kit::checkbox_greyed(p, control, on);
                         return;
                     }
@@ -2680,6 +2791,29 @@ Press Escape to leave it as it is.",
             Align::Left,
             self.options_page.key_layout.name(),
         );
+        // Inverted Camera Keys, on the layout's line at the right.
+        let caption = Rect::new(area.right() - 240.0 * k, area.y, 200.0 * k, 28.0 * k);
+        self.caption(
+            p,
+            ctx,
+            caption,
+            area,
+            INVERTED_CAMERA_KEYS_CAPTION,
+            Some(INVERTED_CAMERA_KEYS_NOTE),
+            None,
+            None,
+        );
+        let check = Rect::new(
+            area.right() - 36.0 * k,
+            area.y + 2.0 * k,
+            26.0 * k,
+            24.0 * k,
+        );
+        self.mark(INVERTED_CAMERA_KEYS_CAPTION, check);
+        if let Some(on) = kit::checkbox(p, ctx, check, self.options_page.inverted_camera_keys) {
+            out.settings
+                .push((crate::options::INVERTED_CAMERA_KEYS.into(), on.to_string()));
+        }
         let area = Rect::new(area.x, area.y + 36.0 * k, area.w, area.h - 36.0 * k);
         let names: Vec<&str> = groups.iter().map(|g| KEY_GROUPS[*g]).collect();
         let at = groups
@@ -3045,6 +3179,10 @@ enum Line {
     StatusStyle,
     /// Where the way to a waypoint is shown.
     WaypointStyle,
+    /// Whether a route's points are marked on the ground.
+    NavMarkers,
+    /// How far from the character they are marked.
+    NavMarkerReach,
     /// Whether resting the pointer on an item assesses it.
     AssessOnHover,
     /// Whether looted items are assessed.
@@ -3071,8 +3209,8 @@ enum Line {
     LowHealth,
     /// Whether the Journal opens at its Deaths tab on a death.
     DeathRecap,
-    /// Whether Automation is listed in the Character menu.
-    AutomationMenu,
+    /// Whether RynthSuite is on.
+    RynthSuite,
     /// Under the Experimental Features heading, that these features are unfinished.
     ExperimentalWarning,
     /// A Maps and Awareness setting.
@@ -3417,6 +3555,8 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::EffectsEnding,
                 Line::LowHealth,
                 Line::WaypointStyle,
+                Line::NavMarkers,
+                Line::NavMarkerReach,
                 Line::ItemCounts,
                 Line::SortLoot,
                 Line::SpellDimming,
@@ -3460,7 +3600,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
     if page == PageId::Client {
         out.push((tab::INTERFACE, Line::Heading(EXPERIMENTAL_HEADING)));
         out.push((tab::INTERFACE, Line::ExperimentalWarning));
-        out.push((tab::INTERFACE, Line::AutomationMenu));
+        out.push((tab::INTERFACE, Line::RynthSuite));
     }
     out
 }
@@ -3600,17 +3740,17 @@ mod hidden_tests {
             matches!(lines[n - 2], Line::ExperimentalWarning),
             "{lines:?}"
         );
-        assert!(matches!(lines[n - 1], Line::AutomationMenu), "{lines:?}");
+        assert!(matches!(lines[n - 1], Line::RynthSuite), "{lines:?}");
         assert_eq!(
             EXPERIMENTAL_WARNING,
             "These features are still under active development and may be incomplete or buggy at this time."
         );
-        assert_eq!(AUTOMATION_MENU_CAPTION, "Automations");
+        assert_eq!(RYNTHSUITE_CAPTION, "Enable RynthSuite");
     }
 
     #[test]
-    fn the_automations_box_starts_off() {
-        assert!(!OptionsState::default().automation_menu);
+    fn the_rynthsuite_box_starts_off() {
+        assert!(!OptionsState::default().rynthsuite);
     }
 
     #[test]

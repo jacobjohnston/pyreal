@@ -493,20 +493,13 @@ impl FrontDoor {
             }
         }
         let view = self.view();
-        let (requests, asked) = match app.shell_mut().horizon_mut() {
+        let requests = match app.shell_mut().horizon_mut() {
             Some(h) => {
                 h.ui.front_door = Some(view);
-                h.ui.windows.clients = Some(self.clients.clone());
-                (
-                    std::mem::take(&mut h.ui.front_door_requests),
-                    std::mem::take(&mut h.ui.windows.clients_requests),
-                )
+                std::mem::take(&mut h.ui.front_door_requests)
             }
             None => return,
         };
-        for r in asked {
-            self.clients_request(app, r);
-        }
         for r in requests {
             self.message = None;
             if let Err(e) = self.apply(app, r) {

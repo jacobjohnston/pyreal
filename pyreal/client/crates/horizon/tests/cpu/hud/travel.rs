@@ -698,7 +698,7 @@ fn a_trip_puts_back_only_what_it_turned_off_once() {
 #[test]
 fn every_line_travel_shows_follows_the_text_rules() {
     use crate::windows as panels;
-    use panels::automation::breaks_text_rules;
+    use panels::common::breaks_text_rules;
     let mut all: Vec<String> = Vec::new();
     let hover_all = |h: &mut Harness, state: &GameState, all: &mut Vec<String>| {
         all.extend(h.ui.windows.travel.texts.iter().cloned());

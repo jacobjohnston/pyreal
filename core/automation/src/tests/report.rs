@@ -7,12 +7,12 @@ use std::time::Duration;
 use pyreal_plugin_api::BotFeature;
 
 use crate::log::{read_lines, LineKind, LogLine};
-use crate::report::{clock_words, crash_record, grouped, length_words, parse_spoken, shop_row};
+use crate::report::{clock_words, crash_record, grouped, length_words, parse_spoken};
 use crate::sample_away::Hunt;
 use crate::{AwayReport, AwaySettings, Limits, WallTime};
 
 /// The recorded night: Ethangar's run with a death, stuck spells, loot and two vendor trips,
-/// stopped at its 8 hour limit and logged out, and Mira's shop the same night.
+/// stopped at its 8 hour limit and logged out.
 fn night() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/away-night")
 }
@@ -85,14 +85,6 @@ fn a_recorded_night_and_its_crash_record_read_back_as_the_report() {
             ("Prismatic Tapers".to_owned(), 120)
         ]
     );
-    assert_eq!(r.buffed, None, "Buff Others did not run");
-    assert_eq!(r.shops.len(), 1);
-    let s = &r.shops[0];
-    assert_eq!(
-        (s.character.as_str(), s.items, s.takings, s.restarted),
-        ("Mira", 23, 34_600, 3),
-        "the sale before the run is not counted"
-    );
     assert_eq!(
         r.stop.as_deref(),
         Some("Automation stopped because it reached your limit of 8 hours.")
@@ -134,14 +126,9 @@ fn a_recorded_night_and_its_crash_record_read_back_as_the_report() {
     assert_eq!(row("Sold"), "140 items for 212,400 pyreals on 2 trips.");
     assert_eq!(row("Components"), "Lead Scarabs 40, Prismatic Tapers 120.");
     assert_eq!(
-        row("Shop"),
-        "Mira sold 23 items for 34,600 pyreals. 3 trades started over after an offer changed."
-    );
-    assert_eq!(
         row("Before it stopped"),
         "Auto-Combat: attacking Sclavus Bandit high at 85 percent."
     );
-    assert!(rows.iter().all(|(n, _)| n != "Buff Others"));
     for t in texts(&r) {
         assert_eq!(breaks_text_rules(&t), None, "{t}");
     }
@@ -198,61 +185,6 @@ fn a_run_the_player_stopped_says_so_and_has_no_step_before_it() {
     assert!(rows.iter().all(|(n, _)| n != "Sold" && n != "Components"));
     // No run at all.
     assert_eq!(AwayReport::read(&all[3..5], None), None);
-}
-
-#[test]
-fn buff_others_and_a_shop_add_their_rows_when_they_ran() {
-    let at = |s: u64| WallTime {
-        unix_ms: 1_796_040_000_000 + s * 1000,
-        utc_offset_secs: 0,
-    };
-    let l = |s: u64, kind: LineKind, text: &str| LogLine::new(at(s), kind, text);
-    let lines = vec![
-        l(
-            0,
-            LineKind::Note,
-            "Keep Hunting While I Am Away was turned on.",
-        ),
-        l(60, LineKind::Note, "Buff Others: Buffed Alba: 12 buffs."),
-        l(
-            120,
-            LineKind::Note,
-            "Buff Others: Buffed Kaelis: 9 of 12 buffs. Not cast: Fealty Self.",
-        ),
-        l(
-            180,
-            LineKind::Note,
-            "Buff Others: Buffing Borin: Melee, 12 buffs.",
-        ),
-        l(240, LineKind::Note, "Buff Others: Buffed Borin: 12 buffs."),
-        l(3600, LineKind::Stop, "Stopped by you."),
-    ];
-    let r = AwayReport::read(&lines, None).unwrap();
-    assert_eq!(r.buffed, Some((3, 33)));
-    let rows = r.rows();
-    assert!(rows
-        .iter()
-        .any(|(n, l)| n == "Buff Others" && l == &["Buffed 3 players with 33 buffs."]));
-    let shop = vec![
-        l(
-            10,
-            LineKind::Note,
-            "Shop: Sold 1 item to Kaelis for 1,200 pyreals.",
-        ),
-        l(
-            20,
-            LineKind::Note,
-            "Shop: A trade with Kaelis started over because the offer changed.",
-        ),
-        l(
-            9000,
-            LineKind::Note,
-            "Shop: Sold 4 items to Borin for 800 pyreals.",
-        ),
-    ];
-    let row = shop_row("Mira", &shop, at(0), at(3600)).unwrap();
-    assert_eq!((row.items, row.takings, row.restarted), (1, 1_200, 1));
-    assert_eq!(shop_row("Mira", &shop[2..], at(0), at(3600)), None);
 }
 
 #[test]

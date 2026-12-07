@@ -4,6 +4,8 @@
 
 use pyreal_plugin_api::BotFeature;
 
+use crate::automation::metawords;
+
 /// The verbs, as [`crate::calls::BOT_VERBS`] names them.
 pub use crate::calls::BOT_VERBS;
 
@@ -26,6 +28,22 @@ pub enum Word {
     MetaLoad(String),
     /// `/vt setmetastate <state>`.
     MetaState(String),
+    /// `/ra hunt fence ...` or `/vt opt set <hunt option> <value>`: one of the hunt's options
+    /// (see [`crate::automation::hunt::OPTIONS`]), by its name, and the value.
+    Hunt(String, String),
+    /// `/vt nav load <name>`: a route file in the server's `Nav/` folder.
+    NavLoad(String),
+    /// `/vt loot load <name>` (`lootprofile`, `looting`): a loot profile in `loot/`.
+    LootLoad(String),
+    /// `/vt forcebuff` (true), `/vt cancelforcebuff` and `/vt cancelbuff` (false).
+    ForceBuff(bool),
+    /// `/vt setattackbar <0 to 1>`.
+    AttackBar(f64),
+    /// `/vt opt set <option> <value>` for one of VTank's options that sets one of Pyreal's
+    /// settings (see [`crate::automation::metawords::SETTINGS`]): its name and the value as given.
+    Setting(String, String),
+    /// Taken with nothing to do; the sentence says why.
+    Noted(String),
 }
 
 /// RynthAi's pause with no time, and its limits.
@@ -80,13 +98,48 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             }
             Ok(Word::MetaState(state))
         }
-        ("vt" | "mt", "opt") => {
+        // RynthAi's `/ra hunt fence <x> <y> <radius> [walk]` and `/ra hunt fence off`.
+        ("ra", "hunt") if w(1) == "fence" => Ok(Word::Hunt(
+            "huntfence".into(),
+            words.get(2..).map(|w| w.join(" ")).unwrap_or_default(),
+        )),
+        ("ra", "hunt") => Err(
+            "/ra hunt fence <x> <y> <radius> [walk], /ra hunt fence here \
+                               <radius> [walk], or /ra hunt fence off."
+                .into(),
+        ),
+        ("vt" | "mt", "opt") if crate::automation::hunt::is_option(&w(2)) => {
+            match (w(1).as_str(), words.get(3..)) {
+                ("set", Some(v)) if !v.is_empty() => Ok(Word::Hunt(w(2), v.join(" "))),
+                _ => Err(format!("/{verb} opt set {} <value>.", words[2])),
+            }
+        }
+        ("vt" | "mt" | "ub", "opt") => {
             let name = words.get(2).map(String::as_str).unwrap_or_default();
+            let value = words.get(3..).map(|v| v.join(" ")).unwrap_or_default();
+            if metawords::nothing_to_do(name) {
+                return Ok(Word::Noted(format!(
+                    "{name} needs no setting here: Pyreal's meta expressions already answer \
+                     UtilityBelt's functions."
+                )));
+            }
+            if metawords::setting_of(name).is_some() {
+                return match w(1).as_str() {
+                    "set" if !value.trim().is_empty() => Ok(Word::Setting(name.to_owned(), value)),
+                    "set" => Err(format!("/{verb} opt set {name} <value>.")),
+                    _ => Err(format!(
+                        "/{verb} opt get {name}: only EnableCombat, EnableLooting, EnableBuffing \
+                         and EnableNav are read back here."
+                    )),
+                };
+            }
             let f = crate::calls::vtank_option(name).ok_or_else(|| {
                 if name.is_empty() {
                     format!("/{verb} opt set <option> <value>, or /{verb} opt get <option>.")
                 } else {
-                    format!("{name} is not an option this client's automation has.")
+                    metawords::unavailable(name).unwrap_or_else(|| {
+                        format!("{name} is not an option this client's automation has.")
+                    })
                 }
             })?;
             match w(1).as_str() {
@@ -108,13 +161,112 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
                 )),
             }
         }
+        ("vt", "nav") if w(1) == "load" => named(words, "/vt nav load takes the name of a route.")
+            .map(Word::NavLoad),
+        ("vt", "loot" | "lootprofile" | "looting") if w(1) == "load" => {
+            named(words, "/vt loot load takes the name of a loot profile.").map(Word::LootLoad)
+        }
+        ("vt", "forcebuff") => Ok(Word::ForceBuff(true)),
+        ("vt", "cancelforcebuff" | "cancelbuff") => Ok(Word::ForceBuff(false)),
+        ("vt", "setattackbar") => words
+            .get(1)
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .map(Word::AttackBar)
+            .ok_or_else(|| "/vt setattackbar takes the bar from 0 to 1.".to_owned()),
+        (v, f) if not_here(v, f).is_some() => Err(format!(
+            "/{verb} {} is not available here: {}.",
+            words.join(" "),
+            not_here(v, f).unwrap_or_default()
+        )),
+        (v, f) if META_ONLY.contains(&(v, f)) || ((v == "mt" || v == "ub") && is_use_word(f)) => {
+            Err(format!(
+                "The client's automation doesn't answer /{verb} {} typed; a meta's lines answer it.",
+                words.join(" ")
+            ))
+        }
         _ => Err(format!(
             "The client's automation doesn't answer /{verb} {}. It answers /vt and /ra start, \
-             stop and pause, /ra panic, /vt opt set and get, /vt meta load and /vt setmetastate.",
+             stop and pause, /ra panic, /ra hunt fence, /vt opt set and get, /vt meta load, \
+             /vt setmetastate, /vt nav load, /vt loot load, /vt forcebuff, /vt cancelforcebuff \
+             and /vt setattackbar.",
             words.join(" ")
         )
         .replace(" . It", ". It")),
     }
+}
+
+/// The name after a word's first two (`nav load <name>`), or `usage`.
+fn named(words: &[String], usage: &str) -> Result<String, String> {
+    let name = words.get(2..).map(|w| w.join(" ")).unwrap_or_default();
+    let name = name.trim().trim_matches('"').trim().to_owned();
+    if name.is_empty() {
+        Err(usage.to_owned())
+    } else {
+        Ok(name)
+    }
+}
+
+/// The words a meta's lines answer (in `dereth.botwords`, through the plugin interface and the
+/// world's policy) that are not answered typed.
+pub const META_ONLY: &[(&str, &str)] = &[
+    ("mt", "exit"),
+    ("mt", "quit"),
+    ("mt", "logout"),
+    ("mt", "logoff"),
+    ("vt", "echo"),
+    ("vt", "mexec"),
+    ("vt", "jump"),
+    ("vt", "tapjump"),
+    ("ub", "mexec"),
+    ("ub", "myquests"),
+    ("ub", "clearallvars"),
+    ("ub", "follow"),
+    ("ub", "combatstate"),
+    ("mt", "combatstate"),
+    ("ub", "fellow"),
+    ("mt", "fellow"),
+    ("ub", "face"),
+    ("mt", "face"),
+    ("ub", "close"),
+];
+
+/// A Mag-Tools or UtilityBelt word for using, selecting, giving, looting, dropping, casting or
+/// jumping, by its first word (`usep`, `givep`, `jumpsw`).
+fn is_use_word(first: &str) -> bool {
+    let stem = |s: &str| first.strip_prefix(s);
+    stem("use").is_some_and(|r| ["", "i", "l", "p", "ip", "pi", "lp", "pl"].contains(&r))
+        || stem("select").is_some_and(|r| ["", "i", "l", "p", "ip", "pi", "lp", "pl"].contains(&r))
+        || [
+            "give", "givep", "loot", "lootp", "drop", "dropp", "cast", "castp",
+        ]
+        .contains(&first)
+        || stem("jump").is_some_and(|r| r.chars().all(|c| "swzxc".contains(c)))
+}
+
+/// Why a bot's word metas use is not available here, by its verb and first word.
+#[must_use]
+pub fn not_here(verb: &str, first: &str) -> Option<&'static str> {
+    Some(match (verb, first) {
+        ("vt", "deletemonster") => "Pyreal keeps no list of monsters to delete from",
+        ("vt", "addnavpt") => "routes are recorded in the Navigation window",
+        ("vt", "reverseroute") => "Pyreal's routes are walked the way they were recorded",
+        ("vt", "settings") => {
+            "Pyreal keeps one set of settings per character; VTank's profiles are imported, not \
+             loaded by name"
+        }
+        ("vt", "equipitemsfor") => "Auto-Combat wields what each monster's rule names by itself",
+        ("ub", "prepclick") => {
+            "Pyreal answers the game's yes-or-no questions only for a plugin's own combine"
+        }
+        ("ub", "click") | ("mt", "click" | "send") => {
+            "Pyreal's automation doesn't press keys or click the screen"
+        }
+        ("ub", "clearbugged") => "Pyreal keeps no list of bugged objects",
+        ("ub", "bc") => "Pyreal's metas don't broadcast lines to other clients",
+        ("ub", "ig" | "igp") => "Pyreal's automation has no UtilityBelt item giver",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -156,13 +308,91 @@ mod tests {
             Ok(Word::MetaState("Sell".into()))
         );
         assert!(read("vt", &words("meta load")).is_err());
+        assert_eq!(
+            read("ra", &words("hunt fence 24000 33000 120")),
+            Ok(Word::Hunt("huntfence".into(), "24000 33000 120".into()))
+        );
+        assert_eq!(
+            read("ra", &words("hunt fence off")),
+            Ok(Word::Hunt("huntfence".into(), "off".into()))
+        );
+        assert_eq!(
+            read("vt", &words("opt set OutdoorHuntRadius 250")),
+            Ok(Word::Hunt("outdoorhuntradius".into(), "250".into()))
+        );
+        assert!(read("ra", &words("hunt radius 5")).is_err());
+    }
+
+    #[test]
+    fn the_metas_most_used_host_words_read_as_the_automation_asks() {
+        assert_eq!(
+            read("vt", &words("nav load LifestoneRecall")),
+            Ok(Word::NavLoad("LifestoneRecall".into()))
+        );
+        assert_eq!(
+            read("vt", &words("loot load MK.utl")),
+            Ok(Word::LootLoad("MK.utl".into()))
+        );
+        assert_eq!(
+            read("vt", &words("looting load AunRalirea.utl")),
+            Ok(Word::LootLoad("AunRalirea.utl".into()))
+        );
+        assert!(read("vt", &words("nav load")).is_err());
+        assert_eq!(read("vt", &words("forcebuff")), Ok(Word::ForceBuff(true)));
+        assert_eq!(
+            read("vt", &words("cancelforcebuff")),
+            Ok(Word::ForceBuff(false))
+        );
+        assert_eq!(read("vt", &words("cancelbuff")), Ok(Word::ForceBuff(false)));
+        assert_eq!(
+            read("vt", &words("setattackbar .8")),
+            Ok(Word::AttackBar(0.8))
+        );
+        assert!(read("vt", &words("setattackbar full")).is_err());
+        assert_eq!(
+            read("vt", &words("opt set AttackDistance .018")),
+            Ok(Word::Setting("AttackDistance".into(), ".018".into()))
+        );
+        assert_eq!(
+            read("mt", &words("opt set SummonPets true")),
+            Ok(Word::Setting("SummonPets".into(), "true".into()))
+        );
+        assert!(matches!(
+            read("ub", &words("opt set vtank.patchexpressionengine true")),
+            Ok(Word::Noted(_))
+        ));
+    }
+
+    #[test]
+    fn a_word_or_option_pyreal_has_nothing_for_says_it_is_not_available_here() {
+        let e = read("vt", &words("opt set OpenDoors true")).expect_err("no doors");
+        assert_eq!(
+            e,
+            "OpenDoors is not available here: Pyreal's automation doesn't open doors."
+        );
+        let e = read("vt", &words("deletemonster")).expect_err("no list");
+        assert!(
+            e.starts_with("/vt deletemonster is not available here: "),
+            "{e}"
+        );
+        let e = read(
+            "ub",
+            &words("opt set inventorymanager.treatstackassingleitem true"),
+        )
+        .expect_err("no manager");
+        assert!(e.contains("is not available here"), "{e}");
+        // A meta's own world words, typed: the meta's lines answer them, not the chat bar.
+        let e = read("mt", &words("usep Portal")).expect_err("meta only");
+        assert!(e.ends_with("typed; a meta's lines answer it."), "{e}");
+        let e = read("ub", &words("jumpsw 90 500")).expect_err("meta only");
+        assert!(e.ends_with("typed; a meta's lines answer it."), "{e}");
     }
 
     #[test]
     fn a_word_the_client_does_not_answer_says_what_it_does_answer() {
         let e = read("ub", &words("mexec 1+1")).expect_err("not answered");
         assert!(
-            e.starts_with("The client's automation doesn't answer /ub mexec 1+1."),
+            e.starts_with("The client's automation doesn't answer /ub mexec 1+1 typed;"),
             "{e}"
         );
         let e = read("ra", &words("")).expect_err("no word");

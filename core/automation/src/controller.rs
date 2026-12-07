@@ -65,18 +65,11 @@ pub const LATER: [BotFeature; 3] = [
 ];
 
 /// Features a character runs only one of at a time, and why.
-pub const ONE_AT_A_TIME: [(BotFeature, BotFeature, &str); 2] = [
-    (
-        BotFeature::BuffBot,
-        BotFeature::Shop,
-        "A character runs Buff Others or the Shop, one at a time.",
-    ),
-    (
-        BotFeature::CombatRoute,
-        BotFeature::CombatRoam,
-        "A character hunts a route or an area, one at a time.",
-    ),
-];
+pub const ONE_AT_A_TIME: [(BotFeature, BotFeature, &str); 1] = [(
+    BotFeature::CombatRoute,
+    BotFeature::CombatRoam,
+    "A character hunts a route or an area, one at a time.",
+)];
 
 /// The player's input, as the client reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,21 +82,22 @@ pub enum InputKind {
     Command,
     /// An action in the game: an attack, a cast, a use, a target chosen, a stance or a wield.
     Action,
-    /// The player moved the camera.
+    /// The player moved the camera alone: they are at the keyboard, and automation goes on.
     Camera,
     /// Any other key or click.
     Other,
 }
 
 impl InputKind {
-    /// Whether it takes the controls from automation for a few seconds: the player's movement and
-    /// camera, and their game actions only while [`PLAYER_ACTIONS_TAKE_CONTROLS`] is on.
+    /// Whether it takes the controls from automation for a few seconds: the player's movement of
+    /// the character, and their game actions only while [`PLAYER_ACTIONS_TAKE_CONTROLS`] is on.
+    /// The camera never does.
     #[must_use]
     pub const fn takes_controls(self) -> bool {
         match self {
-            Self::Movement | Self::Camera => true,
+            Self::Movement => true,
             Self::WorldClick | Self::Action => PLAYER_ACTIONS_TAKE_CONTROLS,
-            Self::Command | Self::Other => false,
+            Self::Camera | Self::Command | Self::Other => false,
         }
     }
 }
@@ -308,12 +302,12 @@ pub struct Automation<W: World> {
     meta: Option<MetaSwitch>,
     /// Features turned on or off with another, for its one log line.
     joined: Vec<BotFeature>,
-    /// The player's Automations switch: while it is off nothing starts.
+    /// The player's Enable RynthSuite switch: while it is off nothing starts.
     allowed: bool,
 }
 
-/// Why a start is refused while the Automations switch is off.
-pub const AUTOMATIONS_OFF: &str = "Automations is turned off in Options.";
+/// Why a start is refused while the Enable RynthSuite switch is off.
+pub const AUTOMATIONS_OFF: &str = "RynthSuite is turned off in Options.";
 
 impl<W: World> Automation<W> {
     #[must_use]
@@ -802,19 +796,6 @@ impl<W: World> Automation<W> {
         }
     }
 
-    /// The player handed the controls back (the Automation tab's Go): the hold ends now.
-    pub fn hand_back(&mut self) {
-        if self.controls_at.is_none() && self.hold != Some(Hold::PlayerHasControls) {
-            return;
-        }
-        self.end_controls();
-        self.took_controls = false;
-        self.line(
-            LineKind::Note,
-            "You handed the controls back to automation.",
-        );
-    }
-
     /// The player's hold is over, and nothing waits on it.
     fn end_controls(&mut self) {
         self.controls_at = None;
@@ -859,7 +840,6 @@ impl<W: World> Automation<W> {
         let took_controls = std::mem::take(&mut self.took_controls);
         let mut obs = world.observe();
         obs.wall = Some(self.clock.wall());
-        obs.server_advertise_minutes = world.policy().bots.advertise_minutes;
         let (slots, on) = (&self.slots, &self.on);
         let (fight, mut threat) = self.fight.see(&obs, now, |m| {
             slots.iter().any(|s| {
@@ -911,6 +891,15 @@ impl<W: World> Automation<W> {
             s.activity.set_live(live);
         }
         let view = View { now, world: &obs };
+        let on = &self.on;
+        let run = self.slots.iter_mut().find_map(|s| {
+            let running = s.activity.feature().is_some_and(|f| {
+                on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
+            });
+            running.then(|| s.activity.buff_run(&view)).flatten()
+        });
+        obs.buff_run = run;
+        let view = View { now, world: &obs };
         for i in 0..self.slots.len() {
             let on = match self.slots[i].activity.feature() {
                 None => !self.on.is_empty(),
@@ -933,7 +922,6 @@ impl<W: World> Automation<W> {
         if self.on.is_empty() || self.paused.is_some() {
             return;
         }
-        self.ask_claude(world, obs.player_killer, now);
         self.went_down(world, down);
         if self.down.holding().is_some() {
             return;
@@ -1248,39 +1236,7 @@ impl<W: World> Automation<W> {
         }
     }
 
-    /// Each live activity's requests for Claude, gated again by their own feature in the support
-    /// domain, handed to the world.
-    fn ask_claude(&mut self, world: &mut W, pk: bool, now: Duration) {
-        for i in 0..self.slots.len() {
-            let Some(f) = self.slots[i].activity.feature() else {
-                continue;
-            };
-            if !self.on.contains(&f) || self.away.contains(&f) {
-                continue;
-            }
-            for out in self.slots[i].activity.requests(now) {
-                let allowed = self.on.contains(&out.feature) && !self.away.contains(&out.feature);
-                let g = self.gate_now(world, out.feature, Some(AutoDomain::Support), pk);
-                let sent = if !allowed {
-                    Err(format!("{} is not on.", out.feature.name()))
-                } else if g.is_refused() {
-                    Err(g
-                        .sentence()
-                        .unwrap_or_else(|| "This server does not allow this feature.".into()))
-                } else {
-                    world.ask_claude(&out)
-                };
-                if let Err(why) = sent {
-                    self.line(
-                        LineKind::Refusal,
-                        &format!("A question for Claude was not sent: {why}"),
-                    );
-                    self.slots[i].activity.request_refused(out.id, &why);
-                }
-            }
-        }
-    }
-
+    /// What the gate weighs now: the character's PK status and how long the run has gone.
     fn ctx(&self, obs_pk: bool, now: Duration) -> GateContext {
         GateContext {
             player_killer: obs_pk,
@@ -1293,13 +1249,6 @@ impl<W: World> Automation<W> {
     fn gate_now(&self, world: &W, f: BotFeature, action: Option<AutoDomain>, pk: bool) -> Gate {
         let ctx = self.ctx(pk, self.clock.now());
         gate(world.policy(), world.policy_origin(), f, action, &ctx)
-    }
-
-    /// Whether `f`'s actions each wait for the player's click, so it counts as attended.
-    fn clicks_attend(&self, f: BotFeature) -> bool {
-        self.slots
-            .iter()
-            .any(|s| s.activity.feature() == Some(f) && s.activity.attended_by_clicks())
     }
 
     fn attended(&self, policy: &WorldPolicy, now: Duration) -> bool {
@@ -1375,7 +1324,7 @@ impl<W: World> Automation<W> {
                             );
                         }
                     }
-                    Gate::AtTheKeyboard { .. } if !attended && !self.clicks_attend(f) => {
+                    Gate::AtTheKeyboard { .. } if !attended => {
                         if self.away.insert(f) {
                             self.line(
                                 LineKind::Stop,
@@ -1930,8 +1879,7 @@ impl<W: World> Automation<W> {
             let g = self.gate_now(world, f, Some(d), obs.player_killer);
             let away = matches!(g, Gate::AtTheKeyboard { .. })
                 && !self.attended(world.policy(), now)
-                && !self.carried(f)
-                && !self.clicks_attend(f);
+                && !self.carried(f);
             if g.is_refused() || away {
                 let sentence = g.sentence().unwrap_or_default();
                 self.line(
@@ -2156,7 +2104,7 @@ impl<W: World> Automation<W> {
         world.halt();
         let sentence = match &ending {
             Ending::Player => "Stopped by you.".to_owned(),
-            Ending::Disabled => "Stopped because Automations was turned off.".to_owned(),
+            Ending::Disabled => "Stopped because RynthSuite was turned off.".to_owned(),
             Ending::Panic => "Stopped by the panic key. Peace mode was asked for.".to_owned(),
             Ending::Hard(stop) => stop.sentence(),
         };

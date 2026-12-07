@@ -276,9 +276,9 @@ fn the_bots_command_words_typed_switch_stop_pause_and_start_the_automation() {
             "{said} in {printed:?}"
         );
     }
-    assert!(printed
-        .iter()
-        .any(|l| l.contains("The client's automation doesn't answer /ub mexec 1.")));
+    assert!(printed.iter().any(|l| l.contains(
+        "The client's automation doesn't answer /ub mexec 1 typed; a meta's lines answer it."
+    )));
     // None of it went to the world.
     assert!(talk(&run).is_empty(), "{:?}", talk(&run));
     assert!(on(&mut run), "a stop leaves what is switched on");
@@ -323,8 +323,128 @@ on("session.login", function() m:start() end)
     assert!(talk(&run).is_empty());
 }
 
+/// A plugin with the client's meta runner's permissions playing `af` on `automation.engine()`.
+fn engine_meta_run(af_lines: &str, objects: Vec<ScriptedObject>) -> PluginRun {
+    let id = "test.metawords";
+    let manifest = format!(
+        "id = \"{id}\"\nname = \"Meta\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\
+         [permissions]\n\"auto.buff\" = \"m\"\n\"auto.combat\" = \"m\"\n\"auto.heal\" = \"m\"\n\
+         \"auto.nav\" = \"m\"\n\"auto.loot\" = \"m\"\n\"auto.craft\" = \"m\"\n\
+         \"auto.support\" = \"m\"\n\"auto.vendor\" = \"m\"\n"
+    );
+    let main = format!(
+        "local meta = require(\"dereth.meta\")\n\
+         local m = meta.load_met([==[{af_lines}]==], {{ engine = automation.engine() }})\n\
+         m:on_state(function(new) print(\"state\", new) end)\n\
+         on(\"session.login\", function() m:start() end)\n"
+    );
+    let package = Package {
+        origin: id.into(),
+        files: [
+            ("plugin.toml".to_owned(), manifest.into_bytes()),
+            ("main.lua".to_owned(), main.into_bytes()),
+        ]
+        .into(),
+    };
+    let mut run = PluginRun::new();
+    run.load(package);
+    run.scripted_world("Alba", objects);
+    run.place_player(HERE.0, HERE.1);
+    run
+}
+
 #[test]
-fn with_automations_off_the_bots_start_words_say_so_and_start_nothing() {
+fn a_metas_command_words_and_options_reach_the_automation_and_the_world() {
+    const GATEWAY: u32 = 0x8000_0601;
+    let gateway = ScriptedObject {
+        id: GATEWAY,
+        name: "Gateway".into(),
+        obj_type: item_type::PORTAL,
+        bitfield: bitfield::STUCK,
+        place: Some((HERE.0, HERE.1 + 0.005)),
+        ..ScriptedObject::default()
+    };
+    // An unbraced Chat line is read whole; a SetOpt's value is an expression.
+    let af = "STATE: {Default} ~~ {\n\tIF:\tAlways\n\t\tDO:\tDoAll\n\
+              \t\t\tChat /mt usep gate\n\
+              \t\t\tChat {/vt opt set AttackDistance .05}\n\
+              \t\t\tDoExpr {setvar[pets, 1]}\n\
+              \t\t\tSetOpt {SummonPets} {getvar[pets]==1}\n\
+              \t\t\tChat {/vt opt set OpenDoors true}\n\
+              \t\t\tChat {/ub prepclick yes}\n\
+              \t\t\tChat {/vt nav load Nowhere}\n\
+              \t\t\tSetState {Done}\n~~ }\n\
+              STATE: {Done} ~~ {\n\tIF:\tNever\n\t\tDO:\tNone\n~~ }\n";
+    let mut run = engine_meta_run(af, vec![gateway]);
+    run.advance(3.0);
+    let out = run.console("test.metawords");
+    assert!(out.contains(&"state\tDone".to_owned()), "{out:?}");
+    // The world word went to the world as a use of the gateway.
+    assert!(
+        run.requests()
+            .iter()
+            .any(|r| matches!(r, Request::UseEvent(m) if m.object.0 == GATEWAY)),
+        "{:?}",
+        run.requests()
+    );
+    // The options reached Auto-Combat: .05 map units are 12 metres.
+    let s = run.host().automation().expect("engine").combat.settings();
+    assert!((s.range - 12.0).abs() < 0.01, "{}", s.range);
+    assert!(s.summon, "SetOpt's value was evaluated");
+    for said in [
+        "/vt opt set OpenDoors true: OpenDoors is not available here: Pyreal's automation doesn't open doors.",
+        "/ub prepclick yes: /ub prepclick yes is not available here: Pyreal answers the game's yes-or-no questions only for a plugin's own combine.",
+    ] {
+        assert!(out.contains(&said.to_owned()), "{said} in {out:?}");
+    }
+    assert!(
+        out.iter()
+            .any(|l| l.starts_with("/vt nav load Nowhere: No route called Nowhere")),
+        "{out:?}"
+    );
+    assert!(
+        !out.iter().any(|l| l.starts_with("Not sent to the world")),
+        "{out:?}"
+    );
+    assert!(talk(&run).is_empty(), "{:?}", talk(&run));
+}
+
+#[test]
+fn a_metas_need_to_buff_follows_auto_buff_and_holds_while_buffing_rests() {
+    use pyreal_plugin_api::BotFeature;
+    let main = r#"
+task.every(250, function() print("need", tostring(automation.engine().need_to_buff())) end)
+"#;
+    let mut run = caster_run();
+    let manifest = "id = \"test.need\"\nname = \"Need\"\nversion = \"1.0.0\"\napi = \"0.7\"\n";
+    run.load(Package {
+        origin: "test.need".into(),
+        files: [
+            ("plugin.toml".to_owned(), manifest.as_bytes().to_vec()),
+            ("main.lua".to_owned(), main.as_bytes().to_vec()),
+        ]
+        .into(),
+    });
+    run.advance(1.0);
+    let last = |run: &PluginRun| run.console("test.need").last().cloned().unwrap_or_default();
+    // Auto-Buff off: read from its settings, every buff is due on a character with none on.
+    assert_eq!(last(&run), "need\ttrue", "{:?}", run.console("test.need"));
+    run.type_line("/vt opt set EnableBuffing true");
+    run.advance(1.0);
+    assert!(run
+        .host()
+        .automation()
+        .expect("an engine")
+        .engine
+        .is_on(BotFeature::SelfBuff));
+    assert_eq!(last(&run), "need\ttrue");
+    // Its casts land: nothing is due any more.
+    run.advance(60.0);
+    assert_eq!(last(&run), "need\tfalse", "{:?}", engine_lines(&mut run));
+}
+
+#[test]
+fn with_rynthsuite_off_the_bots_start_words_say_so_and_start_nothing() {
     use pyreal_plugin_api::BotFeature;
     let mut run = caster_run();
     run.advance(0.5);
@@ -336,7 +456,7 @@ fn with_automations_off_the_bots_start_words_say_so_and_start_nothing() {
     let printed = run.printed();
     let said = printed
         .iter()
-        .filter(|l| l.contains("Automations is turned off in Options."))
+        .filter(|l| l.contains("RynthSuite is turned off in Options."))
         .count();
     assert_eq!(said, 2, "{printed:?}");
     assert!(!printed.iter().any(|l| l.contains("carries on")));

@@ -226,17 +226,14 @@ fn everything() -> String {
 
 /// The character's own file in the settings folder, as written.
 fn character_file(dir: &std::path::Path) -> String {
-    let world = dir.join("automation");
-    std::fs::read_dir(&world)
-        .expect("the automation folder")
-        .filter_map(Result::ok)
-        .filter(|e| {
-            e.path().is_dir()
-                && !["old", "lists", "loot", "routes"]
-                    .iter()
-                    .any(|n| e.file_name() == *n)
+    super::suite::servers(dir)
+        .into_iter()
+        .flat_map(|d| {
+            std::fs::read_dir(d.join("Character"))
+                .into_iter()
+                .flatten()
+                .flatten()
         })
-        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|x| x == "toml"))
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -622,17 +619,7 @@ fn salvage_by_the_profile_and_bags_combined_through_the_client() {
 }
 
 #[test]
-fn auto_sell_walks_to_the_vendor_sells_junk_buys_the_restock_list_and_walks_back() {
-    let wares = ScriptedObject {
-        id: 0x7000_0001,
-        name: "Mana Charge".into(),
-        obj_type: item_type::MISC,
-        container: Some(0x8000_0901),
-        value: 40,
-        max_stack: Some(100),
-        stack: Some(1),
-        ..ScriptedObject::default()
-    };
+fn auto_sell_walks_to_the_vendor_when_two_slots_are_left_sells_junk_and_walks_back() {
     let vendor = ScriptedObject {
         id: 0x8000_0901,
         name: "Thomas the Shopkeeper".into(),
@@ -667,13 +654,24 @@ fn auto_sell_walks_to_the_vendor_sells_junk_buys_the_restock_list_and_walks_back
         &[
             ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
             ("Loot.utl", &profile()),
-            (
-                "auto-sell.toml",
-                "free_slots = 200\n[[restock]]\nname = \"Mana Charge\"\ncount = 3\n",
-            ),
+            // An older file's settings are passed over: the trip waits for 2 free slots.
+            ("auto-sell.toml", "free_slots = 200\n"),
         ],
-        vec![vendor, wares, junk, bracelet, keep],
+        vec![vendor, junk, bracelet, keep],
     );
+    // The pack of 102 holds the three and 97 pebbles: 2 slots left.
+    let fill: Vec<ScriptedObject> = (0..97)
+        .map(|i| {
+            item(
+                0x5000_1000 + i,
+                "Pebble",
+                SCRIPTED_PLAYER,
+                1,
+                item_type::MISC,
+            )
+        })
+        .collect();
+    run.spawn(fill);
     run.host().set_automation_marks(BTreeMap::from([
         (0x5000_0501, Mark::Junk),
         (0x5000_0503, Mark::Keep),
@@ -707,8 +705,8 @@ fn auto_sell_walks_to_the_vendor_sells_junk_buys_the_restock_list_and_walks_back
         "the Keep-marked one kept"
     );
     assert!(
-        sent.iter().any(|s| s.starts_with("vendor_buy")),
-        "the restock bought: {sent:#?}"
+        !sent.iter().any(|s| s.starts_with("vendor_buy")),
+        "nothing bought: {sent:#?}"
     );
     let end = run.player_place().expect("a place");
     let d = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
@@ -907,58 +905,4 @@ fn auto_loot_snapshot_timings_over_a_big_corpse() {
             .count()
     );
     dir.cleanup().expect("cleaned up");
-}
-
-/// A character trained in War Magic who doesn't know Incantation of Acid Arc, in a world of
-/// `era`, over a corpse of its kill holding a quill, an ink and a glyph that spell's scroll is
-/// made from and a glyph no unknown spell needs: what Auto-Loot takes.
-fn level_viii_taken(era: pyreal_primitives::EraId) -> Vec<u32> {
-    let dir = pyreal_dat::testing::ScratchDir::new("auto-loot-viii").expect("a scratch folder");
-    let auto = dir.path().join("automation");
-    std::fs::create_dir_all(&auto).expect("the automation folder");
-    std::fs::write(auto.join("auto-loot.toml"), "").expect("a settings file");
-    let mut run = PluginRun::new().with_spells(&[(4423, "Incantation of Acid Arc", 1)], false);
-    run.host().set_automation_dir(Some(dir.path().to_owned()));
-    run.scripted_world(
-        "Alba",
-        vec![creature(0x8000_0501, "Pristine Shard Golem", (0.0, 0.01))],
-    );
-    run.world_mut().set_era_features(era.features());
-    run.set_skill("War Magic", 300);
-    run.place_player(HERE.0, HERE.1);
-    run.advance(0.5);
-    switch(&mut run, BotFeature::Loot);
-    fight(&mut run, 20);
-    kill(&mut run, 0x8000_0501);
-    run.remove(0x8000_0501);
-    let c = 0x8000_0601;
-    let misc = item_type::SPELL_COMPONENTS;
-    run.spawn(vec![
-        corpse_of(c, "Pristine Shard Golem", (0.0, 0.01)),
-        item(0x8000_0701, "Quill of Infliction", c, 50_000, misc),
-        item(0x8000_0702, "Parabolic Ink", c, 50_000, misc),
-        item(0x8000_0703, "Glyph of Corrosion", c, 50_000, misc),
-        item(0x8000_0704, "Glyph of Healing", c, 50_000, misc),
-    ]);
-    run.advance(15.0);
-    let taken = [0x8000_0701, 0x8000_0702, 0x8000_0703, 0x8000_0704]
-        .into_iter()
-        .filter(|id| in_pack(&run, *id))
-        .collect();
-    let mut dir = dir;
-    dir.cleanup().expect("cleaned up");
-    taken
-}
-
-#[test]
-fn level_viii_components_for_unknown_spells_are_looted_in_end_of_retail_and_never_in_2005_or_1999()
-{
-    use pyreal_primitives::EraId;
-    assert_eq!(
-        level_viii_taken(EraId::Eor),
-        [0x8000_0701, 0x8000_0702, 0x8000_0703],
-        "the glyph no unknown spell needs is left"
-    );
-    assert!(level_viii_taken(EraId::Infiltration).is_empty());
-    assert!(level_viii_taken(EraId::Launch).is_empty());
 }

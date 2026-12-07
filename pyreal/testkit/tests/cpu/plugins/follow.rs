@@ -718,7 +718,7 @@ fn taking_an_activity_the_native_feature_runs_is_refused_to_a_plugin() {
     run.advance(0.2);
     assert_eq!(
         said(&mut run, "/lease take"),
-        ["take\tno: Follow and Assist is already on in the Automation window."]
+        ["take\tno: Follow and Assist is already on. The player switched it on."]
     );
 }
 

@@ -6,14 +6,12 @@ use std::time::Duration;
 use pyreal_plugin_api::{PolicyOrigin, WorldPolicy};
 
 use crate::action::{Action, ActionId};
-use crate::activity::{Fight, Signal};
-use crate::buff_others::{People, Tell};
+use crate::activity::{BuffRun, Fight, Signal};
 use crate::character::Character;
 use crate::clock::WallTime;
 use crate::combat::Field;
 use crate::follow::Party;
 use crate::inventory::Inventory;
-use crate::shop::deal::TradeSeen;
 
 /// A place in the world: a cell and a point in it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -112,6 +110,8 @@ pub struct Observation {
     pub lagging_for: Duration,
     pub player_killer: bool,
     pub position: Option<Place>,
+    /// The way the character faces, degrees clockwise from north.
+    pub heading: Option<f32>,
     /// Deaths since the character logged in.
     pub deaths: u32,
     /// The vitae penalty, in percent (0 for none).
@@ -137,20 +137,15 @@ pub struct Observation {
     pub field: Option<Arc<Field>>,
     /// What the fights did since the last tick, monsters told by object id.
     pub combat: Vec<pyreal_plugin_api::CombatEvent>,
-    /// Tells to the character since the last tick.
-    pub tells: Vec<Tell>,
+    /// Lines of the server's since the last tick that tell of the character's blows and come as
+    /// no event of the fights': Dirty Fighting's.
+    pub fight_lines: Vec<String>,
     /// What lava, acid and the like did to the character since the last tick, as the server said.
     pub hazard_hits: Vec<crate::hazard::HazardHit>,
     /// What the game said of healing kits used on the character since the last tick.
     pub kit_results: Vec<crate::heal::KitResult>,
     /// Journeys the world finished since the last tick, with the answer to their action.
     pub journeys: Vec<Journey>,
-    /// The players in sight and the friends list, for Buff Others and the Shop.
-    pub people: Option<Arc<People>>,
-    /// Answers from Claude to requests sent since the last tick.
-    pub claude: Vec<crate::ai::Delivery>,
-    /// The trade window, for the Shop.
-    pub trade: Option<Arc<TradeSeen>>,
     /// The rooms of the dungeon the character is in, once the world has found them.
     pub rooms: Option<Arc<crate::hunt::Rooms>>,
     /// The character is in portal space: from the server's teleport until the client has placed
@@ -160,6 +155,8 @@ pub struct Observation {
     pub recalling: bool,
     /// Whether the character is in a fight, filled by the controller each tick.
     pub fight: Fight,
+    /// Auto-Buff's round of buffs under way, filled by the controller each tick.
+    pub buff_run: Option<BuffRun>,
     /// The reachable monsters about and whether the fight is engaged, filled by the controller
     /// each tick.
     pub threat: crate::fight::Threat,
@@ -168,9 +165,6 @@ pub struct Observation {
     pub heal_hold: bool,
     /// The time of day, filled by the controller each tick.
     pub wall: Option<WallTime>,
-    /// The world's own least time between adverts, in minutes (0: none), filled by the
-    /// controller each tick.
-    pub server_advertise_minutes: u32,
 }
 
 impl Default for Observation {
@@ -180,6 +174,7 @@ impl Default for Observation {
             lagging_for: Duration::ZERO,
             player_killer: false,
             position: None,
+            heading: None,
             deaths: 0,
             vitae: 0,
             experience: 0,
@@ -193,21 +188,18 @@ impl Default for Observation {
             party: None,
             field: None,
             combat: Vec::new(),
-            tells: Vec::new(),
+            fight_lines: Vec::new(),
             hazard_hits: Vec::new(),
             kit_results: Vec::new(),
             journeys: Vec::new(),
-            people: None,
-            claude: Vec::new(),
-            trade: None,
             rooms: None,
             portal_space: false,
             recalling: false,
             fight: Fight::None,
+            buff_run: None,
             threat: crate::fight::Threat::default(),
             heal_hold: false,
             wall: None,
-            server_advertise_minutes: 0,
         }
     }
 }
@@ -255,12 +247,4 @@ pub trait World {
     fn log_out(&mut self);
     /// Show the player a line in chat, sent to no one.
     fn tell(&mut self, line: &str);
-    /// Send a request to Claude on the owner's key; its answer comes back in a later
-    /// [`Observation::claude`].
-    ///
-    /// # Errors
-    /// Why it was not sent (no way to reach Claude in this client).
-    fn ask_claude(&mut self, _request: &crate::ai::Outgoing) -> Result<(), String> {
-        Err("This client can't reach Claude.".into())
-    }
 }

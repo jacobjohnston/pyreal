@@ -259,7 +259,6 @@ mod tests {
         assert_eq!(p.bots.rule(BotFeature::SelfBuff), BotRule::Allow);
         assert_eq!(p.bots.rule(BotFeature::Combat), BotRule::Attended);
         assert_eq!(p.bots.rule(BotFeature::CombatUnattended), BotRule::Deny);
-        assert_eq!(p.bots.rule(BotFeature::BuffBotAdvertise), BotRule::Deny);
         assert_eq!(p.bots.default, BotRule::Attended);
         assert_eq!((p.bots.attended_minutes, p.bots.max_session_hours), (10, 0));
         let o = PolicyOrigin::unpublished();
@@ -310,7 +309,7 @@ mod tests {
         assert!(!p.bots.rules.contains_key("some_limit"));
         assert_eq!(p.bots.rule(BotFeature::Loot), BotRule::Attended);
         assert_eq!(
-            p.bots.rule(BotFeature::Shop),
+            p.bots.rule(BotFeature::Follow),
             BotRule::Allow,
             "default allows"
         );
@@ -384,9 +383,8 @@ mod tests {
     #[test]
     fn a_feature_reads_unknown_only_when_no_published_rule_covers_it() {
         use BotFeature::{
-            BuffBot, BuffBotAdvertise, BuffBotAi, Combat, CombatRoam, CombatRoute,
-            CombatUnattended, Follow, Loot, Macros, MultiClient, SelfBuff, Shop, ShopAdvertise,
-            ShopAi, VendorTrip, Vitals,
+            Combat, CombatRoam, CombatRoute, CombatUnattended, Follow, Loot, Macros, MultiClient,
+            SelfBuff, VendorTrip, Vitals,
         };
         let server = PolicyOrigin::new(PolicySource::Server, None, Some(1));
         let levistras = crate::policy_source::known_server("levistras.acportalstorm.com")
@@ -449,28 +447,20 @@ mod tests {
             ),
             (
                 "[bots] with a default",
-                doc("[bots]\ndefault = \"allow\"\nloot = \"attended\"\nshop = \"deny\"\n"),
+                doc("[bots]\ndefault = \"allow\"\nloot = \"attended\"\nvendor_trip = \"deny\"\n"),
                 server.clone(),
                 "Allowed",
-                vec![
-                    (Loot, "At the keyboard"),
-                    (Shop, "Not allowed"),
-                    (ShopAi, "Not allowed"),
-                    (ShopAdvertise, "Not allowed"),
-                ],
+                vec![(Loot, "At the keyboard"), (VendorTrip, "Not allowed")],
             ),
             (
                 "[automation] allowing every domain and [bots] naming one feature",
-                doc("[automation]\ndefault = \"allow\"\n[bots]\nbuff_bot = \"deny\"\n"),
+                doc("[automation]\ndefault = \"allow\"\n[bots]\nfollow = \"deny\"\n"),
                 server.clone(),
                 "Allowed",
                 vec![
                     (Macros, "Unknown"),
                     (MultiClient, "Unknown"),
-                    (ShopAi, "Unknown"),
-                    (BuffBot, "Not allowed"),
-                    (BuffBotAi, "Not allowed"),
-                    (BuffBotAdvertise, "Not allowed"),
+                    (Follow, "Not allowed"),
                 ],
             ),
             (

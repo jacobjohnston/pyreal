@@ -56,7 +56,7 @@ fn bar_tips_at(h: &mut Harness, state: &GameState) -> Vec<(f32, String)> {
 /// menu's rows, top to bottom, as their tooltips name them, each with where it shows.
 fn open_menu(state: &GameState, button: &str) -> (Harness, Vec<(f32, f32, String)>) {
     let mut h = Harness::with_built_in_art();
-    h.ui.options.automation_menu = true;
+    h.ui.options.rynthsuite = true;
     h.frame(state);
     open_menu_in(h, state, button)
 }
@@ -189,9 +189,9 @@ fn a_sub_menu_button_names_the_key_of_its_main_entry() {
 }
 
 #[test]
-fn the_character_menu_lists_automation_after_inventory() {
+fn the_character_menu_lists_rynthai_after_inventory() {
     let (_, rows) = open_menu(&world(KeyBindingsView::default()), "Character");
-    assert_eq!(titles(&rows), ["Character", "Inventory", "Automation"]);
+    assert_eq!(titles(&rows), ["Character", "Inventory", "RynthAi"]);
 }
 
 /// A key map binding each action of `rows` to its keys.
@@ -227,7 +227,6 @@ fn each_sub_menu_entry_shows_its_bound_key_beside_it() {
     let keys = action_keys(&[
         (window(WindowId::Character), &["C"]),
         (window(WindowId::Inventory), &["Shift+I"]),
-        (window(WindowId::Automation), &[]),
     ]);
     let (h, _) = open_menu(&world(keys), "Character");
     assert_eq!(
@@ -235,7 +234,7 @@ fn each_sub_menu_entry_shows_its_bound_key_beside_it() {
         [
             ("Character", Some("C")),
             ("Inventory", Some("Shift+I")),
-            ("Automation", None),
+            ("RynthAi", None),
         ]
     );
     let keys = action_keys(&[(window(WindowId::Map), &["M"])]);
@@ -275,20 +274,16 @@ fn a_closed_menu_shows_no_rows() {
 }
 
 #[test]
-fn hiding_the_automation_menu_leaves_it_off_and_its_key_still_opens_it() {
-    let automation = window_key_action(WindowId::Automation).expect("the window has a key");
-    let keys = action_keys(&[(automation, &["Ctrl+A"])]);
-    let state = world(keys);
+fn with_rynthsuite_off_rynthai_is_left_off_the_menu_and_its_window_stays_shut() {
+    let state = world(KeyBindingsView::default());
     let mut h = Harness::with_built_in_art();
-    h.ui.options.automation_menu = false;
+    h.ui.options.rynthsuite = false;
     h.frame(&state);
     let (mut h, rows) = open_menu_in(h, &state, "Character");
     assert_eq!(titles(&rows), ["Character", "Inventory"]);
-    let (_, system) = open_menu(&admin_world(KeyBindingsView::default()), "System");
-    assert!(!titles(&system).contains(&"Automation"));
-    h.input.actions.push(automation);
+    h.ui.windows.open(WindowId::RynthAi, 0.0);
     h.frame(&state);
-    assert!(h.ui.windows.is_open(WindowId::Automation));
+    assert!(!h.ui.windows.is_open(WindowId::RynthAi));
 }
 
 #[test]

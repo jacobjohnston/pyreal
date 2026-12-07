@@ -7,7 +7,7 @@ use pyreal_plugin_api::{AutoDomain, BotFeature, BotRule, DomainRule};
 
 use crate::away::AwaySettings;
 use crate::combat::CombatSettings;
-use crate::hunt::{Area, HuntSettings, RoomSpot, Rooms, Route, RouteKind, Waypoint};
+use crate::hunt::{Area, Fence, HuntSettings, RoomSpot, Rooms, Route, RouteKind, Walked, Waypoint};
 use crate::sample_combat::HERE;
 use crate::sample_hunt::{Beat, Door, Portal, LIFESTONE, LOCKPICK};
 use crate::{Clock, Command, InputKind, Place};
@@ -123,6 +123,28 @@ fn a_route_starts_at_its_point_nearest_the_character() {
 }
 
 #[test]
+fn the_point_walked_to_next_can_be_chosen_and_given_back_to_the_nearest() {
+    let mut b = Beat::new(vec![]);
+    let r = square(RouteKind::Circular);
+    route_on(&mut b, Arc::clone(&r));
+    // Go Here Next before the first walk: the route begins at the third corner.
+    b.hunt.set_next(Some(2));
+    b.run_for(60.0);
+    let order = visited(&b.walks(), &places(&r));
+    assert_eq!(order[..2], [2, 3], "{order:?}");
+    // Out of the route, it is left to the route's own start.
+    b.hunt.set_next(Some(99));
+    assert_eq!(b.hunt.next_point(), None);
+    // Back to the nearest: standing nearest the second corner, that is where it goes on.
+    b.stand(Beat::off(20.0, 30.0));
+    b.hunt.set_next(None);
+    let walks = b.walks().len();
+    b.run_for(30.0);
+    let after = visited(&b.walks()[walks..], &places(&r));
+    assert_eq!(after.first(), Some(&1), "{after:?}");
+}
+
+#[test]
 fn a_fight_on_the_route_stops_the_walk_and_the_walk_goes_on_to_the_same_point_after() {
     // A drudge stands by the way to the second corner.
     let drudge = Beat::at(0x8000_0001, "Drudge Skulker", Beat::off(22.0, 20.0));
@@ -221,6 +243,7 @@ fn a_route_says_its_line_jumps_and_recalls_at_its_points() {
             Waypoint::Chat("Hello there".into()),
             Waypoint::Chat("/vt nav load Somewhere".into()),
             Waypoint::Jump {
+                at: None,
                 heading: 90.0,
                 hold: 0.4,
                 walk: false,
@@ -259,6 +282,126 @@ fn a_route_says_its_line_jumps_and_recalls_at_its_points() {
         "{:?}",
         b.log()
     );
+}
+
+#[test]
+fn a_jump_point_is_walked_to_closely_before_the_jump() {
+    // The jump stands 2.5 m past the point before it: nearer than an ordinary point is reached.
+    let (a, ledge) = (Beat::off(10.0, 0.0), Beat::off(12.5, 0.0));
+    let route = Arc::new(Route {
+        name: "Ledge".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Walk(a),
+            Waypoint::Jump {
+                at: Some(ledge),
+                heading: 90.0,
+                hold: 0.4,
+                walk: false,
+            },
+        ],
+    });
+    let jump = Command::Jump {
+        heading: Some(90.0),
+        hold: 0.4,
+        walk: false,
+    };
+    let mut b = Beat::new(vec![]);
+    b.stand(a);
+    route_on(&mut b, route);
+    assert!(
+        b.run_until(30.0, |b| b.commands().contains(&jump)),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        b.here().across(&ledge) <= 1.0,
+        "jumped {} m short",
+        b.here().across(&ledge)
+    );
+    assert_eq!(visited(&b.walks(), &[ledge]), [0], "walked to the jump");
+}
+
+#[test]
+fn a_route_walked_once_starts_with_its_opening_steps_wherever_the_character_stands() {
+    let home = Place {
+        cell: 0xA8B2_0021,
+        x: 84.0,
+        y: 7.0,
+        z: 94.0,
+    };
+    let (p, q) = (home.offset(10.0, 0.0), home.offset(40.0, 0.0));
+    let route = Arc::new(Route {
+        name: "Town run".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Chat("Off to town".into()),
+            Waypoint::Recall { spell: 1635 },
+            Waypoint::Walk(p),
+            Waypoint::Walk(q),
+        ],
+    });
+    let mut b = Beat::new(vec![]);
+    b.recalls.push((1635, home));
+    b.fight.character.caster = Some(0x5000_5001);
+    b.fight.character.stance = crate::character::Stance::Magic;
+    // Standing by the last point, as when the route was walked before.
+    b.stand(q);
+    route_on(&mut b, route);
+    assert!(
+        b.run_until(90.0, |b| b
+            .log()
+            .iter()
+            .any(|l| l.contains("Came to the end of Town run."))),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(b.said, ["Off to town"], "{:?}", b.log());
+    assert!(
+        b.commands().contains(&Command::Cast {
+            spell: 1635,
+            target: None
+        }),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(visited(&b.walks(), &[p, q]), [0, 1]);
+}
+
+#[test]
+fn a_route_that_goes_on_starts_at_the_nearest_point_to_walk_to_never_at_a_step() {
+    for kind in [RouteKind::Circular, RouteKind::Linear] {
+        let (far, near) = (Beat::off(30.0, 0.0), Beat::off(15.0, 0.0));
+        let here = Beat::off(0.0, 0.0);
+        let route = Arc::new(Route {
+            name: "Steps".into(),
+            kind,
+            points: vec![
+                Waypoint::Walk(far),
+                Waypoint::Jump {
+                    at: Some(here),
+                    heading: 90.0,
+                    hold: 0.4,
+                    walk: false,
+                },
+                Waypoint::Portal {
+                    at: here,
+                    name: "Portal to the Hills".into(),
+                },
+                Waypoint::Walk(near),
+            ],
+        });
+        let mut b = Beat::new(vec![]);
+        route_on(&mut b, route);
+        b.run_for(2.0);
+        assert!(
+            b.log()
+                .iter()
+                .any(|l| l.contains("Following Steps from point 4 of 4.")),
+            "{kind:?}: {:?}",
+            b.log()
+        );
+    }
 }
 
 #[test]
@@ -334,9 +477,9 @@ fn a_point_that_cant_be_reached_is_passed_over_after_two_tries() {
 }
 
 #[test]
-fn roaming_stays_inside_its_radius_and_fights_only_what_is_inside() {
+fn roaming_stays_inside_its_radius_and_auto_combat_fights_what_comes_in_its_range() {
     let inside = Beat::at(0x8000_0001, "Drudge Skulker", Beat::off(12.0, 8.0));
-    // Just past the area's edge and its 5 metre margin, within reach of a fight from inside.
+    // Just past the area's edge, within reach of a fight from inside.
     let outside = Beat::at(0x8000_0002, "Drudge Skulker", Beat::off(46.0, 0.0));
     let mut b = Beat::with(
         CombatSettings {
@@ -353,25 +496,18 @@ fn roaming_stays_inside_its_radius_and_fights_only_what_is_inside() {
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(900.0);
     assert!(struck(&b).contains(&0x8000_0001));
+    // As RynthAi's Hunt Radius: the area leashes the hunt's walks, not Auto-Combat, which
+    // fights the one outside once a roam brings it within range.
     assert!(
-        !struck(&b).contains(&0x8000_0002),
-        "the one outside was left"
-    );
-    let near = b
-        .trail
-        .iter()
-        .map(|p| p.across(&Beat::off(46.0, 0.0)))
-        .fold(f32::MAX, f32::min);
-    assert!(
-        near <= 25.0,
-        "it came within fighting range of the one outside: {near}"
+        struck(&b).contains(&0x8000_0002),
+        "the one outside was fought once in range"
     );
     let far = b
-        .trail
+        .walks()
         .iter()
         .map(|p| p.across(&HERE))
         .fold(0.0_f32, f32::max);
-    assert!(far <= 40.0, "it went {far} metres from the middle");
+    assert!(far <= 40.0, "the hunt walked {far} metres from the middle");
     let spread: std::collections::BTreeSet<i32> = b
         .walks()
         .iter()
@@ -480,6 +616,397 @@ fn an_outdoor_hunt_leaves_a_monster_on_another_floor_out_of_sight() {
         "{:?}",
         b.log()
     );
+}
+
+/// The monsters the hunt said it walked to, by name, in order.
+fn walked_to(b: &Beat) -> Vec<String> {
+    b.log()
+        .iter()
+        .filter_map(|l| l.split("Hunting an area: walking to the ").nth(1))
+        .filter(|n| !n.contains(" did not work"))
+        .map(|n| n.trim_end_matches('.').to_owned())
+        .collect()
+}
+
+/// An outdoor hunt by the nearest over `monsters` within `radius` of [`HERE`], switched on.
+fn hunting_within(radius: f32, monsters: Vec<crate::combat::Monster>) -> Beat {
+    let mut b = hunt_by(crate::hunt::HuntPick::Nearest, monsters);
+    b.hunt.set_area(Area {
+        centre: Some(HERE),
+        radius,
+    });
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b
+}
+
+/// West of [`HERE`] a drudge, and a banderling a little farther east.
+fn two_sides(west: f32, east: f32) -> Vec<crate::combat::Monster> {
+    vec![
+        Beat::at(0x8000_0041, "Drudge Skulker", Beat::off(-west, 0.0)),
+        Beat::at(0x8000_0042, "Banderling", Beat::off(east, 0.0)),
+    ]
+}
+
+#[test]
+fn an_outdoor_hunt_passes_a_near_monster_behind_a_long_wall_for_a_farther_one_in_the_open() {
+    let mut b = hunting_within(60.0, two_sides(25.0, 45.0));
+    // Between the character and the drudge: round either end is some 70 metres.
+    b.walls
+        .push((Beat::off(-18.0, -30.0), Beat::off(-18.0, 30.0)));
+    assert!(
+        b.run_until(10.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(walked_to(&b), ["Banderling"], "{:?}", b.log());
+}
+
+#[test]
+fn an_outdoor_hunt_waits_for_the_walks_before_it_sends_one() {
+    let mut b = Beat::new(two_sides(30.0, 45.0));
+    b.hunt.set_area(Area {
+        centre: Some(HERE),
+        radius: 60.0,
+    });
+    b.walks_take = Duration::from_secs(2);
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(1.5);
+    assert!(b.walks().is_empty(), "{:?}", b.walks());
+    assert!(b.run_until(5.0, |b| !b.walks().is_empty()), "{:?}", b.log());
+    assert_eq!(b.walk_searches.len(), 1);
+}
+
+#[test]
+fn an_outdoor_hunt_leaves_a_monster_whose_walk_is_far_longer_than_its_range() {
+    let mut b = hunting_within(60.0, two_sides(25.0, 45.0));
+    b.planned.push((
+        0x8000_0041,
+        Walked::Way {
+            length: 400.0,
+            end: Beat::off(-25.0, 0.0),
+        },
+    ));
+    assert!(
+        b.run_until(10.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(walked_to(&b), ["Banderling"], "{:?}", b.log());
+    assert!(
+        b.log().iter().any(|l| l.contains(
+            "Leaving the Drudge Skulker alone for two minutes: the walk round to it is 400 metres."
+        )),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn an_outdoor_hunt_leaves_a_monster_whose_walk_ends_under_it() {
+    let mut b = hunting_within(60.0, two_sides(25.0, 45.0));
+    let mut under = Beat::off(-25.0, 0.0);
+    under.z -= 8.0;
+    b.planned.push((
+        0x8000_0041,
+        Walked::Way {
+            length: 25.0,
+            end: under,
+        },
+    ));
+    assert!(
+        b.run_until(10.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(walked_to(&b), ["Banderling"], "{:?}", b.log());
+}
+
+#[test]
+fn an_outdoor_hunt_leaves_a_monster_no_walk_reaches_when_a_walk_reaches_another() {
+    let mut b = hunting_within(60.0, two_sides(25.0, 45.0));
+    b.planned.push((0x8000_0041, Walked::NoWay));
+    assert!(
+        b.run_until(10.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(walked_to(&b), ["Banderling"], "{:?}", b.log());
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l
+                .contains("Leaving the Drudge Skulker alone for two minutes: no walk reaches it.")),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn an_outdoor_hunt_that_finds_no_walk_to_any_monster_picks_by_the_straight_line() {
+    // Nothing found from here says nothing of the monsters: the character's own spot may be
+    // one the planner can't start from.
+    let mut b = hunting_within(60.0, two_sides(25.0, 45.0));
+    b.planned.push((0x8000_0041, Walked::NoWay));
+    b.planned.push((0x8000_0042, Walked::NoWay));
+    assert!(
+        b.run_until(10.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(walked_to(&b), ["Drudge Skulker"], "{:?}", b.log());
+    assert!(!b.log().iter().any(|l| l.contains("no walk reaches it")));
+}
+
+#[test]
+fn an_outdoor_hunt_picks_by_the_straight_line_when_no_walks_are_answered() {
+    let mut b = Beat::new(two_sides(25.0, 45.0));
+    b.hunt.set_area(Area {
+        centre: Some(HERE),
+        radius: 60.0,
+    });
+    b.plans_walks = false;
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(4.0);
+    assert!(b.walks().is_empty(), "it waits first: {:?}", b.walks());
+    assert!(b.run_until(4.0, |b| !b.walks().is_empty()), "{:?}", b.log());
+    assert_eq!(walked_to(&b), ["Drudge Skulker"], "{:?}", b.log());
+}
+
+#[test]
+fn an_outdoor_hunt_has_the_walks_to_only_the_few_nearest_planned() {
+    let monsters = (0..9u8)
+        .map(|i| {
+            let at = Beat::off(-24.0 - 3.0 * f32::from(i), 0.0);
+            Beat::at(0x8000_0050 + u32::from(i), "Drudge Skulker", at)
+        })
+        .collect();
+    let mut b = hunting_within(60.0, monsters);
+    assert!(
+        b.run_until(10.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    let asked: Vec<u32> = b.walk_searches[0].to.iter().map(|(id, _)| *id).collect();
+    // RynthAi's six candidates.
+    assert_eq!(
+        asked,
+        [
+            0x8000_0050,
+            0x8000_0051,
+            0x8000_0052,
+            0x8000_0053,
+            0x8000_0054,
+            0x8000_0055
+        ]
+    );
+}
+
+/// A hunt walking west to a drudge 35 metres off, a banderling 45 east. Some 10 metres into the
+/// walk the drudge goes on to 70 metres west, and the banderling comes to `east` metres. The
+/// monsters walked to over the next seconds, before any fight.
+fn walks_with_the_banderling_at(east: f32) -> Vec<String> {
+    let gone = |b: &Beat, metres: f32| b.here().across(&HERE) > metres;
+    let mut b = hunting_within(80.0, two_sides(35.0, 45.0));
+    b.sees = 100.0;
+    assert!(b.run_until(20.0, |b| gone(b, 10.0)), "{:?}", b.log());
+    assert_eq!(walked_to(&b), ["Drudge Skulker"], "{:?}", b.log());
+    b.monsters[0].place = Some(Beat::off(-70.0, 0.0));
+    b.monsters[1].place = Some(Beat::off(east, 0.0));
+    b.run_for(2.5);
+    assert!(
+        struck(&b).is_empty(),
+        "picked before any fight: {:?}",
+        b.log()
+    );
+    walked_to(&b)
+}
+
+#[test]
+fn an_outdoor_hunt_walks_on_to_where_the_monster_it_walks_to_has_gone() {
+    // The drudge moved on 35 metres: the walk is sent again to where it stands, at once.
+    let walks = walks_with_the_banderling_at(45.0);
+    assert_eq!(walks, ["Drudge Skulker", "Drudge Skulker"]);
+}
+
+#[test]
+fn an_outdoor_hunt_picks_again_each_second_and_keeps_its_monster_unless_another_is_clearly_nearer()
+{
+    // Some 60 metres on to the drudge: a banderling some 50 off is a little nearer, one some 30
+    // off clearly nearer, and the walk turns to it.
+    assert_eq!(
+        walks_with_the_banderling_at(40.0),
+        ["Drudge Skulker", "Drudge Skulker"]
+    );
+    assert_eq!(
+        walks_with_the_banderling_at(20.0),
+        ["Drudge Skulker", "Drudge Skulker", "Banderling"]
+    );
+}
+
+#[test]
+fn an_outdoor_hunt_keeps_the_monster_it_walks_to_out_past_its_range() {
+    let mut b = Beat::new(vec![Beat::at(
+        0x8000_0061,
+        "Drudge Skulker",
+        Beat::off(-170.0, 0.0),
+    )]);
+    b.sees = 400.0;
+    b.hunt.set_area(Area {
+        centre: Some(HERE),
+        radius: 400.0,
+    });
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(10.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    // It goes on to 340 metres west: some 180 from where the walk ends, past the range a new
+    // pick is made within.
+    b.monsters[0].place = Some(Beat::off(-340.0, 0.0));
+    assert!(b.run_until(90.0, |b| b.walks().len() >= 2), "{:?}", b.log());
+    let second = b.walks()[1];
+    assert!(
+        second.across(&Beat::off(-340.0, 0.0)) < 1.0,
+        "the next walk is after it, not a roam: {second:?}"
+    );
+}
+
+#[test]
+fn an_outdoor_hunt_walks_no_more_past_a_spot_it_got_stuck_at() {
+    // A drudge west past a spot no walk gets through, another farther on the same way, and a
+    // banderling east, a little farther.
+    let mut b = hunting_within(
+        60.0,
+        vec![
+            Beat::at(0x8000_0071, "Drudge Skulker", Beat::off(-40.0, 0.0)),
+            Beat::at(0x8000_0072, "Drudge Skulker", Beat::off(-55.0, 0.0)),
+            Beat::at(0x8000_0073, "Banderling", Beat::off(57.0, 0.0)),
+        ],
+    );
+    b.stuck.push((Beat::off(-6.0, 0.0), 2.0));
+    assert!(
+        b.run_until(60.0, |b| walked_to(b).len() >= 2),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(
+        walked_to(&b)[..2],
+        ["Drudge Skulker", "Banderling"],
+        "{:?}",
+        b.log()
+    );
+    let first_east = b
+        .walks()
+        .iter()
+        .position(|p| p.across(&Beat::off(57.0, 0.0)) < 1.0)
+        .expect("walked east");
+    assert!(
+        b.walks()[..first_east]
+            .iter()
+            .all(|p| p.across(&Beat::off(-55.0, 0.0)) > 1.0),
+        "not on past the snag: {:?}",
+        b.walks()
+    );
+}
+
+#[test]
+fn roaming_covers_the_area_square_by_square_before_it_comes_back() {
+    let mut b = Beat::new(Vec::new());
+    b.hunt.set_area(Area {
+        centre: Some(HERE),
+        radius: 60.0,
+    });
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(400.0, |b| b.walks().len() >= 10),
+        "{:?}",
+        b.log()
+    );
+    let walks = b.walks();
+    for (i, p) in walks[..10].iter().enumerate() {
+        for q in &walks[..i] {
+            assert!(
+                p.across(q) > 10.0,
+                "roamed back to {p:?} after {i} places: {walks:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fence_keeps_the_hunts_picks_and_roaming_inside_it() {
+    let mut b = hunting_within(
+        60.0,
+        vec![
+            Beat::at(0x8000_0081, "Drudge Skulker", Beat::off(-30.0, 0.0)),
+            Beat::at(0x8000_0082, "Banderling", Beat::off(40.0, 0.0)),
+        ],
+    );
+    let (x, y, _) = Beat::off(25.0, 0.0).global();
+    b.hunt.set_fence(Some(Fence {
+        x,
+        y,
+        radius: 30.0,
+        walk: 45.0,
+    }));
+    assert!(
+        b.run_until(30.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(walked_to(&b), ["Banderling"], "{:?}", b.log());
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("The hunt keeps inside a fence of 30 metres")),
+        "{:?}",
+        b.log()
+    );
+    b.run_for(240.0);
+    let centre = Beat::off(25.0, 0.0);
+    for p in b.walks() {
+        assert!(p.across(&centre) <= 30.5, "walked outside the fence: {p:?}");
+    }
+    assert!(
+        !struck(&b).contains(&0x8000_0081),
+        "the drudge outside the fence was not fought"
+    );
+}
+
+#[test]
+fn most_xp_walks_to_the_monster_whose_kills_gave_the_most_experience() {
+    let monsters = vec![
+        Beat::at(0x8000_0091, "Mosswart", Beat::off(-30.0, 0.0)),
+        Beat::at(0x8000_0092, "Olthoi Soldier", Beat::off(45.0, 0.0)),
+    ];
+    let mut b = hunt_by(crate::hunt::HuntPick::Experience, monsters);
+    b.hunt.teach_xp("Mosswart", 40);
+    b.hunt.teach_xp("Olthoi Soldier", 900);
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(10.0, |b| !b.walks().is_empty()),
+        "{:?}",
+        b.log()
+    );
+    assert_eq!(walked_to(&b), ["Olthoi Soldier"], "{:?}", b.log());
+}
+
+#[test]
+fn an_outdoor_hunt_learns_the_experience_each_kill_gives() {
+    let mut b = hunting_within(
+        60.0,
+        vec![Beat::at(0x8000_00A1, "Mosswart", Beat::off(-30.0, 0.0))],
+    );
+    b.per_kill = 750;
+    assert_eq!(b.hunt.learned_xp("Mosswart"), None);
+    assert!(
+        b.run_until(120.0, |b| b.fight.hp(0x8000_00A1) <= 0),
+        "{:?}",
+        b.log()
+    );
+    b.run_for(1.0);
+    assert_eq!(b.hunt.learned_xp("Mosswart"), Some(750));
 }
 
 /// Which quarter of the area a place lies in.
@@ -1149,34 +1676,6 @@ fn a_route_with_none_chosen_says_so_and_walks_nowhere() {
         row.report.doing.as_deref(),
         Some("No route is chosen. Choose one under Where to Hunt.")
     );
-}
-
-#[test]
-fn test_mode_walks_the_route_and_fights_nothing_saying_what_it_would_fight() {
-    let drudge = Beat::at(0x8000_0001, "Drudge Skulker", Beat::off(22.0, 20.0));
-    let mut b = Beat::new(vec![drudge]);
-    let r = square(RouteKind::Circular);
-    b.hunt.set_test(true);
-    assert!(b.hunt.testing());
-    route_on(&mut b, Arc::clone(&r));
-    b.run_for(200.0);
-    assert!(struck(&b).is_empty(), "nothing fought");
-    assert!(!b.commands().iter().any(|c| matches!(
-        c,
-        Command::Cast { .. } | Command::Attack { .. } | Command::Fight(true) | Command::Ready
-    )));
-    assert!(
-        b.log()
-            .iter()
-            .any(|l| l.contains("Test Mode: would fight Drudge Skulker (priority 1).")),
-        "{:?}",
-        b.log()
-    );
-    let order = visited(&b.walks(), &places(&r));
-    assert_eq!(order[..5], [0, 1, 2, 3, 0], "{order:?}");
-    // Out of Test Mode, it fights.
-    b.hunt.set_test(false);
-    assert!(b.run_until(200.0, |b| !struck(b).is_empty()));
 }
 
 #[test]

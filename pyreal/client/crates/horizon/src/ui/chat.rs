@@ -8,11 +8,6 @@
 //! talk-focus destination, chosen from the game's own list of destinations the player may use now;
 //! what is typed is the game's chat entry, so its draft, recalled lines, replies and tells are the
 //! game's, the same in every interface.
-//!
-//! While anything automated is on, the docked window also has an Automation tab
-//! ([`automation_tab`]): the automation log, with the Pause glyph where the input line stands.
-
-pub mod automation_tab;
 
 use pyreal_client_contract::chat::entry::{EntryAction, ReplyTarget};
 use pyreal_client_contract::chat::interface::{route, window, Routed};
@@ -35,9 +30,6 @@ use crate::ui::input::vk;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
-
-/// The room before the Automation tab's name its dot is drawn in.
-const DOT_ROOM: &str = "    ";
 
 /// The side of a log window's corner it is sized by, in layout units.
 const GRIP: f32 = 12.0;
@@ -267,6 +259,21 @@ pub fn tell_names(state: &GameState) -> pyreal_client_contract::chat::entry::Nam
             .map(|f| f.0.clone())
             .collect(),
     }
+}
+
+/// Whether `text` is a tell's command alone (`/tell`, `/t`, `/w`, `/whisper` or `/send`, or with
+/// `@`), naming no one yet: a destination chosen from the menu takes its place, so a tell begun
+/// by typing and finished by choosing someone goes to them and not to a name "level".
+#[must_use]
+pub fn bare_tell_command(text: &str) -> bool {
+    let text = text.trim();
+    text.strip_prefix('/')
+        .or_else(|| text.strip_prefix('@'))
+        .is_some_and(|word| {
+            ["t", "tell", "w", "whisper", "send"]
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(word))
+        })
 }
 
 /// The channel a line being typed goes to, for its label: the one a command it starts with
@@ -808,26 +815,6 @@ pub struct ChatLog {
     pub left: std::collections::BTreeSet<crate::ui::channels::Channel>,
     /// When the chat last called for an alert, in seconds of the interface's clock.
     alerted: Option<f64>,
-    /// What the Automation tab shows.
-    auto: automation_tab::Feed,
-    /// The Automation tab as it last stood, to put it back there.
-    auto_was: Option<Tab>,
-    /// The Automations switch in Options: off, the Automation tab stays out of every chat window.
-    pub automations_on: bool,
-    /// How many automation lines the Automation tab has shown, counted from the first.
-    auto_seen: usize,
-    /// The Automation tab showed a stop with nothing left on, and then the player left it.
-    stop_seen: bool,
-    stop_read: bool,
-    /// The tab the input line was last opened or sent from: where Enter on the Automation tab
-    /// goes.
-    talked_from: Option<u32>,
-    /// What the Automation tab's glyph asked this frame.
-    auto_asks: Vec<crate::ui::panels::automation::AutomationRequest>,
-    /// The glyph's tooltip this frame.
-    glyph_tip: Option<&'static str>,
-    /// The Automation tab's lines and sentence as drawn this frame, for tests.
-    auto_shown: Vec<(String, Argb)>,
 }
 
 /// The least time between two chat alerts, in seconds.
@@ -1149,14 +1136,6 @@ impl ChatLog {
 
     /// Open the input line with `text`.
     pub fn open(&mut self, text: String) {
-        // Enter on the Automation tab goes to the tab last talked from.
-        let docked = self.shown_in(0);
-        if self.is_automation(docked) {
-            let to = self.talk_tab();
-            self.shown.insert(0, to);
-        } else {
-            self.talked_from = Some(docked);
-        }
         self.told.clone_from(&text);
         let mut text = text;
         if self.style == ChatStyle::Modern {
@@ -1228,6 +1207,18 @@ impl ChatLog {
         self.controls
             .iter()
             .find(|(l, _)| l == label)
+            .map(|(_, r)| *r)
+    }
+
+    /// Where the row captioned `label` of the open menu was drawn this frame: a tab of the same
+    /// name is not it.
+    #[must_use]
+    pub fn menu_control(&self, label: &str) -> Option<Rect> {
+        let menu = self.menu_rect()?;
+        self.controls
+            .iter()
+            .rev()
+            .find(|(l, r)| l == label && menu.contains(r.x + r.w / 2.0, r.y + r.h / 2.0))
             .map(|(_, r)| *r)
     }
 
@@ -1308,6 +1299,14 @@ impl ChatLog {
     /// The smallest a log window may be made, in screen pixels at scale `k`.
     fn smallest(window: u32, k: f32) -> (f32, f32) {
         (200.0 * k, if window == 0 { 120.0 } else { 100.0 } * k)
+    }
+
+    /// A tell's command typed alone gives way to a destination chosen from the menu, so the line
+    /// goes to that destination.
+    fn drop_bare_tell(&mut self) {
+        if let Some(typed) = self.typing.as_mut().filter(|t| bare_tell_command(t)) {
+            typed.clear();
+        }
     }
 
     /// The open menu, as it was last drawn: what is under it does not have the pointer.
@@ -1586,9 +1585,6 @@ impl ChatLog {
             self.look.before()
         };
         self.tabs.fix();
-        self.follow_automation_tab();
-        self.auto_shown.clear();
-        self.glyph_tip = None;
         self.follow_windows(ctx.time);
         self.carry_over(state, out);
         if std::mem::take(&mut self.write_places) {
@@ -1664,20 +1660,14 @@ impl ChatLog {
             r.h - (INPUT_H + 14.0 + GRIP) * k + 4.0 * k,
         );
         let tab = self.shown_in(0);
-        if self.is_automation(tab) {
-            self.automation_lines(p, ctx, tab, text_area);
-        } else if let Some(view) = self.view(state, tab) {
+        if let Some(view) = self.view(state, tab) {
             self.draw_lines(p, ctx, view, tab, text_area, &body, out);
         }
         // What each window shows now is seen.
         let end = self.dropped + self.lines.len();
         for w in self.windows() {
             let tab = self.shown_in(w);
-            if self.is_automation(tab) {
-                self.automation_seen();
-            } else {
-                self.seen.insert(tab, end);
-            }
+            self.seen.insert(tab, end);
         }
         self.input_line(p, ctx, state, r, &line_style, out);
         // The pad's focus rests on the input line, where CONFIRM opens it.
@@ -1751,12 +1741,6 @@ impl ChatLog {
                 if *id == shown_id || !self.tabs.tab(*id).is_some_and(|t| t.unread) {
                     return Unread::default();
                 }
-                if self.is_automation(*id) {
-                    return Unread {
-                        count: self.automation_unread(),
-                        ..Unread::default()
-                    };
-                }
                 self.view(state, *id)
                     .map(|v| self.unread(v, *id))
                     .unwrap_or_default()
@@ -1766,22 +1750,15 @@ impl ChatLog {
             .iter()
             .map(|id| self.tabs.tab(*id).map(Tab::title).unwrap_or_default())
             .collect();
-        // A tab with lines it has not shown carries their count after its name, and the
-        // Automation tab room for its dot before it.
+        // A tab with lines it has not shown carries their count after its name.
         let counted: Vec<String> = titles
             .iter()
             .zip(&marks)
-            .zip(&ids)
-            .map(|((t, m), id)| {
-                let t = if self.is_automation(*id) {
-                    format!("{DOT_ROOM}{t}")
-                } else {
-                    t.clone()
-                };
+            .map(|(t, m)| {
                 if m.count > 0 {
                     format!("{t}  {}", count_word(m.count))
                 } else {
-                    t
+                    t.clone()
                 }
             })
             .collect();
@@ -1798,15 +1775,6 @@ impl ChatLog {
         let mut fit: Vec<usize> = Vec::new();
         let mut used = natural(&counted[at]);
         fit.push(at);
-        // The Automation tab always has its place, as the tab shown does.
-        if let Some(a) = ids
-            .iter()
-            .position(|i| self.is_automation(*i))
-            .filter(|a| *a != at)
-        {
-            used += natural(&counted[a]);
-            fit.push(a);
-        }
         let first = fit.clone();
         for i in (0..ids.len()).filter(|i| !first.contains(i)) {
             let w = natural(&counted[i]);
@@ -1831,9 +1799,8 @@ impl ChatLog {
                 *tr
             };
             on_screen.push((id, screen_tr));
-            // A right click shows the tab as well as opening its menu; the Automation tab has
-            // none.
-            if ctx.input.right_clicked(tr) && !self.is_automation(id) {
+            // A right click shows the tab as well as opening its menu.
+            if ctx.input.right_clicked(tr) {
                 self.open_menu(Menu::Tab {
                     tab: id,
                     at: bar,
@@ -1868,11 +1835,6 @@ impl ChatLog {
         }
         let shown_id = ids[fit[shown]];
         self.shown.insert(window, shown_id);
-        for (n, tr) in rects.iter().enumerate() {
-            if self.is_automation(ids[fit[n]]) {
-                self.automation_dot(p, *tr, labels[n]);
-            }
-        }
         let fit_marks: Vec<Unread> = fit.iter().map(|i| marks[*i]).collect();
         self.tab_marks(
             p,
@@ -1924,7 +1886,7 @@ impl ChatLog {
     /// What tab `id` shows: its channels, or while it has none the character's kept filter;
     /// the docked window's first tab also takes the lines the game addressed to a window.
     fn view(&self, state: &GameState, id: u32) -> Option<View> {
-        let t = self.tabs.tab(id).filter(|t| !t.automation)?;
+        let t = self.tabs.tab(id)?;
         Some(View {
             tab: id,
             channels: t.channels.unwrap_or_else(|| kept_channels(state, id)),
@@ -2141,9 +2103,6 @@ impl ChatLog {
         ctx.input.occluders.truncate(occluders);
         self.drag_tab(p, ctx, out);
         self.menus(p, ctx, state, r, out);
-        if let Some(tip) = self.glyph_tip.filter(|_| self.menu.is_none()) {
-            kit::tooltip(p, ctx, tip, &[]);
-        }
         // Control-C (or Control-Insert) copies what is selected in the lines, when no text being
         // edited took the key for its own selection.
         if let Some(sel) = self.selection.filter(|s| s.anchor != s.end) {
@@ -2373,18 +2332,7 @@ impl ChatLog {
             h - (8.0 + GRIP) * k,
         );
         let tab = self.shown_in(window);
-        if self.is_automation(tab) {
-            // The Automation tab keeps its bar, where the docked window's input line stands.
-            let area = Rect::new(
-                area.x,
-                area.y,
-                area.w,
-                h - (INPUT_H + 14.0 + GRIP) * k + 4.0 * k,
-            );
-            self.automation_lines(p, ctx, tab, area);
-            let (input, row) = Self::popped_bar(lines, k);
-            self.automation_bar(p, ctx, input, row);
-        } else if let Some(view) = self.view(state, tab) {
+        if let Some(view) = self.view(state, tab) {
             self.draw_lines(p, ctx, view, tab, area, body, out);
         }
         // While the HUD Layout window is open, a blank box with its name stands in its place.
@@ -2816,18 +2764,12 @@ impl ChatLog {
             inner.w,
             inner.h - 2.0 * CHIP_PAD * k,
         );
-        if self.is_automation(self.shown_in(0)) {
-            // The game keeps the draft; Enter goes back to the tab last talked from.
-            self.typing = None;
-            self.automation_bar(p, ctx, input, chip_box);
-            return;
-        }
         let modern = self.style == ChatStyle::Modern;
         let Some(mut text) = self.typing.take() else {
             self.closed_line(p, ctx, state, input, chip_box, body);
             return;
         };
-        ctx.input.text_focus = true;
+        let other_keys = std::mem::replace(&mut ctx.input.text_focus, true);
         if self.slash_typed {
             if let Some(i) = ctx.input.chars.iter().position(|c| *c == '/') {
                 ctx.input.chars.remove(i);
@@ -2939,12 +2881,16 @@ impl ChatLog {
                 .push(entry(&self.entry_text(&text), EntryAction::Next));
         }
         let send = ctx.input.take_key(vk::ENTER);
-        // Escape, or a press anywhere off the log window, lets the keyboard go back to the game;
-        // the line is kept for the next opening, and in Modern so is the tell. An Alt-click (Paste
-        // to Chat) leaves the line open.
+        // Escape, or a press anywhere off the log window and its open menu, lets the keyboard go
+        // back to the game; the line is kept for the next opening, and in Modern so is the tell.
+        // The menu can stand above a short window, and a row chosen there keeps the line open to
+        // type to it. An Alt-click (Paste to Chat) leaves the line open.
         let (mx, my) = ctx.input.mouse;
-        let pressed_away =
-            (ctx.input.pressed[0] || ctx.input.pressed[1]) && !r.contains(mx, my) && !ctx.input.alt;
+        let on_menu = self.menu_rect().is_some_and(|m| m.contains(mx, my));
+        let pressed_away = (ctx.input.pressed[0] || ctx.input.pressed[1])
+            && !r.contains(mx, my)
+            && !on_menu
+            && !ctx.input.alt;
         // An open menu takes Escape first.
         let cancel = (self.menu.is_none() && ctx.input.take_key(vk::ESCAPE)) || pressed_away;
         p.fill(input, 0xE020_1C14);
@@ -3014,8 +2960,9 @@ impl ChatLog {
             }
             self.told.clear();
             let shown = self.shown_in(0);
-            self.talked_from = Some(shown);
             self.scroll.insert(shown, 0);
+            // Shut, the line gives the keyboard back this frame: the next Enter opens it again.
+            ctx.input.text_focus = other_keys;
             return;
         }
         let told = self.entry_text(&text);
@@ -3025,6 +2972,7 @@ impl ChatLog {
         }
         if cancel {
             // The game keeps the line, and the next opening begins with it.
+            ctx.input.text_focus = other_keys;
             return;
         }
         self.typing = Some(text);
@@ -3159,13 +3107,7 @@ impl ChatLog {
         items.push(LineItem::Gap);
         items.push(LineItem::Caption("Lines like this:".to_owned()));
         items.push(LineItem::Pattern(like.text));
-        let tabs: Vec<(u32, String)> = self
-            .tabs
-            .tabs
-            .iter()
-            .filter(|t| !t.automation)
-            .map(|t| (t.id, t.title()))
-            .collect();
+        let tabs: Vec<(u32, String)> = self.tabs.tabs.iter().map(|t| (t.id, t.title())).collect();
         let list = |items: &mut Vec<LineItem>, to: fn(Option<u32>) -> LineAct| {
             for (id, title) in &tabs {
                 items.push(LineItem::Act(
@@ -3639,8 +3581,12 @@ impl ChatLog {
                             Item::Focus(focus) => {
                                 out.requests.push(UiRequest::SetTalkFocus { focus: *focus });
                                 self.tell = None;
+                                self.drop_bare_tell();
                             }
-                            Item::Person(name) => self.tell = Some(name.clone()),
+                            Item::Person(name) => {
+                                self.tell = Some(name.clone());
+                                self.drop_bare_tell();
+                            }
                             Item::Someone => {
                                 self.tell = None;
                                 self.typing = Some("/t ".to_owned());
@@ -4084,6 +4030,16 @@ mod tests {
             v.selectable[*f as usize] = true;
         }
         v
+    }
+
+    #[test]
+    fn a_tell_s_command_alone_is_bare_and_one_naming_someone_or_another_command_is_not() {
+        for bare in ["/tell", "/tell ", "@t", "/W", " /whisper ", "/send"] {
+            assert!(bare_tell_command(bare), "{bare:?}");
+        }
+        for not in ["", "tell", "/tell Bob, hi", "/r", "/f", "/tells", "level 1"] {
+            assert!(!bare_tell_command(not), "{not:?}");
+        }
     }
 
     #[test]

@@ -1,16 +1,25 @@
-//! Where the engine keeps its settings, in the settings folder's `automation/`:
+//! Where the engine keeps its settings: RynthSuite's folder, one folder per server in it.
 //!
 //! ```text
-//! automation/
-//!   <world>/<character>.toml      one character's settings, chosen lists and kept switches
-//!   defaults.toml                 what a character with no file of its own starts from
-//!   lists/<kind>/<name>.toml      lists shared between characters (monsters, buff-profiles,
-//!                                 heal, buff-others, shop)
-//!   loot/*.utl                    loot profiles, as other tools write them
-//!   routes/*.nav                  routes, as other tools write them
-//!   metas/*.met, *.af             metas, as other tools write them
-//!   old/                          the files of earlier versions, moved aside once read
+//! <suite>/                         C:\Games\Pyreal\RynthSuite, or where [`super::suite`] says
+//!   defaults.toml                  what a character with no file of its own starts from (shared)
+//!   old/                           the files of earlier versions, moved aside once read (shared)
+//!   <ServerName>/                  one server; every folder below is made at login
+//!     Character/<name>.toml        one character's settings, chosen lists and kept switches
+//!     Character/Profiles/          named settings profiles, each with a Deleted/
+//!     Character/Lists/<kind>/      the lists the settings name (monsters, heal)
+//!     Meta/                        metas, *.met and *.af, as other tools write them
+//!     Nav/                         routes, *.nav, as other tools write them
+//!     Layout/                      named layouts, each with a Deleted/
+//!     Loot/                        loot profiles, *.utl, as other tools write them
+//!     Buffs/<name>.toml            the buff profiles (the `buff-profiles` list)
+//!     AutoTrade/                   made and empty: nothing is kept there yet
+//!     AutoVendor/                  made and empty: nothing is kept there yet
 //! ```
+//!
+//! `<ServerName>` is the world's name as the server gave it, made safe as one folder name
+//! ([`safe_name`]). Where `<suite>` is, and how the files of the earlier `automation/` folder come
+//! across once, is [`super::suite`].
 //!
 //! Every TOML file starts with `format = 1`. A file of a newer format is refused with a line
 //! saying so, and never written over. A character's file has a table per feature, named after the
@@ -30,7 +39,7 @@ pub const FORMAT: i64 = 1;
 pub const MAX_BYTES: usize = 1 << 20;
 
 /// A key of a feature's table kept in a shared list: the feature's table, the key, and the list's
-/// kind (its folder under `lists/`).
+/// kind (its folder under `Character/Lists/`, the buff profiles' being `Buffs/`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListKey {
     pub section: &'static str,
@@ -70,20 +79,10 @@ pub const LIST_KEYS: &[ListKey] = &[
         key: "item",
         kind: "heal",
     },
-    ListKey {
-        section: "buff_others",
-        key: "profiles",
-        kind: "buff-others",
-    },
-    ListKey {
-        section: "shop",
-        key: "stock",
-        kind: "shop",
-    },
 ];
 
 /// The list kinds, in the order the files are written.
-pub const LIST_KINDS: [&str; 5] = ["monsters", "buff-profiles", "heal", "buff-others", "shop"];
+pub const LIST_KINDS: [&str; 3] = ["monsters", "buff-profiles", "heal"];
 
 /// The list a character uses when its file names none.
 pub const DEFAULT_LIST: &str = "default";
@@ -147,13 +146,32 @@ pub fn write_doc(doc: &toml::Table) -> String {
     )
 }
 
-/// One character's place in the `automation` folder.
+/// The folders of a server, made at login: the settings of a character, the files the features
+/// read, and the two RynthSuite's trade and vendor keep theirs in.
+pub const CHARACTER: &str = "Character";
+pub const META: &str = "Meta";
+pub const NAV: &str = "Nav";
+pub const LAYOUT: &str = "Layout";
+pub const LOOT: &str = "Loot";
+pub const BUFFS: &str = "Buffs";
+pub const AUTO_TRADE: &str = "AutoTrade";
+pub const AUTO_VENDOR: &str = "AutoVendor";
+/// Inside `Character/`: the named settings profiles, and the lists its settings name.
+pub const PROFILES: &str = "Profiles";
+pub const LISTS: &str = "Lists";
+/// The list kind kept in `Buffs/` rather than under `Character/Lists/`.
+pub const BUFF_KIND: &str = "buff-profiles";
+
+/// One character's place in the suite folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
-    /// The settings folder's `automation/`.
+    /// The suite folder, where each server's folder goes and what servers share is kept.
     pub root: PathBuf,
     pub world: String,
     pub character: String,
+    /// The settings folder, where the logs are; unknown for a `Files` built on a folder alone, which
+    /// then takes the suite folder's parent for it.
+    pub settings: Option<PathBuf>,
 }
 
 impl Files {
@@ -163,13 +181,38 @@ impl Files {
             root: root.to_owned(),
             world: world.to_owned(),
             character: character.to_owned(),
+            settings: None,
         }
+    }
+
+    /// The same, the logs being in the settings folder `dir`.
+    #[must_use]
+    pub fn with_settings(mut self, dir: &Path) -> Self {
+        self.settings = Some(dir.to_owned());
+        self
+    }
+
+    /// The settings folder, where the logs are.
+    #[must_use]
+    pub fn settings_dir(&self) -> Option<&Path> {
+        self.settings.as_deref().or_else(|| self.root.parent())
+    }
+
+    /// The server's folder in the suite.
+    #[must_use]
+    pub fn server_dir(&self) -> PathBuf {
+        self.root.join(safe_name(&self.world))
+    }
+
+    /// `Character/`: the characters' settings.
+    #[must_use]
+    pub fn character_dir(&self) -> PathBuf {
+        self.server_dir().join(CHARACTER)
     }
 
     #[must_use]
     pub fn character_path(&self) -> PathBuf {
-        self.root
-            .join(safe_name(&self.world))
+        self.character_dir()
             .join(format!("{}.toml", safe_name(&self.character)))
     }
 
@@ -178,32 +221,106 @@ impl Files {
         self.root.join("defaults.toml")
     }
 
+    /// The folder of the lists of `kind`: the buff profiles' own, else a folder of the kind under
+    /// `Character/Lists/`.
+    #[must_use]
+    pub fn lists_dir(&self, kind: &str) -> PathBuf {
+        if kind == BUFF_KIND {
+            self.buffs_dir()
+        } else {
+            self.character_dir().join(LISTS).join(kind)
+        }
+    }
+
     #[must_use]
     pub fn list_path(&self, kind: &str, name: &str) -> PathBuf {
-        self.root
-            .join("lists")
-            .join(kind)
+        self.lists_dir(kind)
             .join(format!("{}.toml", safe_name(name)))
+    }
+
+    /// `Character/Profiles/`: the named settings profiles.
+    #[must_use]
+    pub fn profiles_dir(&self) -> PathBuf {
+        self.character_dir().join(PROFILES)
+    }
+
+    /// `Layout/`: the named layouts.
+    #[must_use]
+    pub fn layouts_dir(&self) -> PathBuf {
+        self.server_dir().join(LAYOUT)
     }
 
     #[must_use]
     pub fn loot_dir(&self) -> PathBuf {
-        self.root.join("loot")
+        self.server_dir().join(LOOT)
     }
 
     #[must_use]
     pub fn routes_dir(&self) -> PathBuf {
-        self.root.join("routes")
+        self.server_dir().join(NAV)
     }
 
     #[must_use]
     pub fn metas_dir(&self) -> PathBuf {
-        self.root.join("metas")
+        self.server_dir().join(META)
+    }
+
+    /// `Buffs/`: the buff profiles.
+    #[must_use]
+    pub fn buffs_dir(&self) -> PathBuf {
+        self.server_dir().join(BUFFS)
+    }
+
+    /// `AutoTrade/`: the trade's files.
+    #[must_use]
+    pub fn trade_dir(&self) -> PathBuf {
+        self.server_dir().join(AUTO_TRADE)
+    }
+
+    /// `AutoVendor/`: the vendor's files.
+    #[must_use]
+    pub fn vendor_dir(&self) -> PathBuf {
+        self.server_dir().join(AUTO_VENDOR)
     }
 
     #[must_use]
     pub fn old_dir(&self) -> PathBuf {
         self.root.join("old")
+    }
+
+    /// Every folder the server has, made at login.
+    #[must_use]
+    pub fn tree(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![
+            self.character_dir(),
+            self.profiles_dir(),
+            self.character_dir().join(LISTS),
+            self.metas_dir(),
+            self.routes_dir(),
+            self.layouts_dir(),
+            self.loot_dir(),
+            self.buffs_dir(),
+            self.trade_dir(),
+            self.vendor_dir(),
+        ];
+        dirs.extend(LIST_KINDS.iter().map(|k| self.lists_dir(k)));
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    /// Make the suite folder and the server's folders, those there already left as they are: a line
+    /// for each folder that could not be made (the engine then runs without it, and writes of
+    /// its files say why they failed).
+    pub fn make_tree(&self) -> Vec<String> {
+        let mut failed = Vec::new();
+        for d in std::iter::once(self.server_dir()).chain(self.tree()) {
+            if let Err(e) = files::make_dirs(&d) {
+                tracing::warn!("{} was not made: {e}", d.display());
+                failed.push(format!("{} could not be made: {e}", d.display()));
+            }
+        }
+        failed
     }
 
     /// The character's settings: its file, else the defaults, with the lists they name, and a
@@ -414,21 +531,10 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     files::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The name of the file a character's Buff Others state was kept in before this layout.
-#[must_use]
-pub fn old_kept_name(character: &str) -> String {
-    let safe: String = character
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    format!("{safe}.buff-others.txt")
-}
-
-/// Earlier versions' files in `automation/` moved into this layout, once: the settings files
+/// Earlier versions' loose files in the suite folder (copied there from `automation/`) moved into this layout, once: the settings files
 /// (`auto-buff.toml` and the rest, shared by every character) become `defaults.toml` and the
-/// default lists, loot profiles go to `loot/`, routes to `routes/`, and this character's Buff
-/// Others state into its own file. The old files are moved to `old/`. Answers a line for each
-/// thing done or refused.
+/// default lists, loot profiles go to `Loot/` and routes to `Nav/`. The old files are moved to
+/// `old/`. Answers a line for each thing done or refused.
 pub fn migrate(f: &Files) -> Vec<String> {
     let mut lines = Vec::new();
     let Ok(entries) = files::list(&f.root) else {
@@ -497,39 +603,6 @@ pub fn migrate(f: &Files) -> Vec<String> {
                 "{} moved into defaults.toml and the lists",
                 moved.join(", ")
             ));
-        }
-    }
-    // This character's Buff Others state, into its own file.
-    let kept_old = f.root.join(old_kept_name(&f.character));
-    if files::exists(&kept_old) {
-        let text = files::read_to_string(&kept_old).unwrap_or_default();
-        let mut doc = f.load();
-        let mut t = toml::Table::new();
-        for line in text.lines() {
-            if let Some((k, v)) = line.split_once('\t') {
-                let v = v.trim();
-                match k {
-                    "on" => {
-                        t.insert("on".into(), (v == "yes").into());
-                    }
-                    _ if !v.is_empty() => {
-                        t.insert(k.to_owned(), v.into());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        doc.set_kept("buff_others", t);
-        match doc.save(f) {
-            Ok(_) => {
-                let _ = move_file(&kept_old, &f.old_dir().join(old_kept_name(&f.character)));
-                lines.push(format!(
-                    "{} moved into {}",
-                    old_kept_name(&f.character),
-                    name_of(&f.character_path())
-                ));
-            }
-            Err(e) => lines.push(e),
         }
     }
     for l in &lines {

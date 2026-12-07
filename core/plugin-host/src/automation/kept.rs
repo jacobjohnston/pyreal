@@ -1,29 +1,14 @@
 //! What the player switched on, pressed in and paused, kept per character between logins in the
-//! `[kept.automation]` table. Buff Others and the Shop keep their own switches
-//! (`[kept.buff_others]`, `[kept.shop]`); Test Mode is never kept. A run the watchdog stopped
-//! keeps its switches and comes back paused, with why.
+//! `[kept.automation]` table. A run the watchdog stopped keeps its switches and comes back paused,
+//! with why. An older file's `buff_bot` and `shop` switches are passed over.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use pyreal_plugin_api::BotFeature;
 
-/// The features whose switches Buff Others' and the Shop's own tables keep.
-const KEPT_ELSEWHERE: [BotFeature; 4] = [
-    BotFeature::BuffBot,
-    BotFeature::BuffBotAi,
-    BotFeature::Shop,
-    BotFeature::ShopAi,
-];
-
 /// The pairs that run one at a time: turning one on drops the other.
 const ONE_AT_A_TIME: [(BotFeature, BotFeature); 1] =
     [(BotFeature::CombatRoute, BotFeature::CombatRoam)];
-
-/// Whether this table keeps `f`'s switch.
-#[must_use]
-pub fn keeps(f: BotFeature) -> bool {
-    !KEPT_ELSEWHERE.contains(&f)
-}
 
 /// The switches on, the run paused, and each row's toggles pressed in, by their place.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,7 +39,6 @@ impl Kept {
             .map(features)
             .unwrap_or_default()
             .into_iter()
-            .filter(|f| keeps(*f))
             .collect();
         let toggles = t
             .get("toggles")
@@ -160,7 +144,6 @@ impl Kept {
                 self.set_paused(false);
             }
         }
-        self.on.retain(|g| keeps(*g));
     }
 
     /// A row's toggle pressed in or out.

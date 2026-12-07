@@ -160,11 +160,6 @@ pub struct Thing {
     pub learn: Option<u32>,
     /// A key (not a lockpick).
     pub key: bool,
-    /// A scroll of a spell the character doesn't know, learnable now or not: the spell.
-    pub unknown_spell: Option<u32>,
-    /// A level VIII component (quill, ink or glyph): how many of it the level VIII spells the
-    /// character doesn't know, in schools it has trained, need.
-    pub viii_need: Option<u32>,
 }
 
 impl Thing {

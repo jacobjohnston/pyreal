@@ -605,7 +605,6 @@ pub const ROWS: &[Row] = &[
     row(M::OWN, "ToggleDeathRecap", G::Panels, "Death Journal"),
     row(M::OWN, "ToggleSense", G::Panels, "Sense"),
     row(M::OWN, "ToggleCommandButtons", G::Panels, "Command Buttons"),
-    row(M::OWN, "ToggleAutomation", G::Panels, "Automation"),
     row(M::OWN, "StopAllAutomation", G::Other, "Stop All Automation"),
     row(M::OWN, "AutomationPanic", G::Other, "Panic: Stop All and Go to Peace"),
     row(M::OWN, "ToggleTravel", G::Panels, "Travel"),
@@ -805,7 +804,7 @@ mod tests {
             );
             assert!(!r.label.is_empty(), "{}", r.action_name);
         }
-        assert_eq!(ROWS.len(), 373);
+        assert_eq!(ROWS.len(), 372);
     }
 
     #[test]

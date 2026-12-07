@@ -174,6 +174,8 @@ pub struct InputShell {
     horizon_active: bool,
     /// The layout the Horizon interface's key map is read from.
     horizon_layout: pyreal_horizon::options::KeyLayout,
+    /// Whether the layout's camera keys are turned round (Inverted Camera Keys).
+    camera_keys_inverted: bool,
     focused_maps: Vec<(u32, i32)>,
     mode_maps: Vec<u32>,
     retiring_session: bool,
@@ -338,6 +340,7 @@ impl InputShell {
             horizon: None,
             horizon_active: false,
             horizon_layout: pyreal_horizon::options::KeyLayout::Modern,
+            camera_keys_inverted: false,
             focused_maps: Vec::new(),
             mode_maps: Vec::new(),
             retiring_session: false,

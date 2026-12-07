@@ -94,8 +94,6 @@ pub struct LootSettings {
     pub chests: bool,
     /// Corpses and chests within this many metres.
     pub range: f32,
-    /// Salvage what the profile says to salvage.
-    pub salvage: bool,
     /// Combine salvage bags of one material.
     pub combine_bags: bool,
     /// Tidy the main pack after looting, as its Tidy button does.
@@ -105,12 +103,18 @@ pub struct LootSettings {
     pub reserve: u32,
     /// Loot and read scrolls of spells the character does not know and can learn.
     pub learn_spells: bool,
-    /// Also keep, unread, scrolls of unknown spells the character can't learn yet.
-    pub keep_unlearned: bool,
-    /// Loot the quills, inks and glyphs the level VIII spells the character doesn't know need.
-    pub viii_components: bool,
     /// Boost Loot: corpses come before a monster near or fought, while there is loot work.
     pub boost: bool,
+    /// A looted chest is left this long to reset before it is looted again.
+    pub chest_reset: Duration,
+    /// How long a container is waited for to show its contents once it is used.
+    pub open_wait: Duration,
+    /// How long an appraised item is waited for to be judged again.
+    pub appraisal_wait: Duration,
+    /// How long a container that did not open waits before it is tried again.
+    pub open_retry: Duration,
+    /// How near a container the walk to it ends, metres (nearer when its use radius is less).
+    pub walk_within: f32,
 }
 
 impl LootSettings {
@@ -136,15 +140,17 @@ impl Default for LootSettings {
             own_corpse: true,
             chests: false,
             range: 20.0,
-            salvage: true,
             combine_bags: true,
             tidy: true,
             combine: Combine::default(),
             reserve: 2,
             learn_spells: true,
-            keep_unlearned: false,
-            viii_components: true,
             boost: false,
+            chest_reset: CHEST_RESET,
+            open_wait: OPEN_WAIT,
+            appraisal_wait: APPRAISAL_WAIT,
+            open_retry: OPEN_RETRY,
+            walk_within: WALK_WITHIN,
         }
     }
 }
@@ -572,7 +578,7 @@ impl AutoLoot {
     fn chest_due(&self, c: &Container, now: Duration) -> bool {
         self.chests_done
             .get(&c.id)
-            .is_none_or(|t| now >= *t + CHEST_RESET)
+            .is_none_or(|t| now >= *t + self.settings.chest_reset)
     }
 
     /// A container looted to the end: a chest is looted again once it resets.
@@ -652,10 +658,8 @@ impl AutoLoot {
     /// up (the server's own walk then finishes the way).
     fn walk_to<C: From<Command>>(&mut self, c: &Container, view: &View<'_>) -> Option<Step<C>> {
         let place = c.place?;
-        let within = c
-            .use_radius
-            .map_or(WALK_WITHIN, |r| r.min(WALK_WITHIN))
-            .max(0.5);
+        let near = self.settings.walk_within;
+        let within = c.use_radius.map_or(near, |r| r.min(near)).max(0.5);
         if c.distance <= within + REACH_SLACK || self.in_hurt(c) {
             return None;
         }
@@ -697,16 +701,18 @@ impl AutoLoot {
                 "The {name} could not be opened after {tries} tries because {because}, so it was left."
             ));
         } else {
-            self.unopened.insert(container, (tries, now + OPEN_RETRY));
+            let retry = self.settings.open_retry;
+            self.unopened.insert(container, (tries, now + retry));
             self.notes.push(format!(
-                "The {name} could not be opened because {because}, so it is tried again in 30 seconds."
+                "The {name} could not be opened because {because}, so it is tried again in {} seconds.",
+                retry.as_secs()
             ));
         }
     }
 
     /// Carried items to salvage, at most a batch.
     fn to_salvage(&self, inv: &Inventory, now: Duration) -> Vec<u32> {
-        if !self.settings.salvage || self.salvage_hold.is_some_and(|t| now < t) {
+        if self.salvage_hold.is_some_and(|t| now < t) {
             return Vec::new();
         }
         inv.carried()
@@ -799,7 +805,7 @@ impl AutoLoot {
                 return Some(Job::Open {
                     container: c.id,
                     name: self.label(c),
-                    until: Some(now + OPEN_WAIT),
+                    until: Some(now + self.settings.open_wait),
                 });
             }
             if c.open {
@@ -858,36 +864,12 @@ impl AutoLoot {
         if t.never_sell == Some(NeverSell::Rare) {
             return Some(Decision::Take);
         }
-        // A scroll to learn from, one a spell: none carried, none taken from here yet. With Keep
-        // Unlearned, a scroll of an unknown spell it can't learn yet too, kept unread.
-        let unknown = if self.settings.learn_spells && t.learn.is_some() {
-            t.learn
-        } else {
-            t.unknown_spell.filter(|_| self.settings.keep_unlearned)
-        };
-        if let Some(spell) = unknown {
-            let same = |o: &Thing| o.learn == Some(spell) || o.unknown_spell == Some(spell);
+        // A scroll to learn from, one a spell: none carried, none taken from here yet.
+        if let Some(spell) = t.learn.filter(|_| self.settings.learn_spells) {
+            let same = |o: &Thing| o.learn == Some(spell);
             let had = inv.carried().any(same)
                 || approved.iter().any(|i| inv.items.get(i).is_some_and(same));
             if !had {
-                return Some(Decision::Take);
-            }
-        }
-        // A level VIII component, while the unknown spells need more of it than is carried.
-        if let Some(need) = t.viii_need.filter(|_| self.settings.viii_components) {
-            let by_name = |o: &Thing| o.name == t.name;
-            let have: u32 = inv
-                .carried()
-                .filter(|o| by_name(o))
-                .map(|o| o.stack)
-                .sum::<u32>()
-                + approved
-                    .iter()
-                    .filter_map(|i| inv.items.get(i))
-                    .filter(|o| by_name(o))
-                    .map(|o| o.stack)
-                    .sum::<u32>();
-            if have < need {
                 return Some(Decision::Take);
             }
         }
@@ -1098,7 +1080,9 @@ impl AutoLoot {
                         }
                         // Appraised: the client judges it again once the appraisal is in.
                         Some(Decision::Appraise)
-                            if asked.get(&id).is_some_and(|t| now < *t + APPRAISAL_WAIT) =>
+                            if asked
+                                .get(&id)
+                                .is_some_and(|t| now < *t + self.settings.appraisal_wait) =>
                         {
                             self.job = Some(Job::Judge {
                                 container,
@@ -1437,11 +1421,9 @@ impl AutoLoot {
         if let Some(e) = inv.and_then(|i| i.profile_error.clone()) {
             notes.push(e);
         }
-        if self.settings.salvage
-            && inv.is_some_and(|i| {
-                i.salvage_tool.is_none() && !self.to_salvage(i, Duration::ZERO).is_empty()
-            })
-        {
+        if inv.is_some_and(|i| {
+            i.salvage_tool.is_none() && !self.to_salvage(i, Duration::ZERO).is_empty()
+        }) {
             notes.push(
                 "Items to salvage are kept because there is no salvaging tool in the pack."
                     .to_owned(),
@@ -1688,7 +1670,7 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
                     self.job = Some(Job::Open {
                         container,
                         name,
-                        until: Some(now + OPEN_WAIT),
+                        until: Some(now + self.settings.open_wait),
                     });
                 }
                 Some(why) => {
@@ -1860,9 +1842,32 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
             "all_corpses" => self.settings.all_corpses = flag()?,
             "own_corpse" => self.settings.own_corpse = flag()?,
             "learn_spells" => self.settings.learn_spells = flag()?,
-            "keep_unlearned" => self.settings.keep_unlearned = flag()?,
-            "viii_components" => self.settings.viii_components = flag()?,
             "boost" => self.settings.boost = flag()?,
+            "chest_reset_seconds" => {
+                self.settings.chest_reset =
+                    Duration::from_secs(u64::from(whole(key, value)?.clamp(5, 600)));
+            }
+            "empty_wait_ms" => {
+                self.settings.open_wait =
+                    Duration::from_millis(u64::from(whole(key, value)?.clamp(500, 10_000)));
+            }
+            "assess_wait_ms" => {
+                self.settings.appraisal_wait =
+                    Duration::from_millis(u64::from(whole(key, value)?.clamp(500, 10_000)));
+            }
+            "open_retry_ms" => {
+                self.settings.open_retry =
+                    Duration::from_millis(u64::from(whole(key, value)?.clamp(1000, 60_000)));
+            }
+            "walk_within" => {
+                let r = value
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|r| r.is_finite())
+                    .ok_or_else(|| format!("{key} takes a number of metres."))?;
+                self.settings.walk_within = r.clamp(0.5, 20.0);
+            }
             // Loot From: my kills, fellowship or all corpses.
             "loot_from" => {
                 if !self.settings.set_loot_from(value) {
@@ -1870,7 +1875,6 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
                 }
             }
             "chests" => self.settings.chests = flag()?,
-            "salvage" => self.settings.salvage = flag()?,
             "combine_bags" => self.settings.combine_bags = flag()?,
             "tidy" => self.settings.tidy = flag()?,
             "reserve" => {
@@ -1893,6 +1897,14 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
         }
         Ok(())
     }
+}
+
+/// A setting's whole number.
+fn whole(key: &str, value: &str) -> Result<u32, String> {
+    value
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| format!("{key} takes a whole number."))
 }
 
 /// A setting's `yes` or `no`.

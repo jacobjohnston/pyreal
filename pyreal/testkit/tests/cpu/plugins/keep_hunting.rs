@@ -276,13 +276,16 @@ fn the_clients_lag_and_disconnect_stop_the_run_with_their_reasons() {
 }
 
 /// The real client hunts an hour on its fake clock with nobody at the keyboard: two deaths, each
-/// recovered from, monsters coming as they die, and the run's own limit of an hour stopping it.
+/// recovered from, monsters coming as they die, and the server's limit of an hour stopping it.
 /// The report opens by itself and reads the same from the files.
 #[test]
 fn an_unattended_hour_with_two_deaths_through_the_client_reads_back_as_its_report() {
     use pyreal_client_model::{StatKey, StatType, StatValue};
     let started = std::time::Instant::now();
-    let (mut run, mut dir) = rig("keep-hunting-hour", "hours = 1\nlog_out_minutes = 5\n");
+    let (mut run, mut dir) = rig("keep-hunting-hour", "log_out_minutes = 5\n");
+    let mut policy = pyreal_plugin_api::WorldPolicy::unpublished();
+    policy.bots.max_session_hours = 1;
+    run.host().set_world_policy(policy);
     on(&mut run);
     let mut next = 0x8000_0600_u32;
     let mut alive = vec![0x8000_0501_u32];
@@ -333,7 +336,7 @@ fn an_unattended_hour_with_two_deaths_through_the_client_reads_back_as_its_repor
             break;
         }
     }
-    let said = "Automation stopped because it reached your limit of an hour.";
+    let said = "Automation stopped because this server allows it for at most 1 hour at a time.";
     assert_eq!(phase(&mut run), Phase::Stopped(said.into()));
     assert!(run
         .sent()
@@ -347,7 +350,10 @@ fn an_unattended_hour_with_two_deaths_through_the_client_reads_back_as_its_repor
     let filed = AwayReport::from_files(dir.path(), "Alba").expect("a run in the files");
     assert_eq!(shown.headline(), filed.headline());
     let r = filed;
-    assert_eq!(r.why().as_deref(), Some("it reached your limit of an hour"));
+    assert_eq!(
+        r.why().as_deref(),
+        Some("this server allows it for at most 1 hour at a time")
+    );
     assert!(
         r.lasted().as_secs().abs_diff(3_600) <= 1,
         "{:?}",

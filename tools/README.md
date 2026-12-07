@@ -1,7 +1,7 @@
 # Tools
 
-The workspace's programs include `xtask/`, `art/`, `engine-view/`, `gpu-probe/` and
-`weakness-tables/`. They
+The workspace's programs include `xtask/`, `art/`, `engine-view/`, `gpu-probe/`, `meta-harness/`
+and `weakness-tables/`. They
 are crates like any other, but they are things people run, so each has its own section. Every
 check and runner is Rust, reached through `cargo xtask`. Two scripts sit beside them:
 `screenshots/capture.py`, which draws the screenshot library, and `report_library.py`, which
@@ -121,6 +121,32 @@ WGPU_VALIDATION_INDIRECT_CALL=0 cargo run --release -p pyreal-gpu-probe
 ```
 
 Run it in release: a debug build turns on wgpu's validation, which skews the timings.
+
+## `meta-harness`: what Pyreal can't do with a folder of metas
+
+Loads every meta (`.af` or `.met`) in a folder through Pyreal's own reader, meta runner
+(`pyreal.metas_runner`) and expression engine (`dereth.expr`), over a host of its own, and reports
+what the metas ask that Pyreal cannot do: metas that do not read or load, parts the reader reads
+otherwise than they are written, expression functions the engine lacks, expressions that do not
+compile, command words (`/vt`, `/mt`, `/ub`) and option names nothing answers, chat patterns that
+do not compile, and views shown only in part. It ranks each by how many metas it blocks. It also
+runs `meta-harness/conformance.tsv`, a table of expressions and what RynthSuite's expression engine
+gives for each, against Pyreal's engine with a made-up character; the rows where the two differ by
+design are marked as known differences for the developer to decide. It needs no game, window
+or platform call.
+
+```text
+cargo run --profile test-release -p pyreal-meta-harness -- --metas <folder> [--out <folder>] [--report <file.md>]
+cargo run --profile test-release -p pyreal-meta-harness -- --no-conformance --metas <folder>
+cargo run --profile test-release -p pyreal-meta-harness
+```
+
+`--out` defaults to `target/meta-harness`, where it writes `report.md` (the headline, the ranked
+blockers and the conformance table), `metas.tsv` (one row per meta), `findings.tsv` (one row per
+meta and finding) and `conformance.tsv`; `--report` writes the page somewhere else too. With no
+`--metas` it runs only the conformance table. Every answer is Pyreal's code's, so what Pyreal gains
+drops out of the report without a change to the harness. The metas are other people's: keep them,
+and the report that names them, out of the repository. Its tests use small metas written for them.
 
 ## `weakness-tables`: the weakness tables Auto-Combat ships
 

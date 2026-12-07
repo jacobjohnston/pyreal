@@ -1,8 +1,8 @@
 //! The burn model every bot counts components with: what a cast needs in hand, the rounds and
-//! casts components last by how often each burns, what a run of casts may run short of, and the
-//! stop rule Buff Others keeps. Numbers are worked by hand from the sample's figures: level VII
-//! loses 0.15, VI 0.30, V 0.20; a Platinum Scarab burns at 0.03 of that, other scarabs 0.1, a
-//! Hyssop and a Red Taper at all of it; the skill over the spell's power scales it down.
+//! casts components last by how often each burns, and what a run of casts may run short of.
+//! Numbers are worked by hand from the sample's figures: level VII loses 0.15, VI 0.30, V 0.20; a
+//! Platinum Scarab burns at 0.03 of that, other scarabs 0.1, a Hyssop and a Red Taper at all of it;
+//! the skill over the spell's power scales it down.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -181,29 +181,6 @@ fn the_last_casts_burn_never_stops_a_round() {
     assert_eq!(buff::short_of(&c, &e), None);
 }
 
-#[test]
-fn buff_others_stops_at_the_mean_three_deviations_and_one_cast() {
-    let c = caster(catalogue(1800), 400);
-    // A player of four level VII casts: each Red Taper burns 0.1125 of the time.
-    let player = components::per_round(&casts(&c, &[7, 17, 27, 37]));
-    let t = player[&TAPER];
-    let sd = (4.0 * 0.1125 * (1.0 - 0.1125_f64)).sqrt();
-    assert!(close(t.cautious(1.0), 0.45 + 3.0 * sd + 1.0));
-    // 3.35 tapers for one player: 3 are refused and 4 taken.
-    let carried = |n: u32| BTreeMap::from([(TAPER, n)]);
-    let one = BTreeMap::from([(TAPER, t)]);
-    assert_eq!(components::covers(&carried(3), &one), Err(TAPER));
-    assert_eq!(components::covers(&carried(4), &one), Ok(()));
-    // The line and one more: two players, 0.9 + 3 x 0.894 + 1 = 4.58.
-    let two = components::add(&[one.clone(), one]);
-    assert!(close(
-        two[&TAPER].cautious(1.0),
-        0.9 + 3.0 * (2.0_f64).sqrt() * sd + 1.0
-    ));
-    assert_eq!(components::covers(&carried(4), &two), Err(TAPER));
-    assert_eq!(components::covers(&carried(5), &two), Ok(()));
-}
-
 /// Auto-Heal's list for health.
 fn health_plan(c: &Character) -> heal::VitalPlan {
     heal::plans(c, &HealSettings::default(), &BTreeSet::new())
@@ -320,7 +297,7 @@ fn a_heal_short_of_a_component_its_formula_lists_twice_is_skipped_and_says_so() 
 
 #[test]
 fn every_bot_reads_one_figure_for_a_spell_and_its_aim() {
-    // Auto-Buff's casts and Buff Others' come from the same cast of the same spell.
+    // A spell cast on another is counted like any other cast of it.
     let c = caster(catalogue(1800), 400);
     let other = c
         .book

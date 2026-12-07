@@ -61,8 +61,6 @@ pyreal-dat = { workspace = true, features = ["test-support"] }
 # The device's counters.
 # The engine of the plugins the tests load into a plugin host.
 pyreal-plugin-lua.workspace = true
-# The sample Buff Others and the scripted Claude, for the AI answers' page.
-pyreal-automation = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -67,8 +67,6 @@ pyreal-navigation.workspace = true
 pyreal-plugin-lua.workspace = true
 pyreal-plugin-wasm = { workspace = true, default-features = true }
 toml.workspace = true
-# The bot simulator's scripted Claude answers with the AI bridge's own tool calls.
-serde_json.workspace = true
 # The bot simulator's dungeons from the retail data: their cells, as the client loads them.
 pyreal-world-data.workspace = true
 # The scripted world's spell table (`plugins::scripted_spell_table`), so a plugin's casting runs
@@ -91,9 +89,6 @@ pyreal-assets.workspace = true
 # taken here at the same version and with the same features so that a `Win32Message` this crate
 # builds is the one the client's pump reads.
 winit = { workspace = true, features = ["rwh_06"] }
-# Every event the client logs during the AI answers' run, scanned for the owner's key; and the
-# requests' bodies the scripted Claude reads.
-tracing.workspace = true
 
 [lints]
 workspace = true

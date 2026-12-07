@@ -84,10 +84,10 @@ api.chat = {
 }
 
 -- Type a meta's or a route's line as a command, or say it. `engine.command` answers it first when
--- given; a bot's command word (/vt, /ra, /mt, /ub) the host refuses to send is left with a line in
--- the console.
-local function meta_line(line, engine)
-	if engine ~= nil and engine.command ~= nil and engine.command(line) == true then
+-- given (with the meta's expression variables, `env`); a bot's command word (/vt, /ra, /mt, /ub)
+-- the host refuses to send is left with a line in the console.
+local function meta_line(line, engine, env)
+	if engine ~= nil and engine.command ~= nil and engine.command(line, env, engine.note) == true then
 		return
 	end
 	local first = string.sub(line, 1, 1)
@@ -734,30 +734,20 @@ api.automation = {
 				local r = hostcall("automation.option", tostring(name))
 				return r
 			end,
-			-- A meta's `/vt opt set <option> <value>` line (or `/mt`), answered as "set option".
-			command = function(line)
-				local verb, rest = string.match(tostring(line), "^%s*[/@](%a+)(.*)$")
-				verb = verb and string.lower(verb)
-				if verb ~= "vt" and verb ~= "mt" then
-					return false
-				end
-				local w = {}
-				for x in string.gmatch(rest, "%S+") do
-					table.insert(w, x)
-				end
-				if string.lower(w[1] or "") ~= "opt" or string.lower(w[2] or "") ~= "set" or w[3] == nil then
-					return false
-				end
-				local text = string.lower(table.concat(w, " ", 4))
-				local value = tonumber(text)
-				if value == nil then
-					value = text == "true" or text == "on" or text == "yes"
-				end
-				local r = hostcall("automation.set_option", w[3], value)
-				if r == nil or r.ok ~= true then
-					api.print(tostring(line) .. ": " .. tostring(r and r.why or "not set"))
-				end
-				return true
+			-- A meta's line that is a bot's command word (`/vt`, `/mt`, `/ub`, `/ra`), answered by
+			-- `dereth.botwords`: the world's words through the plugin interface, the automation's
+			-- through `automation.command`. `env`: the meta's expression variables (`/ub mexec`).
+			-- What isn't done is printed; `note(text, failed)` hears every answer instead.
+			command = function(line, env, note)
+				return api.require("dereth.botwords").run(line, { env = env, note = note })
+			end,
+			-- The priority Auto-Combat's monster rules give a monster (`MonsterPriorityCountWithin`).
+			priority = function(obj)
+				return hostcall("automation.priority", type(obj) == "table" and obj.id or obj)
+			end,
+			-- A meta's NeedToBuff: Auto-Buff has a buff due (or would, were it on).
+			need_to_buff = function()
+				return hostcall("automation.need_to_buff") == true
 			end,
 		}
 	end,
@@ -1989,7 +1979,7 @@ builtin["dereth.meta"] = function()
 	-- engine, a command the engine answers (VTank's own, say) goes to it instead.
 	function M.chat(line)
 		return function(ctx)
-			meta_line(line, ctx and ctx.meta.engine)
+			meta_line(line, ctx and ctx.meta.engine, ctx and ctx.meta.env)
 		end
 	end
 	-- As `chat`, the line being an expression's value.
@@ -2077,6 +2067,25 @@ builtin["dereth.meta"] = function()
 	function M.set_option(name, value)
 		return function(ctx)
 			ctx.meta:set_option(name, value)
+		end
+	end
+	-- SetOpt as VTank runs it: its value is an expression (`True`, `.018`, `getvar[range]`),
+	-- evaluated each time the rule runs. Text that doesn't read as an expression, or whose
+	-- evaluation fails, is the value as written.
+	function M.set_option_expr(name, value)
+		if type(value) ~= "string" then
+			return M.set_option(name, value)
+		end
+		local ok, e = pcall(X.compile, value)
+		if not ok then
+			return M.set_option(name, value)
+		end
+		return function(ctx)
+			local done, v = pcall(e, ctx.meta.env)
+			if not done or v == nil then
+				v = value
+			end
+			ctx.meta:set_option(name, v)
 		end
 	end
 	function M.get_option(name, var)
@@ -2830,7 +2839,7 @@ builtin["dereth.meta"] = function()
 			elseif k == "watchdog_clear" then
 				return M.watchdog_clear()
 			elseif k == "set_option" then
-				return M.set_option(tostring(field(d, "o") or ""), field(d, "v"))
+				return M.set_option_expr(tostring(field(d, "o") or ""), field(d, "v"))
 			elseif k == "get_option" then
 				return M.get_option(tostring(field(d, "o") or ""), tostring(field(d, "v") or ""))
 			elseif k == "create_view" then
@@ -2886,7 +2895,7 @@ builtin["dereth.meta"] = function()
 			start = start,
 			every = opts.every,
 			once = true,
-			need_to_buff = opts.need_to_buff,
+			need_to_buff = opts.need_to_buff or (opts.engine and opts.engine.need_to_buff),
 			engine = opts.engine,
 		})
 		m.unsupported = unsupported
@@ -2896,6 +2905,446 @@ builtin["dereth.meta"] = function()
 	end
 
 	return M
+end
+
+-- `dereth.botwords`: the bots' command words a meta's lines type (`/mt usep Portal`, `/ub jumpsw
+-- 90 500`, `/vt nav load Hunt`), answered by the client. The words that act on the world go
+-- through the plugin interface (`act`, `items`, `nav`, `social`, `combat`, `magic`, `session`),
+-- held to the world's policy as any plugin's actions; the rest go to the client's automation
+-- (`automation.command`). `botwords.run(line, { env = …, note = function(text, failed) … })`
+-- answers whether the line was a bot's word; a word the client has nothing for, or one that
+-- fails, is told through `note`, never dropped.
+builtin["dereth.botwords"] = function()
+	local B = {}
+	local VERBS = { vt = true, mt = true, ub = true, ra = true }
+
+	local function trim(s)
+		return (string.match(tostring(s or ""), "^%s*(.-)%s*$"))
+	end
+
+	-- The verb (lower case), the words after it, and the text after the first word.
+	function B.parse(line)
+		local verb, rest = string.match(tostring(line), "^%s*[/@](%a+)%s*(.-)%s*$")
+		if verb == nil or not VERBS[string.lower(verb)] then
+			return nil
+		end
+		local words = {}
+		for w in string.gmatch(rest, "%S+") do
+			table.insert(words, w)
+		end
+		return string.lower(verb), words, string.match(rest, "^%S+%s+(.-)$") or ""
+	end
+
+	local function held_ids()
+		local set = {}
+		for _, it in ipairs(api.game.inventory.items() or {}) do
+			set[it.id] = true
+		end
+		return set
+	end
+
+	-- The object `name` names: its whole name (any case) or, `partial`, a name holding it; among
+	-- what the character holds (`inv`) and what lies about (`land`), what is held first, then the
+	-- nearest. `closestnpc`, `closestvendor` and `closestportal` name the nearest of their kind.
+	function B.find(name, inv, land, partial)
+		name = trim(name)
+		if name == "" then
+			return nil
+		end
+		local lname = string.lower(name)
+		local kinds = { closestnpc = "Npc", closestvendor = "Vendor", closestportal = "Portal" }
+		if kinds[lname] ~= nil and land then
+			return api.game.world:find({ class = kinds[lname], sort = "distance", limit = 1 })[1]
+		end
+		local me = api.game.player.id
+		local held = inv and held_ids() or {}
+		local best_inv, best_land
+		for _, o in ipairs(api.game.world:find({ name_contains = lname, sort = "distance" })) do
+			local n = string.lower(o.name or "")
+			if o.id ~= me and (partial or n == lname) then
+				if held[o.id] then
+					best_inv = best_inv or o
+				elseif o.container == nil and o.wielder == nil then
+					best_land = best_land or o
+				end
+			end
+		end
+		return (inv and best_inv) or (land and best_land) or nil
+	end
+
+	-- A word's search flags from what follows its stem: i (held only), l (about only), p (part
+	-- of the name).
+	local function flags(suffix)
+		local i, l = string.find(suffix, "i", 1, true) ~= nil, string.find(suffix, "l", 1, true) ~= nil
+		return i or not l, l or not i, string.find(suffix, "p", 1, true) ~= nil
+	end
+
+	-- Ask the world through `fn`, a refusal or a failure told through `say`.
+	local function act(line, say, fn, ...)
+		local ok, p = pcall(fn, ...)
+		if not ok then
+			say(line .. ": " .. tostring(p), true)
+			return
+		end
+		if type(p) == "table" and type(p.next) == "function" then
+			p:next(nil, function(why)
+				say(line .. ": " .. tostring(why), true)
+			end)
+		end
+	end
+
+	-- `<a> on <b>` (or `<a> to <b>`), split.
+	local function split_on(text, sep)
+		local a, b = string.match(text, "^(.-)%s+" .. sep .. "%s+(.+)$")
+		if a == nil then
+			local lower = string.lower(text)
+			local at = string.find(lower, " " .. sep .. " ", 1, true)
+			if at ~= nil then
+				a, b = string.sub(text, 1, at - 1), string.sub(text, at + #sep + 2)
+			end
+		end
+		return trim(a or text), b and trim(b) or nil
+	end
+
+	-- The heading from the character to `42.1N, 33.6E`, in degrees, or nil.
+	local function heading_to(text)
+		local ns, nsd, ew, ewd = string.match(string.upper(text), "([%d%.]+)%s*([NS])%s*,?%s*([%d%.]+)%s*([EW])")
+		local p = api.game.player.position
+		if ns == nil or p == nil or p.ns == nil then
+			return nil
+		end
+		local tns = tonumber(ns) * (nsd == "S" and -1 or 1)
+		local tew = tonumber(ew) * (ewd == "W" and -1 or 1)
+		return math.deg(math.atan2(tew - p.ew, tns - p.ns)) % 360
+	end
+
+	-- A jump: `letters` (s walk, w forward, x backward, z left, c right), a heading and a hold.
+	local DIRECTIONS = { w = "forward", x = "backward", z = "strafe_left", c = "strafe_right" }
+	local function jump(line, say, letters, heading, ms)
+		local direction
+		for k, d in pairs(DIRECTIONS) do
+			if string.find(letters, k, 1, true) ~= nil then
+				direction = d
+			end
+		end
+		act(line, say, api.nav.jump, {
+			ms = math.max(0, math.min(1000, math.floor(tonumber(ms) or 0))),
+			heading = heading,
+			walk = string.find(letters, "s", 1, true) ~= nil,
+			direction = direction,
+		})
+	end
+
+	-- The words acted on the world here, by `/mt` and `/ub` (and `/ra`) word: function(ctx).
+	local world = {}
+
+	local function use_word(fn)
+		return function(c)
+			local inv, land, partial = flags(c.suffix)
+			local what, on = split_on(c.after, "on")
+			local item = B.find(what, inv, land, partial)
+			if item == nil then
+				return c.say(c.line .. ": nothing called " .. what .. " is here.", true)
+			end
+			if on ~= nil then
+				local target = B.find(on, inv, land, partial)
+				if target == nil then
+					return c.say(c.line .. ": nothing called " .. on .. " is here.", true)
+				end
+				return act(c.line, c.say, api.act.use_on, item.id, target.id)
+			end
+			act(c.line, c.say, fn, item.id)
+		end
+	end
+
+	local function give_word(c)
+		local text = c.after
+		local count
+		if c.verb == "ub" then
+			local n, rest = string.match(text, "^(%d+)%s+(.+)$")
+			if n ~= nil then
+				count, text = tonumber(n), rest
+			end
+		end
+		local what, to = split_on(text, "to")
+		if to == nil then
+			return c.say(c.line .. ": give <item> to <someone>.", true)
+		end
+		local partial = string.sub(c.word, -1) == "p"
+		local target = B.find(to, false, true, partial)
+		if target == nil then
+			return c.say(c.line .. ": no one called " .. to .. " is here.", true)
+		end
+		local item = B.find(what, true, false, partial)
+		if item == nil then
+			return c.say(c.line .. ": you hold nothing called " .. what .. ".", true)
+		end
+		act(c.line, c.say, api.items.give, item.id, target.id, count)
+	end
+
+	local function fellow_word(c)
+		local sub = string.lower(c.words[2] or "")
+		local name = trim(table.concat(c.words, " ", 3))
+		local f = api.game.player.fellowship
+		if sub == "create" then
+			if name == "" then
+				return c.say(c.line .. ": fellow create <name>.", true)
+			end
+			act(c.line, c.say, api.social.fellowship_create, name, true)
+		elseif sub == "quit" or sub == "disband" then
+			if f == nil then
+				return
+			end
+			act(c.line, c.say, api.social.fellowship_quit, sub == "disband")
+		elseif sub == "recruit" then
+			local who = B.find(name, false, true, false)
+			if who == nil then
+				return c.say(c.line .. ": no one called " .. name .. " is here.", true)
+			end
+			act(c.line, c.say, api.social.fellowship_recruit, who.id)
+		elseif sub == "open" or sub == "close" then
+			if f == nil then
+				return c.say(c.line .. ": the character is in no fellowship.", true)
+			end
+			-- The game toggles it: asked only when it is the other way.
+			if (f.open == true) ~= (sub == "open") then
+				act(c.line, c.say, api.social.fellowship_openness)
+			end
+		else
+			c.say(c.line .. ": fellow create <name>, open, close, quit, disband or recruit <name>.", true)
+		end
+	end
+
+	local function combat_word(c)
+		local mode = string.lower(c.words[2] or "")
+		if mode == "peace" then
+			act(c.line, c.say, api.combat.set_mode, "peace")
+		elseif mode == "melee" or mode == "missile" or mode == "magic" then
+			-- The game's combat mode is the one what is wielded calls for.
+			act(c.line, c.say, api.combat.set_mode, "combat")
+		else
+			c.say(c.line .. ": combatstate peace, melee, missile or magic.", true)
+		end
+	end
+
+	local function face_word(c)
+		local h = tonumber(c.words[2])
+		if h == nil or c.words[3] ~= nil then
+			h = heading_to(c.after)
+		end
+		if h == nil then
+			return c.say(c.line .. ": face <degrees>, or face 42.1N, 33.6E.", true)
+		end
+		act(c.line, c.say, api.nav.face, h)
+	end
+
+	local function loot_word(c)
+		local open = api.game.inventory.open_container
+		if open == nil or open == 0 then
+			return c.say(c.line .. ": no corpse or chest is open.", true)
+		end
+		local lname = string.lower(trim(c.after))
+		local partial = string.sub(c.word, -1) == "p"
+		for _, o in ipairs(api.game.world:find({ container = open })) do
+			local n = string.lower(o.name or "")
+			if n == lname or (partial and string.find(n, lname, 1, true) ~= nil) then
+				return act(c.line, c.say, api.items.move, o.id, api.game.player.id)
+			end
+		end
+		c.say(c.line .. ": the open container holds nothing called " .. c.after .. ".", true)
+	end
+
+	local function drop_word(c)
+		local item = B.find(c.after, true, false, string.sub(c.word, -1) == "p")
+		if item == nil then
+			return c.say(c.line .. ": you hold nothing called " .. c.after .. ".", true)
+		end
+		act(c.line, c.say, api.items.drop, item.id)
+	end
+
+	local function cast_word(c)
+		local what, on = split_on(c.after, "on")
+		local spell = tonumber(what)
+		if spell == nil then
+			local found = api.magic.find(what) or {}
+			spell = found[1] and found[1].id
+		end
+		if spell == nil then
+			return c.say(c.line .. ": no spell called " .. what .. ".", true)
+		end
+		local target
+		if on ~= nil then
+			local t = B.find(on, true, true, string.sub(c.word, -1) == "p")
+			if t == nil then
+				return c.say(c.line .. ": nothing called " .. on .. " is here.", true)
+			end
+			target = t.id
+		end
+		act(c.line, c.say, api.magic.cast, spell, target)
+	end
+
+	local function follow_word(c)
+		local who = B.find(c.after, false, true, false) or B.find(c.after, false, true, true)
+		if who == nil then
+			return c.say(c.line .. ": no one called " .. c.after .. " is here.", true)
+		end
+		act(c.line, c.say, api.nav.follow, who.id)
+	end
+
+	-- `/mt jump[wxzc] <ms>` and `/mt sjump…`; `/ub jump[swzxc] [heading] [ms]`.
+	local function jump_word(c)
+		local letters = string.gsub(c.word, "^s?jump", "")
+		if string.sub(c.word, 1, 1) == "s" then
+			letters = letters .. "s"
+		end
+		local a, b = tonumber(c.words[2]), tonumber(c.words[3])
+		if c.verb == "mt" or b == nil then
+			return jump(c.line, c.say, letters, nil, a)
+		end
+		jump(c.line, c.say, letters, a, b)
+	end
+
+	local function mexec_word(c)
+		local X = api.require("dereth.expr")
+		local env = c.env or X.env()
+		local ok, err = pcall(function()
+			X.compile(c.after)(env)
+		end)
+		if not ok then
+			c.say(c.line .. ": " .. tostring(err), true)
+		end
+	end
+
+	local function session_word(c)
+		local w = c.word
+		local fn = (w == "logout" or w == "logoff") and api.session.logout or api.session.quit
+		act(c.line, c.say, fn)
+	end
+
+	-- The word for `verb` and its first word, or nil.
+	local function world_word(verb, w)
+		if verb ~= "mt" and verb ~= "ub" and verb ~= "ra" then
+			return nil
+		end
+		local suffix = string.match(w, "^use([ilp]*)$")
+		if suffix ~= nil then
+			return use_word(api.act.use), suffix
+		end
+		suffix = string.match(w, "^select([ilp]*)$")
+		if suffix ~= nil then
+			return use_word(api.act.select), suffix
+		end
+		if w == "give" or w == "givep" then
+			return give_word
+		elseif w == "fellow" then
+			return fellow_word
+		elseif w == "combatstate" then
+			return combat_word
+		elseif w == "face" then
+			return face_word
+		elseif w == "loot" or w == "lootp" then
+			return loot_word
+		elseif w == "drop" or w == "dropp" then
+			return drop_word
+		elseif w == "cast" or w == "castp" then
+			return cast_word
+		elseif w == "follow" and verb == "ub" then
+			return follow_word
+		elseif string.match(w, "^s?jump[swxzc]*$") then
+			return jump_word
+		elseif w == "mexec" then
+			return mexec_word
+		elseif w == "myquests" and verb == "ub" then
+			return function()
+				api.require("dereth.expr").refresh_quests()
+			end
+		elseif w == "clearallvars" and verb == "ub" then
+			return function(c)
+				if c.env ~= nil then
+					c.env.clear("vars")
+				end
+			end
+		elseif w == "close" and verb == "ub" then
+			return function(c)
+				local open = api.game.inventory.open_container
+				if open ~= nil and open ~= 0 then
+					act(c.line, c.say, api.act.use, open)
+				end
+			end
+		elseif verb == "mt" and (w == "exit" or w == "quit" or w == "logout" or w == "logoff") then
+			return session_word
+		end
+		return nil
+	end
+
+	-- `/vt`'s own words answered here.
+	local function vtank_word(w)
+		if w == "echo" then
+			return function(c)
+				api.chat.print(c.after)
+			end
+		elseif w == "mexec" then
+			return mexec_word
+		elseif w == "jump" then
+			-- `/vt jump <heading> <walk true|false> <ms>`.
+			return function(c)
+				local walk = string.lower(c.words[3] or "")
+				jump(c.line, c.say, (walk == "true" or walk == "1") and "s" or "", tonumber(c.words[2]),
+					tonumber(c.words[4]))
+			end
+		elseif w == "tapjump" then
+			return function(c)
+				jump(c.line, c.say, "", nil, 0)
+			end
+		end
+		return nil
+	end
+
+	-- `line` answered: true when it is a bot's word (done, asked of the automation, or said not to
+	-- be available), false when it is no bot's word at all.
+	function B.run(line, opts)
+		opts = opts or {}
+		local verb, words, after = B.parse(line)
+		if verb == nil then
+			return false
+		end
+		local say = opts.note or function(text, failed)
+			if failed then
+				api.print(text)
+			end
+		end
+		local word = string.lower(words[1] or "")
+		local fn, suffix
+		if verb == "vt" then
+			fn = vtank_word(word)
+		else
+			fn, suffix = world_word(verb, word)
+		end
+		if fn ~= nil then
+			fn({
+				line = trim(line),
+				verb = verb,
+				word = word,
+				words = words,
+				after = trim(after),
+				suffix = suffix or "",
+				env = opts.env,
+				say = say,
+			})
+			return true
+		end
+		local r = hostcall("automation.command", verb, words)
+		if r ~= nil and r.ok == true then
+			if r.said ~= nil then
+				say(trim(line) .. ": " .. tostring(r.said), false)
+			end
+		else
+			say(trim(line) .. ": " .. tostring(r and r.why or "not answered"), true)
+		end
+		return true
+	end
+
+	return B
 end
 
 -- `dereth.expr`: expressions in the language VTank metas use (`getvar[x]==1`, `$n=$n+1`,
@@ -2913,6 +3362,28 @@ builtin["pyreal.metas_runner"] = function()
 		hostcall("automation.metas_route", route)
 	end
 
+	-- What the meta's lines and options come to, in the automation log: what was done each time,
+	-- what wasn't (a word or an option the client has nothing for, a refusal) once a meta.
+	local noted = {}
+	engine.note = function(text, failed)
+		text = tostring(text)
+		if failed then
+			if noted[text] then
+				return
+			end
+			noted[text] = true
+		end
+		hostcall("automation.metas_note", text)
+	end
+	local set_option = engine.set_option
+	engine.set_option = function(name, value)
+		local ok, why = set_option(name, value)
+		if not ok then
+			engine.note("SetOpt " .. tostring(name) .. ": " .. tostring(why or "not set"), true)
+		end
+		return ok, why
+	end
+
 	local m -- the meta loaded
 	local file -- its rules as `meta.parse` reads them
 	local loaded -- its file name
@@ -2921,7 +3392,7 @@ builtin["pyreal.metas_runner"] = function()
 	local polls = 0
 
 	local function load(name, text)
-		m, file, loaded, err, visits = nil, nil, nil, nil, {}
+		m, file, loaded, err, visits, noted = nil, nil, nil, nil, {}, {}
 		local ok, parsed = pcall(metalib.read_met, text)
 		if not ok then
 			err = tostring(parsed)
@@ -3033,13 +3504,8 @@ builtin["pyreal.metas_runner"] = function()
 			load(a.name, a.text)
 		elseif m == nil then
 			return
-		elseif a.kind == "reset" then
-			visits = {}
-			m:set_state(m.start_state, true)
 		elseif a.kind == "goto" and m.states[a.state] ~= nil then
 			m:set_state(a.state, true)
-		elseif a.kind == "check_once" then
-			m:check(true)
 		end
 	end
 
@@ -3664,7 +4130,7 @@ builtin["dereth.expr"] = function()
 		return true
 	end
 	fns.chatbox = function(env, text)
-		meta_line(str(text), env and env.meta and env.meta.engine)
+		meta_line(str(text), env and env.meta and env.meta.engine, env)
 		return true
 	end
 	fns.getcharintprop = function(_, key)
@@ -5102,6 +5568,18 @@ builtin["dereth.expr"] = function()
 		m:set_state(s)
 		return true
 	end
+	-- UtilityBelt's and RynthAi's names for the same.
+	fns.setmetastate = function(env, name)
+		return fns.vtsetmetastate(env, name)
+	end
+	-- Seconds since the meta's character last killed a monster (since the meta started, with none).
+	fns.secondssincelastkill = function(env)
+		local m = env.meta
+		if m == nil or m.kill_since == nil then
+			return 0
+		end
+		return api.os.clock() - m.kill_since
+	end
 	fns.vtgetsetting = function(env, name)
 		local m = env.meta
 		local v = m and m.options[string.lower(str(name))]
@@ -5117,6 +5595,9 @@ builtin["dereth.expr"] = function()
 			return 0
 		end
 		return v
+	end
+	fns.vtankgetsetting = function(env, name)
+		return fns.vtgetsetting(env, name)
 	end
 	fns.vtsetsetting = function(env, name, value)
 		if env.meta == nil then

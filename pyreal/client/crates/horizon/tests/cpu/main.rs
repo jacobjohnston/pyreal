@@ -36,13 +36,16 @@ impl Harness {
     }
 
     /// The interface at 1920x1080 with the pieces and fonts the client carries, so its text is
-    /// drawn and has its widths.
+    /// drawn and has its widths. RynthSuite is on, so its windows open.
     pub fn with_built_in_art() -> Self {
         let pieces = pyreal_horizon::pieces::Pieces::built_in();
         Self {
             ui: HorizonUi::new(
                 Arc::new(Art::new(Arc::new(pieces))),
-                HorizonOptions::default(),
+                HorizonOptions {
+                    rynthsuite: true,
+                    ..HorizonOptions::default()
+                },
             ),
             list: DrawList::default(),
             input: InputFrame::default(),
@@ -89,4 +92,4 @@ impl Harness {
         );
     }
 }
-mod ui_shots;
+pub(crate) mod ui_shots;

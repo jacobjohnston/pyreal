@@ -412,27 +412,39 @@ fn the_performance_panel_box_is_on_the_interface_tab() {
     assert_eq!(store::inq_value(name), Some(PrefValue::Bool(true)));
 }
 
-/// Automations is a box under Experimental Features on the Interface tab, unticked by default, and
-/// ticking it asks for the setting on and lists Automation in the Character menu.
+/// Enable RynthSuite is a box under Experimental Features on the Interface tab, unticked by
+/// default. Ticking it asks for the setting on and offers RynthAi's windows; unticking it closes
+/// them.
 #[test]
-fn the_automations_box_is_unticked_by_default_and_ticking_it_saves_it_on() {
-    use pyreal_horizon::ui::panels::options::AUTOMATION_MENU_CAPTION;
-    assert_eq!(AUTOMATION_MENU_CAPTION, "Automations");
+fn the_rynthsuite_box_is_unticked_by_default_and_ticking_it_saves_it_on() {
+    use pyreal_horizon::ui::panels::options::RYNTHSUITE_CAPTION;
+    use pyreal_horizon::ui::panels::WindowId;
+    assert_eq!(RYNTHSUITE_CAPTION, "Enable RynthSuite");
     let state = in_world();
     let mut h = options_on("Interface", &state);
-    assert!(!h.ui.windows.options_page.automation_menu);
-    assert!(h.ui.hud.hide_automation_menu);
-    scroll_to(&mut h, &state, AUTOMATION_MENU_CAPTION);
-    let r = control(&h, AUTOMATION_MENU_CAPTION);
-    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
-    assert_eq!(
-        out.settings,
-        [("automation-menu".to_owned(), "true".to_owned())]
+    assert!(!h.ui.windows.options_page.rynthsuite);
+    assert!(!h.ui.windows.offers(WindowId::RynthAi));
+    h.ui.windows.open(WindowId::Monsters, 0.0);
+    assert!(
+        !h.ui.windows.is_open(WindowId::Monsters),
+        "kept shut while off"
     );
-    h.ui.options.automation_menu = true;
+    scroll_to(&mut h, &state, RYNTHSUITE_CAPTION);
+    let r = control(&h, RYNTHSUITE_CAPTION);
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(out.settings, [("rynthsuite".to_owned(), "true".to_owned())]);
+    h.ui.options.rynthsuite = true;
     h.frame(&state);
-    assert!(h.ui.windows.options_page.automation_menu);
-    assert!(!h.ui.hud.hide_automation_menu);
+    assert!(h.ui.windows.options_page.rynthsuite);
+    assert!(h.ui.windows.offers(WindowId::RynthAi));
+    h.ui.windows.open(WindowId::Monsters, 0.0);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Monsters));
+    // Off again, its windows close.
+    h.ui.options.rynthsuite = false;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Monsters));
 }
 
 /// In the world with the window at `size` on a screen whose usable area holds `usable`.
@@ -642,6 +654,20 @@ fn a_layout_s_defaults_are_used_only_after_the_page_asks() {
     click(&mut h, &state, "Use Modern Defaults");
     let out = key(&mut h, &state, vk::ENTER);
     assert_eq!(out.key_requests, [KeyRequest::RestoreDefaults]);
+}
+
+#[test]
+fn the_key_page_turns_inverted_camera_keys_on_beside_the_layout() {
+    let state = keys_state();
+    let mut h = options_on("Key Bindings", &state);
+    let r = control(&h, "Inverted Camera Keys");
+    let layout = control(&h, "Key Layout");
+    assert!((r.y - layout.y).abs() < 4.0, "on the layout's line");
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(
+        out.settings,
+        [("inverted-camera-keys".to_owned(), "true".to_owned())]
+    );
 }
 
 #[test]

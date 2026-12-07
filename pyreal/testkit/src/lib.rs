@@ -8,8 +8,8 @@
 //! the plugin host a conformance case runs (`pyreal-plugin-api`, `pyreal-plugin-host`,
 //! `pyreal-plugin-lua` and `pyreal-plugin-wasm`, with `toml` for the cases' expectations, and `pyreal-assets` for the scripted
 //! world's spell table, and `pyreal-navigation` for its journeys), the automation engine the
-//! host runs (`pyreal-automation`), and for the bot simulator `serde_json` (its scripted Claude) and
-//! `pyreal-world-data` (dungeons from the retail data).
+//! host runs (`pyreal-automation`), and for the bot simulator `pyreal-world-data` (dungeons from
+//! the retail data).
 //! **Used by** nothing: it is a workspace member only so its tests are built and run.
 //!
 //! **Must never** be depended on from any crate's `src/` or from `tools/`, and it holds no oracle

@@ -13,12 +13,29 @@ use std::time::Duration;
 use pyreal_assets::tables::{SpellComponentTable, SpellTable};
 use pyreal_automation::buff::{self, Standing};
 use pyreal_automation::heal::{plans, Method};
-use pyreal_automation::{components, BuffSettings, Character, HealSettings, Vital};
+use pyreal_automation::{components, BuffSettings, Catalogue, Character, HealSettings, Vital};
 
-use crate::automation::{knowing_all, Era};
-use crate::buff_others::burning;
+use crate::automation::{knowing_all, read, store, Era};
 
 const ERAS: [Era; 3] = [Era::Launch, Era::Classic, Era::Retail];
+
+/// The era's catalogue with each component's destruction modifier, as the client builds it.
+fn burning(era: Era) -> (Catalogue, SpellTable, SpellComponentTable) {
+    let s = store(era);
+    let table: SpellTable = read(&s, 0x0E00_000E);
+    let comps: SpellComponentTable = read(&s, 0x0E00_000F);
+    let cat = pyreal_plugin_host::automation::catalogue_with_burn(
+        &table,
+        &|scid| comps.components.get(&scid).map(|c| c.name.clone()),
+        &|scid| {
+            comps
+                .components
+                .get(&scid)
+                .map(|c| pyreal_rules::magic::ten_thousandths(c.cdm))
+        },
+    );
+    (cat, table, comps)
+}
 
 fn comp(comps: &SpellComponentTable, name: &str) -> u32 {
     comps

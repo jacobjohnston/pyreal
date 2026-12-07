@@ -6,18 +6,12 @@
 [features]
 self_buff = ["self-buff-round", "armor-banes-cast-on-oneself", "buffs-wait-for-the-fight", "dead-character-holds"]
 vitals = ["poor-network-fight", "heal-kit-under-fire", "failed-kits-are-used-again", "potions-without-healing", "heal-spells-through-fizzles", "keep-hunting-hour", "keep-hunting-8h-soak"]
-loot = ["loot-own-kills-only", "fellowship-kills-are-looted", "rares-are-kept", "unknown-scrolls-are-read", "unlearned-scroll-kept-unread", "level-viii-components-for-unknown-spells", "full-pack-stops-looting-not-the-run", "vendor-trip", "keep-hunting-hour", "keep-hunting-8h-soak"]
+loot = ["loot-own-kills-only", "fellowship-kills-are-looted", "rares-are-kept", "unknown-scrolls-are-read", "full-pack-stops-looting-not-the-run", "vendor-trip", "keep-hunting-hour", "keep-hunting-8h-soak"]
 vendor_trip = ["vendor-trip", "never-sells-a-rare"]
 follow = ["follow-the-leader"]
 macros = ["repeating-commands-keep-their-own-meaning"]
-buff_bot = ["buff-others-three-players", "buff-others-protections", "buff-others-melee-sword", "buff-others-melee-heavy-shield", "buff-others-replies-fit", "buff-others-wields-after-seen", "buff-others-weapon-2005", "buff-others-melee-asks-which", "buff-others-casting-buffs-only", "buff-others-ai-answers", "buff-others-advertises"]
-buff_bot_ai = ["buff-others-ai-answers"]
-buff_bot_advertise = ["buff-others-advertises"]
-shop = ["shop-sells-by-trade", "shop-ai-answers", "shop-advertises"]
-shop_ai = ["shop-ai-answers"]
-shop_advertise = ["shop-advertises"]
 multi_client = ["four-clients"]
-combat = ["drudges-melee", "poor-network-fight", "ghost-is-left-quickly", "monster-on-another-floor", "bow-wields-its-arrows", "player-takes-the-controls", "heal-kit-under-fire", "stay-alive-steps-back", "buffs-wait-for-the-fight", "loot-own-kills-only", "rares-are-kept", "unknown-scrolls-are-read", "unlearned-scroll-kept-unread", "level-viii-components-for-unknown-spells", "full-pack-stops-looting-not-the-run", "hunt-a-route", "patrol-covers-every-room", "death-recovery-walks-back", "dead-character-holds", "keep-hunting-hour", "keep-hunting-8h-soak"]
+combat = ["drudges-melee", "poor-network-fight", "ghost-is-left-quickly", "monster-on-another-floor", "bow-wields-its-arrows", "player-takes-the-controls", "heal-kit-under-fire", "stay-alive-steps-back", "buffs-wait-for-the-fight", "loot-own-kills-only", "rares-are-kept", "unknown-scrolls-are-read", "full-pack-stops-looting-not-the-run", "hunt-a-route", "patrol-covers-every-room", "death-recovery-walks-back", "dead-character-holds", "keep-hunting-hour", "keep-hunting-8h-soak"]
 combat_route = ["hunt-a-route"]
 combat_roam = ["patrol-covers-every-room"]
 combat_unattended = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hunting-8h-soak"]
@@ -26,10 +20,8 @@ combat_unattended = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hun
 "Auto-Heal" = ["poor-network-fight", "heal-kit-under-fire", "failed-kits-are-used-again", "potions-without-healing", "heal-spells-through-fizzles", "keep-hunting-hour"]
 "Auto-Buff" = ["self-buff-round", "armor-banes-cast-on-oneself", "buffs-wait-for-the-fight"]
 "Stay alive" = ["stay-alive-steps-back"]
-"Auto-Loot" = ["loot-own-kills-only", "fellowship-kills-are-looted", "rares-are-kept", "unknown-scrolls-are-read", "unlearned-scroll-kept-unread", "level-viii-components-for-unknown-spells", "full-pack-stops-looting-not-the-run", "keep-hunting-hour"]
+"Auto-Loot" = ["loot-own-kills-only", "fellowship-kills-are-looted", "rares-are-kept", "unknown-scrolls-are-read", "full-pack-stops-looting-not-the-run", "keep-hunting-hour"]
 "Auto-Sell" = ["vendor-trip", "never-sells-a-rare"]
-"Buff Others" = ["buff-others-three-players", "buff-others-protections", "buff-others-melee-sword", "buff-others-melee-heavy-shield", "buff-others-replies-fit", "buff-others-wields-after-seen", "buff-others-weapon-2005", "buff-others-melee-asks-which", "buff-others-casting-buffs-only", "buff-others-ai-answers", "buff-others-advertises"]
-"Shop" = ["shop-sells-by-trade", "shop-ai-answers", "shop-advertises"]
 "Follow and assist" = ["follow-the-leader"]
 "Keep Hunting While Away" = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hunting-8h-soak"]
 "Death recovery" = ["death-recovery-walks-back", "dead-character-holds"]
@@ -187,7 +179,7 @@ combat_unattended = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hun
 "loot:206" = { status = "Missing", scenarios = [] }
 "loot:245" = { status = "Have", scenarios = [] }
 "loot:267" = { status = "Missing", scenarios = [] }
-"loot:338" = { status = "Missing", scenarios = ["unknown-scrolls-are-read", "unlearned-scroll-kept-unread"] }
+"loot:338" = { status = "Missing", scenarios = ["unknown-scrolls-are-read"] }
 "loot:339" = { status = "Missing", scenarios = ["unknown-scrolls-are-read"] }
 "loot:352" = { status = "Missing", scenarios = ["unknown-scrolls-are-read"] }
 "loot:454" = { status = "Missing", scenarios = [] }
@@ -223,10 +215,10 @@ combat_unattended = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hun
 "loot:919" = { status = "Have", scenarios = [] }
 "loot:920" = { status = "Have", scenarios = [] }
 "loot:922" = { status = "Have", scenarios = [] }
-"loot:951" = { status = "Have", scenarios = ["shop-sells-by-trade"] }
-"loot:952" = { status = "Have", scenarios = ["shop-sells-by-trade"] }
-"loot:953" = { status = "Have", scenarios = ["shop-sells-by-trade"] }
+"loot:951" = { status = "Have", scenarios = [] }
+"loot:952" = { status = "Have", scenarios = [] }
+"loot:953" = { status = "Have", scenarios = [] }
 "loot:954" = { status = "Have", scenarios = [] }
-"loot:959" = { status = "Have", scenarios = ["shop-sells-by-trade"] }
+"loot:959" = { status = "Have", scenarios = [] }
 "loot:964" = { status = "Have", scenarios = [] }
-"loot:967" = { status = "Have", scenarios = ["shop-sells-by-trade"] }
+"loot:967" = { status = "Have", scenarios = [] }

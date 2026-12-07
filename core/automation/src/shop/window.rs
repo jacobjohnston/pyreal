@@ -16,7 +16,6 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::stock::{Coin, Listing, Price};
-use crate::buff_others::line::key;
 
 /// The marker on the buyer's first tell.
 pub const MARK: &str = "[Pyreal shop window]";
@@ -534,4 +533,9 @@ impl Browse {
             format!("buy {count} {}", row.name)
         }
     }
+}
+
+/// A player's name as the window keys it.
+fn key(name: &str) -> String {
+    name.trim().trim_start_matches('+').to_lowercase()
 }

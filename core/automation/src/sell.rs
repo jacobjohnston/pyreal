@@ -1,13 +1,12 @@
 //! Auto-Sell: once the pack fills up, a walk to a vendor in sight, the Junk-marked items and the
-//! loot profile's sell items sold, a restock list bought, and a walk back.
+//! loot profile's sell items sold, and a walk back. Its settings stay at their defaults.
 //!
 //! Making the sell list is a job spread over ticks within the tick's budget. A Keep-marked item,
 //! a worn one and a side pack are never sold, and an item the vendor would not buy is not offered
 //! again. Whatever the profile or a Junk mark says, a rare, a tinkered, imbued, retained or
 //! inscribed item, a trade note and an item never appraised are never sold: the items to sell are
 //! appraised first. A profile sells only on a Sell rule that surely matched, and never what a Keep
-//! or Keep # rule matches or might. A restock trip ([`AutoSell::restock_now`]) only buys: Buff Others uses one to buy
-//! components.
+//! or Keep # rule matches or might.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -22,13 +21,6 @@ use crate::command::Command;
 use crate::inventory::{Inventory, KeepMatch, Mark, Thing, Verdict};
 use crate::world::Place;
 
-/// One row of the restock list: a ware's name, and how many to carry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Restock {
-    pub name: String,
-    pub count: u32,
-}
-
 /// Auto-Sell's settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SellSettings {
@@ -42,7 +34,6 @@ pub struct SellSettings {
     pub burden_percent: u32,
     /// The vendor to go to, by name; the nearest one when none is named.
     pub vendor: Option<String>,
-    pub restock: Vec<Restock>,
 }
 
 impl Default for SellSettings {
@@ -53,7 +44,6 @@ impl Default for SellSettings {
             free_slots: 2,
             burden_percent: 0,
             vendor: None,
-            restock: Vec::new(),
         }
     }
 }
@@ -78,7 +68,6 @@ enum Stage {
     Walk,
     Open { until: Option<Duration> },
     Sell { offered: Vec<u32> },
-    Buy,
     Close,
     Back,
 }
@@ -95,7 +84,6 @@ struct Trip {
     /// Pyreals the sale brought, once it is over.
     earned: Option<u64>,
     sold: u32,
-    bought: Vec<(String, u32)>,
 }
 
 /// The sell list in the making, a few items a tick.
@@ -127,10 +115,6 @@ pub struct AutoSell {
     /// The last trip's line, for the row.
     last: Option<String>,
     report: Report,
-    /// A restock trip was asked for: the next trip buys even with nothing to sell.
-    asked: bool,
-    /// Trips only buy, never sell.
-    buy_only: bool,
     /// Items said to be kept back from a sale, so each is said once.
     told: BTreeSet<u32>,
 }
@@ -154,22 +138,8 @@ impl AutoSell {
             notes: Vec::new(),
             last: None,
             report: Report::default(),
-            asked: false,
-            buy_only: false,
             told: BTreeSet::new(),
         }
-    }
-
-    /// Trips that only buy the restock list, never selling.
-    #[must_use]
-    pub fn buying_only(mut self) -> Self {
-        self.buy_only = true;
-        self
-    }
-
-    /// Go and buy the restock list now, with or without anything to sell.
-    pub fn restock_now(&mut self) {
-        self.asked = true;
     }
 
     /// Whether a trip is planned or under way.
@@ -345,13 +315,12 @@ impl AutoSell {
         self.notes.push(line);
     }
 
-    /// The trip's end: what was sold and bought.
+    /// The trip's end: what was sold.
     fn finish(&mut self, trip: &Trip, inv: &Inventory) -> String {
         let earned = trip
             .earned
             .unwrap_or_else(|| inv.coins.saturating_sub(trip.coins_before));
-        let mut line = match trip.sold {
-            0 if self.buy_only => format!("At {}:", trip.vendor_name),
+        let line = match trip.sold {
             0 => format!("Nothing was sold to {}.", trip.vendor_name),
             1 => format!("Sold 1 item to {} for {earned} pyreals.", trip.vendor_name),
             n => format!(
@@ -359,12 +328,6 @@ impl AutoSell {
                 trip.vendor_name
             ),
         };
-        for (name, n) in &trip.bought {
-            line.push_str(&format!(" Bought {n} {name}."));
-        }
-        if self.buy_only && trip.bought.is_empty() {
-            line.push_str(" Nothing was bought.");
-        }
         self.notes.push(line.clone());
         self.last = Some(line.clone());
         line
@@ -431,7 +394,7 @@ impl AutoSell {
                 self.planning = Some(p);
                 return Step::Working;
             }
-            if p.list.is_empty() && !self.asked {
+            if p.list.is_empty() {
                 return Step::Done("nothing was left to sell".into());
             }
             let vendor = match &self.settings.vendor {
@@ -442,20 +405,13 @@ impl AutoSell {
                 None => inv.vendors.first(),
             };
             let Some(v) = vendor else {
-                let nothing = if self.asked {
-                    "nothing was bought"
-                } else {
-                    "nothing was sold"
-                };
                 let line = match &self.settings.vendor {
-                    Some(name) => format!("{name} is not in sight, so {nothing}."),
-                    None => format!("No vendor is in sight, so {nothing}."),
+                    Some(name) => format!("{name} is not in sight, so nothing was sold."),
+                    None => "No vendor is in sight, so nothing was sold.".to_owned(),
                 };
-                self.asked = false;
                 self.give_up(now, line);
                 return Step::Failed("no vendor is in sight".into());
             };
-            self.asked = false;
             self.trip = Some(Trip {
                 vendor: v.id,
                 vendor_name: v.name.clone(),
@@ -465,7 +421,6 @@ impl AutoSell {
                 coins_before: inv.coins,
                 earned: None,
                 sold: 0,
-                bought: Vec::new(),
             });
         }
         let Some(mut trip) = self.trip.take() else {
@@ -481,15 +436,11 @@ impl AutoSell {
                     self.give_up(now, line);
                     return Step::Failed("the vendor is out of sight".into());
                 };
-                let what = if trip.list.is_empty() {
-                    format!("walking to {} to buy the restock list", trip.vendor_name)
-                } else {
-                    format!(
-                        "walking to {} to sell {} items",
-                        trip.vendor_name,
-                        trip.list.len()
-                    )
-                };
+                let what = format!(
+                    "walking to {} to sell {} items",
+                    trip.vendor_name,
+                    trip.list.len()
+                );
                 let t = Self::walk_time(v.distance);
                 let c = Command::WalkTo {
                     object: trip.vendor,
@@ -573,7 +524,7 @@ impl AutoSell {
                 }
                 if trip.list.is_empty() {
                     trip.earned = Some(inv.coins.saturating_sub(trip.coins_before));
-                    trip.stage = Stage::Buy;
+                    trip.stage = Stage::Close;
                     self.trip = Some(trip);
                     return self.step(inv, view, budget);
                 }
@@ -595,71 +546,6 @@ impl AutoSell {
                     ActionKind::Vendor,
                     AutoDomain::Vendor,
                     Command::Sell(batch),
-                    what,
-                    None,
-                )
-            }
-            Stage::Buy => {
-                let Some(shop) = inv.shop.as_ref().filter(|_| shop_open) else {
-                    trip.stage = Stage::Back;
-                    self.trip = Some(trip);
-                    return self.step(inv, view, budget);
-                };
-                let mut coins = inv.coins;
-                let mut buy = Vec::new();
-                for r in &self.settings.restock {
-                    let have: u32 = inv
-                        .carried()
-                        .filter(|t| t.name.eq_ignore_ascii_case(&r.name))
-                        .map(|t| t.stack)
-                        .sum();
-                    let need = r.count.saturating_sub(have);
-                    if need == 0 {
-                        continue;
-                    }
-                    let Some(w) = shop
-                        .wares
-                        .iter()
-                        .find(|w| w.name.eq_ignore_ascii_case(&r.name))
-                    else {
-                        self.notes
-                            .push(format!("{} does not sell {}.", trip.vendor_name, r.name));
-                        continue;
-                    };
-                    let afford = if w.price == 0 {
-                        need
-                    } else {
-                        u32::try_from(coins / u64::from(w.price)).unwrap_or(u32::MAX)
-                    };
-                    let n = need.min(afford);
-                    if n < need {
-                        self.notes.push(format!(
-                            "There were pyreals for {n} {} of the {need} wanted.",
-                            w.name
-                        ));
-                    }
-                    if n > 0 {
-                        coins -= u64::from(w.price) * u64::from(n);
-                        buy.push((w.id, n));
-                        trip.bought.push((w.name.clone(), n));
-                    }
-                }
-                if buy.is_empty() {
-                    trip.stage = Stage::Close;
-                    self.trip = Some(trip);
-                    return self.step(inv, view, budget);
-                }
-                if !inv.ready {
-                    trip.bought.clear();
-                    self.trip = Some(trip);
-                    return Step::Working;
-                }
-                let what = format!("buying the restock list from {}", trip.vendor_name);
-                self.trip = Some(trip);
-                self.act(
-                    ActionKind::Vendor,
-                    AutoDomain::Vendor,
-                    Command::Buy(buy),
                     what,
                     None,
                 )
@@ -722,17 +608,11 @@ impl AutoSell {
             .vendor
             .clone()
             .unwrap_or_else(|| "the nearest vendor".to_owned());
-        let mut settings = format!("Sells {what} at {at} and walks back.");
-        for r in &self.settings.restock {
-            settings.push_str(&format!(" Restocks {} to {}.", r.name, r.count));
-        }
+        let settings = format!("Sells {what} at {at} and walks back.");
         let mut warning = false;
         let doing = match (&self.planning, &self.trip) {
             (Some(_), _) => "Making the sell list.".to_owned(),
             (_, Some(t)) => match &t.stage {
-                Stage::Walk if t.list.is_empty() => {
-                    format!("Walking to {} to buy the restock list.", t.vendor_name)
-                }
                 Stage::Walk => format!(
                     "Walking to {} to sell {} items.",
                     t.vendor_name,
@@ -744,7 +624,6 @@ impl AutoSell {
                     offered.len() + t.list.len(),
                     t.vendor_name
                 ),
-                Stage::Buy => format!("Buying from {}.", t.vendor_name),
                 Stage::Close => format!("Closing {}'s wares.", t.vendor_name),
                 Stage::Back => "Walking back.".to_owned(),
             },
@@ -822,16 +701,13 @@ impl<C: From<Command>> Activity<C> for AutoSell {
         if self.hold.as_ref().is_some_and(|(t, _)| view.now < *t) {
             return None;
         }
-        if self.asked {
-            return Some(Want::because("A restock trip was asked for."));
-        }
         // The pack calls for a trip: what a Keep rule keeps from it is said, trip or none.
-        if !self.buy_only && self.room_short(&inv) {
+        if self.room_short(&inv) {
             for t in inv.carried() {
                 self.tell_conflict(t, false);
             }
         }
-        (!self.buy_only && self.due(&inv))
+        self.due(&inv)
             .then(|| Want::because("The pack is filling up with items to sell."))
     }
 
@@ -846,11 +722,7 @@ impl<C: From<Command>> Activity<C> for AutoSell {
             if inv.busy {
                 return Step::Working;
             }
-            let ids = if self.buy_only {
-                Vec::new()
-            } else {
-                inv.carried().map(|t| t.id).collect()
-            };
+            let ids = inv.carried().map(|t| t.id).collect();
             self.planning = Some(Planning {
                 ids,
                 ..Planning::default()
@@ -929,15 +801,6 @@ impl<C: From<Command>> Activity<C> for AutoSell {
                 };
             }
             (Stage::Sell { .. }, None) => {}
-            (Stage::Buy, Some(_)) => {
-                self.notes.push(format!(
-                    "{} would not sell the restock list.",
-                    trip.vendor_name
-                ));
-                trip.bought.clear();
-                trip.stage = Stage::Close;
-            }
-            (Stage::Buy, None) => trip.stage = Stage::Close,
             (Stage::Close, _) => trip.stage = Stage::Back,
             (Stage::Back, None) => {
                 let line = self.finish(&trip, &inv);
@@ -961,7 +824,6 @@ impl<C: From<Command>> Activity<C> for AutoSell {
         self.trip = None;
         self.planning = None;
         self.sent = false;
-        self.asked = false;
     }
 
     fn take_notes(&mut self) -> Vec<String> {
@@ -970,44 +832,6 @@ impl<C: From<Command>> Activity<C> for AutoSell {
 
     fn report(&self) -> Report {
         self.report.clone()
-    }
-
-    fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
-        let flag = || crate::loot::yes_no(key, value);
-        match key {
-            "junk" => self.settings.junk = flag()?,
-            "profile" => self.settings.profile = flag()?,
-            "free_slots" => {
-                let n = value
-                    .trim()
-                    .parse::<u32>()
-                    .map_err(|_| format!("{key} takes a whole number."))?;
-                self.settings.free_slots = n.min(100);
-            }
-            // "<count>\t<name>": the ware carried up to count; 0 takes it off the list.
-            "restock" => {
-                let (count, name) = value
-                    .split_once('\t')
-                    .and_then(|(c, n)| Some((c.trim().parse::<u32>().ok()?, n.trim())))
-                    .filter(|(_, n)| !n.is_empty())
-                    .ok_or_else(|| format!("{key} takes a count and a ware's name."))?;
-                let list = &mut self.settings.restock;
-                let at = list.iter().position(|r| r.name.eq_ignore_ascii_case(name));
-                match (at, count) {
-                    (Some(i), 0) => {
-                        list.remove(i);
-                    }
-                    (Some(i), n) => list[i].count = n.min(10_000),
-                    (None, 0) => {}
-                    (None, n) => list.push(Restock {
-                        name: name.to_owned(),
-                        count: n.min(10_000),
-                    }),
-                }
-            }
-            _ => return Err(format!("Auto-Sell has no setting {key}.")),
-        }
-        Ok(())
     }
 }
 

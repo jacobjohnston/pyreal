@@ -100,15 +100,9 @@ attended. The domains still gate every single action. A document with `[bots]` a
 | `self_buff` | Auto-Buff | buff |
 | `vitals` | Auto-Heal | heal, buff |
 | `loot` | Auto-Loot | loot, craft |
-| `vendor_trip` | Auto-Sell: walking to a vendor, selling, restocking | vendor, nav |
+| `vendor_trip` | Auto-Sell: walking to a vendor and selling | vendor, nav |
 | `follow` | Follow and Assist | nav, support |
 | `macros` | Commands repeated on a timer | each command's own |
-| `buff_bot` | Buff Others: buffs for other players on request | support, buff, nav |
-| `buff_bot_ai` | Buff Others answering in plain language through the player's AI key (also `buff_bot`) | support |
-| `buff_bot_advertise` | Buff Others' occasional line in local chat (also `buff_bot`) | social |
-| `shop` | Shop: selling the player's marked items by tell and trade | trade, social, nav |
-| `shop_ai` | The Shop's answers through the player's AI key (also `shop`) | none |
-| `shop_advertise` | The Shop's occasional line in local chat (also `shop`) | social |
 | `multi_client` | More than one character at once on this machine | none |
 | `combat` | Auto-Combat while the player is there | combat, heal, buff, nav |
 | `combat_route` | Hunting a route: following a route file's points (also `combat`) | nav |
@@ -118,8 +112,8 @@ attended. The domains still gate every single action. A document with `[bots]` a
 `default` covers a feature the table does not name (`allow` when absent). `attended_minutes`
 (10 when absent) is how long `attended` lasts after the player's last key, click or camera move;
 `max_session_hours` (0, no limit, when absent) stops automation after that long.
-`advertise_minutes` (0 when absent) is the least time between two adverts in local chat; Pyreal
-never advertises more often than every 5 minutes whatever it says. A world that
+`advertise_minutes` (0 when absent) is the least time between two adverts in local chat, for a
+client that advertises; Pyreal sends none. A world that
 publishes no `[bots]` table allows every feature its domains allow. `[limits] pk_automation` and
 `max_session_hours` apply to every feature but `multi_client`.
 
@@ -150,12 +144,6 @@ loot = "allow"
 vendor_trip = "attended"
 follow = "attended"
 macros = "allow"
-buff_bot = "allow"
-buff_bot_ai = "allow"
-buff_bot_advertise = "deny"
-shop = "attended"
-shop_ai = "allow"
-shop_advertise = "deny"
 multi_client = "allow"
 combat = "attended"
 combat_route = "attended"
@@ -173,10 +161,10 @@ url = "https://example.org/rules"
 The client asks one gate before a feature starts, before each of its actions, and again when the
 policy, the attended timer or the character's player killer status changes. The answer is Allowed,
 At the keyboard or Not allowed, with the rule behind it and where that rule came from. A plugin
-acting for a feature passes the same gate. The Automation window shows a feature the gate allows as
-Unknown when no rule the world published covers it: the `[bots]` table names neither the feature
+acting for a feature passes the same gate. A feature the gate allows reads as Unknown when no rule
+the world published covers it: the `[bots]` table names neither the feature
 nor a `default`, and the world has no `[automation]` table or the feature acts in no domain
-(`macros`, `shop_ai`, `multi_client`). It works as Allowed. The Dereth client reads only `[automation]`, `[limits]`
+(`macros`, `multi_client`). It works as Allowed. The Dereth client reads only `[automation]`, `[limits]`
 and `[notes]`, so a document with `[bots]` opens there unchanged.
 
 **What the world is told.** A world that answers Dereth's extensions handshake with
@@ -205,5 +193,4 @@ the status ping or the entry gave (`--plugin-policy <file or URL>`, and
 
 **A world that publishes none** allows everything: every domain and `session` `allow`, with or
 without a gesture, automation while a player killer too, no cap on peers, every client
-feature and every automation feature. The Automation window shows every automation feature as
-Unknown there. A world that wants less publishes a policy.
+feature and every automation feature. Every automation feature reads as Unknown there. A world that wants less publishes a policy.

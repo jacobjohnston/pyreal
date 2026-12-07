@@ -173,7 +173,7 @@ fn the_server_status_agrees_with_the_window_s_snapshot_through_a_random_run() {
     );
     let attended = r.world.policy.bots.attended_for();
     for _ in 0..3000 {
-        let f = BotFeature::ALL[usize::try_from(next() % 17).unwrap_or(0)];
+        let f = BotFeature::ALL[usize::try_from(next()).unwrap_or(0) % BotFeature::ALL.len()];
         match next() % 10 {
             0 | 1 => {
                 let _ = r.on(f);

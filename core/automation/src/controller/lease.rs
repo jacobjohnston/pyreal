@@ -84,7 +84,7 @@ impl<W: World> Automation<W> {
         }
         if self.on.contains(&f) {
             return Err(format!(
-                "{} is already on in the Automation window.",
+                "{} is already on. The player switched it on.",
                 f.name()
             ));
         }

@@ -13,7 +13,7 @@ use pyreal_horizon::ui::worlds;
 
 use crate::windows as panels;
 use crate::Harness;
-use panels::automation::breaks_text_rules;
+use panels::common::breaks_text_rules;
 
 fn character(world: &str, account: &str, name: &str, note: Option<&str>) -> CharacterRow {
     CharacterRow {
@@ -55,7 +55,7 @@ pub(crate) fn four() -> ClientsView {
                 cpu: Some(0.02),
                 memory: Some(610 << 20),
                 power: Some(0.03),
-                ..row(102, "Mira", "Buff Others")
+                ..row(102, "Mira", "Auto-Buff")
             },
             ClientRow {
                 power_estimated: true,
@@ -334,7 +334,7 @@ fn the_clients_list_shows_one_client_and_four_and_each_button_asks_for_its_own()
         "31%",
         "1.4 GB",
         "High",
-        "Buff Others. Low-Power",
+        "Auto-Buff. Low-Power",
         "2%",
         "610 MB",
         "Very low",

@@ -260,7 +260,6 @@ fn glenden_wood_round(pace: &Pace) -> Report {
     sim.world.era = d.era.weakness();
     sim.run.scripted_rooms(Ok(dungeon.rooms.clone()));
     sim.run.host().set_where_to_hunt(WhereToHunt {
-        revisit_minutes: 30,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);

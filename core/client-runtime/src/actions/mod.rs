@@ -289,7 +289,7 @@ mod tests {
             mapped::SELECTION_EXAMINE,
             mapped::TOGGLE_RADAR_PANEL,
             mapped::ESCAPE_KEY,
-            pyreal::TOGGLE_AUTOMATION,
+            pyreal::TOGGLE_COMMAND_BUTTONS,
         ] {
             assert!(!is_deed(id), "{id:?}");
         }

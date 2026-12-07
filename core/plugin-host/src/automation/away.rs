@@ -2,9 +2,9 @@
 //! how a journey back went, and the While You Were Away report once a run ends.
 //!
 //! The character's `[keep_hunting]` table (what earlier layouts would have kept in
-//! `keep-hunting.toml`) holds what the Auto-Combat tab's Staying Safe section sets: what to do
-//! after a death, how many deaths in how long stop the run, the player's own limit in hours and the
-//! logout after a stop.
+//! `keep-hunting.toml`) holds what to do after a death, the logout after a stop and the stops of
+//! its own. The run stops after [`DEATHS`] deaths in an hour or after [`HOURS`] hours; an older
+//! file's `deaths`, `within_minutes` and `hours` are passed over.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -51,27 +51,34 @@ impl AfterDeath {
     }
 }
 
-/// The Staying Safe section's settings.
+/// Deaths in an hour that stop the run.
+pub const DEATHS: u32 = 3;
+
+/// The longest a run goes, in hours.
+pub const HOURS: u32 = 8;
+
+/// The Staying Safe settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaySafe {
     pub after_death: AfterDeath,
-    /// This many deaths within `within_minutes` stop the run.
-    pub deaths: u32,
-    pub within_minutes: u32,
-    /// The player's own limit on a run, in hours; 0 for none.
-    pub hours: u32,
     /// Log out this many minutes after a stop the player didn't ask for; 0 stays in the world.
     pub log_out_minutes: u32,
+    /// Walk back out of lava and acid.
+    pub escape_hazards: bool,
+    /// Running out of spell components stops the run.
+    pub components_stop: bool,
+    /// A full pack with nowhere to sell stops the run; off, only looting stops.
+    pub pack_full_stops: bool,
 }
 
 impl Default for StaySafe {
     fn default() -> Self {
         Self {
             after_death: AfterDeath::GoBack,
-            deaths: 3,
-            within_minutes: 60,
-            hours: 8,
             log_out_minutes: 0,
+            escape_hazards: true,
+            components_stop: true,
+            pack_full_stops: false,
         }
     }
 }
@@ -84,12 +91,14 @@ impl StaySafe {
             deaths: if self.after_death == AfterDeath::Stop {
                 1
             } else {
-                self.deaths.max(1)
+                DEATHS
             },
-            deaths_within: Duration::from_secs(u64::from(self.within_minutes.max(1)) * 60),
-            session: (self.hours > 0).then(|| Duration::from_secs(u64::from(self.hours) * 3600)),
+            deaths_within: Duration::from_secs(3600),
+            session: Some(Duration::from_secs(u64::from(HOURS) * 3600)),
             log_out_after: (self.log_out_minutes > 0)
                 .then(|| Duration::from_secs(u64::from(self.log_out_minutes) * 60)),
+            components_stop: self.components_stop,
+            pack_full_stops: self.pack_full_stops,
             ..Limits::default()
         }
     }
@@ -106,22 +115,13 @@ impl StaySafe {
     /// When it stops, in a sentence.
     #[must_use]
     pub fn stop_line(&self) -> String {
-        let deaths = match (self.after_death, self.deaths) {
-            (AfterDeath::Stop, _) | (_, 1) => "a death".to_owned(),
-            (_, n) => format!("{n} deaths"),
-        };
-        let within = match self.within_minutes {
-            _ if self.after_death == AfterDeath::Stop => String::new(),
-            60 => " in an hour".to_owned(),
-            m => format!(" in {m} minutes"),
-        };
-        let hours = match self.hours {
-            0 => String::new(),
-            1 => ", after an hour".to_owned(),
-            h => format!(", after {h} hours"),
+        let deaths = if self.after_death == AfterDeath::Stop {
+            "a death".to_owned()
+        } else {
+            format!("{DEATHS} deaths in an hour")
         };
         format!(
-            "After {deaths}{within}, a full pack with nowhere to sell{hours}, or when you stop it."
+            "After {deaths}, a full pack with nowhere to sell, after {HOURS} hours, or when you stop it."
         )
     }
 
@@ -156,17 +156,17 @@ pub fn stay_safe(text: &str) -> (StaySafe, Option<String>) {
             None => why = Some(format!("{FILE}: after_death {v:?} is not one it knows.")),
         }
     }
-    if let Some(v) = int("deaths", 1, 20) {
-        s.deaths = v;
-    }
-    if let Some(v) = int("within_minutes", 5, 24 * 60) {
-        s.within_minutes = v;
-    }
-    if let Some(v) = int("hours", 0, 72) {
-        s.hours = v;
-    }
     if let Some(v) = int("log_out_minutes", 0, 240) {
         s.log_out_minutes = v;
+    }
+    for (key, on) in [
+        ("escape_hazards", &mut s.escape_hazards),
+        ("components_stop", &mut s.components_stop),
+        ("pack_full_stops", &mut s.pack_full_stops),
+    ] {
+        if let Some(b) = doc.get(key).and_then(toml::Value::as_bool) {
+            *on = b;
+        }
     }
     (s, why)
 }
@@ -176,13 +176,13 @@ pub fn stay_safe(text: &str) -> (StaySafe, Option<String>) {
 pub fn stay_safe_toml(s: &StaySafe) -> String {
     let mut doc = toml::Table::new();
     doc.insert("after_death".into(), s.after_death.key().into());
-    doc.insert("deaths".into(), i64::from(s.deaths).into());
-    doc.insert("within_minutes".into(), i64::from(s.within_minutes).into());
-    doc.insert("hours".into(), i64::from(s.hours).into());
     doc.insert(
         "log_out_minutes".into(),
         i64::from(s.log_out_minutes).into(),
     );
+    doc.insert("escape_hazards".into(), s.escape_hazards.into());
+    doc.insert("components_stop".into(), s.components_stop.into());
+    doc.insert("pack_full_stops".into(), s.pack_full_stops.into());
     doc.to_string()
 }
 
@@ -290,17 +290,17 @@ mod tests {
     fn keep_hunting_toml_reads_every_setting_writes_them_back_and_keeps_numbers_in_bounds() {
         let s = StaySafe {
             after_death: AfterDeath::LeaveCorpse,
-            deaths: 5,
-            within_minutes: 90,
-            hours: 6,
             log_out_minutes: 10,
+            escape_hazards: false,
+            components_stop: false,
+            pack_full_stops: true,
         };
         assert_eq!(stay_safe(&stay_safe_toml(&s)), (s, None));
-        let (s, why) = stay_safe("after_death = \"sleep\"\ndeaths = 500\nhours = -3\n");
-        assert_eq!(s.deaths, 20);
-        assert_eq!(s.hours, 0);
-        assert_eq!(s.after_death, AfterDeath::GoBack);
+        // An older file's death count and hours are passed over.
+        let (s, why) = stay_safe("after_death = \"sleep\"\ndeaths = 5\nhours = 2\n");
+        assert_eq!(s, StaySafe::default());
         assert!(why.is_some_and(|w| w.contains("sleep")));
+        assert!(!stay_safe_toml(&s).contains("deaths") && !stay_safe_toml(&s).contains("hours"));
         assert!(stay_safe("deaths = [").1.is_some());
     }
 
@@ -381,16 +381,15 @@ mod tests {
         assert_eq!(s.then_line(), "Stays where it stopped, at peace.");
         let stop = StaySafe {
             after_death: AfterDeath::Stop,
-            hours: 0,
             log_out_minutes: 5,
             ..s
         };
         assert_eq!(stop.limits().deaths, 1);
-        assert_eq!(stop.limits().session, None);
+        assert_eq!(stop.limits().session, Some(Duration::from_secs(8 * 3600)));
         assert_eq!(stop.limits().log_out_after, Some(Duration::from_secs(300)));
         assert_eq!(
             stop.stop_line(),
-            "After a death, a full pack with nowhere to sell, or when you stop it."
+            "After a death, a full pack with nowhere to sell, after 8 hours, or when you stop it."
         );
         assert_eq!(stop.then_line(), "Logs out 5 minutes after it stops.");
         assert!(

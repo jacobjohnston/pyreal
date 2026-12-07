@@ -159,7 +159,7 @@ fn the_players_movement_holds_casting_a_few_seconds() {
 }
 
 #[test]
-fn a_player_who_attacks_or_casts_standing_still_takes_no_controls_and_the_camera_does() {
+fn a_player_who_attacks_casts_or_turns_the_camera_standing_still_takes_no_controls() {
     let mut run = caster_run();
     run.host()
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
@@ -171,11 +171,11 @@ fn a_player_who_attacks_or_casts_standing_still_takes_no_controls_and_the_camera
         assert_eq!(status.held, None);
     }
     assert!(!casts(&run).is_empty(), "casting went on: {:?}", run.sent());
-    // The player turning the camera holds.
+    // Nor does the player turning the camera.
     run.host().note_automation_input(InputKind::Camera);
     run.advance(0.1);
     let status = run.host().automation().expect("engine").status();
-    assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
+    assert_eq!(status.held, None);
 }
 
 #[test]
@@ -633,7 +633,7 @@ fn impenetrability_on_the_coat_is_read_first_and_never_cast_over_a_stronger_one(
 }
 
 #[test]
-fn turning_automations_off_stops_the_run_and_a_hotkey_or_button_then_starts_nothing() {
+fn turning_rynthsuite_off_stops_the_run_and_a_hotkey_or_button_then_starts_nothing() {
     let mut run = caster_run();
     run.host()
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
@@ -641,7 +641,7 @@ fn turning_automations_off_stops_the_run_and_a_hotkey_or_button_then_starts_noth
     assert!(run.host().automation().expect("engine").engine.any_on());
     run.host().set_automations_allowed(false);
     run.advance(2.0);
-    let sentence = "Stopped because Automations was turned off.";
+    let sentence = "Stopped because RynthSuite was turned off.";
     assert_eq!(count(&mut run, LineKind::Stop, sentence), 1);
     assert!(!run.host().automation().expect("engine").engine.any_on());
     // A key or a Command Button asks the same switch; the engine refuses it.
@@ -661,4 +661,81 @@ fn turning_automations_off_stops_the_run_and_a_hotkey_or_button_then_starts_noth
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
     run.advance(2.0);
     assert!(run.host().automation().expect("engine").engine.any_on());
+}
+
+/// Where a weapon, a shield or second weapon, and a melee weapon are wielded.
+const MAIN_HAND: u32 = 0x0010_0000;
+const OFF_HAND: u32 = 0x0020_0000;
+
+fn in_hand(id: u32, name: &str, obj_type: u32, locations: u32) -> ScriptedObject {
+    ScriptedObject {
+        id,
+        name: name.into(),
+        obj_type,
+        container: Some(SCRIPTED_PLAYER),
+        locations: Some(locations),
+        worn: true,
+        value: 20,
+        ..ScriptedObject::default()
+    }
+}
+
+/// The wields a round of buffs sends for a fighter with `off` in the off hand and the wand in
+/// the pack.
+fn wields_of_a_round(off: ScriptedObject) -> Vec<String> {
+    let mut run = PluginRun::new();
+    run.casts_land(true);
+    run.scripted_world(
+        "Alba",
+        vec![
+            ScriptedObject {
+                worn: false,
+                ..wand()
+            },
+            in_hand(SWORD, "Iron Sword", item_type::MELEE_WEAPON, MAIN_HAND),
+            off,
+        ],
+    );
+    run.set_skill("Creature Enchantment", 400);
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
+    run.advance(90.0);
+    run.sent()
+        .into_iter()
+        .filter(|s| s.starts_with("wield "))
+        .collect()
+}
+
+const SWORD: u32 = 0x5000_0103;
+const OFF: u32 = 0x5000_0104;
+
+#[test]
+fn a_round_of_buffs_puts_the_sword_and_shield_back_in_their_hands() {
+    let shield = ScriptedObject {
+        combat_use: Some(4),
+        ..in_hand(OFF, "Round Shield", item_type::ARMOR, OFF_HAND)
+    };
+    assert_eq!(
+        wields_of_a_round(shield),
+        [
+            format!("wield {WAND:#x} {HELD:#x}"),
+            format!("wield {SWORD:#x} {MAIN_HAND:#x}"),
+            format!("wield {OFF:#x} {OFF_HAND:#x}"),
+        ]
+    );
+}
+
+#[test]
+fn a_round_of_buffs_puts_a_second_weapon_back_in_the_off_hand() {
+    // Its description allows the main hand; it is the off hand it came from.
+    let dagger = ScriptedObject {
+        worn_at: Some(OFF_HAND),
+        ..in_hand(OFF, "Iron Dagger", item_type::MELEE_WEAPON, MAIN_HAND)
+    };
+    let wields = wields_of_a_round(dagger);
+    assert_eq!(
+        wields.last(),
+        Some(&format!("wield {OFF:#x} {OFF_HAND:#x}")),
+        "{wields:?}"
+    );
 }

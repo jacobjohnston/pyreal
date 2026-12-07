@@ -11,7 +11,6 @@
 
 mod auto_heal;
 mod automation;
-mod buff_others;
 mod burn;
 mod chat;
 mod combat;

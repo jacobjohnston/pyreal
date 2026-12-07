@@ -1,4 +1,4 @@
-//! Command Buttons, a tab of the Automation window: buttons, each a label, a colour and one chat
+//! Command Buttons, a tab of the Settings window: buttons, each a label, a colour and one chat
 //! line, kept in three lists (this character, every character on this world, every character) in small text
 //! files in the settings folder. A click sends its line once, as if typed; nothing repeats and no
 //! world permission is needed. A later Repeat Every on a button would sit behind the `macros` key.
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use pyreal_primitives::ObjectId;
 
-use super::automation::Tab;
+use super::options::tab;
 use super::{WindowId, Windows};
 use crate::art::Family;
 use crate::draw::Rect;
@@ -570,16 +570,20 @@ impl Windows {
         }
     }
 
-    /// Open the Automation window at its Command Buttons tab.
+    /// Open the Settings window at its Command Buttons tab.
     pub fn show_command_buttons(&mut self, now: f64) {
-        self.show_automation_tab(Tab::CommandButtons, now);
+        self.options_page.tab = tab::COMMAND_BUTTONS;
+        self.options_page.menu = None;
+        if !self.is_open(WindowId::Options) {
+            self.open(WindowId::Options, now);
+        }
     }
 
-    /// The Command Buttons key: the Automation window at its Command Buttons tab, or shut while
-    /// it shows them.
+    /// The Command Buttons key: the Settings window at its Command Buttons tab, or shut while it
+    /// shows them.
     pub fn toggle_command_buttons(&mut self, now: f64) {
-        if self.is_open(WindowId::Automation) && self.automation.tab == Tab::CommandButtons {
-            self.toggle(WindowId::Automation, now);
+        if self.is_open(WindowId::Options) && self.options_page.tab == tab::COMMAND_BUTTONS {
+            self.toggle(WindowId::Options, now);
         } else {
             self.show_command_buttons(now);
         }

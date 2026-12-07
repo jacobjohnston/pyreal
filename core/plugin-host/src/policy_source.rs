@@ -294,7 +294,7 @@ mod tests {
             "From Pyreal's list of server rules, checked 2026-11-30"
         );
         let ctx = GateContext::default();
-        assert!(gate(&p, &o, BotFeature::BuffBot, None, &ctx).is_refused());
+        assert!(gate(&p, &o, BotFeature::SelfBuff, None, &ctx).is_refused());
         assert!(gate(&p, &o, BotFeature::MultiClient, None, &ctx).is_allowed());
         assert_eq!(known_server("levistras.example.org"), None);
     }

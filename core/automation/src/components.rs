@@ -5,8 +5,8 @@
 //!
 //! A scarab burns about one cast in a few hundred and a taper most casts, so a count of whole
 //! formulas (every component used up on every cast) is wrong by a long way for both. Every bot
-//! counts components here: Auto-Buff's rounds, Auto-Heal's casts left, Buff Others' players and
-//! the spells Follow and Assist casts.
+//! counts components here: Auto-Buff's rounds, Auto-Heal's casts left and the spells Follow and
+//! Assist casts.
 
 use std::collections::BTreeMap;
 
@@ -164,21 +164,6 @@ pub fn per_round(casts: &[Cast]) -> BTreeMap<u32, Burn> {
     out
 }
 
-/// The sum of several rounds' burns, for a line of rounds of different casts.
-#[must_use]
-pub fn add(rounds: &[BTreeMap<u32, Burn>]) -> BTreeMap<u32, Burn> {
-    let mut out: BTreeMap<u32, Burn> = BTreeMap::new();
-    for r in rounds {
-        for (comp, b) in r {
-            let o = out.entry(*comp).or_default();
-            o.mean += b.mean;
-            o.variance += b.variance;
-            o.most = o.most.max(b.most);
-        }
-    }
-    out
-}
-
 /// How many rounds `carried` lasts at `burn`, on average; `None` for a component that never
 /// burns.
 #[must_use]
@@ -188,62 +173,6 @@ pub fn rounds_left(carried: u32, burn: &Burn) -> Option<f64> {
     }
     let usable = f64::from(carried.saturating_sub(burn.most.saturating_sub(1)));
     Some(usable / burn.mean)
-}
-
-/// The most whole rounds `carried` is sure to last at `burn`, by [`Burn::cautious`].
-#[must_use]
-pub fn safe_rounds(carried: u32, burn: &Burn) -> u32 {
-    let have = f64::from(carried);
-    if burn.cautious(1.0) > have {
-        return 0;
-    }
-    if burn.mean <= 0.0 {
-        return u32::MAX;
-    }
-    // The cautious count only grows with the rounds: the largest n under the carried.
-    let (mut lo, mut hi) = (1u32, 1u32);
-    while hi < 1 << 20 && burn.cautious(f64::from(hi)) <= have {
-        lo = hi;
-        hi *= 2;
-    }
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if burn.cautious(f64::from(mid)) <= have {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    lo
-}
-
-/// Whether `carried` covers `burn` with room to spare, by [`Burn::cautious`] for one round.
-///
-/// # Errors
-/// The first component it doesn't cover.
-pub fn covers(carried: &BTreeMap<u32, u32>, burn: &BTreeMap<u32, Burn>) -> Result<(), u32> {
-    for (comp, b) in burn {
-        let have = carried.get(comp).copied().unwrap_or(0);
-        if f64::from(have) < b.cautious(1.0) {
-            return Err(*comp);
-        }
-    }
-    Ok(())
-}
-
-/// What to carry of each component for `rounds` rounds at `burn`, rounded up to a tidy number.
-#[must_use]
-pub fn wanted_for(rounds: u32, burn: &BTreeMap<u32, Burn>) -> BTreeMap<u32, u32> {
-    burn.iter()
-        .filter(|(_, b)| b.mean > 0.0 || b.most > 0)
-        .map(|(comp, b)| {
-            let n = b.cautious(f64::from(rounds)).ceil();
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let n = n.clamp(0.0, 1e6) as u32;
-            let step = if n > 100 { 10 } else { 5 };
-            (*comp, n.div_ceil(step) * step)
-        })
-        .collect()
 }
 
 /// The component of `burn` that runs out first and after how many rounds on average; `None` when

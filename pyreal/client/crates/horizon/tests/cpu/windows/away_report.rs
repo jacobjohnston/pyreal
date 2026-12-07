@@ -1,15 +1,13 @@
-//! The While You Were Away window: the report of a recorded night with its bars, rows and
-//! buttons, the Log tab's button that asks for it, a character with no run yet, and every line
-//! held to the interface's text rules.
+//! The While You Were Away window: the report of a recorded night with its bars, rows and Close,
+//! a character with no run yet, and every line held to the interface's text rules.
 
 use std::path::PathBuf;
 
 use pyreal_automation::AwayReport;
-use pyreal_horizon::ui::panels::automation::{CombatRequest, Tab, AWAY_REPORT};
 use pyreal_horizon::ui::panels::away_report::{AwayReportView, NO_RUN};
 use pyreal_horizon::ui::panels::WindowId;
 
-use super::automation::{breaks_text_rules, click, in_world, opened, texts};
+use super::common::{breaks_text_rules, click_rect, in_world};
 use crate::Harness;
 
 /// The recorded night the engine's report tests read.
@@ -39,9 +37,14 @@ fn showing(report: Option<AwayReportView>) -> Harness {
     h
 }
 
+/// Every line the window showed this frame.
+fn texts(h: &Harness) -> Vec<String> {
+    h.ui.windows.away_drawn.texts.clone()
+}
+
 fn control(h: &Harness, label: &str) -> pyreal_horizon::draw::Rect {
     h.ui.windows
-        .automation
+        .away_drawn
         .controls
         .iter()
         .find(|(l, _)| l == label)
@@ -71,10 +74,7 @@ fn the_report_opens_with_its_headline_bars_and_rows() {
         "Sold",
         "140 items for 212,400 pyreals on 2 trips.",
         "Components",
-        "Shop",
-        "Mira sold 23 items for 34,600 pyreals. 3 trades started over after an offer changed.",
         "Before it stopped",
-        "Open the Log",
         "Close",
     ] {
         assert!(said.iter().any(|t| t == want), "{want:?} in {said:#?}");
@@ -104,35 +104,14 @@ fn the_report_opens_with_its_headline_bars_and_rows() {
 }
 
 #[test]
-fn open_the_log_goes_to_the_log_tab_and_close_closes() {
+fn close_closes_and_no_link_leads_to_a_window_that_is_gone() {
     let state = in_world();
     let mut h = showing(Some(view(&night())));
-    let _ = click(&mut h, &state, "Open the Log");
-    assert!(h.ui.windows.is_open(WindowId::Automation));
-    assert_eq!(h.ui.windows.automation.tab, Tab::Log);
-    let _ = click(&mut h, &state, "Close");
+    let said = texts(&h);
+    assert!(!said.iter().any(|t| t == "Open the Log" || t == "Ledger"));
+    let close = control(&h, "Close");
+    let _ = click_rect(&mut h, &state, close);
     assert!(!h.ui.windows.is_open(WindowId::AwayReport));
-}
-
-#[test]
-fn a_shops_row_has_its_ledger_which_opens_the_shop_tab() {
-    let state = in_world();
-    let mut h = showing(Some(view(&night())));
-    assert!(texts(&h).iter().any(|t| t == "Ledger"));
-    let _ = click(&mut h, &state, "Ledger");
-    assert!(h.ui.windows.is_open(WindowId::Automation));
-    assert_eq!(h.ui.windows.automation.tab, Tab::Shop);
-}
-
-#[test]
-fn the_log_tabs_button_asks_for_the_report_once() {
-    let state = in_world();
-    let mut h = opened(&state, Tab::Log);
-    let _ = click(&mut h, &state, AWAY_REPORT);
-    assert_eq!(
-        h.ui.windows.automation.take_combat_requests(),
-        [CombatRequest::ShowReport]
-    );
 }
 
 #[test]
@@ -145,13 +124,9 @@ fn with_no_run_the_window_says_so() {
 }
 
 #[test]
-fn every_line_of_the_report_and_its_button_follows_the_text_rules() {
-    let state = in_world();
+fn every_line_of_the_report_follows_the_text_rules() {
     let mut seen = texts(&showing(Some(view(&night()))));
     seen.extend(texts(&showing(None)));
-    let mut h = opened(&state, Tab::Log);
-    super::automation::hover(&mut h, &state, AWAY_REPORT);
-    seen.extend(texts(&h));
     let bad: Vec<(&str, &String)> = seen
         .iter()
         .filter_map(|t| breaks_text_rules(t).map(|why| (why, t)))

@@ -584,9 +584,10 @@ pub const EXVULN_NONE: i64 = 98;
 pub const PET_AUTO: i64 = 101;
 
 /// The kinds of AssistItems, by VTank's number.
-pub const ASSIST_KINDS: [(i64, &str); 5] = [
+pub const ASSIST_KINDS: [(i64, &str); 6] = [
     (0, "kit"),
     (1, "health"),
+    (2, "mana"),
     (3, "stamina"),
     (6, "charge"),
     (8, "stone"),
@@ -793,7 +794,11 @@ fn monsters(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
     };
     note(rings, "Ring", "Auto-Combat doesn't cast rings yet");
     note(streaks, "Streak", "Auto-Combat doesn't cast streaks yet");
-    note(pets, "PetDamageType", "Auto-Combat doesn't summon pets yet");
+    note(
+        pets,
+        "PetDamageType",
+        "A rule's pet element is read from RynthAi files only",
+    );
     note(
         offhands,
         "SecondaryEquip",
@@ -909,247 +914,4 @@ fn buffed_items(b: &mut Bundle, t: &Table, names: &dyn WorldNames) {
         }
         b.push("auto_buff", "item", row);
     }
-}
-
-/// The character's settings (the feature tables of [`super::layout::Doc::section`]) as a
-/// profile, with what of `parts` a profile has a place for, and the names of what it has none
-/// for.
-#[must_use]
-pub fn from_sections(
-    sections: &std::collections::BTreeMap<String, toml::Table>,
-    names: &dyn WorldNames,
-) -> Usd {
-    let get = |s: &str, k: &str| sections.get(s).and_then(|t| t.get(k));
-    let rows = |s: &str, k: &str| -> Vec<toml::Table> {
-        get(s, k)
-            .and_then(toml::Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_table().cloned()).collect())
-            .unwrap_or_default()
-    };
-    let strings = |s: &str, k: &str| -> Vec<String> {
-        get(s, k)
-            .and_then(toml::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let text = |t: &toml::Table, k: &str| t.get(k).and_then(toml::Value::as_str).map(str::to_owned);
-    let exemplars = |list: Vec<String>| -> Vec<Vec<Cell>> {
-        list.iter()
-            .filter_map(|f| {
-                names
-                    .spell_of_family(f)
-                    .or_else(|| f.strip_prefix("spell ").and_then(|n| n.trim().parse().ok()))
-            })
-            .map(|id| vec![Cell::Int(id)])
-            .collect()
-    };
-    let mut usd = Usd::default();
-    let one = |name: &str| vec![name.to_owned()];
-    usd.tables.push((
-        "AntiExtraBuffSpells".into(),
-        Table {
-            columns: one("ExemplarId"),
-            rows: exemplars(strings("auto_buff", "skip")),
-        },
-    ));
-    let assist: Vec<Vec<Cell>> = rows("items", "assist")
-        .iter()
-        .filter_map(|r| {
-            let kind = text(r, "kind").unwrap_or_default();
-            let n = ASSIST_KINDS.iter().find(|(_, k)| *k == kind)?.0;
-            Some(vec![Cell::Str(text(r, "name")?), Cell::Int(n)])
-        })
-        .collect();
-    usd.tables.push((
-        "AssistItems".into(),
-        Table {
-            columns: vec!["Object".into(), "Type".into()],
-            rows: assist,
-        },
-    ));
-    let mut buffed = Vec::new();
-    for r in rows("auto_buff", "item") {
-        let id = r
-            .get("id")
-            .and_then(toml::Value::as_integer)
-            .or_else(|| text(&r, "name").and_then(|n| names.item_id(&n)));
-        let Some(id) = id else { continue };
-        let never = r.get("never").and_then(toml::Value::as_bool) == Some(true);
-        let fams: Vec<String> = r
-            .get("families")
-            .and_then(toml::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if never || fams.is_empty() {
-            buffed.push(vec![Cell::Int(id), Cell::Int(-1)]);
-        } else {
-            for row in exemplars(fams) {
-                buffed.push(vec![Cell::Int(id), row[0].clone()]);
-            }
-        }
-    }
-    usd.tables.push((
-        "BuffedItems".into(),
-        Table {
-            columns: vec!["Object".into(), "Spell".into()],
-            rows: buffed,
-        },
-    ));
-    usd.tables.push((
-        "ExtraBuffSpells".into(),
-        Table {
-            columns: one("ExemplarId"),
-            rows: exemplars(strings("auto_buff", "extra")),
-        },
-    ));
-    let gemfood: Vec<Vec<Cell>> = rows("auto_heal", "item")
-        .iter()
-        .filter_map(|r| {
-            let spell = r.get("spell").and_then(toml::Value::as_integer)?;
-            Some(vec![Cell::Str(text(r, "name")?), Cell::Int(spell)])
-        })
-        .collect();
-    usd.tables.push((
-        "GemFoodItems".into(),
-        Table {
-            columns: vec!["Name".into(), "Spell".into()],
-            rows: gemfood,
-        },
-    ));
-    let uses: Vec<Vec<Cell>> = rows("items", "use")
-        .iter()
-        .map(|r| {
-            let object = r
-                .get("id")
-                .and_then(toml::Value::as_integer)
-                .map_or_else(|| Cell::Str(text(r, "name").unwrap_or_default()), Cell::Int);
-            let uses = r.get("uses").and_then(toml::Value::as_integer).unwrap_or(0);
-            vec![object, Cell::Int(uses)]
-        })
-        .collect();
-    usd.tables.push((
-        "ItemUseSpecifiers".into(),
-        Table {
-            columns: vec!["Object".into(), "Uses".into()],
-            rows: uses,
-        },
-    ));
-    let mut monsters = Vec::new();
-    for r in rows("auto_combat", "monster") {
-        let name = text(&r, "name").unwrap_or_default();
-        let damage = text(&r, "damage").unwrap_or_else(|| "auto".into());
-        let number = DAMAGE_TYPES
-            .iter()
-            .find(|(_, d)| d.eq_ignore_ascii_case(&damage))
-            .map_or(DAMAGE_AUTO, |(n, _)| *n);
-        let debuffs: Vec<String> = r
-            .get("debuffs")
-            .and_then(toml::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let weapon = text(&r, "weapon").filter(|w| !w.eq_ignore_ascii_case("auto"));
-        let weapon_id = weapon
-            .as_deref()
-            .and_then(|w| names.item_id(w))
-            .unwrap_or(-1);
-        let mut row = vec![
-            Cell::Str(if name.is_empty() {
-                DEFAULT_ROW.into()
-            } else {
-                name
-            }),
-            Cell::Int(
-                r.get("priority")
-                    .and_then(toml::Value::as_integer)
-                    .unwrap_or(1),
-            ),
-            Cell::Int(number),
-            Cell::Int(weapon_id),
-        ];
-        let has = |k: &str| {
-            debuffs
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(k) || (k == "vulnerability" && d == "vuln"))
-        };
-        let col = |c: &str| {
-            DEBUFF_COLUMNS
-                .iter()
-                .find(|(n, _)| *n == c)
-                .map(|(_, k)| *k)
-        };
-        for c in &MONSTER_COLUMNS[4..18] {
-            row.push(Cell::Bool(match *c {
-                "Attack" => r
-                    .get("attack")
-                    .and_then(toml::Value::as_bool)
-                    .unwrap_or(true),
-                "Ring" | "Streak" => false,
-                other => col(other).is_some_and(has),
-            }));
-        }
-        row.push(Cell::Int(EXVULN_NONE));
-        row.push(Cell::Int(0));
-        row.push(Cell::Int(PET_AUTO));
-        row.push(Cell::Str(damage));
-        row.push(Cell::Str(weapon.unwrap_or_default()));
-        row.push(Cell::Str(String::new()));
-        row.push(Cell::Str("none".into()));
-        row.push(Cell::Str("pauto".into()));
-        monsters.push(row);
-    }
-    usd.tables.push((
-        "MyMonsters".into(),
-        Table {
-            columns: MONSTER_COLUMNS.iter().map(|c| (*c).to_owned()).collect(),
-            rows: monsters,
-        },
-    ));
-    let mut options = Vec::new();
-    for (name, section, key, conv) in OPTIONS {
-        let v = match section.split_once('.') {
-            Some((s, sub)) => get(s, sub).and_then(|t| t.get(key)),
-            None => get(section, key),
-        };
-        let Some(v) = v else { continue };
-        let cell = match (conv, v) {
-            (Conv::Metres, v) => v
-                .as_float()
-                .or_else(|| v.as_integer().map(|i| i as f64))
-                .map(|m| Cell::Num(m / UNIT)),
-            (Conv::Minutes, v) => v.as_integer().map(|m| Cell::Int(m * 60)),
-            (Conv::Height, v) => v.as_str().map(|h| {
-                Cell::Int(match h {
-                    "high" => 1,
-                    "low" => 3,
-                    _ => 2,
-                })
-            }),
-            (Conv::Bool, v) => v.as_bool().map(Cell::Bool),
-            (Conv::StopOnDeath, v) => v.as_str().map(|a| Cell::Bool(a == "stop")),
-            (_, v) => v.as_integer().map(Cell::Int),
-        };
-        if let Some(c) = cell {
-            options.push(vec![Cell::Str(name.to_owned()), c]);
-        }
-    }
-    usd.tables.push((
-        "Settings".into(),
-        Table {
-            columns: vec!["Setting".into(), "Value".into()],
-            rows: options,
-        },
-    ));
-    usd
 }

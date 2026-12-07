@@ -1,10 +1,9 @@
 //! The While You Were Away report: what one run of Keep Hunting While I Am Away did, read back from
 //! the character's log and the crash record. Time, experience by hour, kills, each death and
-//! stuck spell, loot kept and sold, components used, the rows of Buff Others and of a shop on any
-//! of the player's characters when they ran, and why it stopped.
+//! stuck spell, loot kept and sold, components used, and why it stopped.
 //!
 //! The log is the record: every number here comes from a line some activity wrote ([`crate::away`]'s
-//! tally, Auto-Loot's, Auto-Sell's, Buff Others', the watchdog's), so the report of a run is the
+//! tally, Auto-Loot's, Auto-Sell's, the watchdog's), so the report of a run is the
 //! same whether it is read the moment the run stops or after the client starts again.
 
 use std::path::Path;
@@ -32,16 +31,6 @@ pub struct DeathRow {
     pub corpse: Option<String>,
 }
 
-/// A shop's night, on one of the player's characters.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ShopRow {
-    pub character: String,
-    pub items: u32,
-    pub takings: u64,
-    /// Trades that started over after an offer changed.
-    pub restarted: u32,
-}
-
 /// One run of Keep Hunting While I Am Away.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AwayReport {
@@ -64,9 +53,6 @@ pub struct AwayReport {
     pub trips: u32,
     /// Components used, by name.
     pub components: Vec<(String, u32)>,
-    /// Buff Others: players buffed and buffs cast, when it ran.
-    pub buffed: Option<(u32, u32)>,
-    pub shops: Vec<ShopRow>,
     /// The line the run ended with; `None` when the log ends while it ran.
     pub stop: Option<String>,
     pub logged_out: Option<WallTime>,
@@ -241,7 +227,7 @@ impl AwayReport {
     }
 
     /// The last run in `character`'s log under `settings_dir` (and the file moved aside before
-    /// it), with its crash record, and the shops the player's other characters ran meanwhile.
+    /// it), with its crash record.
     #[must_use]
     pub fn from_files(settings_dir: &Path, character: &str) -> Option<Self> {
         let path = crate::log::log_path(settings_dir, character);
@@ -250,9 +236,7 @@ impl AwayReport {
         let crash = std::fs::read_to_string(crate::log::crash_path(settings_dir, character))
             .ok()
             .map(|t| crash_record(&t));
-        let mut r = Self::read(&lines, crash.as_ref())?;
-        r.shops = shops(settings_dir, character, r.began, r.ended);
-        Some(r)
+        Self::read(&lines, crash.as_ref())
     }
 
     fn read_line(&mut self, l: &LogLine, tallies: &mut Vec<(u64, u64)>) {
@@ -310,15 +294,6 @@ impl AwayReport {
                 self.sold += u32::try_from(first_number(rest).unwrap_or(0)).unwrap_or(0);
                 self.sold_for += number_after(rest, " for ").unwrap_or(0);
                 self.trips += 1;
-            }
-        } else if let Some(rest) = prefixed("Buff Others") {
-            if let Some(who) = rest.strip_prefix("Buffed ") {
-                let landed = who
-                    .split_once(": ")
-                    .and_then(|(_, n)| first_number(n))
-                    .unwrap_or(0);
-                let (p, b) = self.buffed.unwrap_or((0, 0));
-                self.buffed = Some((p + 1, b + u32::try_from(landed).unwrap_or(0)));
             }
         } else if l.kind == LineKind::Decision && t.contains(" made no progress for ") {
             self.stuck += 1;
@@ -480,38 +455,6 @@ impl AwayReport {
                 vec![format!("{}.", list.join(", "))],
             ));
         }
-        if let Some((players, buffs)) = self.buffed {
-            let who = if players == 1 {
-                "1 player".to_owned()
-            } else {
-                format!("{players} players")
-            };
-            rows.push((
-                "Buff Others".to_owned(),
-                vec![format!(
-                    "Buffed {who} with {} buffs.",
-                    grouped(u64::from(buffs))
-                )],
-            ));
-        }
-        for s in &self.shops {
-            let mut line = format!(
-                "{} sold {} for {} pyreals.",
-                s.character,
-                if s.items == 1 {
-                    "1 item".to_owned()
-                } else {
-                    format!("{} items", grouped(u64::from(s.items)))
-                },
-                grouped(s.takings)
-            );
-            match s.restarted {
-                0 => {}
-                1 => line.push_str(" 1 trade started over after an offer changed."),
-                n => line.push_str(&format!(" {n} trades started over after an offer changed.")),
-            }
-            rows.push(("Shop".to_owned(), vec![line]));
-        }
         if let Some(d) = &self.last_decision {
             let d = if d.ends_with('.') {
                 d.clone()
@@ -596,63 +539,4 @@ pub fn crash_record(text: &str) -> CrashRecord {
         }
     }
     c
-}
-
-/// What a shop on each of the player's other characters sold between `began` and `ended`, from
-/// their logs' `Shop:` lines.
-fn shops(dir: &Path, character: &str, began: WallTime, ended: WallTime) -> Vec<ShopRow> {
-    let folder = dir.join(crate::log::LOG_DIR_NAME);
-    let own = crate::log::file_stem(character);
-    let Ok(entries) = std::fs::read_dir(&folder) else {
-        return Vec::new();
-    };
-    let mut files: Vec<_> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension().is_some_and(|x| x == "log")
-                && p.file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| s != own && !s.ends_with(".1"))
-        })
-        .collect();
-    files.sort();
-    files
-        .iter()
-        .filter_map(|p| {
-            let name = p.file_stem()?.to_str()?.to_owned();
-            let lines = read_lines(p).ok()?;
-            shop_row(&name, &lines, began, ended)
-        })
-        .collect()
-}
-
-/// A shop's row from `character`'s lines between `began` and `ended`; `None` when it sold nothing
-/// and nothing started over.
-#[must_use]
-pub fn shop_row(
-    character: &str,
-    lines: &[LogLine],
-    began: WallTime,
-    ended: WallTime,
-) -> Option<ShopRow> {
-    let mut row = ShopRow {
-        character: character.to_owned(),
-        ..ShopRow::default()
-    };
-    for l in lines
-        .iter()
-        .filter(|l| (began.unix_ms..=ended.unix_ms).contains(&l.at.unix_ms))
-    {
-        let Some(rest) = l.text.strip_prefix("Shop: ") else {
-            continue;
-        };
-        if rest.starts_with("Sold ") {
-            row.items += u32::try_from(first_number(rest).unwrap_or(0)).unwrap_or(0);
-            row.takings += number_after(rest, " for ").unwrap_or(0);
-        } else if rest.contains("started over") {
-            row.restarted += 1;
-        }
-    }
-    (row.items > 0 || row.restarted > 0).then_some(row)
 }

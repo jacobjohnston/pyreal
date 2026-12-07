@@ -1,0 +1,1194 @@
+//! The RynthAi Settings window: RynthAi's Settings ported as it is, a row for each of its
+//! settings. The tabs and rows follow RynthAi's schema; a ported row reads and writes a Pyreal
+//! setting (the engine's by name, Pyreal's own options, something to open or do); every other row
+//! is greyed, takes no press and says Not ported yet; Hide not-ported rows leaves the greyed out;
+//! the dashboard's Settings launcher opens it. An instrument draws it into PNG files for a person
+//! to look at.
+
+use std::sync::Arc;
+
+use pyreal_horizon::art::Art;
+use pyreal_horizon::draw::{DrawList, Rect};
+use pyreal_horizon::options::HorizonOptions;
+use pyreal_horizon::ui::corpse::Corpse;
+use pyreal_horizon::ui::game::GameState;
+use pyreal_horizon::ui::input::{vk, InputFrame};
+use pyreal_horizon::ui::panels::automation::{
+    AutomationRequest, CombatRequest, FeatureView, HuntAsk, LootAsk, LootView, ReachView,
+    RechargeAsk, RechargeView,
+};
+use pyreal_horizon::ui::panels::rynth_settings::{
+    self, audit, ports, Bind, Client, Code, Cond, Kind, Port, Press, Row, Status, Val,
+};
+use pyreal_horizon::ui::panels::WindowId;
+use pyreal_horizon::ui::scheme::ColourScheme;
+use pyreal_horizon::ui::{HorizonUi, Outcome};
+use pyreal_plugin_api::{BotFeature, BotRule};
+use pyreal_rynthai_panel::Setting;
+
+use super::common::{breaks_text_rules, click_rect, in_world, ruled};
+use crate::Harness;
+
+/// RynthAi's tabs in its order.
+const TABS: [&str; 14] = [
+    "Interface",
+    "Game Client",
+    "Hotkeys",
+    "General",
+    "Recharge",
+    "Combat",
+    "Spell Combat",
+    "Ranges",
+    "Navigation",
+    "Buffing",
+    "Looting",
+    "Inventory",
+    "Vendoring",
+    "Diagnostics",
+];
+
+const LINES: [&str; 14] = [
+    "health_below",
+    "health_emergency_below",
+    "stamina_to_health_below",
+    "stamina_to_health_stamina",
+    "stamina_below",
+    "restam_to",
+    "mana_below",
+    "health_idle_below",
+    "stamina_idle_below",
+    "mana_idle_below",
+    "health_others_below",
+    "stamina_others_below",
+    "mana_others_below",
+    "recovery_retry_ms",
+];
+
+fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
+    let pieces = pyreal_horizon::pieces::Pieces::built_in();
+    let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
+    let options = HorizonOptions {
+        colour_scheme: scheme,
+        rynthsuite: true,
+        ..HorizonOptions::default()
+    };
+    let h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), options),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (1920.0, 1080.0),
+    };
+    (h, art)
+}
+
+/// The row of the port.
+fn row_of(port: &Port) -> &'static Row {
+    rynth_settings::setting_rows()
+        .map(|(_, r)| r)
+        .find(|r| r.id == port.id)
+        .expect("its row")
+}
+
+/// The least and most of a number row, where Pyreal's or RynthAi's.
+fn range_of(port: &Port) -> Option<(f64, f64)> {
+    if let Some((lo, hi, _)) = port.range {
+        return Some((lo, hi));
+    }
+    match row_of(port).kind {
+        Kind::Int { min, max, .. } => Some((f64::from(min), f64::from(max))),
+        Kind::Float { min, max, .. } => Some((f64::from(min), f64::from(max))),
+        _ => None,
+    }
+}
+
+/// A word the engine could hold for an engine row: RynthAi's default where Pyreal can hold it,
+/// so the pictures show a window as it might stand.
+fn word_of(port: &Port, code: Code) -> String {
+    let default = row_of(port).default_value();
+    match code {
+        Code::Flag => if default == Val::Bool(true) {
+            "yes"
+        } else {
+            "no"
+        }
+        .to_owned(),
+        Code::Num => {
+            let (lo, hi) = range_of(port).expect("a number row");
+            let n = match default {
+                Val::Num(n) => n,
+                _ => lo,
+            };
+            format!("{}", n.clamp(lo, hi))
+        }
+        // Minutes for a row of seconds, and metres for a row of yards.
+        Code::Seconds => "5".to_owned(),
+        Code::Yards => "1.83".to_owned(),
+        Code::Words(words) => {
+            let own = match default {
+                Val::Pick(i) => words.get(i).filter(|w| !w.is_empty()),
+                _ => None,
+            };
+            (*own
+                .or_else(|| words.iter().find(|w| !w.is_empty()))
+                .expect("a word"))
+            .to_owned()
+        }
+        Code::Text => "Lugian Orb".to_owned(),
+    }
+}
+
+/// The engine rows, with their keys and how they are worded.
+fn engine_rows() -> impl Iterator<Item = (&'static Port, &'static str, Code)> {
+    ports::PORTS.iter().filter_map(|p| match p.bind {
+        Bind::Engine(key, code) => Some((p, key, code)),
+        _ => None,
+    })
+}
+
+/// A character in the world whose run controller has told every view the window reads.
+fn fed(h: &mut Harness) {
+    let a = &mut h.ui.windows.automation.view;
+    a.combat.reach = Some(ReachView {
+        monster: 50,
+        ring: 5,
+        blast: 0,
+        nav_tenths: 15,
+    });
+    a.loot = Some(LootView {
+        profiles: vec!["Standard".into(), "Rares".into()],
+        profile: Some("Rares".into()),
+        chests: true,
+        combine_bags: true,
+        range: 20,
+    });
+    a.knobs = engine_rows()
+        .map(|(p, key, code)| (key, word_of(p, code)))
+        .collect();
+    a.recharge = Some(RechargeView {
+        lines: LINES.iter().map(|k| (*k, 40)).collect(),
+        failsafe_recall: false,
+        held: [false; 3],
+    });
+    for f in [BotFeature::Loot, BotFeature::SelfBuff] {
+        a.features.insert(
+            f,
+            FeatureView {
+                on: false,
+                ..FeatureView::default()
+            },
+        );
+    }
+}
+
+fn opened() -> (Harness, GameState) {
+    let state = in_world();
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    h.frame(&state);
+    h.ui.windows.open_by_name("rynth-settings");
+    fed(&mut h);
+    for _ in 0..4 {
+        h.frame(&state);
+    }
+    let _ = h.ui.windows.automation.take_requests();
+    let _ = h.ui.windows.automation.take_combat_requests();
+    (h, state)
+}
+
+fn find(h: &Harness, name: &str) -> Option<Rect> {
+    h.ui.windows
+        .rynth_settings
+        .controls
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, r)| *r)
+}
+
+fn control(h: &Harness, name: &str) -> Rect {
+    find(h, name).unwrap_or_else(|| {
+        let all: Vec<&String> =
+            h.ui.windows
+                .rynth_settings
+                .controls
+                .iter()
+                .map(|(n, _)| n)
+                .collect();
+        panic!("no control {name:?} in {all:?}")
+    })
+}
+
+fn shows(h: &Harness, text: &str) -> bool {
+    h.ui.windows.rynth_settings.texts.iter().any(|t| t == text)
+}
+
+fn window(h: &Harness) -> Rect {
+    h.ui.windows
+        .rects(1.0)
+        .into_iter()
+        .find(|(w, _)| *w == WindowId::RynthSettings)
+        .map(|(_, r)| r)
+        .expect("open")
+}
+
+fn tab(h: &mut Harness, state: &GameState, name: &str) {
+    let r = control(h, &format!("tab {name}"));
+    click_rect(h, state, r);
+    assert_eq!(
+        rynth_settings::tabs()[h.ui.windows.rynth_settings.tab].name,
+        name
+    );
+}
+
+/// Scrolls the rows until the control `name` is in sight, and its place.
+fn reach(h: &mut Harness, state: &GameState, name: &str) -> Rect {
+    h.ui.windows.rynth_settings.scroll = 0.0;
+    h.frame(state);
+    let win = window(h);
+    let top = control(h, "hide not ported").bottom() + 4.0;
+    for _ in 0..80 {
+        let r = control(h, name);
+        if r.y >= top && r.bottom() < win.bottom() - 30.0 {
+            return r;
+        }
+        h.ui.windows.rynth_settings.scroll += 120.0;
+        h.frame(state);
+        h.frame(state);
+    }
+    control(h, name)
+}
+
+/// Presses the control `name` where it stands.
+fn press(h: &mut Harness, state: &GameState, name: &str) {
+    let r = control(h, name);
+    click_rect(h, state, r);
+}
+
+fn click(h: &mut Harness, state: &GameState, name: &str) {
+    let r = reach(h, state, name);
+    click_rect(h, state, r);
+}
+
+/// What the run controller was asked since the last call.
+fn asked(h: &mut Harness) -> Vec<AutomationRequest> {
+    h.ui.windows.automation.take_requests()
+}
+
+fn combat_asked(h: &mut Harness) -> Vec<CombatRequest> {
+    h.ui.windows.automation.take_combat_requests()
+}
+
+#[test]
+fn it_opens_by_name_and_the_dashboards_settings_launcher_opens_it() {
+    let (h, _) = opened();
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert_eq!(
+        WindowId::from_name("rynthai-settings"),
+        Some(WindowId::RynthSettings)
+    );
+    // Pyreal's own Options stays its own window.
+    assert!(!h.ui.windows.is_open(WindowId::Options));
+}
+
+#[test]
+fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
+    let tabs = rynth_settings::tabs();
+    let names: Vec<&str> = tabs.iter().map(|t| t.name).collect();
+    assert_eq!(names, TABS);
+    // The group headings stand over the first tab of each group.
+    let groups: Vec<(&str, Option<&str>)> = tabs.iter().map(|t| (t.name, t.group)).collect();
+    assert_eq!(groups[0].1, Some("RynthCore \u{b7} this PC"));
+    assert_eq!(groups[3].1, Some("RynthAi \u{b7} saved in the profile"));
+    assert_eq!(groups[13].1, Some("Support"));
+    assert_eq!(groups.iter().filter(|(_, g)| g.is_some()).count(), 3);
+    // RynthAi's schema holds 353 rows a person can set or press, in 64 sections.
+    let rows: usize = tabs
+        .iter()
+        .map(|t| t.rows.iter().filter(|r| r.is_setting()).count())
+        .sum();
+    assert_eq!(rows, 353);
+    let sections: usize = tabs
+        .iter()
+        .map(|t| {
+            t.rows
+                .iter()
+                .filter(|r| matches!(r.kind, Kind::Section))
+                .count()
+        })
+        .sum();
+    assert_eq!(sections, 64);
+    // Ids are unique, and every row a condition names is there.
+    let mut ids: Vec<&str> = rynth_settings::setting_rows().map(|(_, r)| r.id).collect();
+    ids.sort_unstable();
+    let before = ids.len();
+    ids.dedup();
+    assert_eq!(before, ids.len(), "ids are unique");
+    for (_, r) in tabs.iter().flat_map(|t| t.rows.iter().map(move |r| (t, r))) {
+        match r.when {
+            Cond::Is(i) | Cond::Not(i) | Cond::Eq(i, _) | Cond::Ne(i, _) | Cond::Filled(i) => {
+                assert!(ids.binary_search(&i).is_ok(), "{} names {i}", r.label);
+            }
+            Cond::Always | Cond::Never => {}
+        }
+    }
+}
+
+#[test]
+fn the_window_draws_the_sidebar_header_and_summary() {
+    let (mut h, state) = opened();
+    for name in TABS {
+        control(&h, &format!("tab {name}"));
+    }
+    for group in [
+        "RynthCore \u{b7} this PC",
+        "RynthAi \u{b7} saved in the profile",
+        "Support",
+    ] {
+        assert!(shows(&h, group), "{group}");
+    }
+    assert!(shows(&h, "Advanced Settings > Interface"));
+    // Per-tab counts on the sidebar tabs.
+    let (ported, total) = ports::totals();
+    for t in rynth_settings::tabs() {
+        let (p, of) = ports::counts(t);
+        let count = format!("{p}/{of}");
+        assert!(shows(&h, &count), "{} {count}", t.name);
+    }
+    tab(&mut h, &state, "Recharge");
+    h.frame(&state);
+    assert!(shows(&h, "Advanced Settings > Recharge"));
+    let recharge = &rynth_settings::tabs()[h.ui.windows.rynth_settings.tab];
+    let (p, of) = ports::counts(recharge);
+    let summary = format!("{ported} of {total} settings are ported (this tab {p} of {of}).");
+    assert!(
+        h.ui.windows
+            .rynth_settings
+            .texts
+            .iter()
+            .any(|t| t.contains(&summary)),
+        "{summary} in {:?}",
+        h.ui.windows.rynth_settings.texts
+    );
+    // Pyreal's own Options is a button away.
+    press(&mut h, &state, "pyreal options");
+    assert!(h.ui.windows.is_open(WindowId::Options));
+}
+
+#[test]
+fn every_row_a_tab_shows_is_drawn() {
+    let (mut h, state) = opened();
+    for (i, t) in rynth_settings::tabs().iter().enumerate() {
+        tab(&mut h, &state, t.name);
+        h.frame(&state);
+        for row in t.rows.iter().filter(|r| r.is_setting()) {
+            if !matches!(row.when, Cond::Always) {
+                continue;
+            }
+            let name = match row.kind {
+                Kind::Int { .. } | Kind::Float { .. } => format!("{} box", row.id),
+                Kind::Trace => format!("{} all on", row.id),
+                _ => row.id.to_owned(),
+            };
+            assert!(
+                find(&h, &name).is_some(),
+                "tab {i} {}: {} has no control {name}",
+                t.name,
+                row.label
+            );
+        }
+    }
+}
+
+/// The rows of the tabs named, which are not ported and are drawn.
+fn greyed_rows(tabs: &[&str]) -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut out = Vec::new();
+    for t in rynth_settings::tabs()
+        .iter()
+        .filter(|t| tabs.contains(&t.name))
+    {
+        for r in t.rows.iter().filter(|r| r.is_setting()) {
+            if !matches!(r.when, Cond::Always) || ports::port_of(r.id).is_some() {
+                continue;
+            }
+            let name = match r.kind {
+                Kind::Int { .. } | Kind::Float { .. } => "up",
+                Kind::Combo { .. } | Kind::Button { .. } | Kind::Bool { .. } => "",
+                _ => continue,
+            };
+            out.push((t.name, r.id, name));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_row_with_nothing_behind_it_is_greyed_and_cannot_be_pressed_or_changed() {
+    let (mut h, state) = opened();
+    let before_prefs = h.ui.windows.rynthai.state.prefs.clone();
+    let mut pressed = 0;
+    for (tab_name, id, part) in greyed_rows(&["Combat", "Looting", "Navigation", "General"]) {
+        tab(&mut h, &state, tab_name);
+        let name = if part.is_empty() {
+            id.to_owned()
+        } else {
+            format!("{id} {part}")
+        };
+        let at = reach(&mut h, &state, &name);
+        click_rect(&mut h, &state, at);
+        assert!(asked(&mut h).is_empty(), "{id} asked the run controller");
+        assert!(combat_asked(&mut h).is_empty(), "{id} asked Auto-Combat");
+        assert!(
+            !h.ui.windows.rynth_settings.takes_escape(),
+            "{id} opened a list"
+        );
+        assert!(
+            !h.ui.windows.is_open(WindowId::Options),
+            "{id} opened a window"
+        );
+        pressed += 1;
+    }
+    assert!(pressed > 50, "{pressed} greyed rows pressed");
+    assert_eq!(h.ui.windows.rynthai.state.prefs, before_prefs);
+}
+
+#[test]
+fn a_greyed_row_carries_the_badge_and_a_tooltip_saying_what_is_missing() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Combat");
+    h.frame(&state);
+    assert!(shows(&h, "Not ported yet"));
+    let name = "combat/targeting/melee-through-walls";
+    let r = reach(&mut h, &state, name);
+    h.move_to(r.x + 4.0, r.y + 4.0);
+    for _ in 0..40 {
+        h.frame(&state);
+    }
+    let gap = ports::GAPS
+        .iter()
+        .find(|g| name.starts_with(g.prefix))
+        .expect("a gap");
+    let line = format!("Not ported yet. {}", gap.missing);
+    assert!(
+        shows(&h, &line),
+        "{line} in {:?}",
+        h.ui.windows.rynth_settings.texts
+    );
+    // RynthAi's own tooltip follows it.
+    assert!(
+        h.ui.windows
+            .rynth_settings
+            .texts
+            .iter()
+            .any(|t| t.starts_with("On: melee reaches a monster")),
+        "{:?}",
+        h.ui.windows.rynth_settings.texts
+    );
+}
+
+#[test]
+fn hide_not_ported_rows_leaves_only_the_rows_that_work() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Ranges");
+    h.frame(&state);
+    assert!(!h.ui.windows.rynth_settings.hide_missing, "off at first");
+    let approach = "ranges/standard-ranges-yards/approach-range box";
+    assert!(find(&h, approach).is_some());
+    press(&mut h, &state, "hide not ported");
+    h.frame(&state);
+    assert!(h.ui.windows.rynth_settings.hide_missing);
+    assert!(find(&h, approach).is_none(), "left out");
+    for id in [
+        "ranges/standard-ranges-yards/disengage-range",
+        "ranges/corpse-acquisition-yards/corpse-min-yd",
+        "ranges/standard-ranges-yards/monster-range",
+        "ranges/standard-ranges-yards/ring-range",
+        "ranges/corpse-acquisition-yards/corpse-max-yd",
+    ] {
+        assert!(find(&h, &format!("{id} box")).is_some(), "{id} kept");
+    }
+    // A tab with nothing ported shows no row at all, and no heading.
+    tab(&mut h, &state, "Vendoring");
+    h.frame(&state);
+    assert!(!shows(&h, "Not ported yet"));
+    assert!(!shows(&h, "AutoVendor"));
+    // Off again, they are back.
+    press(&mut h, &state, "hide not ported");
+    h.frame(&state);
+    assert!(shows(&h, "Not ported yet"));
+    assert!(shows(&h, "AutoVendor"));
+}
+
+#[test]
+fn a_ported_number_writes_through_by_arrows_and_by_typing() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Recharge");
+    let id = "recharge/in-combat-target-within-monster-range/heal-at";
+    click(&mut h, &state, &format!("{id} up"));
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Recharge(RechargeAsk::Line(
+            "health_below",
+            41
+        ))]
+    );
+    // Shown at once.
+    let line =
+        h.ui.windows
+            .automation
+            .view
+            .recharge
+            .as_ref()
+            .expect("fed")
+            .lines[0];
+    assert_eq!(line, ("health_below", 41));
+    for (typed, want) in [("55", 55), ("500", 100)] {
+        click(&mut h, &state, &format!("{id} box"));
+        h.input.chars = typed.chars().collect();
+        h.frame(&state);
+        h.input.keys.push(vk::ENTER);
+        h.frame(&state);
+        h.frame(&state);
+        assert_eq!(
+            asked(&mut h),
+            [AutomationRequest::Recharge(RechargeAsk::Line(
+                "health_below",
+                want
+            ))],
+            "{typed}"
+        );
+    }
+    // The number's box is big enough to use.
+    let r = control(&h, &format!("{id} box"));
+    assert!(r.w >= 60.0 && r.h >= 20.0, "{r:?}");
+    // Another row of the same drawer asks its own line.
+    click(
+        &mut h,
+        &state,
+        "recharge/kits-potions/emergency-heal-at down",
+    );
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Recharge(RechargeAsk::Line(
+            "health_emergency_below",
+            39
+        ))]
+    );
+}
+
+#[test]
+fn ranges_hunting_and_the_corpse_range_write_through_in_their_own_units() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Ranges");
+    click(
+        &mut h,
+        &state,
+        "ranges/standard-ranges-yards/monster-range up",
+    );
+    let asks = combat_asked(&mut h);
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert!(matches!(
+        asks[0],
+        CombatRequest::Reach(pyreal_horizon::ui::panels::automation::ReachAsk::Monster(
+            51
+        ))
+    ));
+    // The corpse range is in yards on RynthAi's row and in metres in Pyreal.
+    click(
+        &mut h,
+        &state,
+        "ranges/corpse-acquisition-yards/corpse-max-yd box",
+    );
+    h.input.chars = "50".chars().collect();
+    h.frame(&state);
+    h.input.keys.push(vk::ENTER);
+    h.frame(&state);
+    h.frame(&state);
+    let asks = asked(&mut h);
+    assert!(
+        matches!(&asks[..], [AutomationRequest::Loot(LootAsk::Range(46))]),
+        "{asks:?}"
+    );
+    tab(&mut h, &state, "Navigation");
+    click(&mut h, &state, "navigation/outdoor-hunt/hunt-range-yd up");
+    let asks = combat_asked(&mut h);
+    assert!(
+        matches!(&asks[..], [CombatRequest::Hunt(HuntAsk::Range(n))] if *n > 0),
+        "{asks:?}"
+    );
+}
+
+#[test]
+fn switches_and_lists_write_through_and_a_choice_pyreal_cant_do_is_greyed() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Buffing");
+    click(&mut h, &state, "buffing/top/enable-buffing");
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Switch {
+            feature: BotFeature::SelfBuff,
+            on: true
+        }]
+    );
+    tab(&mut h, &state, "Looting");
+    click(&mut h, &state, "looting/top/loot-nearby-chests");
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Loot(LootAsk::Chests(false))]
+    );
+    // The profile list is the folder's, with the Keep marks only first.
+    click(&mut h, &state, "looting/top/loot-profile");
+    assert!(
+        h.ui.windows.rynth_settings.takes_escape(),
+        "the list is open"
+    );
+    press(&mut h, &state, "looting/top/loot-profile item 1");
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Loot(LootAsk::Profile(Some(
+            "Standard".into()
+        )))]
+    );
+    // Loot From: RynthAi's three choices, all of them Pyreal's.
+    click(&mut h, &state, "looting/corpse-ownership/loot-from");
+    press(&mut h, &state, "looting/corpse-ownership/loot-from item 2");
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Knob("loot.from", "all".into())]
+    );
+    // Targeting: the choices Pyreal can't do are greyed in the list.
+    tab(&mut h, &state, "Combat");
+    click(&mut h, &state, "combat/targeting/targeting");
+    press(&mut h, &state, "combat/targeting/targeting item 2");
+    assert!(asked(&mut h).is_empty(), "Pyreal never picks the farthest");
+    press(&mut h, &state, "combat/targeting/targeting item 4");
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Knob("combat.ranking", "attacker".into())]
+    );
+    // Stop Macro On Death is Staying Safe's Stop.
+    tab(&mut h, &state, "General");
+    click(&mut h, &state, "general/safety-stops/stop-macro-on-death");
+    let asks = combat_asked(&mut h);
+    assert!(
+        matches!(&asks[..], [CombatRequest::StaySafe(c)] if c.after_death == 2),
+        "{asks:?}"
+    );
+}
+
+#[test]
+fn a_ported_row_without_a_character_is_greyed_and_asks_nothing() {
+    let state = in_world();
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    h.frame(&state);
+    h.ui.windows.open_by_name("rynth-settings");
+    for _ in 0..4 {
+        h.frame(&state);
+    }
+    tab(&mut h, &state, "Recharge");
+    click(
+        &mut h,
+        &state,
+        "recharge/in-combat-target-within-monster-range/heal-at up",
+    );
+    assert!(asked(&mut h).is_empty());
+}
+
+#[test]
+fn every_ported_row_resolves_to_a_setting_pyreal_has() {
+    assert!(ports::mistakes().is_empty(), "{:?}", ports::mistakes());
+    let state = in_world();
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    h.frame(&state);
+    fed(&mut h);
+    let live = h.ui.windows.rynth_live(&state);
+    for port in ports::PORTS {
+        match port.bind {
+            Bind::Open(id) => assert!(h.ui.windows.offers(id)),
+            _ => assert!(live.contains_key(port.id), "{} has no value", port.id),
+        }
+        // A dashboard setting has its entry in My settings.
+        if let Some(s) = port.pin {
+            assert_eq!(port.bind, Bind::Setting(s), "{}", port.id);
+        }
+        let row = rynth_settings::setting_rows()
+            .map(|(_, r)| r)
+            .find(|r| r.id == port.id)
+            .expect("its row");
+        if let (Some(Val::Num(n)), Some((min, max))) = (live.get(port.id), range_of(port)) {
+            assert!(
+                *n >= min - 1.0 && *n <= max + 1.0,
+                "{}: {n} outside {min} to {max}",
+                row.id
+            );
+        }
+    }
+    // Every row has a port or says what it lacks.
+    for (_, r) in rynth_settings::setting_rows() {
+        assert!(ports::status(r.id).is_some(), "{}", r.id);
+    }
+    let ported = rynth_settings::setting_rows()
+        .filter(|(_, r)| matches!(ports::status(r.id), Some(Status::Ported(_))))
+        .count();
+    assert_eq!(ported, ports::PORTS.len());
+}
+
+#[test]
+fn a_dashboard_setting_is_pinned_from_its_row_and_other_rows_offer_nothing() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Ranges");
+    let r = reach(
+        &mut h,
+        &state,
+        "ranges/standard-ranges-yards/monster-range box",
+    );
+    h.move_to(r.x - 100.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.frame(&state);
+    let item = control(&h, "pin menu");
+    click_rect(&mut h, &state, item);
+    assert_eq!(
+        h.ui.windows.rynthai.state.prefs.pinned,
+        [Setting::MonsterRange]
+    );
+    // Pressed again it is taken out.
+    let r = reach(
+        &mut h,
+        &state,
+        "ranges/standard-ranges-yards/monster-range box",
+    );
+    h.move_to(r.x - 100.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.frame(&state);
+    press(&mut h, &state, "pin menu");
+    assert!(h.ui.windows.rynthai.state.prefs.pinned.is_empty());
+    // A row the dashboard has no entry for has no menu.
+    tab(&mut h, &state, "Navigation");
+    let r = reach(&mut h, &state, "navigation/outdoor-hunt/hunt-range-yd box");
+    h.move_to(r.x - 100.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(find(&h, "pin menu").is_none());
+}
+
+#[test]
+fn a_per_monster_button_opens_the_monsters_window() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Spell Combat");
+    click(
+        &mut h,
+        &state,
+        "spell-combat/attack-spell-shapes-default-monster/per-monster",
+    );
+    assert!(h.ui.windows.is_open(WindowId::Monsters));
+}
+
+#[test]
+fn the_audit_is_written_from_the_tables_and_matches_the_file_kept_with_the_code() {
+    let text = audit::markdown();
+    let (ported, total) = ports::totals();
+    assert!(text.contains(&format!("{ported} of {total} settings are ported")));
+    for t in TABS {
+        assert!(text.contains(&format!("## {t} (")), "{t}");
+    }
+    assert!(text.contains("## What to build next"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../docs/rynthai-settings-port.md");
+    if std::env::var_os("PYREAL_UPDATE_AUDIT").is_some() {
+        std::fs::write(&path, &text).expect("the audit is written");
+    }
+    let kept = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    assert!(
+        kept == text,
+        "docs/rynthai-settings-port.md is out of date: run this test with PYREAL_UPDATE_AUDIT=1"
+    );
+}
+
+#[test]
+fn what_the_port_says_for_itself_follows_the_text_rules() {
+    let mut all: Vec<String> = Vec::new();
+    for g in ports::GAPS {
+        all.push(g.missing.to_owned());
+        all.push(g.group.to_owned());
+    }
+    for p in ports::PORTS {
+        all.push(p.note.to_owned());
+        all.push(p.bind.says());
+        all.extend(p.greyed_items.iter().map(|(_, w)| (*w).to_owned()));
+        all.extend(p.items.iter().map(|s| (*s).to_owned()));
+        all.extend(p.caption.map(str::to_owned));
+    }
+    all.extend(
+        [
+            rynth_settings::NO_CHARACTER,
+            rynth_settings::LAYOUT_OPEN,
+            rynth_settings::NO_CORPSE,
+            rynth_settings::NOTHING_POPPED,
+            rynth_settings::NO_FOLDER,
+        ]
+        .map(str::to_owned),
+    );
+    let bad: Vec<String> = all
+        .iter()
+        .filter_map(|t| breaks_text_rules(t).map(|why| format!("{why}: {t}")))
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+    let (mut h, state) = opened();
+    for t in ["Combat", "Recharge", "Looting"] {
+        tab(&mut h, &state, t);
+        h.frame(&state);
+        for line in &h.ui.windows.rynth_settings.texts {
+            // RynthAi's own labels and tooltips are kept as they are; the port's sentences are not.
+            if line.starts_with("Not ported yet.") || line.contains("settings are ported") {
+                assert_eq!(breaks_text_rules(line), None, "{line:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_control_is_big_enough() {
+    let (mut h, state) = opened();
+    for t in ["Recharge", "Looting", "Navigation"] {
+        tab(&mut h, &state, t);
+        h.frame(&state);
+        for (name, r) in &h.ui.windows.rynth_settings.controls {
+            if name.ends_with("label") {
+                continue;
+            }
+            assert!(r.h >= 16.0 && r.w >= 16.0, "{name}: {r:?}");
+        }
+    }
+}
+
+/// A value for the row other than the one it shows, as the window would hand it over.
+fn another(port: &Port, code: Code, shown: &Val) -> Val {
+    match (code, shown) {
+        (Code::Flag, Val::Bool(b)) => Val::Bool(!b),
+        (Code::Num, Val::Num(n)) => {
+            let (lo, hi) = range_of(port).expect("a number row");
+            Val::Num(if (*n - hi).abs() < 0.5 {
+                lo
+            } else {
+                hi.round()
+            })
+        }
+        (Code::Seconds, Val::Num(n)) => Val::Num(n + 120.0),
+        (Code::Yards, Val::Num(n)) => Val::Num(n + 1.0),
+        (Code::Words(words), Val::Pick(at)) => Val::Pick(
+            words
+                .iter()
+                .enumerate()
+                .position(|(i, w)| i != *at && !w.is_empty())
+                // A list of one choice writes that choice.
+                .unwrap_or(*at),
+        ),
+        (Code::Text, Val::Text(_)) => Val::Text("Portal Gem".to_owned()),
+        other => panic!("{}: {other:?}", port.id),
+    }
+}
+
+#[test]
+fn every_engine_row_reads_the_engines_value_and_asks_for_the_new_one() {
+    let (mut h, state) = opened();
+    let live = h.ui.windows.rynth_live(&state);
+    let mut rows = 0;
+    for (port, key, code) in engine_rows() {
+        let word = word_of(port, code);
+        let shown = live.get(port.id).expect("read").clone();
+        assert_eq!(Some(&shown), code.read(&word).as_ref(), "{key}");
+        let new = another(port, code, &shown);
+        let word = code.write(&new).expect("a word");
+        let mut out = Outcome::default();
+        h.ui.windows
+            .rynth_write(&state, port.id, &new, 0.0, &mut out);
+        assert_eq!(
+            asked(&mut h),
+            [AutomationRequest::Knob(key, word.clone())],
+            "{key}"
+        );
+        // Shown at once, as the engine will say it.
+        assert_eq!(
+            h.ui.windows.automation.view.knobs.get(key),
+            Some(&word),
+            "{key}"
+        );
+        let after = h.ui.windows.rynth_live(&state);
+        let read = after.get(port.id).expect("read");
+        match (read, &new) {
+            (Val::Num(a), Val::Num(b)) => assert!((a - b).abs() < 0.02, "{key}: {a} {b}"),
+            _ => assert_eq!(read, &new, "{key}"),
+        }
+        rows += 1;
+    }
+    assert_eq!(rows, engine_rows().count());
+    assert!(rows > 80, "{rows}");
+}
+
+#[test]
+fn engine_rows_are_greyed_with_no_character_and_where_the_world_refuses_them() {
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    let state = in_world();
+    h.frame(&state);
+    // No character has told its settings.
+    let live = h.ui.windows.rynth_live(&state);
+    for (port, key, _) in engine_rows() {
+        assert!(!live.contains_key(port.id), "{key}");
+    }
+    h.ui.windows.open_by_name("rynth-settings");
+    for _ in 0..4 {
+        h.frame(&state);
+    }
+    tab(&mut h, &state, "Combat");
+    click(&mut h, &state, "combat/targeting/target-lock");
+    assert!(asked(&mut h).is_empty());
+
+    // A world that refuses Auto-Loot holds its rows.
+    let (mut h, _) = harness_and_art(ColourScheme::Horizon);
+    let state = ruled(&[(BotFeature::Loot, BotRule::Deny)]);
+    h.frame(&state);
+    h.ui.windows.open_by_name("rynth-settings");
+    fed(&mut h);
+    for _ in 0..4 {
+        h.frame(&state);
+    }
+    let _ = asked(&mut h);
+    tab(&mut h, &state, "Looting");
+    click(&mut h, &state, "looting/top/boost-loot-priority");
+    assert!(asked(&mut h).is_empty());
+}
+
+#[test]
+fn a_list_greys_exactly_the_choices_pyreal_has_no_word_for() {
+    for (port, key, code) in engine_rows() {
+        let Code::Words(words) = code else { continue };
+        let items = match row_of(port).kind {
+            _ if !port.items.is_empty() => port.items.len(),
+            Kind::Combo { items, .. } => items.len(),
+            _ => panic!("{key} is no list"),
+        };
+        assert_eq!(words.len(), items, "{key}");
+        for (i, word) in words.iter().enumerate() {
+            let greyed = port.greyed_items.iter().any(|(n, _)| *n == i);
+            assert_eq!(word.is_empty(), greyed, "{key} choice {i}");
+            assert_eq!(code.write(&Val::Pick(i)).is_none(), greyed, "{key} {i}");
+        }
+    }
+}
+
+#[test]
+fn seconds_are_kept_as_minutes_and_yards_as_metres() {
+    assert_eq!(Code::Seconds.read("5"), Some(Val::Num(300.0)));
+    assert_eq!(Code::Seconds.write(&Val::Num(420.0)), Some("7".to_owned()));
+    assert_eq!(Code::Yards.read("1.83"), Some(Val::Num(2.0)));
+    assert_eq!(Code::Yards.write(&Val::Num(3.0)), Some("2.74".to_owned()));
+    assert_eq!(Code::Flag.write(&Val::Bool(false)), Some("no".to_owned()));
+    assert_eq!(
+        Code::Text.write(&Val::Text("  Orb ".to_owned())),
+        Some("Orb".to_owned())
+    );
+    assert_eq!(Code::Num.read("nonsense"), None);
+}
+
+#[test]
+fn a_value_the_row_has_no_choice_for_is_listed_as_it_is() {
+    let (mut h, state) = opened();
+    h.ui.windows
+        .automation
+        .view
+        .knobs
+        .insert("recall.spell", "157".to_owned());
+    let live = h.ui.windows.rynth_live(&state);
+    assert_eq!(
+        live.get("general/on-death/recall-spell"),
+        Some(&Val::Pick(1))
+    );
+}
+
+#[test]
+fn a_text_row_is_typed_into() {
+    let (mut h, state) = opened();
+    // Recall Item shows while Recall On Death is Item.
+    h.ui.windows
+        .automation
+        .view
+        .knobs
+        .insert("recall.after_death", "item".to_owned());
+    h.ui.windows
+        .automation
+        .view
+        .knobs
+        .insert("recall.item", String::new());
+    tab(&mut h, &state, "General");
+    click(&mut h, &state, "general/on-death/recall-item");
+    h.input.chars = "Orb".chars().collect();
+    h.frame(&state);
+    h.input.keys.push(vk::ENTER);
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Knob("recall.item", "Orb".into())]
+    );
+}
+
+/// Sets the row `id` as the window does, and what it handed to the client.
+fn set_row(h: &mut Harness, state: &GameState, id: &str, val: &Val) -> Outcome {
+    let mut out = Outcome::default();
+    h.ui.windows.rynth_write(state, id, val, 0.0, &mut out);
+    out
+}
+
+fn bound(bind: Bind) -> &'static str {
+    ports::PORTS
+        .iter()
+        .find(|p| p.bind == bind)
+        .unwrap_or_else(|| panic!("no row is bound to {bind:?}"))
+        .id
+}
+
+#[test]
+fn pyreals_own_options_are_read_and_written() {
+    let (mut h, state) = opened();
+    let scheme = bound(Bind::Client(Client::Scheme));
+    let last = ColourScheme::ALL.len() - 1;
+    let out = set_row(&mut h, &state, scheme, &Val::Pick(last));
+    assert_eq!(
+        out.settings,
+        [(
+            "colour-scheme".to_owned(),
+            ColourScheme::ALL[last].word().to_owned()
+        )]
+    );
+    assert_eq!(h.ui.windows.rynth_live(&state)[scheme], Val::Pick(last));
+
+    let scale = bound(Bind::Client(Client::Scale));
+    let out = set_row(&mut h, &state, scale, &Val::Pick(0));
+    assert_eq!(out.settings, [("scale".to_owned(), "auto".to_owned())]);
+    let out = set_row(&mut h, &state, scale, &Val::Pick(1));
+    assert_eq!(out.settings[0].0, "scale");
+    assert!(
+        out.settings[0].1.parse::<f32>().is_ok(),
+        "{:?}",
+        out.settings
+    );
+
+    let marks = bound(Bind::Client(Client::NavMarkers));
+    let was = h.ui.windows.options_page.nav_marks.on;
+    let out = set_row(&mut h, &state, marks, &Val::Bool(!was));
+    assert_eq!(out.settings.len(), 1);
+    assert_eq!(h.ui.windows.options_page.nav_marks.on, !was);
+    assert_eq!(h.ui.windows.rynth_live(&state)[marks], Val::Bool(!was));
+
+    let low = bound(Bind::Client(Client::LowPower));
+    for pick in [1, 0] {
+        set_row(&mut h, &state, low, &Val::Pick(pick));
+        assert_eq!(h.ui.windows.rynth_live(&state)[low], Val::Pick(pick));
+    }
+}
+
+#[test]
+fn the_hud_rows_open_the_layout_and_change_sizes() {
+    let (mut h, state) = opened();
+    let size = bound(Bind::Client(Client::HudSize("hotbars")));
+    let lock = bound(Bind::Client(Client::HudLock));
+    set_row(&mut h, &state, size, &Val::Pick(7));
+    h.frame(&state);
+    h.frame(&state);
+    // The size is the HUD layout's own, which the interface says back each frame.
+    assert_eq!(
+        h.ui.windows.rynth_settings.hud_sizes.get("hotbars"),
+        Some(&1.5)
+    );
+    assert_eq!(h.ui.windows.rynth_live(&state)[size], Val::Pick(7));
+
+    assert_eq!(h.ui.windows.rynth_live(&state)[lock], Val::Bool(true));
+    set_row(&mut h, &state, lock, &Val::Bool(false));
+    assert!(h.ui.windows.is_open(WindowId::Layout));
+    h.frame(&state);
+    // The HUD Layout window holds the layout while it is open.
+    set_row(&mut h, &state, size, &Val::Pick(8));
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(
+        h.ui.windows.rynth_settings.hud_sizes.get("hotbars"),
+        Some(&1.5)
+    );
+    set_row(&mut h, &state, lock, &Val::Bool(true));
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Layout));
+}
+
+#[test]
+fn the_buttons_do_what_they_say_and_wait_while_there_is_nothing_to_do() {
+    let (mut h, state) = opened();
+    let press_row = |p: Press| bound(Bind::Press(p));
+    let yes = Val::Bool(true);
+
+    let out = set_row(&mut h, &state, press_row(Press::ResetColours), &yes);
+    assert_eq!(out.settings[0].0, "colour-scheme");
+
+    // No corpse is on record: nothing happens.
+    set_row(&mut h, &state, press_row(Press::MarkCorpse), &yes);
+    assert!(h.ui.windows.waypoints.active.is_none());
+    assert!(!h.ui.windows.is_open(WindowId::Map));
+
+    h.ui.windows.waypoints.corpse.active = Some(Corpse {
+        ns: 40.4,
+        ew: 34.5,
+        in_dungeon: false,
+        cell: None,
+    });
+    set_row(&mut h, &state, press_row(Press::MarkCorpse), &yes);
+    assert!(h.ui.windows.waypoints.active.is_some());
+    assert!(h.ui.windows.is_open(WindowId::Map));
+
+    let out = set_row(&mut h, &state, press_row(Press::ItemCounts), &yes);
+    assert_eq!(
+        out.settings,
+        [("item-counts".to_owned(), "true".to_owned())]
+    );
+    assert!(h.ui.windows.is_open(WindowId::Inventory));
+}
+
+/// An instrument: the window on three of its tabs, into `<PYREAL_UI_SHOTS>/rynth-settings-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_world();
+    for (scheme, scheme_name) in [(ColourScheme::Horizon, "horizon")] {
+        for name in ["Recharge", "Combat", "Navigation", "Looting", "Interface"] {
+            let (mut h, art) = harness_and_art(scheme);
+            h.frame(&state);
+            h.ui.windows.open_by_name("rynth-settings");
+            fed(&mut h);
+            for _ in 0..20 {
+                h.frame(&state);
+            }
+            tab(&mut h, &state, name);
+            for _ in 0..10 {
+                h.frame(&state);
+            }
+            h.move_to(0.0, 0.0);
+            h.frame(&state);
+            crate::ui_shots::write(
+                &dir.join(format!(
+                    "rynth-settings-{}-{scheme_name}.png",
+                    name.to_lowercase()
+                )),
+                &h,
+                &art,
+            );
+        }
+    }
+}

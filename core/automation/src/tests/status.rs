@@ -53,7 +53,7 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
     r.world.set_policy(
         &[
             (BotFeature::Combat, BotRule::Attended),
-            (BotFeature::Shop, BotRule::Deny),
+            (BotFeature::VendorTrip, BotRule::Deny),
         ],
         &[],
     );
@@ -63,7 +63,7 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
         Some(action(ActionKind::Cast, "casting")),
     );
     r.add(
-        TestActivity::new("shop", Priority::Errands, Some(BotFeature::Shop)),
+        TestActivity::new("sell", Priority::Errands, Some(BotFeature::VendorTrip)),
         Some("a buyer"),
         None,
     );
@@ -73,7 +73,7 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
         None,
     );
     r.on(BotFeature::SelfBuff).unwrap();
-    let _ = r.on(BotFeature::Shop);
+    let _ = r.on(BotFeature::VendorTrip);
     r.on(BotFeature::Combat).unwrap();
     r.tick();
     let st = r.auto.status();
@@ -81,12 +81,12 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
     assert!(buff.on);
     assert_eq!(buff.gate, GateKind::Allowed);
     assert_eq!(buff.state, ActivityState::WaitingForServer);
-    let shop = st.feature(BotFeature::Shop).unwrap();
+    let shop = st.feature(BotFeature::VendorTrip).unwrap();
     assert!(!shop.on);
     assert_eq!(shop.gate, GateKind::NotAllowed);
     assert_eq!(
         shop.state,
-        ActivityState::Refused("This server does not allow Shop.".into())
+        ActivityState::Refused("This server does not allow Auto-Sell.".into())
     );
     let combat = st.feature(BotFeature::Combat).unwrap();
     assert!(combat.on && !combat.away);
@@ -96,7 +96,7 @@ fn each_feature_shows_whether_it_is_on_its_gate_and_its_state() {
     assert!(!loot.on);
     assert_eq!(loot.state, ActivityState::Idle);
     assert_eq!(st.activities.len(), 3);
-    assert_eq!(st.activity("shop").unwrap().priority, Priority::Errands);
+    assert_eq!(st.activity("sell").unwrap().priority, Priority::Errands);
     assert!(!st.paused);
     assert_eq!(st.phase, Phase::Running);
 }

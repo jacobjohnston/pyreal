@@ -1,13 +1,12 @@
 //! Scripted worlds with a fake clock: every test drives the engine tick by tick.
 
 mod actions;
-mod ai;
 mod away;
 mod buff;
-mod buff_others;
 mod chain;
 mod combat;
 mod combat_attacks;
+mod combat_rynthai;
 mod combat_stalls;
 mod combat_targets;
 mod components;
@@ -16,6 +15,7 @@ mod gate;
 mod heal;
 mod hold_source;
 mod hunt;
+mod hunt_area;
 mod lease;
 mod log;
 mod loot;
@@ -25,7 +25,7 @@ mod random;
 mod report;
 mod sell;
 mod server_status;
-mod shop;
+mod shop_window;
 mod status;
 mod switches;
 mod turns;
@@ -140,7 +140,6 @@ impl World for ScriptedWorld {
         let o = self.obs.clone();
         self.obs.signals.clear();
         self.obs.answers.clear();
-        self.obs.tells.clear();
         self.obs.hazard_hits.clear();
         self.obs.kit_results.clear();
         self.obs.journeys.clear();

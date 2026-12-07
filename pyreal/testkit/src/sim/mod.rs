@@ -20,7 +20,6 @@
 //! [`coverage`] maps each feature, activity and high-impact gap row to its scenarios, and fails
 //! when a feature has none. `cargo xtask sim <scenario> [--speed N|max] [--seed S]` runs one.
 
-pub mod claude;
 pub mod coverage;
 mod kit;
 pub mod net;

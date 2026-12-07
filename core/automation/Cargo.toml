@@ -15,8 +15,6 @@ test-support = []
 
 [dependencies]
 pyreal-plugin-api.workspace = true
-# The Claude API's requests and responses (`ai`).
-serde_json.workspace = true
 
 [lints]
 workspace = true

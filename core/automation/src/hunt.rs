@@ -2,7 +2,8 @@
 //!
 //! Two activities share one state. **Hunting a route** (`combat_route`) follows a route's points
 //! in turn: walks to each, waits out a pause, uses a portal; a circular route starts over, a
-//! linear one turns back at each end, and one walked once ends. **Hunting an area**
+//! linear one turns back at each end, and one walked once starts at its first point and ends at
+//! its last. **Hunting an area**
 //! (`combat_roam`) roams outdoors, or in a building, to place after place within a radius of a
 //! centre, Auto-Combat fighting only what is inside it, and in a dungeon patrols its rooms. The
 //! client finds a dungeon's rooms in the background ([`HuntHandle::rooms_wanted`]), with no turn
@@ -74,6 +75,10 @@ const REJOIN_AFTER: f32 = 10.0;
 /// How many points ahead a route is joined again at, at most.
 const REJOIN_AHEAD: usize = 8;
 
+/// How near its jump point a route walks before it jumps, metres: a jump a few metres short of a
+/// ledge or a stepping stone falls short.
+const JUMP_REACH: f32 = 1.0;
+
 /// Chat lines a route's chat point does not send: other bots' commands, which the server would
 /// take as chat.
 const BOT_COMMANDS: [&str; 4] = ["/vt", "/ra", "/mt", "/ub"];
@@ -116,9 +121,14 @@ pub enum Waypoint {
     Recall { spell: u32 },
     /// Say this line in chat.
     Chat(String),
-    /// Face `heading` (degrees clockwise from north) and jump, charged `hold` seconds, walking
-    /// when `walk`.
-    Jump { heading: f32, hold: f32, walk: bool },
+    /// Walk to `at`, face `heading` (degrees clockwise from north) and jump, charged `hold`
+    /// seconds, walking when `walk`. One with no place jumps where the character stands.
+    Jump {
+        at: Option<Place>,
+        heading: f32,
+        hold: f32,
+        walk: bool,
+    },
     /// Walk to this vendor and open its shop, for Auto-Sell.
     Vendor {
         at: Place,
@@ -140,8 +150,8 @@ impl Waypoint {
             | Self::Portal { at: p, .. }
             | Self::Vendor { at: p, .. }
             | Self::Npc { at: p, .. } => Some(p),
-            Self::Other { at, .. } => at.as_ref(),
-            Self::Pause(_) | Self::Recall { .. } | Self::Chat(_) | Self::Jump { .. } => None,
+            Self::Jump { at, .. } | Self::Other { at, .. } => at.as_ref(),
+            Self::Pause(_) | Self::Recall { .. } | Self::Chat(_) => None,
         }
     }
 }
@@ -240,6 +250,195 @@ const HUNT_TAKE: Duration = Duration::from_secs(2);
 
 /// How near one another monsters count as one pack, metres.
 const PACK: f32 = 10.0;
+
+/// A pack's worth is divided by one and its walk over this many metres: a pack this far off
+/// counts half, so a near pack wins unless a farther one is clearly bigger (RynthAi's
+/// `PackFarYd`).
+const PACK_FAR: f32 = 60.0;
+
+/// How many of the monsters its pick ranks first an outdoor hunt has the walks to planned
+/// (RynthAi's `PickCandidates`).
+const HUNT_WALKS: usize = 6;
+
+/// How long an outdoor hunt waits for those walks before it judges the ones unanswered by the
+/// straight line.
+const HUNT_PLAN_WAIT: Duration = Duration::from_secs(5);
+
+/// How old the walks of a search may be and still be picked by (a fight can come between), and
+/// how far from where they were asked the character may be.
+const HUNT_WALKS_OLD: Duration = Duration::from_secs(15);
+const HUNT_WALKS_MOVED: f32 = 10.0;
+
+/// The longest walk worth taking, in Hunt Ranges: farther round, the way there leads out of
+/// range of what it set out for (RynthAi's `MaxWalkFactor`).
+const HUNT_WALK_MOST: f32 = 2.0;
+
+/// The monster walked to is kept out to this many Hunt Ranges, while the walk round an obstacle
+/// takes the character farther from it (RynthAi's `KeepFactor`).
+const HUNT_KEEP: f32 = 2.0;
+
+/// The monster walked to is kept unless another is clearly better: by the nearest, a walk
+/// shorter than this share of the walk to it and shorter by [`HUNT_BEATEN_BY`] metres; by a
+/// pack, a worth this share of the other's or less.
+const HUNT_BEATEN: f32 = 0.7;
+const HUNT_BEATEN_BY: f32 = 10.0;
+
+/// At most one pick, with its walks planned, a second (RynthAi's `PickEverySec`).
+const HUNT_PICK_EVERY: Duration = Duration::from_secs(1);
+
+/// The walk to a monster is sent again to where it stands when it has moved this far from where
+/// the walk goes, and the walk is this old (RynthAi's `ReplanMovedYd` and `ReplanMinSec`).
+const HUNT_REPLAN_MOVED: f32 = 4.0;
+const HUNT_REPLAN_SOONEST: Duration = Duration::from_secs(1);
+
+/// A spot a hunt's walk got stuck at, remembered this long: no pick or roaming place whose way
+/// passes within [`SNAG_NEAR`] of it is walked to (RynthAi's `SnagSec` and `SnagYd`). The spot is
+/// [`SNAG_AHEAD`] on from where the character stood, toward where it went.
+const SNAG_KEEP: Duration = Duration::from_secs(600);
+const SNAG_NEAR: f32 = 3.0;
+const SNAG_AHEAD: f32 = 2.0;
+
+/// The roamed area is cut into squares of at most this side, metres, and at most about
+/// [`ROAM_SQUARES`] of them (RynthAi's `RoamCellMinYd` and `RoamMaxSquares`); a square the
+/// character was in this lately is not roamed to while another is due (`RoamRevisitSec`).
+const ROAM_SQUARE_MOST: f32 = 40.0;
+const ROAM_SQUARES: f32 = 400.0;
+const ROAM_REVISIT: Duration = Duration::from_secs(300);
+
+/// The experience that comes within this of a kill of the character's own is that kill's.
+const XP_AFTER_KILL: Duration = Duration::from_secs(3);
+
+/// The walks an outdoor hunt asks the client to plan before it picks a monster: from where the
+/// character stands to each of the few its pick ranks first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WalksWanted {
+    /// Numbers the search: an answer to an earlier one is dropped.
+    pub search: u64,
+    pub from: Place,
+    /// Each monster and where it stands.
+    pub to: Vec<(u32, Place)>,
+}
+
+/// What the client found of the walk to one monster.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Walked {
+    /// A walk this many metres long, ending at `end`.
+    Way { length: f32, end: Place },
+    /// No walk gets there.
+    NoWay,
+    /// The client could not say.
+    Unknown,
+}
+
+/// The walks an outdoor hunt has asked for and not yet picked by.
+#[derive(Debug, Clone)]
+struct WalkSearch {
+    wanted: WalksWanted,
+    since: Duration,
+    found: Vec<(u32, Walked)>,
+}
+
+impl WalkSearch {
+    fn answered(&self) -> bool {
+        self.found.len() >= self.wanted.to.len()
+    }
+}
+
+/// A monster as an outdoor hunt weighs it: what its pick counts (its pack's size or experience,
+/// more is better; 1 by the nearest) and the metres to it.
+#[derive(Debug, Clone, Copy)]
+struct Weighed {
+    id: u32,
+    worth: f32,
+    metres: f32,
+}
+
+impl Weighed {
+    /// What a pick by a pack goes by: the worth, halved at [`PACK_FAR`].
+    fn score(&self) -> f32 {
+        self.worth / (1.0 + self.metres / PACK_FAR)
+    }
+
+    /// The better first.
+    fn order(&self, other: &Self, pick: HuntPick) -> std::cmp::Ordering {
+        match pick {
+            HuntPick::Nearest => self.metres.total_cmp(&other.metres),
+            HuntPick::Pack | HuntPick::Experience => other
+                .score()
+                .total_cmp(&self.score())
+                .then(self.metres.total_cmp(&other.metres)),
+        }
+    }
+
+    /// Whether this one is clearly better than `held`, the one walked to.
+    fn beats(&self, held: &Self, pick: HuntPick) -> bool {
+        match pick {
+            HuntPick::Nearest => {
+                self.metres < held.metres * HUNT_BEATEN
+                    && held.metres - self.metres > HUNT_BEATEN_BY
+            }
+            HuntPick::Pack | HuntPick::Experience => held.score() < self.score() * HUNT_BEATEN,
+        }
+    }
+}
+
+/// A fence round the hunt a script sets (RynthAi's `/ra hunt fence`): picks and roaming stay
+/// inside `radius` of its middle, walks and fights inside `walk`. Global metres, as
+/// [`Place::global`] gives them. Not kept: a script sets it for the place it is in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fence {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub walk: f32,
+}
+
+impl Fence {
+    /// How far past its edge a walk may go when the fence names no walk radius, metres
+    /// (RynthAi's `HuntFenceWalkDefaultM`).
+    pub const WALK_PAST: f32 = 15.0;
+
+    /// Whether `p` is inside it.
+    #[must_use]
+    pub fn holds(&self, p: &Place) -> bool {
+        let (x, y, _) = p.global();
+        (x - self.x).powi(2) + (y - self.y).powi(2) <= self.radius * self.radius
+    }
+
+    /// Its middle as a place, at height `z`.
+    #[must_use]
+    pub fn middle(&self, z: f32) -> Place {
+        let mut p = Place {
+            cell: 0x0000_0001,
+            x: 0.0,
+            y: 0.0,
+            z,
+        }
+        .offset(self.x, self.y);
+        p.z = z;
+        p
+    }
+
+    /// How it is said: "a fence of 120 metres round 25.3N 49.1E".
+    #[must_use]
+    pub fn words(&self) -> String {
+        format!(
+            "a fence of {} metres {}",
+            self.radius.round(),
+            crate::away::where_words(Some(&self.middle(0.0)))
+        )
+    }
+}
+
+/// How much farther than its reach from where it went a walk may end and still count as there,
+/// metres: the travel arrives as near as a body can stand to a goal in water or a rock, and
+/// such a walk is not sent again.
+const ENDED_SHORT: f32 = 2.0;
+
+/// How long a roaming place a walk stopped short of is left out, and how near it another is
+/// left out with it, metres (RynthAi leaves out its 40-yard square for ten minutes).
+const ROAM_SKIP: Duration = Duration::from_secs(600);
+const ROAM_SKIP_NEAR: f32 = 15.0;
 
 /// How long after a failed search a dungeon's rooms are looked for again.
 const ROOMS_AGAIN: Duration = Duration::from_secs(60);
@@ -471,8 +670,26 @@ fn two_opt(stops: &mut [u32], d: impl Fn(u32, u32) -> f32, home: u32) {
 pub struct Area {
     /// The middle; where the character stands when it goes on, when none is set.
     pub centre: Option<Place>,
-    /// How far across from the middle, metres.
+    /// How far across from the middle, metres; none (0) for anywhere, as RynthAi's Hunt Radius.
     pub radius: f32,
+}
+
+impl Area {
+    /// The area has no edge: the hunt goes anywhere its range reaches.
+    #[must_use]
+    pub fn anywhere(&self) -> bool {
+        self.radius < 1.0
+    }
+
+    /// How the area is said: "within 60 metres of" or "anywhere from".
+    #[must_use]
+    pub fn words(&self) -> String {
+        if self.anywhere() {
+            "anywhere from".to_owned()
+        } else {
+            format!("within {} metres of", self.radius.round())
+        }
+    }
 }
 
 impl Default for Area {
@@ -506,6 +723,10 @@ pub struct HuntSettings {
     pub coverage: Coverage,
     /// How a hunt outdoors chooses the monster it walks to.
     pub pick: HuntPick,
+    /// How far a hunt outdoors goes for its next monster, metres (RynthAi's Hunt Range).
+    pub range: f32,
+    /// With no monster in range, a hunt outdoors roams the area; off, it waits where it is.
+    pub roam: bool,
 }
 
 impl Default for HuntSettings {
@@ -520,6 +741,8 @@ impl Default for HuntSettings {
             picks: 3,
             coverage: Coverage::Patrol,
             pick: HuntPick::Nearest,
+            range: HUNT_RANGE,
+            roam: true,
         }
     }
 }
@@ -638,7 +861,36 @@ struct State {
     hunting: Option<(u32, Option<Duration>)>,
     /// Monsters left alone until then: no walk reached them, or Auto-Combat did not take them.
     hunt_skips: Vec<(u32, Duration)>,
+    /// Roaming places a walk stopped short of, left out until then.
+    roam_skips: Vec<(Place, Duration)>,
+    /// The squares of the area the character was in, and when last.
+    roam_seen: BTreeMap<(i32, i32), Duration>,
+    /// The walks an outdoor hunt waits for, how many searches it has asked, and when it last
+    /// asked one.
+    walks: Option<WalkSearch>,
+    walk_searches: u64,
+    last_search: Option<Duration>,
+    /// The walk to a monster under way: where it goes, and when it was sent.
+    hunt_walk: Option<(Place, Duration)>,
+    /// The monster walked to moved: the walk goes to where it stands now, with no new search.
+    retarget: bool,
+    /// Spots a hunt's walk got stuck at, and until when they are kept.
+    snags: Vec<(Place, Duration)>,
+    /// A script's fence round the hunt.
+    fence: Option<Fence>,
+    /// Experience learned per kill of each monster by name: the experience, and the kills.
+    xp_learned: BTreeMap<String, (u64, u32)>,
+    /// Kills of the character's own whose experience has not come yet, and the experience seen
+    /// at the last tick.
+    xp_kills: Vec<(String, Duration)>,
+    xp_seen: Option<u64>,
+    /// Hunting an area was on at the last tick, and has been seen on at this one: off in
+    /// between, it starts afresh where the character stands, as RynthAi's hunt does.
+    area_was_on: bool,
+    area_on_now: bool,
     // Both.
+    /// Where the walk in flight goes and how near: one that ends farther off stopped short.
+    walk_goal: Option<(Place, f32)>,
     sent: Option<Sent>,
     fails: u32,
     door: Option<DoorWork>,
@@ -718,7 +970,15 @@ impl HuntHandle {
         self.s.borrow_mut().settings = settings;
     }
 
-    /// The route Hunting a route follows; a new one starts at its point nearest the character.
+    /// Whether Escape Hazards walks out of lava and acid.
+    pub fn set_escape_hazards(&self, on: bool) {
+        if let Some(h) = &self.s.borrow().hazards {
+            h.set_on(on);
+        }
+    }
+
+    /// The route Hunting a route follows; a new one starts at its first point when walked once,
+    /// else at its point to walk to nearest the character.
     pub fn set_route(&self, route: Option<Arc<Route>>) {
         let mut s = self.s.borrow_mut();
         if s.route != route {
@@ -736,14 +996,119 @@ impl HuntHandle {
         self.s.borrow().route.clone()
     }
 
+    /// The route point Hunting a route walks to next: `Some(i)` that point (RynthAi's Go Here
+    /// Next and Restart), `None` the point a new route starts at (its walk point nearest the
+    /// character; the first of a route walked once). A walk under way to another point finishes
+    /// first; a pause or a wait to come out of a portal at the old point is let go.
+    pub fn set_next(&self, next: Option<usize>) {
+        let mut s = self.s.borrow_mut();
+        let len = s.route.as_ref().map_or(0, |r| r.points.len());
+        s.next = next.filter(|i| *i < len);
+        s.backward = false;
+        s.finished = false;
+        s.fails = 0;
+        s.door = None;
+        s.until = None;
+        s.through = None;
+        s.gave_way_at = None;
+        s.walk_goal = None;
+        s.point_wait = None;
+        s.ready_tries = 0;
+    }
+
+    /// The route point walked to next, from 0, once the route has begun.
+    #[must_use]
+    pub fn next_point(&self) -> Option<usize> {
+        self.s.borrow().next
+    }
+
     /// Where Hunting an area hunts outdoors.
     pub fn set_area(&self, area: Area) {
         let mut s = self.s.borrow_mut();
         if s.area != area {
+            // A new radius keeps the middle the hunt took (RynthAi's start stays where it was).
+            if s.area.centre != area.centre {
+                s.centre = area.centre;
+            }
             s.area = area;
-            s.centre = area.centre;
             s.roam = None;
+            s.walks = None;
+            s.roam_seen.clear();
         }
+    }
+
+    /// The fence a script sets round the hunt, or none (RynthAi's `/ra hunt fence`).
+    pub fn set_fence(&self, fence: Option<Fence>) {
+        let mut s = self.s.borrow_mut();
+        if s.fence != fence {
+            s.fence = fence;
+            s.roam = None;
+            s.walks = None;
+            s.roam_seen.clear();
+            let line = fence.map_or_else(
+                || "The fence round the hunt is lifted.".to_owned(),
+                |f| format!("The hunt keeps inside {}.", f.words()),
+            );
+            s.note(line);
+        }
+    }
+
+    #[must_use]
+    pub fn fence(&self) -> Option<Fence> {
+        self.s.borrow().fence
+    }
+
+    /// The walks the outdoor hunt waits for before it picks a monster. The client plans them in
+    /// the background, takes no turn for it, and answers each with [`Self::walk_found`].
+    #[must_use]
+    pub fn walks_wanted(&self) -> Option<WalksWanted> {
+        self.s
+            .borrow()
+            .walks
+            .as_ref()
+            .filter(|w| !w.answered())
+            .map(|w| w.wanted.clone())
+    }
+
+    /// The walk to `monster` the client found for `search`.
+    pub fn walk_found(&self, search: u64, monster: u32, walk: Walked) {
+        if let Some(w) = self
+            .s
+            .borrow_mut()
+            .walks
+            .as_mut()
+            .filter(|w| w.wanted.search == search)
+        {
+            if w.wanted.to.iter().any(|(id, _)| *id == monster)
+                && !w.found.iter().any(|(id, _)| *id == monster)
+            {
+                w.found.push((monster, walk));
+            }
+        }
+    }
+
+    /// The experience a kill of the monster named `name` gives, as the hunt learned it from the
+    /// character's own kills (or was told it).
+    #[must_use]
+    pub fn learned_xp(&self, name: &str) -> Option<u64> {
+        let s = self.s.borrow();
+        s.xp_learned
+            .get(&name.to_lowercase())
+            .filter(|(_, kills)| *kills > 0)
+            .map(|(xp, kills)| xp / u64::from(*kills))
+    }
+
+    /// Experience per kill known from elsewhere (the Journal's monsters), for the "Most XP"
+    /// pick: kept where the hunt has learned none of its own.
+    pub fn teach_xp(&self, name: &str, per_kill: u64) {
+        if per_kill == 0 {
+            return;
+        }
+        self.s
+            .borrow_mut()
+            .xp_learned
+            .entry(name.to_lowercase())
+            .or_insert((per_kill, 1));
     }
 
     #[must_use]
@@ -753,22 +1118,6 @@ impl HuntHandle {
             centre: s.centre.or(s.area.centre),
             radius: s.area.radius,
         }
-    }
-
-    /// Test Mode: Auto-Combat says what it would fight and fights nothing while the hunt walks.
-    pub fn set_test(&self, test: bool) {
-        if let Some(c) = &self.s.borrow().combat {
-            c.set_test(test);
-        }
-    }
-
-    #[must_use]
-    pub fn testing(&self) -> bool {
-        self.s
-            .borrow()
-            .combat
-            .as_ref()
-            .is_some_and(CombatHandle::testing)
     }
 
     /// The dungeon whose rooms the patrol waits for. The client looks for them in the background,
@@ -856,7 +1205,7 @@ impl State {
     /// way that passes within [`HAZARD_KEEP`] of one walks first to its edge and round it, a
     /// step at a time, toward the side `to` lies on. A target that is itself in one is walked to.
     fn walk_round<C: From<Command>>(
-        &self,
+        &mut self,
         here: Option<Place>,
         to: Place,
         within: f32,
@@ -868,14 +1217,179 @@ impl State {
             .zip(hurt)
             .and_then(|(h, hurt)| round_hazards(&h, &to, &hurt))
         {
-            Some(step) => walk(
-                step,
-                0.5,
-                step.distance(&to),
-                "going round the floor that hurt",
-            ),
-            None => walk(to, within, metres, what),
+            Some(step) => {
+                self.walk_goal = Some((step, 0.5));
+                walk(
+                    step,
+                    0.5,
+                    step.distance(&to),
+                    "going round the floor that hurt",
+                )
+            }
+            None => {
+                self.walk_goal = Some((to, within));
+                walk(to, within, metres, what)
+            }
         }
+    }
+
+    /// The walk just answered done ended farther across the ground from where it went than its
+    /// reach and [`ENDED_SHORT`]: the travel stopped as near as it could. Sending it again only
+    /// arrives where it stands, at once, again and again.
+    fn ended_short(&mut self, w: &Observation) -> bool {
+        match (self.walk_goal.take(), w.position) {
+            (Some((to, within)), Some(h)) => h.across(&to) > within + ENDED_SHORT,
+            _ => false,
+        }
+    }
+
+    /// Whether a roaming place near `p` was stopped short of lately.
+    fn roam_skipped(&self, p: &Place, now: Duration) -> bool {
+        self.roam_skips
+            .iter()
+            .any(|(q, until)| now < *until && q.across(p) < ROAM_SKIP_NEAR)
+    }
+
+    /// Hunting an area goes on afresh: round where the character stands when no middle is set,
+    /// with nothing walked to and nothing left out, as RynthAi's hunt starts.
+    fn area_afresh(&mut self) {
+        self.centre = self.area.centre;
+        self.roam = None;
+        self.hunting = None;
+        self.hunt_skips.clear();
+        self.roam_skips.clear();
+        self.roam_seen.clear();
+        self.snags.clear();
+        self.walks = None;
+        self.last_search = None;
+        self.hunt_walk = None;
+        self.retarget = false;
+        self.walk_goal = None;
+        self.until = None;
+        self.fails = 0;
+    }
+
+    /// Leave monster `id` alone for [`HUNT_SKIP`], saying why.
+    fn leave_monster(&mut self, id: u32, name: &str, why: &str, now: Duration) {
+        self.note(format!("Leaving the {name} alone for two minutes: {why}."));
+        self.hunt_skips.push((id, now + HUNT_SKIP));
+        if self.hunting.is_some_and(|(h, _)| h == id) {
+            self.hunting = None;
+        }
+    }
+
+    /// A walk of the hunt from `here` toward `to` got stuck: the spot a little on from where it
+    /// stopped is kept for [`SNAG_KEEP`] (one already kept near it is kept longer).
+    fn snagged(&mut self, here: &Place, to: &Place, now: Duration) {
+        let d = here.across(to);
+        let spot = if d > 0.1 {
+            let (hx, hy, _) = here.global();
+            let (tx, ty, _) = to.global();
+            let k = SNAG_AHEAD.min(d) / d;
+            here.offset((tx - hx) * k, (ty - hy) * k)
+        } else {
+            *here
+        };
+        self.snags.retain(|(_, until)| now < *until);
+        if let Some(s) = self
+            .snags
+            .iter_mut()
+            .find(|(p, _)| p.across(&spot) <= SNAG_NEAR)
+        {
+            s.1 = now + SNAG_KEEP;
+        } else {
+            self.snags.push((spot, now + SNAG_KEEP));
+            self.details.push(format!(
+                "Got stuck {}: no walk goes by there for {}.",
+                crate::away::where_words(Some(&spot)),
+                spoken(SNAG_KEEP)
+            ));
+        }
+    }
+
+    /// Whether the way from `here` to `to` passes within [`SNAG_NEAR`] of a spot a walk got
+    /// stuck at, not counting one by where it starts: standing at a snag, every way would start
+    /// by it.
+    fn passes_snag(&self, here: &Place, to: &Place, now: Duration) -> bool {
+        let (hx, hy, _) = here.global();
+        let (tx, ty, _) = to.global();
+        let (dx, dy) = (tx - hx, ty - hy);
+        let len2 = (dx * dx + dy * dy).max(1e-6);
+        self.snags
+            .iter()
+            .filter(|(_, until)| now < *until)
+            .any(|(s, _)| {
+                let (sx, sy, _) = s.global();
+                let t = (((sx - hx) * dx + (sy - hy) * dy) / len2).clamp(0.0, 1.0);
+                let (qx, qy) = (hx + dx * t, hy + dy * t);
+                let off = ((qx - sx).powi(2) + (qy - sy).powi(2)).sqrt();
+                let along = ((qx - hx).powi(2) + (qy - hy).powi(2)).sqrt();
+                off <= SNAG_NEAR && along > 1.0
+            })
+    }
+
+    /// The side of the squares the roamed area is cut into, metres.
+    fn roam_side(&self) -> f32 {
+        let r = self.roam_radius();
+        (r / 2.5)
+            .min(ROAM_SQUARE_MOST)
+            .max(self.settings.roam_step.min(ROAM_SQUARE_MOST))
+            .max(2.0 * r / ROAM_SQUARES.sqrt())
+            .max(1.0)
+    }
+
+    /// The square of the roamed area `p` lies in, counted from the middle.
+    fn roam_square(&self, p: &Place) -> Option<(i32, i32)> {
+        let c = self.centre?;
+        let side = self.roam_side();
+        let (px, py, _) = p.global();
+        let (cx, cy, _) = c.global();
+        // LINT-OK: a square's count across an area of at most a few thousand metres.
+        #[allow(clippy::cast_possible_truncation)]
+        let at = |v: f32| (v / side).floor().clamp(-10_000.0, 10_000.0) as i32;
+        Some((at(px - cx), at(py - cy)))
+    }
+
+    /// Experience per kill of the monster named `name`, learned or told.
+    fn xp_of(&self, name: &str) -> Option<f32> {
+        self.xp_learned
+            .get(&name.to_lowercase())
+            .filter(|(xp, kills)| *kills > 0 && *xp > 0)
+            .map(|(xp, kills)| {
+                #[allow(clippy::cast_precision_loss)]
+                // LINT-OK: experience compared, not counted.
+                let per = (*xp / u64::from(*kills)) as f32;
+                per
+            })
+    }
+
+    /// The character's own kills and the experience that came: each kill's experience, learned
+    /// by its monster's name.
+    fn learn_xp(&mut self, w: &Observation, now: Duration) {
+        for e in &w.combat {
+            if let pyreal_plugin_api::CombatEvent::Kill {
+                name, own: true, ..
+            } = e
+            {
+                self.xp_kills.push((name.to_lowercase(), now));
+            }
+        }
+        self.xp_kills
+            .retain(|(_, at)| now.saturating_sub(*at) <= XP_AFTER_KILL);
+        let before = self.xp_seen.replace(w.experience);
+        let Some(gained) = before
+            .and_then(|b| w.experience.checked_sub(b))
+            .filter(|g| *g > 0)
+        else {
+            return;
+        };
+        if self.xp_kills.is_empty() {
+            return;
+        }
+        let (name, _) = self.xp_kills.remove(0);
+        let e = self.xp_learned.entry(name).or_insert((0, 0));
+        e.0 += gained;
+        e.1 += 1;
     }
 
     /// A shut door opened: the rooms given up on this round, and the joins closed, are tried
@@ -1307,14 +1821,22 @@ impl State {
         }
     }
 
-    /// The route point nearest `here` that has a place.
-    fn nearest_point(route: &Route, here: Option<&Place>) -> usize {
+    /// The point a route not yet begun starts at. One walked once starts at its first, so the
+    /// recall, chat or other step it opens with is taken. Any other starts at the walk point
+    /// nearest `here`, never at a step.
+    fn first_point(route: &Route, here: Option<&Place>) -> usize {
         let Some(here) = here else { return 0 };
+        if route.kind == RouteKind::Once {
+            return 0;
+        }
         route
             .points
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| p.place().map(|q| (i, q.distance(here))))
+            .filter_map(|(i, p)| match p {
+                Waypoint::Walk(q) => Some((i, q.distance(here))),
+                _ => None,
+            })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
             .map_or(0, |(i, _)| i)
     }
@@ -1417,23 +1939,100 @@ impl State {
         f32::from(top) / 65_535.0
     }
 
-    /// The next roaming place: inside four fifths of the radius, at least a step from `here`.
-    fn roam_to(&mut self, centre: Place, here: &Place) -> Place {
-        let r = self.area.radius * 0.8;
-        let mut best = centre;
-        for _ in 0..24 {
+    /// The next roaming place: inside four fifths of the radius, at least a step from `here`,
+    /// and not near one a walk stopped short of lately. Its height is the character's: the
+    /// ground's there is not known, and it is reached across the ground.
+    fn roam_to(&mut self, centre: Place, here: &Place, now: Duration) -> Place {
+        if let Some(p) = self.roam_square_to(centre, here, now) {
+            return p;
+        }
+        // Inside a script's fence: round its middle.
+        let (centre, r) = match self.fence {
+            Some(f) => (f.middle(here.z), f.radius * 0.8),
+            None => (centre, self.roam_radius() * 0.8),
+        };
+        let mut best = None;
+        for _ in 0..48 {
             // A point of the square round the middle, kept only inside the circle.
             let (east, north) = (self.roll() * 2.0 - 1.0, self.roll() * 2.0 - 1.0);
             if east * east + north * north > 1.0 {
                 continue;
             }
-            let p = centre.offset(east * r, north * r);
-            best = p;
+            let mut p = centre.offset(east * r, north * r);
+            p.z = here.z;
+            if self.roam_skipped(&p, now) {
+                continue;
+            }
+            best = Some(p);
             if p.across(here) >= self.settings.roam_step.min(r) {
                 break;
             }
         }
-        best
+        best.unwrap_or(Place {
+            z: here.z,
+            ..centre
+        })
+    }
+
+    /// The middle of the nearest square of the area, inside four fifths of the radius (and the
+    /// fence), the character was not in within [`ROAM_REVISIT`]; with none such, the one it was
+    /// in longest ago. As RynthAi's roam (`RoamSquaresToSee`), it covers the area rather than
+    /// walking the same ground again. Squares a walk stopped short of, or whose way passes a spot
+    /// a walk got stuck at, are passed over. `None` when no square's middle lies inside.
+    fn roam_square_to(&self, centre: Place, here: &Place, now: Duration) -> Option<Place> {
+        let r = self.roam_radius() * 0.8;
+        let side = self.roam_side();
+        // LINT-OK: at most a few dozen squares across.
+        #[allow(clippy::cast_possible_truncation)]
+        let n = (r / side).ceil().min(64.0) as i32;
+        let mine = self.roam_square(here);
+        // (due, seen at, metres, place): due first, then nearest; else the oldest.
+        let mut best: Option<(bool, Duration, f32, Place)> = None;
+        for i in -n..n {
+            for j in -n..n {
+                #[allow(clippy::cast_precision_loss)]
+                // LINT-OK: small square counts.
+                let (east, north) = ((i as f32 + 0.5) * side, (j as f32 + 0.5) * side);
+                let mut p = centre.offset(east, north);
+                p.z = here.z;
+                if p.across(&centre) > r
+                    || Some((i, j)) == mine
+                    || p.across(here) <= self.settings.arrive + 1.0
+                    || self.roam_skipped(&p, now)
+                    || self.fence.is_some_and(|f| !f.holds(&p))
+                    || self.passes_snag(here, &p, now)
+                {
+                    continue;
+                }
+                let seen = self.roam_seen.get(&(i, j)).copied();
+                let due = seen.is_none_or(|t| now.saturating_sub(t) >= ROAM_REVISIT);
+                let at = seen.unwrap_or(Duration::ZERO);
+                let d = p.across(here);
+                let better = match best {
+                    None => true,
+                    Some((bd, bt, bm, _)) => match (due, bd) {
+                        (true, false) => true,
+                        (false, true) => false,
+                        (true, true) => d < bm,
+                        (false, false) => at < bt || (at == bt && d < bm),
+                    },
+                };
+                if better {
+                    best = Some((due, at, d, p));
+                }
+            }
+        }
+        best.map(|(_, _, _, p)| p)
+    }
+
+    /// How far from the middle roaming goes: the radius, or the hunt's range round the middle
+    /// when the area is anywhere (as RynthAi's).
+    fn roam_radius(&self) -> f32 {
+        if self.area.anywhere() {
+            self.settings.range
+        } else {
+            self.area.radius
+        }
     }
 
     fn set_resume(&self, p: Place) {
@@ -1640,7 +2239,7 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
         let i = match s.next {
             Some(i) => i,
             None => {
-                let i = State::nearest_point(&route, view.world.position.as_ref());
+                let i = State::first_point(&route, view.world.position.as_ref());
                 s.next = Some(i);
                 s.note(format!(
                     "Following {} from point {} of {}.",
@@ -1783,6 +2382,7 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 if !reached(&at, here.as_ref(), s.settings.arrive + 2.0) {
                     let metres = here.map_or(30.0, |h| h.distance(&at));
                     s.sent = Some(Sent::Walk);
+                    s.walk_goal = None;
                     s.say(format!("Walking to {name}."), false);
                     return walk(at, s.settings.arrive, metres, &format!("walking to {name}"));
                 }
@@ -1878,10 +2478,27 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 Step::Act(a)
             }
             Waypoint::Jump {
+                at,
                 heading,
                 hold,
                 walk: walking,
             } => {
+                let within = s.settings.arrive.min(JUMP_REACH);
+                if let Some(p) = at.filter(|p| !reached(p, here.as_ref(), within)) {
+                    if let Some(step) = s.open_ahead(w, here, &p) {
+                        return step;
+                    }
+                    let metres = here.map_or(30.0, |h| h.distance(&p));
+                    s.sent = Some(Sent::Walk);
+                    s.say(format!("Walking to the jump at point {}.", i + 1), false);
+                    return s.walk_round(
+                        here,
+                        p,
+                        within,
+                        metres,
+                        &format!("walking to the jump at point {}", i + 1),
+                    );
+                }
                 s.sent = Some(Sent::Point);
                 s.say(format!("Jumping at point {}.", i + 1), false);
                 Step::Act(Action::command(
@@ -1899,6 +2516,7 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 if !reached(&at, here.as_ref(), s.settings.arrive + 2.0) {
                     let metres = here.map_or(30.0, |h| h.distance(&at));
                     s.sent = Some(Sent::Walk);
+                    s.walk_goal = None;
                     s.say(format!("Walking to {name}."), false);
                     return walk(at, s.settings.arrive, metres, &format!("walking to {name}"));
                 }
@@ -1934,6 +2552,7 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 if !reached(&at, here.as_ref(), s.settings.arrive + 2.0) {
                     let metres = here.map_or(30.0, |h| h.distance(&at));
                     s.sent = Some(Sent::Walk);
+                    s.walk_goal = None;
                     s.say(format!("Walking to {name}."), false);
                     return walk(at, s.settings.arrive, metres, &format!("walking to {name}"));
                 }
@@ -1972,7 +2591,13 @@ impl<C: From<Command>> Activity<C> for RouteHunt {
                 s.say(format!("Held: {why}"), true);
                 After::Failed(why.clone())
             }
-            (Some(Sent::Walk), Answer::Done) => After::More,
+            // Stopped short of the point: a try toward passing it over, not the same walk again.
+            (Some(Sent::Walk), Answer::Done) => {
+                if s.ended_short(view.world) {
+                    s.walk_failed("ended short", view.world);
+                }
+                After::More
+            }
             (Some(Sent::Walk), Answer::Failed(why)) if why == GAVE_WAY => {
                 s.gave_way_at = s.gave_way_at.or(view.world.position);
                 After::More
@@ -2386,6 +3011,8 @@ impl AreaHunt {
                 &format!("walking to room {}", target + 1),
             );
         }
+        // A walk through several ends at the last, which the round judges.
+        s.walk_goal = None;
         let points: Vec<Place> = std::iter::once(room.centre).chain(rest).collect();
         let length = points.windows(2).map(|w| w[0].distance(&w[1])).sum::<f32>() + metres;
         let secs = (length * 1.5 + 30.0).min(600.0);
@@ -2486,6 +3113,7 @@ impl AreaHunt {
         let now = view.now;
         let f = view.world.field.as_ref()?;
         s.hunt_skips.retain(|(_, until)| now < *until);
+        s.snags.retain(|(_, until)| now < *until);
         // The walk to the one chosen: failed, or ended and not taken.
         if let Some((id, ended)) = s.hunting {
             let m = f.monster(id).filter(|m| m.health != Some(0.0));
@@ -2495,80 +3123,352 @@ impl AreaHunt {
                 .is_some_and(|p| p.distance(here) <= HUNT_NEAR + 1.0);
             if s.fails > 0 || (near && ended.is_some_and(|t| now.saturating_sub(t) > HUNT_TAKE)) {
                 if let Some(m) = m {
-                    s.note(format!(
-                        "Leaving the {} alone for two minutes: {}.",
-                        m.name,
-                        if s.fails > 0 {
-                            "no walk reached it"
-                        } else {
-                            "it was not fought"
-                        }
-                    ));
+                    let why = if s.fails > 0 {
+                        "no walk reached it"
+                    } else {
+                        "it was not fought"
+                    };
+                    let name = m.name.clone();
+                    s.leave_monster(id, &name, why, now);
+                } else {
+                    s.hunt_skips.push((id, now + HUNT_SKIP));
                 }
-                s.hunt_skips.push((id, now + HUNT_SKIP));
                 s.hunting = None;
+                s.retarget = false;
                 s.fails = 0;
             } else if gone {
                 s.hunting = None;
+                s.retarget = false;
             } else if near {
                 if ended.is_none() {
                     s.hunting = Some((id, Some(now)));
                 }
+                s.walks = None;
+                s.retarget = false;
                 return Some(Step::Working);
             }
         }
-        let radius = s.area.radius;
+        let held = s.hunting.map(|(id, _)| id);
+        let candidates = Self::candidates(s, f, centre, here, now);
+        if candidates.is_empty() {
+            s.walks = None;
+            s.retarget = false;
+            return None;
+        }
+        // The monster walked to moved on: the walk goes on to where it stands now.
+        if std::mem::take(&mut s.retarget) {
+            if let Some(m) = held.and_then(|id| candidates.iter().find(|m| m.id == id)) {
+                let (id, name, place) = (m.id, m.name.clone(), m.place?);
+                return Some(Self::walk_to_monster(s, here, id, &name, place, now));
+            }
+        }
+        let Some(search) = Self::current_walks(s, &candidates, here, now) else {
+            // At most one pick a second.
+            if !Self::ask_walks(s, &candidates, here, now) {
+                return Some(Step::Working);
+            }
+            s.say("Working out the walks to the monsters.", false);
+            return Some(Step::Working);
+        };
+        if !search.answered() && now.saturating_sub(search.since) < HUNT_PLAN_WAIT {
+            s.walks = Some(search);
+            s.say("Working out the walks to the monsters.", false);
+            return Some(Step::Working);
+        }
+        // All of them left alone: the next few are asked, a second on.
+        let best = Self::judge(s, &search, &candidates, now)?;
+        let m = candidates.iter().find(|m| m.id == best)?;
+        let (id, name, place) = (m.id, m.name.clone(), m.place?);
+        Some(Self::walk_to_monster(s, here, id, &name, place, now))
+    }
+
+    /// The monsters the hunt may walk to: in the area and the fence, farther than
+    /// [`HUNT_NEAR`] and within the range (the one walked to within [`HUNT_KEEP`] times it), not
+    /// on another floor out of sight, not past a spot a walk got stuck at, and of those
+    /// Auto-Combat would fight, at its highest priority.
+    fn candidates<'a>(
+        s: &State,
+        f: &'a crate::combat::Field,
+        centre: Place,
+        here: &Place,
+        now: Duration,
+    ) -> Vec<&'a crate::combat::Monster> {
+        let (radius, anywhere, range) = (s.area.radius, s.area.anywhere(), s.settings.range);
+        let held = s.hunting.map(|(id, _)| id);
         let skips = &s.hunt_skips;
+        // Only what Auto-Combat would fight, at its rule's priority, as RynthAi's hunt takes its
+        // monsters from combat's own list.
+        let combat = s.combat.as_ref();
+        let priority = |m: &crate::combat::Monster| combat.map_or(Some(0), |c| c.hunt_priority(m));
         let candidates: Vec<&crate::combat::Monster> = f
             .monsters
             .iter()
             .filter(|m| m.health != Some(0.0) && !skips.iter().any(|(id, _)| *id == m.id))
             .filter(|m| {
+                // The one walked to is kept while the walk round takes the character farther.
+                let reach = if held == Some(m.id) {
+                    HUNT_KEEP * range
+                } else {
+                    range
+                };
                 m.place.is_some_and(|p| {
-                    p.across(&centre) <= radius
+                    (anywhere || p.across(&centre) <= radius)
+                        && s.fence.is_none_or(|fc| fc.holds(&p))
                         && m.distance > HUNT_NEAR
-                        && p.distance(here) <= HUNT_RANGE
+                        && p.distance(here) <= reach
                         && (m.seen() || (p.z - here.z).abs() <= HUNT_RISE)
+                        && !s.passes_snag(here, &p, now)
                 })
             })
+            .filter(|m| priority(m).is_some())
             .collect();
-        // A walk round a wall is about half as long again.
-        let cost = |m: &crate::combat::Monster| m.distance * if m.seen() { 1.0 } else { 1.5 };
-        let pack = |m: &crate::combat::Monster| {
-            let p = m.place.unwrap_or_default();
-            candidates
+        // The highest priority first, as RynthAi's; the pick decides among those.
+        let top = candidates.iter().filter_map(|m| priority(m)).max();
+        candidates
+            .into_iter()
+            .filter(|m| priority(m) == top)
+            .collect()
+    }
+
+    /// The walks asked, taken out, unless asked long ago, or from elsewhere, or for monsters
+    /// since gone: those are asked again.
+    fn current_walks(
+        s: &mut State,
+        candidates: &[&crate::combat::Monster],
+        here: &Place,
+        now: Duration,
+    ) -> Option<WalkSearch> {
+        s.walks.take().filter(|w| {
+            now.saturating_sub(w.since) <= HUNT_WALKS_OLD
+                && w.wanted.from.across(here) <= HUNT_WALKS_MOVED
+                && w.wanted
+                    .to
+                    .iter()
+                    .any(|(id, _)| candidates.iter().any(|m| m.id == *id))
+        })
+    }
+
+    /// The walks to the [`HUNT_WALKS`] the pick ranks first by the straight line, and to the one
+    /// walked to, asked of the client; at most one search each [`HUNT_PICK_EVERY`]. Answers
+    /// whether they were asked.
+    fn ask_walks(
+        s: &mut State,
+        candidates: &[&crate::combat::Monster],
+        here: &Place,
+        now: Duration,
+    ) -> bool {
+        if s.last_search
+            .is_some_and(|t| now.saturating_sub(t) < HUNT_PICK_EVERY)
+        {
+            return false;
+        }
+        let pick = s.settings.pick;
+        let mut ranked = Self::weigh(s, candidates, pick);
+        ranked.sort_by(|a, b| a.order(b, pick));
+        let mut asked: Vec<u32> = ranked.iter().take(HUNT_WALKS).map(|w| w.id).collect();
+        // The one walked to is weighed against them.
+        if let Some(id) = s.hunting.map(|(id, _)| id).filter(|id| !asked.contains(id)) {
+            if candidates.iter().any(|m| m.id == id) {
+                asked.push(id);
+            }
+        }
+        s.walk_searches += 1;
+        s.last_search = Some(now);
+        s.walks = Some(WalkSearch {
+            wanted: WalksWanted {
+                search: s.walk_searches,
+                from: *here,
+                to: asked
+                    .iter()
+                    .filter_map(|&id| {
+                        let m = candidates.iter().find(|m| m.id == id)?;
+                        Some((id, m.place?))
+                    })
+                    .collect(),
+            },
+            since: now,
+            found: Vec::new(),
+        });
+        true
+    }
+
+    /// The monster to walk to by `search`'s walks: those whose walk ends away from them, is far
+    /// longer than the range, or (when walks to others were found) that no walk reaches, left
+    /// alone; of the rest the best by the pick, by the walks' lengths, but the one already
+    /// walked to kept unless another is clearly better. `None` when all were left alone.
+    fn judge(
+        s: &mut State,
+        search: &WalkSearch,
+        candidates: &[&crate::combat::Monster],
+        now: Duration,
+    ) -> Option<u32> {
+        let pick = s.settings.pick;
+        let held = s.hunting.map(|(id, _)| id);
+        let weighed = Self::weigh(s, candidates, pick);
+        // Whether a walk was found to any of them: with none, "no way" says as much of the spot
+        // the character stands on as of the monsters.
+        let found_a_way = search
+            .found
+            .iter()
+            .any(|(_, w)| matches!(w, Walked::Way { .. }));
+        let most = HUNT_WALK_MOST * s.settings.range;
+        let mut picked: Vec<Weighed> = Vec::new();
+        let mut left = Vec::new();
+        for (id, asked_at) in &search.wanted.to {
+            let Some(i) = candidates.iter().position(|m| m.id == *id) else {
+                continue;
+            };
+            let name = candidates[i].name.clone();
+            let walked = search
+                .found
                 .iter()
-                .filter(|o| o.place.is_some_and(|q| q.distance(&p) <= PACK))
-                .count()
+                .find(|(f, _)| f == id)
+                .map_or(Walked::Unknown, |(_, w)| *w);
+            let mut w = weighed[i];
+            match walked {
+                Walked::Way { length, end } => {
+                    if end.across(asked_at) > HUNT_NEAR || (end.z - asked_at.z).abs() > HUNT_RISE {
+                        left.push((*id, name, "no walk gets up to it".to_owned()));
+                        continue;
+                    }
+                    if length > most {
+                        let why = format!("the walk round to it is {} metres", length.round());
+                        left.push((*id, name, why));
+                        continue;
+                    }
+                    w.metres = length;
+                }
+                Walked::NoWay if found_a_way => {
+                    left.push((*id, name, "no walk reaches it".to_owned()));
+                    continue;
+                }
+                Walked::NoWay | Walked::Unknown => {}
+            }
+            picked.push(w);
+        }
+        for (id, name, why) in left {
+            s.leave_monster(id, &name, &why, now);
+        }
+        let mut best = picked.iter().copied().min_by(|a, b| a.order(b, pick))?;
+        if let Some(kept) = held.and_then(|id| picked.iter().find(|w| w.id == id)) {
+            if !best.beats(kept, pick) {
+                best = *kept;
+            }
+        }
+        Some(best.id)
+    }
+
+    /// While a walk to a monster goes on, the pick is made again each [`HUNT_PICK_EVERY`] in the
+    /// background (RynthAi's pick each second): answers whether another monster is clearly
+    /// better, and the walk is to be let go for it. Its search is kept for the pick that follows.
+    fn picks_another(s: &mut State, view: &View<'_>) -> bool {
+        let now = view.now;
+        let (Some(held), Some(centre), Some(here), Some(f)) = (
+            s.hunting
+                .filter(|(_, ended)| ended.is_none())
+                .map(|(id, _)| id),
+            s.centre,
+            view.world.position,
+            view.world.field.as_ref(),
+        ) else {
+            return false;
         };
-        let best = match s.settings.pick {
-            HuntPick::Nearest => candidates.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))),
-            HuntPick::Pack => candidates
-                .iter()
-                .max_by(|a, b| pack(a).cmp(&pack(b)).then(cost(b).total_cmp(&cost(a)))),
-            HuntPick::Experience => candidates.iter().max_by(|a, b| {
-                a.max_health
-                    .unwrap_or(0)
-                    .cmp(&b.max_health.unwrap_or(0))
-                    .then(cost(b).total_cmp(&cost(a)))
-            }),
-        }?;
-        let place = best.place?;
-        let (id, name) = (best.id, best.name.clone());
+        if s.in_dungeon(&here) {
+            return false;
+        }
+        s.hunt_skips.retain(|(_, until)| now < *until);
+        let candidates = Self::candidates(s, f, centre, &here, now);
+        if !candidates.iter().any(|m| m.id == held) {
+            return false;
+        }
+        let Some(search) = Self::current_walks(s, &candidates, &here, now) else {
+            Self::ask_walks(s, &candidates, &here, now);
+            return false;
+        };
+        if !search.answered() && now.saturating_sub(search.since) < HUNT_PLAN_WAIT {
+            s.walks = Some(search);
+            return false;
+        }
+        match Self::judge(s, &search, &candidates, now) {
+            Some(best) if best != held => {
+                s.walks = Some(search);
+                true
+            }
+            // The one walked to was left alone: the walk to it stops.
+            _ => s.hunting.is_none(),
+        }
+    }
+
+    /// Each of `candidates` weighed by `pick` in the straight line: the walk round a wall about
+    /// half as long again; its pack's size, or its pack's experience per kill (as learned, else
+    /// the average learned of those here, else its health from an appraisal, else one: by the
+    /// pack's size).
+    fn weigh(s: &State, candidates: &[&crate::combat::Monster], pick: HuntPick) -> Vec<Weighed> {
+        let known: Vec<Option<f32>> = candidates.iter().map(|m| s.xp_of(&m.name)).collect();
+        let sum: f32 = known.iter().flatten().sum();
+        let count = known.iter().flatten().count();
+        #[allow(clippy::cast_precision_loss)]
+        // LINT-OK: a count of monsters.
+        let average = (count > 0).then(|| sum / count as f32);
+        let value: Vec<f32> = candidates
+            .iter()
+            .zip(&known)
+            .map(|(m, x)| match (x, average) {
+                (Some(x), _) => *x,
+                (None, Some(a)) => a,
+                #[allow(clippy::cast_precision_loss)]
+                // LINT-OK: health compared, not counted.
+                (None, None) => m.max_health.map_or(1.0, |h| h as f32),
+            })
+            .collect();
+        candidates
+            .iter()
+            .map(|m| {
+                let worth = match pick {
+                    HuntPick::Nearest => 1.0,
+                    HuntPick::Pack | HuntPick::Experience => {
+                        let p = m.place.unwrap_or_default();
+                        candidates
+                            .iter()
+                            .zip(&value)
+                            .filter(|(o, _)| o.place.is_some_and(|q| q.distance(&p) <= PACK))
+                            .map(|(_, v)| if pick == HuntPick::Pack { 1.0 } else { *v })
+                            .sum()
+                    }
+                };
+                Weighed {
+                    id: m.id,
+                    worth,
+                    metres: m.distance * if m.seen() { 1.0 } else { 1.5 },
+                }
+            })
+            .collect()
+    }
+
+    /// The walk to monster `id`, named `name`, standing at `place`.
+    fn walk_to_monster<C: From<Command>>(
+        s: &mut State,
+        here: &Place,
+        id: u32,
+        name: &str,
+        place: Place,
+        now: Duration,
+    ) -> Step<C> {
         if s.hunting.map(|(h, _)| h) != Some(id) {
             s.hunting = Some((id, None));
             s.fails = 0;
         }
         s.roam = None;
         s.sent = Some(Sent::Walk);
+        s.hunt_walk = Some((place, now));
         s.say(format!("Walking to the {name}."), false);
-        Some(s.walk_round(
+        s.walk_round(
             Some(*here),
             place,
             HUNT_NEAR,
             here.distance(&place),
             &format!("walking to the {name}"),
-        ))
+        )
     }
 
     fn roam<C: From<Command>>(s: &mut State, view: &View<'_>) -> Step<C> {
@@ -2589,6 +3489,12 @@ impl AreaHunt {
         if let Some(step) = Self::hunt(s, view, centre, &h) {
             return step;
         }
+        // Roaming off: it waits where it is for a monster to come in range.
+        if !s.settings.roam {
+            s.roam = None;
+            s.say("Waiting for a monster in range.", false);
+            return Step::Working;
+        }
         if s.fails >= s.settings.tries {
             s.note("A roaming place could not be reached, so another was chosen.");
             s.roam = None;
@@ -2598,20 +3504,29 @@ impl AreaHunt {
         // Outside the area (a fight ran on past its edge), the way back is to the middle.
         let to = match s.roam {
             Some(p) => p,
-            None if h.across(&centre) > s.area.radius => centre,
             None => {
-                let p = s.roam_to(centre, &h);
+                // Outside a script's fence, the way back is to its middle.
+                let fenced = s.fence.filter(|f| !f.holds(&h)).map(|f| f.middle(h.z));
+                let p = if let Some(m) = fenced.filter(|m| !s.roam_skipped(m, now)) {
+                    m
+                } else if h.across(&centre) > s.roam_radius() && !s.roam_skipped(&centre, now) {
+                    centre
+                } else {
+                    s.roam_to(centre, &h, now)
+                };
                 s.roam = Some(p);
                 p
             }
         };
-        if reached(&to, here.as_ref(), s.settings.arrive + 1.0) {
+        // Across the ground: a roaming place's height is a guess (see `roam_to`).
+        if h.across(&to) <= s.settings.arrive + 1.0 {
             s.roam = None;
             s.fails = 0;
             s.until = Some(now + s.settings.linger);
             return Step::Working;
         }
         s.sent = Some(Sent::Walk);
+        s.hunt_walk = None;
         s.say("Roaming the area.", false);
         let within = s.settings.arrive;
         s.walk_round(Some(h), to, within, h.distance(&to), "roaming the area")
@@ -2647,7 +3562,11 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
         let mut s = self.s.borrow_mut();
         s.area_speaks = true;
         s.area_live = live;
+        // Called each tick before `observe`, which comes only while Hunting an area is on.
+        s.area_was_on = std::mem::take(&mut s.area_on_now);
         if !live {
+            s.walks = None;
+            s.retarget = false;
             if let Some(c) = &s.combat {
                 c.set_bounds(None);
             }
@@ -2658,12 +3577,22 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
         let mut s = self.s.borrow_mut();
         s.area_speaks = true;
         s.see_levers(view.world);
+        // Off at the last tick and on at this one: turned on, afresh.
+        if !std::mem::replace(&mut s.area_on_now, true) && !s.area_was_on {
+            s.area_afresh();
+        }
+        // Each kill's experience is learned, for the "Most XP" pick.
+        s.learn_xp(view.world, view.now);
         if !s.area_live {
             return;
         }
         s.see_rooms(view.world, view.now);
         let here = view.world.position;
         let outdoors = here.is_some_and(|h| !s.in_dungeon(&h));
+        // The square of the roamed area the character stands in is seen.
+        if let Some(sq) = here.filter(|_| outdoors).and_then(|h| s.roam_square(&h)) {
+            s.roam_seen.insert(sq, view.now);
+        }
         // A room walked through, or fought in, counts as visited.
         if let (Some(h), Some(rooms)) = (here.filter(|_| !outdoors), s.patrol.rooms.clone()) {
             if u32::from(rooms.dungeon) == h.cell >> 16 {
@@ -2674,21 +3603,28 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                 }
             }
         }
-        if outdoors && s.centre.is_none() {
+        // Not from portal space or a recall: where the character stood before it, not where it
+        // lands (the hunt of 09:41 was turned on at login, in portal space).
+        let placed = !view.world.portal_space && !view.world.recalling;
+        if outdoors && s.centre.is_none() && (placed || s.area.centre.is_some()) {
             s.centre = s.area.centre.or(here);
             if let Some(c) = s.centre {
                 s.set_resume(c);
                 let line = format!(
-                    "Hunting within {} metres of {}.",
-                    s.area.radius.round(),
+                    "Hunting {} {}.",
+                    s.area.words(),
                     crate::away::where_words(Some(&c)).trim_start_matches("around ")
                 );
                 s.note(line);
             }
         }
-        let bounds = s.centre.filter(|_| outdoors).map(|c| (c, s.area.radius));
+        // The area leashes the hunt's own walks and picks, not Auto-Combat: as RynthAi's Hunt
+        // Radius, a monster in combat's range is fought wherever it stands (on 2026-12-05 ones
+        // 2 metres off were passed over as outside the area until they struck). A script's fence
+        // leashes the fights too, as RynthAi's.
         if let Some(c) = &s.combat {
-            c.set_bounds(bounds);
+            let z = here.map_or(0.0, |h| h.z);
+            c.set_bounds(s.fence.map(|f| (f.middle(z), f.walk)));
         }
     }
 
@@ -2744,28 +3680,96 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
     }
 
     fn lets_go(&mut self, view: &View<'_>) -> bool {
-        self.s.borrow().sent == Some(Sent::Walk) && view.world.threat.struck()
+        let mut s = self.s.borrow_mut();
+        if s.sent != Some(Sent::Walk) {
+            return false;
+        }
+        if view.world.threat.struck() {
+            return true;
+        }
+        // The monster walked to moved on from where the walk goes, a second or more into it: the
+        // walk is let go and sent again to where it stands (RynthAi's replan).
+        let Some((to, since)) = s.hunt_walk else {
+            return false;
+        };
+        let moved = s
+            .hunting
+            .and_then(|(id, _)| view.world.field.as_ref()?.monster(id)?.place)
+            .is_some_and(|p| p.across(&to) > HUNT_REPLAN_MOVED);
+        if moved && view.now.saturating_sub(since) >= HUNT_REPLAN_SOONEST {
+            s.retarget = true;
+            return true;
+        }
+        Self::picks_another(&mut s, view)
     }
 
     fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
         let mut s = self.s.borrow_mut();
         s.area_speaks = true;
         let sent = s.sent.take();
+        let hunt_walk = s.hunt_walk.take();
+        // A walk to a monster that got stuck outdoors: the spot is kept, and no walk goes by it.
+        let stuck = match answer {
+            Answer::TimedOut => true,
+            Answer::Failed(why) => {
+                why != LET_GO && why != GAVE_WAY && why != PLAYER_TOOK_OVER && !why.contains("door")
+            }
+            _ => false,
+        };
+        if let (true, Some((to, _)), Some(h), true) = (
+            sent == Some(Sent::Walk),
+            hunt_walk,
+            view.world.position,
+            stuck,
+        ) {
+            if !s.in_dungeon(&h) {
+                s.snagged(&h, &to, view.now);
+            }
+        }
         match (sent, answer) {
             (_, Answer::Refused(why)) => {
                 s.say(format!("Held: {why}"), true);
                 After::Failed(why.clone())
             }
-            (Some(Sent::Walk), Answer::Done) => After::More,
+            // Let go to be sent on to where the monster walked to now stands.
+            (Some(Sent::Walk), Answer::Failed(why)) if why == LET_GO && s.retarget => {
+                s.walk_goal = None;
+                After::More
+            }
+            (Some(Sent::Walk), Answer::Done) => {
+                let goal = s.walk_goal;
+                if s.ended_short(view.world) {
+                    let indoors = view.world.position.is_some_and(|h| s.in_dungeon(&h));
+                    match goal.map(|(to, _)| to) {
+                        // A roaming place: left out a while, and another chosen at once.
+                        Some(to) if !indoors && s.roam == Some(to) => {
+                            s.roam = None;
+                            s.fails = 0;
+                            s.roam_skips.retain(|(_, until)| view.now < *until);
+                            s.roam_skips.push((to, view.now + ROAM_SKIP));
+                            s.note("A roaming place could not be got to, so another is chosen.");
+                        }
+                        // The monster walked to: left alone (see `hunt`).
+                        _ if !indoors && s.hunting.is_some() => s.fails += 1,
+                        _ => {
+                            s.walk_failed("ended short", view.world);
+                        }
+                    }
+                }
+                After::More
+            }
             (Some(Sent::Walk), Answer::Failed(why)) if why == LET_GO => {
+                s.walk_goal = None;
                 s.gave_way_at = s.gave_way_at.or(view.world.position);
                 After::More
             }
             (Some(Sent::Walk), Answer::Failed(why)) => {
+                s.walk_goal = None;
                 s.walk_failed(why, view.world);
                 After::More
             }
             (Some(Sent::Walk), Answer::TimedOut) => {
+                s.walk_goal = None;
                 s.walk_failed("timeout", view.world);
                 After::More
             }
@@ -2785,6 +3789,7 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
     fn reset(&mut self) {
         let mut s = self.s.borrow_mut();
         s.sent = None;
+        s.walk_goal = None;
     }
 
     fn take_notes(&mut self) -> Vec<String> {
@@ -2812,15 +3817,17 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                         spoken(s.settings.revisit)
                     ),
                 },
-                (None, Some(c)) => format!(
-                    "Within {} metres of {}.",
-                    s.area.radius.round(),
-                    crate::away::where_words(Some(&c))
-                ),
-                (None, None) => format!(
-                    "Within {} metres of where you stand, or a dungeon's rooms.",
-                    s.area.radius.round()
-                ),
+                (None, Some(c)) => {
+                    let mut line = format!("{} {}.", s.area.words(), crate::away::where_words(Some(&c)));
+                    line[..1].make_ascii_uppercase();
+                    line
+                }
+                (None, None) => {
+                    let mut line =
+                        format!("{} where you stand, or a dungeon's rooms.", s.area.words());
+                    line[..1].make_ascii_uppercase();
+                    line
+                }
             },
         );
         Report {

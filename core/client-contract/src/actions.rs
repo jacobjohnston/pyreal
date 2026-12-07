@@ -278,11 +278,12 @@ pub mod pyreal {
     pub const AUTOMATION_PANIC: super::ActionId = super::ActionId(0x2000_003B);
     /// Open the Journal at its Sense tab, or shut it: names to look for within 250 metres.
     pub const TOGGLE_SENSE: super::ActionId = super::ActionId(0x2000_003C);
-    /// Open the Automation window at its Command Buttons tab, or shut it: the player's buttons
-    /// that each send a chat line.
+    /// Open the Settings window at its Command Buttons tab, or shut it: the player's buttons that
+    /// each send a chat line.
     pub const TOGGLE_COMMAND_BUTTONS: super::ActionId = super::ActionId(0x2000_003D);
-    /// Open the Automation window, or shut it.
-    pub const TOGGLE_AUTOMATION: super::ActionId = super::ActionId(0x2000_003E);
+    /// Retired: the Automation window, gone with RynthSuite's own; kept by name so a key map that
+    /// bound it still reads.
+    pub const RETIRED_TOGGLE_AUTOMATION: super::ActionId = super::ActionId(0x2000_003E);
     /// Stop everything automated.
     pub const STOP_ALL_AUTOMATION: super::ActionId = super::ActionId(0x2000_003F);
     /// Cast spell slot 13, the first of the Horizon spell bar's rows past the first; slots 14 to
@@ -924,7 +925,10 @@ pub mod names {
             super::pyreal::TOGGLE_COMMAND_BUTTONS.0,
             "ToggleCommandButtons",
         ),
-        (super::pyreal::TOGGLE_AUTOMATION.0, "ToggleAutomation"),
+        (
+            super::pyreal::RETIRED_TOGGLE_AUTOMATION.0,
+            "ToggleAutomation",
+        ),
         (super::pyreal::STOP_ALL_AUTOMATION.0, "StopAllAutomation"),
         (super::pyreal::USE_SPELL_SLOT_13.0, "UseSpellSlot_13"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 1, "UseSpellSlot_14"),
