@@ -24,6 +24,7 @@ fn room(id: u32, (x0, x1): (f32, f32), (y0, y1): (f32, f32), portals: Vec<Portal
         }),
         seen_outside: true,
         reach: f32::INFINITY,
+        lit_above: 0.0,
     }
 }
 
@@ -274,4 +275,18 @@ fn a_lamps_light_goes_through_doorways_and_not_walls() {
     assert_eq!(rooms(b, Vec3::new(2.0, 7.0, 2.0), 3.0), None);
     // Outdoors: everywhere.
     assert_eq!(rooms(OUTSIDE, Vec3::ZERO, 3.0), None);
+}
+
+/// A point is near a room when the room or one its doorways lead to holds it, and past its walls
+/// when neither does: a torch's light behind its wall lights from the flame.
+#[test]
+fn a_point_past_a_rooms_walls_is_near_no_room() {
+    let g = house();
+    let a = g.slot_of(0x0100).expect("room a");
+    let b = g.slot_of(0x0101).expect("room b");
+    assert_eq!(g.room_near(a, Vec3::new(2.0, 2.0, 1.0)), Some(a));
+    assert_eq!(g.room_near(a, Vec3::new(2.0, 6.0, 1.0)), Some(b));
+    assert_eq!(g.room_near(a, Vec3::new(-1.0, 2.0, 1.0)), None);
+    assert_eq!(g.room_near(a, Vec3::new(2.0, 9.0, 1.0)), None);
+    assert_eq!(g.cell_near(a, Vec3::new(-1.0, 2.0, 1.0)), a);
 }

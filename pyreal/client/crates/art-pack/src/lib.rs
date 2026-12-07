@@ -53,7 +53,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use pyreal_assets::art_pack::{ArtPackManifest, Credit, DrawsOn, Fingerprint, ManifestGround};
+use pyreal_assets::art_pack::{
+    ArtPackManifest, Credit, DrawsOn, Fingerprint, ManifestGround, CELL_MODEL_IDS,
+};
 
 pub use pyreal_assets::art_pack::{Ground, MANIFEST_FILE};
 
@@ -97,6 +99,10 @@ pub struct PackMaterial {
     pub emissive: f32,
     /// A liquid that moves ([`gltf::Brew`]).
     pub brew: Option<gltf::Brew>,
+    /// Still water, drawn as a fountain's basin is.
+    pub pool: bool,
+    /// One of the retail object's own surfaces, drawn in place of the pictures above.
+    pub retail: Option<gltf::RetailSurface>,
 }
 
 /// One part of a level of detail: triangles of one material.
@@ -150,10 +156,23 @@ pub struct PackModel {
     pub dated: Option<pyreal_assets::art_pack::Dated>,
     /// Drawn in place of its id's model for a placed object on land without snow.
     pub bare: bool,
+    /// The landblocks whose statics it stands in for, for a local stand-in; none otherwise.
+    pub blocks: Vec<u16>,
     /// A dated stand-in's own lights, for its one object alone.
     pub lights: Vec<pyreal_assets::art_pack::ManifestLight>,
+    /// Its own fountain water, from its nearest level's glTF ([`gltf::Fountain`]).
+    pub fountain: Option<gltf::Fountain>,
     /// Who made it, with what, and under which license.
     pub credit: Credit,
+}
+
+impl PackModel {
+    /// Whether it draws every object of its id: neither a stand-in for some objects nor a
+    /// bare-land look.
+    #[must_use]
+    pub fn stands_for_all(&self) -> bool {
+        self.dated.is_none() && !self.bare && self.blocks.is_empty()
+    }
 }
 
 /// One ground material of a pack, its pictures packed for drawing.
@@ -844,6 +863,8 @@ pub struct ArtPack {
     pub ambiences: Vec<pyreal_assets::art_pack::ManifestAmbience>,
     /// The creatures drawn with their own parts made of something else, in the manifest's order.
     pub matters: Vec<PackMatter>,
+    /// The cells it draws a model of its own in; each one's model is among [`Self::models`].
+    pub cells: Vec<pyreal_assets::art_pack::ManifestCell>,
     /// The weenies (class ids) whose objects keep their own parts.
     pub keep: Vec<u32>,
     /// Whether an object that has held a launcher keeps its own parts.
@@ -1224,10 +1245,14 @@ impl ArtPack {
             let label = gltf::label(entry.id);
             let mut lods = Vec::with_capacity(entry.lods.len());
             let mut failed = None;
+            let mut fountain = None;
             for lod in &entry.lods {
-                let read_model = reader
-                    .file(&lod.file)
-                    .and_then(|json| gltf::decode(&json, &lod.file, &mut |p| reader.file(p)));
+                let read_model = reader.file(&lod.file).and_then(|json| {
+                    if lods.is_empty() {
+                        fountain = gltf::fountain(&json);
+                    }
+                    gltf::decode(&json, &lod.file, &mut |p| reader.file(p))
+                });
                 match read_model {
                     Ok(primitives) => lods.push((lod, primitives)),
                     Err(e) => {
@@ -1281,6 +1306,8 @@ impl ArtPack {
                             double_sided: m.double_sided,
                             emissive: m.emissive,
                             brew: m.brew,
+                            pool: m.pool,
+                            retail: m.retail,
                         })
                     })();
                     match material {
@@ -1321,7 +1348,9 @@ impl ArtPack {
                 least_scale: entry.least_scale,
                 dated: entry.dated,
                 bare: entry.bare,
+                blocks: entry.blocks.clone(),
                 lights: entry.lights.clone(),
+                fountain,
                 credit: entry.credit.clone(),
             });
         }
@@ -1368,6 +1397,8 @@ impl ArtPack {
                         double_sided: m.double_sided,
                         emissive: m.emissive,
                         brew: m.brew,
+                        pool: m.pool,
+                        retail: m.retail,
                     })
                 })();
                 match made {
@@ -1811,6 +1842,7 @@ impl ArtPack {
             skins,
             ambiences: manifest.ambiences,
             matters: manifest.matters.iter().map(PackMatter::of).collect(),
+            cells: manifest.cells,
             keep: manifest.keep,
             keep_launchers: manifest.keep_launchers,
             problems,
@@ -1885,18 +1917,42 @@ impl ArtPack {
                     .and_then(|b| b.fingerprint);
             }
         }
-        // A dated stand-in or a bare-land look replaces no model: it stands in for some objects.
+        // A stand-in or a bare-land look replaces no model: it stands in for some objects.
         let replaced: HashSet<(DataId, Option<Fingerprint>)> = models
             .iter()
-            .filter(|m| m.dated.is_none() && !m.bare)
+            .filter(|m| m.stands_for_all())
             .map(|m| (m.id, m.fingerprint))
             .collect();
-        for m in base
-            .models
-            .iter()
-            .filter(|m| !replaced.contains(&(m.id, m.fingerprint)))
-        {
+        // The base's remade cells the top does not remake, their models numbered after the top's.
+        let cell_model = |id: DataId| id.0 >= CELL_MODEL_IDS && id.0 - CELL_MODEL_IDS < 0x00FF_FFFF;
+        let mut cells = self.cells.clone();
+        let mut renamed: HashMap<u32, DataId> = HashMap::new();
+        for c in &base.cells {
+            if self
+                .cells
+                .iter()
+                .any(|t| t.cell == c.cell && t.environment == c.environment && t.shape == c.shape)
+            {
+                continue;
+            }
+            let id = DataId(CELL_MODEL_IDS + u32::try_from(cells.len()).unwrap_or(0xFF_FFFF));
+            renamed.insert(c.model.0, id);
+            cells.push(pyreal_assets::art_pack::ManifestCell {
+                model: id,
+                ..c.clone()
+            });
+        }
+        for m in base.models.iter().filter(|m| {
+            if cell_model(m.id) {
+                renamed.contains_key(&m.id.0)
+            } else {
+                !replaced.contains(&(m.id, m.fingerprint))
+            }
+        }) {
             let mut m = m.clone();
+            if let Some(id) = renamed.get(&m.id.0) {
+                m.id = *id;
+            }
             for p in m.lods.iter_mut().flat_map(|l| &mut l.primitives) {
                 let mat = &mut p.material;
                 for i in [
@@ -2096,6 +2152,7 @@ impl ArtPack {
                 )
                 .cloned()
                 .collect(),
+            cells,
             // A setup and weenies the top has a matter for take the top's.
             matters: top_matters
                 .iter()
@@ -2317,7 +2374,7 @@ impl ArtPack {
         let mut models = self
             .models
             .iter()
-            .filter(|m| m.id == id && m.dated.is_none() && !m.bare);
+            .filter(|m| m.id == id && m.stands_for_all());
         models
             .next()
             .map_or(0, |_| 1 + models.filter(|m| m.alike).count())
@@ -2348,7 +2405,7 @@ impl ArtPack {
         let mut found: Vec<usize> = Vec::new();
         for (i, m) in self.models.iter().enumerate() {
             // The first model drawn, then only the looks alike to it.
-            if m.id != id || m.dated.is_some() || m.bare || m.alike == found.is_empty() {
+            if m.id != id || !m.stands_for_all() || m.alike == found.is_empty() {
                 continue;
             }
             if m.fingerprint.is_some() && known.is_none() {
@@ -2379,6 +2436,18 @@ impl ArtPack {
             m.dated
                 .is_some_and(|d| d.stands_for(block, local) && d.on(year, month, day))
         })
+    }
+
+    /// The index of the local stand-in drawn in place of static `id`, whose fingerprint `record`
+    /// gives when asked, placed in landblock `block`: the first for that block drawn on the record.
+    #[must_use]
+    pub fn local_for(
+        &self,
+        id: DataId,
+        record: impl FnOnce() -> Option<Fingerprint>,
+        block: u16,
+    ) -> Option<usize> {
+        self.first_drawn(id, record, |m| m.blocks.contains(&block))
     }
 
     /// The index of the look drawn in place of object `id`, whose fingerprint `record` gives when
@@ -2468,7 +2537,9 @@ mod tests {
             least_scale: 0.0,
             dated: None,
             bare: false,
+            blocks: Vec::new(),
             lights: Vec::new(),
+            fountain: None,
             credit: Credit::default(),
         };
         let top = ArtPack {
@@ -2504,7 +2575,9 @@ mod tests {
             least_scale: 0.0,
             dated: None,
             bare: false,
+            blocks: Vec::new(),
             lights: Vec::new(),
+            fountain: None,
             credit: Credit::default(),
         };
         let pack = ArtPack {
@@ -2556,7 +2629,9 @@ mod tests {
             least_scale: 0.0,
             dated,
             bare: false,
+            blocks: Vec::new(),
             lights: Vec::new(),
+            fountain: None,
             credit: Credit::default(),
         };
         let december = pyreal_assets::art_pack::Dated {
@@ -2609,6 +2684,59 @@ mod tests {
         );
     }
 
+    /// A local stand-in is drawn for its id's statics in its landblocks alone, and is never one
+    /// of its id's looks.
+    #[test]
+    fn a_local_stand_in_is_drawn_in_its_landblocks_alone() {
+        let model = |blocks: Vec<u16>| PackModel {
+            id: DataId(0x0200_0183),
+            foliage: false,
+            wind: 0.0,
+            lods: Vec::new(),
+            bounds: ([0.0; 3], 0.0),
+            fingerprint: None,
+            draws_on: Default::default(),
+            alike: false,
+            least_scale: 0.0,
+            dated: None,
+            bare: false,
+            blocks,
+            lights: Vec::new(),
+            fountain: None,
+            credit: Credit::default(),
+        };
+        let bookcase = DataId(0x0200_0183);
+        let alone = ArtPack {
+            models: vec![model(vec![0x0007])],
+            ..ArtPack::default()
+        };
+        assert_eq!(
+            (alone.looks(bookcase), alone.model_for(bookcase, || None)),
+            (0, None),
+            "drawn as the files' own outside its landblocks"
+        );
+        assert_eq!(alone.local_for(bookcase, || None, 0x0007), Some(0));
+        let pack = ArtPack {
+            models: vec![model(Vec::new()), model(vec![0x0007, 0x8A04])],
+            ..ArtPack::default()
+        };
+        assert_eq!(
+            (pack.looks(bookcase), pack.model_for(bookcase, || None)),
+            (1, Some(0))
+        );
+        assert_eq!(pack.local_for(bookcase, || None, 0x8A04), Some(1));
+        assert_eq!(
+            pack.local_for(bookcase, || None, 0xA9B4),
+            None,
+            "another block"
+        );
+        assert_eq!(
+            pack.local_for(DataId(1), || None, 0x0007),
+            None,
+            "another object"
+        );
+    }
+
     /// A bare-land look is found for its id alone, and is never one of its id's looks.
     #[test]
     fn a_bare_land_look_is_found_for_its_id_and_is_no_look() {
@@ -2624,7 +2752,9 @@ mod tests {
             least_scale: 0.0,
             dated: None,
             bare,
+            blocks: Vec::new(),
             lights: Vec::new(),
+            fountain: None,
             credit: Credit::default(),
         };
         let pine = DataId(0x0200_0BC9);
@@ -2661,7 +2791,9 @@ mod tests {
             least_scale: 0.0,
             dated,
             bare,
+            blocks: Vec::new(),
             lights: Vec::new(),
+            fountain: None,
             credit: Credit::default(),
         };
         let pine = DataId(0x0200_0BC9);
@@ -2736,6 +2868,8 @@ mod tests {
                         double_sided: false,
                         emissive: 0.0,
                         brew: None,
+                        pool: false,
+                        retail: None,
                     },
                 }],
                 views: None,
@@ -2748,7 +2882,9 @@ mod tests {
             least_scale: 0.0,
             dated: None,
             bare: false,
+            blocks: Vec::new(),
             lights: Vec::new(),
+            fountain: None,
             credit: Credit::default(),
         };
         let sway = |id, wind| pyreal_assets::art_pack::ManifestSway {
@@ -3187,6 +3323,32 @@ file = "rock/missing.gltf"
         })
         .expect_err("no model reads");
         assert!(e.contains("0x02000258: tree/bark.png"), "{e}");
+    }
+
+    /// A model's material may draw a surface of the retail object it stands for, and then
+    /// needs no picture of its own.
+    #[test]
+    fn a_models_material_may_draw_a_surface_of_its_retail_object() {
+        let mut files = files();
+        let gltf = String::from_utf8(files["tree/lod0.gltf"].clone())
+            .expect("text")
+            .replace(
+                r#"[{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]"#,
+                r#"[{"extras": {"retail_surface": 2}}]"#,
+            );
+        files.insert("tree/lod0.gltf".to_owned(), gltf.into_bytes());
+        let manifest = MANIFEST.replace(
+            "distance = 30\n[[model.lod]]\nfile = \"tree/lod1.gltf\"\n",
+            "",
+        );
+        let pack = ArtPack::open(&manifest, &mut |p| {
+            files.get(p).cloned().ok_or_else(|| format!("{p}: missing"))
+        })
+        .expect("the pack opens");
+        let m = pack.models[0].lods[0].primitives[0].material;
+        let r = m.retail.expect("a retail surface");
+        assert_eq!((r.part, r.surface), (0, 2));
+        assert_eq!(m.base_color_image, None);
     }
 
     fn png_of(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
@@ -3754,6 +3916,7 @@ license = "CC0-1.0"
             skins: Vec::new(),
             ambiences: Vec::new(),
             matters: Vec::new(),
+            cells: Vec::new(),
             keep: Vec::new(),
             keep_launchers: false,
             problems: Vec::new(),
@@ -3978,6 +4141,41 @@ license = "CC0-1.0"
             clear(&pack),
             "a pack other than the built-in one gives creatures no matter"
         );
+    }
+
+    /// A pack's remade cells come before its base's, one for the same cell and shape stands in
+    /// for the base's, and the base's others keep their models under numbers after the pack's.
+    #[test]
+    fn a_packs_remade_cells_stand_over_its_bases() {
+        let files = files();
+        let manifest = |cells: &[&str]| {
+            let mut text = "[pack]\nname = \"Vaults\"\nformat = 1\n".to_owned();
+            for cell in cells {
+                text += &format!(
+                    "[[variant.cell]]\ncell = \"{cell}\"\nenvironment = \"0x0D0000CA\"\nshape = 0\n\
+                     hide = [\"0x05002EAC\"]\nauthor = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+                     [[variant.cell.lod]]\nfile = \"tree/lod0.gltf\"\n"
+                );
+            }
+            ArtPack::open(&text, &mut |p: &str| {
+                files.get(p).cloned().ok_or(format!("no {p}"))
+            })
+            .expect("opens")
+        };
+        let top = manifest(&["0x00070143"]);
+        let base = manifest(&["0x00070143", "0x00070144"]);
+        let both = top.over(&base);
+        let listed: Vec<(u32, u32)> = both.cells.iter().map(|c| (c.cell.0, c.model.0)).collect();
+        assert_eq!(
+            listed,
+            [
+                (0x0007_0143, CELL_MODEL_IDS),
+                (0x0007_0144, CELL_MODEL_IDS + 1)
+            ]
+        );
+        for c in &both.cells {
+            assert_eq!(both.models.iter().filter(|m| m.id == c.model).count(), 1);
+        }
     }
 
     /// A pack's ambiences come before its base's, and one of the same name stands in for the

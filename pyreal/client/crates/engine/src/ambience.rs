@@ -107,8 +107,8 @@ const CORE_OUT: f32 = 20.0;
 
 /// The frame's rooms rows (`frame.rooms`, `frame.rooms_sway`): x a sealed room's flat light, y
 /// the share of its lamps' light kept between them, z a lamp's core (0: no limit), w how much
-/// deeper flames flicker; then x their sway. As everywhere with none, and faded toward `rooms`
-/// by its weight.
+/// deeper flames flicker; then x their sway and y how much steady lamps flicker. As everywhere
+/// with none, and faded toward `rooms` by its weight.
 #[must_use]
 pub fn room_words(rooms: Option<(RoomLight, f32)>) -> [[f32; 4]; 2] {
     let Some((r, w)) = rooms else {
@@ -122,7 +122,7 @@ pub fn room_words(rooms: Option<(RoomLight, f32)>) -> [[f32; 4]; 2] {
             mix(CORE_OUT, r.core),
             mix(1.0, r.flicker),
         ],
-        [r.sway * w, 0.0, 0.0, 0.0],
+        [r.sway * w, r.lamps * w, 0.0, 0.0],
     ]
 }
 

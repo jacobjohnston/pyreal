@@ -300,7 +300,7 @@ impl Body {
             }
             let own = setup.as_ref().and_then(|s| s.parts.get(k)).copied();
             // A part the pack has a model for is drawn as it, as the client draws a server object's part.
-            let packed = loader.pack_object(engine, store, *gfxobj, self.object);
+            let packed = loader.pack_object(engine, store, *gfxobj, self.object, None);
             let mesh = packed.map(|m| (None, m)).or_else(|| {
                 near_mesh(store, *gfxobj)
                     .and_then(|g| Some((Some(g), loader.mesh_worn(engine, store, g, own, dress)?)))

@@ -981,12 +981,13 @@ impl Audio {
 
     /// What the weather asks of its sound this frame: how much rain, how far a storm has come in
     /// and how hard it gusts, and whether the listener is indoors, at the Weather Sounds volume;
-    /// and the waterfalls it hears, at the Ambient Sounds volume.
+    /// and the waterfalls and fountains it hears, at the Ambient Sounds volume.
     pub fn set_weather_sound(&mut self, mut w: pyreal_audio::WeatherSound) {
         (w.gain, w.falls.gain) = self
             .system
             .lock()
             .map_or((0.0, 0.0), |s| (s.weather_gain(), s.falls_gain()));
+        w.fountains.gain = w.falls.gain;
         if let Some(Ok(mut b)) = self.weather.as_ref().map(|b| b.lock()) {
             b.set(w);
         }

@@ -16,6 +16,7 @@
 use pyreal_primitives::num::math::{expf, sinf};
 
 use crate::falls::{FallBed, FallSound};
+use crate::fountain::{FountainBed, FountainSound};
 
 /// What the weather asks of the sound, set each frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -32,6 +33,8 @@ pub struct WeatherSound {
     pub gain: f32,
     /// The waterfalls heard from here ([`crate::falls`]).
     pub falls: FallSound,
+    /// The fountains heard from here ([`crate::fountain`]).
+    pub fountains: FountainSound,
 }
 
 /// The overall level: a full storm peaks a little under full scale at gain 1.
@@ -146,6 +149,7 @@ pub struct WeatherBed {
     splats: Vec<Splat>,
     taps: Vec<Tap>,
     falls: FallBed,
+    fountains: FountainBed,
 }
 
 impl WeatherBed {
@@ -174,6 +178,7 @@ impl WeatherBed {
             splats: Vec::with_capacity(MOST_SPLATS),
             taps: Vec::with_capacity(MOST_TAPS),
             falls: FallBed::new(rate),
+            fountains: FountainBed::new(rate),
         }
     }
 
@@ -191,6 +196,12 @@ impl WeatherBed {
                 pan: real(w.falls.pan),
                 near: real(w.falls.near),
                 gain: real(w.falls.gain),
+            },
+            fountains: FountainSound {
+                level: real(w.fountains.level),
+                pan: real(w.fountains.pan),
+                near: real(w.fountains.near),
+                gain: real(w.fountains.gain),
             },
         };
     }
@@ -215,6 +226,7 @@ impl WeatherBed {
         let quiet = |w: &WeatherSound| {
             (w.gain < 1.0e-4 || (w.rain < 1.0e-4 && w.storm < 1.0e-4))
                 && (w.falls.gain < 1.0e-4 || w.falls.level < 1.0e-4)
+                && (w.fountains.gain < 1.0e-4 || w.fountains.level < 1.0e-4)
         };
         quiet(&self.asked) && quiet(&self.now) && self.splats.is_empty() && self.taps.is_empty()
     }
@@ -274,6 +286,10 @@ impl WeatherBed {
             (&mut n.falls.pan, a.falls.pan),
             (&mut n.falls.near, a.falls.near),
             (&mut n.falls.gain, a.falls.gain),
+            (&mut n.fountains.level, a.fountains.level),
+            (&mut n.fountains.pan, a.fountains.pan),
+            (&mut n.fountains.near, a.fountains.near),
+            (&mut n.fountains.gain, a.fountains.gain),
         ] {
             *v += (to - *v) * k;
         }
@@ -312,6 +328,12 @@ impl WeatherBed {
         if w.falls.level * w.falls.gain >= 1.0e-5 {
             let noise: [f32; 8] = std::array::from_fn(|_| self.signed());
             let [l, r] = self.falls.frame(w.falls, w.indoors, noise);
+            lr[0] += l;
+            lr[1] += r;
+        }
+        if w.fountains.level * w.fountains.gain >= 1.0e-5 {
+            let noise: [f32; 8] = std::array::from_fn(|_| self.signed());
+            let [l, r] = self.fountains.frame(w.fountains, noise);
             lr[0] += l;
             lr[1] += r;
         }
@@ -453,6 +475,7 @@ mod tests {
             indoors: 0.0,
             gain: 1.0,
             falls: FallSound::default(),
+            fountains: FountainSound::default(),
         }
     }
 

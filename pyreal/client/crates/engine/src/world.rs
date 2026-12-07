@@ -132,6 +132,8 @@ pub struct LoadStats {
     /// Retail pictures and objects the pack has entries for, none made from this world's record
     /// of them (`docs/ERAS.md`), drawn as the world's files hold them.
     pub pack_unmatched: usize,
+    /// Rooms drawn with a pack's model in place of some of their polygons (`[[variant.cell]]`).
+    pub remade_cells: usize,
     /// Room slots drawn with End of Retail's picture beside an older world
     /// ([`crate::later_rooms`]).
     pub later_room_slots: usize,
@@ -142,7 +144,7 @@ pub struct LoadStats {
 
 /// A room piece: its environment, cell structure, surfaces, End of Retail's surfaces in their
 /// slots and whether those are tinted ([`AssetLoader::later_slots`]).
-type RoomKey = (u32, u16, Vec<u32>, Vec<u32>, bool);
+type RoomKey = (u32, u16, Vec<u32>, Vec<u32>, bool, Vec<u32>);
 /// The world's surface, End of Retail's, two-sided, tinted.
 type LaterMaterialKey = (u32, u32, bool, bool);
 /// End of Retail's surface, two-sided, and its picture's tint.
@@ -381,6 +383,30 @@ const PLAIN_HEAD: u32 = 1 << 30;
 
 /// The pipeline a material draws with.
 #[must_use]
+/// Surface `surface` of part `part` of retail object `id`: a setup's part, or a graphics object,
+/// which is its own one part.
+fn retail_surface_of(
+    store: &RetailDatStore,
+    id: DataId,
+    part: u16,
+    surface: u16,
+) -> Option<DataId> {
+    let gfx = if id.0 >> 24 == 0x02 {
+        decode::<pyreal_assets::Setup>(store, DbType::Setup, id)?
+            .parts
+            .get(usize::from(part))
+            .copied()?
+    } else if part == 0 {
+        id
+    } else {
+        return None;
+    };
+    decode::<GfxObj>(store, DbType::GfxObj, gfx)?
+        .surfaces
+        .get(usize::from(surface))
+        .copied()
+}
+
 pub fn pipeline_for(material_flags: u32, sides: Sides) -> PipelineKind {
     if material_flags & flags::ICE != 0 {
         PipelineKind::Ice
@@ -400,6 +426,17 @@ pub fn pipeline_for(material_flags: u32, sides: Sides) -> PipelineKind {
 }
 
 impl AssetLoader {
+    /// The bytes of the art pack's pictures loaded into `materials`.
+    #[must_use]
+    pub fn pack_texture_bytes(&self, materials: &crate::materials::MaterialTable) -> u64 {
+        self.textures
+            .iter()
+            .filter(|(k, _)| matches!(k, TextureKey::Pack(_)))
+            .filter_map(|(_, slot)| *slot)
+            .map(|slot| materials.slot_bytes(slot))
+            .sum()
+    }
+
     /// A loader whose materials take `overrides`' maps where it has them.
     #[must_use]
     pub fn new(overrides: Box<dyn MaterialOverrides>) -> Self {
@@ -2202,7 +2239,8 @@ impl AssetLoader {
 
     /// Object `id`'s default script started at `at` in cell slot `cell`, as a particle host,
     /// when the engine has the animation assets and the script starts emitters; the placement
-    /// about to be made takes the host's object number.
+    /// about to be made takes the host's object number. A pack model's own fountain water
+    /// (`fountain`) stands in for the object's basins and streams.
     pub fn place_particles(
         &mut self,
         engine: &mut Engine,
@@ -2210,6 +2248,7 @@ impl AssetLoader {
         id: DataId,
         at: &Affine3A,
         cell: u32,
+        fountain: Option<&pyreal_art_pack::gltf::Fountain>,
     ) -> Option<usize> {
         let assets = engine.particles.assets.clone()?;
         let sprites = engine.particles.setup_sprites(id);
@@ -2217,9 +2256,18 @@ impl AssetLoader {
             && assets
                 .setup(id)
                 .is_some_and(|s| s.default_animation.is_some());
-        let (pools, spills) = self.pools_of(store, id).clone();
+        let (pools, spills, spouts, hue) = match fountain {
+            Some(f) => {
+                let (pools, spouts, hue) = crate::fountains::own_water(f);
+                (pools, Vec::new(), spouts, hue)
+            }
+            None => {
+                let (pools, spills) = self.pools_of(store, id).clone();
+                (pools, spills, Vec::new(), 0)
+            }
+        };
         let still = sprites.is_empty() && !animated;
-        if still && spills.is_empty() {
+        if still && spills.is_empty() && spouts.is_empty() {
             return None;
         }
         for g in sprites {
@@ -2256,6 +2304,8 @@ impl AssetLoader {
         engine.particles.hosts[k].puffed = puffed;
         engine.particles.hosts[k].pools = pools;
         engine.particles.hosts[k].spills = spills;
+        engine.particles.hosts[k].spouts = spouts;
+        engine.particles.hosts[k].spout_hue = hue;
         engine.particles.hosts[k].hearth = hearth || wreath;
         engine.particles.hosts[k].animated.then_some(k)
     }
@@ -2477,15 +2527,17 @@ impl AssetLoader {
 
     /// The pack's model for retail object `id` (a setup or a graphics object), its levels linked:
     /// what a server's object or one of its parts is drawn as in place of the files' own. Where
-    /// the pack has several looks for it, the object numbered `pick` is drawn as one of them.
+    /// the pack has several looks for it, the object numbered `pick` is drawn as one of them; in
+    /// landblock `block` (as `0xXXYY`, when known), as its local stand-in there if it has one.
     pub fn pack_object(
         &mut self,
         engine: &mut Engine,
         store: &RetailDatStore,
         id: DataId,
         pick: u32,
+        block: Option<u16>,
     ) -> Option<MeshId> {
-        let look = self.pack.as_ref()?.look_of(id, pick);
+        let look = self.object_look(store, id, pick, block)?;
         self.pack_mesh(engine, Some(store), id, look)
             .map(|(m, _)| m)
     }
@@ -2498,21 +2550,44 @@ impl AssetLoader {
         store: &RetailDatStore,
         id: DataId,
         pick: u32,
+        block: Option<u16>,
         creature: bool,
     ) -> Option<MeshId> {
-        let mesh = self.pack_object(engine, store, id, pick)?;
-        let look = self.pack.as_ref()?.look_of(id, pick);
+        let mesh = self.pack_object(engine, store, id, pick, block)?;
+        let look = self.object_look(store, id, pick, block)?;
         (!creature || !self.pack_added.contains(&(id.0, look))).then_some(mesh)
     }
 
-    /// The least scale the object numbered `pick` is drawn at as the pack's model for retail
-    /// object `id` ([`Self::pack_object`], which finds the model first); 0 where it names none.
+    /// The least scale the object numbered `pick` in `block` is drawn at as the pack's model for
+    /// retail object `id` ([`Self::pack_object`], which finds the model first); 0 where it names none.
     #[must_use]
-    pub fn pack_least_scale(&self, id: DataId, pick: u32) -> f32 {
-        self.pack.as_ref().map_or(0.0, |p| {
-            let look = p.look_of(id, pick);
-            self.pack_least.get(&(id.0, look)).copied().unwrap_or(0.0)
-        })
+    pub fn pack_least_scale(
+        &self,
+        store: &RetailDatStore,
+        id: DataId,
+        pick: u32,
+        block: Option<u16>,
+    ) -> f32 {
+        self.object_look(store, id, pick, block)
+            .and_then(|look| self.pack_least.get(&(id.0, look)).copied())
+            .unwrap_or(0.0)
+    }
+
+    /// The look a server's object `id` numbered `pick` is drawn as: its local stand-in in `block`,
+    /// else one of the pack's looks for it.
+    fn object_look(
+        &self,
+        store: &RetailDatStore,
+        id: DataId,
+        pick: u32,
+        block: Option<u16>,
+    ) -> Option<usize> {
+        let pack = self.pack.as_ref()?;
+        Some(
+            block
+                .and_then(|b| self.local_look(store, id, b))
+                .unwrap_or_else(|| pack.look_of(id, pick)),
+        )
     }
 
     /// The near level of look `look` of the pack's model for retail object `id`, its coarser
@@ -2553,7 +2628,7 @@ impl AssetLoader {
         let card = (self.cards_from > 0.0)
             .then(|| model.lods.iter().find(|l| l.views.is_some()))
             .flatten()
-            .and_then(|l| self.pack_lod(engine, l, model.foliage));
+            .and_then(|l| self.pack_lod(engine, l, model.foliage, None));
         // An open-ended last level the card takes over where it begins would never be drawn
         // alone: the level before crossfades to the card itself.
         let n = lods.len();
@@ -2567,7 +2642,7 @@ impl AssetLoader {
         }
         let mut meshes = Vec::with_capacity(lods.len());
         for lod in &lods {
-            meshes.push(self.pack_lod(engine, lod, model.foliage));
+            meshes.push(self.pack_lod(engine, lod, model.foliage, store.map(|s| (s, id))));
         }
         if let Some(c) = card {
             engine.scene.set_billboard(c, crate::scene::IMPOSTOR_MODE);
@@ -2622,18 +2697,34 @@ impl AssetLoader {
         self.pack_cards.get(&(id.0, 0)).copied().flatten()
     }
 
-    /// One level of a pack model in the pools, each primitive with its own material.
+    /// One level of a pack model in the pools, each primitive with its own material; one whose
+    /// material names a retail surface draws that surface of `retail`'s object.
     fn pack_lod(
         &mut self,
         engine: &mut Engine,
         lod: &crate::pack::PackLod,
         foliage: bool,
+        retail: Option<(&RetailDatStore, DataId)>,
     ) -> Option<MeshId> {
         let mesh = crate::pack::lod_mesh(lod);
         if mesh.indices.is_empty() {
             return None;
         }
-        let draws = self.pack_materials(engine, lod, &mesh, foliage);
+        let mut draws = self.pack_materials(engine, lod, &mesh, foliage);
+        if let Some((store, id)) = retail {
+            for (k, p) in lod.primitives.iter().enumerate() {
+                let Some(r) = p.material.retail else {
+                    continue;
+                };
+                let made = retail_surface_of(store, id, r.part, r.surface)
+                    .and_then(|sf| self.skin_surface(engine, store, sf, r.matter));
+                if let (Some((m, f)), Some(sub), Some(d)) =
+                    (made, mesh.submeshes.get(k), draws.get_mut(k))
+                {
+                    *d = Some((m, pipeline_for(f, sub.sides)));
+                }
+            }
+        }
         let id = engine
             .scene
             .add_mesh(&engine.gpu, &mesh, |k| draws.get(k).copied().flatten())
@@ -2751,6 +2842,10 @@ impl AssetLoader {
             if p.material.emissive > 0.0 {
                 f |= flags::LUMINOUS;
             }
+            // Still water is drawn as a fountain's basin is.
+            if p.material.pool {
+                f |= flags::POOL;
+            }
             // A liquid that moves: its rainbow's seconds a turn, its swirl and its boil.
             let brew = p
                 .material
@@ -2860,6 +2955,15 @@ impl AssetLoader {
         )
     }
 
+    /// The look of the pack's local stand-in for static `id` placed in landblock `block` (as
+    /// `0xXXYY`, [`crate::pack::EnginePack::local_look`]), if there is one.
+    #[must_use]
+    pub fn local_look(&self, store: &RetailDatStore, id: DataId, block: u16) -> Option<usize> {
+        self.pack
+            .as_ref()?
+            .local_look(id, || self.print_of(Some(store), id), block)
+    }
+
     /// The look of object `id` placed `local` (block metres) in block `(bx, by)` where the pack
     /// has several: by where it stands in the world, so the block draws it alike each time.
     #[must_use]
@@ -2922,7 +3026,6 @@ impl AssetLoader {
             Some(lights) => self.place_dated_lamps(engine, &lights, &at, cell),
             None => self.place_lamps(engine, store, id, &at, cell),
         }
-        let animated = self.place_particles(engine, store, id, &at, cell);
         // A static with several looks takes one by where it stands.
         let look = look.unwrap_or_else(|| {
             self.pack.as_ref().map_or(0, |p| {
@@ -2933,6 +3036,12 @@ impl AssetLoader {
                 )
             })
         });
+        // The pack model drawn for it may bring its own fountain water.
+        let fountain = self.pack.as_ref().and_then(|p| {
+            p.model_for_look(id, || self.print_of(Some(store), id), look)
+                .and_then(|m| m.fountain.clone())
+        });
+        let animated = self.place_particles(engine, store, id, &at, cell, fountain.as_ref());
         if let Some((mesh, sway)) = self
             .pack
             .is_some()
@@ -3262,12 +3371,44 @@ impl AssetLoader {
         made
     }
 
+    /// The pack's remade cell for room `d`, where its files build it as the entry was made for and
+    /// it holds a picture the entry hides, or the entry hides none.
+    fn remade(
+        &self,
+        store: &RetailDatStore,
+        d: &DecodedCell,
+    ) -> Option<pyreal_assets::art_pack::ManifestCell> {
+        let c = self.pack.as_ref()?.remade_cell(
+            DataId(d.id.0),
+            d.cell.environment,
+            d.cell.cell_struct,
+        )?;
+        (c.hide.is_empty()
+            || d.cell.surfaces.iter().any(|s| {
+                self.surface_texture(store, *s)
+                    .is_some_and(|t| c.hide.contains(&t))
+            }))
+        .then(|| c.clone())
+    }
+
     fn room_mesh(
         &mut self,
         engine: &mut Engine,
         store: &RetailDatStore,
         d: &DecodedCell,
     ) -> Option<MeshId> {
+        // The surfaces whose polygons a pack's remade cell draws in their place.
+        let hidden: Vec<u32> = self.remade(store, d).map_or_else(Vec::new, |c| {
+            d.cell
+                .surfaces
+                .iter()
+                .filter(|s| {
+                    self.surface_texture(store, **s)
+                        .is_some_and(|t| c.hide.contains(&t))
+                })
+                .map(|s| s.0)
+                .collect()
+        });
         let later = self.later_slots(store, d);
         // Classic Ground Coloring tints the pairs drawn tinted; the others are End of Retail's own.
         let classic = crate::ground_tint::coloring() == crate::ground_tint::GroundColoring::Classic;
@@ -3280,6 +3421,7 @@ impl AssetLoader {
                 .map(|l| l.map_or(0, |l| l.surface.0))
                 .collect::<Vec<_>>(),
             classic && later.iter().any(|l| l.is_some_and(|l| l.tinted)),
+            hidden.clone(),
         );
         if let Some(m) = self.cell_meshes.get(&key) {
             return *m;
@@ -3300,6 +3442,9 @@ impl AssetLoader {
                     .iter()
                     .map(|s| {
                         let surface = s.surface?;
+                        if hidden.contains(&surface.0) {
+                            return None;
+                        }
                         let two_sided = s.sides == Sides::Both;
                         let m = match by_surface.get(&surface.0) {
                             Some(l) => self
@@ -3372,21 +3517,53 @@ impl AssetLoader {
                 self.stats.instances += 1;
             }
         }
-        self.stats.cells += 1;
         let first = self.placed.len();
+        // A pack's model in place of the room's hidden polygons; its lamps light all of it.
+        if let Some(c) = self.remade(store, d) {
+            if let Some((mesh, _)) = self.pack_mesh(engine, Some(store), c.model, 0) {
+                let top = engine
+                    .scene
+                    .mesh(mesh)
+                    .map(|m| at.transform_point3(m.center).z + m.radius);
+                let object = self.next_object;
+                self.next_object += 1;
+                if self.add_instance(
+                    engine,
+                    Instance {
+                        mesh,
+                        transform: at,
+                        previous: at,
+                        object,
+                        cell: slot,
+                        sway: 0,
+                    },
+                ) {
+                    self.stats.instances += 1;
+                    self.stats.remade_cells += 1;
+                }
+                if let (Some(top), Some(v)) = (top, &volume) {
+                    engine.cells.light_above(slot, top - v.max.z);
+                }
+            }
+        }
+        self.stats.cells += 1;
         self.fireboxes = fireboxes_of(
             d.cell
                 .static_objects
                 .iter()
                 .map(|o| (o.id, at_block * object_affine(&o.frame, 1.0))),
         );
+        #[allow(clippy::cast_possible_truncation)] // a cell id's high half is its landblock
+        let block = (d.cell.id.0 >> 16) as u16;
         for o in d.cell.static_objects.iter().filter(|o| o.id.0 != 0) {
             let placed = at_block * object_affine(&o.frame, 1.0);
-            self.place_object_in(engine, store, o.id, placed, false, slot);
+            let look = self.local_look(store, o.id, block);
+            self.place_object_as(engine, store, o.id, placed, false, slot, look);
             self.stats.cell_statics += 1;
         }
         self.fireboxes.clear();
-        // Furniture reaching past the room's walls is seen through the rooms it reaches too.
+        // Furniture and the pack's model (a chandelier under a ceiling cell) reaching past the
+        // room's walls are seen through the rooms they reach too.
         for &id in &self.placed[first..] {
             let Some((center, radius)) = engine.scene.instance(id).and_then(|i| {
                 let m = engine.scene.mesh(i.mesh)?;
@@ -3679,6 +3856,7 @@ pub fn room_cell(d: &DecodedCell, origin: Vec3) -> Cell {
         volume,
         seen_outside: d.cell.flags & 1 != 0,
         reach: f32::INFINITY,
+        lit_above: 0.0,
     }
 }
 
@@ -5004,6 +5182,7 @@ pub fn place_landmark(
     } else {
         loader
             .dated_look(store, mark.id, block, local)
+            .or_else(|| loader.local_look(store, mark.id, block_id(block.0, block.1)))
             .or_else(|| loader.standing_look(mark.id, block, local))
     };
     loader.place_model(engine, store, mark.id, at, look);
@@ -5617,6 +5796,7 @@ pub fn place_statics_run(
             let o_at = Vec3::new(o_at.x, o_at.y, o_at.z);
             let dated = loader
                 .dated_look(store, o.id, plan.block, o_at)
+                .or_else(|| loader.local_look(store, o.id, block_id(plan.block.0, plan.block.1)))
                 .or_else(|| loader.bare_look(store, o.id, plan.land.as_ref(), o_at))
                 .or_else(|| loader.standing_look(o.id, plan.block, o_at));
             loader.place_object_as(
@@ -5682,6 +5862,7 @@ pub fn place_scenery(
     for (gfxobj, local) in plan.scenery.get(range).unwrap_or_default() {
         let dated = loader
             .dated_look(store, *gfxobj, plan.block, local.translation.into())
+            .or_else(|| loader.local_look(store, *gfxobj, block_id(plan.block.0, plan.block.1)))
             .or_else(|| {
                 loader.bare_look(store, *gfxobj, plan.land.as_ref(), local.translation.into())
             })
@@ -5826,5 +6007,35 @@ mod tests {
         );
         loader.clear_world();
         assert!(loader.lumas.is_empty(), "cleared with the world");
+    }
+
+    /// A server's object is drawn as the pack's local stand-in in that stand-in's landblocks
+    /// alone, and as the files' own elsewhere or where its landblock isn't known.
+    #[test]
+    fn a_server_object_takes_its_local_stand_in_in_its_landblock() {
+        let store = RetailDatStore::empty().expect("an empty store");
+        let id = DataId(0x0200_19F0);
+        let mut sign = crate::pack::tests::leaning_trunk(0.0, 0.5);
+        sign.id = id;
+        sign.blocks = vec![0x0007];
+        let loader = AssetLoader::with_pack(EnginePack::new(Arc::new(pyreal_art_pack::ArtPack {
+            models: vec![sign],
+            ..pyreal_art_pack::ArtPack::default()
+        })));
+        let look = loader
+            .object_look(&store, id, 3, Some(0x0007))
+            .expect("a pack");
+        let pack = loader.pack.as_ref().expect("a pack");
+        assert!(
+            pack.model_for_look(id, || None, look).is_some(),
+            "the sign in 0x0007"
+        );
+        for block in [Some(0xA9B4), None] {
+            let look = loader.object_look(&store, id, 3, block).expect("a pack");
+            assert!(
+                pack.model_for_look(id, || None, look).is_none(),
+                "retail's sign"
+            );
+        }
     }
 }

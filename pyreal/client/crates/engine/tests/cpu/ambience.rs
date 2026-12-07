@@ -304,3 +304,14 @@ fn rooms_are_lit_by_their_lamps_only_where_an_ambience_says() {
     assert!((halfway[0] - (ROOM_AMBIENT + lit.ambient) / 2.0).abs() < 1e-6);
     assert!(halfway[2] > lit.core, "a core still wider half faded in");
 }
+
+/// Steady lamps flicker only by an ambience's `lamps` share, faded in with its weight.
+#[test]
+fn steady_lamps_flicker_only_where_an_ambience_says() {
+    let lit = RoomLight::LAMP_LIT;
+    assert_eq!(room_words(None)[1][1], 0.0);
+    assert_eq!(room_words(Some((lit, 1.0)))[1][1], 0.0);
+    let mild = RoomLight { lamps: 0.4, ..lit };
+    assert!((room_words(Some((mild, 1.0)))[1][1] - 0.4).abs() < 1e-6);
+    assert!((room_words(Some((mild, 0.5)))[1][1] - 0.2).abs() < 1e-6);
+}

@@ -377,14 +377,40 @@
 //! stands in it, sealed rooms included: their flat light (`ambient`, in retail's scale; 0.52
 //! elsewhere), the share of their lamps' light kept between the lamps (`between`; 1 elsewhere),
 //! how far a lamp lights at its whole before it dims (`core`, metres; no limit elsewhere), how
-//! much deeper their flames flicker (`flicker`; 1 elsewhere) and how far their light sways
-//! (`sway`, metres; none elsewhere). A part left out takes the lamp-lit value below.
+//! much deeper their flames flicker (`flicker`; 1 elsewhere), how far their light sways
+//! (`sway`, metres; none elsewhere) and how much their steady lamps flicker, a share of a
+//! flame's (`lamps`, 0 to 1; none elsewhere and by default). A part left out takes the lamp-lit
+//! value below.
 //!
 //! ```toml
-//! rooms = { ambient = 0.25, between = 0.4, core = 1.5, flicker = 2.5, sway = 0.03 }
+//! rooms = { ambient = 0.25, between = 0.4, core = 1.5, flicker = 2.5, sway = 0.03, lamps = 0 }
 //! ```
 //!
 //! Readers that predate ambiences don't read `[variant]` and draw the land as the region does.
+//!
+//! **Rooms remade.** A `[[variant.cell]]` draws a model of its own in one dungeon or building cell
+//! in place of the cell's polygons that show the pictures it names (`hide`), such as a vault
+//! where the room's flat ceiling was. It is drawn only while the cell is built from the
+//! environment and cell shape it names (`environment`, `shape`) and holds one of those pictures,
+//! so another era's cell of the same id is drawn as its files hold it. With `hide = []` the model
+//! is added to the room, hiding nothing, wherever the environment and shape match. The model is
+//! for the eye alone: the cell's own walls still stop the player, and its lamps light the model
+//! wherever it rises above them. Its levels are a `[[model]]`'s, in the cell's own frame.
+//!
+//! ```toml
+//! [[variant.cell]]
+//! cell = "0x00070143"
+//! environment = "0x0D0000CA"
+//! shape = 0
+//! hide = ["0x05002EAC"]
+//! author = "..."
+//! tool = "..."
+//! license = "CC0-1.0"
+//! [[variant.cell.lod]]
+//! file = "cells/0007/0143.gltf"
+//! ```
+//!
+//! Readers that predate it don't read `[variant]` and draw the cell as its files hold it.
 //!
 //! **Which era's record an entry is for.** A `[[model]]` or `[[material]]` may name the
 //! fingerprint of the retail record it was made from ([`crate::fingerprint`]); a material for
@@ -439,6 +465,18 @@
 //! on land that is neither snow nor ice (a snowy tree's look away from the snow). A reader that
 //! knows none (Dereth, and Pyreal before them) draws the entry everywhere.
 //!
+//! **Local stand-ins.** A `[[variant.local]]` (with its `[[variant.local.lod]]`), written as a
+//! `[[model]]` is, is drawn in place of its id's entry, or the files' own object, for a static
+//! (a cell's, a landblock's or its scenery) placed in one of its `blocks`, as `0xXXYY`; elsewhere
+//! the object is drawn as it would be. It needs no other entry of its id. A reader that knows none
+//! (Dereth, and Pyreal before them) draws the object as usual everywhere.
+//!
+//! ```toml
+//! [[variant.local]]
+//! id = "0x02000183"
+//! blocks = ["0x0007"]       # the Town Network's bookcases alone
+//! ```
+//!
 //! **Least scale.** A `[[model]]` or look may name `least_scale`: a server's object it draws is
 //! drawn at that scale where the server gives it a smaller one (a treasure pile the server sets
 //! at 0.4, drawn at 0.8). Its own levels, distances and shape stay as they are.
@@ -448,8 +486,9 @@
 //! first:
 //!
 //! 1. a static or scenery object's dated stand-in for its place and the day, the first;
-//! 2. else, for one standing on land that is neither snow nor ice, its bare-land look, the first;
-//! 3. else the id's first `[[model]]` or `[[variant.model]]`, or one of its looks.
+//! 2. else a static's local stand-in for its landblock, the first;
+//! 3. else, for one standing on land that is neither snow nor ice, its bare-land look, the first;
+//! 4. else the id's first `[[model]]` or `[[variant.model]]`, or one of its looks.
 //!
 //! A setup's body comes from its bodies for the object's weenie, and where none of those is drawn
 //! on the record, from its bodies for no weenie. Of either set, those naming a fingerprint come
@@ -458,7 +497,8 @@
 //!
 //! A pack laid over another (the player's pack over the base) is read first: its model for an id
 //! and record replaces the other's, and its body for a setup, record and weenies the other's for
-//! the same. Its dated stand-ins and bare-land looks go ahead of the other's, which stay.
+//! the same. Its dated and local stand-ins and bare-land looks go ahead of the other's,
+//! which stay.
 //!
 //! This module reads the manifest only. The models and their pictures are read by whatever
 //! draws them.
@@ -478,6 +518,10 @@ pub const MANIFEST_FILE: &str = "manifest.toml";
 /// The number the first kind of ground cover's model is known by, the kinds after it counting up:
 /// it stands for no retail object, and no retail object's id reaches it.
 pub const GROUND_COVER_IDS: u32 = 0xC000_0000;
+
+/// The number the first remade cell's model is known by ([`ManifestCell::model`]), the cells after
+/// it counting up: it stands for no retail object, and no retail object's id reaches it.
+pub const CELL_MODEL_IDS: u32 = 0xC800_0000;
 
 /// A pack's manifest.
 #[derive(Debug, Clone, PartialEq)]
@@ -507,6 +551,9 @@ pub struct ArtPackManifest {
     pub ambiences: Vec<ManifestAmbience>,
     /// The creatures drawn with their own parts made of something else, in the manifest's order.
     pub matters: Vec<ManifestMatter>,
+    /// The cells it draws a model of its own in, in the manifest's order. Each one's model is
+    /// among [`Self::models`] under [`ManifestCell::model`].
+    pub cells: Vec<ManifestCell>,
     /// The weenies (class ids) whose objects keep their own parts (`[keep]`).
     pub keep: Vec<u32>,
     /// Whether an object that has held a launcher keeps its own parts.
@@ -629,6 +676,22 @@ pub struct ManifestFall {
     pub credit: Credit,
 }
 
+/// A cell a pack draws a model of its own in (`[[variant.cell]]`), in place of the cell's polygons
+/// that show some pictures.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManifestCell {
+    /// The cell, `0xXXYY0100` and up.
+    pub cell: DataId,
+    /// The environment (`0x0D...`) the cell must be built from.
+    pub environment: DataId,
+    /// The cell shape within it, by its place in the environment's list.
+    pub shape: u16,
+    /// The pictures (`0x05...`) whose polygons in the cell are not drawn; none adds the model alone.
+    pub hide: Vec<DataId>,
+    /// The id its model is known by among the pack's models (from [`CELL_MODEL_IDS`]).
+    pub model: DataId,
+}
+
 /// A stretch of land a pack gives a look of its own (`[[variant.ambience]]`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManifestAmbience {
@@ -690,6 +753,8 @@ pub struct RoomLight {
     pub flicker: f32,
     /// Metres its flames' light and shadows sway (none elsewhere).
     pub sway: f32,
+    /// How much its steady lamps flicker, a share of a flame's (none elsewhere).
+    pub lamps: f32,
 }
 
 impl RoomLight {
@@ -700,6 +765,7 @@ impl RoomLight {
         core: 1.5,
         flicker: 2.5,
         sway: 0.03,
+        lamps: 0.0,
     };
 }
 
@@ -1030,6 +1096,9 @@ pub struct ManifestModel {
     pub dated: Option<Dated>,
     /// Drawn in place of its id's entry on land without snow (`[[variant.bare]]`).
     pub bare: bool,
+    /// The landblocks whose statics it stands in for, as `0xXXYY` (`[[variant.local]]`); none for
+    /// any other entry.
+    pub blocks: Vec<u16>,
     /// A dated stand-in's own lights (`[[variant.dated.light]]`), for that one object alone.
     pub lights: Vec<ManifestLight>,
     /// Who made it, with what, and under which license.
@@ -1289,6 +1358,22 @@ impl ArtPackManifest {
             let mut m =
                 model(t).map_err(|e| ManifestError(format!("variant bare {}: {}", i + 1, e.0)))?;
             m.bare = true;
+            models.push(m);
+        }
+        // Local stand-ins, each for its id's statics in some landblocks; they need no other entry.
+        let locals = match table.get("variant").and_then(|v| v.get("local")) {
+            None => &empty,
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return fail("`variant.local` is not a list of [[variant.local]] tables"),
+        };
+        for (i, t) in locals.iter().enumerate() {
+            let Some(t) = t.as_table() else {
+                return fail(format!("variant local {} is not a table", i + 1));
+            };
+            let mut m =
+                model(t).map_err(|e| ManifestError(format!("variant local {}: {}", i + 1, e.0)))?;
+            m.blocks = landblocks(t)
+                .map_err(|e| ManifestError(format!("variant local {}: {}", i + 1, e.0)))?;
             models.push(m);
         }
         let mut ground_at: HashMap<(bool, Ground), Vec<usize>> = HashMap::new();
@@ -1563,6 +1648,20 @@ impl ArtPackManifest {
             }
             matters.push(one);
         }
+        let mut cells: Vec<ManifestCell> = Vec::new();
+        for (called, t) in with_variants(&table, "cell")? {
+            let model = DataId(CELL_MODEL_IDS + u32::try_from(cells.len()).unwrap_or(0xFF_FFFF));
+            let one = cell(t, model).map_err(|e| ManifestError(format!("{called}: {}", e.0)))?;
+            if cells.iter().any(|o| {
+                o.cell == one.cell && o.environment == one.environment && o.shape == one.shape
+            }) {
+                return fail(format!("{called}: {:#010X} is remade already", one.cell.0));
+            }
+            let shape = model_known_as(t, model, false)
+                .map_err(|e| ManifestError(format!("{called}: {}", e.0)))?;
+            models.push(shape);
+            cells.push(one);
+        }
         let (keep, keep_launchers) = match table.get("keep") {
             None => (Vec::new(), false),
             Some(toml::Value::Table(k)) => keep(k)?,
@@ -1581,6 +1680,7 @@ impl ArtPackManifest {
             skins,
             ambiences,
             matters,
+            cells,
             keep,
             keep_launchers,
         })
@@ -2369,10 +2469,52 @@ fn skin(t: &toml::Table) -> Result<ManifestSkin, ManifestError> {
     })
 }
 
-/// A `[[variant.ambience]]` table.
-fn ambience(t: &toml::Table) -> Result<ManifestAmbience, ManifestError> {
-    let name = text(t, "name")?.to_owned();
-    let blocks = match t.get("blocks") {
+/// A `[[variant.cell]]` table, but for its levels; its model known by `model`.
+fn cell(t: &toml::Table, model: DataId) -> Result<ManifestCell, ManifestError> {
+    let hex = |key: &str, class: u32, what: &str| -> Result<u32, ManifestError> {
+        let raw = text(t, key)?;
+        raw.strip_prefix("0x")
+            .and_then(|d| u32::from_str_radix(d, 16).ok())
+            .filter(|v| class == 0 || v >> 24 == class)
+            .ok_or_else(|| ManifestError(format!("{key} {raw:?} is not {what}")))
+    };
+    let cell = hex("cell", 0, "a cell as 0xXXYYCCCC")?;
+    if cell & 0xFFFF < 0x100 || cell & 0xFFFF >= 0xFFFE {
+        return fail(format!(
+            "cell {cell:#010X} is not a dungeon or building cell"
+        ));
+    }
+    let environment = hex("environment", 0x0D, "an environment (0x0D...)")?;
+    let shape = match t.get("shape") {
+        Some(toml::Value::Integer(i)) => u16::try_from(*i).ok(),
+        _ => None,
+    }
+    .ok_or_else(|| ManifestError("shape is not a cell shape's number".into()))?;
+    let hide = match t.get("hide") {
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .and_then(|e| u32::from_str_radix(e.trim_start_matches("0x"), 16).ok())
+                    .filter(|e| e >> 24 == 0x05)
+                    .map(DataId)
+                    .ok_or_else(|| ManifestError(format!("{v} is not a picture (0x05...)")))
+            })
+            .collect::<Result<Vec<DataId>, ManifestError>>()?,
+        _ => return fail("hide is not a list of pictures"),
+    };
+    Ok(ManifestCell {
+        cell: DataId(cell),
+        environment: DataId(environment),
+        shape,
+        hide,
+        model,
+    })
+}
+
+/// A table's `blocks`: one or more landblocks as `0xXXYY`.
+fn landblocks(t: &toml::Table) -> Result<Vec<u16>, ManifestError> {
+    match t.get("blocks") {
         Some(toml::Value::Array(a)) if !a.is_empty() => a
             .iter()
             .map(|v| {
@@ -2380,9 +2522,15 @@ fn ambience(t: &toml::Table) -> Result<ManifestAmbience, ManifestError> {
                     .and_then(|b| u16::from_str_radix(b.trim_start_matches("0x"), 16).ok())
                     .ok_or_else(|| ManifestError(format!("{v} is not a landblock as 0xXXYY")))
             })
-            .collect::<Result<Vec<u16>, ManifestError>>()?,
-        _ => return fail("blocks is not a list of landblocks"),
-    };
+            .collect(),
+        _ => fail("blocks is not a list of landblocks"),
+    }
+}
+
+/// A `[[variant.ambience]]` table.
+fn ambience(t: &toml::Table) -> Result<ManifestAmbience, ManifestError> {
+    let name = text(t, "name")?.to_owned();
+    let blocks = landblocks(t)?;
     let replaces = match t.get("replaces") {
         None => Vec::new(),
         Some(toml::Value::Array(a)) => a
@@ -2485,6 +2633,7 @@ fn ambience(t: &toml::Table) -> Result<ManifestAmbience, ManifestError> {
                     core: ranged(p, "core", 0.25, 20.0)?.unwrap_or(lit.core),
                     flicker: ranged(p, "flicker", 0.0, 4.0)?.unwrap_or(lit.flicker),
                     sway: ranged(p, "sway", 0.0, 0.2)?.unwrap_or(lit.sway),
+                    lamps: ranged(p, "lamps", 0.0, 1.0)?.unwrap_or(lit.lamps),
                 })
             })
             .transpose()?,
@@ -2826,6 +2975,7 @@ fn model_known_as(
         least_scale,
         dated: None,
         bare: false,
+        blocks: Vec::new(),
         lights: Vec::new(),
         credit,
     })
@@ -3672,6 +3822,31 @@ license = \"CC0-1.0\"
         );
     }
 
+    /// A local stand-in names its landblocks, needs no other entry of its id, and is refused
+    /// without them.
+    #[test]
+    fn a_local_stand_in_is_read_with_its_landblocks() {
+        let local = |blocks: &str| {
+            ArtPackManifest::parse(&format!(
+                "[pack]\nformat = 1\n[[variant.local]]\nid = \"0x02000183\"\n{blocks}\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+                 [[variant.local.lod]]\nfile = \"m.gltf\"\n"
+            ))
+        };
+        let m = local("blocks = [\"0x0007\", \"0x8A04\"]\n").expect("a local stand-in");
+        assert_eq!(
+            (
+                m.models[0].id.0,
+                m.models[0].blocks.clone(),
+                m.models[0].bare
+            ),
+            (0x0200_0183, vec![0x0007, 0x8A04], false)
+        );
+        assert!(local("").is_err());
+        assert!(local("blocks = []\n").is_err());
+        assert!(local("blocks = [\"Town\"]\n").is_err());
+    }
+
     /// A dated stand-in names its block, its place, how near and its days, and needs no other
     /// entry of its id; a span may run over the new year.
     #[test]
@@ -4386,6 +4561,49 @@ license = "CC0-1.0"
         assert!(ArtPackManifest::parse(&twice).is_err());
     }
 
+    /// A remade cell names its cell, shape and the pictures it hides (none to add its model alone),
+    /// and its model joins the pack's models under a number of its own; a second entry for the
+    /// same cell and shape, a picture that is not one, or a cell that is outdoors is refused.
+    #[test]
+    fn a_remade_cell_reads_its_cell_shape_pictures_and_model() {
+        let cell = |cell: &str, hide: &str| {
+            format!(
+                "\n[[variant.cell]]\ncell = \"{cell}\"\nenvironment = \"0x0D0000CA\"\nshape = 2\n\
+                 hide = [{hide}]\nauthor = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+                 [[variant.cell.lod]]\nfile = \"cells/vault.gltf\"\n"
+            )
+        };
+        let text = format!("{PILOT}{}", cell("0x00070143", "\"0x05002EAC\""));
+        let m = ArtPackManifest::parse(&text).expect("reads");
+        let c = &m.cells[0];
+        assert_eq!(
+            (c.cell, c.environment, c.shape, c.hide.clone(), c.model),
+            (
+                DataId(0x0007_0143),
+                DataId(0x0D00_00CA),
+                2,
+                vec![DataId(0x0500_2EAC)],
+                DataId(CELL_MODEL_IDS)
+            )
+        );
+        let model = m.model(c.model).expect("its model");
+        assert_eq!(model.lods[0].file, "cells/vault.gltf");
+        let added = ArtPackManifest::parse(&format!("{PILOT}{}", cell("0x00070144", "")))
+            .expect("an empty hide reads");
+        assert!(added.cells[0].hide.is_empty());
+        for bad in [
+            format!(
+                "{PILOT}{}{}",
+                cell("0x00070143", "\"0x05002EAC\""),
+                cell("0x00070143", "\"0x05002EAB\"")
+            ),
+            format!("{PILOT}{}", cell("0x00070143", "\"0x0800016F\"")),
+            format!("{PILOT}{}", cell("0x00070012", "\"0x05002EAC\"")),
+        ] {
+            assert!(ArtPackManifest::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
     /// An ambience names its landblocks, edge, the emitters it stands in for and its look; a part
     /// it leaves out is `None`, and a colour reads as linear.
     #[test]
@@ -4427,13 +4645,14 @@ license = "CC0-1.0"
                  author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
             )
         };
-        let m =
-            ArtPackManifest::parse(&with("rooms = { ambient = 0.4, core = 3 }")).expect("reads");
+        let m = ArtPackManifest::parse(&with("rooms = { ambient = 0.4, core = 3, lamps = 0.3 }"))
+            .expect("reads");
         assert_eq!(
             m.ambiences[0].look.rooms,
             Some(RoomLight {
                 ambient: 0.4,
                 core: 3.0,
+                lamps: 0.3,
                 ..RoomLight::LAMP_LIT
             })
         );
@@ -4442,6 +4661,7 @@ license = "CC0-1.0"
         for bad in [
             "rooms = { core = 0 }",
             "rooms = { between = 2 }",
+            "rooms = { lamps = 2 }",
             "rooms = 1",
         ] {
             assert!(ArtPackManifest::parse(&with(bad)).is_err(), "{bad}");

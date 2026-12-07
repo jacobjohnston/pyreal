@@ -14,7 +14,8 @@ struct Jet {
     v: vec4<f32>,
     // x its pull, metres a second a second, up positive; y how fast it swells, metres a second;
     // z a seed; w its kind (0 the column, 1 a stream of the crown, 2 a stream off a lip, 3 only a
-    // ring, its length nothing) plus its flags (256: in a room), a whole number.
+    // ring, its length nothing) plus its flags (256: in a room) and from bit 9 the colour it leans
+    // toward (five bits each of red, green, blue; 0 for clear), a whole number.
     more: vec4<f32>,
     // xyz where it lands, w how strongly it rings the water there (0: nowhere).
     land: vec4<f32>,
@@ -33,6 +34,8 @@ const JET_ROWS: u32 = 24u;
 const JET_COLUMN: u32 = 0u;
 const JET_CROWN: u32 = 1u;
 const JET_INDOOR: u32 = 256u;
+// How far a tinted stream's body and froth lean toward its colour.
+const JET_HUE: vec2<f32> = vec2<f32>(0.75, 0.3);
 // How much of a stream is white with the air caught in it: the column, the crown, a lip's.
 const JET_WHITE: vec3<f32> = vec3<f32>(0.28, 0.45, 0.12);
 const JET_WHITE_ALBEDO: vec3<f32> = vec3<f32>(0.75, 0.82, 0.86);
@@ -772,8 +775,15 @@ fn fs_jet(in: JetOut) -> JetFrag {
     let froth = white * (0.6 + 0.8 * jet_noise(born * 6.0 + u * 2.0 + seed * 31.0));
     let light = pool_light(in.world, n, v, px, indoor, 0.03);
     let thick = 2.0 * j.at.w * thin * sqrt(max(1.0 - u * u, 0.0));
-    let tint = exp(-POOL_CLEAR * thick * 4.0);
-    let body = mix(seen * tint, JET_WHITE_ALBEDO * light.falling * 0.31831, froth);
+    var tint = exp(-POOL_CLEAR * thick * 4.0);
+    var froth_albedo = JET_WHITE_ALBEDO;
+    let hue_bits = (word >> 9u) & 0x7FFFu;
+    if (hue_bits != 0u) {
+        let hue = vec3<f32>(f32((hue_bits >> 10u) & 31u), f32((hue_bits >> 5u) & 31u), f32(hue_bits & 31u)) / 31.0;
+        tint *= mix(vec3<f32>(1.0), hue, JET_HUE.x);
+        froth_albedo *= mix(vec3<f32>(1.0), hue, JET_HUE.y);
+    }
+    let body = mix(seen * tint, froth_albedo * light.falling * 0.31831, froth);
     let r = reflect(dir, n);
     let mirrored = pool_surround(in.world, n, r, indoor);
     let fresnel = POOL_F0 + (1.0 - POOL_F0) * pow(1.0 - cos_v, 5.0);

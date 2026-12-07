@@ -52,7 +52,7 @@ pub fn fingerprint(
         i += 1;
         let key = match header {
             "[[model]]" | "[[variant.model]]" | "[[variant.look]]" | "[[variant.dated]]"
-            | "[[variant.bare]]" => "id",
+            | "[[variant.bare]]" | "[[variant.local]]" => "id",
             "[[material]]" | "[[variant.material]]" => "texture",
             _ => continue,
         };

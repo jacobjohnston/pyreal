@@ -66,6 +66,8 @@ pub struct Material {
     pub retail: Option<RetailSurface>,
     /// A liquid that moves (`extras.brew`).
     pub brew: Option<Brew>,
+    /// Still water, drawn as a fountain's basin is (`extras.pool`).
+    pub pool: bool,
 }
 
 /// A liquid that moves (a material's `extras.brew`): how fast its picture swirls, how hard it
@@ -204,6 +206,7 @@ impl Default for Material {
             emissive: 0.0,
             retail: None,
             brew: None,
+            pool: false,
         }
     }
 }
@@ -249,6 +252,72 @@ pub fn beside(at: &str, uri: &str) -> Result<String, Refusal> {
         }
     }
     Ok(parts.join("/"))
+}
+
+/// A fountain's own water (`extras.fountain` on the glTF document): where its streams leave
+/// and how fast, and the level water they fall into. Model space, height up, metres.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fountain {
+    /// Each spout: where its stream leaves and the stream's speed there.
+    pub spouts: Vec<(Vec3, Vec3)>,
+    /// Each basin's water: its corners' least and greatest across, and its height.
+    pub pools: Vec<(Vec2, Vec2, f32)>,
+    /// The colour its streams lean toward, linear red, green and blue, 0 to 1; none for clear.
+    pub tint: Option<Vec3>,
+}
+
+/// The fountain the glTF text `json` names (`extras.fountain`), its numbers in glTF's axes:
+/// `spouts` as `[x, y, z, vx, vy, vz]`, `pools` as `[x0, z0, x1, z1, y]` and `tint` as `[r, g, b]`;
+/// none when it names none or nothing that reads.
+#[must_use]
+pub fn fountain(json: &[u8]) -> Option<Fountain> {
+    let doc: Value = serde_json::from_slice(json).ok()?;
+    let f = doc.get("extras")?.get("fountain")?;
+    let rows = |key: &str, n: usize| -> Vec<Vec<f32>> {
+        f.get(key)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|r| {
+                #[allow(clippy::cast_possible_truncation)] // metres
+                let r: Vec<f32> = r
+                    .as_array()?
+                    .iter()
+                    .filter_map(|x| x.as_f64().map(|x| x as f32))
+                    .collect();
+                (r.len() == n && r.iter().all(|x| x.is_finite())).then_some(r)
+            })
+            .collect()
+    };
+    let spouts: Vec<(Vec3, Vec3)> = rows("spouts", 6)
+        .into_iter()
+        .map(|r| {
+            (
+                upright(Vec3::new(r[0], r[1], r[2])),
+                upright(Vec3::new(r[3], r[4], r[5])),
+            )
+        })
+        .collect();
+    let pools: Vec<(Vec2, Vec2, f32)> = rows("pools", 5)
+        .into_iter()
+        .map(|r| {
+            let (a, b) = (
+                upright(Vec3::new(r[0], 0.0, r[1])),
+                upright(Vec3::new(r[2], 0.0, r[3])),
+            );
+            (
+                a.truncate().min(b.truncate()),
+                a.truncate().max(b.truncate()),
+                r[4],
+            )
+        })
+        .collect();
+    let tint = floats::<3>(f, "tint").map(|c| Vec3::from(c).clamp(Vec3::ZERO, Vec3::ONE));
+    (!spouts.is_empty() || !pools.is_empty()).then_some(Fountain {
+        spouts,
+        pools,
+        tint,
+    })
 }
 
 /// The world's axes from glTF's: height from the second axis onto the third.
@@ -502,6 +571,11 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
         }),
         retail: retail_of(m.get("extras")),
         brew: brew_of(m.get("extras")),
+        pool: m
+            .get("extras")
+            .and_then(|e| e.get("pool"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -1352,6 +1426,40 @@ mod tests {
             })
         );
         assert_eq!(brew(2), None);
+    }
+
+    /// A material's `extras.pool` makes it still water; any other material is not.
+    /// A document's `extras.fountain` gives its spouts and its basins' water in the world's axes;
+    /// rows that do not read are left out, and a document with none has no fountain.
+    #[test]
+    fn a_document_may_name_its_fountains_spouts_and_water() {
+        let json = br#"{"extras": {"fountain": {
+            "spouts": [[0.1, 1.3, -0.9, 0.0, 0.2, -0.5], [1, 2]],
+            "pools": [[-1.0, -1.0, 1.0, 1.0, 0.6]],
+            "tint": [0.2, 0.9, 1.4]
+        }}}"#;
+        let f = fountain(json).expect("a fountain");
+        assert_eq!(f.tint, Some(Vec3::new(0.2, 0.9, 1.0)));
+        assert_eq!(
+            f.spouts,
+            vec![(Vec3::new(0.1, 0.9, 1.3), Vec3::new(0.0, 0.5, 0.2))]
+        );
+        assert_eq!(
+            f.pools,
+            vec![(Vec2::new(-1.0, -1.0), Vec2::new(1.0, 1.0), 0.6)]
+        );
+        assert_eq!(fountain(br#"{"extras": {}}"#), None);
+    }
+
+    #[test]
+    fn a_material_may_be_still_water() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"pool": true}},
+            {"extras": {"pool": false}},
+            {}
+        ]});
+        let pool = |i| material(&doc, "m.gltf", Some(i)).expect("reads").pool;
+        assert_eq!((pool(0), pool(1), pool(2)), (true, false, false));
     }
 
     #[test]

@@ -33,7 +33,7 @@ use crate::asset::texture::{PixelLayout, TexturePixels};
 /// defaults, which the engine treats as missing.
 const FLAT_SIDE: u32 = 4;
 
-/// Where [`EnginePack::dated_look`]'s and [`EnginePack::bare_look`]'s looks begin: a pack model by
+/// Where [`EnginePack::dated_look`]'s, [`EnginePack::local_look`]'s and [`EnginePack::bare_look`]'s looks begin: a pack model by
 /// its index, past any object's own looks.
 pub const DATED_LOOK: usize = 1 << 24;
 
@@ -50,7 +50,7 @@ impl EnginePack {
     pub fn new(pack: Arc<ArtPack>) -> Self {
         let mut models = HashMap::new();
         for (i, m) in pack.models.iter().enumerate() {
-            if m.dated.is_none() {
+            if m.dated.is_none() && m.blocks.is_empty() {
                 models.entry(m.id.0).or_insert(i);
             }
         }
@@ -102,6 +102,20 @@ impl EnginePack {
             None if added => pack.added_alone(),
             None => pack,
         })))
+    }
+
+    /// The pack's remade cell `cell`, where it is built from `environment`'s cell shape `shape`.
+    #[must_use]
+    pub fn remade_cell(
+        &self,
+        cell: DataId,
+        environment: DataId,
+        shape: u16,
+    ) -> Option<&pyreal_assets::art_pack::ManifestCell> {
+        self.pack
+            .cells
+            .iter()
+            .find(|c| c.cell == cell && c.environment == environment && c.shape == shape)
     }
 
     /// The pack's first model for retail object `id`.
@@ -171,6 +185,21 @@ impl EnginePack {
             .map(|i| DATED_LOOK + i)
     }
 
+    /// The look [`Self::model_for_look`] draws static `id`, whose fingerprint `record` gives when
+    /// asked, placed in landblock `block` with, if the pack has a local stand-in for it there
+    /// ([`ArtPack::local_for`]).
+    #[must_use]
+    pub fn local_look(
+        &self,
+        id: DataId,
+        record: impl FnOnce() -> Option<Fingerprint>,
+        block: u16,
+    ) -> Option<usize> {
+        self.pack
+            .local_for(id, record, block)
+            .map(|i| DATED_LOOK + i)
+    }
+
     /// The look [`Self::model_for_look`] draws object `id`, whose fingerprint `record` gives when
     /// asked, with where it stands on land without snow, if the pack has one
     /// ([`ArtPack::bare_for`]).
@@ -184,7 +213,7 @@ impl EnginePack {
     }
 
     /// [`Self::model_for`]'s model, or look `look` of it ([`ArtPack::model_for_look`]); a look
-    /// from [`Self::dated_look`] or [`Self::bare_look`] is its stand-in.
+    /// from [`Self::dated_look`], [`Self::local_look`] or [`Self::bare_look`] is its stand-in.
     #[must_use]
     pub fn model_for_look(
         &self,
@@ -548,11 +577,7 @@ pub fn drawn_trunks(
         else {
             continue;
         };
-        let solid: Vec<&pyreal_art_pack::PackPrimitive> = lod
-            .primitives
-            .iter()
-            .filter(|p| p.material.alpha_cutoff.is_none() && p.material.base_color[3] >= 1.0)
-            .collect();
+        let solid = solid_primitives(lod);
         let mut bands = [(0.0, 0.0, 0.0); 4];
         for (k, &(b0, b1)) in TRUNK_BANDS.iter().enumerate() {
             match trunk_ring(&solid, (b0 + b1) / 2.0) {
@@ -566,6 +591,66 @@ pub fn drawn_trunks(
         }
     }
     out
+}
+
+/// The solid pieces each model of `pack` drawn on any world is made of, one a primitive of its
+/// nearest level, by retail object id, for the camera's caps
+/// ([`pyreal_world_data::camera_caps::set_drawn_pieces`]); none for a model that has no cap.
+#[must_use]
+pub fn drawn_pieces(
+    pack: &ArtPack,
+) -> std::collections::BTreeMap<u32, pyreal_world_data::camera_caps::Pieces> {
+    use pyreal_world_data::camera_caps::may_have_cap;
+    let mut out = std::collections::BTreeMap::new();
+    for model in &pack.models {
+        if model.draws_on == DrawsOn::Nothing {
+            continue;
+        }
+        let Some(lod) = model
+            .lods
+            .iter()
+            .find(|l| l.views.is_none() && !l.shadows_only)
+        else {
+            continue;
+        };
+        let pieces = pieces(&solid_primitives(lod));
+        let pieces = if may_have_cap(&pieces) {
+            pieces
+        } else {
+            Vec::new()
+        };
+        out.insert(model.id.0, pieces);
+    }
+    out
+}
+
+/// A level's primitives drawn whole: not cut out, not see-through.
+fn solid_primitives(lod: &PackLod) -> Vec<&pyreal_art_pack::PackPrimitive> {
+    lod.primitives
+        .iter()
+        .filter(|p| p.material.alpha_cutoff.is_none() && p.material.base_color[3] >= 1.0)
+        .collect()
+}
+
+/// The triangles of `solid`, one piece a primitive.
+fn pieces(solid: &[&pyreal_art_pack::PackPrimitive]) -> pyreal_world_data::camera_caps::Pieces {
+    use pyreal_art_pack::VERTEX_FLOATS;
+    solid
+        .iter()
+        .map(|p| {
+            let v = p.vertices.as_chunks::<VERTEX_FLOATS>().0;
+            let at = |i: u32| {
+                v.get(i as usize)
+                    .map(|a| pyreal_primitives::Vec3::new(a[0], a[1], a[2]))
+            };
+            p.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter_map(|t| Some([at(t[0])?, at(t[1])?, at(t[2])?]))
+                .collect()
+        })
+        .collect()
 }
 
 /// Where a plane at height `h` cuts `solid`'s triangles: the cut's middle and median radius, or
@@ -726,7 +811,7 @@ pub fn flame_of(c: glam::Vec3) -> glam::Vec3 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// A brew's colour starts at its own green, turns through the rainbow and comes round again
     /// after its period, as the shader's turn on the same clock does.
     #[test]
@@ -812,6 +897,28 @@ mod tests {
         assert!(drawn.dated.is_some());
     }
 
+    /// A local look draws its stand-in in its landblocks alone; with no other model of its id,
+    /// the object elsewhere is the files' own.
+    #[test]
+    fn a_local_look_draws_its_stand_in_in_its_landblocks() {
+        let mut bookcase = leaning_trunk(0.0, 0.5);
+        bookcase.id = DataId(0x0200_0183);
+        bookcase.blocks = vec![0x0007];
+        let pack = EnginePack::new(Arc::new(ArtPack {
+            models: vec![bookcase],
+            ..ArtPack::default()
+        }));
+        let id = DataId(0x0200_0183);
+        assert!(pack.model_for_look(id, || None, 0).is_none());
+        assert_eq!(pack.local_look(id, || None, 0xA9B4), None);
+        let look = pack.local_look(id, || None, 0x0007).expect("a local look");
+        assert_eq!(
+            pack.model_for_look(id, || None, look)
+                .map(|m| m.blocks.clone()),
+            Some(vec![0x0007])
+        );
+    }
+
     #[test]
     fn a_bare_look_draws_its_snowless_model() {
         let mut pine = leaning_trunk(0.0, 0.5);
@@ -865,7 +972,7 @@ mod tests {
         assert_eq!(loader.standing_look(DataId(1), (0x7D, 0x64), at), None);
     }
 
-    fn leaning_trunk(lean: f32, r: f32) -> PackModel {
+    pub(crate) fn leaning_trunk(lean: f32, r: f32) -> PackModel {
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         let sides = 12u32;
@@ -911,6 +1018,8 @@ mod tests {
                         double_sided: false,
                         emissive: 0.0,
                         brew: None,
+                        pool: false,
+                        retail: None,
                     },
                 }],
                 views: None,
@@ -923,7 +1032,9 @@ mod tests {
             least_scale: 0.0,
             dated: None,
             bare: false,
+            blocks: Vec::new(),
             lights: Vec::new(),
+            fountain: None,
             credit: pyreal_assets::art_pack::Credit::default(),
         }
     }

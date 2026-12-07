@@ -54,6 +54,8 @@ pub(super) fn grass_pack() -> ArtPack {
                 double_sided: true,
                 emissive: 0.0,
                 brew: None,
+                pool: false,
+                retail: None,
             },
         }],
         views: None,
@@ -72,7 +74,9 @@ pub(super) fn grass_pack() -> ArtPack {
             least_scale: 0.0,
             dated: None,
             bare: false,
+            blocks: Vec::new(),
             lights: Vec::new(),
+            fountain: None,
             credit: Default::default(),
         }],
         ground_cover: vec![PackGroundCover {

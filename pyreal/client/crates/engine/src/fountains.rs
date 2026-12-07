@@ -108,6 +108,77 @@ fn mid(lo: f32, hi: f32) -> f32 {
     0.5 * (lo + hi)
 }
 
+/// The part a pack model's own basin water ([`own_water`]) is on: none, the object's own frame.
+pub const OWN_FRAME: usize = usize::MAX;
+/// How hard a pack model's own streams fall, m/s² (up positive).
+const OWN_PULL: f32 = -9.8;
+/// The longest a pack model's own stream runs before it is cut, seconds.
+const OWN_LIFE: f32 = 2.0;
+/// Where a piece's tint begins in its kind word: red, green and blue, five bits each, above the
+/// flags; none (0) for clear water. The word stays a whole number an `f32` holds exactly.
+const HUE_SHIFT: u32 = 9;
+
+/// A stream colour as a piece carries it ([`HUE_SHIFT`]): five bits a channel, never all naught.
+#[must_use]
+pub fn hue_bits(c: Vec3) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 31
+    let q = |x: f32| (x.clamp(0.0, 1.0) * 31.0).round() as u32;
+    ((q(c.x) << 10) | (q(c.y) << 5) | q(c.z)).max(1)
+}
+
+/// A pack model's own fountain water ([`pyreal_art_pack::gltf::Fountain`]) as a host holds it: its
+/// basins' water faces in the object's own frame ([`OWN_FRAME`]), its spouts and its streams'
+/// colour ([`hue_bits`], 0 for clear).
+#[must_use]
+pub fn own_water(f: &pyreal_art_pack::gltf::Fountain) -> (Vec<PoolFace>, Vec<(Vec3, Vec3)>, u32) {
+    let pools = f
+        .pools
+        .iter()
+        .map(|&(min, max, z)| PoolFace {
+            part: OWN_FRAME,
+            min,
+            max,
+            z,
+        })
+        .collect();
+    (pools, f.spouts.clone(), f.tint.map_or(0, hue_bits))
+}
+
+/// A fountain is heard at half its loudness this far off, metres, and not at all past
+/// `HEAR_FAR`; one of `HEAR_STREAMS` streams is as loud as any; and within `HEAR_NEAR` its
+/// splashing is heard up close.
+const HEAR_HALF: f32 = 5.0;
+const HEAR_FAR: f32 = 45.0;
+const HEAR_STREAMS: f32 = 20.0;
+const HEAR_NEAR: f32 = 9.0;
+
+/// How the fountains whose pack models pour from spouts of their own ([`own_water`]) are heard
+/// from `eye`, `right` the listener's right ([`crate::falls::Heard`]).
+#[must_use]
+pub fn heard(particles: &Particles, eye: Vec3, right: Vec2) -> crate::falls::Heard {
+    let (mut power, mut side, mut near) = (0.0f32, 0.0f32, 0.0f32);
+    for h in particles.hosts.iter().filter(|h| !h.spouts.is_empty()) {
+        let o = h.driver.particle_parent_frame().origin;
+        let to = Vec3::new(o.x, o.y, o.z) - eye;
+        let d = to.length();
+        if d >= HEAR_FAR {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss)] // a few dozen spouts
+        let size = (h.spouts.len() as f32 / HEAR_STREAMS).clamp(0.05, 1.0);
+        let fade = 1.0 - ((d - HEAR_FAR * 0.6) / (HEAR_FAR * 0.4)).clamp(0.0, 1.0);
+        let loud = size.sqrt() * HEAR_HALF / (HEAR_HALF + d) * fade;
+        power += loud * loud;
+        side += loud * loud * to.truncate().normalize_or_zero().dot(right);
+        near = near.max(1.0 - d / HEAR_NEAR);
+    }
+    crate::falls::Heard {
+        level: power.sqrt().min(1.0),
+        pan: if power > 0.0 { side / power } else { 0.0 },
+        near,
+    }
+}
+
 /// One level face of a basin's water: its part, its rectangle and height on the part's model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PoolFace {
@@ -474,10 +545,13 @@ fn sees(planes: &[Vec4], at: Vec3, r: f32) -> bool {
 
 /// The pieces of `driver`'s jets and of the rings where its model's own streams meet its basins
 /// (`pools`, `spills`), moved by `offset` into render space and seeded from `base`.
+#[allow(clippy::too_many_arguments)] // a host's water, spouts and where it is drawn
 fn driver_pieces(
     driver: &pyreal_animation::MotionDriver,
     pools: &[PoolFace],
     spills: &[Spill],
+    spouts: &[(Vec3, Vec3)],
+    hue: u32,
     cell: u32,
     offset: Vec3,
     base: u32,
@@ -488,6 +562,9 @@ fn driver_pieces(
     let basins: Vec<Basin> = pools
         .iter()
         .filter_map(|f| {
+            if f.part == OWN_FRAME {
+                return Some(Basin::new(moved * host, f));
+            }
             let p = driver.part_array.parts.get(f.part)?;
             Some(Basin::new(
                 moved * crate::body::part_affine(&p.pos, p.gfxobj_scale),
@@ -496,6 +573,23 @@ fn driver_pieces(
         })
         .collect();
     let flags = if cell != 0 { INDOOR } else { 0 };
+    // A pack model with its own spouts: a stream from each into its own water, in place of the
+    // object's jets, which no longer leave from anything it draws.
+    if !spouts.is_empty() {
+        for (k, &(at, v)) in spouts.iter().enumerate() {
+            let seed = base.wrapping_add(u32::try_from(k).unwrap_or(0)) ^ 0x5B0_07ED;
+            pieces.extend(jet_pieces(
+                (moved * host).transform_point3(at),
+                host.transform_vector3(v),
+                OWN_PULL,
+                OWN_LIFE,
+                &basins,
+                seed,
+                flags | (hue << HUE_SHIFT),
+            ));
+        }
+        return pieces;
+    }
     for (k, s) in spills.iter().enumerate() {
         let Some(p) = driver.part_array.parts.get(s.part) else {
             continue;
@@ -582,7 +676,16 @@ pub fn body_jets(
     Some(BodyJets {
         origin: Vec3::new(o.x, o.y, o.z) + offset,
         cell,
-        pieces: driver_pieces(driver, faces, spills, cell, offset, base.wrapping_mul(16)),
+        pieces: driver_pieces(
+            driver,
+            faces,
+            spills,
+            &[],
+            0,
+            cell,
+            offset,
+            base.wrapping_mul(16),
+        ),
     })
 }
 
@@ -603,7 +706,10 @@ pub fn frame_jets(
     };
     if particles.fountains {
         for (n, h) in particles.hosts.iter().enumerate() {
-            if h.spills.is_empty() && !h.driver.particles.iter().any(|e| is_jet(&e.info)) {
+            if h.spills.is_empty()
+                && h.spouts.is_empty()
+                && !h.driver.particles.iter().any(|e| is_jet(&e.info))
+            {
                 continue;
             }
             let origin = h.driver.particle_parent_frame().origin;
@@ -615,6 +721,8 @@ pub fn frame_jets(
                 &h.driver,
                 &h.pools,
                 &h.spills,
+                &h.spouts,
+                h.spout_hue,
                 h.cell,
                 Vec3::ZERO,
                 base,
@@ -643,6 +751,34 @@ pub fn frame_jets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pack model's own water stands in its own frame, its spouts as it names them, and a spout
+    /// over that water throws a stream that lands in it.
+    #[test]
+    fn a_models_own_spout_falls_into_its_own_water() {
+        let f = pyreal_art_pack::gltf::Fountain {
+            spouts: vec![(Vec3::new(0.6, 0.0, 1.2), Vec3::new(0.5, 0.0, 0.05))],
+            pools: vec![(Vec2::splat(-1.2), Vec2::splat(1.2), 0.25)],
+            tint: None,
+        };
+        let (pools, spouts, hue) = own_water(&f);
+        assert_eq!(hue, 0, "clear unless it names a tint");
+        assert_eq!(hue_bits(Vec3::new(0.0, 1.0, 1.0)), (31 << 5) | 31);
+        assert_eq!(pools.len(), 1);
+        assert_eq!(pools[0].part, OWN_FRAME);
+        assert_eq!(spouts, f.spouts);
+        let basins = [Basin::new(Affine3A::IDENTITY, &pools[0])];
+        let path = Path {
+            at: spouts[0].0,
+            v: spouts[0].1,
+            pull: OWN_PULL,
+        };
+        let (_, land) = path.landing(&basins, OWN_LIFE).expect("lands in its basin");
+        assert!(
+            (land.z - 0.25).abs() < 0.01 && land.x > 0.6 && land.x < 1.2,
+            "{land}"
+        );
+    }
 
     fn bubbles() -> ParticleEmitterInfo {
         ParticleEmitterInfo {

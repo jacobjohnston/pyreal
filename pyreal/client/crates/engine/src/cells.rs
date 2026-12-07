@@ -216,6 +216,8 @@ pub struct Cell {
     /// How far (in degrade metres) retail draws its building's shell: past it the room is not
     /// looked into from outdoors, judged at [`crate::renderer::ROOM_BIAS`].
     pub reach: f32,
+    /// Metres above its volume its lamps still light: a pack's model rising over the room.
+    pub lit_above: f32,
 }
 
 /// What the walk decided for one frame.
@@ -370,6 +372,13 @@ impl CellGraph {
         self.spills = spills;
     }
 
+    /// Lets the lamps of the room in `slot` light `metres` above its volume.
+    pub fn light_above(&mut self, slot: u32, metres: f32) {
+        if let Some(Some(c)) = self.cells.get_mut((slot as usize).wrapping_sub(1)) {
+            c.lit_above = c.lit_above.max(metres);
+        }
+    }
+
     /// Takes the cell in `slot` out; its slot is reused. Portals into it lead nowhere once
     /// [`Self::link_slots`] has run over them (a block's rooms leave together).
     pub fn remove(&mut self, slot: u32) {
@@ -512,18 +521,28 @@ impl CellGraph {
     /// does.
     #[must_use]
     pub fn cell_near(&self, slot: u32, p: Vec3) -> u32 {
+        if slot == OUTSIDE {
+            return slot;
+        }
+        self.room_near(slot, p)
+            .or_else(|| self.cell_at(p))
+            .unwrap_or(slot)
+    }
+
+    /// The room holding `p` of `slot` and the rooms its portals lead to; none when `p` is past
+    /// their walls.
+    #[must_use]
+    pub fn room_near(&self, slot: u32, p: Vec3) -> Option<u32> {
         let holds = |k: u32| {
             self.cell(k)
                 .and_then(|c| c.volume.as_ref())
                 .is_some_and(|v| v.contains(p, 0.0))
         };
-        if slot == OUTSIDE || holds(slot) {
-            return slot;
+        if holds(slot) {
+            return Some(slot);
         }
         self.cell(slot)
             .and_then(|c| c.portals.iter().filter_map(|q| q.to).find(|&k| holds(k)))
-            .or_else(|| self.cell_at(p))
-            .unwrap_or(slot)
     }
 
     /// The cell whose volume holds `p`, the first by slot.

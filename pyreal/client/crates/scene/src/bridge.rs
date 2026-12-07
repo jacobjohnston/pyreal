@@ -673,18 +673,27 @@ impl Bridge {
             );
             // A thing the pack has a model for (no body, not the player, nor held) is drawn as
             // that model; a creature (retail's crafting forges and trees are) by the built-in
-            // pack's alone.
+            // pack's alone. In a landblock where the pack has a local stand-in for it, that.
             drawn.creature = o.is_creature;
+            let block = o.sim.position.as_ref().map(|p| p.cell.landblock().0);
             let whole = setup
                 .filter(|_| drawn.skinned.is_none() && !o.is_player && o.sim.parent.is_none())
                 .and_then(|s| {
-                    let mesh =
-                        loader.pack_object_for(engine, &self.store, s, id.0, o.is_creature)?;
+                    let mesh = loader.pack_object_for(
+                        engine,
+                        &self.store,
+                        s,
+                        id.0,
+                        block,
+                        o.is_creature,
+                    )?;
                     Some((s, mesh))
                 });
             // A pack model may be drawn larger than the server's scale for the object.
             let scale = whole.map_or(driver.scale, |(s, _)| {
-                driver.scale.max(loader.pack_least_scale(s, id.0))
+                driver
+                    .scale
+                    .max(loader.pack_least_scale(&self.store, s, id.0, block))
             });
             // A one-part object's model follows its part as its motion table turns it.
             let follows = whole.and_then(|(s, _)| {
@@ -1226,7 +1235,7 @@ impl Bridge {
                     let mesh = head
                         .map(|h| h.0)
                         .or_else(|| {
-                            loader.pack_object_for(engine, &self.store, *gfx, pick, creature)
+                            loader.pack_object_for(engine, &self.store, *gfx, pick, None, creature)
                         })
                         .or_else(|| {
                             let setup = drawn.later?;

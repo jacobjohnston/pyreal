@@ -51,6 +51,7 @@ pub mod cache;
 pub mod error;
 pub mod falls;
 pub mod focus;
+pub mod fountain;
 pub mod mixer;
 pub mod output;
 pub mod prefs;
@@ -78,6 +79,7 @@ pub use cache::{SoundBufRef, SoundCache, SoundData};
 pub use error::AudioError;
 pub use falls::FallSound;
 pub use focus::Focus;
+pub use fountain::FountainSound;
 pub use mixer::{StartOutcome, Voice, VoicePool, NUM_VOICES};
 pub use prefs::{
     Category, PrefScalar, PrefWrite, Prefs, SoundFeatures, SoundStyle, VOLUME_SLIDER_RANGE,

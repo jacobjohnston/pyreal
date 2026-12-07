@@ -621,6 +621,8 @@ fn quad(half: f32, foot: f32, top: f32, roughness: f32) -> PackPrimitive {
             double_sided: true,
             emissive: 0.0,
             brew: None,
+            pool: false,
+            retail: None,
         },
     }
 }
@@ -702,7 +704,9 @@ mod tests {
             least_scale: 0.0,
             dated: None,
             bare: false,
+            blocks: Vec::new(),
             lights: Vec::new(),
+            fountain: None,
             credit: pyreal_assets::art_pack::Credit::default(),
         }
     }
