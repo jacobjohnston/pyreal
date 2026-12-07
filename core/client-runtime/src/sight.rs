@@ -9,7 +9,7 @@
 //! A straight walk ([`Sight::walkable`](crate::sight::Sight::walkable)) is judged as the planner
 //! judges a place to stand: a sphere nearly the body's width swept at its knees and at its head,
 //! which meets the walls, a low table or an altar the body cannot step onto, and anything placed in
-//! the way; and the floor looked for under the line every [`FLOOR_STEP`](crate::sight::FLOOR_STEP)
+//! the way; and the floor looked for under the line every [`FLOOR_STEP`]
 //! metres, each no more than a step above or below the last, so a walk that would step off a ledge
 //! or into a pit is not straight.
 
@@ -17,6 +17,8 @@ use std::cell::RefCell;
 
 use pyreal_physics::{PhysHandle, PhysicsWorld, Sphere};
 use pyreal_primitives::{Position, Vec3};
+
+use crate::flight::{Flight, FLAT};
 
 /// The radius of the sphere swept along a line of sight, metres: about a bolt's.
 pub const SIGHT_RADIUS: f32 = 0.15;
@@ -88,6 +90,66 @@ impl<'w> Sight<'w> {
             &end,
         )?;
         Some(pyreal_physics::math::distance(&t.sphere_path.curr_pos, &end) <= REACH)
+    }
+
+    /// Whether what is sent from `from` flies to `to` as `flight` does: along the straight line
+    /// where its path hardly rises above that, else along the path itself, swept a straight piece
+    /// at a time. `Some(false)` where it meets something or cannot reach so far; `None` where the
+    /// sweep cannot be made.
+    #[must_use]
+    pub fn flies(&self, from: &Position, to: &Position, flight: Flight) -> Option<bool> {
+        let (start, end) = {
+            let world = self.world.try_borrow_mut().ok()?;
+            let cell = world
+                .adjust_position(from, Vec3::ZERO)
+                .and_then(|(_, c)| c)
+                .unwrap_or(from.cell);
+            let start = Position::new(cell, from.frame);
+            (
+                start,
+                pyreal_physics::math::pos_localtoglobal(&start, to, Vec3::ZERO),
+            )
+        };
+        let a = start.frame.origin;
+        let run = ((end.x - a.x).powi(2) + (end.y - a.y).powi(2)).sqrt();
+        if run < 0.05 {
+            return self.clear(from, to);
+        }
+        let Some(path) = flight.path(run, end.z - a.z) else {
+            return Some(false);
+        };
+        if path.sag() < FLAT {
+            return self.clear(from, to);
+        }
+        let mut world = self.world.try_borrow_mut().ok()?;
+        let pieces = path.pieces();
+        let mut here = start;
+        for k in 1..=pieces {
+            #[allow(clippy::cast_precision_loss)]
+            let t = k as f32 / pieces as f32;
+            // The point in the start's space, then in that of the cell the flight has reached.
+            let mut aim = start;
+            aim.frame.origin = Vec3::new(
+                a.x + (end.x - a.x) * t,
+                a.y + (end.y - a.y) * t,
+                a.z + path.height(t),
+            );
+            let mut next = here;
+            next.frame.origin = pyreal_physics::math::pos_localtoglobal(&here, &aim, Vec3::ZERO);
+            let swept = world.sweep_sphere(
+                self.mover,
+                pyreal_physics::globals::VIEWER_OBJECT_INFO_STATE,
+                Sphere::new(Vec3::ZERO, SIGHT_RADIUS),
+                here.cell,
+                &here,
+                &next,
+            )?;
+            if pyreal_physics::math::distance(&swept.sphere_path.curr_pos, &next) > REACH {
+                return Some(false);
+            }
+            here = swept.sphere_path.curr_pos;
+        }
+        Some(true)
     }
 
     /// Whether a body standing at `from` walks straight to `to`, both on the floor: the line is

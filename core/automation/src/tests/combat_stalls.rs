@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pyreal_plugin_api::combat::DamageType;
+use pyreal_plugin_api::combat::{CombatEvent, DamageType, Side};
 use pyreal_plugin_api::BotFeature;
 
 use crate::combat::{
@@ -121,7 +121,7 @@ fn a_monster_nothing_reaches_is_left_after_about_three_and_a_half_seconds() {
     let mut f = Fight::new(rules(vec![]), pair());
     f.ghosts = vec![1];
     on(&mut f);
-    let left = "Drudge Skulker is left alone for 5 minutes: nothing sent at it hit it, missed it or was resisted.";
+    let left = "Drudge Skulker is left alone for 30 seconds: nothing sent at it hit it, missed it or was resisted.";
     let mut ticks = 0;
     while !logged(&f, left) && ticks < 200 {
         f.run(1);
@@ -148,6 +148,161 @@ fn a_monster_nothing_reaches_is_left_after_about_three_and_a_half_seconds() {
         h.run(10);
     }
     assert!(h.struck().iter().all(|id| *id == 1), "{:?}", h.struck());
+}
+
+/// Run until the one monster is left as unreached, then put `sight` on it.
+fn left_unreached(f: &mut Fight, sight: Option<bool>) {
+    let left = "Drudge Skulker is left alone for 30 seconds";
+    let mut ticks = 0;
+    while !logged(f, left) && ticks < 200 {
+        f.run(1);
+        ticks += 1;
+    }
+    assert!(logged(f, left), "{:?}", f.commands());
+    f.field.monsters[0].in_sight = sight;
+}
+
+/// How many attacks and walks have been asked for.
+fn gone_at(f: &Fight) -> usize {
+    let walks = f
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Walk { .. }))
+        .count();
+    f.struck().len() + walks
+}
+
+#[test]
+fn a_monster_left_unreached_and_out_of_sight_is_not_gone_back_to_when_the_half_minute_ends() {
+    let melee = || Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    for (arm, mut f) in [("melee", melee()), ("wand", silent_wand())] {
+        f.ghosts = vec![1];
+        on(&mut f);
+        // A wall stands between.
+        left_unreached(&mut f, Some(false));
+        let before = gone_at(&f);
+        f.run(900);
+        assert_eq!(gone_at(&f), before, "{arm}: {:?}", f.commands());
+        // Seen again, it is fought at once.
+        f.field.monsters[0].in_sight = Some(true);
+        f.run(40);
+        assert!(gone_at(&f) > before, "{arm}: {:?}", f.commands());
+    }
+    // Out of sight for good, it is tried again after the five minutes any monster left waits.
+    let mut f = melee();
+    f.ghosts = vec![1];
+    on(&mut f);
+    left_unreached(&mut f, Some(false));
+    let before = gone_at(&f);
+    f.run(2900);
+    assert_eq!(gone_at(&f), before);
+    f.run(200);
+    assert!(gone_at(&f) > before, "{:?}", f.commands());
+    // In sight all along, the half minute is all it waits.
+    let mut f = silent_wand();
+    on(&mut f);
+    left_unreached(&mut f, Some(true));
+    let before = gone_at(&f);
+    f.run(250);
+    assert_eq!(gone_at(&f), before);
+    f.run(100);
+    assert!(gone_at(&f) > before, "{:?}", f.commands());
+}
+
+/// Auto-Combat with the wand, over one monster no bolt ever reaches.
+fn silent_wand() -> Fight {
+    let settings = CombatSettings {
+        weapon: Some("Ivory Wand".into()),
+        ..CombatSettings::default()
+    };
+    let mut f = Fight::new(settings, vec![monster(1, "Drudge Skulker", 15.0)]);
+    f.ghosts = vec![1];
+    // Mana for every bolt the test casts.
+    f.character.mana = (10_000, 10_000);
+    f
+}
+
+/// Tick until the first bolt has gone.
+fn first_bolt(f: &mut Fight) {
+    on(f);
+    for _ in 0..50 {
+        f.run(1);
+        if !f.struck().is_empty() {
+            return;
+        }
+    }
+    panic!("no bolt: {:?}", f.commands());
+}
+
+#[test]
+fn one_silent_bolt_with_another_still_in_flight_leaves_no_monster() {
+    // Each cast is answered as it ends, 1.9 seconds after it went. The first bolt strikes
+    // scenery, of which the server says nothing; the second's hit is told 4.4 seconds after
+    // the first went.
+    let mut f = silent_wand();
+    on(&mut f);
+    f.serving = false;
+    let mut first = None;
+    let mut sent = None;
+    for tick in 0..120 {
+        let casts = f.struck().len();
+        f.after(0.1);
+        if f.struck().len() > casts {
+            first.get_or_insert(tick);
+            sent = Some(tick);
+        }
+        // Everything but a cast is answered at once.
+        if sent.is_none_or(|t| tick - t >= 19) {
+            f.serve();
+            sent = None;
+        }
+        if first.is_some_and(|t| tick - t == 43) {
+            assert!(f.struck().len() >= 2, "{:?}", f.struck());
+            assert!(
+                !logged(&f, "is left alone"),
+                "left though a bolt was on its way"
+            );
+            f.event(CombatEvent::Damage {
+                side: Side::Dealt,
+                other: Some(1),
+                name: "Drudge Skulker".into(),
+                amount: 12,
+                damage_type: DamageType::Fire,
+                critical: false,
+                share: None,
+                location: None,
+                spell: None,
+            });
+        }
+        if first.is_some_and(|t| tick - t == 55) {
+            break;
+        }
+    }
+    assert!(first.is_some(), "no bolt: {:?}", f.commands());
+    assert!(!logged(&f, "is left alone"));
+}
+
+#[test]
+fn three_silent_bolts_leave_a_monster_for_half_a_minute() {
+    let mut f = silent_wand();
+    first_bolt(&mut f);
+    let left = "Drudge Skulker is left alone for 30 seconds: nothing sent at it hit it, missed it or was resisted.";
+    let mut ticks = 0;
+    while !logged(&f, left) && ticks < 200 {
+        f.run(1);
+        ticks += 1;
+    }
+    // Three bolts, each given its second and a half before the next one counts.
+    assert!(
+        (44..=75).contains(&ticks),
+        "left {ticks} tenths of a second after the first bolt"
+    );
+    let bolts = f.struck().len();
+    assert!(bolts >= 3, "{bolts} bolts");
+    f.run(280);
+    assert_eq!(f.struck().len(), bolts, "left alone meanwhile");
+    f.run(40);
+    assert!(f.struck().len() > bolts, "tried again after half a minute");
 }
 
 #[test]
@@ -688,4 +843,237 @@ fn a_monster_nothing_reaches_is_left_soon_though_each_swing_takes_two_seconds() 
         took <= 45,
         "left {took} tenths of a second after the first swing"
     );
+}
+
+/// A bow in hand with pierce arrows ready and fire arrows in the pack.
+fn fire_archer(settings: CombatSettings, shares: &Shares) -> Fight {
+    let mut f = Fight::new(settings, vec![monster(1, "Drudge Skulker", 12.0)]);
+    f.field.weapons = vec![weapon(
+        BOW,
+        "Longbow",
+        Arm::Missile,
+        DamageType::Pierce,
+        true,
+    )];
+    f.field.weapons[0].ammo = ARROW;
+    let mut fire = ammo(QUARRELS, "Fire Arrow", ARROW, 100, false);
+    fire.damage = DamageType::Fire.mask();
+    f.field.ammo = vec![ammo(ARROWS, "Arrow", ARROW, 500, true), fire];
+    f.handle.set_weaknesses(Box::new(shares.clone()));
+    f.tough(1, 1_000_000);
+    f.blow = 1;
+    f
+}
+
+#[test]
+fn arrows_of_what_gets_through_better_are_put_on_at_most_once_in_fifteen_seconds() {
+    let shares = Shares::default();
+    // Shares near each other are no reason to change.
+    shares.set(&[(DamageType::Pierce, 1.0), (DamageType::Fire, 1.005)]);
+    let mut f = fire_archer(rules(vec![]), &shares);
+    on(&mut f);
+    f.run(30);
+    assert_eq!(
+        count(&f, &Command::Wield(QUARRELS)),
+        0,
+        "{:?}",
+        f.commands()
+    );
+    shares.set(&[(DamageType::Pierce, 1.0), (DamageType::Fire, 1.5)]);
+    f.run(20);
+    assert_eq!(
+        count(&f, &Command::Wield(QUARRELS)),
+        1,
+        "{:?}",
+        f.commands()
+    );
+    // The other way about at once: not changed back for 15 seconds.
+    shares.set(&[(DamageType::Pierce, 1.5), (DamageType::Fire, 1.0)]);
+    f.run(100);
+    assert_eq!(count(&f, &Command::Wield(ARROWS)), 0, "{:?}", f.commands());
+    f.run(80);
+    assert_eq!(count(&f, &Command::Wield(ARROWS)), 1, "{:?}", f.commands());
+}
+
+#[test]
+fn arrows_of_the_rules_damage_type_are_put_on_without_a_weakness_table() {
+    let mut named = rule("Drudge Skulker", 1);
+    named.damage = Some(DamageType::Fire);
+    let none = Shares::default();
+    let mut f = fire_archer(rules(vec![named.clone()]), &none);
+    on(&mut f);
+    f.run(30);
+    assert_eq!(
+        count(&f, &Command::Wield(QUARRELS)),
+        1,
+        "{:?}",
+        f.commands()
+    );
+    // Prismatic arrows strike with the bow's own type, whatever that is.
+    let prismatic = |bow: DamageType| {
+        let mut g = fire_archer(rules(vec![named.clone()]), &none);
+        g.field.weapons[0].damage = bow.mask();
+        g.field.ammo[1].name = "Prismatic Arrow".into();
+        g.field.ammo[1].damage = 0;
+        on(&mut g);
+        g.run(30);
+        count(&g, &Command::Wield(QUARRELS))
+    };
+    assert_eq!(
+        prismatic(DamageType::Fire),
+        1,
+        "in a fire bow they strike fire"
+    );
+    assert_eq!(
+        prismatic(DamageType::Pierce),
+        0,
+        "in a plain bow they pierce"
+    );
+    // With neither a rule's type nor a table, what is ready stays.
+    let mut h = fire_archer(rules(vec![]), &none);
+    on(&mut h);
+    h.run(30);
+    assert_eq!(
+        count(&h, &Command::Wield(QUARRELS)),
+        0,
+        "{:?}",
+        h.commands()
+    );
+}
+
+#[test]
+fn a_monster_nearly_dead_is_finished_with_the_weapon_in_hand() {
+    let mut named = rule("Drudge Skulker", 1);
+    named.weapon = WeaponChoice::Named("Fire Axe".into());
+    let fight = |keep: f32| {
+        let mut f = Fight::new(
+            CombatSettings {
+                keep_weapon_under: keep,
+                ..rules(vec![named.clone()])
+            },
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        f.wound(1, 200_000, 1_000_000);
+        f.blow = 1;
+        f
+    };
+    let mut f = fight(CombatSettings::default().keep_weapon_under);
+    on(&mut f);
+    f.run(30);
+    assert_eq!(count(&f, &Command::Wield(AXE)), 0, "{:?}", f.commands());
+    assert!(f.struck().contains(&1), "{:?}", f.commands());
+    // Healthier than a quarter, the swap goes ahead.
+    f.wound(1, 500_000, 1_000_000);
+    f.run(30);
+    assert_eq!(count(&f, &Command::Wield(AXE)), 1, "{:?}", f.commands());
+    // Set to nothing, it never holds back.
+    let mut g = fight(0.0);
+    on(&mut g);
+    g.run(30);
+    assert_eq!(count(&g, &Command::Wield(AXE)), 1, "{:?}", g.commands());
+}
+
+#[test]
+fn a_rule_may_leave_the_off_hand_alone_where_the_fight_keeps_a_shield() {
+    let mut r = rule("Drudge Skulker", 1);
+    r.off_hand = Some(OffHand::None);
+    let fight = |rs: Vec<MonsterRule>| {
+        let mut f = Fight::new(
+            CombatSettings {
+                off_hand: OffHand::Shield,
+                ..rules(rs)
+            },
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        f.field.shields = vec![shield(BUCKLER, "Buckler", false)];
+        f.tough(1, 100_000);
+        on(&mut f);
+        f.run(20);
+        count(&f, &Command::Wield(BUCKLER))
+    };
+    assert!(fight(vec![]) > 0, "the fight's own setting");
+    assert_eq!(fight(vec![r.clone()]), 0);
+    // With that monster dead the fight's own setting stands again.
+    let mut f = Fight::new(
+        CombatSettings {
+            off_hand: OffHand::Shield,
+            ..rules(vec![r])
+        },
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    f.field.shields = vec![shield(BUCKLER, "Buckler", false)];
+    on(&mut f);
+    f.run(200);
+    assert!(
+        f.field.monster(1).is_none_or(|m| m.health == Some(0.0)),
+        "it died"
+    );
+    assert!(count(&f, &Command::Wield(BUCKLER)) > 0);
+}
+
+#[test]
+fn the_items_lists_caster_and_shield_are_taken_first_and_leave_the_weapons_to_pick_alone() {
+    const BONE: u32 = 0x5000_2010;
+    const KITE: u32 = 0x5000_2011;
+    let mut r = rule("Drudge Skulker", 1);
+    r.debuffs = vec![crate::combat::Debuff::Imperil];
+    let listed = |names: &[&str]| CombatSettings {
+        weapons: names.iter().map(|n| (*n).to_owned()).collect(),
+        ..rules(vec![r.clone()])
+    };
+    let fight = |s: CombatSettings| {
+        let mut f = Fight::new(s, vec![monster(1, "Drudge Skulker", 3.0)]);
+        f.field.weapons.push(weapon(
+            BONE,
+            "Bone Wand",
+            Arm::Caster,
+            DamageType::Other(0),
+            false,
+        ));
+        f.tough(1, 100_000);
+        f
+    };
+    // With no list the first caster carried debuffs; the list's caster goes first.
+    let mut f = fight(rules(vec![r.clone()]));
+    on(&mut f);
+    f.run(10);
+    assert_eq!(f.commands().first(), Some(&Command::Wield(WAND)));
+    let mut g = fight(listed(&["Bone Wand", "Sword Sold Long Ago"]));
+    on(&mut g);
+    g.run(20);
+    assert_eq!(
+        g.commands().first(),
+        Some(&Command::Wield(BONE)),
+        "{:?}",
+        g.commands()
+    );
+    // A list of only casters and items gone leaves every weapon to fight with: the sword comes
+    // back.
+    assert!(
+        g.commands().contains(&Command::Wield(SWORD)),
+        "{:?}",
+        g.commands()
+    );
+    // The Shield off hand puts on the list's shield before the first carried.
+    let mut k = Fight::new(
+        CombatSettings {
+            off_hand: OffHand::Shield,
+            weapons: vec!["Kite Shield".into()],
+            ..rules(vec![])
+        },
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    k.field.shields = vec![
+        shield(BUCKLER, "Buckler", false),
+        shield(KITE, "Kite Shield", false),
+    ];
+    k.tough(1, 100_000);
+    on(&mut k);
+    k.run(20);
+    assert!(
+        k.commands().contains(&Command::Wield(KITE)),
+        "{:?}",
+        k.commands()
+    );
+    assert!(!k.commands().contains(&Command::Wield(BUCKLER)));
 }

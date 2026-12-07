@@ -440,6 +440,57 @@ fn the_players_camera_is_theirs_and_a_click_is_not() {
     }
 }
 
+/// Automation waits for movement and not for the camera, so movement in the same frame as a
+/// camera key is what the hook is told, pressed or held.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn movement_is_told_before_the_camera() {
+    let (mut app, mut shell) = steered(None);
+    app.inject_action(Action::begin(cam::ROTATE_LEFT));
+    app.inject_action(Action::begin(m::MOVE_FORWARD));
+    let seen = run(&mut app, &mut shell, 20);
+    assert_eq!(
+        controls(&seen),
+        [
+            PlayerControl::Moved(m::MOVE_FORWARD, true),
+            PlayerControl::Held(m::MOVE_FORWARD)
+        ]
+    );
+}
+
+/// Turning the character with the mouse is the player's movement; turning only the camera is not.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn turning_the_character_with_the_mouse_is_the_players_movement() {
+    for steers in [false, true] {
+        let (mut app, mut shell) = steered(Some(crate::orbit::MovementMode::Character));
+        // The right button steers the character; the left one only holds the camera.
+        app.orbit_keys.buttons = (!steers, steers);
+        app.mouse_look_button(true);
+        app.cursor_moved(30.0, 30.0);
+        let mut seen = Vec::new();
+        for x in 1..=20 {
+            app.cursor_moved(30.0 + f64::from(x) * 6.0, 30.0);
+            seen.extend(run(&mut app, &mut shell, 1));
+        }
+        let told = controls(&seen);
+        assert_eq!(
+            told.contains(&PlayerControl::Steered),
+            steers,
+            "{steers}: {told:?}"
+        );
+        assert!(!told.is_empty(), "{steers}");
+        // Steering is no movement a journey or a plugin gives way to.
+        assert!(seen.iter().all(|t| !t.0 && !t.1), "{seen:?}");
+    }
+}
+
 /// Each control says what the player did, for automation's log.
 #[test]
 fn each_control_says_what_the_player_did() {
@@ -459,4 +510,9 @@ fn each_control_says_what_the_player_did() {
         PlayerControl::Camera(CameraMove::Turned).describe(),
         "you turned the camera"
     );
+    assert_eq!(
+        PlayerControl::Steered.describe(),
+        "you turned your character with the mouse"
+    );
+    assert!(!PlayerControl::Steered.is_camera());
 }

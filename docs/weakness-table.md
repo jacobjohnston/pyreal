@@ -21,11 +21,11 @@ Auto-Combat asks, in order:
 1. **The world's own table**, at the `https://` address its world list entry names as
    `weakness_table`, beside its policy (`plugin_policy`). The client fetches it at login and every
    ten minutes while playing, and uses a changed file at once. The last copy is kept in
-   `<settings>/automation/<world>/weakness-world.tsv`. The Dereth client does not read the key.
+   `<suite>/<ServerName>/weakness-world.tsv` (the suite folder is RynthSuite; see `docs/automation-files.md`). The Dereth client does not read the key.
 2. **Pyreal's table for the world's era** (`launch`, `infiltration` or `eor`), made from the
    world databases of the stock creatures. Each table names its source.
 3. **Rows learned in play**: the damage of each type the character's blows did to each creature,
-   kept per world in `<settings>/automation/<world>/weakness-learned.tsv`. A type's share is the
+   kept per world in `<suite>/<ServerName>/weakness-learned.tsv`. A type's share is the
    creature's damage per blow over the character's damage per blow of that type on every creature
    in the file, once five blows of the type have landed. These are used only for creatures neither
    table has, and are marked as learned wherever they show. A damage seed imported with Import

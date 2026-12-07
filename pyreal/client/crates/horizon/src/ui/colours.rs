@@ -15,6 +15,33 @@ pub const MANA: Argb = 0xFF1A_70B4;
 /// The health, stamina and mana bars' colours: retail's red, amber and blue.
 pub const VITALS: [Argb; 3] = [HEALTH, STAMINA, MANA];
 
+/// The navigation marks' colours ([`crate::nav_marks`]), on hues the selection's ring
+/// ([`crate::ring::tint`]: yellow, orange, pale green, pale blue, gold), the waypoint's gold ring
+/// and the teleport aim's blue leave free: the point walked to next a bright aqua and the points
+/// after it a deeper teal, the points passed slate, and the points that do something their own.
+pub mod nav {
+    use crate::draw::Argb;
+
+    /// The point walked to next.
+    pub const NEXT: Argb = 0xFF2E_F2D2;
+    /// A point after it, or any point of a route shown but not walked.
+    pub const AHEAD: Argb = 0xFF1F_B4A6;
+    /// A point already passed.
+    pub const PASSED: Argb = 0xFF78_848E;
+    /// A portal used.
+    pub const PORTAL: Argb = 0xFF9A_6BFF;
+    /// A recall cast.
+    pub const RECALL: Argb = 0xFF5C_8CFF;
+    /// A jump.
+    pub const JUMP: Argb = 0xFF9C_F03C;
+    /// A vendor or a person used.
+    pub const USE: Argb = 0xFFF0_5CE6;
+    /// A wait, or a line said.
+    pub const PAUSE: Argb = 0xFFF2_EEE6;
+    /// A point of the route being recorded.
+    pub const RECORDED: Argb = 0xFFFF_3D9A;
+}
+
 /// The log window's colour for one of the game's chat types, after the defaults players of other
 /// games know: say white, tells pink, the fellowship as a party's blue, the allegiance as a guild's
 /// green, the chat rooms a channel's pale rose, emotes orange and the game's own notices yellow.

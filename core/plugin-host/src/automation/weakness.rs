@@ -1,14 +1,14 @@
 //! Auto-Combat's weakness tables in the game: Pyreal's table for the world's era, the world's own
 //! table fetched from the `https://` address its list entry names (and fetched again while
 //! playing, so a change reaches the client), and the rows the character's blows teach, kept per
-//! world in `<settings>/automation/<world>/`.
+//! world in the suite folder's `<ServerName>/`.
 
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use pyreal_automation::weakness::{shipped, words, Learned, Table, Weakness};
+use pyreal_automation::weakness::{shipped, words, Learned, Origin, Shares, Table, Weakness};
 use pyreal_automation::{Monster, Weaknesses};
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_plugin_api::combat::{CombatEvent, DamageType, Side};
@@ -65,7 +65,7 @@ fn hash(b: &[u8]) -> u64 {
 #[derive(Debug)]
 pub struct Tables {
     pub shared: Rc<RefCell<Weakness>>,
-    /// `<settings>/automation`, where each world's folder goes.
+    /// The suite folder, where each world's folder goes.
     dir: Option<PathBuf>,
     /// The world's folder, once the world is known.
     world_dir: Option<PathBuf>,
@@ -312,7 +312,18 @@ impl Tables {
         t.row(wcid, &w.pwd.name, species).map(|(s, o)| words(&s, o))
     }
 
-    /// The row for the creatures named `name` in a sentence.
+    /// The row of a creature by its weenie class, name and species, and where it came from.
+    #[must_use]
+    pub fn row(
+        &self,
+        wcid: Option<u32>,
+        name: &str,
+        species: Option<u32>,
+    ) -> Option<(Shares, Origin)> {
+        self.shared.borrow().row(wcid, name, species)
+    }
+
+    /// The table's row for the creatures named `name` in a sentence.
     #[must_use]
     pub fn words_for_name(&self, name: &str) -> Option<String> {
         let t = self.shared.borrow();

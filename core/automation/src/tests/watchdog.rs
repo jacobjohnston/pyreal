@@ -406,6 +406,21 @@ fn a_full_pack_with_auto_sell_off_stops_looting_with_one_line_and_the_run_goes_o
 }
 
 #[test]
+fn running_out_of_components_stops_the_run_unless_that_stop_is_off() {
+    for stops in [true, false] {
+        let mut r = Rig::new();
+        r.auto.set_limits(crate::Limits {
+            components_stop: stops,
+            ..crate::Limits::default()
+        });
+        stalling(&mut r, BotFeature::Loot, &[]);
+        r.world.obs.components_out = true;
+        r.run(3.0, 1.0);
+        assert_eq!(r.auto.phase() == Phase::Running, !stops, "{stops}");
+    }
+}
+
+#[test]
 fn a_full_pack_with_auto_sell_on_does_not_stop_the_run() {
     let mut r = Rig::new();
     r.auto.set_limits(crate::Limits {

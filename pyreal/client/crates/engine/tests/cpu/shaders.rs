@@ -150,6 +150,59 @@ fn the_teleport_mark_keeps_its_size_on_screen() {
     assert!(far_tall > 500.0, "{far_tall}");
 }
 
+/// A navigation mark keeps its radius near by and grows far off to stay a few pixels wide.
+#[test]
+fn a_navigation_mark_keeps_its_size_on_screen() {
+    use pyreal_engine::renderer::{nav_mark_radius, NAV_MARK_PIXELS};
+    let fov = 60f32.to_radians();
+    assert!((nav_mark_radius(0.9, 5.0, fov, 1080) - 0.9).abs() < 1e-6);
+    let far = nav_mark_radius(0.9, 3000.0, fov, 1080);
+    let per_px = 3000.0 * 2.0 * pyreal_primitives::num::math::tanf(fov * 0.5) / 1080.0;
+    assert!((far / per_px - NAV_MARK_PIXELS).abs() < 1e-2, "{far}");
+}
+
+/// The navigation marks go into the frame in their order with their flags, at most the frame's
+/// sixteen, and the tone map reads as many.
+#[test]
+fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
+    use pyreal_engine::renderer::{nav_glyph, NavMarkDraw, NavMarks, NAV_MARKS};
+    let mut marks = NavMarks::default();
+    let fov = 60f32.to_radians();
+    assert_eq!(marks.frame_rows(glam::Vec3::ZERO, fov, 1080).0[0], 0);
+    let jump = NavMarkDraw {
+        at: glam::Vec3::new(3.0, 4.0, 5.0),
+        radius: 1.0,
+        colour: 0xFF00_FF00,
+        glyph: nav_glyph::JUMP,
+        heading: 1.5,
+        next: true,
+        joined: false,
+    };
+    assert!(marks.push(jump));
+    assert!(marks.push(NavMarkDraw {
+        joined: true,
+        next: false,
+        glyph: nav_glyph::PORTAL,
+        ..jump
+    }));
+    let (count, places, styles) = marks.frame_rows(glam::Vec3::new(3.0, 0.0, 5.0), fov, 1080);
+    assert_eq!(count[0], 2);
+    assert_eq!(places[0], [3.0, 4.0, 5.0, 1.0]);
+    assert_eq!(
+        styles[0],
+        [0xFF00_FF00, nav_glyph::JUMP | 0x100, 1.5f32.to_bits(), 0]
+    );
+    assert_eq!(styles[1][1], nav_glyph::PORTAL | 0x200);
+    assert_eq!(places[2], [0.0; 4], "nothing past those laid");
+    while marks.push(jump) {}
+    assert_eq!(marks.laid().len(), NAV_MARKS);
+    marks.clear();
+    assert!(marks.laid().is_empty());
+    assert!(source::tonemap().contains(&format!("const NAV_MARKS: u32 = {NAV_MARKS}u;")));
+    assert!(source::gbuffer().contains(&format!("nav: array<vec4<f32>, {NAV_MARKS}>")));
+    assert!(source::gbuffer().contains(&format!("nav_style: array<vec4<u32>, {NAV_MARKS}>")));
+}
+
 /// The object shader reads a brew as `MaterialRecord::brews` does, so a face is never one.
 #[test]
 fn the_shader_never_brews_a_face() {

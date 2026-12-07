@@ -1,0 +1,539 @@
+//! The Loaded files drawer's files: named profiles and layouts, and Save As, New, Rename, Move
+//! to Deleted and Reload for them and for routes, loot profiles and metas.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use pyreal_automation::{Clock, FakeClock, Log, WallTime};
+
+use super::layout::{self, Files};
+use super::named::{self, Act, Kind, LayoutDoc};
+use crate::automation::Native;
+
+/// A folder of its own under the system's temporary folder, removed after.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "pyreal-named-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).expect("scratch folder");
+        Self(p)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 2026-12-06 15:30:12 UTC.
+const WHEN: u64 = 1_796_571_012_000;
+
+const NAV: &str = "uTank2 NAV 1.2\n2\n3\n0\n33.8\n42.2\n0.05\n0\n3\n33.9\n42.3\n0\n0\n1500\n4\n34\n42.4\n0\n0\n/say hi\n";
+
+fn files(root: &Path) -> Files {
+    Files::new(root, "Thistledown", "Mira")
+}
+
+/// The character's engine over `root`, as a login opens it.
+fn login(root: &Path) -> Native {
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(WallTime {
+        unix_ms: WHEN,
+        utc_offset_secs: 0,
+    }));
+    Native::with(clock, Log::in_memory(), "Mira", Some(files(root)))
+}
+
+fn write(p: &Path, text: &str) {
+    std::fs::create_dir_all(p.parent().expect("folder")).expect("folder");
+    std::fs::write(p, text).expect("written");
+}
+
+fn read(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap_or_default()
+}
+
+/// A character whose file sets Auto-Heal's line at `heal` and has a monster rule named `monster`.
+fn character(root: &Path, heal: u32, monster: &str) {
+    write(
+        &files(root).character_path(),
+        &format!(
+            "format = 1\n[auto_heal]\nhealth_below = {heal}\n[kept.automation]\non = [\"vitals\"]\n"
+        ),
+    );
+    write(
+        &files(root).list_path("monsters", "default"),
+        &format!(
+            "format = 1\n[[monster]]\nname = \"{monster}\"\npriority = 3\n[[monster]]\nname = \"\"\npriority = 1\n"
+        ),
+    );
+}
+
+fn set_heal(root: &Path, heal: i64) {
+    let mut doc = files(root).load();
+    let mut t = doc.section("auto_heal");
+    t.insert("health_below".into(), heal.into());
+    doc.set_section("auto_heal", t);
+    doc.save(&files(root)).expect("saved");
+}
+
+fn heal_line(n: &Native) -> Option<i64> {
+    n.doc
+        .section("auto_heal")
+        .get("health_below")
+        .and_then(toml::Value::as_integer)
+}
+
+fn monsters(doc: &layout::Doc) -> Vec<String> {
+    doc.section("auto_combat")
+        .get("monster")
+        .and_then(toml::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| r.get("name").and_then(toml::Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn act(n: &mut Native, kind: Kind, a: Act) -> named::Done {
+    n.named(kind, a, None).expect("done")
+}
+
+fn save_as(name: &str) -> Act {
+    Act::SaveAs {
+        name: name.into(),
+        replace: false,
+    }
+}
+
+#[test]
+fn a_name_typed_is_made_safe_and_never_leaves_its_folder() {
+    assert_eq!(
+        named::clean_name("  Swamp Run.toml "),
+        Ok("Swamp Run".into())
+    );
+    assert_eq!(named::clean_name("farm.NAV"), Ok("farm".into()));
+    assert_eq!(named::clean_name("../../evil"), Ok("______evil".into()));
+    assert_eq!(named::clean_name("..\\x"), Ok("___x".into()));
+    assert!(named::clean_name("").is_err());
+    assert!(named::clean_name("   ").is_err());
+    assert!(named::clean_name("../..").is_err(), "no letter or digit");
+    assert!(
+        named::clean_name("deleted").is_err(),
+        "the Deleted folder's name"
+    );
+    let dir = Path::new("/s/automation/profiles");
+    let p = named::named_path(dir, &named::clean_name("../../../x").expect("safe"));
+    assert_eq!(p.parent(), Some(dir));
+}
+
+#[test]
+fn a_file_moved_to_deleted_keeps_its_time_and_never_replaces_an_earlier_copy() {
+    let s = Scratch::new("deleted");
+    let stamp = named::stamp(WallTime {
+        unix_ms: WHEN,
+        utc_offset_secs: 0,
+    });
+    assert_eq!(stamp, "2026-12-06_153012");
+    let f = s.0.join("Thistledown/Nav/farm.nav");
+    for round in 1..=3 {
+        write(&f, &format!("round {round}"));
+        let to = named::move_to_deleted(&f, &stamp).expect("moved");
+        assert!(!f.exists());
+        assert_eq!(read(&to), format!("round {round}"));
+    }
+    let mut kept: Vec<String> = std::fs::read_dir(s.0.join("Thistledown/Nav/Deleted"))
+        .expect("Deleted")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            "farm.2026-12-06_153012 (2).nav",
+            "farm.2026-12-06_153012 (3).nav",
+            "farm.2026-12-06_153012.nav"
+        ]
+    );
+    assert!(named::move_to_deleted(&f, &stamp).is_err(), "nothing there");
+}
+
+#[test]
+fn a_profile_holds_the_settings_and_lists_but_nothing_of_the_character_own() {
+    let s = Scratch::new("snapshot");
+    character(&s.0, 55, "Drudge");
+    write(
+        &files(&s.0).character_path(),
+        "format = 1\n[auto_heal]\nhealth_below = 55\n[metas]\nchosen = \"x.af\"\non = true\n[files]\nprofile = \"Old\"\n[kept.automation]\non = [\"vitals\"]\n",
+    );
+    let doc = files(&s.0).load();
+    let t = named::snapshot(&doc);
+    assert!(!t.contains_key("kept"));
+    assert!(!t.contains_key("lists"));
+    assert!(!t.contains_key("files"));
+    assert_eq!(
+        t["metas"].get("on"),
+        None,
+        "whether the meta is on is the character's"
+    );
+    assert_eq!(t["metas"]["chosen"].as_str(), Some("x.af"));
+    let monster = t["auto_combat"]["monster"].as_array().expect("rules");
+    assert_eq!(monster.len(), 2, "the monster list is written in");
+}
+
+#[test]
+fn save_as_names_a_profile_written_format_one_and_the_character_keeps_its_name() {
+    let s = Scratch::new("saveas");
+    character(&s.0, 55, "Drudge");
+    let mut n = login(&s.0);
+    let d = act(&mut n, Kind::Profile, save_as("Swamp"));
+    assert!(d.line.contains("Swamp"), "{}", d.line);
+    let text = read(&s.0.join("Thistledown/Character/Profiles/Swamp.toml"));
+    assert!(text.starts_with("format = 1\n"), "{text}");
+    assert!(text.contains("health_below = 55"), "{text}");
+    assert!(text.contains("Drudge"), "{text}");
+    let back = files(&s.0).load();
+    assert_eq!(named::in_use(&back, "profile").as_deref(), Some("Swamp"));
+    assert_eq!(
+        back.list_name("monsters"),
+        "Swamp",
+        "its own lists from now"
+    );
+    assert_eq!(monsters(&back), ["Drudge", ""]);
+    assert_eq!(
+        n.named_list(Kind::Profile),
+        Some((vec!["Swamp".to_owned()], Some("Swamp".to_owned())))
+    );
+}
+
+#[test]
+fn loading_a_profile_puts_its_settings_in_saves_the_one_left_and_survives_a_relog() {
+    let s = Scratch::new("switch");
+    character(&s.0, 55, "Drudge");
+    write(
+        &s.0.join("Thistledown/Character/Profiles/Swamp.toml"),
+        "format = 1\n[auto_heal]\nhealth_below = 80\n[[auto_combat.monster]]\nname = \"Mosswart\"\npriority = 5\n",
+    );
+    let mut n = login(&s.0);
+    act(&mut n, Kind::Profile, save_as("Town"));
+    // A change after Save As lives in the character's file; leaving the profile saves it.
+    set_heal(&s.0, 60);
+    let mut n = login(&s.0);
+    let d = act(&mut n, Kind::Profile, Act::Choose("Swamp".into()));
+    assert!(d.reload, "the engine reads the settings again");
+    assert!(d.line.contains("Town was saved first"), "{}", d.line);
+    assert!(
+        read(&s.0.join("Thistledown/Character/Profiles/Town.toml")).contains("health_below = 60")
+    );
+    // The character's file is the profile's now, its switches kept, and a relog reads it so.
+    let again = login(&s.0);
+    assert_eq!(heal_line(&again), Some(80));
+    assert_eq!(monsters(&again.doc), ["Mosswart"]);
+    assert_eq!(
+        named::in_use(&again.doc, "profile").as_deref(),
+        Some("Swamp")
+    );
+    assert!(
+        read(&files(&s.0).character_path()).contains("[kept.automation]"),
+        "the character's own state stays"
+    );
+    assert_eq!(
+        files(&s.0).load().list_name("monsters"),
+        "Swamp",
+        "in the list named after the profile"
+    );
+    assert!(read(&files(&s.0).list_path("monsters", "Town")).contains("Drudge"));
+    assert!(n
+        .named(Kind::Profile, Act::Choose("Swamp".into()), None)
+        .is_err_and(|e| e.contains("in use")));
+}
+
+#[test]
+fn save_as_over_another_profile_asks_first_and_keeps_its_old_copy() {
+    let s = Scratch::new("replace");
+    character(&s.0, 55, "Drudge");
+    write(
+        &s.0.join("Thistledown/Character/Profiles/Swamp.toml"),
+        "format = 1\n[auto_heal]\nhealth_below = 80\n",
+    );
+    let mut n = login(&s.0);
+    let asked = n.named(Kind::Profile, save_as("Swamp"), None);
+    assert!(asked.is_err_and(|e| e.contains("Replace")));
+    assert!(
+        read(&s.0.join("Thistledown/Character/Profiles/Swamp.toml")).contains("80"),
+        "untouched"
+    );
+    act(
+        &mut n,
+        Kind::Profile,
+        Act::SaveAs {
+            name: "Swamp".into(),
+            replace: true,
+        },
+    );
+    assert!(read(&s.0.join("Thistledown/Character/Profiles/Swamp.toml")).contains("55"));
+    assert!(
+        read(&s.0.join("Thistledown/Character/Profiles/Deleted/Swamp.2026-12-06_153012.toml"))
+            .contains("80")
+    );
+}
+
+#[test]
+fn a_profile_from_a_newer_pyreal_is_never_written_over_or_loaded() {
+    let s = Scratch::new("newer");
+    character(&s.0, 55, "Drudge");
+    let newer = "format = 9\n[auto_heal]\nhealth_below = 99\n";
+    write(
+        &s.0.join("Thistledown/Character/Profiles/Future.toml"),
+        newer,
+    );
+    let mut n = login(&s.0);
+    let e = n
+        .named(Kind::Profile, Act::Choose("Future".into()), None)
+        .expect_err("refused");
+    assert!(e.contains("newer Pyreal"), "{e}");
+    let e = n
+        .named(
+            Kind::Profile,
+            Act::SaveAs {
+                name: "Future".into(),
+                replace: true,
+            },
+            None,
+        )
+        .expect_err("refused");
+    assert!(e.contains("never written over"), "{e}");
+    assert_eq!(
+        read(&s.0.join("Thistledown/Character/Profiles/Future.toml")),
+        newer
+    );
+    assert_eq!(heal_line(&login(&s.0)), Some(55), "nothing changed");
+}
+
+#[test]
+fn new_makes_a_fresh_profile_without_monster_rules_or_items_and_uses_it() {
+    let s = Scratch::new("new");
+    character(&s.0, 55, "Drudge");
+    let mut n = login(&s.0);
+    let d = act(&mut n, Kind::Profile, Act::New("Fresh".into()));
+    assert!(d.reload);
+    let text = read(&s.0.join("Thistledown/Character/Profiles/Fresh.toml"));
+    assert!(!text.contains("Drudge"), "{text}");
+    assert!(
+        text.contains("health_below = 55"),
+        "every other setting as it is: {text}"
+    );
+    let back = files(&s.0).load();
+    assert_eq!(named::in_use(&back, "profile").as_deref(), Some("Fresh"));
+    assert_eq!(
+        monsters(&back),
+        [""],
+        "the rule for any other monster stays"
+    );
+    assert!(n
+        .named(Kind::Profile, Act::New("Fresh".into()), None)
+        .is_err_and(|e| e.contains("there already")));
+}
+
+#[test]
+fn rename_and_move_to_deleted_keep_the_settings_and_never_delete_a_file() {
+    let s = Scratch::new("rename");
+    character(&s.0, 55, "Drudge");
+    let mut n = login(&s.0);
+    act(&mut n, Kind::Profile, save_as("Swamp"));
+    act(&mut n, Kind::Profile, Act::Rename("Marsh".into()));
+    assert!(!s
+        .0
+        .join("Thistledown/Character/Profiles/Swamp.toml")
+        .exists());
+    assert!(s
+        .0
+        .join("Thistledown/Character/Profiles/Marsh.toml")
+        .exists());
+    assert_eq!(
+        named::in_use(&files(&s.0).load(), "profile").as_deref(),
+        Some("Marsh")
+    );
+    act(&mut n, Kind::Profile, Act::Delete);
+    assert!(!s
+        .0
+        .join("Thistledown/Character/Profiles/Marsh.toml")
+        .exists());
+    assert!(s
+        .0
+        .join("Thistledown/Character/Profiles/Deleted/Marsh.2026-12-06_153012.toml")
+        .exists());
+    let back = login(&s.0);
+    assert_eq!(named::in_use(&back.doc, "profile"), None);
+    assert_eq!(heal_line(&back), Some(55), "the settings stay");
+    assert_eq!(back.named_list(Kind::Profile), Some((Vec::new(), None)));
+    assert!(n
+        .named(Kind::Profile, Act::Delete, None)
+        .is_err_and(|e| e.contains("No profile")));
+}
+
+#[test]
+fn a_rename_of_case_alone_keeps_the_file() {
+    let s = Scratch::new("case");
+    let from = s.0.join("Thistledown/Character/Profiles/swamp.toml");
+    write(&from, "format = 1\n");
+    named::rename_file(
+        &from,
+        &s.0.join("Thistledown/Character/Profiles/Swamp.toml"),
+    )
+    .expect("renamed");
+    let names = named::list(&s.0.join("Thistledown/Character/Profiles"), &["toml"], true);
+    assert_eq!(names, ["Swamp"]);
+    assert_eq!(
+        read(&s.0.join("Thistledown/Character/Profiles/Swamp.toml")),
+        "format = 1\n"
+    );
+}
+
+#[test]
+fn reload_reads_the_profile_again_and_puts_back_changes_since_it_was_saved() {
+    let s = Scratch::new("reload");
+    character(&s.0, 55, "Drudge");
+    let mut n = login(&s.0);
+    act(&mut n, Kind::Profile, save_as("Swamp"));
+    set_heal(&s.0, 20);
+    let mut n = login(&s.0);
+    assert_eq!(heal_line(&n), Some(20));
+    let d = act(&mut n, Kind::Profile, Act::Reload);
+    assert!(d.reload);
+    assert_eq!(heal_line(&login(&s.0)), Some(55));
+}
+
+#[test]
+fn a_layout_saved_comes_back_as_it_went_and_the_character_keeps_its_name() {
+    let s = Scratch::new("layout");
+    character(&s.0, 55, "Drudge");
+    let mut n = login(&s.0);
+    let mut now = LayoutDoc::default();
+    now.hud.insert("minimap".into(), [-40.0, 12.5, 1.25]);
+    now.panel.insert("left".into(), "files".into());
+    now.panel.insert("at".into(), "412,-3".into());
+    n.named(Kind::Layout, save_as("Hunting"), Some(&now))
+        .expect("saved");
+    let text = read(&s.0.join("Thistledown/Layout/Hunting.toml"));
+    assert!(text.starts_with("format = 1\n"), "{text}");
+    let mut n = login(&s.0);
+    assert_eq!(
+        n.named_list(Kind::Layout),
+        Some((vec!["Hunting".to_owned()], Some("Hunting".to_owned())))
+    );
+    let d = act(&mut n, Kind::Layout, Act::Choose("Hunting".into()));
+    assert_eq!(d.layout, Some(now.clone()));
+    assert!(!d.reload, "a layout leaves the settings alone");
+    assert!(n
+        .named(Kind::Layout, Act::Save, None)
+        .is_err_and(|e| e.contains("isn't to hand")));
+    act(&mut n, Kind::Layout, Act::Delete);
+    assert!(s
+        .0
+        .join("Thistledown/Layout/Deleted/Hunting.2026-12-06_153012.toml")
+        .exists());
+    assert_eq!(named::in_use(&login(&s.0).doc, "layout"), None);
+}
+
+#[test]
+fn a_route_copied_renamed_and_moved_to_deleted_follows_the_route_in_use() {
+    let s = Scratch::new("route");
+    character(&s.0, 55, "Drudge");
+    write(&s.0.join("Thistledown/Nav/farm.nav"), NAV);
+    let mut n = login(&s.0);
+    let mut w = n.where_to_hunt.clone();
+    w.route = Some("farm.nav".into());
+    n.set_where_to_hunt(w);
+    act(&mut n, Kind::Nav, save_as("farm copy"));
+    assert_eq!(read(&s.0.join("Thistledown/Nav/farm copy.nav")), NAV);
+    assert_eq!(n.where_to_hunt.route.as_deref(), Some("farm copy.nav"));
+    act(&mut n, Kind::Nav, Act::Rename("East".into()));
+    assert!(!s.0.join("Thistledown/Nav/farm copy.nav").exists());
+    assert_eq!(n.where_to_hunt.route.as_deref(), Some("East.nav"));
+    assert_eq!(
+        login(&s.0).where_to_hunt.route.as_deref(),
+        Some("East.nav"),
+        "kept in the character's file"
+    );
+    act(&mut n, Kind::Nav, Act::Delete);
+    assert_eq!(n.where_to_hunt.route, None);
+    assert!(s
+        .0
+        .join("Thistledown/Nav/Deleted/East.2026-12-06_153012.nav")
+        .exists());
+    assert!(
+        s.0.join("Thistledown/Nav/farm.nav").exists(),
+        "the other routes stay"
+    );
+    assert!(n
+        .named(Kind::Nav, Act::Save, None)
+        .is_err_and(|e| e.contains("recorded")));
+}
+
+#[test]
+fn a_loot_profile_copied_and_moved_to_deleted_follows_the_profile_in_use() {
+    let s = Scratch::new("loot");
+    write(&s.0.join("Thistledown/Loot/Rares.utl"), "UTL\n1\n0\n");
+    write(
+        &files(&s.0).character_path(),
+        "format = 1\n[auto_loot]\nprofile = \"Rares.utl\"\n",
+    );
+    let mut n = login(&s.0);
+    act(&mut n, Kind::Loot, save_as("Rares two"));
+    assert!(s.0.join("Thistledown/Loot/Rares two.utl").exists());
+    assert_eq!(n.loot_choice().1.as_deref(), Some("Rares two.utl"));
+    act(&mut n, Kind::Loot, Act::Delete);
+    assert_eq!(n.loot_choice().1, None);
+    assert_eq!(login(&s.0).loot_choice().1, None);
+    assert!(s.0.join("Thistledown/Loot/Rares.utl").exists());
+}
+
+#[test]
+fn what_pyreal_cannot_do_for_a_row_says_why_and_changes_nothing() {
+    let s = Scratch::new("cannot");
+    character(&s.0, 55, "Drudge");
+    let before = read(&files(&s.0).character_path());
+    let mut n = login(&s.0);
+    for (kind, a) in [
+        (Kind::Loot, Act::Save),
+        (Kind::Loot, Act::New("x".into())),
+        (Kind::Meta, Act::Save),
+        (Kind::Meta, Act::New("x".into())),
+        (Kind::Nav, Act::New("x".into())),
+        (Kind::Buffs, Act::Rename("x".into())),
+        (Kind::Nav, Act::Rename("x".into())),
+    ] {
+        let e = n.named(kind, a.clone(), None).expect_err("refused");
+        assert!(!e.is_empty(), "{kind:?} {a:?}");
+    }
+    assert_eq!(read(&files(&s.0).character_path()), before);
+    assert!(
+        n.named(Kind::Buffs, Act::Reload, None)
+            .expect("reload")
+            .reload
+    );
+}
+
+#[test]
+fn with_no_settings_folder_nothing_is_offered() {
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(WallTime {
+        unix_ms: WHEN,
+        utc_offset_secs: 0,
+    }));
+    let mut n = Native::with(clock, Log::in_memory(), "Mira", None);
+    assert_eq!(n.named_list(Kind::Profile), None);
+    assert_eq!(n.named_folder(Kind::Layout), None);
+    assert!(n.named(Kind::Profile, Act::Save, None).is_err());
+}

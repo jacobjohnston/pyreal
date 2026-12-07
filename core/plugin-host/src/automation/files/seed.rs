@@ -9,7 +9,7 @@
 //!                     "Score": 1.0 }, … ] }, … ] }
 //! ```
 //!
-//! The rows are kept in `automation/<world>/damage-seed.toml` ([`SeedFile`], through
+//! The rows are kept in `<suite>/<ServerName>/damage-seed.toml` ([`SeedFile`], through
 //! [`LearnedRows`]), each with its blow count and damage total per damage type in the weakness
 //! table's learned-row shape ([`SeedRow::tallies`]). The weakness table reads the file at login and
 //! after each import or undo ([`learned_rows`]) as a seed beside the rows the character's own blows
@@ -196,11 +196,11 @@ pub struct SeedFile {
 }
 
 impl SeedFile {
-    /// The file for `world` in the settings' `automation/` folder.
+    /// The file for `world` in the suite folder `suite`.
     #[must_use]
-    pub fn for_world(automation: &std::path::Path, world: &str) -> Self {
+    pub fn for_world(suite: &std::path::Path, world: &str) -> Self {
         Self {
-            path: automation
+            path: suite
                 .join(super::layout::safe_name(world))
                 .join(crate::automation::weakness::SEED_FILE),
         }

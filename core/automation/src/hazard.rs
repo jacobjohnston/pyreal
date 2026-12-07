@@ -87,6 +87,8 @@ struct Escape {
 
 #[derive(Debug, Default)]
 struct State {
+    /// The player turned escaping off: the spots that hurt are still kept.
+    off: bool,
     steps: VecDeque<(Duration, Place)>,
     escape: Option<Escape>,
     hurt: Vec<Place>,
@@ -112,6 +114,16 @@ impl HazardHandle {
     #[must_use]
     pub fn escaping(&self) -> bool {
         self.s.borrow().escape.is_some()
+    }
+
+    /// Walk out of lava and acid, or not; the spots that hurt are kept either way.
+    pub fn set_on(&self, on: bool) {
+        let mut s = self.s.borrow_mut();
+        s.off = !on;
+        if s.off {
+            s.escape = None;
+            s.doing = None;
+        }
     }
 }
 
@@ -205,6 +217,9 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
             s.hurt.push(here);
             if s.hurt.len() > 200 {
                 s.hurt.remove(0);
+            }
+            if s.off {
+                continue;
             }
             match s.escape.as_mut() {
                 Some(e) => {

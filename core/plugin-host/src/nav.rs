@@ -263,6 +263,10 @@ pub struct Nav {
     routes: std::collections::BTreeMap<u64, (String, i64)>,
     /// Dungeon rooms asked for by the engine: travel id to the asker's id (the dungeon).
     rooms: std::collections::BTreeMap<u64, i64>,
+    /// Walking routes asked for by the engine and not yet answered: travel id to the asker's.
+    walks: std::collections::BTreeMap<u64, u64>,
+    /// Those the travel answered, for the engine to take.
+    walks_news: Vec<(u64, Result<TravelRoute, String>)>,
     /// Rooms the travel answered, for the engine to take.
     rooms_news: Vec<(
         i64,
@@ -576,6 +580,22 @@ impl Nav {
         self.routes.insert(travel, (plugin.to_owned(), id));
     }
 
+    /// Ask the travel for the walking route to `target` for the engine, under `id`, without
+    /// moving; the answer comes back through [`Nav::take_walks`].
+    pub fn ask_walk(&mut self, id: u64, target: Position) {
+        let travel = self.travel_id();
+        self.travel_out.push(TravelRequest::Route {
+            id: travel,
+            target: TravelTarget::Place(target),
+        });
+        self.walks.insert(travel, id);
+    }
+
+    /// The engine's walking routes the travel answered since the last call.
+    pub fn take_walks(&mut self) -> Vec<(u64, Result<TravelRoute, String>)> {
+        std::mem::take(&mut self.walks_news)
+    }
+
     /// Ask the travel for the rooms of the dungeon the character stands in, under `id`; the
     /// answer comes back through [`Nav::take_rooms`]. Nothing a movement does stops the search.
     pub fn ask_rooms(&mut self, id: i64) {
@@ -642,7 +662,9 @@ impl Nav {
                     }
                 }
                 TravelEvent::Route { id, route } => {
-                    if let Some((plugin, action)) = self.routes.remove(id) {
+                    if let Some(asked) = self.walks.remove(id) {
+                        self.walks_news.push((asked, route.clone()));
+                    } else if let Some((plugin, action)) = self.routes.remove(id) {
                         settled_out.push(Settled {
                             plugin,
                             id: action,

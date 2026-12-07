@@ -3,10 +3,13 @@
 //! element, casts to kill learned, the mana reserve, and debuffs renewed early and cast on every
 //! monster first.
 
-use pyreal_plugin_api::combat::DamageType;
+use pyreal_plugin_api::combat::{DamageType, Height};
 use pyreal_plugin_api::BotFeature;
 
-use crate::combat::{CombatSettings, Debuff, MonsterRule, MonsterRules, Shape, SpellKind, Style};
+use crate::character::Skill;
+use crate::combat::{
+    power, CombatSettings, Debuff, MonsterRule, MonsterRules, PowerMode, Shape, SpellKind, Style,
+};
 use crate::heal::Vital;
 use crate::sample_combat::{monster, spell, Fight, SWORD, WAND};
 use crate::Command;
@@ -141,6 +144,111 @@ fn a_ring_goes_when_four_monsters_are_near() {
     on(&mut h);
     h.run(10);
     assert_eq!(casts_of(&h, RING), 0);
+}
+
+#[test]
+fn a_ring_does_not_count_a_monster_beyond_its_reach_though_it_is_the_one_fought() {
+    let mut far = rule("Mattekar");
+    far.priority = 9;
+    let pack = || {
+        let mut m = vec![monster(1, "Mattekar", 18.0)];
+        for i in 2..=4_u8 {
+            m.push(monster(u32::from(i), "Drudge Skulker", f32::from(i)));
+        }
+        m
+    };
+    let mut f = Fight::new(wand(vec![far.clone()]), pack());
+    f.field.spells.push(spell(
+        RING,
+        "Cassius' Ring of Fire",
+        SpellKind::Attack(Shape::Ring, DamageType::Fire),
+        7,
+    ));
+    f.character.mana = (100_000, 100_000);
+    on(&mut f);
+    f.run(10);
+    assert_eq!(
+        casts_of(&f, RING),
+        0,
+        "only three stand near: {:?}",
+        f.commands()
+    );
+    assert!(
+        casts(&f).contains(&(FLAME_BOLT, Some(1))),
+        "{:?}",
+        f.commands()
+    );
+}
+
+#[test]
+fn a_rings_reach_and_count_are_the_settings() {
+    let pack = || -> Vec<_> {
+        (1..=3_u8)
+            .map(|i| monster(u32::from(i), "Drudge Skulker", 2.0 + f32::from(i) * 0.5))
+            .collect()
+    };
+    let rings = |ring_range: f32, ring_targets: u32| {
+        let settings = CombatSettings {
+            ring_range,
+            ring_targets,
+            ..wand(vec![])
+        };
+        let mut f = Fight::new(settings, pack());
+        f.field.spells.push(spell(
+            RING,
+            "Cassius' Ring of Fire",
+            SpellKind::Attack(Shape::Ring, DamageType::Fire),
+            7,
+        ));
+        f.character.mana = (100_000, 100_000);
+        on(&mut f);
+        f.run(10);
+        casts_of(&f, RING) > 0
+    };
+    assert!(rings(5.0, 3), "three near are enough when three are wanted");
+    // 2.5, 3 and 3.5 metres off: only the first is within 2.9, two within 3.2.
+    assert!(!rings(2.9, 2));
+    assert!(rings(3.2, 2));
+    assert!(!rings(0.0, 1), "a reach of 0 casts no ring");
+}
+
+#[test]
+fn a_blasts_and_a_walls_reach_and_count_are_the_settings() {
+    const SHAPED: u32 = 0x1014;
+    // Three in a row at 8, 10 and 12 metres.
+    let goes = |shape: Shape, range: f32, targets: u32| {
+        let mut only = rule("Drudge Skulker");
+        only.shapes = vec![Shape::Bolt, shape];
+        let mut settings = wand(vec![only]);
+        if shape == Shape::Blast {
+            (settings.blast_range, settings.blast_targets) = (range, targets);
+        } else {
+            (settings.wall_range, settings.wall_targets) = (range, targets);
+        }
+        let line = (1..=3_u8)
+            .map(|i| monster(u32::from(i), "Drudge Skulker", 6.0 + f32::from(i) * 2.0))
+            .collect();
+        let mut f = Fight::new(settings, line);
+        f.field.spells.push(spell(
+            SHAPED,
+            "A shaped flame",
+            SpellKind::Attack(shape, DamageType::Fire),
+            6,
+        ));
+        f.character.mana = (100_000, 100_000);
+        on(&mut f);
+        f.run(10);
+        casts_of(&f, SHAPED) > 0
+    };
+    for shape in [Shape::Blast, Shape::Wall] {
+        assert!(goes(shape, 0.0, 2), "{shape:?} as set");
+        assert!(goes(shape, 0.0, 3), "{shape:?}: three stand in its path");
+        assert!(!goes(shape, 0.0, 4), "{shape:?}: four are wanted");
+        assert!(goes(shape, 11.0, 2), "{shape:?}: two within 11 metres");
+        assert!(!goes(shape, 11.0, 3), "{shape:?}: the third is past 11");
+        // The one fought stands past the reach: it counts nobody.
+        assert!(!goes(shape, 7.0, 1), "{shape:?}");
+    }
 }
 
 #[test]
@@ -737,4 +845,304 @@ fn drain_health_ones_double_give_back_counts_while_hurt() {
     even.field.spells.last_mut().expect("drain").drain = Some((0.25, 1.0));
     even.character.health = (150, 300);
     assert_eq!(first_cast(&mut even), Some(FLAME_BOLT));
+}
+
+#[test]
+fn an_arc_that_would_meet_the_ceiling_is_not_cast_and_a_bolt_goes_in_its_place() {
+    const ARC: u32 = 0x1014;
+    let cast = |lob, shapes: Vec<Shape>| {
+        let mut m = monster(1, "Drudge Skulker", 20.0);
+        m.lob = lob;
+        let mut r = rule("Drudge Skulker");
+        r.shapes = shapes;
+        let mut f = Fight::new(wand(vec![r]), vec![m]);
+        f.field.spells.push(spell(
+            ARC,
+            "Flame Arc VI",
+            SpellKind::Attack(Shape::Arc, DamageType::Fire),
+            6,
+        ));
+        on(&mut f);
+        f.run(20);
+        casts(&f).first().map(|c| c.0)
+    };
+    // Where nothing says otherwise the arc is cast, as the rule asks.
+    assert_eq!(cast(None, vec![Shape::Arc]), Some(ARC));
+    assert_eq!(cast(Some(true), vec![Shape::Arc]), Some(ARC));
+    let instead = cast(Some(false), vec![Shape::Arc]).expect("something is cast");
+    assert!(
+        [FLAME_BOLT, FLAME_BOLT_III, LIGHTNING_BOLT].contains(&instead),
+        "a bolt: {instead:#x}"
+    );
+    // A rule that asks for no arc is given no bolt for one.
+    assert_eq!(cast(Some(false), vec![Shape::Streak]), None);
+}
+
+/// The swings sent, as height and power.
+fn swings(f: &Fight) -> Vec<(Height, f32)> {
+    f.commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Attack { height, power, .. } => Some((height, power)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn skilled(f: &mut Fight, skill: u32) {
+    f.character.skills.insert(
+        skill,
+        Skill {
+            name: String::new(),
+            current: 300,
+            trained: true,
+        },
+    );
+}
+
+#[test]
+fn dirty_fighting_moves_to_the_next_height_on_its_line_and_back_as_the_effect_runs_out() {
+    let fight = |trained: bool| {
+        let mut f = Fight::new(
+            CombatSettings {
+                dirty_fighting: true,
+                dirty_fighting_then: Some(Height::Medium),
+                dirty_fighting_order: vec![Height::High, Height::Low],
+                height: Height::Medium,
+                ..CombatSettings::default()
+            },
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        if trained {
+            skilled(&mut f, power::DIRTY_FIGHTING);
+        }
+        f.tough(1, 1_000_000);
+        on(&mut f);
+        f.run(20);
+        f
+    };
+    let line = |f: &mut Fight, who: &str, what: &str| {
+        f.world.obs.fight_lines.push(format!(
+            "Dirty Fighting! {who} delivers a {what} to Drudge Skulker!"
+        ));
+        f.run(20);
+        swings(f).last().expect("still swinging").0
+    };
+    let mut f = fight(true);
+    assert_eq!(swings(&f).last().expect("swinging").0, Height::High);
+    // Another's effect moves nothing; the character's own moves on.
+    assert_eq!(line(&mut f, "Kaelis", "Blinding Blow"), Height::High);
+    assert_eq!(line(&mut f, "Ethangar", "Blinding Blow"), Height::Low);
+    assert_eq!(line(&mut f, "Ethangar", "Unbalancing Blow"), Height::Medium);
+    // The high effect landed some four seconds after the first swings and lasts twenty.
+    f.run(70);
+    assert_eq!(swings(&f).last().expect("swinging").0, Height::Medium);
+    f.run(50);
+    assert_eq!(swings(&f).last().expect("swinging").0, Height::High);
+    // Untrained, the attack height stands.
+    let mut f = fight(false);
+    assert_eq!(swings(&f).last().expect("swinging").0, Height::Medium);
+    assert_eq!(line(&mut f, "Ethangar", "Blinding Blow"), Height::Medium);
+}
+
+#[test]
+fn a_rules_power_mode_sets_the_swings_power() {
+    let powers = |mode: PowerMode, trained: bool, auto: bool| {
+        let mut r = rule("Drudge Skulker");
+        r.power_mode = mode;
+        let mut f = Fight::new(
+            CombatSettings {
+                rules: MonsterRules::new(vec![r]),
+                power_auto: auto,
+                use_recklessness: true,
+                ..CombatSettings::default()
+            },
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        if trained {
+            skilled(&mut f, power::RECKLESSNESS);
+        }
+        f.tough(1, 1_000_000);
+        on(&mut f);
+        f.run(200);
+        let mut seen: Vec<i32> = swings(&f)
+            .into_iter()
+            .map(|(_, p)| {
+                #[allow(clippy::cast_possible_truncation)]
+                let percent = (p * 100.0).round() as i32;
+                percent
+            })
+            .collect();
+        assert!(seen.len() > 5, "{}", seen.len());
+        seen.sort_unstable();
+        seen.dedup();
+        seen
+    };
+    assert_eq!(powers(PowerMode::Set, true, false), [85]);
+    assert_eq!(powers(PowerMode::Set, true, true), [80]);
+    assert_eq!(powers(PowerMode::Set, false, true), [100]);
+    assert_eq!(powers(PowerMode::Reckless, true, false), [80]);
+    assert_eq!(powers(PowerMode::Reckless, false, false), [100]);
+    assert_eq!(powers(PowerMode::High, true, false), [100]);
+    let varied = powers(PowerMode::RecklessVariable, true, false);
+    assert!(varied.len() > 3, "{varied:?}");
+    assert!(varied.iter().all(|p| (50..=80).contains(p)), "{varied:?}");
+}
+
+use crate::combat::Arm;
+use crate::sample_combat::{ammo, weapon, ARROW, ARROWS, BOW};
+
+const WALL: u32 = 0x1015;
+
+/// A wand with a wall of flame and three monsters in a line to the east.
+fn waller(heading: f32) -> Fight {
+    let mut settings = wand(vec![]);
+    settings.wall_targets = 2;
+    let line = (1..=3_u8)
+        .map(|i| monster(u32::from(i), "Drudge Skulker", 6.0 + f32::from(i) * 2.0))
+        .collect();
+    let mut f = Fight::new(settings, line);
+    f.field.spells.push(spell(
+        WALL,
+        "A wall of flame",
+        SpellKind::Attack(Shape::Wall, DamageType::Fire),
+        6,
+    ));
+    f.character.mana = (100_000, 100_000);
+    for i in 1..=3 {
+        f.tough(i, 1_000_000);
+    }
+    f.world.obs.heading = Some(heading);
+    f
+}
+
+fn turns(f: &Fight) -> Vec<f32> {
+    f.commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Face(h) => Some(h),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_wall_waits_until_the_character_faces_the_monster_and_the_turn_has_reached_the_server() {
+    let mut f = waller(0.0);
+    on(&mut f);
+    f.run(10);
+    assert_eq!(casts_of(&f, WALL), 0, "{:?}", f.commands());
+    let t = turns(&f);
+    assert!(t.len() == 1 && (t[0] - 90.0).abs() < 1.0, "{t:?}");
+    f.run(20);
+    assert!(casts_of(&f, WALL) > 0, "{:?}", f.commands());
+    assert_eq!(turns(&f).len(), 1);
+    // Within a degree there is nothing to turn.
+    let mut g = waller(90.8);
+    on(&mut g);
+    g.run(5);
+    assert!(
+        casts_of(&g, WALL) > 0 && turns(&g).is_empty(),
+        "{:?}",
+        g.commands()
+    );
+    // A turn that never takes: three, then the wall goes as the character stands.
+    let mut h = waller(0.0);
+    h.stiff = true;
+    on(&mut h);
+    h.run(30);
+    assert_eq!(casts_of(&h, WALL), 0, "{:?}", h.commands());
+    assert_eq!(turns(&h).len(), 3, "{:?}", h.commands());
+    h.run(15);
+    assert!(casts_of(&h, WALL) > 0, "{:?}", h.commands());
+}
+
+#[test]
+fn a_bow_is_turned_to_a_monster_point_blank_behind_it_that_no_shot_reaches() {
+    let shoot = |metres: f32, heading: f32| {
+        let mut f = Fight::new(
+            CombatSettings::default(),
+            vec![monster(1, "Drudge Skulker", metres)],
+        );
+        f.field.weapons = vec![weapon(
+            BOW,
+            "Longbow",
+            Arm::Missile,
+            DamageType::Pierce,
+            true,
+        )];
+        f.field.weapons[0].ammo = ARROW;
+        f.field.ammo = vec![ammo(ARROWS, "Arrow", ARROW, 500, true)];
+        f.ghosts.push(1);
+        f.tough(1, 1000);
+        f.world.obs.heading = Some(heading);
+        on(&mut f);
+        f.run(20);
+        assert!(turns(&f).is_empty(), "not at once: {:?}", f.commands());
+        f.run(25);
+        turns(&f)
+    };
+    let t = shoot(2.0, 270.0);
+    assert!(t.len() == 1 && (t[0] - 90.0).abs() < 1.0, "{t:?}");
+    assert!(
+        shoot(5.0, 270.0).is_empty(),
+        "farther off the server turns it"
+    );
+    assert!(shoot(2.0, 20.0).is_empty(), "not at its back");
+}
+
+#[test]
+fn a_rules_second_vulnerability_is_cast_after_the_first() {
+    const FIRE_VULN: u32 = 0x1016;
+    const COLD_VULN: u32 = 0x1017;
+    let mut r = MonsterRule {
+        name: "Drudge Skulker".into(),
+        damage: Some(DamageType::Fire),
+        debuffs: vec![Debuff::Vulnerability],
+        second_vulnerability: Some(DamageType::Cold),
+        ..MonsterRule::default()
+    };
+    let fight = |r: MonsterRule| {
+        let mut f = Fight::new(wand(vec![r]), vec![monster(1, "Drudge Skulker", 12.0)]);
+        for (id, name, t) in [
+            (FIRE_VULN, "Fire Vulnerability Other VI", DamageType::Fire),
+            (COLD_VULN, "Cold Vulnerability Other VI", DamageType::Cold),
+        ] {
+            f.field.spells.push(spell(
+                id,
+                name,
+                SpellKind::Debuff(Debuff::Vulnerability, Some(t)),
+                6,
+            ));
+        }
+        f.character.mana = (100_000, 100_000);
+        f.tough(1, 1_000_000);
+        on(&mut f);
+        f.run(40);
+        f
+    };
+    let f = fight(r.clone());
+    let cast: Vec<u32> = f
+        .commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Cast { spell, .. } if spell == FIRE_VULN || spell == COLD_VULN => Some(spell),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cast, [FIRE_VULN, COLD_VULN], "{:?}", f.commands());
+    // One of the type it is fought with is not cast twice.
+    r.second_vulnerability = Some(DamageType::Fire);
+    let g = fight(r.clone());
+    assert_eq!(casts_of(&g, FIRE_VULN), 1, "{:?}", g.commands());
+    // Alone, with no other debuff.
+    r.debuffs.clear();
+    r.second_vulnerability = Some(DamageType::Cold);
+    let h = fight(r);
+    assert_eq!(
+        (casts_of(&h, FIRE_VULN), casts_of(&h, COLD_VULN)),
+        (0, 1),
+        "{:?}",
+        h.commands()
+    );
 }

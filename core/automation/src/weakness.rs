@@ -465,11 +465,50 @@ pub fn weak_to(shares: &Shares) -> Vec<DamageType> {
     let best = known[0].1;
     let middle = known[known.len() / 2].1;
     if best < middle * choose::CLEARLY_BETTER {
-        return Vec::new();
+        // Armour hides what a spell would do: a creature that takes all of a few elements and
+        // less of the rest is weak to those, whatever its armour does to a blow.
+        return weak_to_spells(shares);
     }
     known
         .into_iter()
         .take_while(|(_, s)| *s >= best * 0.9)
+        .take(3)
+        .map(|(t, _)| t)
+        .collect()
+}
+
+/// The elements a row's resistances alone say the creature is weak to: those that get through
+/// as well as the best does, when it is clearly more than the worst. Nether is left out unless
+/// it gets through better than the rest, as nearly every row says 1.0 of it for want of a
+/// resistance. At most three.
+fn weak_to_spells(shares: &Shares) -> Vec<DamageType> {
+    use DamageType::{Acid, Cold, Fire, Lightning, Nether};
+    let mut known: Vec<(DamageType, f32)> = [Fire, Cold, Acid, Lightning, Nether]
+        .into_iter()
+        .filter_map(|t| shares.spell(t).map(|s| (t, s)))
+        .collect();
+    let elements = known.iter().filter(|(t, _)| *t != Nether);
+    let worst = elements
+        .clone()
+        .map(|(_, s)| *s)
+        .fold(f32::INFINITY, f32::min);
+    let best_element = elements.map(|(_, s)| *s).fold(0.0, f32::max);
+    if known.iter().filter(|(t, _)| *t != Nether).count() < 2
+        || best_element < worst * choose::CLEARLY_BETTER
+    {
+        return Vec::new();
+    }
+    let nether_leads = known
+        .iter()
+        .any(|(t, s)| *t == Nether && *s > best_element + 0.02);
+    if !nether_leads {
+        known.retain(|(t, _)| *t != Nether);
+    }
+    known.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let best = known[0].1;
+    known
+        .into_iter()
+        .take_while(|(_, s)| *s >= best * 0.97)
         .take(3)
         .map(|(t, _)| t)
         .collect()

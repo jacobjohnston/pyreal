@@ -18,7 +18,7 @@
 //! |---|---|---|
 //! | 0 | point | none |
 //! | 1 | portal (by object) | the portal's object id |
-//! | 6 | portal | the portal's name, its object class, an unused line, its exit's north-south, east-west and height |
+//! | 6 | portal | the portal's name, its object class, whether it is tied (`True`/`False`), its exit's east-west, north-south and height |
 //! | 2 | recall | the recall spell's id |
 //! | 3 | pause | milliseconds |
 //! | 4 | chat | the line to say or command to type |
@@ -100,17 +100,25 @@ pub fn parse(text: &str) -> Result<Value, String> {
             1 => p
                 .with("kind", "portal")
                 .with("id", int(next(&what)?, "portal object id")?),
+            // The exit is east-west first, as every route VTank and RynthAi wrote has it: read
+            // the other way round it lands hundreds of metres to kilometres from the waypoint.
             6 => {
                 let name = next(&what)?.to_owned();
                 let class = int(next(&what)?, "object class")?;
-                next(&what)?;
-                let ns = num(next(&what)?, "exit north-south")?;
+                let tie = next(&what)?.eq_ignore_ascii_case("true");
                 let ew = num(next(&what)?, "exit east-west")?;
+                let ns = num(next(&what)?, "exit north-south")?;
                 let z = num(next(&what)?, "exit height")?;
-                p.with("kind", "portal")
+                let p = p
+                    .with("kind", "portal")
                     .with("name", name)
                     .with("class", class)
-                    .with("exit", place(ns, ew, z))
+                    .with("exit", place(ns, ew, z));
+                if tie {
+                    p.with("tie", true)
+                } else {
+                    p
+                }
             }
             2 => p
                 .with("kind", "recall")
@@ -197,6 +205,26 @@ mod tests {
         assert_eq!(pts[0].get("spell").as_i64(), Some(2931));
         assert_eq!(pts[1].get("kind").as_str(), Some("portal"));
         assert_eq!(pts[1].get("id").as_i64(), Some(2_137_530_392));
+    }
+
+    #[test]
+    fn a_named_portal_reads_its_exit_east_west_first_and_writes_back_as_it_was() {
+        // A portal step as RynthAi records one: the exit lies a few metres from the waypoint
+        // read east-west first, and kilometres off the other way round.
+        let text = "uTank2 NAV 1.2\r\n4\r\n1\r\n6\r\n-41.45\r\n87.3\r\n0\r\n0\r\n\
+                    Portal to Mayoi\r\n14\r\nTrue\r\n-41.46\r\n87.31\r\n0\r\n";
+        let r = parse(text).expect("reads");
+        let p = &r.get("points").as_list().expect("points")[0];
+        let (at, exit) = (p.get("position"), p.get("exit"));
+        assert_eq!(exit.get("ew").as_f64(), Some(-41.46));
+        assert_eq!(exit.get("ns").as_f64(), Some(87.31));
+        let d = |k: &str| {
+            (at.get(k).as_f64().unwrap_or(0.0) - exit.get(k).as_f64().unwrap_or(9.0)).abs()
+        };
+        assert!(d("ew") < 0.05 && d("ns") < 0.05);
+        assert_eq!(p.get("tie").as_bool(), Some(true));
+        let back = crate::automation::files::nav::write(&r).expect("writes");
+        assert_eq!(back, text);
     }
 
     #[test]

@@ -46,7 +46,10 @@ pub use {
 };
 
 use pyreal_client_contract::options::store::DisplayMode;
+use pyreal_client_contract::window::{PopoutEvent, PopoutRequest, PopoutWindow};
 use pyreal_client_contract::window_proc::{Rect, ScreenMetrics};
+
+use super::popout::Popouts;
 use pyreal_client_shell::pointer::PutBack;
 use {pyreal_input::keys::Key, pyreal_input::keys::MouseButton};
 
@@ -301,6 +304,8 @@ fn adapter_display_modes(
 /// The window is declared first so it is dropped first, before the loop it was made on.
 pub struct DesktopWindow {
     window: winit::window::Window,
+    /// The popped-out panels' windows, dropped before the loop they were made on.
+    popouts: std::cell::RefCell<Popouts>,
     /// Borrowed mutably only while a drain runs; a cursor is made between drains.
     event_loop: std::cell::RefCell<winit::event_loop::EventLoop<()>>,
     /// How the window holds the pointer for a camera drag, if it does.
@@ -450,6 +455,13 @@ fn picture_hotspot(h: u32) -> u16 {
 }
 
 impl DesktopWindow {
+    /// The window system's pixels one of the client's units takes on the game window now.
+    fn pixels_per_unit(&self) -> f64 {
+        self.units
+            .view()
+            .pixels_per_unit(self.window.scale_factor())
+    }
+
     /// Make the window system's cursor from `picture`; `None` while the event loop is draining,
     /// which no caller does.
     #[must_use]
@@ -730,6 +742,11 @@ impl ClientUnits {
         }
     }
 
+    /// The window system's pixels one of the client's units takes, at `scale`.
+    fn pixels_per_unit(self, scale: f64) -> f64 {
+        self.pixels((1.0, 1.0), scale).0
+    }
+
     /// One host event as the client counts it.
     fn host_event(self, event: HostEvent, scale: f64) -> HostEvent {
         match event {
@@ -936,6 +953,22 @@ impl WinitWindow {
             right: p.x + i32::try_from(o.width).unwrap_or(0),
             bottom: p.y + i32::try_from(o.height).unwrap_or(0),
         })
+    }
+
+    /// What the client is to be told of being the active one after a drain onto `queue`: it is
+    /// while any of its windows is, so leaving the game window for a popped-out one lets go of
+    /// the keys held and leaves the client active.
+    fn follow_focus(&self, queue: &mut Vec<HostEvent>, a_frames_drain: bool) {
+        let popouts = self.shared.popouts.borrow();
+        // On a Mac, a window that becomes the active one as it starts up can go unsaid.
+        if (a_frames_drain && cfg!(target_os = "macos")) || popouts.used() {
+            let now = self.shared.window.has_focus() || popouts.focused();
+            let (told, tell) = focus_to_tell(self.focused.get(), queue, now);
+            self.focused.set(told);
+            held_keys::pass(tell.map(HostEvent::Focused), queue);
+        } else {
+            self.focused.set(last_focus(self.focused.get(), queue));
+        }
     }
 
     fn counted(&self) -> Counted<'_> {
@@ -1353,6 +1386,7 @@ pub fn open_window(
     // expressions and are also what a later frame re-reads.
     let shared = std::rc::Rc::new(DesktopWindow {
         window,
+        popouts: std::cell::RefCell::default(),
         event_loop: std::cell::RefCell::new(event_loop),
         hold: std::cell::Cell::new(Hold::Free),
         units: ClientUnits::of(look),
@@ -1477,6 +1511,19 @@ impl winit::application::ApplicationHandler for Drain<'_> {
         } else {
             winit::event_loop::ControlFlow::Poll
         });
+        // The popped-out windows asked for since the last drain, which only a running loop makes.
+        if !self.shared.popouts.borrow().to_make() {
+            return;
+        }
+        let main = &self.shared.window;
+        for window in
+            self.shared
+                .popouts
+                .borrow_mut()
+                .make(event_loop, main, self.shared.pixels_per_unit())
+        {
+            set_application_icon(window);
+        }
     }
 
     /// The window is made once, by [`open_window`]; a loop resumed later has nothing to make.
@@ -1485,9 +1532,26 @@ impl winit::application::ApplicationHandler for Drain<'_> {
     fn window_event(
         &mut self,
         _event_loop: &winit::event_loop::ActiveEventLoop,
-        _window_id: winit::window::WindowId,
+        window_id: winit::window::WindowId,
         event: winit::event::WindowEvent,
     ) {
+        // A popped-out window's events are its panel's, never the game window's; but for what
+        // is typed in it, which goes the game window's way.
+        if window_id != self.shared.window.id() {
+            if !self.shared.popouts.borrow_mut().event(window_id, &event) {
+                return;
+            }
+            route_window_event(
+                &self.shared.window,
+                self.shared.units,
+                self.held,
+                self.pins_size_limits,
+                self.presentation,
+                self.queue,
+                event,
+            );
+            return;
+        }
         match self.shared.held(&event) {
             HeldEvent::Report | HeldEvent::LetGo => {}
             HeldEvent::Swallow => return,
@@ -1599,15 +1663,21 @@ fn route_window_event(
 /// What the client has been told of the window being the active one once it reads `drained`,
 /// starting from `told`, and what it must be told besides for that to be what the window says now.
 fn focus_to_tell(told: bool, drained: &[HostEvent], now: bool) -> (bool, Option<bool>) {
-    let told = drained
+    let told = last_focus(told, drained);
+    (now, (told != now).then_some(now))
+}
+
+/// What the client has been told of being the active one once it reads `drained`, starting from
+/// `told`.
+fn last_focus(told: bool, drained: &[HostEvent]) -> bool {
+    drained
         .iter()
         .rev()
         .find_map(|e| match e {
             HostEvent::Focused(f) => Some(*f),
             _ => None,
         })
-        .unwrap_or(told);
-    (now, (told != now).then_some(now))
+        .unwrap_or(told)
 }
 
 /// A resize on the queue: one right after another replaces it, so a drag that held the drain up
@@ -1713,6 +1783,34 @@ impl WindowHost for WinitWindow {
 
     fn has_window(&self) -> bool {
         true
+    }
+
+    /// On Windows; the other window systems have not been tried.
+    fn offers_popouts(&self) -> bool {
+        super::popout::OFFERED
+    }
+
+    fn client_origin(&self) -> Option<(i32, i32)> {
+        super::popout::client_origin(&self.shared.window).filter(|_| super::popout::OFFERED)
+    }
+
+    fn set_popouts(&self, wanted: &[PopoutRequest]) {
+        self.shared.popouts.borrow_mut().want(
+            wanted,
+            &self.shared.window,
+            self.shared.pixels_per_unit(),
+        );
+    }
+
+    fn popouts(&self) -> Vec<PopoutWindow> {
+        self.shared
+            .popouts
+            .borrow()
+            .list(&self.shared.window, self.shared.pixels_per_unit())
+    }
+
+    fn take_popout_events(&self) -> Vec<(u32, PopoutEvent)> {
+        self.shared.popouts.borrow_mut().take_events()
     }
 
     fn hold_at_login_size(&self, held: bool) {
@@ -1972,6 +2070,7 @@ impl WindowHost for WinitWindow {
 
         // A window no splash showed is shown by the first frame.
         self.show();
+        self.shared.popouts.borrow_mut().show_made();
         let mut queue = self.events.borrow_mut();
         // A window the player sizes keeps the pixels it was dragged to, not the last asked for,
         // and a maximised one the window system's size.
@@ -2005,14 +2104,7 @@ impl WindowHost for WinitWindow {
             .event_loop
             .borrow_mut()
             .pump_app_events(Some(std::time::Duration::ZERO), &mut drain);
-        // On a Mac, a window that becomes the active one as it starts up can go unsaid.
-        if cfg!(target_os = "macos") {
-            let told = self.focused.get();
-            let focused = self.shared.window.has_focus();
-            let (told, tell) = focus_to_tell(told, &queue, focused);
-            self.focused.set(told);
-            held_keys::pass(tell.map(HostEvent::Focused), &mut queue);
-        }
+        self.follow_focus(&mut queue, true);
         if cfg!(target_os = "macos") {
             let full = self.shared.window.fullscreen().is_some();
             let entering = self.entering_own_full_screen.get().map(|t| t.elapsed());
@@ -2067,6 +2159,7 @@ impl WindowHost for WinitWindow {
             .event_loop
             .borrow_mut()
             .pump_app_events(Some(std::time::Duration::ZERO), &mut drain);
+        self.follow_focus(&mut queue, false);
         drop(queue);
         self.client_size()
     }
@@ -2078,6 +2171,7 @@ impl WindowHost for WinitWindow {
 
         let mut queue = self.events.borrow_mut();
         let before = queue.len();
+        let popped = self.shared.popouts.borrow().waiting().len();
         let mut drain = Drain {
             shared: &self.shared,
             held: &self.held,
@@ -2092,7 +2186,15 @@ impl WindowHost for WinitWindow {
             .event_loop
             .borrow_mut()
             .pump_app_events(Some(timeout), &mut drain);
+        self.follow_focus(&mut queue, false);
         wakes_a_slowed_frame(queue.get(before..).unwrap_or_default())
+            || self
+                .shared
+                .popouts
+                .borrow()
+                .waiting()
+                .get(popped..)
+                .is_some_and(popout_wakes)
     }
 
     /// The wait of a Low-Power frame: the window's messages as [`Self::wait_for_focus`] takes
@@ -2118,6 +2220,20 @@ impl WindowHost for WinitWindow {
             let _ = proxy.send_event(());
         }))
     }
+}
+
+/// Whether a popped-out window's `events` end a background frame's wait: a button or the wheel
+/// reached it, or it was asked to close.
+fn popout_wakes(events: &[(u32, PopoutEvent)]) -> bool {
+    events.iter().any(|(_, e)| {
+        matches!(
+            e,
+            PopoutEvent::CloseRequested
+                | PopoutEvent::Refused
+                | PopoutEvent::Button { pressed: true, .. }
+                | PopoutEvent::Wheel { .. }
+        )
+    })
 }
 
 /// Whether `events` end a background frame's wait: the window took the focus, or a key, button
@@ -2399,7 +2515,7 @@ mod held_keys {
 ///
 /// This is the only place a windowing type is turned into client data, and it is a projection and
 /// nothing more.
-fn host_event(event: &winit::event::WindowEvent) -> Option<HostEvent> {
+pub(super) fn host_event(event: &winit::event::WindowEvent) -> Option<HostEvent> {
     use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
     use winit::keyboard::{ModifiersState, PhysicalKey};
     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;

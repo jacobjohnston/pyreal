@@ -905,6 +905,40 @@ impl Profile {
         walking.is_some()
     }
 
+    /// What the profile does with `item`, by the rule's place: as [`Profile::classify`], or that
+    /// an appraisal must come first ([`Profile::needs_appraisal`]).
+    #[must_use]
+    pub fn decide(&self, world: &World, ch: &Character, item: ObjectId) -> Decided {
+        if self.needs_appraisal(world, ch, item) {
+            return Decided::Appraise;
+        }
+        self.rules
+            .iter()
+            .position(|r| r.reqs.iter().all(|q| matches(q, world, ch, item)))
+            .map_or(Decided::Nothing, Decided::Rule)
+    }
+
+    /// How each requirement of each rule fares on `item`, in the profile's order: `Some(true)`
+    /// met, `Some(false)` not, `None` only an appraisal can tell. A requirement this client can't
+    /// read is never met. The loot editor's test shows it.
+    #[must_use]
+    pub fn check(&self, world: &World, ch: &Character, item: ObjectId) -> Vec<Vec<Option<bool>>> {
+        let appraised = world.appraisal.get(item).is_some();
+        self.rules
+            .iter()
+            .map(|r| {
+                r.reqs
+                    .iter()
+                    .map(|q| match q {
+                        Req::DamagePercent | Req::Unsupported => Some(false),
+                        q if appraised => Some(matches(q, world, ch, item)),
+                        q => early_req(q, world, ch, item),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     /// What the profile says to a sale of `item`: whether the rule that decides it surely
     /// matched, and the first Keep or Keep # rule that matches it or might. A requirement this
     /// client can't read might match, and so does one only an appraisal tells while `item` has
@@ -935,6 +969,17 @@ impl Profile {
         }
         sale
     }
+}
+
+/// What a profile does with one item: see [`Profile::decide`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decided {
+    /// Only an appraisal can tell.
+    Appraise,
+    /// The rule at this place decides it.
+    Rule(usize),
+    /// No rule matches: it is not looted.
+    Nothing,
 }
 
 /// A profile's word on selling an item: see [`Profile::sale`].

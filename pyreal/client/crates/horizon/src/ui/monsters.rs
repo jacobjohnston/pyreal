@@ -403,6 +403,29 @@ impl Monsters {
         }
     }
 
+    /// RynthAi's Reset stats: every monster's kills, kill times and experience, and the blows and
+    /// damage both ways, start again from nothing. Where each was met, its regions and its loot
+    /// stay, and so do the monsters themselves.
+    pub fn reset_stats(&mut self) {
+        for m in self.by_name.values_mut() {
+            m.kills = 0;
+            m.paid_kills = 0;
+            m.kill_xp = 0;
+            m.kill_seconds = 0.0;
+            m.timed_kills = 0;
+            m.dealt.clear();
+            m.taken.clear();
+            m.your_blows = 0;
+            m.it_evaded = 0;
+            m.it_resisted = 0;
+            m.its_blows = 0;
+            m.you_evaded = 0;
+            m.you_resisted = 0;
+        }
+        self.fights.clear();
+        self.dirty = true;
+    }
+
     fn entry(&mut self, name: &str, wall: u64) -> &mut Monster {
         let name = plain_name(name);
         self.dirty = true;

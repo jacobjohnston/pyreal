@@ -23,8 +23,13 @@ use std::time::Duration;
 use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind};
-use crate::activity::{Activity, After, Answer, Fight, Priority, Report, Signal, Step, View, Want};
-use crate::character::{Aim, Character, FamilyKey, Spell, Stance};
+use crate::activity::{
+    Activity, After, Answer, BuffRun, Fight, Priority, Report, Signal, Step, View, Want,
+};
+use crate::character::{
+    same_buff, Aim, Character, Effect, FamilyKey, Hands, Spell, Stance, PUT_BACK_TRIES,
+    PUT_BACK_WAIT,
+};
 use crate::clock::Budget;
 use crate::command::Command;
 use crate::components::{self, Cast};
@@ -74,12 +79,17 @@ pub struct BuffSettings {
     pub rebuff_before: Duration,
     /// And this long before, while the character isn't fighting.
     pub idle_top_up: Duration,
+    /// Once a round is due, what has less than this left goes in it too (zero: only what is
+    /// due). Never more than two thirds of a spell's time.
+    pub refresh_under: Duration,
     /// How far the character's skill must be over a spell's difficulty to cast it reliably.
     pub skill_margin: u32,
     /// The highest level cast; none for every level.
     pub max_level: Option<u32>,
     /// Buff the weapon, caster and armour worn.
     pub items: bool,
+    /// Cast a buff even where a worn item's own spell gives it for as long as it is worn.
+    pub cast_over_item_buffs: bool,
     /// Hold a caster from the pack to cast, and put the weapon back after.
     pub swap_to_caster: bool,
     pub recharge: Recharge,
@@ -113,6 +123,31 @@ impl BuffedItem {
     }
 }
 
+/// Marks the item named `name` in `rows` never buffed (`never`), or takes the mark off. A row
+/// naming its buffs is left as it is when the mark comes off; a marked row of that name goes.
+pub fn set_never(rows: &mut Vec<BuffedItem>, name: &str, never: bool) {
+    let named = |r: &BuffedItem| {
+        r.name
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    if never {
+        match rows.iter_mut().find(|r| named(r)) {
+            Some(r) => {
+                r.never = true;
+                r.families.clear();
+            }
+            None => rows.push(BuffedItem {
+                name: Some(name.to_owned()),
+                never: true,
+                ..BuffedItem::default()
+            }),
+        }
+    } else {
+        rows.retain(|r| !(named(r) && r.never));
+    }
+}
+
 impl Default for BuffSettings {
     fn default() -> Self {
         Self {
@@ -120,9 +155,11 @@ impl Default for BuffSettings {
             profile: STANDARD.to_owned(),
             rebuff_before: Duration::from_secs(300),
             idle_top_up: Duration::from_secs(900),
+            refresh_under: Duration::from_secs(1200),
             skill_margin: 20,
             max_level: None,
             items: true,
+            cast_over_item_buffs: false,
             swap_to_caster: true,
             recharge: Recharge::default(),
             extra: Vec::new(),
@@ -308,11 +345,11 @@ pub fn wanted(c: &Character, s: &BuffSettings) -> (Vec<Wanted>, Vec<String>) {
         profile.families.clone()
     };
     for e in &s.extra {
-        if !names.iter().any(|n| n.eq_ignore_ascii_case(e)) {
+        if !names.iter().any(|n| same_buff(n, e)) {
             names.push(e.clone());
         }
     }
-    names.retain(|n| !s.skip.iter().any(|k| k.eq_ignore_ascii_case(n)));
+    names.retain(|n| !s.skip.iter().any(|k| same_buff(k, n)));
     let cat = &c.book.catalogue;
     let mut out: Vec<Wanted> = Vec::new();
     let mut missing = Vec::new();
@@ -376,25 +413,29 @@ pub fn wanted(c: &Character, s: &BuffSettings) -> (Vec<Wanted>, Vec<String>) {
                         let takes = named.is_none_or(|b| {
                             !b.never
                                 && (b.families.is_empty()
-                                    || b.families.iter().any(|f| {
-                                        f.eq_ignore_ascii_case(n) || f.eq_ignore_ascii_case(&name)
-                                    }))
+                                    || b.families
+                                        .iter()
+                                        .any(|f| same_buff(f, n) || same_buff(f, &name)))
                         });
                         it.item_type & types != 0 && takes && !it.unenchantable
                     })
                     .map(|it| it.id)
                     .collect();
-                if all_armor {
-                    if !pieces.is_empty() {
-                        out.push(Wanted {
-                            name: name.clone(),
-                            family: key,
-                            item: None,
-                            armor: pieces,
-                        });
-                    }
-                } else {
-                    for id in pieces {
+                // One cast on oneself reaches what is worn: a piece put away for the caster
+                // takes its own.
+                let (worn, alone): (Vec<u32>, Vec<u32>) = pieces
+                    .into_iter()
+                    .partition(|id| all_armor && !c.stowed.iter().any(|it| it.id == *id));
+                if !worn.is_empty() {
+                    out.push(Wanted {
+                        name: name.clone(),
+                        family: key,
+                        item: None,
+                        armor: worn,
+                    });
+                }
+                {
+                    for id in alone {
                         out.push(Wanted {
                             name: name.clone(),
                             family: key,
@@ -637,19 +678,30 @@ const READ_FRESH: Duration = Duration::from_secs(30);
 /// Whether the buff `w`, due, runs out within [`SOON`]: not on at all, or on with less left.
 fn runs_out_soon(
     c: &Character,
+    s: &BuffSettings,
     w: &Wanted,
     items: &BTreeMap<(u32, FamilyKey), ItemCast>,
     now: Duration,
 ) -> bool {
     let soon = |left: Option<Duration>| left.is_some_and(|l| l <= SOON);
     if w.item.is_none() && w.armor.is_empty() {
-        return c.effect_in(w.family.category).is_none_or(|e| soon(e.left));
+        return on_character(c, s, w.family.category).is_none_or(|e| soon(e.left));
     }
     w.item.into_iter().chain(w.armor.iter().copied()).any(|p| {
         items
             .get(&(p, w.family))
             .is_none_or(|ic| soon(ic.lasts.map(|l| (ic.at + l).saturating_sub(now))))
     })
+}
+
+/// The buff on the character in `category` as `s` counts it: with buffs cast over items', an
+/// item's own spell counts for nothing.
+fn on_character<'a>(c: &'a Character, s: &BuffSettings, category: u32) -> Option<&'a Effect> {
+    if s.cast_over_item_buffs {
+        c.cast_effect_in(category)
+    } else {
+        c.effect_in(category)
+    }
 }
 
 /// A family's name as the row says it covered: "Strength Self" is "Strength".
@@ -682,22 +734,52 @@ pub fn plan(
     idle: bool,
     items: &BTreeMap<(u32, FamilyKey), ItemCast>,
 ) -> Vec<Entry> {
-    let (wanted, _) = wanted(c, s);
-    let before = if idle {
+    let before = lead(s, idle);
+    plan_within(c, s, now, items, |lasts| margin(lasts, before))
+}
+
+/// A meta's NeedToBuff while Auto-Buff is not looking (off, or rested by the meta): one of the
+/// buffs the settings want on the character itself is due by the line in force now. Item buffs
+/// are left out here, as only Auto-Buff knows when it last cast them.
+#[must_use]
+pub fn needs_buffing(c: &Character, s: &BuffSettings, now: Duration) -> bool {
+    plan(c, s, now, !c.fighting, &BTreeMap::new())
+        .iter()
+        .any(|e| {
+            e.wanted.item.is_none()
+                && e.wanted.armor.is_empty()
+                && matches!(e.standing, Standing::Due { .. })
+        })
+}
+
+/// How long before they run out buffs are cast again: longer while idle.
+fn lead(s: &BuffSettings, idle: bool) -> Duration {
+    if idle {
         s.idle_top_up.max(s.rebuff_before)
     } else {
         s.rebuff_before
-    };
+    }
+}
+
+/// [`plan`], with a buff due once it has no more than `within` its whole time left.
+fn plan_within(
+    c: &Character,
+    s: &BuffSettings,
+    now: Duration,
+    items: &BTreeMap<(u32, FamilyKey), ItemCast>,
+    within: impl Fn(Option<Duration>) -> Duration,
+) -> Vec<Entry> {
+    let (wanted, _) = wanted(c, s);
     wanted
         .into_iter()
         .map(|w| {
             let standing = match choose(c, w.family, s) {
                 Err(skip) => Standing::Skipped(skip),
                 Ok((sp, _)) => {
-                    let m = margin(sp.duration, before);
+                    let m = within(sp.duration);
                     match w.item {
                         None if !w.armor.is_empty() => armor_standing(c, &w, sp, items, now, m),
-                        None => match c.effect_in(w.family.category) {
+                        None => match on_character(c, s, w.family.category) {
                             // A worn item's own spell at this level or higher: nothing to cast.
                             Some(e) if e.source.is_some() && e.difficulty >= sp.difficulty => {
                                 let by = e.source.and_then(|i| c.item(i)).map_or_else(
@@ -727,6 +809,29 @@ pub fn plan(
             }
         })
         .collect()
+}
+
+/// A buff that is on is cast again all the same.
+fn force(s: &mut Standing, name: &str) {
+    match s {
+        Standing::Fine { spell, .. } => {
+            *s = Standing::Due {
+                spell: *spell,
+                why: format!("{name} is cast again, as asked."),
+            };
+        }
+        Standing::Unread { otherwise, .. } => force(otherwise, name),
+        _ => {}
+    }
+}
+
+/// Whether the buff is to be cast, once what it goes on has been read.
+fn due_in(s: &Standing) -> bool {
+    match s {
+        Standing::Due { .. } => true,
+        Standing::Unread { otherwise, .. } => due_in(otherwise),
+        _ => false,
+    }
 }
 
 /// Where a buff stands from the strongest of its family on: its difficulty and time left.
@@ -1038,8 +1143,17 @@ struct Showing {
 struct Round {
     cast: u32,
     from_peace: bool,
-    /// The weapon put away to hold a caster.
-    weapon: Option<u32>,
+    /// A buff came due at the regular line while it ran: it was not begun by the idle lead
+    /// alone.
+    regular: bool,
+    /// What was put away to hold a caster.
+    hands: Hands,
+    /// They are on their way back, so the caster may be out of hand already.
+    putting_back: bool,
+    /// Tries that failed at the item now going back.
+    failed: u32,
+    /// The earliest the next try goes.
+    not_before: Duration,
 }
 
 /// What was sent and waits for its answer.
@@ -1058,7 +1172,8 @@ enum Sent {
     },
     Stance,
     Wield,
-    PutBack,
+    /// This item on its way back to hand.
+    PutBack(u32),
 }
 
 /// How long a cast's buff is given to show before it is cast again.
@@ -1078,10 +1193,30 @@ const COMA: Duration = Duration::from_secs(90);
 /// Tries to go into the magic stance before Auto-Buff steps aside.
 const STANCE_TRIES: u32 = 3;
 
+/// Whether Auto-Buff has a buff to cast now, shared with the host: a meta's `NeedToBuff` reads it.
+/// It is set at each of Auto-Buff's looks while its feature runs, and cleared when its work is
+/// forgotten (stopped, refused, turned off).
+#[derive(Debug, Clone, Default)]
+pub struct BuffNeed(Arc<std::sync::atomic::AtomicBool>);
+
+impl BuffNeed {
+    /// Whether a buff was due (or a force rebuff under way) at Auto-Buff's last look.
+    #[must_use]
+    pub fn due(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn set(&self, due: bool) {
+        self.0.store(due, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The Auto-Buff activity.
 #[derive(Debug)]
 pub struct AutoBuff {
     pub settings: BuffSettings,
+    /// What the host reads of whether a buff is due.
+    need: BuffNeed,
     items: BTreeMap<(u32, FamilyKey), ItemCast>,
     /// Families or item buffs left until a time, and why.
     skipped: BTreeMap<(FamilyKey, Option<u32>), (Duration, Skip)>,
@@ -1131,6 +1266,8 @@ pub struct AutoBuff {
     mana_wait: Option<Duration>,
     /// What the cast waiting for mana waits on, while it does.
     mana_line: Option<String>,
+    /// And the mana it waits to have, in points.
+    mana_needed: Option<u32>,
     /// Since when the client has been busy.
     busy_since: Option<Duration>,
     /// Since when a cast has been wanted, and when one was last sent.
@@ -1144,6 +1281,16 @@ pub struct AutoBuff {
     details: Vec<String>,
     /// Item buffs the client refused once on an item, by family and item.
     item_refusals: BTreeSet<(FamilyKey, u32)>,
+    /// The buffs cast since the round began, by family and item.
+    cast_this_round: BTreeSet<(FamilyKey, Option<u32>)>,
+    /// A buff was due at the regular line, and not only by the idle lead, at the last look.
+    due_now: bool,
+    /// A force rebuff asked for and not finished: the buffs it has cast.
+    forced: Option<BTreeSet<(FamilyKey, Option<u32>)>>,
+    /// The deaths the world counted at the last look: one more clears the item buffs cast.
+    deaths: Option<u32>,
+    /// When the character last died: what an item's appraisal from before says is gone.
+    died_at: Option<Duration>,
 }
 
 impl AutoBuff {
@@ -1151,6 +1298,7 @@ impl AutoBuff {
     pub fn new(settings: BuffSettings) -> Self {
         Self {
             settings,
+            need: BuffNeed::default(),
             items: BTreeMap::new(),
             skipped: BTreeMap::new(),
             tries: BTreeMap::new(),
@@ -1179,6 +1327,7 @@ impl AutoBuff {
             fight_pass: false,
             mana_wait: None,
             mana_line: None,
+            mana_needed: None,
             busy_since: None,
             cast_wanted: None,
             last_cast: None,
@@ -1186,7 +1335,19 @@ impl AutoBuff {
             stance_tries: 0,
             details: Vec::new(),
             item_refusals: BTreeSet::new(),
+            cast_this_round: BTreeSet::new(),
+            due_now: false,
+            forced: None,
+            deaths: None,
+            died_at: None,
         }
+    }
+
+    /// The same, telling `need` at each look whether a buff is due.
+    #[must_use]
+    pub fn with_need(mut self, need: BuffNeed) -> Self {
+        self.need = need;
+        self
     }
 
     /// The item buffs cast so far.
@@ -1215,20 +1376,46 @@ impl AutoBuff {
             self.hold_casting = None;
         }
         let idle = !c.fighting;
-        // The weapon put away to hold a caster is buffed as if still in hand.
-        let held;
-        let c = match self.round.and_then(|r| r.weapon) {
-            Some(w) if !c.equipped.iter().any(|i| i.id == w) => {
+        // An appraisal from before the last death no longer says what is on an item.
+        let read_since;
+        let c = match self.died_at.map(|t| now.saturating_sub(t)) {
+            Some(since)
+                if c.equipped
+                    .iter()
+                    .chain(&c.stowed)
+                    .any(|i| read_before(i, since)) =>
+            {
                 let mut c2 = c.clone();
-                if let Some(it) = c.stowed.iter().find(|i| i.id == w) {
-                    c2.equipped.push(it.clone());
+                for i in c2.equipped.iter_mut().chain(c2.stowed.iter_mut()) {
+                    if read_before(i, since) {
+                        i.appraised = None;
+                    }
                 }
-                held = c2;
-                &held
+                read_since = c2;
+                &read_since
             }
             _ => c,
         };
-        let entries = plan(c, &self.settings, now, idle, &self.items);
+        // What was put away to hold a caster is buffed as if still in hand.
+        let held;
+        let away: Vec<_> = self
+            .round
+            .iter()
+            .flat_map(|r| r.hands.ids())
+            .filter(|w| !c.equipped.iter().any(|i| i.id == *w))
+            .filter_map(|w| c.stowed.iter().find(|i| i.id == w).cloned())
+            .collect();
+        let c = if away.is_empty() {
+            c
+        } else {
+            let mut c2 = c.clone();
+            c2.equipped.extend(away);
+            held = c2;
+            &held
+        };
+        let mut entries = plan(c, &self.settings, now, idle, &self.items);
+        self.take_along(c, now, idle, &mut entries);
+        self.take_all(&mut entries);
         let (_, missing) = wanted(c, &self.settings);
         let mut notes: Vec<String> = missing
             .iter()
@@ -1298,6 +1485,8 @@ impl AutoBuff {
                 }
             }
         }
+        // A meta's NeedToBuff: a buff due by the line in force now, one set aside excepted.
+        self.need.set(!due.is_empty());
         for (item, names) in covered {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             notes.push(format!(
@@ -1333,9 +1522,11 @@ impl AutoBuff {
         } else {
             Vec::new()
         };
-        self.soon = due
-            .iter()
-            .any(|(w, ..)| runs_out_soon(c, w, &self.items, now));
+        // A force rebuff is asked for outright: it waits for no corpse.
+        self.soon = self.forced.is_some()
+            || due
+                .iter()
+                .any(|(w, ..)| runs_out_soon(c, &self.settings, w, &self.items, now));
         if self.job.is_none() && self.hold_casting.is_none() {
             self.job = due.first().map(|(w, spell, why)| Job::Cast {
                 name: w.name.clone(),
@@ -1428,6 +1619,7 @@ impl AutoBuff {
     /// A cast that would leave mana under the reserve kept for Stamina to Mana, or that mana can't
     /// pay for, waits up to [`MANA_WAIT`] for a refill.
     fn wait_for_mana(&mut self, c: &Character, now: Duration) {
+        self.mana_needed = None;
         let Some(Job::Cast { spell, name, .. }) = &self.job else {
             self.mana_line = None;
             return;
@@ -1462,7 +1654,118 @@ impl AutoBuff {
             self.details.push(line.clone());
         }
         self.mana_line = Some(line);
+        self.mana_needed = Some(cost.saturating_add(reserve));
         self.job = None;
+    }
+
+    /// Once a round is due, what is near its time goes into it too, so that the buffs run out
+    /// together again, each cast once in a round. A round the idle lead alone began takes nothing
+    /// more once a fight starts.
+    fn take_along(&mut self, c: &Character, now: Duration, idle: bool, entries: &mut [Entry]) {
+        let any_due = entries.iter().any(|e| due_in(&e.standing));
+        self.due_now = any_due
+            && (!idle
+                || plan(c, &self.settings, now, false, &self.items)
+                    .iter()
+                    .any(|e| due_in(&e.standing)));
+        if let Some(r) = self.round.as_mut() {
+            r.regular |= self.due_now;
+        }
+        let under_way = self.round.is_some() || any_due;
+        let regular = self.due_now || self.round.is_some_and(|r| r.regular);
+        let under = self.settings.refresh_under;
+        if !under_way || under.is_zero() || !(idle || regular) {
+            return;
+        }
+        let line = lead(&self.settings, idle);
+        let near = plan_within(c, &self.settings, now, &self.items, |lasts| {
+            // A short spell is left most of its time, or it would be cast over and over.
+            let batch = lasts.map_or(under, |l| under.min(l * 2 / 3));
+            margin(lasts, line).max(batch)
+        });
+        for (e, n) in entries.iter_mut().zip(near) {
+            if matches!(e.standing, Standing::Fine { .. })
+                && due_in(&n.standing)
+                && !self
+                    .cast_this_round
+                    .contains(&(e.wanted.family, e.wanted.item))
+            {
+                e.standing = n.standing;
+            }
+        }
+    }
+
+    /// A force rebuff: every buff the character can cast is due until it has been cast once
+    /// more, however long it has left. What is covered by something stronger stays covered.
+    fn take_all(&mut self, entries: &mut [Entry]) {
+        let Some(cast) = &self.forced else {
+            return;
+        };
+        let mut left = false;
+        for e in entries {
+            let key = (e.wanted.family, e.wanted.item);
+            if cast.contains(&key) || self.skipped.contains_key(&key) {
+                continue;
+            }
+            force(&mut e.standing, &e.wanted.name);
+            left |= due_in(&e.standing);
+        }
+        if !left {
+            self.forced = None;
+            self.notes.push("The force rebuff is finished.".to_owned());
+        }
+    }
+
+    /// Cast every buff again now, or with `false` leave off doing that.
+    pub fn force_rebuff(&mut self, on: bool) {
+        if on {
+            self.forced = Some(BTreeSet::new());
+            // Asked for outright: nothing set aside for failing before holds it back.
+            self.skipped.clear();
+            self.tries.clear();
+            self.item_refusals.clear();
+            self.hold_casting = None;
+            self.notes.push("Starting a force rebuff.".to_owned());
+        } else if self.forced.take().is_some() {
+            self.notes.push("The force rebuff is cancelled.".to_owned());
+        }
+        self.job = None;
+        self.last_look = None;
+    }
+
+    /// What goes back to hand while a fight holds the round: only while the caster is still
+    /// held, or the rest is already on its way.
+    fn hands_for_fight(&self, c: &Character) -> Option<(u32, Command)> {
+        let r = self.round?;
+        r.hands
+            .next_back(c)
+            .filter(|_| c.caster.is_some() || r.putting_back)
+    }
+
+    /// Send item `id` back to its hand.
+    fn put_back<C: From<Command>>(
+        &mut self,
+        c: &Character,
+        now: Duration,
+        id: u32,
+        cmd: Command,
+        when: &str,
+    ) -> Step<C> {
+        let Some(r) = self.round.as_mut() else {
+            return Step::Working;
+        };
+        if now < r.not_before || !c.items_ready {
+            return Step::Working;
+        }
+        r.putting_back = true;
+        let what = if r.hands.main == Some(id) {
+            format!("putting the weapon back in hand{when}")
+        } else {
+            let name = c.item(id).map_or("off-hand item", |i| i.name.as_str());
+            format!("putting the {name} back in the off hand{when}")
+        };
+        self.sent = Some(Sent::PutBack(id));
+        Step::Act(command(ActionKind::Use, cmd, &what).yielding())
     }
 
     /// Whether the fight holds new casts now: a monster near, the character fighting or its
@@ -1696,6 +1999,29 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         true
     }
 
+    // A round is under way while a buff is to be cast, shows, or waits for mana or for a read.
+    fn buff_run(&mut self, view: &View<'_>) -> Option<BuffRun> {
+        if view.world.fight.on() && !self.fight_pass {
+            return None;
+        }
+        let c = Self::character(view)?.clone();
+        if self
+            .last_look
+            .is_none_or(|t| view.now.saturating_sub(t) >= Duration::from_secs(1))
+        {
+            self.look(&c, view.now);
+        }
+        if self.hold_casting.is_some() {
+            return None;
+        }
+        let waits_for = self.mana_line.as_ref().and(self.mana_needed);
+        let under_way = waits_for.is_some()
+            || matches!(self.job, Some(Job::Cast { .. }))
+            || self.showing.is_some()
+            || (self.round.is_some() && !self.unread.is_empty());
+        under_way.then_some(BuffRun { waits_for })
+    }
+
     fn signals(&self) -> &[Signal] {
         &[Signal::BuffLanded]
     }
@@ -1718,8 +2044,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         if self.fight_held {
             self.cast_wanted = None;
             return self
-                .round
-                .filter(|r| r.weapon.is_some() && c.caster.is_some())
+                .hands_for_fight(&c)
                 .map(|_| Want::because("The weapon goes back in hand for the fight."));
         }
         self.check_coma(now);
@@ -1740,7 +2065,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             return None;
         }
         let r = self.round?;
-        Some(Want::because(if r.weapon.is_some() {
+        Some(Want::because(if r.hands.next_back(&c).is_some() {
             "The weapon goes back in hand."
         } else if r.from_peace && c.stance != Stance::Peace {
             "Back to peace after buffing."
@@ -1755,23 +2080,13 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         };
         let now = view.now;
         if self.fight_held {
-            return match self.round.and_then(|r| r.weapon) {
-                Some(w) if c.caster.is_some() => {
-                    self.sent = Some(Sent::PutBack);
-                    Step::Act(
-                        command(
-                            ActionKind::Use,
-                            Command::Wield(w),
-                            "putting the weapon back in hand for the fight",
-                        )
-                        .yielding(),
-                    )
-                }
-                _ => Step::Working,
+            return match self.hands_for_fight(&c) {
+                Some((id, cmd)) => self.put_back(&c, now, id, cmd, " for the fight"),
+                None => Step::Working,
             };
         }
         if let Some(sh) = self.showing.clone() {
-            let shown = c.effect_in(sh.family.category).is_some_and(|e| {
+            let shown = on_character(&c, &self.settings, sh.family.category).is_some_and(|e| {
                 let sp = c.book.catalogue.spells.get(&sh.spell);
                 e.difficulty >= sp.map_or(0, |s| s.difficulty)
                     && e.left.is_none_or(|l| {
@@ -1840,16 +2155,8 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             let Some(r) = self.round else {
                 return Step::Done("nothing is due".into());
             };
-            if let Some(w) = r.weapon {
-                self.sent = Some(Sent::PutBack);
-                return Step::Act(
-                    command(
-                        ActionKind::Use,
-                        Command::Wield(w),
-                        "putting the weapon back in hand",
-                    )
-                    .yielding(),
-                );
+            if let Some((id, cmd)) = r.hands.next_back(&c) {
+                return self.put_back(&c, now, id, cmd, "");
             }
             if r.from_peace && c.stance != Stance::Peace {
                 self.sent = Some(Sent::Stance);
@@ -1864,6 +2171,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 ));
             }
             self.round = None;
+            self.cast_this_round.clear();
             return Step::Done(match r.cast {
                 1 => "one buff was cast".to_owned(),
                 n => format!("{n} buffs were cast"),
@@ -1909,7 +2217,8 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 let round = self.round.get_or_insert(Round {
                     cast: 0,
                     from_peace: c.stance == Stance::Peace,
-                    weapon: None,
+                    regular: self.due_now,
+                    ..Round::default()
                 });
                 if c.stance != Stance::Magic {
                     if c.caster.is_some() {
@@ -1927,9 +2236,9 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                         if !c.items_ready {
                             return Step::Working;
                         }
-                        if round.weapon.is_none() {
-                            round.weapon = c.weapon;
-                        }
+                        round.hands.take(&c);
+                        round.putting_back = false;
+                        round.failed = 0;
                         self.sent = Some(Sent::Wield);
                         return Step::Act(
                             command(
@@ -1994,7 +2303,10 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             // The gate or the client refused it: no casting for a minute, or every tick would ask.
             let line = format!("Auto-Buff waits a minute: {why}");
             self.hold_casting = Some((now + Duration::from_secs(60), line));
-            return After::More;
+            // A put back refused is counted and tried again like one that failed.
+            if !matches!(sent, Sent::PutBack(_)) {
+                return After::More;
+            }
         }
         match sent {
             Sent::Cast {
@@ -2008,6 +2320,10 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 let Some(why) = failure else {
                     if let Some(r) = self.round.as_mut() {
                         r.cast += 1;
+                    }
+                    self.cast_this_round.insert(key);
+                    if let Some(f) = self.forced.as_mut() {
+                        f.insert(key);
                     }
                     let sp = c.book.catalogue.spells.get(&spell);
                     let cast = ItemCast {
@@ -2153,13 +2469,26 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 }
                 After::More
             }
-            Sent::PutBack => {
-                if let Some(r) = self.round.as_mut() {
-                    r.weapon = None;
-                }
-                if let Some(why) = failure {
-                    self.notes
-                        .push(format!("The weapon could not be put back in hand: {why}"));
+            Sent::PutBack(id) => {
+                let Some(r) = self.round.as_mut() else {
+                    return After::More;
+                };
+                match failure {
+                    None => {
+                        r.hands.forget(id);
+                        r.failed = 0;
+                    }
+                    Some(why) => {
+                        r.failed += 1;
+                        r.not_before = now + PUT_BACK_WAIT;
+                        if r.failed >= PUT_BACK_TRIES {
+                            r.hands.forget(id);
+                            r.failed = 0;
+                            let name = c.item(id).map_or("The weapon", |i| i.name.as_str());
+                            self.notes
+                                .push(format!("{name} could not be put back in hand: {why}"));
+                        }
+                    }
                 }
                 After::More
             }
@@ -2226,12 +2555,33 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         }
     }
 
+    /// A death strips the spells cast on worn items, as RynthAi found in play: the records of
+    /// them go, and each item is read again before its next buff.
+    fn observe(&mut self, view: &View<'_>) {
+        let deaths = view.world.deaths;
+        if self.deaths.is_some_and(|d| deaths > d) {
+            self.items.clear();
+            self.spells_read.clear();
+            self.died_at = Some(view.now);
+            self.last_look = None;
+            self.details.push(
+                "The character died: each worn item is read again for its buffs before they are cast."
+                    .to_owned(),
+            );
+        }
+        self.deaths = Some(deaths);
+    }
+
     fn reset(&mut self) {
         self.showing = None;
         self.sent = None;
         self.reading = None;
         self.reads_from = None;
         self.round = None;
+        self.cast_this_round.clear();
+        self.due_now = false;
+        self.need.set(false);
+        self.forced = None;
         self.job = None;
         self.last_look = None;
         self.busy_since = None;
@@ -2245,9 +2595,119 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         std::mem::take(&mut self.details)
     }
 
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
+        match (key, value) {
+            ("rebuff", "force") => self.force_rebuff(true),
+            ("rebuff", "cancel") => self.force_rebuff(false),
+            ("rebuff", _) => return Err("rebuff is force or cancel.".to_owned()),
+            // How long before a buff ends it is cast again, and the earlier top up while idle
+            // (0: none), in whole minutes: a meta's RebuffTimeRemainingSeconds and IdleBuffTopoff.
+            ("rebuff_minutes" | "idle_minutes", m) => {
+                let m = m
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|m| m.is_finite())
+                    .ok_or_else(|| format!("{key} takes a number of minutes."))?;
+                let secs = (m.clamp(0.0, 600.0) * 60.0).round();
+                let d = Duration::from_secs_f64(secs);
+                if key == "rebuff_minutes" {
+                    self.settings.rebuff_before = d;
+                } else {
+                    self.settings.idle_top_up = d;
+                }
+                self.job = None;
+                self.last_look = None;
+            }
+            ("refresh_minutes", m) => {
+                let m = m
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("{key} takes a whole number of minutes."))?;
+                self.settings.refresh_under = Duration::from_secs(u64::from(m.min(600)) * 60);
+                self.job = None;
+                self.last_look = None;
+            }
+            ("cast_over_item_buffs", v) => {
+                self.settings.cast_over_item_buffs = crate::loot::yes_no(key, v)?;
+                self.job = None;
+                self.last_look = None;
+            }
+            // The families never cast, a name a line.
+            ("skip", v) => {
+                self.settings.skip = v
+                    .lines()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                self.job = None;
+                self.last_look = None;
+            }
+            ("profile", name) => {
+                if name.trim().is_empty() {
+                    return Err("A buff profile needs its name.".to_owned());
+                }
+                self.settings.profile = name.to_owned();
+                self.job = None;
+                self.last_look = None;
+            }
+            // The Items window's No buff on an item, by name, and off again.
+            ("never", name) | ("buff", name) => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("An item to buff or not needs its name.".to_owned());
+                }
+                set_never(&mut self.settings.buffed, name, key == "never");
+                self.job = None;
+                self.last_look = None;
+            }
+            // Recharge Items from the Items window: on or off, and its line in percent.
+            ("recharge", v) => {
+                self.settings.recharge.on = match v {
+                    "yes" | "true" | "on" => true,
+                    "no" | "false" | "off" => false,
+                    _ => return Err("recharge is yes or no.".to_owned()),
+                };
+                self.job = None;
+                self.last_look = None;
+            }
+            ("recharge_below", v) => {
+                let p = v
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| "recharge_below is a percent.".to_owned())?;
+                self.settings.recharge.below_percent = p.clamp(1, 99);
+                self.last_look = None;
+            }
+            // What Recharge Items refills from, a name a line; none for the stones and charges.
+            ("recharge_sources", v) => {
+                let named: Vec<String> = v
+                    .lines()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                self.settings.recharge.sources = if named.is_empty() {
+                    Recharge::default().sources
+                } else {
+                    named
+                };
+                self.last_look = None;
+            }
+            _ => return Err(format!("Auto-Buff has no setting {key}.")),
+        }
+        Ok(())
+    }
+
     fn report(&self) -> Report {
         self.report.clone()
     }
+}
+
+/// Whether `i` was last appraised longer ago than `since`.
+fn read_before(i: &crate::Item, since: Duration) -> bool {
+    i.appraised.as_ref().is_some_and(|a| a.ago > since)
 }
 
 /// An action of Auto-Buff's: every one acts in the buff domain.

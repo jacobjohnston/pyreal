@@ -7,6 +7,8 @@
 //! RynthAi ignores a monster whose rule's priority is 0 or less; Pyreal's rule for that is -1, as
 //! VTank's.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value as Json;
 
 use super::bundle::{table, Bundle, Kind, WorldNames};
@@ -95,77 +97,355 @@ fn boolean(v: &Json) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|i| i != 0))
 }
 
-/// The debuff fields of a rule, by the key a Pyreal rule uses.
+/// The debuff fields of a rule, by the key a Pyreal rule uses, in the order RynthAi casts them.
 const DEBUFFS: [(&str, &str); 11] = [
     ("Imperil", "imperil"),
     ("Vuln", "vulnerability"),
-    ("Yield", "yield"),
-    ("GravityWell", "gravity"),
-    ("Broadside", "broadside"),
     ("Fester", "fester"),
-    ("WeakeningCurse", "weaken"),
-    ("FesteringCurse", "festering"),
+    ("Yield", "yield"),
+    ("Broadside", "broadside"),
+    ("GravityWell", "gravity"),
+    ("Corrosion", "corrosion"),
     ("Corruption", "corruption"),
     ("DestructiveCurse", "destructive"),
-    ("Corrosion", "corrosion"),
+    ("WeakeningCurse", "weaken"),
+    ("FesteringCurse", "festering"),
 ];
 
-/// A rule's fields that bring nothing when left at RynthAi's defaults, with why each is left out
-/// otherwise.
-const RULE_EXTRAS: [(&str, &str, &str); 11] = [
-    ("UseRing", "true", "Auto-Combat doesn't cast rings yet"),
-    ("UseStreak", "true", "Auto-Combat doesn't cast streaks yet"),
-    ("UseArc", "true", "Auto-Combat doesn't cast arcs yet"),
-    ("UseBlast", "true", "Auto-Combat doesn't cast blasts yet"),
-    ("UseWall", "true", "Auto-Combat doesn't cast walls yet"),
-    (
-        "ExVuln",
-        "None",
-        "Auto-Combat doesn't cast a second vulnerability yet",
-    ),
-    ("PetDamage", "PAuto", "Auto-Combat doesn't summon pets yet"),
-    ("Kite", "Default", "Auto-Combat doesn't kite yet"),
-    (
-        "MatchExpression",
-        "",
-        "Pyreal's monster rules match by name only",
-    ),
-    (
-        "CustomDebuffs",
-        "",
-        "Pyreal's monster rules cast only the debuffs it names",
-    ),
-    (
-        "PreferredDamage",
-        "Auto",
-        "Auto-Combat chooses the attack kind itself",
-    ),
-];
+/// A rule's Kite as Pyreal's `kite`, read as loosely as RynthAi reads it: `None` for Default.
+fn kite(v: &str) -> Option<&'static str> {
+    let squeezed: String = v
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '_'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match squeezed.as_str() {
+        "pullaway" | "kite" | "pull" => Some("pull"),
+        "off" | "none" | "disabled" => Some("off"),
+        _ => None,
+    }
+}
 
-fn monster_rules(b: &mut Bundle, list: &[Json]) {
-    let mut extras: std::collections::BTreeMap<&str, (usize, &str)> =
-        std::collections::BTreeMap::new();
+/// A rule's PetDamage as Pyreal's `pet_damage`: `None` for RynthAi's PAuto or Auto, or a name it
+/// does not know.
+fn pet_damage(v: &str) -> Option<&'static str> {
+    let v = v.trim();
+    let v = if v.eq_ignore_ascii_case("Electric") {
+        "lightning"
+    } else {
+        v
+    };
+    pyreal_plugin_api::combat::DamageType::from_key(v).map(|d| d.key())
+}
+
+/// A rule's Custom Debuffs, which RynthAi keeps as one line split by commas.
+fn custom_debuffs(v: &str) -> Vec<toml::Value> {
+    v.split([',', ';', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(32)
+        .map(toml::Value::from)
+        .collect()
+}
+
+/// How a rule is fought for RynthAi's name of a preferred damage ("War Magic"), read as loosely
+/// as it reads it; `None` for Auto or a name it does not know.
+fn preferred(name: &str) -> Option<&'static str> {
+    let squeezed: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match squeezed.as_str() {
+        "melee" => Some("melee"),
+        "missile" => Some("missile"),
+        "war" | "warmagic" => Some("war"),
+        "void" | "voidmagic" => Some("void"),
+        _ => None,
+    }
+}
+
+/// RynthAi's range settings that decide what a rule's shape flags mean. `None` where the file says
+/// nothing of them: a monster list.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reach {
+    ring: Option<f64>,
+    blast: Option<f64>,
+    wall: Option<f64>,
+}
+
+impl Reach {
+    /// A settings profile's, RynthAi's own default for each it leaves out.
+    fn of(o: &serde_json::Map<String, Json>) -> Self {
+        let get = |k: &str, d: f64| Some(field(o, k).and_then(num).unwrap_or(d));
+        Self {
+            ring: get("RingRange", 5.0),
+            blast: get("BlastRange", 0.0),
+            wall: get("WallRange", 0.0),
+        }
+    }
+
+    fn rings(self) -> bool {
+        self.ring.is_none_or(|r| r > 0.0)
+    }
+
+    /// A blast waits for a crowd; otherwise it is a shape like any other.
+    fn blast_waits(self) -> bool {
+        self.blast.is_some_and(|r| r > 0.0)
+    }
+
+    fn walls(self) -> bool {
+        self.wall.is_none_or(|r| r > 0.0)
+    }
+}
+
+/// What a rule may cast, as RynthAi picks it, in Pyreal's words: `None` when every shape is off,
+/// which is no attack spell at all. RynthAi casts one base shape (arc, else streak, else blast,
+/// else bolt), with ring and wall over it when enough monsters are near; with Blast Range on, blast
+/// is such an extra too. A bolt goes with a blast, for a monster standing alone.
+fn shapes(r: &serde_json::Map<String, Json>, reach: Reach) -> Option<Vec<toml::Value>> {
+    let on = |k: &str, d: bool| field(r, k).and_then(boolean).unwrap_or(d);
+    let (arc, streak, blast) = (
+        on("UseArc", false),
+        on("UseStreak", false),
+        on("UseBlast", false),
+    );
+    let (ring, wall) = (on("UseRing", false), on("UseWall", false));
+    if !(arc || streak || blast || ring || wall || on("UseBolt", true)) {
+        return None;
+    }
+    let base = if arc {
+        "arc"
+    } else if streak {
+        "streak"
+    } else {
+        "bolt"
+    };
+    let mut out = vec![base];
+    if blast && (reach.blast_waits() || !(arc || streak)) {
+        out.push("blast");
+    }
+    if ring && reach.rings() {
+        out.push("ring");
+    }
+    if wall && reach.walls() {
+        out.push("wall");
+    }
+    Some(out.into_iter().map(toml::Value::from).collect())
+}
+
+/// An off hand RynthAi names, as Auto-Combat's `off_hand`.
+fn off_hand(v: &Json) -> Option<&'static str> {
+    let t: String = v
+        .as_str()?
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    Some(match t.as_str() {
+        "auto" | "0" => "auto",
+        "shield" | "1" => "shield",
+        "weapon" | "offhandweapon" | "offhand" | "dual" | "dualwield" | "2" => "weapon",
+        "none" | "off" | "3" => "none",
+        _ => return None,
+    })
+}
+
+/// The names the profile's own item list gives its items, by object id.
+fn listed_items(o: &serde_json::Map<String, Json>) -> BTreeMap<i64, String> {
+    field(o, "ItemRules")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_object)
+        .take(MAX_ENTRIES)
+        .filter_map(|r| {
+            let id = field(r, "Id").and_then(int).filter(|i| *i != 0)?;
+            let name = field(r, "Name").and_then(Json::as_str)?.trim();
+            (!name.is_empty()).then(|| (id, name.to_owned()))
+        })
+        .collect()
+}
+
+/// What the monster rules are read against.
+struct Around<'a> {
+    reach: Reach,
+    /// The profile's own item names by object id.
+    items: BTreeMap<i64, String>,
+    names: &'a dyn WorldNames,
+}
+
+/// The monster rules into `b`. Answers the off hand the Default row chooses, if it chooses one:
+/// RynthAi's Default row decides it over the global setting.
+fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&'static str> {
+    let mut extras: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+    let count =
+        |extras: &mut BTreeMap<&str, (usize, &str)>, what: &'static str, why: &'static str| {
+            extras.entry(what).or_insert((0, why)).0 += 1;
+        };
+    let mut nameless = 0;
+    let mut shapeless = 0;
+    let mut default_off = None;
     for r in list.iter().take(MAX_ENTRIES).filter_map(Json::as_object) {
         let name = field(r, "Name")
             .and_then(Json::as_str)
             .unwrap_or_default()
             .trim();
-        let name = if name.eq_ignore_ascii_case("Default") {
+        let default = name.eq_ignore_ascii_case("Default");
+        let expression = field(r, "MatchExpression")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        // An empty name with no expression would be Pyreal's rule for anything else; RynthAi
+        // never matches it.
+        if name.is_empty() && expression.is_empty() {
+            nameless += 1;
+            continue;
+        }
+        let name = if default {
             String::new()
         } else {
             name.to_owned()
         };
         // RynthAi leaves a monster alone at 0 or less; Pyreal at -1.
         let priority = field(r, "Priority").and_then(int).unwrap_or(1);
-        let priority = if priority <= 0 { -1 } else { priority.min(9) };
+        let priority = if priority <= 0 {
+            -1
+        } else {
+            priority.min(i64::from(pyreal_automation::TOP_PRIORITY))
+        };
+        let shapes = shapes(r, around.reach);
         let mut row = table([
             ("name", name.clone().into()),
             ("priority", priority.into()),
-            (
-                "attack",
-                field(r, "UseBolt").and_then(boolean).unwrap_or(true).into(),
-            ),
+            ("attack", shapes.is_some().into()),
         ]);
+        if !default {
+            row.insert("match".into(), "part".into());
+            // RynthAi's Default row matches by name alone.
+            if !expression.is_empty() {
+                row.insert("expression".into(), expression.into());
+            }
+        }
+        match shapes {
+            Some(s) => {
+                row.insert("shapes".into(), s.into());
+            }
+            None => shapeless += 1,
+        }
+        let on = |k: &str| field(r, k).and_then(boolean) == Some(true);
+        if on("UseRing") && !around.reach.rings() {
+            count(
+                &mut extras,
+                "UseRing",
+                "Ring Range is 0, so RynthAi casts no ring",
+            );
+        }
+        if on("UseWall") && !around.reach.walls() {
+            count(
+                &mut extras,
+                "UseWall",
+                "Wall Range is 0, so RynthAi casts no wall",
+            );
+        }
+        if let Some(id) = field(r, "WeaponId").and_then(int).filter(|i| *i != 0) {
+            let weapon = around
+                .items
+                .get(&id)
+                .cloned()
+                .or_else(|| around.names.item_name(id));
+            match weapon {
+                // RynthAi fights with the Default row's weapon whenever a rule names none.
+                // The Default row names it too, as it has no "as the fight says" to fall back on.
+                Some(w) if default => {
+                    b.set("auto_combat", "weapon", w.clone());
+                    row.insert("weapon".into(), w.into());
+                    b.options.push("WeaponId on the Default row".into());
+                }
+                Some(w) => {
+                    row.insert("weapon".into(), w.into());
+                }
+                None => count(
+                    &mut extras,
+                    "WeaponId",
+                    "The file doesn't name the item, and the character isn't holding it",
+                ),
+            }
+        }
+        match field(r, "OffhandId").and_then(int).unwrap_or(0) {
+            0 => {}
+            n @ 1..=4 => {
+                let which = match n {
+                    1 => "auto",
+                    2 => "shield",
+                    3 => "weapon",
+                    _ => "none",
+                };
+                if default {
+                    default_off = Some(which);
+                } else {
+                    row.insert("off_hand".into(), which.into());
+                }
+            }
+            // Any other number is a listed item to hold there.
+            id => match around
+                .items
+                .get(&id)
+                .cloned()
+                .or_else(|| around.names.item_name(id))
+            {
+                Some(item) => {
+                    b.names.push(("item", item.clone()));
+                    row.insert("off_hand_item".into(), item.into());
+                }
+                None => count(
+                    &mut extras,
+                    "OffhandId",
+                    "The file doesn't name the item, and the character isn't holding it",
+                ),
+            },
+        }
+        let text = |k: &str| {
+            field(r, k)
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+        };
+        if let Some(k) = kite(text("Kite")) {
+            row.insert("kite".into(), k.into());
+        }
+        if let Some(p) = pet_damage(text("PetDamage")) {
+            row.insert("pet_damage".into(), p.into());
+        }
+        let own = custom_debuffs(text("CustomDebuffs"));
+        // A base name ("Corrosion Vulnerability Other") is no spell's whole name, so these are not
+        // checked against the world's spells.
+        if !own.is_empty() {
+            row.insert("custom_debuffs".into(), own.into());
+        }
+        if let Some(v) = field(r, "ExVuln")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("None"))
+        {
+            match pyreal_plugin_api::combat::DamageType::from_key(v) {
+                Some(d) => {
+                    row.insert("second_vulnerability".into(), d.key().into());
+                }
+                None => count(
+                    &mut extras,
+                    "ExVuln",
+                    "There is no vulnerability of that name",
+                ),
+            }
+        }
+        if field(r, "PreferredAmmoItemId").and_then(int).unwrap_or(0) != 0 {
+            count(
+                &mut extras,
+                "PreferredAmmoItemId",
+                "Auto-Combat chooses the ammunition itself",
+            );
+        }
         let damage = field(r, "DamageType")
             .and_then(Json::as_str)
             .map(str::trim)
@@ -180,53 +460,68 @@ fn monster_rules(b: &mut Bundle, list: &[Json]) {
         if !debuffs.is_empty() {
             row.insert("debuffs".into(), debuffs.into());
         }
-        match field(r, "AttackPower").and_then(Json::as_str) {
-            Some("High") => {
-                row.insert("power".into(), 100.into());
-            }
-            Some("Default") | None => {}
-            Some(_) => {
-                let e = extras
-                    .entry("AttackPower")
-                    .or_insert((0, "Pyreal's monster rules set a power, not a style"));
-                e.0 += 1;
-            }
+        if let Some(s) = field(r, "PreferredDamage")
+            .and_then(Json::as_str)
+            .and_then(preferred)
+        {
+            row.insert("style".into(), s.into());
         }
-        for (f, default, why) in RULE_EXTRAS {
-            let set = match field(r, f) {
-                Some(Json::Bool(v)) => v.to_string() == default,
-                Some(Json::String(s)) => {
-                    !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case(default)
-                }
-                _ => false,
-            };
-            if set {
-                extras.entry(f).or_insert((0, why)).0 += 1;
-            }
-        }
-        if !name.is_empty() {
-            b.names.push(("monster", name));
+        if let Some(m) = field(r, "AttackPower")
+            .and_then(Json::as_str)
+            .and_then(power_mode)
+        {
+            row.insert("power_mode".into(), m.into());
         }
         b.push("auto_combat", "monster", row);
     }
+    let rules = |n: usize| if n == 1 { "rule" } else { "rules" };
     for (f, (n, why)) in extras {
-        let rules = if n == 1 { "rule" } else { "rules" };
-        b.leave_out(format!("{f} on {n} monster {rules}"), why);
+        b.leave_out(format!("{f} on {n} monster {}", rules(n)), why);
     }
+    if shapeless > 0 {
+        b.leave_out(
+            format!("No spell shape on {shapeless} monster {}", rules(shapeless)),
+            "It isn't attacked with any weapon here; RynthAi cast nothing at it but still swung a \
+             melee or missile weapon",
+        );
+    }
+    if nameless > 0 {
+        b.leave_out(
+            format!("{nameless} monster {} with no name", rules(nameless)),
+            "With no expression either, RynthAi never matches it; here it would be the rule for \
+             anything else",
+        );
+    }
+    default_off
 }
 
 /// How a RynthAi option is carried: Pyreal's table and key, and how.
 #[derive(Clone, Copy)]
 enum Conv {
     Percent,
-    /// Yards, which are metres here.
+    /// RynthAi's combat and navigation "yards", which are the game's metres.
     Metres,
+    /// Real yards, as RynthAi's corpse ranges are; a value up to 1 is in map units of 240 yards,
+    /// and 0 or less is RynthAi's 10.
+    Yards,
+    /// RynthAi's nav point reach, in metres, within its own bounds.
+    NavReach,
+    /// RynthAi's Targeting: 0 lowest health, 1 closest; 2 and 3 have no equal here.
+    Ranking,
+    /// An off hand by name.
+    OffHand,
     Minutes,
     Bool,
     /// Seconds, clamped; 0 is RynthAi's "off", which Pyreal has no way to say.
     SecondsOn(i64, i64),
     /// RynthAi's 0, 1, 2 for low, medium, high.
     Height,
+    /// A height, or less than 0 for the attack height.
+    HeightOrSet,
+    /// An attack power in percent, less than 0 for RynthAi's Auto.
+    Power,
+    /// The letters of a Dirty Fighting order; what is none of them is RynthAi's "HML".
+    Order,
     /// A whole number, clamped.
     Whole(i64, i64),
     /// A name, as written.
@@ -239,7 +534,7 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 27] = [
+const OPTIONS: [(&str, &str, &str, Conv); 53] = [
     (
         "StopMacroOnDeath",
         "keep_hunting",
@@ -308,7 +603,59 @@ const OPTIONS: [(&str, &str, &str, Conv); 27] = [
     ),
     ("RestamTo", "auto_heal", "restam_to", Conv::Percent),
     ("KitMinSuccessPct", "auto_heal", "min_chance", Conv::Percent),
+    (
+        "HealOthersAt",
+        "auto_heal",
+        "health_others_below",
+        Conv::Percent,
+    ),
+    (
+        "RestamOthersAt",
+        "auto_heal",
+        "stamina_others_below",
+        Conv::Percent,
+    ),
+    (
+        "InfuseOthersAt",
+        "auto_heal",
+        "mana_others_below",
+        Conv::Percent,
+    ),
+    // Pyreal casts at most once a second: RynthAi's 200 to 1000 are 1000 here.
+    (
+        "RecoveryRetryMs",
+        "auto_heal",
+        "recovery_retry_ms",
+        Conv::Whole(1000, 5000),
+    ),
     ("MonsterRange", "auto_combat", "range", Conv::Metres),
+    (
+        "MonsterDisengageRange",
+        "auto_combat",
+        "disengage",
+        Conv::Metres,
+    ),
+    ("RingRange", "auto_combat", "ring_range", Conv::Metres),
+    (
+        "MinRingTargets",
+        "auto_combat",
+        "ring_targets",
+        Conv::Whole(1, 50),
+    ),
+    ("BlastRange", "auto_combat", "blast_range", Conv::Metres),
+    (
+        "MinBlastTargets",
+        "auto_combat",
+        "blast_targets",
+        Conv::Whole(1, 50),
+    ),
+    ("WallRange", "auto_combat", "wall_range", Conv::Metres),
+    (
+        "MinWallTargets",
+        "auto_combat",
+        "wall_targets",
+        Conv::Whole(1, 50),
+    ),
     (
         "FightSelectedTarget",
         "auto_combat",
@@ -316,6 +663,64 @@ const OPTIONS: [(&str, &str, &str, Conv); 27] = [
         Conv::Bool,
     ),
     ("MeleeAttackHeight", "auto_combat", "height", Conv::Height),
+    (
+        "MissileAttackHeight",
+        "auto_combat",
+        "missile_height",
+        Conv::Height,
+    ),
+    ("MeleeAttackPower", "auto_combat", "power", Conv::Power),
+    (
+        "MissileAttackPower",
+        "auto_combat",
+        "missile_power",
+        Conv::Power,
+    ),
+    (
+        "UseRecklessness",
+        "auto_combat",
+        "use_recklessness",
+        Conv::Bool,
+    ),
+    (
+        "VariablePowerMin",
+        "auto_combat",
+        "variable_power_min",
+        Conv::Whole(0, 100),
+    ),
+    (
+        "VariablePowerMax",
+        "auto_combat",
+        "variable_power_max",
+        Conv::Whole(0, 100),
+    ),
+    (
+        "DfHeightRotation",
+        "auto_combat",
+        "dirty_fighting",
+        Conv::Bool,
+    ),
+    (
+        "DfHeightOrder",
+        "auto_combat",
+        "dirty_fighting_order",
+        Conv::Order,
+    ),
+    (
+        "DfDefaultHeight",
+        "auto_combat",
+        "dirty_fighting_then",
+        Conv::HeightOrSet,
+    ),
+    ("TargetLock", "auto_combat", "target_lock", Conv::Bool),
+    ("TargetSelection", "auto_combat", "ranking", Conv::Ranking),
+    ("OffhandDefault", "auto_combat", "off_hand", Conv::OffHand),
+    (
+        "WeaponSwapMinHealthPct",
+        "auto_combat",
+        "keep_weapon_under_percent",
+        Conv::Whole(0, 100),
+    ),
     (
         "TargetNoProgressTimeoutSec",
         "auto_combat",
@@ -328,15 +733,27 @@ const OPTIONS: [(&str, &str, &str, Conv); 27] = [
         "rebuff_minutes",
         Conv::Minutes,
     ),
+    (
+        "RebuffTopOffSecondsRemaining",
+        "auto_buff",
+        "refresh_minutes",
+        Conv::Minutes,
+    ),
+    (
+        "CastBuffsOverItemBuffs",
+        "auto_buff",
+        "cast_over_item_buffs",
+        Conv::Bool,
+    ),
     ("LootOwnership", "auto_loot", "fellows", Conv::Fellows),
-    ("CorpseApproachRangeMax", "auto_loot", "range", Conv::Metres),
+    ("CorpseApproachRangeMax", "auto_loot", "range", Conv::Yards),
     (
         "EnableCombineSalvage",
         "auto_loot",
         "combine_bags",
         Conv::Bool,
     ),
-    ("NavCloseStopRange", "follow", "range", Conv::Metres),
+    ("FollowNavMin", "follow", "range", Conv::NavReach),
 ];
 
 /// RynthAi's switches: which features are on stays with the player's character.
@@ -348,17 +765,111 @@ const SWITCHES: [&str; 5] = [
     "EnableMeta",
 ];
 
-/// RynthAi's lists that come in, besides the monster rules.
-const LISTS: [&str; 5] = [
+/// RynthAi's lists that come in, besides the monster rules, and the settings read with others.
+const LISTS: [&str; 13] = [
     "MonsterRules",
+    "SummonPets",
+    "CustomPetRange",
+    "PetMinMonsters",
+    "PetAutoRefill",
+    "KitePullMeters",
+    "KiteTagFirst",
     "DisabledBuffs",
     "BlockedBuffItems",
     "ConsumableRules",
     "ItemRules",
+    "RebuffWhenIdle",
+    "RebuffIdleMarginMinutes",
 ];
 
+/// RynthAi's Rebuff When Idle as Auto-Buff's idle line: off, none earlier than the rebuff line;
+/// on, the rebuff line and the idle margin on it.
+fn idle_rebuff(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    let Some(on) = field(o, "RebuffWhenIdle").and_then(boolean) else {
+        return;
+    };
+    let or = |key: &str, d: f64| {
+        field(o, key)
+            .and_then(num)
+            .filter(|v| v.is_finite())
+            .unwrap_or(d)
+    };
+    let seconds = or("RebuffSecondsRemaining", 300.0) + or("RebuffIdleMarginMinutes", 2.0) * 60.0;
+    let minutes = if on {
+        pyreal_primitives::num::to_i64_f64((seconds / 60.0).round().clamp(0.0, 600.0))
+    } else {
+        0
+    };
+    b.set("auto_buff", "idle_minutes", toml::Value::Integer(minutes));
+    b.options.push("RebuffWhenIdle".into());
+}
+
+/// RynthAi's summoning and pull-away settings, as Auto-Combat's `[summons]` and `[kite]` tables.
+fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    let mut sub = |table: &str, key: &str, name: &str, v: Option<toml::Value>| {
+        let Some(v) = v else {
+            return;
+        };
+        let t = b.sections.entry("auto_combat".to_owned()).or_default();
+        if let toml::Value::Table(inner) = t
+            .entry(table.to_owned())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        {
+            inner.insert(key.to_owned(), v);
+        }
+        b.options.push(name.to_owned());
+    };
+    let get = |k: &str| field(o, k);
+    sub(
+        "summons",
+        "summon",
+        "SummonPets",
+        get("SummonPets").and_then(boolean).map(toml::Value::from),
+    );
+    sub(
+        "summons",
+        "range",
+        "CustomPetRange",
+        get("CustomPetRange")
+            .and_then(num)
+            .filter(|m| m.is_finite() && *m > 0.0)
+            .map(|m| hundredths(m.min(100.0)).into()),
+    );
+    sub(
+        "summons",
+        "monsters",
+        "PetMinMonsters",
+        get("PetMinMonsters")
+            .and_then(int)
+            .map(|n| n.clamp(1, 50).into()),
+    );
+    sub(
+        "summons",
+        "refill",
+        "PetAutoRefill",
+        get("PetAutoRefill")
+            .and_then(boolean)
+            .map(toml::Value::from),
+    );
+    sub(
+        "kite",
+        "metres",
+        "KitePullMeters",
+        get("KitePullMeters")
+            .and_then(num)
+            .filter(|m| m.is_finite())
+            .map(|m| hundredths(m.clamp(3.0, 100.0)).into()),
+    );
+    sub(
+        "kite",
+        "tag_first",
+        "KiteTagFirst",
+        get("KiteTagFirst").and_then(boolean).map(toml::Value::from),
+    );
+}
+
 /// Fields RynthAi saves and never reads: not carried, and not listed as left out.
-const INERT: [&str; 34] = [
+const INERT: [&str; 31] = [
     "MacroSettingsIdx",
     "T11ItemAugsOverride",
     "FeatureServerNames",
@@ -366,9 +877,6 @@ const INERT: [&str; 34] = [
     "HandlerRingEvade",
     "AdvancedOptions",
     "ShowEditor",
-    "HealOthersAt",
-    "RestamOthersAt",
-    "InfuseOthersAt",
     "CastDispelSelf",
     "UseDispelItems",
     "MChargesWhenOff",
@@ -398,12 +906,73 @@ const INERT: [&str; 34] = [
 /// Fields that are another player's words, a key or a log, never read.
 const PRIVATE: [&str; 3] = ["TradeShop", "AutoTrade", "Chat"];
 
+const METRES_PER_YARD: f64 = 0.9144;
+
+/// A RynthAi consumable type as an `[items].assist` kind: kits are `kit`, its potions `health`,
+/// `stamina` and `mana`, mana stones `stone`, and lockpicks and the rest kept by kind.
+fn consumable_kind(t: &str) -> &'static str {
+    match t.to_ascii_lowercase().as_str() {
+        "healthkit" | "staminakit" | "manakit" | "kit" => "kit",
+        "healthpotion" | "health" => "health",
+        "staminapotion" | "stamina" => "stamina",
+        "manapotion" | "mana" => "mana",
+        "manastone" | "stone" => "stone",
+        "manacharge" | "charge" => "charge",
+        "lockpick" => "lockpick",
+        _ => "general",
+    }
+}
+
+fn hundredths(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// RynthAi's number of an attack height.
+fn height(n: i64) -> &'static str {
+    match n {
+        0 => "low",
+        2 => "high",
+        _ => "medium",
+    }
+}
+
+/// Pyreal's power mode for RynthAi's name of one, as its rules save it; none for Default.
+fn power_mode(name: &str) -> Option<&'static str> {
+    let squeezed: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match squeezed.as_str() {
+        "high" => Some("high"),
+        "reckless" => Some("reckless"),
+        "variable" => Some("variable"),
+        "recklessvariable" => Some("reckless-variable"),
+        _ => None,
+    }
+}
+
 fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
     Some(match c {
         Conv::Percent => {
             pyreal_primitives::num::to_i64_f64(num(v)?.round().clamp(0.0, 100.0)).into()
         }
-        Conv::Metres => ((num(v)? * 100.0).round() / 100.0).into(),
+        Conv::Metres => hundredths(num(v)?).into(),
+        Conv::Yards => {
+            let y = Some(num(v)?).filter(|y| y.is_finite() && *y > 0.0);
+            let y = y.map_or(10.0, |y| if y <= 1.0 { y * 240.0 } else { y });
+            hundredths(y * METRES_PER_YARD).into()
+        }
+        Conv::NavReach => {
+            hundredths(Some(num(v)?).filter(|m| m.is_finite())?.clamp(0.5, 20.0)).into()
+        }
+        Conv::Ranking => match int(v)? {
+            0 => "weakest",
+            1 => "nearest",
+            _ => return None,
+        }
+        .into(),
+        Conv::OffHand => off_hand(v)?.into(),
         Conv::Minutes => {
             pyreal_primitives::num::to_i64_f64((num(v)? / 60.0).round().clamp(0.0, 600.0)).into()
         }
@@ -412,12 +981,22 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
             n if n > 0 => n.clamp(lo, hi).into(),
             _ => return None,
         },
-        Conv::Height => match int(v)? {
-            0 => "low",
-            2 => "high",
-            _ => "medium",
+        Conv::Height => height(int(v)?).into(),
+        Conv::HeightOrSet => match int(v)? {
+            n if n < 0 => "attack",
+            n => height(n),
         }
         .into(),
+        Conv::Power => match int(v)? {
+            n if n < 0 => "auto".into(),
+            n => n.min(100).into(),
+        },
+        Conv::Order => {
+            let letters = v.as_str()?.trim().to_ascii_uppercase();
+            pyreal_automation::power::height_order(&letters)
+                .map_or_else(|| "HML".to_owned(), |_| letters)
+                .into()
+        }
         Conv::Fellows => (int(v)? >= 1).into(),
         Conv::Whole(lo, hi) => int(v)?.clamp(lo, hi).into(),
         Conv::Text => v.as_str()?.trim().to_owned().into(),
@@ -436,8 +1015,24 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
 pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
     let mut b = Bundle::new(kind);
     match v {
-        Json::Array(list) => monster_rules(&mut b, list),
+        Json::Array(list) => {
+            let around = Around {
+                reach: Reach::default(),
+                items: BTreeMap::new(),
+                names,
+            };
+            if let Some(off) = monster_rules(&mut b, list, &around) {
+                b.set("auto_combat", "off_hand", off);
+                b.options.push("OffhandId on the Default row".into());
+            }
+        }
         Json::Object(o) => {
+            let around = Around {
+                reach: Reach::of(o),
+                items: listed_items(o),
+                names,
+            };
+            let mut default_off = None;
             for (key, value) in o {
                 let k = key.as_str();
                 if PRIVATE.iter().any(|p| k.starts_with(p))
@@ -445,9 +1040,15 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                 {
                     continue;
                 }
+                // RynthAi counts a blast's or a wall's monsters only with that range set.
+                if (k.eq_ignore_ascii_case("MinBlastTargets") && !around.reach.blast_waits())
+                    || (k.eq_ignore_ascii_case("MinWallTargets") && !around.reach.walls())
+                {
+                    continue;
+                }
                 if k.eq_ignore_ascii_case("MonsterRules") {
                     if let Json::Array(list) = value {
-                        monster_rules(&mut b, list);
+                        default_off = monster_rules(&mut b, list, &around);
                     }
                 } else if k.eq_ignore_ascii_case("DisabledBuffs") {
                     for s in value
@@ -457,22 +1058,15 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                         .filter_map(Json::as_str)
                         .take(MAX_ENTRIES)
                     {
+                        let s = pyreal_automation::buff_name(s);
                         b.names.push(("spell", s.to_owned()));
                         b.push("auto_buff", "skip", s);
                     }
                 } else if k.eq_ignore_ascii_case("BlockedBuffItems") {
-                    for s in value
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Json::as_str)
-                        .take(MAX_ENTRIES)
-                    {
-                        b.names.push(("item", s.to_owned()));
-                        b.push(
-                            "auto_buff",
-                            "item",
-                            table([("name", s.into()), ("never", true.into())]),
+                    if value.as_array().is_some_and(|a| !a.is_empty()) {
+                        b.leave_out(
+                            k,
+                            "These are buff consumables RynthAi may not use, and Auto-Buff uses none",
                         );
                     }
                 } else if k.eq_ignore_ascii_case("ConsumableRules") {
@@ -486,13 +1080,28 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                         let Some(name) = field(r, "Name").and_then(Json::as_str) else {
                             continue;
                         };
-                        let kind = match field(r, "Type").and_then(Json::as_str).unwrap_or("") {
-                            "HealthKit" => "kit",
-                            "Stamina" => "stamina",
-                            "ManaStone" => "stone",
-                            "Health" => "health",
-                            other => other,
-                        };
+                        // A pet's essence is one Auto-Combat summons from.
+                        if field(r, "Type")
+                            .and_then(Json::as_str)
+                            .is_some_and(|t| t.eq_ignore_ascii_case("Pet"))
+                        {
+                            b.names.push(("item", name.to_owned()));
+                            let t = b.sections.entry("auto_combat".to_owned()).or_default();
+                            if let toml::Value::Table(s) = t
+                                .entry("summons".to_owned())
+                                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+                            {
+                                if let toml::Value::Array(a) = s
+                                    .entry("essences".to_owned())
+                                    .or_insert_with(|| toml::Value::Array(Vec::new()))
+                                {
+                                    a.push(name.into());
+                                }
+                            }
+                            continue;
+                        }
+                        let kind =
+                            consumable_kind(field(r, "Type").and_then(Json::as_str).unwrap_or(""));
                         b.names.push(("item", name.to_owned()));
                         b.push(
                             "items",
@@ -511,15 +1120,35 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                         let Some(name) = field(r, "Name").and_then(Json::as_str) else {
                             continue;
                         };
-                        if field(r, "KeepBuffed").and_then(boolean) == Some(true) {
+                        // Its weapons list, in order, is Auto-Combat's: what Auto picks from,
+                        // the caster it debuffs with and the shield it puts on.
+                        let listed = b
+                            .sections
+                            .get("auto_combat")
+                            .and_then(|t| t.get("weapons"))
+                            .and_then(toml::Value::as_array)
+                            .is_some_and(|a| {
+                                a.iter()
+                                    .filter_map(toml::Value::as_str)
+                                    .any(|w| w.eq_ignore_ascii_case(name.trim()))
+                            });
+                        if !name.trim().is_empty() && !listed {
                             b.names.push(("item", name.to_owned()));
+                            b.push("auto_combat", "weapons", name.trim());
+                            if !b.options.iter().any(|o| o == "ItemRules") {
+                                b.options.push("ItemRules".to_owned());
+                            }
+                        }
+                        // Kept buffed is every row's default: only a shield marked No buff
+                        // says anything.
+                        let shield = field(r, "Action")
+                            .and_then(Json::as_str)
+                            .is_some_and(|a| a.eq_ignore_ascii_case("Shield"));
+                        if shield && field(r, "KeepBuffed").and_then(boolean) == Some(false) {
                             b.push(
                                 "auto_buff",
                                 "item",
-                                table([
-                                    ("name", name.into()),
-                                    ("families", toml::Value::Array(Vec::new())),
-                                ]),
+                                table([("name", name.into()), ("never", true.into())]),
                             );
                         }
                     }
@@ -553,7 +1182,20 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                     b.leave_out(k, "Pyreal has no setting for this RynthAi option");
                 }
             }
-            let _ = names;
+            idle_rebuff(&mut b, o);
+            pets_and_kite(&mut b, o);
+            // RynthAi's one nav reach is its follow distance and its route points' both.
+            if let Some(reach) = b.sections.get("follow").and_then(|t| t.get("range")) {
+                let reach = reach.clone();
+                b.set("hunt", "arrive", reach);
+            }
+            // The Default row's off hand stands over the global setting, whichever came first.
+            if let Some(off) = default_off {
+                b.set("auto_combat", "off_hand", off);
+                if !b.options.iter().any(|o| o == "OffhandDefault") {
+                    b.options.push("OffhandId on the Default row".into());
+                }
+            }
         }
         _ => {}
     }

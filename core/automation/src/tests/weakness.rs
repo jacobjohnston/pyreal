@@ -134,6 +134,24 @@ fn the_shipped_tables_hold_each_eras_creatures_with_the_numbers_worked_by_hand()
 }
 
 #[test]
+fn a_row_blows_cannot_tell_apart_is_read_by_what_spells_get_through() {
+    // A Gotrok's armour leaves lightning only a little ahead for a blow, but it takes all of a
+    // lightning spell and little of fire, cold or acid: lightning, and not the nether that
+    // every row says 1.0 of.
+    let s = shipped("eor")
+        .unwrap()
+        .exact(Some(24942), "Gotrok Lithos")
+        .unwrap();
+    assert_eq!(weak_to(&s), vec![Lightning]);
+    // A K'nath takes all of fire, acid and lightning and less of cold: those three, tied.
+    let s = shipped("eor")
+        .unwrap()
+        .exact(Some(2570), "K'nath S'tath")
+        .unwrap();
+    assert_eq!(weak_to(&s), vec![Fire, Acid, Lightning]);
+}
+
+#[test]
 fn a_bad_table_says_where_it_stopped_and_a_newer_format_is_refused() {
     let head = "format = 1\nworld = W\nera = eor\nmade = 2026-12-01\nsource = s\n---\n";
     assert!(Table::read(head).unwrap().rows.is_empty());
@@ -613,6 +631,48 @@ fn an_auto_rule_casts_the_element_that_gets_through_best_by_the_spells_share() {
     g.handle.set_weaknesses(weakness("Ice Golem", GOLEM, GOLEM));
     go(&mut g, 8);
     assert!(casts(&g).contains(&0x1001));
+}
+
+#[test]
+fn the_default_rows_auto_weapon_keeps_a_held_caster_when_no_weapon_is_listed() {
+    // The rules a player plays by: the row for anything else picks the best weapon.
+    let play = || CombatSettings {
+        rules: MonsterRules::for_play(Vec::new()),
+        ..CombatSettings::default()
+    };
+    let wand_held = |f: &mut Fight| {
+        for w in &mut f.field.weapons {
+            w.held = w.id == crate::sample_combat::WAND;
+        }
+    };
+    // A mage with the wand in hand and a fire axe in the pack: bolts, not the axe.
+    let mut f = Fight::new(play(), vec![mon(1, "Ice Golem", Some(500), None)]);
+    wand_held(&mut f);
+    f.handle.set_weaknesses(weakness("Ice Golem", GOLEM, GOLEM));
+    go(&mut f, 10);
+    assert!(
+        !f.commands().iter().any(|c| matches!(c, Command::Wield(_))),
+        "{:?}",
+        f.commands()
+    );
+    assert!(casts(&f).contains(&0x1001), "fire: {:?}", f.commands());
+    // A weapon listed is still taken up from the caster.
+    let mut g = Fight::new(
+        CombatSettings {
+            weapons: vec!["Fire Axe".into()],
+            ..play()
+        },
+        vec![mon(1, "Ice Golem", Some(500), None)],
+    );
+    wand_held(&mut g);
+    g.handle.set_weaknesses(weakness("Ice Golem", GOLEM, GOLEM));
+    go(&mut g, 10);
+    assert_eq!(
+        g.commands().first(),
+        Some(&Command::Wield(AXE)),
+        "{:?}",
+        g.commands()
+    );
 }
 
 #[test]

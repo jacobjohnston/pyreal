@@ -1010,6 +1010,15 @@ impl MovementKeys {
         }
     }
 
+    /// Whether the player being turned to the view ([`Self::facing`], or at their `eyes`
+    /// [`Self::first_person_facing`]) is their own doing: the mouse steering them under
+    /// character-based movement, or at their eyes the view they just turned (`looked`). Under
+    /// camera-based movement the movement keys held say so themselves.
+    #[must_use]
+    pub fn player_turns_by_view(&self, settings: OrbitSettings, eyes: bool, looked: bool) -> bool {
+        (eyes && looked) || (settings.movement == MovementMode::Character && self.mouse_steers())
+    }
+
     /// Whether the camera comes round behind a player the game turns itself (`moved_by_game`),
     /// the player being faced `face` this frame ([`Self::facing`]): as [`follows_behind`] has it.
     /// While the facing is held that includes the game turning the player to a spell's target, so

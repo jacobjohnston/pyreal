@@ -1,0 +1,279 @@
+//! Every named setting: writing it changes what is in force, and a character who comes back finds
+//! it as it was left.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use pyreal_plugin_api::{BotFeature, BotRule, PolicyOrigin, PolicySource, WorldPolicy};
+
+use super::KNOBS;
+use crate::automation::Native;
+
+/// A folder of its own, removed when the test ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "pyreal-knobs-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).expect("a folder");
+        Self(p)
+    }
+
+    fn login(&self) -> Native {
+        Native::open(Some(&self.0), "Thistledown", "Mira")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A value to write for every setting that is not a yes or no, none of them what it starts as.
+const VALUES: &[(&str, &str)] = &[
+    ("combat.melee_power", "37"),
+    ("combat.melee_height", "low"),
+    ("combat.missile_power", "63"),
+    ("combat.missile_height", "low"),
+    ("combat.dirty_order", "low,high"),
+    ("combat.dirty_then", "low"),
+    ("combat.varied_min", "23"),
+    ("combat.varied_max", "77"),
+    ("combat.ranking", "attacker"),
+    ("combat.tries", "7"),
+    ("combat.unreached_seconds", "45"),
+    ("combat.attack_settle_ms", "1700"),
+    ("combat.give_up_seconds", "95"),
+    ("combat.swap_gain_percent", "35"),
+    ("combat.keep_weapon_under_percent", "15"),
+    ("combat.off_hand", "shield"),
+    ("combat.bow_speed", "31.5"),
+    ("combat.crossbow_speed", "33"),
+    ("combat.thrown_speed", "27"),
+    ("combat.arc_speed", "21"),
+    ("combat.kite_metres", "14"),
+    ("combat.pet_monsters", "4"),
+    ("combat.pet_range", "33"),
+    ("combat.disengage", "44"),
+    ("combat.ring_targets", "6"),
+    ("combat.blast_targets", "5"),
+    ("combat.wall_range", "17"),
+    ("combat.wall_targets", "6"),
+    ("heal.min_chance", "73"),
+    ("safe.leave_on_death", "logout"),
+    ("recall.after_death", "spell"),
+    ("recall.spell", "157"),
+    ("recall.item", "Lugian Orb"),
+    ("recall.low_tapers", "17"),
+    ("recall.low_scarabs", "9"),
+    ("hunt.coverage", "sweep"),
+    ("buff.rebuff_minutes", "7"),
+    ("buff.refresh_minutes", "11"),
+    ("buff.idle_margin_minutes", "3"),
+    ("loot.from", "all"),
+    ("loot.chest_reset_seconds", "45"),
+    ("loot.empty_wait_ms", "2600"),
+    ("loot.assess_wait_ms", "3100"),
+    ("loot.open_retry_ms", "7000"),
+    ("loot.walk_within", "2.5"),
+];
+
+fn all(n: &Native) -> BTreeMap<&'static str, String> {
+    n.knobs().into_iter().collect()
+}
+
+/// What to write to `key` when it holds `now`.
+fn other(key: &str, now: &str) -> String {
+    if let Some((_, v)) = VALUES.iter().find(|(k, _)| *k == key) {
+        return (*v).to_owned();
+    }
+    match now {
+        "yes" => "no".to_owned(),
+        "no" => "yes".to_owned(),
+        _ => panic!("{key} holds {now:?} and has no value to write in VALUES"),
+    }
+}
+
+/// The settings that may change along with `key`, because Pyreal keeps them together.
+fn with(key: &str) -> &'static [&'static str] {
+    match key {
+        "combat.missile_power" => &["combat.missile_auto"],
+        "combat.varied_min" => &["combat.varied_max"],
+        "combat.varied_max" => &["combat.varied_min"],
+        "safe.leave_on_death" => &["safe.travel_back"],
+        "safe.travel_back" => &["safe.leave_on_death"],
+        "recall.after_death" => &["recall.spell", "recall.item"],
+        "recall.spell" => &["recall.after_death", "recall.item"],
+        "recall.item" => &["recall.after_death", "recall.spell"],
+        "buff.rebuff_when_idle" => &["buff.idle_margin_minutes"],
+        "buff.idle_margin_minutes" => &["buff.rebuff_when_idle"],
+        _ => &[],
+    }
+}
+
+#[test]
+fn every_setting_has_one_name_and_a_value_to_write() {
+    let names: BTreeSet<&str> = KNOBS.iter().map(|k| k.key).collect();
+    assert_eq!(names.len(), KNOBS.len(), "a name is listed twice");
+    for (key, _) in VALUES {
+        assert!(names.contains(key), "{key} is no setting");
+    }
+}
+
+#[test]
+fn a_setting_written_is_in_force_and_found_again_at_the_next_login() {
+    for k in KNOBS {
+        let s = Scratch::new();
+        let mut n = s.login();
+        let before = all(&n);
+        let value = other(k.key, &before[k.key]);
+        assert_ne!(before[k.key], value, "{} would not change", k.key);
+        let serial = n.settings_serial();
+        n.set_knob(k.key, &value)
+            .unwrap_or_else(|e| panic!("{}: {e}", k.key));
+        assert_ne!(n.settings_serial(), serial, "{}", k.key);
+
+        let after = all(&n);
+        assert_eq!(after[k.key], value, "{} in force", k.key);
+        for (key, was) in &before {
+            if *key != k.key && !with(k.key).contains(key) {
+                assert_eq!(&after[key], was, "{} also changed {key}", k.key);
+            }
+        }
+
+        drop(n);
+        let again = s.login();
+        assert_eq!(all(&again), after, "{} after a new login", k.key);
+    }
+}
+
+#[test]
+fn a_setting_is_in_force_with_no_settings_folder() {
+    for k in KNOBS {
+        let mut n = Native::open(None, "Thistledown", "Mira");
+        let value = other(k.key, &all(&n)[k.key]);
+        n.set_knob(k.key, &value)
+            .unwrap_or_else(|e| panic!("{}: {e}", k.key));
+        assert_eq!(all(&n)[k.key], value, "{}", k.key);
+    }
+}
+
+#[test]
+fn what_is_read_is_what_other_windows_set() {
+    let s = Scratch::new();
+    let mut n = s.login();
+    n.set_heal("use_potions", "no").expect("set");
+    let mut safe = n.knob_settings().safe;
+    safe.escape_hazards = false;
+    n.set_stay_safe(safe);
+    let read = all(&n);
+    assert_eq!(read["heal.use_potions"], "no");
+    assert_eq!(read["safe.escape_hazards"], "no");
+}
+
+#[test]
+fn a_value_out_of_range_is_brought_into_it_and_a_wrong_one_is_refused() {
+    let mut n = Native::open(None, "Thistledown", "Mira");
+    for (key, written, held) in [
+        ("combat.tries", "500", "20"),
+        ("combat.tries", "0", "1"),
+        ("combat.give_up_seconds", "3", "10"),
+        ("combat.give_up_seconds", "0", "0"),
+        ("combat.bow_speed", "900", "80"),
+        ("heal.min_chance", "250", "100"),
+        ("loot.walk_within", "0", "0.5"),
+        ("loot.empty_wait_ms", "1", "500"),
+        ("combat.melee_power", "49.6", "50"),
+    ] {
+        n.set_knob(key, written).expect("taken");
+        assert_eq!(all(&n)[key], held, "{key} {written}");
+    }
+    let before = all(&n);
+    for (key, value) in [
+        ("combat.tries", "many"),
+        ("combat.sight", "perhaps"),
+        ("combat.ranking", "farthest"),
+        ("combat.melee_height", "knee"),
+        ("loot.from", "theirs"),
+        ("safe.leave_on_death", "exit"),
+        ("recall.after_death", "walk"),
+        ("hunt.coverage", "loops"),
+    ] {
+        assert!(n.set_knob(key, value).is_err(), "{key} took {value}");
+    }
+    assert!(n.set_knob("combat.no_such", "yes").is_err());
+    assert_eq!(all(&n), before);
+}
+
+#[test]
+fn a_world_that_refuses_a_feature_refuses_its_settings() {
+    let s = Scratch::new();
+    let mut n = s.login();
+    let mut policy = WorldPolicy {
+        published: true,
+        ..WorldPolicy::default()
+    };
+    for f in [BotFeature::Vitals, BotFeature::SelfBuff, BotFeature::Loot] {
+        policy.bots.rules.insert(f.key().to_owned(), BotRule::Deny);
+    }
+    n.world.policy = policy;
+    n.world.origin = PolicyOrigin::new(PolicySource::Server, None, Some(0));
+    let before = all(&n);
+    let mut refused = 0;
+    for k in KNOBS.iter().filter(|k| k.group.gate().is_some()) {
+        let value = other(k.key, &before[k.key]);
+        assert!(n.set_knob(k.key, &value).is_err(), "{}", k.key);
+        refused += 1;
+    }
+    assert!(refused > 20);
+    assert_eq!(all(&n), before);
+}
+
+#[test]
+fn units_are_the_ones_the_names_say() {
+    let mut n = Native::open(None, "Thistledown", "Mira");
+    for (key, value) in [
+        ("combat.keep_weapon_under_percent", "15"),
+        ("combat.unreached_seconds", "45"),
+        ("combat.attack_settle_ms", "1700"),
+        ("buff.rebuff_minutes", "7"),
+        ("buff.idle_margin_minutes", "3"),
+        ("buff.refresh_minutes", "11"),
+        ("loot.chest_reset_seconds", "45"),
+        ("loot.open_retry_ms", "7000"),
+    ] {
+        n.set_knob(key, value).expect("set");
+    }
+    let s = n.knob_settings();
+    assert!((s.combat.keep_weapon_under - 0.15).abs() < 1e-6);
+    assert_eq!(s.combat.leave_unreached, Duration::from_secs(45));
+    assert_eq!(s.combat.attack_settle, Duration::from_millis(1700));
+    assert_eq!(s.buff.rebuff_before, Duration::from_secs(7 * 60));
+    assert_eq!(s.buff.idle_top_up, Duration::from_secs(10 * 60));
+    assert_eq!(s.buff.refresh_under, Duration::from_secs(11 * 60));
+    assert_eq!(s.loot.chest_reset, Duration::from_secs(45));
+    assert_eq!(s.loot.open_retry, Duration::from_secs(7));
+}
+
+#[test]
+fn the_flight_speeds_start_as_the_games() {
+    use pyreal_client_runtime::flight::{ARC_SPELL_SPEED, BOW_SPEED, CROSSBOW_SPEED, THROWN_SPEED};
+    let sight = pyreal_automation::CombatSettings::default().sight;
+    for (set, game) in [
+        (sight.bow, BOW_SPEED),
+        (sight.crossbow, CROSSBOW_SPEED),
+        (sight.thrown, THROWN_SPEED),
+        (sight.arc_spell, ARC_SPELL_SPEED),
+    ] {
+        assert!((set - game).abs() < f32::EPSILON, "{set} {game}");
+    }
+}

@@ -346,7 +346,8 @@ uTank2 NAV 1.2        the header
 | type | point kind | its own lines |
 |---|---|---|
 | 0 | `point` | none |
-| 1, 6 | `portal` | the portal's name, its object class, an unused line, the exit's north-south, east-west and height |
+| 1 | `portal` | the portal's object id (`id`) |
+| 6 | `portal` | the portal's name, its object class, whether it is tied (`True` or `False`; `tie = true` when it is), the exit's east-west, north-south and height (`exit`) |
 | 2 | `recall` | the recall spell's id |
 | 3 | `pause` | milliseconds |
 | 4 | `chat` | the line to type |

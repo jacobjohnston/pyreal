@@ -30,6 +30,8 @@ pub struct Limits {
     pub log_out_after: Option<Duration>,
     /// A full pack with Auto-Sell off or refused stops the run; otherwise only looting stops.
     pub pack_full_stops: bool,
+    /// Running out of spell components stops the run.
+    pub components_stop: bool,
 }
 
 impl Default for Limits {
@@ -42,6 +44,7 @@ impl Default for Limits {
             away: Duration::from_secs(30 * 60),
             log_out_after: None,
             pack_full_stops: false,
+            components_stop: true,
         }
     }
 }
@@ -411,7 +414,7 @@ impl Watchdog {
         if obs.pack_full && w.needs_pack_room && !w.vendor_trip && self.limits.pack_full_stops {
             return Some(HardStop::PackFull);
         }
-        if obs.components_out {
+        if obs.components_out && self.limits.components_stop {
             return Some(HardStop::ComponentsOut);
         }
         if w.away_since

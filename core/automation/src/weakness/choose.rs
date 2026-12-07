@@ -60,7 +60,7 @@ pub fn fallback_order(void_first: bool) -> Vec<DamageType> {
     order
 }
 
-fn tied(a: f32, b: f32) -> bool {
+pub(crate) fn tied(a: f32, b: f32) -> bool {
     (a - b).abs() <= TIED * a.abs().max(b.abs())
 }
 

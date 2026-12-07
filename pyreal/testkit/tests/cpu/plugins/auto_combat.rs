@@ -17,6 +17,7 @@ const WAND: u32 = 0x5000_0302;
 /// The equip masks: a melee weapon's and a held caster's.
 const MELEE: u32 = 0x0010_0000;
 const HELD: u32 = 0x0100_0000;
+const LAUNCHER: u32 = 0x0040_0000;
 
 /// A creature of `name` with `hp` health, `off` from the character.
 fn monster(id: u32, name: &str, off: (f64, f64), hp: u32) -> ScriptedObject {
@@ -254,6 +255,55 @@ fn debuffs_go_on_from_the_wand_then_the_sword_comes_back_through_the_client() {
 }
 
 #[test]
+fn the_items_windows_wand_is_the_one_taken_up_for_the_debuffs_through_the_client() {
+    use pyreal_plugin_host::automation::items::ItemsChange;
+    const BONE: u32 = 0x5000_0303;
+    let rules = "[[monster]]\nname = \"Drudge Skulker\"\ndebuffs = [\"imperil\"]\n";
+    let bone = ScriptedObject {
+        id: BONE,
+        name: "Bone Wand".into(),
+        ..wand()
+    };
+    let (mut run, mut dir) = rig(
+        "auto-combat-items-wand",
+        &[("auto-combat.toml", rules)],
+        vec![
+            wand(),
+            bone,
+            monster(0x8000_0541, "Drudge Skulker", (0.0, 0.01), 200),
+        ],
+        ScriptedFights::new(30),
+    );
+    run.set_skill("Life Magic", 300);
+    run.set_skill("Item Enchantment", 300);
+    // The Items window lists the Bone Wand and a sword sold long ago.
+    run.host().set_item_lists(ItemsChange::Weapons(vec![
+        "Bone Wand".into(),
+        "Sword Sold Long Ago".into(),
+    ]));
+    switch(&mut run, BotFeature::Combat);
+    run.advance(15.0);
+    let sent = run.sent();
+    assert!(
+        sent.iter().any(|s| s.contains(&format!("{BONE:#x}"))),
+        "the listed wand taken up: {sent:#?}"
+    );
+    assert!(
+        !sent.iter().any(|s| s.contains(&format!("{WAND:#x}"))),
+        "the other wand left in the pack: {sent:#?}"
+    );
+    assert!(
+        sent.iter().any(|s| s.starts_with("cast 23")),
+        "Imperil cast: {sent:#?}"
+    );
+    assert!(
+        sent.iter().any(|s| s.starts_with("melee_attack")),
+        "the sword, missing from the list, still swung: {sent:#?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
 fn a_vital_falling_fast_steps_back_through_the_client() {
     let (mut run, mut dir) = rig(
         "auto-combat-stay-alive",
@@ -329,13 +379,10 @@ fn a_rule_changed_in_the_window_is_kept_in_the_file_and_test_says_what_it_would_
             priority: -1,
             ..MonsterRule::default()
         }]));
-    let file = std::fs::read_to_string(
-        dir.path()
-            .join("automation")
-            .join("lists")
-            .join("monsters")
-            .join("default.toml"),
-    )
+    let file = std::fs::read_to_string(super::suite::file(
+        dir.path(),
+        "Character/Lists/monsters/default.toml",
+    ))
     .expect("kept in the monster rules list");
     assert!(
         file.contains("name = \"Drudge Skulker\"") && file.contains("priority = -1"),
@@ -572,5 +619,87 @@ fn a_blow_from_a_creature_the_client_has_no_place_for_says_why_it_is_not_fought(
         "{log:?}"
     );
     assert!(attacked(&run).is_empty());
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn a_bow_has_no_shot_where_its_arrow_would_meet_something_a_straight_line_passes_under() {
+    let drudge = 0x8000_05F1;
+    let seen = |name: &str, bow: bool, low: bool| {
+        let longbow = ScriptedObject {
+            id: 0x5000_03F0,
+            name: "Longbow".into(),
+            obj_type: item_type::MISSILE_WEAPON,
+            container: Some(SCRIPTED_PLAYER),
+            locations: Some(LAUNCHER),
+            worn: bow,
+            value: 50,
+            ..ScriptedObject::default()
+        };
+        let (mut run, mut dir) = rig(
+            name,
+            &[],
+            vec![longbow, monster(drudge, "Drudge Skulker", (0.1, 0.0), 60)],
+            ScriptedFights::new(30),
+        );
+        if low {
+            run.lintel(
+                (HERE.0 + 0.05, HERE.1 - 0.05),
+                (HERE.0 + 0.05, HERE.1 + 0.05),
+            );
+        }
+        switch(&mut run, BotFeature::Combat);
+        run.advance(2.0);
+        let seen = run.host().automation().and_then(|n| {
+            n.field()
+                .and_then(|f| f.monster(drudge).map(|m| m.in_sight))
+        });
+        dir.cleanup().expect("cleaned up");
+        seen
+    };
+    assert_eq!(seen("bow-open", true, false), Some(Some(true)));
+    assert_eq!(seen("bow-low", true, true), Some(Some(false)));
+    assert_eq!(seen("sword-low", false, true), Some(Some(true)));
+}
+
+#[test]
+fn a_dirty_fighting_line_in_the_chat_moves_the_swings_to_the_attack_height() {
+    let drudge = 0x8000_05F2;
+    let (mut run, mut dir) = rig(
+        "auto-combat-dirty-fighting",
+        &[(
+            "auto-combat.toml",
+            "dirty_fighting = true
+dirty_fighting_order = \"L\"
+dirty_fighting_then = \"medium\"
+",
+        )],
+        vec![monster(drudge, "Drudge Skulker", (0.0, 0.01), 100_000)],
+        ScriptedFights::new(1),
+    );
+    run.set_skill("Dirty Fighting", 200);
+    switch(&mut run, BotFeature::Combat);
+    run.advance(6.0);
+    let last = |run: &mut PluginRun| {
+        log_lines(run)
+            .into_iter()
+            .rfind(|l| l.starts_with("Auto-Combat: attacking Drudge Skulker"))
+    };
+    assert_eq!(
+        last(&mut run).as_deref(),
+        Some("Auto-Combat: attacking Drudge Skulker low at 85 percent.")
+    );
+    run.reply_after(
+        0.0,
+        pyreal_testkit::plugins::ui_event(&pyreal_protocol::comms::CommunicationTextboxString {
+            text: "Dirty Fighting! Alba delivers a Unbalancing Blow to Drudge Skulker!".into(),
+            text_type: 6,
+        }),
+    );
+    run.advance(6.0);
+    assert_eq!(
+        last(&mut run).as_deref(),
+        Some("Auto-Combat: attacking Drudge Skulker medium at 85 percent.")
+    );
     dir.cleanup().expect("cleaned up");
 }

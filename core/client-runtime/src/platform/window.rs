@@ -14,7 +14,9 @@
 //! keeps `WinitWindow`, `open_window`, the monitor enumeration and the `winit` event mapping.
 
 use pyreal_client_contract::options::store::DisplayMode;
-use pyreal_client_contract::window::{Rect, ScreenMetrics};
+use pyreal_client_contract::window::{
+    PopoutEvent, PopoutRequest, PopoutWindow, Rect, ScreenMetrics,
+};
 
 /// One window lifecycle event, as the client reads it.
 ///
@@ -272,6 +274,35 @@ pub trait WindowHost {
     /// `None` where nothing can.
     fn packet_waker(&self) -> Option<PacketWaker> {
         None
+    }
+
+    /// Whether windows can be popped out of this one into windows of their own, so an interface
+    /// may offer it. The default is the headless answer: no, and the three calls below do
+    /// nothing.
+    fn offers_popouts(&self) -> bool {
+        false
+    }
+
+    /// The top-left corner of this window's client area on the desktop, in pixels, where popped-out
+    /// windows are offered and the system says ([`PopoutWindow::origin`] is theirs).
+    fn client_origin(&self) -> Option<(i32, i32)> {
+        None
+    }
+
+    /// Keep open exactly the popped-out windows `wanted` names: one no longer named is closed
+    /// now, and a new one is made at the next drain. Whoever draws on a window's handles lets go
+    /// of them before the window is left out.
+    fn set_popouts(&self, _wanted: &[PopoutRequest]) {}
+
+    /// The popped-out windows open now.
+    fn popouts(&self) -> Vec<PopoutWindow> {
+        Vec::new()
+    }
+
+    /// What the player did to the popped-out windows since the last call, by
+    /// [`PopoutRequest::id`], in order.
+    fn take_popout_events(&self) -> Vec<(u32, PopoutEvent)> {
+        Vec::new()
     }
 }
 

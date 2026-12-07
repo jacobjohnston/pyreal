@@ -28,6 +28,7 @@
 //! | [`render_prefs`] | the `Render.*` owners on the scene |
 //! | [`world_map`] | the world map's picture, drawn from the landblocks off the frame |
 //! | [`trail`] | the run's last events, logged with a crash or a device loss |
+//! | `popout` | the popped-out windows' surfaces and pictures |
 //! | `art_pack` | the art pack's reader |
 
 pub use pyreal_art_pack as art_pack;
@@ -42,6 +43,9 @@ pub mod first_pixel;
 pub mod gpu;
 /// Marks a front end places in the world, and their geometry.
 pub mod marks;
+/// The popped-out windows' surfaces.
+#[cfg(gpu)]
+mod popout;
 /// The preview spaces' bodies.
 pub mod preview;
 /// The preview spaces on the engine.

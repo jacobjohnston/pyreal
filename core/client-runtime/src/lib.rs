@@ -155,13 +155,14 @@ pub mod audio;
 /// The animation-hook drain and its counters.
 pub mod anim_hooks;
 
+/// Lines of sight: whether a straight line between two places is clear of the world.
+pub mod flight;
 /// The wire's movement buffer as the motion runtime calls it.
 pub mod movement;
 /// `--nav-proof`: the player walked along a planned route, a developer run.
 pub mod nav_proof;
 /// The travel's planning, off the frame: on a thread of its own, or a slice of each frame.
 pub mod planning;
-/// Lines of sight: whether a straight line between two places is clear of the world.
 pub mod sight;
 /// Journeys for the player's character: planned over walking, portals and recalls, and carried
 /// out as a player would.

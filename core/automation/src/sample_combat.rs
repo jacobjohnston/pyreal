@@ -34,6 +34,11 @@ pub const BUCKLER: u32 = 0x5000_2005;
 pub const ARROWS: u32 = 0x5000_2006;
 pub const QUARRELS: u32 = 0x5000_2007;
 
+/// A pet summoned from essence `id` is creature `PET_OUT + id`.
+pub const PET_OUT: u32 = 0x0100_0000;
+/// The charges a spirit fills an essence with.
+pub const SPIRIT_CHARGES: u32 = 50;
+
 /// The game's ammunition types of arrows and of quarrels.
 pub const ARROW: u32 = 1;
 pub const QUARREL: u32 = 2;
@@ -54,6 +59,7 @@ pub fn monster(id: u32, name: &str, metres: f32) -> Monster {
         wcid: None,
         species: None,
         in_sight: None,
+        lob: None,
     }
 }
 
@@ -239,6 +245,8 @@ pub struct Fight {
     bodies: BTreeMap<u32, Hp>,
     /// Damage a blow does.
     pub blow: i32,
+    /// A turn asked for is answered and not made.
+    pub stiff: bool,
     /// The weapons whose swing hits every monster within 3 metres of the target.
     pub cleaves: Vec<u32>,
     /// Debuff casts the monster resists, in order.
@@ -303,6 +311,9 @@ impl Fight {
             spells: spells(),
             fixtures: Vec::new(),
             unlisted: Vec::new(),
+            pets: Vec::new(),
+            spirits: Vec::new(),
+            pets_out: Vec::new(),
         };
         let mut f = Self {
             clock,
@@ -312,6 +323,7 @@ impl Fight {
             field,
             character: fighter(),
             bodies,
+            stiff: false,
             blow: 40,
             cleaves: Vec::new(),
             resists: VecDeque::new(),
@@ -364,6 +376,7 @@ impl Fight {
         self.set();
         self.engine.tick(&mut self.world);
         self.world.obs.combat.clear();
+        self.world.obs.fight_lines.clear();
     }
 
     /// Tick, answering every action as the server would, `ticks` times a tenth of a second
@@ -413,6 +426,11 @@ impl Fight {
     /// Give `id` `hp` points of health.
     pub fn tough(&mut self, id: u32, hp: i32) {
         self.bodies.insert(id, Hp { hp, most: hp });
+    }
+
+    /// `id` has `hp` points of health left of `most`.
+    pub fn wound(&mut self, id: u32, hp: i32, most: i32) {
+        self.bodies.insert(id, Hp { hp, most });
     }
 
     /// A monster's health in points.
@@ -565,9 +583,42 @@ impl Fight {
                     self.character.stance = stance_for(Some(w.arm));
                 }
             }
+            Command::WieldOff(id) => {
+                for w in &mut self.field.weapons {
+                    if w.id == *id {
+                        w.held = true;
+                        w.off_hand = true;
+                    } else if w.off_hand {
+                        w.held = false;
+                        w.off_hand = false;
+                    }
+                }
+                for sh in &mut self.field.shields {
+                    sh.held = false;
+                }
+            }
+            // An essence with charges brings out a pet and spends one; an empty one is refused.
+            Command::Use(id) if self.field.pets.iter().any(|p| p.id == *id) => {
+                let Some(p) = self.field.pets.iter_mut().find(|p| p.id == *id) else {
+                    return Ok(());
+                };
+                if p.charges == Some(0) {
+                    return Err("does not have enough charges to function".into());
+                }
+                p.charges = p.charges.map(|n| n - 1);
+                self.field.pets_out.push(PET_OUT + *id);
+            }
+            // A spirit used on an essence fills it.
+            Command::UseOn { item, target } if self.field.spirits.contains(item) => {
+                self.field.spirits.retain(|s| s != item);
+                for p in self.field.pets.iter_mut().filter(|p| p.id == *target) {
+                    p.charges = Some(SPIRIT_CHARGES);
+                }
+            }
             Command::Take { item, .. } => {
                 for w in self.field.weapons.iter_mut().filter(|w| w.id == *item) {
                     w.held = false;
+                    w.off_hand = false;
                 }
                 for sh in self.field.shields.iter_mut().filter(|sh| sh.id == *item) {
                     sh.held = false;
@@ -578,6 +629,11 @@ impl Fight {
             }
             Command::Ready => {
                 self.character.stance = stance_for(self.held().map(|w| w.arm));
+            }
+            Command::Face(to) => {
+                if !self.stiff {
+                    self.world.obs.heading = Some(*to);
+                }
             }
             Command::Fight(false) => self.character.stance = Stance::Peace,
             Command::Attack { target, .. } => {

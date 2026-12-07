@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::command::Command;
 use crate::heal::{KitRules, Restorative, Vital, VitalEffect, VitalSpell};
 
 /// A school of magic, as the spell table numbers it.
@@ -148,6 +149,23 @@ pub fn base_name(name: &str) -> &str {
     }
 }
 
+/// The family name here of one RynthAi keeps under another: it calls the bludgeon bane
+/// "Bludgeoning Bane", the spells "Bludgeon Bane".
+#[must_use]
+pub fn buff_name(name: &str) -> &str {
+    if name.trim().eq_ignore_ascii_case("Bludgeoning Bane") {
+        "Bludgeon Bane"
+    } else {
+        name
+    }
+}
+
+/// Whether two names are one buff family's.
+#[must_use]
+pub fn same_buff(a: &str, b: &str) -> bool {
+    buff_name(a).eq_ignore_ascii_case(buff_name(b))
+}
+
 /// The names one family goes by in another era: the weapon buffs cast on a weapon became auras
 /// cast on oneself.
 fn aliases(name: &str) -> Vec<String> {
@@ -235,7 +253,7 @@ impl Catalogue {
     /// weapon's buff in one era and the aura in another.
     #[must_use]
     pub fn family_named(&self, name: &str) -> Vec<FamilyKey> {
-        let key = base_name(name).to_lowercase();
+        let key = buff_name(base_name(name)).to_lowercase();
         self.names.get(&key).cloned().unwrap_or_default()
     }
 
@@ -363,11 +381,13 @@ pub struct Character {
     pub equipped: Vec<Item>,
     /// The caster held, if any.
     pub caster: Option<u32>,
-    /// The weapon or shield held, if any (put away to hold a caster).
+    /// The weapon in the main hand, if any (put away to hold a caster).
     pub weapon: Option<u32>,
+    /// The shield or second weapon in the off hand, if any (put away to hold a caster too).
+    pub off_hand: Option<u32>,
     /// Casters in the pack.
     pub pack_casters: Vec<u32>,
-    /// Weapons in the pack: the one put away to hold a caster is still buffed.
+    /// Weapons and shields in the pack: those put away to hold a caster are still buffed.
     pub stowed: Vec<Item>,
     pub mana_sources: Vec<ManaSource>,
     /// Mana and the most it can be.
@@ -392,6 +412,61 @@ pub struct Character {
     pub items_ready: bool,
 }
 
+/// A weapon of either kind, in the item type.
+const WEAPON_TYPES: u32 = 0x0000_0101;
+/// Tries at putting one item back in hand before it is left in the pack.
+pub(crate) const PUT_BACK_TRIES: u32 = 3;
+/// How long after a put back that failed the next try waits.
+pub(crate) const PUT_BACK_WAIT: Duration = Duration::from_secs(2);
+
+/// What was in the hands when a caster was taken up from the pack, to be put back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Hands {
+    pub main: Option<u32>,
+    pub off: Option<u32>,
+}
+
+impl Hands {
+    /// Remembers what `c` holds now. A hand that is empty keeps what was remembered of it.
+    pub fn take(&mut self, c: &Character) {
+        self.main = c.weapon.or(self.main);
+        self.off = c.off_hand.or(self.off);
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.main.is_none() && self.off.is_none()
+    }
+
+    pub fn ids(self) -> impl Iterator<Item = u32> {
+        self.main.into_iter().chain(self.off)
+    }
+
+    /// The next item to go back and the command that puts it where it was: the main hand first,
+    /// as a second weapon goes only beside one. `None` once each is held again.
+    pub fn next_back(self, c: &Character) -> Option<(u32, Command)> {
+        if let Some(w) = self.main.filter(|w| c.weapon != Some(*w)) {
+            return Some((w, Command::Wield(w)));
+        }
+        let o = self.off.filter(|o| c.off_hand != Some(*o))?;
+        // A shield has one place to go; a second weapon must be told which hand.
+        let weapon = c.item(o).is_some_and(|i| i.item_type & WEAPON_TYPES != 0);
+        Some((
+            o,
+            if weapon {
+                Command::WieldOff(o)
+            } else {
+                Command::Wield(o)
+            },
+        ))
+    }
+
+    /// `id` is back in hand, or is not going back.
+    pub fn forget(&mut self, id: u32) {
+        self.main = self.main.filter(|w| *w != id);
+        self.off = self.off.filter(|o| *o != id);
+    }
+}
+
 impl Character {
     #[must_use]
     pub fn skill(&self, id: u32) -> Skill {
@@ -404,6 +479,15 @@ impl Character {
         self.effects
             .iter()
             .filter(|e| e.category == category)
+            .max_by_key(|e| (e.difficulty, e.left.unwrap_or(Duration::MAX)))
+    }
+
+    /// [`Self::effect_in`] leaving out what an item gives for as long as it is worn.
+    #[must_use]
+    pub fn cast_effect_in(&self, category: u32) -> Option<&Effect> {
+        self.effects
+            .iter()
+            .filter(|e| e.category == category && !(e.source.is_some() && e.left.is_none()))
             .max_by_key(|e| (e.difficulty, e.left.unwrap_or(Duration::MAX)))
     }
 

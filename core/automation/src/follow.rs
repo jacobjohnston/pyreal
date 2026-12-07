@@ -575,6 +575,21 @@ impl<C: From<Command>> Activity<C> for Follow {
         &[Signal::Moved]
     }
 
+    /// `range`: how near the leader is kept, in metres.
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
+        if key != "range" {
+            return Err(format!("{NAME} has no setting {key}."));
+        }
+        let metres = value
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|m| m.is_finite())
+            .ok_or_else(|| format!("{key} takes a number of metres."))?;
+        self.s.borrow_mut().settings.range = metres.clamp(0.5, 30.0);
+        Ok(())
+    }
+
     fn gives_way(&self) -> bool {
         true
     }

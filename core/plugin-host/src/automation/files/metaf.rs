@@ -98,6 +98,67 @@ fn args(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The arguments of a keyword whose last argument is text: `before` arguments read as [`args`]
+/// does, then the text: a brace group, or, unbraced (`Expr getvar[a] == 1`), the rest of the line
+/// whole rather than its first word.
+fn args_then_text(text: &str, before: usize) -> Result<Vec<String>, String> {
+    let mut rest = text.trim_start();
+    let mut out = Vec::new();
+    for _ in 0..before {
+        if rest.is_empty() {
+            return Ok(out);
+        }
+        let end = if rest.starts_with('{') {
+            let mut depth = 0;
+            let mut end = None;
+            for (j, d) in rest.char_indices() {
+                match d {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(j + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            end.ok_or_else(|| format!("a brace opened in {text:?} is never closed"))?
+        } else {
+            rest.find(|c: char| c.is_whitespace() || c == '{')
+                .unwrap_or(rest.len())
+        };
+        out.extend(args(&rest[..end])?);
+        rest = rest[end..].trim_start();
+    }
+    if rest.starts_with('{') {
+        out.extend(args(rest)?);
+    } else if !rest.is_empty() {
+        out.push(rest.trim_end().to_owned());
+    }
+    Ok(out)
+}
+
+/// How many arguments come before a keyword's text argument, for a keyword with one last; the
+/// keyword in lower case.
+fn text_after(kw: &str) -> Option<usize> {
+    Some(match kw {
+        "chatmatch" | "expr" | "setstate" | "chat" | "doexpr" | "chatexpr" | "destroyview" => 0,
+        "itemcountle" | "itemcountge" => 1,
+        "mobsindist_name" | "setwatchdog" => 2,
+        _ => return None,
+    })
+}
+
+/// A keyword's arguments, its text argument whole where it has one.
+fn args_of(kw: &str, rest: &str) -> Result<Vec<String>, String> {
+    match text_after(&kw.to_ascii_lowercase()) {
+        Some(n) => args_then_text(rest, n),
+        None => args(rest),
+    }
+}
+
 /// The keyword and the rest of a line.
 fn keyword(text: &str) -> (&str, &str) {
     let end = text
@@ -153,7 +214,10 @@ fn vital_of(k: &str) -> &'static str {
 
 /// A condition's kind and data from its keyword and arguments (its children apart).
 fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
-    let w = Want { a: args(rest)?, kw };
+    let w = Want {
+        a: args_of(kw, rest)?,
+        kw,
+    };
     let zero = Value::Int(0);
     let k = kw.to_ascii_lowercase();
     Ok(match k.as_str() {
@@ -195,7 +259,15 @@ fn condition(kw: &str, rest: &str) -> Result<(String, Value), String> {
             "monster_priority_count_within".into(),
             Value::map()
                 .with("c", int_of(w.arg(0)?, kw)?)
-                .with("r", num_of(w.arg(1)?, kw)?),
+                .with("r", num_of(w.arg(1)?, kw)?)
+                // The least priority counted: Metaf's third number (none: any monster fought).
+                .with(
+                    "p",
+                    match w.a.get(2) {
+                        Some(p) => int_of(p, kw)?,
+                        None => 0,
+                    },
+                ),
         ),
         "needtobuff" => ("need_to_buff".into(), zero),
         "nomobsindist" => (
@@ -262,7 +334,10 @@ fn action(
     rest: &str,
     navs: &std::collections::BTreeMap<String, String>,
 ) -> Result<(String, Value), String> {
-    let w = Want { a: args(rest)?, kw };
+    let w = Want {
+        a: args_of(kw, rest)?,
+        kw,
+    };
     let zero = Value::Int(0);
     Ok(match kw.to_ascii_lowercase().as_str() {
         "none" => ("none".into(), zero),

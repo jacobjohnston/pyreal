@@ -121,6 +121,17 @@ pub enum PreviewLight {
     Spot,
 }
 
+/// What a popped-out window shows this frame: a picture of its own, drawn on its own window over
+/// black, from the same uploaded textures as the overlay.
+#[derive(Debug, Clone)]
+pub struct PopoutPicture {
+    /// The window, as the host has it ([`crate::window::PopoutWindow`]).
+    pub window: crate::window::PopoutWindow,
+    /// The picture's triangles, in order, in clip space for a picture `window.size` big. Preview
+    /// spaces, see-through grounds' blur and world depth are the game window's alone.
+    pub items: Vec<OverlayItem>,
+}
+
 /// One step of the overlay, in drawing order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OverlayItem {
@@ -176,6 +187,46 @@ pub struct WaypointRing {
     pub radius: f32,
     /// How far over the ground the camera stands, metres, when there is no player to ring.
     pub camera_height: Option<f32>,
+}
+
+/// What a navigation mark's route point does there: the picture inside its ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NavGlyph {
+    /// A point walked to.
+    #[default]
+    Point,
+    /// A wait there.
+    Pause,
+    /// A portal used there.
+    Portal,
+    /// A recall cast there.
+    Recall,
+    /// A jump from there.
+    Jump,
+    /// Someone or something used there: a vendor, a person.
+    Use,
+    /// A line said in chat there.
+    Chat,
+}
+
+/// A navigation mark: a ring laid on the ground at a route's point, as the selection's ring is,
+/// in its own colour, with a picture inside for what the point does. A front end that wants them
+/// asks for them each frame, in the route's order; asking for none takes them away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NavMark {
+    /// Where it lies.
+    pub at: pyreal_primitives::Position,
+    /// Metres from its middle to its rim.
+    pub radius: f32,
+    /// Its colour, packed `0xAARRGGBB`.
+    pub colour: u32,
+    pub glyph: NavGlyph,
+    /// A jump's way, radians clockwise from north.
+    pub heading: f32,
+    /// The point walked to next: its ring turns, as the selection's does.
+    pub next: bool,
+    /// A trail runs on the ground to it from the mark before it.
+    pub joined: bool,
 }
 
 /// Where an administrator's teleport aims: the drawn surface under the pointer (the ground, a

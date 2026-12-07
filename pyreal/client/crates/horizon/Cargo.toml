@@ -27,6 +27,8 @@ pyreal-assets.workspace = true
 pyreal-input.workspace = true
 # The widget kit the interface is drawn with: its draw lists, art, text, widgets and the pad's focus.
 pyreal-ui-kit.workspace = true
+# RynthAi's dashboard, a window of its own beside Automation.
+pyreal-rynthai-panel.workspace = true
 # The plugins' windows, HUDs and marks, seated among the interface's own, and their declared trees.
 pyreal-plugin-ui.workspace = true
 pyreal-plugin-api.workspace = true

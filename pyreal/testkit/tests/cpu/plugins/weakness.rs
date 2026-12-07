@@ -183,12 +183,10 @@ fn a_worlds_own_table_outranks_pyreals_and_is_read_again_when_it_changes() {
         Some("Weak to slashing."),
         "the world's row, not Pyreal's"
     );
-    let kept = dir
-        .path()
-        .join("automation")
+    let kept = super::suite::root(dir.path())
         .join("unknown")
         .join(WORLD_FILE);
-    assert!(kept.exists() || dir.path().join("automation").read_dir().unwrap().count() > 1);
+    assert!(kept.exists() || super::suite::root(dir.path()).read_dir().unwrap().count() > 1);
     fight(&mut run);
     assert!(!wielded(&run, AXE), "{:#?}", run.sent());
     // The world changes its table; the client reads it at the next fetch.
@@ -228,13 +226,12 @@ fn blows_landed_are_learned_per_world_and_used_where_no_table_has_the_creature()
         run.sent()
     );
     run.host().flush();
-    let world_dirs: Vec<_> = std::fs::read_dir(dir.path().join("automation"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|e| e.path().join(LEARNED_FILE).exists())
+    let world_dirs: Vec<_> = super::suite::servers(dir.path())
+        .into_iter()
+        .filter(|d| d.join(LEARNED_FILE).exists())
         .collect();
     assert_eq!(world_dirs.len(), 1, "one world's file");
-    let text = std::fs::read_to_string(world_dirs[0].path().join(LEARNED_FILE)).unwrap();
+    let text = std::fs::read_to_string(world_dirs[0].join(LEARNED_FILE)).unwrap();
     assert!(text.contains("90001\tHollow Golem\tplay\t"), "{text}");
 }
 

@@ -69,13 +69,18 @@ pub fn write(route: &Value) -> Result<String, String> {
             }
             "portal" => {
                 let (ns, ew, z) = at(p.get("exit"))?;
+                let tie = if p.get("tie").as_bool() == Some(true) {
+                    "True"
+                } else {
+                    "False"
+                };
                 let mut l = place(6)?;
                 l.extend([
                     s(p.get("name"), &what)?,
                     i(p.get("class"), &what)?.to_string(),
-                    "False".into(),
-                    num(ns),
+                    tie.into(),
                     num(ew),
+                    num(ns),
                     num(z),
                 ]);
                 l

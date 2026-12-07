@@ -7,7 +7,8 @@ use pyreal_plugin_api::combat::{CombatEvent, DamageType, Height};
 use pyreal_plugin_api::{AutoDomain, BotFeature, BotRule, DomainRule};
 
 use crate::combat::{
-    CombatSettings, Debuff, Monster, MonsterRule, MonsterRules, Weaknesses, WeaponChoice,
+    CombatSettings, Debuff, Monster, MonsterRule, MonsterRules, OffHand, Style, Weaknesses,
+    WeaponChoice,
 };
 use crate::sample_combat::{monster, Fight, AXE, BOW, SWORD, WAND};
 use crate::{Command, InputKind, Phase};
@@ -1218,4 +1219,128 @@ fn a_resisted_bolt_does_not_bring_back_the_last_debuff() {
     });
     f.run(100);
     assert_eq!(casts_of(&f, 0x1004), 1, "{:?}", f.commands());
+}
+
+#[test]
+fn the_rule_for_anything_else_is_the_best_weapon_when_it_says_none_and_a_named_rule_still_defers() {
+    // What a player plays by: the Default row has no "as the fight says" to fall back on.
+    let rs = MonsterRules::for_play(vec![rule("Mattekar", 2)]);
+    assert_eq!(rs.default_rule().weapon, WeaponChoice::Auto);
+    // A rule that names a monster and says no weapon still defers to it.
+    assert_eq!(rs.rule_for("Mattekar").weapon, WeaponChoice::Default);
+    // A Default row that names a weapon keeps it.
+    let named = MonsterRule {
+        weapon: WeaponChoice::Named("Iron Sword".into()),
+        ..MonsterRule::anything_else()
+    };
+    let rs = MonsterRules::for_play(vec![named]);
+    assert_eq!(
+        rs.default_rule().weapon,
+        WeaponChoice::Named("Iron Sword".into())
+    );
+}
+
+#[test]
+fn a_named_rule_leaves_its_weapon_off_hand_and_style_to_the_rule_for_anything_else() {
+    let mut any = rule("", 1);
+    any.weapon = WeaponChoice::Auto;
+    any.off_hand = Some(OffHand::Shield);
+    any.style = Style::Melee;
+    let mut named = rule("Frost Golem", 1);
+    named.weapon = WeaponChoice::Named("Fire Axe".into());
+    let rs = MonsterRules::new(vec![rule("Mattekar", 2), named, any]);
+    let r = rs.fought_by("Mattekar");
+    assert_eq!(
+        (r.priority, &r.weapon, r.off_hand, r.style),
+        (2, &WeaponChoice::Auto, Some(OffHand::Shield), Style::Melee)
+    );
+    // A rule that names its weapon settles how it is fought.
+    let r = rs.fought_by("Frost Golem");
+    assert_eq!(r.weapon, WeaponChoice::Named("Fire Axe".into()));
+    assert_eq!((r.off_hand, r.style), (Some(OffHand::Shield), Style::Auto));
+    // What the rule says itself is kept.
+    let mut own = rule("Wisp", 1);
+    own.off_hand = Some(OffHand::None);
+    own.style = Style::War;
+    let rs = MonsterRules::new(vec![own, rs.default_rule().clone()]);
+    let r = rs.fought_by("Wisp");
+    assert_eq!((r.off_hand, r.style), (Some(OffHand::None), Style::War));
+    assert_eq!(rs.fought_by("Tusker").style, Style::Melee);
+}
+
+#[test]
+fn the_weapon_named_for_anything_else_is_taken_after_a_slayer() {
+    let mut any = rule("", 1);
+    any.weapon = WeaponChoice::Named("Fire Axe".into());
+    let settings = rules(vec![rule("Mattekar", 1), any]);
+    let mut f = Fight::new(settings.clone(), vec![monster(1, "Mattekar", 3.0)]);
+    on(&mut f);
+    f.run(6);
+    assert_eq!(f.commands()[0], Command::Wield(AXE));
+
+    let mut g = Fight::new(settings, vec![monster(1, "Mattekar", 3.0)]);
+    g.field.monsters[0].species = Some(5);
+    for w in &mut g.field.weapons {
+        if w.id == SWORD {
+            w.slayer = Some((5, Some(3.0)));
+        }
+    }
+    on(&mut g);
+    g.run(6);
+    assert!(!g.commands().contains(&Command::Wield(AXE)), "the slayer");
+    assert!(!attacks(&g).is_empty());
+}
+
+#[test]
+fn a_weapon_a_rule_names_wins_over_its_style_and_a_style_with_no_weapon_is_let_go() {
+    let mut named = rule("Mattekar", 1);
+    named.weapon = WeaponChoice::Named("Fire Axe".into());
+    named.style = Style::Missile;
+    let mut f = Fight::new(rules(vec![named]), vec![monster(1, "Mattekar", 3.0)]);
+    on(&mut f);
+    f.run(8);
+    assert_eq!(f.commands()[0], Command::Wield(AXE));
+    assert!(!attacks(&f).is_empty());
+
+    // No launcher carried: fought as if no style were asked.
+    let mut missile = rule("Mattekar", 1);
+    missile.style = Style::Missile;
+    let mut g = Fight::new(rules(vec![missile]), vec![monster(1, "Mattekar", 3.0)]);
+    g.field.weapons.retain(|w| w.id != BOW);
+    on(&mut g);
+    g.run(8);
+    assert!(!attacks(&g).is_empty(), "{:?}", g.commands());
+}
+
+#[test]
+fn a_school_the_character_has_not_trained_is_no_style_to_keep_to() {
+    let mut void = rule("Drudge Skulker", 1);
+    void.style = Style::Void;
+    let settings = CombatSettings {
+        weapon: Some("Ivory Wand".into()),
+        ..rules(vec![void])
+    };
+    let mut f = Fight::new(settings, vec![monster(1, "Drudge Skulker", 12.0)]);
+    f.character.skills.remove(&crate::School::Void.skill());
+    on(&mut f);
+    f.run(8);
+    assert!(
+        f.commands().contains(&Command::Cast {
+            spell: 0x1001,
+            target: Some(1)
+        }),
+        "{:?}",
+        f.commands()
+    );
+}
+
+#[test]
+fn the_most_health_of_a_name_is_learned_from_its_kills() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Mattekar", 3.0)]);
+    assert_eq!(f.handle.learned_health("Mattekar"), None);
+    on(&mut f);
+    f.run(60);
+    assert!(f.hp(1) <= 0);
+    let learned = f.handle.learned_health("Mattekar").expect("a kill");
+    assert!(learned > 0.0, "{learned}");
 }

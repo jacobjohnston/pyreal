@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use pyreal_assets::tables::{SpellBase, SpellTable};
 use pyreal_automation::{
-    Ammo, Arm, CombatSettings, CombatSpell, Debuff, Field, Fixture, FixtureKind, Monster,
-    MonsterRule, MonsterRules, OffHand, Ranking, School, Shape, Shield, SpellKind, Style, Unlist,
-    Unlisted, Vital, Weapon, WeaponChoice,
+    power, Ammo, Arm, CombatSettings, CombatSpell, Debuff, Field, Fixture, FixtureKind, Monster,
+    MonsterRule, MonsterRules, OffHand, PetDevice, Power, PowerMode, Ranking, School, Shape,
+    Shield, SpellKind, Style, Unlist, Unlisted, Vital, Weapon, WeaponChoice, TOP_PRIORITY,
 };
+use pyreal_client_runtime::flight::{self, Flight};
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_plugin_api::combat::{CombatEvent, DamageType, Height, Side};
 use pyreal_primitives::ObjectId;
@@ -58,6 +59,100 @@ const WIELD_SETS: [(u32, u32, u32); 4] = [
 ];
 /// Int property 25, the character's level.
 const LEVEL: u32 = 25;
+/// Int properties 92 and 91, an essence's charges and its most; 366 and 368, the skill its use
+/// asks trained or specialized (Summoning, 54, for a combat pet's); 18, its effects, which tell
+/// the element of its pet.
+const STRUCTURE: u32 = 92;
+const MAX_STRUCTURE: u32 = 91;
+const USE_REQUIRES_SKILL: u32 = 366;
+const USE_REQUIRES_SKILL_SPEC: u32 = 368;
+const UI_EFFECTS: u32 = 18;
+/// What refills an empty essence.
+const SPIRIT: &str = "Encapsulated Spirit";
+
+/// A pet essence in the pack, by its signs as RynthAi's `PetDeviceKind` reads them: a combat
+/// pet's carries charges or asks for Summoning; one named an essence that shows neither summons
+/// a passive pet. `None` for anything else.
+fn pet_device(id: u32, name: &str, int: &dyn Fn(u32) -> Option<u32>) -> Option<PetDevice> {
+    let summoning = [USE_REQUIRES_SKILL, USE_REQUIRES_SKILL_SPEC]
+        .into_iter()
+        .any(|k| int(k) == Some(pyreal_automation::SUMMONING));
+    let charges = int(STRUCTURE);
+    let essence = name.to_ascii_lowercase().contains("essence");
+    if !summoning && !essence {
+        return None;
+    }
+    Some(PetDevice {
+        id,
+        name: name.to_owned(),
+        charges,
+        combat: summoning || charges.is_some() || int(MAX_STRUCTURE).is_some(),
+        element: pet_element(int(UI_EFFECTS).unwrap_or(0), name),
+    })
+}
+
+/// The element of an essence's pet: by its effects, else by words in its name, as RynthAi's
+/// `PetChoice` reads them.
+fn pet_element(effects: u32, name: &str) -> Option<DamageType> {
+    const BY_EFFECT: [(u32, DamageType); 8] = [
+        (0x20, DamageType::Fire),
+        (0x40, DamageType::Lightning),
+        (0x80, DamageType::Cold),
+        (0x100, DamageType::Acid),
+        (0x200, DamageType::Bludgeon),
+        (0x400, DamageType::Slash),
+        (0x800, DamageType::Pierce),
+        (0x1000, DamageType::Nether),
+    ];
+    const BY_WORD: [(&[&str], DamageType); 6] = [
+        (
+            &[
+                "fire",
+                "flame",
+                "blaz",
+                "burn",
+                "scorch",
+                "charred",
+                "inferno",
+                "magma",
+                "incendiary",
+            ],
+            DamageType::Fire,
+        ),
+        (
+            &[
+                "frost", "blizzard", "arctic", "ice", "frozen", "glacial", "cold",
+            ],
+            DamageType::Cold,
+        ),
+        (
+            &[
+                "lightning",
+                "electric",
+                "storm",
+                "spark",
+                "shock",
+                "thunder",
+                "voltaic",
+            ],
+            DamageType::Lightning,
+        ),
+        (
+            &["acid", "caustic", "corros", "blister", "toxic"],
+            DamageType::Acid,
+        ),
+        (&["nether", "void", "shadow"], DamageType::Nether),
+        (&["golem"], DamageType::Bludgeon),
+    ];
+    if let Some((_, t)) = BY_EFFECT.iter().find(|(bit, _)| effects & bit != 0) {
+        return Some(*t);
+    }
+    let n = name.to_ascii_lowercase();
+    BY_WORD
+        .iter()
+        .find(|(words, _)| words.iter().any(|w| n.contains(w)))
+        .map(|(_, t)| *t)
+}
 /// The rending imbues, by the damage type each rends.
 const RENDS: [(u32, DamageType); 8] = [
     (0x8, DamageType::Slash),
@@ -492,6 +587,65 @@ fn wield_sets(world: &pyreal_client_model::World, id: ObjectId) -> Vec<(i64, i64
         .collect()
 }
 
+/// What the character attacks with, as far as the way it flies goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Aim {
+    /// Along the straight line, or by hand.
+    Line,
+    /// A launcher or thrown weapons, whose missiles rise on their way.
+    Missile(Flight),
+    /// A caster, knowing arc spells.
+    Arcs,
+}
+
+impl Aim {
+    fn of(
+        frame: &HookFrame<'_>,
+        me: ObjectId,
+        arcs: bool,
+        rules: &pyreal_automation::SightRules,
+    ) -> Self {
+        let world = frame.world;
+        for (_, w) in world.tables.weenies.iter() {
+            if w.pwd.wielder_id != Some(me) {
+                continue;
+            }
+            let t = w.inq_type();
+            if t & item_type::CASTER != 0 {
+                return if arcs { Self::Arcs } else { Self::Line };
+            }
+            // Ammunition is of the missile weapons' type too, and is not what shoots.
+            let valid = w.pwd.valid_locations.unwrap_or(0);
+            let ammo = w.pwd.combat_use == Some(3)
+                || (valid & loc::MISSILE_AMMO != 0 && valid & loc::MISSILE_WEAPON == 0);
+            if t & item_type::MISSILE_WEAPON == 0 || ammo {
+                continue;
+            }
+            // Without its rise a missile is judged by the straight line alone.
+            if !rules.missile_arcs {
+                return Self::Line;
+            }
+            let speed = if w.pwd.max_stack_size.is_some_and(|n| n > 1) {
+                rules.thrown
+            } else {
+                match w
+                    .pwd
+                    .ammo_type
+                    .map(u32::from)
+                    .filter(|t| *t != 0)
+                    .or_else(|| ammo_by_name(&w.pwd.name))
+                {
+                    Some(2) => rules.crossbow,
+                    Some(4) => rules.thrown,
+                    _ => rules.bow,
+                }
+            };
+            return Self::Missile(Flight::Missile { speed });
+        }
+        Self::Line
+    }
+}
+
 /// What the client keeps between frames for Auto-Combat.
 #[derive(Debug)]
 pub struct Fighting {
@@ -502,13 +656,21 @@ pub struct Fighting {
     /// How long the last build took.
     pub took: std::time::Duration,
     pub builds: u64,
-    /// Each monster's line of sight as last swept, and when (frame time).
-    sights: BTreeMap<u32, (bool, f64)>,
+    /// Each monster's line of sight as last swept, whether an arc spell would fly to it, and
+    /// when (frame time).
+    sights: BTreeMap<u32, (bool, Option<bool>, f64)>,
+    /// What the sights were swept for.
+    aim: Aim,
+    /// How the player has sight judged.
+    rules: pyreal_automation::SightRules,
     /// Lines of sight swept, all told.
     pub sweeps: u64,
     /// How far monsters are looked for now, metres.
     reach: f32,
-    /// The monsters past [`LOOK_RANGE`] at the last look at them, and when it was (frame time).
+    /// How far monsters are looked at every time, their lines of sight swept: [`LOOK_RANGE`],
+    /// farther while the fight reaches farther.
+    near: f32,
+    /// The monsters past `near` at the last look at them, and when it was (frame time).
     far: Vec<Monster>,
     far_at: Option<f64>,
     /// The names that struck at the character, and when (frame time).
@@ -523,8 +685,11 @@ impl Default for Fighting {
             took: std::time::Duration::ZERO,
             builds: 0,
             sights: BTreeMap::new(),
+            aim: Aim::Line,
+            rules: pyreal_automation::SightRules::default(),
             sweeps: 0,
             reach: LOOK_RANGE,
+            near: LOOK_RANGE,
             far: Vec::new(),
             far_at: None,
             struck: BTreeMap::new(),
@@ -538,20 +703,35 @@ impl Fighting {
         Self::default()
     }
 
+    /// Judge sight by `rules` from now: what was swept by others is swept again.
+    pub fn set_sight_rules(&mut self, rules: pyreal_automation::SightRules) {
+        if rules != self.rules {
+            self.rules = rules;
+            self.sights.clear();
+        }
+    }
+
+    /// How sight is judged now.
+    #[must_use]
+    pub const fn sight_rules(&self) -> pyreal_automation::SightRules {
+        self.rules
+    }
+
     /// Look for monsters out to `metres` ([`LOOK_RANGE`] at the least): farther while an area
-    /// hunt is on.
-    pub fn set_reach(&mut self, metres: f32) {
-        self.reach = metres.max(LOOK_RANGE);
-        if self.reach <= LOOK_RANGE {
+    /// hunt is on. Those out to `fight`, as far as the fight reaches, are looked at every time.
+    pub fn set_reach(&mut self, metres: f32, fight: f32) {
+        self.near = fight.max(LOOK_RANGE);
+        self.reach = metres.max(self.near);
+        if self.reach <= self.near {
             self.far.clear();
             self.far_at = None;
         }
     }
 
-    /// Whether the monsters past [`LOOK_RANGE`] are due another look at `now`.
+    /// Whether the monsters past the near ones are due another look at `now`.
     #[must_use]
     pub fn far_due(&self, now: f64) -> bool {
-        self.reach > LOOK_RANGE && self.far_at.is_none_or(|t| now - t >= FAR_EVERY || now < t)
+        self.reach > self.near && self.far_at.is_none_or(|t| now - t >= FAR_EVERY || now < t)
     }
 
     /// The fights' events at `now` (frame time): each monster's health, and who struck at the
@@ -603,6 +783,11 @@ impl Fighting {
         self.struck
             .retain(|_, t| now - *t < STRUCK_KEPT && now >= *t);
         let mut far = Vec::new();
+        // The character's own pets: "<name>'s ..." creatures.
+        let pet_prefix = world
+            .weenie(me)
+            .map(|w| format!("{}'s ", w.pwd.name))
+            .filter(|p| p.len() > 3);
         if let Some(here) = frame.places.player() {
             for (id, w) in world.tables.weenies.iter() {
                 let bits = w.pwd.bitfield;
@@ -610,6 +795,13 @@ impl Fighting {
                     || w.pwd.obj_type & item_type::CREATURE == 0
                     || bits & (bitfield::PLAYER | bitfield::CORPSE) != 0
                 {
+                    continue;
+                }
+                if pet_prefix
+                    .as_deref()
+                    .is_some_and(|p| w.pwd.name.starts_with(p))
+                {
+                    field.pets_out.push(id.0);
                     continue;
                 }
                 let at = frame.places.object(id);
@@ -641,7 +833,7 @@ impl Fighting {
                 let (Some(at), Some(distance)) = (at, off) else {
                     continue;
                 };
-                if distance > LOOK_RANGE && !far_due {
+                if distance > self.near && !far_due {
                     continue;
                 }
                 let profile = world
@@ -653,7 +845,7 @@ impl Fighting {
                         .filter(|c| c.max_health > 0)
                         .map(|c| c.health as f32 / c.max_health as f32)
                 });
-                let into = if distance > LOOK_RANGE {
+                let into = if distance > self.near {
                     &mut far
                 } else {
                     &mut field.monsters
@@ -669,6 +861,7 @@ impl Fighting {
                     species: crate::reads::int(world, id, super::weakness::CREATURE_TYPE)
                         .and_then(|v| u32::try_from(v).ok()),
                     in_sight: None,
+                    lob: None,
                 });
             }
             field.fixtures = fixtures(frame, &here);
@@ -678,6 +871,15 @@ impl Fighting {
             self.far_at = Some(frame.local_time);
         }
         // Lines of sight are swept only to the monsters near enough to fight.
+        let arcs = self.spells.as_ref().is_some_and(|(_, s)| {
+            s.iter()
+                .any(|s| matches!(s.kind, SpellKind::Attack(Shape::Arc, _)))
+        });
+        let aim = Aim::of(frame, me, arcs, &self.rules);
+        if aim != self.aim {
+            self.aim = aim;
+            self.sights.clear();
+        }
         self.sight(frame, &mut field);
         let near: std::collections::BTreeSet<u32> = field.monsters.iter().map(|m| m.id).collect();
         field
@@ -714,6 +916,16 @@ impl Fighting {
             // Ammunition by its use, else by the ammunition slot it goes in.
             let ammo = w.pwd.combat_use == Some(3)
                 || (valid & loc::MISSILE_AMMO != 0 && valid & loc::MISSILE_WEAPON == 0);
+            if !held {
+                if w.pwd.name.contains(SPIRIT) {
+                    field.spirits.push(id.0);
+                    continue;
+                }
+                if let Some(p) = pet_device(id.0, &w.pwd.name, &int) {
+                    field.pets.push(p);
+                    continue;
+                }
+            }
             match w.pwd.combat_use {
                 _ if ammo => {
                     field.ammo.push(Ammo {
@@ -780,6 +992,8 @@ impl Fighting {
         field.weapons.sort_by_key(|w| w.id);
         field.ammo.sort_by_key(|a| a.id);
         field.shields.sort_by_key(|sh| sh.id);
+        field.pets.sort_by_key(|p| p.id);
+        field.spirits.sort_unstable();
         let known: Vec<u32> = world
             .player_qualities()
             .and_then(|q| q.spell_book.as_ref())
@@ -811,6 +1025,11 @@ impl Fighting {
         let now = frame.local_time;
         let ids: std::collections::BTreeSet<u32> = field.monsters.iter().map(|m| m.id).collect();
         self.sights.retain(|id, _| ids.contains(id));
+        // Not looked for: every monster is taken to be in sight.
+        if !self.rules.on {
+            self.sights.clear();
+            return;
+        }
         let Some(here) = frame.places.player() else {
             return;
         };
@@ -818,7 +1037,7 @@ impl Fighting {
             .monsters
             .iter()
             .map(|m| {
-                let at = self.sights.get(&m.id).map_or(f64::MIN, |(_, t)| *t);
+                let at = self.sights.get(&m.id).map_or(f64::MIN, |(.., t)| *t);
                 (at, m.distance, m.id)
             })
             .filter(|(at, ..)| now - *at >= SIGHT_KEPT)
@@ -830,12 +1049,32 @@ impl Fighting {
             };
             let eye = |p| crate::places::raised(p, crate::places::SIGHT_HEIGHT);
             self.sweeps += 1;
-            if let Some(clear) = frame.places.sight(&eye(&here), &eye(&at)) {
-                self.sights.insert(id, (clear, now));
+            let Some(mut clear) = frame.places.sight(&eye(&here), &eye(&at)) else {
+                continue;
+            };
+            let mut lob = None;
+            match self.aim {
+                // An arrow that would hit the ceiling on its way is no shot.
+                Aim::Missile(flight) if clear => {
+                    self.sweeps += 1;
+                    clear = frame.places.flies(&eye(&here), &eye(&at), flight) != Some(false);
+                }
+                Aim::Arcs if clear => {
+                    self.sweeps += 1;
+                    let head = crate::places::raised(&here, f64::from(flight::ARC_SPELL_FROM));
+                    let arc = Flight::Lob {
+                        speed: self.rules.arc_spell,
+                    };
+                    lob = frame.places.flies(&head, &eye(&at), arc);
+                }
+                _ => {}
             }
+            self.sights.insert(id, (clear, lob, now));
         }
         for m in &mut field.monsters {
-            m.in_sight = self.sights.get(&m.id).map(|(c, _)| *c);
+            let seen = self.sights.get(&m.id);
+            m.in_sight = seen.map(|(c, ..)| *c);
+            m.lob = seen.and_then(|(_, l, _)| *l);
         }
     }
 
@@ -846,11 +1085,19 @@ impl Fighting {
     }
 }
 
-/// Auto-Combat's settings from `<settings>/automation/auto-combat.toml`: `range`, `height`,
-/// `power`, `weapon`, `weapons`, `caster`, `selected_first`, `off_hand`, `debuff_all`,
-/// `ranking`, `target_lock`, `spell_margin`, `drain_under_percent`, `give_up_seconds`, the
-/// `[stay_alive]` table, and
-/// the `[[monster]]` rules (each with its `style` and `shapes`).
+/// The farthest a fight's range is set, and the farthest the one fought is kept, metres.
+pub const MAX_RANGE: f32 = 200.0;
+const MAX_DISENGAGE: f32 = 250.0;
+
+/// Auto-Combat's settings from `<settings>/automation/auto-combat.toml`: `range`, `disengage`,
+/// `ring_range`, `ring_targets`, `blast_range`, `blast_targets`, `wall_range`, `wall_targets`,
+/// `height`, `power`, `weapon`, `weapons`, `caster`, `selected_first`, `off_hand`, `debuff_all`,
+/// `ranking`, `target_lock`, `spell_margin`, `drain_under_percent`, `keep_weapon_under_percent`,
+/// `give_up_seconds` (0 never), `tries`, `unreached_seconds`, `attack_settle_ms`,
+/// `swap_gain_percent`, the `[sight]` table, the
+/// `[stay_alive]`, `[kite]` and `[summons]` tables, and
+/// the `[[monster]]` rules (each with its `style` and `shapes`, `expression`, `kite`,
+/// `pet_damage`, `custom_debuffs` and `off_hand_item`).
 #[must_use]
 pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
     let mut s = CombatSettings::default();
@@ -876,7 +1123,27 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
     };
     #[allow(clippy::cast_possible_truncation)]
     if let Some(r) = num(&doc, "range") {
-        s.range = r.clamp(2.0, 60.0) as f32;
+        s.range = r.clamp(2.0, f64::from(MAX_RANGE)) as f32;
+    }
+    for (key, most, into) in [
+        ("disengage", MAX_DISENGAGE, &mut s.disengage),
+        ("ring_range", MAX_RANGE, &mut s.ring_range),
+        ("blast_range", MAX_RANGE, &mut s.blast_range),
+        ("wall_range", MAX_RANGE, &mut s.wall_range),
+    ] {
+        #[allow(clippy::cast_possible_truncation)]
+        if let Some(m) = num(&doc, key).filter(|m| m.is_finite()) {
+            *into = m.clamp(0.0, f64::from(most)) as f32;
+        }
+    }
+    for (key, into) in [
+        ("ring_targets", &mut s.ring_targets),
+        ("blast_targets", &mut s.blast_targets),
+        ("wall_targets", &mut s.wall_targets),
+    ] {
+        if let Some(n) = int(&doc, key) {
+            *into = u32::try_from(n.clamp(1, 50)).unwrap_or(1);
+        }
     }
     if let Some(h) = text_of(&doc, "height")
         .as_deref()
@@ -884,9 +1151,38 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
     {
         s.height = h;
     }
-    if let Some(p) = int(&doc, "power") {
-        s.power = u8::try_from(p.clamp(0, 100)).unwrap_or(85);
+    let percent = |p: i64| u8::try_from(p.clamp(0, 100)).unwrap_or(100);
+    let power_of = |k: &str| {
+        int(&doc, k).map(|p| Power::At(percent(p))).or_else(|| {
+            text_of(&doc, k)
+                .filter(|w| w.trim().eq_ignore_ascii_case("auto"))
+                .map(|_| Power::Auto)
+        })
+    };
+    match power_of("power") {
+        Some(Power::At(p)) => s.power = p,
+        Some(Power::Auto) => s.power_auto = true,
+        None => {}
     }
+    s.missile_power = power_of("missile_power");
+    s.missile_height = text_of(&doc, "missile_height")
+        .as_deref()
+        .and_then(Height::from_key);
+    if let Some(b) = doc.get("use_recklessness").and_then(toml::Value::as_bool) {
+        s.use_recklessness = b;
+    }
+    if let Some(p) = int(&doc, "variable_power_min") {
+        s.varied_power.0 = percent(p);
+    }
+    if let Some(p) = int(&doc, "variable_power_max") {
+        s.varied_power.1 = percent(p);
+    }
+    if let Some(b) = doc.get("dirty_fighting").and_then(toml::Value::as_bool) {
+        s.dirty_fighting = b;
+    }
+    s.dirty_fighting_then = text_of(&doc, "dirty_fighting_then")
+        .as_deref()
+        .and_then(Height::from_key);
     s.weapon = text_of(&doc, "weapon").filter(|w| !w.trim().is_empty());
     s.weapons = strings(doc.get("weapons"));
     s.caster = text_of(&doc, "caster").filter(|w| !w.trim().is_empty());
@@ -900,6 +1196,14 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
         s.target_lock = b;
     }
     let mut problems = Vec::new();
+    if let Some(o) = text_of(&doc, "dirty_fighting_order") {
+        match power::height_order(&o) {
+            Some(order) => s.dirty_fighting_order = order,
+            None => problems.push(format!(
+                "The Dirty Fighting order {o} is not one to three of H, M and L, each once."
+            )),
+        }
+    }
     match text_of(&doc, "ranking") {
         None => {}
         Some(r) => match Ranking::from_key(&r) {
@@ -926,8 +1230,49 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
         let f = d.clamp(0, 100) as f32 / 100.0;
         s.drain_under = f;
     }
+    if let Some(k) = int(&doc, "keep_weapon_under_percent") {
+        #[allow(clippy::cast_precision_loss)]
+        let f = k.clamp(0, 100) as f32 / 100.0;
+        s.keep_weapon_under = f;
+    }
     if let Some(g) = int(&doc, "give_up_seconds") {
-        s.give_up = std::time::Duration::from_secs(u64::try_from(g.clamp(10, 600)).unwrap_or(60));
+        // 0 never gives up; anything else is ten seconds at the least.
+        let g = if g <= 0 { 0 } else { g.clamp(10, 600) };
+        s.give_up = std::time::Duration::from_secs(u64::try_from(g).unwrap_or(60));
+    }
+    let whole = |k: &str, lo: i64, hi: i64| {
+        int(&doc, k).map(|v| u32::try_from(v.clamp(lo, hi)).unwrap_or(0))
+    };
+    if let Some(n) = whole("tries", 1, 20) {
+        s.tries = n;
+    }
+    if let Some(n) = whole("unreached_seconds", 5, 600) {
+        s.leave_unreached = std::time::Duration::from_secs(n.into());
+    }
+    if let Some(n) = whole("attack_settle_ms", 500, 5000) {
+        s.attack_settle = std::time::Duration::from_millis(n.into());
+    }
+    if let Some(n) = whole("swap_gain_percent", 0, 200) {
+        s.swap_gain_percent = n;
+    }
+    if let Some(t) = doc.get("sight").and_then(toml::Value::as_table) {
+        let flag = |k: &str, d: bool| t.get(k).and_then(toml::Value::as_bool).unwrap_or(d);
+        #[allow(clippy::cast_possible_truncation)]
+        let speed = |k: &str, d: f32| {
+            num(t, k).filter(|m| m.is_finite()).map_or(d, |m| {
+                let (lo, hi) = pyreal_automation::SightRules::SPEEDS.into_inner();
+                (m as f32).clamp(lo, hi)
+            })
+        };
+        let was = s.sight;
+        s.sight = pyreal_automation::SightRules {
+            on: flag("check", was.on),
+            missile_arcs: flag("missile_arcs", was.missile_arcs),
+            bow: speed("bow", was.bow),
+            crossbow: speed("crossbow", was.crossbow),
+            thrown: speed("thrown", was.thrown),
+            arc_spell: speed("arc_spell", was.arc_spell),
+        };
     }
     if let Some(t) = doc.get("stay_alive").and_then(toml::Value::as_table) {
         let pct = |k: &str, d: f32| {
@@ -949,6 +1294,44 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
             s.retreat_metres = m.clamp(5.0, 60.0) as f32;
         }
     }
+    if let Some(t) = doc.get("kite").and_then(toml::Value::as_table) {
+        #[allow(clippy::cast_possible_truncation)]
+        if let Some(m) = num(t, "metres").filter(|m| m.is_finite()) {
+            s.kite_metres = m.clamp(
+                f64::from(pyreal_automation::combat::kite::LEAST_PULL),
+                100.0,
+            ) as f32;
+        }
+        if let Some(b) = t.get("tag_first").and_then(toml::Value::as_bool) {
+            s.kite_tag_first = b;
+        }
+    }
+    if let Some(t) = doc.get("summons").and_then(toml::Value::as_table) {
+        if let Some(b) = t.get("summon").and_then(toml::Value::as_bool) {
+            s.summon = b;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        if let Some(m) = num(t, "range").filter(|m| m.is_finite()) {
+            s.pet_range = m.clamp(1.0, f64::from(MAX_RANGE)) as f32;
+        }
+        if let Some(n) = int(t, "monsters") {
+            s.pet_monsters = u32::try_from(n.clamp(1, 50)).unwrap_or(1);
+        }
+        if let Some(b) = t.get("refill").and_then(toml::Value::as_bool) {
+            s.pet_refill = b;
+        }
+        match text_of(t, "element").as_deref().map(str::trim) {
+            None | Some("" | "any" | "auto") => {}
+            Some(e) => match DamageType::from_key(e) {
+                Some(e) => s.pet_element = Some(e),
+                None => problems.push(format!("The pet element {e} is no damage type.")),
+            },
+        }
+        s.pets = strings(t.get("essences"))
+            .into_iter()
+            .filter(|n| !n.trim().is_empty())
+            .collect();
+    }
     let mut rules = Vec::new();
     for t in doc
         .get("monster")
@@ -961,8 +1344,16 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
             name: text_of(t, "name").unwrap_or_default(),
             ..MonsterRule::default()
         };
+        match text_of(t, "match").as_deref() {
+            None | Some("name" | "") => {}
+            Some("part") => r.part = true,
+            Some(m) => problems.push(format!(
+                "{} has an unknown match {m}: it is name or part.",
+                r.title()
+            )),
+        }
         if let Some(p) = int(t, "priority") {
-            r.priority = i32::try_from(p.clamp(-1, 9)).unwrap_or(1);
+            r.priority = i32::try_from(p.clamp(-1, i64::from(TOP_PRIORITY))).unwrap_or(1);
         }
         if let Some(a) = t.get("attack").and_then(toml::Value::as_bool) {
             r.attack = a;
@@ -1003,11 +1394,57 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
                 None => problems.push(format!("{} has an unknown shape {sh}.", r.title())),
             }
         }
+        match text_of(t, "second_vulnerability") {
+            None => {}
+            Some(d) => match DamageType::from_key(&d) {
+                Some(d) => r.second_vulnerability = Some(d),
+                None => problems.push(format!(
+                    "{} has an unknown second vulnerability {d}.",
+                    r.title()
+                )),
+            },
+        }
+        match text_of(t, "off_hand") {
+            None => {}
+            Some(o) => match OffHand::from_key(&o) {
+                Some(o) => r.off_hand = Some(o),
+                None => problems.push(format!(
+                    "{} has an unknown off hand {o}: it is auto, shield, weapon or none.",
+                    r.title()
+                )),
+            },
+        }
+        r.off_hand_item = text_of(t, "off_hand_item").filter(|n| !n.trim().is_empty());
+        r.expression = text_of(t, "expression").unwrap_or_default();
+        match text_of(t, "kite").as_deref().map(str::trim) {
+            None | Some("" | "default") => {}
+            Some("pull" | "pull-away") => r.kite = Some(true),
+            Some("off") => r.kite = Some(false),
+            Some(k) => problems.push(format!(
+                "{} has an unknown kite {k}: it is default, off or pull.",
+                r.title()
+            )),
+        }
+        match text_of(t, "pet_damage").as_deref().map(str::trim) {
+            None | Some("" | "auto") => {}
+            Some(d) => match DamageType::from_key(d) {
+                Some(d) => r.pet_damage = Some(d),
+                None => problems.push(format!("{} has an unknown pet damage {d}.", r.title())),
+            },
+        }
+        r.custom_debuffs = strings(t.get("custom_debuffs"))
+            .into_iter()
+            .filter(|d| !d.trim().is_empty())
+            .collect();
         r.height = text_of(t, "height").as_deref().and_then(Height::from_key);
         r.power = int(t, "power").and_then(|p| u8::try_from(p.clamp(0, 100)).ok());
+        r.power_mode = text_of(t, "power_mode")
+            .as_deref()
+            .and_then(PowerMode::from_key)
+            .unwrap_or_default();
         rules.push(r);
     }
-    s.rules = MonsterRules::new(rules);
+    s.rules = MonsterRules::for_play(rules);
     let why = (!problems.is_empty()).then(|| format!("auto-combat.toml: {}", problems.join(" ")));
     (s, why)
 }
@@ -1018,8 +1455,52 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     let mut doc = toml::Table::new();
     let num = |f: f32| toml::Value::Float((f64::from(f) * 100.0).round() / 100.0);
     doc.insert("range".into(), num(s.range));
+    for (key, metres) in [
+        ("disengage", s.disengage),
+        ("ring_range", s.ring_range),
+        ("blast_range", s.blast_range),
+        ("wall_range", s.wall_range),
+    ] {
+        doc.insert(key.into(), num(metres));
+    }
+    for (key, n) in [
+        ("ring_targets", s.ring_targets),
+        ("blast_targets", s.blast_targets),
+        ("wall_targets", s.wall_targets),
+    ] {
+        doc.insert(key.into(), i64::from(n).into());
+    }
     doc.insert("height".into(), s.height.key().into());
-    doc.insert("power".into(), i64::from(s.power).into());
+    let power_value = |p: Power| -> toml::Value {
+        match p {
+            Power::Auto => "auto".into(),
+            Power::At(p) => i64::from(p).into(),
+        }
+    };
+    doc.insert("power".into(), power_value(s.fight_power(false)));
+    if let Some(p) = s.missile_power {
+        doc.insert("missile_power".into(), power_value(p));
+    }
+    if let Some(h) = s.missile_height {
+        doc.insert("missile_height".into(), h.key().into());
+    }
+    doc.insert("use_recklessness".into(), s.use_recklessness.into());
+    doc.insert(
+        "variable_power_min".into(),
+        i64::from(s.varied_power.0).into(),
+    );
+    doc.insert(
+        "variable_power_max".into(),
+        i64::from(s.varied_power.1).into(),
+    );
+    doc.insert("dirty_fighting".into(), s.dirty_fighting.into());
+    doc.insert(
+        "dirty_fighting_order".into(),
+        power::order_letters(&s.dirty_fighting_order).into(),
+    );
+    if let Some(h) = s.dirty_fighting_then {
+        doc.insert("dirty_fighting_then".into(), h.key().into());
+    }
     if let Some(w) = &s.weapon {
         doc.insert("weapon".into(), w.as_str().into());
     }
@@ -1043,9 +1524,41 @@ pub fn combat_toml(s: &CombatSettings) -> String {
         .into(),
     );
     doc.insert(
+        "keep_weapon_under_percent".into(),
+        i64::from(pyreal_primitives::num::to_i32(
+            (s.keep_weapon_under * 100.0).round(),
+        ))
+        .into(),
+    );
+    doc.insert(
         "give_up_seconds".into(),
         i64::try_from(s.give_up.as_secs()).unwrap_or(60).into(),
     );
+    doc.insert("tries".into(), i64::from(s.tries).into());
+    doc.insert(
+        "unreached_seconds".into(),
+        i64::try_from(s.leave_unreached.as_secs())
+            .unwrap_or(30)
+            .into(),
+    );
+    doc.insert(
+        "attack_settle_ms".into(),
+        i64::try_from(s.attack_settle.as_millis())
+            .unwrap_or(1500)
+            .into(),
+    );
+    doc.insert(
+        "swap_gain_percent".into(),
+        i64::from(s.swap_gain_percent).into(),
+    );
+    let mut sight = toml::Table::new();
+    sight.insert("check".into(), s.sight.on.into());
+    sight.insert("missile_arcs".into(), s.sight.missile_arcs.into());
+    sight.insert("bow".into(), num(s.sight.bow));
+    sight.insert("crossbow".into(), num(s.sight.crossbow));
+    sight.insert("thrown".into(), num(s.sight.thrown));
+    sight.insert("arc_spell".into(), num(s.sight.arc_spell));
+    doc.insert("sight".into(), sight.into());
     let mut stay = toml::Table::new();
     let pct = |f: f32| i64::from(pyreal_primitives::num::to_i32((f * 100.0).round()));
     stay.insert("drop_percent".into(), pct(s.retreat_drop).into());
@@ -1059,6 +1572,23 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     stay.insert("resume_percent".into(), pct(s.resume_at).into());
     stay.insert("metres".into(), num(s.retreat_metres));
     doc.insert("stay_alive".into(), stay.into());
+    let mut kite = toml::Table::new();
+    kite.insert("metres".into(), num(s.kite_metres));
+    kite.insert("tag_first".into(), s.kite_tag_first.into());
+    doc.insert("kite".into(), kite.into());
+    let mut summons = toml::Table::new();
+    summons.insert("summon".into(), s.summon.into());
+    summons.insert("range".into(), num(s.pet_range));
+    summons.insert("monsters".into(), i64::from(s.pet_monsters).into());
+    summons.insert("refill".into(), s.pet_refill.into());
+    summons.insert(
+        "element".into(),
+        s.pet_element.map_or("any", DamageType::key).into(),
+    );
+    if !s.pets.is_empty() {
+        summons.insert("essences".into(), s.pets.clone().into());
+    }
+    doc.insert("summons".into(), summons.into());
     let rules: Vec<toml::Value> = s
         .rules
         .rules
@@ -1066,6 +1596,15 @@ pub fn combat_toml(s: &CombatSettings) -> String {
         .map(|r| {
             let mut t = toml::Table::new();
             t.insert("name".into(), r.name.as_str().into());
+            if r.part {
+                t.insert("match".into(), "part".into());
+            }
+            if let Some(d) = r.second_vulnerability {
+                t.insert("second_vulnerability".into(), d.key().into());
+            }
+            if let Some(o) = r.off_hand {
+                t.insert("off_hand".into(), o.key().into());
+            }
             t.insert("priority".into(), i64::from(r.priority).into());
             t.insert("attack".into(), r.attack.into());
             t.insert(
@@ -1101,11 +1640,80 @@ pub fn combat_toml(s: &CombatSettings) -> String {
             if let Some(p) = r.power {
                 t.insert("power".into(), i64::from(p).into());
             }
+            if r.power_mode != PowerMode::Set {
+                t.insert("power_mode".into(), r.power_mode.key().into());
+            }
+            if let Some(i) = &r.off_hand_item {
+                t.insert("off_hand_item".into(), i.as_str().into());
+            }
+            if r.matches_by_expression() {
+                t.insert("expression".into(), r.expression.as_str().into());
+            }
+            if let Some(k) = r.kite {
+                t.insert("kite".into(), if k { "pull" } else { "off" }.into());
+            }
+            if let Some(d) = r.pet_damage {
+                t.insert("pet_damage".into(), d.key().into());
+            }
+            if r.own_debuffs().next().is_some() {
+                t.insert(
+                    "custom_debuffs".into(),
+                    r.own_debuffs()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                        .into(),
+                );
+            }
             t.into()
         })
         .collect();
     doc.insert("monster".into(), rules.into());
     toml::to_string(&doc).unwrap_or_default()
+}
+
+/// A change from the Monsters window to the summoner's or the pull's settings.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PetsAndKite {
+    Summon(bool),
+    /// Metres within which monsters are counted for a summon.
+    PetRange(f32),
+    /// How many monsters within it call for a pet.
+    PetMonsters(u32),
+    PetRefill(bool),
+    /// The element summoned for where a monster's rule names none; `None` lets the table choose.
+    PetElement(Option<DamageType>),
+    /// How far a monster is pulled, metres.
+    KiteMetres(f32),
+    KiteTagFirst(bool),
+}
+
+impl PetsAndKite {
+    /// `s` with the change made, kept in bounds as the settings file keeps it.
+    pub fn apply(&self, s: &mut CombatSettings) {
+        match *self {
+            Self::Summon(b) => s.summon = b,
+            Self::PetRange(m) => s.pet_range = m.clamp(1.0, MAX_RANGE),
+            Self::PetMonsters(n) => s.pet_monsters = n.clamp(1, 50),
+            Self::PetRefill(b) => s.pet_refill = b,
+            Self::PetElement(e) => s.pet_element = e,
+            Self::KiteMetres(m) => {
+                s.kite_metres = m.clamp(pyreal_automation::combat::kite::LEAST_PULL, 100.0);
+            }
+            Self::KiteTagFirst(b) => s.kite_tag_first = b,
+        }
+    }
+}
+
+/// The regular expressions a monster rule's match expression tests with `#`, in the dialect
+/// VTank metas are written in, without regard to case, as RynthAi's are; a pattern that does
+/// not compile matches nothing.
+#[must_use]
+pub fn match_patterns() -> Arc<pyreal_automation::Pattern> {
+    let cache = std::sync::Mutex::new(crate::pattern::Patterns::default());
+    Arc::new(move |text: &str, pattern: &str| {
+        let mut c = cache.lock().ok()?;
+        c.get(pattern, true).ok().map(|re| re.is_match(text))
+    })
 }
 
 /// The rules as the window shows them, with one rule changed or added.
@@ -1114,8 +1722,10 @@ pub fn with_rule(rules: &MonsterRules, at: Option<usize>, rule: MonsterRule) -> 
     let mut list = rules.rules.clone();
     match at.filter(|i| *i < list.len()) {
         Some(i) => list[i] = rule,
+        // A rule for a part of a name goes after the others, as the first that holds a name
+        // decides; one monster's rule goes before the rule for anything else.
+        None if rule.part => list.push(rule),
         None => {
-            // A new rule goes before the rule for anything else.
             let at = list
                 .iter()
                 .position(MonsterRule::is_default)
@@ -1123,7 +1733,7 @@ pub fn with_rule(rules: &MonsterRules, at: Option<usize>, rule: MonsterRule) -> 
             list.insert(at, rule);
         }
     }
-    MonsterRules::new(list)
+    MonsterRules::for_play(list)
 }
 
 /// The physics state of a door standing open.
@@ -1214,6 +1824,8 @@ style = "void"
 shapes = ["bolt", "ring"]
 height = "high"
 power = 100
+second_vulnerability = "cold"
+off_hand = "none"
 [[monster]]
 name = "Mattekar"
 priority = -1
@@ -1248,12 +1860,91 @@ attack = false
         assert_eq!(d.style, Style::Void);
         assert_eq!(d.shapes, vec![Shape::Bolt, Shape::Ring]);
         assert_eq!((d.height, d.power), (Some(Height::High), Some(100)));
+        assert_eq!(d.second_vulnerability, Some(DamageType::Cold));
+        assert_eq!(d.off_hand, Some(OffHand::None));
         assert!(s.rules.rule_for("Mattekar").ignores());
         assert!(!s.rules.default_rule().attack);
         assert_eq!(s.rules.rules.len(), 3);
         let (back, why) = combat_settings(&combat_toml(&s));
         assert_eq!(why, None);
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn kite_summons_expressions_own_debuffs_and_an_off_hand_item_are_read_and_written_back() {
+        let text = r#"
+[kite]
+metres = 15
+tag_first = false
+[summons]
+summon = true
+range = 8
+monsters = 2
+refill = false
+element = "cold"
+essences = ["Frost K'nath Essence (50)"]
+[[monster]]
+name = "Drudge"
+match = "part"
+expression = "maxhp>100 && name#skulker"
+kite = "pull"
+pet_damage = "fire"
+custom_debuffs = ["Clumsiness Other", "Bafflement Other VI"]
+off_hand_item = "Kite Shield"
+[[monster]]
+name = "Mattekar"
+kite = "off"
+[[monster]]
+name = ""
+kite = "pull"
+"#;
+        let (s, why) = combat_settings(text);
+        assert_eq!(why, None);
+        assert!((s.kite_metres - 15.0).abs() < 0.01);
+        assert!(!s.kite_tag_first);
+        assert!(s.summon && !s.pet_refill);
+        assert!((s.pet_range - 8.0).abs() < 0.01);
+        assert_eq!(s.pet_monsters, 2);
+        assert_eq!(s.pet_element, Some(DamageType::Cold));
+        assert_eq!(s.pets, vec!["Frost K'nath Essence (50)".to_owned()]);
+        let d = &s.rules.rules[0];
+        assert_eq!(d.expression, "maxhp>100 && name#skulker");
+        assert_eq!(d.kite, Some(true));
+        assert_eq!(d.pet_damage, Some(DamageType::Fire));
+        assert_eq!(d.custom_debuffs.len(), 2);
+        assert_eq!(d.off_hand_item.as_deref(), Some("Kite Shield"));
+        assert_eq!(s.rules.rule_for("Mattekar").kite, Some(false));
+        assert_eq!(s.rules.default_rule().kite, Some(true));
+        let (back, why) = combat_settings(&combat_toml(&s));
+        assert_eq!(why, None);
+        assert_eq!(back, s);
+        // Defaults stay as they were: no summons, a 20 metre pull after a tag.
+        let (plain, _) = combat_settings("");
+        assert!(!plain.summon && plain.kite_tag_first && plain.pet_refill);
+        assert!((plain.kite_metres - 20.0).abs() < 0.01);
+        let (bad, why) = combat_settings("[[monster]]\nname = \"X\"\nkite = \"sideways\"\n");
+        assert!(why.is_some_and(|w| w.contains("kite sideways")));
+        assert_eq!(bad.rules.rule_for("X").kite, None);
+    }
+
+    #[test]
+    fn an_essence_is_known_by_its_signs_and_its_pet_element_by_its_effects_or_name() {
+        let ints = |pairs: &'static [(u32, u32)]| {
+            move |k: u32| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| *v)
+        };
+        let combat = pet_device(1, "Fire K'nath Essence (50)", &ints(&[(92, 40), (91, 50)]))
+            .expect("an essence");
+        assert!(combat.combat);
+        assert_eq!(combat.charges, Some(40));
+        assert_eq!(combat.element, Some(DamageType::Fire));
+        let by_skill = pet_device(2, "Duo Summon Gem", &ints(&[(366, 54), (18, 0x80)]))
+            .expect("asks for Summoning");
+        assert!(by_skill.combat);
+        assert_eq!(by_skill.element, Some(DamageType::Cold), "by its effects");
+        let passive = pet_device(3, "Common Golem Essence", &ints(&[])).expect("named one");
+        assert!(!passive.combat, "no charges, no Summoning: a passive pet's");
+        assert_eq!(passive.element, Some(DamageType::Bludgeon));
+        assert!(pet_device(4, "Healing Kit", &ints(&[(92, 10)])).is_none());
     }
 
     #[test]
@@ -1325,9 +2016,36 @@ attack = false
     }
 
     #[test]
+    fn the_ranges_are_read_written_back_and_kept_in_bounds() {
+        let (s, why) = combat_settings(
+            "range = 45\ndisengage = 70.5\nring_range = 8\nring_targets = 2\n\
+             blast_range = 12\nblast_targets = 3\nwall_range = 15\nwall_targets = 4\n",
+        );
+        assert_eq!(why, None);
+        assert!((s.range - 45.0).abs() < 0.01 && (s.disengage - 70.5).abs() < 0.01);
+        assert!((s.ring_range - 8.0).abs() < 0.01 && (s.blast_range - 12.0).abs() < 0.01);
+        assert!((s.wall_range - 15.0).abs() < 0.01);
+        assert_eq!((s.ring_targets, s.blast_targets, s.wall_targets), (2, 3, 4));
+        let (back, why) = combat_settings(&combat_toml(&s));
+        assert_eq!((back, why), (s, None));
+        let (s, _) = combat_settings("disengage = 900\nblast_range = -4\nring_targets = 0\n");
+        assert!((s.disengage - 250.0).abs() < 0.01 && s.blast_range.abs() < 0.01);
+        assert_eq!(s.ring_targets, 1);
+        // A file that says nothing of them keeps what Auto-Combat always did.
+        let (s, _) = combat_settings("range = 20\n");
+        // The rule for anything else is the best of the weapons, not "as the fight says".
+        assert_eq!(s.rules.default_rule().weapon, WeaponChoice::Auto);
+        let plain = CombatSettings {
+            rules: s.rules.clone(),
+            ..CombatSettings::default()
+        };
+        assert_eq!(s, plain);
+    }
+
+    #[test]
     fn a_rule_with_words_it_does_not_know_says_so_and_numbers_stay_in_bounds() {
         let (s, why) = combat_settings(
-            "range = 900\npower = 400\n[[monster]]\nname = \"Wisp\"\ndamage = \"radiant\"\ndebuffs = [\"sleep\"]\npriority = 50\n",
+            "range = 900\npower = 400\n[[monster]]\nname = \"Wisp\"\ndamage = \"radiant\"\ndebuffs = [\"sleep\"]\npriority = 5000\n",
         );
         let why = why.expect("said");
         assert!(
@@ -1335,9 +2053,9 @@ attack = false
             "{why}"
         );
         assert!(why.contains("Wisp has an unknown debuff sleep."), "{why}");
-        assert!((s.range - 60.0).abs() < 0.01);
+        assert!((s.range - MAX_RANGE).abs() < 0.01);
         assert_eq!(s.power, 100);
-        assert_eq!(s.rules.rule_for("Wisp").priority, 9);
+        assert_eq!(s.rules.rule_for("Wisp").priority, TOP_PRIORITY);
         assert!(
             s.rules.default_rule().is_default(),
             "anything else is added"
@@ -1381,6 +2099,24 @@ attack = false
         );
         assert_eq!(changed.rules[0].priority, 4);
         assert_eq!(changed.rules.len(), 3);
+        // A rule for a part of a name goes after the others: the first that holds a name decides.
+        let part = with_rule(
+            &changed,
+            None,
+            MonsterRule {
+                name: "Olthoi".into(),
+                part: true,
+                priority: 250,
+                ..MonsterRule::default()
+            },
+        );
+        assert_eq!(part.rules.last().map(|r| r.priority), Some(250));
+        let (back, why) = combat_settings(&combat_toml(&CombatSettings {
+            rules: part,
+            ..CombatSettings::default()
+        }));
+        assert_eq!(why, None);
+        assert_eq!(back.rules.rule_for("Olthoi Soldier").priority, 250);
     }
 
     fn row(name: &str, category: u32) -> SpellBase {

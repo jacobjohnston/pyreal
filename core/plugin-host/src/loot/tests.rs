@@ -651,3 +651,32 @@ fn the_level_45_learner_profile_reads_whole_and_decides_its_sample_items() {
         Some(("Leave the rest".into(), LootAction::NoLoot))
     );
 }
+
+#[test]
+fn the_editors_test_says_the_rule_that_decides_and_how_each_requirement_fares() {
+    use super::Decided;
+    let p = Profile::read(&utl(&[
+        // Value at least 5000 and a workmanship (only an appraisal tells) of 8 or more.
+        ("Good", 1, &[(3, &["5000", "19"]), (3, &["8", "105"])]),
+        // Any gem.
+        ("Gems", 3, &[(7, &["11"])]),
+        // A colour, which this client never matches.
+        ("Red", 1, &[(17, &["1", "2"])]),
+    ]))
+    .expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let idol = item(&mut w, 1, "Idol", item_type::MISC, 9000);
+    let gem = item(&mut w, 2, "Opal", item_type::GEM, 10);
+    let rag = item(&mut w, 3, "Rag", item_type::CLOTHING, 1);
+    assert_eq!(p.decide(&w, &ch, gem), Decided::Rule(1));
+    assert_eq!(p.decide(&w, &ch, rag), Decided::Nothing);
+    assert_eq!(p.decide(&w, &ch, idol), Decided::Appraise);
+    assert_eq!(
+        p.check(&w, &ch, idol),
+        [vec![Some(true), None], vec![Some(false)], vec![Some(false)]]
+    );
+    appraise(&mut w, idol, &[(19, 9000), (105, 9)], &[]);
+    assert_eq!(p.decide(&w, &ch, idol), Decided::Rule(0));
+    assert_eq!(p.check(&w, &ch, idol)[0], [Some(true), Some(true)]);
+}

@@ -1,0 +1,23 @@
+[package]
+name = "pyreal-meta-harness"
+description = "The meta parity harness: loads a folder of metas through Pyreal's own meta runner and expression engine and reports what they ask that Pyreal cannot do, and runs an expression conformance table against the engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "meta-harness"
+path = "src/main.rs"
+
+[dependencies]
+# The interface: values, the engine boundary and the events the runner is driven by.
+pyreal-plugin-api.workspace = true
+# The host's own meta readers, command words, option names and patterns.
+pyreal-plugin-host.workspace = true
+# The Luau engine and its bindings (`dereth.meta`, `dereth.expr`, `pyreal.metas_runner`).
+pyreal-plugin-lua.workspace = true
+
+[lints]
+workspace = true

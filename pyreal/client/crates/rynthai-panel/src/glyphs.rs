@@ -1,0 +1,455 @@
+//! The panel's small line icons: RynthAi draws these from an icon font (Phosphor) Pyreal doesn't
+//! carry, so each is drawn here in a few strokes on a 16-unit square, in the same places and
+//! sizes, after the icon it stands for.
+
+use std::f32::consts::{PI, TAU};
+
+use pyreal_ui_kit::draw::Argb;
+
+use crate::icons::{add, dir, mul, Canvas, Pt};
+
+/// The icons, by the Phosphor icon each stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Lock,
+    LockOpen,
+    DotsThree,
+    ArrowsIn,
+    ArrowsOut,
+    ArrowsClockwise,
+    FileCode,
+    Skull,
+    Gear,
+    MapPin,
+    Globe,
+    Backpack,
+    Footprints,
+    Crosshair,
+    User,
+    Warning,
+    Ruler,
+    Files,
+    SquaresFour,
+    Sliders,
+    X,
+    Plus,
+    Minus,
+    CaretDown,
+    Star,
+    TreasureChest,
+    Sparkle,
+    Magnifier,
+    Scroll,
+    ArrowSquareOut,
+    Info,
+    Flask,
+    Battery,
+    MapTrifold,
+    Hourglass,
+    Coins,
+    Knife,
+    ArrowLeft,
+    ArrowRight,
+    Heart,
+    Drop,
+    Lightning,
+    Bag,
+    Sneaker,
+    Sword,
+    Code,
+    SortAscending,
+    Pin,
+}
+
+/// `g` centred in the box at `min` of `size`, `px` pixels across, in `colour`.
+pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb) {
+    let s = px / 16.0;
+    let o = (
+        (min.0 + (size.0 - px) * 0.5).round(),
+        (min.1 + (size.1 - px) * 0.5).round(),
+    );
+    let at = |x: f32, y: f32| add(o, (x * s, y * s));
+    let w = (1.4 * s).max(1.0);
+    let line = |c: &mut Canvas, a: (f32, f32), b: (f32, f32)| {
+        c.add_line(at(a.0, a.1), at(b.0, b.1), colour, w);
+    };
+    let poly = |c: &mut Canvas, pts: &[(f32, f32)], closed: bool| {
+        let pts: Vec<Pt> = pts.iter().map(|p| at(p.0, p.1)).collect();
+        c.add_polyline(&pts, colour, closed, w);
+    };
+    let fill = |c: &mut Canvas, pts: &[(f32, f32)]| {
+        let pts: Vec<Pt> = pts.iter().map(|p| at(p.0, p.1)).collect();
+        c.add_concave_poly_filled(&pts, colour);
+    };
+    let ring = |c: &mut Canvas, x: f32, y: f32, r: f32| {
+        c.add_circle(at(x, y), r * s, colour, 20, w);
+    };
+    let dot = |c: &mut Canvas, x: f32, y: f32, r: f32| {
+        c.add_circle_filled(at(x, y), r * s, colour, 12);
+    };
+    let rect = |c: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
+        c.add_rect(at(x0, y0), at(x1, y1), colour, r * s, w);
+    };
+    let arc = |c: &mut Canvas, x: f32, y: f32, r: f32, a0: f32, a1: f32| {
+        c.path_arc_to(at(x, y), r * s, a0, a1, 12);
+        c.path_stroke(colour, false, w);
+    };
+    match g {
+        Glyph::Lock | Glyph::LockOpen => {
+            rect(c, 3.0, 7.0, 13.0, 14.5, 1.5);
+            if g == Glyph::Lock {
+                arc(c, 8.0, 6.5, 3.0, PI, TAU);
+                line(c, (5.0, 6.5), (5.0, 7.0));
+                line(c, (11.0, 6.5), (11.0, 7.0));
+            } else {
+                arc(c, 11.0, 5.0, 3.0, PI, TAU);
+                line(c, (8.0, 5.0), (8.0, 7.0));
+            }
+            dot(c, 8.0, 10.8, 1.1);
+        }
+        Glyph::DotsThree => {
+            for x in [3.5, 8.0, 12.5] {
+                dot(c, x, 8.0, 1.4);
+            }
+        }
+        Glyph::ArrowsIn => {
+            line(c, (2.0, 8.0), (14.0, 8.0));
+            poly(c, &[(5.5, 1.5), (8.0, 4.5), (10.5, 1.5)], false);
+            line(c, (8.0, 0.5), (8.0, 4.5));
+            poly(c, &[(5.5, 14.5), (8.0, 11.5), (10.5, 14.5)], false);
+            line(c, (8.0, 15.5), (8.0, 11.5));
+        }
+        Glyph::ArrowsOut => {
+            line(c, (2.0, 8.0), (14.0, 8.0));
+            poly(c, &[(5.5, 3.5), (8.0, 1.0), (10.5, 3.5)], false);
+            line(c, (8.0, 1.0), (8.0, 5.5));
+            poly(c, &[(5.5, 12.5), (8.0, 15.0), (10.5, 12.5)], false);
+            line(c, (8.0, 15.0), (8.0, 10.5));
+        }
+        Glyph::ArrowsClockwise => {
+            arc(c, 8.0, 8.0, 5.5, -PI * 0.95, -PI * 0.1);
+            poly(c, &[(10.5, 2.2), (13.3, 4.9), (13.6, 1.5)], false);
+            arc(c, 8.0, 8.0, 5.5, PI * 0.05, PI * 0.9);
+            poly(c, &[(5.5, 13.8), (2.7, 11.1), (2.4, 14.5)], false);
+        }
+        Glyph::FileCode => {
+            poly(
+                c,
+                &[
+                    (3.0, 1.5),
+                    (10.0, 1.5),
+                    (13.0, 4.5),
+                    (13.0, 14.5),
+                    (3.0, 14.5),
+                ],
+                true,
+            );
+            poly(c, &[(6.5, 7.5), (5.0, 9.5), (6.5, 11.5)], false);
+            poly(c, &[(9.5, 7.5), (11.0, 9.5), (9.5, 11.5)], false);
+        }
+        Glyph::Skull => {
+            arc(c, 8.0, 7.0, 5.5, PI * 0.8, PI * 2.2);
+            poly(
+                c,
+                &[
+                    (2.8, 8.8),
+                    (4.5, 11.0),
+                    (4.5, 14.0),
+                    (11.5, 14.0),
+                    (11.5, 11.0),
+                    (13.2, 8.8),
+                ],
+                false,
+            );
+            dot(c, 5.9, 8.0, 1.4);
+            dot(c, 10.1, 8.0, 1.4);
+            line(c, (8.0, 11.5), (8.0, 14.0));
+        }
+        Glyph::Gear => {
+            ring(c, 8.0, 8.0, 2.3);
+            for i in 0..8u8 {
+                let a = f32::from(i) * TAU / 8.0;
+                let (p0, p1) = (mul(dir(a), 4.6), mul(dir(a), 6.8));
+                line(c, (8.0 + p0.0, 8.0 + p0.1), (8.0 + p1.0, 8.0 + p1.1));
+            }
+            ring(c, 8.0, 8.0, 4.8);
+        }
+        Glyph::MapPin => {
+            arc(c, 8.0, 6.5, 4.5, PI * 0.8, PI * 2.2);
+            poly(c, &[(3.8, 8.3), (8.0, 14.8), (12.2, 8.3)], false);
+            ring(c, 8.0, 6.5, 1.6);
+        }
+        Glyph::Globe => {
+            ring(c, 8.0, 8.0, 6.5);
+            line(c, (1.5, 8.0), (14.5, 8.0));
+            arc(c, 14.0, 8.0, 8.5, PI * 0.79, PI * 1.21);
+            arc(c, 2.0, 8.0, 8.5, -PI * 0.21, PI * 0.21);
+        }
+        Glyph::Backpack | Glyph::Bag => {
+            rect(c, 3.0, 4.5, 13.0, 14.5, 2.5);
+            arc(c, 8.0, 4.5, 2.5, PI, TAU);
+            if g == Glyph::Backpack {
+                rect(c, 5.5, 9.0, 10.5, 12.5, 0.8);
+            }
+        }
+        Glyph::Footprints | Glyph::Sneaker => {
+            c.add_circle(at(5.0, 5.5), 2.2 * s, colour, 12, w);
+            c.add_circle(at(11.0, 10.0), 2.2 * s, colour, 12, w);
+            line(c, (4.0, 9.5), (6.0, 9.5));
+            line(c, (10.0, 14.0), (12.0, 14.0));
+        }
+        Glyph::Crosshair => {
+            ring(c, 8.0, 8.0, 5.5);
+            line(c, (8.0, 0.5), (8.0, 4.5));
+            line(c, (8.0, 11.5), (8.0, 15.5));
+            line(c, (0.5, 8.0), (4.5, 8.0));
+            line(c, (11.5, 8.0), (15.5, 8.0));
+        }
+        Glyph::User => {
+            ring(c, 8.0, 5.5, 3.2);
+            arc(c, 8.0, 16.0, 6.5, PI * 1.12, PI * 1.88);
+        }
+        Glyph::Warning => {
+            poly(c, &[(8.0, 1.5), (15.0, 14.0), (1.0, 14.0)], true);
+            line(c, (8.0, 6.0), (8.0, 9.8));
+            dot(c, 8.0, 11.9, 0.9);
+        }
+        Glyph::Ruler => {
+            poly(
+                c,
+                &[(1.5, 11.0), (11.0, 1.5), (14.5, 5.0), (5.0, 14.5)],
+                true,
+            );
+            for i in 0..4u8 {
+                let t = 3.5 + 2.2 * f32::from(i);
+                line(c, (t, 12.5 - t + 3.5), (t + 1.4, 12.5 - t + 4.9));
+            }
+        }
+        Glyph::Files => {
+            poly(
+                c,
+                &[
+                    (5.0, 1.5),
+                    (11.0, 1.5),
+                    (14.0, 4.5),
+                    (14.0, 11.5),
+                    (5.0, 11.5),
+                ],
+                true,
+            );
+            poly(c, &[(2.0, 4.5), (2.0, 14.5), (11.0, 14.5)], false);
+        }
+        Glyph::SquaresFour => {
+            rect(c, 2.0, 2.0, 7.0, 7.0, 0.8);
+            rect(c, 9.0, 2.0, 14.0, 7.0, 0.8);
+            rect(c, 2.0, 9.0, 7.0, 14.0, 0.8);
+            rect(c, 9.0, 9.0, 14.0, 14.0, 0.8);
+        }
+        Glyph::Sliders => {
+            for (y, x) in [(4.0, 10.0), (8.0, 5.0), (12.0, 11.5)] {
+                line(c, (1.5, y), (14.5, y));
+                dot(c, x, y, 1.8);
+            }
+        }
+        Glyph::X => {
+            line(c, (3.5, 3.5), (12.5, 12.5));
+            line(c, (12.5, 3.5), (3.5, 12.5));
+        }
+        Glyph::Plus => {
+            line(c, (8.0, 2.5), (8.0, 13.5));
+            line(c, (2.5, 8.0), (13.5, 8.0));
+        }
+        Glyph::Minus => line(c, (2.5, 8.0), (13.5, 8.0)),
+        Glyph::CaretDown => poly(c, &[(3.0, 6.0), (8.0, 11.0), (13.0, 6.0)], false),
+        Glyph::Star => {
+            let pts: Vec<(f32, f32)> = (0..10u8)
+                .map(|i| {
+                    let r = if i % 2 == 0 { 7.0 } else { 3.0 };
+                    let d = mul(dir(-PI / 2.0 + f32::from(i) * PI / 5.0), r);
+                    (8.0 + d.0, 8.5 + d.1)
+                })
+                .collect();
+            poly(c, &pts, true);
+        }
+        Glyph::TreasureChest => {
+            rect(c, 2.0, 7.0, 14.0, 14.0, 1.0);
+            arc(c, 8.0, 7.0, 6.0, PI, TAU);
+            rect(c, 6.8, 6.0, 9.2, 9.5, 0.4);
+        }
+        Glyph::Sparkle => {
+            let pts: Vec<(f32, f32)> = (0..8u8)
+                .map(|i| {
+                    let r = if i % 2 == 0 { 7.0 } else { 1.8 };
+                    let d = mul(dir(-PI / 2.0 + f32::from(i) * PI / 4.0), r);
+                    (8.0 + d.0, 8.0 + d.1)
+                })
+                .collect();
+            fill(c, &pts);
+        }
+        Glyph::Magnifier => {
+            ring(c, 7.0, 7.0, 4.8);
+            line(c, (10.5, 10.5), (14.5, 14.5));
+        }
+        Glyph::Scroll => {
+            poly(c, &[(4.0, 2.0), (13.0, 2.0), (13.0, 12.0)], false);
+            poly(c, &[(4.0, 2.0), (4.0, 14.0), (11.0, 14.0)], false);
+            line(c, (6.5, 6.0), (10.5, 6.0));
+            line(c, (6.5, 9.0), (10.5, 9.0));
+        }
+        Glyph::ArrowSquareOut => {
+            poly(
+                c,
+                &[
+                    (9.0, 2.0),
+                    (2.0, 2.0),
+                    (2.0, 14.0),
+                    (14.0, 14.0),
+                    (14.0, 7.0),
+                ],
+                false,
+            );
+            line(c, (7.0, 9.0), (14.5, 1.5));
+            poly(c, &[(10.0, 1.5), (14.5, 1.5), (14.5, 6.0)], false);
+        }
+        Glyph::Info => {
+            ring(c, 8.0, 8.0, 6.5);
+            line(c, (8.0, 7.0), (8.0, 11.5));
+            dot(c, 8.0, 4.8, 0.9);
+        }
+        Glyph::Flask => {
+            poly(
+                c,
+                &[
+                    (6.0, 1.5),
+                    (6.0, 6.0),
+                    (2.0, 14.0),
+                    (14.0, 14.0),
+                    (10.0, 6.0),
+                    (10.0, 1.5),
+                ],
+                false,
+            );
+            line(c, (5.0, 1.5), (11.0, 1.5));
+            line(c, (4.0, 10.0), (12.0, 10.0));
+        }
+        Glyph::Battery => {
+            rect(c, 1.5, 4.5, 13.0, 11.5, 1.2);
+            line(c, (14.5, 6.5), (14.5, 9.5));
+            poly(c, &[(7.8, 5.5), (5.5, 8.3), (8.5, 8.3), (6.6, 10.8)], false);
+        }
+        Glyph::MapTrifold => {
+            poly(
+                c,
+                &[
+                    (1.5, 3.0),
+                    (5.5, 1.5),
+                    (10.5, 3.0),
+                    (14.5, 1.5),
+                    (14.5, 13.0),
+                    (10.5, 14.5),
+                    (5.5, 13.0),
+                    (1.5, 14.5),
+                ],
+                true,
+            );
+            line(c, (5.5, 1.5), (5.5, 13.0));
+            line(c, (10.5, 3.0), (10.5, 14.5));
+        }
+        Glyph::Hourglass => {
+            line(c, (3.0, 1.5), (13.0, 1.5));
+            line(c, (3.0, 14.5), (13.0, 14.5));
+            poly(
+                c,
+                &[(4.0, 1.5), (4.0, 4.0), (12.0, 12.0), (12.0, 14.5)],
+                false,
+            );
+            poly(
+                c,
+                &[(12.0, 1.5), (12.0, 4.0), (4.0, 12.0), (4.0, 14.5)],
+                false,
+            );
+        }
+        Glyph::Coins => {
+            ring(c, 6.0, 6.0, 4.3);
+            arc(c, 10.0, 10.0, 4.3, -PI * 0.6, PI * 0.95);
+            arc(c, 10.0, 10.0, 4.3, PI * 0.95, PI * 1.05);
+        }
+        Glyph::Knife => {
+            poly(
+                c,
+                &[
+                    (2.0, 14.0),
+                    (10.0, 6.0),
+                    (14.0, 2.0),
+                    (12.0, 8.0),
+                    (7.0, 13.0),
+                ],
+                false,
+            );
+            line(c, (5.0, 11.0), (2.0, 14.0));
+        }
+        Glyph::ArrowLeft => {
+            line(c, (2.5, 8.0), (13.5, 8.0));
+            poly(c, &[(7.0, 3.5), (2.5, 8.0), (7.0, 12.5)], false);
+        }
+        Glyph::ArrowRight => {
+            line(c, (2.5, 8.0), (13.5, 8.0));
+            poly(c, &[(9.0, 3.5), (13.5, 8.0), (9.0, 12.5)], false);
+        }
+        Glyph::Heart => {
+            arc(c, 5.0, 6.0, 3.0, PI * 0.75, TAU);
+            arc(c, 11.0, 6.0, 3.0, PI, PI * 2.25);
+            poly(c, &[(2.9, 8.1), (8.0, 14.0), (13.1, 8.1)], false);
+        }
+        Glyph::Drop => {
+            arc(c, 8.0, 10.0, 4.2, -PI * 0.2, PI * 1.2);
+            poly(c, &[(4.6, 7.5), (8.0, 1.5), (11.4, 7.5)], false);
+        }
+        Glyph::Lightning => {
+            poly(
+                c,
+                &[
+                    (10.0, 1.5),
+                    (4.0, 9.0),
+                    (8.5, 9.0),
+                    (6.0, 14.5),
+                    (12.0, 7.0),
+                    (7.5, 7.0),
+                ],
+                true,
+            );
+        }
+        Glyph::Sword => {
+            line(c, (2.5, 13.5), (13.5, 2.5));
+            line(c, (3.0, 9.5), (6.5, 13.0));
+            line(c, (1.5, 14.5), (3.5, 12.5));
+        }
+        Glyph::Code => {
+            poly(c, &[(5.0, 4.0), (1.5, 8.0), (5.0, 12.0)], false);
+            poly(c, &[(11.0, 4.0), (14.5, 8.0), (11.0, 12.0)], false);
+            line(c, (9.5, 2.5), (6.5, 13.5));
+        }
+        Glyph::SortAscending => {
+            line(c, (2.0, 4.0), (8.0, 4.0));
+            line(c, (2.0, 8.0), (7.0, 8.0));
+            line(c, (2.0, 12.0), (6.0, 12.0));
+            line(c, (12.0, 2.5), (12.0, 13.5));
+            poly(c, &[(9.5, 5.0), (12.0, 2.5), (14.5, 5.0)], false);
+        }
+        Glyph::Pin => {
+            poly(
+                c,
+                &[
+                    (6.0, 1.5),
+                    (10.0, 1.5),
+                    (10.0, 6.5),
+                    (12.5, 9.0),
+                    (3.5, 9.0),
+                    (6.0, 6.5),
+                ],
+                true,
+            );
+            line(c, (8.0, 9.0), (8.0, 14.5));
+        }
+    }
+}

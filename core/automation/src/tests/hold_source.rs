@@ -74,7 +74,8 @@ fn each_hold_names_what_started_it_once() {
     }
     // Over, the next hold has a line of its own.
     r.after(11.0);
-    r.auto.note_input(InputKind::Camera);
+    r.auto
+        .note_input(InputKind::Movement.from_source("you turned your character with the mouse"));
     r.after(0.1);
     let said: Vec<_> = r
         .lines(LineKind::Note)
@@ -85,12 +86,12 @@ fn each_hold_names_what_started_it_once() {
         said,
         [
             "You took the controls: you are holding Strafe Left.",
-            "You took the controls: you moved the camera.",
+            "You took the controls: you turned your character with the mouse.",
         ]
     );
     // Input that leaves the controls with automation says nothing.
     r.after(11.0);
-    for input in [InputKind::Other, InputKind::Command] {
+    for input in [InputKind::Camera, InputKind::Other, InputKind::Command] {
         r.auto.note_input(input);
         r.after(0.1);
     }

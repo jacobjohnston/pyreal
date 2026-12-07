@@ -12,7 +12,7 @@ use pyreal_plugin_api::{BotFeature, CombatEvent};
 use crate::away::{keep_hunting, AwayHandle, AwaySettings};
 use crate::combat::{CombatSettings, Fixture, FixtureKind, Monster};
 use crate::command::Command;
-use crate::hunt::{hunting, HuntHandle, HuntSettings, Rooms};
+use crate::hunt::{hunting, HuntHandle, HuntSettings, Rooms, Walked, WalksWanted};
 use crate::inventory::{Inventory, Pack};
 use crate::sample::ME;
 use crate::sample_combat::{monster, Fight, HERE};
@@ -84,6 +84,12 @@ pub struct Beat {
     pub portals: Vec<Portal>,
     /// Places a walk can't get into: each a middle and a radius.
     pub stuck: Vec<(Place, f32)>,
+    /// Places a walk can't get into and arrives short of, as the travel arrives at the nearest
+    /// place to stand to a goal in water or a rock: each a middle and a radius.
+    pub short: Vec<(Place, f32)>,
+    /// The ground rises this many metres for each metre north of [`HERE`], and the character
+    /// stands on it.
+    pub slope: f32,
     /// No walk moves the character at all.
     pub frozen: bool,
     /// The dungeon's rooms the world finds, or why it doesn't.
@@ -92,6 +98,17 @@ pub struct Beat {
     pub rooms_take: Duration,
     pub rooms_asked: usize,
     searching: bool,
+    /// Whether the world plans the walks an outdoor hunt asks for, how long that takes, and the
+    /// searches asked.
+    pub plans_walks: bool,
+    pub walks_take: Duration,
+    pub walk_searches: Vec<WalksWanted>,
+    /// What the world finds of the walk to a monster, in place of what its walls say.
+    pub planned: Vec<(u32, Walked)>,
+    /// The search being planned, and when it is answered.
+    planning: Option<(WalksWanted, Duration)>,
+    /// How far the field sees monsters, metres.
+    pub sees: f32,
     /// Metres a second.
     pub pace: f32,
     /// Every monster of the beat, where it stands, alive or dead.
@@ -175,11 +192,19 @@ impl Beat {
             doors: Vec::new(),
             portals: Vec::new(),
             stuck: Vec::new(),
+            short: Vec::new(),
+            slope: 0.0,
             frozen: false,
             rooms: Err("no_place".into()),
             rooms_take: Duration::from_secs(1),
             rooms_asked: 0,
             searching: false,
+            plans_walks: true,
+            walks_take: Duration::from_millis(200),
+            walk_searches: Vec::new(),
+            planned: Vec::new(),
+            planning: None,
+            sees: 60.0,
             pace: 4.0,
             monsters,
             respawn: None,
@@ -281,6 +306,72 @@ impl Beat {
             .position(|d| !d.open && cross(a, b, flat(&d.across.0), flat(&d.across.1)))
     }
 
+    /// The walk from `a` to `b` round the walls: the straight line where it is clear, else the
+    /// shortest way by the walls' ends; `None` where no way leads there.
+    #[must_use]
+    pub fn walk_length(&self, a: &Place, b: &Place) -> Option<f32> {
+        if self.sight(a, b) {
+            return Some(a.across(b));
+        }
+        // Each wall's two ends, a little past it.
+        let mut nodes = vec![*a, *b];
+        for (p, q) in &self.walls {
+            let (dx, dy) = (flat(q).0 - flat(p).0, flat(q).1 - flat(p).1);
+            let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+            nodes.push(p.offset(-dx / len, -dy / len));
+            nodes.push(q.offset(dx / len, dy / len));
+        }
+        let mut best = vec![f32::INFINITY; nodes.len()];
+        let mut done = vec![false; nodes.len()];
+        best[0] = 0.0;
+        while let Some(i) = (0..nodes.len())
+            .filter(|&i| !done[i] && best[i].is_finite())
+            .min_by(|&i, &j| best[i].total_cmp(&best[j]))
+        {
+            if i == 1 {
+                return Some(best[1]);
+            }
+            done[i] = true;
+            for j in 0..nodes.len() {
+                if !done[j] && self.sight(&nodes[i], &nodes[j]) {
+                    best[j] = best[j].min(best[i] + nodes[i].across(&nodes[j]));
+                }
+            }
+        }
+        None
+    }
+
+    /// The walk planning of the beat, run in the background as the client's is.
+    fn plan_walks(&mut self, now: Duration) {
+        if let Some((w, at)) = self.planning.take() {
+            if now < at {
+                self.planning = Some((w, at));
+                return;
+            }
+            for (id, to) in &w.to {
+                let walked = self
+                    .planned
+                    .iter()
+                    .find(|(m, _)| m == id)
+                    .map(|(_, found)| *found)
+                    .unwrap_or_else(|| match self.walk_length(&w.from, to) {
+                        Some(length) => Walked::Way { length, end: *to },
+                        None => Walked::NoWay,
+                    });
+                self.hunt.walk_found(w.search, *id, walked);
+            }
+            return;
+        }
+        if !self.plans_walks {
+            return;
+        }
+        let asked = self.walk_searches.last().map(|w| w.search);
+        if let Some(w) = self.hunt.walks_wanted().filter(|w| Some(w.search) != asked) {
+            self.walk_searches.push(w.clone());
+            self.planning = Some((w, now + self.walks_take));
+        }
+    }
+
     /// The field: the living monsters within 60 metres with their distance and line of sight,
     /// and the doors, levers and portals within 30.
     pub fn set(&mut self) {
@@ -292,7 +383,7 @@ impl Beat {
             }
             let Some(p) = m.place else { continue };
             let d = p.distance(&here);
-            if d > 60.0 {
+            if d > self.sees {
                 continue;
             }
             let mut m = m.clone();
@@ -429,6 +520,7 @@ impl Beat {
             self.later
                 .push((ActionId(0), now + self.rooms_take, Later::Rooms(d)));
         }
+        self.plan_walks(now);
         let due: Vec<(ActionId, Later)> = self
             .later
             .iter()
@@ -552,11 +644,22 @@ impl Beat {
             next.x = here.x + (w.to.x - here.x) * t;
             next.y = here.y + (w.to.y - here.y) * t;
         }
-        let blocked = self.frozen
-            || self
-                .stuck
+        if self.slope.abs() > f32::EPSILON && !here.indoors() {
+            next.z = HERE.z + self.slope * (next.global().1 - HERE.global().1);
+        }
+        let into = |areas: &[(Place, f32)]| {
+            areas
                 .iter()
-                .any(|(c, r)| next.across(c) < *r && here.across(c) >= *r - 0.01);
+                .any(|(c, r)| next.across(c) < *r && here.across(c) >= *r - 0.01)
+        };
+        // At the edge of a place no walk gets into: arrived, as near as a body stands.
+        if into(&self.short) {
+            self.walking = None;
+            self.through.clear();
+            self.fight.world.answer(w.id, Ok(()));
+            return;
+        }
+        let blocked = self.frozen || into(&self.stuck);
         if !blocked {
             self.fight.world.obs.position = Some(next);
             self.fight.world.obs.signals.push(crate::Signal::Moved);

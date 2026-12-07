@@ -223,6 +223,178 @@ fn waypoint_ring(px: vec2<i32>, p: vec2<f32>) -> vec3<f32> {
     return light * level;
 }
 
+// The navigation marks (renderer.rs's `NavMarks`): a ring on the ground at each of a route's points
+// in its own colour, the highlight's turning ring at the point walked to next, a picture inside for
+// what the point does, and a dashed trail on the ground between points that follow each other,
+// flowing the way the route runs.
+const NAV_MARKS: u32 = 16u;
+const NAV_NEXT: u32 = 0x100u;
+const NAV_JOINED: u32 = 0x200u;
+// How far past its rim a mark is looked for, in its radii, and how wide its trail runs, metres.
+const NAV_REACH: f32 = 1.6;
+const NAV_TRAIL: f32 = 0.07;
+// The trail's dashes: their length, metres, and how fast they flow along it, metres a second.
+const NAV_DASH: f32 = 1.2;
+const NAV_FLOW: f32 = 0.6;
+
+// How far `q` lies from the segment from `a` to `b`.
+fn segment_distance(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let ab = b - a;
+    let t = clamp(dot(q - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+    return length(q - a - ab * t);
+}
+
+// How far `a` (in ring radii, north up) lies from the lines of picture `glyph` (renderer.rs's
+// `nav_glyph` codes), a jump's facing `heading` (radians clockwise from north).
+fn nav_glyph_distance(a: vec2<f32>, glyph: u32, heading: f32) -> f32 {
+    switch glyph {
+        case 1u: {
+            // Two bars, side by side.
+            let bar = vec2<f32>(abs(abs(a.x) - 0.16), max(abs(a.y) - 0.26, 0.0));
+            return length(bar);
+        }
+        case 2u: {
+            // A diamond.
+            return abs(abs(a.x) + abs(a.y) - 0.42) * 0.7071;
+        }
+        case 3u: {
+            // A ring round a dot.
+            return min(abs(length(a) - 0.42), max(length(a) - 0.1, 0.0));
+        }
+        case 4u: {
+            // A chevron the way it leaps.
+            let way = vec2<f32>(sin(heading), cos(heading));
+            let side = vec2<f32>(-way.y, way.x);
+            let q = vec2<f32>(dot(a, way), dot(a, side));
+            return min(segment_distance(q, vec2<f32>(-0.2, 0.36), vec2<f32>(0.3, 0.0)),
+                       segment_distance(q, vec2<f32>(0.3, 0.0), vec2<f32>(-0.2, -0.36)));
+        }
+        case 5u: {
+            // A square.
+            return abs(max(abs(a.x), abs(a.y)) - 0.36);
+        }
+        case 6u: {
+            // Three dots in a row.
+            let x = a.x - clamp(round(a.x / 0.26), -1.0, 1.0) * 0.26;
+            return max(length(vec2<f32>(x, a.y)) - 0.07, 0.0);
+        }
+        default: {
+            // A dot.
+            return max(length(a) - 0.14, 0.0);
+        }
+    }
+}
+
+// A plain mark's ring at `a` (in ring radii), `f` its pixel steps (`hl_steps`): a line in a soft
+// glow with a faint wash inside, still. x its line, y its glow, z the faint shade under it.
+fn nav_plain_ring(a: vec2<f32>, f: vec2<f32>) -> vec3<f32> {
+    let rr = length(a);
+    let lw = max(0.01, 0.9 * f.x);
+    let d1 = abs(rr - 1.0);
+    let core = 1.0 - smoothstep(lw, lw + f.x, d1);
+    let wash = (1.0 - smoothstep(0.9, 1.0, rr)) * 0.14;
+    let glow = max(exp(-d1 / (0.03 + 1.5 * f.x)) * 0.5, wash);
+    return vec3<f32>(core, glow, exp(-d1 / (0.05 + 2.0 * f.x)) * 0.18);
+}
+
+// What of the navigation marks pixel `px` takes: rgb its light (x line, y glow, z shade, as
+// `hl_ring` gives) and the colour it is drawn in, packed in w; none (zero light) off them.
+struct NavLit {
+    light: vec3<f32>,
+    colour: u32,
+}
+
+fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
+    var lit = NavLit(vec3<f32>(0.0), 0u);
+    let n = min(frame.nav_count.x, NAV_MARKS);
+    if (n == 0u) {
+        return lit;
+    }
+    let d = textureLoad(t_depth, px, 0);
+    if (d <= 0.0 || moves(px)) {
+        return lit;
+    }
+    let w = world_at(p, d);
+    // The nearest mark within its reach, in its radii, and the nearest trail, in metres; the
+    // heights checked loosely here, and by the ground under them below.
+    var ring = -1;
+    var ring_d = NAV_REACH * NAV_REACH;
+    var trail = -1;
+    var trail_d = 1.0;
+    var trail_c = vec3<f32>(0.0);
+    var trail_s = 0.0;
+    for (var i = 0u; i < n; i++) {
+        let m = frame.nav[i];
+        let q = (w.xy - m.xy) / max(m.w, 0.05);
+        let r2 = dot(q, q);
+        if (r2 < ring_d && abs(w.z - m.z) < 3.0 + m.w) {
+            ring_d = r2;
+            ring = i32(i);
+        }
+        if (i > 0u && (frame.nav_style[i].y & NAV_JOINED) != 0u) {
+            let a = frame.nav[i - 1u];
+            let ab = m.xy - a.xy;
+            let len = length(ab);
+            let t = clamp(dot(w.xy - a.xy, ab) / max(len * len, 1e-6), 0.0, 1.0);
+            let c = mix(a.xyz, m.xyz, t);
+            let off = length(w.xy - c.xy);
+            if (off < trail_d && abs(w.z - c.z) < 3.0) {
+                trail_d = off;
+                trail = i32(i);
+                trail_c = c;
+                trail_s = t * len;
+            }
+        }
+    }
+    if (ring < 0 && trail < 0) {
+        return lit;
+    }
+    let sx = surface_step(px, p, w, vec2<i32>(1, 0));
+    let sy = surface_step(px, p, w, vec2<i32>(0, 1));
+    let clock = frame.sun_light.w;
+    if (ring >= 0) {
+        let m = frame.nav[ring];
+        let style = frame.nav_style[ring];
+        let share = ground_share(w, m.xyz, 0.6 + m.w * 0.1, sx, sy);
+        if (share > 0.0) {
+            let a = (w.xy - m.xy) / m.w;
+            let f = hl_steps(a, sx.xy / m.w, sy.xy / m.w);
+            var light: vec3<f32>;
+            if ((style.y & NAV_NEXT) != 0u) {
+                light = hl_ring(a, f, clock);
+            } else {
+                light = nav_plain_ring(a, f);
+            }
+            let lw = max(0.012, 0.9 * f.x);
+            let g = nav_glyph_distance(a, style.y & 0xFFu, bitcast<f32>(style.z));
+            light.x = max(light.x, 1.0 - smoothstep(lw, lw + f.x, g));
+            light.y = max(light.y, exp(-g / (0.03 + f.x)) * 0.45);
+            lit = NavLit(light * share, style.x);
+        }
+    }
+    if (trail >= 0) {
+        let b = frame.nav[trail];
+        let a = frame.nav[trail - 1];
+        // Not over the rings at its ends.
+        let clear = min(length(w.xy - a.xy) / a.w, length(w.xy - b.xy) / b.w);
+        let share = ground_share(w, trail_c, 0.6, sx, sy) * smoothstep(1.1, 1.4, clear);
+        if (share > 0.0) {
+            let px_m = clamp(max(length(sx.xy), length(sy.xy)), 0.001, 2.0);
+            let half = max(NAV_TRAIL, 0.75 * px_m);
+            let core = 1.0 - smoothstep(half, half + px_m, trail_d);
+            let phase = fract((trail_s - clock * NAV_FLOW) / NAV_DASH);
+            let dash = smoothstep(0.0, 0.08, phase) * (1.0 - smoothstep(0.55, 0.63, phase));
+            let light = vec3<f32>(core * dash, exp(-trail_d / (half * 3.0 + px_m)) * 0.35,
+                                  (1.0 - smoothstep(half, half * 4.0 + px_m, trail_d)) * 0.15)
+                * share;
+            if (light.x + light.y > lit.light.x + lit.light.y) {
+                lit = NavLit(light, frame.nav_style[trail].x);
+            }
+        }
+    }
+    return lit;
+}
+
 // The teleport aim's mark: a portal-blue ring in a dark edge on the ground, and a pillar of light
 // rising from its middle, laid over the picture as the screen shows it, so it reads by day and
 // night. Linear: the output shows the blue as sRGB (90, 170, 255).
@@ -419,6 +591,13 @@ fn fs_tonemap(in: FsIn) -> @location(0) vec4<f32> {
         // A night lies wholly in the toe, which would swallow it: the toe eases off in the dark.
         m = clamp(neutral_to(shoulder(c / top) * top, top, TOE * (1.0 - dark)), vec3<f32>(0.0),
                   vec3<f32>(top));
+    }
+    // The navigation marks, under the highlights, each in its own colour.
+    let nav = nav_marks(px, in.pos.xy);
+    if (nav.light.x > 0.0 || nav.light.y > 0.0) {
+        // The palette is the colours as the screen shows them, so they keep their hue on grass.
+        let shown = unpack4x8unorm(nav.colour).rgb;
+        m = hl_over(m, nav.light, mix(shown, vec3<f32>(1.0), 0.2), shown);
     }
     // The highlights, over the picture.
     if (frame.select.y != 0u && frame.select.y != frame.select.x) {

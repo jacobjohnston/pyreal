@@ -226,3 +226,136 @@ fn the_waypoint_ring_lies_on_the_ground_with_its_arrow_east_and_turns() {
     assert!(east > west + 20, "no arrow east of the ring");
     assert!(moved > 10, "the ring does not turn");
 }
+
+/// Three navigation marks on Holtburg's ground going north, the next teal, a portal purple and a
+/// jump green: they light the ground in their own colours, the trail between them lights more,
+/// and with none laid the frame is as it was. With `PYREAL_NAV_MARKS_RGBA` set, the frame with
+/// the marks is written there, raw RGBA rows, for a picture of it.
+#[test]
+fn the_navigation_marks_lie_on_the_ground_in_their_colours_joined_by_a_trail() {
+    use pyreal_engine::renderer::{nav_glyph, NavMarkDraw};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = super::engine();
+    engine.renderer.exposure = Exposure::Manual(1.0);
+    let mut loader = AssetLoader::default();
+    load_area(
+        &mut engine,
+        &mut loader,
+        &store,
+        &region,
+        Area {
+            center: 0xA9B4,
+            radius: 1,
+        },
+    );
+    let ground = |x: f32, y: f32| {
+        Vec3::new(
+            x,
+            y,
+            ground_height(&store, &region, 0xA9B4, x, y).expect("the ground"),
+        )
+    };
+    let middle = ground(96.0, 90.0);
+    let camera = Camera {
+        position: middle + Vec3::new(0.0, -5.0, 2.4),
+        pitch: -0.4,
+        far: 300.0,
+        ..Camera::default()
+    };
+    let light = SkyLight::at(&region, 0, 0.5);
+    let size = (320, 200);
+    // Packed 0xAABBGGRR: teal, purple, green.
+    let laid = [
+        (middle, 1.2, 0xFFD2_F22E, nav_glyph::POINT, true),
+        (
+            ground(98.2, 91.6),
+            0.9,
+            0xFFFF_6B9A,
+            nav_glyph::PORTAL,
+            false,
+        ),
+        (ground(94.0, 92.4), 0.9, 0xFF3C_F09C, nav_glyph::JUMP, false),
+    ];
+    let mut frame = |marks: bool, joined: bool| {
+        engine.renderer.clock = 0.0;
+        engine.renderer.nav.clear();
+        if marks {
+            for (i, &(at, radius, colour, glyph, next)) in laid.iter().enumerate() {
+                assert!(engine.renderer.nav.push(NavMarkDraw {
+                    at,
+                    radius,
+                    colour,
+                    glyph,
+                    heading: std::f32::consts::FRAC_PI_2,
+                    next,
+                    joined: joined && i > 0,
+                }));
+            }
+        }
+        let mut rgba = Vec::new();
+        for _ in 0..3 {
+            rgba = engine
+                .render_to_rgba(&camera, &light, size)
+                .expect("a frame");
+        }
+        rgba
+    };
+    let bare = frame(false, false);
+    let rings = frame(true, false);
+    let trail = frame(true, true);
+    let again = frame(false, false);
+    let changed =
+        |a: &[u8], b: &[u8], i: usize| (0..3).any(|c| a[i * 4 + c].abs_diff(b[i * 4 + c]) > 24);
+    let lit = |shown: &[u8]| -> Vec<usize> {
+        (0..bare.len() / 4)
+            .filter(|&i| changed(&bare, shown, i))
+            .collect()
+    };
+    let ringed = lit(&rings);
+    let trailed = lit(&trail);
+    let px = |i: usize| {
+        let p = &trail[i * 4..i * 4 + 3];
+        (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]))
+    };
+    let teal = trailed
+        .iter()
+        .filter(|&&i| {
+            let (r, g, b) = px(i);
+            g > r + 40 && b > r + 20
+        })
+        .count();
+    let purple = trailed
+        .iter()
+        .filter(|&&i| {
+            let (r, g, b) = px(i);
+            b > g + 30 && r > g
+        })
+        .count();
+    let green = trailed
+        .iter()
+        .filter(|&&i| {
+            let (r, g, b) = px(i);
+            g > b + 60 && g > r + 20
+        })
+        .count();
+    let left = lit(&again).len();
+    eprintln!(
+        "rings {} pixels, with the trail {}; teal {teal}, purple {purple}, green {green}; \
+         none laid again {left}",
+        ringed.len(),
+        trailed.len()
+    );
+    if let Some(path) = std::env::var_os("PYREAL_NAV_MARKS_RGBA") {
+        std::fs::write(path, &trail).expect("the frame written");
+    }
+    assert!(ringed.len() > 300, "the marks are not on the ground");
+    assert!(teal > 30, "the next mark is not teal");
+    assert!(purple > 20, "the portal mark is not purple");
+    assert!(green > 20, "the jump mark is not green");
+    assert!(
+        trailed.len() > ringed.len() + 40,
+        "no trail between the marks"
+    );
+    assert_eq!(left, 0, "the marks stay after they are taken away");
+}

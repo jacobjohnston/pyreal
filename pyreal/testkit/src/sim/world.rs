@@ -818,6 +818,13 @@ impl World {
             if let Request::UseEvent(m) = r {
                 self.chest_used(m.object.0, now);
             }
+            // A wielded item put in a pack leaves the hand, as ACE's dequip does: a shield taken
+            // off no longer blocks a two-hander.
+            if let Request::PutItemInContainer(m) = r {
+                if !run.refuses_move(m.item.0) {
+                    self.wielded.remove(&m.item.0);
+                }
+            }
             if answers(r, run.scripted_objects()) {
                 self.request(run, r, now);
             }

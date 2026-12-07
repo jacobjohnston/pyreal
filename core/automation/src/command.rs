@@ -19,6 +19,9 @@ pub enum Command {
     Appraise(u32),
     /// Wield an item from the pack.
     Wield(u32),
+    /// Wield a second weapon from the pack in the off hand, where [`Self::Wield`] would take the
+    /// main hand.
+    WieldOff(u32),
     /// Into the stance the held item gives (`true`), or to peace.
     Fight(bool),
     /// Into the stance the held weapon gives, to fight with it.
@@ -72,6 +75,8 @@ pub enum Command {
         hold: f32,
         walk: bool,
     },
+    /// Turn at once to face this heading, degrees clockwise from north.
+    Face(f32),
     /// Use the nearest object named `name` within `within` metres (a person to talk to).
     UseNamed { name: String, within: f32 },
     /// Split `count` off a carried stack, into the main pack.

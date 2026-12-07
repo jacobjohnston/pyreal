@@ -256,6 +256,34 @@ fn the_target_is_kept_a_moment_out_of_view_and_a_little_past_range() {
 }
 
 #[test]
+fn the_one_fought_is_kept_out_to_the_disengage_range() {
+    // Whom the fight is on after the first monster draws off to `drawn` metres.
+    let after = |disengage: f32, drawn: f32| {
+        let mut f = Fight::new(
+            CombatSettings {
+                disengage,
+                ..rules(vec![])
+            },
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        f.tough(1, 100_000);
+        f.blow = 1;
+        on(&mut f);
+        f.run(5);
+        f.field.monsters[0].distance = drawn;
+        f.field.monsters.push(monster(2, "Drudge Skulker", 15.0));
+        f.run(20);
+        f.struck().last().copied()
+    };
+    assert_eq!(after(40.0, 35.0), Some(1));
+    assert_eq!(after(40.0, 45.0), Some(2));
+    assert_eq!(after(21.0, 22.0), Some(2), "kept only a metre past 20");
+    // Not past the range: 3 metres past it, as with none set.
+    assert_eq!(after(10.0, 22.0), Some(1));
+    assert_eq!(after(0.0, 24.0), Some(2));
+}
+
+#[test]
 fn the_hunt_fence_keeps_new_monsters_inside_and_the_one_fought_a_little_past_it() {
     let at = |id: u32, x: f32| {
         let mut m = monster(id, "Drudge Skulker", x);

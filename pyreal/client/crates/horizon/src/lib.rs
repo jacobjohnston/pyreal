@@ -12,8 +12,8 @@
 //! `pyreal-navigation` (the map's place store), `pyreal-world-data` (the dungeon map's cell
 //! floors) and `pyreal-plugin-api` (the plugins' declared windows); the client's `pyreal-ui-kit` (the widget kit it is drawn with),
 //! `pyreal-plugin-ui` (the plugins' windows, drawn with the same kit), `pyreal-scene` (the game's
-//! icons), `pyreal-text` (the game's text) and `pyreal-ui-logic` (the game's words, tables and
-//! rules it reads). **Used by** the client shell (`pyreal-client-shell`), which shows it.
+//! icons), `pyreal-text` (the game's text), `pyreal-ui-logic` (the game's words, tables and
+//! rules it reads) `pyreal-rynthai-panel` (RynthAi's dashboard, one of its windows). **Used by** the client shell (`pyreal-client-shell`), which shows it.
 //!
 //! **Must never** reach a window, a device or the platform: the shell hands it events and draws
 //! its overlay.
@@ -36,6 +36,7 @@ pub mod font;
 pub mod front_door;
 pub mod interchange;
 pub mod looks;
+pub mod nav_marks;
 pub mod options;
 pub mod pad;
 pub mod pieces;

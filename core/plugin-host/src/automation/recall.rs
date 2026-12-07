@@ -125,7 +125,7 @@ pub const SETTLE: f64 = 3.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Seen {
     pub now: f64,
-    /// The character's count of deaths (integer property 43).
+    /// The character's deaths since it logged in.
     pub deaths: u32,
     /// Health above 0.
     pub alive: bool,

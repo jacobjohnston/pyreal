@@ -37,6 +37,8 @@ pub mod keys;
 pub use pyreal_client_runtime::platform::text;
 /// The modal error box: the seam is `pyreal_client_runtime`'s, the OS message box is here.
 pub mod dialog;
+/// The further windows popped-out panels are shown in.
+mod popout;
 /// The window, the display, and the event pump.
 pub mod window;
 

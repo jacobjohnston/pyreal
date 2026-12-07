@@ -1,0 +1,20 @@
+[package]
+name = "pyreal-rynthai-panel"
+description = "The RynthAi panel: RynthAi's dashboard drawn with the client's widget kit, in the skin's colours, over what the interface shows it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+pyreal-primitives.workspace = true
+# The painter, the widgets and the vector pictures the panel is drawn with.
+pyreal-ui-kit.workspace = true
+
+[dev-dependencies]
+# The recorded drawing of RynthAi's icons the oracle test compares against.
+serde_json.workspace = true
+
+[lints]
+workspace = true

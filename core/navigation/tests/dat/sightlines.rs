@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use pyreal_client_runtime::flight::Flight;
 use pyreal_client_runtime::sight::Sight;
 use pyreal_navigation::{Region, RoomBuild, RoomGraph};
 use pyreal_primitives::{CellId, Frame, ObjectId, Position, Quat, Vec3};
@@ -1022,4 +1023,38 @@ fn grievous_vaults_rooms_from_its_portals_end_go_on_down_the_drop_in_each_era() 
             era.name()
         );
     }
+}
+
+#[test]
+fn an_arrow_rising_down_a_dungeon_meets_ceilings_its_straight_line_passes_under() {
+    let mut d = dungeon(0x0106);
+    let first = d.first_cell();
+    let ends: Vec<(Position, Position)> = {
+        let region = d.nav.region(first).expect("built");
+        pairs(region, Along::Clear, 200, (14.0, 60.0))
+            .into_iter()
+            .map(|(a, b)| (region.position(a), region.position(b)))
+            .collect()
+    };
+    let handle = d
+        .world
+        .create(ObjectId(0x5000_0004), Arc::clone(&d.player), true);
+    let s = Sight::new(&mut d.world, handle);
+    let (mut straight, mut fast, mut bow) = (0, 0, 0);
+    for (a, b) in &ends {
+        let (a, b) = (eye(a), eye(b));
+        if s.clear(&a, &b) != Some(true) {
+            continue;
+        }
+        straight += 1;
+        let flies = |speed| s.flies(&a, &b, Flight::Missile { speed }) == Some(true);
+        fast += usize::from(flies(400.0));
+        bow += usize::from(flies(pyreal_client_runtime::flight::BOW_SPEED));
+    }
+    println!("{straight} clear lines, flown fast {fast}, by a bow {bow}");
+    assert!(straight >= 2, "{straight} long lines");
+    // So fast it hardly rises, it flies where the line is clear; at a bow's speed not every
+    // such line is flown.
+    assert_eq!(fast, straight);
+    assert!(bow < straight, "nothing met a ceiling");
 }
