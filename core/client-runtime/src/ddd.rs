@@ -85,7 +85,9 @@ use pyreal_dat::overlay::{OverlayDir, OverlayError, OverlayWriter};
 use pyreal_dat::write::SaveOutcome;
 use pyreal_dat::{DatError, DatFile, DatKind, RetailDatStore};
 use pyreal_primitives::DataId;
-use pyreal_protocol::admin::{DddBeginDdd, DddData, DddError, DddOverlayManifest, DddRequestData};
+use pyreal_protocol::admin::{
+    DddBeginDdd, DddData, DddDataPart, DddError, DddOverlayManifest, DddRequestData,
+};
 
 use crate::world_overlay::Refusal;
 
@@ -480,6 +482,9 @@ pub struct DddPatcher {
     manifest_seen: bool,
     /// The parts of a manifest sent in parts that have arrived, by index, until all of them have.
     manifest_parts: BTreeMap<u32, DddOverlayManifest>,
+    /// The parts of each record sent in parts that have arrived, by the record's file and id,
+    /// until all of its parts have.
+    record_parts: BTreeMap<(u32, u32, u32), RecordParts>,
     /// Nothing is pending, and the `0xF7EA` waits for the rest of a manifest sent in parts.
     end_held: bool,
     /// When, by the caller's clock, the `0xF7EA` was first seen waiting since the last part came
@@ -534,6 +539,22 @@ pub struct DddPatcher {
 /// about 95,000 records), and a bound on what a server can make the client hold.
 pub const MOST_MANIFEST_PARTS: u32 = 4096;
 
+/// The most parts a record sent in parts may have: far past any world's record (the largest
+/// known, New Dereth's region, is 59 MB, eight parts of 8 MiB), and with [`MOST_RECORD_BYTES`]
+/// a bound on what a server can make the client hold.
+pub const MOST_RECORD_PARTS: u32 = 256;
+/// The most bytes one record's parts may hold together; see [`MOST_RECORD_PARTS`].
+pub const MOST_RECORD_BYTES: usize = 1 << 30;
+
+/// The parts of one record sent in parts that have come: how many it has, each part's bytes by its
+/// index, and their bytes together.
+#[derive(Debug, Default)]
+struct RecordParts {
+    count: u32,
+    parts: BTreeMap<u32, Vec<u8>>,
+    bytes: usize,
+}
+
 /// The manifest `parts` make, taken in index order: the first part's world and byte count, and
 /// each file's records, deletions and revisions from every part that names it, in order.
 fn join_manifest(parts: BTreeMap<u32, DddOverlayManifest>) -> DddOverlayManifest {
@@ -576,6 +597,7 @@ impl DddPatcher {
             unchecked: Vec::new(),
             manifest_seen: false,
             manifest_parts: BTreeMap::new(),
+            record_parts: BTreeMap::new(),
             end_held: false,
             end_held_since: None,
             late_changed: BTreeSet::new(),
@@ -824,6 +846,75 @@ impl DddPatcher {
             let joined = join_manifest(std::mem::take(&mut self.manifest_parts));
             self.on_manifest(&joined);
         }
+    }
+
+    /// `0xF7F3`, one part of a record too long for one `0xF7E2`: held until every part of its
+    /// record has come, in whatever order, and then the record they make, read as the `0xF7E2` body
+    /// they are joined in index order, for the caller to take as it takes a `0xF7E2`
+    /// ([`Self::on_data`]). A part naming an index past its count, or a count past
+    /// [`MOST_RECORD_PARTS`], is noted and dropped; one of another count than the parts held of its
+    /// record starts that record afresh; parts past [`MOST_RECORD_BYTES`], or that do not read as
+    /// that record whole, are noted and dropped with the rest of their record's; during the data
+    /// patch those that do not read as that record refuse the world, as an unreadable `0xF7E2`
+    /// does.
+    pub fn on_data_part(&mut self, p: &DddDataPart) -> Option<DddData> {
+        let key = (p.dat_file_type, p.dat_file_id, p.resource_id);
+        if p.index >= p.count || p.count > MOST_RECORD_PARTS {
+            self.note(format!(
+                "0xF7F3 names itself part {} of {} of record {:#010X}, which is no part of a \
+                 record: dropped",
+                p.index, p.count, p.resource_id
+            ));
+            return None;
+        }
+        let held = self.record_parts.entry(key).or_default();
+        if held.count != p.count {
+            *held = RecordParts {
+                count: p.count,
+                ..RecordParts::default()
+            };
+        }
+        if let Some(old) = held.parts.insert(p.index, p.bytes.clone()) {
+            held.bytes -= old.len();
+        }
+        held.bytes += p.bytes.len();
+        if held.bytes > MOST_RECORD_BYTES {
+            self.record_parts.remove(&key);
+            self.note(format!(
+                "0xF7F3 record {:#010X}'s parts pass {MOST_RECORD_BYTES} bytes: dropped",
+                p.resource_id
+            ));
+            return None;
+        }
+        if u32::try_from(held.parts.len()).is_ok_and(|n| n < p.count) {
+            return None;
+        }
+        let parts = self.record_parts.remove(&key).unwrap_or_default();
+        let mut body = Vec::with_capacity(parts.bytes);
+        for bytes in parts.parts.into_values() {
+            body.extend_from_slice(&bytes);
+        }
+        let why = match pyreal_protocol::read_body::<DddData>(&body) {
+            Ok(m) if (m.dat_file_type, m.dat_file_id, m.resource_id) == key => return Some(m),
+            Ok(m) => format!(
+                "0xF7F3 record {:#010X}'s {} part(s) make record {:#010X}",
+                p.resource_id, p.count, m.resource_id
+            ),
+            Err(e) => format!(
+                "0xF7F3 record {:#010X}'s {} part(s) do not read as a record ({e})",
+                p.resource_id, p.count
+            ),
+        };
+        self.note(format!("{why}: dropped"));
+        // The world sends the same parts again, so the record never comes: during the data patch,
+        // as a record that does not read whole, it ends the patch.
+        if matches!(
+            self.phase,
+            DddPhase::InterrogationReceved | DddPhase::Patching
+        ) {
+            self.refuse(Refusal::UnreadableRecord, why);
+        }
+        None
     }
 
     /// `0xF7EC`, the world's overlay manifest: check it names this client's bases and a world it
@@ -1221,9 +1312,10 @@ impl DddPatcher {
     pub fn on_interrogation(&mut self) {
         self.phase = DddPhase::InterrogationReceved;
         self.asked_again = false;
-        // Each exchange's manifest is its own, and so are its revisions.
+        // Each exchange's manifest is its own, and so are its revisions and its records' parts.
         self.manifest_seen = false;
         self.manifest_parts.clear();
+        self.record_parts.clear();
         self.manifest_tombstones.clear();
         self.end_held = false;
         self.end_held_since = None;
@@ -2193,6 +2285,161 @@ mod tests {
         assert!(cell.entry(DataId(0xA9B4_FFFF)).is_some());
         drop(patcher);
         drop(scratch);
+    }
+
+    /// Behaviour: net.dat-patch.a-record-sent-in-parts-is-joined-in-any-order
+    /// A record too long for one message, sent in parts, is taken only once every part has come,
+    /// in whatever order, and is then the record it was cut from, written into the overlay as one
+    /// that came whole. A part naming an index past its count is dropped, and parts that make
+    /// another record than the one they name are dropped with it.
+    #[test]
+    fn a_record_sent_in_parts_is_taken_whole_once_every_part_has_come_in_any_order() {
+        let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let a = DataId(0x2100_0001);
+        let record = DddData {
+            dat_file_type: 1,
+            dat_file_id: 3,
+            resource_type: 0x21,
+            resource_id: a.raw(),
+            iteration: 2,
+            compressed: 0,
+            version: 1,
+            data_size: u32::try_from(data.len() + 4).unwrap(),
+            data: data.clone(),
+        };
+        let body = pyreal_protocol::write_body(&record).expect("a body");
+        let parts: Vec<DddDataPart> = (0u32..)
+            .zip(body.chunks(400))
+            .map(|(index, bytes)| DddDataPart {
+                dat_file_type: 1,
+                dat_file_id: 3,
+                resource_id: a.raw(),
+                index,
+                count: 3,
+                bytes: bytes.to_vec(),
+            })
+            .collect();
+        assert_eq!(parts.len(), 3);
+
+        let scratch =
+            pyreal_dat::testing::ScratchDir::new("ddd-record-parts").expect("scratch directory");
+        let dir = scratch.path().to_path_buf();
+        let base = language_file(&dir.join("base"), [], 1);
+        let overlay = OverlayDir::new(&dir.join("overlay")).expect("an overlay folder");
+        let mut patcher = DddPatcher::new(Some(OverlayTarget::with_bases(
+            overlay.clone(),
+            [(DatTarget::Local, base)],
+            "a world",
+        )));
+        patcher.on_interrogation();
+        patcher.on_begin(&DddBeginDdd {
+            data_expected: u32::try_from(body.len()).unwrap(),
+            revisions: vec![pyreal_protocol::admin::PatchRevision {
+                dat_file_type: 1,
+                dat_file_id: 3,
+                iteration: 2,
+                ids_to_download: vec![a.raw()],
+                ids_to_purge: Vec::new(),
+            }],
+        });
+        // No part past its count, and nothing taken until the last of them.
+        let mut stray = parts[0].clone();
+        stray.index = 3;
+        assert_eq!(patcher.on_data_part(&stray), None);
+        assert_eq!(patcher.on_data_part(&parts[2]), None);
+        assert_eq!(patcher.on_data_part(&parts[0]), None);
+        let joined = patcher
+            .on_data_part(&parts[1])
+            .expect("the record, once whole");
+        assert_eq!(joined, record);
+        let (outcome, action) = patcher.on_data(&joined);
+        assert!(
+            matches!(outcome, DataOutcome::Applied { .. }),
+            "{outcome:?}"
+        );
+        assert!(action.send_end, "the patch's one record is in");
+        patcher.on_end();
+        let reader = DatFile::open(&overlay.container(DatTarget::Local)).expect("the overlay");
+        assert_eq!(reader.read(a).unwrap(), data);
+
+        // Parts that name one record and make another are dropped.
+        let mut other = record.clone();
+        other.resource_id = 0x2100_0002;
+        let body = pyreal_protocol::write_body(&other).expect("a body");
+        let liar = DddDataPart {
+            dat_file_type: 1,
+            dat_file_id: 3,
+            resource_id: a.raw(),
+            index: 0,
+            count: 1,
+            bytes: body,
+        };
+        assert_eq!(patcher.on_data_part(&liar), None);
+        assert!(
+            patcher
+                .notices()
+                .iter()
+                .any(|n| n.contains("make record 0x21000002")),
+            "{:?}",
+            patcher.notices()
+        );
+    }
+
+    /// Behaviour: none (Pyreal's own: a patch that cannot be finished ends with a reason)
+    /// During the data patch, parts that make another record than the one they name refuse the
+    /// world as an unreadable record does: the world sends the same parts again, so the record it
+    /// waits on never comes.
+    #[test]
+    fn parts_that_make_another_record_during_the_patch_refuse_the_world() {
+        let a = DataId(0x2100_0001);
+        let scratch =
+            pyreal_dat::testing::ScratchDir::new("ddd-record-parts-refused").expect("scratch");
+        let dir = scratch.path().to_path_buf();
+        let base = language_file(&dir.join("base"), [], 1);
+        let overlay = OverlayDir::new(&dir.join("overlay")).expect("an overlay folder");
+        let mut patcher = DddPatcher::new(Some(OverlayTarget::with_bases(
+            overlay,
+            [(DatTarget::Local, base)],
+            "a world",
+        )));
+        patcher.on_interrogation();
+        patcher.on_begin(&DddBeginDdd {
+            data_expected: 100,
+            revisions: vec![pyreal_protocol::admin::PatchRevision {
+                dat_file_type: 1,
+                dat_file_id: 3,
+                iteration: 2,
+                ids_to_download: vec![a.raw()],
+                ids_to_purge: Vec::new(),
+            }],
+        });
+        assert!(patcher.refusal().is_none());
+        let other = DddData {
+            dat_file_type: 1,
+            dat_file_id: 3,
+            resource_type: 0x21,
+            resource_id: 0x2100_0002,
+            iteration: 2,
+            compressed: 0,
+            version: 1,
+            data_size: 8,
+            data: vec![1, 2, 3, 4],
+        };
+        let liar = DddDataPart {
+            dat_file_type: 1,
+            dat_file_id: 3,
+            resource_id: a.raw(),
+            index: 0,
+            count: 1,
+            bytes: pyreal_protocol::write_body(&other).expect("a body"),
+        };
+        assert_eq!(patcher.on_data_part(&liar), None);
+        assert_eq!(
+            patcher.refusal(),
+            Some(&Refusal::UnreadableRecord),
+            "{:?}",
+            patcher.notices()
+        );
     }
 
     #[test]

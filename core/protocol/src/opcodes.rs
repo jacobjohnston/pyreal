@@ -824,6 +824,8 @@ op! {
         RECIPE_QUERY = 0xF7F0;
         /// `0xF7F1` RecipeAnswer: not a retail message ([`crate::admin::RecipeAnswer`]).
         RECIPE_ANSWER = 0xF7F1;
+        /// `0xF7F3` DDD_DataPartMessage: not a retail message ([`crate::admin::DddDataPart`]).
+        DDD_DATA_PART = 0xF7F3;
         /// `0xF7F8` Dereth_Extensions: not a retail message; the extensions each side knows
         /// ([`crate::extensions::DerethExtensions`]), in both directions.
         DERETH_EXTENSIONS = 0xF7F8;

@@ -657,3 +657,79 @@ pub fn a_server_stance_change_is_not_echoed() {
         move |_| positions >= SERVER_STANCES.len() && silent && on_beat,
     );
 }
+
+/// The recorded player presses the forward key at 27.64 s and lets it go at 35.02 s, while the
+/// server stops him twice for a stance change (29.74 s and 33.08 s).
+const HELD_FROM: f64 = 27.64;
+const HELD_UNTIL: f64 = 35.02;
+
+/// The `0xF61C`s the client sends while the stance recording replays at its own pace, with the
+/// forward key held from [`HELD_FROM`] to [`HELD_UNTIL`]: each one's time in the recording's
+/// seconds, up to 36 s.
+fn held_key_move_to_states() -> Vec<f64> {
+    use pyreal_testkit::{corpus_steps, replay, Direction};
+    const MOVE_TO_STATE: u32 = 0xF61C;
+    const UNTIL: f64 = 36.0;
+    let recs = replay::records(STANCE_SESSION);
+    let t0 = recs.first().map_or(0.0, |r| r.t);
+    let times: Vec<f64> = recs.iter().filter(|r| !r.c2s).map(|r| r.t - t0).collect();
+    let mut c = HeadlessClient::new(ClientSpec::simulated());
+    c.attach_replay(replay::recorded_endpoint(&recs));
+    let mut sent = Vec::new();
+    let mut seen = 0usize;
+    let mut arrived = 0usize;
+    let mut offset = None;
+    let (mut pressed, mut released) = (false, false);
+    corpus_steps::sweep_until(&mut c, STANCE_SESSION, |c| {
+        let k = arrived;
+        arrived += 1;
+        if times[k] > UNTIL {
+            return Some(());
+        }
+        let offset = *offset.get_or_insert(c.wire_clock().0 - times[k]);
+        let next = times.get(k + 1).copied().unwrap_or(UNTIL);
+        while c.wire_clock().0 + 1.0 / 30.0 < offset + next {
+            let recorded = c.wire_clock().0 - offset;
+            if !pressed && recorded >= HELD_FROM {
+                pressed = true;
+                pyreal_testkit::player::movement_edge(c, Direction::Forward, true);
+            }
+            if pressed && !released && recorded >= HELD_UNTIL {
+                released = true;
+                pyreal_testkit::player::movement_edge(c, Direction::Forward, false);
+            }
+            c.tick(1);
+            let now = c.wire_clock().0 - offset;
+            let wire = c.outbound_wire();
+            sent.extend(
+                wire[seen..]
+                    .iter()
+                    .filter(|&&a| a == MOVE_TO_STATE)
+                    .map(|_| now),
+            );
+            seen = wire.len();
+        }
+        None
+    });
+    c.shutdown();
+    assert!(pressed && released, "the replay reached the key's release");
+    sent
+}
+
+/// A movement key held through the server's two stance stops sends only its press and its
+/// release, as the recorded client did: the server's stop and the held key's re-assertion when
+/// control comes back are the server's doing.
+pub fn a_key_held_through_the_servers_stance_stops_sends_its_press_and_release_alone() {
+    let sent = held_key_move_to_states();
+    let held: Vec<f64> = sent
+        .iter()
+        .copied()
+        .filter(|t| (HELD_FROM - 0.05..=HELD_UNTIL + 0.5).contains(t))
+        .collect();
+    println!("0xF61C sent at {held:?} (recording seconds)");
+    let mut c = HeadlessClient::model();
+    c.assert_behaviour(
+        "movement.server-control.a-key-held-through-the-servers-stance-stops-sends-only-its-press-and-release",
+        move |_| held.len() == 2,
+    );
+}

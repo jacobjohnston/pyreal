@@ -90,6 +90,21 @@ impl SimPresentation {
         }
     }
 
+    /// Build the queued block of `landblock` now, the others kept waiting while held: as a device
+    /// that builds the player's own block first and the blocks round it after.
+    pub fn stream_block(
+        &mut self,
+        ws: &mut WorldState,
+        store: &RetailDatStore,
+        landblock: pyreal_primitives::LandblockId,
+    ) {
+        if let Some(sim) = self.world.as_mut() {
+            let wanted = (i32::from(landblock.x()), i32::from(landblock.y()));
+            sim.residency
+                .stream_where(ws, store, &sim.cfg, |block| block == wanted);
+        }
+    }
+
     /// The device half, and what it was asked to do.
     #[must_use]
     pub fn device(&self) -> &NullPresentation {
@@ -296,6 +311,18 @@ impl Presentation for SimPresentation {
     ) -> Result<(), PresentError> {
         self.device.overlay_upload(texture, data)
     }
+    fn set_popout_pictures(
+        &mut self,
+        pictures: Vec<pyreal_client_contract::overlay::PopoutPicture>,
+    ) {
+        self.device.set_popout_pictures(pictures);
+    }
+    fn take_popout_failures(&mut self) -> Vec<u32> {
+        self.device.take_popout_failures()
+    }
+    fn draws_popouts(&self) -> bool {
+        self.device.draws_popouts()
+    }
     fn overlay_release(
         &mut self,
         texture: pyreal_client_contract::overlay::OverlayTexture,
@@ -313,6 +340,9 @@ impl Presentation for SimPresentation {
     }
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         self.device.set_waypoint_ring(ring);
+    }
+    fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
+        self.device.set_nav_marks(marks);
     }
 
     fn preview_ensure(

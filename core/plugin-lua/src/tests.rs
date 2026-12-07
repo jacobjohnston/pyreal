@@ -807,3 +807,31 @@ fn a_script_is_compiled_without_running_and_a_syntax_error_names_its_line() {
     let e = super::compile_check("lib/util", b"local x = 1\nif x then\n").unwrap_err();
     assert!(e.contains("lib/util:3"), "{e}");
 }
+
+/// A plugin's `buffer` crosses to the host as bytes, and bytes back as a buffer; a buffer inside a
+/// table is refused (bytes are only ever an argument of their own), and so is one past the bytes'
+/// bound.
+#[test]
+fn a_buffer_crosses_as_bytes_only_as_an_argument_of_its_own() {
+    let lua = mlua::Lua::new();
+    let b = lua.create_buffer([1u8, 2, 250]).unwrap();
+    assert_eq!(
+        super::to_value(&mlua::Value::Buffer(b.clone()), 0).unwrap(),
+        Value::Bytes(vec![1, 2, 250])
+    );
+    let t = lua.create_table().unwrap();
+    t.raw_set(1, b).unwrap();
+    let err = super::to_value(&mlua::Value::Table(t), 0).unwrap_err();
+    assert!(err.to_string().contains("argument of its own"), "{err}");
+    let big = lua
+        .create_buffer_with_capacity(pyreal_plugin_api::engine::BYTES_MAX + 1)
+        .unwrap();
+    let err = super::to_value(&mlua::Value::Buffer(big), 0).unwrap_err();
+    assert!(err.to_string().contains("too large"), "{err}");
+
+    let back = super::from_value(&lua, &Value::Bytes(vec![7, 0, 9]), 0).unwrap();
+    let mlua::Value::Buffer(back) = back else {
+        panic!("not a buffer: {back:?}");
+    };
+    assert_eq!(back.to_vec(), [7, 0, 9]);
+}

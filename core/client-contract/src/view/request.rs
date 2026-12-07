@@ -259,6 +259,14 @@ pub enum UiRequest {
         item: ObjectId,
         target: DropTarget,
     },
+    /// `split` of `item`'s stack dropped on `target`, whatever is selected: the item menu's
+    /// Split, onto a pack slot or the backpack button. The selection's own splitter is left as
+    /// it was.
+    SplitStack {
+        item: ObjectId,
+        split: u32,
+        target: DropTarget,
+    },
     /// Remove the item shortcut and notify the server, raised by
     /// the begin-drag notice when a drag is picked up **out of** a shortcut
     /// slot.
@@ -460,6 +468,9 @@ pub enum UiRequest {
     /// what fills the selected object's health meter — without this request the meter draws a
     /// number nobody ever supplies.
     QueryHealth(ObjectId),
+    /// Query the selected item's mana with event `0x0263`: the same handler and the same two
+    /// sites, on the other side of that arm's own branch.
+    QueryItemMana(ObjectId),
     /// Set a text property at the top of the player module's gameplay-options collection, which
     /// the server keeps for the character, and send the module to the server a few seconds after
     /// the last such change (once the character has entered the world). `property` must be one

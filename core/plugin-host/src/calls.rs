@@ -404,8 +404,8 @@ impl Call<'_, '_> {
             "icon" => Value::from(d.icon_id),
             "type" => Value::from(d.obj_type),
             "wcid" => Value::from(d.wcid),
-            "container" => Value::from(d.container_id.map(|c| c.0)),
-            "wielder" => Value::from(d.wielder_id.map(|c| c.0)),
+            "container" => Value::from(crate::reads::holder(d.container_id).map(|c| c.0)),
+            "wielder" => Value::from(crate::reads::holder(d.wielder_id).map(|c| c.0)),
             "stack" => Value::from(d.stack_size.map(u32::from)),
             "value" => Value::from(d.value),
             "burden" => Value::from(d.burden.map(u32::from)),
@@ -419,7 +419,7 @@ impl Call<'_, '_> {
             "uses" => Value::from(d.structure.map(u32::from)),
             "max_uses" => Value::from(d.max_structure.map(u32::from)),
             "max_stack" => Value::from(d.max_stack_size.map(u32::from)),
-            "slot" => Value::from(d.location),
+            "slot" => Value::from(crate::reads::slot(d.location)),
             "material" => Value::from(d.material_type),
             "workmanship" => Value::from(d.workmanship.map(f64::from)),
             "plural" => Value::from(d.plural_name.clone()),
@@ -521,10 +521,14 @@ impl Call<'_, '_> {
                     && contains
                         .as_deref()
                         .is_none_or(|c| d.name.to_lowercase().contains(c))
-                    && container.is_none_or(|c| d.container_id.map(|x| i64::from(x.0)) == Some(c))
+                    && container.is_none_or(|c| {
+                        crate::reads::holder(d.container_id).map(|x| i64::from(x.0)) == Some(c)
+                    })
                     && kind.is_none_or(|t| i64::from(d.obj_type) == t)
                     && wcid.is_none_or(|c| i64::from(d.wcid) == c)
-                    && wielder.is_none_or(|c| d.wielder_id.map(|x| i64::from(x.0)) == Some(c))
+                    && wielder.is_none_or(|c| {
+                        crate::reads::holder(d.wielder_id).map(|x| i64::from(x.0)) == Some(c)
+                    })
                     && match class {
                         Value::Nil => true,
                         Value::Str(s) => crate::reads::class_of(w).1.eq_ignore_ascii_case(s),
@@ -541,6 +545,8 @@ impl Call<'_, '_> {
                     })
             })
             .filter(|(k, _)| Some(*k) != player || monster.is_none())
+            // What is out of the world is not drawn, and is not found until it stands in it again.
+            .filter(|(k, _)| !f.places.out_of_world(*k))
             .filter(|(k, _)| parity.as_ref().is_none_or(|p| p.contains(k)))
             .filter(|(k, _)| {
                 within.is_none_or(|r| {
@@ -650,31 +656,76 @@ impl Call<'_, '_> {
             Ok(()) => Value::map().with("ok", true),
             Err(why) => Value::map().with("ok", false).with("why", why.as_str()),
         };
-        // Acting needs every domain the feature acts in declared among the manifest's permissions.
-        let permitted = |slot: &SlotState, f: BotFeature| -> Result<(), CallError> {
-            let missing: Vec<String> = f
-                .domains()
-                .iter()
-                .filter(|d| {
-                    !slot
-                        .manifest
-                        .permissions
-                        .contains_key(&Permission::Auto(**d))
-                })
-                .map(|d| format!("auto.{}", d.name()))
-                .collect();
-            if missing.is_empty() {
-                Ok(())
-            } else {
-                Err(CallError::Failed(format!(
-                    "{} needs the {} permission",
-                    f.name(),
-                    missing.join(" and ")
-                )))
-            }
-        };
+        let permitted = feature_permitted;
         let no_engine = || answer(Err("No character is in the world.".to_owned()));
         match op {
+            // A bot's command word a meta's line (or a plugin) asks: `automation.command(verb,
+            // words)` answers { ok, said } or { ok = false, why }.
+            "automation.command" => {
+                let verb = arg_str(args, 0, "the verb")?.to_ascii_lowercase();
+                let words: Vec<String> = match args.get(1) {
+                    Some(Value::List(l)) => l
+                        .iter()
+                        .map(|w| {
+                            w.as_str()
+                                .map_or_else(|| value_text(Some(w)), str::to_owned)
+                        })
+                        .collect(),
+                    Some(v) => v
+                        .as_str()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                    None => Vec::new(),
+                };
+                self.automation_word(&verb, &words)
+            }
+            // A meta's NeedToBuff.
+            "automation.need_to_buff" => Ok(Value::Bool(
+                self.shared
+                    .automation
+                    .as_ref()
+                    .is_some_and(crate::automation::Native::need_to_buff),
+            )),
+            // The priority Auto-Combat's monster rules give an object (nil: none in the world).
+            "automation.priority" => {
+                let id = args
+                    .first()
+                    .and_then(Value::as_i64)
+                    .and_then(|i| u32::try_from(i).ok())
+                    .ok_or_else(|| bad("automation.priority takes an object's id"))?;
+                let f = self.frame(op)?;
+                let Some(w) = f.world.weenie(ObjectId(id)) else {
+                    return Ok(Value::Nil);
+                };
+                let m = pyreal_automation::Monster {
+                    id,
+                    name: w.pwd.name.clone(),
+                    distance: 0.0,
+                    health: None,
+                    max_health: None,
+                    place: None,
+                    wcid: Some(w.pwd.wcid),
+                    species: None,
+                    in_sight: None,
+                    lob: None,
+                };
+                Ok(self.shared.automation.as_ref().map_or(Value::Nil, |n| {
+                    Value::from(i64::from(n.monster_priority(&m)))
+                }))
+            }
+            // A line for the automation log, of the meta's (the runner's alone).
+            "automation.metas_note" => {
+                if me != crate::automation::metas::RUNNER {
+                    return Err(CallError::Unknown(op.to_owned()));
+                }
+                let text: String = arg_str(args, 0, "the line")?.chars().take(300).collect();
+                if let Some(n) = self.shared.automation.as_mut() {
+                    n.engine.meta_note(&text);
+                }
+                Ok(Value::Nil)
+            }
             "automation.state" => {
                 let Some(n) = self.shared.automation.as_ref() else {
                     return Ok(Value::Nil);
@@ -721,10 +772,39 @@ impl Call<'_, '_> {
                     (feature(0, args)?, on)
                 } else {
                     let opt = arg_str(args, 0, "the option")?;
+                    // The hunt's own options (its fence, Where to Hunt's outdoor settings).
+                    if crate::automation::hunt::is_option(opt) {
+                        if me != crate::automation::metas::RUNNER {
+                            permitted(self.slot, BotFeature::CombatRoam)?;
+                        }
+                        let value = match args.get(1) {
+                            Some(Value::Bool(b)) => b.to_string(),
+                            Some(v) => v
+                                .as_str()
+                                .map(str::to_owned)
+                                .or_else(|| v.as_f64().map(|x| x.to_string()))
+                                .unwrap_or_default(),
+                            None => String::new(),
+                        };
+                        let Some(n) = self.shared.automation.as_mut() else {
+                            return Ok(no_engine());
+                        };
+                        return Ok(answer(n.hunt_option(opt, &value).map(|_| ())));
+                    }
+                    // VTank's options that set one of Pyreal's settings, the value as VTank
+                    // writes it; one Pyreal has nothing for says why.
+                    if crate::automation::metawords::setting_of(opt).is_some()
+                        || crate::automation::metawords::nothing_to_do(opt)
+                    {
+                        let words =
+                            ["opt", "set", opt, &value_text(args.get(1))].map(str::to_owned);
+                        return self.automation_word("vt", &words);
+                    }
                     let Some(f) = vtank_option(opt) else {
-                        return Ok(answer(Err(format!(
-                            "{opt} is not an option this client's automation has."
-                        ))));
+                        return Ok(answer(Err(crate::automation::metawords::unavailable(opt)
+                            .unwrap_or_else(|| {
+                                format!("{opt} is not an option this client's automation has.")
+                            }))));
                     };
                     let on = match args.get(1) {
                         Some(Value::Bool(b)) => *b,
@@ -799,6 +879,54 @@ impl Call<'_, '_> {
             }
             other => Err(CallError::Unknown(other.to_owned())),
         }
+    }
+
+    /// A bot's command word asked by this plugin: read as the player's are, held to who may ask
+    /// it (the client's meta runner, or a plugin with the feature's permissions), and carried out.
+    fn automation_word(&mut self, verb: &str, words: &[String]) -> Result<Value, CallError> {
+        use crate::automation::metawords::{asker, Asker};
+        let runner = self.slot.manifest.id.to_string() == crate::automation::metas::RUNNER;
+        let no = |why: &str| Ok(Value::map().with("ok", false).with("why", why));
+        let word = match crate::botwords::read(verb, words) {
+            Ok(w) => w,
+            Err(why) => return no(&why),
+        };
+        match asker(&word) {
+            Asker::Runner if !runner => {
+                return no(&format!(
+                    "/{verb} {} is answered for the client's own meta runner only.",
+                    words.join(" ")
+                ))
+            }
+            Asker::Feature(f) if !runner => feature_permitted(self.slot, f)?,
+            _ => {}
+        }
+        let Some(n) = self.shared.automation.as_mut() else {
+            return no("No character is in the world.");
+        };
+        // A switch a plugin asks is that plugin's, as `automation.set_option` makes it.
+        if let crate::botwords::Word::Set(f, on) = word {
+            if !(runner && n.engine.meta().is_some()) {
+                let me = self.slot.manifest.id.to_string();
+                let name = self.slot.manifest.name.clone();
+                return Ok(match n.engine.switch_by(&mut n.world, &me, &name, f, on) {
+                    Ok(()) => Value::map().with("ok", true).with(
+                        "said",
+                        format!(
+                            "{} is switched {}.",
+                            f.name(),
+                            if on { "on" } else { "off" }
+                        )
+                        .as_str(),
+                    ),
+                    Err(why) => Value::map().with("ok", false).with("why", why.as_str()),
+                });
+            }
+        }
+        Ok(match n.answer_word(verb, word, runner) {
+            Ok(said) => Value::map().with("ok", true).with("said", said.as_str()),
+            Err(why) => Value::map().with("ok", false).with("why", why.as_str()),
+        })
     }
 
     fn capability(&self, op: &str, cap: HostCapability) -> Result<(), CallError> {
@@ -1433,6 +1561,9 @@ impl HostCalls for Call<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn call(&mut self, op: &str, args: &[Value]) -> Result<Value, CallError> {
         match op {
+            // A Lua handler is handed an event's bytes as its argument; the compiled plugin's
+            // engine answers this itself while it delivers.
+            "events.bytes" => Ok(Value::Bytes(Vec::new())),
             "events.subscribe" => {
                 let name = arg_str(args, 0, "the event name")?;
                 if name.starts_with(event::MESSAGES_PREFIX) {
@@ -2663,6 +2794,44 @@ fn recalls_value(store: &pyreal_navigation::PortalStore, character: &str) -> Val
             })
             .collect(),
     )
+}
+
+/// Acting through feature `f` needs every domain it acts in declared among the manifest's
+/// permissions.
+fn feature_permitted(slot: &SlotState, f: BotFeature) -> Result<(), CallError> {
+    let missing: Vec<String> = f
+        .domains()
+        .iter()
+        .filter(|d| {
+            !slot
+                .manifest
+                .permissions
+                .contains_key(&Permission::Auto(**d))
+        })
+        .map(|d| format!("auto.{}", d.name()))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(CallError::Failed(format!(
+            "{} needs the {} permission",
+            f.name(),
+            missing.join(" and ")
+        )))
+    }
+}
+
+/// An option's value as text: `true` or `false`, a number as written, or the text.
+fn value_text(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(v) => v
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| v.as_f64().map(|x| x.to_string()))
+            .unwrap_or_default(),
+        None => String::new(),
+    }
 }
 
 /// The native feature a VTank option switches, by VTank's name.

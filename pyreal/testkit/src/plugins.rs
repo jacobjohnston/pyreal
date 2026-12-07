@@ -56,6 +56,7 @@ use pyreal_client_contract::chat::interface::ChatMessage;
 use pyreal_client_model::{Request, Weenie};
 use pyreal_client_net::client_session::testing::capture::{peer, Datagram};
 use pyreal_client_net::client_session::{SessionEvent, SessionState};
+use pyreal_client_runtime::flight::Flight;
 use pyreal_client_runtime::frame_hook::{
     claim_line, outcomes_of, ExtensionCommand, HookFrame, NavKey, NavRequest, Outcome, Places,
     SessionFacts, SessionPhase, SessionRequest, StreamPlaces, WireMessage,
@@ -147,6 +148,9 @@ pub struct ScriptedPlaces {
     /// character walks across it and walking routes go straight over it, as over the edge of a
     /// ramp that hides what stands below it.
     pub screens: Vec<(Position, Position)>,
+    /// What lies in the way of a missile's or an arc spell's rise and of nothing else, each a
+    /// straight stretch on the ground, as a low ceiling past a straight line of sight.
+    pub lintels: Vec<(Position, Position)>,
     /// The ledges, each a straight stretch on the ground and how high it stands: the character
     /// steps off one, moving across it, but no walking route takes it, and a journey that only a
     /// drop off it would carry on fails, naming the drop.
@@ -159,6 +163,8 @@ pub struct ScriptedPlaces {
     /// Real floors and walls (a dungeon from the retail data): where a body may stand, the walking
     /// routes, and the sight lines, in place of the case's walls.
     pub geometry: Option<GeometryRef>,
+    /// The objects out of the world: held by id, but standing in no cell, so not drawn.
+    pub out_of_world: std::collections::BTreeSet<u32>,
 }
 
 /// Floors and walls the scripted world reads from somewhere real: the retail data's.
@@ -278,6 +284,10 @@ impl Places for ScriptedPlaces {
         self.objects.get(&id.0).copied()
     }
 
+    fn out_of_world(&self, id: ObjectId) -> bool {
+        self.out_of_world.contains(&id.0)
+    }
+
     fn autorun(&self) -> bool {
         self.autorun
     }
@@ -301,6 +311,15 @@ impl Places for ScriptedPlaces {
             .values()
             .any(|d| point_segment_distance(flat(d), a, b) < DOOR_RADIUS);
         Some(!walled && !door)
+    }
+
+    fn flies(&self, from: &Position, to: &Position, _flight: Flight) -> Option<bool> {
+        let (a, b) = (flat(from), flat(to));
+        let low = self
+            .lintels
+            .iter()
+            .any(|(c, d)| segments_cross(a, b, flat(c), flat(d)));
+        Some(self.sight(from, to) != Some(false) && !low)
     }
 }
 
@@ -567,6 +586,9 @@ pub struct ScriptedObject {
     pub locations: Option<u32>,
     /// Worn or wielded by the scripted character from the start.
     pub worn: bool,
+    /// The slot a worn one starts in, where that is none of [`Self::locations`]: a second weapon
+    /// in the off hand.
+    pub worn_at: Option<u32>,
     /// Held by another creature from the start, by its id: a player's weapon in hand.
     pub wielder: Option<u32>,
     /// A door: closed until it is used, then open, unless it is locked.
@@ -990,6 +1012,8 @@ pub fn skill_id(name: &str) -> Option<u32> {
         "Finesse Weapons" => 46,
         "Missile Weapons" => 47,
         "Shield" => 48,
+        "Recklessness" => 50,
+        "Dirty Fighting" => 52,
         _ => return None,
     })
 }
@@ -1303,7 +1327,7 @@ fn weenie_of(o: &ScriptedObject, player: u32) -> Weenie {
     if o.worn {
         it.pwd.wielder_id = Some(ObjectId(player));
         // Worn where it may be worn: the slot it occupies.
-        it.pwd.location = o.locations;
+        it.pwd.location = o.worn_at.or(o.locations);
     }
     if let Some(w) = o.wielder {
         it.pwd.wielder_id = Some(ObjectId(w));
@@ -1401,7 +1425,7 @@ fn insert_objects(w: &mut pyreal_client_model::World, player: u32, objects: &[Sc
         it.valid = true;
         // A worn item is put on as the server's move puts it on: its slot taken, so the stances and
         // the paper doll know it.
-        let wear = o.worn.then_some(o.locations).flatten();
+        let wear = o.worn.then_some(o.worn_at.or(o.locations)).flatten();
         if wear.is_some() {
             it.pwd.wielder_id = None;
             it.pwd.location = None;
@@ -1796,6 +1820,17 @@ impl PluginRun {
         }
     }
 
+    /// Something low over the ground from map coordinates `from` to `to` (each `(ns, ew)`): a
+    /// straight line of sight passes under it, and nothing that rises on its way does.
+    pub fn lintel(&mut self, from: (f64, f64), to: (f64, f64)) {
+        if let (Some(a), Some(b)) = (
+            pyreal_plugin_host::places::from_coords(from.0, from.1, 0.0),
+            pyreal_plugin_host::places::from_coords(to.0, to.1, 0.0),
+        ) {
+            self.places.lintels.push((a, b));
+        }
+    }
+
     /// A ledge of the scripted world, on the ground from map coordinates `from` to `to` (each
     /// `(ns, ew)`), `height` metres high: the character steps off it, moving across it, but no
     /// walking route takes it, and a journey that only a drop off it would carry on fails, naming
@@ -1812,6 +1847,17 @@ impl PluginRun {
     pub fn move_object(&mut self, id: u32, ns: f64, ew: f64) {
         if let Some(p) = pyreal_plugin_host::places::from_coords(ns, ew, 0.0) {
             self.places.objects.insert(id, p);
+        }
+        self.frame();
+    }
+
+    /// Object `id` leaves the world while the client still holds it (its cell let go), or, with
+    /// `out` false, stands in it again.
+    pub fn out_of_world(&mut self, id: u32, out: bool) {
+        if out {
+            self.places.out_of_world.insert(id);
+        } else {
+            self.places.out_of_world.remove(&id);
         }
         self.frame();
     }
@@ -4093,6 +4139,12 @@ impl PluginRun {
     /// The scripted server refuses to move each item into a pack, with its reason.
     pub fn refuse_moves(&mut self, refusals: &[(u32, u32)]) {
         self.move_refusals.extend(refusals.iter().copied());
+    }
+
+    /// Whether the scripted server refuses to move item `id` into a pack.
+    #[must_use]
+    pub fn refuses_move(&self, id: u32) -> bool {
+        self.move_refusals.contains_key(&id)
     }
 
     /// The player uses object `id` (opens a corpse or a chest, say), as a double click on it does:

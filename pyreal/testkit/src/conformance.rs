@@ -65,7 +65,10 @@
 //!                            # resize = "window" with width = …, height = … (cells, lines),
 //!                            # or map_click = { ns, ew, button, ctrl, shift, alt } (a press
 //!                            # on the game's map; button "left" and no modifier when absent),
-//!                            # or select = 0x80000050 (an object selected, as a click on it)
+//!                            # or select = 0x80000050 (an object selected, as a click on it),
+//!                            # or leave_world = 0x80000050 (the object leaves the world, still
+//!                            # held by id, as when its cell is let go), or enter_world =
+//!                            # 0x80000050 (it stands in the world again)
 //! [expect]                   # every key optional; each is compared exactly
 //! status = "running"
 //! console = ["login\t+Brann"]
@@ -142,6 +145,8 @@ pub enum Action {
     Minimize(String),
     /// A scripted object walks to map coordinates (north-south, east-west).
     MoveObject(u32, f64, f64),
+    /// A scripted object leaves the world, still held by id (`true`), or stands in it again.
+    OutOfWorld(u32, bool),
     /// The player presses a plugin's hotkey, by its node's id.
     Hotkey(String),
     /// The player presses the game's map.
@@ -354,6 +359,10 @@ pub fn read_case(dir: &Path) -> Case {
                 }
             } else if let Some(id) = s.get("select").as_i64() {
                 Action::Select(u32::try_from(id).unwrap_or(0))
+            } else if let Some(id) = s.get("leave_world").as_i64() {
+                Action::OutOfWorld(u32::try_from(id).unwrap_or(0), true)
+            } else if let Some(id) = s.get("enter_world").as_i64() {
+                Action::OutOfWorld(u32::try_from(id).unwrap_or(0), false)
             } else if let Some(text) = s.get("hear").get("text").as_str() {
                 let h = s.get("hear");
                 Action::Hear {
@@ -628,6 +637,7 @@ fn scripted_object(o: &Value, path: &Path) -> ScriptedObject {
             .and_then(|(a, b)| Some((u32::try_from(a).ok()?, u32::try_from(b).ok()?))),
         locations: int("locations").and_then(|v| u32::try_from(v).ok()),
         worn: o.get("worn").as_bool() == Some(true),
+        worn_at: None,
         wielder: None,
         door: match o.get("door").as_str() {
             Some("locked") => Some(crate::plugins::ScriptedDoor { locked: true }),
@@ -895,6 +905,7 @@ pub fn run(case: &Case) -> Outcome {
             Action::Resize(w, width, height) => run.resize(&id, w, *width, *height),
             Action::Minimize(w) => run.minimize(&id, w),
             Action::MoveObject(object, ns, ew) => run.move_object(*object, *ns, *ew),
+            Action::OutOfWorld(object, out) => run.out_of_world(*object, *out),
             Action::Hotkey(node) => run.press_hotkey(&id, node),
             Action::MapClick(click) => run.map_click(click),
             Action::Select(object) => run.select(*object),

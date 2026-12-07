@@ -1675,3 +1675,57 @@ fn an_npc_s_tell_gives_no_alert_and_a_player_s_does() {
     let line = h.ui.hud.log.lines().iter().find(|l| l.text == golem);
     assert!(line.is_some(), "the NPC's tell is in the log");
 }
+
+/// A click on the control captioned `label` in the chat log, the open menu's row of that caption
+/// first, and the requests of the frame it lands in and the next.
+fn click_chat_control(h: &mut Harness, state: &GameState, label: &str) -> Vec<UiRequest> {
+    let log = &h.ui.hud.log;
+    let r = log
+        .menu_control(label)
+        .or_else(|| log.control(label))
+        .unwrap_or_else(|| panic!("{label} is drawn"));
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.press();
+    let mut requests = h.frame(state).requests;
+    h.release();
+    requests.extend(h.frame(state).requests);
+    requests
+}
+
+/// The line open, `typed` typed into it, then the Fellowship chosen from the destination menu:
+/// whether the line is still open, the last draft told the game, and every request.
+fn fellowship_chosen_after_typing(typed: &str) -> (bool, Option<String>, Vec<UiRequest>) {
+    let mut state = in_world();
+    let mut h = opened(&mut state);
+    type_text(&mut h, typed);
+    h.frame(&state);
+    click_chat_control(&mut h, &state, "Chat Destination");
+    let requests = click_chat_control(&mut h, &state, "Fellowship");
+    let last_draft = requests.iter().rev().find_map(|r| match r {
+        UiRequest::ChatEntry {
+            text,
+            action: EntryAction::Draft,
+            ..
+        } => Some(text.clone()),
+        _ => None,
+    });
+    (h.ui.hud.log.typing(), last_draft, requests)
+}
+
+#[test]
+fn choosing_a_destination_empties_a_tell_s_command_typed_alone_and_keeps_the_line_open() {
+    let (open, last_draft, requests) = fellowship_chosen_after_typing("/tell");
+    assert!(
+        requests.contains(&UiRequest::SetTalkFocus { focus: 3 }),
+        "{requests:?}"
+    );
+    assert!(open, "a row chosen from the menu keeps the line open");
+    assert_eq!(last_draft.as_deref(), Some(""), "the line is emptied");
+}
+
+#[test]
+fn choosing_a_destination_keeps_a_tell_that_names_someone() {
+    let (open, last_draft, _) = fellowship_chosen_after_typing("/tell Bob, hi");
+    assert!(open);
+    assert_ne!(last_draft.as_deref(), Some(""), "the tell is kept");
+}

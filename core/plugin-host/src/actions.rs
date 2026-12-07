@@ -11,11 +11,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use pyreal_client_contract::view::{InventoryIntent, PlayerOption};
+use pyreal_client_contract::view::{DropTarget, InventoryIntent, PlayerOption};
 use pyreal_client_contract::UiRequest;
 use pyreal_client_runtime::frame_hook::{HookFrame, Outcome};
 use pyreal_plugin_api::{AutoDomain, CallError, Value};
 use pyreal_primitives::ObjectId;
+use pyreal_rules::slots::loc;
 
 /// How long a gesture's activation lasts, in seconds of the frame clock.
 pub const ACTIVATION_SECS: f64 = 30.0;
@@ -1009,6 +1010,24 @@ pub fn cancel_attack() -> Plan {
     }
 }
 
+/// Automation's own action, not a plugin's: a second weapon put back in the off hand, which
+/// `items.wield` would put in the main hand.
+#[must_use]
+pub fn wield_off_hand(item: ObjectId) -> Plan {
+    Plan {
+        kind: Kind::Wield(item),
+        requests: vec![UiRequest::DragDrop {
+            item,
+            target: DropTarget::EquipLocation {
+                mask: loc::SHIELD,
+                side: 0,
+            },
+        }],
+        domain: Some(AutoDomain::Combat),
+        gesture_only: false,
+    }
+}
+
 /// Whether the action `name` may only follow a gesture: the character's own advancement and
 /// options.
 #[must_use]
@@ -1827,7 +1846,8 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         Kind::Move { item, container } => {
             let arrived = container_of(item) == Some(container)
                 || (Some(container) == player
-                    && weenie(item).is_some_and(|x| x.pwd.wielder_id.is_none())
+                    && weenie(item)
+                        .is_some_and(|x| crate::reads::holder(x.pwd.wielder_id).is_none())
                     && container_of(item)
                         .is_some_and(|c| c == container || container_of(c) == Some(container))
                     && s.frames > 1
@@ -1840,7 +1860,9 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         }
         Kind::Drop(item) => {
             let on_ground = weenie(item).is_none_or(|x| {
-                x.pwd.container_id.is_none() && x.pwd.wielder_id.is_none() && !x.waiting
+                crate::reads::holder(x.pwd.container_id).is_none()
+                    && crate::reads::holder(x.pwd.wielder_id).is_none()
+                    && !x.waiting
             }) && s.frames > 1;
             item_request(s, item, on_ground)
         }

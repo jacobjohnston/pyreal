@@ -80,6 +80,8 @@ pub mod radar;
 /// with no per-thread state.
 pub mod requests;
 pub mod research;
+/// What selecting something asks the server about it.
+pub mod selection;
 pub mod snapshot;
 pub mod social;
 pub mod spellbook;

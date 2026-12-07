@@ -37,6 +37,7 @@ pyreal_testkit::scenarios! {
     scenario_a_scene_less_click_reports_nothing_picked => a_scene_less_click_reports_nothing_picked ["world.click.a-click-answered-with-nothing-in-view-reports-nothing-picked"],
     scenario_the_reported_state_is_the_bodys_own => the_reported_state_is_the_bodys_own ["movement.position-report.the-state-the-client-reports-is-the-bodys-own"],
     scenario_a_server_stance_change_is_not_echoed => a_server_stance_change_is_not_echoed ["movement.position-report.a-server-stance-change-is-not-echoed-and-keeps-the-beat"],
+    scenario_a_key_held_through_the_servers_stance_stops_sends_its_press_and_release_alone => a_key_held_through_the_servers_stance_stops_sends_its_press_and_release_alone ["movement.server-control.a-key-held-through-the-servers-stance-stops-sends-only-its-press-and-release"],
     scenario_walking_forward_reports_the_state_the_recordings_carry => walking_forward_reports_the_state_the_recordings_carry ["movement.position-report.walking-forward-reports-the-state-the-recordings-carry"],
     scenario_a_walking_body_reports_where_it_is_and_a_still_one_falls_silent => a_walking_body_reports_where_it_is_and_a_still_one_falls_silent ["movement.position-report.a-walking-body-reports-where-it-is-and-a-still-one-falls-silent"],
     scenario_every_drawn_frame_reaches_the_position_reporter => every_drawn_frame_reaches_the_position_reporter ["movement.position-report.every-drawn-frame-reaches-the-reporter-and-invents-nothing"],
@@ -176,6 +177,7 @@ use picking::{
 mod reports;
 use reports::{
     a_jump_reports_the_bodys_own_position_and_speed,
+    a_key_held_through_the_servers_stance_stops_sends_its_press_and_release_alone,
     a_running_jump_carries_its_speed_in_the_bodys_own_frame,
     a_second_jump_in_mid_air_sends_nothing, a_server_stance_change_is_not_echoed,
     a_walking_body_reports_where_it_is_and_a_still_one_falls_silent,

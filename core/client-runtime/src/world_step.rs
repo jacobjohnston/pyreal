@@ -659,11 +659,11 @@ pub fn update(
     step_objects(ws, cfg, space, now, physics_ticked, stats);
     // The body's scripts and ramps on this frame's clock (the fade back in after a portal, a
     // level-up's sparks), and the objects' ramps; their particles are the presentation's.
+    // The body's scripts wait while it stands in no cell or the client blocks for the cells round
+    // it, as its own update does.
     if let Some(c) = ws.character.as_ref() {
-        let mut d = c.driver_mut();
-        d.cur_time = pyreal_primitives::ServerTime(now.0);
-        d.update_scripts();
-        d.update_fp_hooks();
+        c.update_scripts(now);
+        c.driver_mut().update_fp_hooks();
     }
     for o in ws.objects.values() {
         o.sim.driver.borrow_mut().update_fp_hooks();

@@ -342,6 +342,9 @@ impl CharacterInput {
     }
 }
 
+/// How long the walk key waits for the server's walk after a request that asks for one, in seconds.
+pub const APPROACH_WAIT: f64 = 1.5;
+
 /// **The movement command interpreter's three command lists, on this side of the input seam.**
 ///
 /// The input decision must reach the interpreter, not `CharacterInput`'s six direction bools
@@ -401,6 +404,14 @@ pub struct MovementCommands {
     pub ui_toggles_run: bool,
     /// The command interpreter's autorun speed.
     pub autorun_speed: f32,
+    /// Whether a request the server answers by walking the player is waiting for that walk, which
+    /// [`crate::app::App`] sets each frame. The walk key is only recorded meanwhile.
+    hold_run_waits: bool,
+    /// The approach requests counted so far, and when the walk key's wait for the last one ends.
+    approach_requests_seen: u64,
+    approach_wait_until: f64,
+    /// A walk key recorded while [`Self::hold_run_waits`] or the server steered, not yet applied.
+    hold_run_owed: bool,
     /// How many commands reached the lists, and how many were handed back. A denominator: "the
     /// character did not move" and "nothing arrived" are the same observation without one.
     pub commands_handled: u64,
@@ -507,6 +518,32 @@ impl MovementCommands {
         apply
     }
 
+    /// Counts the sent requests the server answers by walking the player (see
+    /// `Interaction::approach_requests_sent`): for [`APPROACH_WAIT`] after a new one, or until
+    /// the server's walk arrives, the walk key is only recorded. It is applied when the wait ends.
+    pub fn note_approach_requests(&mut self, sent: u64, now: f64, out: &mut CharacterInput) {
+        if sent != self.approach_requests_seen {
+            self.approach_requests_seen = sent;
+            self.approach_wait_until = now + APPROACH_WAIT;
+        }
+        if self.lists.controlled_by_server {
+            self.approach_wait_until = 0.0;
+        }
+        self.hold_run_waits = now < self.approach_wait_until;
+        if !self.hold_run_waits {
+            self.settle_hold_run(out);
+        }
+    }
+
+    /// Applies an owed walk key, unless the server steers: its retake re-applies the key.
+    fn settle_hold_run(&mut self, out: &mut CharacterInput) {
+        if std::mem::take(&mut self.hold_run_owed) && !self.lists.controlled_by_server {
+            out.run = self
+                .lists
+                .set_hold_run(self.lists.hold_run, self.ui_toggles_run);
+        }
+    }
+
     /// Enable the interpreter first, then re-apply the held-run key.
     pub fn enable(&mut self, out: &mut CharacterInput) {
         self.enabled.0 = true;
@@ -603,6 +640,10 @@ impl MovementCommands {
         }
         match a {
             M::SetMotion(c) => {
+                // A movement key ends the wait: it takes over from the server's walk anyway.
+                self.hold_run_waits = false;
+                self.approach_wait_until = 0.0;
+                self.settle_hold_run(out);
                 let env = self.env();
                 // Keyboard-command handling takes control back from the server.
                 // Doing so unconditionally clears autorun
@@ -747,7 +788,14 @@ impl MovementCommands {
                 true
             }
             M::SetHoldRun(on) => {
-                out.run = self.lists.set_hold_run(on, self.ui_toggles_run);
+                let run = self.lists.set_hold_run(on, self.ui_toggles_run);
+                // While the server steers or is about to, the key is only recorded: a changed hold
+                // key would send a MoveToState and cancel the server's approach (Horizon's Shift+F).
+                if self.lists.controlled_by_server || self.hold_run_waits {
+                    self.hold_run_owed = true;
+                } else {
+                    out.run = run;
+                }
                 self.commands_handled += 1;
                 true
             }
@@ -2070,6 +2118,30 @@ impl Character {
 
     pub fn driver_mut(&self) -> std::cell::RefMut<'_, MotionDriver> {
         self.driver.borrow_mut()
+    }
+
+    /// Whether the body's scripts run now. They run with the body's own update, which waits
+    /// while the client blocks for the cells round the player and skips a body that stands in
+    /// no cell, is held by another or is frozen.
+    #[must_use]
+    pub fn scripts_run(&self) -> bool {
+        !self.blocking_for_cells
+            && self
+                .world
+                .get(self.handle)
+                .is_some_and(|b| b.cell.is_some() && b.parent.is_none() && !b.state.is_frozen())
+    }
+
+    /// Run the body's scripts at `now`, when they run at all ([`Self::scripts_run`]). A script's
+    /// hooks keep their times while it waits: once the body steps again, every hook whose time
+    /// has passed runs at once.
+    pub fn update_scripts(&self, now: LocalTime) {
+        let run = self.scripts_run();
+        let mut d = self.driver.borrow_mut();
+        d.cur_time = pyreal_primitives::ServerTime(now.0);
+        if run {
+            d.update_scripts();
+        }
     }
 
     /// The style prelude of local movement unpacking. Finish cancellation's clear-target and

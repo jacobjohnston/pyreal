@@ -295,6 +295,48 @@ impl<'a, S: Shell> UiContext<'a, S> {
         }
     }
 
+    /// Whether windows can be popped out of the game's, so an interface may offer it.
+    #[must_use]
+    pub fn popouts_offered(&self) -> bool {
+        self.app.window.offers_popouts()
+    }
+
+    /// The popped-out windows open now.
+    #[must_use]
+    pub fn popouts(&self) -> Vec<pyreal_client_contract::window::PopoutWindow> {
+        self.app.window.popouts()
+    }
+
+    /// The popped-out windows, by id, that could not be drawn on since the last call.
+    #[must_use]
+    pub fn take_popout_failures(&mut self) -> Vec<u32> {
+        self.app.present.take_popout_failures()
+    }
+
+    /// The top-left corner of the game window's client area on the desktop, in pixels, where the
+    /// system says.
+    #[must_use]
+    pub fn window_origin(&self) -> Option<(i32, i32)> {
+        self.app.window.client_origin()
+    }
+
+    /// What the player did to the popped-out windows since the last call.
+    #[must_use]
+    pub fn take_popout_events(&self) -> Vec<(u32, pyreal_client_contract::window::PopoutEvent)> {
+        self.app.window.take_popout_events()
+    }
+
+    /// Draw `pictures` on the popped-out windows and keep open exactly those `wanted` names. The
+    /// presentation lets go of a window left out before the host closes it.
+    pub fn set_popouts(
+        &mut self,
+        wanted: &[pyreal_client_contract::window::PopoutRequest],
+        pictures: Vec<pyreal_client_contract::overlay::PopoutPicture>,
+    ) {
+        self.app.present.set_popout_pictures(pictures);
+        self.app.window.set_popouts(wanted);
+    }
+
     /// Whether the host can make the window full screen, so an interface may offer the switch.
     #[must_use]
     pub fn full_screen_offered(&self) -> bool {
@@ -843,5 +885,43 @@ pub fn offer_talk_focus_notices(
 ) {
     for notice in notices {
         let _ = answer(chat.talk_focus, notice);
+    }
+}
+
+/// What selecting something asks the server about it, followed from frame to frame for one front
+/// end: a creature it would attack, another player and somebody's pet are asked for their health,
+/// something of the player's own for its mana, and the last asked is told to stop when the
+/// selection moves on. Every front end that reads out the selection asks through this, so each
+/// asks the same, whoever made the selection.
+#[derive(Debug, Default)]
+pub struct SelectionAsks {
+    queries: pyreal_client_contract::selection::SelectionQueries,
+    in_world: bool,
+}
+
+impl SelectionAsks {
+    /// The queries this frame's selection raises, queued for the interaction step. Entering or
+    /// leaving the world starts afresh, with nothing asked.
+    pub fn frame<S: Shell>(&mut self, cx: &mut UiContext<'_, S>) {
+        use pyreal_client_contract::view::GameView as _;
+        let in_world = cx.pregame().in_world;
+        if in_world != self.in_world {
+            self.queries = Default::default();
+            self.in_world = in_world;
+        }
+        let (selected, facts, meters) = {
+            let view = cx.hud().view(cx.objects());
+            let selected = view.selection();
+            (
+                selected,
+                selected.and_then(|id| view.selection_query_facts(id)),
+                view.selected_meters(),
+            )
+        };
+        self.queries.any_mana = cx.model().world_rules.selection_asks_any_mana;
+        let asked = self.queries.update(selected, facts, meters);
+        if !asked.is_empty() {
+            cx.queue(Vec::new(), asked);
+        }
     }
 }

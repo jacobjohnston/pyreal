@@ -21,6 +21,9 @@ pub enum Ty {
     Str,
     /// Any value, as JSON text across the WIT boundary.
     Value,
+    /// Bytes: a Luau `buffer`, a WIT `list<u8>` ([`crate::Value::Bytes`]), at most
+    /// [`crate::engine::BYTES_MAX`].
+    Bytes,
     /// Absent (Lua `nil`), or the inner type.
     Opt(&'static Ty),
 }
@@ -83,6 +86,8 @@ pub const OPS: &[Op] = &[
          doc: "Hear an event by name from now on (delivered to `deliver`)." },
     Op { name: "events.unsubscribe", lua: None, params: &[p("event", Ty::Str)], result: None,
          doc: "Stop hearing an event." },
+    Op { name: "events.bytes", lua: None, params: &[], result: Some(Ty::Bytes),
+         doc: "The bytes of the event being delivered, when its data is bytes (`deliver` is handed `null` for it); empty otherwise. A Lua handler is handed them as a `buffer` instead." },
     Op { name: "chat.print", lua: Some("chat.print"), params: &[p("text", Ty::Str), p("style", OPT_STR)], result: None,
          doc: "Print a line in the chat window, for the player only; `style` is a chat kind." },
     Op { name: "chat.hide", lua: None, params: &[p("line", Ty::Int)], result: None,
@@ -188,7 +193,7 @@ pub const OPS: &[Op] = &[
     Op { name: "session.info", lua: Some("session.info"), params: &[], result: Some(Ty::Value),
          doc: "The session: its phase, the character list, portal space." },
     Op { name: "automation.state", lua: Some("automation.state"), params: &[p("activity", OPT_STR)], result: Some(Ty::Value),
-         doc: "The native automation features as the Automation window shows them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them." },
+         doc: "The native automation features as the RynthAi windows show them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them." },
     Op { name: "automation.take", lua: Some("automation.take"), params: &[p("activity", Ty::Str)], result: Some(Ty::Value),
          doc: "Take an activity to run it yourself: `{ ok = true }`, or `{ ok = false, why }` when the world refuses it, its native feature is on, or another plugin holds it. Needs the `auto.` permission of each domain it acts in." },
     Op { name: "automation.release", lua: Some("automation.release"), params: &[p("activity", Ty::Str)], result: Some(Ty::Bool),
@@ -200,7 +205,7 @@ pub const OPS: &[Op] = &[
     Op { name: "automation.option", lua: None, params: &[p("name", Ty::Str)], result: Some(Ty::Opt(&Ty::Bool)),
          doc: "Whether the native feature a VTank option names is on; null for a name that names none." },
     Op { name: "automation.publish", lua: Some("automation.publish"), params: &[p("activity", Ty::Str), p("doing", OPT_STR)], result: Some(Ty::Value),
-         doc: "What this plugin is doing with an activity it holds, for the Automation window: `{ ok = true }` or `{ ok = false, why }`." },
+         doc: "What this plugin is doing with an activity it holds, for the RynthAi windows: `{ ok = true }` or `{ ok = false, why }`." },
     Op { name: "peers.send", lua: None, params: &[p("channel", Ty::Str), p("data", Ty::Value)], result: Some(Ty::Value),
          doc: "Send a message to this plugin's copies in the player's other clients." },
     Op { name: "overlay.add", lua: None, params: &[p("kind", Ty::Str), p("marker", Ty::Value)], result: Some(Ty::Value),
@@ -346,6 +351,7 @@ fn wit_ty(t: Ty) -> String {
         Ty::Num => "f64".into(),
         Ty::Str => "string".into(),
         Ty::Value => "value".into(),
+        Ty::Bytes => "list<u8>".into(),
         Ty::Opt(inner) => format!("option<{}>", wit_ty(*inner)),
     }
 }
@@ -356,6 +362,7 @@ fn luau_ty(t: Ty) -> String {
         Ty::Int | Ty::Num => "number".into(),
         Ty::Str => "string".into(),
         Ty::Value => "any".into(),
+        Ty::Bytes => "buffer".into(),
         Ty::Opt(inner) => format!("{}?", luau_ty(*inner)),
     }
 }

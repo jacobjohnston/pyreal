@@ -236,6 +236,13 @@ pub trait Places {
     fn moving(&self, _id: pyreal_primitives::ObjectId) -> Option<bool> {
         None
     }
+    /// Whether an object the server placed in the world is out of it now: it stands in no cell
+    /// (its cell was let go and it waits for it to come back, or its block is not whole yet), so
+    /// it is not drawn, and neither is what it holds. `false` for one in a container, for the
+    /// player and what the player holds, and where it cannot tell.
+    fn out_of_world(&self, _id: pyreal_primitives::ObjectId) -> bool {
+        false
+    }
     /// Whether the run lock (autorun) is on.
     fn autorun(&self) -> bool;
     /// Whether a straight line from `from` to `to` is clear of the world (its walls, the ground,
@@ -244,6 +251,16 @@ pub trait Places {
         &self,
         _from: &pyreal_primitives::Position,
         _to: &pyreal_primitives::Position,
+    ) -> Option<bool> {
+        None
+    }
+    /// Whether what is sent from `from` flies to `to` as `flight` does, its rise on the way
+    /// counted (see [`crate::sight::Sight::flies`]); `None` where it cannot tell.
+    fn flies(
+        &self,
+        _from: &pyreal_primitives::Position,
+        _to: &pyreal_primitives::Position,
+        _flight: crate::flight::Flight,
     ) -> Option<bool> {
         None
     }
@@ -305,6 +322,10 @@ impl Places for StreamPlaces<'_> {
         self.objects.presence(id).and_then(|p| p.moving)
     }
 
+    fn out_of_world(&self, id: pyreal_primitives::ObjectId) -> bool {
+        self.objects.out_of_world(id)
+    }
+
     fn autorun(&self) -> bool {
         self.autorun
     }
@@ -315,6 +336,15 @@ impl Places for StreamPlaces<'_> {
         to: &pyreal_primitives::Position,
     ) -> Option<bool> {
         self.sight?.clear(from, to)
+    }
+
+    fn flies(
+        &self,
+        from: &pyreal_primitives::Position,
+        to: &pyreal_primitives::Position,
+        flight: crate::flight::Flight,
+    ) -> Option<bool> {
+        self.sight?.flies(from, to, flight)
     }
 
     fn walkable(
@@ -456,6 +486,9 @@ pub enum PlayerControl {
     RunLock,
     /// The camera moved.
     Camera(CameraMove),
+    /// The character turned with the mouse or the camera keys: the mouse steering them, or the
+    /// view turned at their eyes or under mouse turning.
+    Steered,
 }
 
 /// How the player moved the camera.
@@ -501,6 +534,7 @@ impl PlayerControl {
             Self::Camera(CameraMove::Turned) => "you turned the camera".to_owned(),
             Self::Camera(CameraMove::Zoomed) => "you zoomed the camera".to_owned(),
             Self::Camera(CameraMove::View) => "you changed the camera's view".to_owned(),
+            Self::Steered => "you turned your character with the mouse".to_owned(),
         }
     }
 }

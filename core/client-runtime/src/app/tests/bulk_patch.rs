@@ -15,8 +15,8 @@ use pyreal_client_net::client_session::{DddEvent, SessionEvent};
 use pyreal_dat::RetailDatStore;
 use pyreal_primitives::DataId;
 use pyreal_protocol::admin::{
-    DddBeginDdd, DddBulkDecline, DddData, DddEndDdd, DddInterrogation, DddOverlayManifest,
-    OverlayFileManifest, OverlayRecord, PatchRevision,
+    DddBeginDdd, DddBulkDecline, DddData, DddDataPart, DddEndDdd, DddInterrogation,
+    DddOverlayManifest, OverlayFileManifest, OverlayRecord, PatchRevision,
 };
 use pyreal_protocol::Message;
 
@@ -101,6 +101,10 @@ fn declines(sent: &[Vec<u8>]) -> Vec<DddBulkDecline> {
 fn frame(app: &mut App<NullShell>, events: Vec<DddEvent>) {
     let events = events.into_iter().map(SessionEvent::Ddd).collect();
     app.process_logon_event_queue(&mut NullShell, events);
+    // Every `0xF7E2` record waiting is applied, over as many frames' shares as it takes.
+    while !app.waiting_records.is_empty() {
+        app.apply_waiting_records();
+    }
 }
 
 /// The world the tests' server patches: `n` pictures after [`FIRST`], over the player's portal.
@@ -266,6 +270,187 @@ fn a_streamed_patch_whose_manifest_comes_after_the_stream_waits_for_it_and_is_ke
             d.resource_id
         );
     }
+}
+
+/// The client with the world's manifest and the patch's start in, its patch clock moving a
+/// millisecond at each look and its share of a frame `share_ms`.
+fn begun(
+    store: &Arc<RetailDatStore>,
+    scratch: &Path,
+    name: &str,
+    manifest: &DddOverlayManifest,
+    begin: &DddBeginDdd,
+    share_ms: u64,
+) -> App<NullShell> {
+    let settings = scratch.join(format!("{name}-settings"));
+    std::fs::create_dir_all(&settings).unwrap();
+    let mut app = app(store, &settings, scratch.join(name));
+    let ticks = Arc::new(AtomicU64::new(0));
+    app.patch_clock = crate::bulk_patch::WorkClock::new(move || {
+        Duration::from_millis(ticks.fetch_add(1, Ordering::Relaxed))
+    });
+    app.patch_share = Duration::from_millis(share_ms);
+    frame(
+        &mut app,
+        vec![DddEvent::Interrogation(DddInterrogation::default())],
+    );
+    frame(
+        &mut app,
+        vec![
+            DddEvent::OverlayManifest(Box::new(manifest.clone())),
+            DddEvent::Begin(begin.clone()),
+        ],
+    );
+    let _ = downloaded(&mut app);
+    let _ = sent(&mut app);
+    app
+}
+
+/// Behaviour: net.dat-patch.records-that-come-one-at-a-time-are-applied-a-frame-share-at-a-time
+/// Records that come as `0xF7E2`s wait for the frame's share of the patch: ten taken in at once
+/// are applied three a frame with a 3 ms share and a clock that moves a millisecond at each look,
+/// each told to the patch screen, and the end request goes once, after the last. Another of the
+/// patch's messages that comes while records wait (the server's end, here) has them all applied
+/// first, as each was when it came.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn records_that_come_one_at_a_time_are_applied_a_frames_share_at_a_time() {
+    let store = retail_store();
+    let scratch = pyreal_dat::testing::ScratchDir::new("records-frame-share").expect("scratch");
+    let (manifest, begin, records) = world(&store, 10);
+    // The client takes in `records`, all in one batch of the frame's messages, and `then`.
+    let taken_in = |name: &str, then: Vec<DddEvent>| {
+        let mut app = begun(&store, scratch.path(), name, &manifest, &begin, 3);
+        let events = records
+            .iter()
+            .map(|r| DddEvent::Data(Box::new(r.clone())))
+            .chain(then)
+            .map(SessionEvent::Ddd)
+            .collect();
+        app.process_logon_event_queue(&mut NullShell, events);
+        app
+    };
+    let ends = |app: &mut App<NullShell>| {
+        sent(app)
+            .iter()
+            .filter(|b| opcode(b) == DddEndDdd::OPCODE.0)
+            .count()
+    };
+
+    let mut app = taken_in("a-backlog", Vec::new());
+    assert_eq!(
+        app.waiting_records.len(),
+        10,
+        "nothing is applied as they come"
+    );
+    assert_eq!(app.ddd().pending(), 10);
+    let mut per_frame = Vec::new();
+    let mut ended = Vec::new();
+    while !app.waiting_records.is_empty() {
+        app.apply_waiting_records();
+        per_frame.push(downloaded(&mut app));
+        ended.push(ends(&mut app));
+    }
+    assert_eq!(
+        per_frame,
+        [3, 3, 3, 1],
+        "three a frame, the last frame what is left"
+    );
+    assert_eq!(
+        ended,
+        [0, 0, 0, 1],
+        "the end request goes after the last record"
+    );
+    assert_eq!(app.ddd().pending(), 0, "every record is applied");
+
+    // The server's end behind them: they are applied before it.
+    let mut app = taken_in("an-end-behind", vec![DddEvent::End]);
+    assert!(app.waiting_records.is_empty());
+    assert_eq!(app.ddd().pending(), 0);
+    assert_eq!(downloaded(&mut app), 10);
+}
+
+/// Behaviour: net.dat-patch.records-that-come-one-at-a-time-are-applied-a-frame-share-at-a-time
+/// A record joined from parts waits its turn with the others: between two records that come
+/// whole, its parts join it in the waiting records in the order it came, one is applied a frame
+/// with a share that lasts one look, and the patch screen is told its bytes once, part by part as
+/// the parts came, never again when it is applied.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_record_joined_from_parts_waits_its_turn_with_the_others() {
+    let store = retail_store();
+    let scratch = pyreal_dat::testing::ScratchDir::new("parts-wait-their-turn").expect("scratch");
+    let (manifest, begin, records) = world(&store, 3);
+    let mut app = begun(&store, scratch.path(), "overlay", &manifest, &begin, 1);
+    let _ = std::mem::take(&mut app.pending_ddd);
+    // The middle record in two parts, between the other two whole.
+    let body = pyreal_protocol::write_body(&records[1]).unwrap();
+    let half = body.len() / 2;
+    let halves = [&body[..half], &body[half..]];
+    let parts = halves.iter().zip(0u32..).map(|(bytes, index)| {
+        DddEvent::DataPart(Box::new(DddDataPart {
+            dat_file_type: 0,
+            dat_file_id: 1,
+            resource_id: records[1].resource_id,
+            index,
+            count: 2,
+            bytes: bytes.to_vec(),
+        }))
+    });
+    let events = std::iter::once(DddEvent::Data(Box::new(records[0].clone())))
+        .chain(parts)
+        .chain(std::iter::once(DddEvent::Data(Box::new(
+            records[2].clone(),
+        ))))
+        .map(SessionEvent::Ddd)
+        .collect();
+    app.process_logon_event_queue(&mut NullShell, events);
+    let told = |app: &mut App<NullShell>| -> Vec<u64> {
+        std::mem::take(&mut app.pending_ddd)
+            .into_iter()
+            .filter_map(|e| match e {
+                UiDdd::DataDownloaded { bytes } => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        app.waiting_records
+            .iter()
+            .map(|w| (w.record.resource_id, w.joined))
+            .collect::<Vec<_>>(),
+        records
+            .iter()
+            .zip([false, true, false])
+            .map(|(r, joined)| (r.resource_id, joined))
+            .collect::<Vec<_>>(),
+        "in the order they came"
+    );
+    let as_parts = told(&mut app);
+    assert_eq!(as_parts, [half as u64, (body.len() - half) as u64]);
+    let mut pending = Vec::new();
+    let mut applied = Vec::new();
+    while !app.waiting_records.is_empty() {
+        app.apply_waiting_records();
+        pending.push(app.ddd().pending());
+        applied.push(told(&mut app));
+    }
+    assert_eq!(pending, [2, 1, 0], "one a frame");
+    assert_eq!(
+        applied,
+        [
+            vec![records[0].data.len() as u64],
+            vec![],
+            vec![records[2].data.len() as u64]
+        ],
+        "the joined record's bytes are told once, by its parts"
+    );
 }
 
 /// A frame applies the stream's records only for its share of the frame, by the clock it is

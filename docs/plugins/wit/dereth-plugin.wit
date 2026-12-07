@@ -19,6 +19,9 @@ interface host {
     /// Stop hearing an event.
     events-unsubscribe: func(event: string) -> result<_, string>;
 
+    /// The bytes of the event being delivered, when its data is bytes (`deliver` is handed `null` for it); empty otherwise. A Lua handler is handed them as a `buffer` instead.
+    events-bytes: func() -> result<list<u8>, string>;
+
     /// Print a line in the chat window, for the player only; `style` is a chat kind.
     chat-print: func(text: string, style: option<string>) -> result<_, string>;
 
@@ -175,7 +178,7 @@ interface host {
     /// The session: its phase, the character list, portal space.
     session-info: func() -> result<value, string>;
 
-    /// The native automation features as the Automation window shows them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them.
+    /// The native automation features as the RynthAi windows show them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them.
     automation-state: func(activity: option<string>) -> result<value, string>;
 
     /// Take an activity to run it yourself: `{ ok = true }`, or `{ ok = false, why }` when the world refuses it, its native feature is on, or another plugin holds it. Needs the `auto.` permission of each domain it acts in.
@@ -193,7 +196,7 @@ interface host {
     /// Whether the native feature a VTank option names is on; null for a name that names none.
     automation-option: func(name: string) -> result<option<bool>, string>;
 
-    /// What this plugin is doing with an activity it holds, for the Automation window: `{ ok = true }` or `{ ok = false, why }`.
+    /// What this plugin is doing with an activity it holds, for the RynthAi windows: `{ ok = true }` or `{ ok = false, why }`.
     automation-publish: func(activity: string, doing: option<string>) -> result<value, string>;
 
     /// Send a message to this plugin's copies in the player's other clients.

@@ -434,6 +434,19 @@ fn hold(client: &mut HeadlessClient, direction: Direction, secs: f64) {
     client.tick(1);
 }
 
+/// One movement action begun (`start`) or ended, into the runtime's action queue, with no frame
+/// run: for a scenario that holds a key across frames it steps itself.
+///
+/// # Panics
+/// Panics on a client that is not a whole application.
+pub fn movement_edge(client: &mut HeadlessClient, direction: Direction, start: bool) {
+    assert!(
+        matches!(client.backend(), Backend::App(_)),
+        "a movement edge drives the runtime's action queue, which an application has"
+    );
+    movement(client, direction, start);
+}
+
 fn movement(client: &mut HeadlessClient, direction: Direction, start: bool) {
     use pyreal_client_runtime::actions::Action;
     let Backend::App(app) = client.backend_mut() else {

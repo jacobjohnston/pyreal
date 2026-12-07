@@ -883,12 +883,37 @@ impl BlockResidency {
         cfg: &SceneConfig,
         budget: Option<f64>,
     ) {
-        if self.pending.is_empty() {
+        self.stream_filtered(ws, store, cfg, budget, |_| true);
+    }
+
+    /// [`Self::stream`] for the queued blocks `take` names (by block x and y) alone; the rest stay
+    /// queued.
+    pub fn stream_where(
+        &mut self,
+        ws: &mut WorldState,
+        store: &RetailDatStore,
+        cfg: &SceneConfig,
+        take: impl FnMut((i32, i32)) -> bool,
+    ) {
+        self.stream_filtered(ws, store, cfg, None, take);
+    }
+
+    fn stream_filtered(
+        &mut self,
+        ws: &mut WorldState,
+        store: &RetailDatStore,
+        cfg: &SceneConfig,
+        budget: Option<f64>,
+        mut take: impl FnMut((i32, i32)) -> bool,
+    ) {
+        let (mut order, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|(block, _): &((i32, i32), BlockWork)| take(*block));
+        self.pending.extend(waiting);
+        if order.is_empty() {
             return;
         }
         let started = std::time::Instant::now();
-        let mut order: Vec<((i32, i32), BlockWork)> =
-            std::mem::take(&mut self.pending).into_iter().collect();
         if let Some(v) = ws.streamer.window.viewer_block() {
             order.sort_by_key(|((x, y), _)| (x - v.0).abs().max((y - v.1).abs()));
         }

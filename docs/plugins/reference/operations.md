@@ -22,7 +22,7 @@ An operation that fails answers an error saying why (a wrong argument says which
 | namespace | operations |
 |---|---|
 | `console` | `console.print` |
-| `events` | `events.subscribe`, `events.unsubscribe` |
+| `events` | `events.subscribe`, `events.unsubscribe`, `events.bytes` |
 | `chat` | `chat.print`, `chat.hide`, `chat.send` |
 | `commands` | `commands.add`, `commands.remove` |
 | `task` | `task.timer`, `task.cancel`, `task.budget_left`, `task.error` |
@@ -54,7 +54,7 @@ An operation that fails answers an error saying why (a wrong argument says which
 | `host` | `host.info`, `host.has` |
 | `time` | `time.clock`, `time.unix` |
 
-96 operations in 32 namespaces.
+97 operations in 32 namespaces.
 
 ## `console`
 
@@ -79,6 +79,13 @@ Hear an event by name from now on (delivered to `deliver`).
 Stop hearing an event.
 
 - WIT: `events-unsubscribe: func(event: string) -> result<_, string>`
+- Lua: through the Lua API ([api.md](../api.md))
+
+### `events.bytes`
+
+The bytes of the event being delivered, when its data is bytes (`deliver` is handed `null` for it); empty otherwise. A Lua handler is handed them as a `buffer` instead.
+
+- WIT: `events-bytes: func() -> result<list<u8>, string>`
 - Lua: through the Lua API ([api.md](../api.md))
 
 ## `chat`
@@ -483,7 +490,7 @@ The session: its phase, the character list, portal space.
 
 ### `automation.state`
 
-The native automation features as the Automation window shows them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them.
+The native automation features as the RynthAi windows show them: each one's key, name, whether it is on, the world's rule for it (`allowed`, `at_the_keyboard` or `not_allowed`) and its sentence, its state, its settings and what it is doing, and the plugin holding it; one feature by its key, or all of them.
 
 - WIT: `automation-state: func(activity: option<string>) -> result<value, string>`
 - Lua: `automation.state(activity: string?) -> any`
@@ -525,7 +532,7 @@ Whether the native feature a VTank option names is on; null for a name that name
 
 ### `automation.publish`
 
-What this plugin is doing with an activity it holds, for the Automation window: `{ ok = true }` or `{ ok = false, why }`.
+What this plugin is doing with an activity it holds, for the RynthAi windows: `{ ok = true }` or `{ ok = false, why }`.
 
 - WIT: `automation-publish: func(activity: string, doing: option<string>) -> result<value, string>`
 - Lua: `automation.publish(activity: string, doing: string?) -> any`
