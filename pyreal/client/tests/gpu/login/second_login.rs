@@ -104,6 +104,17 @@ impl Peer {
     }
 }
 
+/// A settings folder of this process's own, made afresh for each client: Modern keys, as a
+/// scripted run plays with, so `R` is the run lock. A folder with no interface settings would be a
+/// new player's, on Classic.
+fn settings() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("pyreal-second-login-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the settings folder");
+    std::fs::write(dir.join("horizon.txt"), "key-layout=modern\n").expect("the key layout");
+    dir
+}
+
 fn app() -> App {
     assert!(
         pyreal_dat::testing::have_dats(),
@@ -118,7 +129,7 @@ fn app() -> App {
         headless: true,
         sound: false,
         ui: true,
-        preferences_file: std::env::temp_dir().join("pyreal-second-login-not-created/prefs.ini"),
+        preferences_file: settings().join("prefs.ini"),
         dat_dir: client_dir(),
         ..Default::default()
     })

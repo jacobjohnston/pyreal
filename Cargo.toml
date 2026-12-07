@@ -55,6 +55,7 @@ members = [
     "pyreal/client/crates/ui-logic",
     "pyreal/client/crates/plugin-ui",
     "pyreal/client/crates/ui-kit",
+    "pyreal/client/crates/rynthai-panel",
     # What the client knows before it connects: worlds, accounts, data sets and the launch plan.
     "pyreal/client/crates/launch",
     # Test support only: the behaviour scenarios. Nothing in any crate's `src/` or in `tools/`
@@ -71,13 +72,15 @@ members = [
     "tools/engine-view",
     # The weakness tables Auto-Combat ships, made from world databases.
     "tools/weakness-tables",
+    # What Pyreal's meta runner and expression engine cannot do with a folder of metas, measured.
+    "tools/meta-harness",
 ]
 # wgpu-hal with the DXIL kept between runs (third_party/wgpu-hal/PYREAL.md): patched in, not a member.
 exclude = ["third_party/wgpu-hal"]
 
 [workspace.package]
 # Pyreal's release version, which every crate carries (RELEASING.md).
-version = "0.5.0-preview.3"
+version = "0.5.0-preview.4"
 edition = "2021"
 rust-version = "1.98"
 license = "MIT"
@@ -128,6 +131,7 @@ pyreal-text = { path = "core/text" }
 pyreal-transport = { path = "core/transport" }
 pyreal-wire1999 = { path = "core/wire1999" }
 pyreal-ui-kit = { path = "pyreal/client/crates/ui-kit" }
+pyreal-rynthai-panel = { path = "pyreal/client/crates/rynthai-panel" }
 pyreal-ui-logic = { path = "pyreal/client/crates/ui-logic" }
 pyreal-horizon = { path = "pyreal/client/crates/horizon" }
 pyreal-world-data = { path = "core/world-data" }
@@ -222,5 +226,5 @@ opt-level = 3
 opt-level = 3
 
 [patch.crates-io]
-# wgpu-hal 30.0.1 with its DX12 shaders' DXIL kept between runs and Metal's first-frame fix (third_party/wgpu-hal/PYREAL.md).
+# wgpu-hal 31.0.1 with its DX12 shaders' DXIL kept between runs (third_party/wgpu-hal/PYREAL.md).
 wgpu-hal = { path = "third_party/wgpu-hal" }

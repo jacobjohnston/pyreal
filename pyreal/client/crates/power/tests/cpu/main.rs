@@ -9,16 +9,22 @@ use std::time::Instant;
 #[test]
 fn reading_this_process_needs_no_permission_and_costs_little() {
     let before = pyreal_power::usage().expect("a reading");
+    // Work until this process has used 0.3 s of CPU, so a busy machine slows the loop and not
+    // the count; the wall-clock limit only stops a reading that never grows.
     let t = Instant::now();
     let mut x = 0.0_f64;
-    while t.elapsed().as_millis() < 300 {
-        x = std::hint::black_box(x + 1.0);
+    let mut used = 0.0;
+    while used < 0.3 && t.elapsed().as_secs() < 20 {
+        for _ in 0..100_000 {
+            x = std::hint::black_box(x + 1.0);
+        }
+        used = pyreal_power::usage().expect("a reading").cpu_secs - before.cpu_secs;
     }
     let after = pyreal_power::usage().expect("a reading");
     let used = after.cpu_secs - before.cpu_secs;
     assert!(
-        (0.2..0.6).contains(&used),
-        "300 ms of work is about 0.3 s of CPU: {used}"
+        (0.3..0.6).contains(&used),
+        "about 0.3 s of work reads as about 0.3 s of CPU: {used}"
     );
     assert!(after.memory_bytes > 1 << 20, "{after:?}");
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
