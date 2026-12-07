@@ -101,11 +101,41 @@ pub fn shares(rgb: [f32; 3]) -> (f32, f32) {
     (ground * (1.0 - trim), trim)
 }
 
+/// How much of a colour is the art's rust, brown and rose, its frames' outer edges, shadows and
+/// highlights, which a cool trim takes in rather than leave as warm lines: the darker part as
+/// ground, the lighter as trim. Strong colours are left, unless too dark to read as colour.
+fn rust(rgb: [f32; 3]) -> (f32, f32) {
+    let (h, s, v) = hsv(rgb);
+    let share = window((h + 40.0).rem_euclid(360.0), [0.0, 15.0, 100.0, 115.0])
+        * smooth(0.08, 0.2, s)
+        * (1.0 - smooth(0.78, 0.9, s) * smooth(0.12, 0.25, v))
+        * (1.0 - smooth(0.75, 0.9, v));
+    let light = smooth(0.35, 0.55, v);
+    (share * (1.0 - light), share * light)
+}
+
+/// Whether a text colour is the kit's pale warm cream or parchment.
+fn cream(rgb: [f32; 3]) -> bool {
+    let (h, s, v) = hsv(rgb);
+    (20.0..=60.0).contains(&h) && (0.08..=0.35).contains(&s) && v >= 0.75
+}
+
 impl Scheme {
     /// `rgb` in this scheme's colours.
     #[must_use]
     pub fn recolour_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let (g, t) = shares(rgb);
+        self.recolour_rgb_as(rgb, self.cool_trim())
+    }
+
+    /// [`Self::recolour_rgb`] with its trim known to be cool or not.
+    fn recolour_rgb_as(&self, rgb: [f32; 3], cool: bool) -> [f32; 3] {
+        let (mut g, mut t) = shares(rgb);
+        if cool {
+            let rest = (1.0 - g - t).max(0.0);
+            let (rg, rt) = rust(rgb);
+            g += rg * rest;
+            t += rt * rest;
+        }
         if g + t <= f32::EPSILON {
             return rgb;
         }
@@ -130,7 +160,11 @@ impl Scheme {
     /// `colour` in this scheme's colours, its alpha kept.
     #[must_use]
     pub fn recolour(&self, colour: Argb) -> Argb {
-        let out = self.recolour_rgb(channels(colour));
+        self.recolour_as(colour, self.cool_trim())
+    }
+
+    fn recolour_as(&self, colour: Argb, cool: bool) -> Argb {
+        let out = self.recolour_rgb_as(channels(colour), cool);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let byte = |c: f32| u32::from((c * 255.0).round() as u8);
         (colour & 0xFF00_0000) | byte(out[0]) << 16 | byte(out[1]) << 8 | byte(out[2])
@@ -138,12 +172,13 @@ impl Scheme {
 
     /// The pixels `bgra` (four bytes a pixel) in this scheme's colours.
     pub fn recolour_bgra(&self, bgra: &mut [u8]) {
+        let cool = self.cool_trim();
         for p in bgra.as_chunks_mut::<4>().0 {
             if p[3] == 0 {
                 continue;
             }
             let colour = u32::from(p[2]) << 16 | u32::from(p[1]) << 8 | u32::from(p[0]);
-            let out = self.recolour(colour);
+            let out = self.recolour_as(colour, cool);
             #[allow(clippy::cast_possible_truncation)]
             {
                 p[0] = out as u8;
@@ -151,6 +186,33 @@ impl Scheme {
                 p[2] = (out >> 16) as u8;
             }
         }
+    }
+
+    /// Whether its trim is a cool metal (silver), not the art's warm bronze, gold or copper, so
+    /// the kit's warm cream and gold text would stand out against it.
+    #[must_use]
+    pub fn cool_trim(&self) -> bool {
+        shares(channels(self.trim)).1 < 0.5
+    }
+
+    /// `colour` as text in this scheme, its alpha kept: white takes its text colour, and under a
+    /// cool trim the kit's cream and parchment take its heading and the kit's lit gold its light
+    /// trim.
+    #[must_use]
+    pub fn recolour_text(&self, colour: Argb) -> Argb {
+        let rgb = colour & 0x00FF_FFFF;
+        let to = if rgb == 0x00FF_FFFF {
+            self.text
+        } else if !self.cool_trim() {
+            return colour;
+        } else if rgb == crate::colours::OWN_LIT_GOLD {
+            self.trim_light
+        } else if cream(channels(colour)) {
+            self.heading
+        } else {
+            return colour;
+        };
+        (colour & 0xFF00_0000) | (to & 0x00FF_FFFF)
     }
 
     /// The colours this scheme sets, by name, for a test that every one is set.

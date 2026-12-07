@@ -23,6 +23,12 @@ pub fn school_name(school: u32) -> &'static str {
     }
 }
 
+/// The red line under a spell's details when the character has not trained its school.
+#[must_use]
+pub fn untrained_school_line(school: u32) -> String {
+    format!("You are not trained in {}.", school_name(school))
+}
+
 /// The spell's skill lookup, the five fallback skills, and
 /// the spell-range determination's arithmetic.
 ///

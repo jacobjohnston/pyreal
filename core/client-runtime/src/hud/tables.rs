@@ -585,9 +585,18 @@ pub(super) fn contract_location(p: pyreal_primitives::Position) -> Option<String
     if p.cell.0 == 0 {
         return None;
     }
-    let coords = pyreal_physics::landdefs::gid_to_lcoord(p.cell)
-        .map(|(x, y)| pyreal_primitives::position::landscape_coordinates(x, y));
-    Some(pyreal_client_model::quests::contract_location_text(coords))
+    Some(pyreal_client_model::quests::contract_location_text(
+        contract_coords(p),
+    ))
+}
+
+/// The landscape coordinates of a contract's `Position`, `None` indoors or where it has none.
+pub(super) fn contract_coords(p: pyreal_primitives::Position) -> Option<(f64, f64)> {
+    if p.cell.0 == 0 {
+        return None;
+    }
+    pyreal_physics::landdefs::gid_to_lcoord(p.cell)
+        .map(|(x, y)| pyreal_primitives::position::landscape_coordinates(x, y))
 }
 
 /// The skill-level experience threshold, clamped for the footer's meter.

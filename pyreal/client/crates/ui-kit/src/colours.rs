@@ -19,6 +19,9 @@ pub mod row {
     pub const MENU_GLOW: u32 = 37;
 }
 
+/// The kit's lit gold text, of a chosen caption, without its alpha.
+pub const OWN_LIT_GOLD: Argb = 0x00FF_D878;
+
 /// The interface's colours.
 #[derive(Debug, Clone)]
 pub struct Colours {

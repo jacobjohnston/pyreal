@@ -23,6 +23,8 @@ pub const TITLE: &str = "Experience Tracker";
 /// The panel's width and a row's height, in layout units.
 const WIDTH: f32 = 250.0;
 const ROW: f32 = 20.0;
+/// Where the first line stands under the card's top, under its title.
+const TOP: f32 = super::tracker::CARD_HEAD;
 
 /// The rows, by key, with their names and what each means.
 pub const ROWS: [(&str, &str, &str); 9] = [
@@ -179,8 +181,6 @@ impl Windows {
     ) -> Option<(String, Vec<String>)> {
         let k = p.scale;
         let (x, y) = self.xp_tracker_origin(p);
-        let heading =
-            TextStyle::new(Family::Body, 12.0, ctx.colours.heading()).edge(ctx.colours.edge());
         let shown =
             self.xp_tracker.on && state.in_world && state.allows_feature(session_rates::FEATURE);
         if !shown {
@@ -202,22 +202,20 @@ impl Windows {
         let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         #[allow(clippy::cast_precision_loss)]
-        let h = (24.0 + ROW * (rows.len() + 1) as f32 + 6.0) * k;
+        let h = (TOP + ROW * (rows.len() + 1) as f32 + 9.0) * k;
         let ground = Rect::new(x, y, WIDTH * k, h);
-        kit::plain_ground(p, ground);
+        kit::card(p, ground);
         self.tracker_bottom = Some(ground.bottom());
-        let head = Rect::new(x + 10.0 * k, y + 4.0 * k, ground.w - 20.0 * k, 18.0 * k);
+        let (head, tw) = super::tracker::card_title(p, ctx, ground, TITLE);
         // Reset at the heading's right.
         let reset_style = TextStyle::new(Family::Body, 12.0, 0xFFE2_C48C).edge(ctx.colours.edge());
         let rw = p.measure(&reset_style, "Reset");
-        let reset = Rect::new(head.right() - rw, head.y, rw, head.h);
+        let reset = Rect::new(head.right() - rw, head.y + 2.0 * k, rw, 18.0 * k);
         p.text_in(&reset_style, reset, Align::Left, "Reset");
         p.fill(
             Rect::new(reset.x, reset.bottom() - 2.0 * k, reset.w, 1.0 * k),
             0xFFE2_C48C,
         );
-        let tw = p.measure(&heading, TITLE);
-        p.text_in(&heading, head, Align::Left, TITLE);
         self.xp_tracker.head = vec![
             (TITLE.to_owned(), Rect::new(head.x, head.y, tw, head.h)),
             ("Reset".to_owned(), reset),
@@ -228,7 +226,7 @@ impl Windows {
         } else {
             span(rates.elapsed)
         };
-        let line = Rect::new(x + 4.0 * k, y + 24.0 * k, ground.w - 8.0 * k, ROW * k);
+        let line = Rect::new(x + 6.0 * k, y + TOP * k, ground.w - 12.0 * k, ROW * k);
         let ew = p.measure(&dim, &elapsed);
         let value = Rect::new(line.right() - ew - 6.0 * k, line.y, ew, line.h);
         p.text_in(&dim, value, Align::Left, &elapsed);
@@ -261,9 +259,9 @@ impl Windows {
         for (i, line) in rows.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let r = Rect::new(
-                x + 4.0 * k,
-                y + (24.0 + ROW * (i + 1) as f32) * k,
-                ground.w - 8.0 * k,
+                x + 6.0 * k,
+                y + (TOP + ROW * (i + 1) as f32) * k,
+                ground.w - 12.0 * k,
                 ROW * k,
             );
             let style = line.colour.map_or(text, |c| {

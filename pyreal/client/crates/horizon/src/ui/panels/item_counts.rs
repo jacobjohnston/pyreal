@@ -205,8 +205,6 @@ impl Windows {
         self.item_counts.load_for(dir, &state.address, &state.name);
         let k = p.scale;
         let (x, y) = panel_origin(k, p.screen, self.tracker_bottom);
-        let heading =
-            TextStyle::new(Family::Body, 12.0, ctx.colours.heading()).edge(ctx.colours.edge());
         if !self.counts_shown(state) || self.item_counts.counted.is_empty() {
             if self.is_open(super::WindowId::Layout) {
                 crate::ui::layout::stand_in(p, Rect::new(x, y, WIDTH * k, 30.0 * k));
@@ -215,26 +213,21 @@ impl Windows {
         }
         let rows = self.item_counts.counted.clone();
         #[allow(clippy::cast_precision_loss)]
-        let h = (24.0 + ROW * rows.len() as f32 + 6.0) * k;
+        let h = (super::tracker::CARD_HEAD + ROW * rows.len() as f32 + 9.0) * k;
         let ground = Rect::new(x, y, WIDTH * k, h);
-        kit::plain_ground(p, ground);
+        kit::card(p, ground);
         if ctx.over(&ground) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
             ctx.input.captured = true;
         }
-        p.text_in(
-            &heading,
-            Rect::new(x + 10.0 * k, y + 4.0 * k, ground.w - 20.0 * k, 18.0 * k),
-            Align::Left,
-            TITLE,
-        );
+        super::tracker::card_title(p, ctx, ground, TITLE);
         let mut tip = None;
         let mut removed = None;
         for (i, row) in rows.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let r = Rect::new(
-                x + 4.0 * k,
-                y + (24.0 + ROW * i as f32) * k,
-                ground.w - 8.0 * k,
+                x + 6.0 * k,
+                y + (super::tracker::CARD_HEAD + ROW * i as f32) * k,
+                ground.w - 12.0 * k,
                 ROW * k,
             );
             let n = state

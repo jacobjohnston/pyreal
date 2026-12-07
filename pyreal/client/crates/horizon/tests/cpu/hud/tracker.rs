@@ -3,13 +3,13 @@
 //! and their timers last across a restart.
 
 use pyreal_client_contract::actions::pyreal::HIDE_INTERFACE;
-use pyreal_client_contract::journal::{HeardTimer, JournalPage, JournalView};
+use pyreal_client_contract::journal::{HeardTimer, JournalPage, JournalView, QuestTimerView};
 use pyreal_client_contract::view::{ContractEntry, HouseDataView};
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::kit::BODY_TOP;
-use pyreal_horizon::ui::panels::tracker::Pin;
+use pyreal_horizon::ui::panels::tracker::{Pin, READY_COLOUR, RUNNING_COLOUR, TITLE};
 use pyreal_horizon::ui::panels::WindowId;
 
 use crate::Harness;
@@ -286,4 +286,206 @@ fn the_tracker_hides_with_the_interface() {
         .filter(|q| panel.contains(q.dst.x + 0.5, q.dst.y + 0.5))
         .count();
     assert_eq!(inside, 0, "nothing of the tracker drawn");
+}
+
+/// Whether a quad of `colour`, at any strength, is drawn inside `r`.
+fn coloured_in(h: &Harness, r: Rect, colour: u32) -> bool {
+    h.list.quads.iter().any(|q| {
+        q.tex.is_none()
+            && q.colour & 0x00FF_FFFF == colour & 0x00FF_FFFF
+            && r.contains(q.dst.x + q.dst.w / 2.0, q.dst.y + q.dst.h / 2.0)
+    })
+}
+
+/// A ready row carries a green mark and a green band behind its name, a waiting one an amber
+/// mark and no band, a contract's progress neither; the heading counts those ready.
+#[test]
+fn ready_and_waiting_rows_are_marked_apart_and_the_heading_counts_the_ready() {
+    let dir = settings_folder("marks");
+    let mut state = world();
+    state.journal.heard = vec![HeardTimer {
+        title: "Quest from Ayn Tayan".into(),
+        ready_at: state.clock + 600.0,
+        seconds: 600,
+    }];
+    state.contracts = vec![
+        ContractEntry {
+            repeat_remaining: Some(0.0),
+            ..stipend()
+        },
+        ContractEntry {
+            contract_id: 8,
+            name: "Hunting Olthoi".into(),
+            status: "12 of 30 slain".into(),
+            repeat_remaining: None,
+            ..ContractEntry::default()
+        },
+    ];
+    let mut h = in_folder(&dir, &state);
+    for pin in [
+        Pin::Heard("Quest from Ayn Tayan".into()),
+        Pin::Contract(7),
+        Pin::Contract(8),
+    ] {
+        h.ui.windows.tracker.pin(pin, &state);
+    }
+    h.frame(&state);
+    let parts = h.ui.windows.tracker.parts().to_vec();
+    assert_eq!(parts.len(), 3);
+    let (waiting, ready, progress) = (parts[0], parts[1], parts[2]);
+    assert!(coloured_in(&h, ready.mark, READY_COLOUR));
+    assert!(!coloured_in(&h, ready.mark, RUNNING_COLOUR));
+    assert!(coloured_in(&h, waiting.mark, RUNNING_COLOUR));
+    assert!(!coloured_in(&h, waiting.mark, READY_COLOUR));
+    for colour in [READY_COLOUR, RUNNING_COLOUR] {
+        assert!(!coloured_in(&h, progress.mark, colour));
+    }
+    let behind = |p: pyreal_horizon::ui::panels::tracker::RowParts| {
+        Rect::new(p.name.x, p.row.y, p.row.right() - p.name.x, p.row.h)
+    };
+    assert!(coloured_in(&h, behind(ready), READY_COLOUR), "a green band");
+    assert!(!coloured_in(&h, behind(waiting), READY_COLOUR));
+    let head: Vec<&str> =
+        h.ui.windows
+            .tracker
+            .head()
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .collect();
+    assert_eq!(head, [TITLE, "1 ready"]);
+    // Nothing ready, no count.
+    state.contracts[0].repeat_remaining = Some(120.0);
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.tracker.head().len(), 1);
+}
+
+/// With the tracker full of long names and long values, at each interface scale: the rows stand
+/// one under the other inside the panel under its heading, and in each the mark, the name and
+/// the value stand apart, left to right.
+#[test]
+fn nothing_in_the_tracker_overlaps_at_any_scale() {
+    use pyreal_horizon::ui::panels::tracker::MAX_PINS;
+    let mut state = world();
+    state.contracts = vec![ContractEntry {
+        contract_id: 8,
+        name: "Hunting Olthoi in the Deep Caverns of the Eastern Wastes".into(),
+        status: "12 of 30 slain".into(),
+        repeat_remaining: None,
+        ..ContractEntry::default()
+    }];
+    state.journal.quests = (0..MAX_PINS - 1)
+        .map(|i| QuestTimerView {
+            name: format!("quest{i}"),
+            title: format!("Stipend from the Ruschk Elder of the Frozen Valley Outpost {i}"),
+            min_delta: 72_000,
+            #[allow(clippy::cast_precision_loss)]
+            ready_at: Some(if i % 2 == 0 {
+                f64::NEG_INFINITY
+            } else {
+                state.clock + 3.0 * 86_400.0 + 13.0 * 3_600.0 * i as f64
+            }),
+            ..QuestTimerView::default()
+        })
+        .collect();
+    for (screen, scale) in [
+        ((1280.0, 720.0), 1.0),
+        ((1920.0, 1080.0), 1.0),
+        ((2560.0, 1440.0), 1.5),
+        ((3840.0, 2160.0), 2.0),
+    ] {
+        let mut h = Harness::with_built_in_art();
+        h.ui.hud.settings_dir = Some(settings_folder(&format!("fit-{}", screen.0)));
+        h.screen = screen;
+        h.ui.options.scale = Some(scale);
+        h.frame(&state);
+        h.ui.windows.tracker.pin(Pin::Contract(8), &state);
+        for i in 0..MAX_PINS - 1 {
+            h.ui.windows
+                .tracker
+                .pin(Pin::Quest(format!("quest{i}")), &state);
+        }
+        h.frame(&state);
+        h.frame(&state);
+        let panel = tracker_outline(&h).expect("the panel");
+        let parts = h.ui.windows.tracker.parts().to_vec();
+        assert_eq!(parts.len(), MAX_PINS, "{screen:?}");
+        let head = h.ui.windows.tracker.head().to_vec();
+        assert_eq!(head.len(), 2, "{screen:?}: the title and the count");
+        let (title, count) = (head[0].1, head[1].1);
+        assert!(title.right() < count.x, "{screen:?}: {title:?} {count:?}");
+        let inside = |r: Rect| {
+            r.x >= panel.x - 0.5
+                && r.y >= panel.y - 0.5
+                && r.right() <= panel.right() + 0.5
+                && r.bottom() <= panel.bottom() + 0.5
+        };
+        assert!(inside(title) && inside(count), "{screen:?}");
+        assert!(count.bottom() <= parts[0].row.y + 0.5, "{screen:?}");
+        for (i, p) in parts.iter().enumerate() {
+            assert!(
+                inside(p.row),
+                "{screen:?} row {i}: {:?} in {panel:?}",
+                p.row
+            );
+            assert!(p.mark.right() <= p.name.x, "{screen:?} row {i}: {p:?}");
+            assert!(p.name.right() < p.value.x, "{screen:?} row {i}: {p:?}");
+            assert!(
+                p.value.right() <= p.row.right(),
+                "{screen:?} row {i}: {p:?}"
+            );
+            assert!(
+                p.name.w > 0.0 && p.value.w > 0.0,
+                "{screen:?} row {i}: {p:?}"
+            );
+            if let Some(next) = parts.get(i + 1) {
+                assert!(p.row.bottom() <= next.row.y + 0.01, "{screen:?} row {i}");
+            }
+        }
+    }
+}
+
+/// The list of effects in force opens under its icon in the same framed card as the Quest
+/// Tracker, ending clear of the tracker's left edge.
+#[test]
+fn the_effects_list_shares_the_tracker_s_card_and_stands_clear_of_it() {
+    use pyreal_horizon::ui::game::Effect;
+    let mut state = world();
+    state.contracts = vec![stipend()];
+    state.effects = vec![Effect {
+        spell: 2,
+        layered: 2,
+        name: "Strength Self I".into(),
+        ac_icon: 0,
+        harmful: false,
+        remaining: Some(600.0),
+        superseded: false,
+    }];
+    let mut h = Harness::with_built_in_art();
+    h.ui.hud.settings_dir = Some(settings_folder("card"));
+    h.frame(&state);
+    h.ui.windows.tracker.pin(Pin::Contract(7), &state);
+    h.frame(&state);
+    // The beneficial effects' icon, left of the radar.
+    click(&mut h, &state, (1628.0 + 16.0, 44.0 + 16.0));
+    h.frame(&state);
+    let panel = tracker_outline(&h).expect("the tracker");
+    let list = h
+        .input
+        .popups_last
+        .iter()
+        .map(|p| p.rect)
+        .find(|r| (r.w - 300.0).abs() < 0.5)
+        .expect("the list of effects");
+    assert!(list.right() <= panel.x - 8.0 + 0.5, "{list:?} {panel:?}");
+    // Each card's top-left corner plate, the same picture at the same size.
+    let corner = |r: Rect| {
+        h.list
+            .quads
+            .iter()
+            .find(|q| q.tex.is_some() && (q.dst.x - r.x).abs() < 0.5 && (q.dst.y - r.y).abs() < 0.5)
+            .map(|q| (q.tex, q.src, q.dst.w.round(), q.dst.h.round()))
+    };
+    let tracker_corner = corner(panel).expect("the tracker's corner");
+    assert_eq!(corner(list), Some(tracker_corner));
 }

@@ -951,6 +951,10 @@ pub struct ContractEntry {
     pub contact_location: Option<String>,
     /// The quest area's location, same treatment — the area text `0x100005E2`.
     pub area_location: Option<String>,
+    /// The NPC's landscape coordinates `(ns, ew)`, where it stands outdoors, for a waypoint.
+    pub contact_at: Option<(f64, f64)>,
+    /// The quest area's landscape coordinates, the same way.
+    pub area_at: Option<(f64, f64)>,
     /// `quests::timed_string` — the timed text `0x100005E3`.
     pub timed: String,
     /// The repeat time less the time elapsed since the server's update, present exactly when

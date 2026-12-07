@@ -553,3 +553,50 @@ fn in_the_editor_each_element_s_contents_are_hidden_behind_its_box() {
         assert_eq!(under, 0, "{name}: {under} quads of its own under its box");
     }
 }
+
+/// In the editor an element's name stays inside its box where it can: Effects Ending Soon's long
+/// name in its short row, and every box of a usual size.
+#[test]
+fn in_the_editor_each_element_s_name_fits_inside_its_box() {
+    let mut state = GameState::preview();
+    state.in_world = true;
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Layout, 0.0);
+    h.frame(&state);
+    h.frame(&state);
+    let outlines = h.ui.hud.layout.outlines.clone();
+    let quads = &h.list.quads;
+    let grounds: Vec<usize> = outlines
+        .iter()
+        .map(|(n, r)| {
+            quads
+                .iter()
+                .rposition(|q| q.dst == *r)
+                .unwrap_or_else(|| panic!("{n}'s box"))
+        })
+        .collect();
+    let mut checked = Vec::new();
+    for (i, (name, r)) in outlines.iter().enumerate() {
+        let usual = r.w >= 100.0 && r.h >= 28.0;
+        // Its box's quads: from its ground to the next box's.
+        let Some(&next) = grounds.iter().filter(|g| **g > grounds[i]).min() else {
+            continue;
+        };
+        if !usual && name != "ending" {
+            continue;
+        }
+        for q in &quads[grounds[i]..next] {
+            let d = q.dst;
+            assert!(
+                d.x >= r.x - 0.5
+                    && d.y >= r.y - 0.5
+                    && d.right() <= r.right() + 0.5
+                    && d.bottom() <= r.bottom() + 0.5,
+                "{name}'s name leaves its box {r:?}: {d:?}"
+            );
+        }
+        checked.push(name.clone());
+    }
+    assert!(checked.iter().any(|n| n == "ending"), "{checked:?}");
+}

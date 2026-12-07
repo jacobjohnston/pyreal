@@ -31,6 +31,7 @@ pub mod effects_ending;
 pub(crate) mod glyphs;
 mod lamps;
 pub mod pad;
+mod rounded_tab;
 pub mod sense_marks;
 pub mod spell_slots;
 mod trip;
@@ -128,8 +129,9 @@ const SPELL_LIFT: f32 = 10.0;
 const PLATE_PAD: f32 = 6.0;
 /// How far a slot's frame stands above the slot.
 const FRAME_RISE: f32 = 2.0;
-/// The spell bar's tabs on its plate's top edge: their width, their height and their pitch.
-const TAB: (f32, f32, f32) = (22.0, 16.0, 24.0);
+/// The spell bar's tabs on its plate's top edge: their height, the gap between two and how round
+/// their top corners are.
+const TAB: (f32, f32, f32) = (16.0, 2.0, 7.0);
 /// The spell bar's plate: its ground, its edge and the faint line inside the edge.
 const PLATE: (u32, u32, u32) = (0xC014_2448, 0xE070_A8F0, 0x5070_A8F0);
 /// The spell bar's plate's edge dims and comes back: how far it dims, and its pace.
@@ -155,6 +157,8 @@ pub const OUT_OF_RANGE_TINT: u32 = 0x33FF_FFFF;
 pub const LACKING_TEXT: u32 = 0xFFFF_5A4A;
 /// The colour of a spell tooltip's line saying its target is out of range: yellow.
 pub const OUT_OF_RANGE_TEXT: u32 = 0xFFFF_E060;
+/// The colour of a spell's line saying its school is untrained: red.
+pub const UNTRAINED_TEXT: u32 = LACKING_TEXT;
 
 /// The tint a spell bar slot draws its spell in for why it cannot be cast.
 #[must_use]
@@ -198,15 +202,11 @@ pub struct Hud {
     menu_open: Option<usize>,
     /// The open sub-menu's rows as drawn this frame: each entry's name and its key.
     menu_rows: Vec<(String, Option<String>)>,
-    /// Automation is left off the Character menu.
-    pub hide_automation_menu: bool,
     /// The low health warning.
     pub low_health: crate::ui::low_health::LowHealth,
     /// The selected creature's weakness table row in a sentence, for its tooltip.
     pub target_weakness: Option<(pyreal_primitives::ObjectId, String)>,
     tip: Option<Tip>,
-    /// The selection the last health query was sent for.
-    queried: Option<pyreal_primitives::ObjectId>,
     /// Smoothed vitals, for the delayed "damage chunk".
     shown: [f32; 3],
     /// Each shortcut slot's cooldown as last told: its seconds left and when it was told, so
@@ -240,6 +240,8 @@ pub struct Hud {
     spell_drag: bool,
     /// Where each spell stands on the spell bar, by tab.
     pub spell_slots: spell_slots::SpellSlots,
+    /// The shape of the spell bar's tabs.
+    tab_shape: rounded_tab::RoundedTab,
     /// The log-out question is up.
     log_out_asked: bool,
     /// Its words, from the game's string table.
@@ -506,13 +508,10 @@ pub fn window_for_action(action: u32) -> Option<WindowId> {
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0 => {
             WindowId::BugReport
         }
-        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_AUTOMATION.0 => {
-            WindowId::Automation
-        }
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_TRAVEL.0 => WindowId::Travel,
-        // Command Buttons is a tab of the Automation window.
+        // Command Buttons is a tab of the Settings window.
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS.0 => {
-            WindowId::Automation
+            WindowId::Options
         }
         // The death recap's and Sense's keys, for the Journal's Deaths and Sense tabs.
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_DEATH_RECAP.0 => {
@@ -845,14 +844,18 @@ impl Hud {
             return;
         }
         let names = KeyLayout::ALL.map(KeyLayout::name);
-        if let Some(b) = crate::ui::pregame::dialog_box(
+        let enter = KeyLayout::ALL
+            .iter()
+            .position(|l| *l == KeyLayout::default())
+            .unwrap_or(0);
+        if let (Some(b), _) = crate::ui::pregame::dialog_box_keyed(
             p,
             ctx,
-            "Key Layout",
-            KEY_LAYOUT_QUESTION,
+            ("Key Layout", KEY_LAYOUT_QUESTION),
             &names,
             true,
             0,
+            enter,
         ) {
             out.settings
                 .push(("key-layout".into(), KeyLayout::ALL[b].word().into()));
@@ -987,15 +990,6 @@ impl Hud {
             let extra = self.notices.len() - 3;
             self.notices.drain(..extra);
         }
-        // Ask the server for the selection's health once per new selection, as the game's own
-        // target panel does, and for none (id 0) once nothing is selected, so the server drops it.
-        let target_id = state.target.as_ref().map(|t| t.id);
-        if target_id != self.queried {
-            out.requests.push(UiRequest::QueryHealth(
-                target_id.unwrap_or(pyreal_primitives::ObjectId(0)),
-            ));
-            self.queried = target_id;
-        }
         if state.level != self.level_seen {
             if self.level_seen != 0 && state.level > self.level_seen {
                 self.level_banner_at = Some(ctx.time);
@@ -1020,6 +1014,7 @@ impl Hud {
                 &state.address,
                 &state.name,
             );
+            windows.rynthai.load_from(self.settings_dir.as_deref());
             self.layout_for = Some(layout_for);
         }
         self.spell_slots.reconcile(&state.spell_tabs);
@@ -1078,12 +1073,7 @@ impl Hud {
         element!("target", self.target_bar(p, ctx, state, windows));
         element!("party", self.party_list(p, ctx, state, out));
         let sent_from = out.requests.len();
-        self.log
-            .follow_automation(&windows.automation.view, ctx.time);
         element!("chat", self.log.frame(p, ctx, state, out));
-        for ask in self.log.take_automation_asks() {
-            windows.automation_glyph(ask, ctx.time);
-        }
         // A command the player sent that a quiet ask is waiting on shows its answer.
         for r in &out.requests[sent_from..] {
             if let UiRequest::ChatLine { text, .. } = r {
@@ -1279,16 +1269,53 @@ impl Hud {
         let unsaved = self.layout_unsaved();
         let save = b.offset(2.0 * bw + apart + gap, 0.0);
         if kit::button_lit(p, ctx, save, "Save", unsaved, unsaved) {
-            if let Err(e) = self.layout.save() {
-                tracing::warn!("the HUD layout was not saved: {e}");
-            }
-            self.log.save_places();
-            if let Some(n) = self.rows_edit.take().filter(|n| *n != self.spell_rows) {
-                self.spell_rows = n;
-                self.rows_saved = Some(n);
-            }
+            self.keep_layout();
         }
         windows.set_state(WindowId::Layout, state);
+    }
+
+    /// The HUD Layout window's Save: the layout as it stands is kept.
+    fn keep_layout(&mut self) {
+        if let Err(e) = self.layout.save() {
+            tracing::warn!("the HUD layout was not saved: {e}");
+        }
+        self.log.save_places();
+        if let Some(n) = self.rows_edit.take().filter(|n| *n != self.spell_rows) {
+            self.spell_rows = n;
+            self.rows_saved = Some(n);
+        }
+    }
+
+    /// What a row of the RynthAi Settings window asked of the HUD's layout.
+    pub(crate) fn rynth_ask(
+        &mut self,
+        ask: crate::ui::panels::rynth_settings::HudAsk,
+        windows: &mut Windows,
+    ) {
+        use crate::ui::panels::rynth_settings::HudAsk;
+        match ask {
+            HudAsk::Keep => {
+                if windows.is_open(WindowId::Layout) {
+                    self.keep_layout();
+                    windows.close(WindowId::Layout);
+                }
+            }
+            HudAsk::Size(name, size) => {
+                // The HUD Layout window holds the layout while it is open.
+                if windows.is_open(WindowId::Layout) {
+                    return;
+                }
+                let (lo, hi) = crate::ui::layout::SCALE_RANGE;
+                self.layout
+                    .placements
+                    .entry(name.to_owned())
+                    .or_default()
+                    .scale = size.clamp(lo, hi);
+                if let Err(e) = self.layout.save() {
+                    tracing::warn!("the HUD layout was not saved: {e}");
+                }
+            }
+        }
     }
 
     /// What draws over the windows: the tooltip.
@@ -1378,7 +1405,7 @@ impl Hud {
         }
         if self.spell_bar_up(state) {
             let tabs = if state.spell_tabs.len() > 1 {
-                TAB.1 + 2.0
+                TAB.0 + 2.0
             } else {
                 0.0
             };
@@ -1840,7 +1867,7 @@ impl Hud {
     /// fill, to drop a new spell onto. Each arrow moves every row one row along the tab.
     /// The spell bar's plate round its `rows` rows, the top one's slots starting at `(x0, top)`:
     /// a wand at its left, centred on the rows, and over its top edge a tab for each bar of
-    /// favorites, the one shown lit, which a click turns to.
+    /// favorites, sharing its width, the one shown lit, which a click turns to.
     fn spell_plate(
         &mut self,
         p: &mut Painter<'_>,
@@ -1872,7 +1899,8 @@ impl Hud {
         );
         let (ground, edge, inner) = PLATE;
         p.fill(plate, ground);
-        // The whole edge dims at once and comes back, about every four seconds.
+        // The whole edge, the unshown tabs' too, dims at once and comes back every four seconds
+        // or so.
         let (depth, pace) = PULSE;
         let lit = 1.0 - depth * crate::ui::wave(ctx.time, pace);
         p.outline(plate, 1.5 * k, with_alpha(edge, lit));
@@ -1891,13 +1919,24 @@ impl Hud {
             return;
         }
         let style = TextStyle::new(Family::Numerals, 11.0, 0xFFEE_E1C5).edge(0xFF00_0000);
-        let (w, h, pitch) = (TAB.0 * k, TAB.1 * k, TAB.2 * k);
+        let (h, between, round) = (TAB.0 * k, TAB.1 * k, TAB.2 * k);
+        // The first tab starts at the plate's left edge and the last ends at its right.
+        #[allow(clippy::cast_precision_loss)]
+        let pitch = (plate.w + between) / tabs as f32;
         for t in 0..tabs {
             #[allow(clippy::cast_precision_loss)]
-            let tab = Rect::new(plate.x + pad + t as f32 * pitch, plate.y - h, w, h);
+            let from = t as f32 * pitch;
+            // Whole pixels from the plate's corner, so the round corners meet the sides cleanly
+            // and the end tabs stand flush with the plate's.
+            let (left, right) = (from.round(), (from + pitch - between).round());
+            let tab = Rect::new(plate.x + left, plate.y - h.round(), right - left, h.round());
             let on = t == self.spell_tab;
-            p.fill(tab, if on { 0xF0C8_9A3C } else { ground });
-            p.outline(tab, k, if on { 0xFFF8_E0A0 } else { edge });
+            let colours = if on {
+                (0xF0C8_9A3C, 0xFFF8_E0A0)
+            } else {
+                (ground, with_alpha(edge, lit))
+            };
+            self.tab_shape.draw(p, tab, (round, k), colours);
             p.text_in(&style, tab, Align::Centre, &(t + 1).to_string());
             if ctx.over(&tab) {
                 let (prev, next) = &state.spell_tab_keys;
@@ -2234,12 +2273,26 @@ impl Hud {
                                 format!("Sends {line}")
                             });
                         }
-                        lines.extend(
-                            unready.map(pyreal_client_contract::spellbook::SpellUnready::sentence),
-                        );
+                        let mut colours = vec![0; lines.len()];
+                        if let Some(why) = unready {
+                            lines.push(why.sentence());
+                            colours.push(unready_text(why));
+                        }
+                        // A spell of a school the character has not trained says so in red.
+                        let untrained = (bar == 2)
+                            .then(|| self.spell_at(j))
+                            .flatten()
+                            .and_then(|id| state.spells.iter().find(|s| s.id == id))
+                            .and_then(|s| state.untrained_school_line(s.school));
+                        if let Some(l) = untrained {
+                            lines.push(l);
+                            colours.push(UNTRAINED_TEXT);
+                        }
                         self.tip(n.clone(), lines);
-                        if let (Some(why), Some(tip)) = (unready, self.tip.as_mut()) {
-                            tip.colours = vec![0, unready_text(why)];
+                        if colours.iter().any(|c| *c != 0) {
+                            if let Some(tip) = self.tip.as_mut() {
+                                tip.colours = colours;
+                            }
                         }
                     }
                 }
@@ -2565,11 +2618,15 @@ impl Hud {
                 }
             }
             if self.effects_open == Some(harmful) {
+                // Under its icon, ending clear of the Quest Tracker's place.
+                let end = r
+                    .right()
+                    .min(crate::ui::panels::tracker::panel_origin(k, p.screen).0 - 8.0 * k);
                 self.effects_list(
                     p,
                     ctx,
                     &effects,
-                    Rect::new(r.right() - 300.0 * k, r.bottom() + 20.0 * k, 300.0 * k, 0.0),
+                    Rect::new(end - 300.0 * k, r.bottom() + 20.0 * k, 300.0 * k, 0.0),
                 );
             }
         }
@@ -2600,11 +2657,11 @@ impl Hud {
         let content = row_h * effects.len() as f32;
         // Inside the frame, clear of its corners; the window exactly as tall as the rows it
         // shows and its insets.
-        let (il, it, ir, ib) = kit::panel_inset(p);
-        let (top, bottom) = ((it * 0.6).max(8.0 * k), (ib * 0.6).max(8.0 * k));
+        let (il, it, ir, ib) = kit::card_rim(p);
+        let (top, bottom) = ((it + 4.0 * k).max(8.0 * k), (ib + 4.0 * k).max(8.0 * k));
         let r = Rect::new(at.x, at.y, at.w, content.min(row_h * 12.0) + top + bottom);
         ctx.input.popup(r);
-        kit::panel(p, r, 0.95);
+        kit::card(p, r);
         if ctx.over(&r) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
             ctx.input.captured = true;
         }
@@ -3430,7 +3487,7 @@ impl Hud {
                 &[
                     ("Character", MenuAction::Open(WindowId::Character)),
                     ("Inventory", MenuAction::Open(WindowId::Inventory)),
-                    ("Automation", MenuAction::Open(WindowId::Automation)),
+                    ("RynthAi", MenuAction::Open(WindowId::RynthAi)),
                 ],
             ),
             (
@@ -3469,8 +3526,7 @@ impl Hud {
         let main = [0, 0, 0, 0, 0, 0, 1];
         let size = (MENU_BUTTON * k).round();
         let margin = (MENU_MARGIN * k).round();
-        let hide = self.hide_automation_menu;
-        let listed = |a: MenuAction, w: &Windows| a.offered(w) && !(hide && a.is_automation());
+        let listed = |a: MenuAction, w: &Windows| a.offered(w);
         // A button with nothing the world's era offers is left off the bar.
         let shown: Vec<usize> = menus
             .iter()
@@ -3493,7 +3549,7 @@ impl Hud {
                 "menu.settings",
             ][i];
             menu_icon(p, r, icon, over || self.menu_open == Some(i));
-            // What the world's era does not have is not on the menu, nor Automation when hidden.
+            // What the world's era does not have is not on the menu, nor RynthAi while it is off.
             let items: Vec<_> = items.iter().filter(|(_, a)| listed(*a, windows)).collect();
             if over {
                 if self.menu_open.is_none() {
@@ -4098,11 +4154,6 @@ impl MenuAction {
         }
     }
 
-    /// Whether this is the Automation entry, which a setting leaves off the menu.
-    const fn is_automation(self) -> bool {
-        matches!(self, Self::Open(WindowId::Automation))
-    }
-
     /// Whether the world's era has what this opens.
     fn offered(self, windows: &Windows) -> bool {
         match self {
@@ -4127,7 +4178,6 @@ pub fn window_key_action(id: WindowId) -> Option<u32> {
         WindowId::House => 0x1000_0018,
         WindowId::Admin => pyreal_client_contract::actions::pyreal::TOGGLE_ADMIN_WINDOW.0,
         WindowId::BugReport => pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0,
-        WindowId::Automation => pyreal_client_contract::actions::pyreal::TOGGLE_AUTOMATION.0,
         WindowId::Travel => pyreal_client_contract::actions::pyreal::TOGGLE_TRAVEL.0,
         _ => return None,
     })

@@ -1819,3 +1819,173 @@ fn a_thing_the_client_could_not_put_in_the_world_is_not_on_the_radar() {
     assert!(shown(OPEN), "the portal in the world is on the radar");
     assert!(!shown(WALLED), "the portal in no cell is on the radar");
 }
+
+/// An examine shows the item's answer in hand at once, and the new answer in its place once it
+/// comes, as the examine window reads them each frame.
+#[test]
+fn an_examined_item_shows_its_old_answer_until_the_new_one_replaces_it() {
+    use pyreal_client_model::{RecordingRequests, RecordingSink, Weenie, World};
+    use pyreal_protocol::types::appraisal::AppraisalProfile;
+    use pyreal_rules::weenie::item_type;
+    let ring = ObjectId(0x8000_0009);
+    let mut world = World::new();
+    let mut w = Weenie::new(ring);
+    w.pwd.obj_type = item_type::JEWELRY;
+    world.tables.weenies.insert(ring, w);
+    let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+    let lit = AppraisalProfile {
+        success_flag: 1,
+        spell_book: Some(vec![0x0A2B]),
+        ..AppraisalProfile::default()
+    };
+    world.set_appraise_info(ring, lit, &mut out);
+    world.appraisal.clock = 30.0;
+    let hud = Hud::new();
+    world.examine_object(&mut req, ring);
+    let view = HudView {
+        hud: &hud,
+        world: &world,
+    };
+    assert_eq!(view.examine_request(), Some((ring, 1)));
+    let old = view
+        .appraisal(ring)
+        .expect("the answer in hand shows at once");
+    assert_eq!(old.magic.spells.map(|s| s.len()), Some(1));
+    world.set_appraise_info(ring, AppraisalProfile::default(), &mut out);
+    let view = HudView {
+        hud: &hud,
+        world: &world,
+    };
+    let new = view.appraisal(ring).expect("the new answer");
+    assert!(new.delivery > old.delivery, "a newer delivery");
+    assert_eq!(new.magic.spells, None, "its spell has gone");
+    assert_eq!(
+        view.examine_request(),
+        Some((ring, 1)),
+        "the same window, updated"
+    );
+}
+
+/// A contract's place outdoors carries the coordinates its words show, for a waypoint; indoors
+/// it says so and has none; with no place it has neither.
+#[test]
+fn a_contract_s_place_outdoors_carries_the_coordinates_its_words_show() {
+    use pyreal_primitives::{CellId, Frame, Position};
+    let place = |cell: u32| Position::new(CellId(cell), Frame::default());
+    let outdoors = place(0xA9B4_0031);
+    let at = contract_coords(outdoors).expect("outdoors");
+    let words = contract_location(outdoors).expect("a place");
+    assert_eq!(
+        words,
+        pyreal_client_model::quests::location_string(at.0, at.1)
+    );
+    assert!(
+        at.0 > 0.0 && at.1 > 0.0,
+        "Holtburg is north and east: {at:?}"
+    );
+    let indoors = place(0xA9B4_0150);
+    assert_eq!(contract_coords(indoors), None);
+    assert_eq!(contract_location(indoors).as_deref(), Some("Indoors"));
+    assert_eq!(contract_coords(place(0)), None);
+    assert_eq!(contract_location(place(0)), None);
+}
+
+#[test]
+fn a_scroll_s_appraisal_names_its_school_while_the_player_has_not_trained_it() {
+    use pyreal_client_contract::view::SkillEntry;
+    use pyreal_client_model::{Qualities, Weenie, World};
+    use pyreal_protocol::types::appraisal::AppraisalProfile;
+    use pyreal_rules::weenie::item_type;
+    const SPELL: u16 = 1183;
+    const LIFE: u32 = 2;
+    const LIFE_MAGIC: u32 = 33;
+    let (player, scroll, gem) = (ObjectId(1), ObjectId(7), ObjectId(8));
+    let mut world = World::new();
+    world.player = Some(player);
+    let mut me = Weenie::new(player);
+    me.qualities = Some(Qualities::new());
+    world.tables.weenies.insert(player, me);
+    let mut s = Weenie::new(scroll);
+    s.pwd.obj_type = item_type::WRITABLE;
+    s.pwd.spell_id = Some(SPELL);
+    world.tables.weenies.insert(scroll, s);
+    let mut g = Weenie::new(gem);
+    g.pwd.obj_type = item_type::GEM;
+    g.pwd.spell_id = Some(SPELL);
+    world.tables.weenies.insert(gem, g);
+    world.appraisal.set(scroll, AppraisalProfile::default());
+    world.appraisal.set(gem, AppraisalProfile::default());
+    let mut hud = Hud::new();
+    hud.spell_table = Some(pyreal_assets::tables::SpellTable {
+        id: pyreal_primitives::DataId(0x0e00_000e),
+        spell_buckets: 1,
+        spells: [(
+            u32::from(SPELL),
+            pyreal_assets::tables::SpellBase {
+                name: "Revitalize Other I".into(),
+                description: String::new(),
+                school: LIFE,
+                icon: 0,
+                category: 0,
+                bitfield: 0,
+                base_mana: 0,
+                base_range_constant: 0.0,
+                base_range_mod: 0.0,
+                power: 1,
+                spell_economy_mod: 0.0,
+                formula_version: 0,
+                component_loss: 0.0,
+                meta_spell_type: 0,
+                meta_spell_id: 0,
+                duration: None,
+                portal_lifetime: None,
+                raw_comps: [0; 8],
+                comp_key: 0,
+                comps: vec![],
+                caster_effect: 0,
+                target_effect: 0,
+                fizzle_effect: 0,
+                recovery_interval: 0.0,
+                recovery_amount: 0.0,
+                display_order: 0,
+                non_component_target_type: 0,
+                mana_mod: 0,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        spellset_bucket_index: 0,
+        spellsets: Default::default(),
+    });
+    let school = |hud: &Hud, world: &World, id| {
+        HudView { hud, world }
+            .appraisal(id)
+            .expect("assessed")
+            .spell_untrained_school
+    };
+    assert_eq!(
+        school(&hud, &world, scroll),
+        None,
+        "before the character's description"
+    );
+    hud.player_desc_received = true;
+    assert_eq!(school(&hud, &world, scroll), Some(LIFE), "no Life Magic");
+    let skill = |sac| SkillEntry {
+        id: LIFE_MAGIC,
+        name: "Life Magic".into(),
+        icon: None,
+        min_level: 0,
+        sac,
+        level: 10,
+        effective: 10,
+        vitae: 0,
+    };
+    hud.skills = vec![skill(1)];
+    assert_eq!(school(&hud, &world, scroll), Some(LIFE), "untrained");
+    hud.skills = vec![skill(2)];
+    assert_eq!(school(&hud, &world, scroll), None, "trained");
+    hud.skills = vec![skill(3)];
+    assert_eq!(school(&hud, &world, scroll), None, "specialized");
+    hud.skills.clear();
+    assert_eq!(school(&hud, &world, gem), None, "not a scroll");
+}

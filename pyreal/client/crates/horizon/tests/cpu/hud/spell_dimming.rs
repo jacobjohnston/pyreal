@@ -129,3 +129,53 @@ fn a_spell_slot_s_tooltip_colours_why_it_is_dimmed() {
     let [_, r, g, b] = OUT_OF_RANGE_TEXT.to_be_bytes();
     assert!(r > 200 && g > 200 && b < 128);
 }
+
+/// A spell of a school the character has not trained says so in red, after any reason it is
+/// dimmed. A specialized school counts as trained, and nothing is said before the skills come.
+#[test]
+fn a_spell_slot_names_an_untrained_school_in_red() {
+    use pyreal_horizon::ui::game::Skill;
+    use pyreal_horizon::ui::hud::{LACKING_TEXT, UNTRAINED_TEXT};
+    let skill = |id, training| Skill {
+        id,
+        training,
+        ..Skill::default()
+    };
+    let mut state = bar();
+    // Strength Self I is Creature Enchantment; War Magic is trained.
+    state.spells[2].school = 4;
+    state.skills = vec![skill(34, 2), skill(31, 1)];
+    let mut h = Harness::new(HorizonOptions::default());
+    assert_eq!(
+        tip_over(&mut h, &state, 2),
+        ["Spell", "You are not trained in Creature Enchantment."]
+    );
+    assert_eq!(h.ui.hud.shown_tip_colours(), [0, UNTRAINED_TEXT]);
+    assert_eq!(
+        tip_over(&mut h, &state, 0),
+        ["Spell", "You have no Lead Scarab."],
+        "a trained school"
+    );
+    // A Life spell with no Life Magic among the skills, lacking a component too.
+    state.spells[0].school = 2;
+    assert_eq!(
+        tip_over(&mut h, &state, 0),
+        [
+            "Spell",
+            "You have no Lead Scarab.",
+            "You are not trained in Life Magic."
+        ]
+    );
+    assert_eq!(
+        h.ui.hud.shown_tip_colours(),
+        [0, LACKING_TEXT, UNTRAINED_TEXT]
+    );
+    state.skills[1].training = 3;
+    assert_eq!(tip_over(&mut h, &state, 2), ["Spell"], "specialized");
+    state.skills.clear();
+    assert_eq!(
+        tip_over(&mut h, &state, 2),
+        ["Spell"],
+        "before the skills are known"
+    );
+}

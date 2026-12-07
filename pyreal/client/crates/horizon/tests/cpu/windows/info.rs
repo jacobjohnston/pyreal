@@ -156,6 +156,57 @@ fn the_vitae_lamp_shows_while_there_is_a_penalty_and_opens_the_vitae_window() {
     assert!(h.ui.windows.is_open(WindowId::Vitae));
 }
 
+/// The spell window names an untrained school in red under the spell's figures, and says
+/// nothing once the school is trained.
+#[test]
+fn the_spell_window_names_an_untrained_school_in_red() {
+    use pyreal_client_contract::view::SpellExamineView;
+    use pyreal_horizon::ui::game::Skill;
+    use pyreal_horizon::ui::hud::UNTRAINED_TEXT;
+    let mut state = caster();
+    state.skills = vec![Skill {
+        id: 34,
+        training: 1,
+        ..Skill::default()
+    }];
+    state.spell_identify = Some((
+        FLAME_BOLT,
+        SpellExamineView {
+            name: "Flame Bolt I".into(),
+            school: 1,
+            description: "Shoots a bolt of flame at the target.".into(),
+            ..SpellExamineView::default()
+        },
+    ));
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    let slot =
+        h.ui.drops
+            .iter()
+            .find(|(_, d)| *d == Some(Drop::SpellSlot { tab: 0, index: 0 }))
+            .map(|(r, _)| *r)
+            .expect("the spell bar's first slot");
+    right_click(
+        &mut h,
+        &state,
+        (slot.x + slot.w / 2.0, slot.y + slot.h / 2.0),
+    );
+    assert!(h.ui.windows.is_open(WindowId::SpellInfo));
+    let red = |h: &mut Harness, state: &GameState| {
+        for _ in 0..12 {
+            h.frame(state);
+        }
+        h.list
+            .quads
+            .iter()
+            .filter(|q| q.tex.is_some() && q.colour == UNTRAINED_TEXT)
+            .count()
+    };
+    assert!(red(&mut h, &state) > 10, "the line's letters in red");
+    state.skills[0].training = 2;
+    assert_eq!(red(&mut h, &state), 0, "a trained school says nothing");
+}
+
 /// Whether `ch` of the body face at `points` is drawn anywhere in the last frame.
 fn drawn(h: &Harness, ch: char, points: f32) -> bool {
     use pyreal_horizon::art::Family;

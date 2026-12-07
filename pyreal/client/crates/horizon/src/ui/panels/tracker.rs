@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use pyreal_client_contract::journal::{JournalAction, JournalPage};
 use pyreal_client_contract::UiRequest;
 
+pub use super::notebook::{READY_COLOUR, RUNNING_COLOUR};
 use super::{JournalTab, WindowId, Windows};
 use crate::art::Family;
 use crate::draw::{with_alpha, Rect};
@@ -35,7 +36,19 @@ const RENT_SOON: i64 = 7 * 86_400;
 const WIDTH: f32 = 250.0;
 
 /// A row's height, in layout units.
-const ROW: f32 = 20.0;
+const ROW: f32 = 22.0;
+
+/// A HUD card's title band over its first row, its rule included, in layout units.
+pub const CARD_HEAD: f32 = 34.0;
+
+/// The room under the last row, clear of the card's frame, in layout units.
+const FOOT: f32 = 9.0;
+
+/// The bronze of the heading's rule and the lines between rows.
+const RULE: u32 = 0xC0A0_7C48;
+
+/// The ground a waiting timer's ring is hollowed with.
+const HOLLOW: u32 = 0xFF12_161C;
 
 /// What the HUD Layout window and the Journal's button tips call the panel.
 pub const TITLE: &str = "Quest Tracker";
@@ -119,6 +132,15 @@ pub struct TrackedRow {
     pub pin: Option<Pin>,
 }
 
+/// Where a row's parts were last drawn: the row, its mark, and its name and value as written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowParts {
+    pub row: Rect,
+    pub mark: Rect,
+    pub name: Rect,
+    pub value: Rect,
+}
+
 /// The character's pins, their file, and the notices waiting.
 #[derive(Debug, Default)]
 pub struct Tracker {
@@ -131,6 +153,9 @@ pub struct Tracker {
     rent_seen: bool,
     /// The rows as last drawn, with where.
     drawn: Vec<(Rect, Option<Pin>)>,
+    /// The heading's title and count as last written, and each row's parts.
+    head: Vec<(String, Rect)>,
+    parts: Vec<RowParts>,
     /// A notice comes for every quest timer that is ready, and the game's clock it was last
     /// looked at.
     pub notify_all: bool,
@@ -415,6 +440,18 @@ impl Tracker {
         &self.drawn
     }
 
+    /// The heading's title and its count of those ready, as last written, with where.
+    #[must_use]
+    pub fn head(&self) -> &[(String, Rect)] {
+        &self.head
+    }
+
+    /// Each row's parts as last drawn.
+    #[must_use]
+    pub fn parts(&self) -> &[RowParts] {
+        &self.parts
+    }
+
     fn notice(&mut self, text: String, now: f64) {
         if !self.notices.iter().any(|(t, _)| *t == text) {
             self.notices.push((text, now));
@@ -565,6 +602,86 @@ pub fn panel_origin(scale: f32, screen: (f32, f32)) -> (f32, f32) {
     (screen.0 - (26.0 + WIDTH) * scale, 304.0 * scale)
 }
 
+/// The title of the HUD card on `ground`: the window titles' face, a bronze rule under it.
+/// Returns the band it is written in, for what stands at its right, and the title's width.
+pub(crate) fn card_title(
+    p: &mut Painter<'_>,
+    ctx: &Ctx<'_>,
+    ground: Rect,
+    title: &str,
+) -> (Rect, f32) {
+    let k = p.scale;
+    let style =
+        TextStyle::new(Family::Heading, 18.0, ctx.colours.heading()).edge(ctx.colours.edge());
+    let head = Rect::new(
+        ground.x + 12.0 * k,
+        ground.y + 7.0 * k,
+        ground.w - 24.0 * k,
+        22.0 * k,
+    );
+    let w = p.text_in(&style, head, Align::Left, title);
+    fading_rule(
+        p,
+        ground.x + 8.0 * k,
+        ground.y + (CARD_HEAD - 4.0) * k,
+        ground.w - 16.0 * k,
+        RULE,
+    );
+    (head, w)
+}
+
+/// A line a pixel or more thick across `w` from `(x, y)` in `colour`, fading out at both ends.
+fn fading_rule(p: &mut Painter<'_>, x: f32, y: f32, w: f32, colour: u32) {
+    const STEPS: u8 = 8;
+    let line = p.scale.max(1.0).floor();
+    let end = (w / 5.0).min(40.0 * p.scale);
+    let step = end / f32::from(STEPS);
+    for i in 0..STEPS {
+        let a = (f32::from(i) + 0.5) / f32::from(STEPS);
+        let c = with_alpha(colour, a);
+        p.fill(Rect::new(x + step * f32::from(i), y, step, line), c);
+        p.fill(Rect::new(x + w - step * f32::from(i + 1), y, step, line), c);
+    }
+    p.fill(Rect::new(x + end, y, w - 2.0 * end, line), colour);
+}
+
+/// A band of `colour` over `r`, fading out toward both ends.
+fn wash(p: &mut Painter<'_>, r: Rect, colour: u32) {
+    const STEPS: u8 = 8;
+    let end = (r.w / 4.0).min(56.0 * p.scale);
+    let step = end / f32::from(STEPS);
+    for i in 0..STEPS {
+        let c = with_alpha(colour, (f32::from(i) + 0.5) / f32::from(STEPS));
+        p.fill(Rect::new(r.x + step * f32::from(i), r.y, step, r.h), c);
+        p.fill(
+            Rect::new(r.right() - step * f32::from(i + 1), r.y, step, r.h),
+            c,
+        );
+    }
+    p.fill(Rect::new(r.x + end, r.y, r.w - 2.0 * end, r.h), colour);
+}
+
+/// The mark at a row's start, centred in `r`: a lit green pip when ready, an amber ring while a
+/// timer counts down, else a small dot of `dim`.
+fn state_mark(p: &mut Painter<'_>, row: &TrackedRow, r: Rect, dim: u32) {
+    let k = p.scale;
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let disc = |p: &mut Painter<'_>, d: f32, colour: u32| {
+        let d = d.round().max(2.0);
+        let at = Rect::new((cx - d / 2.0).round(), (cy - d / 2.0).round(), d, d);
+        kit::pill(p, at, colour);
+    };
+    if row.ready {
+        disc(p, 14.0 * k, with_alpha(READY_COLOUR, 0.22));
+        disc(p, 8.0 * k, READY_COLOUR);
+    } else if row.running {
+        disc(p, 9.0 * k, RUNNING_COLOUR);
+        disc(p, 9.0 * k - 2.0 * 2.0_f32.max(1.5 * k).round(), HOLLOW);
+    } else {
+        disc(p, 4.0 * k, dim);
+    }
+}
+
 impl Windows {
     /// The quest tracker on the HUD: a row for each pinned thing with its time left. A click opens
     /// it in the Journal, a right click unpins it. With nothing to show it is not drawn, but for
@@ -580,13 +697,13 @@ impl Windows {
         self.tracker.load_for(dir, &state.address, &state.name);
         self.tracker.follow(state, ctx.time);
         self.tracker.drawn.clear();
+        self.tracker.head.clear();
+        self.tracker.parts.clear();
         let k = p.scale;
         let (x, y) = panel_origin(k, p.screen);
         // Under the waypoint card while it shows.
         let y = self.waypoint_card_bottom.map_or(y, |b| y.max(b + 8.0 * k));
         let rows = self.tracker.rows(state);
-        let heading =
-            TextStyle::new(Family::Body, 12.0, ctx.colours.heading()).edge(ctx.colours.edge());
         self.tracker_bottom = self.waypoint_card_bottom;
         if rows.is_empty() {
             if self.is_open(WindowId::Layout) {
@@ -599,39 +716,54 @@ impl Windows {
         let name_style =
             TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        let ready_style = TextStyle::new(Family::Body, 13.0, READY_COLOUR).edge(ctx.colours.edge());
+        let running_style =
+            TextStyle::new(Family::Body, 13.0, RUNNING_COLOUR).edge(ctx.colours.edge());
         #[allow(clippy::cast_precision_loss)]
-        let h = (24.0 + ROW * rows.len() as f32 + 6.0) * k;
+        let h = (CARD_HEAD + ROW * rows.len() as f32 + FOOT) * k;
         let ground = Rect::new(x, y, WIDTH * k, h);
         self.tracker_bottom = Some(ground.bottom());
-        kit::plain_ground(p, ground);
+        kit::card(p, ground);
         if ctx.over(&ground) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
             ctx.input.captured = true;
         }
-        p.text_in(
-            &heading,
-            Rect::new(x + 10.0 * k, y + 4.0 * k, ground.w - 20.0 * k, 18.0 * k),
-            Align::Left,
-            TITLE,
-        );
+        // The title, how many are ready across from it, and a bronze rule under both.
+        let (head, title_w) = card_title(p, ctx, ground, TITLE);
+        self.tracker
+            .head
+            .push((TITLE.to_owned(), Rect::new(head.x, head.y, title_w, head.h)));
+        let ready = rows.iter().filter(|r| r.ready).count();
+        if ready > 0 {
+            let count = TextStyle::new(Family::Body, 12.0, READY_COLOUR).edge(ctx.colours.edge());
+            let text = format!("{ready} ready");
+            let w = p.measure(&count, &text);
+            p.text_in(&count, head, Align::Right, &text);
+            let at = Rect::new(head.right() - w, head.y, w, head.h);
+            self.tracker.head.push((text, at));
+        }
         let mut tip = None;
         for (i, row) in rows.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let r = Rect::new(
-                x + 4.0 * k,
-                y + (24.0 + ROW * i as f32) * k,
-                ground.w - 8.0 * k,
+                x + 6.0 * k,
+                y + (CARD_HEAD + ROW * i as f32) * k,
+                ground.w - 12.0 * k,
                 ROW * k,
             );
             let hover = ctx.over(&r);
-            if hover {
-                p.fill(r, 0x30C8_9646);
+            if i > 0 {
+                fading_rule(p, r.x + 8.0 * k, r.y, r.w - 16.0 * k, with_alpha(RULE, 0.3));
             }
+            if row.ready {
+                wash(p, r, with_alpha(READY_COLOUR, 0.12));
+            }
+            kit::list_highlight(p, r, hover);
+            let mark = Rect::new(r.x + 3.0 * k, r.y, 12.0 * k, r.h);
+            state_mark(p, row, mark, ctx.colours.dim());
             let right_style = if row.ready {
-                TextStyle::new(Family::Body, 13.0, super::notebook::READY_COLOUR)
-                    .edge(ctx.colours.edge())
+                ready_style
             } else if row.running {
-                TextStyle::new(Family::Body, 13.0, super::notebook::RUNNING_COLOUR)
-                    .edge(ctx.colours.edge())
+                running_style
             } else {
                 dim
             };
@@ -642,12 +774,19 @@ impl Windows {
             };
             let right = Rect::new(r.right() - right_w - 6.0 * k, r.y, right_w, r.h);
             let (right_text, _) = kit::end_ellipsis(p, &right_style, &row.right, right_w);
-            p.text_in(&right_style, right, Align::Left, &right_text);
-            let name_r = Rect::new(r.x + 6.0 * k, r.y, right.x - r.x - 14.0 * k, r.h);
+            let value_w = p.text_in(&right_style, right, Align::Left, &right_text);
+            let name_x = r.x + 19.0 * k;
+            let name_r = Rect::new(name_x, r.y, right.x - name_x - 8.0 * k, r.h);
             // Its tooltip below names it whole.
             let (name, _) = kit::end_ellipsis(p, &name_style, &row.name, name_r.w);
-            p.text_in(&name_style, name_r, Align::Left, &name);
+            let name_w = p.text_in(&name_style, name_r, Align::Left, &name);
             self.tracker.drawn.push((r, row.pin.clone()));
+            self.tracker.parts.push(RowParts {
+                row: r,
+                mark,
+                name: Rect::new(name_r.x, r.y, name_w.max(0.0), r.h),
+                value: Rect::new(right.x, r.y, value_w.max(0.0), r.h),
+            });
             if hover {
                 let mut lines = vec![row.from.to_owned()];
                 if row.pin.is_some() {

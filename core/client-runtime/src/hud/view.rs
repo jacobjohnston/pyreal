@@ -132,16 +132,7 @@ impl HudView<'_> {
         w: Option<&pyreal_client_model::Weenie>,
         p: &pyreal_protocol::types::AppraisalProfile,
     ) -> Option<bool> {
-        let w = w.filter(|w| w.pwd.obj_type & pyreal_rules::weenie::item_type::WRITABLE != 0)?;
-        let spell = w
-            .pwd
-            .spell_id
-            .map(u32::from)
-            .filter(|s| *s != 0)
-            .or_else(|| match p.spell_book.as_deref() {
-                Some([s]) if s & 0x8000_0000 == 0 => Some(*s),
-                _ => None,
-            })?;
+        let spell = scroll_spell_of(w, p)?;
         let book = self.player_desc()?;
         Some(
             book.spell_book
@@ -149,6 +140,36 @@ impl HudView<'_> {
                 .is_some_and(|b| b.contains_key(&spell)),
         )
     }
+
+    /// For a spell scroll, its spell's school when the player has not trained that school's
+    /// skill. `None` for anything else or before the player's skills are known.
+    fn scroll_untrained_school(
+        &self,
+        w: Option<&pyreal_client_model::Weenie>,
+        p: &pyreal_protocol::types::AppraisalProfile,
+    ) -> Option<u32> {
+        let spell = scroll_spell_of(w, p)?;
+        self.player_desc()?;
+        let school = self.hud.spell_table.as_ref()?.spells.get(&spell)?.school;
+        let trained = crate::scroll_learning::school_trained(school, &self.hud.skills)?;
+        (!trained).then_some(school)
+    }
+}
+
+/// A spell scroll's spell: the description's, else the appraisal's one plain spell.
+fn scroll_spell_of(
+    w: Option<&pyreal_client_model::Weenie>,
+    p: &pyreal_protocol::types::AppraisalProfile,
+) -> Option<u32> {
+    let w = w.filter(|w| w.pwd.obj_type & pyreal_rules::weenie::item_type::WRITABLE != 0)?;
+    w.pwd
+        .spell_id
+        .map(u32::from)
+        .filter(|s| *s != 0)
+        .or_else(|| match p.spell_book.as_deref() {
+            Some([s]) if s & 0x8000_0000 == 0 => Some(*s),
+            _ => None,
+        })
 }
 
 impl GameView for HudView<'_> {
@@ -1781,6 +1802,8 @@ impl GameView for HudView<'_> {
                 contact,
                 contact_location: contract_location(contact_pos),
                 area_location: contract_location(raw.location_quest_area),
+                contact_at: contract_coords(contact_pos),
+                area_at: contract_coords(raw.location_quest_area),
                 timed: quests::timed_string(t, &c, now, &fmt),
                 // The contract sort-status guard, verbatim.
                 repeat_remaining: (t.contract_stage == quests::stage::DONE
@@ -2290,7 +2313,8 @@ impl GameView for HudView<'_> {
         let mut view = pyreal_client_contract::AppraisalView {
             launch_wording: self.hud.era.era == pyreal_primitives::EraId::Launch,
             obj_type: w.map_or(0, |w| w.pwd.obj_type),
-            wielded: w.is_some_and(|w| w.pwd.wielder_id.is_some()),
+            // Something taken off keeps a zero wielder, which is nobody.
+            wielded: w.is_some_and(|w| w.pwd.wielder_id.is_some_and(|x| x.0 != 0)),
             delivery: self.world.appraisal.delivery(id),
             remembered: origin.remembered,
             assessed_at: origin.assessed,
@@ -2479,6 +2503,7 @@ impl GameView for HudView<'_> {
             special,
             magic,
             spell_known: self.scroll_spell_known(w, p),
+            spell_untrained_school: self.scroll_untrained_school(w, p),
             lockpick_success_percent: am::inq::int(
                 p,
                 am::property::APPRAISAL_LOCKPICK_SUCCESS_PERCENT,

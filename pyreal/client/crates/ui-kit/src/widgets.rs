@@ -237,6 +237,57 @@ pub fn plain_ground(p: &mut Painter<'_>, r: Rect) {
     }
 }
 
+/// The scale a HUD card's frame is drawn at against a panel's: the same gilt bars and corner
+/// plates, slimmer, so a card on the HUD weighs less than a window.
+const CARD_FRAME: f32 = 0.7;
+
+/// How much of the panel's own fill a HUD card lays over its dark ground.
+const CARD_FILL_ALPHA: f32 = 0.55;
+
+/// A HUD card over `r` (a tracker, a list of effects): the skin's panel fill, lighter, over a dark
+/// ground, in its untitled frame drawn slimmer; without the own frame, a [`plain_ground`].
+pub fn card(p: &mut Painter<'_>, r: Rect) {
+    if !p.art.has_piece("window.plain.tl") {
+        plain_ground(p, r);
+        return;
+    }
+    p.surface();
+    let k = p.scale * panel_frame_scale(p);
+    let (l, t, rr, b) = card_rim(p);
+    let body = Rect::new(r.x + l, r.y + t, r.w - l - rr, r.h - t - b);
+    p.backdrop(body);
+    p.fill(body, 0xD812_161C);
+    if let Some(fill) = p.piece("window.fill") {
+        p.tiled(
+            &fill,
+            body,
+            k,
+            crate::draw::with_alpha(WHITE, CARD_FILL_ALPHA),
+        );
+    }
+    let scale = p.scale;
+    p.scale = k * CARD_FRAME;
+    p.frame("window", "plain.", r, WHITE);
+    p.scale = scale;
+}
+
+/// How far a [`card`]'s frame reaches in from its edges, in screen pixels (left, top, right,
+/// bottom): content clear of it is clear of the gilt bars.
+#[must_use]
+pub fn card_rim(p: &Painter<'_>) -> (f32, f32, f32, f32) {
+    if !p.art.has_piece("window.plain.tl") {
+        let line = 1.0_f32.max(p.scale.floor());
+        return (line, line, line, line);
+    }
+    let f = p.scale * panel_frame_scale(p) * CARD_FRAME;
+    p.art
+        .piece_value("window.plain_fill_inset")
+        .filter(|v| v.len() == 4)
+        .map_or((0.0, 0.0, 0.0, 0.0), |v| {
+            (v[0] * f, v[1] * f, v[2] * f, v[3] * f)
+        })
+}
+
 /// The own art's plain ground over `r`: dark, a fine bronze rim and a shadow inside it.
 fn rimmed_ground(p: &mut Painter<'_>, r: Rect) {
     let line = 1.0_f32.max(p.scale);
@@ -399,6 +450,9 @@ pub struct WindowState {
     pub minimize: bool,
     /// The window is rolled up to its title bar: its minimize pip shows it whole again.
     pub minimized: bool,
+    /// A window with a Pop Out pip on its frame, left of its close button (and of its minimize
+    /// pip): it can be put in a window of the desktop's.
+    pub pop_out: bool,
 }
 
 /// What a window's frame reports.
@@ -411,6 +465,10 @@ pub struct WindowOut {
     pub closed: bool,
     /// Its minimize pip was pressed: the window is to be rolled up, or, rolled up, shown whole.
     pub minimize: bool,
+    /// Its Pop Out pip was pressed.
+    pub pop_out: bool,
+    /// Where its Pop Out pip takes a press, if it has one.
+    pub pop_out_at: Option<Rect>,
 }
 
 /// The size of the window whose body is `body` (both in layout units): the frame's insets round
@@ -753,6 +811,20 @@ pub fn window(
         minimize_pip(p, minimize_at, size, color, state.minimized);
         minimize = over && ctx.input.clicked(&minimize_at);
     }
+    let pop_out_at = state.pop_out.then(|| {
+        if state.minimize {
+            minimize_rect(minimize_at, button, k)
+        } else {
+            minimize_at
+        }
+    });
+    let mut pop_out = false;
+    if let Some(at) = pop_out_at {
+        let over = ctx.over_quiet(&at);
+        let color = if over { pal.pip_lit } else { pal.pip };
+        pop_out_pip(p, at, heading.points * p.scale, color);
+        pop_out = over && ctx.input.clicked(&at);
+    }
     // The pad's cancel closes the window it has the focus in, as its close button does.
     if !state.no_close
         && ctx
@@ -768,7 +840,10 @@ pub fn window(
     // Over the window, but not a place for the pad's focus to rest: what it holds is.
     if ctx.input.hover(&rect) {
         ctx.hot = true;
-        if ctx.input.pressed[0] && header.contains(ctx.input.mouse.0, ctx.input.mouse.1) {
+        // A press on the Pop Out pip is the pip's: it takes no hold of the title bar.
+        let on_pip = pop_out_at.is_some_and(|at| at.contains(ctx.input.mouse.0, ctx.input.mouse.1));
+        if ctx.input.pressed[0] && header.contains(ctx.input.mouse.0, ctx.input.mouse.1) && !on_pip
+        {
             state.grab = Some((ctx.input.mouse.0 - x, ctx.input.mouse.1 - y));
         }
         if ctx.input.pressed[0] || ctx.input.pressed[1] {
@@ -795,6 +870,8 @@ pub fn window(
         rect,
         closed,
         minimize,
+        pop_out,
+        pop_out_at,
     }
 }
 
@@ -803,6 +880,35 @@ pub fn window(
 /// little apart from it.
 fn minimize_rect(close: Rect, button: Rect, k: f32) -> Rect {
     Rect::new(close.x - button.w - 2.0 * k, button.y, button.w, button.h)
+}
+
+/// Draw a window's Pop Out pip in the middle of `r`, bare on the title bar beside a title `size`
+/// pixels high: a frame open at its top-right corner with an arrow leaving through it, in whole
+/// pixels of `color`.
+fn pop_out_pip(p: &mut Painter<'_>, r: Rect, size: f32, color: Argb) {
+    let (long, _) = pip_size(size);
+    let side = long.max(7.0);
+    let line = (side / 8.0).round().max(1.0);
+    let x = crate::draw::whole(r.x + (r.w - side) / 2.0);
+    let y = crate::draw::whole(r.y + (r.h - side) / 2.0);
+    let low = (side * 0.25).round();
+    let mid = (side * 0.5).round();
+    // The frame: its left and bottom sides, and as much of its top and right as the arrow leaves.
+    p.fill(Rect::new(x, y + low, line, side - low), color);
+    p.fill(Rect::new(x, y + side - line, side - low, line), color);
+    p.fill(Rect::new(x, y + low, mid - low, line), color);
+    p.fill(
+        Rect::new(x + side - low - line, y + mid, line, side - mid),
+        color,
+    );
+    // The arrow: its head's two sides at the corner, and its shaft down to the middle.
+    p.fill(Rect::new(x + mid, y, side - mid, line), color);
+    p.fill(Rect::new(x + side - line, y, line, side - mid), color);
+    let mut at = line;
+    while at <= mid {
+        p.fill(Rect::new(x + side - line - at, y + at, line, line), color);
+        at += line;
+    }
 }
 
 /// Draw a window's minimize pip in the middle of `r`, bare on the title bar beside a title `size`
@@ -1045,6 +1151,18 @@ pub fn tab_rects(p: &Painter<'_>, r: Rect, labels: &[&str]) -> Vec<Rect> {
 /// Each tab's width in a row of tabs over `r`, `selected` the one shown: each as wide as its name
 /// needs, unless they do not fit, when the selected keeps its width and the others share the rest.
 fn tab_widths(p: &Painter<'_>, r: Rect, labels: &[&str], selected: usize, fill: bool) -> Vec<f32> {
+    tab_widths_marked(p, r, labels, selected, fill, 0.0)
+}
+
+/// [`tab_widths`] with `room` more beside each name for its mark.
+fn tab_widths_marked(
+    p: &Painter<'_>,
+    r: Rect,
+    labels: &[&str],
+    selected: usize,
+    fill: bool,
+    room: f32,
+) -> Vec<f32> {
     let k = p.scale;
     let style =
         TextStyle::new(Family::Body, 12.0, p.art.palette().label).edge(p.art.palette().edge);
@@ -1056,7 +1174,7 @@ fn tab_widths(p: &Painter<'_>, r: Rect, labels: &[&str], selected: usize, fill: 
             if fill {
                 share
             } else {
-                (p.measure(&style, l) + 34.0 * k).max(70.0 * k)
+                (p.measure(&style, l) + room + 34.0 * k).max(70.0 * k)
             }
         })
         .collect();
@@ -1114,6 +1232,35 @@ pub fn tabs_on(
     selected: &mut usize,
 ) -> bool {
     tabs_sized(p, ctx, r, labels, selected, Row::Sized, Some(page))
+}
+
+/// Draws tab `i`'s mark over the square given, in the colour its name takes.
+pub type TabMark<'m> = &'m mut dyn FnMut(&mut Painter<'_>, usize, Rect, Argb);
+
+/// The side of a tab's mark, in layout units, and the gap after it.
+const TAB_MARK: f32 = 15.0;
+const TAB_MARK_GAP: f32 = 5.0;
+
+/// [`tabs_on`] with a mark before each tab's name, drawn by `mark`.
+pub fn tabs_on_marked(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    page: Rect,
+    labels: &[&str],
+    selected: &mut usize,
+    mark: TabMark<'_>,
+) -> bool {
+    tabs_sized_marked(
+        p,
+        ctx,
+        r,
+        labels,
+        selected,
+        Row::Sized,
+        Some(page),
+        Some(mark),
+    )
 }
 
 /// A row of tabs sharing the whole of `r` between them.
@@ -1251,6 +1398,20 @@ fn tabs_sized(
     row: Row,
     page: Option<Rect>,
 ) -> bool {
+    tabs_sized_marked(p, ctx, r, labels, selected, row, page, None)
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn tabs_sized_marked(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    labels: &[&str],
+    selected: &mut usize,
+    row: Row,
+    page: Option<Rect>,
+    mut mark: Option<TabMark<'_>>,
+) -> bool {
     if labels.is_empty() {
         return false;
     }
@@ -1274,7 +1435,12 @@ fn tabs_sized(
     }
     let pal = *p.art.palette();
     let style = TextStyle::new(Family::Body, 12.0, pal.label).edge(pal.edge);
-    let widths = tab_widths(p, r, labels, *selected, fill);
+    let room = if mark.is_some() {
+        (TAB_MARK + TAB_MARK_GAP) * k
+    } else {
+        0.0
+    };
+    let widths = tab_widths_marked(p, r, labels, *selected, fill, room);
     let mut x = r.x;
     for (i, label) in labels.iter().enumerate() {
         let tr = Rect::new(x, r.y, widths[i], r.h);
@@ -1286,8 +1452,29 @@ fn tabs_sized(
             ctx.over(&tr)
         };
         let c = tab_face(p, tr, on, over);
-        let shown = p.fit(&style, label, tr.w - 16.0 * k);
-        p.text_in(&style.colour(c), tr, Align::Centre, &shown);
+        if let Some(mark) = mark.as_mut() {
+            // The mark and the name centred together; the mark alone where the name has no room.
+            let shown = p.fit(&style, label, tr.w - 16.0 * k - room);
+            let tw = if shown.is_empty() {
+                0.0
+            } else {
+                p.measure(&style, &shown)
+            };
+            let side = TAB_MARK * k;
+            let gap = if shown.is_empty() { 0.0 } else { room - side };
+            let start = tr.x + (tr.w - side - gap - tw) / 2.0;
+            mark(
+                p,
+                i,
+                Rect::new(start, tr.y + (tr.h - side) / 2.0, side, side),
+                c,
+            );
+            let text = Rect::new(start + side + gap, tr.y, tw, tr.h);
+            p.text_in(&style.colour(c), text, Align::Left, &shown);
+        } else {
+            let shown = p.fit(&style, label, tr.w - 16.0 * k);
+            p.text_in(&style.colour(c), tr, Align::Centre, &shown);
+        }
         if over && ctx.input.clicked(&tr) && !on {
             *selected = i;
             changed = true;
@@ -3295,6 +3482,63 @@ mod tests {
             .map(|q| q.dst)
             .collect();
         (submitted, flat)
+    }
+
+    /// A marked row of tabs asks each tab for its mark once, a square inside the tab in the
+    /// tab's own colour, and a click on a tab still shows it.
+    #[test]
+    fn a_marked_tab_row_draws_each_mark_inside_its_tab_and_still_turns() {
+        let art = Art::empty();
+        let colours = crate::colours::Colours::default();
+        let mut input = InputFrame::default();
+        let row = Rect::new(10.0, 10.0, 600.0, 26.0);
+        let labels = ["Contracts", "Notebook", "Timers"];
+        let mut selected = 0;
+        let run = |input: &mut InputFrame, selected: &mut usize| {
+            let mut list = DrawList::default();
+            let mut p = Painter {
+                list: &mut list,
+                art: &art,
+                scale: 1.0,
+                screen: (800.0, 600.0),
+                fade: 1.0,
+            };
+            let mut ctx = Ctx {
+                time: 0.0,
+                dt: 1.0 / 60.0,
+                input,
+                colours: &colours,
+                hot: false,
+            };
+            let mut marks = Vec::new();
+            tabs_on_marked(
+                &mut p,
+                &mut ctx,
+                row,
+                row,
+                &labels,
+                selected,
+                &mut |_, i, r, _| marks.push((i, r)),
+            );
+            let tabs = tab_rects_for(&p, row, &labels, *selected);
+            input.next_frame();
+            (marks, tabs)
+        };
+        let (marks, tabs) = run(&mut input, &mut selected);
+        assert_eq!(marks.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 2]);
+        for (i, r) in &marks {
+            let t = tabs[*i];
+            assert!(
+                r.x >= t.x && r.bottom() <= t.bottom() && r.y >= t.y,
+                "{r:?} in {t:?}"
+            );
+            assert!((r.w - r.h).abs() < 0.01, "a square: {r:?}");
+        }
+        let second = marks[1].1;
+        input.mouse = (second.x + 2.0, second.y + 2.0);
+        input.pressed[0] = true;
+        run(&mut input, &mut selected);
+        assert_eq!(selected, 1);
     }
 
     #[test]

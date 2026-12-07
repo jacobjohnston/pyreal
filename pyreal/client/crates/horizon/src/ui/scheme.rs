@@ -1,5 +1,5 @@
-//! The interface's colour schemes: its own colours, and the original game's interfaces' colours
-//! ([`pyreal_ui_kit::scheme`]), each from the game's own panels of its time.
+//! The interface's colour schemes: its own colours, the original game's interfaces' colours
+//! ([`pyreal_ui_kit::scheme`]), each from the game's own panels of its time, and black and silver.
 
 use pyreal_ui_kit::scheme::Scheme;
 
@@ -14,22 +14,26 @@ pub enum ColourScheme {
     ThroneOfDestiny,
     /// End of Retail's log-in and character list: night blue and gold (`0x0600195C` to
     /// `0x06001965`, `0x06004D26`).
-    Midnight,
+    EmpyreanBlue,
     /// The 1999 to 2005 panels: gunmetal and blue steel with copper (`0x060019E5`, `0x06000FA8`,
     /// the spellbook's rows and its rust scroll bar).
-    ClassicSteel,
+    LugianBronze,
     /// The 1999 to 2005 log and log-in news: rust leather and gold (`0x06001115`, `0x060004BD`,
     /// `0x0600123A`).
     ClassicLeather,
+    /// Black panels with silver frames, rules and headings, after the Virindi's cloaks and masks:
+    /// not after the game's interface.
+    VirindiSickle,
 }
 
 impl ColourScheme {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Horizon,
         Self::ThroneOfDestiny,
-        Self::Midnight,
-        Self::ClassicSteel,
+        Self::EmpyreanBlue,
+        Self::LugianBronze,
         Self::ClassicLeather,
+        Self::VirindiSickle,
     ];
 
     /// Its name in the settings.
@@ -38,9 +42,10 @@ impl ColourScheme {
         match self {
             Self::Horizon => "Horizon",
             Self::ThroneOfDestiny => "Throne of Destiny",
-            Self::Midnight => "Midnight",
-            Self::ClassicSteel => "Classic Steel",
+            Self::EmpyreanBlue => "Empyrean Blue",
+            Self::LugianBronze => "Lugian Bronze",
             Self::ClassicLeather => "Classic Leather",
+            Self::VirindiSickle => "Virindi Sickle",
         }
     }
 
@@ -50,16 +55,21 @@ impl ColourScheme {
         match self {
             Self::Horizon => "horizon",
             Self::ThroneOfDestiny => "throne-of-destiny",
-            Self::Midnight => "midnight",
-            Self::ClassicSteel => "classic-steel",
+            Self::EmpyreanBlue => "empyrean-blue",
+            Self::LugianBronze => "lugian-bronze",
             Self::ClassicLeather => "classic-leather",
+            Self::VirindiSickle => "virindi-sickle",
         }
     }
 
-    /// The scheme a settings file's word names.
+    /// The scheme a settings file's word names, or its word before it was renamed.
     #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.word() == word.trim())
+        match word.trim() {
+            "midnight" => Some(Self::EmpyreanBlue),
+            "classic-steel" => Some(Self::LugianBronze),
+            w => Self::ALL.into_iter().find(|s| s.word() == w),
+        }
     }
 
     /// Its colours; none for the interface's own.
@@ -78,7 +88,7 @@ impl ColourScheme {
                 heading_edge: 0xFF1C_1208,
                 log: 0xFF2E_2614,
             },
-            Self::Midnight => Scheme {
+            Self::EmpyreanBlue => Scheme {
                 ground: 0xFF18_2C4A,
                 ground_light: 0xFF3E_5A82,
                 trim: 0xFFB8_964E,
@@ -89,7 +99,7 @@ impl ColourScheme {
                 heading_edge: 0xFF0A_1220,
                 log: 0xFF13_223A,
             },
-            Self::ClassicSteel => Scheme {
+            Self::LugianBronze => Scheme {
                 ground: 0xFF35_3340,
                 ground_light: 0xFF74_7888,
                 trim: 0xFFA0_603C,
@@ -110,6 +120,17 @@ impl ColourScheme {
                 heading: 0xFFFF_E6A0,
                 heading_edge: 0xFF2A_0E04,
                 log: 0xFF53_1E08,
+            },
+            Self::VirindiSickle => Scheme {
+                ground: 0xFF16_1719,
+                ground_light: 0xFF4A_4D54,
+                trim: 0xFFA4_A9B2,
+                trim_light: 0xFFF0_F3F8,
+                text: 0xFFF2_F4F7,
+                dim: 0xFFA2_A7B0,
+                heading: 0xFFE2_E7EF,
+                heading_edge: 0xFF00_0000,
+                log: 0xFF0D_0E10,
             },
         })
     }
@@ -134,12 +155,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_scheme_after_the_game_fills_every_colour_and_horizon_keeps_its_own() {
+    fn every_other_scheme_fills_every_colour_and_horizon_keeps_its_own() {
         assert!(ColourScheme::Horizon.scheme().is_none());
         assert_eq!(ColourScheme::default(), ColourScheme::Horizon);
         let mut grounds = Vec::new();
         for c in ColourScheme::ALL.into_iter().skip(1) {
-            let s = c.scheme().expect("a scheme after the game has colours");
+            let s = c.scheme().expect("every scheme but Horizon has colours");
             for (slot, colour) in s.slots() {
                 assert_eq!(colour >> 24, 0xFF, "{} {slot} is opaque", c.name());
             }
@@ -149,8 +170,13 @@ mod tests {
             assert_ne!(s.ground, s.trim, "{}", c.name());
             grounds.push(s.ground);
         }
+        grounds.sort_unstable();
         grounds.dedup();
-        assert_eq!(grounds.len(), 4, "each scheme has its own ground");
+        assert_eq!(
+            grounds.len(),
+            ColourScheme::ALL.len() - 1,
+            "each scheme has its own ground"
+        );
     }
 
     #[test]
@@ -160,6 +186,15 @@ mod tests {
             assert!(!c.name().is_empty());
         }
         assert_eq!(ColourScheme::from_word("plaid"), None);
+        assert_eq!(
+            ColourScheme::from_word("midnight"),
+            Some(ColourScheme::EmpyreanBlue),
+            "a file from before the rename keeps its scheme"
+        );
+        assert_eq!(
+            ColourScheme::from_word("classic-steel"),
+            Some(ColourScheme::LugianBronze)
+        );
         assert_eq!(
             ColourScheme::log_ground(None, 1.0),
             0xFF10_1010,
@@ -173,27 +208,98 @@ mod tests {
     }
 
     #[test]
+    fn virindi_sickle_is_dark_and_cool_and_turns_the_cream_and_gold_text_silver() {
+        use std::sync::Arc;
+        let s = ColourScheme::VirindiSickle
+            .scheme()
+            .expect("Virindi Sickle has colours");
+        let bright = |c: u32| {
+            let [r, g, b] = [16, 8, 0].map(|k| f32::from(((c >> k) & 0xFF) as u8));
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        assert!(
+            bright(s.ground) < 30.0 && bright(s.log) < 30.0,
+            "black panels"
+        );
+        assert!(
+            bright(s.trim) > 140.0 && bright(s.trim_light) > 220.0,
+            "silver trim"
+        );
+        for c in [s.ground, s.trim, s.trim_light, s.heading] {
+            let [r, b] = [16, 0].map(|k| i32::from(((c >> k) & 0xFF) as u8));
+            assert!((r - b).abs() <= 0x10, "{c:08X} is grey, not warm");
+        }
+        assert!(
+            bright(s.text) - bright(s.ground) > 180.0,
+            "the text reads on the ground"
+        );
+        assert!(
+            bright(s.dim) - bright(s.ground) > 100.0,
+            "dim text reads too"
+        );
+        assert!(s.cool_trim());
+        for c in ColourScheme::ALL.into_iter().skip(1) {
+            if c != ColourScheme::VirindiSickle {
+                assert!(!c.scheme().unwrap().cool_trim(), "{} is warm", c.name());
+            }
+        }
+        let own = crate::art::Art::new(Arc::new(crate::pieces::Pieces::built_in()));
+        let silver = own.with_scheme(Some(s));
+        let steel = own.with_scheme(ColourScheme::LugianBronze.scheme());
+        assert_eq!(silver.text_colour(0xFFEE_E1C5), s.heading);
+        assert_eq!(
+            silver.text_colour(0xFFF5_EBD2),
+            s.heading,
+            "the compass letters' cream"
+        );
+        assert_eq!(
+            silver.text_colour(0x80FF_D878),
+            0x8000_0000 | (s.trim_light & 0x00FF_FFFF)
+        );
+        assert_eq!(silver.text_colour(0xFFFF_FFFF), s.text);
+        assert_eq!(
+            silver.text_colour(0xFFC8_1E22),
+            0xFFC8_1E22,
+            "a strong colour stays"
+        );
+        assert_eq!(
+            steel.text_colour(0xFFEE_E1C5),
+            0xFFEE_E1C5,
+            "a warm scheme keeps cream"
+        );
+        assert_eq!(own.text_colour(0xFFEE_E1C5), 0xFFEE_E1C5);
+    }
+
+    #[test]
     fn a_scheme_recolours_the_windows_pieces_and_leaves_the_tinted_and_lit_ones() {
         use std::sync::Arc;
         let own = crate::art::Art::new(Arc::new(crate::pieces::Pieces::built_in()));
-        let steel = own.with_scheme(ColourScheme::ClassicSteel.scheme());
         let picture = |art: &crate::art::Art, name: &str| {
             art.piece_picture(name).expect(name).levels.remove(0)
         };
-        for name in [
-            "window.fill",
-            "window.top",
-            "button.normal.mid",
-            "tab.selected.mid",
-        ] {
-            assert_ne!(
-                picture(&own, name),
-                picture(&steel, name),
-                "{name} recoloured"
-            );
-        }
-        for name in ["gauge.fill", "ring.outer", "cross.glow"] {
-            assert_eq!(picture(&own, name), picture(&steel, name), "{name} kept");
+        for scheme in [ColourScheme::LugianBronze, ColourScheme::VirindiSickle] {
+            let other = own.with_scheme(scheme.scheme());
+            for name in [
+                "window.fill",
+                "window.top",
+                "button.normal.mid",
+                "tab.selected.mid",
+            ] {
+                assert_ne!(
+                    picture(&own, name),
+                    picture(&other, name),
+                    "{name} recoloured in {}",
+                    scheme.name()
+                );
+            }
+            for name in ["gauge.fill", "ring.outer", "cross.glow"] {
+                assert_eq!(
+                    picture(&own, name),
+                    picture(&other, name),
+                    "{name} kept in {}",
+                    scheme.name()
+                );
+            }
         }
     }
 }

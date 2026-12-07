@@ -183,9 +183,11 @@ impl Windows {
         let mut lines: Vec<(String, u32, Option<String>)> = Vec::new();
         match e.pane {
             ExaminePane::Item => {
-                // A scroll's known spell first, right under the rule.
-                if let Some((note, c)) = &e.note {
+                // A scroll's known spell and untrained school first, right under the rule.
+                for (note, c) in &e.notes {
                     lines.push((note.clone(), run_colour(ctx, *c), None));
+                }
+                if !e.notes.is_empty() {
                     lines.push((String::new(), 0, None));
                 }
                 for (i, (run, same_line, colour)) in e.runs.iter().enumerate() {

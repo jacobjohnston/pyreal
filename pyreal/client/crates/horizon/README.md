@@ -79,10 +79,12 @@ the window offers it again.
 
 The colour schemes recolour the interface's own art, its plain fills, its white text and the log
 window's ground (`src/ui/scheme.rs`, `pyreal-ui-kit`'s `src/scheme.rs`). Horizon draws the art as
-made. Throne of Destiny and Midnight take their colours from End of Retail's panels and character
-screen, Classic Steel and Classic Leather from the 1999 to 2005 panels and chat. Only colours are
-taken from the game; none of its pictures. The lights, rings, pad buttons, crests and the tinted
-gauge fill keep their own colours.
+made. Throne of Destiny and Empyrean Blue take their colours from End of Retail's panels and
+character screen, Lugian Bronze and Classic Leather from the 1999 to 2005 panels and chat. Only
+colours are taken from the game; none of its pictures. Virindi Sickle is Pyreal's own: black stone
+and silver trim, and with a trim that cool the art's rust edges and the kit's cream and gold text
+turn grey and silver too. The lights, rings, pad buttons, crests and the tinted gauge fill keep
+their own colours.
 
 ## Its art
 

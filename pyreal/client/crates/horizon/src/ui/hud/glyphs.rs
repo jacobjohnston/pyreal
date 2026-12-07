@@ -3,7 +3,8 @@
 //! missile, and wand and star for magic; one sword and two crossed for the dual wield hands; the AI fellow modes' sword, shield, target and cross
 //! (and the dove for passive); the Keep mark's check and the Junk mark's trash can; loot
 //! sorting's arrow into a tray and an up arrow; Tidy Pack's broom and stop square and the
-//! filter's funnel; the Journal's information ring and treasure chest; and a Mac's modifier
+//! filter's funnel; the Journal's information ring and treasure chest; the Journal tabs' quill,
+//! page, hourglass, gravestone and eye; a contract's person and map pin; and a Mac's modifier
 //! signs, drawn as strokes.
 
 use crate::draw::{Argb, Rect};
@@ -725,6 +726,267 @@ pub const TREASURE_CHEST: Glyph = &[
     ),
     (
         &[(0.48, 0.47), (0.52, 0.47), (0.52, 0.58), (0.48, 0.58)],
+        Tone::Dark,
+    ),
+];
+
+/// Contracts: a quill, its feather leaning up to the right over a pen nib, its shaft drawn when
+/// there is room.
+pub const QUILL: Glyph = &[
+    (
+        &[
+            (0.28, 0.76),
+            (0.25, 0.58),
+            (0.34, 0.40),
+            (0.52, 0.22),
+            (0.74, 0.09),
+            (0.96, 0.03),
+            (0.90, 0.24),
+            (0.76, 0.44),
+            (0.58, 0.62),
+            (0.42, 0.74),
+        ],
+        Tone::Light,
+    ),
+    // The notches between the barbs.
+    (&[(0.30, 0.52), (0.40, 0.50), (0.33, 0.47)], Tone::Dark),
+    (&[(0.66, 0.53), (0.60, 0.44), (0.70, 0.47)], Tone::Dark),
+    (
+        &[(0.29, 0.71), (0.86, 0.11), (0.88, 0.14), (0.32, 0.74)],
+        Tone::Fine(false),
+    ),
+    // The nib.
+    (
+        &[
+            (0.28, 0.70),
+            (0.34, 0.76),
+            (0.10, 0.94),
+            (0.03, 0.98),
+            (0.06, 0.91),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// Notes: a page with its corner turned down and lines of writing.
+pub const PAGE: Glyph = &[
+    (
+        &[
+            (0.16, 0.03),
+            (0.62, 0.03),
+            (0.86, 0.27),
+            (0.86, 0.97),
+            (0.16, 0.97),
+        ],
+        Tone::Light,
+    ),
+    (&[(0.62, 0.03), (0.62, 0.27), (0.86, 0.27)], Tone::Dark),
+    (
+        &[(0.28, 0.38), (0.74, 0.38), (0.74, 0.46), (0.28, 0.46)],
+        Tone::Dark,
+    ),
+    (
+        &[(0.28, 0.56), (0.74, 0.56), (0.74, 0.64), (0.28, 0.64)],
+        Tone::Dark,
+    ),
+    (
+        &[(0.28, 0.74), (0.60, 0.74), (0.60, 0.82), (0.28, 0.82)],
+        Tone::Dark,
+    ),
+];
+
+/// Timers: an hourglass between its two bars, sand left in the top and a heap in the bottom.
+pub const HOURGLASS: Glyph = &[
+    (
+        &[(0.14, 0.02), (0.86, 0.02), (0.86, 0.12), (0.14, 0.12)],
+        Tone::Light,
+    ),
+    (
+        &[(0.14, 0.88), (0.86, 0.88), (0.86, 0.98), (0.14, 0.98)],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.22, 0.12),
+            (0.78, 0.12),
+            (0.78, 0.22),
+            (0.57, 0.50),
+            (0.78, 0.78),
+            (0.78, 0.88),
+            (0.22, 0.88),
+            (0.22, 0.78),
+            (0.43, 0.50),
+            (0.22, 0.22),
+        ],
+        Tone::Light,
+    ),
+    // The glass's hollow.
+    (
+        &[
+            (0.31, 0.19),
+            (0.69, 0.19),
+            (0.52, 0.45),
+            (0.52, 0.55),
+            (0.69, 0.81),
+            (0.31, 0.81),
+            (0.48, 0.55),
+            (0.48, 0.45),
+        ],
+        Tone::Dark,
+    ),
+    // The sand.
+    (&[(0.39, 0.31), (0.61, 0.31), (0.50, 0.45)], Tone::Light),
+    (&[(0.33, 0.81), (0.67, 0.81), (0.50, 0.63)], Tone::Light),
+];
+
+/// Deaths: a gravestone, its top rounded, a cross cut in it, on the ground.
+pub const TOMBSTONE: Glyph = &[
+    (
+        &[
+            (0.20, 0.90),
+            (0.20, 0.38),
+            (0.24, 0.23),
+            (0.34, 0.11),
+            (0.50, 0.06),
+            (0.66, 0.11),
+            (0.76, 0.23),
+            (0.80, 0.38),
+            (0.80, 0.90),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[(0.04, 0.88), (0.96, 0.88), (0.96, 0.98), (0.04, 0.98)],
+        Tone::Light,
+    ),
+    (
+        &[(0.45, 0.22), (0.55, 0.22), (0.55, 0.68), (0.45, 0.68)],
+        Tone::Dark,
+    ),
+    (
+        &[(0.32, 0.34), (0.68, 0.34), (0.68, 0.44), (0.32, 0.44)],
+        Tone::Dark,
+    ),
+];
+
+/// Sense: an open eye, its iris dark round a light pupil.
+pub const EYE: Glyph = &[
+    (
+        &[
+            (0.02, 0.50),
+            (0.14, 0.35),
+            (0.30, 0.24),
+            (0.50, 0.20),
+            (0.70, 0.24),
+            (0.86, 0.35),
+            (0.98, 0.50),
+            (0.86, 0.65),
+            (0.70, 0.76),
+            (0.50, 0.80),
+            (0.30, 0.76),
+            (0.14, 0.65),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.71, 0.50),
+            (0.68, 0.60),
+            (0.60, 0.68),
+            (0.50, 0.71),
+            (0.40, 0.68),
+            (0.32, 0.60),
+            (0.29, 0.50),
+            (0.32, 0.40),
+            (0.39, 0.32),
+            (0.50, 0.29),
+            (0.60, 0.32),
+            (0.68, 0.39),
+        ],
+        Tone::Dark,
+    ),
+    (
+        &[
+            (0.58, 0.50),
+            (0.56, 0.56),
+            (0.50, 0.58),
+            (0.44, 0.56),
+            (0.42, 0.50),
+            (0.44, 0.44),
+            (0.50, 0.42),
+            (0.56, 0.44),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// A contact: a person's head over their shoulders.
+pub const PERSON: Glyph = &[
+    (
+        &[
+            (0.72, 0.27),
+            (0.69, 0.38),
+            (0.61, 0.46),
+            (0.50, 0.49),
+            (0.39, 0.46),
+            (0.31, 0.38),
+            (0.28, 0.27),
+            (0.31, 0.16),
+            (0.39, 0.08),
+            (0.50, 0.05),
+            (0.61, 0.08),
+            (0.69, 0.16),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.08, 0.98),
+            (0.10, 0.80),
+            (0.18, 0.66),
+            (0.32, 0.58),
+            (0.50, 0.56),
+            (0.68, 0.58),
+            (0.82, 0.66),
+            (0.90, 0.80),
+            (0.92, 0.98),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// A place: a map pin, round over its point, with a hole through it.
+pub const PIN: Glyph = &[
+    (
+        &[
+            (0.21, 0.53),
+            (0.18, 0.43),
+            (0.18, 0.31),
+            (0.21, 0.20),
+            (0.29, 0.12),
+            (0.39, 0.06),
+            (0.50, 0.04),
+            (0.61, 0.06),
+            (0.71, 0.12),
+            (0.79, 0.20),
+            (0.82, 0.31),
+            (0.82, 0.43),
+            (0.79, 0.54),
+            (0.50, 0.98),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.62, 0.37),
+            (0.58, 0.45),
+            (0.50, 0.49),
+            (0.42, 0.45),
+            (0.38, 0.37),
+            (0.42, 0.29),
+            (0.50, 0.25),
+            (0.58, 0.29),
+        ],
         Tone::Dark,
     ),
 ];

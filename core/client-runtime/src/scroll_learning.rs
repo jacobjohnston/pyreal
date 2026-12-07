@@ -41,6 +41,14 @@ fn trained(school: u32, skills: &[SkillEntry]) -> Option<&SkillEntry> {
     skills.iter().find(|s| s.id == id && s.sac >= 2)
 }
 
+/// Whether the character has trained or specialized the skill `school`'s spells are cast with.
+/// `None` for a school that has no skill.
+#[must_use]
+pub fn school_trained(school: u32, skills: &[SkillEntry]) -> Option<bool> {
+    school_skill(school)?;
+    Some(trained(school, skills).is_some())
+}
+
 /// Whether the game lets a spell of `school` and `power` be learned, given the character's skills.
 #[must_use]
 pub fn verdict(known: bool, school: u32, power: i32, skills: &[SkillEntry]) -> Verdict {

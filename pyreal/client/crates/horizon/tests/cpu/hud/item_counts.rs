@@ -46,7 +46,7 @@ fn in_folder(dir: &std::path::Path, state: &GameState) -> Harness {
     h
 }
 
-/// The rows Item Counts drew: 242 wide and 24 high, top to bottom.
+/// The rows Item Counts drew: 238 wide and 24 high, top to bottom.
 fn rows(h: &Harness) -> Vec<Rect> {
     let mut rows: Vec<Rect> = h
         .input
@@ -55,7 +55,7 @@ fn rows(h: &Harness) -> Vec<Rect> {
         .targets
         .iter()
         .map(|t| t.rect)
-        .filter(|r| (r.w - 242.0).abs() < 0.5 && (r.h - 24.0).abs() < 0.5)
+        .filter(|r| (r.w - 238.0).abs() < 0.5 && (r.h - 24.0).abs() < 0.5)
         .collect();
     rows.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap());
     rows

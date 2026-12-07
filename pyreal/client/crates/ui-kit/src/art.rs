@@ -397,15 +397,10 @@ impl Art {
         self.scheme.map_or(colour, |s| s.recolour(colour))
     }
 
-    /// `colour` as text is drawn in the art's scheme: white text takes the scheme's text colour.
+    /// `colour` as text is drawn in the art's scheme ([`crate::scheme::Scheme::recolour_text`]).
     #[must_use]
     pub fn text_colour(&self, colour: crate::draw::Argb) -> crate::draw::Argb {
-        match self.scheme {
-            Some(s) if colour & 0x00FF_FFFF == 0x00FF_FFFF => {
-                (colour & 0xFF00_0000) | (s.text & 0x00FF_FFFF)
-            }
-            _ => colour,
-        }
+        self.scheme.map_or(colour, |s| s.recolour_text(colour))
     }
 
     /// The same art, with nothing decoded yet: what reading it again starts from. The source
@@ -458,6 +453,23 @@ impl Art {
         let mut inner = self.inner.lock().expect("art lock");
         inner.images.push(Some(pixels));
         u32::try_from(inner.images.len() - 1).unwrap_or(u32::MAX)
+    }
+
+    /// Put `image` in picture `id`'s place: the overlay lets the old upload go and uploads the new
+    /// one the next time the picture is drawn. A picture let go stays let go.
+    pub fn replace_image(&self, id: TexId, image: Image) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let kept = match inner.images.get_mut(id as usize) {
+                Some(slot @ Some(_)) => {
+                    *slot = Some(Pixels::Colour(Arc::new(image)));
+                    true
+                }
+                _ => false,
+            };
+            if kept {
+                inner.forgotten.push(id);
+            }
+        }
     }
 
     /// Let picture `id` go: it is never drawn again, and the overlay lets its upload go.
@@ -805,7 +817,11 @@ pub fn takes_scheme(name: &str) -> bool {
     !KEPT.iter().any(|k| name.starts_with(k))
 }
 
-/// The pieces of atlas `index` at `scale` that take a scheme, recoloured to `scheme`.
+/// How far the atlas repeats a piece's edge round it, for filtered sampling at its edge.
+const PIECE_EDGE: u32 = 2;
+
+/// The pieces of atlas `index` at `scale` that take a scheme, with their repeated edges,
+/// recoloured to `scheme`, each pixel once; the other pieces' own pixels are kept.
 fn recolour_atlas(
     image: &mut Image,
     scheme: &crate::scheme::Scheme,
@@ -814,23 +830,51 @@ fn recolour_atlas(
     index: u32,
 ) {
     let key = scale.to_string();
-    for (name, piece) in &manifest.pieces {
-        let Some(&[atlas, x, y, w, h]) = piece.at.get(&key) else {
-            continue;
-        };
-        // A piece off its atlas (a manifest that doesn't match it) has nothing to recolour.
-        if atlas != index || !takes_scheme(name) || x >= image.width || y >= image.height {
+    let (w, h) = (image.width, image.height);
+    // A piece off its atlas (a manifest that doesn't match it) has nothing to recolour.
+    let rect = |&[_, x, y, pw, ph]: &[u32; 5], grow: u32| {
+        (x < w && y < h).then(|| {
+            (
+                x.saturating_sub(grow),
+                y.saturating_sub(grow),
+                x.saturating_add(pw).saturating_add(grow).min(w),
+                y.saturating_add(ph).saturating_add(grow).min(h),
+            )
+        })
+    };
+    let placed: Vec<(bool, &[u32; 5])> = manifest
+        .pieces
+        .iter()
+        .filter_map(|(name, piece)| {
+            let at = piece.at.get(&key)?;
+            (at[0] == index).then_some((takes_scheme(name), at))
+        })
+        .collect();
+    let mut take = vec![false; w as usize * h as usize];
+    for (on, grow) in [(true, PIECE_EDGE), (false, 0)] {
+        for (_, at) in placed.iter().filter(|(t, _)| *t == on) {
+            let Some((x0, y0, x1, y1)) = rect(at, grow) else {
+                continue;
+            };
+            for row in y0..y1 {
+                let from = (row * w) as usize;
+                take[from + x0 as usize..from + x1 as usize].fill(on);
+            }
+        }
+    }
+    // Each run of marked pixels at once.
+    let mut i = 0;
+    while i < take.len() {
+        if !take[i] {
+            i += 1;
             continue;
         }
-        let (x1, y1) = (
-            x.saturating_add(w).min(image.width),
-            y.saturating_add(h).min(image.height),
-        );
-        for row in y..y1 {
-            let from = ((row * image.width + x) * 4) as usize;
-            let to = ((row * image.width + x1) * 4) as usize;
-            scheme.recolour_bgra(&mut image.bgra[from..to]);
-        }
+        let end = take[i..]
+            .iter()
+            .position(|t| !t)
+            .map_or(take.len(), |n| i + n);
+        scheme.recolour_bgra(&mut image.bgra[i * 4..end * 4]);
+        i = end;
     }
 }
 
@@ -871,6 +915,51 @@ mod tests {
         };
         recolour_atlas(&mut image, &scheme, &manifest, 1, 0);
         assert_eq!(&image.bgra[..16], &[0x80; 16]);
+    }
+
+    /// A piece's repeated edge is recoloured with it, each pixel once, and a kept piece beside it
+    /// keeps its own pixels.
+    #[test]
+    fn a_pieces_edge_is_recoloured_once_and_a_kept_neighbour_is_not() {
+        let scheme = crate::scheme::Scheme {
+            ground: 0xFF16_1719,
+            ground_light: 0xFF4A_4D54,
+            trim: 0xFFA4_A9B2,
+            trim_light: 0xFFF0_F3F8,
+            text: 0xFFF2_F4F7,
+            dim: 0xFFA2_A7B0,
+            heading: 0xFFE2_E7EF,
+            heading_edge: 0xFF00_0000,
+            log: 0xFF0D_0E10,
+        };
+        let piece = |at: [u32; 5]| crate::pieces::Piece {
+            size: [1.0, 1.0],
+            at: std::collections::BTreeMap::from([("1".to_owned(), at)]),
+        };
+        // Two frames side by side with their edges touching, and a ring two pixels on.
+        let manifest = crate::pieces::Manifest {
+            scales: vec![1],
+            pieces: std::collections::BTreeMap::from([
+                ("frame.a".to_owned(), piece([0, 2, 2, 2, 2])),
+                ("frame.b".to_owned(), piece([0, 6, 2, 2, 2])),
+                ("ring.near".to_owned(), piece([0, 10, 2, 2, 2])),
+            ]),
+            values: std::collections::BTreeMap::new(),
+        };
+        let bronze = [0x40, 0x74, 0x9A, 0xFF];
+        let mut image = Image::solid(12, 6, bronze);
+        recolour_atlas(&mut image, &scheme, &manifest, 1, 0);
+        let once = scheme.recolour(0xFF9A_7440);
+        let at = |x: usize, y: usize| {
+            let p = &image.bgra[(y * 12 + x) * 4..][..4];
+            u32::from(p[3]) << 24 | u32::from(p[2]) << 16 | u32::from(p[1]) << 8 | u32::from(p[0])
+        };
+        for (x, y) in [(0, 0), (2, 2), (4, 3), (5, 3), (9, 5)] {
+            assert_eq!(at(x, y), once, "({x}, {y}) recoloured once");
+        }
+        for (x, y) in [(10, 2), (11, 3)] {
+            assert_eq!(at(x, y), 0xFF9A_7440, "the ring's ({x}, {y}) kept");
+        }
     }
 
     /// A font handed over is drawn unscaled at any size asked for, from its own pages.

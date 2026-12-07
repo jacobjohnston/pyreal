@@ -11,6 +11,7 @@ use super::Windows;
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::game::GameState;
+use crate::ui::hud::glyphs::{self, Glyph};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
@@ -38,6 +39,66 @@ pub fn duration_words(seconds: i64) -> String {
     }
 }
 
+/// The contract's labels.
+const TIMER: &str = "Timer";
+const CONTACT: &str = "Contact";
+const CONTACT_AT: &str = "Contact is at";
+const QUEST_AREA: &str = "Quest area";
+
+/// The game's word for a contract with no timer.
+const NO_TIMER: &str = "None";
+
+/// One fact about a contract: words, or a place with its coordinates outdoors and the waypoint's
+/// name.
+enum Fact<'a> {
+    Text(&'a str),
+    Place(&'a str, Option<(f64, f64)>, &'a str),
+}
+
+/// `glyph` over `r`, gold where `lit`, else in the dim words' colour.
+fn mark(p: &mut Painter<'_>, ctx: &Ctx<'_>, glyph: Glyph, r: Rect, lit: bool) {
+    let colour = if lit {
+        ctx.colours.heading()
+    } else {
+        ctx.colours.dim()
+    };
+    glyphs::draw(p, glyph, r, colour, ctx.colours.edge());
+}
+
+/// A faint gold line across the pane.
+fn rule(p: &mut Painter<'_>, ctx: &Ctx<'_>, x: f32, y: f32, w: f32) {
+    let k = p.scale;
+    p.fill(
+        Rect::new(x, y, w, k.max(1.0)),
+        crate::draw::with_alpha(ctx.colours.heading(), 0.35),
+    );
+}
+
+/// The quill over `text`, in the middle of `r`, where there is nothing to show.
+fn empty_note(p: &mut Painter<'_>, ctx: &Ctx<'_>, style: &TextStyle, r: Rect, text: &str) {
+    let k = p.scale;
+    let side = 32.0 * k;
+    let middle = r.y + r.h / 2.0;
+    mark(
+        p,
+        ctx,
+        glyphs::QUILL,
+        Rect::new(
+            r.x + (r.w - side) / 2.0,
+            middle - side - 6.0 * k,
+            side,
+            side,
+        ),
+        false,
+    );
+    p.text_in(
+        style,
+        Rect::new(r.x, middle, r.w, p.line_height(style)),
+        Align::Centre,
+        text,
+    );
+}
+
 /// The Journal's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalTab {
@@ -47,6 +108,21 @@ pub enum JournalTab {
     Deaths,
     Sense,
     Spawns,
+}
+
+impl JournalTab {
+    /// The glyph before its name.
+    #[must_use]
+    pub(crate) const fn glyph(self) -> Glyph {
+        match self {
+            Self::Contracts => glyphs::QUILL,
+            Self::Notebook => glyphs::PAGE,
+            Self::Timers => glyphs::HOURGLASS,
+            Self::Deaths => glyphs::TOMBSTONE,
+            Self::Sense => glyphs::EYE,
+            Self::Spawns => glyphs::TREASURE_CHEST,
+        }
+    }
 }
 
 /// The world policy's key for the Timers tab's views, Refresh and notices for every timer.
@@ -303,13 +379,20 @@ impl Windows {
             })
             .collect();
         self.journal_tab = self.journal_tab.min(tabs.len() - 1);
-        kit::tabs_on(
+        let page = kit::window_page(p, body);
+        let edge = ctx.colours.edge();
+        kit::tabs_on_marked(
             p,
             ctx,
             strip,
-            kit::window_page(p, body),
+            page,
             &labels,
             &mut self.journal_tab,
+            &mut |p, i, r, colour| {
+                if let Some(t) = tabs.get(i) {
+                    crate::ui::hud::glyphs::draw(p, t.glyph(), r, colour, edge);
+                }
+            },
         );
         let body = Rect::new(body.x, body.y + 34.0 * k, body.w, body.h - 34.0 * k);
         match self.journal_page() {
@@ -654,16 +737,18 @@ impl Windows {
         Some(status)
     }
 
-    /// The contracts: the list on the left, the chosen one's notes, contact and places on the
-    /// right, and Abandon.
+    /// The contracts: the list on the left; on the right the chosen one under the game's quill,
+    /// its timer, contact and places (each a link that sets the waypoint there) and notes; and
+    /// Abandon.
     fn contracts(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, state: &GameState, body: Rect) {
         let k = p.scale;
         let name = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let list = Rect::new(body.x, body.y, body.w * 0.42, body.h - 36.0 * k);
         p.fill(list, 0x6010_0C08);
+        self.contract_places.clear();
         if state.contracts.is_empty() {
-            p.text_in(&dim, list, Align::Centre, "No contracts held.");
+            empty_note(p, ctx, &dim, list, "No contracts held.");
         }
         let rows = kit::ScrollList::begin(
             p,
@@ -682,8 +767,19 @@ impl Windows {
             if on || ctx.input.hover(&row) {
                 crate::ui::pregame::list_highlight(p, row, on);
             }
-            p.text(&name, row.x + 8.0 * k, y + 3.0 * k, &c.name);
-            p.text(&dim, row.x + 8.0 * k, y + 21.0 * k, &c.status);
+            let w = row.w - 16.0 * k;
+            p.text(
+                &name,
+                row.x + 8.0 * k,
+                y + 3.0 * k,
+                &p.fit(&name, &c.name, w),
+            );
+            p.text(
+                &dim,
+                row.x + 8.0 * k,
+                y + 21.0 * k,
+                &p.fit(&dim, &c.status, w),
+            );
             if ctx.over(&row) && ctx.input.clicked(&row) {
                 self.contract_selected = Some(c.contract_id);
             }
@@ -700,47 +796,132 @@ impl Windows {
             .contract_selected
             .and_then(|id| state.contracts.iter().find(|c| c.contract_id == id))
         else {
-            p.text_in(&dim, pane, Align::Centre, "Choose a contract.");
+            if !state.contracts.is_empty() {
+                empty_note(p, ctx, &dim, pane, "Choose a contract.");
+            }
             return;
         };
         let head = TextStyle::new(Family::Body, 15.0, 0xFFFF_FFFF).edge(ctx.colours.edge());
         let x = pane.x + 12.0 * k;
         let w = pane.w - 24.0 * k;
-        let mut y = pane.y + 10.0 * k;
-        for l in p.wrap(&head, &c.name, w) {
-            p.text(&head, x, y, &l);
+        let top = pane.y + 10.0 * k;
+        // The heading: the quill, the name and the progress beside it.
+        let seal = 26.0 * k;
+        mark(
+            p,
+            ctx,
+            glyphs::QUILL,
+            Rect::new(x, top + 2.0 * k, seal, seal),
+            true,
+        );
+        let tx = x + seal + 8.0 * k;
+        let mut y = top;
+        for l in p.wrap(&head, &c.name, w - seal - 8.0 * k) {
+            p.text(&head, tx, y, &l);
             y += 20.0 * k;
         }
-        let mut facts = vec![c.status.clone()];
-        if !c.timed.is_empty() {
-            facts.push(c.timed.clone());
+        p.text(&dim, tx, y, &c.status);
+        y = (y + 18.0 * k).max(top + seal) + 8.0 * k;
+        rule(p, ctx, x, y, w);
+        y += 8.0 * k;
+        // The facts, a row each under a label: a mark, the label, and its value.
+        let mark_side = 16.0 * k;
+        let row_h = 22.0 * k;
+        let labels = [TIMER, CONTACT, CONTACT_AT, QUEST_AREA];
+        let lx = x + mark_side + 8.0 * k;
+        let vx = lx
+            + labels
+                .iter()
+                .map(|l| p.measure(&dim, l))
+                .fold(0.0, f32::max)
+            + 10.0 * k;
+        let exploring = self.waypoints.exploring();
+        let timed = (!c.timed.is_empty() && c.timed != NO_TIMER).then_some(c.timed.as_str());
+        let mut facts: Vec<(Option<Glyph>, &str, Fact<'_>)> = Vec::new();
+        if let Some(t) = timed {
+            facts.push((None, TIMER, Fact::Text(t)));
         }
         if !c.contact.is_empty() {
-            facts.push(format!("Contact: {}", c.contact));
-            facts.push(format!(
-                "Contact's place: {}",
-                c.contact_location
-                    .clone()
-                    .unwrap_or_else(|| "Indoors".to_owned())
+            facts.push((Some(glyphs::PERSON), CONTACT, Fact::Text(&c.contact)));
+            if let Some(place) = &c.contact_location {
+                facts.push((
+                    Some(glyphs::PIN),
+                    CONTACT_AT,
+                    Fact::Place(place, c.contact_at, &c.contact),
+                ));
+            }
+        }
+        if let Some(place) = &c.area_location {
+            facts.push((
+                Some(glyphs::PIN),
+                QUEST_AREA,
+                Fact::Place(place, c.area_at, &c.name),
             ));
         }
-        if let Some(area) = &c.area_location {
-            facts.push(format!("Where: {area}"));
-        }
-        for f in facts.iter().filter(|f| !f.is_empty()) {
-            for l in p.wrap(&dim, f, w) {
-                p.text(&dim, x, y, &l);
-                y += 16.0 * k;
+        for (art, label, fact) in facts {
+            let line = Rect::new(x, y, w, row_h);
+            let text_y = y + (row_h - p.line_height(&dim)) / 2.0;
+            p.text(&dim, lx, text_y, label);
+            let lit = match fact {
+                Fact::Text(t) => {
+                    let t = p.fit(&name, t, line.right() - vx);
+                    p.text(&name, vx, text_y, &t);
+                    false
+                }
+                Fact::Place(place, Some(at), who) if !exploring => {
+                    let link = TextStyle::new(Family::Body, 13.0, ctx.colours.heading())
+                        .edge(ctx.colours.edge());
+                    let (r, hit) = super::map::link_text(p, ctx, &link, (vx, text_y), place);
+                    self.contract_places.push((r, at));
+                    let here = Rect::new(x, y, r.right() - x, row_h);
+                    let way = crate::ui::waypoint::Waypoint {
+                        ns: at.0,
+                        ew: at.1,
+                        name: Some(who.to_owned()),
+                    };
+                    let followed = self
+                        .waypoints
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.ns == way.ns && a.ew == way.ew);
+                    let over = ctx.input.hover(&here);
+                    if over {
+                        let line = if followed {
+                            "This is your waypoint.".to_owned()
+                        } else {
+                            "Click to set a waypoint here.".to_owned()
+                        };
+                        self.tip = Some((crate::ui::waypoint::set_text(&way), vec![line]));
+                    }
+                    if hit || (ctx.over(&here) && ctx.input.clicked(&here)) {
+                        self.waypoints.set(way);
+                    }
+                    over || followed
+                }
+                Fact::Place(place, _, _) => {
+                    p.text(&name, vx, text_y, place);
+                    false
+                }
+            };
+            if let Some(glyph) = art {
+                let r = Rect::new(x, y + (row_h - mark_side) / 2.0, mark_side, mark_side);
+                mark(p, ctx, glyph, r, lit);
             }
+            y += row_h;
         }
-        y += 8.0 * k;
-        let lh = p.line_height(&name);
-        for l in p.wrap(&name, &c.description, w) {
-            if y + lh > pane.bottom() - 6.0 * k {
-                break;
+        // The notes.
+        if !c.description.is_empty() {
+            y += 6.0 * k;
+            rule(p, ctx, x, y, w);
+            y += 10.0 * k;
+            let lh = p.line_height(&name);
+            for l in p.wrap(&name, &c.description, w) {
+                if y + lh > pane.bottom() - 6.0 * k {
+                    break;
+                }
+                p.text(&name, x, y, &l);
+                y += lh;
             }
-            p.text(&name, x, y, &l);
-            y += lh;
         }
         let pin = Rect::new(
             body.right() - 224.0 * k,

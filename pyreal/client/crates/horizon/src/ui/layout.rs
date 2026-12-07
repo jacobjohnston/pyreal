@@ -154,8 +154,9 @@ pub fn stand_in(p: &mut Painter<'_>, r: Rect) {
     p.list.fill(r, 0x0100_0000);
 }
 
-/// An element's box in the editor: blank, see-through, edged, with its name in the middle (kept on
-/// the screen where the box is narrower than it); gold while it is selected.
+/// An element's box in the editor: blank, see-through, edged, with its name in the middle; gold
+/// while it is selected. A name wider than its box is wrapped or made smaller to fit, and one that
+/// cannot fit is kept on the screen.
 pub fn edit_box(p: &mut Painter<'_>, r: Rect, title: &str, selected: bool, over: bool) {
     let fill = if selected {
         0xB040_3418
@@ -167,11 +168,45 @@ pub fn edit_box(p: &mut Painter<'_>, r: Rect, title: &str, selected: bool, over:
     p.fill_as_is(r, fill);
     let edge = if selected { 0xFFFF_C040 } else { 0xC0FF_FFFF };
     p.outline(r, 1.5, edge);
-    let label = TextStyle::new(Family::Body, 12.0, WHITE).edge(0xFF00_0000);
-    let w = p.measure(&label, title);
-    let x = (r.x + (r.w - w) / 2.0).clamp(2.0, (p.screen.0 - w - 2.0).max(2.0));
-    let y = p.text_top(&label, r.y, r.h);
-    p.text(&label, x.round(), y, title);
+    let (label, lines) = fitted_label(p, r, title);
+    let lh = line_pitch(p, &label);
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
+    let top = r.y + (r.h - lh * lines.len() as f32) / 2.0;
+    for (i, line) in lines.iter().enumerate() {
+        let w = p.measure(&label, line);
+        let x = (r.x + (r.w - w) / 2.0).clamp(2.0, (p.screen.0 - w - 2.0).max(2.0));
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
+        let y = p.text_top(&label, top + lh * i as f32, lh);
+        p.text(&label, x.round(), y, line);
+    }
+}
+
+/// How far apart the lines of an editor's label stand: closer than a paragraph's, as a label's
+/// lines are few and short.
+fn line_pitch(p: &Painter<'_>, label: &TextStyle) -> f32 {
+    p.line_height(label) * 0.8
+}
+
+/// The largest of the editor's label sizes at which `title` fits inside `r`, on one line or
+/// wrapped, and its lines; the usual size on one line where none fits.
+fn fitted_label(p: &Painter<'_>, r: Rect, title: &str) -> (TextStyle, Vec<String>) {
+    let k = p.scale;
+    let (w, h) = (r.w - 8.0 * k, r.h - 2.0 * k);
+    let style = |points: f32| TextStyle::new(Family::Body, points, WHITE).edge(0xFF00_0000);
+    for points in [12.0, 11.0, 10.0, 9.0] {
+        let label = style(points);
+        let lh = line_pitch(p, &label);
+        if p.measure(&label, title) <= w && lh <= h {
+            return (label, vec![title.to_owned()]);
+        }
+        let lines = p.wrap(&label, title, w);
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: a few lines.
+        let tall = lh * lines.len() as f32;
+        if tall <= h && lines.iter().all(|l| p.measure(&label, l) <= w) {
+            return (label, lines);
+        }
+    }
+    (style(12.0), vec![title.to_owned()])
 }
 
 /// The file, in the settings folder, a character's layout is kept in: by its world's address

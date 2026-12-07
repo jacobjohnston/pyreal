@@ -473,7 +473,8 @@ impl Windows {
     }
 
     /// A spell's details as the game's spell examination words them, in `r`: its icon and name,
-    /// its school, mana, duration and range, then `extra` lines, its description, and the
+    /// its school, mana, duration and range, then `extra` lines, a red line when its school is
+    /// untrained, its description, and the
     /// components it burns in a row of their icons at the foot of `r`.
     pub(super) fn spell_details(
         &mut self,
@@ -526,6 +527,12 @@ impl Windows {
         lines.extend(extra.iter().cloned());
         for l in &lines {
             p.text(&dim, x, y, l);
+            y += 17.0 * k;
+        }
+        if let Some(l) = state.untrained_school_line(d.school) {
+            let red = TextStyle::new(Family::Body, 12.0, crate::ui::hud::UNTRAINED_TEXT)
+                .edge(ctx.colours.edge());
+            p.text(&red, x, y, &l);
             y += 17.0 * k;
         }
         y += 8.0 * k;

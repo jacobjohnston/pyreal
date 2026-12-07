@@ -344,6 +344,9 @@ pub struct AppraisalView {
     /// For a spell scroll, whether the player's spellbook holds its spell. `None` for anything
     /// else, or while the spellbook is not known.
     pub spell_known: Option<bool>,
+    /// For a spell scroll, its spell's school (1 War, 2 Life, 3 Item, 4 Creature, 5 Void) when
+    /// the player has not trained that school's skill. `None` otherwise.
+    pub spell_untrained_school: Option<u32>,
 
     // ---- the inscription box -------------------------------------------------------------------
     /// Bit `0x2` of the public-description flags, or the hooked-item inscription rule — the

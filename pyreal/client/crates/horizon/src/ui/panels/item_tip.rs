@@ -123,12 +123,13 @@ fn panel(item: &Item, status: Status<'_>, worn: bool, asking: bool) -> DetailPan
         Status::Unknown if !asking => (DetailState::NotAssessed, None),
         Status::Unknown | Status::Waiting => (DetailState::Assessing, None),
     };
-    // A scroll's known spell first, right under the rule.
+    // A scroll's known spell and untrained school first, right under the rule.
     let mut lines: Vec<(String, u8)> = appraised
-        .and_then(|a| a.detail.note.clone())
-        .into_iter()
-        .flat_map(|note| [note, (String::new(), 0)])
-        .collect();
+        .map(|a| a.detail.notes.clone())
+        .unwrap_or_default();
+    if !lines.is_empty() {
+        lines.push((String::new(), 0));
+    }
     lines.extend(state_line(state).map(|s| {
         (
             s.to_owned(),
@@ -339,6 +340,18 @@ impl Windows {
             ctx.time,
             out,
         );
+        self.draw_hover_details(p, ctx, state, out)
+    }
+
+    /// [`Self::draw_item_details`] without what runs once a frame: the details of the item this
+    /// window's pointer rests on.
+    pub(super) fn draw_hover_details(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) -> bool {
         let Some(h) = self.item_hover.clone().filter(|h| h.seen) else {
             self.item_hover = None;
             return false;
@@ -653,11 +666,16 @@ mod tests {
 
     /// A spell scroll's appraisal, as the runtime reads it with `known` from the spellbook.
     fn scroll(known: Option<bool>) -> Appraised {
+        scroll_of(known, None)
+    }
+
+    /// A spell scroll's appraisal, with the school the runtime found untrained.
+    fn scroll_of(known: Option<bool>, untrained: Option<u32>) -> Appraised {
         use pyreal_client_contract::view::{
             AppraisalSpellView, AppraisalView, GameView, MagicInfoView,
         };
         #[derive(Debug)]
-        struct View(Option<bool>);
+        struct View(Option<bool>, Option<u32>);
         impl GameView for View {
             fn name(&self, _: ObjectId) -> Option<&str> {
                 Some("Scroll of Revitalize Other I")
@@ -678,11 +696,12 @@ mod tests {
                         ..MagicInfoView::default()
                     },
                     spell_known: self.0,
+                    spell_untrained_school: self.1,
                     ..AppraisalView::default()
                 })
             }
         }
-        let view = View(known);
+        let view = View(known, untrained);
         let id = ObjectId(2);
         let p = view.appraisal(id).expect("assessed");
         Appraised::of(id, &p, crate::state::examined(&view, id).expect("examined"))
@@ -732,6 +751,35 @@ mod tests {
             !p.lines.iter().any(|(l, _)| l.contains("this spell")),
             "{:?}",
             p.lines
+        );
+    }
+    #[test]
+    fn a_scroll_of_an_untrained_school_names_the_school_in_red() {
+        let item = Item {
+            id: ObjectId(2),
+            name: "Scroll of Revitalize Other I".into(),
+            ..Item::default()
+        };
+        let first = |a: &Appraised| {
+            panel(&item, Status::Ready(a), false, true)
+                .lines
+                .into_iter()
+                .take(3)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            first(&scroll_of(Some(false), Some(2))),
+            [
+                ("You do not know this spell yet.".into(), 0),
+                ("You are not trained in Life Magic.".into(), 2),
+                (String::new(), 0)
+            ],
+            "the school in red under the known line, then a blank line"
+        );
+        let trained = first(&scroll_of(Some(false), None));
+        assert!(
+            !trained.iter().any(|(l, _)| l.contains("not trained")),
+            "{trained:?}"
         );
     }
 }
