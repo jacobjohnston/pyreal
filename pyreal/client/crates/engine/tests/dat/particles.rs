@@ -654,7 +654,7 @@ fn a_vents_green_gas_is_gas_and_other_laid_over_puffs_are_not() {
 
 /// A green brazier's flame (0x020005B5's 0x3200039E, retail's flame puff recoloured) is drawn as
 /// retail's pictures, not as an acid cloud; an acid elemental's (0x02000BEE's 0x3200066E) and a
-/// placed acid cloud's (0x02000BF7's 0x3200067D) still are.
+/// placed acid cloud's (0x02000BF7's 0x3200067D) still are. A rift's green balls are light.
 #[test]
 fn a_green_braziers_flame_is_no_acid_cloud() {
     use pyreal_assets::{Decode, GfxObj, Surface};
@@ -681,6 +681,7 @@ fn a_green_braziers_flame_is_no_acid_cloud() {
             lamps::tone(&store, gid).green,
             additive,
             body_fire::fire_picture(&store, gid).is_some(),
+            pyreal_engine::glow::glow_of(&store, gid).is_some(),
             e.total_particles <= 0 && e.total_seconds <= 0.0,
             e.is_parent_local != 0,
             (e.start_scale, e.final_scale),
@@ -691,6 +692,20 @@ fn a_green_braziers_flame_is_no_acid_cloud() {
     assert!(!acid(0x3200_039E), "the green brazier's flame");
     assert!(acid(0x3200_066E), "an acid elemental's cloud");
     assert!(acid(0x3200_067D), "a placed acid cloud");
+    assert!(acid(0x3200_06A5), "a Gout of Elemental Acid");
+    // A rift's swarm of green balls (the Unstable Rift's 0x320005FF, the Tenebrous Rift's
+    // 0x32000606) is light like its red swarm (0x32000600), not an acid cloud.
+    for rift in [0x3200_05FF, 0x3200_0606, 0x3200_0600] {
+        let e = assets.emitter_info(DataId(rift)).expect("the emitter");
+        let gid = DataId(pyreal_engine::particles::sprite_of(&e).0);
+        let glow = pyreal_engine::glow::glow_of(&store, gid).expect("a picture of light");
+        assert_eq!(
+            glow.kind,
+            pyreal_engine::glow::GlowKind::Ball,
+            "{rift:#010X}"
+        );
+        assert!(!acid(rift), "{rift:#010X}");
+    }
 }
 
 /// A swamp vent's rising pictures (0x02000584 pink, 0x02000585 green, 0x02000586 brown) are its
@@ -1731,4 +1746,181 @@ fn a_thing_gathered_unseen_keeps_only_its_lights() {
         "unseen, nothing shows: {unseen:?}"
     );
     assert_eq!(unseen.2, seen.2, "and it lights as much");
+}
+
+/// A fire weapon (0x020004EB, its blade's four fire emitters leaving their puffs where they were
+/// born) carried at a run trails a tongue of flame from each emitter as long as the way it went in
+/// [`body_fire::TRAIL_LIFE`] of its puffs' second, at 30, 60, 144 or 240 frames a second alike,
+/// narrowing to a point, not a rope the whole second long.
+#[test]
+fn a_fire_weapons_trail_is_as_long_at_any_frame_rate() {
+    use pyreal_engine::body_fire::{self, TRAIL};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    const SPEED: f32 = 4.0;
+    // Each trail's length, how many trails, and whether each narrows to a point.
+    let trail = |fps: u32| -> (f32, usize, bool) {
+        let mut d = MotionDriver::new(Arc::clone(&assets));
+        assert!(d.set_setup(assets.setup(DataId(0x0200_04EB)).expect("the weapon")));
+        d.env.in_cell = true;
+        for k in 0..=2 * fps {
+            let t = f64::from(k) / f64::from(fps);
+            #[allow(clippy::cast_possible_truncation)]
+            let frame = Frame::new(
+                Vec3::new(30.0, 40.0 + SPEED * t as f32, 12.0),
+                Quat::IDENTITY,
+            );
+            d.env.position = Position::new(CellId(0x1134_0025), frame);
+            d.cur_time = ServerTime(1000.0 + t);
+            d.update_parts(&frame);
+            d.update_scripts();
+            d.update_particles(true);
+        }
+        let orange = glam::Vec3::new(1.0, 0.5, 0.1);
+        let burning = d.particles.iter().map(|e| (e, orange));
+        let fire = body_fire::gather(&d, burning, glam::Vec3::ZERO, 0).expect("it burns");
+        let lengths: Vec<_> = fire.points.iter().filter(|p| p.part == TRAIL).collect();
+        // Each emitter's lengths in a row, from it: the last one ends narrowest.
+        let ends: Vec<f32> = lengths
+            .iter()
+            .enumerate()
+            .filter(|(k, p)| {
+                lengths
+                    .get(k + 1)
+                    .is_none_or(|n| n.at.distance(p.at + p.run) > 1e-4)
+            })
+            .map(|(_, p)| p.tip)
+            .collect();
+        let widest = lengths
+            .iter()
+            .map(|p| p.radius.max(p.tip))
+            .fold(0.0, f32::max);
+        let tapers = ends.iter().all(|&e| e < 0.25 * widest);
+        let run: f32 = lengths.iter().map(|p| p.run.length()).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let trails = ends.len().max(1) as f32;
+        (run / trails, ends.len(), tapers)
+    };
+    #[allow(clippy::cast_possible_truncation)] // a share of a second
+    let full = SPEED * body_fire::TRAIL_LIFE as f32;
+    let mut seen = Vec::new();
+    for fps in [30, 60, 144, 240] {
+        let (each, trails, tapers) = trail(fps);
+        assert!(
+            trails == 4 && tapers,
+            "{fps} fps: {trails} trails, tapering {tapers}"
+        );
+        assert!(
+            (0.9 * full..=1.1 * full).contains(&each),
+            "{fps} fps: {each:.2} m behind each emitter, its tongue {full:.2} m"
+        );
+        seen.push(each);
+    }
+    let (lo, hi) = seen
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(lo, hi), &s| (lo.min(s), hi.max(s)));
+    assert!(hi < lo * 1.03, "as long at any frame rate: {seen:?}");
+}
+
+/// A vent 0x0200028D placed twice in one place (as cells 0x667901BC, 0x667901BD and 0x667901C0
+/// place it) draws its gas once, by its first copy, whose balls carry the two copies (the shader
+/// lays the volume over itself twice); a third a few metres off is a body of its own, once. Only
+/// copies alike in setup, cell, place, turn and size are twins.
+#[test]
+fn a_vent_placed_twice_in_one_place_draws_its_gas_once_for_both() {
+    use pyreal_engine::particles::{twin_key, Look};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let vent = DataId(0x0200_028D);
+    let picture = DataId(0x0100_0FF9);
+    let sprite = pyreal_engine::particles::Sprite {
+        mesh: pyreal_engine::scene::MeshId(0),
+        draws: Vec::new(),
+        mode: 0,
+        reach: 100.0,
+        tone: pyreal_engine::lamps::tone(&store, picture),
+        size: 1.5,
+        colour: glam::Vec3::new(0.034, 0.128, 0.027),
+        slender: false,
+        half: 0.75,
+        bound: 1.0,
+        fire: None,
+        glow: None,
+        soft: false,
+        beam: None,
+    };
+    let turn = Quat {
+        w: -std::f32::consts::FRAC_1_SQRT_2,
+        x: 0.0,
+        y: 0.0,
+        z: -std::f32::consts::FRAC_1_SQRT_2,
+    };
+    let here = Frame::new(Vec3::new(30.0, 40.0, 12.0), turn);
+    let off = Frame::new(Vec3::new(36.0, 40.0, 12.0), turn);
+    let mut p = Particles {
+        assets: Some(Arc::clone(&assets)),
+        smoke: true,
+        ..Particles::default()
+    };
+    for id in [0x0100_0FF8, picture.0] {
+        p.sprites.insert(id, Some(sprite.clone()));
+    }
+    for (k, f) in [here, here, off].into_iter().enumerate() {
+        assert!(p.spawn(vent, f, 1.0, OUTSIDE, 7 + u32::try_from(k).unwrap_or(0)));
+    }
+    let eye = glam::Vec3::new(30.0, 28.0, 13.0);
+    for k in 0..240 {
+        p.step(1000.0 + f64::from(k) / 30.0, eye);
+    }
+    p.collect(eye, &[], |_| true);
+    let gas: Vec<_> = p
+        .drawn
+        .iter()
+        .filter(|d| d.look == Look::Puff(pyreal_engine::puffs::GAS))
+        .collect();
+    let mut bodies: Vec<u32> = gas.iter().map(|d| d.group).collect();
+    bodies.sort_unstable();
+    bodies.dedup();
+    assert_eq!(
+        bodies,
+        vec![0x8000_0000, 0x8000_0002],
+        "the first twin's gas and the other vent's"
+    );
+    for d in &gas {
+        let copies = d.transform.matrix3.x_axis.z;
+        let want = if d.group == 0x8000_0000 { 2.0 } else { 0.0 };
+        assert!(
+            (copies - want).abs() < 1e-6,
+            "{copies} copies in {:#X}",
+            d.group
+        );
+    }
+    assert_eq!(p.puff_runs.len(), 2, "each body marched once");
+
+    let key = |f: &Frame, scale: f32| twin_key(vent, OUTSIDE, f, scale);
+    assert_eq!(key(&here, 1.0), key(&here, 1.0));
+    let near = Frame::new(Vec3::new(30.02, 40.0, 12.0), turn);
+    assert_ne!(key(&here, 1.0), key(&near, 1.0), "two centimetres apart");
+    assert_ne!(key(&here, 1.0), key(&here, 1.2), "larger");
+    assert_ne!(
+        key(&here, 1.0),
+        key(&Frame::new(here.origin, Quat::IDENTITY), 1.0),
+        "turned"
+    );
+    let flipped = Quat {
+        w: -turn.w,
+        x: -turn.x,
+        y: -turn.y,
+        z: -turn.z,
+    };
+    assert_eq!(
+        key(&here, 1.0),
+        key(&Frame::new(here.origin, flipped), 1.0),
+        "turned alike"
+    );
+    assert_eq!(
+        twin_key(DataId(0), OUTSIDE, &here, 1.0),
+        None,
+        "a script played at a frame"
+    );
 }

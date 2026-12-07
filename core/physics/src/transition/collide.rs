@@ -15,7 +15,7 @@ use crate::cell::Cell;
 use crate::geom::plane::Plane;
 use crate::geom::sphere::Sphere;
 use crate::geom::PlaneExt;
-use crate::geom::SphereExt;
+use crate::geom::{CylSphereExt, SphereExt};
 use crate::globals::{EPSILON, LANDING_Z, WALK_INTERP_FLOOR_STEP};
 use crate::land::WaterType;
 use crate::landdefs;
@@ -1731,7 +1731,8 @@ pub fn find_obj_collisions_geom(
 
 /// The geometry of one candidate object's test: every part's tree when the candidate has physics
 /// trees, else each of its cylinder spheres, else each of its spheres, then any cylinders a host
-/// added ([`crate::SetupGeometry::added_cyl_spheres`]); the first result that is not OK wins.
+/// added ([`crate::SetupGeometry::added_cyl_spheres`]), then for the camera its camera-only
+/// cylinders; the first result that is not OK wins.
 /// `creature` is handed to the sphere test (a creature is never stepped down onto).
 #[allow(clippy::too_many_arguments)]
 pub fn object_geometry(
@@ -1842,7 +1843,54 @@ fn object_geometry_with(
             }
         }
     }
+    if r == TransitionState::Ok && t.object_info.camera {
+        if let ObjGeometry::Setup(g, _) = other_geom {
+            for c in &g.camera_cyl_spheres {
+                // One the eye is already in it leaves freely.
+                if camera_starts_in(t, c, other_pos, other_scale) {
+                    continue;
+                }
+                t.counters.object_cylspheres_tested += 1;
+                r = crate::transition::cylinder::cyl_intersects_sphere_scaled(
+                    ctx,
+                    t,
+                    c,
+                    other_pos,
+                    other_scale,
+                );
+                if r != TransitionState::Ok {
+                    break;
+                }
+            }
+        }
+    }
     r
+}
+
+/// Whether the mover's sphere already overlaps cylinder `c` of the object at `pos` where this
+/// step starts.
+fn camera_starts_in(
+    t: &Transition,
+    c: &crate::geom::CylSphere,
+    pos: &pyreal_primitives::Position,
+    scale: f32,
+) -> bool {
+    let m = crate::math::l2g(pos.frame.rotation);
+    let off = t.rules.block_offset(t.sphere_path.curr_pos.cell, pos.cell);
+    let low_pt = crate::math::localtoglobalvec(m, c.low_pt.mul(scale))
+        .add(pos.frame.origin)
+        .add(off);
+    let placed = crate::geom::CylSphere {
+        low_pt,
+        height: c.height * scale,
+        radius: c.radius * scale,
+    };
+    let s = Sphere::new(
+        t.sphere_path.global_curr_center[0],
+        t.sphere_path.global_sphere[0].radius,
+    );
+    let sum = (placed.radius - EPSILON) + s.radius;
+    placed.collides_with_sphere(&s, s.center.sub(placed.low_pt), sum)
 }
 
 /// Return cylinder spheres exactly as the geometry arm test needs them: `Some` only when the

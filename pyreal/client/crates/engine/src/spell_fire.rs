@@ -217,6 +217,18 @@ pub fn flash(seconds: f32) -> f32 {
     smooth(0.0, 0.06, t) * (1.0 - t)
 }
 
+/// How near the eye a spell's ball of light shows, over its radius: none with the eye inside it,
+/// whole from [`NEAR_WHOLE`] radii out, so a bolt leaving the caster does not fill the view.
+pub const NEAR_NONE: f32 = 1.0;
+pub const NEAR_WHOLE: f32 = 3.0;
+
+/// How much of a spell's ball of light of `radius` shows `distance` from the eye.
+#[must_use]
+pub fn near(distance: f32, radius: f32) -> f32 {
+    let r = radius.max(1e-3);
+    smooth(NEAR_NONE * r, NEAR_WHOLE * r, distance)
+}
+
 /// The colour a bolt's light takes from its flame: its own, paled a little toward the white it
 /// burns at.
 #[must_use]
@@ -235,6 +247,13 @@ mod tests {
     use super::*;
 
     const ORANGE: Vec3 = Vec3::new(1.0, 0.22, 0.06);
+
+    #[test]
+    fn a_ball_of_light_fades_out_as_the_eye_comes_into_it() {
+        assert!(near(0.5, 1.0) == 0.0 && near(1.0, 1.0) == 0.0);
+        assert!(near(2.0, 1.0) > 0.0 && near(2.0, 1.0) < 1.0);
+        assert!(near(3.0, 1.0) == 1.0 && near(30.0, 1.0) == 1.0);
+    }
 
     #[test]
     fn a_stream_is_emitted_by_the_metre_and_a_burst_is_finite() {

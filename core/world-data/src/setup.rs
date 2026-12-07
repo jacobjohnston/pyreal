@@ -47,6 +47,7 @@ pub fn setup_geometry(s: &Setup) -> SetupGeometry {
         // dat store to reach each part's graphics object. Empty here means "sphere arm".
         parts: Vec::new(),
         added_cyl_spheres: Vec::new(),
+        camera_cyl_spheres: Vec::new(),
     }
 }
 

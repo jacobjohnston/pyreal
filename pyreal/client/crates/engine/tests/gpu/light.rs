@@ -117,6 +117,99 @@ fn exposure_converges() {
     assert_eq!(engine.renderer.post.read_state(&engine.gpu).exposure, 0.5);
 }
 
+/// A Frost Bolt's setup, and its launch script at its largest (levels IV to VIII).
+const FROST_BOLT: u32 = 0x0200_040E;
+const FROST_LAUNCH: u32 = 0x3300_0117;
+
+/// A Frost Bolt cast at night from a metre and a half ahead of the eye and just under it, as from
+/// the character's eyes, flying away through the middle of the view at 15 m/s and stopping: the eye
+/// does not adapt to its light and frost, the exposure staying within a quarter stop of the
+/// night's (before, it fell five stops).
+#[test]
+fn a_frost_bolt_does_not_blind_the_eye() {
+    use std::sync::Arc;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = loaded(
+        &store,
+        &region,
+        Area {
+            center: 0xA9B4,
+            radius: 1,
+        },
+    );
+    engine.particles.smoke = true;
+    engine.renderer.bounce = false;
+    let camera = Camera {
+        pitch: -0.05,
+        ..holtburg_eye(&store, &region)
+    };
+    let night = SkyLight::at(&region, 0, 0.95);
+    let dt = 1.0 / 30.0;
+    engine.renderer.frame_seconds = Some(1.0 / 30.0);
+    let size = (160, 90);
+    for _ in 0..60 {
+        engine
+            .render_to_rgba(&camera, &night, size)
+            .expect("a frame");
+        engine.renderer.clock += dt;
+    }
+    let settled = engine.renderer.post.read_state(&engine.gpu).exposure;
+    let assets: Arc<dyn pyreal_animation::data::AnimAssets> = Arc::new(
+        pyreal_world_data::anim_assets::DatAnimAssets::new(Arc::clone(&store)),
+    );
+    let at = camera.position + camera.forward() * 1.5 - Vec3::Z * 0.4;
+    let mut bolt = pyreal_engine::body::Body::new(
+        assets,
+        pyreal_primitives::DataId(FROST_BOLT),
+        None,
+        pyreal_primitives::Frame::new(
+            pyreal_primitives::Vec3::new(at.x, at.y, at.z),
+            pyreal_primitives::Quat::IDENTITY,
+        ),
+    )
+    .expect("a Frost Bolt");
+    bolt.driver
+        .play_script_internal(pyreal_primitives::DataId(FROST_LAUNCH));
+    let mut loader = AssetLoader::default();
+    let mut least = settled;
+    // Two seconds: flying 0.6 s, then stopped where it is, its frost about it.
+    for frame in 0..60 {
+        if frame < 18 {
+            #[allow(clippy::cast_possible_truncation)]
+            let step = (15.0 * dt) as f32;
+            bolt.frame.origin.y += step;
+        }
+        bolt.advance(dt);
+        bolt.driver.update_parts(&bolt.frame);
+        bolt.driver.update_scripts();
+        bolt.driver.update_particles(true);
+        let _ = bolt.driver.take_events();
+        let _ = bolt.driver.take_effects();
+        for g in engine.particles.missing_sprites(&bolt.driver) {
+            pyreal_engine::particles::prepare_sprite(&mut engine, &mut loader, &store, g);
+        }
+        engine.particles.gather(
+            &bolt.driver,
+            pyreal_engine::cells::OUTSIDE,
+            Vec3::ZERO,
+            camera.position,
+            false,
+            false,
+            &pyreal_engine::fountains::Pools::default(),
+        );
+        engine
+            .render_to_rgba(&camera, &night, size)
+            .expect("a frame");
+        engine.renderer.clock += dt;
+        least = least.min(engine.renderer.post.read_state(&engine.gpu).exposure);
+    }
+    assert!(
+        least > settled * 0.84,
+        "the eye adapts to the bolt: exposure {settled} fell to {least}"
+    );
+}
+
 /// The physical sky: by day blue overhead and paler at the horizon, at night far darker, with
 /// stars; the land at the fog's end is drawn in the haze's colour, not its own.
 #[test]
@@ -643,6 +736,7 @@ fn cluster_lists_hold_the_lamps_that_touch_them() {
             + camera.right() * (rnd() - 0.5) * 140.0
             + Vec3::Z * (rnd() - 0.5) * 20.0;
         engine.lamps.push(Lamp {
+            copies: 1,
             position: p,
             colour: Vec3::ONE,
             candela: 0.01,

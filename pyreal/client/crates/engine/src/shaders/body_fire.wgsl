@@ -92,11 +92,13 @@ fn fire_field(p: vec3<f32>, near: ptr<function, array<u32, FIRE_NEAR>>, m: u32, 
         var dk = 0.0;
         var foot = 0.0;
         if ((pt.flags & 255u) == 6u) {
-            // A length of trail, burning cooler than the body.
+            // A length of trail, narrowing to its far end's share of its width, burning hotter
+            // where it is wide (by the blade) and cooler as it thins.
             let run = vec3<f32>(pt.height, bitcast<f32>(pt.colour), bitcast<f32>(pt.seed));
             let along = clamp(dot(q, run) / max(dot(run, run), 1e-6), 0.0, 1.0);
-            dk = length(q - run * along) - pt.reach;
-            foot = 0.35;
+            let r = pt.reach * mix(1.0, f32(pt.flags >> 16u) / 65535.0, along);
+            dk = length(q - run * along) - r;
+            foot = mix(0.2, 0.65, clamp(r * 2.8 / blend, 0.0, 1.0));
         } else {
             let swing = bitcast<f32>(pt.seed);
             if (swing > 0.0) {

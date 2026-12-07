@@ -684,6 +684,7 @@ fn translate_moves_the_flames_with_their_lamps() {
         spin: 0,
     });
     engine.lamps.push(pyreal_engine::lamps::Lamp {
+        copies: 1,
         position: at,
         colour: Vec3::ONE,
         candela: 1.0,
@@ -844,5 +845,46 @@ fn an_eviction_during_a_jump_keeps_the_waiting_ground() {
     assert!(
         d < 1.0,
         "the plain after the jump differs from a fresh load's by {d:.2} a channel"
+    );
+}
+
+/// A drawn face keeps its face and edge maps through a sweep: they ride in the record's views
+/// word, and freed they were handed to the next pictures, drawing those as the face's hair.
+#[test]
+fn a_drawn_faces_maps_are_kept_through_eviction() {
+    use pyreal_engine::asset::material::{flags, MaterialRecord, NO_TEXTURE};
+    use pyreal_engine::asset::texture::TexturePixels;
+
+    let mut engine = super::engine();
+    let mut loader = AssetLoader::default();
+    let add = |e: &mut Engine, bgra| {
+        e.materials
+            .add_texture(&e.gpu, &TexturePixels::solid(bgra))
+            .expect("a slot")
+    };
+    let skin = add(&mut engine, [120, 150, 200, 255]);
+    let face_map = add(&mut engine, [0, 0, 0, 255]);
+    let edge_map = add(&mut engine, [128, 128, 0, 255]);
+    let tile = add(&mut engine, [128, 128, 128, 255]);
+    let mut textures = [NO_TEXTURE; 6];
+    textures[0] = skin;
+    textures[5] = tile;
+    let record = MaterialRecord {
+        textures,
+        flags: flags::FACE | flags::HAS_BASE,
+        pad: face_map | (edge_map << 16),
+        ..MaterialRecord::default()
+    };
+    assert_eq!(record.face_slots(), Some([face_map, edge_map]));
+    let face = engine.materials.add_material(record).expect("a record");
+    engine.materials.pin_material(face);
+    pyreal_engine::evict::evict(&mut engine, &mut loader, []);
+    for slot in [skin, face_map, edge_map, tile] {
+        assert!(engine.materials.texture_live(slot), "slot {slot} kept");
+    }
+    let next = add(&mut engine, [0, 0, 255, 255]);
+    assert!(
+        ![face_map, edge_map].contains(&next),
+        "slot {next} is the face's"
     );
 }

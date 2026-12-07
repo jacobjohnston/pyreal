@@ -121,6 +121,9 @@ pub struct Lamp {
     /// A beam's light ([`LampKind::Beam`]): half its rod, from `position` to either end; it lights
     /// from the rod's nearest point. Nought for a lamp at a point.
     pub line: Vec3,
+    /// How many lamps alike in one place it stands for (a fixture placed twice): its light counted
+    /// that many times ([`merge_copies`]).
+    pub copies: u8,
 }
 
 impl Lamp {
@@ -147,6 +150,7 @@ pub fn viewer_lamp(at: Vec3, cell: u32) -> Lamp {
     const INTENSITY: f32 = 2.25;
     let range = 10.0 * RANGE_OF_FALLOFF;
     Lamp {
+        copies: 1,
         position: at,
         colour: Vec3::ONE,
         candela: 0.0,
@@ -668,7 +672,8 @@ pub fn glows(store: &RetailDatStore, id: DataId) -> Vec<LampSource> {
             continue;
         }
         // A glint (a gem golem's white sparkles) gives no light.
-        if crate::glow::glow_of(store, gid).is_some_and(|g| g.glint()) {
+        let glow = crate::glow::glow_of(store, gid);
+        if glow.is_some_and(|g| g.glint()) {
             continue;
         }
         // Steam drawn as a volume gives no light.
@@ -693,6 +698,7 @@ pub fn glows(store: &RetailDatStore, id: DataId) -> Vec<LampSource> {
             green,
             surfs.iter().any(|s| s.surface_type & 0x1_0000 != 0),
             green && crate::body_fire::fire_picture(store, gid).is_some(),
+            green && glow.is_some(),
             true,
             e.is_parent_local != 0,
             (e.start_scale, e.final_scale),
@@ -840,6 +846,7 @@ pub fn place(s: &LampSource, at: &Affine3A, cell: u32, object: u32) -> Lamp {
         s.colour.lerp(Vec3::splat(grey), paling)
     };
     Lamp {
+        copies: 1,
         position: at.transform_point3(s.offset),
         colour,
         candela,
@@ -944,6 +951,42 @@ pub fn frame_lamps_reaching(
     frame_lamps_within_by(lamps, planes, eye, |l| seen(l.cell) || touches(l), reach)
 }
 
+/// `lamps` (nearest first) with lamps alike in one place (a fixture placed twice, as some dungeon
+/// vents are) merged into the first of them, counted for each ([`Lamp::copies`], `lamp_copies` in
+/// the shaders): their light is the same, once shaded. Alike: in every way but the object they
+/// belong to and, for a steady lamp, its flicker's seed.
+#[must_use]
+pub fn merge_copies(lamps: Vec<Lamp>) -> Vec<Lamp> {
+    let alike = |a: &Lamp, b: &Lamp| {
+        let steady = a.flicker == Flicker::Steady;
+        Lamp {
+            object: b.object,
+            seed: if steady { b.seed } else { a.seed },
+            copies: b.copies,
+            ..*a
+        } == *b
+    };
+    let mut out: Vec<Lamp> = Vec::with_capacity(lamps.len());
+    // ORDER-OK: only looked up.
+    let mut at: std::collections::HashMap<[u32; 3], Vec<usize>> = std::collections::HashMap::new();
+    for l in lamps {
+        let key = l.position.to_array().map(f32::to_bits);
+        let same = at.entry(key).or_default();
+        match same
+            .iter()
+            .copied()
+            .find(|&k| alike(&out[k], &l) && out[k].copies < u8::MAX)
+        {
+            Some(k) => out[k].copies += 1,
+            None => {
+                same.push(out.len());
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
 /// The most lamps the probes' rays are lit by.
 pub const PROBE_LAMPS: usize = 32;
 
@@ -1004,7 +1047,8 @@ pub fn lamp_bytes_in(l: &Lamp, slot: u32, seed: u32, rooms: (u32, u32)) -> [u8; 
             | (u32::from(l.held) << 16)
             | (u32::from(l.moves()) << 17)
             | (u32::from(l.kind == LampKind::Vent) << 18)
-            | (u32::from(l.kind == LampKind::Beam) << 19),
+            | (u32::from(l.kind == LampKind::Beam) << 19)
+            | (u32::from(l.kind == LampKind::Authored) << 20),
         // A beam's lamp carries its rod in place of the client's light, which its colour stands for.
         if l.kind == LampKind::Beam {
             l.line.x
@@ -1025,7 +1069,7 @@ pub fn lamp_bytes_in(l: &Lamp, slot: u32, seed: u32, rooms: (u32, u32)) -> [u8; 
         }
         .to_bits(),
         (slot & 0xFF) | (seed << 8),
-        l.object & 0xFF_FFFF,
+        (l.object & 0xFF_FFFF) | u32::from(l.copies.max(1) - 1) << 24,
         rooms.0,
         rooms.1,
         l.intensity.to_bits(),

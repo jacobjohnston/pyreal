@@ -2,7 +2,7 @@
 //! its picture, whether that picture is retail's flame puff recoloured, and the setups whose
 //! default scripts make it, with how often each is placed.
 //!
-//! Usage: `acid_survey DAT_DIR`, or `acid_survey DAT_DIR --before` to count flame pictures too.
+//! Usage: `acid_survey DAT_DIR`, or `acid_survey DAT_DIR --before` to count flame and light pictures too.
 
 use std::collections::BTreeMap;
 
@@ -92,6 +92,8 @@ fn main() {
             tone.green,
             additive(&store, gid),
             !a.iter().any(|f| f == "--before") && fire.is_some(),
+            !a.iter().any(|f| f == "--before")
+                && pyreal_engine::glow::glow_of(&store, gid).is_some(),
             info.total_particles <= 0 && info.total_seconds <= 0.0,
             info.is_parent_local != 0,
             (info.start_scale, info.final_scale),

@@ -605,6 +605,7 @@ fn particle_seen(in: PartOut, front: bool) -> Seen {
         light = forward_light(c.rgb, in.world, -dir, -dir, 0.9, 0.0, 0.0, bits, in.clip.xy);
     }
     let lit = max(light, self_lit);
+    out.fixed = clamp(luma(self_lit) / max(luma(lit), 1e-12), 0.0, 1.0);
     if (in.l5.w > 0.5) {
         out.colour = vec4<f32>(min(lit * pre_exposure(), vec3<f32>(HDR_MOST)), a);
         return out;
@@ -620,7 +621,7 @@ const SOFT_REACTIVE: f32 = 0.3;
 @fragment
 fn fs_particle(in: PartOut, @builtin(front_facing) front: bool) -> SortedOut {
     let s = particle_seen(in, front);
-    var out = sorted_out(s.colour, s.additive);
+    var out = sorted_seen(s.colour, s.additive, s.fixed);
     if (!is_beam(in.flags) && ((in.flags & 3u) == 2u || (in.flags & 4096u) != 0u)) {
         out.reactive = vec4<f32>(clamp(out.colour.a * SOFT_REACTIVE, 0.0, 1.0));
     }
@@ -630,5 +631,5 @@ fn fs_particle(in: PartOut, @builtin(front_facing) front: bool) -> SortedOut {
 @fragment
 fn fs_particle_oit(in: PartOut, @builtin(front_facing) front: bool) -> OitOut {
     let s = particle_seen(in, front);
-    return oit_out(s.colour, s.additive, in.world);
+    return oit_seen(s.colour, s.additive, s.fixed, in.world);
 }

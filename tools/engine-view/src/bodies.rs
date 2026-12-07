@@ -65,6 +65,9 @@ pub struct Pose {
     pub facing: Option<f32>,
     pub time: Option<f64>,
     pub stride: Option<(f32, f32)>,
+    /// Swung round where it was put, its length pointing out (a weapon in a swing): the radius its
+    /// foot keeps, metres, and degrees a second.
+    pub swing: Option<(f32, f32)>,
     pub dress: Vec<Dress>,
     pub wear: Vec<Dress>,
     /// Scripts played on it (a spell's cast) that far into the clip, seconds.
@@ -97,7 +100,7 @@ pub struct Pose {
     pub eyes: bool,
 }
 
-/// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `dress`,
+/// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `swing`, `dress`,
 /// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `lift`, `translucency`, `fade`,
 /// `appear`, `vanish`, `hit`, `dissolve`, `id`, `placement`, `wcid`), split from the rest.
 fn pose(spec: &str) -> Result<(&str, Pose), String> {
@@ -127,6 +130,12 @@ fn pose(spec: &str) -> Result<(&str, Pose), String> {
             "stride" => {
                 let (x, y) = v.split_once(',').ok_or("stride takes VX,VY")?;
                 p.stride = Some((n(x)?, n(y)?));
+            }
+            "swing" => {
+                let (r, w) = v
+                    .split_once(',')
+                    .ok_or("swing takes RADIUS,DEG_PER_SECOND")?;
+                p.swing = Some((n(r)?, n(w)?));
             }
             "dress" => p.dress.push(dress(v)?),
             "wear" => p.wear.push(dress(v)?),
@@ -271,8 +280,8 @@ pub fn command(name: &str) -> Result<MotionCommand, String> {
 }
 
 /// An Aluvian man or woman as character creation dresses one from a fixed roll of its random
-/// draws: the setup, its object description and its sex's motion table.
-fn dressed(store: &RetailDatStore, who: Character) -> Option<(DataId, ObjDesc, DataId)> {
+/// draws: the setup, its object description, its sex's motion table and its sex's scale.
+fn dressed(store: &RetailDatStore, who: Character) -> Option<(DataId, ObjDesc, DataId, f32)> {
     let woman = who.woman;
     use pyreal_assets::Decode;
     let tables = pyreal_chargen::CreationTables::read(store)?;
@@ -319,6 +328,11 @@ fn dressed(store: &RetailDatStore, who: Character) -> Option<(DataId, ObjDesc, D
     );
     let setup = state.get_setup_id(cg);
     let table = state.sex(cg).map_or(DataId(0), |s| s.motion_table);
+    #[allow(clippy::cast_precision_loss)] // a percentage
+    let scale = state
+        .sex(cg)
+        .filter(|s| s.scale > 0)
+        .map_or(1.0, |s| s.scale as f32 / 100.0);
     let mut palettes = |id: DataId| -> Vec<DataId> {
         let read = || -> Option<Vec<DataId>> {
             let bytes = pyreal_primitives::AssetSource::read(store, id).ok()?;
@@ -336,7 +350,7 @@ fn dressed(store: &RetailDatStore, who: Character) -> Option<(DataId, ObjDesc, D
     };
     let (od, _) =
         pyreal_chargen::dress::chargen_objdesc(cg, &state, &tables.clothing, setup, &mut palettes);
-    Some((setup, od, table))
+    Some((setup, od, table, scale))
 }
 
 /// Setup `setup`'s object description in `dress`, each layer over the last as the server dresses a
@@ -489,7 +503,7 @@ pub fn make(
     let assets: Arc<dyn AnimAssets> = Arc::new(pyreal_world_data::anim_assets::DatAnimAssets::new(
         Arc::clone(store),
     ));
-    let (setup, od, table) = match spec.kind {
+    let (setup, od, table, scale) = match spec.kind {
         Kind::Setup(s, t) => {
             let od = if !worn.is_empty() {
                 let own = assets
@@ -505,15 +519,16 @@ pub fn make(
             } else {
                 Some(dressed_setup(store, DataId(s), dress).ok_or("the dress will not build")?)
             };
-            (DataId(s), od, t.map(DataId))
+            (DataId(s), od, t.map(DataId), spec.scale)
         }
         Kind::Character(who) => {
-            let (s, mut od, t) = dressed(store, who).ok_or("the creation tables will not read")?;
+            let (s, mut od, t, scale) =
+                dressed(store, who).ok_or("the creation tables will not read")?;
             // What it wears goes over its creation dress, its face kept.
             for d in worn {
                 wear(store, s, *d, &mut od);
             }
-            (s, Some(od), Some(t))
+            (s, Some(od), Some(t), scale)
         }
     };
     let scripted = assets
@@ -534,9 +549,9 @@ pub fn make(
     }
     // The object's scale on the driver and its parts, as the client sets a described one, before
     // the script fills its emitters.
-    if (spec.scale - 1.0).abs() > f32::EPSILON {
-        body.driver.scale = spec.scale;
-        let s = pyreal_primitives::Vec3::new(spec.scale, spec.scale, spec.scale);
+    if (scale - 1.0).abs() > f32::EPSILON {
+        body.driver.scale = scale;
+        let s = pyreal_primitives::Vec3::new(scale, scale, scale);
         body.driver.part_array.set_scale_internal(s);
     }
     // Its default script (queued by its setup; a water golem's body is its emitters), run in its
@@ -777,7 +792,7 @@ pub fn place_all(
         let mut n = b.place(engine, loader, store);
         b.draw_skin(engine, loader);
         let pick = ids.get(k).copied().flatten().unwrap_or(b.object);
-        let packed = whole(engine, loader, store, b, pick);
+        let packed = whole(engine, loader, store, b, pick, block);
         if packed && !pyreal_engine::pack::lays_over(b.setup) {
             b.remove(&mut engine.scene);
             n = 0;
@@ -823,14 +838,18 @@ fn whole(
     store: &RetailDatStore,
     b: &Body,
     pick: u32,
+    block: u16,
 ) -> bool {
     if b.skinned.is_some() {
         return false;
     }
-    let Some(mesh) = loader.pack_object(engine, store, b.setup, pick) else {
+    let Some(mesh) = loader.pack_object(engine, store, b.setup, pick, Some(block)) else {
         return false;
     };
-    let scale = b.driver.scale.max(loader.pack_least_scale(b.setup, pick));
+    let scale = b
+        .driver
+        .scale
+        .max(loader.pack_least_scale(store, b.setup, pick, Some(block)));
     // A one-part body's model follows its part as its motion table turns it.
     let frame = pyreal_engine::body::resting_part(store, b.setup)
         .and_then(|rest| pyreal_engine::body::whole_with_part(&b.driver, rest, scale))

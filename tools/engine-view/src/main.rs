@@ -19,7 +19,7 @@
 //!             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx]
 //!             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail]
 //!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3]
-//!             [--day-group N] [--clock SECONDS] [--frames 8] [--warm SECONDS] [--out place.png] [--window]
+//!             [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS] [--out place.png] [--window]
 //!             [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
 //!             [--landmarks off|landmarks|buildings]
 //!             [--object SETUP[/MOTION_TABLE][*SCALE][@X,Y[,Z]][;KEY=VALUE]...] [--character male|female[@X,Y[,Z]][;KEY=VALUE]...]
@@ -28,11 +28,12 @@
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
 //!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--no-wind] [--stride VX,VY]
-//!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
+//!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
 //! Scripted objects run their default scripts, and their emitters' particles are drawn;
 //! `--warm` runs them that long before the first frame with the bodies held, so a fall's cards are out;
+//! `--fps` sets how far apart the headless frames are (60 a second when not given);
 //! `--script` plays a script (a spell's effect) at a block-local place, `--body-script` on the
 //! asked-for bodies that far into the clip; `--oit` draws the
 //! translucent surfaces and particles order-independently rather than sorted.
@@ -62,13 +63,14 @@
 //!
 //! Bodies are animated: a library place's setups, each `--object` (a setup, with the motion table
 //! it moves by when not its own and the scale its weenie gives it) and each `--character` (an Aluvian dressed as character creation
-//! dresses one) stand where they are put, block-local in the view's block, or in a row in front
+//! dresses one, at its sex's scale) stand where they are put, block-local in the view's block, or in a row in front
 //! of the camera, facing it (or `--facing`, a compass heading), in `--stance` doing `--motion`,
 //! `--time-in-anim` seconds into it; `--dress` (repeated, each worn over the last), `--wear` (the
 //! items it wears, which cover its own dress and leave the setup's own parts elsewhere, or go over a
 //! character's creation dress) and
 //! `--translucency` describe them as a server describes a creature. A body's own `;KEY=VALUE`
-//! settings (`stance`, `motion`, `facing`, `time`, `stride`, `dress`, `wear`, `script`,
+//! settings (`stance`, `motion`, `facing`, `time`, `stride`, `swing` (RADIUS,DEG_PER_SECOND: swung
+//! round where it was put, its length pointing out, as a weapon in a swing), `dress`, `wear`, `script`,
 //! `translucency`, `placement` (the description's, 103 for an item on a house hook), and `lift`, metres over the ground it keeps as it walks) win over those flags
 //! for it alone; `fade` fades every part as the close camera fades the player; `appear` and
 //! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is;
@@ -257,6 +259,8 @@ struct Args {
     roles: bool,
     /// Every body walked at this velocity, metres a second east and north.
     stride: Option<(f32, f32)>,
+    /// Seconds between the headless frames its bodies are drawn through (`--fps`), a sixtieth.
+    step: f64,
     /// The camera turned this many degrees a frame, clockwise.
     turn: f32,
     /// The camera carried round the first body this many degrees a frame, anticlockwise, turning
@@ -271,6 +275,8 @@ struct Args {
     preview: bool,
     /// Faces given their detail off the frame, as the game gives it, frame by frame.
     faces_async: bool,
+    /// The frame at which a sweep frees what nothing draws, as the game's pools past their budget.
+    evict_at: Option<usize>,
     /// Players' heads drawn as the dats draw them, with no face detail or modelled hair.
     no_face_detail: bool,
     /// Pyreal's weather off (Weather Effects): its rain and snow, fresh snow cover and footprints.
@@ -279,6 +285,8 @@ struct Args {
     moon_phase: Option<(f32, f32)>,
     /// Every this many frames written beside `--out`, numbered.
     save_every: usize,
+    /// Each frame's exposure, its target and the mean light printed as it is drawn.
+    exposure_trace: bool,
     /// Bodies show whole when they appear and go at once when they vanish, as retail's do.
     no_appear: bool,
     /// The day the pack's dated stand-ins go by (today in UTC unless named).
@@ -421,16 +429,19 @@ impl Default for Args {
             grey_studio: false,
             roles: false,
             stride: None,
+            step: 1.0 / 60.0,
             turn: 0.0,
             orbit: 0.0,
             eyes: false,
             tunnel: None,
             preview: false,
             faces_async: false,
+            evict_at: None,
             no_face_detail: false,
             no_weather: false,
             moon_phase: None,
             save_every: 0,
+            exposure_trace: false,
             no_appear: false,
             date: None,
             set_time: None,
@@ -550,14 +561,15 @@ const USAGE: &str =
             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
             [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
-            [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8] [--warm SECONDS]
+            [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS]
             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail] [--no-macro]
             [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
             [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
             [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--no-wind] [--stride VX,VY]
-            [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]";
+            [--turn DEG] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
+            [--faces-async] [--evict-at FRAME]";
 
 fn parse() -> Result<Args, String> {
     let mut a = Args::default();
@@ -652,6 +664,13 @@ fn parse() -> Result<Args, String> {
             "--day-group" => a.group_given = Some(val()?.parse().map_err(|_| "--day-group")?),
             "--clock" => a.clock = Some(val()?.parse().map_err(|_| "--clock")?),
             "--frames" => a.frames = val()?.parse().map_err(|_| "--frames")?,
+            "--fps" => {
+                let fps = num(&val()?)?;
+                if fps < 1.0 {
+                    return Err("--fps takes frames a second, 1 or more".to_owned());
+                }
+                a.step = 1.0 / f64::from(fps);
+            }
             "--warm" => a.warm = val()?.parse().map_err(|_| "--warm")?,
             "--out" => a.out = Some(PathBuf::from(val()?)),
             "--window" => a.window = true,
@@ -740,6 +759,7 @@ fn parse() -> Result<Args, String> {
             "--tunnel" => a.tunnel = Some(num(&val()?)?),
             "--preview" => a.preview = true,
             "--faces-async" => a.faces_async = true,
+            "--evict-at" => a.evict_at = Some(val()?.parse().map_err(|_| "--evict-at")?),
             "--no-face-detail" => a.no_face_detail = true,
             "--no-weather" => a.no_weather = true,
             "--moon-phase" => {
@@ -747,6 +767,7 @@ fn parse() -> Result<Args, String> {
                 let (r, l) = v.split_once(',').ok_or("--moon-phase takes REZ,ALB")?;
                 a.moon_phase = Some((num(r)?, num(l)?));
             }
+            "--exposure-trace" => a.exposure_trace = true,
             "--save-every" => a.save_every = val()?.parse().map_err(|_| "--save-every")?,
             "--no-appear" => a.no_appear = true,
             "--date" => {
@@ -946,9 +967,6 @@ fn view(a: &Args) -> Result<View, String> {
         light,
     })
 }
-
-/// The frames a headless run draws its bodies through, a sixtieth of a second apart.
-const FRAME_STEP: f64 = 1.0 / 60.0;
 
 /// The loader, the bodies, and each body's own walk and scripts.
 type Loaded = (AssetLoader, Vec<Body>, Vec<bodies::Pose>);
@@ -1348,7 +1366,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
                 }
                 // Drawn through the headless frames, the last one at the time asked for.
                 #[allow(clippy::cast_precision_loss)]
-                let lead = (a.frames.max(1) - 1) as f64 * FRAME_STEP;
+                let lead = (a.frames.max(1) - 1) as f64 * a.step;
                 bodies::run(&mut b, (own.time.unwrap_or(a.time_in_anim) - lead).max(0.0));
                 made_setups.push(match spec.kind {
                     bodies::Kind::Setup(s, _) => Some(DataId(s)),
@@ -1614,10 +1632,10 @@ fn headless(a: &Args) -> Result<(), String> {
     engine.renderer.weather.soft_types = pyreal_engine::weather::soft_types(&v.region);
     engine.renderer.weather.hard_types = pyreal_engine::weather::hard_types(&v.region);
     settle_weather(&mut engine, a);
-    // Headless frames are a sixtieth of a second apart, whatever they take to draw.
+    // Headless frames are a sixtieth of a second apart (`--fps`), whatever they take to draw.
     #[allow(clippy::cast_possible_truncation)]
     {
-        engine.renderer.frame_seconds = Some(FRAME_STEP as f32);
+        engine.renderer.frame_seconds = Some(a.step as f32);
     }
     engine.renderer.cut_ground = !a.no_cut;
     engine.renderer.webs.on = !a.no_webs;
@@ -1711,11 +1729,13 @@ fn headless(a: &Args) -> Result<(), String> {
     }
     // Frames drawn before the first, the particles running and the bodies held.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let warm = (a.warm.max(0.0) / FRAME_STEP).round() as usize;
+    let warm = (a.warm.max(0.0) / a.step).round() as usize;
+    // Where each body was put: a swung one goes round it.
+    let centres: Vec<pyreal_primitives::Vec3> = bodies.iter().map(|b| b.frame.origin).collect();
     for step in 0..warm + a.frames.max(1) {
         let frame = step.saturating_sub(warm);
         if step > 0 && frame == 0 {
-            engine.renderer.clock += FRAME_STEP;
+            engine.renderer.clock += a.step;
         }
         if let Some((at, time)) = a.set_time.filter(|&(at, _)| at == frame && step >= warm) {
             light = SkyLight::at(&v.region, light.group, time);
@@ -1723,10 +1743,32 @@ fn headless(a: &Args) -> Result<(), String> {
         }
         if frame > 0 {
             #[allow(clippy::cast_possible_truncation)]
-            let step = FRAME_STEP as f32;
+            let step = a.step as f32;
             #[allow(clippy::cast_precision_loss)]
-            let now = frame as f64 * FRAME_STEP;
-            for (b, pose) in bodies.iter_mut().zip(&poses) {
+            let now = frame as f64 * a.step;
+            for ((b, pose), centre) in bodies.iter_mut().zip(&poses).zip(&centres) {
+                if let Some((radius, rate)) = pose.swing {
+                    // Round its place, its length (its z) pointing out along the radius.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let turn = rate.to_radians() * now as f32;
+                    let q = glam::Quat::from_rotation_z(turn)
+                        * glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+                    let (sin, cos) = (
+                        pyreal_primitives::num::math::sinf(turn),
+                        pyreal_primitives::num::math::cosf(turn),
+                    );
+                    b.frame.origin = pyreal_primitives::Vec3::new(
+                        centre.x + radius * cos,
+                        centre.y + radius * sin,
+                        centre.z,
+                    );
+                    b.frame.rotation = pyreal_primitives::Quat {
+                        w: q.w,
+                        x: q.x,
+                        y: q.y,
+                        z: q.z,
+                    };
+                }
                 // A deleted object moves no more, nor one that has hit.
                 let stride = pose.stride.filter(|_| {
                     pose.vanish.is_none_or(|v| now < v) && pose.hit.is_none_or(|h| now < h)
@@ -1749,25 +1791,25 @@ fn headless(a: &Args) -> Result<(), String> {
                 }
             }
             #[allow(clippy::cast_precision_loss)]
-            let t = frame as f64 * FRAME_STEP;
+            let t = frame as f64 * a.step;
             for (b, pose) in bodies.iter_mut().zip(&poses) {
                 for &(script, at) in &pose.scripts {
-                    if at <= t && at > t - FRAME_STEP {
+                    if at <= t && at > t - a.step {
                         let _ = b
                             .driver
                             .play_script_internal(pyreal_primitives::DataId(script));
                     }
                 }
-                if pose.hit.is_some_and(|at| at <= t && at > t - FRAME_STEP) {
+                if pose.hit.is_some_and(|at| at <= t && at > t - a.step) {
                     bodies::hit(b, !a.no_appear);
                 }
                 bodies::show(b, pose, t, !a.no_appear);
             }
-            bodies::advance(&mut engine, &mut loader, &v.store, &mut bodies, FRAME_STEP);
+            bodies::advance(&mut engine, &mut loader, &v.store, &mut bodies, a.step);
             if a.eyes {
                 eyes(&mut bodies, &mut camera, &mut engine);
             }
-            engine.renderer.clock += FRAME_STEP;
+            engine.renderer.clock += a.step;
             camera.yaw -= a.turn.to_radians();
             // Presentation only: where the camera stands, not anything the game computes.
             #[allow(clippy::disallowed_methods)]
@@ -1804,6 +1846,10 @@ fn headless(a: &Args) -> Result<(), String> {
             statics,
             camera.position,
         );
+        if a.evict_at == Some(frame) && step >= warm {
+            let gone = pyreal_engine::evict::evict(&mut engine, &mut loader, []);
+            println!("frame {frame}: evicted {gone:?}");
+        }
         if a.faces_async {
             loader.tick_faces(&mut engine, &v.store);
             for b in &bodies {
@@ -1829,6 +1875,7 @@ fn headless(a: &Args) -> Result<(), String> {
             format: engine.renderer.output_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&Default::default());
         let started = Instant::now();
@@ -1844,6 +1891,15 @@ fn headless(a: &Args) -> Result<(), String> {
             );
         }
         pixels = pyreal_engine::read_texture(&engine.gpu, &target, 4);
+        if a.exposure_trace && step >= warm {
+            let e = engine.renderer.post.read_state(&engine.gpu);
+            println!(
+                "trace {frame:4} exposure {:.4} target {:.4} mean {:.3e}",
+                e.exposure,
+                e.target,
+                pyreal_primitives::num::math::powf(2.0, e.mean_log2)
+            );
+        }
         if let (Some(out), true) = (
             &a.out,
             step >= warm && a.save_every > 0 && frame % a.save_every.max(1) == 0,
@@ -1978,11 +2034,17 @@ fn headless(a: &Args) -> Result<(), String> {
                 );
             }
             for e in b.driver.particles.iter() {
+                let id = pyreal_engine::particles::sprite_of(&e.info).0;
+                let look = engine
+                    .particles
+                    .sprites
+                    .get(&id)
+                    .and_then(Option::as_ref)
+                    .map(|s| pyreal_engine::particles::look_of(s, &e.info, true));
                 println!(
-                    "body {i} emitter (type {}, scale {:.2}) picture {:#010X}: {} live, role {:?}",
+                    "body {i} emitter (type {}, scale {:.2}) picture {id:#010X}: {} live, role {:?}, look {look:?}",
                     e.info.emitter_type,
                     e.info.start_scale,
-                    pyreal_engine::particles::sprite_of(&e.info).0,
                     e.live().count(),
                     engine.particles.role_now(e)
                 );
@@ -2245,6 +2307,7 @@ fn preview(
         format: pyreal_engine::overlay::FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut pass = PreviewPass::new(&engine.gpu, &engine.materials);
     pass.draw(
@@ -2281,6 +2344,7 @@ fn tunnel(engine: &Engine, a: &Args, seconds: f32) -> Vec<u8> {
         format: engine.renderer.output_format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let mut space = PortalSpace::new(&engine.gpu);
@@ -2520,6 +2584,7 @@ fn load_ui(
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     engine.gpu.queue.write_texture(
         t.as_image_copy(),
@@ -2703,7 +2768,7 @@ mod window {
                 .formats
                 .iter()
                 .copied()
-                .find(wgpu::TextureFormat::is_srgb)
+                .find(wgpu::TextureFormat::has_srgb_suffix)
                 .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
             let size = window.inner_size();
             let config = wgpu::SurfaceConfiguration {

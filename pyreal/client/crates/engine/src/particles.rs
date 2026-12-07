@@ -82,6 +82,8 @@ impl Sprite {
 /// last stepped at, and the turn its animation gives it a step (a gull wheeling round its spot).
 pub struct Host {
     pub driver: MotionDriver,
+    /// The setup it places (none for a script played at a frame).
+    pub setup: DataId,
     pub frame: Frame,
     pub cell: u32,
     pub object: u32,
@@ -108,8 +110,44 @@ pub struct Host {
     pub pools: Vec<crate::fountains::PoolFace>,
     /// Where its own streams meet that water ([`crate::fountains::spills`]): rung there.
     pub spills: Vec<crate::fountains::Spill>,
+    /// Where the streams of the pack model drawn for it leave, and how fast, in its own frame
+    /// ([`crate::fountains::own_water`]): drawn in place of its jets.
+    pub spouts: Vec<(glam::Vec3, glam::Vec3)>,
+    /// The colour those streams lean toward ([`crate::fountains::hue_bits`]); 0 for clear.
+    pub spout_hue: u32,
     /// Which of a lighthouse beacon's hosts it is, if it is one ([`crate::beacons::is_beacon`]).
     pub beacon: Option<u8>,
+}
+
+/// Where a placed setup stands, to the centimetre and a thousandth of a turn and of its scale: two
+/// with one key are copies of each other ([`twin_key`]).
+pub type TwinKey = [i32; 10];
+
+/// A placed setup's [`TwinKey`] (none for a script played at a frame): copies of one setup in one
+/// cell at one place, turned alike and as large, draw their volume once, laid over itself once for
+/// each copy (`puffs.wgsl`'s `puff_copies`).
+#[must_use]
+pub fn twin_key(setup: DataId, cell: u32, frame: &Frame, scale: f32) -> Option<TwinKey> {
+    if setup.0 == 0 {
+        return None;
+    }
+    let q = |v: f32, k: f32| pyreal_primitives::num::to_i32((v * k).round()); // rounded metres and turns
+    let (o, r) = (frame.origin, frame.rotation);
+    // A turn and its negation turn alike.
+    let s = if r.w < 0.0 { -1.0 } else { 1.0 };
+    #[allow(clippy::cast_possible_wrap)] // compared, never read as numbers
+    Some([
+        setup.0 as i32,
+        cell as i32,
+        q(o.x, 100.0),
+        q(o.y, 100.0),
+        q(o.z, 100.0),
+        q(r.w * s, 1000.0),
+        q(r.x * s, 1000.0),
+        q(r.y * s, 1000.0),
+        q(r.z * s, 1000.0),
+        q(scale, 1000.0),
+    ])
 }
 
 /// The shortest step an animated static takes (the physics quantum's, less its tolerance) and the
@@ -380,6 +418,8 @@ pub struct Particles {
     /// Each run of vapour balls in `puffs` (first, how many) and how far its balls are on the
     /// whole, far to near, so it is drawn among the translucent in order.
     pub puff_runs: Vec<PuffRun>,
+    /// The vapour balls' place in `drawn`, for [`Particles::vapour_bodies`].
+    pub vapour: std::ops::Range<usize>,
     /// Lightning in a body's volume ([`crate::bolts`]): each strike by its particle's seed, kept
     /// for its own life, the strikes gathered since the last frame (body, where it stands, seed,
     /// brightness, cell, its lamp's share), the records that are no particle's (a strike's
@@ -492,6 +532,7 @@ impl Default for Particles {
             hazes: (0, 0),
             puffs: (0, 0),
             puff_runs: Vec::new(),
+            vapour: 0..0,
             strikes: HashMap::new(),
             struck: Vec::new(),
             records: Vec::new(),
@@ -840,6 +881,27 @@ fn affine(f: &Frame, s: f32) -> Affine3A {
 }
 
 impl Particles {
+    /// Last frame's marched vapour bodies' balls by kind and picture, most first: what a device
+    /// loss in the translucent pass was drawing (`acid`, `steam`, `smoke` and the rest).
+    #[must_use]
+    pub fn vapour_bodies(&self) -> Vec<(&'static str, u32, usize)> {
+        const KINDS: [&str; 12] = [
+            "acid", "steam", "frost", "smoke", "dust", "vortex", "snow", "portal", "haze", "gas",
+            "fume", "wisp",
+        ];
+        let mut seen: Vec<(&'static str, u32, usize)> = Vec::new();
+        for d in self.drawn.get(self.vapour.clone()).unwrap_or_default() {
+            let Look::Puff(k) = d.look else { continue };
+            let kind = KINDS.get(usize::from(k)).copied().unwrap_or("other");
+            match seen.iter_mut().find(|s| s.0 == kind && s.1 == d.sprite) {
+                Some(s) => s.2 += 1,
+                None => seen.push((kind, d.sprite, 1)),
+            }
+        }
+        seen.sort_by_key(|s| std::cmp::Reverse(s.2));
+        seen
+    }
+
     /// A host for setup `setup` at `frame` (render space) and `scale`, in cell slot `cell`, a part
     /// of object `object`: when its setup names a default script. Whether one was made.
     pub fn spawn(
@@ -904,6 +966,7 @@ impl Particles {
         driver.update_parts(&frame);
         self.hosts.push(Host {
             driver,
+            setup,
             frame,
             cell,
             object,
@@ -919,6 +982,8 @@ impl Particles {
             shadow: false,
             pools: Vec::new(),
             spills: Vec::new(),
+            spouts: Vec::new(),
+            spout_hue: 0,
             beacon: None,
         });
         true
@@ -939,6 +1004,7 @@ impl Particles {
         }
         self.hosts.push(Host {
             driver,
+            setup: DataId(0),
             frame,
             cell,
             object: u32::MAX,
@@ -954,6 +1020,8 @@ impl Particles {
             shadow: false,
             pools: Vec::new(),
             spills: Vec::new(),
+            spouts: Vec::new(),
+            spout_hue: 0,
             beacon: None,
         });
         true
@@ -1573,10 +1641,23 @@ impl Particles {
                     .collect()
             })
             .unwrap_or_default();
+        // A setup placed more than once in one place (a vent, in some dungeons) draws its volume
+        // once, by its first copy, laid over itself once for each copy ([`twin_key`]).
+        // ORDER-OK: only looked up.
+        let mut copies: HashMap<TwinKey, (usize, u32)> = HashMap::new();
+        for (host, h) in self.hosts.iter().enumerate().filter(|(_, h)| seen(h.cell)) {
+            if let Some(k) = twin_key(h.setup, h.cell, &h.frame, h.driver.scale) {
+                copies.entry(k).or_insert((host, 0)).1 += 1;
+            }
+        }
         for (host, h) in self.hosts.iter().enumerate() {
             if !seen(h.cell) {
                 continue;
             }
+            // How many copies its volume stands for: none for a copy after the first.
+            let copied = twin_key(h.setup, h.cell, &h.frame, h.driver.scale)
+                .and_then(|k| copies.get(&k))
+                .map_or(1, |&(first, n)| if first == host { n } else { 0 });
             let gate = crate::gates::gate_of(&h.driver, &self.sprites, Vec3::ZERO);
             if let Some(g) = &gate {
                 if let Some(script) = crate::gates::script_of(&h.driver) {
@@ -1688,6 +1769,10 @@ impl Particles {
                 } else {
                     look
                 };
+                // A copy's volume is its first copy's.
+                if copied == 0 && crate::puffs::copies_laid(look) {
+                    continue;
+                }
                 // A swamp vent's wisps stand as one column over its mouth, whatever its puffs.
                 if look == Look::Puff(crate::puffs::WISP) {
                     let foot = whirl(&h.driver, e).0;
@@ -1709,6 +1794,11 @@ impl Particles {
                         );
                         anchor(&mut transform, foot);
                         transform.matrix3.x_axis.y = top;
+                        if copied > 1 {
+                            #[allow(clippy::cast_precision_loss)] // a few
+                            let n = copied as f32;
+                            transform.matrix3.x_axis.z = n;
+                        }
                         self.drawn.push(Drawn {
                             sprite: id,
                             transform,
@@ -1824,6 +1914,12 @@ impl Particles {
                     // Heavy gas pools as it ages: its mark rides in the same entry.
                     if look == Look::Puff(crate::puffs::GAS) && crate::puffs::gas_pools(&e.info) {
                         transform.matrix3.y_axis.z = 1.0;
+                    }
+                    // Its copies, in another empty entry.
+                    if copied > 1 && crate::puffs::copies_laid(look) {
+                        #[allow(clippy::cast_precision_loss)] // a few
+                        let n = copied as f32;
+                        transform.matrix3.x_axis.z = n;
                     }
                     // A veil's puff fades in rather than appearing whole.
                     if look == Look::Veil {
@@ -1991,6 +2087,7 @@ impl Particles {
         runs.sort_by(|a, b| b.2.total_cmp(&a.2));
         self.puffs = puffs;
         self.puff_runs = runs;
+        self.vapour = vapour..haze;
         // The hazes, one instance each.
         let first = u32::try_from(self.instances.len()).unwrap_or(0);
         let room = MAX_PARTICLES.saturating_sub(self.instances.len());
@@ -2506,7 +2603,9 @@ impl Particles {
                 let (r, strength) = sf::core(scale, seed, self.clock);
                 let group = self.gathered;
                 // Its light shines out through the ice: drawn at the star's face toward the eye.
-                let face = at + (eye - at).normalize_or(Vec3::Z) * sf::FACE * scale;
+                let face = at
+                    + (eye - at).normalize_or(Vec3::Z)
+                        * (sf::FACE * scale).min(at.distance(eye) / 3.0);
                 glow(
                     heat(sf::WHITE, sf::HALO_STRENGTH * strength),
                     sf::HALO_SIZE * scale,
@@ -3409,6 +3508,33 @@ impl Particles {
         self.external.extend(out);
     }
 
+    /// Vapour run `run`'s balls ([`Self::puff_runs`]): each one's centre and reach, metres.
+    #[must_use]
+    pub fn run_balls(&self, run: PuffRun) -> Vec<(Vec3, f32)> {
+        let (first, count) = (run.0 as usize, run.1 as usize);
+        self.instances
+            .get(first..first + count)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|&(i, _)| self.drawn.get(i))
+            .map(|d| {
+                (
+                    Vec3::from(d.transform.translation),
+                    d.transform.matrix3.x_axis.x * crate::puffs::PUFF_SIZE,
+                )
+            })
+            .collect()
+    }
+
+    /// Vapour run `run`'s kind ([`crate::puffs`]).
+    #[must_use]
+    pub fn run_kind(&self, run: PuffRun) -> u8 {
+        #[allow(clippy::cast_possible_truncation)] // five bits
+        self.instances
+            .get(run.0 as usize)
+            .map_or(0, |&(_, word)| ((word >> 23) & 31) as u8)
+    }
+
     /// This frame's particles as the GPU reads them.
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
@@ -3499,13 +3625,18 @@ impl Particles {
                     let own = s.and_then(|s| s.as_ref()).and_then(|s| s.glow);
                     crate::sparks::light(tint, mote, own).word(p.alpha)
                 }
-                (Look::Heat { tint, strength }, _) => crate::glow::Glow {
-                    kind: crate::glow::GlowKind::Ball,
-                    colour: crate::sparks::unpack(tint),
-                    strength: f32::from(strength) / 255.0,
-                    spread: crate::spell_fire::SPREAD,
+                (Look::Heat { tint, strength }, s) => {
+                    // Faded as the eye comes into it.
+                    let half = s.and_then(|s| s.as_ref()).map_or(1.0, |s| s.half);
+                    let radius = p.transform.matrix3.x_axis.length() * half;
+                    crate::glow::Glow {
+                        kind: crate::glow::GlowKind::Ball,
+                        colour: crate::sparks::unpack(tint),
+                        strength: f32::from(strength) / 255.0,
+                        spread: crate::spell_fire::SPREAD,
+                    }
+                    .word(p.alpha * crate::spell_fire::near(p.distance, radius))
                 }
-                .word(p.alpha),
                 (Look::Flake(0), _) => crate::rime::FLAKE_LIGHT.word(p.alpha),
                 (Look::Flake(_), _) => crate::rime::GLINT_LIGHT.word(p.alpha),
                 (Look::Fire, Some(Some(s))) => {
@@ -3518,6 +3649,27 @@ impl Particles {
             }
         }
         out
+    }
+}
+
+/// Where a particle's record ([`Particles::bytes`]) holds its word, bytes in.
+const WORD_AT: usize = 48;
+
+/// Marks each of `runs` in `bytes` ([`Particles::bytes`]) as marched at half size into its
+/// quarter: each of its records' words takes the quarter, one more, at
+/// [`crate::puffs::HALF_SHIFT`].
+pub fn mark_halves(bytes: &mut [u8], runs: &[(PuffRun, u32)]) {
+    #[allow(clippy::cast_possible_truncation)] // a record's size
+    let size = PARTICLE_SIZE as usize;
+    for &((first, count, _), quarter) in runs {
+        for i in first as usize..(first + count) as usize {
+            let at = i * size + WORD_AT;
+            if let Some(w) = bytes.get_mut(at..at + 4) {
+                let word = u32::from_le_bytes([w[0], w[1], w[2], w[3]])
+                    | (quarter + 1) << crate::puffs::HALF_SHIFT;
+                w.copy_from_slice(&word.to_le_bytes());
+            }
+        }
     }
 }
 

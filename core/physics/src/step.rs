@@ -2191,7 +2191,25 @@ impl PhysicsWorld {
         from: &Position,
         to: &Position,
     ) -> Option<Transition> {
-        self.sweep(mover, state, sphere, start_cell, from, to, false, false)
+        self.sweep(
+            mover, state, sphere, start_cell, from, to, false, false, false,
+        )
+    }
+
+    /// [`Self::sweep_sphere`] for the camera's eye: it also meets the cylinders objects carry for
+    /// the camera alone ([`crate::SetupGeometry::camera_cyl_spheres`]).
+    pub fn sweep_camera(
+        &mut self,
+        mover: PhysHandle,
+        state: u32,
+        sphere: Sphere,
+        start_cell: CellId,
+        from: &Position,
+        to: &Position,
+    ) -> Option<Transition> {
+        self.sweep(
+            mover, state, sphere, start_cell, from, to, false, false, true,
+        )
     }
 
     /// [`Self::sweep_sphere`], but the sphere slides along what it meets instead of stopping
@@ -2231,7 +2249,9 @@ impl PhysicsWorld {
         to: &Position,
     ) -> Option<Transition> {
         let steps = self.ground_under(mover, state, sphere, start_cell, from);
-        self.sweep(mover, state, sphere, start_cell, from, to, true, steps)
+        self.sweep(
+            mover, state, sphere, start_cell, from, to, true, steps, false,
+        )
     }
 
     /// Whether walkable ground is no more than the sphere's radius under it at `at`: the
@@ -2246,14 +2266,16 @@ impl PhysicsWorld {
     ) -> bool {
         let mut below = *at;
         below.frame.origin.z -= sphere.radius;
-        self.sweep(mover, state, sphere, start_cell, at, &below, false, false)
-            .is_some_and(|t| {
-                let c = &t.collision_info;
-                let fell = at.frame.origin.z - t.sphere_path.curr_pos.frame.origin.z;
-                c.collision_normal_valid
-                    && crate::is_valid_walkable(c.collision_normal)
-                    && fell < sphere.radius - globals::EPSILON
-            })
+        self.sweep(
+            mover, state, sphere, start_cell, at, &below, false, false, false,
+        )
+        .is_some_and(|t| {
+            let c = &t.collision_info;
+            let fell = at.frame.origin.z - t.sphere_path.curr_pos.frame.origin.z;
+            c.collision_normal_valid
+                && crate::is_valid_walkable(c.collision_normal)
+                && fell < sphere.radius - globals::EPSILON
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2267,6 +2289,7 @@ impl PhysicsWorld {
         to: &Position,
         slides: bool,
         steps: bool,
+        camera: bool,
     ) -> Option<Transition> {
         let idx = self.pool.make()?;
         let mut t = self.pool.take(idx);
@@ -2283,6 +2306,7 @@ impl PhysicsWorld {
         };
         t.object_info.slides = slides;
         t.object_info.steps = steps;
+        t.object_info.camera = camera;
         // Initialize one unscaled transition sphere for the viewer. The
         // object's own `scale` is deliberately not used: the camera sphere is a world constant.
         t.sphere_path.init_sphere(&[sphere], 1.0);

@@ -643,6 +643,12 @@ impl MaterialRecord {
         self.pad & VIEWS_BREW != 0 && self.flags & (flags::IMPOSTOR | flags::FACE) == 0
     }
 
+    /// A face's face map and edge map slots, held in the views word ([`flags::FACE`]).
+    #[must_use]
+    pub fn face_slots(&self) -> Option<[u32; 2]> {
+        (self.flags & flags::FACE != 0).then_some([self.pad & 0xFFFF, self.pad >> 16])
+    }
+
     /// The record for `desc`, with each map's texture slot from `slot` ([`NO_TEXTURE`] where the
     /// map is missing or will not load, whose `HAS_*` flag then goes too).
     pub fn new(desc: &MaterialDesc, mut slot: impl FnMut(&TextureKey) -> Option<u32>) -> Self {

@@ -52,6 +52,9 @@ pub struct SetupGeometry {
     /// Cylinders a host adds to the setup's own shape, tested after whichever arm the object
     /// takes and registered with it. Retail data never fills it.
     pub added_cyl_spheres: Vec<CylSphere>,
+    /// Cylinders only the camera meets ([`crate::transition::objectinfo::ObjectInfo::camera`]),
+    /// such as a mushroom cap the data gives no collision; registered with the object.
+    pub camera_cyl_spheres: Vec<CylSphere>,
 }
 
 /// One setup part as needed for BSP collision.

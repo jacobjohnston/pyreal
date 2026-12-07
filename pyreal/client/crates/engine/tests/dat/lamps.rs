@@ -46,8 +46,9 @@ fn a_dungeons_coloured_lights_keep_retails_colour_in_a_room() {
 }
 
 /// A gem golem's white sparkles (star 0x010010F9) are glints and light nothing: the ice golem
-/// 0x020007D8 has no glow lamp. A pale blue star and a white ball are still lights, and a body
-/// with coloured lights beside the same sparkles (0x02000A6A) keeps its glow.
+/// 0x020007D8 has no glow lamp. A pale blue star and a white ball are still lights. A rift with
+/// the same sparkles beside its coloured balls (the Unstable Rift 0x02000A6A and its kin) lights
+/// by its own coloured light, and its green balls give it no acid glow.
 #[test]
 fn a_gem_golems_sparkles_are_glints_that_light_nothing() {
     use pyreal_engine::glow::glow_of;
@@ -62,7 +63,21 @@ fn a_gem_golems_sparkles_are_glints_that_light_nothing() {
     assert!(!glint(0x0100_108F), "a pale blue star");
     assert!(!glint(0x0100_1065), "a white ball");
     assert!(glows(&store, DataId(0x0200_07D8)).is_empty());
-    assert!(!glows(&store, DataId(0x0200_0A6A)).is_empty());
+    for rift in [
+        0x0200_0A69,
+        0x0200_0A6A,
+        0x0200_0A6B,
+        0x0200_0C0F,
+        0x0200_1018,
+    ] {
+        assert!(glows(&store, DataId(rift)).is_empty(), "{rift:#010X}");
+        assert!(
+            examine(&store, DataId(rift))
+                .iter()
+                .any(|s| s.kind == LampKind::Authored && s.intensity >= 100.0),
+            "{rift:#010X} keeps its own light"
+        );
+    }
 }
 
 /// A pack that makes the ice golem's pictures (0x050018D0, 0x050018D1) clear crystal.

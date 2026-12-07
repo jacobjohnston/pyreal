@@ -61,7 +61,7 @@ const BALL_REACH: f32 = 1.15;
 /// Where a portal fades out, a share of its swirl's reach.
 const FADE_FROM: f32 = 0.85;
 
-/// A portal as it is drawn: the middle of its disc, its facing (drawn toward the eye), its radius
+/// A portal as it is drawn: the middle of its disc, its facing (the disc's own), its radius
 /// and the ground under it (render space); its colour and its heart's (linear, the brightest
 /// channel at most 1), a seed of its own, and a picture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -259,8 +259,9 @@ pub fn drawn(
     if shown <= 0.0 {
         return Vec::new();
     }
-    // Its disc carries its own axis (the shader turns it toward the eye and keeps it near its own
-    // plane); its dust is drawn in about that axis, which holds still however the eye moves.
+    // Its disc carries its own axis (the shader lays it flat in its doorway, sunk away from the
+    // eye, with a line of glow along its plane near edge on); its dust is drawn in about the axis
+    // the eye sees.
     let mut out = vec![Drawn {
         sprite: g.sprite,
         transform: ball(g),
@@ -453,6 +454,7 @@ pub fn motes(g: &Gate, now: f64, eye: Vec3, air: Air) -> Vec<Mote> {
     )]
     let count = (MOTES as f32 * near.sqrt() * air.stirred()).ceil() as u32;
     let mut out = Vec::with_capacity(count as usize);
+    let axis = view_axis(g, eye);
     for i in 0..count {
         let h = g.seed ^ i.wrapping_mul(0x27D4_EB2F);
         let trip = f64::from(MOTE_TRIP[0] + (MOTE_TRIP[1] - MOTE_TRIP[0]) * unit(h));
@@ -460,17 +462,16 @@ pub fn motes(g: &Gate, now: f64, eye: Vec3, air: Air) -> Vec<Mote> {
         #[allow(clippy::cast_possible_truncation)] // a trip's number and share
         let (n, t) = (run.floor() as i64 as u32, run.fract() as f32);
         let k = h ^ n.wrapping_mul(0x1656_67B1);
-        let at = place(g, k, t);
+        let at = place(g, axis, k, t);
         #[allow(clippy::cast_possible_truncation)] // a trip's seconds
         let glimpse = MOTE_GLIMPSE / trip as f32;
-        let streak = at - place(g, k, (t - glimpse).max(0.0));
-        let inside = inside(g, at);
+        let streak = at - place(g, axis, k, (t - glimpse).max(0.0));
+        let inside = inside(g, axis, at);
         // Shown as it starts, swallowed as it reaches the heart.
         let mut alpha = smooth(t / MOTE_SHOW) * smooth(inside / MOTE_SWALLOWED) * near;
         let purple = smooth((MOTE_HORIZON[0] - inside) / MOTE_HORIZON[1] + 0.5);
-        // Behind the disc as the eye sees it (turned to face it): hidden by the swirl.
-        let facing = (eye - g.centre).normalize_or(g.axis);
-        let (de, dm) = ((eye - g.centre).dot(facing), (at - g.centre).dot(facing));
+        // Behind the disc as the eye sees it: hidden by the swirl.
+        let (de, dm) = ((eye - g.centre).dot(axis), (at - g.centre).dot(axis));
         if de * dm < 0.0 {
             let cross = eye + (at - eye) * (de / (de - dm));
             let r = cross.distance(g.centre) / g.radius;
@@ -505,11 +506,27 @@ pub fn streaked(m: Mote) -> Affine3A {
     }
 }
 
+/// How square to the eye (a cosine, from and to) the flat disc gives way to a line of glow along
+/// its plane, as the shader's `GATE_SWITCH`.
+const SWITCH: [f32; 2] = [0.1, 0.4];
+
+/// Gate `g`'s disc's axis seen from `eye`, as the shader draws it: its own facing laid level and
+/// toward the eye's side, giving way to the eye itself as it is seen near edge on.
+#[must_use]
+pub fn view_axis(g: &Gate, eye: Vec3) -> Vec3 {
+    let level = Vec3::new(g.axis.x, g.axis.y, 0.0).normalize_or(g.axis);
+    let e = (eye - g.centre).normalize_or(level);
+    let own = if level.dot(e) < 0.0 { -level } else { level };
+    let flat = smooth((own.dot(e) - SWITCH[0]) / (SWITCH[1] - SWITCH[0]));
+    e.lerp(own, flat).normalize_or(own)
+}
+
 /// Where the mote of trip `k` is `t` (0 to 1) of the way through it: it starts round the portal,
 /// mostly low (the ground's dust), and closes in ever faster on the disc's middle, turning about
-/// its axis faster the nearer it is and drawn into the disc's plane as it comes.
+/// `axis` (the disc's as the eye sees it) as the swirl's arms do, faster the nearer it is, and drawn
+/// into the disc's plane and down its funnel as it comes.
 #[must_use]
-pub fn place(g: &Gate, k: u32, t: f32) -> Vec3 {
+pub fn place(g: &Gate, axis: Vec3, k: u32, t: f32) -> Vec3 {
     let turn = std::f32::consts::TAU * unit(k ^ 1);
     let out_by = MOTE_FROM[0] + (MOTE_FROM[1] - MOTE_FROM[0]) * unit(k ^ 2);
     let high = MOTE_HIGH * unit(k ^ 3) * unit(k ^ 3);
@@ -519,32 +536,32 @@ pub fn place(g: &Gate, k: u32, t: f32) -> Vec3 {
         g.base + 0.05 + high,
     );
     let d = start - g.centre;
-    let along = d.dot(g.axis);
-    let across = d - g.axis * along;
+    let along = d.dot(axis);
+    let across = d - axis * along;
     // What is left of the way: a slow drift that quickens without end as it nears, as a fall
     // into a well does; and the turn so far, faster the nearer.
     let left = powf((1.0 - t).max(0.0), MOTE_FALL);
     let spun = MOTE_SPIN * std::f32::consts::TAU * logf(1.0 / (left + 0.06)) / logf(1.0 / 0.06);
-    let turned = across * cosf(spun) + g.axis.cross(across) * sinf(spun);
+    let turned = across * cosf(spun) - axis.cross(across) * sinf(spun);
     let wobble = Vec3::new(
         sinf(t * 9.0 + unit(k ^ 4) * 6.0),
         sinf(t * 7.0 + unit(k ^ 5) * 6.0),
         sinf(t * 8.0 + unit(k ^ 6) * 6.0),
     ) * (0.12 * left);
-    let at = g.centre + turned * left + g.axis * (along * powf(left, 1.3)) + wobble;
+    let at = g.centre + turned * left + axis * (along * powf(left, 1.3)) + wobble;
     // Down the funnel as it nears the heart.
     let off = at - g.centre;
-    let flat = (off - g.axis * off.dot(g.axis)).length() / g.radius;
-    at + g.axis * sunk(flat, g.radius)
+    let flat = (off - axis * off.dot(axis)).length() / g.radius;
+    at + axis * sunk(flat, g.radius)
 }
 
-/// How far `at` is from gate `g`'s heart, over its radius: across its axis, and off its funnel's
+/// How far `at` is from gate `g`'s heart, over its radius: across `axis`, and off its funnel's
 /// face along it.
 #[must_use]
-pub fn inside(g: &Gate, at: Vec3) -> f32 {
+pub fn inside(g: &Gate, axis: Vec3, at: Vec3) -> f32 {
     let off = at - g.centre;
-    let along = off.dot(g.axis);
-    let flat = (off - g.axis * along).length() / g.radius;
+    let along = off.dot(axis);
+    let flat = (off - axis * along).length() / g.radius;
     let behind = (along - sunk(flat, g.radius)) / g.radius;
     (flat * flat + behind * behind).sqrt()
 }
@@ -611,7 +628,7 @@ mod tests {
             assert!(a.len() <= MOTES as usize);
             for m in &a {
                 assert!(m.at.distance(g.centre) < MOTE_FROM[1] + MOTE_HIGH + 0.5);
-                if inside(&g, m.at) < 0.5 {
+                if inside(&g, view_axis(&g, eye), m.at) < 0.5 {
                     assert!(m.purple > 0.99, "{m:?}");
                     ends += 1;
                 }
@@ -620,14 +637,15 @@ mod tests {
         assert!(ends > 0, "no mote reached the heart");
         // Each trip: closing slowly as it starts, fast as it ends, and ending at the heart.
         for k in 0..64 {
-            let throat = g.centre + g.axis * sunk(0.0, g.radius);
-            let left = |t: f32| place(&g, k, t).distance(throat);
+            let axis = view_axis(&g, eye);
+            let throat = g.centre + axis * sunk(0.0, g.radius);
+            let left = |t: f32| place(&g, axis, k, t).distance(throat);
             let (drift, plunge) = (
                 (left(0.0) - left(0.5)) / 0.5,
                 (left(0.95) - left(1.0)) / 0.05,
             );
             assert!(plunge > drift.abs() * 5.0, "trip {k}: {drift} {plunge}");
-            assert!(place(&g, k, 1.0).distance(throat) < 0.05, "trip {k}");
+            assert!(place(&g, axis, k, 1.0).distance(throat) < 0.05, "trip {k}");
         }
     }
 

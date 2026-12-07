@@ -76,6 +76,10 @@ pub struct ObjectInfo {
     /// sliding along it. Outside the client's object info too: no client mover sets it;
     /// [`crate::PhysicsWorld::glide_sphere`] does, for a sphere with walkable ground under it.
     pub steps: bool,
+    /// The mover is the camera's eye, which also meets objects' camera-only cylinders
+    /// ([`crate::SetupGeometry::camera_cyl_spheres`]). Outside the client's object info:
+    /// [`crate::PhysicsWorld::sweep_camera`] sets it.
+    pub camera: bool,
 }
 
 impl ObjectInfo {

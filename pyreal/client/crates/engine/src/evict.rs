@@ -4,7 +4,7 @@
 //! A pass marks what is drawn (every instance's mesh, its degrade chain and the mesh a variant
 //! shares its ranges with; the pinned meshes and the particles' pictures; the placed ground's
 //! meshes, drawn or still waiting for its square; their materials and the pinned ones; those
-//! materials' textures, the ground's pictures and their companions), and frees
+//! materials' textures and faces' maps, the ground's pictures and their companions), and frees
 //! the rest: pool ranges back to their allocators (merged with their free neighbours), mesh,
 //! material and texture slots to their free lists, and the loader's caches of them, so a place
 //! visited again loads them again. It runs when the pools pass their [`Budget`].
@@ -188,6 +188,8 @@ pub fn evict<'g>(
     for &m in &materials {
         if let Some(r) = engine.materials.material(m) {
             textures.extend(r.textures.iter().copied().filter(|&t| t != NO_TEXTURE));
+            // A face's maps ride in its views word.
+            textures.extend(r.face_slots().into_iter().flatten());
         }
     }
     textures.extend(

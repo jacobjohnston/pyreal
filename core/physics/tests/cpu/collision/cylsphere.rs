@@ -678,4 +678,91 @@ fn an_added_cylinder_registers_its_static_in_the_cell_it_reaches() {
     );
 }
 
+// ---------------------------------------------------------------------------------------------
+// Cylinders only the camera meets
+// ---------------------------------------------------------------------------------------------
+
+/// A cap 3 m up and 2 m round over the pillar, as a giant mushroom's: the camera's alone.
+const CAP: CylSphere = CylSphere {
+    low_pt: Vec3::new(0.0, 0.0, 3.0),
+    height: 1.0,
+    radius: 2.0,
+};
+
+/// The pillar with `cap` for the camera.
+fn capped(cap: Vec<CylSphere>) -> Arc<SetupGeometry> {
+    let mut g = (*pillar_geometry(true)).clone();
+    g.camera_cyl_spheres = cap;
+    Arc::new(g)
+}
+
+/// Where a 0.3 m eye swept from `from` to `to` (block-local) ends, past the capped pillar at
+/// (101, 100), by the camera's sweep or by the plain one.
+fn eye(from: Vec3, to: Vec3, camera: bool) -> Vec3 {
+    let mut w = flat_world();
+    register(&mut w, Vec3::new(101.0, 100.0, GROUND), capped(vec![CAP]));
+    let me = spawn(&mut w, Vec3::new(106.0, 100.0, GROUND), Vec3::ZERO);
+    let cell = cell_at(from);
+    let (a, b) = (
+        Position::new(cell, Frame::new(from, Quat::IDENTITY)),
+        Position::new(cell, Frame::new(to, Quat::IDENTITY)),
+    );
+    let sphere = Sphere::new(Vec3::ZERO, pyreal_physics::globals::VIEWER_SPHERE_RADIUS);
+    let state = pyreal_physics::globals::VIEWER_OBJECT_INFO_STATE;
+    let t = if camera {
+        w.sweep_camera(me, state, sphere, cell, &a, &b)
+    } else {
+        w.sweep_sphere(me, state, sphere, cell, &a, &b)
+    };
+    t.expect("the sweep runs").sphere_path.curr_pos.frame.origin
+}
+
+/// The camera stops under a cap the plain sweep (lines of sight) and bodies pass through.
+#[test]
+fn a_camera_cylinder_stops_the_camera_alone() {
+    let from = Vec3::new(102.5, 100.0, GROUND + 1.6);
+    let to = Vec3::new(102.5, 100.0, GROUND + 6.0);
+    let cam = eye(from, to, true);
+    assert!(
+        (cam.z - (GROUND + 3.0 - 0.3)).abs() < 0.05,
+        "the camera stops under the cap: {cam:?}"
+    );
+    let sight = eye(from, to, false);
+    assert!(sight.z > GROUND + 5.95, "the plain sweep passes: {sight:?}");
+}
+
+/// An eye that starts in a cap leaves it freely.
+#[test]
+fn the_camera_leaves_a_camera_cylinder_it_starts_in() {
+    let from = Vec3::new(102.0, 100.0, GROUND + 3.5);
+    let to = Vec3::new(102.0, 100.0, GROUND + 8.0);
+    let cam = eye(from, to, true);
+    assert!(cam.z > GROUND + 7.95, "out through the top: {cam:?}");
+}
+
+/// A body walking under the cap and round the pillar takes the same path as past the bare one.
+#[test]
+fn a_camera_cylinder_leaves_a_walking_body_alone() {
+    let walk = |g: Arc<SetupGeometry>| {
+        let mut w = flat_world();
+        register(&mut w, Vec3::new(101.0, 100.0, GROUND), g);
+        let h = spawn(
+            &mut w,
+            Vec3::new(105.0, 100.3, GROUND),
+            Vec3::new(-0.1, 0.0, 0.0),
+        );
+        run_sampled(&mut w, h, 3.0)
+    };
+    let bare = walk(capped(Vec::new()));
+    assert_eq!(walk(capped(vec![CAP])), bare);
+    let under = bare
+        .iter()
+        .any(|p| math::hypotf(p.x - 101.0, p.y - 100.0) < CAP.radius);
+    let stop = bare.last().expect("a path");
+    assert!(
+        under && stop.x < 99.0,
+        "it walked under the cap and on: {stop:?}"
+    );
+}
+
 use crate::common::physics_fixture::{flat_world, player_geometry};

@@ -63,10 +63,12 @@ fn through_air(lit: vec3<f32>, world: vec3<f32>, dir: vec3<f32>, indoor: bool) -
     return min(c * pre_exposure(), vec3<f32>(HDR_MOST));
 }
 
-// A translucent surface's colour and coverage, and whether it adds its light.
+// A translucent surface's colour and coverage, whether it adds its light, and the share of a
+// blended one's light drawn as bright whatever the exposure (a luminous picture's).
 struct Seen {
     colour: vec4<f32>,
     additive: bool,
+    fixed: f32,
 }
 
 // A shadow's smoke: its noise's cells a metre on its model.
@@ -174,19 +176,40 @@ fn smoke_screened(in: VsOut) -> bool {
 
 // A sorted translucent draw's colour, and how much it changes the pixel for the upscaler's
 // reactive mask: a blended draw's coverage, or the light an added draw adds (a faint glow none,
-// so the picture behind keeps its history).
+// so the picture behind keeps its history); and an added draw's light, which the exposure leaves
+// out.
 struct SortedOut {
     @location(0) colour: vec4<f32>,
     @location(1) reactive: vec4<f32>,
+    @location(2) added: vec4<f32>,
 }
 
 // The added brightness (pre-exposed) under which an added draw marks nothing, and at which it
 // marks the pixel whole.
 const ADDED_REACTIVE: vec2<f32> = vec2<f32>(0.02, 0.3);
 
+// The light an added draw adds to the picture (pre-exposed), as its blend adds it.
+fn added_light(c: vec4<f32>) -> f32 {
+    return luma(max(c.rgb, vec3<f32>(0.0))) * clamp(c.a, 0.0, 1.0);
+}
+
+// The exposure's added light from a draw: an added draw's light, summed; a blended one's share
+// drawn at its own brightness (`fixed`), laid over what is behind by its coverage.
+fn added_out(c: vec4<f32>, additive: bool, fixed: f32) -> vec4<f32> {
+    if (additive) {
+        return vec4<f32>(added_light(c));
+    }
+    return vec4<f32>(luma(max(c.rgb, vec3<f32>(0.0))) * fixed, 0.0, 0.0, clamp(c.a, 0.0, 1.0));
+}
+
 fn sorted_out(c: vec4<f32>, additive: bool) -> SortedOut {
+    return sorted_seen(c, additive, 0.0);
+}
+
+fn sorted_seen(c: vec4<f32>, additive: bool, fixed: f32) -> SortedOut {
     var o: SortedOut;
     o.colour = c;
+    o.added = added_out(c, additive, fixed);
     var r = clamp(c.a, 0.0, 1.0);
     if (additive) {
         r = smoothstep(ADDED_REACTIVE.x, ADDED_REACTIVE.y, luma(max(c.rgb, vec3<f32>(0.0))) * r);
@@ -217,11 +240,12 @@ fn fs_translucent_object(in: VsOut, @builtin(front_facing) front: bool) -> @loca
 }
 
 // The order-independent targets: the picture (additive light goes straight to it), the weighted
-// sum of premultiplied colours, and how much of what is behind still shows.
+// sum of premultiplied colours, how much of what is behind still shows, and the added light.
 struct OitOut {
     @location(0) hdr: vec4<f32>,
     @location(1) accum: vec4<f32>,
     @location(2) reveal: f32,
+    @location(3) added: vec4<f32>,
 }
 
 // A surface's weight in the sum: nearer and more opaque counts for more (the paper's eq. 7).
@@ -232,14 +256,21 @@ fn oit_weight(a: f32, world: vec3<f32>) -> f32 {
 }
 
 fn oit_out(c: vec4<f32>, additive: bool, world: vec3<f32>) -> OitOut {
+    return oit_seen(c, additive, 0.0, world);
+}
+
+fn oit_seen(c: vec4<f32>, additive: bool, fixed: f32, world: vec3<f32>) -> OitOut {
     var out: OitOut;
     if (additive) {
         out.hdr = c;
         out.accum = vec4<f32>(0.0);
         out.reveal = 0.0;
+        out.added = vec4<f32>(added_light(c));
         return out;
     }
     let a = clamp(c.a, 0.0, 1.0);
+    // In no order, a blended draw's own light is summed as an added one's.
+    out.added = vec4<f32>(luma(max(c.rgb, vec3<f32>(0.0))) * fixed * a);
     let w = oit_weight(a, world);
     out.hdr = vec4<f32>(0.0);
     out.accum = vec4<f32>(c.rgb * a, a) * w;

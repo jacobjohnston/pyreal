@@ -66,7 +66,7 @@ pub const DISTANCE: f32 = 200.0;
 /// One point a body's fire stands on, render space: a cone of flame `height` high licking up
 /// from `at`, `radius` wide at its foot and `tip` at its top, swinging `swirl` metres round its
 /// axis as it rises; `part` the body part it rides. A trail's ([`TRAIL`]) is a length of flame
-/// `radius` wide from `at` along `run`.
+/// from `at` along `run`, `radius` wide at `at` and `tip` at its far end.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FirePoint {
     pub at: Vec3,
@@ -83,6 +83,9 @@ pub const TRAIL: u32 = u32::MAX - 1;
 /// About how many of an emitter's world-fixed particles a trail keeps, and the fewest it needs.
 const TRAIL_KEPT: i32 = 10;
 const TRAIL_STREAM: i32 = 8;
+/// How much of its particles' life a trail lasts: it ends where they were born that long ago, a
+/// tongue of flame, not a rope along all the way they hang.
+pub const TRAIL_LIFE: f64 = 0.3;
 
 /// A body's fire this frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -641,7 +644,7 @@ pub fn gather<'a>(
             points.push(point);
         }
         // A stream of world-fixed particles draws where the body has been.
-        if e.info.is_parent_local == 0 && e.info.max_particles >= TRAIL_STREAM {
+        if trails(&e.info) {
             trail_of(e, from, radius, &mut trail);
         }
     }
@@ -663,9 +666,9 @@ pub fn gather<'a>(
 
 /// The trail a moving body leaves of emitter `e`'s world-fixed particles: a fixed share of them,
 /// chosen at birth, joined youngest to oldest by lengths of flame from the emitter (at `from`,
-/// its flame `radius` wide), each as wide as its older end's particle, so the trail tapers as they
-/// shrink, swelling in and dying away; none while the trail is still within the emitter's flame
-/// seen from above.
+/// its flame `radius` wide), as far as where they were born [`TRAIL_LIFE`] of their life ago (so it
+/// is as long at any frame rate), narrowing from as wide as their youngest to a point; none while
+/// the trail is still within the emitter's flame seen from above.
 fn trail_of(
     e: &pyreal_animation::particles::ParticleEmitter,
     from: Vec3,
@@ -675,37 +678,58 @@ fn trail_of(
     let stride = (e.info.max_particles / TRAIL_KEPT).max(1);
     let biggest = e.info.start_scale.max(e.info.final_scale);
     let shift = from - v3(e.object_origin);
+    let life = e.info.lifespan.max(1e-3) * TRAIL_LIFE;
     let mut kept: Vec<(f64, Vec3, f32)> = e
         .live()
         .filter(|p| crate::particles::seed_of(p).is_multiple_of(stride.unsigned_abs()))
         .map(|p| {
-            #[allow(clippy::cast_possible_truncation)] // a share of a particle's life
-            let age = (p.lifetime / p.lifespan.max(1e-3)).clamp(0.0, 1.0) as f32;
-            let swell = smooth(0.0, 0.15, age) * (1.0 - smooth(0.88, 1.0, age));
             let o = p.frame.origin;
-            // Held to a fifth of its largest, so the tail's tip stays a flame.
-            let r = 0.25 * p.scale.max(0.2 * biggest) * swell;
+            // Held to a fifth of its largest, so the tongue's tip stays a flame.
+            let r = 0.25 * p.scale.max(0.2 * biggest);
             (p.lifetime, Vec3::new(o.x, o.y, o.z) + shift, r)
         })
         .collect();
     kept.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut last = from + Vec3::Z * radius * 0.5;
-    for (_, at, r) in kept {
+    // Where it leaves the emitter, born now, as wide as its youngest particle.
+    let head = kept.first().map_or(0.25 * biggest, |k| k.2);
+    let mut last = (0.0, from + Vec3::Z * radius * 0.5, head);
+    #[allow(clippy::cast_possible_truncation)] // a share of the tongue
+    let narrow =
+        |age: f64, r: f32| r * math::powf((1.0 - (age / life) as f32).clamp(0.0, 1.0), 0.7);
+    for (age, at, r) in kept {
+        // Past its end: it ends between the last and this one, where they were born then.
+        let (age, at, r) = if age > life {
+            #[allow(clippy::cast_possible_truncation)] // a share of a length
+            let k = ((life - last.0) / (age - last.0).max(1e-6)) as f32;
+            (life, last.1.lerp(at, k), r)
+        } else {
+            (age, at, r)
+        };
         // Left behind across the ground, not risen over the emitter in place.
-        let r = r * smooth(0.5 * radius, 2.0 * radius, (at - from).truncate().length());
-        if r > 0.02 {
+        let away = |p: Vec3| smooth(0.5 * radius, 2.0 * radius, (p - from).truncate().length());
+        let near = narrow(last.0, last.2) * away(last.1);
+        let far = narrow(age, r) * away(at);
+        if near.max(far) > 0.005 {
             out.push(FirePoint {
-                at: last,
-                radius: r,
+                at: last.1,
+                radius: near,
                 height: 0.0,
-                tip: 0.0,
+                tip: far,
                 swirl: 0.0,
                 part: TRAIL,
-                run: at - last,
+                run: at - last.1,
             });
         }
-        last = at;
+        if age >= life {
+            break;
+        }
+        last = (age, at, r);
     }
+}
+
+/// Whether emitter `e` leaves a trail ([`trail_of`]): a stream of world-fixed particles.
+fn trails(e: &ParticleEmitterInfo) -> bool {
+    e.is_parent_local == 0 && e.max_particles >= TRAIL_STREAM
 }
 
 fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
@@ -840,10 +864,21 @@ pub fn frame(
         flames.push(body);
         flames.extend(f.points.iter().map(|p| {
             if p.part == TRAIL {
-                // A trail's run in its height, colour and seed.
-                let mut length = record(p.at, p.run.x, FlameKind::Trail, p.radius);
-                length.colour = p.run.y.to_bits();
-                length.seed = p.run.z.to_bits();
+                // A trail's run in its height, colour and seed, from its wider end, its other
+                // end's width a share of that end's in its count.
+                let (at, run, wide, thin) = if p.tip > p.radius {
+                    (p.at + p.run, -p.run, p.tip, p.radius)
+                } else {
+                    (p.at, p.run, p.radius, p.tip)
+                };
+                let mut length = record(at, run.x, FlameKind::Trail, wide);
+                length.colour = run.y.to_bits();
+                length.seed = run.z.to_bits();
+                let share = (thin / wide.max(1e-6)).clamp(0.0, 1.0) * 65535.0;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 65535
+                {
+                    length.count = share.round() as u32;
+                }
                 return length;
             }
             let mut point = record(p.at, p.height, FlameKind::Point, p.radius);
