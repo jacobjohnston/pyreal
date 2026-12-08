@@ -189,11 +189,14 @@ pub fn search_matches(name: &str, level: u32, school: &str, needle: &str) -> boo
 const LEARNED_AT_ONCE: usize = 3;
 
 impl Windows {
-    /// Out of the world: the next character's spellbook is not spells learned.
+    /// Out of the world: the next character's spellbook is not spells learned, nor its quests
+    /// the last one's.
     pub(crate) fn forget_character(&mut self) {
         self.known_spells = None;
         self.tracker.forget_session();
         self.xp_tracker.rates.left_world();
+        self.asked_quests.clear();
+        self.asked_note = None;
     }
 
     /// A spell learned (from a scroll or by spell research) opens the Spellbook on its school's

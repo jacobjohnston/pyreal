@@ -269,6 +269,12 @@ pub fn timer_rows_with(
             .iter()
             .any(|p| p.timer_running && p.name().eq_ignore_ascii_case(title))
     };
+    // The world's lines fill the journal's quests too: an asked quest it has is not twice.
+    let asked = asked.iter().filter(|a| {
+        !j.quests
+            .iter()
+            .any(|q| q.name.eq_ignore_ascii_case(&a.name))
+    });
     rows.extend(j.quests.iter().chain(asked).filter_map(|q| {
         let at = q.ready_at?;
         (q.min_delta > 0 && at > j.since && !tracked(&q.title)).then(|| TimerRow {

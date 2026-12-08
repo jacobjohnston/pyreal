@@ -13,8 +13,12 @@ pub const GIVE_UP: f64 = 5.0;
 /// How long after the answer's last line the ask ends, in seconds: answers come in a burst.
 pub const SETTLED: f64 = 1.0;
 
-/// The chat types an answer comes as: the world's broadcast and its help.
-const ANSWER_TYPES: [u8; 2] = [0, 0x0F];
+/// The chat types an answer comes as: the world's broadcast, every channel and its help.
+const ANSWER_TYPES: [u8; 3] = [0, 1, 0x0F];
+
+/// How long the character stands in the world after a sign-in before its quests are asked, in
+/// seconds: the world takes commands once the portal is left.
+pub const SIGN_IN_SETTLE: f64 = 1.0;
 
 /// What the interface asks the world quietly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,10 +47,75 @@ impl Ask {
                 } else {
                     let whole = text == "Quest list is empty."
                         || text.starts_with("The command \"myquests\" is not currently enabled")
-                        || text.eq_ignore_ascii_case("Unknown command: myquests");
+                        || refusal(text);
                     whole.then_some(true)
                 }
             }
+        }
+    }
+}
+
+/// Whether `text` is a world saying it has no such command: ACE's `Unknown command: myquests`
+/// and GDLE's `Unknown command!`.
+#[must_use]
+pub fn refusal(text: &str) -> bool {
+    text.get(..15)
+        .is_some_and(|s| s.eq_ignore_ascii_case("Unknown command"))
+}
+
+/// The quests asked once a sign-in, quietly, as soon as the world takes commands, where it can
+/// answer `/myquests` and sends no quest timers itself.
+#[derive(Debug, Clone, Default)]
+pub struct SignInAsk {
+    /// When the character stood in the world out of the portal this sign-in.
+    ready_since: Option<f64>,
+    /// This sign-in's ask was decided.
+    decided: bool,
+    /// The worlds that refused or never answered the ask this run, by address.
+    refused: std::collections::BTreeSet<String>,
+}
+
+impl SignInAsk {
+    /// Whether the quests are asked this frame: once a sign-in, a character switch or a log-in
+    /// again after a lost connection being a sign-in of its own.
+    pub fn due(&mut self, state: &crate::ui::game::GameState, now: f64) -> bool {
+        if !state.in_world {
+            self.ready_since = None;
+            self.decided = false;
+            return false;
+        }
+        if self.decided {
+            return false;
+        }
+        if state.teleporting || state.entering || state.player_id.is_none() {
+            self.ready_since = None;
+            return false;
+        }
+        if now - *self.ready_since.get_or_insert(now) < SIGN_IN_SETTLE {
+            return false;
+        }
+        self.decided = true;
+        let j = &state.journal;
+        // A 1999 world's server keeps /myquests for its staff, and a world that keeps quiet
+        // replies off would put the answer in the chat.
+        !state.wire_1999
+            && !j.quests_sent
+            && !j.quests_refused
+            && state.allows_feature("quest_timers")
+            && state.allows_feature("quiet_replies")
+            && !self.refused.contains(&state.address)
+    }
+
+    /// An ask of `address` ended in `answer`: a world that refused it or never answered is not
+    /// asked again this run.
+    pub fn answered(&mut self, address: &str, answer: &Answer) {
+        if answer.ask == Ask::Quests
+            && (answer.gave_up
+                || answer.lines.iter().any(|l| {
+                    refusal(l) || l.starts_with("The command \"myquests\" is not currently enabled")
+                }))
+        {
+            self.refused.insert(address.to_owned());
         }
     }
 }

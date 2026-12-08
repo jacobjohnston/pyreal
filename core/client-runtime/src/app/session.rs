@@ -625,6 +625,11 @@ impl<S: Shell> App<S> {
             match e {
                 SessionEvent::Extensions(names) => {
                     tracing::info!("the world has Dereth's extensions {names:?}");
+                    self.objects.world.journal.set_quests_sent(
+                        names
+                            .iter()
+                            .any(|n| n == pyreal_protocol::extensions::QUEST_TIMERS),
+                    );
                     self.interaction.set_extensions(names.clone());
                 }
                 SessionEvent::CharacterLooks(m) => {

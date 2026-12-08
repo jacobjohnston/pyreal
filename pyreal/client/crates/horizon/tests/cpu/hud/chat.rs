@@ -1526,6 +1526,149 @@ fn a_world_that_keeps_quiet_replies_off_shows_the_answer_and_one_that_refuses_sa
     );
 }
 
+/// In the world at `address` with a body, the portal of the sign-in still up.
+fn signing_in(address: &str) -> GameState {
+    let mut state = in_world();
+    state.player_id = Some(pyreal_primitives::ObjectId(0x5000_0001));
+    state.address = address.into();
+    state.wall = 1_764_000_000;
+    state.clock = 5_000.0;
+    state.teleporting = true;
+    state.chat_draft.clear();
+    state
+}
+
+/// How many times `frames` frames of `state` sent `/myquests`.
+fn quest_asks(h: &mut Harness, state: &GameState, frames: usize) -> usize {
+    (0..frames)
+        .map(|_| {
+            sent(&h.frame(state))
+                .iter()
+                .filter(|t| *t == "/myquests")
+                .count()
+        })
+        .sum()
+}
+
+/// One frame of the world's `lines`.
+fn world_says(h: &mut Harness, state: &mut GameState, lines: &[(u8, &str)]) {
+    state.new_chat = lines
+        .iter()
+        .map(|(ty, text)| pyreal_horizon::ui::game::ChatLine {
+            chat_type: *ty,
+            text: (*text).into(),
+            window: 0,
+        })
+        .collect();
+    h.frame(state);
+    state.new_chat.clear();
+}
+
+const STIPEND: &str = "stipendtimer_0812 - 4 solves (1763990000)\"Stipend\" -1 604800";
+
+#[test]
+fn signing_in_reads_the_quest_timers_once_quietly_and_again_at_the_next_sign_in() {
+    let mut h = Harness::new(Default::default());
+    let mut state = signing_in("127.0.0.1:9000");
+    assert_eq!(quest_asks(&mut h, &state, 120), 0, "not from the portal");
+    state.teleporting = false;
+    assert_eq!(
+        quest_asks(&mut h, &state, 30),
+        0,
+        "not before the world settles"
+    );
+    assert_eq!(quest_asks(&mut h, &state, 60), 1, "asked once it has");
+    world_says(
+        &mut h,
+        &mut state,
+        &[(2, "Borin says, \"hello\""), (0, STIPEND)],
+    );
+    assert_eq!(quest_asks(&mut h, &state, 600), 0, "once a sign-in");
+    assert_eq!(h.ui.windows.asked_quests.len(), 1);
+    assert_eq!(h.ui.windows.asked_quests[0].title, "Stipend");
+    // The world's lines fill the journal's quests as well: the timer is listed once.
+    let mut read = state.clone();
+    read.journal.quests = h.ui.windows.asked_quests.clone();
+    let rows = pyreal_horizon::ui::panels::timer_rows_with(&read, &h.ui.windows.asked_quests);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        copy_all(&mut h, &state),
+        "Borin says, \"hello\"",
+        "the answer stayed out of the chat"
+    );
+
+    // A character switch and a log-in again after a lost connection are sign-ins of their own;
+    // the last character's quests are not the next one's. The player's own /myquests while the
+    // ask is open shows the answer.
+    for typed in [true, false] {
+        state.in_world = false;
+        h.frame(&state);
+        assert!(h.ui.windows.asked_quests.is_empty());
+        state.in_world = true;
+        state.teleporting = true;
+        assert_eq!(quest_asks(&mut h, &state, 60), 0);
+        state.teleporting = false;
+        assert_eq!(quest_asks(&mut h, &state, 90), 1);
+        if typed {
+            state.chat_draft = "/myquests".into();
+            open_line(&mut h);
+            h.frame(&state);
+            key(&mut h, vk::ENTER);
+            assert_eq!(sent(&h.frame(&state)), ["/myquests"]);
+            state.chat_draft.clear();
+            world_says(&mut h, &mut state, &[(0, STIPEND)]);
+            assert!(copy_all(&mut h, &state).contains("stipendtimer_0812"));
+        } else {
+            world_says(&mut h, &mut state, &[(0, "Quest list is empty.")]);
+            assert!(!copy_all(&mut h, &state).contains("Quest list is empty."));
+        }
+        assert_eq!(quest_asks(&mut h, &state, 120), 0);
+    }
+}
+
+#[test]
+fn a_world_that_cannot_answer_is_not_asked_at_sign_in_and_one_that_refuses_is_asked_once() {
+    let settled = |h: &mut Harness, state: &mut GameState| {
+        state.teleporting = false;
+        quest_asks(h, state, 120)
+    };
+    // A 1999 world, a world that sends the timers itself, and one that keeps quiet replies off.
+    let mut wire_1999 = signing_in("127.0.0.1:9030");
+    wire_1999.wire_1999 = true;
+    let mut sent_itself = signing_in("127.0.0.1:9000");
+    sent_itself.journal.quests_sent = true;
+    let mut loud = signing_in("127.0.0.1:9000");
+    let mut policy = pyreal_plugin_api::WorldPolicy::unpublished();
+    policy.features.insert(
+        "quiet_replies".to_owned(),
+        pyreal_plugin_api::FeatureRule::Deny,
+    );
+    loud.world_policy = std::sync::Arc::new(policy);
+    for mut state in [wire_1999, sent_itself, loud] {
+        let mut h = Harness::new(Default::default());
+        assert_eq!(settled(&mut h, &mut state), 0, "{}", state.address);
+    }
+
+    // A world without the command refuses it out of the chat, and is not asked again this run.
+    let mut h = Harness::new(Default::default());
+    let mut state = signing_in("127.0.0.1:9100");
+    assert_eq!(settled(&mut h, &mut state), 1);
+    world_says(&mut h, &mut state, &[(1, "Unknown command!")]);
+    assert!(
+        copy_all(&mut h, &state).is_empty(),
+        "the refusal stayed out"
+    );
+    state.in_world = false;
+    h.frame(&state);
+    state.in_world = true;
+    assert_eq!(settled(&mut h, &mut state), 0, "refused before");
+    // Another world is.
+    state.in_world = false;
+    h.frame(&state);
+    let mut other = signing_in("127.0.0.1:9000");
+    assert_eq!(settled(&mut h, &mut other), 1);
+}
+
 /// How many chimes the lines `lines` called for this frame.
 fn alerts(h: &mut Harness, state: &mut GameState, lines: &[(u8, &str)]) -> usize {
     state.new_chat = lines

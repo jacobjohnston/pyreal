@@ -380,6 +380,8 @@ pub struct JournalView {
     pub quests_read: Option<u64>,
     /// The world answered `/myquests` that the command is turned off.
     pub quests_refused: bool,
+    /// The world agreed to send the quest timers itself, so nothing asks it with `/myquests`.
+    pub quests_sent: bool,
     /// Quest timers heard in chat this session, newest last.
     pub heard: Vec<HeardTimer>,
     /// The game's clock when the session's first tick came: a timer that was ready before it was

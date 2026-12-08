@@ -112,6 +112,7 @@ impl<S: Shell> App<S> {
             link
         };
         self.interaction.set_extensions(Vec::new());
+        self.objects.world.journal.set_quests_sent(false);
         self.link = Some(link);
         tracing::info!(
             "session begun: {} on {}:{}",

@@ -152,6 +152,12 @@ impl JournalStore {
         self.changed();
     }
 
+    /// Whether the connection's world agreed to send the quest timers itself; kept for every
+    /// character on it.
+    pub fn set_quests_sent(&mut self, sent: bool) {
+        self.state.quests_sent = sent;
+    }
+
     /// A chat line from the world read as a line of its answer to `/myquests` at the game's
     /// `now`: a quest's timer kept for the Timers tab. Lines more than a few seconds after the
     /// last begin a new answer, which replaces the list. Whether it was one.
@@ -305,6 +311,7 @@ impl JournalStore {
                 revision,
                 page_loads: self.state.page_loads,
                 page_saves: self.state.page_saves,
+                quests_sent: self.state.quests_sent,
                 ..Default::default()
             };
             self.dirty = false;
@@ -929,6 +936,17 @@ mod tests {
             1_100.0,
         );
         assert_eq!(store.view().quests.len(), 2);
+    }
+
+    #[test]
+    fn a_world_that_sends_quest_timers_is_known_for_every_character_on_it() {
+        let mut store = JournalStore::default();
+        store.set_quests_sent(true);
+        store.set_identity(Some(identity("First")));
+        store.set_identity(Some(identity("Second")));
+        assert!(store.view().quests_sent);
+        store.set_quests_sent(false);
+        assert!(!store.view().quests_sent);
     }
 
     #[test]
