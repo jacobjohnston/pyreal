@@ -189,6 +189,21 @@ struct Tip {
     colours: Vec<u32>,
 }
 
+/// The icon at the top of the screen while panels are out in windows of their own, and its list.
+#[derive(Debug, Default, Clone)]
+pub struct PoppedOut {
+    /// Whether the list is open.
+    pub open: bool,
+    /// When it was last opened or closed.
+    pub opened_at: f64,
+    /// The icon, while it shows, before the layout places it.
+    pub icon: Option<Rect>,
+    /// Each panel's Bring Back button in the list.
+    pub rows: Vec<(WindowId, Rect)>,
+    /// The list's Bring All Back button.
+    pub all: Option<Rect>,
+}
+
 /// The HUD's state across frames.
 #[derive(Debug, Default)]
 pub struct Hud {
@@ -196,12 +211,21 @@ pub struct Hud {
     pub log: crate::ui::chat::ChatLog,
     /// The commands asked quietly for the windows, whose answers stay out of the log.
     pub quiet: crate::ui::quiet::QuietAsks,
+    /// The Timers' quests asked once a sign-in.
+    pub sign_in_ask: crate::ui::quiet::SignInAsk,
     /// The damage and healing numbers over bodies in the world.
     pub combat_numbers: crate::ui::combat_numbers::CombatNumbers,
+    /// The text over a route's points near the character, with where each falls on screen.
+    pub nav_labels: Vec<(f32, f32, String)>,
     /// The main menu entry whose sub-menu is open.
     menu_open: Option<usize>,
     /// The open sub-menu's rows as drawn this frame: each entry's name and its key.
     menu_rows: Vec<(String, Option<String>)>,
+    /// Where the server's line begins at its own place, which the popped-out windows' icon
+    /// stands left of.
+    server_left: f32,
+    /// The popped-out windows' icon and list, as last drawn.
+    popped: PoppedOut,
     /// The low health warning.
     pub low_health: crate::ui::low_health::LowHealth,
     /// The selected creature's weakness table row in a sentence, for its tooltip.
@@ -956,7 +980,11 @@ impl Hud {
             }
         }
         // A window's quiet ask is sent, the lines of open asks' answers are taken from this
-        // frame's, and an ask that ended gives its window the answer.
+        // frame's, and an ask that ended gives its window the answer. The Timers ask once a
+        // sign-in.
+        if self.sign_in_ask.due(state, ctx.time) {
+            windows.ask_quests = true;
+        }
         if std::mem::take(&mut windows.ask_quests) {
             let quiet = state.allows_feature("quiet_replies");
             if self
@@ -968,6 +996,7 @@ impl Hud {
         }
         let quiet = self.quiet.sort(&state.new_chat, ctx.time);
         for answer in self.quiet.finished(ctx.time) {
+            self.sign_in_ask.answered(&state.address, &answer);
             windows.answered(&answer, state);
         }
         windows.asking_quests = self.quiet.asking(crate::ui::quiet::Ask::Quests);
@@ -1032,6 +1061,7 @@ impl Hud {
         self.kills.follow(state, ctx.time);
         if !state.teleporting {
             self.nameplates(p, ctx, state);
+            self.nav_labels(p);
         }
         self.combat_numbers.take(state, ctx.time);
         self.combat_numbers.draw(p, state, ctx.time);
@@ -1046,6 +1076,7 @@ impl Hud {
             }};
         }
         element!("server", self.server_info(p, ctx, state));
+        element!("popouts", self.popped_out(p, ctx, windows, editing));
         self.waypoint_distance = None;
         self.corpse_stone = None;
         element!("minimap", self.minimap(p, ctx, state, windows, out));
@@ -1132,6 +1163,8 @@ impl Hud {
             windows.ask(ask, ctx.time);
         }
         self.level_banner(p, ctx, state);
+        // Over every element, as it hangs from its icon wherever the layout put that.
+        self.popped_out_list(p, ctx, windows);
     }
 
     /// The warnings and notices at the top of the screen: over every window, under the menus and
@@ -1578,7 +1611,7 @@ impl Hud {
             if fighting { 86.0 } else { 52.0 } * k,
         );
         let y = r.y;
-        self.ammo_slot(p, ctx, state, windows, r);
+        self.ammo_slot(p, ctx, state, windows, ammo::over(r, k));
         // With the own art the stance is a plain button floating on its own, the power bar
         // under it when there is one; otherwise a small window headed STANCE.
         if !plain {
@@ -1626,45 +1659,8 @@ impl Hud {
             }
         }
         if fighting {
-            let desired = state.combat_bar.desired_power.clamp(0.0, 1.0);
-            let nx = bar.x + bar.w * desired;
-            // The aim: the slider's round knob on the bar, else a white notch.
-            if let Some(knob) = p.piece("control.knob") {
-                let d = 14.0 * k;
-                p.sprite(
-                    &knob,
-                    Rect::new(nx - d / 2.0, bar.y + bar.h / 2.0 - d / 2.0, d, d),
-                    WHITE,
-                );
-            } else {
-                p.fill(
-                    Rect::new(nx - 1.5 * k, bar.y - 4.0 * k, 3.0 * k, bar.h + 8.0 * k),
-                    0xFFFF_FFFF,
-                );
-            }
-            let hit = Rect::new(bar.x, bar.y - 6.0 * k, bar.w, bar.h + 12.0 * k);
-            if ctx.over(&hit) {
-                self.tip(
-                    "Attack power",
-                    vec![format!(
-                        "Aim at {}% power. Click or drag to set.",
-                        (desired * 100.0).round()
-                    )],
-                );
-                if ctx.input.down[0] && (ctx.input.pressed[0] || self.power_drag) {
-                    self.power_drag = true;
-                    ctx.input.pressed[0] = false;
-                    ctx.input.captured = true;
-                    let at = ((ctx.input.mouse.0 - bar.x) / bar.w).clamp(0.0, 1.0);
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let position = (at * 1000.0).round() as u32;
-                    out.requests
-                        .push(UiRequest::CombatSetDesiredPower { position });
-                }
-            }
-            if !ctx.input.down[0] {
-                self.power_drag = false;
-            }
+            let span = gauge_span(p, bar);
+            self.power_aim(p, ctx, state, bar, span, 14.0 * k, out);
             // The attack height: high, medium, low.
             let heights = [(3, "Low"), (2, "Medium"), (1, "High")];
             for (i, (h, name)) in heights.iter().enumerate() {
@@ -1693,8 +1689,9 @@ impl Hud {
 
     /// The stance with the own art, over the hotbars along the spell bar's width: the button that
     /// toggles peace and combat centred above where the spell bar stands; in a melee or missile
-    /// stance, the power bar along the whole width where the spell bar would be, the attack
-    /// heights (low, medium, high) under its right end.
+    /// stance, the power bar where the spell bar would be, its ends named under it, the ammunition
+    /// or the dual wield hands over its left end and the attack heights stacked high to low over
+    /// its right end, as retail stacked them.
     fn stance_bar(
         &mut self,
         p: &mut Painter<'_>,
@@ -1716,8 +1713,17 @@ impl Hud {
             8 => "Magic",
             _ => "Combat",
         };
-        // Just over what the stance puts over the shortcut bar, the jump bar over it.
-        let toggle = Rect::new(sw / 2.0 - 75.0 * k, top - 36.0 * k, 150.0 * k, 30.0 * k);
+        let pad = ctx.input.pad.mode.is_some();
+        // Just over what the stance puts over the shortcut bar, the jump bar over it; over the
+        // power bar as far clear of its marks as it stands over the spell bar's tabs.
+        let bar_up = fighting && !self.spell_drag && !pad;
+        let rise = if bar_up { OVER_BAR - 6.0 } else { 0.0 };
+        let toggle = Rect::new(
+            sw / 2.0 - 75.0 * k,
+            top - (36.0 + rise) * k,
+            150.0 * k,
+            30.0 * k,
+        );
         let label = if peace { "Peace" } else { combat };
         if stance_toggle(p, ctx, toggle, state.combat_mode, label) {
             out.actions.push(crate::ui::ACTION_TOGGLE_COMBAT);
@@ -1730,8 +1736,10 @@ impl Hud {
             };
             self.tip("Stance", vec![line.into()]);
         }
-        self.ammo_slot(p, ctx, state, windows, toggle);
         // A spell being dragged has the power bar's place.
+        if !bar_up {
+            self.ammo_slot(p, ctx, state, windows, ammo::over(toggle, k));
+        }
         if !fighting || self.spell_drag {
             return;
         }
@@ -1740,7 +1748,6 @@ impl Hud {
         // As thick as the jump bar.
         // With the pad, the cross hotbars hold the attack heights, and the power bar sits
         // narrower between their halves, level with the middle of their bottom slots.
-        let pad = ctx.input.pad.mode.is_some();
         let bar = if pad {
             Rect::new(sw / 2.0 - 90.0 * k, sh - 98.0 * k, 180.0 * k, 12.0 * k)
         } else {
@@ -1755,30 +1762,152 @@ impl Hud {
             p.fill(bar, 0x60FF_FFFF);
             p.fill(Rect::new(bar.x, bar.y, bar.w * charge, bar.h), 0xFFE0_4030);
         }
+        let span = gauge_span(p, bar);
+        self.power_aim(p, ctx, state, bar, span, 22.0 * k, out);
+        if pad {
+            return;
+        }
+        // Over the left end, clear of the marks: the ammunition, or the dual wield hands.
+        let over = bar.y - OVER_BAR * k;
+        let side = ammo::SIDE * k;
+        self.ammo_slot(
+            p,
+            ctx,
+            state,
+            windows,
+            Rect::new(bar.x, over - side, side, side),
+        );
+        if dual_wield_melee(state) {
+            let h = 26.0 * k;
+            self.hand_icons(p, ctx, (bar.x, over - h), h, out);
+        }
+        // The slider's ends named under the gauge, as retail named them.
+        let style = TextStyle::new(Family::Body, 12.0, p.art.palette().label).edge(0xFF00_0000);
+        let under = Rect::new(span.0, bar.bottom() + 2.0 * k, span.1 - span.0, 16.0 * k);
+        p.text_in(&style, under, Align::Left, "Speed");
+        let missile = state.combat_mode == pyreal_client_contract::combat_mode::MISSILE;
+        let strong = if missile { "Accuracy" } else { "Power" };
+        p.text_in(&style, under, Align::Right, strong);
+        let column = (bar.right() - HEIGHT_COLUMN * k, HEIGHT_COLUMN * k);
+        self.attack_heights(p, ctx, state, column, over, out);
+    }
+
+    /// The attack heights stacked high to low in the column `(x, w)`, the bottom one ending at
+    /// `bottom`: each a button with the figure lit at its band, the chosen one lit and marked with an
+    /// arrow at each side, as retail marked it.
+    fn attack_heights(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        (x, w): (f32, f32),
+        bottom: f32,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let pal = *p.art.palette();
+        let missile = state.combat_mode == pyreal_client_contract::combat_mode::MISSILE;
+        let (arrow, bh, gap) = (7.0 * k, HEIGHT_BUTTON * k, HEIGHT_GAP * k);
+        let mid = bottom - bh * 1.5 - gap;
+        for (band, (height, name)) in [(1, "High"), (2, "Medium"), (3, "Low")]
+            .into_iter()
+            .enumerate()
+        {
+            #[allow(clippy::cast_precision_loss)]
+            let row = band as f32 - 1.0;
+            let b = Rect::new(
+                x + arrow,
+                mid - bh / 2.0 + row * (bh + gap),
+                w - 2.0 * arrow,
+                bh,
+            );
+            let on = state.combat_bar.requested_attack_height == height;
+            if kit::button_lit(p, ctx, b, "", true, on) {
+                out.requests
+                    .push(UiRequest::CombatSetAttackHeight { height });
+            }
+            let figure = Rect::new(b.x + 8.0 * k, b.y + 2.0 * k, b.h - 4.0 * k, b.h - 4.0 * k);
+            glyphs::draw_figure(p, figure, Some(band), (FIGURE_DIM, LIT_GOLD, GLYPH_EDGE));
+            let colour = if on { pal.label_lit } else { pal.label };
+            let style = TextStyle::new(Family::Body, 13.0, colour).edge(0xFF00_0000);
+            let text = Rect::new(
+                figure.right(),
+                b.y,
+                b.right() - figure.right() - 8.0 * k,
+                b.h,
+            );
+            p.text_in(&style, text, Align::Centre, name);
+            if on {
+                let ay = b.y + (b.h - arrow) / 2.0;
+                let left = Rect::new(x, ay, arrow, arrow);
+                glyphs::draw(p, glyphs::RIGHT_ARROW, left, LIT_GOLD, GLYPH_EDGE);
+                let right = Rect::new(b.right(), ay, arrow, arrow);
+                glyphs::draw(p, glyphs::LEFT_ARROW, right, LIT_GOLD, GLYPH_EDGE);
+            }
+            if ctx.over(&b) {
+                let (title, lands) = height_tip(missile, band);
+                self.tip(
+                    title,
+                    vec![lands.into(), "Click to attack at this height.".into()],
+                );
+            }
+        }
+    }
+
+    /// The aimed power on the gauge `bar` whose fill runs over `span`: the marks it settles on,
+    /// the knob `d` across at the aim (a white notch without the art), its tooltip, and a click or
+    /// drag setting it, settling on a mark it comes near unless Shift is held.
+    #[allow(clippy::too_many_arguments)]
+    fn power_aim(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        bar: Rect,
+        span: (f32, f32),
+        d: f32,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
         let desired = state.combat_bar.desired_power.clamp(0.0, 1.0);
-        let nx = bar.x + bar.w * desired;
+        power_marks(p, bar, span, desired);
+        let nx = span.0 + (span.1 - span.0) * desired;
         if let Some(knob) = p.piece("control.knob") {
-            let d = 22.0 * k;
             p.sprite(
                 &knob,
                 Rect::new(nx - d / 2.0, bar.y + bar.h / 2.0 - d / 2.0, d, d),
                 WHITE,
             );
+        } else {
+            p.fill(
+                Rect::new(nx - 1.5 * k, bar.y - 4.0 * k, 3.0 * k, bar.h + 8.0 * k),
+                0xFFFF_FFFF,
+            );
         }
         let hit = Rect::new(bar.x, bar.y - 6.0 * k, bar.w, bar.h + 12.0 * k);
         if ctx.over(&hit) {
+            let missile = state.combat_mode == pyreal_client_contract::combat_mode::MISSILE;
+            let (title, what) = if missile {
+                ("Accuracy", "accuracy")
+            } else {
+                ("Attack power", "power")
+            };
             self.tip(
-                "Attack power",
-                vec![format!(
-                    "Aim at {}% power. Click or drag to set.",
-                    (desired * 100.0).round()
-                )],
+                title,
+                vec![
+                    format!(
+                        "Aim at {}% {what}. Click or drag to set.",
+                        (desired * 100.0).round()
+                    ),
+                    "It settles on the marks. Hold Shift to set it between them.".into(),
+                ],
             );
             if ctx.input.down[0] && (ctx.input.pressed[0] || self.power_drag) {
                 self.power_drag = true;
                 ctx.input.pressed[0] = false;
                 ctx.input.captured = true;
-                let at = ((ctx.input.mouse.0 - bar.x) / bar.w).clamp(0.0, 1.0);
+                let along = (ctx.input.mouse.0 - span.0) / (span.1 - span.0).max(1.0);
+                let at = snap_power(along, ctx.input.shift);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let position = (at * 1000.0).round() as u32;
                 out.requests
@@ -1787,29 +1916,6 @@ impl Hud {
         }
         if !ctx.input.down[0] {
             self.power_drag = false;
-        }
-        if pad {
-            return;
-        }
-        // The attack heights, low to high, under the bar's right end.
-        let (bw, bh, gap) = (78.0 * k, 26.0 * k, 6.0 * k);
-        let heights = [(3, "Low"), (2, "Medium"), (1, "High")];
-        for (i, (h, name)) in heights.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let b = Rect::new(
-                bar.right() - (3.0 - i as f32) * (bw + gap) + gap,
-                bar.bottom() + 6.0 * k,
-                bw,
-                bh,
-            );
-            let on = state.combat_bar.requested_attack_height == *h;
-            if kit::button_lit(p, ctx, b, name, true, on) {
-                out.requests
-                    .push(UiRequest::CombatSetAttackHeight { height: *h });
-            }
-        }
-        if dual_wield_melee(state) {
-            self.hand_icons(p, ctx, (bar.x, bar.bottom() + 6.0 * k), bh, out);
         }
     }
 
@@ -2019,10 +2125,14 @@ impl Hud {
         let (sw, sh) = p.screen;
         let top = self.stack_top(state, pad, k, sh);
         // Above the stance button, in every stance and with the keyboard or the pad alike, and
-        // above the ammunition slot while it shows.
+        // above the attack heights or the ammunition slot while they show.
         // A fifth wider than the hotbars' slots, centred on the middle as they are.
         let w = 12.0 * 46.0 * k * 1.2;
-        let lift = if self.ammo_up(state) {
+        let fighting = state.combat_mode == 2 || state.combat_mode == 4;
+        let heights = fighting && !pad && !self.spell_drag && p.art.has_piece("window.tl");
+        let lift = if heights {
+            (OVER_BAR + 3.0 * HEIGHT_BUTTON + 2.0 * HEIGHT_GAP - 36.0) * k
+        } else if self.ammo_up(state) {
             (ammo::SIDE + ammo::GAP) * k
         } else {
             0.0
@@ -3248,6 +3358,7 @@ impl Hud {
         }
         let text = parts.join("  |  ");
         let w = p.measure(&style, &text);
+        self.server_left = sw - w - 30.0 * k;
         let ty = 5.0 * k;
         p.text(&style, sw - w - 30.0 * k, ty, &text);
         if state.in_world {
@@ -3487,7 +3598,7 @@ impl Hud {
                 &[
                     ("Character", MenuAction::Open(WindowId::Character)),
                     ("Inventory", MenuAction::Open(WindowId::Inventory)),
-                    ("RynthAi", MenuAction::Open(WindowId::RynthAi)),
+                    ("RynthSuite", MenuAction::Open(WindowId::RynthAi)),
                 ],
             ),
             (
@@ -3549,7 +3660,7 @@ impl Hud {
                 "menu.settings",
             ][i];
             menu_icon(p, r, icon, over || self.menu_open == Some(i));
-            // What the world's era does not have is not on the menu, nor RynthAi while it is off.
+            // What the world's era does not have is not on the menu, nor RynthSuite while it is off.
             let items: Vec<_> = items.iter().filter(|(_, a)| listed(*a, windows)).collect();
             if over {
                 if self.menu_open.is_none() {
@@ -3658,11 +3769,182 @@ impl Hud {
         }
     }
 
+    /// While panels are out in windows of their own, an icon left of the server's line; a click
+    /// lists them ([`Self::popped_out_list`]).
+    fn popped_out(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        windows: &Windows,
+        editing: bool,
+    ) {
+        let k = p.scale;
+        let out = windows.popped_list();
+        let size = (26.0 * k).round();
+        // With no server line drawn, by the screen's corner.
+        let right = if self.server_left > 0.0 {
+            self.server_left
+        } else {
+            p.screen.0 - 18.0 * k
+        };
+        let icon = Rect::new(
+            (right - 12.0 * k - size).round(),
+            (3.0 * k).round(),
+            size,
+            size,
+        );
+        self.popped.icon = None;
+        if out.is_empty() {
+            self.popped.open = false;
+            if editing {
+                layout::stand_in(p, icon);
+            }
+            return;
+        }
+        self.popped.icon = Some(icon);
+        let over = ctx.over(&icon);
+        kit::plain_ground(p, icon);
+        let lit = over || self.popped.open;
+        if lit {
+            p.fill(icon, 0x30C8_9646);
+        }
+        let colour = if lit { WHITE } else { 0xFFD0_D0D0 };
+        kit::pop_out_pip(p, icon, 16.0 * k, colour);
+        if out.len() > 1 {
+            let count = TextStyle::new(Family::Body, 10.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+            let at = Rect::new(
+                icon.x,
+                icon.y + icon.h - 12.0 * k,
+                icon.w - 2.0 * k,
+                12.0 * k,
+            );
+            p.text_in(&count, at, Align::Right, &out.len().to_string());
+        }
+        if over && !self.popped.open {
+            let names: Vec<&str> = out.iter().map(|(id, _)| id.title()).collect();
+            self.tip(
+                "Popped-Out Windows",
+                vec![
+                    names.join(", "),
+                    "Click to list them and bring them back.".to_owned(),
+                ],
+            );
+        }
+        if ctx.input.clicked(&icon) {
+            self.popped.open = !self.popped.open;
+            self.popped.opened_at = ctx.time;
+        }
+    }
+
+    /// The list of the panels out in windows of their own, under their icon wherever the layout
+    /// put it and drawn over the rest of the HUD: each with Bring Back, and Bring All Back under
+    /// them. A click elsewhere or Escape closes it.
+    fn popped_out_list(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, windows: &mut Windows) {
+        self.popped.rows.clear();
+        self.popped.all = None;
+        let (Some(icon), true) = (self.popped.icon, self.popped.open) else {
+            self.popped.open = false;
+            return;
+        };
+        let k = p.scale;
+        let icon = self.layout.map_rect("popouts", icon, k);
+        let out = windows.popped_list();
+        let style = TextStyle::new(Family::Body, 14.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        let dim = style.colour(ctx.colours.dim());
+        let (row_h, pad, button_w) = (32.0 * k, 12.0 * k, 110.0 * k);
+        let label = |id: WindowId, open: bool| {
+            if open {
+                id.title().to_owned()
+            } else {
+                format!("{} (closed)", id.title())
+            }
+        };
+        let names_w = out
+            .iter()
+            .map(|(id, open)| p.measure(&style, &label(*id, *open)))
+            .fold(p.measure(&style, "Popped-Out Windows"), f32::max);
+        let w = (names_w + button_w + 3.0 * pad).max(button_w + 2.0 * pad);
+        #[allow(clippy::cast_precision_loss)]
+        let h = row_h * (out.len() as f32 + 2.0) + 2.0 * pad;
+        let (sw, _) = p.screen;
+        let menu = Rect::new(
+            (icon.right() - w).clamp(0.0, (sw - w).max(0.0)).round(),
+            icon.bottom() + 6.0 * k,
+            w,
+            h,
+        );
+        ctx.input.popup(menu);
+        kit::plain_ground(p, menu);
+        let over_icon = ctx.over(&icon);
+        if ctx.over(&menu) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
+            ctx.input.captured = true;
+        } else if ctx.input.pressed[0] && !over_icon {
+            self.popped.open = false;
+        }
+        // Escape closes the list, but a window opened since takes it first.
+        let window_since = windows
+            .latest_opened_at()
+            .is_some_and(|t| t > self.popped.opened_at);
+        if !window_since && ctx.input.take_key(crate::ui::input::vk::ESCAPE) {
+            self.popped.open = false;
+        }
+        let inner = Rect::new(menu.x + pad, menu.y + pad, menu.w - 2.0 * pad, row_h);
+        p.text_in(&dim, inner, Align::Left, "Popped-Out Windows");
+        let mut dock = None;
+        for (j, (id, open)) in out.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let row = inner.offset(0.0, (j as f32 + 1.0) * row_h);
+            let s = if *open { style } else { dim };
+            p.text_in(&s, row, Align::Left, &label(*id, *open));
+            let button = Rect::new(
+                row.right() - button_w,
+                row.y + 2.0 * k,
+                button_w,
+                row_h - 4.0 * k,
+            );
+            self.popped.rows.push((*id, button));
+            if kit::button(p, ctx, button, "Bring Back", true) {
+                dock = Some(*id);
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let foot = inner.offset(0.0, (out.len() as f32 + 1.0) * row_h);
+        let all = Rect::new(
+            foot.x + (foot.w - button_w * 1.3) / 2.0,
+            foot.y + 2.0 * k,
+            button_w * 1.3,
+            row_h - 4.0 * k,
+        );
+        self.popped.all = Some(all);
+        if kit::button(p, ctx, all, "Bring All Back", true) {
+            windows.dock_all();
+            self.popped.open = false;
+        } else if let Some(id) = dock {
+            windows.dock(id);
+        }
+    }
+
+    /// The popped-out windows' icon and list as last drawn.
+    #[must_use]
+    pub fn popped_out_shown(&self) -> &PoppedOut {
+        &self.popped
+    }
+
     /// The open sub-menu's rows as last drawn, top to bottom: each entry's name and the player's
     /// key for it.
     #[must_use]
     pub fn shown_menu(&self) -> &[(String, Option<String>)] {
         &self.menu_rows
+    }
+
+    /// The text over a route's points, centred on each.
+    fn nav_labels(&mut self, p: &mut Painter<'_>) {
+        let style = TextStyle::new(Family::Body, 13.0, 0xFFE8_F8F8).edge(0xFF00_0000);
+        for (x, y, text) in &self.nav_labels {
+            let w = p.measure(&style, text);
+            let top = y - p.line_height(&style);
+            p.text(&style, (x - w / 2.0).round(), top.round(), text);
+        }
     }
 
     /// The names over the people and creatures near the player, coloured by what they are, and
@@ -3949,6 +4231,109 @@ fn stance_toggle(
 /// Whether the player fights in melee with a weapon in each hand.
 fn dual_wield_melee(state: &GameState) -> bool {
     state.combat_mode == pyreal_client_contract::combat_mode::MELEE && state.dual_wielding
+}
+
+/// The attack heights' column over the power gauge's right end, the chosen one's arrows inside
+/// it, and each height's button and the gap between them, in layout units.
+const HEIGHT_COLUMN: f32 = 104.0;
+const HEIGHT_BUTTON: f32 = 24.0;
+const HEIGHT_GAP: f32 = 2.0;
+/// How far over the power gauge what stands over it sits, in layout units: its marks' reach and
+/// the stance button's gap over the spell bar's tabs.
+const OVER_BAR: f32 = 6.5 + 8.0;
+
+/// The power gauge's steps: a press of the power keys moves the aim a sixth, and a drag settles
+/// on a step it comes within [`POWER_SNAP`] of.
+const POWER_MARKS: u8 = 6;
+const POWER_SNAP: f32 = 0.03;
+
+/// The gauge's marks in brass, the faint line each draws across the fill, the gold of the mark
+/// the aim is on and of the chosen height, the figure's other bands, and the glyphs' dark edge.
+const MARK: Argb = 0xFFB4_8A50;
+const MARK_LINE: Argb = 0x48FF_ECC8;
+const LIT_GOLD: Argb = 0xFFF8_D060;
+const FIGURE_DIM: Argb = 0xFF5C_6266;
+const GLYPH_EDGE: Argb = 0xE020_1810;
+
+/// Where a drag to `along` the power gauge sets the aim: on the nearest step when it is within
+/// [`POWER_SNAP`] of one, unless `free`.
+fn snap_power(along: f32, free: bool) -> f32 {
+    let at = along.clamp(0.0, 1.0);
+    let n = f32::from(POWER_MARKS);
+    let step = (at * n).round() / n;
+    if free || (at - step).abs() > POWER_SNAP {
+        at
+    } else {
+        step
+    }
+}
+
+/// The span of `bar` its fill runs over: inside the own gauge's frame ends, else the whole bar.
+fn gauge_span(p: &Painter<'_>, bar: Rect) -> (f32, f32) {
+    let own = p.art.has_piece("gauge.fill");
+    let Some(left) = p.art.piece("gauge.frame.left", 1.0).filter(|_| own) else {
+        return (bar.x, bar.right());
+    };
+    let channel = p
+        .art
+        .piece_value("gauge.channel")
+        .filter(|v| v.len() == 4)
+        .unwrap_or_else(|| vec![14.0, 5.0, 14.0, 5.0]);
+    let kk = bar.h / left.h.max(1.0);
+    (bar.x + channel[0] * kk, bar.right() - channel[2] * kk)
+}
+
+/// The power gauge's marks over `bar` along `span`: a pip over its top edge at each step, the
+/// middle one (where the aim starts) larger and the one the aim is on lit, and a faint line across
+/// the fill at each step between the ends.
+fn power_marks(p: &mut Painter<'_>, bar: Rect, span: (f32, f32), desired: f32) {
+    let k = p.scale;
+    let n = f32::from(POWER_MARKS);
+    for i in 0..=POWER_MARKS {
+        let t = f32::from(i) / n;
+        let x = span.0 + (span.1 - span.0) * t;
+        if i > 0 && i < POWER_MARKS {
+            let line = Rect::new(x.round(), bar.y + bar.h * 0.3, 1.0, bar.h * 0.4);
+            p.fill(line, MARK_LINE);
+        }
+        let s = if i == POWER_MARKS / 2 { 6.0 } else { 5.0 } * k;
+        let colour = if (desired - t).abs() < 0.001 {
+            LIT_GOLD
+        } else {
+            MARK
+        };
+        let pip = Rect::new(x - s / 2.0, bar.y - s - 0.5 * k, s, s);
+        glyphs::draw(p, glyphs::DOWN_ARROW, pip, colour, GLYPH_EDGE);
+    }
+}
+
+/// The tooltip of the attack height in `band` (0 high, 1 medium, 2 low): its key's name and
+/// where the blow or the shot lands.
+fn height_tip(missile: bool, band: usize) -> (&'static str, &'static str) {
+    match (missile, band) {
+        (false, 0) => (
+            "Attack High",
+            "Your blows land on the head, chest or upper arms.",
+        ),
+        (false, 1) => (
+            "Attack Medium",
+            "Your blows land on the chest, belly, arms, hands or upper legs.",
+        ),
+        (false, _) => ("Attack Low", "Your blows land on the lower legs or feet."),
+        (true, 0) => (
+            "Aim High",
+            "Your shot aims at the top of the target and lands on the head, chest or upper arms.",
+        ),
+        (true, 1) => (
+            "Aim Medium",
+            "Your shot aims at the middle of the target and lands on the chest, belly, arms, \
+             hands or upper legs.",
+        ),
+        (true, _) => (
+            "Aim Low",
+            "Your shot aims a third of the way up the target and lands on the lower legs or feet.",
+        ),
+    }
 }
 
 /// The row the spell bar's first row may be scrolled to at most, for a tab of `len` spells shown
@@ -4479,6 +4864,18 @@ fn exp_line(state: &GameState) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A drag settles on the power gauge's sixths within 3 percent of one, and nowhere with Shift.
+    #[test]
+    fn the_power_aim_settles_on_a_sixth_it_comes_near() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(close(super::snap_power(0.52, false), 0.5));
+        assert!(close(super::snap_power(0.69, false), 4.0 / 6.0));
+        assert!(close(super::snap_power(0.60, false), 0.60));
+        assert!(close(super::snap_power(0.52, true), 0.52));
+        assert!(close(super::snap_power(-0.2, false), 0.0));
+        assert!(close(super::snap_power(0.985, false), 1.0));
+    }
+
     /// The next character in after character select is not a level gained: no LEVEL UP.
     #[test]
     fn the_next_character_s_level_is_no_level_up() {

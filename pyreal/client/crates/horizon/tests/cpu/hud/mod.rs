@@ -20,6 +20,7 @@ mod menu_tips;
 mod nameplates;
 mod pad_mode;
 mod party_modes;
+mod power_bar;
 mod radar_land;
 mod retail_ui;
 mod selection;

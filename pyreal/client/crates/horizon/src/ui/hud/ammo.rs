@@ -73,20 +73,31 @@ pub fn tip(shown: Shown<'_>) -> (String, String) {
     }
 }
 
+/// The slot's place centred over `button`, at `k` screen pixels a layout unit.
+pub(super) fn over(button: Rect, k: f32) -> Rect {
+    let side = SIDE * k;
+    Rect::new(
+        button.x + button.w / 2.0 - side / 2.0,
+        button.y - GAP * k - side,
+        side,
+        side,
+    )
+}
+
 impl Hud {
     /// Whether the slot is up this frame, for what stands over the stance button to make room.
     pub(super) fn ammo_up(&self, state: &GameState) -> bool {
         self.combat_ammo && shown(state).is_some()
     }
 
-    /// The slot, centred over `button`.
+    /// The slot at `r`.
     pub(super) fn ammo_slot(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
         windows: &Windows,
-        button: Rect,
+        r: Rect,
     ) {
         if !self.combat_ammo {
             return;
@@ -94,14 +105,6 @@ impl Hud {
         let Some(what) = shown(state) else {
             return;
         };
-        let k = p.scale;
-        let side = SIDE * k;
-        let r = Rect::new(
-            button.x + button.w / 2.0 - side / 2.0,
-            button.y - GAP * k - side,
-            side,
-            side,
-        );
         p.backdrop(kit::slot_bounds(p, r));
         let icon = match what {
             Shown::Item(item) => p.art.ac_item(item),

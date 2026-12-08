@@ -122,10 +122,12 @@ fn the_centred_bars_stand_on_the_screen_s_middle_in_play_and_in_hud_layout() {
             assert!(bars.right() - slots.right() <= 2.0 * k + 0.01, "{bars:?}");
             let tag = slots.x - bars.x;
             assert!(tag > 0.0 && tag <= 24.0 * k, "{bars:?} {slots:?}");
-            // In a melee stance the power bar spans the slots.
+            // In a melee stance the power bar spans the slots, the attack heights over its right
+            // end, the chosen height's arrow there within its glyph's overhang.
             if mode == 2 {
                 let stance = outline(&h, "stance");
-                assert!((stance.x - slots.x).abs() <= 0.5 && (stance.w - slots.w).abs() <= 0.5);
+                assert!((stance.x - slots.x).abs() <= 0.5, "{}", at("stance"));
+                assert!((stance.w - slots.w).abs() <= GLYPHS, "{}", at("stance"));
             }
         }
     }
@@ -176,6 +178,30 @@ fn a_centred_bar_resized_in_hud_layout_stays_on_the_screen_s_middle() {
             out.contains(&pyreal_horizon::ui::ACTION_TOGGLE_COMBAT),
             "{toggle:?} at {screen:?}"
         );
+    }
+}
+
+/// Resized in HUD Layout, the power bar in a melee stance stays on the screen's middle, the attack
+/// heights over its end growing with it.
+#[test]
+fn a_resized_power_bar_stays_on_the_screen_s_middle() {
+    for (screen, step) in [SIZES[0], SIZES[2]] {
+        let state = player(2);
+        let mut h = on(screen, step, &state);
+        for scale in [0.6, 1.4] {
+            h.ui.hud.layout.placements.insert(
+                "stance".into(),
+                Placement {
+                    scale,
+                    ..Placement::default()
+                },
+            );
+            h.frame(&state);
+            h.frame(&state);
+            let r = outline(&h, "stance");
+            let o = off(r, screen.0);
+            assert!(o.abs() <= GLYPHS * scale, "{screen:?} made {scale}: {r:?}");
+        }
     }
 }
 

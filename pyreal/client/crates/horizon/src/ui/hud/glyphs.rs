@@ -1,6 +1,7 @@
 //! Small one-colour glyphs the HUD draws itself, as polygons in a unit box filled a pixel row at a
 //! time: the stance button's dove for peace, axe across a shield for melee, bow and arrow for
-//! missile, and wand and star for magic; one sword and two crossed for the dual wield hands; the AI fellow modes' sword, shield, target and cross
+//! missile, and wand and star for magic; one sword and two crossed for the dual wield hands; the
+//! attack heights' banded figure and side arrows; the AI fellow modes' sword, shield, target and cross
 //! (and the dove for passive); the Keep mark's check and the Junk mark's trash can; loot
 //! sorting's arrow into a tray and an up arrow; Tidy Pack's broom and stop square and the
 //! filter's funnel; the Journal's information ring and treasure chest; the Journal tabs' quill,
@@ -570,6 +571,71 @@ pub const UP_ARROW: Glyph = &[(&[(0.50, 0.16), (0.92, 0.84), (0.08, 0.84)], Tone
 /// Move down: a triangle pointing down.
 pub const DOWN_ARROW: Glyph = &[(&[(0.50, 0.84), (0.92, 0.16), (0.08, 0.16)], Tone::Light)];
 
+/// The chosen attack height's mark at its left: a triangle pointing right.
+pub const RIGHT_ARROW: Glyph = &[(&[(0.84, 0.50), (0.16, 0.92), (0.16, 0.08)], Tone::Light)];
+
+/// The chosen attack height's mark at its right: a triangle pointing left.
+pub const LEFT_ARROW: Glyph = &[(&[(0.16, 0.50), (0.84, 0.08), (0.84, 0.92)], Tone::Light)];
+
+/// The attack heights' target: a person standing, arms at the sides, in [`FIGURE_BANDS`].
+pub const FIGURE: Glyph = &[
+    // The head.
+    (
+        &[
+            (0.605, 0.125),
+            (0.591, 0.178),
+            (0.553, 0.216),
+            (0.500, 0.230),
+            (0.447, 0.216),
+            (0.409, 0.178),
+            (0.395, 0.125),
+            (0.409, 0.073),
+            (0.447, 0.034),
+            (0.500, 0.020),
+            (0.553, 0.034),
+            (0.591, 0.073),
+        ],
+        Tone::Light,
+    ),
+    // The body, arms and legs.
+    (
+        &[
+            (0.400, 0.250),
+            (0.600, 0.250),
+            (0.665, 0.268),
+            (0.700, 0.325),
+            (0.750, 0.550),
+            (0.740, 0.585),
+            (0.720, 0.595),
+            (0.685, 0.593),
+            (0.645, 0.418),
+            (0.645, 0.593),
+            (0.665, 0.918),
+            (0.655, 0.945),
+            (0.630, 0.955),
+            (0.590, 0.955),
+            (0.500, 0.680),
+            (0.410, 0.955),
+            (0.370, 0.955),
+            (0.345, 0.945),
+            (0.335, 0.918),
+            (0.355, 0.593),
+            (0.355, 0.418),
+            (0.315, 0.593),
+            (0.280, 0.595),
+            (0.260, 0.585),
+            (0.250, 0.550),
+            (0.300, 0.325),
+            (0.335, 0.268),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// Where [`FIGURE`]'s bands part, down its box: high (head, chest, upper arms) above the first,
+/// medium (belly, arms, hands, upper legs) to the second, low (lower legs, feet) below.
+pub const FIGURE_BANDS: [f32; 2] = [0.4125, 0.75];
+
 /// Loot Sorting: a backpack, its handle and flap on top and a pocket at each side, an arrow
 /// down into it.
 pub const SORT_INTO_PACKS: Glyph = &[
@@ -1122,8 +1188,51 @@ pub fn draw_edged(
     }
 }
 
+/// Draw [`FIGURE`] over `r` with its band `lit` (0 high, 1 medium, 2 low) in `lit_colour`, the
+/// others in `colour`, a `dark` row where the bands part and a one-pixel `dark` edge round it.
+pub fn draw_figure(
+    p: &mut Painter<'_>,
+    r: Rect,
+    lit: Option<usize>,
+    (colour, lit_colour, dark): (Argb, Argb, Argb),
+) {
+    let side = r.w.min(r.h);
+    let x0 = r.x + (r.w - side) / 2.0;
+    let y0 = r.y + (r.h - side) / 2.0;
+    let at = |pts: &[(f32, f32)], dx: f32, dy: f32| -> Vec<(f32, f32)> {
+        pts.iter()
+            .map(|(x, y)| (x0 + x * side + dx, y0 + y * side + dy))
+            .collect()
+    };
+    for (pts, _) in FIGURE {
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            fill(p, &at(pts, dx, dy), dark);
+        }
+    }
+    let parts = FIGURE_BANDS.map(|b| (y0 + b * side).round());
+    let colour_at = |y: f32| {
+        if parts.contains(&y) {
+            return dark;
+        }
+        let band = parts.iter().filter(|&&part| y > part).count();
+        if lit == Some(band) {
+            lit_colour
+        } else {
+            colour
+        }
+    };
+    for (pts, _) in FIGURE {
+        fill_rows(p, &at(pts, 0.0, 0.0), &colour_at);
+    }
+}
+
 /// Fill the polygon `pts` (screen pixels), a pixel row at a time, sampled at each row's middle.
 fn fill(p: &mut Painter<'_>, pts: &[(f32, f32)], colour: Argb) {
+    fill_rows(p, pts, &|_| colour);
+}
+
+/// [`fill`] with each row's colour from `colour_at` its top.
+fn fill_rows(p: &mut Painter<'_>, pts: &[(f32, f32)], colour_at: &dyn Fn(f32) -> Argb) {
     let top = pts.iter().map(|q| q.1).fold(f32::MAX, f32::min).floor();
     let bottom = pts.iter().map(|q| q.1).fold(f32::MIN, f32::max).ceil();
     let mut y = top;
@@ -1140,7 +1249,7 @@ fn fill(p: &mut Painter<'_>, pts: &[(f32, f32)], colour: Argb) {
         for [l, r] in xs.as_chunks::<2>().0 {
             let (l, r) = (l.round(), r.round());
             if r > l {
-                p.fill(Rect::new(l, y, r - l, 1.0), colour);
+                p.fill(Rect::new(l, y, r - l, 1.0), colour_at(y));
             }
         }
         y += 1.0;

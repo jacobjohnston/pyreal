@@ -1,4 +1,5 @@
-//! The ammunition slot over the stance button in the missile stance, and its setting.
+//! The ammunition slot over the power bar's left end in the missile stance (over the stance button
+//! with the pad), and its setting.
 
 use pyreal_client_contract::combat_mode::{MELEE, MISSILE};
 use pyreal_client_contract::view::DropTarget;
@@ -90,11 +91,15 @@ fn a_bow_with_arrows_shows_the_arrows_and_how_many_are_left() {
     let (r, title, lines) = drawn(&mut h, &state).expect("the slot is up");
     assert_eq!(title, "Arrow");
     assert_eq!(lines, ["You have 250 left."]);
-    // Over the stance button, which is just under it.
+    // Over the power bar's left end, at the hotbars' left edge, its frame the stance's left.
     let stance = h.ui.hud.layout.outlines.iter().find(|(n, _)| n == "stance");
     assert!(
-        stance.is_some_and(|(_, s)| s.y <= r.y),
-        "inside the stance element"
+        stance.is_some_and(|(_, s)| s.y <= r.y && (0.0..=2.0).contains(&(r.x - s.x))),
+        "at the stance element's left: {r:?} {stance:?}"
+    );
+    assert!(
+        r.bottom() <= 1080.0 - 138.0 - 14.5 + 0.01,
+        "over the bar: {r:?}"
     );
     // The count follows the stack the server reports: three figures, then one.
     let many = corner_quads(&h, r);
