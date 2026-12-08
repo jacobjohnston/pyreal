@@ -256,6 +256,22 @@ pub enum FidelityFeature {
     NoFlameFlicker,
     /// `Fidelity.NoSilkCobwebs`.
     NoSilkCobwebs,
+    /// `Fidelity.NoVolumetricSmoke`.
+    NoVolumetricSmoke,
+    /// `Fidelity.NoFlowingWaterfalls`.
+    NoFlowingWaterfalls,
+    /// `Fidelity.NoFlowingFountains`.
+    NoFlowingFountains,
+    /// `Fidelity.NoLivingFlames`.
+    NoLivingFlames,
+    /// `Fidelity.NoLightBeams`.
+    NoLightBeams,
+    /// `Fidelity.NoEnhancedSpellEffects`.
+    NoEnhancedSpellEffects,
+    /// `Fidelity.NoEnhancedLighting`.
+    NoEnhancedLighting,
+    /// `Fidelity.NoEnhancedAssets`.
+    NoEnhancedAssets,
     /// `Fidelity.NoHighResTextures`.
     NoHighResTextures,
     /// `Fidelity.LightDrawDistance`.
@@ -284,7 +300,7 @@ pub enum FidelityFeature {
 
 impl FidelityFeature {
     /// Every option, in the order the names list them.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 34] = [
         Self::Shadows,
         Self::GlobalIllumination,
         Self::AmbientOcclusion,
@@ -299,6 +315,14 @@ impl FidelityFeature {
         Self::GroundCoverDrawDistance,
         Self::NoFlameFlicker,
         Self::NoSilkCobwebs,
+        Self::NoVolumetricSmoke,
+        Self::NoFlowingWaterfalls,
+        Self::NoFlowingFountains,
+        Self::NoLivingFlames,
+        Self::NoLightBeams,
+        Self::NoEnhancedSpellEffects,
+        Self::NoEnhancedLighting,
+        Self::NoEnhancedAssets,
         Self::NoHighResTextures,
         Self::LightDrawDistance,
         Self::ShadowDistance,
@@ -331,6 +355,14 @@ impl FidelityFeature {
             Self::GroundCoverDrawDistance => fidelity::GROUND_COVER_DRAW_DISTANCE,
             Self::NoFlameFlicker => fidelity::NO_FLAME_FLICKER,
             Self::NoSilkCobwebs => fidelity::NO_SILK_COBWEBS,
+            Self::NoVolumetricSmoke => fidelity::NO_VOLUMETRIC_SMOKE,
+            Self::NoFlowingWaterfalls => fidelity::NO_FLOWING_WATERFALLS,
+            Self::NoFlowingFountains => fidelity::NO_FLOWING_FOUNTAINS,
+            Self::NoLivingFlames => fidelity::NO_LIVING_FLAMES,
+            Self::NoLightBeams => fidelity::NO_LIGHT_BEAMS,
+            Self::NoEnhancedSpellEffects => fidelity::NO_ENHANCED_SPELL_EFFECTS,
+            Self::NoEnhancedLighting => fidelity::NO_ENHANCED_LIGHTING,
+            Self::NoEnhancedAssets => fidelity::NO_ENHANCED_ASSETS,
             Self::NoHighResTextures => fidelity::NO_HIGH_RES_TEXTURES,
             Self::LightDrawDistance => fidelity::LIGHT_DRAW_DISTANCE,
             Self::ShadowDistance => fidelity::SHADOW_DISTANCE,
@@ -349,7 +381,7 @@ impl FidelityFeature {
     /// The highest value the option takes: 4 for an effect (Ultra), 1 for the switches that
     /// turn something off (the anti-aliasing's, the slope materials', the
     /// damp's, the wind's, the flicker's) and the presentation choices, 3 for depth mapping's,
-    /// God Rays' and Cloud Detail's levels and the Upscaler's choices, 2 for Water Detail's, the greatest share for the draw
+    /// God Rays', Cloud Detail's and Water Detail's levels and the Upscaler's choices, the greatest share for the draw
     /// distances, the highest frame rate for Dynamic Resolution, and under a hundred for the render
     /// scale.
     #[must_use]
@@ -359,6 +391,7 @@ impl FidelityFeature {
             | Self::GodRays
             | Self::CloudDetail
             | Self::LandscapeSmoothing
+            | Self::WaterDetail
             | Self::Upscaler => 3,
             Self::GroundCoverDrawDistance => pyreal_client_contract::options::draw_distance::MOST,
             Self::RenderScale => 99,
@@ -369,13 +402,21 @@ impl FidelityFeature {
             | Self::Hdr
             | Self::NoFlameFlicker
             | Self::NoSilkCobwebs
+            | Self::NoVolumetricSmoke
+            | Self::NoFlowingWaterfalls
+            | Self::NoFlowingFountains
+            | Self::NoLivingFlames
+            | Self::NoLightBeams
+            | Self::NoEnhancedSpellEffects
+            | Self::NoEnhancedLighting
+            | Self::NoEnhancedAssets
             | Self::NoHighResTextures => 1,
             Self::LightDrawDistance => pyreal_client_contract::options::light_distance::MOST,
             Self::ShadowDistance => pyreal_client_contract::options::shadow_distance::MOST,
             Self::FogDensity => pyreal_client_contract::options::fog_density::MOST,
             Self::ObjectDetail => pyreal_client_contract::options::object_detail::MOST,
             Self::GrassHeight => pyreal_client_contract::options::grass_height::MOST,
-            Self::WaterDetail | Self::DistantLandmarks => 2,
+            Self::DistantLandmarks => 2,
             _ => 4,
         }
     }
@@ -456,11 +497,19 @@ impl FidelityFeature {
 /// Plain data, all off
 /// until read from a profile, which starts each box at its default; the scene maps it onto the
 /// presentation's own settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FidelityPreferences {
     /// Each option's stored value, in [`FidelityFeature::ALL`] order. 0 is off for every one; a
     /// ticked box is 1.
     pub values: [u32; FidelityFeature::ALL.len()],
+}
+
+impl Default for FidelityPreferences {
+    fn default() -> Self {
+        Self {
+            values: [0; FidelityFeature::ALL.len()],
+        }
+    }
 }
 
 impl FidelityPreferences {

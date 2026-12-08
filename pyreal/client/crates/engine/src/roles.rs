@@ -170,14 +170,14 @@ impl Particles {
             lamps.clear();
         }
         // A bolt of flame lights in its flame's colour, flickering ([`crate::spell_fire::light`]).
-        if let Some(fire) = self.smoke.then(|| self.stream_fire(driver)).flatten() {
+        if let Some(fire) = self.spells.then(|| self.stream_fire(driver)).flatten() {
             for l in &mut lamps {
                 l.colour = crate::spell_fire::light(fire);
                 l.flicker = crate::lamps::Flicker::Lively;
             }
         }
         // A Force Bolt lights in its white gold ([`crate::spell_force`]).
-        let force_bolt = self.smoke
+        let force_bolt = self.spells
             && crate::spell_force::is_force(driver)
             && driver
                 .particles
@@ -189,7 +189,7 @@ impl Particles {
             }
         }
         // A bolt of lightning lights in its colour, flickering ([`crate::spell_lightning`]).
-        if let Some(c) = self.smoke.then(|| self.stream_lightning(driver)).flatten() {
+        if let Some(c) = self.spells.then(|| self.stream_lightning(driver)).flatten() {
             for l in &mut lamps {
                 l.colour = crate::spell_lightning::light(c);
                 l.flicker = crate::lamps::Flicker::Lively;

@@ -914,6 +914,15 @@ const CLIENT: [Heading; 10] = [
                     Bool(false),
                 ),
             ),
+            tip(
+                super::pointer_fence::NOTE,
+                Impact::None,
+                pref(
+                    super::pointer_fence::CAPTION,
+                    Value::Check(crate::options::names::DISPLAY_KEEP_POINTER_ON_SCREEN),
+                    Bool(super::pointer_fence::DEFAULT),
+                ),
+            ),
             fidelity_box(5, Impact::None),
             fidelity_box(6, Impact::Low),
             tip(
@@ -992,6 +1001,7 @@ const CLIENT: [Heading; 10] = [
         title: LIGHTING_HEADING,
         text: Text::literal(LIGHTING_HEADING),
         rows: &[
+            fidelity_box(17, Impact::High),
             fidelity_box(0, Impact::High),
             tip(
                 super::shadow_distance::NOTE,
@@ -1062,6 +1072,7 @@ const CLIENT: [Heading; 10] = [
         title: SURFACES_HEADING,
         text: Text::literal(SURFACES_HEADING),
         rows: &[
+            fidelity_box(18, Impact::Medium),
             tip(
                 super::object_detail::NOTE,
                 Impact::High,
@@ -1147,6 +1158,12 @@ const CLIENT: [Heading; 10] = [
             fidelity_box(10, Impact::Low),
             fidelity_box(7, Impact::Low),
             fidelity_box(9, Impact::Low),
+            fidelity_box(11, Impact::Low),
+            fidelity_box(12, Impact::Low),
+            fidelity_box(13, Impact::Low),
+            fidelity_box(14, Impact::Low),
+            fidelity_box(15, Impact::Low),
+            fidelity_box(16, Impact::Low),
             tip(
                 super::portal_style::NOTE,
                 Impact::Low,
@@ -1573,10 +1590,19 @@ mod tests {
             (n::DISTANT_LANDMARKS, Impact::Low),
             (n::UPSCALER, Impact::Low),
             (n::NO_SILK_COBWEBS, Impact::Low),
+            (n::NO_VOLUMETRIC_SMOKE, Impact::Low),
+            (n::NO_FLOWING_WATERFALLS, Impact::Low),
+            (n::NO_FLOWING_FOUNTAINS, Impact::Low),
+            (n::NO_LIVING_FLAMES, Impact::Low),
+            (n::NO_LIGHT_BEAMS, Impact::Low),
+            (n::NO_ENHANCED_SPELL_EFFECTS, Impact::Low),
+            (n::NO_ENHANCED_LIGHTING, Impact::High),
+            (n::NO_ENHANCED_ASSETS, Impact::Medium),
             (n::NO_HIGH_RES_TEXTURES, Impact::Low),
             (names::DETAILED_FACES, Impact::Low),
             (n::NO_FLAME_FLICKER, Impact::None),
             (names::DISPLAY_SLOW_DOWN_IN_BACKGROUND, Impact::None),
+            (names::DISPLAY_KEEP_POINTER_ON_SCREEN, Impact::None),
             (n::DYNAMIC_RESOLUTION, Impact::Sharpness),
         ] {
             assert_eq!(impact(p), Some(want), "{p}");

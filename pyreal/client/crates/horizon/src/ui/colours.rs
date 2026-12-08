@@ -5,6 +5,9 @@ use crate::draw::Argb;
 
 pub use pyreal_ui_kit::colours::{row, Colours};
 
+/// A tooltip's warning line: what a setting needs and lacks.
+pub const ALERT: Argb = 0xFFFF_5A4A;
+
 /// The health bar's colour: retail's red.
 pub const HEALTH: Argb = 0xFFC8_1E22;
 /// The stamina bar's colour: retail's amber.

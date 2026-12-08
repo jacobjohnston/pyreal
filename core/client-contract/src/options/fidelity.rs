@@ -1,4 +1,4 @@
-//! The words and rules of the high-fidelity presentation's options: fourteen check boxes, the
+//! The words and rules of the high-fidelity presentation's options: nineteen check boxes, the
 //! Depth Mapping menu ([`super::depth_mapping`]), the God Rays menu ([`super::god_rays`]), the
 //! Cloud Detail menu ([`super::cloud_detail`]), the Water Detail menu ([`super::water_detail`]),
 //! the Landscape Smoothing menu
@@ -27,7 +27,8 @@
 //! how tall they grow. The flames' light
 //! flickers, which a box holds steady, Light Draw Distance chooses how far the lamps light the
 //! world, and Shadow Distance how far the sun's shadows reach. A box draws the sharper pictures
-//! of `client_highres.dat` where it is installed, from the next start.
+//! of `client_highres.dat` where it is installed, from the next start. Four boxes draw smoke,
+//! waterfalls, fountains and flames as the pictures the dats give them.
 //!
 //! Two menus follow the switches: the Render Scale, the share of the frame's pixels the better
 //! lighting draws the world at, or Dynamic, and the frame rate a Dynamic render scale holds
@@ -77,7 +78,7 @@ pub struct FidelityOption {
 }
 
 /// The eleven boxes.
-pub const OPTIONS: [FidelityOption; 11] = [
+pub const OPTIONS: [FidelityOption; 19] = [
     FidelityOption {
         name: fidelity::SHADOWS,
         caption: "Sun Shadows",
@@ -89,7 +90,7 @@ pub const OPTIONS: [FidelityOption; 11] = [
     FidelityOption {
         name: fidelity::GLOBAL_ILLUMINATION,
         caption: "Global Illumination",
-        note: "Bounces sunlight off nearby surfaces to fill outdoor shadows with soft, coloured \
+        note: "Bounces sunlight off nearby surfaces to fill outdoor shadows with soft, colored \
                light.",
         needs: Needs::Nothing,
         inverted: false,
@@ -172,6 +173,81 @@ pub const OPTIONS: [FidelityOption; 11] = [
         inverted: true,
         on_by_default: false,
     },
+    FidelityOption {
+        name: fidelity::NO_VOLUMETRIC_SMOKE,
+        caption: "Volumetric Smoke",
+        note: "Draws smoke, steam, mist and creatures' vapour as soft clouds that drift with the \
+               wind. Turned off, they are the original game's pictures.",
+        needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
+    FidelityOption {
+        name: fidelity::NO_FLOWING_WATERFALLS,
+        caption: "Flowing Waterfalls",
+        note: "Draws waterfalls as falling sheets of water with foam and mist where they land. \
+               Turned off, they are the original game's pictures.",
+        needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
+    FidelityOption {
+        name: fidelity::NO_FLOWING_FOUNTAINS,
+        caption: "Flowing Fountains",
+        note: "Draws the water of fountains as streams. Turned off, they are the original game's \
+               bubbles.",
+        needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
+    FidelityOption {
+        name: fidelity::NO_LIVING_FLAMES,
+        caption: "Living Flames",
+        note: "Draws the fire of torches, braziers, candles and hearths as moving flames. Turned \
+               off, they are the original game's pictures.",
+        needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
+    FidelityOption {
+        name: fidelity::NO_LIGHT_BEAMS,
+        caption: "Light Beams",
+        note: "Draws lighthouse beacons and rods of light as beams that light what is around \
+               them. Turned off, they are the original game's pictures.",
+        needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
+    FidelityOption {
+        name: fidelity::NO_ENHANCED_SPELL_EFFECTS,
+        caption: "Enhanced Spell Effects",
+        note: "Adds detail to spells: fire, frost, lightning and acid on bolts and rings, the \
+               plates of the armor spells, and effects that fade out as they end. Turned off, \
+               spells look as they did in the original game.",
+        needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
+    FidelityOption {
+        name: fidelity::NO_ENHANCED_LIGHTING,
+        caption: "Enhanced Lighting",
+        note: "Lights the world with sunlight, sky light and lamps in their real strengths. \
+               Shadows, Global Illumination, Ambient Occlusion, Depth Mapping, God Rays, \
+               Cloud Detail, Water Detail, Flowing Fountains and HDR Output need it. Turned \
+               off, the world is lit as the original game lit it.",
+        needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
+    FidelityOption {
+        name: fidelity::NO_ENHANCED_ASSETS,
+        caption: "Enhanced Assets",
+        note: "Draws the Enhanced Environment pack's models, textures and materials, and any art \
+               pack you add. Turned off, the world uses the original game's models and textures.",
+        needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
 ];
 
 /// The menus among the effects' rows, each with what it needs. A menu's own module registers it
@@ -228,7 +304,7 @@ pub const PRESET_CAPTION: &str = "Quality Preset";
 pub const PRESET_NOTE: &str = "Common presets for different graphics card capabilities.";
 
 /// The quality presets' names, least first.
-pub const PRESET_NAMES: [&str; 5] = ["Very Low", "Low", "Medium", "High", "Ultra"];
+pub const PRESET_NAMES: [&str; 6] = ["Old School", "Very Low", "Low", "Medium", "High", "Ultra"];
 
 /// The name for settings that match no preset.
 pub const CUSTOM_PRESET: &str = "Custom";
@@ -243,17 +319,25 @@ const OFF: PrefValue = PrefValue::Bool(false);
 /// [`PRESET_NAMES`] order. A box that names what stays on is off to keep it. God Rays stays at Low
 /// at most: the look it gives is the game's own. Landscape Smoothing is High wherever it is on.
 pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
-    (fidelity::SHADOWS, [OFF, OFF, ON, ON, ON]),
+    (fidelity::SHADOWS, [OFF, OFF, OFF, ON, ON, ON]),
     (
         super::names::LANDSCAPE_DRAW_DISTANCE,
-        [Int(3), Int(11), Int(TERRAIN_DEFAULT), Int(48), Int(127)],
+        [
+            Int(3),
+            Int(3),
+            Int(11),
+            Int(TERRAIN_DEFAULT),
+            Int(48),
+            Int(127),
+        ],
     ),
-    (fidelity::GLOBAL_ILLUMINATION, [OFF, ON, ON, ON, ON]),
-    (fidelity::AMBIENT_OCCLUSION, [OFF, ON, ON, ON, ON]),
-    (fidelity::NO_ANTI_ALIASING, [ON, ON, OFF, OFF, OFF]),
+    (fidelity::GLOBAL_ILLUMINATION, [OFF, OFF, ON, ON, ON, ON]),
+    (fidelity::AMBIENT_OCCLUSION, [OFF, OFF, ON, ON, ON, ON]),
+    (fidelity::NO_ANTI_ALIASING, [ON, ON, ON, OFF, OFF, OFF]),
     (
         fidelity::DEPTH_MAPPING,
         [
+            Int(super::depth_mapping::OFF),
             Int(super::depth_mapping::OFF),
             Int(super::depth_mapping::LOW),
             Int(super::depth_mapping::MEDIUM),
@@ -265,6 +349,7 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
         fidelity::GOD_RAYS,
         [
             Int(super::god_rays::OFF),
+            Int(super::god_rays::OFF),
             Int(super::god_rays::LOW),
             Int(super::god_rays::LOW),
             Int(super::god_rays::LOW),
@@ -275,6 +360,7 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
         fidelity::CLOUD_DETAIL,
         [
             Int(super::cloud_detail::OFF),
+            Int(super::cloud_detail::OFF),
             Int(super::cloud_detail::MEDIUM),
             Int(super::cloud_detail::HIGH),
             Int(super::cloud_detail::HIGH),
@@ -284,19 +370,38 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
     (
         fidelity::WATER_DETAIL,
         [
-            Int(super::water_detail::LOW),
+            Int(super::water_detail::OFF),
+            Int(super::water_detail::OFF),
             Int(super::water_detail::HIGH),
             Int(super::water_detail::HIGH),
             Int(super::water_detail::HIGH),
             Int(super::water_detail::HIGH),
         ],
     ),
-    (fidelity::NO_WIND, [ON, ON, OFF, OFF, OFF]),
-    (fidelity::NO_SILK_COBWEBS, [ON, OFF, OFF, OFF, OFF]),
-    (fidelity::NO_HIGH_RES_TEXTURES, [ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_WIND, [ON, ON, ON, OFF, OFF, OFF]),
+    (fidelity::NO_SILK_COBWEBS, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_HIGH_RES_TEXTURES, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_VOLUMETRIC_SMOKE, [ON, ON, OFF, OFF, OFF, OFF]),
+    (
+        fidelity::NO_FLOWING_WATERFALLS,
+        [ON, ON, OFF, OFF, OFF, OFF],
+    ),
+    (fidelity::NO_FLOWING_FOUNTAINS, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_LIVING_FLAMES, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_LIGHT_BEAMS, [ON, ON, OFF, OFF, OFF, OFF]),
+    (
+        fidelity::NO_ENHANCED_SPELL_EFFECTS,
+        [ON, ON, OFF, OFF, OFF, OFF],
+    ),
+    (
+        fidelity::NO_ENHANCED_LIGHTING,
+        [ON, OFF, OFF, OFF, OFF, OFF],
+    ),
+    (fidelity::NO_ENHANCED_ASSETS, [ON, OFF, OFF, OFF, OFF, OFF]),
     (
         fidelity::LANDSCAPE_SMOOTHING,
         [
+            Int(super::landscape_smoothing::OFF),
             Int(super::landscape_smoothing::OFF),
             Int(super::landscape_smoothing::HIGH),
             Int(super::landscape_smoothing::HIGH),
@@ -309,15 +414,17 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
         [
             Int(super::portal_style::ORIGINAL),
             Int(super::portal_style::ORIGINAL),
+            Int(super::portal_style::ORIGINAL),
             Int(super::portal_style::ENHANCED),
             Int(super::portal_style::ENHANCED),
             Int(super::portal_style::ENHANCED),
         ],
     ),
-    (super::names::DETAILED_FACES, [OFF, OFF, ON, ON, ON]),
+    (super::names::DETAILED_FACES, [OFF, OFF, OFF, ON, ON, ON]),
     (
         fidelity::GROUND_COVER_DRAW_DISTANCE,
         [
+            Int(super::draw_distance::OFF),
             Int(super::draw_distance::OFF),
             Int(50),
             Int(100),
@@ -327,23 +434,30 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
     ),
     (
         fidelity::LIGHT_DRAW_DISTANCE,
-        [Int(50), Int(150), Int(300), Int(500), Int(500)],
+        [Int(50), Int(50), Int(150), Int(300), Int(500), Int(500)],
     ),
     (
         fidelity::SHADOW_DISTANCE,
-        [Int(120), Int(120), Int(200), Int(320), Int(500)],
+        [Int(120), Int(120), Int(120), Int(200), Int(320), Int(500)],
     ),
     (
         fidelity::OBJECT_DETAIL,
-        [Int(50), Int(75), Int(150), Int(200), Int(300)],
+        [Int(50), Int(50), Int(75), Int(150), Int(200), Int(300)],
     ),
     (
         fidelity::RENDER_SCALE,
-        [Int(50), Int(DYNAMIC), Int(DYNAMIC), Int(DYNAMIC), Int(100)],
+        [
+            Int(100),
+            Int(50),
+            Int(DYNAMIC),
+            Int(DYNAMIC),
+            Int(DYNAMIC),
+            Int(100),
+        ],
     ),
     (
         fidelity::DYNAMIC_RESOLUTION,
-        [Int(60), Int(60), Int(60), Int(60), Int(60)],
+        [Int(60), Int(60), Int(60), Int(60), Int(60), Int(60)],
     ),
 ];
 
@@ -362,6 +476,7 @@ pub const LEFT_TO_THE_PLAYER: &[&str] = &[
     super::names::SCREEN_BRIGHTNESS,
     super::names::FIELD_OF_VIEW,
     super::names::DISPLAY_FULL_SCREEN,
+    super::names::DISPLAY_KEEP_POINTER_ON_SCREEN,
 ];
 
 /// One quality preset, by its place in [`PRESET_NAMES`].
@@ -369,8 +484,14 @@ pub const LEFT_TO_THE_PLAYER: &[&str] = &[
 pub struct Preset(pub usize);
 
 /// The presets, least first.
-pub const PRESETS: [Preset; PRESET_NAMES.len()] =
-    [Preset(0), Preset(1), Preset(2), Preset(3), Preset(4)];
+pub const PRESETS: [Preset; PRESET_NAMES.len()] = [
+    Preset(0),
+    Preset(1),
+    Preset(2),
+    Preset(3),
+    Preset(4),
+    Preset(5),
+];
 
 impl Preset {
     /// The preset's name.
@@ -403,6 +524,21 @@ pub fn preset_in_use(read: impl Fn(&str) -> Option<PrefValue>) -> Option<Preset>
     PRESETS.into_iter().find(|p| p.in_use(&read))
 }
 
+/// The boxes and menus drawn inside the enhanced lighting, which draw nothing while Enhanced
+/// Lighting is off.
+pub const NEED_ENHANCED_LIGHTING: &[&str] = &[
+    fidelity::SHADOWS,
+    fidelity::SHADOW_DISTANCE,
+    fidelity::GLOBAL_ILLUMINATION,
+    fidelity::AMBIENT_OCCLUSION,
+    fidelity::HDR,
+    fidelity::DEPTH_MAPPING,
+    fidelity::GOD_RAYS,
+    fidelity::CLOUD_DETAIL,
+    fidelity::WATER_DETAIL,
+    fidelity::NO_FLOWING_FOUNTAINS,
+];
+
 /// Why a ticked box draws nothing, as the page says it under the row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocked {
@@ -410,6 +546,8 @@ pub enum Blocked {
     NeedsRays,
     /// Depth mapping is off.
     NeedsDepthMapping,
+    /// Enhanced Lighting is off.
+    NeedsEnhancedLighting,
 }
 
 impl Blocked {
@@ -421,14 +559,21 @@ impl Blocked {
                 "Needs ray tracing, which this graphics card, driver or backend lacks"
             }
             Self::NeedsDepthMapping => "Needs Depth Mapping",
+            Self::NeedsEnhancedLighting => "Requires Enhanced Lighting",
         }
+    }
+
+    /// Whether the reason is told in the row's tooltip, in red, rather than on a line under it.
+    #[must_use]
+    pub const fn in_tooltip(self) -> bool {
+        matches!(self, Self::NeedsEnhancedLighting)
     }
 
     /// Whether the page leaves the row off altogether: another box's choice makes it mean
     /// nothing. A device without ray tracing stays, greyed, with its reason: no box changes that.
     #[must_use]
     pub const fn hides_the_row(self) -> bool {
-        !matches!(self, Self::NeedsRays)
+        !matches!(self, Self::NeedsRays | Self::NeedsEnhancedLighting)
     }
 }
 
@@ -460,6 +605,13 @@ pub fn needs(name: &str) -> Option<Needs> {
 /// when ticked.
 #[must_use]
 pub fn blocked(name: &str, ticked: impl Fn(&str) -> bool, rays: Option<bool>) -> Option<Blocked> {
+    if NEED_ENHANCED_LIGHTING
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(name))
+        && ticked(fidelity::NO_ENHANCED_LIGHTING)
+    {
+        return Some(Blocked::NeedsEnhancedLighting);
+    }
     match needs(name)? {
         Needs::Rays if rays == Some(false) => Some(Blocked::NeedsRays),
         Needs::Relief if !ticked(fidelity::DEPTH_MAPPING) => Some(Blocked::NeedsDepthMapping),
@@ -733,6 +885,14 @@ mod tests {
                     | fidelity::HDR
                     | fidelity::NO_FLAME_FLICKER
                     | fidelity::NO_SILK_COBWEBS
+                    | fidelity::NO_VOLUMETRIC_SMOKE
+                    | fidelity::NO_FLOWING_WATERFALLS
+                    | fidelity::NO_FLOWING_FOUNTAINS
+                    | fidelity::NO_LIVING_FLAMES
+                    | fidelity::NO_LIGHT_BEAMS
+                    | fidelity::NO_ENHANCED_SPELL_EFFECTS
+                    | fidelity::NO_ENHANCED_LIGHTING
+                    | fidelity::NO_ENHANCED_ASSETS
                     | fidelity::NO_HIGH_RES_TEXTURES
             );
             assert_eq!(o.on_by_default, draws, "{}", o.name);
@@ -762,8 +922,25 @@ mod tests {
         }
         let names: Vec<&str> = PRESETS.iter().map(|p| p.name()).collect();
         assert_eq!(names, PRESET_NAMES);
+        // Old School draws the original game: no enhanced lighting, assets or effects.
+        let old_school = PRESETS[0].values();
+        for (name, value) in [
+            (fidelity::NO_ENHANCED_LIGHTING, PrefValue::Bool(true)),
+            (fidelity::NO_ENHANCED_ASSETS, PrefValue::Bool(true)),
+            (fidelity::NO_ENHANCED_SPELL_EFFECTS, PrefValue::Bool(true)),
+            (fidelity::NO_VOLUMETRIC_SMOKE, PrefValue::Bool(true)),
+            (fidelity::RENDER_SCALE, Int(100)),
+        ] {
+            assert!(
+                old_school.contains(&(name, value.clone())),
+                "{name} {value:?}"
+            );
+        }
+        assert!(PRESETS[1..].iter().all(|p| p
+            .values()
+            .contains(&(fidelity::NO_ENHANCED_ASSETS, PrefValue::Bool(false)))));
         // Very Low turns off everything a setting can, below the menus' named steps.
-        let very_low = PRESETS[0].values();
+        let very_low = PRESETS[1].values();
         for (name, value) in [
             (fidelity::SHADOWS, PrefValue::Bool(false)),
             (fidelity::GLOBAL_ILLUMINATION, PrefValue::Bool(false)),
@@ -781,7 +958,7 @@ mod tests {
             );
         }
         // Low keeps the costly effects off and the cheap ones on.
-        let low = PRESETS[1].values();
+        let low = PRESETS[2].values();
         for (name, value) in [
             (fidelity::SHADOWS, PrefValue::Bool(false)),
             (fidelity::NO_ANTI_ALIASING, PrefValue::Bool(true)),
@@ -816,7 +993,7 @@ mod tests {
                 }
             }
         }
-        let ultra = PRESETS[4].values();
+        let ultra = PRESETS[5].values();
         assert!(ultra.iter().all(|(name, v)| match find(name) {
             Some(o) => *v == PrefValue::Bool(!o.inverted),
             None if *name == fidelity::GOD_RAYS => *v == Int(super::super::god_rays::LOW),
@@ -944,6 +1121,39 @@ mod tests {
                 fidelity::NO_HIGH_RES_TEXTURES,
                 [t.clone(), f.clone(), f.clone(), f.clone()],
             ),
+            // Before Very Low, no preset set the enhanced effects: they stayed on.
+            (
+                fidelity::NO_VOLUMETRIC_SMOKE,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_FLOWING_WATERFALLS,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_FLOWING_FOUNTAINS,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_LIVING_FLAMES,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_LIGHT_BEAMS,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_ENHANCED_SPELL_EFFECTS,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_ENHANCED_LIGHTING,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_ENHANCED_ASSETS,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
             // Their Medium was the default, left out of the profile, so it reads as today's High.
             (fidelity::LANDSCAPE_SMOOTHING, n([0, 3, 3, 3])),
             (super::super::names::PORTAL_STYLE, n([0, 1, 1, 1])),
@@ -960,7 +1170,7 @@ mod tests {
         ];
         // The weather too, which no preset sets now.
         assert_eq!(earlier.len(), PRESET_VALUES.len() + 1);
-        for (i, shown) in [None, None, None, Some(PRESETS[4])].into_iter().enumerate() {
+        for (i, shown) in [None, None, None, Some(PRESETS[5])].into_iter().enumerate() {
             let read = |name: &str| {
                 earlier
                     .iter()
@@ -1053,7 +1263,14 @@ mod tests {
         let (off, high) = (PrefValue::Int(ls::OFF), PrefValue::Int(ls::HIGH));
         assert_eq!(
             set,
-            [off, high.clone(), high.clone(), high.clone(), high.clone()]
+            [
+                off.clone(),
+                off,
+                high.clone(),
+                high.clone(),
+                high.clone(),
+                high.clone()
+            ]
         );
         let empty = UserPreferences::parse("").expect("an empty profile");
         assert!(left_out_of_save(
@@ -1291,6 +1508,22 @@ mod tests {
     }
 
     #[test]
+    fn enhanced_lighting_off_greys_what_is_drawn_inside_it_with_its_reason_in_the_tooltip() {
+        let lit = |_: &str| false;
+        let unlit = |name: &str| name == fidelity::NO_ENHANCED_LIGHTING;
+        for name in NEED_ENHANCED_LIGHTING {
+            let why = blocked(name, unlit, Some(true));
+            assert_eq!(why, Some(Blocked::NeedsEnhancedLighting), "{name}");
+            let why = why.expect("blocked");
+            assert!(why.in_tooltip() && !why.hides_the_row(), "{name}");
+            assert_eq!(why.reason(), "Requires Enhanced Lighting");
+        }
+        assert_eq!(blocked(fidelity::SHADOWS, lit, Some(true)), None);
+        assert_eq!(blocked(fidelity::NO_SILK_COBWEBS, unlit, Some(true)), None);
+        assert_eq!(blocked(fidelity::FOG_DENSITY, unlit, Some(true)), None);
+    }
+
+    #[test]
     fn the_boxes_that_turn_something_off_are_inverted() {
         let inverted: Vec<&str> = OPTIONS
             .iter()
@@ -1304,7 +1537,15 @@ mod tests {
                 "Foliage Wind",
                 "Flame Flicker",
                 "Silk Cobwebs",
-                "High-Res Textures"
+                "High-Res Textures",
+                "Volumetric Smoke",
+                "Flowing Waterfalls",
+                "Flowing Fountains",
+                "Living Flames",
+                "Light Beams",
+                "Enhanced Spell Effects",
+                "Enhanced Lighting",
+                "Enhanced Assets"
             ]
         );
     }

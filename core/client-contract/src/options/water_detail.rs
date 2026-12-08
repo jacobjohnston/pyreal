@@ -1,10 +1,11 @@
-//! How finely the water's surface is drawn, Water Detail: a menu under Surfaces & Detail, Low,
-//! Medium or High, drawn inside the better lighting. It is registered with the effects
+//! How finely the water's surface is drawn, Water Detail: a menu under Surfaces & Detail, Off,
+//! Low, Medium or High, drawn inside the better lighting. It is registered with the effects
 //! ([`super::fidelity::register`]); the profile keeps a level the player chose, and leaves out one
 //! still [`DEFAULT`] ([`super::fidelity::left_out_of_save`]).
 //!
 //! The stored value is 0 at Low, the water as it was before the menu, so a capture that never
-//! names it draws it so. The menu starts at Medium.
+//! names it draws it so; Off, retail's water pictures, is stored after High. The menu starts at
+//! Medium.
 
 use crate::options::names::fidelity::WATER_DETAIL;
 use crate::view::PrefValue;
@@ -15,7 +16,7 @@ pub const CAPTION: &str = "Water Detail";
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str =
     "Sets how much the water's surface rises and falls with its waves. Low keeps it flat, and \
-     High adds finer waves farther out.";
+     High adds finer waves farther out. Off shows the original game's water.";
 
 /// The water as it was before the menu, stored as 0.
 pub const LOW: i32 = 0;
@@ -26,15 +27,23 @@ pub const MEDIUM: i32 = 1;
 /// Farther, and finer.
 pub const HIGH: i32 = 2;
 
+/// Retail's water pictures in place of the water pass.
+pub const OFF: i32 = 3;
+
 /// The level until the player changes it: Medium, the Medium preset's before Very Low came in.
 /// A profile leaves a default out, so it stays as it is.
 pub const DEFAULT: i32 = MEDIUM;
 
 /// The greatest stored value.
-pub const MOST: i32 = HIGH;
+pub const MOST: i32 = OFF;
 
 /// The levels the menu offers, least first, each with the value it is stored as.
-pub const LEVELS: [(&str, i32); 3] = [("Low", LOW), ("Medium", MEDIUM), ("High", HIGH)];
+pub const LEVELS: [(&str, i32); 4] = [
+    ("Off", OFF),
+    ("Low", LOW),
+    ("Medium", MEDIUM),
+    ("High", HIGH),
+];
 
 /// Whether `name` is the menu.
 #[must_use]
@@ -97,7 +106,9 @@ mod tests {
         assert_eq!(parse_value(WATER_DETAIL, "high"), Some(HIGH));
         assert_eq!(parse_value(WATER_DETAIL, "Medium"), Some(MEDIUM));
         assert_eq!(parse_value(WATER_DETAIL, "0"), Some(LOW));
-        assert_eq!(parse_value(WATER_DETAIL, "3"), None);
+        assert_eq!(parse_value(WATER_DETAIL, "off"), Some(OFF));
+        assert_eq!(parse_value(WATER_DETAIL, "3"), Some(OFF));
+        assert_eq!(parse_value(WATER_DETAIL, "4"), None);
         assert_eq!(parse_value("Fidelity.Other", "high"), None);
         assert_eq!(LOW, 0);
         assert_eq!(
@@ -106,6 +117,6 @@ mod tests {
         );
         let rows = choice_rows(WATER_DETAIL).expect("the menu's rows");
         let labels: Vec<&str> = rows.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["Low", "Medium", "High"]);
+        assert_eq!(labels, ["Off", "Low", "Medium", "High"]);
     }
 }

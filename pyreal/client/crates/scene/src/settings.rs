@@ -21,6 +21,14 @@
 //! | Cloud Detail | the cloud deck's detail: Off the retail deck, Low to High more octaves of it |
 //! | Flame Flicker (off) | the lamps' light held steady |
 //! | Silk Cobwebs (off) | the cobwebs drawn as the dats' cards, not silk ([`pyreal_engine::webs`]) |
+//! | Volumetric Smoke (off) | smoke, steam, mist and creatures' vapour drawn as their pictures ([`pyreal_engine::particles::Particles::smoke`]) |
+//! | Flowing Waterfalls (off) | waterfalls drawn as their emitters' cards ([`pyreal_engine::falls`]) |
+//! | Flowing Fountains (off) | fountains' jets drawn as their bubbles ([`pyreal_engine::fountains`]) |
+//! | Living Flames (off) | fires drawn as their emitters' pictures ([`pyreal_engine::flames`]) |
+//! | Light Beams (off) | beacons and rods of light drawn as their pictures ([`pyreal_engine::beams`], [`pyreal_engine::beacons`]) |
+//! | Enhanced Spell Effects (off) | spells drawn as their pictures, without dressing, rings, armour suits or fading |
+//! | Enhanced Lighting (off) | the client's own light ([`pyreal_engine::renderer::Calibration::Retail`]): none of the effects drawn inside the better lighting |
+//! | Enhanced Assets (off) | no art pack drawn, nor the loader's polish ([`crate::gpu`]) |
 //! | Light Draw Distance | how far from the eye lamps light the world, a share of 250 m |
 //! | Shadow Distance | how far along the view the sun's cascades reach, metres, fading over the last quarter |
 //! | Fog Density | the haze over the land and the air's blue of distance: a share of the world fog's own (Off: none) |
@@ -75,6 +83,22 @@ pub struct Settings {
     pub flicker: bool,
     /// Silk Cobwebs: the cobweb cards drawn as silk.
     pub webs: bool,
+    /// Volumetric Smoke: smoke, steam and mist drawn as marched clouds.
+    pub smoke: bool,
+    /// Flowing Waterfalls: waterfalls drawn as sheets of water.
+    pub falls: bool,
+    /// Flowing Fountains: fountains' jets drawn as streams.
+    pub fountains: bool,
+    /// Living Flames: fires drawn as flames.
+    pub flames: bool,
+    /// Light Beams: beacons and rods of light drawn as beams.
+    pub beams: bool,
+    /// Enhanced Spell Effects: spells dressed, rings, armour suits and fading.
+    pub spells: bool,
+    /// Enhanced Lighting: the physical light, which the better lighting's effects are drawn in.
+    pub lighting: bool,
+    /// Enhanced Assets: the art packs drawn.
+    pub assets: bool,
     /// Foliage Wind: trees and cover sway.
     pub wind: bool,
     /// How far lamps light the world, a share of [`pyreal_engine::lamps::LAMP_DISTANCE`].
@@ -87,7 +111,7 @@ pub struct Settings {
     pub detail: f32,
     /// How tall the grass grows, 1 the pack's own height.
     pub grass_height: f32,
-    /// Water Detail's stored level: 0 Low, 1 Medium, 2 High.
+    /// Water Detail's stored level: 0 Low, 1 Medium, 2 High, 3 Off (retail's water pictures).
     pub water_detail: u32,
     pub hdr: bool,
     /// High-Res Textures: the high-res level of a two-level picture where the file is installed.
@@ -163,13 +187,21 @@ impl Settings {
             fog,
             detail,
             grass_height,
-            water_detail: f.effective(F::WaterDetail).min(2),
+            water_detail: f.effective(F::WaterDetail).min(3),
             weather: on(F::Weather),
             god_rays: f.effective(F::GodRays).min(3),
             cloud_detail,
             flicker: !on(F::NoFlameFlicker),
             wind: !on(F::NoWind),
             webs: !on(F::NoSilkCobwebs),
+            smoke: !on(F::NoVolumetricSmoke),
+            falls: !on(F::NoFlowingWaterfalls),
+            fountains: !on(F::NoFlowingFountains),
+            flames: !on(F::NoLivingFlames),
+            beams: !on(F::NoLightBeams),
+            spells: !on(F::NoEnhancedSpellEffects),
+            lighting: !on(F::NoEnhancedLighting),
+            assets: !on(F::NoEnhancedAssets),
             light_reach,
             shadow_distance,
             hdr: on(F::Hdr),
@@ -210,6 +242,21 @@ impl Settings {
         r.flicker = self.flicker;
         r.foliage_wind = if self.wind { 1.0 } else { 0.0 };
         r.webs.on = self.webs;
+        r.fountains_on = self.fountains;
+        engine.particles.smoke = self.smoke;
+        engine.particles.falls = self.falls;
+        engine.flames.on = self.flames;
+        engine.particles.beams = self.beams;
+        engine.particles.beacons = self.beams;
+        engine.particles.spells = self.spells;
+        engine.particles.hoops = self.spells;
+        engine.particles.fade_out = self.spells;
+        engine.particles.armour = self.spells;
+        r.calibration = if self.lighting {
+            pyreal_engine::renderer::Calibration::Physical
+        } else {
+            pyreal_engine::renderer::Calibration::Retail
+        };
         r.lamp_reach = pyreal_engine::lamps::LAMP_DISTANCE * self.light_reach;
         r.anti_aliasing = self.anti_aliasing;
         r.upscaler = self.upscaler;
@@ -217,7 +264,10 @@ impl Settings {
         r.cover_on = self.cover > 0.0;
         r.cover_reach = self.cover.max(0.05);
         r.cover_height = self.grass_height;
-        r.water.finest = pyreal_engine::water::finest_level(self.water_detail);
+        let water_off = self.water_detail
+            == u32::try_from(pyreal_client_contract::options::water_detail::OFF).unwrap_or(3);
+        r.water_on = !water_off;
+        r.water.finest = pyreal_engine::water::finest_level(self.water_detail.min(2));
         match self.render_scale {
             Some(s) => {
                 r.render_scale = s;

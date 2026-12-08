@@ -16,6 +16,8 @@ pub const DETAILED_FACES: &str = "Display.DetailedFaces";
 pub const DISPLAY_FULL_SCREEN: &str = "Display.FullScreen";
 /// `Display.GroundColoring`.
 pub const GROUND_COLORING: &str = "Display.GroundColoring";
+/// `Display.KeepPointerOnScreen`.
+pub const DISPLAY_KEEP_POINTER_ON_SCREEN: &str = "Display.KeepPointerOnScreen";
 /// `Display.PortalStyle`.
 pub const PORTAL_STYLE: &str = "Display.PortalStyle";
 /// `Display.RefreshRate`.
@@ -132,6 +134,24 @@ pub mod fidelity {
     pub const NO_FLAME_FLICKER: &str = "Fidelity.NoFlameFlicker";
     /// `Fidelity.NoSilkCobwebs`: the dungeons' cobwebs are the dats' cards, not fine silk.
     pub const NO_SILK_COBWEBS: &str = "Fidelity.NoSilkCobwebs";
+    /// `Fidelity.NoVolumetricSmoke`: smoke, steam, mist and creatures' vapour are the dats' pictures.
+    pub const NO_VOLUMETRIC_SMOKE: &str = "Fidelity.NoVolumetricSmoke";
+    /// `Fidelity.NoFlowingWaterfalls`: waterfalls are the dats' cards, not sheets of water.
+    pub const NO_FLOWING_WATERFALLS: &str = "Fidelity.NoFlowingWaterfalls";
+    /// `Fidelity.NoFlowingFountains`: fountains' jets are the dats' bubbles, not streams of water.
+    pub const NO_FLOWING_FOUNTAINS: &str = "Fidelity.NoFlowingFountains";
+    /// `Fidelity.NoLivingFlames`: torches, braziers and fires are the dats' flame pictures.
+    pub const NO_LIVING_FLAMES: &str = "Fidelity.NoLivingFlames";
+    /// `Fidelity.NoLightBeams`: lighthouse beacons and rods of light are the dats' pictures.
+    pub const NO_LIGHT_BEAMS: &str = "Fidelity.NoLightBeams";
+    /// `Fidelity.NoEnhancedSpellEffects`: spells are the dats' pictures, with none of Pyreal's
+    /// dressing.
+    pub const NO_ENHANCED_SPELL_EFFECTS: &str = "Fidelity.NoEnhancedSpellEffects";
+    /// `Fidelity.NoEnhancedLighting`: the world is lit as the client lit it, without the effects
+    /// drawn inside the better lighting.
+    pub const NO_ENHANCED_LIGHTING: &str = "Fidelity.NoEnhancedLighting";
+    /// `Fidelity.NoEnhancedAssets`: no art pack is drawn, not even the base pack.
+    pub const NO_ENHANCED_ASSETS: &str = "Fidelity.NoEnhancedAssets";
     /// `Fidelity.NoHighResTextures`: a picture with a high-res level in `client_highres.dat` is
     /// drawn at its original level, from the next start.
     pub const NO_HIGH_RES_TEXTURES: &str = "Fidelity.NoHighResTextures";
@@ -150,7 +170,7 @@ pub mod fidelity {
     /// percent.
     pub const GRASS_HEIGHT: &str = "Fidelity.GrassHeight";
     /// `Fidelity.WaterDetail`: how finely the water's surface is drawn, a level stored as 0 Low,
-    /// 1 Medium, 2 High.
+    /// 1 Medium, 2 High, 3 Off (retail's water pictures).
     pub const WATER_DETAIL: &str = "Fidelity.WaterDetail";
     /// `Fidelity.LandscapeSmoothing`: how strongly the landscape is drawn rounded, a level stored
     /// as [`crate::options::landscape_smoothing`] says; Off, retail's exact triangles.
@@ -201,6 +221,14 @@ pub mod fidelity {
         GROUND_COVER_DRAW_DISTANCE,
         NO_FLAME_FLICKER,
         NO_SILK_COBWEBS,
+        NO_VOLUMETRIC_SMOKE,
+        NO_FLOWING_WATERFALLS,
+        NO_FLOWING_FOUNTAINS,
+        NO_LIVING_FLAMES,
+        NO_LIGHT_BEAMS,
+        NO_ENHANCED_SPELL_EFFECTS,
+        NO_ENHANCED_LIGHTING,
+        NO_ENHANCED_ASSETS,
         NO_HIGH_RES_TEXTURES,
         LIGHT_DRAW_DISTANCE,
         SHADOW_DISTANCE,

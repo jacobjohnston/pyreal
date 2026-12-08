@@ -63,6 +63,7 @@ mod reading;
 pub mod recap;
 pub mod rynth_settings;
 pub mod rynthai;
+pub mod scribe;
 mod sense;
 mod social;
 pub mod sort;
@@ -137,13 +138,15 @@ pub enum WindowId {
     /// RynthAi's Settings, with a row for everything it has: ported rows work, the rest say they
     /// are not ported yet.
     RynthSettings,
+    /// Level VIII scroll crafting.
+    Scribe,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -180,6 +183,7 @@ impl WindowId {
         Self::Items,
         Self::LootEditor,
         Self::RynthSettings,
+        Self::Scribe,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -225,6 +229,7 @@ impl WindowId {
             "away-report" | "while-you-were-away" => Self::AwayReport,
             "player-shop" => Self::PlayerShop,
             "loot-sorting" => Self::LootSorting,
+            "scribe" | "scrolls" => Self::Scribe,
             "filter-items" | "filter" => Self::FilterItems,
             _ => return None,
         })
@@ -268,6 +273,7 @@ impl WindowId {
             Self::Items => "Items",
             Self::LootEditor => "Loot Editor",
             Self::RynthSettings => "RynthAi Settings",
+            Self::Scribe => "Level VIII Scrolls",
             Self::Plugin(_) => "Plugin",
         }
     }
@@ -321,6 +327,8 @@ impl WindowId {
             // RynthAi's sidebar of fourteen tabs and, beside it, rows with room for a badge.
             Self::RynthSettings => ((900.0, 700.0), (330.0, 70.0)),
             Self::LootSorting => ((520.0, 360.0), (550.0, 220.0)),
+            // Room for its four pages' buttons and a dozen scrolls.
+            Self::Scribe => ((560.0, 620.0), (420.0, 90.0)),
             // Opened from the inventory, it first stands beside it: [`Windows::filter_button`].
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
@@ -735,6 +743,8 @@ pub struct Windows {
     /// waiting for the server.
     inscribed: Option<examine::Inscribed>,
     tip: Option<(String, Vec<String>)>,
+    /// A last line for the tip, drawn in red: what the row's effect needs and lacks.
+    tip_alert: Option<String>,
     /// The appraisals asked for as the pointer rests on items, for item details on hover.
     pub appraisals: crate::ui::appraisals::Appraisals,
     /// The item the pointer rests on, and the details drawn for it this frame.
@@ -777,6 +787,8 @@ pub struct Windows {
     pub loot_editor: loot_editor::LootEditorPanel,
     /// The RynthAi Settings window: RynthAi's Settings with a row for each of its settings.
     pub rynth_settings: rynth_settings::RynthSettingsPanel,
+    /// The Level VIII Scrolls window.
+    pub scribe: scribe::ScribePanel,
     /// The buyer's Player Shop window: what the host handed over, what the player asked of it,
     /// how far it is scrolled, the item chosen and how many, and what it drew, for tests.
     pub player_shop: Option<shop::PlayerShopView>,
@@ -1306,6 +1318,7 @@ impl Windows {
             self.open(id, ctx.time - 1.0);
         }
         self.tip = None;
+        self.tip_alert = None;
         self.world_teleport(ctx, state, out);
         self.begin_item_hover();
         if !self.is_open(WindowId::LootSorting) {
@@ -1570,6 +1583,7 @@ impl Windows {
             WindowId::Items => self.item_rules_window(p, ctx, state, body),
             WindowId::LootEditor => self.loot_editor_window(p, ctx, state, body),
             WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body, out),
+            WindowId::Scribe => self.scribe_window(p, ctx, body),
             WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
         }
     }
@@ -1593,7 +1607,16 @@ impl Windows {
         }
         if !self.draw_item_details(p, ctx, state, out) {
             if let Some((title, lines)) = &self.tip {
-                kit::tooltip(p, ctx, title, lines);
+                match &self.tip_alert {
+                    Some(alert) => {
+                        let mut all = lines.clone();
+                        all.push(alert.clone());
+                        let mut colours = vec![0; lines.len()];
+                        colours.push(crate::ui::colours::ALERT);
+                        kit::tooltip_coloured(p, ctx, title, &all, &colours);
+                    }
+                    None => kit::tooltip(p, ctx, title, lines),
+                }
             }
         }
     }

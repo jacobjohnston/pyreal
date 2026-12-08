@@ -79,14 +79,15 @@ impl Adapter {
     }
 }
 
-const LOW: Preset = Preset(1);
-const MEDIUM: Preset = Preset(2);
-const HIGH: Preset = Preset(3);
-const ULTRA: Preset = Preset(4);
+const VERY_LOW: Preset = Preset(1);
+const LOW: Preset = Preset(2);
+const MEDIUM: Preset = Preset(3);
+const HIGH: Preset = Preset(4);
+const ULTRA: Preset = Preset(5);
 
 /// The number [`CHOSEN_PRESET`] keeps for each preset, in [`super::fidelity::PRESET_NAMES`] order:
-/// Low 1 to Ultra 4 as before Very Low came in, and Very Low 5.
-const KEPT_NUMBERS: [i32; super::fidelity::PRESET_NAMES.len()] = [5, 1, 2, 3, 4];
+/// Low 1 to Ultra 4 as before Very Low came in, Very Low 5 and Old School 6.
+const KEPT_NUMBERS: [i32; super::fidelity::PRESET_NAMES.len()] = [6, 5, 1, 2, 3, 4];
 
 /// The number [`CHOSEN_PRESET`] keeps for `preset`.
 #[must_use]
@@ -94,7 +95,7 @@ pub fn kept_number(preset: Preset) -> i32 {
     KEPT_NUMBERS[preset.0]
 }
 
-/// The preset that fits `adapter`.
+/// The preset that fits `adapter`: never below Very Low, so no card is given Old School.
 #[must_use]
 pub fn suggest(adapter: &Adapter) -> Preset {
     let name = adapter.lower();
@@ -112,10 +113,15 @@ pub fn suggest(adapter: &Adapter) -> Preset {
                 .then(|| intel(&name))
                 .flatten()
         });
-    tier.unwrap_or(match adapter.kind {
+    let p = tier.unwrap_or(match adapter.kind {
         Kind::Discrete | Kind::Other => MEDIUM,
         Kind::Integrated | Kind::Virtual | Kind::Software => LOW,
-    })
+    });
+    if p.0 < VERY_LOW.0 {
+        VERY_LOW
+    } else {
+        p
+    }
 }
 
 /// The first number in `s` after `word`, and the letters straight after it.
@@ -127,9 +133,13 @@ fn number_after<'a>(s: &'a str, word: &str) -> Option<(u32, &'a str)> {
     Some((n, &rest[digits..]))
 }
 
-/// One step down, for a laptop's part of the same name.
+/// One step down, for a laptop's part of the same name; never below Very Low.
 const fn down(p: Preset) -> Preset {
-    Preset(p.0.saturating_sub(1))
+    if p.0 > VERY_LOW.0 {
+        Preset(p.0 - 1)
+    } else {
+        p
+    }
 }
 
 /// Apple's M chips: the generation and whether Pro, Max or Ultra.
@@ -481,6 +491,34 @@ mod tests {
     }
 
     #[test]
+    fn no_graphics_card_is_given_a_preset_below_very_low() {
+        let cards = [
+            ("Intel(R) HD Graphics 4000", 0x8086, Kind::Integrated),
+            ("Intel(R) UHD Graphics 620", 0x8086, Kind::Integrated),
+            ("Microsoft Basic Render Driver", 0x1414, Kind::Software),
+            ("llvmpipe (LLVM 15.0.7, 256 bits)", 0, Kind::Software),
+            ("AMD Radeon(TM) Vega 3 Graphics", 0x1002, Kind::Integrated),
+            ("NVIDIA GeForce GT 710", 0x10de, Kind::Discrete),
+            ("NVIDIA GeForce MX150", 0x10de, Kind::Discrete),
+            ("Apple M1", 0, Kind::Integrated),
+            ("Some Virtual Adapter", 0, Kind::Virtual),
+        ];
+        for (name, vendor, kind) in cards {
+            let a = Adapter {
+                name: name.into(),
+                vendor,
+                kind,
+            };
+            assert!(
+                suggest(&a).0 >= VERY_LOW.0,
+                "{name}: {}",
+                suggest(&a).name()
+            );
+        }
+        assert_eq!(down(VERY_LOW), VERY_LOW);
+    }
+
+    #[test]
     fn a_kept_choice_keeps_its_number_for_each_name() {
         let names: Vec<(&str, i32)> = super::super::fidelity::PRESETS
             .iter()
@@ -489,6 +527,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                ("Old School", 6),
                 ("Very Low", 5),
                 ("Low", 1),
                 ("Medium", 2),
@@ -505,8 +544,9 @@ mod tests {
         };
         assert_eq!(chosen(kept(1)).map(|(p, _)| p.name()), Some("Low"));
         assert_eq!(chosen(kept(5)).map(|(p, _)| p.name()), Some("Very Low"));
+        assert_eq!(chosen(kept(6)).map(|(p, _)| p.name()), Some("Old School"));
         assert_eq!(chosen(kept(0)), None);
-        assert_eq!(chosen(kept(6)), None);
+        assert_eq!(chosen(kept(7)), None);
     }
 
     #[test]
