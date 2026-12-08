@@ -2398,6 +2398,46 @@ impl World {
     }
 }
 
+/// How many spells [`crate::magic::MagicState::landing`] remembers.
+const LANDING_KEPT: usize = 8;
+
+impl World {
+    /// Remembers that spell `spell` is landing on `on` ([`crate::magic::MagicState::landing`]).
+    pub fn note_landing(&mut self, on: ObjectId, spell: u32) {
+        let l = &mut self.magic.landing;
+        l.retain(|&(o, s)| (o, s) != (on, spell));
+        l.push((on, spell));
+        if l.len() > LANDING_KEPT {
+            l.remove(0);
+        }
+    }
+
+    /// The spell known to be landing on `on` whose target effect is `effect` (in the files'
+    /// numbering, as the server sends it), newest first; taken, so it names one look.
+    pub fn landed_spell(&mut self, on: ObjectId, effect: u32) -> Option<u32> {
+        let table = self.magic.spell_table.as_ref()?;
+        let k = self.magic.landing.iter().rposition(|&(o, s)| {
+            o == on
+                && table
+                    .spells
+                    .get(&s)
+                    .is_some_and(|b| b.target_effect == effect)
+        })?;
+        Some(self.magic.landing.remove(k).1)
+    }
+
+    /// Whether spell `spell` is a Bludgeoning one: its description says so, as every Bludgeoning
+    /// Protection and Vulnerability's does and no Armor or Imperil's (they share one look).
+    #[must_use]
+    pub fn spell_is_bludgeoning(&self, spell: u32) -> bool {
+        self.magic
+            .spell_table
+            .as_ref()
+            .and_then(|t| t.spells.get(&spell))
+            .is_some_and(|b| b.description.to_lowercase().contains("bludgeon"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

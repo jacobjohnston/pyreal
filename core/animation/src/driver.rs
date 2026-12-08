@@ -127,6 +127,13 @@ pub struct MotionDriver {
     pub default_script: u32,
     pub default_script_intensity: f32,
     pub script_table: Option<DataId>,
+    /// The intensity each script was last played at through the script table, by script, and the
+    /// client's mark on it: what a renderer reads a spell's level from (an armour spell's table
+    /// has one row for all levels) and which of the spells sharing that look it was
+    /// ([`Self::mark_next_script`]).
+    pub intensities: Vec<(DataId, f32, u8)>,
+    /// The mark the next script played through the table takes.
+    next_mark: u8,
     /// The `ran2` stream the particle emitters draw from.
     pub rng: Ran2,
     /// Current server time for the script timeline.
@@ -181,6 +188,8 @@ impl MotionDriver {
             default_script: 0,
             default_script_intensity: 0.0,
             script_table: None,
+            intensities: Vec::new(),
+            next_mark: 0,
             rng: Ran2::new(1),
             cur_time: ServerTime(0.0),
             placed_frame: None,
@@ -1076,9 +1085,47 @@ impl MotionDriver {
             return false;
         };
         match crate::script::get_script(&table, script_type, intensity) {
-            Some(id) => self.play_script_internal(id),
+            Some(id) => {
+                self.note_intensity(id, intensity);
+                self.play_script_internal(id)
+            }
             None => false,
         }
+    }
+
+    /// Remembers that script `id` plays at `intensity` ([`Self::intensities`]), with the mark
+    /// asked for by [`Self::mark_next_script`], which it takes.
+    pub fn note_intensity(&mut self, id: DataId, intensity: f32) {
+        let mark = std::mem::take(&mut self.next_mark);
+        self.intensities.retain(|(s, _, _)| *s != id);
+        self.intensities.push((id, intensity, mark));
+        if self.intensities.len() > 8 {
+            self.intensities.remove(0);
+        }
+    }
+
+    /// Marks the next script played through the table: which of the spells sharing its look the
+    /// client knows it to be (`pyreal_world_data::effect_numbering::MARK_BLUDGEONING`).
+    pub fn mark_next_script(&mut self, mark: u8) {
+        self.next_mark = mark;
+    }
+
+    /// The intensity script `id` was last played at through the script table, if it was.
+    #[must_use]
+    pub fn intensity_of(&self, id: DataId) -> Option<f32> {
+        self.intensities
+            .iter()
+            .find(|(s, _, _)| *s == id)
+            .map(|(_, i, _)| *i)
+    }
+
+    /// The client's mark on script `id` as last played through the script table (0: none).
+    #[must_use]
+    pub fn mark_of(&self, id: DataId) -> u8 {
+        self.intensities
+            .iter()
+            .find(|(s, _, _)| *s == id)
+            .map_or(0, |(_, _, m)| *m)
     }
 
     /// Resolve the object's own default play-script type and

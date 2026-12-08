@@ -206,6 +206,15 @@ pub enum Look {
     },
     /// A rod of light drawn as a beam ([`crate::beams`]).
     Beam,
+    /// A panel of an armour spell's suit ([`crate::spell_armor`]): flat, in its colour (12 bits),
+    /// whole or either half (`shape`), its edge flashing (`flash`, of 255), how solid (`solid`, of
+    /// 15).
+    Shard {
+        tint: u16,
+        shape: u8,
+        flash: u8,
+        solid: u8,
+    },
     /// A veil of mist ([`is_veil`]): its pictures, added at retail's strength.
     Veil,
 }
@@ -292,6 +301,9 @@ fn unit(h: u32) -> f32 {
 pub fn blob_of(id: u32) -> Option<u8> {
     BLOB_SPRITES.iter().find(|b| b.0 == id).map(|b| b.1)
 }
+
+/// How many frames' vapour [`Particles::recent_vapour`] keeps.
+pub const RECENT_FRAMES: usize = 4;
 
 /// A run of vapour balls in the instance list: the first, how many, and its balls' mean distance.
 pub type PuffRun = (u32, u32, f32);
@@ -420,6 +432,8 @@ pub struct Particles {
     pub puff_runs: Vec<PuffRun>,
     /// The vapour balls' place in `drawn`, for [`Particles::vapour_bodies`].
     pub vapour: std::ops::Range<usize>,
+    /// [`Particles::vapour_bodies`] of the last [`RECENT_FRAMES`] frames, newest last.
+    pub recent_vapour: std::collections::VecDeque<Vec<(&'static str, u32, usize)>>,
     /// Lightning in a body's volume ([`crate::bolts`]): each strike by its particle's seed, kept
     /// for its own life, the strikes gathered since the last frame (body, where it stands, seed,
     /// brightness, cell, its lamp's share), the records that are no particle's (a strike's
@@ -447,6 +461,10 @@ pub struct Particles {
     pub heads: HashMap<u32, (Vec3, f64)>,
     /// Each ring spell's wave as it last flew (by body), to fade its dressing out once it ends.
     pub waves: HashMap<u32, crate::spell_ring::Wave>,
+    /// Whether spells are dressed with the enhanced looks: bolts' fire, frost, lightning, force and
+    /// haze, ring spells' fronts and an Acid Stream's liquid ([`crate::spell_fire`] and the rest);
+    /// off, they are retail's pictures.
+    pub spells: bool,
     /// Whether a ring spell's waves are drawn as one spinning ring ([`crate::spell_ring::hoop`])
     /// in place of their bands; this frame's waves, and each wave's ring (by body) as last drawn.
     pub hoops: bool,
@@ -454,6 +472,15 @@ pub struct Particles {
     pub rounds: HashMap<u32, crate::spell_ring::Round>,
     /// Strikes drawn as a ring, by body, and when last gathered: their trails stay left out.
     pub ringed: HashMap<u32, f64>,
+    /// Whether Life Magic's armour and protection spells are drawn as a suit of armour
+    /// ([`crate::spell_armor`]); off, as retail's shields and glints. And the suits being drawn, by body.
+    pub armour: bool,
+    // ORDER-OK: looked up by body, never iterated in order.
+    pub suits: HashMap<u32, Vec<crate::spell_armor::Suit>>,
+    /// Each body part's box (its graphics object's least and most corner), which a suit is fitted
+    /// to ([`prepare_box`]); `None` for one that will not read.
+    // ORDER-OK: looked up by graphics object, never iterated.
+    pub part_boxes: HashMap<u32, Option<(Vec3, Vec3)>>,
     /// A spell's own dressing fades out as its piece ends ([`crate::appear::calming`]) and
     /// a ghost's particles fade at its end; off, they go at once as retail's do.
     pub fade_out: bool,
@@ -533,6 +560,7 @@ impl Default for Particles {
             puffs: (0, 0),
             puff_runs: Vec::new(),
             vapour: 0..0,
+            recent_vapour: std::collections::VecDeque::new(),
             strikes: HashMap::new(),
             struck: Vec::new(),
             records: Vec::new(),
@@ -546,10 +574,14 @@ impl Default for Particles {
             embers_at: 0.0,
             heads: HashMap::new(),
             waves: HashMap::new(),
+            spells: true,
             hoops: true,
             pieces: Vec::new(),
             rounds: HashMap::new(),
             ringed: HashMap::new(),
+            armour: true,
+            suits: HashMap::new(),
+            part_boxes: HashMap::new(),
             fade_out: true,
             glow_lamps: Vec::new(),
             tints: HashMap::new(),
@@ -780,7 +812,8 @@ fn shape(
         | Look::Spark { .. }
         | Look::Heat { .. }
         | Look::Haze { .. }
-        | Look::Beam => (affine(&p.frame, p.scale), t, Vec3::ZERO),
+        | Look::Beam
+        | Look::Shard { .. } => (affine(&p.frame, p.scale), t, Vec3::ZERO),
         Look::Smoke => {
             let (drift, scale, age) = smoke_of(p, wind);
             let mut a = affine(&p.frame, scale);
@@ -885,10 +918,7 @@ impl Particles {
     /// loss in the translucent pass was drawing (`acid`, `steam`, `smoke` and the rest).
     #[must_use]
     pub fn vapour_bodies(&self) -> Vec<(&'static str, u32, usize)> {
-        const KINDS: [&str; 12] = [
-            "acid", "steam", "frost", "smoke", "dust", "vortex", "snow", "portal", "haze", "gas",
-            "fume", "wisp",
-        ];
+        const KINDS: [&str; 13] = crate::puffs::KIND_NAMES;
         let mut seen: Vec<(&'static str, u32, usize)> = Vec::new();
         for d in self.drawn.get(self.vapour.clone()).unwrap_or_default() {
             let Look::Puff(k) = d.look else { continue };
@@ -900,6 +930,36 @@ impl Particles {
         }
         seen.sort_by_key(|s| std::cmp::Reverse(s.2));
         seen
+    }
+
+    /// The last [`RECENT_FRAMES`] frames' [`Self::vapour_bodies`] together, each kind and picture
+    /// at the most balls any of them drew, most first: a loss's GPU frame can trail the CPU's.
+    #[must_use]
+    pub fn recent_vapour_bodies(&self) -> Vec<(&'static str, u32, usize)> {
+        let mut seen: Vec<(&'static str, u32, usize)> = Vec::new();
+        for &(kind, sprite, n) in self.recent_vapour.iter().flatten() {
+            match seen.iter_mut().find(|s| s.0 == kind && s.1 == sprite) {
+                Some(s) => s.2 = s.2.max(n),
+                None => seen.push((kind, sprite, n)),
+            }
+        }
+        seen.sort_by_key(|s| std::cmp::Reverse(s.2));
+        seen
+    }
+
+    /// Run `run`'s kind, picture and balls, for a draw's label.
+    #[must_use]
+    pub fn run_label(&self, run: PuffRun) -> String {
+        let kind = crate::puffs::KIND_NAMES
+            .get(usize::from(self.run_kind(run)))
+            .copied()
+            .unwrap_or("other");
+        let sprite = self
+            .instances
+            .get(run.0 as usize)
+            .and_then(|&(i, _)| self.drawn.get(i))
+            .map_or(0, |d| d.sprite);
+        format!("vapour {kind} {sprite:#010X} x{}", run.1)
     }
 
     /// A host for setup `setup` at `frame` (render space) and `scale`, in cell slot `cell`, a part
@@ -1154,6 +1214,31 @@ impl Particles {
         out
     }
 
+    /// The graphics objects of `driver`'s parts whose boxes an armour spell cast on it is fitted
+    /// to and are not yet read ([`prepare_box`]); none while it has no such cast.
+    #[must_use]
+    pub fn missing_boxes(&self, driver: &MotionDriver) -> Vec<DataId> {
+        let cast = self.spells
+            && self.armour
+            && driver.particles.iter().any(|e| {
+                let id = sprite_of(&e.info).0;
+                crate::spell_armor::sign(id, &e.info).is_some()
+            });
+        if !cast {
+            return Vec::new();
+        }
+        let mut out: Vec<DataId> = driver
+            .part_array
+            .parts
+            .iter()
+            .map(|p| p.gfxobj_id)
+            .filter(|g| g.0 != 0 && !self.part_boxes.contains_key(&g.0))
+            .collect();
+        out.sort_by_key(|g| g.0);
+        out.dedup();
+        out
+    }
+
     /// The palette whose colour `driver`'s sparkles take, when it is a crystal shard and the
     /// colour is not yet read ([`prepare_tint`]).
     #[must_use]
@@ -1173,6 +1258,19 @@ impl Particles {
         }
         let p = crate::sparks::palette(driver)?;
         self.tints.get(&p.0).copied().flatten()
+    }
+
+    /// Drops what [`Self::gather`] gathered for a frame that isn't drawn (the world behind portal
+    /// space), so it isn't piled into the next one.
+    pub fn forget_gathered(&mut self) {
+        self.external.clear();
+        self.glow_lamps.clear();
+        self.fires.clear();
+        self.body_jets.clear();
+        self.pieces.clear();
+        self.struck.clear();
+        self.coloured.clear();
+        self.gathered = 0;
     }
 
     /// Adds the live particles of `driver`'s emitters, which the client steps, to the next
@@ -1300,11 +1398,20 @@ impl Particles {
             self.ringed.insert(seed, self.clock);
         }
         // A fountain's jets drawn as water have no other role: no cards, no fire, no lamp.
+        // An armour spell's suit stands in for its retail pictures ([`crate::spell_armor`]).
+        let dressed = if self.spells && self.armour {
+            self.spell_armor(driver, cell, offset, eye)
+        } else {
+            Vec::new()
+        };
         let roles: Vec<Option<Role>> = driver
             .particles
             .iter()
-            .map(|e| {
-                if jetted && crate::fountains::drawn_for(driver, &e.info) {
+            .enumerate()
+            .map(|(k, e)| {
+                if jetted && crate::fountains::drawn_for(driver, &e.info)
+                    || dressed.get(k).copied().unwrap_or(false)
+                {
                     None
                 } else if self.smoke
                     && self.hoops
@@ -1337,12 +1444,12 @@ impl Particles {
                 self.fires.push(f);
             }
         }
-        if self.smoke {
+        if self.spells {
             self.spell_fire(driver, cell, offset, eye);
         }
         let a = driver.particle_parent_frame().origin;
         let stands = Vec3::new(a.x, a.y, a.z) + offset;
-        if self.smoke {
+        if self.spells {
             self.spell_lightning(driver, cell, offset, eye, stands);
             self.spell_haze(driver, cell, offset, eye);
             self.spell_frost(driver, cell, offset, eye);
@@ -1372,6 +1479,7 @@ impl Particles {
                 Role::Fire(_) => crate::roles::lone(sprite, &e.info),
                 Role::Bolt if !clouded => crate::roles::lone(sprite, &e.info),
                 Role::Volume(_) if !self.smoke => Role::Picture,
+                Role::Blob(crate::spell_acid::KIND) if !self.spells => Role::Picture,
                 r => r,
             };
             if role == Role::Bolt {
@@ -1464,7 +1572,13 @@ impl Particles {
                 let (mut transform, age, drift) = shape(look, p, self.wind);
                 let at = Vec3::new(o.x, o.y, o.z) + offset + drift;
                 let distance = at.distance(eye);
-                if distance / p.scale > sprite.reach * self.detail {
+                // A crown's stream shows whole or not at all, not its shrunk old puffs first.
+                let seen = if look == Look::Puff(crate::puffs::CROWN) {
+                    e.info.start_scale
+                } else {
+                    p.scale
+                };
+                if distance / seen > sprite.reach * self.detail {
                     continue;
                 }
                 transform.translation += glam::Vec3A::from(offset);
@@ -1493,6 +1607,16 @@ impl Particles {
                     transform.matrix3 *= grown;
                     transform.matrix3.y_axis.z = e.info.start_scale.max(e.info.final_scale) * grown;
                     alpha *= crate::puffs::smoke_swell(age);
+                }
+                // A crown's puffs are balls that meet along their stream, spreading as they rise.
+                if look == Look::Puff(crate::puffs::CROWN) {
+                    let half = e.info.start_scale * sprite.size;
+                    let (reach, keep) = crate::puffs::crown_ball(half, age);
+                    transform.matrix3 =
+                        glam::Mat3A::from_diagonal(Vec3::splat(reach / crate::puffs::PUFF_SIZE));
+                    transform.matrix3.y_axis.z =
+                        crate::puffs::crown_ball(half, 1.0).0 / crate::puffs::PUFF_SIZE;
+                    alpha *= keep;
                 }
                 if look == Look::Veil {
                     alpha = (alpha * veil_rise(age)).min(1.0);
@@ -1961,6 +2085,12 @@ impl Particles {
         self.drawn.truncate(MAX_PARTICLES);
         self.gathered = 0;
         self.coloured_drawn = std::mem::take(&mut self.coloured);
+        // The vapour kinds `diagnose.txt` leaves out.
+        let diagnose = crate::diagnose::get();
+        if diagnose.kinds != 0 {
+            self.drawn
+                .retain(|d| !matches!(d.look, Look::Puff(k) if diagnose.left_out(k)));
+        }
         // Liquid and vapour are drawn as balls with the ice, each body's run together: last in the
         // list, the vapour's bodies far to near.
         let (balls, rest): (Vec<Drawn>, Vec<Drawn>) = self
@@ -2043,6 +2173,8 @@ impl Particles {
             let mist = laid(self.drawn[k].look);
             // A spell's heat is light, added whatever its card's picture draws as.
             let heat = matches!(self.drawn[k].look, Look::Heat { .. } | Look::Beam);
+            // An armour spell's panel lies as it is placed, never turned to the eye.
+            let shard = matches!(self.drawn[k].look, Look::Shard { .. });
             // Dust draws no picture: a run of motes is one draw, whatever their pictures.
             let dust = self.drawn[k].look == Look::Mote;
             let mut end = k + 1;
@@ -2050,6 +2182,7 @@ impl Particles {
                 && (self.drawn[end].sprite == id || dust && self.drawn[end].look == Look::Mote)
                 && laid(self.drawn[end].look) == mist
                 && matches!(self.drawn[end].look, Look::Heat { .. } | Look::Beam) == heat
+                && matches!(self.drawn[end].look, Look::Shard { .. }) == shard
             {
                 end += 1;
             }
@@ -2059,8 +2192,9 @@ impl Particles {
                         break;
                     }
                     // Bit 31: its card fades out toward its edge ([`Sprite::soft`]).
+                    let mode = if shard { 0 } else { s.mode };
                     let word = (d.material & 0xFF_FFFF)
-                        | (s.mode << crate::scene::BILLBOARD_SHIFT)
+                        | (mode << crate::scene::BILLBOARD_SHIFT)
                         | (u32::from(s.soft) << 31);
                     let mut draw = *d;
                     if mist {
@@ -2068,6 +2202,10 @@ impl Particles {
                     }
                     if heat {
                         draw.pipeline = PipelineKind::Additive;
+                    }
+                    // An armour spell's panel is laid over what is behind it, as solid as its level.
+                    if shard {
+                        draw.pipeline = PipelineKind::Translucent;
                     }
                     self.batches.push(Batch {
                         draw,
@@ -2088,6 +2226,10 @@ impl Particles {
         self.puffs = puffs;
         self.puff_runs = runs;
         self.vapour = vapour..haze;
+        if self.recent_vapour.len() == RECENT_FRAMES {
+            self.recent_vapour.pop_front();
+        }
+        self.recent_vapour.push_back(self.vapour_bodies());
         // The hazes, one instance each.
         let first = u32::try_from(self.instances.len()).unwrap_or(0);
         let room = MAX_PARTICLES.saturating_sub(self.instances.len());
@@ -2840,6 +2982,194 @@ impl Particles {
         }
     }
 
+    /// An armour spell on `driver` drawn as a suit of armour ([`crate::spell_armor`]): the casts
+    /// its emitters show begin suits fitted to it, and its suits' pieces are drawn with their
+    /// light. Which of its emitters are a drawn cast's retail pictures, by place, are left out.
+    fn spell_armor(
+        &mut self,
+        driver: &MotionDriver,
+        cell: u32,
+        offset: Vec3,
+        eye: Vec3,
+    ) -> Vec<bool> {
+        use crate::spell_armor as sa;
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let body = std::ptr::from_ref(driver) as usize as u32;
+        let frame = driver.particle_parent_frame();
+        let place = crate::asset::object::frame_affine(&frame);
+        let stands = Vec3::from(place.translation) + offset;
+        if stands.distance(eye) > sa::REACH {
+            return Vec::new();
+        }
+        // The casts begun on it: each one's sign, when its script began, and how long ago.
+        let mut found: Vec<(sa::Sign, f64, f64)> = Vec::new();
+        for e in driver.particles.iter() {
+            let id = sprite_of(&e.info).0;
+            let Some(sign) = sa::sign(id, &e.info) else {
+                continue;
+            };
+            if !found.iter().any(|f| (f.1 - e.creation_time).abs() < 0.05) {
+                let age = (e.last_update_time - e.creation_time).max(0.0);
+                found.push((sign, e.creation_time, age));
+            }
+        }
+        let dressed = if found.is_empty() {
+            Vec::new()
+        } else {
+            driver
+                .particles
+                .iter()
+                .map(|e| {
+                    let id = sprite_of(&e.info).0;
+                    sa::dressing(id)
+                        && found
+                            .iter()
+                            .any(|(_, began, _)| (e.creation_time - began).abs() < 0.05)
+                })
+                .collect()
+        };
+        if found.is_empty() && !self.suits.contains_key(&body) {
+            return dressed;
+        }
+        let now = self.clock;
+        let suits = self.suits.entry(body).or_default();
+        for (sign, began, age) in found {
+            if suits.len() >= sa::BODY_MOST || suits.iter().any(|u| u.began == began) {
+                continue;
+            }
+            let to_body = place.inverse();
+            // Each part shelled as it stands, in the body's own frame.
+            let boxes: Vec<sa::PartBox> = driver
+                .part_array
+                .parts
+                .iter()
+                .enumerate()
+                .filter_map(|(k, p)| {
+                    let (lo, hi) = (*self.part_boxes.get(&p.gfxobj_id.0)?)?;
+                    let s = Vec3::new(p.gfxobj_scale.x, p.gfxobj_scale.y, p.gfxobj_scale.z);
+                    Some(sa::PartBox {
+                        part: k,
+                        lo: lo * s,
+                        hi: hi * s,
+                        place: to_body * crate::asset::object::frame_affine(&p.pos),
+                    })
+                })
+                .collect();
+            let (height, radius) = driver
+                .part_array
+                .setup
+                .as_ref()
+                .map_or((0.0, 0.0), |s| (s.height, s.radius));
+            let shell = sa::shell(&boxes, height, radius, driver.part_array.scale.z);
+            #[allow(clippy::cast_possible_truncation)] // a seed from the clock's bits
+            let seed = body ^ (began.to_bits() as u32).wrapping_mul(0x9E37_79B9);
+            // Its level, from the intensity its script was played at.
+            let intensity = sign
+                .scripts
+                .iter()
+                .find_map(|&s| driver.intensity_of(DataId(s)));
+            // A Bludgeoning spell, where the client knows it, in its own shade.
+            let bludgeoning = sign.scripts.iter().any(|&s| {
+                driver.mark_of(DataId(s)) == pyreal_world_data::effect_numbering::MARK_BLUDGEONING
+            });
+            let sign = if bludgeoning {
+                sa::Sign {
+                    colour: sign.bludgeoning,
+                    ..sign
+                }
+            } else {
+                sign
+            };
+            suits.push(sa::Suit {
+                sign,
+                began,
+                start: now - age,
+                shell,
+                seed,
+                opacity: sa::opacity(intensity),
+            });
+        }
+        suits.retain(|u| now - u.start < f64::from(u.sign.kind.seconds()));
+        let suits = std::mem::take(suits);
+        for u in &suits {
+            let Some(Some(card)) = self.sprites.get(&u.sign.card) else {
+                continue;
+            };
+            let half = card.half.max(1e-3);
+            #[allow(clippy::cast_possible_truncation)] // seconds into a cast
+            let t = (now - u.start) as f32;
+            let tint = crate::sparks::pack(u.sign.colour);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 15
+            let solid = (u.opacity.clamp(0.0, 1.0) * 15.0).round() as u8;
+            let rot = place.matrix3;
+            // Its plates where the body's parts stand now.
+            let to_body = place.inverse();
+            let now_plates = sa::plates(&u.shell, |k| match k {
+                Some(k) => driver
+                    .part_array
+                    .parts
+                    .get(k)
+                    .map(|p| to_body * crate::asset::object::frame_affine(&p.pos)),
+                None => Some(Affine3A::IDENTITY),
+            });
+            for (k, q) in u.pieces(&now_plates, t).iter().enumerate() {
+                if q.shows <= 0.004 {
+                    continue;
+                }
+                let at = place.transform_point3(q.at) + offset;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 255
+                let flash = (q.flash.clamp(0.0, 1.0) * 255.0).round() as u8;
+                #[allow(clippy::cast_possible_truncation)] // a piece's number
+                let seed = u.seed ^ (k as u32).wrapping_mul(0x2545_F491);
+                self.external.push(Drawn {
+                    sprite: u.sign.card,
+                    transform: Affine3A::from_cols(
+                        (rot * q.across / half).into(),
+                        (rot * q.normal).into(),
+                        (rot * q.up / half).into(),
+                        at.into(),
+                    ),
+                    alpha: q.shows,
+                    cell,
+                    distance: at.distance(eye),
+                    light: false,
+                    look: Look::Shard {
+                        tint,
+                        shape: q.shape,
+                        flash,
+                        solid,
+                    },
+                    age: 0.0,
+                    seed,
+                    group: self.gathered,
+                });
+            }
+            let k = sa::light(u.sign.kind, t);
+            if k > 0.01 {
+                let source = crate::lamps::LampSource {
+                    client_offset: None,
+                    kind: crate::lamps::LampKind::Flame,
+                    offset: Vec3::ZERO,
+                    colour: u.sign.colour,
+                    intensity: sa::LAMP_INTENSITY * k,
+                    falloff: sa::LAMP_FALLOFF * u.shell.size,
+                    flicker: crate::lamps::Flicker::Steady,
+                    shadows: false,
+                };
+                let at =
+                    Affine3A::from_translation(place.transform_point3(u.shell.middle) + offset);
+                self.glow_lamps
+                    .push(crate::lamps::place(&source, &at, cell, u32::MAX));
+            }
+        }
+        if suits.is_empty() {
+            self.suits.remove(&body);
+        } else {
+            self.suits.insert(body, suits);
+        }
+        dressed
+    }
+
     /// A ring spell's wave on `driver` dressed as its bolt along its front ([`crate::spell_ring`]),
     /// its arcs held to it at `stands`; and gathered with its cast, whose ring its dressing
     /// lies along and spins with ([`Self::hoops`]).
@@ -3360,6 +3690,10 @@ impl Particles {
             .retain(|_, t| now - *t < crate::spell_fire::REMEMBERED);
         self.heads.retain(|_, (_, t)| now - *t < 1.0);
         self.waves.retain(|_, w| now - w.seen < 1.0);
+        self.suits.retain(|_, v| {
+            v.retain(|u| now - u.start < f64::from(u.sign.kind.seconds()));
+            !v.is_empty()
+        });
         self.embers.retain_mut(|e| {
             e.step(dt);
             e.age(now) < 1.0
@@ -3594,6 +3928,11 @@ impl Particles {
             if let Look::Haze { kind } = p.look {
                 flags = u32::from(kind);
             }
+            // An armour spell's panel: light's bit and mist's without smoke's, its shape and seed.
+            if let Look::Shard { shape, .. } = p.look {
+                flags =
+                    SHARD_FLAGS | age << 2 | u32::from(shape & 3) << 13 | (p.seed & 0x7FFF) << 15;
+            }
             // A beam: smoke's bit and mist's at once without the light's, its age and seed.
             if p.look == Look::Beam {
                 flags = BEAM_FLAGS | age << 2 | (p.seed & 0x1_FFFF) << 13;
@@ -3605,7 +3944,9 @@ impl Particles {
             // Smoke and dust carry their picture's colour in place of their seed.
             let own = self.coloured_drawn.get(&p.group).copied();
             if let (Look::Puff(k), Some(Some(s))) = (p.look, self.sprites.get(&p.sprite)) {
-                if (crate::puffs::SMOKE..crate::puffs::HAZE).contains(&k) {
+                if (crate::puffs::SMOKE..crate::puffs::HAZE).contains(&k)
+                    || k == crate::puffs::CROWN
+                {
                     let c = own.map_or(s.colour, |c| crate::pack::smoke_of(c, s.colour));
                     flags = age << 2 | crate::puffs::tint_bits(c) << 16;
                 }
@@ -3636,6 +3977,19 @@ impl Particles {
                         spread: crate::spell_fire::SPREAD,
                     }
                     .word(p.alpha * crate::spell_fire::near(p.distance, radius))
+                }
+                (
+                    Look::Shard {
+                        tint, flash, solid, ..
+                    },
+                    _,
+                ) => {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 255
+                    let shows = (p.alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+                    u32::from(tint) << 20
+                        | u32::from(solid & 15) << 16
+                        | u32::from(flash) << 8
+                        | shows
                 }
                 (Look::Flake(0), _) => crate::rime::FLAKE_LIGHT.word(p.alpha),
                 (Look::Flake(_), _) => crate::rime::GLINT_LIGHT.word(p.alpha),
@@ -3673,6 +4027,10 @@ pub fn mark_halves(bytes: &mut [u8], runs: &[(PuffRun, u32)]) {
     }
 }
 
+/// An armour spell's panel's mark in its flags ([`Look::Shard`]): light's bit and mist's, which no
+/// picture carries together (`particles.wgsl`'s `SHARD`).
+const SHARD_FLAGS: u32 = 1 | 4096;
+
 /// A beam's mark in its flags ([`Look::Beam`]): smoke's bit and mist's, which a mote of dust also
 /// carries, with its own bit 0.
 const BEAM_FLAGS: u32 = 1 | 2 | 4096;
@@ -3696,6 +4054,24 @@ pub fn prepare_tint(engine: &mut crate::Engine, store: &RetailDatStore, palette:
         })
         .and_then(|(_, _, px)| crate::sparks::colour_of(&px));
     engine.particles.tints.insert(palette.0, colour);
+}
+
+/// Reads body part `gfx`'s box, once, for an armour spell's suit ([`Particles::part_boxes`]).
+pub fn prepare_box(particles: &mut Particles, store: &RetailDatStore, gfx: DataId) {
+    if particles.part_boxes.contains_key(&gfx.0) {
+        return;
+    }
+    let b = crate::lamps::decode::<pyreal_assets::GfxObj>(store, pyreal_dat::DbType::GfxObj, gfx)
+        .and_then(|g| {
+            let mut it = g
+                .vertex_array
+                .vertices
+                .iter()
+                .map(|v| Vec3::new(v.position.x, v.position.y, v.position.z));
+            let first = it.next()?;
+            Some(it.fold((first, first), |(l, m), p| (l.min(p), m.max(p))))
+        });
+    particles.part_boxes.insert(gfx.0, b);
 }
 
 /// Makes the picture `gfx` ready to draw, once: its mesh, its turn and its reach.

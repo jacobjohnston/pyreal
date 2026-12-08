@@ -154,6 +154,90 @@ fn each_spell_cast_at_one_of_two_namesakes_records_which_one() {
     );
 }
 
+/// Armor Self I and Bludgeoning Protection Self I: one look (Shield Up Grey), told apart by their
+/// descriptions.
+fn shield_spells() -> pyreal_assets::tables::SpellTable {
+    let spell = |name: &str, description: &str| SpellBase {
+        name: name.into(),
+        description: description.into(),
+        school: 4,
+        icon: 0,
+        category: 0,
+        bitfield: 0,
+        base_mana: 0,
+        base_range_constant: 0.0,
+        base_range_mod: 0.0,
+        power: 0,
+        spell_economy_mod: 0.0,
+        formula_version: 0,
+        component_loss: 0.0,
+        meta_spell_type: 1,
+        meta_spell_id: 0,
+        duration: None,
+        portal_lifetime: None,
+        raw_comps: [0; 8],
+        comp_key: 0,
+        comps: Vec::new(),
+        caster_effect: 0,
+        target_effect: 0x37,
+        fizzle_effect: 0,
+        recovery_interval: 0.0,
+        recovery_amount: 0.0,
+        display_order: 0,
+        non_component_target_type: 0,
+        mana_mod: 0,
+    };
+    pyreal_assets::tables::SpellTable {
+        id: pyreal_primitives::DataId(0x0e00000e),
+        spell_buckets: 1,
+        spells: [
+            (
+                24,
+                spell(
+                    "Armor Self I",
+                    "Increases the caster's natural armor by 20 points.",
+                ),
+            ),
+            (
+                1018,
+                spell(
+                    "Bludgeoning Protection Self I",
+                    "Reduces damage the caster takes from Bludgeoning by 10%.",
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        spellset_bucket_index: 0,
+        spellsets: Default::default(),
+    }
+}
+
+#[test]
+fn a_look_shared_by_two_spells_is_named_by_the_spell_known_to_land() {
+    let mut world = World::new();
+    let mut requests = crate::RecordingRequests::default();
+    world.player = Some(ObjectId(1));
+    world.magic.spell_table = Some(std::sync::Arc::new(shield_spells()));
+    // Cast at a creature, then on the player: each look names its own spell, once.
+    world.free_hands_and_cast(&mut requests, 1018, Some(ObjectId(7)));
+    world.free_hands_and_cast(&mut requests, 24, None);
+    assert_eq!(world.landed_spell(ObjectId(7), 0x37), Some(1018));
+    assert_eq!(world.landed_spell(ObjectId(7), 0x37), None, "taken");
+    assert_eq!(world.landed_spell(ObjectId(1), 0x38), None, "another look");
+    assert_eq!(world.landed_spell(ObjectId(1), 0x37), Some(24));
+    assert!(world.spell_is_bludgeoning(1018) && !world.spell_is_bludgeoning(24));
+    // Someone else's cast on the player: its enchantment names it.
+    let buff = pyreal_protocol::types::qualities::Enchantment {
+        id: 1018 | 1 << 16,
+        ..Default::default()
+    };
+    let _ = world.update_player_enchantment(&buff, pyreal_primitives::LocalTime(1.0));
+    assert_eq!(world.landed_spell(ObjectId(1), 0x37), Some(1018));
+    // A look on something no known spell landed on names nothing.
+    assert_eq!(world.landed_spell(ObjectId(9), 0x37), None);
+}
+
 #[test]
 fn a_spell_cast_is_being_cast_until_the_action_is_acknowledged() {
     let mut world = World::new();

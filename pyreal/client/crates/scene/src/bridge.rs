@@ -1292,6 +1292,9 @@ impl Bridge {
         for g in engine.particles.missing_sprites(driver) {
             pyreal_engine::particles::prepare_sprite(engine, loader, &self.store, g);
         }
+        for g in engine.particles.missing_boxes(driver) {
+            pyreal_engine::particles::prepare_box(&mut engine.particles, &self.store, g);
+        }
         if let Some(p) = engine.particles.missing_tint(driver) {
             pyreal_engine::particles::prepare_tint(engine, &self.store, p);
         }

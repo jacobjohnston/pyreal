@@ -86,6 +86,9 @@ impl crate::world::World {
         now: LocalTime,
     ) -> bool {
         let en = Enchantment::from_wire(e, now);
+        if let Some(p) = self.player {
+            self.note_landing(p, e.id & 0xFFFF);
+        }
         self.with_player_registry(|r, b| r.update_enchantment_counted(en, b), false)
     }
 

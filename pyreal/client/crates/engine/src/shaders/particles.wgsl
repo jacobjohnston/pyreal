@@ -194,7 +194,7 @@ fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
         let long = grown + length(streak) * 0.5;
         thinned = min(MOTE_STRENGTH * r * r / (grown * sqrt(grown * long)), 1.0);
         world = mote_card(center, grown, streak, v.uv);
-    } else if ((p.flags & 4096u) != 0u) {
+    } else if ((p.flags & 4096u) != 0u && !is_shard(p.flags)) {
         world = mist_card(center, length(p.m0.xyz), v.uv);
     } else if ((p.flags >> 30u) == 2u) {
         world = beacon_card(p, world, v.uv);
@@ -223,6 +223,12 @@ fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
     }
     if (beam) {
         out.glow = rod;
+    }
+    if (is_shard(p.flags)) {
+        // Its way out, which it is lit by, and its width over its height.
+        out.glow = vec4<f32>(normalize(vec3<f32>(p.m0.y, p.m1.y, p.m2.y)), 0.0);
+        let across = length(vec3<f32>(p.m0.x, p.m1.x, p.m2.x));
+        out.size = across / max(length(vec3<f32>(p.m0.z, p.m1.z, p.m2.z)), 1e-6);
     }
     out.cell = p.cell;
     out.size = length(p.m0.xyz);
@@ -511,9 +517,87 @@ fn glow_seen(in: PartOut, soft: f32) -> Seen {
     return out;
 }
 
+// An armour spell's panel (`spell_armor.rs`): light's bit and mist's without smoke's.
+const SHARD: u32 = 4097u;
+// Its face's colour, lit from above; its sheen as it turns edge-on; its rim's brightness and width
+// (of its shorter half); the most cut from a corner (of the shorter half); its white flash.
+const SHARD_BODY: f32 = 0.4;
+const SHARD_SHEEN: f32 = 0.8;
+const SHARD_RIM: f32 = 1.5;
+const SHARD_RIM_WIDTH: f32 = 0.12;
+const SHARD_CUT: f32 = 0.7;
+const SHARD_FLASH: f32 = 1.2;
+// How much deeper its face's shade is than its colour (a power on it).
+const SHARD_DEEP: f32 = 2.2;
+// How much of what is behind its face and its rim it covers, faintest to most solid.
+const SHARD_FACE: vec2<f32> = vec2<f32>(0.1, 0.8);
+const SHARD_EDGE: vec2<f32> = vec2<f32>(0.45, 1.0);
+
+fn max_of(v: vec3<f32>) -> f32 {
+    return max(v.x, max(v.y, v.z));
+}
+
+fn is_shard(flags: u32) -> bool {
+    return (flags & 4099u) == SHARD && (flags >> 30u) == 0u;
+}
+
+// An armour spell's panel: a flat facet in its colour (its alpha's word), each corner cut by its
+// own share, brighter at its rim and as it turns edge-on, flashing white as it lands; whole, or the
+// half on either side of its diagonal. Laid over what is behind it as solid as its spell's level.
+// `in.size` is its width over its height.
+fn shard_seen(in: PartOut) -> Seen {
+    let w = bitcast<u32>(in.alpha);
+    let tint = pow(vec3<f32>(f32(w >> 28u), f32((w >> 24u) & 15u), f32((w >> 20u) & 15u)) / 15.0, vec3<f32>(2.2));
+    // Its face in a deeper shade of its colour, so it stays that colour as it brightens: as bright
+    // as its colour, a grey left grey and a hue deepened by how strong it is.
+    let top = max(max_of(tint), 1e-4);
+    let hue = 1.0 - min(tint.x, min(tint.y, tint.z)) / top;
+    let deep = pow(tint / top, vec3<f32>(mix(1.0, SHARD_DEEP, hue))) * top;
+    let solid = f32((w >> 16u) & 15u) / 15.0;
+    let flash = f32((w >> 8u) & 255u) / 255.0;
+    let shows = f32(w & 255u) / 255.0;
+    let shape = (in.flags >> 13u) & 3u;
+    let seed = in.flags >> 15u;
+    // In its own proportions, its shorter half one.
+    let ext = vec2<f32>(in.size, 1.0) / min(in.size, 1.0);
+    let p = (in.uv * 2.0 - 1.0) * ext;
+    var edge = min(ext.x - abs(p.x), ext.y - abs(p.y));
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let s = vec2<f32>(select(-1.0, 1.0, (i & 1u) != 0u), select(-1.0, 1.0, (i & 2u) != 0u));
+        let cut = SHARD_CUT * f32((seed >> (i * 3u)) & 7u) / 7.0;
+        edge = min(edge, (ext.x + ext.y - cut - dot(s, p)) * 0.7071);
+    }
+    if (shape != 0u) {
+        let d = (p.x / ext.x + p.y / ext.y) / length(1.0 / ext);
+        edge = min(edge, d * select(-1.0, 1.0, shape == 2u));
+    }
+    var out: Seen;
+    out.additive = false;
+    if (edge <= 0.0) {
+        out.colour = vec4<f32>(0.0);
+        return out;
+    }
+    let n = in.glow.xyz;
+    let v = normalize(frame.camera.xyz - in.world);
+    // Edge-on it is a line: its sheen and rim go before it thins to one.
+    let facing = abs(dot(n, v));
+    let edge_on = smoothstep(0.03, 0.2, facing);
+    let sheen = pow(1.0 - facing, 3.0) * edge_on;
+    let key = 0.7 + 0.3 * n.z;
+    let rim = (1.0 - smoothstep(0.0, SHARD_RIM_WIDTH, edge)) * edge_on;
+    let face = deep * (SHARD_BODY * key + SHARD_SHEEN * sheen);
+    let light = mix(face, deep * SHARD_RIM, rim) + vec3<f32>(flash * SHARD_FLASH * (0.3 + rim));
+    let cover = mix(mix(SHARD_FACE.x, SHARD_FACE.y, solid), mix(SHARD_EDGE.x, SHARD_EDGE.y, solid), rim);
+    out.colour = vec4<f32>(additive_light(light, 0.0, in.world), clamp(max(cover, flash * 0.6) * shows, 0.0, 1.0));
+    return out;
+}
+
 fn particle_seen(in: PartOut, front: bool) -> Seen {
     if (is_beam(in.flags)) {
         return beam_seen(in, front);
+    }
+    if (is_shard(in.flags)) {
+        return shard_seen(in);
     }
     let mote = (in.flags & MOTE) == MOTE;
     if ((in.flags & 4096u) != 0u && !mote) {

@@ -4,8 +4,8 @@
 //! **Depends on** `pyreal-engine` (everything it draws), `pyreal-dat` (opening the dats),
 //! `pyreal-primitives` (the ids of objects a report names), `pyreal-world-data` (the region and
 //! the animation assets), `pyreal-animation` (motion commands), `pyreal-chargen` with
-//! `pyreal-assets` (a character dressed as creation dresses one), and `pyreal-machine-lock` (a
-//! headless run's heavy hold on the machine). **Used by** nothing; people run it to work on the
+//! `pyreal-assets` (a character dressed as creation dresses one), `pyreal-navigation` (the
+//! passable land overlay) and `pyreal-machine-lock` (a headless run's heavy hold on the machine). **Used by** nothing; people run it to work on the
 //! engine.
 //!
 //! **Must never** be depended on by the client: it is a development viewer.
@@ -18,7 +18,7 @@
 //!             [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
 //!             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx]
 //!             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail]
-//!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3]
+//!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3] [--land-shade terrain|mesh]
 //!             [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS] [--out place.png] [--window]
 //!             [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
 //!             [--landmarks off|landmarks|buildings]
@@ -27,7 +27,7 @@
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--no-wind] [--stride VX,VY]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
 //!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
@@ -35,7 +35,8 @@
 //! `--warm` runs them that long before the first frame with the bodies held, so a fall's cards are out;
 //! `--fps` sets how far apart the headless frames are (60 a second when not given);
 //! `--script` plays a script (a spell's effect) at a block-local place, `--body-script` on the
-//! asked-for bodies that far into the clip; `--oit` draws the
+//! asked-for bodies that far into the clip (at `--body-intensity`, as a server names a spell's
+//! level, and marked `--body-mark` as the client marks a spell it knows); `--oit` draws the
 //! translucent surfaces and particles order-independently rather than sorted.
 //!
 //! The world is drawn at `--render-scale` of the output (or at what holds `--budget` ms of GPU
@@ -79,6 +80,7 @@
 //! `--pitch`, the body drawn only as its shadow, as the game's view from the character's eyes is.
 
 mod bodies;
+mod passing;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -147,6 +149,8 @@ struct Args {
     surfaces: pyreal_engine::renderer::Surfaces,
     fog_density: Option<f32>,
     smoothing: u8,
+    /// The land's passability coloured round the place: `Some(true)` with the walkable ground.
+    land_shade: Option<bool>,
     cover_reach: f32,
     /// How far lamps are lit, as a multiple of the renderer's distance (Light Draw Distance).
     light_reach: Option<f32>,
@@ -234,6 +238,12 @@ struct Args {
     no_volumes: bool,
     /// Portals drawn as retail draws their swirl, not as a vortex drawing in dust.
     retail_portals: bool,
+    /// Armour spells as retail's shields and glints.
+    retail_armor: bool,
+    /// The intensity `--body-script` scripts play at, as a server sends with a spell's effect.
+    body_intensity: Option<f32>,
+    /// The client's mark on them (1: a Bludgeoning spell).
+    body_mark: u8,
     /// The lighthouses' beacons drawn as retail's added pictures, not a magical white light.
     retail_beacons: bool,
     retail_beams: bool,
@@ -365,6 +375,7 @@ impl Default for Args {
             surfaces: pyreal_engine::renderer::Surfaces::ALL,
             fog_density: None,
             smoothing: 0,
+            land_shade: None,
             cover_reach: 1.0,
             light_reach: None,
             no_lamps: false,
@@ -416,6 +427,9 @@ impl Default for Args {
             ambience: None,
             no_volumes: false,
             retail_portals: false,
+            retail_armor: false,
+            body_intensity: None,
+            body_mark: 0,
             retail_beacons: false,
             retail_beams: false,
             retail_falls: false,
@@ -567,7 +581,7 @@ const USAGE: &str =
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
             [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
-            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--no-wind] [--stride VX,VY]
+            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
             [--turn DEG] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
             [--faces-async] [--evict-at FRAME]";
 
@@ -643,6 +657,13 @@ fn parse() -> Result<Args, String> {
             "--no-detail" => a.surfaces.detail = false,
             "--no-macro" => a.surfaces.macro_variation = false,
             "--smoothing" => a.smoothing = val()?.parse().map_err(|_| "--smoothing")?,
+            "--land-shade" => {
+                a.land_shade = Some(match val()?.as_str() {
+                    "terrain" => false,
+                    "mesh" => true,
+                    _ => return Err("--land-shade terrain|mesh".into()),
+                });
+            }
             "--fog-density" => a.fog_density = Some(num(&val()?)?),
             "--no-distant" => a.surfaces.distant = false,
             "--cover-reach" => a.cover_reach = num(&val()?)?,
@@ -727,6 +748,9 @@ fn parse() -> Result<Args, String> {
             "--ambience" => a.ambience = Some(PathBuf::from(val()?)),
             "--no-volumes" => a.no_volumes = true,
             "--retail-portals" => a.retail_portals = true,
+            "--retail-armor" => a.retail_armor = true,
+            "--body-intensity" => a.body_intensity = Some(num(&val()?)?),
+            "--body-mark" => a.body_mark = val()?.parse().map_err(|_| "--body-mark")?,
             "--retail-beacons" => a.retail_beacons = true,
             "--retail-beams" => a.retail_beams = true,
             "--retail-falls" => a.retail_falls = true,
@@ -1050,6 +1074,14 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
         studio_floor(engine, v.camera.position, a.grey_studio);
     } else {
         load_area_smoothed(engine, &mut loader, &v.store, &v.region, area, a.smoothing);
+        if let Some(floor) = a.land_shade {
+            let at = (a.block, (a.at.0, a.at.1));
+            let shade = &mut engine.renderer.land_shade;
+            match passing::lay(shade, &v.store, &v.region, area, at, 150.0, floor) {
+                Ok(n) => println!("land shade: {n} triangles"),
+                Err(e) => eprintln!("land shade: {e}"),
+            }
+        }
     }
     if let (Some(out), Some(land)) = (&a.bake_falls, engine.land.as_ref()) {
         if let Ok(probe) = std::env::var("PYREAL_PROBE") {
@@ -1641,6 +1673,7 @@ fn headless(a: &Args) -> Result<(), String> {
     engine.renderer.webs.on = !a.no_webs;
     engine.particles.smoke &= !a.no_volumes;
     engine.particles.portals &= !a.retail_portals;
+    engine.particles.armour &= !a.retail_armor;
     engine.particles.beacons &= !a.retail_beacons;
     engine.particles.fade_out = !a.no_appear;
     engine.particles.beams &= !a.retail_beams;
@@ -1795,9 +1828,12 @@ fn headless(a: &Args) -> Result<(), String> {
             for (b, pose) in bodies.iter_mut().zip(&poses) {
                 for &(script, at) in &pose.scripts {
                     if at <= t && at > t - a.step {
-                        let _ = b
-                            .driver
-                            .play_script_internal(pyreal_primitives::DataId(script));
+                        let id = pyreal_primitives::DataId(script);
+                        if let Some(i) = a.body_intensity {
+                            b.driver.mark_next_script(a.body_mark);
+                            b.driver.note_intensity(id, i);
+                        }
+                        let _ = b.driver.play_script_internal(id);
                     }
                 }
                 if pose.hit.is_some_and(|at| at <= t && at > t - a.step) {
@@ -2269,16 +2305,20 @@ fn preview(
         }
     }
     // Their particles after the parts, as the client's preview spaces draw them.
-    let (mut fire, mut lamps) = (Vec::new(), Vec::new());
+    let (mut fire, mut lamps, mut crown) = (Vec::new(), Vec::new(), Vec::new());
     for b in bodies {
         for g in engine.particles.missing_sprites(&b.driver) {
             pyreal_engine::particles::prepare_sprite(engine, loader, store, g);
+        }
+        for g in engine.particles.missing_boxes(&b.driver) {
+            pyreal_engine::particles::prepare_box(&mut engine.particles, store, g);
         }
         let made =
             pyreal_engine::preview::particles(&mut engine.particles, &b.driver, camera.position);
         draws.extend(made.draws);
         fire.extend(made.fire);
         lamps.extend(made.lamps);
+        crown.extend(made.crown);
     }
     let _ = engine.upload();
     #[allow(clippy::cast_precision_loss)]
@@ -2317,9 +2357,15 @@ fn preview(
         &view,
         &draws,
         &fire,
+        &crown,
         &target,
     );
-    println!("preview: {} parts, {} flames", draws.len(), fire.len());
+    println!(
+        "preview: {} parts, {} flames, {} crown balls",
+        draws.len(),
+        fire.len(),
+        crown.len()
+    );
     pyreal_engine::read_texture(&engine.gpu, &target, 4)
 }
 

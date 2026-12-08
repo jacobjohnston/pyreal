@@ -637,6 +637,15 @@ pub fn sync_objects<H: ObjectAppearance>(
                 // An int on the wire and an unsigned table key: a negative one names no row.
                 #[allow(clippy::cast_sign_loss)]
                 let script_type = script_type as u32;
+                // A look shared by several spells, where the client knows which one landed.
+                if let Some(spell) = stream.world.landed_spell(id, script_type) {
+                    if stream.world.spell_is_bludgeoning(spell) {
+                        ws.mark_next_script(
+                            id,
+                            pyreal_world_data::effect_numbering::MARK_BLUDGEONING,
+                        );
+                    }
+                }
                 ws.play_script_type(id, script_type, intensity)
             }
             crate::objects::ScriptEvent::Id { id, script } => ws.play_script_id(id, script),

@@ -431,6 +431,19 @@ impl WorldState {
         }
     }
 
+    /// Marks the next script played on `id` through its table ([`pyreal_animation::MotionDriver::mark_next_script`]).
+    pub fn mark_next_script(&mut self, id: ObjectId, mark: u8) {
+        if self.player_object == Some(id) {
+            if let Some(c) = self.character.as_ref() {
+                c.driver_mut().mark_next_script(mark);
+                return;
+            }
+        }
+        if let Some(o) = self.objects.get(&id) {
+            o.sim.driver.borrow_mut().mark_next_script(mark);
+        }
+    }
+
     /// Play the default script at the tail of collision handling,
     /// which is the client's *whole* impact
     /// effect. The body is `crate::anim_hooks::play_default_script`.

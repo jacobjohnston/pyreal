@@ -1265,6 +1265,9 @@ impl World {
             let serial = self.magic.cast_at.map_or(0, |(n, _)| n) + 1;
             self.magic.cast_at = Some((serial, t));
         }
+        if let Some(on) = target.or(self.player) {
+            self.note_landing(on, spell_id);
+        }
         match target {
             Some(t) => req.send(Request::CastTargetedSpell(MagicCastTargetedSpell {
                 target: t,
@@ -1609,6 +1612,11 @@ pub struct MagicState {
     /// The last spell cast at something: a count of such casts, and what it was cast at. The
     /// game's "You cast ... on ..." line names the creature only, so this tells which one.
     pub cast_at: Option<(u64, ObjectId)>,
+    /// Spells the client knows are landing, newest last: each cast the player asks for (on its
+    /// target, or on the player) and each enchantment the server adds to the player. A spell's
+    /// effect names only its look, so this tells which spell a look on something is
+    /// ([`crate::world::World::landed_spell`]).
+    pub landing: Vec<(ObjectId, u32)>,
     /// The spell table the client lazily loads as `(6, 2, 0x10000005)` on the **first** cast or
     /// spell-compatibility test and then keeps.
     ///

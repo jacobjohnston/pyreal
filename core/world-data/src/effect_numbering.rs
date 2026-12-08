@@ -10,6 +10,10 @@
 
 use pyreal_primitives::ContainerEra;
 
+/// The client's mark on a script it plays for a Bludgeoning spell, which shares Armor's look
+/// (`pyreal_animation::MotionDriver::mark_next_script`).
+pub const MARK_BLUDGEONING: u8 = 1;
+
 /// The script number `portal.dat` files have no row for.
 const SCRIPT_MISSING: u32 = 30;
 /// The sounds that sit lower in `portal.dat` files.

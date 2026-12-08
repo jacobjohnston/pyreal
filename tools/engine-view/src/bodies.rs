@@ -691,6 +691,9 @@ pub fn gather(
             for g in engine.particles.missing_sprites(&b.driver) {
                 pyreal_engine::particles::prepare_sprite(engine, loader, store, g);
             }
+            for g in engine.particles.missing_boxes(&b.driver) {
+                pyreal_engine::particles::prepare_box(&mut engine.particles, store, g);
+            }
             if let Some(p) = engine.particles.missing_tint(&b.driver) {
                 pyreal_engine::particles::prepare_tint(engine, store, p);
             }

@@ -989,6 +989,86 @@ fn every_ring_spells_wave_is_told_and_brings_its_card() {
     }
 }
 
+/// Each era's shield scripts (Armor and Imperil, and each element's Protection and Vulnerability),
+/// in a player's script table and in the one 35 creature tables share, are told as their cast in
+/// their colour from every row of their script type, bring the picture their suit is drawn on, and
+/// are the scripts their level is read from. Item Magic's armour spells (Impenetrability,
+/// Brittlemail, a bane, a lure) and Vitae are no cast.
+#[test]
+fn every_armour_spells_cast_is_told_and_brings_its_card() {
+    use pyreal_animation::hooks::HookKind;
+    use pyreal_engine::spell_armor::{sign, Kind, SHIELDS};
+    use pyreal_world_data::effect_numbering::script_in_files;
+    /// A script, its casts (kind, card, the scripts its level is read from) and its pictures.
+    type Told = (DataId, Vec<(Kind, u32, [u32; 2])>, Vec<DataId>);
+    for (era, store) in [
+        ("end of retail", pyreal_dat::testing::open_store_or_fail()),
+        ("2005", pyreal_dat::testing::open_classic_store_or_fail()),
+        ("launch", pyreal_dat::testing::open_launch_store_or_fail()),
+    ] {
+        let store = Arc::new(store);
+        let files = store.era();
+        let assets = DatAnimAssets::new(Arc::clone(&store));
+        for table_id in [0x3400_0004, 0x3400_0016] {
+            let table = assets
+                .script_table(DataId(table_id))
+                .expect("a script table");
+            // Each row of a later script type: the casts its scripts' emitters are told as.
+            let told = |later: u32| -> Vec<Told> {
+                let Some(rows) = script_in_files(files, later).and_then(|k| table.scripts.get(&k))
+                else {
+                    return Vec::new();
+                };
+                rows.iter()
+                    .map(|row| {
+                        let s = assets.script(row.script_id).expect("its script");
+                        let mut casts: Vec<(Kind, u32, [u32; 2])> = s
+                            .steps
+                            .iter()
+                            .filter_map(|step| match &step.hook.kind {
+                                HookKind::CreateParticle(c) => {
+                                    assets.emitter_info(c.emitter_info_id)
+                                }
+                                _ => None,
+                            })
+                            .filter_map(|e| sign(pyreal_engine::particles::sprite_of(&e).0, &e))
+                            .map(|g| (g.kind, g.card, g.scripts))
+                            .collect();
+                        casts.dedup();
+                        (row.script_id, casts, script_sprites(&assets, row.script_id))
+                    })
+                    .collect()
+            };
+            // Shield Up and Down Red, Orange, Yellow, Green, Blue, Purple, then Grey, from 0x2B.
+            for (k, c) in [1, 2, 3, 4, 5, 6, 0].into_iter().enumerate() {
+                let shield = &SHIELDS[c];
+                #[allow(clippy::cast_possible_truncation)]
+                let up = 0x2B + 2 * k as u32;
+                for (later, kind, scripts) in [
+                    (up, Kind::Buff, shield.up),
+                    (up + 1, Kind::Debuff, shield.down),
+                ] {
+                    let rows = told(later);
+                    let at = format!("{era} {table_id:#X} {later:#X}");
+                    assert!(!rows.is_empty(), "{at}: no rows");
+                    for (script, casts, pictures) in rows {
+                        assert_eq!(casts, vec![(kind, shield.star, scripts)], "{at}");
+                        assert!(pictures.contains(&DataId(shield.star)), "{at}");
+                        assert!(scripts.contains(&script.0), "{at}: {script:?}");
+                    }
+                }
+            }
+            // Impenetrability, Brittlemail, Flame Bane and its lure, Vitae.
+            for later in [0x8E, 0x8F, 0x39, 0x3A, 0x45] {
+                assert!(
+                    told(later).iter().all(|(_, c, _)| c.is_empty()),
+                    "{era} {table_id:#X} {later:#X}"
+                );
+            }
+        }
+    }
+}
+
 /// A candle stand (0x020005D8, 0x020005D9, 0x020016B3) burns one candle's flame as tall as a
 /// torch's, in every era, where it burned a torch's three tongues; the chandelier's candles and a
 /// wall torch burn as they did.
@@ -1393,9 +1473,10 @@ fn a_ring_casts_waves_draw_one_spinning_ring_in_place_of_their_bands() {
     };
     let band = WAVES[0].0;
     let centre = glam::Vec3::new(30.0, 40.0, 12.0);
-    let run = |smoke: bool| -> (Vec<(u32, glam::Affine3A)>, usize) {
+    let run = |enhanced: bool| -> (Vec<(u32, glam::Affine3A)>, usize) {
         let mut p = Particles {
-            smoke,
+            smoke: enhanced,
+            spells: enhanced,
             ..Particles::default()
         };
         for id in [band, CARD]
@@ -1923,4 +2004,58 @@ fn a_vent_placed_twice_in_one_place_draws_its_gas_once_for_both() {
         None,
         "a script played at a frame"
     );
+}
+
+/// The Umbraen and Penumbraen heads' smoke (emitters 0x320009CE and 0x320009CF, picture
+/// 0x010043E5) and its black kin on the other Shadow bodies (0x320009CB and 0x320009CC, picture
+/// 0x010043E4) are a crown's, and no other emitter in the dats is: small dark laid-over puffs riding
+/// the head, rising, shrinking and fading over a second. A one-part object's black puffs
+/// (0x32000A0C, twelve at most) are not. A crown's ball spreads as it rises and comes in at the
+/// head.
+#[test]
+fn a_shadow_heritages_head_smoke_is_a_crown() {
+    use pyreal_engine::puffs::{crown_ball, crown_of, picture, CROWN};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let read = |kind: DbType, id: DataId| {
+        let bytes = store.read_typed(kind, id).ok()?;
+        Some((store.era_of(id), bytes))
+    };
+    let additive = |gfx: DataId| {
+        use pyreal_assets::Decode;
+        let Some(g) = read(DbType::GfxObj, gfx)
+            .and_then(|(era, b)| pyreal_assets::GfxObj::decode_payload_in(era, gfx, &b).ok())
+        else {
+            return false;
+        };
+        g.surfaces.iter().any(|s| {
+            read(DbType::Surface, *s)
+                .and_then(|(era, b)| pyreal_assets::Surface::decode_payload_in(era, *s, &b).ok())
+                .is_some_and(|s| s.surface_type & 0x1_0000 != 0)
+        })
+    };
+    let mut crowns = Vec::new();
+    for id in store.ids_of(DbType::ParticleEmitter) {
+        let Some(e) = assets.emitter_info(id) else {
+            continue;
+        };
+        let gfx = DataId(pyreal_engine::particles::sprite_of(&e).0);
+        let (size, colour, _) = picture(&store, gfx);
+        if crown_of(additive(gfx), colour, size, &e) == Some(CROWN) {
+            crowns.push((id.0, gfx.0));
+        }
+    }
+    assert_eq!(
+        crowns,
+        [
+            (0x3200_09CB, 0x0100_43E4),
+            (0x3200_09CC, 0x0100_43E4),
+            (0x3200_09CE, 0x0100_43E5),
+            (0x3200_09CF, 0x0100_43E5),
+        ]
+    );
+    let (foot, born) = crown_ball(0.03, 0.0);
+    let (top, kept) = crown_ball(0.03, 1.0);
+    assert!(top > foot, "it spreads as it rises: {foot} to {top}");
+    assert!(born.abs() < 1e-6 && (kept - 1.0).abs() < 1e-6);
 }
