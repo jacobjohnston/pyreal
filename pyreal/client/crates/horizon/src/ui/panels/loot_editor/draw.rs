@@ -3,7 +3,7 @@
 use pyreal_rynthai_panel::theme::Theme;
 
 use super::model::{self, Kind, LootRule, ACTIONS, KEEP_UP_TO};
-use super::pen::{Look, Pen, CHOSEN_WASH, GOLD, ON, OVER_WASH, RED, SMALL, TEXT};
+use super::pen::{Look, Pen, OVER_WASH, RED, SMALL, TEXT};
 use super::{
     vocab, Confirm, Data, LootEditRequest, Naming, Page, Pop, Popup, Then, Verdict, FILTER_BOX,
     NAME_BOX, SEARCH_BOX,
@@ -87,8 +87,8 @@ impl Pen<'_, '_, '_> {
         // The profile.
         let pr = Rect::new(x0, y, self.u(260.0), h);
         let (label, colour) = match &self.s.file {
-            Some(f) if in_use(f) => (format!("{f}   (in use)"), GOLD),
-            Some(f) => (f.clone(), GOLD),
+            Some(f) if in_use(f) => (format!("{f}   (in use)"), self.t.accent),
+            Some(f) => (f.clone(), self.t.accent),
             None if data.profiles.is_empty() => ("No profiles yet".to_owned(), self.t.dim),
             None => ("Choose a profile".to_owned(), self.t.dim),
         };
@@ -139,7 +139,7 @@ impl Pen<'_, '_, '_> {
         self.use_button(x, y, data);
         if dirty {
             let r = Rect::new(body.right() - self.u(130.0), y, self.u(122.0), h);
-            self.text(r, SMALL, GOLD, Align::Right, "Unsaved changes");
+            self.text(r, SMALL, self.t.accent, Align::Right, "Unsaved changes");
         }
         y += h + self.u(8.0);
         // The search and the action filter.
@@ -373,7 +373,7 @@ impl Pen<'_, '_, '_> {
         self.text(
             Rect::new(x0, y, x - x0 - self.u(6.0), self.u(24.0)),
             TEXT,
-            GOLD,
+            self.t.accent,
             Align::Left,
             &words,
         );
@@ -642,7 +642,7 @@ impl Pen<'_, '_, '_> {
         let (pad, pads) = (self.u(3.0), self.u(6.0));
         let k = |c: (f32, f32)| Rect::new(c.0, r.y + pad, c.1, r.h - pads);
         if self.s.selected == Some(at) {
-            self.fill(r, CHOSEN_WASH);
+            self.fill(r, Theme::a(self.t.accent, 0.2));
         } else if self.ctx.over_quiet(&r) {
             self.fill(r, OVER_WASH);
         }
@@ -688,7 +688,7 @@ impl Pen<'_, '_, '_> {
         if self.ctx.over_quiet(&k(cols.at)) {
             self.tip("Place", &["Type a number to move the rule there. The first rule an item meets decides it."]);
         }
-        let colour = action_colour(rule.action, self.t.text);
+        let colour = action_colour(rule.action, &self.t);
         if self.choice(
             &format!("action {at}"),
             k(cols.action),
@@ -817,7 +817,13 @@ impl Pen<'_, '_, '_> {
         let mut x = r.right() + self.u(10.0);
         let title = format!("Rule {} of {n}", i + 1);
         let tw = self.measure(TEXT, &title) + self.u(10.0);
-        self.text(Rect::new(x, y, tw, h), TEXT, GOLD, Align::Left, &title);
+        self.text(
+            Rect::new(x, y, tw, h),
+            TEXT,
+            self.t.accent,
+            Align::Left,
+            &title,
+        );
         x += tw;
         let prev = if i > 0 {
             Look::Plain
@@ -917,7 +923,7 @@ impl Pen<'_, '_, '_> {
             &format!("name {i}"),
             nr,
             &rule.name,
-            GOLD,
+            self.t.accent,
             Align::Left,
         ) {
             if let Some(d) = self.doc() {
@@ -939,7 +945,7 @@ impl Pen<'_, '_, '_> {
             "rule action",
             ar,
             &label,
-            action_colour(rule.action, self.t.text),
+            action_colour(rule.action, &self.t),
         ) {
             self.open_popup(Pop::Action(i), ar);
         }
@@ -1160,9 +1166,9 @@ impl Pen<'_, '_, '_> {
         // What the item tried makes of it.
         let mr = Rect::new(r.right() - buttons - mark_w, y, mark_w, h);
         let (words, colour) = match mark {
-            Some(Some(true)) => ("Met", ON),
+            Some(Some(true)) => ("Met", self.t.accent),
             Some(Some(false)) => ("Not met", RED),
-            Some(None) => ("Needs appraisal", GOLD),
+            Some(None) => ("Needs appraisal", self.t.accent),
             None => ("", self.t.dim),
         };
         self.text(mr, SMALL, colour, Align::Centre, words);
@@ -1224,12 +1230,12 @@ impl Pen<'_, '_, '_> {
         };
         let shown = model::shown(kind, q, k);
         if listed {
-            if self.choice(&name, br, &shown, GOLD) {
+            if self.choice(&name, br, &shown, self.t.accent) {
                 self.open_popup(Pop::Line(i, j, k, kind), br);
             }
             return;
         }
-        let colour = GOLD;
+        let colour = self.t.accent;
         let align = if kind == Kind::Pattern {
             Align::Left
         } else {
@@ -1346,7 +1352,7 @@ impl Pen<'_, '_, '_> {
         if let Some((id, name)) = selected {
             let line = format!("Selected: {name}. A rule's page tries it.");
             let r = Rect::new(x0, y, w * 0.7, self.u(20.0));
-            self.text(r, SMALL, GOLD, Align::Left, &line);
+            self.text(r, SMALL, self.t.accent, Align::Left, &line);
             let (_, click) = self.button_at(
                 "try selected",
                 x0 + w * 0.7,
@@ -1374,7 +1380,7 @@ impl Pen<'_, '_, '_> {
             let r = Rect::new(x0, list.y + row * f(n), w - self.u(14.0), row);
             let (over, click) = self.hit(&format!("item {}", it.id), r, true);
             if self.s.focus_item == Some(it.id) {
-                self.fill(r, CHOSEN_WASH);
+                self.fill(r, Theme::a(self.t.accent, 0.2));
             } else if over {
                 self.fill(r, OVER_WASH);
             }
@@ -1401,9 +1407,9 @@ impl Pen<'_, '_, '_> {
                     }),
                     rules
                         .get(i)
-                        .map_or(self.t.text, |r| action_colour(r.action, self.t.text)),
+                        .map_or(self.t.text, |r| action_colour(r.action, &self.t)),
                 ),
-                Verdict::Appraise => ("Needs an appraisal first".to_owned(), GOLD),
+                Verdict::Appraise => ("Needs an appraisal first".to_owned(), self.t.accent),
                 Verdict::Nothing => ("Not looted: no rule matches".to_owned(), self.t.faint),
             };
             self.text(
@@ -1741,7 +1747,7 @@ impl Pen<'_, '_, '_> {
             let colour = if item.not.is_some() {
                 self.t.faint
             } else if item.on {
-                GOLD
+                self.t.accent
             } else {
                 self.t.text
             };
@@ -1794,13 +1800,13 @@ impl Cols {
     }
 }
 
-/// An action's colour in the list: Keep gold, Salvage green, Sell blue, the rest plain.
-fn action_colour(code: i64, plain: u32) -> u32 {
+/// An action's colour in the list: Keep in the accent, Salvage green, Sell blue, the rest plain.
+fn action_colour(code: i64, t: &Theme) -> u32 {
     match code {
-        1 | KEEP_UP_TO => GOLD,
-        2 => ON,
+        1 | KEEP_UP_TO => t.accent,
+        2 => 0xFF33_CC66,
         3 => 0xFF8A_C4FF,
-        0 => Theme::a(plain, 0.6),
-        _ => plain,
+        0 => Theme::a(t.text, 0.6),
+        _ => t.text,
     }
 }

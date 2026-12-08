@@ -22,6 +22,11 @@ pub mod row {
 /// The kit's lit gold text, of a chosen caption, without its alpha.
 pub const OWN_LIT_GOLD: Argb = 0x00FF_D878;
 
+/// The own art's window body at its middle tone, which a scheme recolours as it does the art.
+pub const OWN_BODY: Argb = 0xFF2E_3336;
+/// The own art's bronze at its middle tone.
+pub const OWN_BRONZE: Argb = 0xFF9A_7440;
+
 /// The interface's colours.
 #[derive(Debug, Clone)]
 pub struct Colours {

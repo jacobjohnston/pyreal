@@ -3,7 +3,7 @@
 RynthAi's dashboard (RynthSuite `rc/2026.11.next` at `88a02e28`,
 `Plugins/RynthCore.Plugin.RynthAi/Dashboard/InstrumentDashboard.cs`) drawn with the client's
 widget kit, in the colours of the skin in use. Horizon opens it as the **RynthAi** window
-(Character menu, after Inventory), an ordinary kit window that opens docked.
+(the Character menu's RynthSuite entry, after Inventory), an ordinary kit window that opens docked.
 
 The panel reads a `View` and gives back `Request`s. Horizon's host
 (`horizon/src/ui/panels/rynthai.rs`) fills the view from the run controller's view and the game,
@@ -83,7 +83,7 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 - **Window chrome.** None, as in RynthAi. The panel stands bare on its own ground, in the skin's
   colours, with its drawer tabs and drawers attached:
   - drag the header to move it, or lock it with the lock chip;
-  - close it with the X, or with the Character menu's RynthAi entry, which toggles it;
+  - close it with the X, or with the Character menu's RynthSuite entry, which toggles it;
   - it stays on the screen, and where it was left is saved with its prefs.
 
   It is still an ordinary window of the interface. With no title bar it stays in the game's

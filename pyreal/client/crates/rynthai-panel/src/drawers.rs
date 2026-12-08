@@ -279,14 +279,7 @@ fn tabs(
                 0.0,
             );
         }
-        ui.glyph(
-            &mut c,
-            icon,
-            (at.x, at.y),
-            (tw, th),
-            12.0,
-            if open || hit.over { t.text } else { t.faint },
-        );
+        ui.glyph(&mut c, icon, (at.x, at.y), (tw, th), 12.0, t.text);
         y += th + gap;
     }
     // Cut to the strip of tabs: each tab's frame reaches past its inner edge by its rounding,

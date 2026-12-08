@@ -3,7 +3,7 @@
 
 use pyreal_rynthai_panel::theme::Theme;
 
-use super::pen::{Item, Look, Pen, GOLD, NEXT, ON, RED, SMALL, TEXT};
+use super::pen::{Item, Look, Pen, RED, SMALL, TEXT};
 use super::{
     Insert, Naming, NavAt, NavEnd, NavKind, NavNewStep, NavRequest, Pop, REACH, SPACING, TIDY,
 };
@@ -165,9 +165,9 @@ impl Pen<'_, '_, '_> {
         let (chip, colour) = if v.recording.is_some() {
             ("RECORDING", RED)
         } else if v.running && v.hunts {
-            ("RUNNING", ON)
+            ("RUNNING", self.t.accent)
         } else if v.running {
-            ("HUNTING", GOLD)
+            ("HUNTING", self.t.accent)
         } else {
             ("STOPPED", t.dim)
         };
@@ -270,7 +270,7 @@ impl Pen<'_, '_, '_> {
                 "route name",
                 cells[1],
                 &shown,
-                GOLD,
+                self.t.accent,
                 Align::Left,
                 None,
             ) {
@@ -320,7 +320,7 @@ impl Pen<'_, '_, '_> {
         } else {
             v.name.clone()
         };
-        if self.choice("routes", cells[1], &shown, GOLD, true) {
+        if self.choice("routes", cells[1], &shown, self.t.accent, true) {
             self.open(Pop::Routes, cells[1]);
         }
         if self.ctx.over_quiet(&cells[1]) && v.dirty {
@@ -455,7 +455,7 @@ impl Pen<'_, '_, '_> {
             if selected {
                 self.fill(r, Theme::a(t.accent, 0.22));
             } else if next {
-                self.fill(r, Theme::a(NEXT, 0.14));
+                self.fill(r, Theme::a(self.t.accent, 0.14));
             } else if n % 2 == 1 {
                 self.fill(r, Theme::a(t.text, 0.04));
             }
@@ -506,14 +506,20 @@ impl Pen<'_, '_, '_> {
             }
             let num = Rect::new(r.x + pad, r.y, num_w - pad, r.h);
             if next {
-                self.text(num, SMALL, NEXT, Align::Left, &format!("{} NEXT", n + 1));
+                self.text(
+                    num,
+                    SMALL,
+                    self.t.accent,
+                    Align::Left,
+                    &format!("{} NEXT", n + 1),
+                );
             } else {
                 self.text(num, TEXT, t.dim, Align::Left, &format!("{}", n + 1));
             }
             let kind_colour = match pt.kind {
                 NavKind::Point | NavKind::Checkpoint => t.text,
                 NavKind::Other => t.faint,
-                _ => GOLD,
+                _ => self.t.accent,
             };
             let lr = Rect::new(r.x + num_w, r.y, label_w, r.h);
             self.text(lr, TEXT, kind_colour, Align::Left, &pt.label);
@@ -666,11 +672,11 @@ impl Pen<'_, '_, '_> {
             let selected = self.s.selected.contains(&p.id);
             let next = v.next == Some(*i) && v.hunts;
             let (size, colour) = if next {
-                (9.0, NEXT)
+                (9.0, t.hi)
             } else if matches!(p.kind, NavKind::Point | NavKind::Checkpoint) {
                 (6.0, t.accent)
             } else {
-                (7.0, GOLD)
+                (7.0, self.t.accent)
             };
             if selected {
                 dot(self, *xy, size + 4.0, t.text);
@@ -692,7 +698,7 @@ impl Pen<'_, '_, '_> {
         if let Some((ns, ew)) = v.here {
             let xy = at(ns, ew);
             dot(self, xy, 11.0, 0xFF00_0000);
-            dot(self, xy, 8.0, ON);
+            dot(self, xy, 8.0, t.text);
         }
         let metres = span / 1.12 * 240.0;
         let legend = Rect::new(
@@ -706,7 +712,7 @@ impl Pen<'_, '_, '_> {
             SMALL,
             t.dim,
             Align::Left,
-            &format!("{metres:.0} metres across. You: green. Next: teal."),
+            &format!("{metres:.0} metres across. You: ringed. Next: largest."),
         );
     }
 
@@ -803,7 +809,7 @@ impl Pen<'_, '_, '_> {
                     "wait",
                     cells[2],
                     &shown,
-                    GOLD,
+                    self.t.accent,
                     Align::Right,
                     None,
                 ) {
@@ -822,7 +828,7 @@ impl Pen<'_, '_, '_> {
                     "chat",
                     cells[1],
                     &p.text,
-                    GOLD,
+                    self.t.accent,
                     Align::Left,
                     None,
                 ) {
@@ -844,7 +850,7 @@ impl Pen<'_, '_, '_> {
                     "facing",
                     cells[2],
                     &format!("{}", p.heading),
-                    GOLD,
+                    self.t.accent,
                     Align::Right,
                     None,
                 ) {
@@ -858,7 +864,7 @@ impl Pen<'_, '_, '_> {
                     "power",
                     cells[4],
                     &format!("{}", p.power),
-                    GOLD,
+                    self.t.accent,
                     Align::Right,
                     None,
                 ) {
@@ -890,7 +896,7 @@ impl Pen<'_, '_, '_> {
                 let cells = self.lay(left, &[70.0, 260.0]);
                 self.label(cells[0], &head);
                 let name = self.recall_name(p.spell);
-                if self.choice("recall spell", cells[1], &name, GOLD, true) {
+                if self.choice("recall spell", cells[1], &name, self.t.accent, true) {
                     self.open(Pop::Recall(Some(p.id)), cells[1]);
                 }
             }
@@ -1075,7 +1081,7 @@ impl Pen<'_, '_, '_> {
             "reach",
             cells[6],
             &tenths_words(v.reach_tenths),
-            GOLD,
+            self.t.accent,
             Align::Right,
             None,
         ) {
@@ -1145,7 +1151,7 @@ impl Pen<'_, '_, '_> {
             "spacing",
             cells[3],
             &tenths_words(v.spacing_tenths),
-            GOLD,
+            self.t.accent,
             Align::Right,
             None,
         ) {
@@ -1268,7 +1274,7 @@ impl Pen<'_, '_, '_> {
             "new wait",
             cells[1],
             &format!("{seconds}"),
-            GOLD,
+            self.t.accent,
             Align::Right,
             None,
         ) {
@@ -1288,7 +1294,7 @@ impl Pen<'_, '_, '_> {
             "new chat",
             cells[5],
             shown,
-            GOLD,
+            self.t.accent,
             Align::Left,
             None,
         ) {
@@ -1307,7 +1313,13 @@ impl Pen<'_, '_, '_> {
         }
         let spell = self.s.recall.unwrap_or(RECALLS[0]);
         let name = self.recall_name(spell);
-        if self.choice("new recall", cells[7], &name, GOLD, steps.is_none()) {
+        if self.choice(
+            "new recall",
+            cells[7],
+            &name,
+            self.t.accent,
+            steps.is_none(),
+        ) {
             self.open(Pop::Recall(None), cells[7]);
         }
         if self.press("add recall", cells[8], "Add recall", Look::Plain, add_why) {

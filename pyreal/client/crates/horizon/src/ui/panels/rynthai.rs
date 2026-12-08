@@ -568,6 +568,7 @@ impl Windows {
         };
         let sort_refused = super::sort::refusal(state);
         View {
+            colours: self.options_page.rynth_colours.custom().copied(),
             in_world: state.in_world,
             run,
             run_not: match a.run {

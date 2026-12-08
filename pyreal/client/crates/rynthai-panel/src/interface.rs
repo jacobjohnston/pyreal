@@ -316,6 +316,8 @@ pub enum HuntSet {
 pub struct View {
     /// A character is in the world.
     pub in_world: bool,
+    /// The player's own colours, while the Theme is Custom.
+    pub colours: Option<crate::theme::Custom>,
     pub run: Run,
     /// Why Run can't be pressed, or `None` when it can.
     pub run_not: Option<String>,

@@ -131,11 +131,11 @@ fn ground(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, r: Rect) {
     let t = ui.t;
     let round = ui.px(4.0).ceil();
     let solid = t.bg | 0xFF00_0000;
-    ui.p.fill(
+    ui.fill(
         Rect::new(r.x + round, r.y + 1.0, r.w - 2.0 * round, r.h - 2.0),
         solid,
     );
-    ui.p.fill(
+    ui.fill(
         Rect::new(r.x + 1.0, r.y + round, r.w - 2.0, r.h - 2.0 * round),
         solid,
     );

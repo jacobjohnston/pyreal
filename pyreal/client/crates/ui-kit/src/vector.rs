@@ -685,6 +685,31 @@ pub fn fingerprint(ops: &[Op], at: Rect) -> u64 {
     h
 }
 
+impl Op {
+    /// The shape's colour.
+    fn colour_mut(&mut self) -> &mut Argb {
+        match self {
+            Self::Line { colour, .. }
+            | Self::Polyline { colour, .. }
+            | Self::Fill { colour, .. }
+            | Self::Disc { colour, .. }
+            | Self::Ring { colour, .. }
+            | Self::Frame { colour, .. }
+            | Self::Box { colour, .. } => colour,
+        }
+    }
+}
+
+/// How a picture's shapes take the art's scheme.
+#[derive(Debug, Clone, Copy)]
+pub enum Recolour<'k> {
+    /// Each shape's colour recoloured, but for these (by their colour, any alpha), which are
+    /// the scheme's own already.
+    Keeping(&'k [Argb]),
+    /// Drawn in the shapes' own colours.
+    AsIs,
+}
+
 /// A vector picture kept as one of the art's pictures: drawn again only when its shapes or its
 /// place change, into the same picture.
 #[derive(Debug, Default)]
@@ -697,7 +722,7 @@ pub struct Picture {
 
 impl Picture {
     /// The shapes `ops` (in screen pixels) drawn over the whole pixels of `at`, which they are cut
-    /// to. Nothing is drawn where `at` is empty.
+    /// to, in the art's scheme. Nothing is drawn where `at` is empty.
     pub fn draw(&mut self, p: &mut Painter<'_>, ops: &[Op], at: Rect) {
         let x0 = at.x.floor();
         let y0 = at.y.floor();
@@ -706,57 +731,61 @@ impl Picture {
             return;
         }
         let at = Rect::new(x0, y0, w, h);
-        let art_id = std::ptr::from_ref(p.art) as usize;
-        let print = fingerprint(ops, at);
-        let tex = match self.tex {
-            Some((tex, art)) if art == art_id => {
-                if print != self.drawn {
-                    p.art
-                        .replace_image(tex, rasterise(ops, (x0, y0), whole(w), whole(h)));
-                }
-                tex
-            }
-            _ => {
-                let tex = p
-                    .art
-                    .add_image(rasterise(ops, (x0, y0), whole(w), whole(h)));
-                self.tex = Some((tex, art_id));
-                tex
-            }
-        };
-        self.drawn = print;
-        Self::show(p, tex, at);
+        self.keep(p, ops, (x0, y0), at, Recolour::Keeping(&[]));
     }
 
-    /// The shapes `ops`, given from the top-left of the whole pixel `at` starts in, drawn there:
-    /// moved, the picture is drawn again only when its shapes or its size change.
+    /// The shapes `ops`, given from the top-left of the whole pixel `at` starts in, drawn there in
+    /// the art's scheme: moved, the picture is drawn again only when its shapes or its size change.
     pub fn draw_local(&mut self, p: &mut Painter<'_>, ops: &[Op], at: Rect) {
+        self.draw_local_as(p, ops, at, Recolour::Keeping(&[]));
+    }
+
+    /// [`Self::draw_local`], its shapes taking the scheme as `how` says.
+    pub fn draw_local_as(&mut self, p: &mut Painter<'_>, ops: &[Op], at: Rect, how: Recolour<'_>) {
         let x0 = at.x.floor();
         let y0 = at.y.floor();
         let (w, h) = ((at.right().ceil() - x0), (at.bottom().ceil() - y0));
         if w < 1.0 || h < 1.0 || ops.is_empty() {
             return;
         }
+        self.keep(p, ops, (0.0, 0.0), Rect::new(x0, y0, w, h), how);
+    }
+
+    /// The picture of `ops` from `origin` the size of `at`, made again only when they change, and
+    /// shown over `at`.
+    fn keep(&mut self, p: &mut Painter<'_>, ops: &[Op], origin: Pt, at: Rect, how: Recolour<'_>) {
+        let size = Rect::new(origin.0, origin.1, at.w, at.h);
+        let print = fingerprint(ops, size) ^ u64::from(matches!(how, Recolour::AsIs));
         let art_id = std::ptr::from_ref(p.art) as usize;
-        let print = fingerprint(ops, Rect::new(0.0, 0.0, w, h));
+        let scheme = p.art.scheme().copied();
+        let made = || match (how, scheme) {
+            (Recolour::Keeping(kept), Some(s)) => {
+                let mut ops = ops.to_vec();
+                for op in &mut ops {
+                    let c = op.colour_mut();
+                    if !kept.iter().any(|k| (k ^ *c) & 0x00FF_FFFF == 0) {
+                        *c = s.recolour(*c);
+                    }
+                }
+                rasterise(&ops, origin, whole(at.w), whole(at.h))
+            }
+            _ => rasterise(ops, origin, whole(at.w), whole(at.h)),
+        };
         let tex = match self.tex {
             Some((tex, art)) if art == art_id => {
                 if print != self.drawn {
-                    p.art
-                        .replace_image(tex, rasterise(ops, (0.0, 0.0), whole(w), whole(h)));
+                    p.art.replace_image(tex, made());
                 }
                 tex
             }
             _ => {
-                let tex = p
-                    .art
-                    .add_image(rasterise(ops, (0.0, 0.0), whole(w), whole(h)));
+                let tex = p.art.add_image(made());
                 self.tex = Some((tex, art_id));
                 tex
             }
         };
         self.drawn = print;
-        Self::show(p, tex, Rect::new(x0, y0, w, h));
+        Self::show(p, tex, at);
     }
 
     fn show(p: &mut Painter<'_>, tex: TexId, at: Rect) {

@@ -2,7 +2,7 @@
 //! rule shares, and the whole-number box they are typed into.
 
 use super::super::automation::PetsAsk;
-use super::pen::{Ask, Look, Pen, GOLD, SMALL};
+use super::pen::{Ask, Look, Pen, SMALL};
 use super::popup::{Pop, Popup};
 use super::{model, PetsView};
 use crate::draw::Rect;
@@ -58,7 +58,14 @@ impl Pen<'_, '_, '_, '_> {
             let says = format!("Type {lo} to {hi} and press Enter.");
             self.tip(name, &[&says]);
         }
-        if let Some(text) = self.typed(name, name, field, &value.to_string(), GOLD, Align::Centre) {
+        if let Some(text) = self.typed(
+            name,
+            name,
+            field,
+            &value.to_string(),
+            self.t.accent,
+            Align::Centre,
+        ) {
             if let Ok(n) = text.trim().parse::<u32>() {
                 out = Some(n.clamp(lo, hi));
             }
@@ -167,7 +174,7 @@ impl Pen<'_, '_, '_, '_> {
             .as_deref()
             .map_or("By its weakness", |k| model::named(&model::DAMAGE, k));
         let colour = if v.element.is_some() {
-            GOLD
+            self.t.accent
         } else {
             self.t.dim
         };

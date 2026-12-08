@@ -4,7 +4,7 @@
 use pyreal_rynthai_panel::theme::Theme;
 
 use super::bind::Bind;
-use super::draw::{Ask, Look, Pen, AMBER, GOLD, ON, SMALL, TEXT};
+use super::draw::{Ask, Look, Pen, AMBER, SMALL, TEXT};
 use super::ports::{self, Status};
 use super::{tabs, Kind, Row, Tab, Val};
 use crate::draw::Rect;
@@ -116,7 +116,11 @@ impl Pen<'_, '_, '_, '_> {
                 count_w,
                 tab_rect.h,
             );
-            let c = if ported > 0 { ON } else { self.t.faint };
+            let c = if ported > 0 {
+                self.t.accent
+            } else {
+                self.t.faint
+            };
             self.text(counted, SMALL - 1.0, c, Align::Right, &count);
             if over {
                 let says = format!("{ported} of {total} settings on this tab are ported.");
@@ -393,7 +397,17 @@ impl Pen<'_, '_, '_, '_> {
                     }
                     _ => (0.0, 0.0, 1.0, true),
                 };
-                let (lo, hi, st) = port.and_then(|p| p.range).unwrap_or((lo, hi, st));
+                let (lo, hi, st) = self
+                    .data
+                    .ranges
+                    .get(row.id)
+                    .copied()
+                    .or_else(|| {
+                        // Pyreal's range is not the Rynth looter's.
+                        port.filter(|_| !self.data.notes.contains_key(row.id))
+                            .and_then(|p| p.range)
+                    })
+                    .unwrap_or((lo, hi, st));
                 let n = match value {
                     Val::Num(n) => n,
                     _ => 0.0,
@@ -474,7 +488,7 @@ impl Pen<'_, '_, '_, '_> {
                     _ => "",
                 };
                 if usable {
-                    if let Some(text) = self.typed(row.id, b, shown, GOLD) {
+                    if let Some(text) = self.typed(row.id, b, shown, self.t.accent) {
                         self.asks.push(Ask::Set(row.id, Val::Text(text)));
                     }
                     if shown.is_empty() && !self.s.typing.iter().any(|t| t.key == row.id) {
@@ -496,7 +510,7 @@ impl Pen<'_, '_, '_, '_> {
             }
             Kind::Colour { default } => {
                 let label_rect =
-                    Rect::new(r.x, row_rect.y, ctl_right - r.x - self.u(64.0), row_rect.h);
+                    Rect::new(r.x, row_rect.y, ctl_right - r.x - self.u(170.0), row_rect.h);
                 self.text(label_rect, TEXT, label_colour, Align::Left, label);
                 let sw = Rect::new(
                     ctl_right - self.u(52.0),
@@ -504,8 +518,43 @@ impl Pen<'_, '_, '_, '_> {
                     self.u(52.0),
                     row_rect.h - self.u(8.0),
                 );
-                let _ = self.hit(row.id, sw, false);
-                self.fill(sw, Theme::a(default | 0xFF00_0000, 0.45));
+                let colour = match value {
+                    // LINT-OK: a colour kept as a number.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    Val::Num(n) if port.is_some() => n as u32 | 0xFF00_0000,
+                    _ => default | 0xFF00_0000,
+                };
+                let hex = crate::rynth_colours::word(colour);
+                let b = Rect::new(
+                    sw.x - self.u(110.0),
+                    row_rect.y + self.u(2.0),
+                    self.u(102.0),
+                    row_rect.h - self.u(4.0),
+                );
+                if usable {
+                    if let Some(text) = self.typed(row.id, b, &hex, self.t.text) {
+                        if let Some(c) = crate::rynth_colours::parse(&text) {
+                            self.asks.push(Ask::Set(row.id, Val::Num(f64::from(c))));
+                        }
+                    }
+                } else if port.is_some() {
+                    let _ = self.hit(row.id, b, false);
+                    let inner = Rect::new(b.x + self.u(6.0), b.y, b.w - self.u(12.0), b.h);
+                    self.text(inner, SMALL + 1.0, self.t.faint, Align::Centre, &hex);
+                }
+                let swatch = if port.is_some() {
+                    format!("{} swatch", row.id)
+                } else {
+                    row.id.to_owned()
+                };
+                let _ = self.hit(&swatch, sw, false);
+                // The colour itself, never recoloured to the scheme.
+                let shown = if port.is_some() {
+                    colour
+                } else {
+                    Theme::a(colour, 0.45)
+                };
+                self.p.fill_as_is(sw, shown);
                 self.rim(sw, self.t.line);
             }
             Kind::Button { caption } => {
@@ -642,8 +691,9 @@ impl Pen<'_, '_, '_, '_> {
                 } else if self.ctx.over_quiet(&row_rect) {
                     let mut lines: Vec<&str> = row.tip.lines().collect();
                     if let Some(p) = port {
-                        if !p.note.is_empty() {
-                            lines.push(p.note);
+                        let note = self.data.notes.get(row.id).copied().unwrap_or(p.note);
+                        if !note.is_empty() {
+                            lines.push(note);
                         }
                     }
                     self.tip(label, &lines);
@@ -746,7 +796,7 @@ impl Pen<'_, '_, '_, '_> {
             }
             let colour = match (why, n == current) {
                 (Some(_), _) => self.t.faint,
-                (None, true) => GOLD,
+                (None, true) => self.t.accent,
                 (None, false) => self.t.text,
             };
             let inner = Rect::new(ir.x + self.u(8.0), ir.y, ir.w - self.u(12.0), ir.h);

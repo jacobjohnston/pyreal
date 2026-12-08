@@ -74,7 +74,7 @@ pub fn frame(
             state.popup_close = Some(popup);
         }
     }
-    let mut ui = ui::Ui::new(p, ctx, state.prefs.size);
+    let mut ui = ui::Ui::new(p, ctx, state.prefs.size, view.colours.as_ref());
     dash::frame(&mut ui, body, view, state, &mut out);
     let (controls, texts, tip) = ui.finish();
     state.controls = controls;

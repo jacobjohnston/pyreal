@@ -35,7 +35,7 @@ use crate::ui::paint::Painter;
 use crate::ui::Outcome;
 
 pub use bind::{
-    gate_of, Bind, Client, Code, HuntField, LootField, Press, HUD_ELEMENTS, LAYOUT_OPEN,
+    gate_of, Bind, Client, Code, HuntField, LandField, LootField, Press, HUD_ELEMENTS, LAYOUT_OPEN,
     LOG_FOLDER, NOTHING_POPPED, NO_CHARACTER, NO_CORPSE, NO_FOLDER,
 };
 pub use ports::{Gap, Port, Status};
@@ -379,6 +379,8 @@ pub struct RynthSettingsPanel {
     pub hud_sizes: HashMap<&'static str, f32>,
     /// What the rows asked of the HUD's layout, for the interface to take.
     pub hud_asks: Vec<HudAsk>,
+    /// The eight colours Pyreal's Theme draws in the scheme in use, as of the last frame drawn.
+    pub scheme_colours: Option<pyreal_rynthai_panel::theme::Custom>,
 }
 
 impl RynthSettingsPanel {
@@ -427,6 +429,10 @@ pub(super) struct Data {
     pub held: HashMap<&'static str, String>,
     /// Lists whose items come from the engine.
     pub items: HashMap<&'static str, Vec<String>>,
+    /// Numbers whose range the looter picked changes.
+    pub ranges: HashMap<&'static str, (f64, f64, f64)>,
+    /// Rows whose note the looter picked changes.
+    pub notes: HashMap<&'static str, &'static str>,
     pub pinned: Vec<Setting>,
 }
 
@@ -476,11 +482,15 @@ impl Windows {
         body: Rect,
         out: &mut Outcome,
     ) {
+        let pyreal =
+            pyreal_rynthai_panel::theme::Theme::pyreal(ctx.colours.text(), ctx.colours.dim());
+        self.rynth_settings.scheme_colours = Some(pyreal.shown(p.art));
         let data = self.rynth_data(state);
         let panel = &mut self.rynth_settings;
         panel.controls.clear();
         panel.texts.clear();
-        let theme = pyreal_rynthai_panel::theme::Theme::of(p.art.palette(), ctx);
+        let theme =
+            pyreal_rynthai_panel::theme::Theme::of(ctx, self.options_page.rynth_colours.custom());
         let mut pen = draw::Pen {
             p,
             ctx,
@@ -517,6 +527,12 @@ impl Windows {
     #[must_use]
     pub fn rynth_live(&self, state: &GameState) -> HashMap<&'static str, Val> {
         bind::data(self, state).live
+    }
+
+    /// Why each held row is held, by its id.
+    #[must_use]
+    pub fn rynth_held(&self, state: &GameState) -> HashMap<&'static str, String> {
+        bind::data(self, state).held
     }
 
     /// What the window shows rows from this frame.

@@ -2,7 +2,7 @@
 //! Consumable Items and Mana sections, and the windows that keep the rest.
 
 use super::model::{self, Group};
-use super::pen::{Ask, Look, Pen, AMBER, GOLD, SMALL, TEXT};
+use super::pen::{Ask, Look, Pen, AMBER, SMALL, TEXT};
 use super::{CarriedKind, ItemsAsk};
 use crate::draw::Rect;
 use crate::ui::kit;
@@ -418,7 +418,12 @@ impl Pen<'_, '_, '_, '_> {
             if self.ctx.over_quiet(&tb) {
                 self.tip(model::kind_name(kind), &[model::kind_says(kind)]);
             }
-            if self.choice(&format!("{key} type"), tb, model::kind_name(kind), GOLD) {
+            if self.choice(
+                &format!("{key} type"),
+                tb,
+                model::kind_name(kind),
+                self.t.accent,
+            ) {
                 self.s.picking = if self.s.picking == Some(i) {
                     None
                 } else {

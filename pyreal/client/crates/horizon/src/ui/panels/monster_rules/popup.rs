@@ -2,7 +2,7 @@
 //! before a monster is forgotten.
 
 use super::super::automation::{PetsAsk, RuleView, WeaponPick};
-use super::pen::{Look, Pen, Who, GOLD, SMALL, TEXT};
+use super::pen::{Look, Pen, Who, SMALL, TEXT};
 use super::{model, Page};
 use crate::draw::Rect;
 use crate::ui::kit;
@@ -218,7 +218,7 @@ impl Pen<'_, '_, '_, '_> {
             let colour = if item.not.is_some() {
                 self.t.faint
             } else if item.on {
-                GOLD
+                self.t.accent
             } else {
                 self.t.text
             };
@@ -589,7 +589,11 @@ impl Pen<'_, '_, '_, '_> {
             self.tip("Your own debuffs", &[OWN_DEBUFFS_TIP]);
         }
         let shown = rule.custom_debuffs.join(", ");
-        let colour = if shown.is_empty() { self.t.dim } else { GOLD };
+        let colour = if shown.is_empty() {
+            self.t.dim
+        } else {
+            self.t.accent
+        };
         let words = if shown.is_empty() { "none" } else { &shown };
         if let Some(text) = self.typed(
             name,

@@ -83,8 +83,13 @@ pub struct Ui<'x, 'p, 'a> {
 }
 
 impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
-    pub fn new(p: &'x mut Painter<'p>, ctx: &'x mut Ctx<'a>, size: u32) -> Self {
-        let t = Theme::of(p.art.palette(), ctx);
+    pub fn new(
+        p: &'x mut Painter<'p>,
+        ctx: &'x mut Ctx<'a>,
+        size: u32,
+        custom: Option<&crate::theme::Custom>,
+    ) -> Self {
+        let t = Theme::of(ctx, custom);
         let size = f32::from(u16::try_from(size.clamp(50, 200)).unwrap_or(100)) / 100.0;
         let k = p.scale * size;
         Self {
@@ -117,7 +122,18 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
     pub fn style(&self, face: Face, colour: Argb, track: f32) -> TextStyle {
         let (family, points) = face.of();
         let points = points * self.size;
-        TextStyle::new(family, points, colour).tracking(track * points)
+        TextStyle::new(family, points, self.t.text_colour(self.p.art, colour))
+            .tracking(track * points)
+            .as_is(self.t.as_is)
+    }
+
+    /// `r` filled with `colour`, in the theme's way (recoloured to the scheme, or as it is).
+    pub fn fill(&mut self, r: Rect, colour: Argb) {
+        if self.t.fills_as_is(colour) {
+            self.p.fill_as_is(r, colour);
+        } else {
+            self.p.fill(r, colour);
+        }
     }
 
     /// How wide `text` is in `style`, in screen pixels.

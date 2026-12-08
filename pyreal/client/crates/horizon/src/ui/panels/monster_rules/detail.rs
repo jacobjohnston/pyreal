@@ -2,7 +2,7 @@
 //! the left, its rule on the right. The DEFAULT row and a name rule open the same page.
 
 use super::super::automation::RuleView;
-use super::pen::{Look, Pen, Who, GOLD, SMALL, TEXT};
+use super::pen::{Look, Pen, Who, SMALL, TEXT};
 use super::popup::{Field, Pop, Popup};
 use super::{model, HealthFrom, Page};
 use crate::draw::Rect;
@@ -226,7 +226,11 @@ impl Pen<'_, '_, '_, '_> {
                 let weak = fact
                     .as_ref()
                     .is_some_and(|f| f.weak.iter().any(|k| k == key));
-                let colour = if weak { GOLD } else { self.t.dim | 0xFF00_0000 };
+                let colour = if weak {
+                    self.t.accent
+                } else {
+                    self.t.dim | 0xFF00_0000
+                };
                 let fill = Rect::new(
                     track.x,
                     track.y,
@@ -418,7 +422,7 @@ impl Pen<'_, '_, '_, '_> {
     /// A list's box on a field's line.
     fn field(&mut self, who: &Who, r: Rect, label: &str, value: &str, set: bool, field: Field) {
         let b = self.labelled(r, label);
-        let colour = if set { GOLD } else { self.t.dim };
+        let colour = if set { self.t.accent } else { self.t.dim };
         if self.choice(label, b, value, colour) {
             self.open(Popup::new(Pop::Pick(who.clone(), field), b));
         }
@@ -450,7 +454,7 @@ impl Pen<'_, '_, '_, '_> {
                 &format!("name {at}"),
                 b,
                 name,
-                GOLD,
+                self.t.accent,
                 Align::Left,
             ) {
                 let new = new.trim().to_owned();
@@ -678,7 +682,7 @@ impl Pen<'_, '_, '_, '_> {
             model::named(&model::POWER_MODES, &shown.power).to_owned()
         };
         let set = own.is_some_and(|r| !r.power.is_empty());
-        let colour = if set { GOLD } else { self.t.dim };
+        let colour = if set { self.t.accent } else { self.t.dim };
         let list = Rect::new(b.x, b.y, self.u(190.0), b.h);
         if self.choice("Power", list, &mode, colour) {
             self.open(Popup::new(Pop::Pick(who.clone(), Field::Power), list));

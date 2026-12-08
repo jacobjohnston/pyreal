@@ -11,12 +11,7 @@ use crate::ui::input::vk;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 
-/// What the player set, RynthAi's gold; a switch on, green; what deletes, red.
-pub(super) const GOLD: u32 = 0xFFFF_D16A;
-pub(super) const ON: u32 = 0xFF33_CC66;
 pub(super) const RED: u32 = 0xFFFF_8A8A;
-/// The row chosen and a row the pointer is on.
-pub(super) const CHOSEN_WASH: u32 = 0x3322_C8C0;
 pub(super) const OVER_WASH: u32 = 0x18FF_FFFF;
 const BLACK: u32 = 0xFF00_0000;
 
@@ -67,7 +62,9 @@ impl Pen<'_, '_, '_> {
     }
 
     pub fn style(&self, points: f32, colour: u32) -> TextStyle {
-        TextStyle::new(Family::Body, points, colour).edge(self.ctx.colours.edge())
+        TextStyle::new(Family::Body, points, self.t.text_colour(self.p.art, colour))
+            .edge(self.ctx.colours.edge())
+            .as_is(self.t.as_is)
     }
 
     /// `text` in `r`, cut at the end to fit and whole in a tooltip while cut.
@@ -102,16 +99,20 @@ impl Pen<'_, '_, '_> {
     }
 
     pub fn fill(&mut self, r: Rect, colour: u32) {
-        self.p.fill(r, colour);
+        if self.t.fills_as_is(colour) {
+            self.p.fill_as_is(r, colour);
+        } else {
+            self.p.fill(r, colour);
+        }
     }
 
     /// A one-unit rim round `r`.
     pub fn rim(&mut self, r: Rect, colour: u32) {
         let w = self.u(1.0).max(1.0);
-        self.p.fill(Rect::new(r.x, r.y, r.w, w), colour);
-        self.p.fill(Rect::new(r.x, r.bottom() - w, r.w, w), colour);
-        self.p.fill(Rect::new(r.x, r.y, w, r.h), colour);
-        self.p.fill(Rect::new(r.right() - w, r.y, w, r.h), colour);
+        self.fill(Rect::new(r.x, r.y, r.w, w), colour);
+        self.fill(Rect::new(r.x, r.bottom() - w, r.w, w), colour);
+        self.fill(Rect::new(r.x, r.y, w, r.h), colour);
+        self.fill(Rect::new(r.right() - w, r.y, w, r.h), colour);
     }
 
     /// The pointer on the control `name` over `r`: over it, and clicked. A greyed one takes no
@@ -130,7 +131,7 @@ impl Pen<'_, '_, '_> {
         let t = self.t;
         let (ground, rim, text) = match look {
             Look::Plain => (t.key, if over { t.accent } else { t.line }, t.text),
-            Look::Lit => (Theme::a(ON, 0.28), ON, t.text),
+            Look::Lit => (Theme::a(self.t.accent, 0.28), self.t.accent, t.text),
             Look::Greyed(_) => (t.inset, t.line, t.faint),
             Look::Danger => (Theme::a(RED, 0.16), if over { RED } else { t.line }, RED),
         };
@@ -319,7 +320,14 @@ impl Pen<'_, '_, '_> {
         if self.button(&format!("{name} down"), minus, "-", down_look) {
             out = Some(value - 1);
         }
-        if let Some(t) = self.typed(name, name, mid, &value.to_string(), GOLD, Align::Centre) {
+        if let Some(t) = self.typed(
+            name,
+            name,
+            mid,
+            &value.to_string(),
+            self.t.accent,
+            Align::Centre,
+        ) {
             match t.trim().parse::<i64>() {
                 Ok(v) => out = Some(v.max(least)),
                 Err(_) => self.s.say_bad("That isn't a whole number."),

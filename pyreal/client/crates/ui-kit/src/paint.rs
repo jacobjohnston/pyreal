@@ -24,6 +24,8 @@ pub struct TextStyle {
     pub edge: Option<Argb>,
     /// Extra space after every glyph, in layout units.
     pub tracking: f32,
+    /// Drawn in its own colour, not the art's scheme's.
+    pub as_is: bool,
 }
 
 impl TextStyle {
@@ -35,7 +37,15 @@ impl TextStyle {
             colour,
             edge: None,
             tracking: 0.0,
+            as_is: false,
         }
+    }
+
+    /// Drawn in its own colour (`true`), or in the art's scheme's.
+    #[must_use]
+    pub const fn as_is(mut self, as_is: bool) -> Self {
+        self.as_is = as_is;
+        self
     }
 
     #[must_use]
@@ -347,15 +357,12 @@ impl Painter<'_> {
                 self.glyphs(&face, k, tracking, x + dx, y + dy, text, edge);
             }
         }
-        self.glyphs(
-            &face,
-            k,
-            tracking,
-            x,
-            y,
-            text,
-            self.art.text_colour(style.colour),
-        )
+        let colour = if style.as_is {
+            style.colour
+        } else {
+            self.art.text_colour(style.colour)
+        };
+        self.glyphs(&face, k, tracking, x, y, text, colour)
     }
 
     #[allow(clippy::too_many_arguments)]

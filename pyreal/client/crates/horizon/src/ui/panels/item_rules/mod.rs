@@ -204,7 +204,7 @@ impl Windows {
         panel.controls.clear();
         panel.texts.clear();
         panel.drawn_at = ctx.time;
-        let theme = Theme::of(p.art.palette(), ctx);
+        let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
         let mut pen = Pen {
             p,
             ctx,

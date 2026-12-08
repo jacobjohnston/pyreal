@@ -191,7 +191,7 @@ fn a_sub_menu_button_names_the_key_of_its_main_entry() {
 #[test]
 fn the_character_menu_lists_rynthai_after_inventory() {
     let (_, rows) = open_menu(&world(KeyBindingsView::default()), "Character");
-    assert_eq!(titles(&rows), ["Character", "Inventory", "RynthAi"]);
+    assert_eq!(titles(&rows), ["Character", "Inventory", "RynthSuite"]);
 }
 
 /// A key map binding each action of `rows` to its keys.
@@ -234,7 +234,7 @@ fn each_sub_menu_entry_shows_its_bound_key_beside_it() {
         [
             ("Character", Some("C")),
             ("Inventory", Some("Shift+I")),
-            ("RynthAi", None),
+            ("RynthSuite", None),
         ]
     );
     let keys = action_keys(&[(window(WindowId::Map), &["M"])]);

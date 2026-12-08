@@ -6,9 +6,7 @@ use std::collections::BTreeMap;
 use pyreal_rynthai_panel::theme::Theme;
 
 use super::super::automation::{RuleView, WeaponPick};
-use super::pen::{
-    Look, Pen, Who, GOLD, NEAR_WASH, OFF, ON, RED, SELECTED_RULE, SELECTED_WASH, SMALL, TEXT,
-};
+use super::pen::{Look, Pen, Who, RED, SMALL, TEXT};
 use super::popup::{Field, Pop, Popup};
 use super::{model, HealthFrom, EXPRESSION_BOX, NAME_BOX, SEARCH_BOX};
 use crate::draw::Rect;
@@ -265,7 +263,11 @@ impl Pen<'_, '_, '_, '_> {
             .resolve(&Who::Anything)
             .map_or_else(String::new, |(_, r)| r.style);
         let label = format!("Prefer: {}", model::named(&model::PREFER, &style));
-        let colour = if style.is_empty() { self.t.text } else { GOLD };
+        let colour = if style.is_empty() {
+            self.t.text
+        } else {
+            self.t.accent
+        };
         if self.choice("prefer", prefer, &label, colour) {
             self.open(Popup::new(Pop::Pick(Who::Anything, Field::Prefer), prefer));
         }
@@ -409,7 +411,7 @@ impl Pen<'_, '_, '_, '_> {
         } else {
             rule.name.clone()
         };
-        if self.link(&format!("rule {id}"), name, &label, GOLD) {
+        if self.link(&format!("rule {id}"), name, &label, self.t.accent) {
             self.show(who.clone());
         }
         let pri = Rect::new(name.right() + self.u(8.0), y, self.u(132.0), h);
@@ -440,7 +442,7 @@ impl Pen<'_, '_, '_, '_> {
         }
         let set = model::by_expression(rule);
         let (words, colour) = if set {
-            (rule.expression.as_str(), GOLD)
+            (rule.expression.as_str(), self.t.accent)
         } else {
             ("by name only", self.t.dim)
         };
@@ -604,7 +606,7 @@ impl Pen<'_, '_, '_, '_> {
             Who::Monster(n) => model::fought(&self.rules, n).priority,
             _ => self.resolve(who).map_or(value, |(_, r)| r.priority),
         };
-        let colour = if mine { GOLD } else { self.t.dim };
+        let colour = if mine { self.t.accent } else { self.t.dim };
         if self.ctx.over_quiet(&field) {
             self.tip(
                 "Priority",
@@ -748,7 +750,7 @@ impl Pen<'_, '_, '_, '_> {
         let colour = if rule.weapon == WeaponPick::Default {
             self.t.dim
         } else {
-            GOLD
+            self.t.accent
         };
         if self.choice("weapon DEFAULT", weapon, &words, colour) {
             self.open(Popup::new(Pop::Pick(who.clone(), Field::Weapon), weapon));
@@ -762,7 +764,11 @@ impl Pen<'_, '_, '_, '_> {
     fn off_hand_cell(&mut self, who: &Who, r: Rect, rule: &RuleView, mine: bool) {
         let set = rule.off_hand.is_some() || rule.off_hand_item.is_some();
         let words = model::off_hand_words(rule);
-        let colour = if mine && set { GOLD } else { self.t.dim };
+        let colour = if mine && set {
+            self.t.accent
+        } else {
+            self.t.dim
+        };
         if self.choice(&format!("off hand {}", who.title()), r, &words, colour) {
             self.open(Popup::new(Pop::Pick(who.clone(), Field::OffHand), r));
         }
@@ -772,7 +778,7 @@ impl Pen<'_, '_, '_, '_> {
         let key = rule.pet_damage.as_deref().unwrap_or("");
         let words = model::named(&model::DAMAGE, key).to_owned();
         let colour = if mine && !key.is_empty() {
-            GOLD
+            self.t.accent
         } else {
             self.t.dim
         };
@@ -784,7 +790,7 @@ impl Pen<'_, '_, '_, '_> {
     fn prefer_cell(&mut self, who: &Who, r: Rect, rule: &RuleView, mine: bool) {
         let words = model::named(&model::PREFER, &rule.style).to_owned();
         let colour = if mine && !rule.style.is_empty() {
-            GOLD
+            self.t.accent
         } else {
             self.t.dim
         };
@@ -797,7 +803,11 @@ impl Pen<'_, '_, '_, '_> {
         let letters = model::letters(rule);
         let some = !letters.is_empty();
         let words = if some { letters } else { "none".to_owned() };
-        let colour = if mine && some { GOLD } else { self.t.dim };
+        let colour = if mine && some {
+            self.t.accent
+        } else {
+            self.t.dim
+        };
         if self.choice(&format!("debuffs {}", who.title()), r, &words, colour) {
             self.open(Popup::new(Pop::Debuffs(who.clone()), r));
         }
@@ -813,9 +823,9 @@ impl Pen<'_, '_, '_, '_> {
         let b = Rect::new(r.x + (r.w - side) / 2.0, r.y, side, side);
         let (over, click) = self.hit(&format!("follow {name}"), b, true);
         let (ground, face) = match (&covering, own) {
-            (None, _) => (ON, "D"),
-            (Some(_), false) => (SELECTED_RULE, "N"),
-            (Some(_), true) => (OFF, "D"),
+            (None, _) => (self.t.accent, "D"),
+            (Some(_), false) => (self.t.hi, "N"),
+            (Some(_), true) => (self.t.key, "D"),
         };
         self.fill(b, ground);
         if over {
@@ -824,7 +834,7 @@ impl Pen<'_, '_, '_, '_> {
         self.text(
             b,
             TEXT,
-            0xFF00_0000 | if own { 0x00D0_D0D0 } else { 0x000A_1410 },
+            if own { self.t.text } else { self.t.inset },
             Align::Centre,
             face,
         );
@@ -852,10 +862,10 @@ impl Pen<'_, '_, '_, '_> {
     fn monster_row(&mut self, r: Rect, cells: &[(f32, f32)], m: &Row) {
         let name = m.name.clone();
         if m.selected {
-            self.fill(r, SELECTED_WASH);
-            self.rim(r, SELECTED_RULE);
+            self.fill(r, Theme::a(self.t.accent, 0.2));
+            self.rim(r, self.t.accent);
         } else if m.nearby {
-            self.fill(r, NEAR_WASH);
+            self.fill(r, Theme::a(self.t.hi, 0.13));
         }
         let who = Who::Monster(name.clone());
         self.follows(self.cell(r, cells, 0), &name);
@@ -863,7 +873,7 @@ impl Pen<'_, '_, '_, '_> {
         let rule = model::fought(&self.rules, &name);
         // What the player set on this monster's own rule; the rest comes from other rules.
         let own = model::own(&self.rules, &name).map(|i| self.rules[i].clone());
-        let colour = if mine { GOLD } else { self.t.text };
+        let colour = if mine { self.t.accent } else { self.t.text };
         let cell = self.cell(r, cells, 1);
         if self.link(&format!("monster {name}"), cell, &name, colour) {
             self.show(who.clone());
@@ -903,7 +913,7 @@ impl Pen<'_, '_, '_, '_> {
             .as_ref()
             .is_some_and(|o| o.weapon != WeaponPick::Default);
         let words = model::weapon_words(&rule.weapon, false, None);
-        let colour = if set { GOLD } else { self.t.dim };
+        let colour = if set { self.t.accent } else { self.t.dim };
         if self.choice(&format!("weapon {name}"), weapon, &words, colour) {
             self.open(Popup::new(Pop::Pick(who.clone(), Field::Weapon), weapon));
         }

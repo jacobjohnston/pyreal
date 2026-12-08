@@ -11,14 +11,8 @@ use crate::ui::input::vk;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 
-/// A switch that is on: RynthAi's green.
-pub(super) const ON: u32 = 0xFF33_CC66;
 /// What deletes and what stops: RynthAi's red.
 pub(super) const RED: u32 = 0xFFFF_8A8A;
-/// What the player set: RynthAi's gold.
-pub(super) const GOLD: u32 = 0xFFFF_D16A;
-/// The step walked to next: RynthAi's teal.
-pub(super) const NEXT: u32 = 0xFF3A_D6C8;
 const BLACK: u32 = 0xFF00_0000;
 
 /// The size of the window's text, in points.
@@ -98,7 +92,9 @@ impl Pen<'_, '_, '_> {
     }
 
     pub fn style(&self, points: f32, colour: u32) -> TextStyle {
-        TextStyle::new(Family::Body, points, colour).edge(self.ctx.colours.edge())
+        TextStyle::new(Family::Body, points, self.t.text_colour(self.p.art, colour))
+            .edge(self.ctx.colours.edge())
+            .as_is(self.t.as_is)
     }
 
     /// `text` in `r`, cut at the end to fit and whole in a tooltip while cut.
@@ -127,16 +123,20 @@ impl Pen<'_, '_, '_> {
     }
 
     pub fn fill(&mut self, r: Rect, colour: u32) {
-        self.p.fill(r, colour);
+        if self.t.fills_as_is(colour) {
+            self.p.fill_as_is(r, colour);
+        } else {
+            self.p.fill(r, colour);
+        }
     }
 
     /// A one-unit rim round `r`.
     pub fn rim(&mut self, r: Rect, colour: u32) {
         let w = self.u(1.0).max(1.0);
-        self.p.fill(Rect::new(r.x, r.y, r.w, w), colour);
-        self.p.fill(Rect::new(r.x, r.bottom() - w, r.w, w), colour);
-        self.p.fill(Rect::new(r.x, r.y, w, r.h), colour);
-        self.p.fill(Rect::new(r.right() - w, r.y, w, r.h), colour);
+        self.fill(Rect::new(r.x, r.y, r.w, w), colour);
+        self.fill(Rect::new(r.x, r.bottom() - w, r.w, w), colour);
+        self.fill(Rect::new(r.x, r.y, w, r.h), colour);
+        self.fill(Rect::new(r.right() - w, r.y, w, r.h), colour);
     }
 
     /// The pointer on the control `name` over `r`: over it, and clicked. A greyed one takes no
@@ -155,7 +155,7 @@ impl Pen<'_, '_, '_> {
         let t = self.t;
         let (ground, rim, text) = match look {
             Look::Plain => (t.key, if over { t.accent } else { t.line }, t.text),
-            Look::Lit => (Theme::a(ON, 0.28), ON, t.text),
+            Look::Lit => (Theme::a(self.t.accent, 0.28), self.t.accent, t.text),
             Look::Greyed(_) => (t.inset, t.line, t.faint),
             Look::Danger => (Theme::a(RED, 0.16), if over { RED } else { t.line }, RED),
         };
@@ -420,7 +420,7 @@ impl Pen<'_, '_, '_> {
             if over {
                 self.fill(ir, 0x30FF_FFFF);
             }
-            let colour = if item.on { GOLD } else { self.t.text };
+            let colour = if item.on { self.t.accent } else { self.t.text };
             let inner = Rect::new(ir.x + self.u(8.0), ir.y, ir.w - self.u(12.0), ir.h);
             self.text(inner, TEXT, colour, Align::Left, &item.label);
             if click {

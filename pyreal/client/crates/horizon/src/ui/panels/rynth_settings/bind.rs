@@ -8,20 +8,58 @@ use std::collections::HashMap;
 use pyreal_plugin_api::BotFeature;
 use pyreal_rynthai_panel::{HuntSet, Setting};
 
-use super::ports::{self, Port};
+use super::ports::{self, Looter, Port};
 use super::{draw, tabs, Data, HudAsk, Kind, Val, Windows};
+use crate::rynth_colours;
 use crate::ui::game::GameState;
+use crate::ui::panels::automation::combat::{HuntAsk, Tune};
 use crate::ui::panels::automation::{feature_gate, AutomationRequest, CombatRequest, LootAsk};
 use crate::ui::panels::rynthai::METRES_PER_YARD;
 use crate::ui::panels::{item_counts, tidy, WindowId};
-use crate::ui::scheme::ColourScheme;
 use crate::ui::Outcome;
+use pyreal_rynthai_panel::theme::Custom;
 
 /// What the window says of a row whose setting has no character to read from.
 pub const NO_CHARACTER: &str = "Needs a character in the world.";
 
 /// What it says of a HUD size while the HUD Layout window holds the layout.
 pub const LAYOUT_OPEN: &str = "Close the HUD Layout window first.";
+
+/// What a row of the Rynth looter's alone says while Pyreal's is picked.
+pub const ONLY_RYNTH: &str = "This is for RynthAi's looter. Pick it under Looter first.";
+
+/// RynthAi's defaults for the six loot timers its looting reads.
+const TIMER_DEFAULTS: [(&str, &str); 6] = [
+    ("rynth.content_settle_ms", "100"),
+    ("rynth.empty_corpse_ms", "300"),
+    ("rynth.assess_window_ms", "300"),
+    ("rynth.retry_timeout_ms", "1000"),
+    ("rynth.open_retry_ms", "1500"),
+    ("rynth.corpse_timeout_ms", "12000"),
+];
+
+/// What the colour rows and Reset Colours say under Pyreal's Theme.
+pub const SCHEME_SETS: &str =
+    "Pyreal's color scheme sets this. Pick Custom under Theme to change it.";
+
+/// The Custom colours' names, in the Interface tab's order.
+const COLOUR_ROLES: [&str; 8] = [
+    "accent",
+    "highlight",
+    "background",
+    "title bars",
+    "buttons",
+    "borders",
+    "text",
+    "muted text",
+];
+
+/// The colours Pyreal's Theme draws in the scheme in use.
+fn scheme_colours(w: &Windows) -> Custom {
+    w.rynth_settings
+        .scheme_colours
+        .unwrap_or_else(rynth_colours::own)
+}
 
 /// What it says of Where Is My Corpse with no corpse to go by.
 pub const NO_CORPSE: &str = "There is no corpse of yours outdoors on record.";
@@ -51,6 +89,8 @@ pub enum HuntField {
     Radius,
     Pick,
     OnLogin,
+    /// How a route is walked.
+    Walking(Tune),
 }
 
 /// Where Auto-Loot's row's values are.
@@ -60,6 +100,8 @@ pub enum LootField {
     CombineBags,
     /// None (0) for the Keep marks only, or a profile of the folder.
     Profile,
+    /// Pyreal's looter (0) or RynthAi's.
+    Looter,
 }
 
 /// How the engine words a setting, and how that reads as the row's value.
@@ -126,11 +168,36 @@ impl Code {
     }
 }
 
+/// Which of the navigation marks' display settings a row sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkField {
+    Ring,
+    Line,
+    Labels,
+    Guide,
+}
+
+/// Which of RynthSuite's views of the land a character can't cross a row sets
+/// ([`crate::land_view`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandField {
+    /// RynthAi's Show Terrain Passability.
+    Terrain,
+    /// RynthNav's Navmesh View rows.
+    Mesh,
+    Floor,
+    Walls,
+    Radius,
+    Detail,
+}
+
 /// One of Pyreal's own client settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Client {
-    /// The colour scheme.
-    Scheme,
+    /// RynthSuite's Theme: Pyreal's (0) or Custom (1).
+    RynthTheme,
+    /// One of the Custom colours, by its place in the Interface tab's order.
+    RynthColour(usize),
     /// The Interface Scale.
     Scale,
     /// The HUD held where it is: off while the HUD Layout window is open.
@@ -141,6 +208,10 @@ pub enum Client {
     LowPower,
     /// The navigation marks in the world.
     NavMarkers,
+    /// How those marks are drawn.
+    Mark(MarkField),
+    /// The land a character can't cross, coloured on the ground.
+    Land(LandField),
 }
 
 /// What a button of the window does.
@@ -152,6 +223,14 @@ pub enum Press {
     TidyNow,
     ItemCounts,
     LogFolder,
+    /// The Rynth looter's six loot timers back to RynthAi's defaults.
+    LootTimers,
+    /// Unbox the Coalesced Aetheria carried.
+    UnboxNow,
+    /// One of the looter's `/ra` words.
+    Word(&'static [&'static str]),
+    /// Open the Level VIII Scrolls window.
+    Scrolls,
 }
 
 /// Where a ported row's value lives.
@@ -181,7 +260,8 @@ pub fn gate_of(key: &str) -> Option<BotFeature> {
     match key.split_once('.')?.0 {
         "heal" => Some(BotFeature::Vitals),
         "buff" => Some(BotFeature::SelfBuff),
-        "loot" => Some(BotFeature::Loot),
+        "loot" | "rynth" => Some(BotFeature::Loot),
+        "vendor" => Some(BotFeature::VendorTrip),
         _ => None,
     }
 }
@@ -194,9 +274,12 @@ fn owner(key: &str) -> &'static str {
         "heal" => "Auto-Heal",
         "buff" => "Auto-Buff",
         "loot" => "Auto-Loot",
+        "rynth" => "The Rynth looter",
         "safe" => "Staying Safe",
         "recall" => "Keep Hunting's recalls",
         "hunt" => "Where to Hunt",
+        "vendor" => "AutoVendor",
+        "trade" => "AutoTrade",
         _ => "The engine",
     }
 }
@@ -211,14 +294,19 @@ impl Bind {
             Self::Hunt(HuntField::Radius) => "Where to Hunt: radius".to_owned(),
             Self::Hunt(HuntField::Pick) => "Where to Hunt: go for".to_owned(),
             Self::Hunt(HuntField::OnLogin) => "Where to Hunt: on login".to_owned(),
+            Self::Hunt(HuntField::Walking(t)) => format!("Where to Hunt: {}", t.says()),
             Self::Feature(f) => format!("the {} switch", f.name()),
             Self::StopOnDeath => "Staying Safe: after a death is Stop".to_owned(),
             Self::Loot(LootField::Chests) => "Auto-Loot: chests".to_owned(),
             Self::Loot(LootField::CombineBags) => "Auto-Loot: combine bags".to_owned(),
             Self::Loot(LootField::Profile) => "Auto-Loot: profile".to_owned(),
+            Self::Loot(LootField::Looter) => "Auto-Loot: which looter".to_owned(),
             Self::Engine(key, _) => format!("{} ({key})", owner(key)),
             Self::Client(c) => match c {
-                Client::Scheme => "Pyreal Options: colour scheme".to_owned(),
+                Client::RynthTheme => "RynthSuite's Theme".to_owned(),
+                Client::RynthColour(i) => {
+                    format!("RynthSuite's Custom color: {}", COLOUR_ROLES[*i])
+                }
                 Client::Scale => "Pyreal Options: Interface Scale".to_owned(),
                 Client::HudLock => "the HUD Layout window".to_owned(),
                 Client::HudSize(name) => format!(
@@ -227,14 +315,34 @@ impl Bind {
                 ),
                 Client::LowPower => "the Low-Power Mode switch".to_owned(),
                 Client::NavMarkers => "Pyreal Options: Navigation Markers".to_owned(),
+                Client::Mark(f) => match f {
+                    MarkField::Ring => "the navigation marks' ring thickness",
+                    MarkField::Line => "the navigation marks' line thickness",
+                    MarkField::Labels => "the navigation marks' labels",
+                    MarkField::Guide => "the navigation marks' guide line",
+                }
+                .to_owned(),
+                Client::Land(f) => match f {
+                    LandField::Terrain => "the land colored where it can't be crossed",
+                    LandField::Mesh => "the land colored where it can and can't be crossed",
+                    LandField::Floor => "that coloring's walkable ground",
+                    LandField::Walls => "that coloring's ground that can't be crossed",
+                    LandField::Radius => "that coloring's reach",
+                    LandField::Detail => "that coloring's most triangles",
+                }
+                .to_owned(),
             },
             Self::Press(p) => match p {
-                Press::ResetColours => "sets the Horizon colour scheme",
+                Press::ResetColours => "sets the Custom colors to the color scheme's",
                 Press::DockAll => "docks every popped-out panel",
                 Press::MarkCorpse => "sets the map's waypoint on your corpse",
                 Press::TidyNow => "tidies the main pack",
                 Press::ItemCounts => "turns on Item Counts and opens the inventory",
                 Press::LogFolder => "opens the automation log's folder",
+                Press::LootTimers => "sets the Rynth looter's loot timers to their defaults",
+                Press::UnboxNow => "the Rynth looter unboxes Aetheria",
+                Press::Word(_) => "sends the Rynth looter a command",
+                Press::Scrolls => "opens the Level VIII Scrolls window",
             }
             .to_owned(),
             Self::Open(id) => format!("opens the {} window", id.title()),
@@ -298,14 +406,19 @@ fn read_client(w: &Windows, state: &GameState, port: &Port, c: Client) -> Read {
         held: None,
     };
     match c {
-        Client::Scheme => {
-            let all = ColourScheme::ALL;
-            read.items = Some(all.iter().map(|s| s.name().to_owned()).collect());
-            let at = all
-                .iter()
-                .position(|s| *s == w.options_page.colour_scheme)
-                .unwrap_or(0);
-            read.value = Some(Val::Pick(at));
+        Client::RynthTheme => {
+            read.value = Some(Val::Pick(usize::from(w.options_page.rynth_colours.custom)));
+        }
+        Client::RynthColour(i) => {
+            let c = &w.options_page.rynth_colours;
+            let colours = match c.custom() {
+                Some(own) => *own,
+                None => scheme_colours(w),
+            };
+            read.value = Some(Val::Num(f64::from(colours.all()[i])));
+            if !c.custom {
+                read.held = Some(SCHEME_SETS.to_owned());
+            }
         }
         Client::Scale => {
             let (steps, mut names) = scale_steps(w);
@@ -364,6 +477,26 @@ fn read_client(w: &Windows, state: &GameState, port: &Port, c: Client) -> Read {
                 .then(|| Val::Pick(usize::from(w.automation.low_power_switch)));
         }
         Client::NavMarkers => read.value = Some(Val::Bool(w.options_page.nav_marks.on)),
+        Client::Land(f) => {
+            let l = w.options_page.land_view;
+            read.value = Some(match f {
+                LandField::Terrain => Val::Bool(l.terrain),
+                LandField::Mesh => Val::Bool(l.mesh),
+                LandField::Floor => Val::Bool(l.floor),
+                LandField::Walls => Val::Bool(l.walls),
+                LandField::Radius => Val::Num(f64::from(l.radius)),
+                LandField::Detail => Val::Num(f64::from(l.detail)),
+            });
+        }
+        Client::Mark(f) => {
+            let m = w.options_page.nav_marks;
+            read.value = Some(match f {
+                MarkField::Ring => Val::Num(f64::from(m.ring)),
+                MarkField::Line => Val::Num(f64::from(m.line)),
+                MarkField::Labels => Val::Pick(usize::from(m.labels)),
+                MarkField::Guide => Val::Bool(m.guide),
+            });
+        }
     }
     read
 }
@@ -379,7 +512,9 @@ fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
         };
     }
     let held = match p {
-        Press::ResetColours => None,
+        Press::ResetColours => {
+            (!w.options_page.rynth_colours.custom).then(|| SCHEME_SETS.to_owned())
+        }
         Press::DockAll => w
             .popped_open()
             .is_empty()
@@ -387,6 +522,7 @@ fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
         Press::MarkCorpse => corpse_of(w, state).is_none().then(|| NO_CORPSE.to_owned()),
         Press::TidyNow => state.feature_refusal(tidy::FEATURE),
         Press::ItemCounts => state.feature_refusal(item_counts::FEATURE),
+        Press::LootTimers | Press::UnboxNow | Press::Word(_) | Press::Scrolls => None,
         Press::LogFolder => w
             .options_page
             .settings_dir
@@ -400,6 +536,14 @@ fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
     }
 }
 
+/// Where `port`'s value lives with the looter picked.
+fn bind_now(port: &Port, rynth: bool) -> Bind {
+    match port.looter {
+        Looter::Instead { key, code, .. } if rynth => Bind::Engine(key, code),
+        _ => port.bind,
+    }
+}
+
 /// What the window shows rows from, this frame.
 pub(super) fn data(w: &Windows, state: &GameState) -> Data {
     let a = &w.automation.view;
@@ -407,7 +551,26 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
     let mut live: HashMap<&'static str, Val> = HashMap::new();
     let mut held: HashMap<&'static str, String> = HashMap::new();
     let mut items: HashMap<&'static str, Vec<String>> = HashMap::new();
+    let mut ranges = HashMap::new();
+    let mut notes = HashMap::new();
+    let rynth = w.rynth_looter();
     for port in ports::PORTS {
+        match port.looter {
+            Looter::Pyreal(why) if rynth => {
+                held.insert(port.id, why.to_owned());
+            }
+            Looter::Rynth if !rynth && a.loot.is_some() => {
+                held.insert(port.id, ONLY_RYNTH.to_owned());
+            }
+            Looter::Instead { range, note, .. } if rynth => {
+                if let Some(range) = range {
+                    ranges.insert(port.id, range);
+                }
+                notes.insert(port.id, note);
+            }
+            _ => {}
+        }
+        let bind = bind_now(port, rynth);
         if !port.items.is_empty() {
             items.insert(port.id, own_items(port));
         }
@@ -418,7 +581,7 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
                     .unwrap_or_else(|| "This world doesn't allow it.".to_owned())
             })
         };
-        let value = match port.bind {
+        let value = match bind {
             Bind::Open(_) => continue,
             Bind::Setting(s) => settings
                 .iter()
@@ -431,6 +594,14 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
                     HuntField::Radius => Val::Num(f64::from(h.radius)),
                     HuntField::Pick => Val::Pick(h.pick),
                     HuntField::OnLogin => Val::Bool(h.on_login),
+                    HuntField::Walking(
+                        t @ (Tune::ClosestWaypoint
+                        | Tune::BoostNav
+                        | Tune::OpenDoors
+                        | Tune::DoorsOnPath
+                        | Tune::UnlockDoors),
+                    ) => Val::Bool(h.walking[t as usize] > 0),
+                    HuntField::Walking(t) => Val::Num(f64::from(h.walking[t as usize]) / 100.0),
                 })
             }
             Bind::Hunt(_) => None,
@@ -447,6 +618,7 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
                 .then_some(Val::Bool(a.combat.safe.choice.after_death == 2)),
             Bind::Loot(f) => a.loot.as_ref().map(|l| match f {
                 LootField::Chests => Val::Bool(l.chests),
+                LootField::Looter => Val::Pick(usize::from(l.rynth)),
                 LootField::CombineBags => Val::Bool(l.combine_bags),
                 LootField::Profile => {
                     let mut names = vec!["(none: Keep marks only)".to_owned()];
@@ -496,6 +668,11 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
                 read.value
             }
             Bind::Press(p) => {
+                if matches!(p, Press::LootTimers | Press::UnboxNow | Press::Word(_)) {
+                    if let Some(why) = gate(BotFeature::Loot) {
+                        held.insert(port.id, why);
+                    }
+                }
                 let read = read_press(w, state, p);
                 if let Some(why) = read.held {
                     held.insert(port.id, why);
@@ -517,6 +694,8 @@ pub(super) fn data(w: &Windows, state: &GameState) -> Data {
         live,
         held,
         items,
+        ranges,
+        notes,
         pinned: w.rynthai.state.prefs.pinned.clone(),
     }
 }
@@ -535,20 +714,32 @@ impl Windows {
         let Some(port) = ports::port_of(id) else {
             return;
         };
-        match port.bind {
+        let rynth = self.rynth_looter();
+        // A row of the looter not picked changes nothing.
+        match port.looter {
+            Looter::Pyreal(_) if rynth => return,
+            Looter::Rynth if !rynth => return,
+            _ => {}
+        }
+        match bind_now(port, rynth) {
             Bind::Client(c) => self.rynth_client(c, val, now, out),
             Bind::Press(p) => self.rynth_press(p, state, now, out),
-            _ => self.rynth_apply(port, val),
+            bind => self.rynth_apply(bind, val),
         }
     }
 
+    /// Whether the Rynth looter is the one picked.
+    fn rynth_looter(&self) -> bool {
+        self.automation.view.loot.as_ref().is_some_and(|l| l.rynth)
+    }
+
     /// Sets the setting `port` is bound to, where a character keeps it.
-    fn rynth_apply(&mut self, port: &Port, val: &Val) {
+    fn rynth_apply(&mut self, bind: Bind, val: &Val) {
         let n = number(val);
         #[allow(clippy::cast_possible_truncation)]
         // LINT-OK: a setting well within f32.
         let f = n as f32;
-        match port.bind {
+        match bind {
             Bind::Setting(Setting::CorpseRange) => {
                 let metres = pyreal_primitives::num::to_i32((f * METRES_PER_YARD).round());
                 let metres = u32::try_from(metres.max(1)).unwrap_or(1);
@@ -565,6 +756,13 @@ impl Windows {
             Bind::Hunt(HuntField::Radius) => self.rynthai_hunt(HuntSet::Radius(f)),
             Bind::Hunt(HuntField::Pick) => self.rynthai_hunt(HuntSet::Pick(whole(n) as usize)),
             Bind::Hunt(HuntField::OnLogin) => self.rynthai_hunt(HuntSet::OnLogin(n > 0.5)),
+            Bind::Hunt(HuntField::Walking(t)) => {
+                // A switch is 0 or 1 in the window.
+                let hundredths = whole(n * 100.0);
+                self.automation.view.combat.hunt.walking[t as usize] = hundredths;
+                self.automation
+                    .combat_request(CombatRequest::Hunt(HuntAsk::Walking(t, hundredths)));
+            }
             Bind::Feature(feature) => {
                 let on = n > 0.5;
                 self.automation.view.features.entry(feature).or_default().on = on;
@@ -585,6 +783,7 @@ impl Windows {
                 self.automation.combat_request(CombatRequest::StaySafe(c));
             }
             Bind::Loot(LootField::Chests) => self.rynth_loot(LootAsk::Chests(n > 0.5)),
+            Bind::Loot(LootField::Looter) => self.rynth_loot(LootAsk::Looter(n > 0.5)),
             Bind::Loot(LootField::CombineBags) => self.rynth_loot(LootAsk::CombineBags(n > 0.5)),
             Bind::Loot(LootField::Profile) => {
                 let pick = whole(n) as usize;
@@ -611,9 +810,30 @@ impl Windows {
         let on = number(val) > 0.5;
         let pick = whole(number(val)) as usize;
         match c {
-            Client::Scheme => {
-                if let Some(s) = ColourScheme::ALL.get(pick) {
-                    self.rynth_scheme(*s, out);
+            Client::RynthTheme => {
+                let c = &mut self.options_page.rynth_colours;
+                c.custom = pick == 1;
+                out.settings.push((
+                    rynth_colours::THEME_KEY.to_owned(),
+                    if c.custom { "custom" } else { "pyreal" }.to_owned(),
+                ));
+                if c.custom && c.colours.is_none() {
+                    let start = scheme_colours(self);
+                    self.rynth_colours_set(start, out);
+                }
+            }
+            Client::RynthColour(i) => {
+                let had = self.options_page.rynth_colours.colours;
+                let mut all = had.unwrap_or_else(|| scheme_colours(self)).all();
+                all[i] = whole(number(val)) | 0xFF00_0000;
+                if had.is_some() {
+                    self.options_page.rynth_colours.colours = Some(Custom::from_all(all));
+                    out.settings.push((
+                        rynth_colours::COLOUR_KEYS[i].to_owned(),
+                        rynth_colours::word(all[i]),
+                    ));
+                } else {
+                    self.rynth_colours_set(Custom::from_all(all), out);
                 }
             }
             Client::Scale => {
@@ -649,12 +869,44 @@ impl Windows {
                 self.options_page.nav_marks.on = on;
                 out.settings.push(crate::nav_marks::setting(on));
             }
+            Client::Land(field) => {
+                use crate::land_view::{
+                    DETAIL_KEY, FLOOR_KEY, MESH_KEY, RADIUS_KEY, TERRAIN_KEY, WALLS_KEY,
+                };
+                let n = number(val);
+                let (key, value) = match field {
+                    LandField::Terrain => (TERRAIN_KEY, on.to_string()),
+                    LandField::Mesh => (MESH_KEY, on.to_string()),
+                    LandField::Floor => (FLOOR_KEY, on.to_string()),
+                    LandField::Walls => (WALLS_KEY, on.to_string()),
+                    LandField::Radius => (RADIUS_KEY, draw::shown(n, false)),
+                    LandField::Detail => (DETAIL_KEY, draw::shown(n, false)),
+                };
+                self.options_page.land_view.set(key, &value);
+                out.settings.push((key.to_owned(), value));
+            }
+            Client::Mark(field) => {
+                use crate::nav_marks::{GUIDE_KEY, LABELS_KEY, LINE_KEY, RING_KEY};
+                let n = number(val);
+                let (key, value) = match field {
+                    MarkField::Ring => (RING_KEY, draw::shown(n, false)),
+                    MarkField::Line => (LINE_KEY, draw::shown(n, false)),
+                    MarkField::Labels => (LABELS_KEY, pick.to_string()),
+                    MarkField::Guide => (GUIDE_KEY, on.to_string()),
+                };
+                self.options_page.nav_marks.set(key, &value);
+                out.settings.push((key.to_owned(), value));
+            }
         }
     }
 
-    fn rynth_scheme(&mut self, s: ColourScheme, out: &mut Outcome) {
-        self.options_page.colour_scheme = s;
-        out.settings.push(("colour-scheme".into(), s.word().into()));
+    /// The Custom colours set to `colours`, and saved.
+    fn rynth_colours_set(&mut self, colours: Custom, out: &mut Outcome) {
+        self.options_page.rynth_colours.colours = Some(colours);
+        for (key, colour) in rynth_colours::COLOUR_KEYS.iter().zip(colours.all()) {
+            out.settings
+                .push(((*key).to_owned(), rynth_colours::word(colour)));
+        }
     }
 
     /// A button of the window pressed.
@@ -663,7 +915,10 @@ impl Windows {
             return;
         }
         match p {
-            Press::ResetColours => self.rynth_scheme(ColourScheme::default(), out),
+            Press::ResetColours => {
+                let start = scheme_colours(self);
+                self.rynth_colours_set(start, out);
+            }
             Press::DockAll => {
                 for id in self.popped_open() {
                     self.dock(id);
@@ -685,6 +940,16 @@ impl Windows {
                 }
                 self.open(WindowId::Inventory, now);
             }
+            Press::LootTimers => {
+                for (key, value) in TIMER_DEFAULTS {
+                    self.automation.view.knobs.insert(key, value.to_owned());
+                    self.automation
+                        .request(AutomationRequest::Knob(key, value.to_owned()));
+                }
+            }
+            Press::UnboxNow => self.automation_word(&["aetheria", "unbox"]),
+            Press::Word(words) => self.automation_word(words),
+            Press::Scrolls => self.open(WindowId::Scribe, now),
             Press::LogFolder => {
                 if let Some(dir) = &self.options_page.settings_dir {
                     let dir = dir.join(LOG_FOLDER);
@@ -703,6 +968,7 @@ impl Windows {
                 LootAsk::CombineBags(b) => l.combine_bags = *b,
                 LootAsk::Range(m) => l.range = *m,
                 LootAsk::Profile(p) => l.profile.clone_from(p),
+                LootAsk::Looter(r) => l.rynth = *r,
             }
         }
         self.automation.request(AutomationRequest::Loot(ask));

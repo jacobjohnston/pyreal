@@ -6,7 +6,7 @@
 //! Every measure is RynthAi's, in its pixels at the panel's size ([`Ui::px`]).
 
 use pyreal_ui_kit::draw::{Argb, Rect};
-use pyreal_ui_kit::vector::Op;
+use pyreal_ui_kit::vector::{Op, Recolour};
 
 use crate::glyphs::Glyph;
 use crate::icons::{
@@ -251,8 +251,25 @@ pub fn show(ui: &mut Ui<'_, '_, '_>, state: &mut State, slot: usize, ops: &[Op],
     let y0 = at.y.floor();
     let local = translated(ops, (-x0, -y0));
     if let Some(p) = state.pictures.get_mut(slot) {
-        p.draw_local(ui.p, &local, at);
+        draw_picture(ui.p, &ui.t, p, &local, at);
     }
+}
+
+/// `pic` drawn from `ops` over `at`, its shapes taking the scheme where the theme does.
+fn draw_picture(
+    painter: &mut pyreal_ui_kit::paint::Painter<'_>,
+    t: &Theme,
+    pic: &mut pyreal_ui_kit::vector::Picture,
+    ops: &[Op],
+    at: Rect,
+) {
+    let kept = t.scheme_own();
+    let how = if t.as_is {
+        Recolour::AsIs
+    } else {
+        Recolour::Keeping(&kept)
+    };
+    pic.draw_local_as(painter, ops, at, how);
 }
 
 /// `ops` moved by `d`.
@@ -432,7 +449,7 @@ fn header(
         "lock",
         if locked { Glyph::Lock } else { Glyph::LockOpen },
         (cx, cy),
-        if locked { t.hi } else { t.faint },
+        if locked { t.hi } else { t.text },
         if locked {
             "Locked in place. Click to unlock the dashboard."
         } else {
@@ -451,7 +468,7 @@ fn header(
         "options",
         Glyph::DotsThree,
         (cx, cy),
-        if menu_open { t.text } else { t.faint },
+        t.text,
         "Options: opacity, size, Find a feature, the Classic look, pop out.",
         menu_open,
     ) {
@@ -473,7 +490,7 @@ fn header(
             Glyph::ArrowsIn
         },
         (cx, cy),
-        t.faint,
+        t.text,
         if min { "Expand" } else { "Minimize" },
         false,
     ) {
@@ -487,8 +504,8 @@ fn header(
         "close",
         Glyph::X,
         (cx, cy),
-        t.faint,
-        "Close the dashboard.\nThe Character menu's RynthAi opens it again.",
+        t.text,
+        "Close the dashboard.\nThe Character menu's RynthSuite opens it again.",
         false,
     ) {
         out.close = true;
@@ -694,7 +711,7 @@ fn activity_icon(
     let ops = translated(&c.ops, frac);
     let area = Rect::new(ox, oy, 2.0 * em + 1.0, 2.0 * em + 1.0);
     if let Some(p) = state.pictures.get_mut(slot::ACTIVITY) {
-        p.draw_local(ui.p, &ops, area);
+        draw_picture(ui.p, &ui.t, p, &ops, area);
     }
 }
 
@@ -1192,7 +1209,7 @@ fn draw_key_art(
         art.at.h + 2.0 * m + 1.0,
     );
     if let Some(p) = state.pictures.get_mut(slot) {
-        p.draw_local(ui.p, &ops, area);
+        draw_picture(ui.p, &ui.t, p, &ops, area);
     }
 }
 
@@ -1373,13 +1390,7 @@ fn launchers(
                 1.0,
             );
         }
-        let fg = if !usable {
-            t.faint
-        } else if lit || hit.over {
-            t.text
-        } else {
-            t.dim
-        };
+        let fg = if usable { t.text } else { t.faint };
         if labels {
             let lf = ui.style(Face::Narrow10, fg, 0.0);
             let icon_box = ui.px(16.0);

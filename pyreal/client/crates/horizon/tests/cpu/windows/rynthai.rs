@@ -827,6 +827,62 @@ fn the_options_menu_opens_and_its_switches_change_what_shows() {
 /// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the RynthAi window running,
 /// each drawer out, the options menu open, and the window beside Automation and the Character
 /// window, in the Horizon and Throne of Destiny schemes, into `<PYREAL_UI_SHOTS>/rynthai-*.png`.
+/// The dashboard's plain ground beside its header, drawn in full, as `0xRRGGBB`.
+fn dashboard_ground(h: &mut Harness, state: &GameState, art: &Art) -> u32 {
+    h.ui.windows.rynthai.state.prefs.opacity = 1.0;
+    for _ in 0..4 {
+        h.frame(state);
+    }
+    let head = control(h, "header");
+    let px = crate::ui_shots::pixels(h, art);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let at = (head.y + head.h / 2.0) as usize * h.screen.0 as usize + (head.x - 4.0) as usize;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let [r, g, b] = px[at].map(|c| c.round() as u32);
+    r << 16 | g << 8 | b
+}
+
+/// Each channel of `a` and `b` within a step or two of the other's.
+fn near(a: u32, b: u32) -> bool {
+    [16, 8, 0]
+        .iter()
+        .all(|s| ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF) <= 2)
+}
+
+#[test]
+fn the_dashboard_stands_on_a_windows_body_in_every_scheme_and_custom_colours_are_drawn_as_set() {
+    use pyreal_ui_kit::colours::OWN_BODY;
+    let state = in_world();
+    let (mut h, art) = harness_and_art(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let horizon = dashboard_ground(&mut h, &state, &art);
+    assert!(near(horizon, OWN_BODY & 0x00FF_FFFF), "{horizon:06X}");
+    // The scheme changed with the dashboard open: its ground is the scheme's body at once.
+    for scheme in [ColourScheme::ThroneOfDestiny, ColourScheme::VirindiSickle] {
+        let art = Arc::new(art.with_scheme(scheme.scheme()));
+        h.ui.art = Arc::clone(&art);
+        let ground = dashboard_ground(&mut h, &state, &art);
+        assert!(
+            near(ground, art.fill_colour(OWN_BODY) & 0x00FF_FFFF),
+            "{ground:06X}"
+        );
+        assert!(
+            !near(ground, horizon),
+            "{} draws its own ground",
+            scheme.name()
+        );
+    }
+    // Custom: the player's background exactly, in any scheme.
+    let mut colours = pyreal_horizon::rynth_colours::own();
+    colours.background = 0xFF6A_1F8C;
+    h.ui.options.rynth_colours = pyreal_horizon::rynth_colours::Settings {
+        custom: true,
+        colours: Some(colours),
+    };
+    let art = Arc::clone(&h.ui.art);
+    assert_eq!(dashboard_ground(&mut h, &state, &art), 0x6A_1F8C);
+}
+
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_rynthai_window_for_a_person_to_look_at() {
