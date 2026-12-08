@@ -49,14 +49,15 @@ pub fn decide(dir: &Path, now: SystemTime) -> Start {
     }
 }
 
-/// Reads the last run's loss from the settings folder `dir` and sets this run up for it. Called
-/// once, before the device is made.
+/// Reads the last run's loss and [`crate::diagnose`]'s switches from the settings folder `dir`
+/// and sets this run up for them. Called once, before the device is made.
 pub fn start(dir: impl Into<PathBuf>) -> Start {
     let dir = dir.into();
     let s = decide(&dir, SystemTime::now());
+    let labels = crate::diagnose::read_in(&dir).labels;
     let _ = DIR.set(dir);
     let asked = std::env::var_os("PYREAL_DX12_REMOVAL_RECORD").is_some_and(|v| v == "1");
-    if s.watching || asked {
+    if s.watching || asked || labels {
         crate::gpu::keep_removal_record();
     }
     s

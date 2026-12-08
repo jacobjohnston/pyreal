@@ -50,3 +50,17 @@ fn a_frames_vapour_bodies_are_named_by_kind_and_picture() {
     p.collect(Vec3::ZERO, &[], |_| true);
     assert_eq!(p.vapour_bodies(), vec![("steam", 0x0100_0FC3, 3)]);
 }
+
+#[test]
+fn what_a_frame_behind_portal_space_gathered_is_not_piled_into_the_next() {
+    // Hundreds of syncs behind portal space, each gathering one body's ball, and none drawn.
+    let mut p = Particles::default();
+    for _ in 0..900 {
+        p.external.push(ball(1, 10.0));
+        p.forget_gathered();
+    }
+    p.external.push(ball(1, 10.0));
+    p.collect(Vec3::ZERO, &[], |_| true);
+    assert_eq!(p.puffs.1, 1);
+    assert_eq!(p.puff_runs.len(), 1);
+}

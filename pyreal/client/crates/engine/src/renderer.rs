@@ -138,7 +138,7 @@ pub mod source {
     #[must_use]
     pub fn forward() -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             gbuffer(),
             include_str!("shaders/sun_shadow.wgsl"),
             include_str!("shaders/lamp_types.wgsl"),
@@ -155,6 +155,7 @@ pub mod source {
             include_str!("shaders/blobs.wgsl"),
             include_str!("shaders/puffs.wgsl"),
             include_str!("shaders/smoke.wgsl"),
+            include_str!("shaders/crown.wgsl"),
             include_str!("shaders/gates.wgsl"),
             include_str!("shaders/beacons.wgsl"),
             include_str!("shaders/beams.wgsl"),
@@ -813,11 +814,13 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 1984;
+pub const FRAME_SIZE: u64 = 3056;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
-/// Where the navigation marks lie in the frame uniform: last, after the pictures' mip bias.
+/// Where the navigation marks lie in the frame uniform: after the pictures' mip bias.
 const NAV_AT: usize = 1456;
+/// Where the land's passability lies in the frame uniform: last, after the navigation marks.
+const LAND_AT: usize = 1984;
 /// The most shadows' pools of darkness a frame lays.
 pub const UMBRAE: usize = 8;
 /// A shadow's pool of darkness's radius, metres.
@@ -888,6 +891,8 @@ pub mod flags {
     pub const WEBS: u32 = 16384;
     pub const DISTANT: u32 = 32768;
     pub const PARTICLES_ONCE: u32 = 65536;
+    /// The marched vapour lit without the lamps ([`crate::diagnose`]).
+    pub const VAPOUR_DARK: u32 = 131_072;
 }
 
 /// The surfaces' depth, each on its own so its cost and its look can be told
@@ -1085,6 +1090,17 @@ pub struct NavMarkDraw {
     pub next: bool,
     /// A trail runs on the ground from the mark before it in [`NavMarks::marks`] to it.
     pub joined: bool,
+    /// How thick its ring's lines and the trail to it are, as a share of the usual; 0 for the
+    /// usual.
+    pub ring_weight: f32,
+    pub trail_weight: f32,
+}
+
+/// A line weight in the frame's sixteen bits: sixty-fourths of the usual.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn nav_weight(share: f32) -> u32 {
+    (share.clamp(0.0, 16.0) * 64.0).round() as u32
 }
 
 /// The navigation marks laid this frame: the first `count` of `marks`, in the route's order.
@@ -1136,11 +1152,94 @@ impl NavMarks {
                 m.colour,
                 (m.glyph & 0xFF) | (u32::from(m.next) << 8) | (u32::from(m.joined) << 9),
                 m.heading.to_bits(),
-                0,
+                nav_weight(m.ring_weight) | nav_weight(m.trail_weight) << 16,
             ];
         }
         #[allow(clippy::cast_possible_truncation)] // at most NAV_MARKS
         ([laid.len() as u32, 0, 0, 0], places, styles)
+    }
+}
+
+/// Land cells along a side of the land's passability grid.
+pub const LAND_SIDE: usize = 16;
+
+/// What a body makes of a triangle in [`LandShade::cells`]: none drawn, floor, wading water,
+/// too steep, water that stops it.
+pub mod land_kind {
+    pub const NONE: u32 = 0;
+    pub const FLOOR: u32 = 1;
+    pub const WADE: u32 = 2;
+    pub const STEEP: u32 = 3;
+    pub const WATER: u32 = 4;
+}
+
+/// The land's passability laid on the drawn ground: a grid of land cells, each its two triangles'
+/// kinds and walls, coloured in the tone map wherever the ground or water is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandShade {
+    /// Where the grid's south-west corner lies, render space; its cells run east, then north.
+    pub origin: glam::Vec2,
+    /// Each cell's word ([`land_cell`]), `LAND_SIDE * east + north`.
+    pub cells: [u32; LAND_SIDE * LAND_SIDE],
+    /// The colours of floor, wading water, steep ground and water that stops a body, packed
+    /// `0xAABBGGRR` as [`Selection::colour`] is.
+    pub colours: [u32; 4],
+    /// How opaque the rim of ground a body can't cross is drawn in its own colour, 0 to 1; 0 for
+    /// none.
+    pub outline: f32,
+    /// Drawn at all.
+    pub on: bool,
+}
+
+impl Default for LandShade {
+    fn default() -> Self {
+        Self {
+            origin: glam::Vec2::ZERO,
+            cells: [0; LAND_SIDE * LAND_SIDE],
+            colours: [0; 4],
+            outline: 0.0,
+            on: false,
+        }
+    }
+}
+
+/// A land cell's word: bit 0 its diagonal runs south-west to north-east, then each triangle's
+/// kind ([`land_kind`]) in three bits, then each one's walls, a bit an edge.
+#[must_use]
+pub fn land_cell(sw_to_ne: bool, kinds: [u32; 2], walls: [u8; 2]) -> u32 {
+    u32::from(sw_to_ne)
+        | (kinds[0] & 7) << 1
+        | (kinds[1] & 7) << 4
+        | u32::from(walls[0] & 7) << 7
+        | u32::from(walls[1] & 7) << 10
+}
+
+impl LandShade {
+    /// The frame uniform's rows for it: where the grid lies and its cell's side (0 while it is
+    /// off), the colours and the rim's opacity, then the cells four to a row.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // a side of sixteen
+    pub fn frame_rows(&self) -> ([f32; 4], [u32; 8], [[u32; 4]; LAND_SIDE * LAND_SIDE / 4]) {
+        let size = if self.on { 24.0 } else { 0.0 };
+        let c = self.colours;
+        let mut rows = [[0; 4]; LAND_SIDE * LAND_SIDE / 4];
+        for (i, w) in self.cells.iter().enumerate() {
+            rows[i / 4][i % 4] = *w;
+        }
+        (
+            [self.origin.x, self.origin.y, size, LAND_SIDE as f32],
+            [
+                c[0],
+                c[1],
+                c[2],
+                c[3],
+                self.outline.clamp(0.0, 1.0).to_bits(),
+                0,
+                0,
+                0,
+            ],
+            rows,
+        )
     }
 }
 
@@ -1149,12 +1248,15 @@ pub const NAV_MARK_PIXELS: f32 = 9.0;
 
 /// A navigation mark's radius `radius` for a camera `distance` metres off with vertical field of
 /// view `fov_y` on a target `height` pixels tall: as asked near by, grown far off to stay
-/// [`NAV_MARK_PIXELS`] wide.
+/// [`NAV_MARK_PIXELS`] wide. A mark of no radius has no ring (a trail's end) and stays so.
 #[must_use]
 pub fn nav_mark_radius(radius: f32, distance: f32, fov_y: f32, height: u32) -> f32 {
     #[allow(clippy::cast_precision_loss)] // target sizes are a few thousand
     let per_px =
         distance * 2.0 * pyreal_primitives::num::math::tanf(fov_y * 0.5) / height.max(1) as f32;
+    if radius <= 0.0 {
+        return 0.0;
+    }
     radius.max(NAV_MARK_PIXELS * per_px)
 }
 
@@ -1505,6 +1607,8 @@ pub struct Renderer {
     pub tele: Option<TeleMark>,
     /// The navigation marks: rings on the ground at a route's points, while one is shown.
     pub nav: NavMarks,
+    /// The land's passability on the ground, off unless asked for.
+    pub land_shade: LandShade,
     /// The mud picture the bed is drawn with under water drawn as water: its slot and repeats a
     /// metre ([`crate::world::set_bed_picture`]).
     pub bed: Option<(u32, f32)>,
@@ -4041,6 +4145,7 @@ impl Renderer {
             waypoint: None,
             tele: None,
             nav: NavMarks::default(),
+            land_shade: LandShade::default(),
             bed: None,
             cliff_rock: None,
             oit: false,
@@ -4874,6 +4979,9 @@ impl Renderer {
         if self.particles_lit_once {
             features |= flags::PARTICLES_ONCE;
         }
+        if crate::diagnose::get().no_lamps {
+            features |= flags::VAPOUR_DARK;
+        }
         // What stands over the ground round the eye, while anything falls or the ground is wet.
         let shelter = (view.outside && self.weather.sheltering())
             .then(|| crate::weather::Shelter::around(camera.position));
@@ -5321,6 +5429,13 @@ impl Renderer {
         for word in styles.iter().flatten() {
             frame.extend_from_slice(&word.to_le_bytes());
         }
+        // The land's passability: where its grid lies, its colours, its cells.
+        let (place, colours, cells) = self.land_shade.frame_rows();
+        frame.resize(LAND_AT, 0);
+        f32s(&mut frame, &place);
+        for word in colours.iter().chain(cells.iter().flatten()) {
+            frame.extend_from_slice(&word.to_le_bytes());
+        }
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);
 
@@ -5568,6 +5683,8 @@ impl Renderer {
                 .write_buffer(&scene.visible, u64::from(sorted_base) * 8, &bytes);
         }
         let batches: &[crate::particles::Batch] = view.particles.map_or(&[], |p| &p.batches);
+        // Each translucent draw named in Direct3D's removal record ([`crate::gpu::labelled`]).
+        let labelled = crate::gpu::labelled();
         self.particle_draws = batches.len();
         self.particles_drawn = view.particles.map_or(0, |p| p.drawn.len());
         // The big vapour bodies round the eye, marched at half size (not under order-independent
@@ -5575,7 +5692,9 @@ impl Renderer {
         // quarter.
         let half_runs: Vec<(crate::particles::PuffRun, u32)> =
             match (view.particles, self.targets.as_ref()) {
-                (Some(p), Some(t)) if !self.oit && !puff_runs.is_empty() => {
+                (Some(p), Some(t))
+                    if !self.oit && !puff_runs.is_empty() && !crate::diagnose::get().no_half =>
+                {
                     // A body lit by a strike stays whole: its flash marks the upscaler's mask.
                     let bodies: Vec<(u8, Vec<(glam::Vec3, f32)>)> = puff_runs
                         .iter()
@@ -6385,22 +6504,34 @@ impl Renderer {
                     }
                 }
                 if self.jets_drawn > 0 {
+                    if labelled {
+                        pass.insert_debug_marker(&format!("jets x{}", self.jets_drawn));
+                    }
                     pass.set_pipeline(&self.jet_pipeline);
                     pass.draw(0..crate::fountains::JET_VERTICES, 0..self.jets_drawn);
                 }
                 // Liquid: each ball a card the merged surface is found on.
                 if blobs.1 > 0 {
+                    if labelled {
+                        pass.insert_debug_marker(&format!("liquid x{}", blobs.1));
+                    }
                     pass.set_pipeline(&self.blob_pipeline);
                     pass.draw(0..6, blobs.0..blobs.0 + blobs.1);
                 }
                 // Vapour: each ball a card, each body marched by the first ball the view crosses.
                 // Out of order-independent blending it is sorted among the translucent.
                 if self.oit && puffs.1 > 0 {
+                    if labelled {
+                        pass.insert_debug_marker(&format!("vapour x{}", puffs.1));
+                    }
                     pass.set_pipeline(&self.puff_pipeline);
                     pass.draw(0..6, puffs.0..puffs.0 + puffs.1);
                 }
                 // Heat haze, last: each a card over its ball, bending the copy behind it.
                 if hazes.1 > 0 {
+                    if labelled {
+                        pass.insert_debug_marker(&format!("heat haze x{}", hazes.1));
+                    }
                     pass.set_pipeline(&self.haze_pipeline);
                     pass.draw(0..6, hazes.0..hazes.0 + hazes.1);
                 }
@@ -6431,7 +6562,11 @@ impl Renderer {
             pass.set_pipeline(&self.puff_half_pipeline);
             let (w, h) = (t.width.div_ceil(2).max(1), t.height.div_ceil(2).max(1));
             #[allow(clippy::cast_precision_loss)] // a frame's size
-            for &((first, count, _), quarter) in &half_runs {
+            for &(run, quarter) in &half_runs {
+                let (first, count, _) = run;
+                if let Some(p) = view.particles.filter(|_| labelled) {
+                    pass.insert_debug_marker(&format!("half {}", p.run_label(run)));
+                }
                 let (x, y) = crate::puffs::half_slot(t.width, t.height, quarter);
                 pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
                 pass.draw(0..6, first..first + count);
@@ -6500,6 +6635,9 @@ impl Renderer {
                         next,
                     );
                     if farther > fall {
+                        if labelled {
+                            pass.insert_debug_marker(&format!("falls {fall}..{farther}"));
+                        }
                         pass.set_pipeline(&self.fall_pipelines[0]);
                         pass.draw(
                             0..6,
@@ -6511,6 +6649,9 @@ impl Renderer {
                 }
                 if vapour {
                     let (first, count, _) = runs[r];
+                    if let Some(p) = view.particles.filter(|_| labelled) {
+                        pass.insert_debug_marker(&p.run_label(runs[r]));
+                    }
                     r += 1;
                     pass.set_pipeline(&self.puff_sorted_pipeline);
                     pass.draw(0..6, first..first + count);
@@ -6564,20 +6705,37 @@ impl Renderer {
                         pass.set_pipeline(p);
                     }
                 }
+                if labelled {
+                    let what = if object { "object" } else { "particles" };
+                    pass.insert_debug_marker(&format!(
+                        "{what} material {:#X} x{}",
+                        d.material,
+                        instances.len()
+                    ));
+                }
                 pass.draw_indexed(d.first_index..d.first_index + d.index_count, 0, instances);
             }
             // The waterfalls' pieces nearer than all of it.
             if fall < falls_drawn {
+                if labelled {
+                    pass.insert_debug_marker(&format!("falls {fall}..{falls_drawn}"));
+                }
                 pass.set_pipeline(&self.fall_pipelines[usize::from(oit)]);
                 pass.draw(0..6, u32::try_from(fall).unwrap_or(0)..self.falls_drawn);
             }
             // The flames, added over all of it.
             if self.flames_drawn > 0 {
+                if labelled {
+                    pass.insert_debug_marker(&format!("flames x{}", self.flames_drawn));
+                }
                 pass.set_pipeline(&self.flame_pipelines[usize::from(oit)]);
                 pass.draw(0..6, 0..self.flames_drawn);
             }
             // The lightning's channels, added over it all ([`crate::bolts`]).
             if bolts.1 > 0 {
+                if labelled {
+                    pass.insert_debug_marker(&format!("lightning x{}", bolts.1));
+                }
                 pass.set_pipeline(&self.bolt_pipelines[usize::from(oit)]);
                 pass.draw(0..6, bolts.0..bolts.0 + bolts.1);
             }

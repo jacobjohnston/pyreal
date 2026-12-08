@@ -75,6 +75,8 @@ const ABOVE_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How soon the world from above is drawn again while the world about it is still loading.
 const ABOVE_RELOAD: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often the world is drawn unseen behind portal space once the landing is placed.
+const WARM_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The key of the first-pixel picture in the overlay.
 const FIRST_PIXEL_KEY: u64 = u64::MAX - 1;
@@ -151,6 +153,19 @@ const SLOW_GPU_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Whether the loss was logged and kept ([`SceneRenderer::end_frame`]).
 static LOSS_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the world is drawn unseen this frame behind portal space: once the landing is in and
+/// all of it placed, every [`WARM_GAP`].
+fn draws_unseen(
+    state: Option<pyreal_client_contract::teleport::TeleportAnimState>,
+    pending: usize,
+    since_last: Option<std::time::Duration>,
+) -> bool {
+    use pyreal_client_contract::teleport::TeleportAnimState as S;
+    matches!(state, Some(S::TunnelContinue | S::TunnelFadeOut))
+        && pending == 0
+        && since_last.is_none_or(|t| t >= WARM_GAP)
+}
 
 /// Why the graphics device was lost, when it was: the run ends at the frame that sees it.
 #[must_use]
@@ -231,6 +246,8 @@ pub fn nav_mark_draw(
         heading: mark.heading,
         next: mark.next,
         joined: mark.joined,
+        ring_weight: mark.ring_weight,
+        trail_weight: mark.trail_weight,
     }
 }
 
@@ -551,6 +568,10 @@ pub struct SceneRenderer {
     pack: Option<Arc<EnginePack>>,
     /// The base pack built into the client, drawn alone when no pack is chosen.
     base: Option<Arc<EnginePack>>,
+    /// The pack chosen to draw over the base, kept while Enhanced Assets is off.
+    chosen: Option<Arc<EnginePack>>,
+    /// Enhanced Assets: whether any pack is drawn, and the loader's polish.
+    assets: bool,
     /// Surface capabilities a headless renderer stands in for a window's, for tests.
     offered_caps: Option<wgpu::SurfaceCapabilities>,
     /// The start-up packs opening on their own thread, joined before anything reads a pack.
@@ -587,6 +608,12 @@ pub struct SceneRenderer {
     /// The world was on screen as the teleport began.
     portal_from_world: bool,
     world_drawn_last: bool,
+    /// When the world was last drawn unseen behind portal space.
+    warmed: Option<std::time::Instant>,
+    warm_frames: u32,
+    /// This frame's world is drawn to `unseen_target`, not the screen.
+    unseen: bool,
+    unseen_target: Option<wgpu::Texture>,
     /// The portal lights behind the screens before the world, while they ask for it, and its clock.
     backdrop: bool,
     drift: Option<pyreal_engine::drift::Drift>,
@@ -599,6 +626,8 @@ pub struct SceneRenderer {
     waypoint_ring: Option<pyreal_client_contract::overlay::WaypointRing>,
     /// The navigation marks asked for, laid on the ground each frame.
     nav_marks: Vec<pyreal_client_contract::overlay::NavMark>,
+    /// The land's passability asked for, coloured on the ground each frame.
+    land_shade: crate::land_shade::LandShadeState,
     pub look: Look,
     /// Thunder on its way: when it is heard (the engine's clock), which peal and how loud.
     thunder_due: Vec<(f64, u32, f32)>,
@@ -760,6 +789,10 @@ pub fn watch_for_resets_in(dir: impl Into<std::path::PathBuf>) -> pyreal_engine:
         tracing::info!(
             "a graphics device was reset this week: Direct3D 12 keeps its removal record"
         );
+    }
+    let asked = pyreal_engine::diagnose::get().words();
+    if !asked.is_empty() {
+        tracing::warn!("diagnose.txt asks for: {}", asked.join(" "));
     }
     s
 }
@@ -1107,6 +1140,8 @@ impl SceneRenderer {
             loader: AssetLoader::default(),
             pack: None,
             base: None,
+            chosen: None,
+            assets: true,
             offered_caps: None,
             opening: None,
             bridge: None,
@@ -1128,6 +1163,10 @@ impl SceneRenderer {
             portal,
             portal_from_world: false,
             world_drawn_last: false,
+            warmed: None,
+            warm_frames: 0,
+            unseen: false,
+            unseen_target: None,
             backdrop: false,
             drift: None,
             drift_clock: 0.0,
@@ -1138,6 +1177,7 @@ impl SceneRenderer {
             ground_markers: Vec::new(),
             waypoint_ring: None,
             nav_marks: Vec::new(),
+            land_shade: crate::land_shade::LandShadeState::default(),
             look: Look::default(),
             thunder_due: Vec::new(),
             last_flash: 0.0,
@@ -1299,6 +1339,9 @@ impl SceneRenderer {
             Some(p) => AssetLoader::with_shared_pack(Arc::clone(p)),
             None => AssetLoader::default(),
         };
+        // Without Enhanced Assets the dats' models are drawn as they are.
+        self.loader.polish = self.assets;
+        self.loader.round_rings = self.assets;
         // The pack's dated stand-ins go by the computer's own calendar.
         self.loader.today = pyreal_client_runtime::platform::clock::local_date();
         // The pack's bare-land looks go by the region's snowy ground.
@@ -1360,6 +1403,14 @@ impl SceneRenderer {
             self.generation += 1;
         }
         let settings = crate::settings::Settings::from_preferences(&prefs);
+        // Enhanced Assets: the packs drawn or not, the engine made again and the world reloaded.
+        if settings.assets != self.assets {
+            self.assets = settings.assets;
+            self.finish_opening();
+            if self.draw_wanted_pack() {
+                return;
+            }
+        }
         if self.applied.as_ref() == Some(&settings) {
             return;
         }
@@ -1533,7 +1584,10 @@ impl SceneRenderer {
         if let Some(base) = opened.base {
             self.base = Some(base);
         }
-        let pack = opened.chosen.or_else(|| self.base.clone());
+        if opened.chosen.is_some() {
+            self.chosen = opened.chosen;
+        }
+        let pack = self.wanted_pack();
         if self.pack.is_none() && pack.is_some() {
             self.pack = pack;
             self.fresh_loader();
@@ -1546,14 +1600,29 @@ impl SceneRenderer {
     /// nothing of the last pack stays.
     pub fn use_art_pack(&mut self, pack: Option<Arc<EnginePack>>) {
         self.finish_opening();
-        let pack = pack.or_else(|| self.base.clone());
+        self.chosen = pack;
+        self.draw_wanted_pack();
+    }
+
+    /// The pack to draw: the one chosen, else the base; none without Enhanced Assets.
+    fn wanted_pack(&self) -> Option<Arc<EnginePack>> {
+        if !self.assets {
+            return None;
+        }
+        self.chosen.clone().or_else(|| self.base.clone())
+    }
+
+    /// Draws [`Self::wanted_pack`] from now on, the world loaded again round the eye; whether it
+    /// changed.
+    fn draw_wanted_pack(&mut self) -> bool {
+        let pack = self.wanted_pack();
         let same = match (&self.pack, &pack) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
-        if same {
-            return;
+        if same && self.loader.polish == self.assets {
+            return false;
         }
         self.pack = pack;
         if self.store.is_some() {
@@ -1564,6 +1633,7 @@ impl SceneRenderer {
             self.bridge = Some(b.again());
         }
         self.apply_settings();
+        true
     }
 
     /// The art pack drawn: its name and hash.
@@ -1649,6 +1719,14 @@ impl SceneRenderer {
             }
             return;
         };
+        // Once the landing is in, the world is drawn now and then where no one sees it, so its
+        // first frame in sight builds nothing.
+        let warm = behind_portal
+            && draws_unseen(
+                self.portal_look.map(|l| l.state),
+                bridge.stream_stats().pending,
+                self.warmed.map(|t| t.elapsed()),
+            );
         let fallback = self.sim.config().map_or((0, 0), |c| {
             pyreal_world_data::landblock::block_xy(c.landblock)
         });
@@ -1656,6 +1734,16 @@ impl SceneRenderer {
         let mut fov = self.look.fov_y(w, h);
         if let Some(d) = self.view_distance {
             fov = pyreal_client_contract::camera::set_vdst(d).0;
+        }
+        // The fade back in opens from the collapsed view to the game's: both are drawn unseen.
+        if warm {
+            self.warm_frames = self.warm_frames.wrapping_add(1);
+            if self.warm_frames % 2 == 1 {
+                let d = pyreal_client_contract::teleport::timing::COLLAPSED_VIEW_DISTANCE;
+                fov = pyreal_client_contract::camera::set_vdst(d).0;
+            } else {
+                fov = self.look.fov_y(w, h);
+            }
         }
         let mut eye = ws.camera.frame();
         if let Some(v) = self.fly {
@@ -1843,6 +1931,8 @@ impl SceneRenderer {
                 around,
             })
         });
+        // The land's passability round the character, from the original land.
+        self.engine.renderer.land_shade = self.land_shade.frame(ws.character.as_ref(), offset);
         // The navigation marks, where the character's own frame puts their places.
         self.engine.renderer.nav.clear();
         for m in &self.nav_marks {
@@ -1894,8 +1984,14 @@ impl SceneRenderer {
                 s.blocks_removed,
             );
         }
-        if behind_portal {
+        if behind_portal && !warm {
+            // The sync's particles are for a frame that isn't drawn.
+            self.engine.particles.forget_gathered();
             return;
+        }
+        if warm {
+            self.warmed = Some(std::time::Instant::now());
+            self.unseen = true;
         }
         // A new ask, or the same once more of the world has loaded since it was drawn.
         let world = self.bridge.as_ref().map_or((0, 0), |b| {
@@ -2100,6 +2196,57 @@ impl SceneRenderer {
         lay_preview(&mut self.overlay, space, view, rect, self.size);
     }
 
+    /// The world drawn where it isn't shown, behind portal space.
+    fn draw_unseen(
+        &mut self,
+        camera: &Camera,
+        light: &SkyLight,
+        size: (u32, u32),
+    ) -> Result<(), DeviceError> {
+        let target = match self.unseen_target.as_ref() {
+            Some(t) if (t.width(), t.height()) == size => t.clone(),
+            _ => {
+                let t = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("unseen world"),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+                self.unseen_target = Some(t.clone());
+                t
+            }
+        };
+        let step = self
+            .last_render
+            .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.25));
+        self.last_render = Some(std::time::Instant::now());
+        self.engine.renderer.clock += self.engine.renderer.frame_seconds.map_or(step, f64::from);
+        self.engine.renderer.ui = None;
+        let t = std::time::Instant::now();
+        let view = target.create_view(&Default::default());
+        self.engine.render_with(camera, light, &view, size, None)?;
+        self.work.render_ms += pyreal_engine::frame_work::ms_since(t);
+        if self.surface.is_none() {
+            let t = std::time::Instant::now();
+            self.gpu.wait();
+            self.work.gpu_wait_ms += pyreal_engine::frame_work::ms_since(t);
+        }
+        let _ = self
+            .engine
+            .renderer
+            .collect_timings(&self.gpu, self.surface.is_none());
+        Ok(())
+    }
+
     fn back_buffer(&mut self) -> wgpu::Texture {
         let size = self.size;
         if let Some(t) = self.back.as_ref() {
@@ -2147,8 +2294,16 @@ impl SceneRenderer {
         let back = self.back_buffer();
         let view = back.create_view(&Default::default());
         let portal = self.portal_frame();
-        self.world_drawn_last = self.frame.is_some();
-        match self.frame.take() {
+        let mut frame = self.frame.take();
+        if std::mem::take(&mut self.unseen) {
+            if let Some((camera, light)) = frame.take() {
+                self.draw_unseen(&camera, &light, size)?;
+            }
+        } else if frame.is_some() {
+            self.unseen_target = None;
+        }
+        self.world_drawn_last = frame.is_some();
+        match frame {
             Some((camera, light)) => {
                 // The engine's clock (wind, water, clouds, the dats' own emitters): a sixtieth of
                 // a second a frame with no window, as a headless run's frames are; the wall clock's
@@ -2264,6 +2419,11 @@ impl SceneRenderer {
                         self.format,
                         size,
                     );
+                    drop(space);
+                    // Headless frames wait for the device, the portal's as the world's.
+                    if self.surface.is_none() {
+                        self.gpu.wait();
+                    }
                 }
             }
         }
@@ -2332,12 +2492,24 @@ impl SceneRenderer {
         if let Some(t) = self.frame_started.take() {
             self.times.cpu_ms = t.elapsed().as_secs_f64() * 1e3;
         }
+        let w = pyreal_engine::frame_work::take();
+        let work = &mut self.work;
+        work.textures = w.textures;
+        work.texture_kb = u32::try_from(w.texture_bytes >> 10).unwrap_or(u32::MAX);
+        work.meshes = w.meshes;
+        work.pipelines = w.pipelines + w.shaders;
+        work.pipeline_ms = w.pipeline_ms;
+        work.blas = w.blas;
+        work.tlas = w.tlas;
+        work.rays_ms = w.rays_ms;
+        work.bind_groups = w.bind_groups;
+        work.upload_ms = w.upload_ms;
         if let Some(log) = self.frame_log.as_mut() {
             use std::io::Write;
             let s = self.engine.scene.counts();
             let _ = writeln!(
                 log,
-                "{} period {:.2} cpu {:.2} gpu {:.2} ui_blur {:.3} composite {:.3} {} instances {} meshes {} vertices {} indices {} textures {} materials {} texture_mb {} largest_vertex_run {}",
+                "{} period {:.2} cpu {:.2} gpu {:.2} ui_blur {:.3} composite {:.3} {} instances {} meshes {} vertices {} indices {} textures {} materials {} texture_mb {} largest_vertex_run {} work render {:.1} wait {:.1} pipelines {} ({:.1} ms) blas {} rays {:.1} ms pictures {} meshes {} bind_groups {} upload {:.1} ms",
                 self.times.frames,
                 self.times.history.last().map_or(0.0, |h| h.0),
                 self.times.cpu_ms,
@@ -2353,21 +2525,19 @@ impl SceneRenderer {
                 self.engine.materials.live_materials(),
                 self.engine.materials.texture_bytes() >> 20,
                 self.engine.scene.vertices.largest_free(),
+                self.work.render_ms,
+                self.work.gpu_wait_ms,
+                self.work.pipelines,
+                self.work.pipeline_ms,
+                self.work.blas,
+                self.work.rays_ms,
+                self.work.textures,
+                self.work.meshes,
+                self.work.bind_groups,
+                self.work.upload_ms,
             );
         }
         self.times.frames += 1;
-        let w = pyreal_engine::frame_work::take();
-        let work = &mut self.work;
-        work.textures = w.textures;
-        work.texture_kb = u32::try_from(w.texture_bytes >> 10).unwrap_or(u32::MAX);
-        work.meshes = w.meshes;
-        work.pipelines = w.pipelines + w.shaders;
-        work.pipeline_ms = w.pipeline_ms;
-        work.blas = w.blas;
-        work.tlas = w.tlas;
-        work.rays_ms = w.rays_ms;
-        work.bind_groups = w.bind_groups;
-        work.upload_ms = w.upload_ms;
         Ok(())
     }
 
@@ -2450,7 +2620,7 @@ impl SceneRenderer {
                 "on"
             },
         ));
-        let bodies = self.engine.particles.vapour_bodies();
+        let bodies = self.engine.particles.recent_vapour_bodies();
         if !bodies.is_empty() {
             let list: Vec<String> = bodies
                 .iter()
@@ -2458,9 +2628,14 @@ impl SceneRenderer {
                 .map(|(kind, sprite, n)| format!("{kind} {sprite:#010X} x{n}"))
                 .collect();
             report.push_str(&format!(
-                "\n  marched vapour balls drawn: {}",
+                "\n  marched vapour balls drawn in the last {} frames: {}",
+                self.engine.particles.recent_vapour.len(),
                 list.join(", ")
             ));
+        }
+        let asked = pyreal_engine::diagnose::get().words();
+        if !asked.is_empty() {
+            report.push_str(&format!("\n  diagnose.txt: {}", asked.join(" ")));
         }
         if let Some(r) = pyreal_engine::gpu::removal_report(&self.gpu.device) {
             report.push('\n');
@@ -3032,6 +3207,12 @@ impl SceneRenderer {
         self.nav_marks.extend_from_slice(marks);
     }
 
+    /// The land's passability coloured on the ground round the character for the frames until
+    /// the next call; `None` takes it away.
+    pub fn set_land_shade(&mut self, shade: Option<pyreal_client_contract::overlay::LandShade>) {
+        self.land_shade.set(shade);
+    }
+
     /// Aim an administrator's teleport at window pixel `at` for the frames until the next call;
     /// `None` takes the aim and its mark away.
     pub fn set_tele_aim(&mut self, at: Option<(f32, f32)>) {
@@ -3524,11 +3705,41 @@ fn note_stream(
 
 #[cfg(test)]
 mod tests {
-    use super::{alpha_mode, output_format, tele_aim_at, FrameTimes};
+    use super::{alpha_mode, draws_unseen, output_format, tele_aim_at, FrameTimes, WARM_GAP};
     use wgpu::{
         SurfaceCapabilities, SurfaceColorSpaces as Cs, SurfaceFormatCapabilities,
         TextureFormat as F,
     };
+
+    /// The world is drawn unseen only once the landing is in and placed, and only now and then.
+    #[test]
+    fn the_world_is_drawn_unseen_behind_portal_space_only_once_the_landing_is_in() {
+        use pyreal_client_contract::teleport::TeleportAnimState as S;
+        let gap = Some(WARM_GAP);
+        for state in [
+            S::TunnelFadeIn,
+            S::Tunnel,
+            S::WorldFadeIn,
+            S::WorldFadeOut,
+            S::Off,
+        ] {
+            assert!(!draws_unseen(Some(state), 0, gap), "{state:?}");
+        }
+        assert!(!draws_unseen(None, 0, gap));
+        for state in [S::TunnelContinue, S::TunnelFadeOut] {
+            assert!(draws_unseen(Some(state), 0, gap), "{state:?}");
+            assert!(draws_unseen(Some(state), 0, None), "{state:?}");
+            assert!(
+                !draws_unseen(Some(state), 3, gap),
+                "{state:?} with blocks to place"
+            );
+            let soon = Some(WARM_GAP / 2);
+            assert!(
+                !draws_unseen(Some(state), 0, soon),
+                "{state:?} drawn just now"
+            );
+        }
+    }
 
     /// A navigation mark reaches the engine in its colour packed as the selection's, with its
     /// picture's code and its flags.
@@ -3547,6 +3758,8 @@ mod tests {
             heading: 0.5,
             next: true,
             joined: true,
+            ring_weight: 1.5,
+            trail_weight: 0.5,
         };
         let at = glam::Vec3::new(1.0, 2.0, 3.0);
         let d = super::nav_mark_draw(&mark, at);

@@ -49,6 +49,14 @@ pub const FUME: u8 = 10;
 /// A swamp vent's wisps ([`wisp_of`]): thin threads of its picture's colour rising from the vent,
 /// curling and breaking up as they go, glowing faintly as retail adds its pictures.
 pub const WISP: u8 = 11;
+/// A Shadow heritage's crown smoke ([`crown_of`]): thin dark threads rising from the head, curling
+/// and thinning as they go, laid over what is behind them. `shaders/smoke.wgsl` marches it.
+pub const CROWN: u8 = 12;
+/// Each kind's name, by its number.
+pub const KIND_NAMES: [&str; 13] = [
+    "acid", "steam", "frost", "smoke", "dust", "vortex", "snow", "portal", "haze", "gas", "fume",
+    "wisp", "crown",
+];
 /// A ball's reach over its transform's scale (`puffs.wgsl`'s `PUFF_SIZE`).
 pub const PUFF_SIZE: f32 = 0.85;
 /// How much wider a snow ball is than its particle: the few small puffs of a frost elemental's
@@ -526,6 +534,9 @@ const SMOKE_BRIGHTEST: f32 = 0.35;
 /// bodies only, so a chimney's smoke stays its own.
 #[must_use]
 pub fn smoke_of(sprite: &Sprite, e: &pyreal_animation::data::ParticleEmitterInfo) -> Option<u8> {
+    if let Some(k) = crown_of(sprite.additive(), sprite.colour, sprite.size, e) {
+        return Some(k);
+    }
     let big = e.start_scale.max(e.final_scale) * sprite.size;
     if sprite.additive()
         || e.total_particles > 0
@@ -547,6 +558,54 @@ pub fn smoke_of(sprite: &Sprite, e: &pyreal_animation::data::ParticleEmitterInfo
     } else {
         None
     }
+}
+
+/// A Shadow heritage's crown smoke: an endless stream riding a body's part of twenty or more small,
+/// dark, laid-over puffs that rise for a second or two, shrinking and fading as they go (the Umbraen
+/// and Penumbraen heads' emitters 0x320009CE and 0x320009CF, picture 0x010043E5, and the other
+/// Shadow bodies' black 0x320009CB and 0x320009CC, picture 0x010043E4). `colour` is its picture's
+/// linear mean and `size` its half width a unit of scale.
+#[must_use]
+pub fn crown_of(
+    additive: bool,
+    colour: Vec3,
+    size: f32,
+    e: &pyreal_animation::data::ParticleEmitterInfo,
+) -> Option<u8> {
+    let s = Stream::of(e);
+    let (max, min) = (colour.max_element(), colour.min_element());
+    let grey = max <= SMOKE_BRIGHTEST && (max - min) <= 0.3 * max.max(1e-4);
+    (!additive
+        && grey
+        && s.endless
+        && !s.light
+        && e.is_parent_local != 0
+        && s.rise > 0.1
+        && s.final_scale < s.start_scale * 0.5
+        && e.final_trans > e.start_trans
+        && s.lifespan <= 2.0
+        && s.start_scale * size < SMOKE_LEAST
+        && e.max_particles >= 20)
+        .then_some(CROWN)
+}
+
+/// A crown smoke ball's reach over its puff's half width at its birth, at its birth and at its
+/// death: it spreads as it rises, where retail's picture shrinks.
+const CROWN_FOOT: f32 = 0.9;
+const CROWN_TOP: f32 = 1.4;
+/// The share of a crown puff's life it takes to come in at the head.
+const CROWN_BIRTH: f32 = 0.08;
+
+/// A crown smoke ball at `age` (0 to 1 of its life) of a puff `half` metres across at its birth
+/// (its half width): its reach, metres, and how much of its retail strength it keeps (none at its
+/// birth, so a ball does not appear in a frame).
+#[must_use]
+pub fn crown_ball(half: f32, age: f32) -> (f32, f32) {
+    let age = age.clamp(0.0, 1.0);
+    (
+        half * (CROWN_FOOT + (CROWN_TOP - CROWN_FOOT) * age),
+        ease(age / CROWN_BIRTH),
+    )
 }
 
 /// Whether a smoke emitter's puffs are drawn into a whirl: each turning about its emitter
@@ -761,10 +820,10 @@ pub fn half_bodies(
 
 /// Whether a look's volume is drawn once for a setup placed more than once in one place, laid over
 /// itself for each copy ([`crate::particles::twin_key`]): the volumes `puffs.wgsl` marches, not
-/// smoke's, dust's, a whirl's or a portal's.
+/// smoke's, dust's, a whirl's, a crown's or a portal's.
 #[must_use]
 pub fn copies_laid(look: crate::particles::Look) -> bool {
-    matches!(look, crate::particles::Look::Puff(k) if !matches!(k, SMOKE | DUST | VORTEX | GATE))
+    matches!(look, crate::particles::Look::Puff(k) if !matches!(k, SMOKE | DUST | VORTEX | GATE | CROWN))
 }
 
 #[cfg(test)]

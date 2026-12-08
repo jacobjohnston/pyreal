@@ -25,9 +25,19 @@ pub fn ray_queries_turned_off() -> bool {
     std::env::var_os("PYREAL_NO_RAY_QUERIES").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
+/// Whether [`keep_removal_record`] was called: the translucent draws are labelled for it.
+static LABELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether draws are labelled for the removal record: after a reset this week, or asked.
+#[must_use]
+pub fn labelled() -> bool {
+    LABELLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Has Direct3D 12 keep its record of where a removed device's work stopped, for devices made
-/// from now on (`PYREAL_DX12_REMOVAL_RECORD=1` asks for it too). Nothing elsewhere.
+/// from now on (`PYREAL_DX12_REMOVAL_RECORD=1` asks for it too), and labels the translucent draws.
 pub fn keep_removal_record() {
+    LABELLED.store(true, std::sync::atomic::Ordering::Relaxed);
     #[cfg(windows)]
     wgpu::hal::dx12::removal::set_enabled(true);
 }

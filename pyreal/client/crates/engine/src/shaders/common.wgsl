@@ -134,6 +134,14 @@ struct Frame {
     // Each one's x colour (packed RGBA8), y its picture (low byte), 0x100 the point walked to next,
     // 0x200 a trail from the mark before it; z a jump's way (f32 bits, radians clockwise from north).
     nav_style: array<vec4<u32>, 16>,
+    // The land's passability (renderer.rs's `LandShade`): xy where its grid's south-west corner
+    // lies, render space; z a cell's side, metres (0: none drawn); w the cells along a side.
+    passing: vec4<f32>,
+    // The colours (packed RGBA8) of floor, wading water, steep ground and water that stops a body;
+    // then x the rim's opacity (f32 bits).
+    passing_colours: array<vec4<u32>, 2>,
+    // Each cell's word (renderer.rs's `land_cell`), four to a row, east then north.
+    passing_cells: array<vec4<u32>, 64>,
 }
 
 const F_PHYSICAL: u32 = 1u;
@@ -153,6 +161,8 @@ const F_MACRO: u32 = 8192u;
 const F_WEBS: u32 = 16384u;
 const F_DISTANT: u32 = 32768u;
 const F_PARTICLES_ONCE: u32 = 65536u;
+// The marched vapour lit without the lamps (`diagnose.txt`'s `lamps`).
+const F_VAPOUR_DARK: u32 = 131072u;
 
 // A surface's motion since last frame in texture coordinates, this frame's place less the last's,
 // without the jitter.

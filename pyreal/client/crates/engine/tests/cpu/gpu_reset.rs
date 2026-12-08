@@ -52,3 +52,16 @@ fn the_removal_record_stops_a_week_after_the_loss() {
     let later = SystemTime::now() + WATCH + Duration::from_secs(60);
     assert_eq!(decide(&dir, later), Start::default());
 }
+
+#[test]
+fn diagnose_txt_names_vapour_kinds_and_switches_and_skips_other_words() {
+    use pyreal_engine::diagnose::Diagnose;
+    use pyreal_engine::puffs::{GAS, SMOKE, STEAM};
+    let d = Diagnose::parse("Steam\n gas  half\nlamps\nlabels\nnonsense\n");
+    assert!(d.left_out(STEAM) && d.left_out(GAS));
+    assert!(!d.left_out(SMOKE));
+    assert!(d.no_half && d.no_lamps && d.labels);
+    assert_eq!(d.words(), ["steam", "gas", "half", "lamps", "labels"]);
+    assert_eq!(Diagnose::parse(""), Diagnose::default());
+    assert!(!Diagnose::default().left_out(u8::MAX));
+}
