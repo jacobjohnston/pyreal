@@ -79,7 +79,7 @@ pub use cache::{SoundBufRef, SoundCache, SoundData};
 pub use error::AudioError;
 pub use falls::FallSound;
 pub use focus::Focus;
-pub use fountain::FountainSound;
+pub use fountain::{FountainSound, FOUNTAIN_WAVES};
 pub use mixer::{StartOutcome, Voice, VoicePool, NUM_VOICES};
 pub use prefs::{
     Category, PrefScalar, PrefWrite, Prefs, SoundFeatures, SoundStyle, VOLUME_SLIDER_RANGE,

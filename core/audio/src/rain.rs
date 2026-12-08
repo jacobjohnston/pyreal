@@ -182,6 +182,11 @@ impl WeatherBed {
         }
     }
 
+    /// The waves the fountains play, those of [`crate::fountain::FOUNTAIN_WAVES`].
+    pub fn set_fountain_waves(&mut self, waves: [Option<crate::voices::Source>; 2]) {
+        self.fountains.set_waves(waves);
+    }
+
     /// Ask for the weather `w`; the sound glides to it. A level that is not a number is none.
     pub fn set(&mut self, w: WeatherSound) {
         let real = |v: f32| if v.is_finite() { v } else { 0.0 };
@@ -213,11 +218,13 @@ impl WeatherBed {
         // LINT-OK: the device rate this bed was made with, a whole number of frames a second.
         let fresh = Self::new(self.rate as u32);
         let (asked, seed) = (self.asked, self.seed);
+        let waves = self.fountains.take_waves();
         *self = Self {
             asked,
             seed,
             ..fresh
         };
+        self.fountains.set_waves(waves);
     }
 
     /// Whether it makes no sound and is asked for none.
@@ -332,8 +339,7 @@ impl WeatherBed {
             lr[1] += r;
         }
         if w.fountains.level * w.fountains.gain >= 1.0e-5 {
-            let noise: [f32; 8] = std::array::from_fn(|_| self.signed());
-            let [l, r] = self.fountains.frame(w.fountains, noise);
+            let [l, r] = self.fountains.frame(w.fountains);
             lr[0] += l;
             lr[1] += r;
         }

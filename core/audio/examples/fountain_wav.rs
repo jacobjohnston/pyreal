@@ -1,21 +1,41 @@
-//! Renders the generated fountain sound to a wav, for listening and for setting its levels:
-//! `fountain_wav OUT.wav [LEVEL] [NEAR] [PAN] [SECONDS]`, or `fountain_wav OUT.wav walk [SECONDS]`
-//! for a walk from 45 m off to its rim (16 bit stereo at 48 kHz).
+//! Renders the fountain sound to a wav, for listening and for setting its levels:
+//! `fountain_wav DAT_DIR OUT.wav [LEVEL] [NEAR] [PAN] [SECONDS]`, or
+//! `fountain_wav DAT_DIR OUT.wav walk [SECONDS]` for a walk from 45 m off to its rim (16 bit
+//! stereo at 48 kHz).
 
-use pyreal_audio::{FountainSound, WeatherBed, WeatherSound};
+use pyreal_assets::audio::Wave;
+use pyreal_assets::Decode;
+use pyreal_audio::{wave, FountainSound, WeatherBed, WeatherSound, FOUNTAIN_WAVES};
+use pyreal_dat::RetailDatStore;
+use pyreal_primitives::AssetSource;
 
 const RATE: u32 = 48_000;
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let num = |k: usize, or: f32| args.get(k).and_then(|a| a.parse().ok()).unwrap_or(or);
-    let Some(path) = args.get(1) else {
-        eprintln!("fountain_wav OUT.wav [LEVEL] [NEAR] [PAN] [SECONDS] | OUT.wav walk [SECONDS]");
+    let (Some(dats), Some(path)) = (args.get(1), args.get(2)) else {
+        eprintln!(
+            "fountain_wav DAT_DIR OUT.wav [LEVEL] [NEAR] [PAN] [SECONDS] | ... walk [SECONDS]"
+        );
         return Ok(());
     };
+    // End of Retail's files, or an older portal.dat and cell.dat.
+    let dir = std::path::Path::new(dats);
+    let store = if pyreal_dat::holds_modern_dats(dir) {
+        RetailDatStore::open_dir(dir)
+    } else {
+        RetailDatStore::open_classic_dir(dir)
+    }
+    .expect("dats");
     let mut bed = WeatherBed::new(RATE);
-    let walk = args.get(2).is_some_and(|a| a == "walk");
-    let seconds = num(if walk { 3 } else { 5 }, if walk { 30.0 } else { 12.0 });
+    bed.set_fountain_waves(FOUNTAIN_WAVES.map(|id| {
+        let record = store.read(id).ok()?;
+        let w = Wave::decode_payload(id, &record).ok()?;
+        wave::decode_native(&w, &record).ok().map(|n| n.source)
+    }));
+    let walk = args.get(3).is_some_and(|a| a == "walk");
+    let seconds = num(if walk { 4 } else { 6 }, if walk { 30.0 } else { 12.0 });
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few seconds
     let frames = (seconds * RATE as f32) as usize;
     let mut out = vec![0.0f32; frames * 2];
@@ -34,9 +54,9 @@ fn main() -> std::io::Result<()> {
             }
         } else {
             FountainSound {
-                level: num(2, 1.0),
-                near: num(3, 1.0),
-                pan: num(4, 0.0),
+                level: num(3, 1.0),
+                near: num(4, 1.0),
+                pan: num(5, 0.0),
                 gain: 1.0,
             }
         };

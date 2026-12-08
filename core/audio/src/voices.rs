@@ -597,7 +597,7 @@ impl Post {
 
 /// The Hermite curve through four neighbouring samples, at `t` between the middle two.
 #[inline]
-fn hermite(xm1: f32, x0: f32, x1: f32, x2: f32, t: f32) -> f32 {
+pub(crate) fn hermite(xm1: f32, x0: f32, x1: f32, x2: f32, t: f32) -> f32 {
     let c1 = 0.5 * (x1 - xm1);
     let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
     let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);

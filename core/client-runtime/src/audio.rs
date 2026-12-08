@@ -98,6 +98,8 @@ pub struct Audio {
     /// The weather's own sound, made at the endpoint's rate beside the mix; `None` until a device
     /// plays.
     weather: Option<Arc<Mutex<pyreal_audio::WeatherBed>>>,
+    /// Whether the weather's sound has been given the fountains' waves.
+    fountain_waves_given: bool,
     /// World audio's own state. It lives here rather than on `App` so that the frame loop needs no
     /// field of its own; see [`world_use_time`].
     world: WorldAudio,
@@ -176,6 +178,7 @@ impl Audio {
             stream: None,
             device_rate: 0,
             weather: None,
+            fountain_waves_given: false,
             world: WorldAudio::new(),
             crt_seed,
             paused: false,
@@ -993,6 +996,22 @@ impl Audio {
         }
     }
 
+    /// Give the weather's sound the fountains' waves, once. Data files without them leave the
+    /// fountains silent.
+    pub fn give_fountain_waves(&mut self, store: &pyreal_dat::RetailDatStore) {
+        let Some(bed) = &self.weather else { return };
+        if std::mem::replace(&mut self.fountain_waves_given, true) {
+            return;
+        }
+        let waves = pyreal_audio::FOUNTAIN_WAVES.map(|id| {
+            self.assets.load_wave(store, id).ok()?;
+            self.assets.native(id).ok().map(|n| n.source)
+        });
+        if let Ok(mut b) = bed.lock() {
+            b.set_fountain_waves(waves);
+        }
+    }
+
     /// A storm's thunder: peal `peal` of the UI table `table`'s thunder rows, from the centre at
     /// `volume` of the Weather Sounds volume.
     pub fn play_thunder(&mut self, table: DataId, peal: u32, volume: f32) {
@@ -1166,6 +1185,7 @@ impl WorldAudio {
 
         // 1. Update the listener transform.
         audio.set_listener(world.listener());
+        audio.give_fountain_waves(store);
         // The weather's own sound, as the presentation last drew the weather.
         audio.set_weather_sound(world.weather_sound());
         // The enhanced sound's room, and where the objects making its sounds stand now.

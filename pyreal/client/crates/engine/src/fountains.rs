@@ -145,8 +145,8 @@ pub fn own_water(f: &pyreal_art_pack::gltf::Fountain) -> (Vec<PoolFace>, Vec<(Ve
 }
 
 /// A fountain is heard at half its loudness this far off, metres, and not at all past
-/// `HEAR_FAR`; one of `HEAR_STREAMS` streams is as loud as any; and within `HEAR_NEAR` its
-/// splashing is heard up close.
+/// `HEAR_FAR`; one of `HEAR_STREAMS` streams is as loud as any; and within `HEAR_NEAR` the
+/// two ears hear different pieces of it.
 const HEAR_HALF: f32 = 5.0;
 const HEAR_FAR: f32 = 45.0;
 const HEAR_STREAMS: f32 = 20.0;
