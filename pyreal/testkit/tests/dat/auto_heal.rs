@@ -160,21 +160,22 @@ fn the_spells_that_move_points_between_vitals_give_more_in_later_eras() {
 
 #[test]
 fn the_best_heal_follows_life_magic_in_each_era() {
-    // Difficulty plus a margin of 20: VI is 250, VII 300, the Incantation 400.
+    // RynthAi's spell levels: III asks for 135, VI 285, VII 335, the Incantation 435.
     for (era, life, want) in [
         (Era::Launch, 150, "Heal Self III"),
         (Era::Launch, 290, "Heal Self VI"),
         (Era::Launch, 450, "Heal Self VI"),
         (Era::Classic, 290, "Heal Self VI"),
-        (Era::Classic, 320, "Adja's Intervention"),
-        (Era::Retail, 319, "Heal Self VI"),
-        (Era::Retail, 420, "Incantation of Heal Self"),
+        (Era::Classic, 334, "Heal Self VI"),
+        (Era::Classic, 335, "Adja's Intervention"),
+        (Era::Retail, 334, "Heal Self VI"),
+        (Era::Retail, 435, "Incantation of Heal Self"),
     ] {
         assert_eq!(best(era, Vital::Health, life), want, "{era:?} at {life}");
     }
     assert_eq!(best(Era::Launch, Vital::Stamina, 290), "Revitalize Self VI");
     assert_eq!(
-        best(Era::Retail, Vital::Mana, 420),
+        best(Era::Retail, Vital::Mana, 435),
         "Incantation of Mana Boost Self"
     );
 }

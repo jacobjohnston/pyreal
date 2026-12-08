@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use pyreal_automation::Coverage;
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::hunt::WhereToHunt;
 
@@ -197,6 +198,7 @@ fn dungeon_rooms_found_under_attack(pace: &Pace) -> Report {
     };
     let d = sim.world.spawn_mob_at(&mut sim.run, &attacker, near);
     sim.run_for(0.5);
+    sim.switch(F::Combat, true);
     sim.switch(F::CombatRoam, true);
     let found = sim.run_until(60.0, |s| said(s, "Found this dungeon's 5 rooms") > 0);
     sim.check("the rooms are found", found, sim.log_tail(8));
@@ -259,7 +261,9 @@ fn glenden_wood_round(pace: &Pace) -> Report {
     let mut sim = Sim::new(pace, spec);
     sim.world.era = d.era.weakness();
     sim.run.scripted_rooms(Ok(dungeon.rooms.clone()));
+    // Every room, the small dead ends a patrol leaves out by default included.
     sim.run.host().set_where_to_hunt(WhereToHunt {
+        coverage: Coverage::Everything,
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);

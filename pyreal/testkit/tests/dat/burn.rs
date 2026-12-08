@@ -271,16 +271,17 @@ fn auto_buffs_rounds_on_the_standard_profile_last_far_longer_than_whole_formulas
             // said 400 / 92 = 4. They burn 20 x 4 x 0.1125 + 3 x 4 x 0.1875 = 11.25 a round, the
             // last cast's four in hand: 397 / 11.25 = 35.
             Era::Classic => (23, 4, 35, "Prismatic Taper"),
-            // 19 at level VII, 7 at VI, Kukuur Hide and three auras at power 350 (0.15 x 350/400
-            // = 0.13125): 120 tapers a round said 3. They burn 8.55 + 5.25 + 0.525 + 1.575 = 15.9:
-            // 397 / 15.9 = 24.
-            Era::Retail => (30, 3, 24, "Prismatic Taper"),
+            // 17 at level VII, 7 at VI, Kukuur Hide, and five level VII spells of difficulty 420
+            // that Spell Difficulty's 335 lets in (0.6 each, Brighteyes' Favor 0.8). The level VIII
+            // auras wait for 435. 120 tapers a round said 3. They burn 7.65 + 5.25 + 0.525 + 3.2 =
+            // 16.625: 397 / 16.625 = 23.
+            Era::Retail => (30, 3, 23, "Prismatic Taper"),
         };
         assert_eq!((spells.len(), old, new, first.as_str()), want, "{era:?}");
         if let Some(t) = taper {
             let hand = match era {
                 Era::Classic => 11.25,
-                _ => 15.9,
+                _ => 16.625,
             };
             assert!(close(burn[&t].mean, hand), "{era:?}: {}", burn[&t].mean);
         }

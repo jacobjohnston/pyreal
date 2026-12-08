@@ -263,16 +263,18 @@ fn bolt(era: Era, skill: u32) -> String {
 
 #[test]
 fn the_bolt_auto_combat_casts_follows_war_magic_in_each_era() {
-    // Difficulty plus a margin of 20: III is 100, VI 250, VII 300, VIII 400.
+    // RynthAi's spell levels: III asks for 135, VI 285, VII 335, VIII 435.
     for (era, skill, want) in [
         (Era::Launch, 150, "Flame Bolt III"),
         (Era::Launch, 330, "Flame Bolt VI"),
         (Era::Launch, 500, "Flame Bolt VI"),
         (Era::Classic, 290, "Flame Bolt VI"),
-        (Era::Classic, 330, "Ilservian's Flame"),
+        (Era::Classic, 334, "Flame Bolt VI"),
+        (Era::Classic, 335, "Ilservian's Flame"),
         (Era::Classic, 500, "Ilservian's Flame"),
-        (Era::Retail, 330, "Ilservian's Flame"),
-        (Era::Retail, 430, "Incantation of Flame Bolt"),
+        (Era::Retail, 335, "Ilservian's Flame"),
+        (Era::Retail, 434, "Ilservian's Flame"),
+        (Era::Retail, 435, "Incantation of Flame Bolt"),
     ] {
         assert_eq!(bolt(era, skill), want, "{era:?} at {skill}");
     }

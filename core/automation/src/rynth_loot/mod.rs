@@ -1,0 +1,1063 @@
+//! The Rynth looter: RynthAi's corpse looting, salvaging and bag combining, in place of
+//! Auto-Loot's own when the player picks it.
+//!
+//! It loots corpses within its range by Loot From: the character's own death corpse first (taken
+//! back whole), then a corpse that generated a rare, then the nearest. It opens no chest itself
+//! but loots one the player opened. Each item is judged by the loot profile as RynthAi judges it;
+//! a rare is always taken, and a scroll of a spell to learn is taken ahead of the profile.
+//!
+//! Only what it picked up by a Salvage rule is salvaged, and part-full salvage bags are combined.
+//! The walk to a corpse, the floors that hurt and holding back while attacked are Auto-Loot's.
+//!
+//! RynthAi's other looting work is here too, each in its own file: the chest looter with keys,
+//! loot by name, ground loot, mana stones, Aetheria unboxing, and Auto Cram and Auto Stack.
+
+mod aetheria;
+mod byname;
+mod chestkey;
+mod claim;
+mod ground;
+mod mana;
+mod packs;
+mod salvage;
+mod scrolls;
+mod settings;
+mod take;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use pyreal_plugin_api::combat::CombatEvent;
+use pyreal_plugin_api::{AutoDomain, BotFeature};
+
+use crate::action::{Action, ActionKind};
+use crate::activity::{Activity, After, Answer, Priority, Report, Step, View, Want, LET_GO};
+use crate::character::Stance;
+use crate::clock::Budget;
+use crate::command::Command;
+use crate::inventory::{Inventory, Thing};
+use crate::loot::{
+    in_hurt, too_busy, walk_leg, Attacks, MOST_WALKS, REFUSED_HOLD, STARVE_AFTER, USE_TIMEOUT,
+    WALK_TIMEOUT,
+};
+use crate::world::Place;
+
+use aetheria::Aetheria;
+use byname::ByName;
+use chestkey::{ChestKeys, KeyStep};
+use ground::Ground;
+pub use mana::is_stone as is_mana_stone;
+use mana::Mana;
+use packs::Packs;
+use salvage::{Batch, Salvager};
+use scrolls::Scrolls;
+pub use settings::{LootFrom, RynthSettings, KEYS};
+
+/// How long after a kill its corpse is waited for, and with Boost Loot.
+const GRACE: Duration = Duration::from_secs(2);
+const BOOST_GRACE: Duration = Duration::from_secs(4);
+/// How long going to peace is waited for before the corpse is opened regardless.
+const PEACE_WAIT: Duration = Duration::from_millis(2500);
+/// A gap longer than this between two turns is time spent on something else.
+const TURN_GAP: Duration = Duration::from_millis(500);
+/// How many refusals to open a corpse give it up.
+const OPEN_REFUSALS: u32 = 3;
+/// How many lines of what was left the row shows.
+const ROW_LINES: usize = 3;
+/// How long a key use is waited for: the server walks to the chest first.
+const KEY_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// What one of the other looting jobs sends.
+#[derive(Debug, Clone)]
+enum Extra {
+    Chest(KeyStep),
+    Named(u32),
+    GroundLook,
+    GroundTake,
+    Drain { stone: u32, item: u32 },
+    Unbox(u32),
+    Pack { key: (u32, u32), stacks: (u32, u32) },
+}
+
+/// One send of one of those jobs.
+#[derive(Debug, Clone)]
+struct Job {
+    command: Command,
+    kind: ActionKind,
+    domain: AutoDomain,
+    what: String,
+    extra: Extra,
+}
+
+/// What a pickup is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kind {
+    Keep,
+    Salvage,
+    /// A scroll taken to learn its spell.
+    Learn(u32),
+    /// Taken by a Read rule.
+    Read,
+    /// Taken by a Keep # rule.
+    Count(String),
+    /// Off the character's own corpse.
+    Recover,
+    /// Taken only to be drained into a mana stone.
+    Tap,
+}
+
+/// A pickup under way.
+#[derive(Debug, Clone)]
+struct Taking {
+    item: u32,
+    from: u32,
+    name: String,
+    spell: Option<u32>,
+    kind: Kind,
+    /// The pack asked for, when it is not joining a stack.
+    pack: Option<u32>,
+    /// When the server answered: the item is then waited for to leave the corpse.
+    done_at: Option<Duration>,
+}
+
+/// An item of the claimed corpse not decided yet.
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    since: Duration,
+    asked: Option<Duration>,
+}
+
+/// The corpse in hand.
+#[derive(Debug, Clone)]
+struct Claim {
+    id: u32,
+    name: String,
+    /// Time spent on it: a fight's turn does not count.
+    spent: Duration,
+    last_turn: Option<Duration>,
+    walks: u32,
+    peace_at: Option<Duration>,
+    used_at: Option<Duration>,
+    refusals: u32,
+    opened: bool,
+    /// It shut again after opening.
+    shut: bool,
+    opened_at: Duration,
+    listed_at: Option<Duration>,
+    /// Items decided.
+    processed: BTreeSet<u32>,
+    waiting: BTreeMap<u32, Waiting>,
+    taking: Option<Taking>,
+    /// Failed tries and too-busy sends, by item.
+    tries: BTreeMap<u32, (u32, u32)>,
+    taken: u32,
+    /// The items it was decided to take, by id, with their names.
+    wanted: BTreeMap<u32, String>,
+    /// Left because the pack had no room.
+    crowded: bool,
+}
+
+impl Claim {
+    fn new(id: u32, name: String) -> Self {
+        Self {
+            id,
+            name,
+            spent: Duration::ZERO,
+            last_turn: None,
+            walks: 0,
+            peace_at: None,
+            used_at: None,
+            refusals: 0,
+            opened: false,
+            shut: false,
+            opened_at: Duration::ZERO,
+            listed_at: None,
+            processed: BTreeSet::new(),
+            waiting: BTreeMap::new(),
+            taking: None,
+            tries: BTreeMap::new(),
+            taken: 0,
+            wanted: BTreeMap::new(),
+            crowded: false,
+        }
+    }
+}
+
+/// The action out.
+#[derive(Debug, Clone)]
+enum Sent {
+    Walk,
+    Peace,
+    Open,
+    Describe,
+    Appraise,
+    Take,
+    Salvage(Batch),
+    Read(u32),
+    Extra(Extra),
+}
+
+/// What the window shows of the chest looter.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChestSeen {
+    pub chest: Option<String>,
+    pub key: Option<String>,
+    pub running: bool,
+    /// What was picked and how the run stands, in words.
+    pub line: String,
+}
+
+/// The chest looter's state, which the window reads while the engine holds the looter.
+pub type ChestShown = std::sync::Arc<std::sync::Mutex<ChestSeen>>;
+
+/// The Rynth looter.
+#[derive(Debug, Default)]
+pub struct RynthLoot {
+    pub settings: RynthSettings,
+    claim: Option<Claim>,
+    sent: Option<Sent>,
+    /// Corpses finished, and when.
+    done: BTreeMap<u32, Duration>,
+    /// Corpses set aside, until when.
+    cooling: BTreeMap<u32, Duration>,
+    abandons: BTreeMap<u32, u32>,
+    rare_retries: BTreeMap<u32, u32>,
+    own_rounds: BTreeMap<u32, u32>,
+    /// Corpses appraised: how often, and when last.
+    descriptions: BTreeMap<u32, (u32, Duration)>,
+    /// The open chest already looted, until it shuts.
+    chest_done: Option<u32>,
+    /// Items left for good, by id, and why.
+    left: BTreeMap<u32, String>,
+    /// Spells whose scroll was just taken.
+    learning: BTreeMap<u32, Duration>,
+    /// Items just taken by a Keep # rule, until they are judged in the pack.
+    counted: BTreeMap<u32, String>,
+    refused_packs: BTreeMap<u32, Duration>,
+    salvager: Salvager,
+    scrolls: Scrolls,
+    /// When peace was last asked for to read a scroll.
+    reading_peace: Option<Duration>,
+    /// Opens that came to nothing one after another, and the pause that brings.
+    wedged: u32,
+    halt_until: Duration,
+    numbers: BTreeMap<u32, u32>,
+    next_number: u32,
+    /// The spots a floor hurt the character at this session.
+    hurt: Vec<Place>,
+    attacks: Attacks,
+    killed_at: Option<Duration>,
+    /// No looting until then: the policy or the client refused.
+    hold: Option<Duration>,
+    boosting: bool,
+    notes: Vec<String>,
+    said: BTreeSet<String>,
+    recent: VecDeque<String>,
+    /// What the pack filling up left behind, while it is full.
+    full: Option<String>,
+    chest_keys: ChestKeys,
+    chest_shown: ChestShown,
+    by_name: ByName,
+    ground: Ground,
+    mana: Mana,
+    aetheria: Aetheria,
+    packs: Packs,
+    /// The time of the last turn, for what is asked between turns.
+    now: Duration,
+    report: Report,
+}
+
+impl RynthLoot {
+    #[must_use]
+    pub fn new(settings: RynthSettings) -> Self {
+        Self {
+            settings,
+            ..Self::default()
+        }
+    }
+
+    /// The chest looter's state, kept up to date.
+    #[must_use]
+    pub fn chest_shown(&self) -> ChestShown {
+        self.chest_shown.clone()
+    }
+
+    fn show_chest(&self) {
+        if let Ok(mut shown) = self.chest_shown.lock() {
+            *shown = self.chest_keys.seen();
+        }
+    }
+
+    /// Items left for good, by id, and why.
+    #[must_use]
+    pub fn left(&self) -> &BTreeMap<u32, String> {
+        &self.left
+    }
+
+    /// An action stopped, or dropped, before its answer: the same step may go again.
+    fn put_back(&mut self, sent: &Sent, now: Duration) {
+        match sent {
+            Sent::Salvage(batch) => self.salvager.stopped(batch, now),
+            Sent::Read(id) => self.scrolls.stopped(*id),
+            Sent::Extra(Extra::Chest(_)) => self.chest_keys.stopped(),
+            Sent::Extra(Extra::Drain { .. }) => self.mana.stop(),
+            Sent::Extra(Extra::Unbox(_)) => self.aetheria.stop(),
+            _ => {}
+        }
+        // A pickup stopped is looked at again: it may have gone through.
+        if let Some(claim) = self.claim.as_mut() {
+            claim.last_turn = None;
+            if matches!(sent, Sent::Walk) {
+                claim.walks = claim.walks.saturating_sub(1);
+            }
+            if matches!(sent, Sent::Peace) {
+                claim.peace_at = None;
+            }
+        }
+    }
+
+    /// A command that is no setting: picking and running the chest looter, and the passes done
+    /// by hand. `None` when `key` is none of them.
+    fn command(&mut self, key: &str, value: &str) -> Option<Result<(), String>> {
+        let picked = || {
+            value
+                .split_once(' ')
+                .and_then(|(id, name)| Some((id.parse::<u32>().ok()?, name)))
+                .ok_or_else(|| format!("{key} takes an object's number and name."))
+        };
+        let done = match key {
+            "rynth_chest" => picked().and_then(|(id, n)| self.chest_keys.pick_chest(id, n)),
+            "rynth_key" => picked().and_then(|(id, n)| self.chest_keys.pick_key(id, n)),
+            "rynth_chest_run" => match value {
+                "start" => self.chest_keys.start(),
+                "stop" => {
+                    self.chest_keys.finish("you stopped it", &mut self.notes);
+                    Ok(())
+                }
+                _ => Err(format!("{key} takes start or stop.")),
+            },
+            "rynth_unbox_now" => {
+                self.aetheria.unbox_now();
+                Ok(())
+            }
+            "rynth_cram_now" => {
+                self.packs.cram_now(self.now);
+                Ok(())
+            }
+            "rynth_stack_now" => {
+                self.packs.stack_now(self.now);
+                Ok(())
+            }
+            _ => return None,
+        };
+        self.show_chest();
+        Some(done)
+    }
+
+    /// The jobs done with nothing else to do, between fights.
+    fn chore(&self, inv: &Inventory, view: &View<'_>) -> Option<Job> {
+        if view.world.fight.on() || view.world.threat.engaged() {
+            return None;
+        }
+        self.drain_job(inv, view.now)
+            .or_else(|| self.unbox_job(inv, view.now))
+            .or_else(|| self.packs_job(inv, view.now))
+    }
+
+    fn send_job<C: From<Command>>(&mut self, job: Job, now: Duration) -> Step<C> {
+        match &job.extra {
+            Extra::Chest(step) => self.chest_keys.step_sent(*step, now),
+            Extra::Named(id) => self.by_name.used(*id, now),
+            Extra::Drain { stone, item } => self.drain_sent(*stone, *item, now),
+            Extra::Unbox(target) => self.unbox_sent(*target, now),
+            Extra::Pack { key, stacks } => self.pack_sent(*key, *stacks, now),
+            Extra::GroundLook | Extra::GroundTake => {}
+        }
+        let key = matches!(job.extra, Extra::Chest(KeyStep::Key));
+        let step: Step<C> = self.act(
+            Sent::Extra(job.extra),
+            job.kind,
+            job.domain,
+            job.command,
+            job.what,
+        );
+        match step {
+            Step::Act(a) if key => Step::Act(a.with_timeout(KEY_TIMEOUT)),
+            other => other,
+        }
+    }
+
+    fn extra_answered(&mut self, extra: &Extra, failed: Option<&str>, now: Duration) {
+        match extra {
+            Extra::Chest(_) => self.chest_keys.answered(failed, now),
+            Extra::GroundTake => {
+                if failed.is_some_and(|w| !w.is_empty() && !too_busy(w)) {
+                    self.ground_refused(now);
+                }
+            }
+            Extra::Unbox(_) => self.aetheria.answered(failed, now),
+            // Seen to land, or not, by what the world shows.
+            Extra::Named(_) | Extra::GroundLook | Extra::Drain { .. } | Extra::Pack { .. } => {}
+        }
+    }
+
+    fn inventory<'a>(view: &View<'a>) -> Option<&'a Arc<Inventory>> {
+        view.world.inventory.as_ref()
+    }
+
+    fn number(&mut self, id: u32) -> u32 {
+        let next = &mut self.next_number;
+        *self.numbers.entry(id).or_insert_with(|| {
+            *next += 1;
+            *next
+        })
+    }
+
+    fn say_once(&mut self, line: String) {
+        if self.said.insert(line.clone()) {
+            self.notes.push(line);
+        }
+    }
+
+    fn leave(&mut self, thing: &Thing, container: &str, because: &str) {
+        self.left.insert(thing.id, because.to_owned());
+        let line = format!(
+            "Left the {} in the {container} because {because}.",
+            thing.name
+        );
+        self.notes.push(line.clone());
+        self.recent.push_back(line);
+        while self.recent.len() > ROW_LINES {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Whether a corpse may be opened now: no fight, or a fight with no reachable monster close,
+    /// or Boost Loot with no fight engaged.
+    fn may_open(&self, view: &View<'_>) -> bool {
+        !view.world.fight.on()
+            || (view.world.threat.clear() && !self.attacks.attacked(view))
+            || (self.settings.boost && !view.world.threat.engaged())
+    }
+
+    /// Whether the corpse of a kill just made may still be on its way.
+    fn grace(&self, inv: &Inventory, now: Duration) -> bool {
+        let wait = if self.settings.boost {
+            BOOST_GRACE
+        } else {
+            GRACE
+        };
+        self.killed_at.is_some_and(|t| now.saturating_sub(t) < wait) && !self.blocked_by_pack(inv)
+    }
+
+    fn act<C: From<Command>>(
+        &mut self,
+        sent: Sent,
+        kind: ActionKind,
+        domain: AutoDomain,
+        c: Command,
+        what: String,
+    ) -> Step<C> {
+        self.sent = Some(sent);
+        let timeout = match c {
+            Command::Use(_) => USE_TIMEOUT,
+            Command::Walk { .. } => WALK_TIMEOUT,
+            _ => kind.default_timeout(),
+        };
+        Step::Act(Action::command(kind, Some(domain), C::from(c), what).with_timeout(timeout))
+    }
+
+    /// Send the looted items due for salvage, if any can go now.
+    fn salvage_step<C: From<Command>>(
+        &mut self,
+        inv: &Inventory,
+        now: Duration,
+    ) -> Option<Step<C>> {
+        if !inv.ready || inv.busy {
+            return None;
+        }
+        let batch = self.salvager.batch(
+            inv,
+            now,
+            self.settings.combine_during_salvage,
+            &mut self.notes,
+        )?;
+        Some(self.salvage(batch, now))
+    }
+
+    fn salvage<C: From<Command>>(&mut self, batch: Batch, now: Duration) -> Step<C> {
+        let what = match &batch {
+            Batch::Items { items, .. } if items.len() == 1 => "salvaging 1 item".to_owned(),
+            Batch::Items { items, .. } => format!("salvaging {} items", items.len()),
+            Batch::Bags(bags) => format!("combining {} salvage bags", bags.len()),
+        };
+        self.salvager.sent(&batch, now);
+        let command = Command::Salvage(batch.ids());
+        self.act(
+            Sent::Salvage(batch),
+            ActionKind::Use,
+            AutoDomain::Craft,
+            command,
+            what,
+        )
+    }
+
+    fn salvage_due(&self, inv: &Inventory, now: Duration) -> bool {
+        inv.salvage_tool.is_some() && self.salvager.items_due(now)
+    }
+
+    fn bags_due(&self, inv: &Inventory, now: Duration) -> Option<Vec<u32>> {
+        if !self.settings.combine_salvage {
+            return None;
+        }
+        self.salvager.bags(inv, now)
+    }
+
+    /// Count the time spent on the claimed corpse.
+    fn tick_claim(&mut self, now: Duration) {
+        if let Some(claim) = self.claim.as_mut() {
+            if let Some(last) = claim.last_turn {
+                let gap = now.saturating_sub(last);
+                if gap <= TURN_GAP {
+                    claim.spent += gap;
+                }
+            }
+            claim.last_turn = Some(now);
+        }
+    }
+
+    /// One step with the claimed corpse: walking to it, opening it, looting it.
+    fn claim_step<C: From<Command>>(&mut self, inv: &Inventory, view: &View<'_>) -> Step<C> {
+        let now = view.now;
+        let Some((id, spent)) = self.claim.as_ref().map(|c| (c.id, c.spent)) else {
+            return Step::Working;
+        };
+        let Some(c) = inv.containers.iter().find(|c| c.id == id) else {
+            return Step::Working;
+        };
+        if spent >= self.time_for(c) {
+            self.abandon(inv, "it took too long", now);
+            return Step::Working;
+        }
+        if c.open {
+            return self.loot_open(inv, c, now);
+        }
+        let may_open = self.may_open(view);
+        let Some(claim) = self.claim.as_mut() else {
+            return Step::Working;
+        };
+        if claim.opened && !claim.shut {
+            claim.shut = true;
+            claim.used_at = None;
+            claim.taking = None;
+        }
+        if !may_open {
+            return Step::Working;
+        }
+        let at = format!("{} ({:.0} m)", claim.name, c.distance.max(0.0));
+        if claim.walks < MOST_WALKS {
+            if let Some(leg) = walk_leg(c, self.settings.range_min(), &self.hurt, view) {
+                claim.walks += 1;
+                let what = if leg.round {
+                    format!("going round the floor that hurt, to the {at}")
+                } else {
+                    format!("walking to the {at}")
+                };
+                return self.act(
+                    Sent::Walk,
+                    ActionKind::Move,
+                    AutoDomain::Nav,
+                    Command::Walk {
+                        to: leg.to,
+                        within: leg.within,
+                    },
+                    what,
+                );
+            }
+        }
+        if in_hurt(&self.hurt, c) {
+            let name = claim.name.clone();
+            self.claim = None;
+            self.done.insert(id, now);
+            self.notes.push(format!(
+                "The {name} lies where a floor hurt you, so it was left."
+            ));
+            return Step::Working;
+        }
+        let in_stance = view
+            .world
+            .character
+            .as_ref()
+            .is_some_and(|ch| ch.stance != Stance::Peace);
+        if self.settings.peace_before_open && in_stance && !view.world.threat.engaged() {
+            match claim.peace_at {
+                None => {
+                    claim.peace_at = Some(now);
+                    return self.act(
+                        Sent::Peace,
+                        ActionKind::Mode,
+                        AutoDomain::Loot,
+                        Command::Fight(false),
+                        format!("going to peace to open the {at}"),
+                    );
+                }
+                Some(t) if now.saturating_sub(t) < PEACE_WAIT => return Step::Working,
+                Some(_) => {}
+            }
+        }
+        if claim
+            .used_at
+            .is_some_and(|t| now.saturating_sub(t) < self.settings.open_retry)
+        {
+            return Step::Working;
+        }
+        self.act(
+            Sent::Open,
+            ActionKind::Use,
+            AutoDomain::Loot,
+            Command::Use(id),
+            format!("opening the {at}"),
+        )
+    }
+
+    fn update_report(&mut self, inv: Option<&Inventory>) {
+        self.show_chest();
+        let profile = inv.and_then(|i| i.profile.clone());
+        let mut settings = match &profile {
+            Some(p) => format!("RynthAi's looter with {p}."),
+            None => "RynthAi's looter with no loot profile.".to_owned(),
+        };
+        settings.push_str(match self.settings.loot_from {
+            LootFrom::MyKills => " My kills.",
+            LootFrom::Fellowship => " Fellowship kills.",
+            LootFrom::AllCorpses => " All corpses.",
+        });
+        if self.settings.only_rare_corpses {
+            settings.push_str(" Rare corpses only.");
+        }
+        if self.settings.rares_mode {
+            settings.push_str(" Rares and needed mana stones only.");
+        }
+        let blocked = inv.is_some_and(|i| self.blocked_by_pack(i));
+        if !blocked {
+            self.full = None;
+        }
+        let doing = match (&self.claim, &self.sent) {
+            (_, Some(Sent::Salvage(Batch::Bags(_)))) => "Combining salvage bags.".to_owned(),
+            (_, Some(Sent::Salvage(_))) => "Salvaging.".to_owned(),
+            (_, Some(Sent::Read(_))) => "Reading a scroll.".to_owned(),
+            (Some(c), _) if c.opened => format!("Looting the {}.", c.name),
+            (Some(c), _) => format!("Opening the {}.", c.name),
+            (None, _) if blocked => self
+                .full
+                .clone()
+                .unwrap_or_else(|| "Your pack is full, so corpses wait.".to_owned()),
+            (None, _) => "Waiting for a kill.".to_owned(),
+        };
+        let mut notes = Vec::new();
+        if let Some(e) = inv.and_then(|i| i.profile_error.clone()) {
+            notes.push(e);
+        }
+        if self.salvager.waiting() > 0 && inv.is_some_and(|i| i.salvage_tool.is_none()) {
+            notes.push(
+                "Items to salvage are kept because there is no salvaging tool in the pack."
+                    .to_owned(),
+            );
+        }
+        if self.chest_keys.chest_id().is_some() || self.chest_keys.running() {
+            notes.push(self.chest_keys.status());
+        }
+        notes.extend(self.recent.iter().cloned());
+        self.report = Report {
+            settings: Some(settings),
+            doing: Some(doing),
+            warning: self.claim.is_none() && blocked,
+            notes,
+            ..Report::default()
+        };
+    }
+}
+
+impl<C: From<Command>> Activity<C> for RynthLoot {
+    fn id(&self) -> &str {
+        "auto-loot"
+    }
+
+    fn name(&self) -> &str {
+        "Auto-Loot"
+    }
+
+    /// A corpse waiting behind a fight gets a turn after a while, with no monster close.
+    fn starves_after(&self) -> Option<Duration> {
+        Some(STARVE_AFTER)
+    }
+
+    /// Ahead of combat while Boost Loot has a corpse to loot and no fight is engaged.
+    fn priority(&self) -> Priority {
+        if self.boosting {
+            Priority::Buffs
+        } else {
+            Priority::Loot
+        }
+    }
+
+    fn class(&self) -> Priority {
+        Priority::Loot
+    }
+
+    fn gives_way_to_heals(&self) -> bool {
+        true
+    }
+
+    fn gives_way_to_fights(&self) -> bool {
+        true
+    }
+
+    fn lets_go(&mut self, view: &View<'_>) -> bool {
+        matches!(self.sent, Some(Sent::Walk | Sent::Open)) && self.attacks.attacked(view)
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::Loot)
+    }
+
+    fn see(&mut self, view: &View<'_>) {
+        if !view.world.hazard_hits.is_empty() {
+            if let Some(here) = view.world.position {
+                if !self.hurt.iter().any(|h| h.distance(&here) < 1.0) {
+                    self.hurt.push(here);
+                }
+            }
+        }
+        self.attacks.note(view);
+        if view
+            .world
+            .combat
+            .iter()
+            .any(|e| matches!(e, CombatEvent::Kill { .. }))
+        {
+            self.killed_at = Some(view.now);
+        }
+        self.now = view.now;
+        for line in &view.world.loot_lines {
+            self.aetheria.line(line);
+        }
+        let Some(inv) = Self::inventory(view) else {
+            return;
+        };
+        self.mana.tick(inv, view.now, &mut self.notes);
+        self.aetheria.tick(inv, view.now, &mut self.notes);
+        self.packs.tick(inv, view.now);
+        self.by_name.tick(inv, view.now);
+        self.ground_tick(inv, view.now);
+        self.chest_tick(inv, view);
+        if self
+            .chest_done
+            .is_some_and(|id| !inv.containers.iter().any(|c| c.id == id && c.open))
+        {
+            self.chest_done = None;
+        }
+        self.counted
+            .retain(|id, _| inv.items.get(id).is_none_or(|t| t.judged.is_none()));
+        self.salvager.tick(inv, view.now, &mut self.notes);
+        self.scrolls.tick(
+            inv,
+            view.now,
+            self.settings.read_unknown_scrolls,
+            &mut self.notes,
+        );
+    }
+
+    fn want(&mut self, view: &View<'_>) -> Option<Want> {
+        let inv = Self::inventory(view).cloned();
+        self.update_report(inv.as_deref());
+        self.boosting = false;
+        let inv = inv?;
+        let now = view.now;
+        if self.hold.is_some_and(|t| now < t) || self.attacks.attacked(view) {
+            return None;
+        }
+        let boost = self.settings.boost && !view.world.threat.engaged();
+        if let Some(claim) = &self.claim {
+            let shut = inv.containers.iter().any(|c| c.id == claim.id && !c.open);
+            // An open not made yet waits, wanting nothing, while a fight holds it.
+            if shut && self.sent.is_none() && !self.may_open(view) {
+                return None;
+            }
+            self.boosting = boost;
+            return Some(Want::looting(format!("The {} is being looted.", claim.name)).begun());
+        }
+        if self.sent.is_some() {
+            return Some(Want::because("A looting job is under way."));
+        }
+        if inv.busy {
+            return None;
+        }
+        if self.chest_job(&inv, view).is_some() {
+            return Some(Want::looting("The chest looter has its next step."));
+        }
+        if now >= self.halt_until {
+            if let Some(c) = self.claimable(&inv, now) {
+                if c.open || self.may_open(view) {
+                    self.boosting = boost;
+                    return Some(Want::looting(format!("The {} is near.", c.name)));
+                }
+            }
+            if let Some(c) = self.to_describe(&inv, now) {
+                return Some(Want::looting(format!(
+                    "Whose kill the {} was is not known.",
+                    c.name
+                )));
+            }
+            if self.awaiting_description(&inv, now) {
+                return Some(Want::looting("A corpse's description is on its way."));
+            }
+        }
+        if self.grace(&inv, now) {
+            self.boosting = boost;
+            return Some(Want::looting("A corpse may be on its way."));
+        }
+        if self.ground_waiting(&inv, now) {
+            return Some(Want::looting("Something on the ground is wanted."));
+        }
+        if self.by_name_waiting(&inv, now) {
+            return Some(Want::looting("Something on the name list is near."));
+        }
+        if self.salvage_due(&inv, now) {
+            return Some(Want::because("Looted items are waiting for salvage."));
+        }
+        if self.bags_due(&inv, now).is_some() {
+            return Some(Want::because("Salvage bags can be combined."));
+        }
+        if !view.world.fight.on() && self.scrolls.due(&inv, now).is_some() {
+            return Some(Want::because("A scroll teaches a spell you can learn."));
+        }
+        self.chore(&inv, view)
+            .map(|j| Want::because(format!("Next: {}.", j.what)))
+    }
+
+    fn next(&mut self, view: &View<'_>, _budget: &mut Budget<'_>) -> Step<C> {
+        let Some(inv) = Self::inventory(view).cloned() else {
+            return Step::Working;
+        };
+        let now = view.now;
+        self.tick_claim(now);
+        // The engine asks for a step only with nothing of ours in flight or held, so an action
+        // still unanswered was dropped (held when a pause came, say): it goes again.
+        if let Some(sent) = self.sent.take() {
+            self.put_back(&sent, now);
+        }
+        self.check_claim(&inv, now);
+        self.claim_run_chest(&inv);
+        if self.claim.is_none() && !inv.busy {
+            if let Some(job) = self.chest_job(&inv, view) {
+                return self.send_job(job, now);
+            }
+        }
+        if self.claim.is_none() && now >= self.halt_until && !inv.busy {
+            // Each corpse near is appraised once, then the best one claimed.
+            if let Some(c) = self.to_describe(&inv, now) {
+                let (id, name) = (c.id, c.name.clone());
+                let asked = self.descriptions.get(&id).map_or(0, |(n, _)| *n);
+                self.descriptions.insert(id, (asked + 1, now));
+                return self.act(
+                    Sent::Describe,
+                    ActionKind::Use,
+                    AutoDomain::Loot,
+                    Command::Appraise(id),
+                    format!("appraising the {name} to see whose kill it was"),
+                );
+            }
+            let may_open = self.may_open(view);
+            if let Some(c) = self.claimable(&inv, now).filter(|c| c.open || may_open) {
+                self.claim(c);
+                self.tick_claim(now);
+            }
+        }
+        let step = if self.claim.is_some() {
+            self.claim_step(&inv, view)
+        } else if inv.busy || self.awaiting_description(&inv, now) || self.grace(&inv, now) {
+            Step::Working
+        } else if let Some(job) = self.ground_job(&inv, now) {
+            self.send_job(job, now)
+        } else if self.ground.busy() {
+            Step::Working
+        } else if let Some(job) = self.by_name_job(&inv, now) {
+            self.send_job(job, now)
+        } else if let Some(step) = self.salvage_step(&inv, now) {
+            step
+        } else if let Some(bags) = self.bags_due(&inv, now) {
+            if inv.ready {
+                self.salvage(Batch::Bags(bags), now)
+            } else {
+                Step::Working
+            }
+        } else if self.salvage_due(&inv, now) {
+            Step::Working
+        } else if let Some(t) = (!view.world.fight.on())
+            .then(|| self.scrolls.due(&inv, now))
+            .flatten()
+        {
+            let (id, name) = (t.id, t.name.clone());
+            let in_stance = view
+                .world
+                .character
+                .as_ref()
+                .is_some_and(|ch| ch.stance != Stance::Peace);
+            if !inv.ready {
+                Step::Working
+            } else if in_stance
+                && self.settings.peace_before_open
+                && self
+                    .reading_peace
+                    .is_none_or(|t| now.saturating_sub(t) >= PEACE_WAIT * 2)
+            {
+                self.reading_peace = Some(now);
+                self.act(
+                    Sent::Peace,
+                    ActionKind::Mode,
+                    AutoDomain::Loot,
+                    Command::Fight(false),
+                    format!("going to peace to read the {name}"),
+                )
+            } else {
+                self.scrolls.reading(id, now);
+                self.act(
+                    Sent::Read(id),
+                    ActionKind::Use,
+                    AutoDomain::Loot,
+                    Command::Use(id),
+                    format!("reading the {name}"),
+                )
+            }
+        } else if let Some(job) = self.chore(&inv, view) {
+            self.send_job(job, now)
+        } else if self.by_name_waiting(&inv, now) {
+            Step::Working
+        } else {
+            Step::Done("nothing is left to loot".into())
+        };
+        self.update_report(Some(&inv));
+        step
+    }
+
+    fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
+        let now = view.now;
+        let Some(sent) = self.sent.take() else {
+            return After::More;
+        };
+        let stopped = answer.gave_way() || matches!(answer, Answer::Failed(w) if w == LET_GO);
+        // A world that will not change the stance does not stop the looting.
+        if matches!((&sent, answer), (Sent::Peace, Answer::Refused(_))) {
+            return After::More;
+        }
+        if let Answer::Refused(why) = answer {
+            // The gate or the client refused: no looting for a minute, or every tick would ask.
+            self.hold = Some(now + REFUSED_HOLD);
+            if let Sent::Salvage(batch) = &sent {
+                self.salvager.stopped(batch, now);
+            }
+            if matches!(sent, Sent::Extra(_)) {
+                self.chest_keys
+                    .finish("the client refused", &mut self.notes);
+                self.ground.reset();
+                self.mana.stop();
+                self.aetheria.stop();
+            }
+            self.claim = None;
+            self.say_once(format!("Auto-Loot waits a minute: {why}"));
+            return After::Done(String::new());
+        }
+        // Stopped for a heal, a fight or the player: the same step goes again once it is done,
+        // and the time it took is not the corpse's.
+        if stopped {
+            self.put_back(&sent, now);
+            return After::More;
+        }
+        // The time the action took is the corpse's.
+        if let Some(claim) = self.claim.as_mut() {
+            if let Some(last) = claim.last_turn.replace(now) {
+                claim.spent += now.saturating_sub(last);
+            }
+        }
+        let failed = match answer {
+            Answer::Failed(why) => Some(why.as_str()),
+            Answer::TimedOut => Some(""),
+            Answer::Done | Answer::Refused(_) => None,
+        };
+        let inv = Self::inventory(view).cloned().unwrap_or_default();
+        match sent {
+            Sent::Walk => {
+                if let Some(why) = failed {
+                    let because = if why.is_empty() {
+                        "the walk there took too long"
+                    } else {
+                        "the way there was blocked"
+                    };
+                    self.abandon(&inv, because, now);
+                }
+            }
+            Sent::Open => {
+                if let Some(claim) = self.claim.as_mut() {
+                    claim.used_at = Some(now);
+                    // Too busy or no answer: sent again in a while. A refusal counts.
+                    if failed.is_some_and(|w| !w.is_empty() && w != "busy" && !too_busy(w)) {
+                        claim.refusals += 1;
+                        if claim.refusals >= OPEN_REFUSALS {
+                            self.abandon(&inv, "the server refused to open it", now);
+                        }
+                    }
+                }
+            }
+            Sent::Take => self.take_answered(&inv, failed, now),
+            Sent::Salvage(batch) => self.salvager.answered(batch, now),
+            Sent::Read(id) => {
+                if failed.is_some() {
+                    self.scrolls.refused(id, &mut self.notes);
+                }
+            }
+            Sent::Extra(extra) => self.extra_answered(&extra, failed, now),
+            Sent::Peace | Sent::Describe | Sent::Appraise => {}
+        }
+        self.update_report(Some(&inv));
+        After::More
+    }
+
+    fn reset(&mut self) {
+        if let Some(Sent::Salvage(batch)) = &self.sent {
+            let batch = batch.clone();
+            self.salvager.stopped(&batch, Duration::ZERO);
+        }
+        self.claim = None;
+        self.sent = None;
+        self.boosting = false;
+        self.chest_keys.stopped();
+        self.ground.reset();
+        self.mana.stop();
+        self.aetheria.stop();
+    }
+
+    fn switched_off(&mut self) {
+        self.chest_keys
+            .finish("looting was stopped", &mut self.notes);
+        self.aetheria.cancel();
+        self.packs.cancel();
+    }
+
+    fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
+    fn report(&self) -> Report {
+        self.report.clone()
+    }
+
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
+        self.command(key, value)
+            .unwrap_or_else(|| self.settings.set(key, value))
+    }
+}
+
+#[cfg(test)]
+mod tests;

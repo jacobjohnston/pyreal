@@ -374,3 +374,28 @@ fn work_beside_the_turn_goes_with_an_action_in_flight_at_most_one_every_5_second
         "the read never took the turn"
     );
 }
+
+#[test]
+fn a_route_or_loot_boosted_above_its_class_still_waits_out_autovendors_errand() {
+    for (id, class, feature) in [
+        ("route", Priority::Travel, BotFeature::CombatRoute),
+        ("loot", Priority::Loot, BotFeature::Loot),
+    ] {
+        let mut r = Rig::new();
+        stub(
+            &mut r,
+            id,
+            Priority::Buffs,
+            class,
+            feature,
+            Some(Want::because("The next point is 20 metres off.")),
+        );
+        r.on(feature).unwrap();
+        r.tick();
+        assert_eq!(r.world.whats(), [id]);
+        r.auto.set_errand(&mut r.world, true);
+        assert_eq!(r.world.count("halt"), 1, "{id}: {:?}", r.world.calls);
+        r.run(3.0, 0.5);
+        assert_eq!(r.world.whats(), [id], "{id} acted during the errand");
+    }
+}

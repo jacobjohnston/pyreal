@@ -105,8 +105,18 @@ fn family(cat: &Catalogue, name: &str) -> FamilyKey {
         .unwrap_or_else(|| panic!("{name} is a family: {keys:?}"))
 }
 
+/// The character forgets Zongo's Fist, a Strength buff no character can learn. It is level VII
+/// with difficulty 420, so Spell Difficulty would cast it from 335 ahead of Might of the Lugians.
+pub(crate) fn unlearnable_forgotten(mut c: Character) -> Character {
+    let book = Arc::make_mut(&mut c.book);
+    let cat = Arc::clone(&book.catalogue);
+    book.known
+        .retain(|id| cat.spells.get(id).is_none_or(|s| s.name != "Zongo's Fist"));
+    c
+}
+
 fn best(era: Era, name: &str, skill: u32) -> String {
-    let c = knowing_all(catalogue(era), skill, &[]);
+    let c = unlearnable_forgotten(knowing_all(catalogue(era), skill, &[]));
     let key = family(&c.book.catalogue, name);
     buff::best(&c, key, &BuffSettings::default())
         .map(|s| s.name.clone())
@@ -159,17 +169,19 @@ fn strength_self_has_six_levels_in_1999_seven_in_2005_and_eight_at_the_end_of_re
 
 #[test]
 fn a_familys_best_castable_level_follows_the_skill_in_each_era() {
-    // Difficulty plus a margin of 20: VI is 250, VII 300, VIII 400.
+    // RynthAi's spell levels: III asks for 135, VI 285, VII 335, VIII 435.
     for (era, skill, want) in [
         (Era::Launch, 150, "Strength Self III"),
         (Era::Launch, 290, "Strength Self VI"),
         (Era::Launch, 450, "Strength Self VI"),
         (Era::Classic, 290, "Strength Self VI"),
-        (Era::Classic, 320, "Might of the Lugians"),
+        (Era::Classic, 334, "Strength Self VI"),
+        (Era::Classic, 335, "Might of the Lugians"),
         (Era::Classic, 450, "Might of the Lugians"),
-        (Era::Retail, 319, "Strength Self VI"),
+        (Era::Retail, 334, "Strength Self VI"),
         (Era::Retail, 400, "Might of the Lugians"),
-        (Era::Retail, 420, "Incantation of Strength Self"),
+        (Era::Retail, 434, "Might of the Lugians"),
+        (Era::Retail, 435, "Incantation of Strength Self"),
     ] {
         assert_eq!(
             best(era, "Strength Self", skill),
@@ -177,10 +189,8 @@ fn a_familys_best_castable_level_follows_the_skill_in_each_era() {
             "{era:?} at {skill}"
         );
     }
-    assert_eq!(
-        best(Era::Retail, "Strength Self", 15),
-        "Strength Self I needs Creature Enchantment of 21 to cast reliably, and this character has 15."
-    );
+    // Level I is always cast.
+    assert_eq!(best(Era::Retail, "Strength Self", 15), "Strength Self I");
 }
 
 #[test]

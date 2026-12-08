@@ -37,12 +37,40 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 file layout as UtilityBelt's route reader reads it (UtilityBelt is MIT-licensed); the format is
 described in [nav.md](nav.md). No code is copied.
 
-## RynthSuite (RynthAi's files, Metaf metas and the damage seed)
+## RynthSuite (RynthAi and RynthCore)
 
-The readers of RynthAi's settings and monster files, of metas written as Metaf text (`.af`) and of
-RynthSuite's damage seed (`core/plugin-host/src/automation/files/`) follow the shapes as
-RynthSuite's source reads and writes them (RynthSuite is MIT-licensed); the formats are described in
-[../automation-files.md](../automation-files.md). No code is copied.
+RynthSuite's author ports RynthAi into Pyreal. Pyreal's automation follows RynthAi's own code in
+the route steering, the RynthAi looter (`core/automation/src/rynth_loot/`), AutoVendor, the spell
+difficulty levels and the independent automation switches. The RynthAi Settings window
+(`pyreal/client/crates/horizon/src/ui/panels/rynth_settings/`) takes its rows, labels and tooltips
+from RynthCore's `SettingsData.cs`, the dashboard redraws RynthAi's `InstrumentDashboard.cs`, and
+the meta harness's conformance table comes from `ExpressionTests.cs`. The readers of RynthAi's
+settings and monster files, of metas written as Metaf text (`.af`) and of RynthSuite's damage seed
+(`core/plugin-host/src/automation/files/`) follow RynthSuite's source; the formats are described in
+[../automation-files.md](../automation-files.md). Both are under the MIT licence:
+
+```text
+Copyright (c) 2025 tombohar (RynthSuite)
+Copyright (c) 2026 Tom Bohar (RynthCore)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Players' files the tests read
 
@@ -155,3 +183,36 @@ publish; no program's code was read or copied. What is carried is described in
 
 - **Luau** (MIT, Roblox Corporation), built from source by the `luau0-src` crate.
 - **mlua** (MIT), the Rust bindings to the VM.
+
+## UtilityBelt (AutoTrade)
+
+AutoTrade (`core/plugin-host/src/automation/autotrade.rs` and its `autotrade/` folder) is ported
+from UtilityBelt's AutoTrade tool (`UtilityBelt/Tools/AutoTrade.cs`, with the item-safety checks of
+`UtilityBelt/Lib/Util.cs`) by way of RynthSuite's port of it: its behaviour, settings, commands,
+profile folders and auto-accept lists. The source is
+<https://gitlab.com/utilitybelt/utilitybelt.gitlab.io>, under the MIT licence (the repository's
+README says so; it has no copyright line, so the notice names its contributors):
+
+```text
+MIT License
+
+Copyright (c) the UtilityBelt contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
