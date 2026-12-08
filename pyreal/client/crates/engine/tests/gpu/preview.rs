@@ -1,6 +1,7 @@
 //! A preview space draws its bodies' particles as the world draws them: the smoke an Umbraen body's
 //! default script makes shows in the space's picture, turned to its camera; an Undead's flame is a
-//! body of fire, added light carrying a lamp; an Empyrean's eyes are creatures' light.
+//! body of fire, added light carrying a lamp; an Empyrean's eyes are creatures' light; a
+//! Penumbraen's crown is the world's crown smoke.
 
 use std::sync::Arc;
 
@@ -15,6 +16,8 @@ const SMOKING: DataId = DataId(0x0200_196F);
 const BURNING: DataId = DataId(0x0200_1A9C);
 /// The Empyrean female body, whose eyes glow.
 const GLOWING: DataId = DataId(0x0200_1A10);
+/// The Penumbraen male body with its crown, whose head streams smoke.
+const CROWNED: DataId = DataId(0x0200_196E);
 
 #[test]
 fn a_preview_space_draws_its_bodies_particles() {
@@ -45,6 +48,28 @@ fn an_empyreans_eyes_are_creatures_light_in_a_preview() {
         "the eyes are drawn as light"
     );
     assert_added(&with, "eyes", 2);
+}
+
+#[test]
+fn a_penumbraens_crown_is_crown_smoke_in_a_preview() {
+    let (with, _, made) = particle_pictures(CROWNED);
+    assert!(
+        made.draws.is_empty(),
+        "no crown puff is drawn as its picture"
+    );
+    assert!(
+        made.crown.len() > 20,
+        "the crown's balls: {}",
+        made.crown.len()
+    );
+    let covering = with.iter().filter(|p| p[3] > 8).count();
+    let dark = with
+        .iter()
+        .filter(|p| p[3] > 8 && p[..3].iter().all(|c| *c < 96))
+        .count();
+    eprintln!("the crown smoke covers {covering} pixels, {dark} of them dark");
+    assert!(covering > 20, "the crown smoke shows: {covering} pixels");
+    assert!(dark * 10 >= covering * 9, "the crown smoke is dark");
 }
 
 /// `picture` shows `what` as light added over more than `least` pixels, hiding none behind it.
@@ -88,7 +113,7 @@ fn particle_pictures(
     let made = pyreal_engine::preview::particles(&mut engine.particles, &hosts[0].driver, eye);
     engine.particles.hosts = hosts;
     assert!(
-        !made.draws.is_empty() || !made.fire.is_empty(),
+        !made.draws.is_empty() || !made.fire.is_empty() || !made.crown.is_empty(),
         "the body gives off particles"
     );
     engine.upload().expect("the pools");
@@ -117,7 +142,7 @@ fn particle_pictures(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let mut picture = |draws: &[_], fire: &[_]| {
+    let mut picture = |draws: &[_], fire: &[_], crown: &[_]| {
         pass.draw(
             &engine.gpu,
             &engine.scene,
@@ -125,6 +150,7 @@ fn particle_pictures(
             &view,
             draws,
             fire,
+            crown,
             &target,
         );
         pyreal_engine::read_texture(&engine.gpu, &target, 4)
@@ -132,5 +158,9 @@ fn particle_pictures(
             .0
             .to_vec()
     };
-    (picture(&made.draws, &made.fire), picture(&[], &[]), made)
+    (
+        picture(&made.draws, &made.fire, &made.crown),
+        picture(&[], &[], &[]),
+        made,
+    )
 }

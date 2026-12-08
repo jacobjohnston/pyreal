@@ -442,6 +442,10 @@ fn puff_reach(i: u32, kind: u32) -> vec4<f32> {
     if (kind == PUFF_SNOW) {
         return vec4<f32>(b.xyz, b.w * SNOW_CUT);
     }
+    // A crown's stream is bent out of its balls (`crown_at`).
+    if (kind == SMOKES_CROWN) {
+        return vec4<f32>(b.xyz, b.w + crown_grow(puff_age(i)));
+    }
     if (kind == PUFF_GAS && gas_pools(i)) {
         return vec4<f32>(b.xyz, b.w * gas_wide(i));
     }
@@ -586,6 +590,9 @@ fn puff_lamp_px(b: vec4<f32>) -> vec2<f32> {
 // The lamps' light at point `b`, found by the clusters at pixel `px` (a volume takes a lamp alike
 // from every side, so not by the view).
 fn puff_lamp_light(b: vec4<f32>, px: vec2<f32>, indoor: bool) -> vec3<f32> {
+    if (has(F_VAPOUR_DARK)) {
+        return vec3<f32>(0.0);
+    }
     let at = puff_lamp_px(b);
     let up = vec3<f32>(0.0, 0.0, 1.0);
     return lamps_held_open(lamp_light(b.xyz, up, up, 1.0, vec3<f32>(0.0),
@@ -1101,7 +1108,7 @@ fn puff_seen(in: PuffOut) -> vec4<f32> {
     }
     var lamps = vec3<f32>(0.0);
     let steam = kind != 0u;
-    if (has(F_LAMPS) && !steam) {
+    if (has(F_LAMPS) && !has(F_VAPOUR_DARK) && !steam) {
         let bits = select(0u, G_INDOOR, indoor);
         lamps = lamps_held_open(lamp_light(mid, -dir, -dir, 1.0, vec3<f32>(0.0), bits, depth, px, false).diffuse
             * ACID_LAMPS, indoor);

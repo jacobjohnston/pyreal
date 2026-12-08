@@ -39,6 +39,7 @@ fn modules() -> Vec<(&'static str, String)> {
         ("whole picture", whole.to_owned()),
         ("preview", pyreal_engine::preview::source()),
         ("preview fire", pyreal_engine::preview::fire_source()),
+        ("preview crown", pyreal_engine::preview::crown_source()),
         ("air froxels", source::air_froxels()),
         ("air apply", source::air_apply()),
         ("precipitation", source::precipitation()),

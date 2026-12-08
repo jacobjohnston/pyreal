@@ -372,13 +372,15 @@ impl Previews {
             glam::Quat::IDENTITY
         };
         let eye = glam::Vec3::new(f.origin.x, f.origin.y, f.origin.z);
-        // Their particles as the world draws them: fire as fire, creatures' lights as light.
-        let (mut fire, mut lamps) = (Vec::new(), Vec::new());
+        // Their particles as the world draws them: fire as fire, creatures' lights as light, a
+        // Shadow's crown as smoke.
+        let (mut fire, mut lamps, mut crown) = (Vec::new(), Vec::new(), Vec::new());
         for o in &space.objects {
             let made = pyreal_engine::preview::particles(&mut engine.particles, &o.body, eye);
             draws.extend(made.draws);
             fire.extend(made.fire);
             lamps.extend(made.lamps);
+            crown.extend(made.crown);
         }
         let view = glam::Mat4::look_to_rh(eye, q * glam::Vec3::Y, q * glam::Vec3::Z);
         let proj = glam::Mat4::perspective_rh(fov.clamp(0.01, 3.1), w / h, 0.05, 500.0);
@@ -429,6 +431,7 @@ impl Previews {
             &pview,
             &draws,
             &fire,
+            &crown,
             picture,
         );
         Some(picture.create_view(&Default::default()))

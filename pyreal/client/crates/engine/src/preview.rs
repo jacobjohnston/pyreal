@@ -47,6 +47,51 @@ pub struct PreviewParticles {
     pub fire: Vec<crate::flames::Flame>,
     /// The world's lamps for them.
     pub lamps: Vec<crate::lamps::Lamp>,
+    /// Its crown smoke's balls ([`crate::puffs::CROWN`]), marched as the world marches them.
+    pub crown: Vec<CrownBall>,
+}
+
+/// A ball of a crown's smoke in a preview space ([`crate::puffs::crown_ball`]): its centre and
+/// reach, how strong it is, its age (0 to 1 of its life), where its body stands (its noise is laid
+/// out from there) and its picture's linear colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrownBall {
+    pub at: Vec3,
+    pub reach: f32,
+    pub strength: f32,
+    pub age: f32,
+    pub from: Vec3,
+    pub tint: Vec3,
+}
+
+impl CrownBall {
+    /// Its record as `preview_crown.wgsl` reads it.
+    #[must_use]
+    pub fn bytes(&self) -> [u8; 64] {
+        let mut out = [0u8; 64];
+        let v = [
+            self.at.x,
+            self.at.y,
+            self.at.z,
+            self.reach,
+            self.strength,
+            self.age,
+            0.0,
+            0.0,
+            self.from.x,
+            self.from.y,
+            self.from.z,
+            0.0,
+            self.tint.x,
+            self.tint.y,
+            self.tint.z,
+            0.0,
+        ];
+        for (k, x) in v.iter().enumerate() {
+            out[k * 4..k * 4 + 4].copy_from_slice(&x.to_le_bytes());
+        }
+        out
+    }
 }
 
 /// The live particles of `driver`'s emitters seen from `eye`, as the world's particle pass draws
@@ -97,6 +142,29 @@ pub fn particles(
             Some(r) => *r,
             None => continue,
         };
+        // A crown's smoke is balls the crown pass marches, not pictures.
+        if role == Role::Volume(crate::puffs::CROWN) && particles.smoke {
+            let a = driver.particle_parent_frame().origin;
+            let half = e.info.start_scale * sprite.size;
+            for p in e.live() {
+                if p.translucency >= 1.0 || p.scale <= 0.0 {
+                    continue;
+                }
+                #[allow(clippy::cast_possible_truncation)] // a particle's share of its life
+                let age = (p.lifetime / p.lifespan.max(1e-3)).clamp(0.0, 1.0) as f32;
+                let (reach, keep) = crate::puffs::crown_ball(half, age);
+                let o = p.frame.origin;
+                made.crown.push(CrownBall {
+                    at: Vec3::new(o.x, o.y, o.z),
+                    reach,
+                    strength: (1.0 - p.translucency).clamp(0.0, 1.0) * keep,
+                    age,
+                    from: Vec3::new(a.x, a.y, a.z),
+                    tint: sprite.colour,
+                });
+            }
+            continue;
+        }
         let glow = match (role, sprite.glow) {
             (Role::Glow(kind), Some(g)) if particles.smoke => Some((kind, g)),
             _ => None,
@@ -205,6 +273,7 @@ pub struct PreviewView {
 const RECORD_SIZE: u64 = 64;
 const FRAME_SIZE: u64 = 144;
 const FIRE_FRAME_SIZE: u64 = 176;
+const CROWN_FRAME_SIZE: u64 = 208;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// The pass: its pipelines and buffers.
@@ -220,6 +289,8 @@ pub struct PreviewPass {
     fire_layout: wgpu::BindGroupLayout,
     fire: wgpu::RenderPipeline,
     fire_frame: wgpu::Buffer,
+    crown: wgpu::RenderPipeline,
+    crown_frame: wgpu::Buffer,
 }
 
 /// The material table's records and flags, cut from the shared header (which also declares the
@@ -291,6 +362,21 @@ pub fn fire_source() -> String {
         cut(flames, "fn fire_colour(", ""),
         flicker_defs().replace("pf.time.x", "frame.sun_light.w"),
         include_str!("shaders/body_fire.wgsl")
+    )
+}
+
+/// The crown pass's shader: the world's crown smoke (`crown.wgsl`) over the preview's picture,
+/// with the world's smoke noise (`particles.wgsl`'s `smoke_value`, `smoke.wgsl`'s `smokes_fbm3`).
+#[must_use]
+pub fn crown_source() -> String {
+    let particles = include_str!("shaders/particles.wgsl");
+    format!(
+        "{}\n{}\n{}\n{}\n{}",
+        include_str!("shaders/preview_crown.wgsl"),
+        cut(particles, "fn smoke_hash(", ""),
+        cut(particles, "fn smoke_value(", ""),
+        cut(include_str!("shaders/smoke.wgsl"), "fn smokes_fbm3(", ""),
+        include_str!("shaders/crown.wgsl")
     )
 }
 
@@ -420,6 +506,18 @@ impl PreviewPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let crown = added_pipeline(
+            gpu,
+            &fire_layout,
+            ("preview crown", &crown_source(), "vs_crown", "fs_crown"),
+            premultiplied,
+        );
+        let crown_frame = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview crown frame"),
+            size: CROWN_FRAME_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             layout,
             opaque,
@@ -431,12 +529,15 @@ impl PreviewPass {
             fire_layout,
             fire,
             fire_frame,
+            crown,
+            crown_frame,
         }
     }
 
     /// Draws `draws` seen as `view` into `target` (of [`crate::overlay::FORMAT`]), cleared to
-    /// nothing first, then the bodies of fire in `fire` ([`PreviewParticles::fire`]) over them. The
-    /// pools and the material table must be uploaded.
+    /// nothing first, then the bodies of fire in `fire` ([`PreviewParticles::fire`]) and the crown
+    /// smoke of `crown` ([`PreviewParticles::crown`]) over them. The pools and the material table
+    /// must be uploaded.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -446,6 +547,7 @@ impl PreviewPass {
         view: &PreviewView,
         draws: &[PreviewDraw],
         fire: &[crate::flames::Flame],
+        crown: &[CrownBall],
         target: &wgpu::Texture,
     ) {
         let Some(material_group) = materials.group() else {
@@ -604,6 +706,16 @@ impl PreviewPass {
                 (&target_view, target.size()),
             );
         }
+        if !crown.is_empty() {
+            self.draw_crown(
+                gpu,
+                &mut enc,
+                (view, eye),
+                crown,
+                &depth_view,
+                (&target_view, target.size()),
+            );
+        }
         gpu.queue.submit([enc.finish()]);
     }
 
@@ -688,6 +800,82 @@ impl PreviewPass {
     }
 }
 
+impl PreviewPass {
+    /// The crown smoke of `crown` laid over `target` (of `size`), seen as `view` from `eye`, cut by
+    /// the depth its bodies left: one card over the picture.
+    fn draw_crown(
+        &self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        (view, eye): (&PreviewView, Vec3),
+        crown: &[CrownBall],
+        depth: &wgpu::TextureView,
+        (target, size): (&wgpu::TextureView, wgpu::Extent3d),
+    ) {
+        let balls: Vec<u8> = crown.iter().flat_map(CrownBall::bytes).collect();
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview crown"),
+            size: balls.len() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&buffer, 0, &balls);
+        let mut frame = Vec::with_capacity(usize::try_from(CROWN_FRAME_SIZE).unwrap_or(0));
+        let mut put = |v: &[f32]| {
+            for x in v {
+                frame.extend_from_slice(&x.to_le_bytes());
+            }
+        };
+        put(&view.view_proj.to_cols_array());
+        put(&view.view_proj.inverse().to_cols_array());
+        #[allow(clippy::cast_precision_loss)] // a few balls
+        put(&eye.extend(crown.len() as f32).to_array());
+        put(&view.light_dir.extend(view.time).to_array());
+        put(&view.light.extend(0.0).to_array());
+        put(&view.ambient.extend(0.0).to_array());
+        #[allow(clippy::cast_precision_loss)] // a picture's size
+        put(&[0.0, 0.0, size.width as f32, size.height as f32]);
+        gpu.queue.write_buffer(&self.crown_frame, 0, &frame);
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("preview crown"),
+            layout: &self.fire_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.crown_frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("preview crown"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.crown);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 /// The fire pass's layout and pipeline: a card over each body's ball, its light added.
 fn fire_pipeline(
     gpu: &Gpu,
@@ -729,24 +917,43 @@ fn fire_pipeline(
             },
         ],
     });
-    let module = gpu.shader("preview fire", &fire_source());
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("preview fire"),
-        bind_group_layouts: &[Some(&layout)],
-        immediate_size: 0,
-    });
-    let pipeline = gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
-        label: Some("preview fire"),
+    let pipeline = added_pipeline(
+        gpu,
+        &layout,
+        ("preview fire", &fire_source(), "vs_fire", "fs_fire"),
+        premultiplied,
+    );
+    (layout, pipeline)
+}
+
+/// A pass over the preview's picture with `layout`: its shader's `label`, `source` and vertex and
+/// fragment entries, blended `premultiplied`, no vertex buffers and no depth.
+fn added_pipeline(
+    gpu: &Gpu,
+    layout: &wgpu::BindGroupLayout,
+    (label, source, vs, fs): (&str, &str, &str, &str),
+    premultiplied: wgpu::BlendComponent,
+) -> wgpu::RenderPipeline {
+    let module = gpu.shader(label, source);
+    let pipeline_layout = gpu
+        .device
+        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(layout)],
+            immediate_size: 0,
+        });
+    gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+        label: Some(label),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &module,
-            entry_point: Some("vs_fire"),
+            entry_point: Some(vs),
             compilation_options: Default::default(),
             buffers: &[],
         },
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs_fire"),
+            entry_point: Some(fs),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: crate::overlay::FORMAT,
@@ -762,6 +969,5 @@ fn fire_pipeline(
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
-    });
-    (layout, pipeline)
+    })
 }

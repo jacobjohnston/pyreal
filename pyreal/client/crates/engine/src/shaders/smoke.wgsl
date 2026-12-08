@@ -55,6 +55,8 @@ const SMOKES_STREAKS: i32 = 3;
 const SMOKES_GRAIN: f32 = 22.0;
 const SMOKES_LUMP: f32 = 0.6;
 const SMOKES_FAR: f32 = 0.6;
+// A Shadow's crown smoke (`puffs::CROWN`), shaped by `crown.wgsl`.
+const SMOKES_CROWN: u32 = 12u;
 
 // A kind's look: its thickness (optical depth through a whole puff), how much of its picture's
 // colour it scatters, how far noise wears its edge, its noise cells over its puffs' mean reach,
@@ -79,6 +81,10 @@ fn smokes_kind(kind: u32) -> SmokesKind {
     if (kind == 4u) {
         // Dust: thinner, sandy, grainy, whirling.
         return SmokesKind(1.0, 0.8, 0.95, 3.2, 0.9, 0.25, 0.7, 0.35, 1.5, 1.0, 1.4);
+    }
+    if (kind == SMOKES_CROWN) {
+        // A crown's smoke: thin threads, dark as its picture, the noise its own (`crown_at`).
+        return SmokesKind(CROWN_THICK, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.45, 0.0, 0.85, 0.0);
     }
     // Smoke: thick, dark as its picture, rolling up.
     return SmokesKind(3.0, 1.0, 0.9, 3.0, 0.15, 0.35, 0.0, 0.45, 0.0, 0.85, 0.0);
@@ -144,6 +150,10 @@ struct SmokesField {
     albedo: vec3<f32>,
     // A whirl's axis (none: not a whirl).
     axis: vec3<f32>,
+    // A crown's smoke (1), drawn as threads (`crown_at`), and the mean age of its balls the view
+    // crosses.
+    crown: f32,
+    aged: f32,
 }
 
 // Three octaves of value noise, 0 to 1.
@@ -167,6 +177,9 @@ fn smokes_cs(a: f32) -> vec2<f32> {
 // its whirl's streaks and its grains.
 fn smokes_at(x: vec3<f32>, f: SmokesField, near: ptr<function, array<u32, SMOKES_NEAR>>, n_near: u32,
            fine: bool) -> vec2<f32> {
+    if (f.crown > 0.5) {
+        return vec2<f32>(crown_at(x, f.centre, f.seed, frame.wind.w, f.aged, near, n_near), 1.0);
+    }
     var shape = 0.0;
     var rho = 0.0;
     for (var k = 0u; k < n_near; k++) {
@@ -242,6 +255,19 @@ fn smokes_at(x: vec3<f32>, f: SmokesField, near: ptr<function, array<u32, SMOKES
     return vec2<f32>(fk.thick * dense * rho / shape, albedo);
 }
 
+// A crown's ball `i` for `crown.wgsl`: centre and reach, strength and age.
+fn crown_ball(i: u32) -> vec4<f32> {
+    return smokes_ball(i);
+}
+
+fn crown_weight(i: u32) -> f32 {
+    return SMOKES_STRENGTH * clamp(particles[i].alpha, 0.0, 1.0);
+}
+
+fn crown_age(i: u32) -> f32 {
+    return puff_age(i);
+}
+
 // The smoke of the run `in` draws (a puff kind of `SMOKE` or more): its light, pre-exposed and
 // premultiplied, and how much of what is behind it shows through.
 fn smokes_volume(in: PuffOut) -> vec4<f32> {
@@ -271,8 +297,14 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
     var hi = t0;
     var tint = vec3<f32>(0.0);
     var tint_w = 0.0;
+    var aged = 0.0;
+    // A crown's stream is bent out of its balls (`crown_at`): those it may reach are gathered.
+    let crown = ((p.material >> 23u) & PUFF_KINDS) == SMOKES_CROWN;
     for (var k = 0u; k < count && n_near < SMOKES_NEAR; k++) {
-        let b = smokes_ball(first + k);
+        var b = smokes_ball(first + k);
+        if (crown) {
+            b.w += crown_grow(puff_age(first + k));
+        }
         let tc = dot(b.xyz - eye, dir);
         let off = distance(b.xyz, eye + dir * tc);
         if (off < b.w && tc + b.w > t0 && tc - b.w < t1) {
@@ -284,6 +316,7 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
             let w = clamp(particles[first + k].alpha, 0.0, 1.0) * half + 1e-5;
             tint += puff_tint(particles[first + k].flags) * w;
             tint_w += w;
+            aged += puff_age(first + k) * w;
         }
     }
     t0 = max(t0, lo);
@@ -298,6 +331,10 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
     var tau_up: array<f32, SMOKES_TAPS>;
     for (var k = 0; k < SMOKES_TAPS; k++) {
         let x = eye + dir * mix(t0, t1, (f32(k) + 0.5) / f32(SMOKES_TAPS));
+        // A crown's threads are too thin to shade themselves.
+        if (crown) {
+            continue;
+        }
         tau_sun[k] = select(smokes_depth(x, l, first, count), 0.0, indoor);
         tau_up[k] = smokes_depth(x, vec3<f32>(0.0, 0.0, 1.0), first, count);
     }
@@ -316,10 +353,15 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
     if (((p.material >> 23u) & PUFF_KINDS) == SMOKES_WHIRLING) {
         axis = vec3<f32>(particles[first].m1.y, particles[first].m2.z, particles[first].m2.x);
     }
-    let f = SmokesField(puff_body(first), fk, smokes_cs(time * fk.swirl), cells, carried, 0.0, size, albedo, axis);
+    let f = SmokesField(puff_body(first), fk, smokes_cs(time * fk.swirl), cells, carried, 0.0, size, albedo, axis,
+                        select(0.0, 1.0, crown), aged / max(tint_w, 1e-5));
     let jitter = fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715))) + frame.wind.w * 61.8034);
     // A whirl's thin disc is marched finer, so its rim does not flicker.
-    let steps = max(i32(in.steps), select(SMOKES_STEPS, SMOKES_WHIRL_STEPS, dot(axis, axis) > 0.5));
+    var steps = max(i32(in.steps), select(SMOKES_STEPS, SMOKES_WHIRL_STEPS, dot(axis, axis) > 0.5));
+    // A crown's threads are fine: stepped no longer than a thread is wide.
+    if (crown) {
+        steps = clamp(i32(ceil((t1 - t0) / CROWN_STEP)), steps, CROWN_STEPS);
+    }
     let dt = (t1 - t0) / f32(steps);
     // How far toward the sun and the sky its own lumps are looked for.
     let reach = size * SMOKES_LUMP;
@@ -333,12 +375,17 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
     var lamp_at: array<vec3<f32>, 3>;
     for (var k = 0; k < 3; k++) {
         lamp_at[k] = vec3<f32>(0.0);
-        if (has(F_LAMPS)) {
+        // A crown's thin streams take them once, at the middle.
+        if (has(F_LAMPS) && !has(F_VAPOUR_DARK) && (!crown || k == 1)) {
             let x = eye + dir * mix(t0, t1, f32(k) * 0.5);
             lamp_at[k] = lamps_held_open(lamp_light(x, -dir, -dir, 1.0, vec3<f32>(0.0),
                                     G_VOLUME_LIT | select(0u, G_INDOOR, indoor), view_depth_at(x), px,
                                     false).diffuse * SMOKES_LAMPS, indoor);
         }
+    }
+    if (crown) {
+        lamp_at[0] = lamp_at[1];
+        lamp_at[2] = lamp_at[1];
     }
     var lamp_taken = vec3<f32>(0.0);
     var mean = vec3<f32>(0.0);
@@ -359,7 +406,10 @@ fn smokes_volume(in: PuffOut) -> vec4<f32> {
         var tu = mix(tau_up[k0], tau_up[k1], w) * fk.thick * SMOKES_FAR;
         // Its own lumps: one look toward the sun (or, in a room, up toward the light).
         let toward = select(l, vec3<f32>(0.0, 0.0, 1.0), indoor);
-        let lump = smokes_at(x + toward * reach * 0.5, f, &near, n_near, false).x * reach;
+        var lump = 0.0;
+        if (!crown) {
+            lump = smokes_at(x + toward * reach * 0.5, f, &near, n_near, false).x * reach;
+        }
         ts += lump;
         tu += lump * select(0.5, 1.0, indoor);
         let step_through = exp(-here.x * clamp((wall - t) / soft, 0.0, 1.0) * dt);
