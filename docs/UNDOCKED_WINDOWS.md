@@ -2,14 +2,17 @@
 
 A window of the interface can be popped out of the game's window into a window of the desktop's,
 on this monitor or another, and docked back. Every one is docked until the player pops it out. It
-has been built for Windows 11, and is offered on Windows only
-([Elsewhere than Windows](#elsewhere-than-windows)).
+has been built for Windows 11 and tried on macOS, and is offered on those two
+([On a Mac](#on-a-mac), [Elsewhere](#elsewhere)).
 
 ## Using it
 
 The button on a window's title bar, a box with an arrow, pops it out. A popped-out window keeps the
 interface's frame and title bar, has none of the system's, and is moved by dragging the title bar.
-The Dock button under its contents puts it back where it stood. Closing it, by the title bar's
+The Dock button under its contents puts it back where it stood. While any window is out, an icon with the same
+box and arrow stands at the top of the game's window, left of the server line (the HUD element
+`popouts`, Popped-Out Windows). A click lists every popped-out window under it, over the rest of the
+HUD, closed ones marked as such, each with Bring Back, and Bring All Back under them. Closing it, by the title bar's
 button, its key or Alt+F4, does not dock it: opened again, it opens in a window of its own where it
 was.
 
@@ -21,6 +24,11 @@ window, and RynthAi's dashboard, which stands bare, with no title bar to pop it 
 windows, and what is part of the HUD (chat, radar, vitals and the like), stay in the game's
 window. A window added to the interface later is poppable: `kept_name` names every
 `WindowId`, so the compiler asks for its name.
+
+Allow Window Pop-Outs, under Colour Scheme on the Interface tab (`window-pop-outs`, on by default,
+shown only where the host offers popped-out windows), turns it all off. Off, the client behaves as
+on a host that offers none: no title bar button and no icon, the popped-out windows come back, and
+the file below is neither read nor written, so turning it on again puts them back where they were.
 
 ## Docked unless the player says otherwise
 
@@ -134,31 +142,38 @@ the interface says so (`PopoutRequest::moving`) and the host has the system move
 (`drag_window`). That runs the system's own loop, and frames stop until it lets go, as they do
 while the game window is dragged.
 
-## Elsewhere than Windows
+## On a Mac
 
-Nothing is offered there and the client behaves as it did. Phones and the browser have no windows
-to give.
+Offered since it was tried on one Retina screen: popping out, typing, tooltips, drags and moving by
+the title bar work there. What differs from Windows:
 
-### Handing over to macOS
+- **Moving:** the system's move (`drag_window`) starts from the event being handled, and the
+  request comes a frame after the press, so it threw windows off the screen. A Mac's popped-out
+  window follows the pointer itself while its title bar is held (`MOVES_ITSELF`), from where the
+  pointer is on the desktop, until the button is let go or the window loses the focus. Frames go on
+  while it moves.
+- **Ownership:** there is none. The windows are ordinary ones of the application: not in front of
+  the game window when it is clicked, and not minimized with it. Cmd-Tab and the Dock are the
+  application's alone, so they get no entries of their own.
+- **Presenting:** Metal has no Mailbox, so these windows present without display sync. A covered
+  window skips its frame (wgpu-hal's occlusion check) instead of waiting on the display.
 
-`OFFERED` in `pyreal/desktop/src/platform/popout.rs` is the one switch. Everything else is written
-against winit and wgpu and type-checks for `aarch64-apple-darwin`; none of it has been linked or run
-on a Mac. Before turning it on, from reading the code:
+Not yet tried, from reading the code:
 
 - **Drags between windows** take `PopoutWindow::origin`, `WindowHost::client_origin` and window
   sizes to be pixels of one desktop. A Mac's screens of different scales share a desktop only in
-  points, so these need converting there. Kept places are in points already.
-- **The title bar** is the interface's own, on a window without decorations. Check that such a
-  window takes the keyboard, how it looks, and that `drag_window` moves it.
-- **Keys** from a popped-out window are routed as the game window's (`route_window_event` in
-  `window.rs`). Check that nothing on that route assumes the game window has them.
-- **Presenting:** Metal has no Mailbox, so these windows present without display sync.
-- **Ownership:** Windows' owner relation is what ties a popped-out window to the game's and keeps
-  it off the taskbar; elsewhere `owned_by` does nothing. Choose what a Mac should do.
-- **Window behaviour:** look at what a new window does when the game window is full screen, and
-  keep it from opening as a tab (`set_allows_automatic_window_tabbing`).
-- **Hover:** only the active window is told of pointer moves, so hover in the others may lag.
+  points, so a drag between a Retina screen and one of another scale may land in the wrong place.
+  Kept places are in points already.
+- **Full screen:** the green button puts the game in a Space of its own. A window popped out then
+  may open on another Space, or as a tab (`set_allows_automatic_window_tabbing` is not called).
+- **Hover:** a Mac tells only the active window of pointer moves, so hover in the others waits for
+  a click.
 - **Pacing:** with every window covered, the client goes on pacing itself as if one could be seen.
+
+## Elsewhere
+
+Nothing is offered there and the client behaves as it did. Phones and the browser have no windows
+to give.
 
 ### Linux
 

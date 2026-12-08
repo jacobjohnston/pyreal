@@ -572,6 +572,7 @@ pub fn element_title(name: &str) -> String {
         "waypoint" => "Waypoint Card",
         "split" => "Split Stack",
         "jump" => "Jump Bar",
+        "popouts" => "Popped-Out Windows",
         other => other,
     }
     .to_owned()

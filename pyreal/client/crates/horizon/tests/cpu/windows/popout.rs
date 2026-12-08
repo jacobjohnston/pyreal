@@ -647,3 +647,121 @@ fn a_held_button_keeps_the_pointer_and_leaving_the_window_lets_it_go() {
     pane.event(PopoutEvent::Wheel { notches: -2.0 }, 0);
     assert!((pane.input.wheel + 2.0).abs() < 1e-6);
 }
+
+/// The popped-out windows' icon, as last drawn.
+fn popped_icon(h: &Harness) -> Option<Rect> {
+    h.ui.hud.popped_out_shown().icon
+}
+
+/// The list of popped-out windows opened from the icon at the top of the game's window.
+fn open_popped_list(h: &mut Harness, state: &GameState) {
+    let icon = popped_icon(h).expect("the icon shows");
+    press_at(h, state, icon);
+    assert!(h.ui.hud.popped_out_shown().open, "the list is open");
+}
+
+#[test]
+fn the_popped_out_icon_shows_only_while_a_window_is_out() {
+    let mut h = settings_open(true);
+    let state = in_world();
+    hosted_frame(&mut h, &state);
+    assert_eq!(popped_icon(&h), None, "nothing is out");
+    popped(&mut h, &state, WindowId::Options);
+    let icon = popped_icon(&h).expect("the icon shows");
+    assert!(icon.y < 40.0, "at the top of the screen: {icon:?}");
+    h.ui.windows.dock(WindowId::Options);
+    hosted_frame(&mut h, &state);
+    assert_eq!(popped_icon(&h), None, "docked again");
+
+    let mut h = settings_open(false);
+    h.ui.windows.pop_out(WindowId::Options);
+    hosted_frame(&mut h, &state);
+    assert_eq!(popped_icon(&h), None, "a host that offers no windows");
+}
+
+#[test]
+fn the_popped_out_list_names_each_window_and_brings_one_back() {
+    let mut h = settings_open(true);
+    let state = in_world();
+    popped(&mut h, &state, WindowId::Options);
+    popped(&mut h, &state, WindowId::Inventory);
+    open_popped_list(&mut h, &state);
+    let rows = h.ui.hud.popped_out_shown().rows.clone();
+    let ids: Vec<WindowId> = rows.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [WindowId::Inventory, WindowId::Options]);
+    let (_, bring_back) = rows[0];
+    press_at(&mut h, &state, bring_back);
+    assert!(
+        !h.ui.windows.is_popped(WindowId::Inventory),
+        "back in the game"
+    );
+    assert!(h.ui.windows.is_open(WindowId::Inventory), "and still open");
+    assert!(
+        h.ui.windows.is_popped(WindowId::Options),
+        "the other stays out"
+    );
+}
+
+#[test]
+fn bring_all_back_docks_every_popped_out_window_closed_ones_too() {
+    let mut h = settings_open(true);
+    let state = in_world();
+    popped(&mut h, &state, WindowId::Options);
+    h.ui.windows.close(WindowId::Options);
+    popped(&mut h, &state, WindowId::Inventory);
+    assert_eq!(
+        h.ui.windows.popped_list(),
+        [(WindowId::Inventory, true), (WindowId::Options, false)],
+        "the closed one is listed as closed"
+    );
+    open_popped_list(&mut h, &state);
+    assert_eq!(h.ui.hud.popped_out_shown().rows.len(), 2);
+    let all = h.ui.hud.popped_out_shown().all.expect("Bring All Back");
+    press_at(&mut h, &state, all);
+    assert!(h.ui.windows.popped_list().is_empty());
+    assert_eq!(popped_icon(&h), None, "nothing is out");
+    assert!(h.ui.windows.is_open(WindowId::Inventory));
+    assert!(
+        !h.ui.windows.is_open(WindowId::Options),
+        "a closed one stays closed"
+    );
+}
+
+#[test]
+fn a_click_elsewhere_closes_the_popped_out_list() {
+    let mut h = settings_open(true);
+    let state = in_world();
+    popped(&mut h, &state, WindowId::Inventory);
+    open_popped_list(&mut h, &state);
+    press_at(&mut h, &state, Rect::new(600.0, 600.0, 4.0, 4.0));
+    assert!(!h.ui.hud.popped_out_shown().open);
+    assert!(
+        h.ui.windows.is_popped(WindowId::Inventory),
+        "nothing was brought back"
+    );
+}
+
+#[test]
+fn turning_off_window_pop_outs_brings_them_back_and_turning_it_on_puts_them_out_again() {
+    let mut h = settings_open(true);
+    let state = in_world();
+    popped(&mut h, &state, WindowId::Options);
+    assert!(h.ui.panes.by_id.contains_key(&WindowId::Options));
+    h.ui.options.allow_popouts = false;
+    hosted_frame(&mut h, &state);
+    hosted_frame(&mut h, &state);
+    assert!(
+        !h.ui.windows.is_popped(WindowId::Options),
+        "back in the game"
+    );
+    assert!(h.ui.panes.by_id.is_empty(), "its window is let go of");
+    assert!(!h.ui.windows.can_pop_out(WindowId::Inventory), "no pip");
+    assert_eq!(popped_icon(&h), None, "no icon");
+    h.ui.options.allow_popouts = true;
+    hosted_frame(&mut h, &state);
+    hosted_frame(&mut h, &state);
+    assert!(
+        h.ui.windows.is_popped(WindowId::Options),
+        "out where it was"
+    );
+}

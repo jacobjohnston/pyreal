@@ -50,6 +50,8 @@ gilrs = { workspace = true, features = ["xinput"] }
 # The pads on macOS, through IOKit; gilrs refuses to build anywhere without a Windows backend named.
 [target.'cfg(target_os = "macos")'.dependencies]
 gilrs = { workspace = true, features = ["xinput"] }
+# Where the pointer is on the screen, for moving a popped-out window; winit's own, safe calls.
+core-graphics = { version = "0.23", default-features = false }
 
 # The same two host services off Windows.
 [target.'cfg(not(windows))'.dependencies]

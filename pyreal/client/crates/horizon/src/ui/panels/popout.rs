@@ -78,6 +78,7 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::Items => "items",
         WindowId::LootEditor => "loot-editor",
         WindowId::RynthSettings => "rynth-settings",
+        WindowId::Scribe => "scribe",
         WindowId::Layout | WindowId::RynthAi | WindowId::Plugin(_) => return None,
     })
 }
@@ -105,6 +106,7 @@ const fn reopens(id: WindowId) -> bool {
             | WindowId::Items
             | WindowId::LootEditor
             | WindowId::RynthSettings
+            | WindowId::Scribe
     )
 }
 
@@ -202,6 +204,25 @@ impl Windows {
                 self.is_popped(*id) && self.is_open(*id) && !self.retail_hidden.contains(id)
             })
             .collect()
+    }
+
+    /// The panels out in windows of their own, in [`WindowId::ALL`]'s order, and whether each is
+    /// open.
+    #[must_use]
+    pub fn popped_list(&self) -> Vec<(WindowId, bool)> {
+        WindowId::ALL
+            .iter()
+            .copied()
+            .filter(|id| self.is_popped(*id))
+            .map(|id| (id, self.is_open(id) && !self.retail_hidden.contains(&id)))
+            .collect()
+    }
+
+    /// Put every panel out in a window of its own back in the game's window.
+    pub fn dock_all(&mut self) {
+        for (id, _) in self.popped_list() {
+            self.dock(id);
+        }
     }
 
     /// Keep which panels of the character `name` on the server at `address` are out in windows
