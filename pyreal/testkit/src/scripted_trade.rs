@@ -177,6 +177,20 @@ impl ScriptedTrade {
         a
     }
 
+    /// `partner` opens a trade with the character: the message names them as both.
+    pub fn partner_opens(&mut self, partner: u32) -> Vec<SessionEvent> {
+        self.partner = Some(partner);
+        self.mine.clear();
+        self.theirs.clear();
+        self.accepted = false;
+        self.partner_accepted = false;
+        vec![ui_event(&TradeRegisterTrade {
+            initiator: ObjectId(partner),
+            partner: ObjectId(partner),
+            stamp: 1.0,
+        })]
+    }
+
     /// The partner puts `items` in.
     pub fn partner_adds(&mut self, items: &[ObjectId], player: u32) -> Vec<SessionEvent> {
         let mut out = self.cleared(player);

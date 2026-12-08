@@ -29,6 +29,7 @@ use crate::character::{Character, School, Stance};
 use crate::clock::Budget;
 use crate::command::Command;
 use crate::heal::Vital;
+use crate::levels::SpellLevels;
 use crate::weakness::choose;
 use crate::world::{Observation, Place};
 
@@ -472,11 +473,27 @@ pub struct SightRules {
     pub crossbow: f32,
     pub thrown: f32,
     pub arc_spell: f32,
+    /// Room a missile's arc and an arc spell's are each given above themselves at mid-flight,
+    /// metres: the higher, the more a ceiling stops.
+    pub arrow_height: f32,
+    pub spell_height: f32,
+    /// The farthest a missile or an arc spell is sent along its arc, metres; 0 sets no limit.
+    pub arrow_length: f32,
+    pub spell_length: f32,
 }
 
 impl SightRules {
     /// The speeds a player may set, in metres a second.
     pub const SPEEDS: std::ops::RangeInclusive<f32> = 10.0..=80.0;
+    /// The arc heights a player may set, and the arc lengths, in metres.
+    pub const HEIGHTS: std::ops::RangeInclusive<f32> = 0.0..=3.0;
+    pub const LENGTHS: std::ops::RangeInclusive<f32> = 0.0..=200.0;
+
+    /// Whether a monster `distance` metres off is past an arc `length` metres long.
+    #[must_use]
+    pub fn past(length: f32, distance: f32) -> bool {
+        length > 0.0 && distance > length
+    }
 }
 
 impl Default for SightRules {
@@ -488,6 +505,10 @@ impl Default for SightRules {
             crossbow: 40.0,
             thrown: 22.0,
             arc_spell: 40.0,
+            arrow_height: 0.5,
+            spell_height: 0.0,
+            arrow_length: 0.0,
+            spell_length: 0.0,
         }
     }
 }
@@ -551,8 +572,11 @@ pub struct CombatSettings {
     /// Keep the monster being fought until it dies or leaves reach, even when one of higher
     /// priority comes, unless one hitting the character stands close while it is farther off.
     pub target_lock: bool,
-    /// A spell is cast only when the skill is at least its difficulty and this much more.
+    /// VTank's margin over a spell's difficulty, kept for the files that name it: [`Self::levels`]
+    /// is what picks the spell.
     pub spell_margin: u32,
+    /// The skill each spell level asks for.
+    pub levels: SpellLevels,
     /// Leave a monster alone whose health has not changed in this long of fighting it; zero for
     /// never.
     pub give_up: Duration,
@@ -630,6 +654,7 @@ impl Default for CombatSettings {
             ranking: Ranking::Nearest,
             target_lock: true,
             spell_margin: 20,
+            levels: SpellLevels::default(),
             give_up: Duration::from_secs(60),
             retreat_drop: 0.25,
             retreat_within: Duration::from_secs(4),
@@ -1892,6 +1917,7 @@ impl State {
     fn drain_castable(&self, sp: &CombatSpell, c: Option<&Character>) -> bool {
         sp.kind == SpellKind::Drain(Vital::Health)
             && !self.no_components.contains_key(&sp.id)
+            && self.leveled(sp, c)
             && c.is_some_and(|c| {
                 let k = c.skill(sp.school.skill());
                 k.trained
@@ -2168,11 +2194,19 @@ impl State {
         out
     }
 
+    /// Whether the skill meets the number [`CombatSettings::levels`] asks of `sp`'s level.
+    fn leveled(&self, sp: &CombatSpell, c: Option<&Character>) -> bool {
+        c.is_none_or(|c| {
+            let skill = c.skill(sp.school.skill()).current;
+            self.settings.levels.allows(skill, sp.level)
+        })
+    }
+
     fn castable(&self, sp: &CombatSpell, c: Option<&Character>) -> bool {
         !self.no_components.contains_key(&sp.id)
             && c.is_none_or(|c| {
                 let k = c.skill(sp.school.skill());
-                k.trained && k.current >= sp.difficulty + self.settings.spell_margin
+                k.trained && self.settings.levels.allows(k.current, sp.level)
             })
     }
 
@@ -2507,6 +2541,7 @@ impl State {
             && field.spells.iter().any(|sp| {
                 sp.kind == SpellKind::Drain(Vital::Health)
                     && !self.no_components.contains_key(&sp.id)
+                    && self.leveled(sp, c)
                     && c.is_none_or(|c| {
                         let k = c.skill(sp.school.skill());
                         k.trained
@@ -2637,7 +2672,7 @@ impl State {
         let enough = |n: usize, wanted: u32| n >= wanted.max(1) as usize;
         let mut plans: Vec<AttackPlan> = Vec::new();
         for sp in &field.spells {
-            if self.no_components.contains_key(&sp.id) || !style_ok(sp) {
+            if self.no_components.contains_key(&sp.id) || !style_ok(sp) || !self.leveled(sp, c) {
                 continue;
             }
             let p = chance(sp);

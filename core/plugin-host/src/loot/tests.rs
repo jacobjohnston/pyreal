@@ -216,7 +216,7 @@ fn a_rules_requirements_read_back_in_plain_words() {
             vec![
                 "a spell whose name matches \"Major\"".to_owned(),
                 "the character's level at least 50".to_owned(),
-                "a colour (not read by this client: never matches)".to_owned(),
+                "a color (not read by this client: never matches)".to_owned(),
             ],
         ]
     );
@@ -679,4 +679,201 @@ fn the_editors_test_says_the_rule_that_decides_and_how_each_requirement_fares() 
     appraise(&mut w, idol, &[(19, 9000), (105, 9)], &[]);
     assert_eq!(p.decide(&w, &ch, idol), Decided::Rule(0));
     assert_eq!(p.check(&w, &ch, idol)[0], [Some(true), Some(true)]);
+}
+
+// ---- The Rynth looter's reading of a profile (RynthAi's LootRuleMatchTests) ----
+
+/// Material (131) gold.
+const GOLD: (i32, &[&str]) = (12, &["60", "131"]);
+
+fn named(p: &Profile, d: super::Decided) -> &str {
+    match d {
+        super::Decided::Rule(i) => p.rules[i].name.as_str(),
+        super::Decided::Appraise => "(needs an appraisal)",
+        super::Decided::Nothing => "(nothing)",
+    }
+}
+
+#[test]
+fn a_keep_rule_below_a_salvage_rule_wins_and_sell_keeps_the_lists_order() {
+    let read = |rules: &[RuleSpec<'_>]| Profile::read(&utl(rules)).expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let ring = item(&mut w, 1, "Gold Ring", item_type::JEWELRY, 100);
+    let mut gold = w.weenie(ring).cloned().expect("item");
+    gold.pwd.material_type = Some(60);
+    w.tables.weenies.insert(ring, gold);
+
+    let salvage: RuleSpec<'_> = ("Salv gold", 2, &[GOLD]);
+    let keep: RuleSpec<'_> = ("Keep gold", 1, &[GOLD]);
+    let sell: RuleSpec<'_> = ("Sell gold", 3, &[GOLD]);
+    for (rules, wins) in [
+        ([salvage, keep], "Keep gold"),
+        ([salvage, sell], "Salv gold"),
+        ([sell, salvage], "Sell gold"),
+    ] {
+        let p = read(&rules);
+        assert_eq!(named(&p, p.decide_rynth(&w, &ch, ring)), wins);
+    }
+    // Pyreal's own looter keeps the list's order.
+    let p = read(&[salvage, keep]);
+    assert_eq!(named(&p, p.decide(&w, &ch, ring)), "Salv gold");
+
+    // A Keep rule below that needs the item's appraisal: no salvaging before it is in.
+    let p = read(&[salvage, ("Keep gold wk 8+", 1, &[GOLD, (3, &["8", "105"])])]);
+    assert_eq!(p.decide_rynth(&w, &ch, ring), super::Decided::Appraise);
+    appraise(&mut w, ring, &[(105, 9)], &[]);
+    assert_eq!(named(&p, p.decide_rynth(&w, &ch, ring)), "Keep gold wk 8+");
+    appraise(&mut w, ring, &[(105, 3)], &[]);
+    assert_eq!(named(&p, p.decide_rynth(&w, &ch, ring)), "Salv gold");
+}
+
+#[test]
+fn a_rule_a_known_condition_fails_is_passed_over_whatever_order_its_conditions_are_in() {
+    let p = Profile::read(&utl(&[
+        // Workmanship (105, the appraisal's) first, then a class no gem is.
+        ("Weapons", 1, &[(3, &["8", "105"]), (7, &["1"])]),
+        ("Gems", 1, &[(7, &["11"])]),
+    ]))
+    .expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let gem = item(&mut w, 1, "Opal", item_type::GEM, 300);
+    assert_eq!(named(&p, p.decide_rynth(&w, &ch, gem)), "Gems");
+    // A weapon waits for its appraisal rather than reading its workmanship as nothing.
+    let sword = item(&mut w, 2, "Sword", item_type::MELEE_WEAPON, 300);
+    assert_eq!(p.decide_rynth(&w, &ch, sword), super::Decided::Appraise);
+}
+
+#[test]
+fn a_similar_colour_counts_as_met_for_the_rynth_looter_only_and_a_palette_never() {
+    let similar: &[&str] = &["255", "0", "0", "0.1", "0.1"];
+    let p = Profile::read(&utl(&[("Red", 1, &[(14, similar)])])).expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let gem = item(&mut w, 1, "Opal", item_type::GEM, 1);
+    assert_eq!(named(&p, p.decide_rynth(&w, &ch, gem)), "Red");
+    assert!(p.classify(&w, &ch, gem).is_none(), "Pyreal's looter: never");
+    let p = Profile::read(&utl(&[("Palette", 1, &[(17, &["1", "2"])])])).expect("reads");
+    assert_eq!(p.decide_rynth(&w, &ch, gem), super::Decided::Nothing);
+}
+
+#[test]
+fn an_imbue_test_sees_every_imbue_and_public_properties_need_no_appraisal() {
+    let p = Profile::read(&utl(&[
+        // ImbuedEffect (179) has the flag 0x200.
+        ("Rend", 1, &[(11, &["512", "179"])]),
+    ]))
+    .expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let sword = item(&mut w, 1, "Sword", item_type::MELEE_WEAPON, 1);
+    appraise(&mut w, sword, &[(179, 1), (304, 512)], &[]);
+    assert_eq!(named(&p, p.decide_rynth(&w, &ch, sword)), "Rend");
+    assert!(
+        p.classify(&w, &ch, sword).is_none(),
+        "Pyreal's reads 179 alone"
+    );
+
+    // The item type (1) is in the public description.
+    let p = Profile::read(&utl(&[("Gems", 1, &[(12, &["2048", "1"])])])).expect("reads");
+    let gem = item(&mut w, 2, "Opal", item_type::GEM, 1);
+    assert_eq!(item_type::GEM, 2048);
+    assert_eq!(named(&p, p.decide_rynth(&w, &ch, gem)), "Gems");
+}
+
+#[test]
+fn a_keep_up_to_rule_counts_one_unit_of_a_stack() {
+    // Value (19) at most 100.
+    let text = utl(&[("Cheap", 10, &[(2, &["100", "19"])])]);
+    let text = text.replacen("0;10;2\r\n", "0;10;2\r\n5\r\n", 1);
+    let p = Profile::read(&text).expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let stack = item(&mut w, 1, "Motes", item_type::MISC, 500);
+    assert!(p.keep_counts(&w, &ch, stack).is_empty(), "500 for one");
+    let mut ten = w.weenie(stack).cloned().expect("item");
+    ten.pwd.stack_size = Some(10);
+    w.tables.weenies.insert(stack, ten);
+    assert_eq!(p.keep_counts(&w, &ch, stack), ["Cheap"], "50 each");
+}
+
+#[test]
+fn why_names_the_rules_that_came_close_and_a_switched_off_one() {
+    let p = Profile::read(&utl(&[
+        // A gem worth 5000 or more.
+        ("Dear gems", 1, &[(7, &["11"]), (3, &["5000", "19"])]),
+        // Any weapon: nothing about a gem comes close to it.
+        ("Weapons", 1, &[(7, &["1"])]),
+        // Any gem, switched off.
+        ("All gems", 1, &[(7, &["11"]), (9999, &["true"])]),
+    ]))
+    .expect("reads");
+    let mut w = World::new();
+    let ch = Character::default();
+    let gem = item(&mut w, 1, "Opal", item_type::GEM, 10);
+    appraise(&mut w, gem, &[(19, 10)], &[]);
+    let why = p.explain_rynth(&w, &ch, gem);
+    assert_eq!(why.decided, super::Decided::Nothing);
+    assert_eq!(why.near.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0]);
+    assert_eq!(why.switched_off, Some(2));
+}
+
+#[test]
+fn a_keep_rule_asking_an_exact_colour_stops_a_salvage_wherever_it_stands() {
+    let salvage: RuleSpec<'_> = ("Salv gems", 2, &[(7, &["11"])]);
+    let keep: RuleSpec<'_> = ("Keep dyed", 1, &[(7, &["11"]), (17, &["1", "2"])]);
+    let mut w = World::new();
+    let ch = Character::default();
+    let gem = item(&mut w, 1, "Opal", item_type::GEM, 1);
+    for rules in [[salvage, keep], [keep, salvage]] {
+        let p = Profile::read(&utl(&rules)).expect("reads");
+        assert_eq!(named(&p, p.decide_rynth(&w, &ch, gem)), "Keep dyed");
+    }
+}
+
+#[test]
+fn a_ware_is_bought_by_the_first_rule_sure_to_match_and_never_more_than_vtank_would() {
+    // Value (19) at least 5; its name matching; workmanship (105), which a ware does not tell.
+    let dear: &[(i32, &[&str])] = &[(3, &["5", "19"])];
+    let unknown: &[(i32, &[&str])] = &[(3, &["8", "105"])];
+    let mut w = World::new();
+    let ch = Character::default();
+    let ware = item(
+        &mut w,
+        1,
+        "Prismatic Taper",
+        item_type::SPELL_COMPONENTS,
+        10,
+    );
+    let bought = |rules: &[RuleSpec<'_>]| {
+        let mut text = utl(rules);
+        // A Keep # rule's count is the line after its action.
+        for (name, count) in [("Five", 5), ("Hundred", 100)] {
+            let head = format!("{name}\r\n\r\n0;10;3\r\n");
+            text = text.replace(&head, &format!("{head}{count}\r\n"));
+        }
+        let p = Profile::read(&text).expect("the profile reads");
+        p.purchase(&w, &ch, ware)
+            .map(|(r, keep)| (r.name.clone(), keep))
+    };
+    let yes = |name: &str, keep: Option<u32>| Some((name.to_owned(), keep));
+    assert_eq!(bought(&[("All", 1, dear)]), yes("All", None));
+    assert_eq!(bought(&[("Hundred", 10, dear)]), yes("Hundred", Some(100)));
+    assert_eq!(bought(&[("Sold", 3, dear)]), None);
+    assert_eq!(bought(&[("Maybe", 1, unknown)]), None);
+    // A sale that might be the match ends it.
+    assert_eq!(
+        bought(&[("Maybe", 3, unknown), ("Hundred", 10, dear)]),
+        None
+    );
+    // A Keep rule that might lowers the count, or leaves the later one's.
+    assert_eq!(
+        bought(&[("Five", 10, unknown), ("Hundred", 10, dear)]),
+        yes("Hundred", Some(5))
+    );
+    assert_eq!(
+        bought(&[("Maybe", 1, unknown), ("Hundred", 10, dear)]),
+        yes("Hundred", Some(100))
+    );
 }

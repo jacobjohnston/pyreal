@@ -40,6 +40,21 @@ impl Drop for Scratch {
 
 /// A value to write for every setting that is not a yes or no, none of them what it starts as.
 const VALUES: &[(&str, &str)] = &[
+    ("rynth.loot_from", "all corpses"),
+    ("rynth.loot_mode", "rares"),
+    ("rynth.range_max_yards", "23.5"),
+    ("rynth.range_min_yards", "3.5"),
+    ("rynth.open_retry_ms", "1700"),
+    ("rynth.corpse_timeout_ms", "15000"),
+    ("rynth.empty_corpse_ms", "450"),
+    ("rynth.content_settle_ms", "150"),
+    ("rynth.assess_window_ms", "600"),
+    ("rynth.retry_timeout_ms", "1300"),
+    ("rynth.loot_names", "Unearthed Cache | *Doubloon*"),
+    ("rynth.loot_name_radius_yards", "45"),
+    ("rynth.chest_relock_seconds", "90"),
+    ("rynth.mana_tap_min", "3100"),
+    ("rynth.mana_stones_keep", "9"),
     ("combat.melee_power", "37"),
     ("combat.melee_height", "low"),
     ("combat.missile_power", "63"),
@@ -60,6 +75,10 @@ const VALUES: &[(&str, &str)] = &[
     ("combat.crossbow_speed", "33"),
     ("combat.thrown_speed", "27"),
     ("combat.arc_speed", "21"),
+    ("combat.arrow_arc_height", "1.5"),
+    ("combat.arrow_arc_length", "35"),
+    ("combat.spell_arc_height", "0.8"),
+    ("combat.spell_arc_length", "45"),
     ("combat.kite_metres", "14"),
     ("combat.pet_monsters", "4"),
     ("combat.pet_range", "33"),
@@ -74,6 +93,7 @@ const VALUES: &[(&str, &str)] = &[
     ("recall.spell", "157"),
     ("recall.item", "Lugian Orb"),
     ("recall.low_tapers", "17"),
+    ("trade.accept_from", "Mule One;Mule .*"),
     ("recall.low_scarabs", "9"),
     ("hunt.coverage", "sweep"),
     ("buff.rebuff_minutes", "7"),
@@ -85,6 +105,24 @@ const VALUES: &[(&str, &str)] = &[
     ("loot.assess_wait_ms", "3100"),
     ("loot.open_retry_ms", "7000"),
     ("loot.walk_within", "2.5"),
+    ("combat.level_1", "51"),
+    ("combat.level_2", "91"),
+    ("combat.level_3", "131"),
+    ("combat.level_4", "171"),
+    ("combat.level_5", "211"),
+    ("combat.level_6", "251"),
+    ("combat.level_7", "291"),
+    ("combat.level_8", "331"),
+    ("buff.level_1", "53"),
+    ("buff.level_2", "93"),
+    ("buff.level_3", "133"),
+    ("buff.level_4", "173"),
+    ("buff.level_5", "213"),
+    ("buff.level_6", "253"),
+    ("buff.level_7", "293"),
+    ("buff.level_8", "333"),
+    ("vendor.tries", "7"),
+    ("vendor.tries_ms", "2000"),
 ];
 
 fn all(n: &Native) -> BTreeMap<&'static str, String> {
@@ -206,7 +244,7 @@ fn a_value_out_of_range_is_brought_into_it_and_a_wrong_one_is_refused() {
         ("loot.from", "theirs"),
         ("safe.leave_on_death", "exit"),
         ("recall.after_death", "walk"),
-        ("hunt.coverage", "loops"),
+        ("hunt.coverage", "spiral"),
     ] {
         assert!(n.set_knob(key, value).is_err(), "{key} took {value}");
     }
@@ -222,7 +260,12 @@ fn a_world_that_refuses_a_feature_refuses_its_settings() {
         published: true,
         ..WorldPolicy::default()
     };
-    for f in [BotFeature::Vitals, BotFeature::SelfBuff, BotFeature::Loot] {
+    for f in [
+        BotFeature::Vitals,
+        BotFeature::SelfBuff,
+        BotFeature::Loot,
+        BotFeature::VendorTrip,
+    ] {
         policy.bots.rules.insert(f.key().to_owned(), BotRule::Deny);
     }
     n.world.policy = policy;
@@ -266,14 +309,36 @@ fn units_are_the_ones_the_names_say() {
 
 #[test]
 fn the_flight_speeds_start_as_the_games() {
-    use pyreal_client_runtime::flight::{ARC_SPELL_SPEED, BOW_SPEED, CROSSBOW_SPEED, THROWN_SPEED};
+    use pyreal_client_runtime::flight::{
+        ARC_SPELL_SPEED, BOW_SPEED, CLEARANCE, CROSSBOW_SPEED, THROWN_SPEED,
+    };
     let sight = pyreal_automation::CombatSettings::default().sight;
     for (set, game) in [
         (sight.bow, BOW_SPEED),
         (sight.crossbow, CROSSBOW_SPEED),
         (sight.thrown, THROWN_SPEED),
         (sight.arc_spell, ARC_SPELL_SPEED),
+        (sight.arrow_height, CLEARANCE),
+        (sight.spell_height, 0.0),
+        (sight.arrow_length, 0.0),
+        (sight.spell_length, 0.0),
     ] {
         assert!((set - game).abs() < f32::EPSILON, "{set} {game}");
     }
+}
+
+#[test]
+fn a_buff_level_is_the_heals_level_too_and_is_found_again_at_the_next_login() {
+    let dir = Scratch::new();
+    let mut n = dir.login();
+    assert_eq!(all(&n)["buff.level_7"], "335");
+    assert_eq!(all(&n)["combat.level_8"], "435");
+    n.set_knob("buff.level_7", "310").expect("taken");
+    n.set_knob("combat.level_8", "400").expect("taken");
+    assert_eq!(n.in_force.heal.levels.of(7), 310);
+    let n = dir.login();
+    assert_eq!(all(&n)["buff.level_7"], "310");
+    assert_eq!(all(&n)["combat.level_8"], "400");
+    assert_eq!(all(&n)["combat.level_7"], "335");
+    assert_eq!(n.in_force.heal.levels.of(7), 310);
 }

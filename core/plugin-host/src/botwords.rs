@@ -4,6 +4,7 @@
 
 use pyreal_plugin_api::BotFeature;
 
+use crate::automation::auto_vendor::{self, VendorWord};
 use crate::automation::metawords;
 
 /// The verbs, as [`crate::calls::BOT_VERBS`] names them.
@@ -42,8 +43,105 @@ pub enum Word {
     /// `/vt opt set <option> <value>` for one of VTank's options that sets one of Pyreal's
     /// settings (see [`crate::automation::metawords::SETTINGS`]): its name and the value as given.
     Setting(String, String),
+    /// `/ub autovendor` and `/ub vendor`.
+    Vendor(VendorWord),
+    /// `/ub opt set` (with a value) or `get` of an AutoVendor option, by its setting.
+    VendorOption(&'static str, Option<String>),
     /// Taken with nothing to do; the sentence says why.
     Noted(String),
+    /// RynthAi's looting words, which the Rynth looter answers.
+    Loot(LootWord),
+    /// `/ra scribe ...`: level VIII scroll crafting.
+    Scribe(ScribeWord),
+    /// `/ub autotrade` and `/ra autotrade` with what follows them, and `/ub opt set` or `get` of
+    /// an `AutoTrade.` option as `opt ...`: read by [`crate::automation::autotrade`].
+    AutoTrade(String),
+}
+
+/// A word of level VIII scroll crafting (the scroll-scribe script's window and commands).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScribeWord {
+    /// `/ra scribe`: what can be made and read, and what is running.
+    Status,
+    /// `/ra scribe list [part of a name]`: what can be made.
+    List(String),
+    /// `/ra scribe scrolls`: the scrolls carried.
+    Scrolls,
+    /// `/ra scribe missing [part of a name]`.
+    Missing(String),
+    /// `/ra scribe carry`: the pieces carried.
+    Carry,
+    /// `/ra scribe make <name>`.
+    Make(String),
+    /// `/ra scribe make all`: one of each spell not known; asks first.
+    MakeAll,
+    /// `/ra scribe read <name>`.
+    Read(String),
+    /// `/ra scribe read all`: every carried scroll whose spell is not known.
+    ReadAll,
+    /// `/ra scribe yes` and `no`: the answer to [`Self::MakeAll`].
+    Confirm(bool),
+    /// `/ra scribe stop`: after the step that is running.
+    Stop,
+    /// `/ra scribe readafter on|off`.
+    ReadAfter(bool),
+    /// `/ra scribe hideknown on|off`.
+    HideKnown(bool),
+}
+
+fn scribe_word(words: &[String]) -> Result<ScribeWord, String> {
+    const USAGE: &str = "/ra scribe, then list, scrolls, missing, carry, make <name>, make all, read <name>, read all, stop, readafter on|off or hideknown on|off.";
+    let w = |i: usize| {
+        words
+            .get(i)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let rest = || words.get(2..).map(|r| r.join(" ")).unwrap_or_default();
+    let onoff = || match w(2).as_str() {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(USAGE.to_owned()),
+    };
+    Ok(match (w(1).as_str(), w(2).as_str()) {
+        ("" | "status", _) => ScribeWord::Status,
+        ("list", _) => ScribeWord::List(rest()),
+        ("scrolls", _) => ScribeWord::Scrolls,
+        ("missing", _) => ScribeWord::Missing(rest()),
+        ("carry", _) => ScribeWord::Carry,
+        ("make", "all") if words.len() == 3 => ScribeWord::MakeAll,
+        ("make", n) if !n.is_empty() => ScribeWord::Make(rest()),
+        ("read", "all") if words.len() == 3 => ScribeWord::ReadAll,
+        ("read", n) if !n.is_empty() => ScribeWord::Read(rest()),
+        ("yes", _) => ScribeWord::Confirm(true),
+        ("no" | "cancel", _) => ScribeWord::Confirm(false),
+        ("stop", _) => ScribeWord::Stop,
+        ("readafter", _) => ScribeWord::ReadAfter(onoff()?),
+        ("hideknown", _) => ScribeWord::HideKnown(onoff()?),
+        _ => return Err(USAGE.to_owned()),
+    })
+}
+
+/// One of RynthAi's looting words.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LootWord {
+    /// `/ra looter pyreal|rynth`: pick the looter (`true`: RynthAi's).
+    Looter(bool),
+    /// `/ra loot why`: about the selected item.
+    Why,
+    /// A setting of the Rynth looter: its key and the value.
+    Set(&'static str, String),
+    /// `/ra lootname add <name>`, and `remove` (`false`).
+    Name(String, bool),
+    /// `/ra lootname list`.
+    Names,
+    /// `/ra itemtool chest set` (the selected object is the chest) and `key`.
+    PickChest,
+    PickKey,
+    /// `/ra itemtool chest start` (`true`) and `stop`.
+    ChestRun(bool),
+    /// A pass done now: its command key.
+    Now(&'static str),
 }
 
 /// RynthAi's pause with no time, and its limits.
@@ -84,6 +182,15 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             Ok(Word::Pause(secs.clamp(1, PAUSE_MAX_SECS)))
         }
         ("ra", "panic") => Ok(Word::Panic),
+        ("ub" | "ra", "autotrade") => Ok(Word::AutoTrade(
+            words.get(1..).map(|w| w.join(" ")).unwrap_or_default(),
+        )),
+        ("vt" | "mt" | "ub", "opt") if crate::automation::autotrade::is_option(&w(2)) => {
+            match w(1).as_str() {
+                "get" | "set" => Ok(Word::AutoTrade(words.join(" "))),
+                _ => Err(format!("/{verb} opt set {} true or false.", words[2])),
+            }
+        }
         ("vt", "meta") if w(1) == "load" => {
             let name = words.get(2..).map(|w| w.join(" ")).unwrap_or_default();
             if name.trim().is_empty() {
@@ -98,6 +205,12 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             }
             Ok(Word::MetaState(state))
         }
+        (
+            "ra",
+            "looter" | "loot" | "lootname" | "groundloot" | "itemtool" | "aetheria" | "autocram"
+            | "autostack",
+        ) => loot_word(words).map(Word::Loot),
+        ("ra", "scribe") => scribe_word(words).map(Word::Scribe),
         // RynthAi's `/ra hunt fence <x> <y> <radius> [walk]` and `/ra hunt fence off`.
         ("ra", "hunt") if w(1) == "fence" => Ok(Word::Hunt(
             "huntfence".into(),
@@ -112,6 +225,24 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             match (w(1).as_str(), words.get(3..)) {
                 ("set", Some(v)) if !v.is_empty() => Ok(Word::Hunt(w(2), v.join(" "))),
                 _ => Err(format!("/{verb} opt set {} <value>.", words[2])),
+            }
+        }
+        ("ub", "autovendor" | "vendor") => VendorWord::read(words).map(Word::Vendor),
+        ("ub", "opt") if w(2).starts_with("autovendor.") => {
+            let value = words.get(3..).map(|v| v.join(" ")).unwrap_or_default();
+            let (name, key) = auto_vendor::OPTIONS
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(&words[2]))
+                .ok_or_else(|| {
+                    format!(
+                        "{} is not an option this client's automation has.",
+                        words[2]
+                    )
+                })?;
+            match w(1).as_str() {
+                "get" => Ok(Word::VendorOption(key, None)),
+                "set" if !value.trim().is_empty() => Ok(Word::VendorOption(key, Some(value))),
+                _ => Err(format!("/ub opt set {name} <value>, or /ub opt get {name}.")),
             }
         }
         ("vt" | "mt" | "ub", "opt") => {
@@ -188,11 +319,83 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         _ => Err(format!(
             "The client's automation doesn't answer /{verb} {}. It answers /vt and /ra start, \
              stop and pause, /ra panic, /ra hunt fence, /vt opt set and get, /vt meta load, \
-             /vt setmetastate, /vt nav load, /vt loot load, /vt forcebuff, /vt cancelforcebuff \
-             and /vt setattackbar.",
+             /vt setmetastate, /vt nav load, /vt loot load, /vt forcebuff, /vt cancelforcebuff, \
+             /vt setattackbar, /ub autovendor, /ub vendor and /ub autotrade.",
             words.join(" ")
         )
         .replace(" . It", ". It")),
+    }
+}
+
+/// RynthAi's looting words after `/ra`.
+fn loot_word(words: &[String]) -> Result<LootWord, String> {
+    let w = |i: usize| {
+        words
+            .get(i)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let rest = |i: usize| words.get(i..).map(|r| r.join(" ")).unwrap_or_default();
+    let onoff = |v: &str, usage: &str| match v {
+        "on" => Ok("yes".to_owned()),
+        "off" => Ok("no".to_owned()),
+        _ => Err(usage.to_owned()),
+    };
+    let set = |key, value: String| Ok(LootWord::Set(key, value));
+    match (w(0).as_str(), w(1).as_str()) {
+        ("looter", "rynth") => Ok(LootWord::Looter(true)),
+        ("looter", "pyreal") => Ok(LootWord::Looter(false)),
+        ("looter", _) => Err("/ra looter rynth, or /ra looter pyreal.".into()),
+        ("loot", "why") => Ok(LootWord::Why),
+        ("loot", "mode") if matches!(w(2).as_str(), "profile" | "rares") => {
+            set("rynth_loot_mode", w(2))
+        }
+        ("loot", _) => Err("/ra loot why, or /ra loot mode profile|rares.".into()),
+        ("groundloot", v) => {
+            let v = onoff(v, "/ra groundloot on, or /ra groundloot off.")?;
+            set("rynth_ground_loot", v)
+        }
+        ("lootname", "add") if !rest(2).trim().is_empty() => Ok(LootWord::Name(rest(2), true)),
+        ("lootname", "remove" | "delete") if !rest(2).trim().is_empty() => {
+            Ok(LootWord::Name(rest(2), false))
+        }
+        ("lootname", "clear") => set("rynth_loot_names", String::new()),
+        ("lootname", "radius" | "range") if w(2).parse::<f32>().is_ok() => {
+            set("rynth_loot_name_radius_yards", w(2))
+        }
+        ("lootname", "" | "list" | "status") => Ok(LootWord::Names),
+        ("lootname", _) => {
+            Err("/ra lootname add|remove <name>, list, radius <yards> or clear.".into())
+        }
+        ("itemtool", "chest") => match w(2).as_str() {
+            "set" => Ok(LootWord::PickChest),
+            "key" => Ok(LootWord::PickKey),
+            "start" => Ok(LootWord::ChestRun(true)),
+            "stop" => Ok(LootWord::ChestRun(false)),
+            _ => Err("/ra itemtool chest set, key, start or stop.".into()),
+        },
+        ("itemtool", "relock") if w(2).parse::<u32>().is_ok() => {
+            set("rynth_chest_relock_seconds", w(2))
+        }
+        ("itemtool", _) => Err(
+            "/ra itemtool chest set, key, start or stop, and /ra itemtool relock <seconds>.".into(),
+        ),
+        ("aetheria", "unbox" | "now") => Ok(LootWord::Now("rynth_unbox_now")),
+        ("aetheria", v) => {
+            let v = onoff(v, "/ra aetheria unbox, on or off.")?;
+            set("rynth_unbox_aetheria", v)
+        }
+        ("autocram", "") => Ok(LootWord::Now("rynth_cram_now")),
+        ("autocram", v) => {
+            let v = onoff(v, "/ra autocram, /ra autocram on or off.")?;
+            set("rynth_auto_cram", v)
+        }
+        ("autostack", "") => Ok(LootWord::Now("rynth_stack_now")),
+        ("autostack", v) => {
+            let v = onoff(v, "/ra autostack, /ra autostack on or off.")?;
+            set("rynth_auto_stack", v)
+        }
+        _ => Err("The client's automation doesn't answer that /ra word.".into()),
     }
 }
 
@@ -276,6 +479,56 @@ mod tests {
 
     fn words(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn the_scroll_crafting_words_read() {
+        use super::ScribeWord as S;
+        let scribe = |s: &str| read("ra", &words(s));
+        let ok = |w: S| Ok(Word::Scribe(w));
+        assert_eq!(scribe("scribe"), ok(S::Status));
+        assert_eq!(scribe("scribe make all"), ok(S::MakeAll));
+        assert_eq!(
+            scribe("scribe make Focus Self"),
+            ok(S::Make("Focus Self".into()))
+        );
+        assert_eq!(scribe("scribe read all"), ok(S::ReadAll));
+        assert_eq!(scribe("scribe yes"), ok(S::Confirm(true)));
+        assert_eq!(scribe("scribe stop"), ok(S::Stop));
+        assert_eq!(scribe("scribe readafter off"), ok(S::ReadAfter(false)));
+        assert!(scribe("scribe make").is_err());
+        assert!(scribe("scribe readafter maybe").is_err());
+    }
+
+    #[test]
+    fn rynthais_looting_words_read() {
+        use super::LootWord as L;
+        let loot = |s: &str| read("ra", &words(s));
+        let ok = |w: L| Ok(Word::Loot(w));
+        assert_eq!(loot("looter rynth"), ok(L::Looter(true)));
+        assert_eq!(loot("loot why"), ok(L::Why));
+        assert_eq!(
+            loot("loot mode rares"),
+            ok(L::Set("rynth_loot_mode", "rares".into()))
+        );
+        assert_eq!(
+            loot("lootname add Lead Scarab"),
+            ok(L::Name("Lead Scarab".into(), true))
+        );
+        assert_eq!(loot("lootname"), ok(L::Names));
+        assert_eq!(loot("itemtool chest set"), ok(L::PickChest));
+        assert_eq!(loot("itemtool chest start"), ok(L::ChestRun(true)));
+        assert_eq!(
+            loot("itemtool relock 60"),
+            ok(L::Set("rynth_chest_relock_seconds", "60".into()))
+        );
+        assert_eq!(loot("autostack"), ok(L::Now("rynth_stack_now")));
+        assert_eq!(
+            loot("groundloot on"),
+            ok(L::Set("rynth_ground_loot", "yes".into()))
+        );
+        assert!(loot("loot mode everything").is_err());
+        assert!(loot("itemtool relock soon").is_err());
     }
 
     #[test]
@@ -365,10 +618,10 @@ mod tests {
 
     #[test]
     fn a_word_or_option_pyreal_has_nothing_for_says_it_is_not_available_here() {
-        let e = read("vt", &words("opt set OpenDoors true")).expect_err("no doors");
+        let e = read("vt", &words("opt set AutoStack true")).expect_err("no stacking");
         assert_eq!(
             e,
-            "OpenDoors is not available here: Pyreal's automation doesn't open doors."
+            "AutoStack is not available here: Auto-Loot doesn't stack items by itself."
         );
         let e = read("vt", &words("deletemonster")).expect_err("no list");
         assert!(

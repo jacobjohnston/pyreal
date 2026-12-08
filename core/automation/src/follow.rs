@@ -151,6 +151,7 @@ impl FollowSettings {
     fn casting(&self) -> BuffSettings {
         BuffSettings {
             skill_margin: self.skill_margin,
+            levels: None,
             max_level: self.max_level,
             ..BuffSettings::default()
         }

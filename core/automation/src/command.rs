@@ -4,6 +4,51 @@ use pyreal_plugin_api::combat::Height;
 
 use crate::world::Place;
 
+/// How a route is walked: RynthAi's steering settings, under its names and with its defaults.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Steering {
+    /// Off the way to the point by more than this many degrees, it stands and turns first.
+    pub stop_turn: f32,
+    /// Standing to turn, it runs again once it is off by no more than this many degrees.
+    pub resume_turn: f32,
+    /// Off by no more than this many degrees, it does not turn at all.
+    pub dead_zone: f32,
+    /// A point gone by within this many times its reach counts as reached.
+    pub sweep: f32,
+    /// The most before a point it starts to aim toward the one after, metres; 0 for never.
+    pub lookahead: f32,
+    /// How fast it turns, degrees a second.
+    pub turn_rate: f32,
+}
+
+impl Default for Steering {
+    fn default() -> Self {
+        Self {
+            stop_turn: 20.0,
+            resume_turn: 10.0,
+            dead_zone: 4.0,
+            sweep: 2.5,
+            lookahead: 4.0,
+            turn_rate: 270.0,
+        }
+    }
+}
+
+/// One walk of a route, from the point before to `to`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Leg {
+    /// The point walked to.
+    pub to: Place,
+    /// The point to walk to after it, with no step between: it is run on to without stopping,
+    /// and its corner may be rounded.
+    pub next: Option<Place>,
+    /// How near `to` is reached, metres.
+    pub within: f32,
+    /// A point to be reached closely, such as the edge a jump leaps from.
+    pub tight: bool,
+    pub steering: Steering,
+}
+
 /// One game command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -46,6 +91,8 @@ pub enum Command {
     Take { item: u32, container: u32 },
     /// Put an item onto a stack of the same thing.
     Join { item: u32, target: u32 },
+    /// Move `count` of a stack onto another of the same thing.
+    JoinSome { item: u32, target: u32, count: u32 },
     /// Salvage items with the salvaging tool in the pack.
     Salvage(Vec<u32>),
     /// Sell items to the vendor whose wares are open.
@@ -65,6 +112,12 @@ pub enum Command {
     /// Walk to within `within` metres of a place: straight where the line there is clear, else
     /// by the walking route round walls and through doors.
     Walk { to: Place, within: f32 },
+    /// Walk a route's leg, steering as RynthAi does: straight where the line there is clear,
+    /// else by the walking route, as [`Command::Walk`] goes.
+    Leg(Box<Leg>),
+    /// A bot's command line (`/ra`, `/vt`, `/mt`, `/ub`) the client carries out itself: it is
+    /// never sent to the server.
+    BotLine(String),
     /// Walk to each place in turn by the walking route, without stopping between them.
     WalkThrough(Vec<Place>),
     /// Charge a jump for `hold` seconds and leap: facing `heading` (degrees clockwise from north)

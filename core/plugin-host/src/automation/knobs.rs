@@ -7,17 +7,36 @@
 
 use std::time::Duration;
 
+use pyreal_automation::auto_vendor::{TRIES, TRIES_MS};
+use pyreal_automation::LootFrom;
 use pyreal_automation::{
     same_buff, BuffSettings, CombatSettings, Coverage, HealSettings, LootSettings, MonsterRule,
-    MonsterRules, OffHand, Power, Ranking, Shape,
+    MonsterRules, OffHand, Power, Ranking, RynthSettings, Shape, VendorSettings,
 };
 use pyreal_plugin_api::combat::Height;
 use pyreal_plugin_api::BotFeature;
 
+use super::autotrade::{name_pattern, TradeSettings};
 use super::away::{AfterDeath, StaySafe};
 use super::hunt::WhereToHunt;
 use super::recall::{RecallSettings, Way, PRIMARY_PORTAL_RECALL};
 use super::{next_serial, Native};
+
+/// One of the Rynth looter's settings: its name here, its key in the file and how it reads.
+/// The looter itself reads what is written, so its limits are the only ones.
+macro_rules! rynth_knob {
+    ($key:literal, $own:literal, |$r:ident| $get:expr) => {
+        knob(
+            $key,
+            Group::Rynth,
+            |s| {
+                let $r = &s.rynth;
+                $get
+            },
+            |s, v| s.rynth.set($own, v),
+        )
+    };
+}
 
 /// A copy of each feature's settings, which the table reads from and writes into.
 #[derive(Debug, Clone)]
@@ -26,9 +45,13 @@ pub struct Settings {
     pub heal: HealSettings,
     pub buff: BuffSettings,
     pub loot: LootSettings,
+    /// The Rynth looter's, which it keeps beside Pyreal's.
+    pub rynth: RynthSettings,
     pub safe: StaySafe,
     pub recall: RecallSettings,
     pub hunt: WhereToHunt,
+    pub vendor: VendorSettings,
+    pub trade: TradeSettings,
 }
 
 /// Which feature's settings a key is of: how a change is put in force and kept.
@@ -38,9 +61,13 @@ pub enum Group {
     Heal,
     Buff,
     Loot,
+    /// One of the Rynth looter's, named `rynth.` here and `rynth_` in its file.
+    Rynth,
     Safe,
     Recall,
     Hunt,
+    Vendor,
+    Trade,
 }
 
 impl Group {
@@ -50,8 +77,9 @@ impl Group {
         match self {
             Self::Heal => Some(BotFeature::Vitals),
             Self::Buff => Some(BotFeature::SelfBuff),
-            Self::Loot => Some(BotFeature::Loot),
-            Self::Combat | Self::Safe | Self::Recall | Self::Hunt => None,
+            Self::Loot | Self::Rynth => Some(BotFeature::Loot),
+            Self::Vendor => Some(BotFeature::VendorTrip),
+            Self::Combat | Self::Safe | Self::Recall | Self::Hunt | Self::Trade => None,
         }
     }
 }
@@ -308,8 +336,54 @@ macro_rules! buff_ticks {
     };
 }
 
+macro_rules! combat_level {
+    ($key:literal, $at:literal) => {
+        knob(
+            $key,
+            Group::Combat,
+            |s| s.combat.levels.0[$at].to_string(),
+            |s, v| {
+                s.combat.levels.0[$at] = whole(v, 1, 500)?;
+                Ok(())
+            },
+        )
+    };
+}
+
+macro_rules! buff_level {
+    ($key:literal, $at:literal) => {
+        knob(
+            $key,
+            Group::Buff,
+            |s| s.buff.levels.unwrap_or_default().0[$at].to_string(),
+            |s, v| {
+                let n = whole(v, 1, 500)?;
+                s.buff.levels.get_or_insert_with(Default::default).0[$at] = n;
+                Ok(())
+            },
+        )
+    };
+}
+
 /// Every setting by name.
 pub static KNOBS: &[Knob] = &[
+    // The skill each spell level asks for, in a fight and on the character's own buffs.
+    combat_level!("combat.level_1", 0),
+    combat_level!("combat.level_2", 1),
+    combat_level!("combat.level_3", 2),
+    combat_level!("combat.level_4", 3),
+    combat_level!("combat.level_5", 4),
+    combat_level!("combat.level_6", 5),
+    combat_level!("combat.level_7", 6),
+    combat_level!("combat.level_8", 7),
+    buff_level!("buff.level_1", 0),
+    buff_level!("buff.level_2", 1),
+    buff_level!("buff.level_3", 2),
+    buff_level!("buff.level_4", 3),
+    buff_level!("buff.level_5", 4),
+    buff_level!("buff.level_6", 5),
+    buff_level!("buff.level_7", 6),
+    buff_level!("buff.level_8", 7),
     // Auto-Combat: power and height.
     flags!("combat.recklessness", Combat, combat.use_recklessness),
     knob(
@@ -533,6 +607,34 @@ pub static KNOBS: &[Knob] = &[
         combat.sight.arc_spell,
         10.0,
         80.0
+    ),
+    reals!(
+        "combat.arrow_arc_height",
+        Combat,
+        combat.sight.arrow_height,
+        0.0,
+        3.0
+    ),
+    reals!(
+        "combat.arrow_arc_length",
+        Combat,
+        combat.sight.arrow_length,
+        0.0,
+        200.0
+    ),
+    reals!(
+        "combat.spell_arc_height",
+        Combat,
+        combat.sight.spell_height,
+        0.0,
+        3.0
+    ),
+    reals!(
+        "combat.spell_arc_length",
+        Combat,
+        combat.sight.spell_length,
+        0.0,
+        200.0
     ),
     // The pull and the pets.
     reals!(
@@ -796,6 +898,150 @@ pub static KNOBS: &[Knob] = &[
         60_000
     ),
     reals!("loot.walk_within", Loot, loot.walk_within, 0.5, 20.0),
+    // The Rynth looter.
+    rynth_knob!("rynth.loot_from", "rynth_loot_from", |r| {
+        match r.loot_from {
+            LootFrom::MyKills => "my kills",
+            LootFrom::Fellowship => "fellowship",
+            LootFrom::AllCorpses => "all corpses",
+        }
+        .to_owned()
+    }),
+    rynth_knob!("rynth.loot_mode", "rynth_loot_mode", |r| if r.rares_mode {
+        "rares"
+    } else {
+        "profile"
+    }
+    .to_owned()),
+    rynth_knob!("rynth.only_rare_corpses", "rynth_only_rare_corpses", |r| {
+        yes(r.only_rare_corpses)
+    }),
+    rynth_knob!(
+        "rynth.own_corpse",
+        "rynth_own_corpse",
+        |r| yes(r.own_corpse)
+    ),
+    rynth_knob!("rynth.boost", "rynth_boost", |r| yes(r.boost)),
+    rynth_knob!("rynth.range_max_yards", "rynth_range_max_yards", |r| shown(
+        r.range_max_yards
+    )),
+    rynth_knob!("rynth.range_min_yards", "rynth_range_min_yards", |r| shown(
+        r.range_min_yards
+    )),
+    rynth_knob!("rynth.open_retry_ms", "rynth_open_retry_ms", |r| millis(
+        r.open_retry
+    )),
+    rynth_knob!("rynth.corpse_timeout_ms", "rynth_corpse_timeout_ms", |r| {
+        millis(r.corpse_timeout)
+    }),
+    rynth_knob!(
+        "rynth.empty_corpse_ms",
+        "rynth_empty_corpse_ms",
+        |r| millis(r.empty_corpse)
+    ),
+    rynth_knob!("rynth.content_settle_ms", "rynth_content_settle_ms", |r| {
+        millis(r.content_settle)
+    }),
+    rynth_knob!("rynth.assess_window_ms", "rynth_assess_window_ms", |r| {
+        millis(r.assess_window)
+    }),
+    rynth_knob!("rynth.retry_timeout_ms", "rynth_retry_timeout_ms", |r| {
+        millis(r.retry_timeout)
+    }),
+    rynth_knob!(
+        "rynth.stop_when_pack_full",
+        "rynth_stop_when_pack_full",
+        |r| yes(r.stop_when_pack_full)
+    ),
+    rynth_knob!(
+        "rynth.read_unknown_scrolls",
+        "rynth_read_unknown_scrolls",
+        |r| yes(r.read_unknown_scrolls)
+    ),
+    rynth_knob!("rynth.combine_salvage", "rynth_combine_salvage", |r| yes(
+        r.combine_salvage
+    )),
+    rynth_knob!(
+        "rynth.combine_during_salvage",
+        "rynth_combine_during_salvage",
+        |r| yes(r.combine_during_salvage)
+    ),
+    rynth_knob!("rynth.peace_before_open", "rynth_peace_before_open", |r| {
+        yes(r.peace_before_open)
+    }),
+    rynth_knob!("rynth.ground_loot", "rynth_ground_loot", |r| yes(
+        r.ground_loot
+    )),
+    rynth_knob!("rynth.loot_names", "rynth_loot_names", |r| r
+        .loot_names
+        .clone()),
+    rynth_knob!(
+        "rynth.loot_name_radius_yards",
+        "rynth_loot_name_radius_yards",
+        |r| shown(r.loot_name_radius_yards)
+    ),
+    rynth_knob!(
+        "rynth.chest_relock_seconds",
+        "rynth_chest_relock_seconds",
+        |r| r.chest_relock_seconds.to_string()
+    ),
+    rynth_knob!("rynth.mana_tapping", "rynth_mana_tapping", |r| yes(
+        r.mana_tapping
+    )),
+    rynth_knob!("rynth.mana_tap_min", "rynth_mana_tap_min", |r| r
+        .mana_tap_min
+        .to_string()),
+    rynth_knob!("rynth.mana_stones_keep", "rynth_mana_stones_keep", |r| r
+        .mana_stones_keep
+        .to_string()),
+    rynth_knob!("rynth.unbox_aetheria", "rynth_unbox_aetheria", |r| yes(
+        r.unbox_aetheria
+    )),
+    rynth_knob!("rynth.auto_cram", "rynth_auto_cram", |r| yes(r.auto_cram)),
+    rynth_knob!(
+        "rynth.auto_stack",
+        "rynth_auto_stack",
+        |r| yes(r.auto_stack)
+    ),
+    // AutoVendor.
+    flags!("vendor.enabled", Vendor, vendor.enabled),
+    flags!("vendor.test_mode", Vendor, vendor.test_mode),
+    flags!("vendor.buy", Vendor, vendor.buying),
+    flags!("vendor.sell", Vendor, vendor.selling),
+    flags!("vendor.main_pack_only", Vendor, vendor.main_pack_only),
+    flags!("vendor.merchant_info", Vendor, vendor.merchant_info),
+    flags!("vendor.think", Vendor, vendor.think),
+    wholes!("vendor.tries", Vendor, vendor.tries, TRIES.0, TRIES.1),
+    wholes!(
+        "vendor.tries_ms",
+        Vendor,
+        vendor.tries_ms,
+        TRIES_MS.0,
+        TRIES_MS.1
+    ),
+    // AutoTrade.
+    flags!("trade.enabled", Trade, trade.enabled),
+    flags!("trade.test_mode", Trade, trade.test_mode),
+    flags!("trade.only_main_pack", Trade, trade.only_main_pack),
+    flags!("trade.auto_accept", Trade, trade.auto_accept),
+    flags!("trade.think", Trade, trade.think),
+    knob(
+        "trade.accept_from",
+        Group::Trade,
+        |s| s.trade.accept_from.join(";"),
+        |s, v| {
+            let names: Vec<String> = v
+                .split(';')
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .collect();
+            if let Some(bad) = names.iter().find(|p| name_pattern(p).is_err()) {
+                return Err(format!("{bad:?} is not a name pattern."));
+            }
+            s.trade.accept_from = names;
+            Ok(())
+        },
+    ),
 ];
 
 /// The setting named `key`.
@@ -813,9 +1059,12 @@ impl Native {
             heal: self.in_force.heal.clone(),
             buff: self.in_force.buff.clone(),
             loot: self.loot_choice().0,
+            rynth: self.rynth_loot_choice().0,
             safe: self.away_host.stay_safe,
             recall: self.recall_settings.clone(),
             hunt: self.where_to_hunt.clone(),
+            vendor: self.vendor_settings(),
+            trade: self.trade_settings(),
         }
     }
 
@@ -851,6 +1100,27 @@ impl Native {
             }
             Group::Buff => self.keep_buff(&was.buff, now.buff),
             Group::Loot => self.keep_loot(&was.loot, &now.loot),
+            Group::Rynth => {
+                // As the looter took it, in the file's own kind of value.
+                let own = key.replacen("rynth.", "rynth_", 1);
+                let word = k.read(&now);
+                let value = match word.as_str() {
+                    "yes" => toml::Value::Boolean(true),
+                    "no" => toml::Value::Boolean(false),
+                    w => w
+                        .parse::<i64>()
+                        .map(toml::Value::Integer)
+                        .or_else(|_| w.parse::<f64>().map(toml::Value::Float))
+                        .unwrap_or_else(|_| toml::Value::String(w.to_owned())),
+                };
+                // The names are text even when one reads as a number.
+                let value = if own == "rynth_loot_names" {
+                    toml::Value::String(word.clone())
+                } else {
+                    value
+                };
+                self.set_rynth_loot(&own, value)
+            }
             Group::Safe => {
                 self.set_stay_safe(now.safe);
                 Ok(())
@@ -863,6 +1133,8 @@ impl Native {
                 self.set_where_to_hunt(now.hunt);
                 Ok(())
             }
+            Group::Vendor => self.set_vendor_settings(now.vendor),
+            Group::Trade => self.set_trade_settings(now.trade),
         };
         self.settings_serial = next_serial();
         done
@@ -889,6 +1161,20 @@ impl Native {
             self.engine
                 .set_option(BotFeature::SelfBuff, "cast_over_item_buffs", &yes(on))?;
             t.insert("cast_over_item_buffs".into(), on.into());
+        }
+        if was.levels != now.levels {
+            let levels = now.levels.unwrap_or_default();
+            let text = levels.text();
+            self.engine
+                .set_option(BotFeature::SelfBuff, "level_skills", &text)?;
+            // The vital spells go by the same numbers.
+            self.engine
+                .set_option(BotFeature::Vitals, "level_skills", &text)?;
+            self.in_force.heal.levels = levels;
+            t.insert(
+                "level_skills".into(),
+                levels.0.map(i64::from).to_vec().into(),
+            );
         }
         if was.skip != now.skip {
             self.engine

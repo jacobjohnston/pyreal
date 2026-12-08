@@ -185,8 +185,8 @@ fn the_casting_skill_buffs_go_first_in_pyramid_order() {
 
 #[test]
 fn the_best_level_the_skill_casts_reliably_is_chosen_and_climbs_as_the_mastery_lands() {
-    // 230 casts up to difficulty 210: level V (200).
-    let mut c = caster(catalogue(1800), 230);
+    // 240 meets level V's 235, and not VI's 285.
+    let mut c = caster(catalogue(1800), 240);
     let s = settings(&["Strength Self", "Creature Enchantment Mastery Self"]);
     let key = c.book.catalogue.family_named("Strength Self")[0];
     assert_eq!(
@@ -197,10 +197,10 @@ fn the_best_level_the_skill_casts_reliably_is_chosen_and_climbs_as_the_mastery_l
     // The mastery first, at V.
     r.tick();
     assert_eq!(commands(&r), [cast(35, None)]);
-    // It lands and raises Creature Enchantment to 280: the mastery climbs to VI first, as its
+    // It lands and raises Creature Enchantment to 290: the mastery climbs to VI first, as its
     // own skill rose, then Strength Self at VI.
     lands(&mut c, 35);
-    c.skills.get_mut(&CREATURE).expect("skill").current = 280;
+    c.skills.get_mut(&CREATURE).expect("skill").current = 290;
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
     r.run(2.0, 0.5);
@@ -306,7 +306,7 @@ fn a_buff_on_at_a_lower_level_is_cast_again_at_the_level_the_character_casts_now
         "{e:?}"
     );
     // Another's stronger buff in the family counts as on.
-    let mut c = caster(catalogue(1800), 230);
+    let mut c = caster(catalogue(1800), 240);
     lands(&mut c, 7);
     let e = buff::plan(&c, &s, Duration::ZERO, false, &BTreeMap::new());
     assert!(
@@ -391,7 +391,8 @@ fn a_spell_the_character_cannot_cast_is_skipped_with_its_reason() {
     let mut c = caster(catalogue(1800), 400);
     c.skills.get_mut(&LIFE).expect("life").trained = false;
     let mut book = (*c.book).clone();
-    book.known.retain(|id| !(11..=17).contains(id));
+    // No Blood Drinker I (51): level I is cast at any skill.
+    book.known.retain(|id| !(11..=17).contains(id) && *id != 51);
     c.book = Arc::new(book);
     c.skills.get_mut(&ITEM).expect("item").current = 15;
     c.equipped.retain(|i| i.id == SWORD);
@@ -416,7 +417,7 @@ fn a_spell_the_character_cannot_cast_is_skipped_with_its_reason() {
         "Frost Bane is not a spell in this world.",
         "Armor Self needs Life Magic, which this character hasn't trained.",
         "This character doesn't know any Focus Self spell.",
-        "Blood Drinker I needs Item Enchantment of 21 to cast reliably, and this character has 15.",
+        "Blood Drinker II needs Item Enchantment of 85 to cast reliably, and this character has 15.",
     ] {
         assert!(notes.contains(want), "{want} in {notes}");
         assert!(
@@ -930,6 +931,74 @@ fn a_character_with_a_weapon_holds_a_caster_from_the_pack_and_puts_the_weapon_ba
         notes.contains("needs a wand, staff or orb to cast"),
         "{notes}"
     );
+}
+
+#[test]
+fn a_caster_held_only_to_cast_does_not_count_as_giving_the_buff() {
+    let mut c = caster(catalogue(1800), 400);
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.pack_casters = vec![WAND];
+    c.stance = Stance::Peace;
+    let strength = c.book.catalogue.spells[&7].clone();
+    // The wand gives Strength Self for as long as it is held.
+    let given = Effect {
+        spell: 7,
+        category: strength.family.category,
+        difficulty: strength.difficulty,
+        left: None,
+        source: Some(WAND),
+    };
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    let mut seen = 0;
+    for _ in 0..120 {
+        r.after(0.5);
+        let sent = commands(&r);
+        for text in &sent[seen..] {
+            if *text == String::from(crate::Command::Wield(WAND)) {
+                c.caster = Some(WAND);
+                c.weapon = None;
+                c.effects.push(given);
+            } else if *text == String::from(crate::Command::Wield(SWORD)) {
+                c.caster = None;
+                c.weapon = Some(SWORD);
+                c.effects.retain(|e| e.source != Some(WAND));
+            } else if *text == String::from(crate::Command::Fight(true)) {
+                c.stance = Stance::Magic;
+            } else if *text == String::from(crate::Command::Fight(false)) {
+                c.stance = Stance::Peace;
+            } else if spell_of(text) == Some(7) {
+                c.effects.push(Effect {
+                    left: strength.duration,
+                    source: None,
+                    ..given
+                });
+            }
+        }
+        seen = sent.len();
+        set(&mut r, &c);
+        let outstanding: Vec<_> = r.world.outstanding.iter().copied().collect();
+        for id in outstanding {
+            r.world.answer(id, Ok(()));
+        }
+    }
+    // One round: the wand out, one cast, the sword back. No swapping to and fro.
+    assert_eq!(
+        commands(&r),
+        [
+            String::from(crate::Command::Wield(WAND)),
+            String::from(crate::Command::Fight(true)),
+            cast(7, None),
+            String::from(crate::Command::Wield(SWORD)),
+            String::from(crate::Command::Fight(false)),
+        ]
+    );
+    // A character who fights with the wand keeps what it gives.
+    let mut c = caster(catalogue(1800), 400);
+    c.effects.push(given);
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(3.0, 0.5);
+    assert!(r.world.sent.is_empty());
 }
 
 #[test]

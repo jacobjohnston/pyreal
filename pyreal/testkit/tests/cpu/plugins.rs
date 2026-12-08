@@ -58,6 +58,8 @@ pub(crate) mod components;
 /// Auto-Loot and Auto-Sell in the client: kills by id, the profile and marks, the vendor trip.
 pub(crate) mod auto_combat;
 pub(crate) mod auto_loot;
+/// AutoVendor in the client: off, Test Mode, a run, and beside Auto-Sell.
+mod auto_vendor;
 
 /// Keep Hunting While I Am Away in the client: deaths recovered from by the client's journeys,
 /// the corpse, the hard stops and an unattended hour read back as its report.
@@ -66,6 +68,9 @@ pub(crate) mod keep_hunting;
 
 /// The weakness tables in the client: Pyreal's and a world's own, learned rows, the tooltip's row.
 pub(crate) mod weakness;
+
+/// AutoTrade in the client: a partner's window opens, the profile's items go in, accepts.
+mod autotrade;
 
 pyreal_testkit::scenarios! {
     scenario_a_click_loots_a_corpse_one_awaited_request_at_a_time => a_click_loots_a_corpse_one_awaited_request_at_a_time ["plugins.actions.a-click-loots-a-corpse-one-awaited-request-at-a-time"],

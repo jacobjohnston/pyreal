@@ -924,6 +924,8 @@ impl Call<'_, '_> {
             }
         }
         Ok(match n.answer_word(verb, word, runner) {
+            // Empty: what comes of it is said as it happens.
+            Ok(said) if said.is_empty() => Value::map().with("ok", true),
             Ok(said) => Value::map().with("ok", true).with("said", said.as_str()),
             Err(why) => Value::map().with("ok", false).with("why", why.as_str()),
         })

@@ -7,10 +7,23 @@
 //! player's own settings are what the windows keep. An option or word Pyreal has nothing for is
 //! answered with why, never taken silently.
 
+use pyreal_automation::LineKind;
+use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_plugin_api::{combat::Height, BotFeature};
+use pyreal_rules::weenie::{bitfield, item_type};
 
+use super::inventory::is_chest;
 use super::{files, hunt, Ask, Native};
-use crate::botwords::Word;
+use crate::botwords::{LootWord, Word};
+
+/// The loot-by-name list as it is said.
+fn listed(names: &str) -> &str {
+    if names.trim().is_empty() {
+        "nothing"
+    } else {
+        names
+    }
+}
 
 /// How a VTank option's value is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +53,8 @@ pub enum Target {
     Heal(&'static str),
     /// The nav reach: how near a route's point (or a leader followed) is reached.
     NavReach,
+    /// One of the hunt's switches: opening doors, or a route going ahead of fighting.
+    Hunt(&'static str),
     /// Whether buffs are topped up earlier while idle.
     IdleTopUp,
     /// The meta's own switch.
@@ -60,7 +75,7 @@ const fn setting(name: &'static str, target: Target, unit: Unit) -> Setting {
 }
 
 /// VTank's options beyond the four switches that set one of Pyreal's own settings.
-pub const SETTINGS: [Setting; 22] = [
+pub const SETTINGS: [Setting; 24] = [
     setting("attackdistance", Target::Combat("range"), Unit::Metres),
     setting(
         "defaultmeleeattackheight",
@@ -105,6 +120,8 @@ pub const SETTINGS: [Setting; 22] = [
         Unit::Metres,
     ),
     setting("navclosestoprange", Target::NavReach, Unit::Metres),
+    setting("opendoors", Target::Hunt("open_doors"), Unit::Bool),
+    setting("navpriorityboost", Target::Hunt("boost_nav"), Unit::Bool),
     setting(
         "recharge-norm-hitp",
         Target::Heal("health_below"),
@@ -150,14 +167,15 @@ pub const SETTINGS: [Setting; 22] = [
 ];
 
 /// VTank's options metas set that Pyreal has nothing for, and why, lower case.
-pub const UNAVAILABLE: [(&str, &str); 12] = [
+pub const UNAVAILABLE: [(&str, &str); 10] = [
     (
-        "navpriorityboost",
-        "Pyreal's hunt has no nav priority to boost",
+        "dooropenrange",
+        "the door range is Door Detection Range in RynthAi Settings",
     ),
-    ("opendoors", "Pyreal's automation doesn't open doors"),
-    ("dooropenrange", "Pyreal's automation doesn't open doors"),
-    ("dooridrange", "Pyreal's automation doesn't open doors"),
+    (
+        "dooridrange",
+        "Pyreal knows every door near without a range",
+    ),
     (
         "idlepeacemode",
         "Pyreal's automation has no idle peace mode",
@@ -252,19 +270,19 @@ pub fn read_value(name: &str, unit: Unit, value: &str) -> Result<String, String>
         Unit::Metres => number(value)
             .filter(|x| *x >= 0.0)
             .map(|x| round(files::usd::metres(x)).to_string())
-            .ok_or_else(|| format!("{name} takes a distance, not {value}.")),
+            .ok_or_else(|| format!("{name} takes a distance.")),
         Unit::Percent => number(value)
             .map(|p| if p > 0.0 && p < 1.0 { p * 100.0 } else { p })
             .map(|p| p.round().clamp(0.0, 100.0).to_string())
-            .ok_or_else(|| format!("{name} takes a percent, not {value}.")),
+            .ok_or_else(|| format!("{name} takes a percent.")),
         Unit::Minutes => number(value)
             .filter(|s| *s >= 0.0)
             .map(|s| round(s / 60.0).to_string())
-            .ok_or_else(|| format!("{name} takes a number of seconds, not {value}.")),
+            .ok_or_else(|| format!("{name} takes a number of seconds.")),
         Unit::Count => number(value)
             .filter(|n| *n >= 0.0)
             .map(|n| n.round().min(1000.0).to_string())
-            .ok_or_else(|| format!("{name} takes a whole number, not {value}.")),
+            .ok_or_else(|| format!("{name} takes a whole number.")),
         Unit::Height => match value.trim().to_ascii_lowercase().as_str() {
             "1" | "high" => Ok("high".into()),
             "2" | "medium" | "mid" => Ok("medium".into()),
@@ -291,18 +309,25 @@ pub enum Asker {
 #[must_use]
 pub fn asker(word: &Word) -> Asker {
     Asker::Feature(match word {
-        Word::Get(_) | Word::Noted(_) => return Asker::Anyone,
+        Word::Get(_) | Word::Noted(_) | Word::VendorOption(_, None) => return Asker::Anyone,
+        Word::Vendor(_) | Word::VendorOption(..) => BotFeature::VendorTrip,
+        // It gives the player's items away: the player and the meta runner alone.
+        Word::AutoTrade(args) if crate::automation::autotrade::only_reads(args) => {
+            return Asker::Anyone
+        }
+        Word::AutoTrade(_) => return Asker::Runner,
         Word::Set(f, _) => *f,
         Word::Hunt(..) => BotFeature::CombatRoam,
         Word::NavLoad(_) => BotFeature::CombatRoute,
-        Word::LootLoad(_) => BotFeature::Loot,
+        Word::LootLoad(_) | Word::Loot(_) => BotFeature::Loot,
         Word::ForceBuff(_) => BotFeature::SelfBuff,
+        Word::Scribe(_) => BotFeature::Macros,
         Word::AttackBar(_) => BotFeature::Combat,
         Word::Setting(name, _) => match setting_of(name).map(|s| s.target) {
             Some(Target::Combat(_)) => BotFeature::Combat,
             Some(Target::Engine(f, _)) => f,
             Some(Target::Heal(_)) => BotFeature::Vitals,
-            Some(Target::NavReach) => BotFeature::CombatRoute,
+            Some(Target::NavReach | Target::Hunt(_)) => BotFeature::CombatRoute,
             Some(Target::IdleTopUp) => BotFeature::SelfBuff,
             Some(Target::MetaSwitch) | None => return Asker::Runner,
         },
@@ -339,7 +364,7 @@ impl Native {
     pub fn answer_word(&mut self, verb: &str, word: Word, by_meta: bool) -> Result<String, String> {
         // With the Automations switch off, a word that would start or carry on says so.
         if !self.engine.is_allowed()
-            && matches!(
+            && (matches!(
                 word,
                 Word::Start
                     | Word::Set(_, true)
@@ -348,14 +373,14 @@ impl Native {
                     | Word::Hunt(..)
                     | Word::NavLoad(_)
                     | Word::ForceBuff(true)
-            )
+            ) || matches!(&word, Word::Vendor(w) if w.acts()))
         {
             return Err(pyreal_automation::AUTOMATIONS_OFF.to_owned());
         }
         let any_on = BotFeature::ALL.iter().any(|f| self.engine.is_on(*f));
         let onoff = |on: bool| if on { "on" } else { "off" };
         match word {
-            Word::Start if !any_on => Err("Nothing is switched on. Switch features on in RynthAi, or with /vt opt set EnableCombat true.".to_owned()),
+            Word::Start if !any_on && self.engine.meta().is_none() && !matches!(self.engine.phase(), pyreal_automation::Phase::Paused { .. }) => Err("Nothing is switched on. Switch features on in RynthAi, or with /vt opt set EnableCombat true.".to_owned()),
             Word::Start => {
                 self.ask(Ask::Resume);
                 Ok("Automation carries on.".to_owned())
@@ -389,7 +414,135 @@ impl Native {
             Word::ForceBuff(on) => self.force_buff(on),
             Word::AttackBar(bar) => self.attack_bar(bar),
             Word::Setting(name, value) => self.meta_setting(&name, &value),
+            Word::Vendor(word) => self.vendor_word(word),
+            Word::VendorOption(key, value) => self.vendor_option(key, value.as_deref()),
             Word::Noted(said) => Ok(said),
+            Word::Loot(word) => self.loot_word(word, None),
+            Word::Scribe(word) => self.scribe_word(word, None),
+            Word::AutoTrade(args) => self.trade_command(&args, !by_meta),
+        }
+    }
+
+    /// One of RynthAi's looting words. `frame` is the game as the player typing it sees it,
+    /// which the words about the selected object need.
+    ///
+    /// # Errors
+    /// Why it was not done.
+    pub fn loot_word(
+        &mut self,
+        word: LootWord,
+        frame: Option<&HookFrame<'_>>,
+    ) -> Result<String, String> {
+        const TYPE_IT: &str = "Type this one yourself. It is about what you have selected.";
+        // The value as the settings file holds it.
+        let value = |v: &str| match v {
+            "yes" => toml::Value::Boolean(true),
+            "no" => toml::Value::Boolean(false),
+            _ => v
+                .parse::<i64>()
+                .map(toml::Value::Integer)
+                .or_else(|_| v.parse::<f64>().map(toml::Value::Float))
+                .unwrap_or_else(|_| toml::Value::String(v.to_owned())),
+        };
+        if let LootWord::Looter(rynth) = word {
+            self.set_looter(rynth)?;
+            return Ok(if rynth {
+                "RynthAi's looter is picked.".to_owned()
+            } else {
+                "Pyreal's looter is picked.".to_owned()
+            });
+        }
+        let (settings, rynth) = self.rynth_loot_choice();
+        if !rynth {
+            return Err("That is the Rynth looter's: pick it with /ra looter rynth.".to_owned());
+        }
+        match word {
+            LootWord::Looter(_) => Ok(String::new()),
+            LootWord::Why => {
+                let frame = frame.ok_or(TYPE_IT)?;
+                let item = frame.view.selection().ok_or("Select an item first.")?;
+                let mut lines = self.looting.why(frame, &settings, item);
+                // What the looter itself said when it left one.
+                if let Some(w) = frame.world.weenie(item) {
+                    let left = format!("Left the {} in ", w.pwd.name);
+                    lines.extend(
+                        self.engine
+                            .log()
+                            .lines()
+                            .filter(|l| l.kind == LineKind::Note && l.text.starts_with(&left))
+                            .map(|l| l.text.clone())
+                            .collect::<Vec<_>>()
+                            .pop(),
+                    );
+                }
+                Ok(lines.join("\n"))
+            }
+            LootWord::Set(key, v) => {
+                self.set_rynth_loot(key, value(&v))?;
+                Ok(format!("{key} is now {}.", listed(&v)))
+            }
+            LootWord::Name(name, add) => {
+                let mut names: Vec<&str> = settings
+                    .loot_names
+                    .split('|')
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(name.trim()))
+                    .collect();
+                if add {
+                    names.push(name.trim());
+                }
+                let names = names.join(" | ");
+                self.set_rynth_loot("rynth_loot_names", toml::Value::String(names.clone()))?;
+                Ok(format!("Loot by name: {}", listed(&names)))
+            }
+            LootWord::Names => Ok(format!(
+                "Loot by name, within {} yards: {}",
+                settings.loot_name_radius_yards,
+                listed(&settings.loot_names)
+            )),
+            LootWord::PickChest | LootWord::PickKey => {
+                let frame = frame.ok_or(TYPE_IT)?;
+                let chest = word == LootWord::PickChest;
+                let id = frame.view.selection().ok_or(if chest {
+                    "Select the chest first."
+                } else {
+                    "Select the key in your pack first."
+                })?;
+                let w = frame.world.weenie(id).ok_or("Select it again.")?;
+                if chest && !(w.pwd.obj_type & item_type::CONTAINER != 0 && is_chest(w)) {
+                    return Err("That is not a chest.".to_owned());
+                }
+                if !chest
+                    && (w.pwd.obj_type & item_type::KEY == 0
+                        || w.pwd.bitfield & bitfield::LOCKPICK != 0)
+                {
+                    return Err("That is not a key.".to_owned());
+                }
+                let name = w.pwd.name.clone();
+                let key = if chest { "rynth_chest" } else { "rynth_key" };
+                self.engine
+                    .set_option(BotFeature::Loot, key, &format!("{} {name}", id.0))?;
+                Ok(format!(
+                    "The {} is the {name}.",
+                    if chest { "chest" } else { "key" }
+                ))
+            }
+            LootWord::ChestRun(start) => {
+                let run = if start { "start" } else { "stop" };
+                self.engine
+                    .set_option(BotFeature::Loot, "rynth_chest_run", run)?;
+                Ok(match (start, self.engine.is_on(BotFeature::Loot)) {
+                    (true, true) => "The chest looter starts.".to_owned(),
+                    (true, false) => {
+                        "The chest looter is ready. Switch Auto-Loot on for it to run.".to_owned()
+                    }
+                    (false, _) => "The chest looter stops.".to_owned(),
+                })
+            }
+            LootWord::Now(key) => {
+                self.engine.set_option(BotFeature::Loot, key, "now")?;
+                Ok("Auto-Loot does it when nothing else needs it.".to_owned())
+            }
         }
     }
 
@@ -471,6 +624,18 @@ impl Native {
                 w.arrive = m;
                 self.hunt.set_settings(w.settings());
                 Ok(format!("The nav reach is {m} metres."))
+            }
+            Target::Hunt(key) => {
+                let on = v == "yes";
+                let said = if key == "open_doors" {
+                    self.where_to_hunt.open_doors = on;
+                    "Opening doors while navigating"
+                } else {
+                    self.where_to_hunt.boost_nav = on;
+                    "Boost nav priority"
+                };
+                self.hunt.set_settings(self.where_to_hunt.settings());
+                Ok(format!("{said} is {}.", if on { "on" } else { "off" }))
             }
             Target::IdleTopUp => {
                 // Off: buffs are cast again at the regular line while idle too.
@@ -647,10 +812,11 @@ mod tests {
             assert_eq!(unavailable(name), None, "{name}");
         }
         assert_eq!(unavailable("EnableCombat"), None);
-        let why = unavailable("OpenDoors").expect("not here");
+        assert_eq!(unavailable("OpenDoors"), None);
+        let why = unavailable("DoorOpenRange").expect("not here");
         assert_eq!(
             why,
-            "OpenDoors is not available here: Pyreal's automation doesn't open doors."
+            "DoorOpenRange is not available here: the door range is Door Detection Range in RynthAi Settings."
         );
         let why = unavailable("SwitchWandsToDebuff").expect("a VTank option");
         assert!(

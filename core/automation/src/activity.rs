@@ -340,6 +340,9 @@ pub trait Activity<C> {
     }
     /// The feature the world's policy gates it by; `None` for one that never acts.
     fn feature(&self) -> Option<BotFeature>;
+    /// Told which features are running before each tick, for one that goes with whichever of
+    /// several is on: [`Self::feature`] then answers with that one.
+    fn follow(&mut self, _running: &dyn Fn(BotFeature) -> bool) {}
     /// What counts as progress for it; one with none is never escalated.
     fn signals(&self) -> &[Signal] {
         &[]
@@ -348,6 +351,10 @@ pub trait Activity<C> {
     /// Auto-Loot's as well).
     fn also_gated_by(&self) -> &[BotFeature] {
         &[]
+    }
+    /// It is trading with a vendor on a trip of its own: AutoVendor leaves that vendor to it.
+    fn on_vendor_trip(&self) -> bool {
+        false
     }
     /// A feature that does its work while on: this activity waits meanwhile.
     fn yields_to(&self) -> Option<BotFeature> {
@@ -426,6 +433,9 @@ pub trait Activity<C> {
     fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After;
     /// Forget any work in hand: it was stopped, refused or told to try again.
     fn reset(&mut self) {}
+    /// Its feature was switched off, by the player, a stop or the world: whatever it was asked
+    /// to do by hand is over. A pause is not this.
+    fn switched_off(&mut self) {}
     /// Lines for the log since it was last asked (a buff skipped, components short).
     fn take_notes(&mut self) -> Vec<String> {
         Vec::new()

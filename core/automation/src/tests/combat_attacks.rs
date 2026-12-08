@@ -419,6 +419,19 @@ fn a_bolt_short_of_components_is_said_and_a_lower_level_is_cast() {
 }
 
 #[test]
+fn a_level_the_skill_does_not_meet_is_not_cast_in_a_fight() {
+    // Levels IV and up ask for more than any skill here: the bolt cast is III, not V.
+    let mut settings = wand(vec![]);
+    settings.levels = crate::SpellLevels([1, 1, 1, 500, 500, 500, 500, 500]);
+    let mut f = Fight::new(settings, vec![monster(1, "Drudge Skulker", 12.0)]);
+    f.tough(1, 100_000);
+    on(&mut f);
+    f.run(20);
+    assert!(casts_of(&f, FLAME_BOLT_III) > 0);
+    assert_eq!(casts_of(&f, FLAME_BOLT), 0);
+}
+
+#[test]
 fn attacks_and_debuffs_keep_the_mana_reserve_for_stamina_to_mana() {
     let reserve = |f: &mut Fight| {
         // Stamina to Mana VI costs 60: 90 is kept.

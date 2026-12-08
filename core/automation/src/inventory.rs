@@ -51,6 +51,9 @@ pub struct Judgement {
     pub certain: bool,
     /// A Keep or Keep # rule that matches the item or might: it is never sold.
     pub kept_by: Option<KeptBy>,
+    /// The Keep # rules, by name, that one unit of the item meets: what the Rynth looter counts
+    /// it towards. Empty under Pyreal's looter.
+    pub counts_for: Vec<String>,
 }
 
 /// A Keep or Keep # rule that keeps an item from being sold, and how it matches.
@@ -79,6 +82,7 @@ impl Judgement {
             rule,
             certain: true,
             kept_by: None,
+            counts_for: Vec::new(),
         }
     }
 }
@@ -160,6 +164,40 @@ pub struct Thing {
     pub learn: Option<u32>,
     /// A key (not a lockpick).
     pub key: bool,
+    /// A scroll of a spell the character doesn't know, learnable now or not: the spell.
+    pub unknown_spell: Option<u32>,
+    /// What only the Rynth looter reads.
+    pub extra: ItemExtra,
+}
+
+/// Facts of an item the Rynth looter reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ItemExtra {
+    /// A rare: its rare underlay, or its appraisal's rare id.
+    pub rare: bool,
+    /// Retained, as an appraisal says: the server does not salvage it.
+    pub retained: bool,
+    /// Its material, 0 for none.
+    pub material: u32,
+    /// Its workmanship, 0 when it has none.
+    pub workmanship: f32,
+    /// The mana it holds, as its appraisal says; 0 when none is known.
+    pub mana: u32,
+    /// It shows the magical effect, as a charged mana stone does.
+    pub magic: bool,
+    /// Its name is on the Items window's weapons or items lists.
+    pub listed: bool,
+}
+
+/// Something lying in the world, which the Rynth looter may pick up or use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroundObject {
+    pub id: u32,
+    pub name: String,
+    /// Metres from the character.
+    pub distance: f32,
+    /// It can be carried; otherwise it is only used (a container, a thing fixed in place).
+    pub carried: bool,
 }
 
 impl Thing {
@@ -281,6 +319,8 @@ pub struct Inventory {
     pub ready: bool,
     /// Another run of item moves is going (Loot All, Tidy, loot sorting).
     pub busy: bool,
+    /// What lies in the world near by, nearest first. Only for the Rynth looter.
+    pub ground: Vec<GroundObject>,
 }
 
 /// The most the server lets a character carry, as a multiple of its capacity.

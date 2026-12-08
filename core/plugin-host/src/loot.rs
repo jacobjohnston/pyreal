@@ -98,6 +98,11 @@ enum Req {
     Pyreal(PyrealReq, bool),
     /// A requirement this client cannot evaluate: never matches.
     Unsupported,
+    /// A colour requirement, which this client can't read: it never matches, except that the
+    /// Rynth looter takes a similar-colour one as met, as RynthAi does.
+    Colour {
+        similar: bool,
+    },
 }
 
 /// VTank's "Buffed" and "Calc'd" requirements: an item as it will be once wielded, its own
@@ -431,7 +436,9 @@ impl Req {
             }
             Self::Disabled(true) => "switched off in the profile (never matches)".to_owned(),
             Self::Disabled(false) => return None,
-            Self::Unsupported => "a colour (not read by this client: never matches)".to_owned(),
+            Self::Unsupported | Self::Colour { .. } => {
+                "a color (not read by this client: never matches)".to_owned()
+            }
             Self::Pyreal(p, want) => {
                 let what = match p {
                     PyrealReq::SpellUnknown => "a scroll of a spell the character doesn't know",
@@ -656,7 +663,7 @@ fn read_req(ty: i64, l: &mut Lines<'_>) -> Result<Req, ReadError> {
         for _ in 0..lines {
             l.line()?;
         }
-        return Ok(Req::Unsupported);
+        return Ok(Req::Colour { similar: ty != 17 });
     }
     Ok(match ty {
         0 => Req::SpellName(l.regex()?),
@@ -930,7 +937,7 @@ impl Profile {
                 r.reqs
                     .iter()
                     .map(|q| match q {
-                        Req::DamagePercent | Req::Unsupported => Some(false),
+                        Req::DamagePercent | Req::Unsupported | Req::Colour { .. } => Some(false),
                         q if appraised => Some(matches(q, world, ch, item)),
                         q => early_req(q, world, ch, item),
                     })
@@ -1002,7 +1009,7 @@ fn for_sale(
     let (mut unappraised, mut unreadable) = (false, false);
     for q in &r.reqs {
         let d = match q {
-            Req::DamagePercent | Req::Unsupported => {
+            Req::DamagePercent | Req::Unsupported | Req::Colour { .. } => {
                 unreadable = true;
                 continue;
             }
@@ -1070,7 +1077,7 @@ fn early(r: &Rule, world: &World, ch: &Character, item: ObjectId) -> Option<bool
     let mut need = false;
     for q in &r.reqs {
         let d = match q {
-            Req::DamagePercent | Req::Unsupported => Some(false),
+            Req::DamagePercent | Req::Unsupported | Req::Colour { .. } => Some(false),
             q => early_req(q, world, ch, item),
         };
         match d {
@@ -1182,10 +1189,13 @@ fn matches(q: &Req, world: &World, ch: &Character, item: ObjectId) -> bool {
             };
             is == *want
         }
-        Req::DamagePercent | Req::Unsupported => false,
+        Req::DamagePercent | Req::Unsupported | Req::Colour { .. } => false,
     }
 }
 
+mod buy;
+mod rynth;
+pub use rynth::Why;
 pub mod viii;
 
 #[cfg(test)]

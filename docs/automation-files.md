@@ -15,6 +15,7 @@ Automation window, and the import and export desk with them. The code is
 C:\Games\Pyreal\RynthSuite\                the suite folder (see below)
   defaults.toml                 what a character with no file of its own starts from
   old/                          earlier test builds' files, once moved into this layout
+  AutoTrade/                    AutoTrade's profiles and auto-accept list for every server
   <ServerName>/                 the server's name; its folders are all made at login
     Character/<character>.toml  one character's settings, the lists it uses, what it keeps
     Character/Profiles/         named settings profiles, shared between characters
@@ -24,8 +25,10 @@ C:\Games\Pyreal\RynthSuite\                the suite folder (see below)
     Layout/                     named layouts of the HUD and the RynthAi panel
     Loot/                       *.utl: loot profiles, as VTClassic and the tools after it write them
     Buffs/<name>.toml           the buff profiles (the `buff-profiles` list)
-    AutoTrade/                  made, and empty for now
-    AutoVendor/                 made, and empty for now
+    AutoTrade/                  AutoTrade's profiles (<Partner Name>.utl, default.utl) and
+                                autoAcceptList.json; <character>/ inside it holds one
+                                character's own
+    AutoVendor/                 AutoVendor's *.utl profiles (see "AutoVendor's profiles" below)
     <folder>/Deleted/           what a file menu's Move to Deleted moved, beside each kind
     damage-seed.toml, weakness-*.tsv   the server's creature damage rows
 <settings>/
@@ -52,6 +55,13 @@ log says what was copied.
 A world's or character's name becomes a file name with letters, digits, spaces, `-`, `_` and `'`
 kept and anything else, path separators and dots among them, made `_`, at most 64 characters.
 
+**AutoVendor's profiles.** At a vendor, AutoVendor reads `<Vendor Name>.utl`, else `default.utl`,
+from these folders of the suite, in this order: `<ServerName>/AutoVendor/<character>/`,
+`<ServerName>/AutoVendor/`, `AutoVendor/<ServerName>/`, `AutoVendor/`. The vendor's own file in any
+of them comes before a `default.utl`. The last two are laid out as RynthAi's `AutoVendor` folder, so
+that folder can be copied into the suite whole. Its settings are the character's `[auto_vendor]`;
+Import Settings and Export Settings leave them alone.
+
 ## Every TOML file starts with `format = 1`
 
 The first line of every TOML file Pyreal writes is `format = 1`. A file of format 1 or older reads.
@@ -74,7 +84,7 @@ monsters = "Swamp"
 buff-profiles = "default"
 
 [auto_combat]                # range, height, power, weapon, weapons, caster, selected_first,
-range = 30.0                 # spell_margin, give_up_seconds, [auto_combat.stay_alive],
+range = 30.0                 # level_skills, give_up_seconds, [auto_combat.stay_alive],
                              # [auto_combat.kite] (metres 20, tag_first true: how far a
                              # pull-away drags a monster, and whether it is hit first) and
                              # [auto_combat.summons] (summon false, range 5 metres, monsters 1,
@@ -102,14 +112,14 @@ range = 30.0                 # spell_margin, give_up_seconds, [auto_combat.stay_
                              # keep_weapon_under_percent (25; 0 swaps at any health)
 
 [auto_buff]                  # profile, rebuff_minutes, idle_minutes, refresh_minutes,
-profile = "Fight"            # skill_margin, max_level, items, cast_over_item_buffs,
+profile = "Fight"            # level_skills, max_level, items, cast_over_item_buffs,
                              # swap_to_caster, [auto_buff.recharge]
 
 [[auto_buff.item]]           # items named for item buffs: by name, or by object id for an
 name = "Iron Sword"          # item a profile named that this character doesn't hold
 families = ["Blood Drinker", "Defender"]
 
-[auto_heal]                  # health_below, stamina_below, mana_below, min_chance, skill_margin
+[auto_heal]                  # health_below, stamina_below, mana_below, min_chance
                              # health_others_below, stamina_others_below, mana_others_below
                              # (Heal, Re-stam, Infuse Others; 0 off), recovery_retry_ms (1000)
 [auto_loot]                  # profile (a file in Loot/), fellows, chests, range, salvage, ...
@@ -126,7 +136,14 @@ families = ["Blood Drinker", "Defender"]
                              # Hunting an area go on at login), centre =
                              # { cell, x, y, z } (none: where the character stands when Hunting
                              # an area goes on), arrive (how near a route's point is reached,
-                             # metres, 3)
+                             # metres, 1.5). How a route is walked (RynthAi's Steering):
+                             # stop_turn 20, resume_turn 10, dead_zone 4 (degrees), sweep 2.5
+                             # (times the reach), lookahead 4 (metres), turn_rate 270 (degrees
+                             # a second), post_portal 4 (seconds), closest_waypoint true,
+                             # boost_nav false. Doors: open_doors false, door_range 5 (yards),
+                             # doors_on_path false, unlock_doors true. Dungeon patrol: coverage
+                             # (patrol, loops, everything, sweep or explore), dead_ends 10
+                             # (cells), look_in 10 and sight 20 (metres)
 
 [items]                      # item lists: the Items window's consumables, and those brought
                              # in from a VTank or RynthAi profile; kind is kit, health,
@@ -155,6 +172,23 @@ parser name (`buff_settings`, `heal_settings`, `combat_settings` and the rest in
 Away, Hunting a route and Hunting an area keep their switches in `[kept.automation]`. Route
 Recording writes `Nav/Recorded 1.nav` (the next free number), as VTank writes a route: a point
 every 8 metres walked, circular when it ends near where it began, walked once otherwise.
+
+Hunting a route walks it as RynthAi does. It runs on through the points, turning as it goes,
+and aims toward the next point as it nears a corner. A point gone by within `sweep` times the reach
+counts as reached. It stands to turn when off by more than `stop_turn`, and lines up exactly on a
+jump's point. Back from a fight or a loot well away from the route, it goes on from the nearest
+point (a route walked once skips no step). A portal point that names a portal uses that portal
+only. A route whose points are all somewhere else (another dungeon, or far off) stops and says so.
+
+A dungeon patrol leaves out dead ends. A room counts as one when it and all that lies beyond it,
+away from the dungeon's loops (or its longest way, where it has none), is `dead_ends` dungeon cells
+or fewer and holds no room `look_in` across. `loops` leaves out every dead end, `everything` and
+`explore` none, and `sweep` walks the same rooms as `patrol` only close enough to see each within
+`sight`.
+
+With `open_doors` on, a walk uses a shut door it comes within `door_range` of (with
+`doors_on_path`, only one on its way). A door that stays shut is left alone for half a minute and
+the walk goes on. With it off, a door is opened once a walk is stopped at it.
 
 The Navigation window (`navigation`, RynthAi's Navigation tab) edits one route file in `Nav/` at
 a time. Opening or saving one makes it the route Where to Hunt follows (`[hunt] route`), so the
@@ -202,7 +236,8 @@ world's rules, then the toggles and the pause. A switch the world refuses stays 
 refusal's line in the log, and stays in the file, so it comes back on a login the world allows it.
 
 The file changes when the player turns a switch, presses a toggle, pauses or resumes. Turning
-Auto-Combat off takes its ways of hunting with it. Stop All and the panic key leave every switch off
+Auto-Combat off takes Keep Hunting While I Am Away with it, and no other switch. A pause stays,
+whatever is switched meanwhile, until the player resumes. Stop All and the panic key leave every switch off
 and the run not paused; the toggles stay. A stop of the watchdog's (deaths, the run's hours, the
 world's session limit, a lag, a disconnect and the rest) leaves the switches as they were and sets
 `paused` with `paused_why`, such as "Automation is paused
@@ -221,6 +256,29 @@ does not allow the feature. A loot profile's salvage combining goes with the pro
 `[auto_loot]` also reads `loot_from` (`my kills`, `fellowship` or `all corpses`), `all_corpses`,
 `own_corpse` (on), `reserve` (free slots kept, 2), `learn_spells` (loot and read scrolls of spells the
 character can learn now, on) and `boost`.
+
+### RynthAi's looter
+
+`[auto_loot] looter` is `pyreal` (the default) or `rynth`, also set under Looter on the Looting tab of RynthAi Settings. Under
+`rynth` the looter is a port of RynthAi's and reads `profile` and these keys, with RynthAi's
+defaults; distances are in yards, as RynthAi's are:
+
+- Corpses: `rynth_loot_from` (`my kills`, `fellowship` or `all corpses`), `rynth_loot_mode`
+  (`profile` or `rares`), `rynth_only_rare_corpses`, `rynth_own_corpse`, `rynth_boost`,
+  `rynth_stop_when_pack_full`, `rynth_peace_before_open`, `rynth_range_min_yards`,
+  `rynth_range_max_yards`.
+- Waits, in milliseconds: `rynth_open_retry_ms`, `rynth_corpse_timeout_ms`,
+  `rynth_empty_corpse_ms`, `rynth_content_settle_ms`, `rynth_assess_window_ms`,
+  `rynth_retry_timeout_ms`.
+- Items: `rynth_read_unknown_scrolls`, `rynth_combine_salvage`, `rynth_combine_during_salvage`,
+  `rynth_mana_tapping`, `rynth_mana_tap_min`, `rynth_mana_stones_keep`, `rynth_unbox_aetheria`,
+  `rynth_auto_stack`, `rynth_auto_cram`.
+- Elsewhere: `rynth_ground_loot`, `rynth_loot_names` (names separated by `|`, `*` for part of a
+  name), `rynth_loot_name_radius_yards`, `rynth_chest_relock_seconds`.
+
+Chat has `/ra looter`, `/ra loot why`, `/ra loot mode`, `/ra lootname`, `/ra groundloot`,
+`/ra itemtool chest`, `/ra aetheria`, `/ra autocram`, `/ra autostack` and `/ra scribe` (level VIII
+scrolls, with either looter; its two options are kept under `[scribe]`).
 
 ### Pyreal's own loot profile requirements
 
@@ -402,8 +460,8 @@ units, a larger one in metres; a percent up to 1 is a share of 100):
 |---|---|
 | `AttackDistance` | `auto_combat.range`, metres |
 | `DefaultMeleeAttackHeight` | `auto_combat.height`: 1 high, 2 medium, 3 low |
-| `SpellDiffExcessThreshold-Hunt` | `auto_combat.spell_margin` |
-| `SpellDiffExcessThreshold-Buff` | `auto_buff.skill_margin` |
+| `SpellDiffExcessThreshold-Hunt` | `auto_combat.spell_margin` (kept; `level_skills` picks the spell) |
+| `SpellDiffExcessThreshold-Buff` | `auto_buff.skill_margin` (kept; `level_skills` picks the spell) |
 | `RebuffTimeRemainingSeconds`, `IdleBuffTopoffTimeSeconds` | `auto_buff.rebuff_minutes`, `idle_minutes` |
 | `RefillWornMana`, `RefillWornMana-Item-ManaPercent` | `auto_buff.recharge.on`, `below_percent` |
 | `Recharge-Norm-HitP`, `-Stam`, `-Mana` | `auto_heal.health_below`, `stamina_below`, `mana_below` |
@@ -436,7 +494,11 @@ them), `TargetLock`, `TargetSelection` (0 weakest, 1 nearest; others left out), 
 (yards, made metres), `EnableCombineSalvage` to Auto-Loot; `FollowNavMin` (metres) to Follow and
 Assist's `range` and Where to Hunt's `arrive`; `StopMacroOnDeath`, `DeathRecallMode` (1 a spell, 2 an
 item), `DeathRecallSpellId`, `DeathRecallItem`, `LowCompsRecall`, `LowCompsTaperMin` and
-`LowCompsScarabMin` to Staying Safe. Options RynthAi saves and never reads
+`LowCompsScarabMin` to Staying Safe; `NavStopTurnAngle`, `NavResumeTurnAngle`, `NavDeadZone`,
+`NavSweepMult`, `NavLookaheadYards`, `NavTurnRateDegPerSec`, `PostPortalDelaySec`,
+`NavResumeNearest`, `BoostNavPriority`, `OpenDoors`, `OpenDoorRange`, `OpenDoorsOnPathOnly`,
+`AutoUnlockDoors`, `DunPatrolCoverage`, `DunPatrolSkipDeadEnds`, `DunPatrolLookInSize` and
+`DunPatrolSightYd` to Where to Hunt. Options RynthAi saves and never reads
 itself (`ApproachRange`, the Tier 2 tuning and the like) are passed over without a
 mention.
 
@@ -461,6 +523,7 @@ automation answers the common ones. A plugin that claims one of these verbs answ
 | `/vt loot load <name>` (`lootprofile`, `looting`) | Auto-Loot loots by `Loot/<name>.utl` |
 | `/vt forcebuff`, `/vt cancelforcebuff`, `/vt cancelbuff` | Auto-Buff casts every buff again (once it is on), or leaves off doing that |
 | `/vt setattackbar <0 to 1>` | Auto-Combat's power, set (not automatic) |
+| `/ub autotrade`, `/ra autotrade` (`on`, `off`, `stop`, `status`, `<file>.utl`, `autoaccept add\|addg\|adds\|remove\|removeg\|removes <name>`, `autoaccept list`), `/ub opt set AutoTrade.<Enabled\|TestMode\|Think\|OnlyFromMainPack\|AutoAccept> true\|false` | RynthAi's AutoTrade: fills the open trade window by a loot profile in `AutoTrade/`. A meta or a route can't turn auto accept on or add an auto-accept name |
 
 A value is read as VTank writes it: `true`, `on`, `yes` or a number not 0 is on; a distance up to 1
 is in map units (240 metres each), more is metres; a percent under 1 is a share of 100; seconds are
@@ -475,12 +538,13 @@ files.
 | `AutoAttackPower` | Auto-Combat's power: automatic, or set |
 | `LootPriorityBoost`, `LootFellowCorpses`, `LootAllCorpses`, `CombineSalvage`, `ReadUnknownScrolls`, `CorpseApproachRange-Max` | Auto-Loot's Boost Loot, fellows' corpses, every corpse, combined salvage bags, learning scrolls and range |
 | `NavCloseStopRange` | the nav reach |
+| `OpenDoors`, `NavPriorityBoost` | opening doors while navigating, and a route going ahead of fighting and looting |
 | `Recharge-Norm-HitP`, `-Stam`, `-Mana`, `Recharge-NoTarg-HitP`, `-Stam`, `-Mana` | Auto-Heal's lines, in a fight and idle |
 | `RebuffTimeRemainingSeconds`, `IdleBuffTopoffTimeSeconds`, `IdleBuffTopoff` | Auto-Buff's rebuff line, its idle top up, and whether it tops up early while idle |
 | `EnableMeta` | the meta's own switch (off turns the meta off) |
 
-Asked of an option Pyreal has nothing for, the answer says so and why: `NavPriorityBoost`,
-`OpenDoors` (and its ranges), `IdlePeaceMode`, `LootOnlyRareCorpses`, `AutoStack`, `AutoCram`,
+Asked of an option Pyreal has nothing for, the answer says so and why: `DoorOpenRange`,
+`DoorIDRange`, `IdlePeaceMode`, `LootOnlyRareCorpses`, `AutoStack`, `AutoCram`,
 `ApproachDistance`, `StopMacroOnDeath` (Staying Safe sets that), and every other VTank option.
 UtilityBelt's `/ub opt set vtank.patchexpressionengine` needs nothing here and is taken as done.
 

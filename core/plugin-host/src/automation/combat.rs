@@ -640,7 +640,10 @@ impl Aim {
                     _ => rules.bow,
                 }
             };
-            return Self::Missile(Flight::Missile { speed });
+            return Self::Missile(Flight::Missile {
+                speed,
+                room: rules.arrow_height,
+            });
         }
         Self::Line
     }
@@ -1043,7 +1046,7 @@ impl Fighting {
             .filter(|(at, ..)| now - *at >= SIGHT_KEPT)
             .collect();
         due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        for (_, _, id) in due.into_iter().take(SWEEPS_PER_BUILD) {
+        for (_, distance, id) in due.into_iter().take(SWEEPS_PER_BUILD) {
             let Some(at) = frame.places.object(ObjectId(id)) else {
                 continue;
             };
@@ -1054,16 +1057,28 @@ impl Fighting {
             };
             let mut lob = None;
             match self.aim {
+                // Past the arc's length it is no shot either, and the character goes closer.
+                Aim::Missile(_)
+                    if pyreal_automation::SightRules::past(self.rules.arrow_length, distance) =>
+                {
+                    clear = false;
+                }
                 // An arrow that would hit the ceiling on its way is no shot.
                 Aim::Missile(flight) if clear => {
                     self.sweeps += 1;
                     clear = frame.places.flies(&eye(&here), &eye(&at), flight) != Some(false);
+                }
+                Aim::Arcs
+                    if pyreal_automation::SightRules::past(self.rules.spell_length, distance) =>
+                {
+                    lob = Some(false);
                 }
                 Aim::Arcs if clear => {
                     self.sweeps += 1;
                     let head = crate::places::raised(&here, f64::from(flight::ARC_SPELL_FROM));
                     let arc = Flight::Lob {
                         speed: self.rules.arc_spell,
+                        room: self.rules.spell_height,
                     };
                     lob = frame.places.flies(&head, &eye(&at), arc);
                 }
@@ -1225,6 +1240,9 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
     if let Some(m) = int(&doc, "spell_margin") {
         s.spell_margin = u32::try_from(m.clamp(0, 200)).unwrap_or(20);
     }
+    if let Some(levels) = super::spell_levels(&doc) {
+        s.levels = levels;
+    }
     if let Some(d) = int(&doc, "drain_under_percent") {
         #[allow(clippy::cast_precision_loss)]
         let f = d.clamp(0, 100) as f32 / 100.0;
@@ -1264,6 +1282,13 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
                 (m as f32).clamp(lo, hi)
             })
         };
+        #[allow(clippy::cast_possible_truncation)]
+        let metres = |k: &str, d: f32, within: std::ops::RangeInclusive<f32>| {
+            num(t, k).filter(|m| m.is_finite()).map_or(d, |m| {
+                let (lo, hi) = within.into_inner();
+                (m as f32).clamp(lo, hi)
+            })
+        };
         let was = s.sight;
         s.sight = pyreal_automation::SightRules {
             on: flag("check", was.on),
@@ -1272,6 +1297,26 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
             crossbow: speed("crossbow", was.crossbow),
             thrown: speed("thrown", was.thrown),
             arc_spell: speed("arc_spell", was.arc_spell),
+            arrow_height: metres(
+                "arrow_height",
+                was.arrow_height,
+                pyreal_automation::SightRules::HEIGHTS,
+            ),
+            spell_height: metres(
+                "spell_height",
+                was.spell_height,
+                pyreal_automation::SightRules::HEIGHTS,
+            ),
+            arrow_length: metres(
+                "arrow_length",
+                was.arrow_length,
+                pyreal_automation::SightRules::LENGTHS,
+            ),
+            spell_length: metres(
+                "spell_length",
+                was.spell_length,
+                pyreal_automation::SightRules::LENGTHS,
+            ),
         };
     }
     if let Some(t) = doc.get("stay_alive").and_then(toml::Value::as_table) {
@@ -1517,6 +1562,10 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     doc.insert("target_lock".into(), s.target_lock.into());
     doc.insert("spell_margin".into(), i64::from(s.spell_margin).into());
     doc.insert(
+        "level_skills".into(),
+        s.levels.0.map(i64::from).to_vec().into(),
+    );
+    doc.insert(
         "drain_under_percent".into(),
         i64::from(pyreal_primitives::num::to_i32(
             (s.drain_under * 100.0).round(),
@@ -1558,6 +1607,10 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     sight.insert("crossbow".into(), num(s.sight.crossbow));
     sight.insert("thrown".into(), num(s.sight.thrown));
     sight.insert("arc_spell".into(), num(s.sight.arc_spell));
+    sight.insert("arrow_height".into(), num(s.sight.arrow_height));
+    sight.insert("spell_height".into(), num(s.sight.spell_height));
+    sight.insert("arrow_length".into(), num(s.sight.arrow_length));
+    sight.insert("spell_length".into(), num(s.sight.spell_length));
     doc.insert("sight".into(), sight.into());
     let mut stay = toml::Table::new();
     let pct = |f: f32| i64::from(pyreal_primitives::num::to_i32((f * 100.0).round()));

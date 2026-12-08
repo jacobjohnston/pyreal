@@ -307,3 +307,117 @@ fn a_use_on_the_client_answers_itself_or_never_sends_is_refused_not_done() {
         "{said:#?}"
     );
 }
+
+/// What the client sent as a use of `item` on `target`.
+fn used_on(run: &PluginRun, item: u32, target: u32) -> bool {
+    sent(run, &format!("use_with_target {item:#x} {target:#x}"))
+}
+
+/// A world holding the four pieces of one level VIII scroll, and their ids.
+fn pieces() -> (
+    PluginRun,
+    &'static pyreal_automation::scribe::Recipe,
+    [u32; 4],
+) {
+    use pyreal_automation::scribe::{name_of, recipes};
+    let recipe = recipes()
+        .iter()
+        .find(|r| r.name == "Focus Self")
+        .expect("the recipe");
+    let ids = [0x8000_0F11, 0x8000_0F12, 0x8000_0F13, 0x8000_0F14];
+    let mut run = world(&[]);
+    run.spawn(vec![
+        item(ids[0], name_of(recipe.base)),
+        item(ids[1], "Mana Scarab"),
+        item(ids[2], name_of(recipe.ink)),
+        item(ids[3], name_of(recipe.glyph)),
+    ]);
+    run.advance(0.5);
+    (run, recipe, ids)
+}
+
+#[test]
+fn a_level_viii_scroll_is_made_in_three_combines_through_the_client() {
+    use pyreal_automation::scribe::name_of;
+    const INFUSED: u32 = 0x8000_0F15;
+    const QUILL: u32 = 0x8000_0F16;
+    const SCROLL: u32 = 0x8000_0F17;
+    let (mut run, recipe, [base, scarab, ink, glyph]) = pieces();
+    run.type_line("/ra scribe readafter off");
+    run.type_line("/ra scribe make focus self");
+    run.advance(1.0);
+    for (from, onto, made, class) in [
+        (base, scarab, INFUSED, recipe.infused),
+        (INFUSED, ink, QUILL, recipe.quill),
+        (QUILL, glyph, SCROLL, recipe.scroll),
+    ] {
+        assert!(
+            used_on(&run, from, onto),
+            "{from:#x} on {onto:#x}: {:?} {:?}",
+            run.sent(),
+            run.printed()
+        );
+        run.remove(from);
+        run.remove(onto);
+        run.spawn(vec![item(made, name_of(class))]);
+        run.advance(2.0);
+    }
+    assert!(
+        run.printed()
+            .iter()
+            .any(|l| l.contains("Made 1 scroll(s).")),
+        "{:#?}",
+        run.printed()
+    );
+}
+
+#[test]
+fn a_combine_the_server_gives_a_chance_of_is_answered_no_and_ends_the_crafting() {
+    let (mut run, _, [base, scarab, ..]) = pieces();
+    run.type_line("/ra scribe make focus self");
+    run.advance(0.5);
+    assert!(used_on(&run, base, scarab), "{:?}", run.sent());
+    run.ask_craft(
+        0x91,
+        "You determine that you have a 38 percent chance to succeed.",
+    );
+    run.advance(1.0);
+    assert!(sent(&run, "confirm 5 0x91 no"), "{:?}", run.sent());
+    assert!(
+        run.printed().iter().any(|l| l.contains("only 38%")),
+        "{:#?}",
+        run.printed()
+    );
+}
+
+#[test]
+fn other_automation_is_paused_while_scrolls_are_made_and_resumes_after() {
+    use pyreal_automation::Phase;
+    use pyreal_plugin_api::BotFeature;
+    use pyreal_plugin_host::automation::Ask;
+    let (mut run, _, _) = pieces();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::Loot, true));
+    run.advance(0.5);
+    let phase = |run: &mut PluginRun| {
+        run.host()
+            .automation()
+            .expect("an engine for the character")
+            .engine
+            .phase()
+    };
+    run.type_line("/ra scribe make focus self");
+    run.advance(0.5);
+    assert!(matches!(phase(&mut run), Phase::Paused { until: None }));
+    run.type_line("/ra scribe stop");
+    // The combine under way makes nothing here, so its wait runs out.
+    run.advance(30.0);
+    assert!(!matches!(phase(&mut run), Phase::Paused { .. }));
+    assert!(
+        run.printed()
+            .iter()
+            .any(|l| l.contains("Scroll crafting: Made 0")),
+        "{:#?}",
+        run.printed()
+    );
+}

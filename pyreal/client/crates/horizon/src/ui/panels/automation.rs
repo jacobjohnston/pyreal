@@ -24,6 +24,15 @@ pub use combat::{
 pub use loot::{LootAsk, LootView};
 pub use metas::{MetaRequest, MetaState, MetasView};
 
+impl Windows {
+    /// Ask the run controller to do one of the `/ra` words, as if it were typed.
+    pub(in crate::ui::panels) fn automation_word(&mut self, words: &[&str]) {
+        self.automation.request(AutomationRequest::Word(
+            words.iter().map(|w| (*w).to_owned()).collect(),
+        ));
+    }
+}
+
 /// What the run controller says of one feature.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FeatureView {
@@ -96,6 +105,8 @@ pub struct AutomationView {
     pub buffs: Option<BuffsView>,
     /// The meta, while a character is in the world.
     pub metas: Option<MetasView>,
+    /// Level VIII scroll crafting, while a character is in the world.
+    pub scribe: Option<super::scribe::ScribeView>,
     /// The character's named settings profiles, while it has a settings folder.
     pub profiles: Option<NamedRow>,
     /// The named layouts, while the character has a settings folder.
@@ -135,6 +146,8 @@ pub enum AutomationRequest {
     Items(super::item_rules::ItemsAsk),
     /// A setting of the engine's by its name (see [`AutomationView::knobs`]), and the value.
     Knob(&'static str, String),
+    /// One of the `/ra` words, done as if typed: about what is selected or carried.
+    Word(Vec<String>),
 }
 
 /// A row of the RynthAi panel's Loaded files drawer, whose files have a file menu.

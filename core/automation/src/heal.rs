@@ -22,6 +22,7 @@ use crate::clock::Budget;
 use crate::command::Command;
 use crate::components;
 use crate::follow::Party;
+use crate::levels::SpellLevels;
 use crate::world::Place;
 
 /// The Healing skill, as the skill table numbers it.
@@ -387,8 +388,10 @@ pub struct HealSettings {
     pub order: Option<Vec<Method>>,
     /// A method under this chance in percent gives way to a surer one later in the order.
     pub min_chance: u32,
-    /// How far Life Magic must be over a spell's difficulty to choose it over an easier one.
+    /// The margin older settings files name: [`Self::levels`] is what picks the spell.
     pub skill_margin: u32,
+    /// The skill each spell level asks for: Auto-Buff's numbers.
+    pub levels: SpellLevels,
     /// The kits, potions and food the player named, by name: where the pack holds one of these
     /// for a vital, only those are used for it.
     pub items: Vec<String>,
@@ -426,6 +429,7 @@ impl Default for HealSettings {
             order: None,
             min_chance: 50,
             skill_margin: 20,
+            levels: SpellLevels::default(),
             items: Vec::new(),
             health_others_below: 0,
             stamina_others_below: 0,
@@ -559,6 +563,10 @@ impl HealSettings {
                 .map_err(|_| format!("{key} is a percent."))
         };
         let line = match key {
+            "level_skills" => {
+                self.levels = SpellLevels::parse(value)?;
+                return Ok(());
+            }
             "health_below" => &mut self.health_below,
             "stamina_below" => &mut self.stamina_below,
             "health_idle_below" => &mut self.health_idle_below,
@@ -1148,7 +1156,7 @@ fn heal_on_a_roll(c: &Character, s: &HealSettings, hold: Option<u32>) -> Option<
         (None, Some(id)) => Some(id),
         (None, None) => return None,
     };
-    let reliable = |sp: &VitalSpell| life.current >= sp.difficulty + s.skill_margin;
+    let reliable = |sp: &VitalSpell| s.levels.allows(life.current, sp.level);
     let sp = c
         .book
         .catalogue
@@ -1206,7 +1214,7 @@ fn spell_among(
     };
     // Restoring spells before moving ones, then the hardest the skill casts reliably first, then
     // the rest by their chance.
-    let reliable = |sp: &VitalSpell| life.current >= sp.difficulty + s.skill_margin;
+    let reliable = |sp: &VitalSpell| s.levels.allows(life.current, sp.level);
     known.sort_by(|a, b| {
         let group =
             |sp: &VitalSpell| (matches!(sp.effect, VitalEffect::Move { .. }), !reliable(sp));

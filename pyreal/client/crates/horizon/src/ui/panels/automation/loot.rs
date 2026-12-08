@@ -13,6 +13,8 @@ pub struct LootView {
     pub combine_bags: bool,
     /// Corpses and chests within this many metres.
     pub range: u32,
+    /// RynthAi's looter is the one picked; otherwise Pyreal's.
+    pub rynth: bool,
 }
 
 /// A change to Auto-Loot's settings.
@@ -23,4 +25,6 @@ pub enum LootAsk {
     Chests(bool),
     CombineBags(bool),
     Range(u32),
+    /// Which looter runs: RynthAi's (`true`) or Pyreal's.
+    Looter(bool),
 }

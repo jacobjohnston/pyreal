@@ -16,6 +16,7 @@
 //! one's mana every 10 minutes, and what is on an item before a buff goes on it. A read never
 //! takes the turn.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +34,7 @@ use crate::character::{
 use crate::clock::Budget;
 use crate::command::Command;
 use crate::components::{self, Cast};
+use crate::levels::SpellLevels;
 
 /// The built-in profile's name: the buffs for this character's own skills.
 pub const STANDARD: &str = "Standard";
@@ -82,8 +84,11 @@ pub struct BuffSettings {
     /// Once a round is due, what has less than this left goes in it too (zero: only what is
     /// due). Never more than two thirds of a spell's time.
     pub refresh_under: Duration,
-    /// How far the character's skill must be over a spell's difficulty to cast it reliably.
+    /// How far the character's skill must be over a spell's difficulty to cast it reliably, where
+    /// [`Self::levels`] is none: casting for others.
     pub skill_margin: u32,
+    /// The skill each spell level asks for, on the character's own buffs.
+    pub levels: Option<SpellLevels>,
     /// The highest level cast; none for every level.
     pub max_level: Option<u32>,
     /// Buff the weapon, caster and armour worn.
@@ -157,6 +162,7 @@ impl Default for BuffSettings {
             idle_top_up: Duration::from_secs(900),
             refresh_under: Duration::from_secs(1200),
             skill_margin: 20,
+            levels: Some(SpellLevels::default()),
             max_level: None,
             items: true,
             cast_over_item_buffs: false,
@@ -570,14 +576,21 @@ fn castable<'a>(
     let mut ok: Vec<&Spell> = known
         .iter()
         .copied()
-        .filter(|sp| skill.current >= sp.difficulty + s.skill_margin)
+        .filter(|sp| match &s.levels {
+            Some(levels) => levels.allows(skill.current, sp.level),
+            None => skill.current >= sp.difficulty + s.skill_margin,
+        })
         .collect();
     if ok.is_empty() {
         let easiest = known[0];
         return Err(Skip::TooHard {
             spell: easiest.name.clone(),
             skill: family.school.skill_name(),
-            needs: easiest.difficulty + s.skill_margin,
+            needs: s
+                .levels
+                .map_or(easiest.difficulty + s.skill_margin, |levels| {
+                    levels.needs(easiest.level)
+                }),
             has: skill.current,
         });
     }
@@ -702,6 +715,22 @@ fn on_character<'a>(c: &'a Character, s: &BuffSettings, category: u32) -> Option
     } else {
         c.effect_in(category)
     }
+}
+
+/// `c` as it counts for a round that took a caster out in place of a weapon. That caster goes
+/// back to the pack afterwards, and what it gives for as long as it is held goes with it, so it
+/// is not counted as on: counting it swaps the two over and over.
+fn without_lent_caster(c: &Character, round: Option<Round>) -> Cow<'_, Character> {
+    let lent = round
+        .and_then(|r| r.hands.main)
+        .and_then(|weapon| c.caster.filter(|held| *held != weapon));
+    let gives = |e: &Effect| lent.is_some() && e.source == lent && e.left.is_none();
+    if !c.effects.iter().any(gives) {
+        return Cow::Borrowed(c);
+    }
+    let mut after = c.clone();
+    after.effects.retain(|e| !gives(e));
+    Cow::Owned(after)
 }
 
 /// A family's name as the row says it covered: "Strength Self" is "Strength".
@@ -1413,6 +1442,8 @@ impl AutoBuff {
             held = c2;
             &held
         };
+        let counted = without_lent_caster(c, self.round);
+        let c: &Character = &counted;
         let mut entries = plan(c, &self.settings, now, idle, &self.items);
         self.take_along(c, now, idle, &mut entries);
         self.take_all(&mut entries);
@@ -2086,13 +2117,15 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             };
         }
         if let Some(sh) = self.showing.clone() {
-            let shown = on_character(&c, &self.settings, sh.family.category).is_some_and(|e| {
-                let sp = c.book.catalogue.spells.get(&sh.spell);
-                e.difficulty >= sp.map_or(0, |s| s.difficulty)
-                    && e.left.is_none_or(|l| {
-                        l > margin(sp.and_then(|s| s.duration), self.settings.idle_top_up)
-                    })
-            });
+            let counted = without_lent_caster(&c, self.round);
+            let shown =
+                on_character(&counted, &self.settings, sh.family.category).is_some_and(|e| {
+                    let sp = c.book.catalogue.spells.get(&sh.spell);
+                    e.difficulty >= sp.map_or(0, |s| s.difficulty)
+                        && e.left.is_none_or(|l| {
+                            l > margin(sp.and_then(|s| s.duration), self.settings.idle_top_up)
+                        })
+                });
             if shown {
                 self.showing = None;
                 self.tries.remove(&(sh.family, None));
@@ -2630,6 +2663,11 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             }
             ("cast_over_item_buffs", v) => {
                 self.settings.cast_over_item_buffs = crate::loot::yes_no(key, v)?;
+                self.job = None;
+                self.last_look = None;
+            }
+            ("level_skills", v) => {
+                self.settings.levels = Some(SpellLevels::parse(v)?);
                 self.job = None;
                 self.last_look = None;
             }

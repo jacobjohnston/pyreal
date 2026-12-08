@@ -47,6 +47,7 @@ use crate::activity::{Activity, After, Answer, Priority, Report, Step, View, Wan
 use crate::clock::Budget;
 use crate::command::Command;
 use crate::inventory::{Container, Inventory, Mark, NeverSell, Room, Source, Thing, Verdict};
+use crate::world::Place;
 
 /// A workmanship range, both ends counted.
 pub type Range = (u32, u32);
@@ -79,6 +80,116 @@ impl Combine {
         let w = workmanship.max(0.0).floor() as u32;
         ranges.iter().copied().find(|(a, b)| (*a..=*b).contains(&w))
     }
+}
+
+/// The blows at the character, and the monsters that dealt them. Both looters keep one.
+#[derive(Debug, Default)]
+pub(crate) struct Attacks {
+    /// When something last struck, missed or cast at the character.
+    struck: Option<Duration>,
+    /// The monsters that attacked it, and when each last did.
+    engaged: BTreeMap<u32, Duration>,
+}
+
+impl Attacks {
+    /// Note this tick's fight events.
+    pub(crate) fn note(&mut self, view: &View<'_>) {
+        use pyreal_plugin_api::combat::{CombatEvent, Side};
+        let now = view.now;
+        for e in &view.world.combat {
+            match e {
+                CombatEvent::Damage {
+                    side: Side::Taken,
+                    other,
+                    ..
+                }
+                | CombatEvent::Evaded {
+                    side: Side::Taken,
+                    other,
+                    ..
+                }
+                | CombatEvent::Resisted {
+                    side: Side::Taken,
+                    other,
+                    ..
+                } => {
+                    self.struck = Some(now);
+                    if let Some(id) = other {
+                        self.engaged.insert(*id, now);
+                    }
+                }
+                CombatEvent::Kill { id, .. } => {
+                    self.engaged.remove(id);
+                }
+                _ => {}
+            }
+        }
+        self.engaged
+            .retain(|_, t| now.saturating_sub(*t) < ENGAGED_FOR);
+    }
+
+    /// Struck at lately, or a reachable monster that attacked it still standing in sight.
+    pub(crate) fn attacked(&self, view: &View<'_>) -> bool {
+        let now = view.now;
+        if self
+            .struck
+            .is_some_and(|t| now.saturating_sub(t) < ATTACKED_QUIET)
+        {
+            return true;
+        }
+        let reachable = &view.world.threat.reachable;
+        view.world.field.as_ref().is_some_and(|f| {
+            f.monsters
+                .iter()
+                .any(|m| self.engaged.contains_key(&m.id) && m.seen() && reachable.contains(&m.id))
+        })
+    }
+}
+
+/// Whether `c` lies on a spot a floor hurt the character.
+pub(crate) fn in_hurt(hurt: &[Place], c: &Container) -> bool {
+    c.place
+        .is_some_and(|p| hurt.iter().any(|h| h.distance(&p) <= HURT_NEAR))
+}
+
+/// One leg of the walk to a container.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WalkLeg {
+    pub(crate) to: Place,
+    pub(crate) within: f32,
+    /// First round a floor that hurt.
+    pub(crate) round: bool,
+}
+
+/// The walk toward `c`, ending `near` metres of it (nearer when its use radius is less): `None`
+/// once it is in reach, its place is unknown or it lies where a floor hurt.
+pub(crate) fn walk_leg(
+    c: &Container,
+    near: f32,
+    hurt: &[Place],
+    view: &View<'_>,
+) -> Option<WalkLeg> {
+    let place = c.place?;
+    let within = c.use_radius.map_or(near, |r| r.min(near)).max(0.5);
+    if c.distance <= within + REACH_SLACK || in_hurt(hurt, c) {
+        return None;
+    }
+    let round = view
+        .world
+        .position
+        .and_then(|here| crate::hunt::round_hazards(&here, &place, hurt));
+    Some(match round {
+        Some(step) => WalkLeg {
+            to: step,
+            within: 0.5,
+            round: true,
+        },
+        None => WalkLeg {
+            to: place,
+            within,
+            round: false,
+        },
+    })
 }
 
 /// Auto-Loot's settings.
@@ -158,7 +269,7 @@ impl Default for LootSettings {
 /// How long a container is waited for to show its contents once it is used.
 const OPEN_WAIT: Duration = Duration::from_secs(3);
 /// How long a use of a container may take: the server walks the character to it first.
-const USE_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const USE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long an appraised item is waited for to be judged again.
 const APPRAISAL_WAIT: Duration = Duration::from_secs(5);
 /// The most items one salvage takes.
@@ -170,7 +281,7 @@ const TIDY_GAP: Duration = Duration::from_secs(60);
 /// How long salvaging waits after the server refuses it.
 const SALVAGE_HOLD: Duration = Duration::from_secs(300);
 /// How long looting waits after the policy or the client refuses an action.
-const REFUSED_HOLD: Duration = Duration::from_secs(60);
+pub(crate) const REFUSED_HOLD: Duration = Duration::from_secs(60);
 /// How many lines of what was left the row shows.
 const ROW_LINES: usize = 3;
 /// How long after a blow, a miss or a spell at the character it counts as under attack.
@@ -179,13 +290,13 @@ const ATTACKED_QUIET: Duration = Duration::from_secs(4);
 /// sight.
 const ENGAGED_FOR: Duration = Duration::from_secs(30);
 /// How near a container the walk to it ends, metres (nearer when its use radius is less).
-const WALK_WITHIN: f32 = 1.5;
+pub(crate) const WALK_WITHIN: f32 = 1.5;
 /// How much past the walk's end a container still counts as reached, metres.
 const REACH_SLACK: f32 = 0.75;
 /// The most walks toward one container before the server's own walk is left to finish it.
-const MOST_WALKS: u32 = 4;
+pub(crate) const MOST_WALKS: u32 = 4;
 /// How long a walk to a container may take.
-const WALK_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const WALK_TIMEOUT: Duration = Duration::from_secs(60);
 /// How near a spot that hurt a container counts as lying in it, metres.
 const HURT_NEAR: f32 = 2.0;
 /// How long a container that did not open waits before it is tried again.
@@ -195,7 +306,7 @@ const OPEN_TRIES: u32 = 3;
 /// How many tries an item gets when no answer comes.
 const TAKE_TRIES: u32 = 3;
 /// How many times an item the server was too busy to move is sent again.
-const BUSY_TRIES: u32 = 20;
+pub(crate) const BUSY_TRIES: u32 = 20;
 /// How long a corpse's description is waited for before its guessed owner stands.
 const DESCRIBE_WAIT: Duration = Duration::from_secs(5);
 /// How long a looted chest waits to reset and refill (the server's default) before it is looted again.
@@ -304,11 +415,9 @@ pub struct AutoLoot {
     /// Walks sent toward each container this try.
     walks: BTreeMap<u32, u32>,
     /// The spots a floor hurt the character at this session, walked round.
-    hurt: Vec<crate::world::Place>,
-    /// When something last struck, missed or cast at the character.
-    struck: Option<Duration>,
-    /// Monsters that attacked the character, by id, and when last.
-    engaged: BTreeMap<u32, Duration>,
+    hurt: Vec<Place>,
+    /// The blows at the character.
+    attacks: Attacks,
     /// Items left for good, by id, and why.
     left: BTreeMap<u32, String>,
     job: Option<Job>,
@@ -357,8 +466,7 @@ impl AutoLoot {
             next_number: 1,
             walks: BTreeMap::new(),
             hurt: Vec::new(),
-            struck: None,
-            engaged: BTreeMap::new(),
+            attacks: Attacks::default(),
             left: BTreeMap::new(),
             job: None,
             sent: None,
@@ -431,56 +539,13 @@ impl AutoLoot {
 
     /// Note the fights' blows at the character, and the monsters that dealt them.
     fn note_attacks(&mut self, view: &View<'_>) {
-        use pyreal_plugin_api::combat::{CombatEvent, Side};
-        let now = view.now;
-        for e in &view.world.combat {
-            match e {
-                CombatEvent::Damage {
-                    side: Side::Taken,
-                    other,
-                    ..
-                }
-                | CombatEvent::Evaded {
-                    side: Side::Taken,
-                    other,
-                    ..
-                }
-                | CombatEvent::Resisted {
-                    side: Side::Taken,
-                    other,
-                    ..
-                } => {
-                    self.struck = Some(now);
-                    if let Some(id) = other {
-                        self.engaged.insert(*id, now);
-                    }
-                }
-                CombatEvent::Kill { id, .. } => {
-                    self.engaged.remove(id);
-                }
-                _ => {}
-            }
-        }
-        self.engaged
-            .retain(|_, t| now.saturating_sub(*t) < ENGAGED_FOR);
+        self.attacks.note(view);
     }
 
     /// Whether anything is attacking the character: struck at lately, or a reachable monster
     /// that attacked it still standing in sight.
     fn attacked(&self, view: &View<'_>) -> bool {
-        let now = view.now;
-        if self
-            .struck
-            .is_some_and(|t| now.saturating_sub(t) < ATTACKED_QUIET)
-        {
-            return true;
-        }
-        let reachable = &view.world.threat.reachable;
-        view.world.field.as_ref().is_some_and(|f| {
-            f.monsters
-                .iter()
-                .any(|m| self.engaged.contains_key(&m.id) && m.seen() && reachable.contains(&m.id))
-        })
+        self.attacks.attacked(view)
     }
 
     /// No reachable monster within a few metres, as far as the client knows.
@@ -649,37 +714,25 @@ impl AutoLoot {
 
     /// Whether `c` lies on a spot a floor hurt the character.
     fn in_hurt(&self, c: &Container) -> bool {
-        c.place
-            .is_some_and(|p| self.hurt.iter().any(|h| h.distance(&p) <= HURT_NEAR))
+        in_hurt(&self.hurt, c)
     }
 
     /// A walk toward `c` when it is out of reach: to it, or first round a spot that hurt. `None`
     /// once it is in reach, its place unknown, it lies where a floor hurt, or the walks are used
     /// up (the server's own walk then finishes the way).
     fn walk_to<C: From<Command>>(&mut self, c: &Container, view: &View<'_>) -> Option<Step<C>> {
-        let place = c.place?;
-        let near = self.settings.walk_within;
-        let within = c.use_radius.map_or(near, |r| r.min(near)).max(0.5);
-        if c.distance <= within + REACH_SLACK || self.in_hurt(c) {
-            return None;
-        }
+        let leg = walk_leg(c, self.settings.walk_within, &self.hurt, view)?;
         let walks = self.walks.entry(c.id).or_insert(0);
         if *walks >= MOST_WALKS {
             return None;
         }
         *walks += 1;
-        let round = view
-            .world
-            .position
-            .and_then(|here| crate::hunt::round_hazards(&here, &place, &self.hurt));
         let at = self.placed(c);
-        let (to, within, what) = match round {
-            Some(step) => (
-                step,
-                0.5,
-                format!("going round the floor that hurt, to the {at}"),
-            ),
-            None => (place, within, format!("walking to the {at}")),
+        let (to, within) = (leg.to, leg.within);
+        let what = if leg.round {
+            format!("going round the floor that hurt, to the {at}")
+        } else {
+            format!("walking to the {at}")
         };
         Some(self.act(
             Sent::Walk,
@@ -1449,13 +1502,13 @@ enum Decision {
 }
 
 /// The refusal's code, from the `(0x....)` that ends it.
-fn code_of(why: &str) -> Option<u32> {
+pub(crate) fn code_of(why: &str) -> Option<u32> {
     why.rsplit_once("0x")
         .and_then(|(_, c)| u32::from_str_radix(c.trim_end_matches(')'), 16).ok())
 }
 
 /// The server said the character is too busy (0x001D).
-fn too_busy(why: &str) -> bool {
+pub(crate) fn too_busy(why: &str) -> bool {
     code_of(why) == Some(0x001D)
 }
 

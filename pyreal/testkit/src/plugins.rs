@@ -1962,6 +1962,16 @@ impl PluginRun {
         self.trade.as_ref()
     }
 
+    /// The player `partner` opens a trade with the character.
+    pub fn partner_opens(&mut self, partner: u32) {
+        let events = self
+            .trade
+            .as_mut()
+            .map(|t| t.partner_opens(partner))
+            .unwrap_or_default();
+        self.server_says(&events);
+    }
+
     /// The trade partner puts `items` in: they come into the world as the partner's.
     pub fn partner_offers(&mut self, items: Vec<ScriptedObject>) {
         let partner = self.trade.as_ref().and_then(|t| t.partner).unwrap_or(0);

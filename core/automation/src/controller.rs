@@ -23,7 +23,7 @@ mod chain;
 mod holds;
 mod lease;
 
-pub use chain::{Keeper, MetaSwitch};
+pub use chain::MetaSwitch;
 pub use holds::BACK_AFTER;
 pub use lease::{Lease, LeaseNews};
 
@@ -197,6 +197,12 @@ const fn interruptible(kind: ActionKind) -> bool {
     )
 }
 
+/// Whether an activity waits out AutoVendor's errand: by its own class, so Boost Nav or Boost Loot
+/// still waits.
+fn waits_for_errand<C>(a: &dyn Activity<C>) -> bool {
+    a.priority().max(a.class()) >= Priority::Loot
+}
+
 /// Why the run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ending {
@@ -295,7 +301,7 @@ pub struct Automation<W: World> {
     /// While combat has the turn for the heals, a kit or potion may go next.
     kit_turn: bool,
     /// What each feature on was turned on by, where a keeper turned it on.
-    kept_by: BTreeMap<BotFeature, Keeper>,
+    by_meta: BTreeSet<BotFeature>,
     /// Features the meta rests, with the row's sentence.
     resting: BTreeMap<BotFeature, String>,
     /// The meta switched on.
@@ -304,6 +310,8 @@ pub struct Automation<W: World> {
     joined: Vec<BotFeature>,
     /// The player's Enable RynthSuite switch: while it is off nothing starts.
     allowed: bool,
+    /// The host's AutoVendor is at work: looting, travel and errands wait.
+    errand: bool,
 }
 
 /// Why a start is refused while the Enable RynthSuite switch is off.
@@ -359,11 +367,12 @@ impl<W: World> Automation<W> {
             last_sent_vitals: false,
             last_vitals_at: None,
             kit_turn: false,
-            kept_by: BTreeMap::new(),
+            by_meta: BTreeSet::new(),
             resting: BTreeMap::new(),
             meta: None,
             joined: Vec::new(),
             allowed: true,
+            errand: false,
         }
     }
 
@@ -419,16 +428,8 @@ impl<W: World> Automation<W> {
             };
             self.revoke(f, why);
         }
-        if !on {
-            if let Some(k) = self.kept_for(f) {
-                let why = k.lock_sentence();
-                self.line(
-                    LineKind::Refusal,
-                    &format!("{} was not turned off. {why}", f.name()),
-                );
-                return Err(why);
-            }
-        }
+        // The player's own switch now, whoever turned it on.
+        self.by_meta.remove(&f);
         self.switch(world, f, on, true)
     }
 
@@ -440,51 +441,43 @@ impl<W: World> Automation<W> {
         on: bool,
         by_player: bool,
     ) -> Result<(), String> {
-        self.switch_kept(world, f, on, by_player, None)
+        self.switch_in(world, f, on, by_player, false)
     }
 
-    /// Turn a feature on or off; with a `keeper`, as what it keeps, said in the keeper's line.
-    fn switch_kept(
+    /// Turn a feature on or off; `joined`, it is named in the line of what took it along.
+    fn switch_in(
         &mut self,
         world: &mut W,
         f: BotFeature,
         on: bool,
         by_player: bool,
-        keeper: Option<Keeper>,
+        joined: bool,
     ) -> Result<(), String> {
         let now = self.clock.now();
         if !on {
-            if keeper.is_none() {
-                if let Some(k) = self.kept_for(f) {
-                    return Err(k.lock_sentence());
-                }
-            }
             let mark = self.joined.len();
-            // Keep Hunting and the ways of hunting go off with Auto-Combat.
+            // Keep Hunting While I Am Away goes off with Auto-Combat.
             let inside: Vec<BotFeature> = self
                 .on
                 .iter()
                 .copied()
-                .filter(|u| f == BotFeature::Combat && u.needs() == Some(f))
+                .filter(|u| f == BotFeature::Combat && u.goes_with() == Some(f))
                 .collect();
             for u in inside {
                 let _ = self.switch(world, u, false, by_player);
             }
             if self.on.remove(&f) {
-                self.kept_by.remove(&f);
+                self.by_meta.remove(&f);
                 self.resting.remove(&f);
-                if keeper.is_some() {
+                if joined {
                     self.joined.push(f);
-                }
-                self.let_go_kept(world, Keeper::Feature(f), by_player);
-                if keeper.is_none() {
+                } else {
                     let with = self.joined.split_off(mark);
                     self.line(LineKind::Note, &with_line(f, "off", &with));
                 }
                 self.drop_feature(world, f, &ActivityState::Idle);
                 if self.on.is_empty() {
                     self.run_started = None;
-                    self.paused = None;
                 }
             }
             return Ok(());
@@ -505,14 +498,6 @@ impl<W: World> Automation<W> {
             .filter(|(o, _)| self.on.contains(o))
         {
             let why = format!("{} is running. {rule}", other.name());
-            self.line(
-                LineKind::Refusal,
-                &format!("{} was not turned on. {why}", f.name()),
-            );
-            return Err(why);
-        }
-        if f == BotFeature::CombatRoam && self.meta.is_some() {
-            let why = "The meta chooses where to hunt.".to_owned();
             self.line(
                 LineKind::Refusal,
                 &format!("{} was not turned on. {why}", f.name()),
@@ -555,10 +540,6 @@ impl<W: World> Automation<W> {
             );
             return Err(why);
         }
-        // A way of hunting goes with the fighting it hunts for.
-        if let Some(inside) = f.needs().filter(|n| *n == BotFeature::Combat) {
-            self.switch(world, inside, true, by_player)?;
-        }
         if self.on.is_empty() {
             self.run_started = Some(now);
             self.stopped = None;
@@ -573,12 +554,11 @@ impl<W: World> Automation<W> {
         }
         self.gates.insert(f, g);
         let mark = self.joined.len();
-        if let Some(k) = keeper {
-            self.kept_by.insert(f, k);
+        if joined {
             self.joined.push(f);
         }
         self.keep_on(world, f, by_player);
-        if keeper.is_none() {
+        if !joined {
             let with = self.joined.split_off(mark);
             self.line(LineKind::Note, &with_line(f, "on", &with));
         }
@@ -676,6 +656,16 @@ impl<W: World> Automation<W> {
                 }
             }
         }
+        // Picking a looter: an action the other one has held back is not sent.
+        if taken && key == "looter" {
+            if let Some(p) = self
+                .pending
+                .take_if(|p| self.slots[p.slot].activity.feature() == Some(f))
+            {
+                self.slots[p.slot].activity.reset();
+                self.hold = None;
+            }
+        }
         self.drain_notes();
         if taken {
             self.detail(
@@ -712,9 +702,6 @@ impl<W: World> Automation<W> {
     }
 
     fn pause_until(&mut self, world: &mut W, until: Option<Duration>) {
-        if self.on.is_empty() {
-            return;
-        }
         self.paused = Some(until);
         self.pending = None;
         world.halt();
@@ -732,6 +719,13 @@ impl<W: World> Automation<W> {
     pub fn resume(&mut self) {
         if self.paused.take().is_some() {
             self.line(LineKind::Note, "Resumed by you.");
+        }
+    }
+
+    /// End a pause the client itself made ([`Self::pause_because`]), the log saying `why`.
+    pub fn resume_because(&mut self, why: &str) {
+        if self.paused.take().is_some() {
+            self.line(LineKind::Note, why);
         }
     }
 
@@ -753,9 +747,35 @@ impl<W: World> Automation<W> {
         self.allowed
     }
 
+    /// The host's AutoVendor begins or ends its work at a vendor. While it works, activities that
+    /// loot, travel or run errands wait, and one of them in flight stops.
+    pub fn set_errand(&mut self, world: &mut W, on: bool) {
+        self.errand = on;
+        if !on {
+            return;
+        }
+        let slots = &self.slots;
+        let waits = |slot: usize| waits_for_errand(slots[slot].activity.as_ref());
+        self.pending.take_if(|p| waits(p.slot));
+        if let Some(fl) = self.in_flight.take_if(|fl| waits(fl.slot)) {
+            world.halt();
+            self.slots[fl.slot].activity.reset();
+            self.slots[fl.slot].state = ActivityState::Idle;
+        }
+    }
+
+    /// Whether an activity of a feature that is on is on a vendor trip of its own.
+    #[must_use]
+    pub fn on_vendor_trip(&self) -> bool {
+        self.slots.iter().any(|s| {
+            s.activity.feature().is_some_and(|f| self.on.contains(&f))
+                && s.activity.on_vendor_trip()
+        })
+    }
+
     /// Stop every feature, and every activity a plugin runs.
     pub fn stop_all(&mut self, world: &mut W) {
-        if !self.on.is_empty() || !self.leases.is_empty() {
+        if !self.on.is_empty() || !self.leases.is_empty() || self.meta.is_some() {
             self.end(world, Ending::Player);
         }
     }
@@ -763,6 +783,13 @@ impl<W: World> Automation<W> {
     /// Stop every feature and ask for peace mode.
     pub fn panic(&mut self, world: &mut W) {
         self.end(world, Ending::Panic);
+    }
+
+    /// Whether the player pressed, clicked or moved within `within`.
+    #[must_use]
+    pub fn input_within(&self, within: Duration) -> bool {
+        self.last_input
+            .is_some_and(|t| self.clock.now().saturating_sub(t) < within)
     }
 
     /// The player pressed a key, clicked or moved the camera.
@@ -882,6 +909,11 @@ impl<W: World> Automation<W> {
             .is_some_and(|t| now.saturating_sub(t) >= player_yield())
         {
             self.end_controls();
+        }
+        let (on, away, resting) = (&self.on, &self.away, &self.resting);
+        let running = |f| on.contains(&f) && !away.contains(&f) && !resting.contains_key(&f);
+        for s in &mut self.slots {
+            s.activity.follow(&running);
         }
         self.check_gates(world, &obs, now);
         for s in &mut self.slots {
@@ -1291,6 +1323,19 @@ impl<W: World> Automation<W> {
                 self.gates.insert(*f, g.clone());
             }
         }
+        // A meta runs only where Auto-Combat and what it needs are allowed, switched on or not.
+        if self.meta.is_some() {
+            let refused = std::iter::once(BotFeature::Combat)
+                .chain(BotFeature::Combat.needs_allowed().iter().copied())
+                .find(|c| {
+                    gates
+                        .iter()
+                        .any(|(f, g)| f == c && matches!(g, Gate::NotAllowed { .. }))
+                });
+            if let Some(f) = refused {
+                self.meta_off(world, Some(&format!("It needs {}.", f.name())));
+            }
+        }
         for (f, g) in gates {
             if self.on.contains(&f) {
                 match &g {
@@ -1387,18 +1432,14 @@ impl<W: World> Automation<W> {
         };
         self.line(LineKind::Refusal, &text);
         world.tell(&text);
-        self.kept_by.remove(&f);
+        self.by_meta.remove(&f);
         self.resting.remove(&f);
-        self.let_go_kept(world, Keeper::Feature(f), false);
-        // A chain is as strict as its strictest part: what keeps `f` on stops with it.
-        if self.meta.is_some() && self.kept_for(f) == Some(Keeper::Meta) {
-            self.meta_off(world, Some(&format!("It needs {}.", f.name())));
-        }
+        // A chain is as strict as its strictest part: what needs `f` stops with it.
         let keepers: Vec<BotFeature> = self
             .on
             .iter()
             .copied()
-            .filter(|k| k.keeps().contains(&f))
+            .filter(|k| k.needs_allowed().contains(&f))
             .collect();
         for k in keepers {
             let why = format!(
@@ -1410,36 +1451,31 @@ impl<W: World> Automation<W> {
         }
         if self.on.is_empty() {
             self.run_started = None;
-            self.paused = None;
         }
     }
 
-    /// `f` stops because a feature it keeps on was refused.
+    /// `f` stops because a feature it needs was refused.
     fn refuse_for(&mut self, world: &mut W, f: BotFeature, why: &str) {
-        if self.meta.is_some() && self.kept_for(f) == Some(Keeper::Meta) {
-            self.meta_off(world, Some(&format!("It needs {}.", f.name())));
-        }
         let inside: Vec<BotFeature> = self
             .on
             .iter()
             .copied()
-            .filter(|u| u.needs() == Some(f))
+            .filter(|u| u.goes_with() == Some(f))
             .collect();
         for u in inside {
             self.on.remove(&u);
-            self.kept_by.remove(&u);
+            self.by_meta.remove(&u);
             self.resting.remove(&u);
             self.drop_feature(world, u, &ActivityState::Idle);
         }
         self.on.remove(&f);
         self.away.remove(&f);
-        self.kept_by.remove(&f);
+        self.by_meta.remove(&f);
         self.resting.remove(&f);
         self.drop_feature(world, f, &ActivityState::Refused(why.to_owned()));
         let text = format!("{why} {} has stopped.", f.name());
         self.line(LineKind::Refusal, &text);
         world.tell(&text);
-        self.let_go_kept(world, Keeper::Feature(f), false);
     }
 
     /// Stop `f`'s activities and leave them in `state`.
@@ -1459,9 +1495,14 @@ impl<W: World> Automation<W> {
         {
             self.pending = None;
         }
+        // A feature that only rests stays on.
+        let off = !self.on.contains(&f);
         for s in &mut self.slots {
             if s.activity.feature() == Some(f) {
                 s.activity.reset();
+                if off {
+                    s.activity.switched_off();
+                }
                 s.state = state.clone();
             }
         }
@@ -1487,6 +1528,9 @@ impl<W: World> Automation<W> {
     /// Whether activity `i` may take a turn.
     fn enabled(&self, i: usize) -> bool {
         let a = &self.slots[i].activity;
+        if self.errand && waits_for_errand(a.as_ref()) {
+            return false;
+        }
         if a.yields_to().is_some_and(|y| self.on.contains(&y)) {
             return false;
         }
@@ -2078,6 +2122,7 @@ impl<W: World> Automation<W> {
         let now = self.clock.now();
         for s in &mut self.slots {
             s.activity.reset();
+            s.activity.switched_off();
             if !matches!(s.state, ActivityState::Refused(_)) {
                 s.state = ActivityState::Idle;
             }
@@ -2089,7 +2134,7 @@ impl<W: World> Automation<W> {
             );
         }
         self.on.clear();
-        self.kept_by.clear();
+        self.by_meta.clear();
         self.resting.clear();
         self.joined.clear();
         self.away.clear();
@@ -2134,11 +2179,11 @@ impl<W: World> Automation<W> {
     /// The run as a whole.
     #[must_use]
     pub fn phase(&self) -> Phase {
-        if self.on.is_empty() {
-            return self.stopped.clone().map_or(Phase::Off, Phase::Stopped);
-        }
         match self.paused {
             Some(until) => Phase::Paused { until },
+            None if self.on.is_empty() && self.meta.is_none() => {
+                self.stopped.clone().map_or(Phase::Off, Phase::Stopped)
+            }
             None => Phase::Running,
         }
     }
@@ -2233,12 +2278,8 @@ impl<W: World> Automation<W> {
                     state,
                     report,
                     lease: self.leases.get(&f).cloned(),
-                    kept_for: self
-                        .kept_for(f)
-                        .filter(|_| self.on.contains(&f))
-                        .map(|k| k.name().to_owned()),
                     resting: self.resting.get(&f).cloned(),
-                    by_meta: self.turned_on_by_meta(f) && self.kept_for(f).is_none(),
+                    by_meta: self.turned_on_by_meta(f),
                 }
             })
             .collect();
@@ -2401,7 +2442,7 @@ fn sentence(text: &str) -> String {
     s
 }
 
-/// "Auto-Combat was turned on.", or "..., with Auto-Heal and Auto-Buff." naming what went with it.
+/// "Auto-Combat was turned on.", or "..., with Auto-Heal." naming what went with it.
 fn with_line(f: BotFeature, how: &str, with: &[BotFeature]) -> String {
     if with.is_empty() {
         format!("{} was turned {how}.", f.name())

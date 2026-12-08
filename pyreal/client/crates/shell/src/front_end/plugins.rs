@@ -385,6 +385,7 @@ impl<H: Host> ClientShell<H> {
                     let _ = host.meta_ask(a);
                 }
                 super::automation::ToEngine::Items(c) => host.set_item_lists(c),
+                super::automation::ToEngine::Word(words) => host.automation_word(words),
                 super::automation::ToEngine::Knob(key, value) => {
                     host.set_automation_knob(key, &value);
                     // The window is told what the engine holds now, refused or held in range.

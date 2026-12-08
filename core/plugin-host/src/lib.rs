@@ -475,6 +475,8 @@ pub struct PluginHost {
     storage: Box<dyn PluginStorage>,
     plugins: Vec<Slot>,
     pending: VecDeque<Pending>,
+    /// `/ra` words a window's buttons asked for, answered with the next frame's game.
+    window_words: Vec<Vec<String>>,
     observer: observe::Observer,
     /// The fights' typed events, decoded from the frame's messages.
     fights: combat_events::CombatTracker,
@@ -617,6 +619,7 @@ impl PluginHost {
             storage,
             plugins: Vec::new(),
             pending: VecDeque::new(),
+            window_words: Vec::new(),
             observer: observe::Observer::default(),
             fights: combat_events::CombatTracker::new(),
             ui_inbox: VecDeque::new(),
@@ -892,6 +895,12 @@ impl PluginHost {
         }
     }
 
+    /// A button of a window that is one of the `/ra` words (about what is selected or carried):
+    /// done as if typed, with the next frame.
+    pub fn automation_word(&mut self, words: Vec<String>) {
+        self.window_words.push(words);
+    }
+
     /// The player changed a setting on Auto-Loot's row; a refusal is told in the chat.
     pub fn set_automation_loot(&mut self, change: automation::LootChange) {
         if let Some(n) = self.shared.automation.as_mut() {
@@ -1107,7 +1116,7 @@ impl PluginHost {
     }
 
     /// A bot's command word the player typed, answered by the client's automation.
-    fn bot_command(&mut self, verb: &str, words: &[String]) {
+    fn bot_command(&mut self, verb: &str, words: &[String], frame: &HookFrame<'_>) {
         let word = match botwords::read(verb, words) {
             Ok(w) => w,
             Err(why) => {
@@ -1119,8 +1128,17 @@ impl PluginHost {
             self.tell("The client's automation starts once you are in the world.");
             return;
         };
-        let said = n.answer_word(verb, word, false).unwrap_or_else(|why| why);
-        self.tell(&said);
+        let said = match word {
+            // About what the player has selected.
+            botwords::Word::Loot(word) => n.loot_word(word, Some(frame)),
+            // About what the character carries.
+            botwords::Word::Scribe(word) => n.scribe_word(word, Some(frame)),
+            word => n.answer_word(verb, word, false),
+        };
+        // Empty: what comes of it is said as it happens.
+        for line in said.unwrap_or_else(|why| why).lines() {
+            self.tell(line);
+        }
     }
 
     /// Close the shop window.
@@ -2857,6 +2875,9 @@ impl PluginHost {
             self.read_welcome_line(line);
             events.push((Target::All, observe::chat_event(i, line)));
         }
+        for words in std::mem::take(&mut self.window_words) {
+            self.bot_command("ra", &words, frame);
+        }
         let typed: Vec<_> = frame.typed.to_vec();
         for c in typed {
             if c.verb == HOST_VERB {
@@ -2873,7 +2894,7 @@ impl PluginHost {
                     .iter()
                     .any(|s| s.state.commands.contains_key(&c.verb))
             {
-                self.bot_command(&c.verb, &c.words);
+                self.bot_command(&c.verb, &c.words, frame);
                 continue;
             }
             if let Some(i) = self

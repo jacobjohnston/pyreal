@@ -24,12 +24,14 @@
 //! hunting while the player is away and recovers from deaths, [`hunt`] takes it along a route,
 //! round an area or through a dungeon's rooms, and [`report`] reads the While
 //! You Were Away report back from the log. [`shop`](mod@shop) is the buyer's side of another
-//! player's shop.
+//! player's shop. [`auto_vendor`] trades with a vendor as it opens, by a loot profile of its
+//! own; the host runs it beside the controller.
 
 #![forbid(unsafe_code)]
 
 pub mod action;
 pub mod activity;
+pub mod auto_vendor;
 pub mod away;
 pub mod buff;
 pub mod character;
@@ -44,9 +46,12 @@ pub mod hazard;
 pub mod heal;
 pub mod hunt;
 pub mod inventory;
+pub mod levels;
 pub mod log;
 pub mod loot;
+pub mod loot_switch;
 pub mod report;
+pub mod rynth_loot;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sample;
 #[cfg(any(test, feature = "test-support"))]
@@ -57,6 +62,7 @@ pub mod sample_combat;
 pub mod sample_hunt;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sample_loot;
+pub mod scribe;
 pub mod sell;
 pub mod server_status;
 pub mod shop;
@@ -73,6 +79,7 @@ pub use activity::{
     Activity, ActivityState, After, Answer, BuffRun, Fight, IdleActivity, Priority, Report, Signal,
     Step, Toggle, View, Want, FIGHT_RANGE, GAVE_WAY, LET_GO, PLAYER_TOOK_OVER,
 };
+pub use auto_vendor::{AutoVendor, VendorSettings};
 pub use away::{keep_hunting, AwayHandle, AwaySettings, Recovering};
 pub use buff::{AutoBuff, BuffNeed, BuffSettings, BuffedItem, Profile, Recharge};
 pub use character::{
@@ -87,10 +94,10 @@ pub use combat::{
     Weapon, WeaponChoice, SUMMONING, TOP_PRIORITY,
 };
 pub use combat::{power, Power, PowerMode};
-pub use command::Command;
+pub use command::{Command, Leg, Steering};
 pub use controller::{
-    player_yield, Automation, Hold, InputKind, Keeper, Lease, LeaseNews, MetaSwitch, PlayerInput,
-    Settings, AUTOMATIONS_OFF,
+    player_yield, Automation, Hold, InputKind, Lease, LeaseNews, MetaSwitch, PlayerInput, Settings,
+    AUTOMATIONS_OFF,
 };
 pub use follow::{follow_and_assist, FollowSettings, Mate, MateBuff, Party, Vitals};
 pub use heal::{
@@ -99,15 +106,20 @@ pub use heal::{
 };
 pub use hunt::{
     hunting, Area, Coverage, HuntHandle, HuntPick, HuntSettings, Progress, Resume, RoomSpot, Rooms,
-    Route, RouteKind, Waypoint,
+    Route, RouteKind, Waypoint, UNNAMED_PORTAL,
 };
 pub use inventory::{
-    Bag, Container, Inventory, Judgement, KeepMatch, KeptBy, Mark, NeverSell, Pack, Room, Shop,
-    Source, Thing, Vendor, Verdict, Ware,
+    Bag, Container, GroundObject, Inventory, ItemExtra, Judgement, KeepMatch, KeptBy, Mark,
+    NeverSell, Pack, Room, Shop, Source, Thing, Vendor, Verdict, Ware,
 };
+pub use levels::SpellLevels;
 pub use log::{CrashRecord, LineKind, Log, LogFile, LogLine};
 pub use loot::{AutoLoot, Combine, LootSettings};
+pub use loot_switch::LootSwitch;
 pub use report::AwayReport;
+pub use rynth_loot::{
+    is_mana_stone, ChestSeen, ChestShown, LootFrom, RynthLoot, RynthSettings, KEYS as RYNTH_KEYS,
+};
 pub use sell::{AutoSell, SellSettings};
 pub use server_status::{ServerStatus, StatusOutbox};
 pub use status::{ActivityStatus, FeatureStatus, GateKind, Held, Phase, Status};

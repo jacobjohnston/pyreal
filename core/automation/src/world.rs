@@ -140,6 +140,8 @@ pub struct Observation {
     /// Lines of the server's since the last tick that tell of the character's blows and come as
     /// no event of the fights': Dirty Fighting's.
     pub fight_lines: Vec<String>,
+    /// The game's chat lines, for the Rynth looter: what a key or a stone did.
+    pub loot_lines: Vec<String>,
     /// What lava, acid and the like did to the character since the last tick, as the server said.
     pub hazard_hits: Vec<crate::hazard::HazardHit>,
     /// What the game said of healing kits used on the character since the last tick.
@@ -189,6 +191,7 @@ impl Default for Observation {
             field: None,
             combat: Vec::new(),
             fight_lines: Vec::new(),
+            loot_lines: Vec::new(),
             hazard_hits: Vec::new(),
             kit_results: Vec::new(),
             journeys: Vec::new(),

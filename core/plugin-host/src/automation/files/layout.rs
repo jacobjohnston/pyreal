@@ -13,8 +13,8 @@
 //!     Layout/                      named layouts, each with a Deleted/
 //!     Loot/                        loot profiles, *.utl, as other tools write them
 //!     Buffs/<name>.toml            the buff profiles (the `buff-profiles` list)
-//!     AutoTrade/                   made and empty: nothing is kept there yet
-//!     AutoVendor/                  made and empty: nothing is kept there yet
+//!     AutoTrade/                   AutoTrade's profiles and auto-accept lists
+//!     AutoVendor/                  AutoVendor's loot profiles, *.utl, one per vendor
 //! ```
 //!
 //! `<ServerName>` is the world's name as the server gave it, made safe as one folder name

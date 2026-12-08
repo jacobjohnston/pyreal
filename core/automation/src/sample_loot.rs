@@ -11,6 +11,8 @@ use crate::inventory::{
     Bag, Container, Inventory, Judgement, Pack, Shop, Source, Thing, Vendor, Verdict, Ware,
 };
 use crate::loot::{AutoLoot, LootSettings};
+use crate::loot_switch::LootSwitch;
+use crate::rynth_loot::{RynthLoot, RynthSettings};
 use crate::sample::SampleWorld;
 use crate::sell::{AutoSell, SellSettings};
 use crate::{Automation, Body, Clock, Command, FakeClock, Log, Place, Settings, Status, WallTime};
@@ -56,6 +58,8 @@ pub fn thing(id: u32, name: &str, container: u32) -> Thing {
         never_sell: None,
         learn: None,
         key: false,
+        unknown_spell: None,
+        extra: crate::inventory::ItemExtra::default(),
     }
 }
 
@@ -192,13 +196,25 @@ impl Errands {
     /// The engine with Auto-Loot and Auto-Sell, `on` turned on, over `inv`.
     #[must_use]
     pub fn new(loot: LootSettings, sell: SellSettings, inv: Inventory, settings: Settings) -> Self {
+        let switch = LootSwitch::new(AutoLoot::new(loot), RynthLoot::default(), false);
+        Self::with(switch, sell, inv, settings)
+    }
+
+    /// The engine with the Rynth looter picked, over `inv`.
+    #[must_use]
+    pub fn rynth(rynth: RynthSettings, inv: Inventory) -> Self {
+        let switch = LootSwitch::new(AutoLoot::default(), RynthLoot::new(rynth), true);
+        Self::with(switch, SellSettings::default(), inv, Settings::default())
+    }
+
+    fn with(loot: LootSwitch, sell: SellSettings, inv: Inventory, settings: Settings) -> Self {
         let clock = Arc::new(FakeClock::new(WallTime {
             unix_ms: 1_796_040_000_000,
             utc_offset_secs: 0,
         }));
         let dyn_clock: Arc<dyn Clock> = clock.clone();
         let mut engine = Automation::new(dyn_clock, settings, Log::in_memory());
-        engine.add(Box::new(AutoLoot::new(loot)));
+        engine.add(Box::new(loot));
         engine.add(Box::new(AutoSell::new(sell)));
         let mut world = SampleWorld::new();
         world.obs.position = Some(Place {
@@ -314,9 +330,9 @@ impl Errands {
                 if inv.items.get(id).is_some_and(|t| t.learn.is_some()) {
                     take_out(inv, *id);
                 }
-                // A locked chest stays shut.
+                // A locked chest stays shut, and an open one is shut by using it again.
                 if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id && !c.locked) {
-                    c.open = true;
+                    c.open = !(c.open && c.source == Source::Chest);
                     c.distance = 1.0;
                 }
             }
@@ -342,6 +358,22 @@ impl Errands {
                     t.container = *container;
                     put(inv, t);
                 }
+                inv.ground.retain(|g| g.id != *item);
+            }
+            Command::JoinSome {
+                item,
+                target,
+                count,
+            } => {
+                if self.silent.contains(item) {
+                    return None;
+                }
+                inv.items.get_mut(target)?.stack += count;
+                let left = inv.items.get_mut(item)?;
+                left.stack = left.stack.saturating_sub(*count);
+                if left.stack == 0 {
+                    take_out(inv, *item);
+                }
             }
             Command::Salvage(items) => {
                 let mut units = 0;
@@ -361,6 +393,34 @@ impl Errands {
                 if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *target) {
                     c.locked = false;
                 }
+            }
+            // An Aetheria Mana Stone shows the sigil, which renames the piece.
+            Command::UseOn { item, target }
+                if inv
+                    .items
+                    .get(item)
+                    .is_some_and(|t| t.name == "Aetheria Mana Stone") =>
+            {
+                if self.silent.contains(target) {
+                    return None;
+                }
+                if let Some((_, why)) = self.refuse.iter().find(|(i, _)| i == target) {
+                    return Some(Err(why.clone()));
+                }
+                "Aetheria".clone_into(&mut inv.items.get_mut(target)?.name);
+            }
+            // A mana stone takes the item's mana, which destroys the item.
+            Command::UseOn { item, target }
+                if inv
+                    .items
+                    .get(item)
+                    .is_some_and(|t| crate::rynth_loot::is_mana_stone(&t.name)) =>
+            {
+                if self.silent.contains(target) {
+                    return Some(Ok(()));
+                }
+                take_out(inv, *target)?;
+                inv.items.get_mut(item)?.extra.magic = true;
             }
             Command::UseOn { item, target } => {
                 let a = take_out(inv, *item)?;

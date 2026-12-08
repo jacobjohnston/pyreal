@@ -32,24 +32,28 @@ macro_rules! id_newtype {
 id_newtype!(
     /// An object inside one of the four dat files. The top byte selects the type; see
     /// `docs/formats/02-file-ids-and-types.md`.
-    DataId, u32
+    DataId,
+    u32
 );
 
 id_newtype!(
     /// A world object. ACE calls this a GUID.
-    ObjectId, u32
+    ObjectId,
+    u32
 );
 
 id_newtype!(
     /// A cell: `landblock << 16 | cell index`. Index `0x0001..=0x0040` is one of the 64 outdoor land
     /// cells, `0x0100..=0xFFFD` an interior cell, `0xFFFE` the landblock info, `0xFFFF` the landblock.
-    CellId, u32
+    CellId,
+    u32
 );
 
 id_newtype!(
     /// A property key. The client works with bare numeric ids: it ships no id-to-name table, so the
     /// names everyone uses come from the emulator projects.
-    PropertyId, u32
+    PropertyId,
+    u32
 );
 
 /// The high half of a cell id: `blockX << 8 | blockY`, both `0..=0xFE`.

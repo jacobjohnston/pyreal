@@ -1970,7 +1970,7 @@ fn a_loot_profile_goes_to_auto_loot_and_its_never_matching_rules_are_named() {
     assert!(
         r.left_out
             .iter()
-            .any(|l| l.name == "Blue things" && l.why.contains("colour")),
+            .any(|l| l.name == "Blue things" && l.why.contains("color")),
         "{:?}",
         r.left_out
     );
@@ -2332,6 +2332,46 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
 }
 
 #[test]
+fn the_looter_picked_and_the_rynth_looters_settings_are_in_force_and_kept() {
+    use crate::automation::Native;
+    let s = Scratch::new("looter");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    assert!(!n.rynth_loot_choice().1 && !n.looting.rynth());
+    n.set_looter(true).expect("taken");
+    assert!(n.looting.rynth(), "judged the Rynth way at once");
+    n.set_rynth_loot("rynth_boost", true.into()).expect("taken");
+    n.set_rynth_loot("rynth_loot_from", "all corpses".into())
+        .expect("taken");
+    assert!(n.set_rynth_loot("tidy", true.into()).is_err());
+    assert!(n.set_rynth_loot("rynth_nothing", true.into()).is_err());
+    let again = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let (settings, rynth) = again.rynth_loot_choice();
+    assert!(rynth && again.looting.rynth());
+    assert!(settings.boost);
+    assert_eq!(settings.loot_from, pyreal_automation::LootFrom::AllCorpses);
+}
+
+#[test]
+fn the_row_s_shared_controls_act_on_the_looter_picked() {
+    use crate::automation::{LootChange, Native};
+    let s = Scratch::new("looter-row");
+    let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
+    let before = n.loot_choice().0.tidy;
+    n.set_loot(LootChange::Looter(true)).expect("taken");
+    assert!(n.looting.rynth());
+    n.set_loot(LootChange::Range(30)).expect("taken");
+    n.set_loot(LootChange::Fellows(true)).expect("taken");
+    n.set_loot(LootChange::Tidy(!before)).expect("taken");
+    let (settings, _) = n.rynth_loot_choice();
+    assert!((settings.range_max_yards - 32.8).abs() < 0.01);
+    assert_eq!(settings.loot_from, pyreal_automation::LootFrom::Fellowship);
+    assert_eq!(settings.auto_stack, !before);
+    assert_eq!(n.loot_choice().0.tidy, before, "Pyreal's is left alone");
+    n.set_loot(LootChange::Looter(false)).expect("taken");
+    assert!(!n.looting.rynth());
+}
+
+#[test]
 fn recharge_lines_and_the_buff_profile_from_the_window_are_in_force_and_kept() {
     use crate::automation::Native;
     let s = Scratch::new("recharge");
@@ -2562,4 +2602,62 @@ fn rynthai_attack_power_and_dirty_fighting_come_in() {
         s.dirty_fighting_order,
         [Height::High, Height::Medium, Height::Low]
     );
+}
+
+#[test]
+fn rynthai_navigation_settings_come_into_the_hunts_file() {
+    let json = r#"{"NavStopTurnAngle": 25.5, "NavResumeTurnAngle": 8, "NavDeadZone": 3,
+        "NavSweepMult": 3.5, "NavLookaheadYards": 6, "NavTurnRateDegPerSec": 360,
+        "PostPortalDelaySec": 2.5, "NavResumeNearest": false, "BoostNavPriority": true,
+        "OpenDoors": true, "OpenDoorRange": 8, "OpenDoorsOnPathOnly": true,
+        "AutoUnlockDoors": false, "DunPatrolCoverage": 3, "DunPatrolSkipDeadEnds": 4,
+        "DunPatrolLookInSize": 15, "DunPatrolSightYd": 99}"#;
+    let (kind, v) = rynth::read(json).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let t = b.sections.get("hunt").cloned().expect("a hunt section");
+    let (w, why) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
+    assert_eq!(why, None);
+    let s = w.steering;
+    assert_eq!(
+        (
+            s.stop_turn,
+            s.resume_turn,
+            s.dead_zone,
+            s.sweep,
+            s.lookahead,
+            s.turn_rate
+        ),
+        (25.5, 8.0, 3.0, 3.5, 6.0, 360.0)
+    );
+    assert_eq!(w.post_portal, 2.5);
+    assert!(!w.closest_waypoint && w.boost_nav);
+    assert!(w.open_doors && w.doors_on_path && !w.unlock_doors);
+    assert_eq!(w.door_range, 8.0);
+    assert_eq!(w.coverage, pyreal_automation::Coverage::Sweep);
+    // Held to RynthAi's own bounds.
+    assert_eq!((w.dead_ends, w.look_in, w.sight), (4, 15.0, 60.0));
+}
+
+#[test]
+fn rynthai_spell_difficulty_rows_come_in_as_each_features_levels() {
+    let (kind, v) = rynth::read(
+        r#"{"MinSkillLevelTier7": 320, "BuffMinSkillLevelTier8": 420,
+            "CastBuffsOverItemBuffs": true}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let levels = |section: &str| -> Vec<i64> {
+        b.sections[section]["level_skills"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(toml::Value::as_integer)
+            .collect()
+    };
+    assert_eq!(
+        levels("auto_combat"),
+        [35, 85, 135, 185, 235, 285, 320, 435]
+    );
+    assert_eq!(levels("auto_buff"), [35, 85, 135, 185, 235, 285, 335, 420]);
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
 }

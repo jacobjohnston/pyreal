@@ -506,6 +506,10 @@ enum Conv {
     Yards,
     /// RynthAi's nav point reach, in metres, within its own bounds.
     NavReach,
+    /// A number as written, clamped to the bounds in hundredths.
+    Number(i32, i32),
+    /// RynthAi's patrol coverage: 0 whole dungeon, 1 loops only, 2 everything, 3 sweep.
+    Coverage,
     /// RynthAi's Targeting: 0 lowest health, 1 closest; 2 and 3 have no equal here.
     Ranking,
     /// An off hand by name.
@@ -534,7 +538,7 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 53] = [
+const OPTIONS: [(&str, &str, &str, Conv); 70] = [
     (
         "StopMacroOnDeath",
         "keep_hunting",
@@ -754,6 +758,63 @@ const OPTIONS: [(&str, &str, &str, Conv); 53] = [
         Conv::Bool,
     ),
     ("FollowNavMin", "follow", "range", Conv::NavReach),
+    (
+        "NavStopTurnAngle",
+        "hunt",
+        "stop_turn",
+        Conv::Number(100, 9000),
+    ),
+    (
+        "NavResumeTurnAngle",
+        "hunt",
+        "resume_turn",
+        Conv::Number(100, 4500),
+    ),
+    ("NavDeadZone", "hunt", "dead_zone", Conv::Number(50, 2000)),
+    ("NavSweepMult", "hunt", "sweep", Conv::Number(50, 1000)),
+    (
+        "NavLookaheadYards",
+        "hunt",
+        "lookahead",
+        Conv::Number(0, 3000),
+    ),
+    (
+        "NavTurnRateDegPerSec",
+        "hunt",
+        "turn_rate",
+        Conv::Number(3000, 72000),
+    ),
+    (
+        "PostPortalDelaySec",
+        "hunt",
+        "post_portal",
+        Conv::Number(0, 3000),
+    ),
+    ("NavResumeNearest", "hunt", "closest_waypoint", Conv::Bool),
+    ("BoostNavPriority", "hunt", "boost_nav", Conv::Bool),
+    ("OpenDoors", "hunt", "open_doors", Conv::Bool),
+    (
+        "OpenDoorRange",
+        "hunt",
+        "door_range",
+        Conv::Number(10, 7000),
+    ),
+    ("OpenDoorsOnPathOnly", "hunt", "doors_on_path", Conv::Bool),
+    ("AutoUnlockDoors", "hunt", "unlock_doors", Conv::Bool),
+    ("DunPatrolCoverage", "hunt", "coverage", Conv::Coverage),
+    (
+        "DunPatrolSkipDeadEnds",
+        "hunt",
+        "dead_ends",
+        Conv::Whole(0, 30),
+    ),
+    (
+        "DunPatrolLookInSize",
+        "hunt",
+        "look_in",
+        Conv::Number(300, 4000),
+    ),
+    ("DunPatrolSightYd", "hunt", "sight", Conv::Number(500, 6000)),
 ];
 
 /// RynthAi's switches: which features are on stays with the player's character.
@@ -802,6 +863,40 @@ fn idle_rebuff(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
     };
     b.set("auto_buff", "idle_minutes", toml::Value::Integer(minutes));
     b.options.push("RebuffWhenIdle".into());
+}
+
+/// RynthAi's Spell Difficulty rows: its fighting numbers are Auto-Combat's `level_skills`, its
+/// buffing numbers Auto-Buff's.
+const SPELL_DIFFICULTY: [(&str, &str); 2] = [
+    ("MinSkillLevelTier", "auto_combat"),
+    ("BuffMinSkillLevelTier", "auto_buff"),
+];
+
+/// Whether `key` is a Spell Difficulty row, read by [`spell_difficulty`].
+fn is_spell_difficulty(key: &str) -> bool {
+    SPELL_DIFFICULTY.iter().any(|(prefix, _)| {
+        (1..=8).any(|level| key.eq_ignore_ascii_case(&format!("{prefix}{level}")))
+    })
+}
+
+/// The Spell Difficulty rows as `level_skills`. A row the file leaves out keeps RynthAi's number.
+fn spell_difficulty(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    for (prefix, section) in SPELL_DIFFICULTY {
+        let mut levels = pyreal_automation::SpellLevels::default();
+        let mut found = false;
+        for (level, skill) in (1..).zip(levels.0.iter_mut()) {
+            let name = format!("{prefix}{level}");
+            if let Some(n) = field(o, &name).and_then(int) {
+                *skill = u32::try_from(n.clamp(1, 500)).unwrap_or(*skill);
+                b.options.push(name);
+                found = true;
+            }
+        }
+        if found {
+            let list: Vec<toml::Value> = levels.0.map(|n| i64::from(n).into()).to_vec();
+            b.set(section, "level_skills", toml::Value::Array(list));
+        }
+    }
 }
 
 /// RynthAi's summoning and pull-away settings, as Auto-Combat's `[summons]` and `[kite]` tables.
@@ -999,7 +1094,20 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
         }
         Conv::Fellows => (int(v)? >= 1).into(),
         Conv::Whole(lo, hi) => int(v)?.clamp(lo, hi).into(),
+        Conv::Number(lo, hi) => {
+            let n = v.as_f64().filter(|n| n.is_finite())?;
+            let n = n.clamp(f64::from(lo) / 100.0, f64::from(hi) / 100.0);
+            // Written as the file wrote it, without a float's long tail.
+            ((n * 100.0).round() / 100.0).into()
+        }
         Conv::Text => v.as_str()?.trim().to_owned().into(),
+        Conv::Coverage => match int(v)? {
+            1 => "loops",
+            2 => "everything",
+            3 => "sweep",
+            _ => "patrol",
+        }
+        .into(),
         Conv::StopOnDeath => if boolean(v)? { "stop" } else { "go_back" }.into(),
         Conv::RecallMode => match int(v)? {
             1 => "spell",
@@ -1178,11 +1286,14 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                         k,
                         "Which features are switched on stays with your character",
                     );
-                } else if !LISTS.iter().any(|l| l.eq_ignore_ascii_case(k)) {
+                } else if !is_spell_difficulty(k)
+                    && !LISTS.iter().any(|l| l.eq_ignore_ascii_case(k))
+                {
                     b.leave_out(k, "Pyreal has no setting for this RynthAi option");
                 }
             }
             idle_rebuff(&mut b, o);
+            spell_difficulty(&mut b, o);
             pets_and_kite(&mut b, o);
             // RynthAi's one nav reach is its follow distance and its route points' both.
             if let Some(reach) = b.sections.get("follow").and_then(|t| t.get("range")) {
