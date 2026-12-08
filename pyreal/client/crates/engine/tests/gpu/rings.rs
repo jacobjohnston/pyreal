@@ -290,6 +290,8 @@ fn the_navigation_marks_lie_on_the_ground_in_their_colours_joined_by_a_trail() {
                     heading: std::f32::consts::FRAC_PI_2,
                     next,
                     joined: joined && i > 0,
+                    ring_weight: 1.0,
+                    trail_weight: 1.0,
                 }));
             }
         }

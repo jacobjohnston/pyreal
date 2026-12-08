@@ -10,7 +10,7 @@ use pyreal_client_runtime::frame_hook::{HookFrame, NavKey, NavRequest, Places};
 use pyreal_client_runtime::travel::TravelRequest;
 use pyreal_primitives::{ObjectId, Position};
 
-use super::Nav;
+use super::{Nav, OpensDoors};
 use crate::places;
 
 const PLUGIN: &str = "native";
@@ -61,6 +61,8 @@ struct Scene {
     jumps: u32,
     /// Where the body was each frame.
     at: Vec<(f64, f64)>,
+    /// Where the world's objects stand.
+    objects: std::collections::BTreeMap<ObjectId, Position>,
 }
 
 impl Places for Scene {
@@ -68,8 +70,8 @@ impl Places for Scene {
         Some(self.me)
     }
 
-    fn object(&self, _id: ObjectId) -> Option<Position> {
-        None
+    fn object(&self, id: ObjectId) -> Option<Position> {
+        self.objects.get(&id).copied()
     }
 
     fn autorun(&self) -> bool {
@@ -92,6 +94,7 @@ impl Scene {
             walls,
             jumps: 0,
             at: Vec::new(),
+            objects: std::collections::BTreeMap::new(),
         }
     }
 
@@ -284,4 +287,195 @@ fn a_walk_near_a_portal_is_not_straight() {
     assert!(near((1.0, 11.0), (1.0, 30.0)), "starting inside it");
     assert!(!near((5.0, 0.0), (5.0, 20.0)), "clear of it");
     assert!(!near((0.0, 0.0), (0.0, 5.0)), "stopping short of it");
+}
+
+/// What a run of a route's legs came to.
+struct Ran {
+    /// Whether each leg arrived.
+    arrived: usize,
+    /// How many times the run was let go before the last arrival.
+    stops: usize,
+    /// How near the body came to each point.
+    nearest: Vec<f64>,
+}
+
+/// Walk `points` as a route's legs at `fps` frames a second, each leg asked for two frames after
+/// the one before arrives, as the engine asks.
+fn legs(scene: &mut Scene, points: &[(f64, f64)], range: f64, fps: f64, tight_last: bool) -> Ran {
+    let (view, world, table) = (NoView, World::new(), CommandInterp::new());
+    let mut nav = Nav::default();
+    let dt = 1.0 / fps;
+    let (mut now, mut leg, mut waiting) = (0.0, 0, Some(0));
+    let (mut arrived, mut stops, mut ran) = (0, 0, false);
+    while now < 60.0 && arrived < points.len() {
+        now += dt;
+        scene.carry(dt);
+        if waiting == Some(0) {
+            waiting = None;
+            let at = |i: usize| place(points[i].0, points[i].1, 0.0);
+            let next = (leg + 1 < points.len()).then(|| at(leg + 1));
+            let id = i64::try_from(leg).expect("few") + 1;
+            assert!(nav
+                .start_walk(PLUGIN, id, at(leg), range, Vec::new(), now)
+                .is_none());
+            let tight = tight_last && leg + 1 == points.len();
+            nav.steer_as_route(pyreal_automation::Steering::default(), next, tight);
+        } else if let Some(frames) = waiting.as_mut() {
+            *frames -= 1;
+        }
+        let mut frame =
+            HookFrame::new(&view, &world, &table, now, now, &[], &[]).with_places(&*scene);
+        let ended = nav.step(&mut frame);
+        let out = frame.into_output();
+        scene.apply(&out.nav);
+        if ran && !scene.autorun {
+            stops += 1;
+        }
+        ran = scene.autorun;
+        if let Some(s) = ended {
+            assert!(s.result.is_ok(), "{:?}", s.result);
+            arrived += 1;
+            leg += 1;
+            waiting = (leg < points.len()).then_some(2);
+        }
+    }
+    let nearest = points
+        .iter()
+        .map(|q| {
+            scene
+                .at
+                .iter()
+                .map(|p| ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt())
+                .fold(f64::MAX, f64::min)
+        })
+        .collect();
+    Ran {
+        arrived,
+        stops,
+        nearest,
+    }
+}
+
+#[test]
+fn a_routes_legs_are_run_one_into_the_next_without_stopping_at_any_frame_rate() {
+    let points = [
+        (0.0, 10.0),
+        (2.0, 20.0),
+        (5.0, 30.0),
+        (5.0, 40.0),
+        (3.0, 50.0),
+    ];
+    for fps in [30.0, 144.0] {
+        let mut scene = Scene::new(Vec::new());
+        let ran = legs(&mut scene, &points, 1.5, fps, false);
+        assert_eq!(ran.arrived, points.len(), "{fps} fps");
+        // Only the last, with nothing to run on to, stops the run.
+        assert!(ran.stops <= 1, "{fps} fps: stopped {} times", ran.stops);
+        for (i, d) in ran.nearest.iter().enumerate() {
+            assert!(*d <= 1.6, "{fps} fps: point {i} missed by {d:.2} m");
+        }
+        assert!(!scene.autorun, "{fps} fps: it stops at the end");
+    }
+}
+
+#[test]
+fn a_leg_to_a_point_behind_stands_and_turns_first_and_one_a_little_off_turns_as_it_runs() {
+    let mut behind = Scene::new(Vec::new());
+    let ran = legs(&mut behind, &[(0.0, -10.0)], 1.5, 30.0, false);
+    assert_eq!(ran.arrived, 1);
+    let drifted = behind.at.iter().map(|p| p.1).fold(f64::MIN, f64::max);
+    assert!(drifted < 0.05, "it ran {drifted:.2} m the wrong way");
+
+    // About fourteen degrees off, under the twenty it stands at.
+    let mut aside = Scene::new(Vec::new());
+    let ran = legs(&mut aside, &[(5.0, 20.0)], 1.5, 30.0, false);
+    assert_eq!(ran.arrived, 1);
+    let first = aside.at[2];
+    assert!(first.1 > 0.1, "it set off at once: {first:?}");
+}
+
+#[test]
+fn a_corner_with_no_walk_to_the_next_point_from_short_of_it_is_taken_close() {
+    // A wall along the leg after the corner: from a metre and a half short of it, the straight
+    // line to the point after crosses the wall.
+    let wall = ((0.4, 9.6), (9.0, 9.6));
+    let points = [(0.0, 10.0), (10.0, 10.0)];
+    let mut scene = Scene::new(vec![wall]);
+    let ran = legs(&mut scene, &points, 1.5, 30.0, false);
+    assert_eq!(ran.arrived, 2);
+    assert!(
+        ran.nearest[0] <= 0.6,
+        "turned {:.2} m short of the corner",
+        ran.nearest[0]
+    );
+}
+
+#[test]
+fn a_leg_to_a_jump_comes_within_a_metre_and_stands_on_it() {
+    let mut scene = Scene::new(Vec::new());
+    let ran = legs(&mut scene, &[(0.0, 8.0)], 1.5, 30.0, true);
+    assert_eq!(ran.arrived, 1);
+    let (x, y) = xy(&scene.me);
+    let off = (x.powi(2) + (y - 8.0).powi(2)).sqrt();
+    assert!(off <= 1.0 && !scene.autorun, "{off:.2} m off");
+}
+
+/// A walk 20 m north that opens doors, past a shut door that never opens, standing at `door`:
+/// how often it was used, and whether the walk arrived.
+fn walk_by_a_door(door: (f64, f64), doors: OpensDoors) -> (usize, bool) {
+    let (view, table) = (NoView, CommandInterp::new());
+    let id = ObjectId(0x7200_0001);
+    let mut world = World::new();
+    let mut it = pyreal_client_model::Weenie::new(id);
+    it.pwd.name = "Door".into();
+    it.pwd.bitfield = 0x1000;
+    it.valid = true;
+    world.tables.weenies.insert(id, it);
+    let mut scene = Scene::new(Vec::new());
+    scene.objects.insert(id, place(door.0, door.1, 0.0));
+    let mut nav = Nav::default();
+    assert!(nav
+        .start_walk(PLUGIN, 1, place(0.0, 20.0, 0.0), 1.0, Vec::new(), 0.0)
+        .is_none());
+    nav.open_doors_on_walk(doors);
+    let dt = 1.0 / 30.0;
+    let (mut now, mut uses) = (0.0, 0);
+    while now < 60.0 {
+        now += dt;
+        scene.carry(dt);
+        let mut frame =
+            HookFrame::new(&view, &world, &table, now, now, &[], &[]).with_places(&scene);
+        let ended = nav.step(&mut frame);
+        let out = frame.into_output();
+        scene.apply(&out.nav);
+        uses += out
+            .requests
+            .iter()
+            .filter(|r| matches!(r, pyreal_client_contract::UiRequest::Use(o) if *o == id))
+            .count();
+        if let Some(s) = ended {
+            return (uses, s.result.is_ok());
+        }
+    }
+    (uses, false)
+}
+
+#[test]
+fn a_walk_that_opens_doors_uses_one_in_range_and_goes_on_when_it_stays_shut() {
+    let any = OpensDoors {
+        range: 4.5,
+        on_path: false,
+    };
+    let (uses, arrived) = walk_by_a_door((3.0, 10.0), any);
+    assert_eq!(uses, 4);
+    assert!(arrived);
+    // Beside the way and further off than a step: not one for a walk that opens only its own.
+    let own = OpensDoors {
+        on_path: true,
+        ..any
+    };
+    assert_eq!(walk_by_a_door((3.0, 10.0), own), (0, true));
+    assert_eq!(walk_by_a_door((0.5, 10.0), own).0, 4);
+    // Out of range of the whole way.
+    assert_eq!(walk_by_a_door((8.0, 10.0), any), (0, true));
 }

@@ -65,8 +65,6 @@ pub struct FeatureStatus {
     pub report: Report,
     /// The plugin that runs it, or that turned it on, if one did.
     pub lease: Option<Lease>,
-    /// The feature that keeps it locked on ("Auto-Combat", "the meta"), while one does.
-    pub kept_for: Option<String>,
     /// Why the meta rests it ("Resting: the meta's state Sell turned fighting off."), while it does.
     pub resting: Option<String>,
     /// The meta turned it on, and it goes off with the meta.

@@ -663,6 +663,71 @@ fn a_bow_has_no_shot_where_its_arrow_would_meet_something_a_straight_line_passes
 }
 
 #[test]
+fn past_its_arcs_length_a_bow_has_no_shot_and_an_arc_spell_is_not_thrown() {
+    let drudge = 0x8000_05F3;
+    // The drudge stands 24 metres off. What the field says of it: in sight, and whether an arc
+    // spell would fly to it.
+    let seen = |name: &str, weapon: ScriptedObject, settings: &str| {
+        let dir = pyreal_dat::testing::ScratchDir::new(name).expect("a scratch folder");
+        let auto = dir.path().join("automation");
+        std::fs::create_dir_all(&auto).expect("the automation folder");
+        std::fs::write(auto.join("auto-combat.toml"), settings).expect("a settings file");
+        let mut run = PluginRun::new()
+            .with_fights(ScriptedFights::new(30))
+            .with_spells(&[(4423, "Incantation of Acid Arc", 1)], true);
+        run.host().set_automation_dir(Some(dir.path().to_owned()));
+        run.scripted_world(
+            "Alba",
+            vec![weapon, monster(drudge, "Drudge Skulker", (0.1, 0.0), 60)],
+        );
+        run.place_player(HERE.0, HERE.1);
+        run.set_vitals((400, 400), (400, 400), (400, 400));
+        run.advance(0.5);
+        switch(&mut run, BotFeature::Combat);
+        run.advance(2.0);
+        let seen = run.host().automation().and_then(|n| {
+            n.field()
+                .and_then(|f| f.monster(drudge).map(|m| (m.in_sight, m.lob)))
+        });
+        let mut dir = dir;
+        dir.cleanup().expect("cleaned up");
+        seen.expect("the drudge is on the field")
+    };
+    let bow = || ScriptedObject {
+        id: 0x5000_03F1,
+        name: "Longbow".into(),
+        obj_type: item_type::MISSILE_WEAPON,
+        container: Some(SCRIPTED_PLAYER),
+        locations: Some(LAUNCHER),
+        worn: true,
+        value: 50,
+        ..ScriptedObject::default()
+    };
+    let held = || ScriptedObject {
+        worn: true,
+        ..wand()
+    };
+    let short = "[sight]
+arrow_length = 10
+spell_length = 10
+";
+    let long = "[sight]
+arrow_length = 60
+spell_length = 60
+";
+    assert_eq!(seen("arc-bow-short", bow(), short).0, Some(false));
+    assert_eq!(seen("arc-bow-long", bow(), long).0, Some(true));
+    assert_eq!(
+        seen("arc-spell-short", held(), short),
+        (Some(true), Some(false))
+    );
+    assert_eq!(
+        seen("arc-spell-long", held(), long),
+        (Some(true), Some(true))
+    );
+}
+
+#[test]
 fn a_dirty_fighting_line_in_the_chat_moves_the_swings_to_the_attack_height() {
     let drudge = 0x8000_05F2;
     let (mut run, mut dir) = rig(

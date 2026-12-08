@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use pyreal_automation::{ActivityState, Held, Phase, Status};
+use pyreal_horizon::ui::panels::automation::combat::Tune;
 use pyreal_horizon::ui::panels::automation::{
     AutomationRequest, AutomationView, BuffsView, CombatPage, CombatRequest, FeatureView, HuntAsk,
     HuntView, LootAsk, LootView, MetaRequest, MetaState, MetasView, NamedAct, NamedKind, NamedRow,
@@ -16,6 +17,7 @@ use pyreal_horizon::ui::panels::item_rules::{Carried, CarriedKind, ItemsAsk, Ite
 use pyreal_horizon::ui::panels::monster_rules::{
     model::OFF_HANDS, FightView, HealthFrom, MonsterFact, MonsterFacts, PetsView,
 };
+use pyreal_horizon::ui::panels::scribe::{ScribeRow, ScribeView};
 use pyreal_horizon::ui::panels::shop::{Coin, PlayerShopRow, PlayerShopStage, PlayerShopView};
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::away::{AfterDeath, StaySafe};
@@ -92,6 +94,8 @@ pub(crate) enum ToEngine {
     Items(ItemsChange),
     /// A setting of the RynthAi Settings window's, by its name.
     Knob(&'static str, String),
+    /// A word of `/ra`'s that a window's button says.
+    Word(Vec<String>),
 }
 
 /// A request of the window's as the engine takes it.
@@ -109,6 +113,7 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
                 LootAsk::Chests(on) => LootChange::Chests(on),
                 LootAsk::CombineBags(on) => LootChange::CombineBags(on),
                 LootAsk::Range(m) => LootChange::Range(m),
+                LootAsk::Looter(rynth) => LootChange::Looter(rynth),
             })
         }
         AutomationRequest::Recharge(a) => {
@@ -150,6 +155,7 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
         }
         AutomationRequest::Items(a) => return ToEngine::Items(items_change(a)),
         AutomationRequest::Knob(key, value) => return ToEngine::Knob(key, value),
+        AutomationRequest::Word(words) => return ToEngine::Word(words),
     })
 }
 
@@ -238,14 +244,60 @@ fn recharge_view(n: &Native) -> RechargeView {
 #[must_use]
 pub(crate) fn loot_view(n: &Native) -> LootView {
     let (s, profile) = n.loot_choice();
-    LootView {
+    let mut view = LootView {
         profiles: n.loot_profiles(),
         profile,
         chests: s.chests,
         combine_bags: s.combine_bags,
         // Whole metres.
         range: u32::try_from(pyreal_primitives::num::to_i32(s.range.round())).unwrap_or(20),
+        rynth: false,
+    };
+    // With the Rynth looter picked, the settings the two looters share are its own.
+    let (r, rynth) = n.rynth_loot_choice();
+    if rynth {
+        view.rynth = true;
+        view.range = u32::try_from(pyreal_primitives::num::to_i32(
+            (r.range_max_yards * 0.9144).round(),
+        ))
+        .unwrap_or(20);
+        view.combine_bags = r.combine_salvage;
     }
+    view
+}
+
+/// The scroll window's lists from the engine's.
+fn scribe_view(n: &Native) -> Option<ScribeView> {
+    let seen = n.scribe_seen()?;
+    Some(ScribeView {
+        make: seen
+            .make
+            .iter()
+            .map(|r| ScribeRow {
+                name: r.name.clone(),
+                count: r.count,
+                known: r.known,
+                uses: r.uses.clone(),
+            })
+            .collect(),
+        read: seen
+            .read
+            .iter()
+            .map(|r| ScribeRow {
+                name: r.name.clone(),
+                count: r.count,
+                known: r.known,
+                uses: r.uses.clone(),
+            })
+            .collect(),
+        missing: seen.missing.clone(),
+        carried: seen.carried.clone(),
+        read_after: seen.read_after,
+        hide_known: seen.hide_known,
+        step: seen.step.clone(),
+        last: seen.last.clone(),
+        confirm: seen.confirm.clone(),
+    })
 }
 
 /// The buyer's Player Shop window from the host's.
@@ -631,6 +683,7 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
         String::new()
     };
     HuntView {
+        walking: walking(w),
         routes,
         route,
         route_line,
@@ -751,6 +804,75 @@ pub(crate) fn combat_request(host: &mut pyreal_plugin_host::PluginHost, r: Comba
     }
 }
 
+/// Set one of how a route is walked, from the interface's hundredths.
+fn set_walking(
+    w: &mut pyreal_plugin_host::automation::hunt::WhereToHunt,
+    t: Tune,
+    hundredths: u32,
+) {
+    // LINT-OK: a setting's hundredths are far within what an f32 holds exactly.
+    #[allow(clippy::cast_precision_loss)]
+    let v = hundredths as f32 / 100.0;
+    match t {
+        Tune::StopTurn => w.steering.stop_turn = v,
+        Tune::ResumeTurn => w.steering.resume_turn = v,
+        Tune::DeadZone => w.steering.dead_zone = v,
+        Tune::Sweep => w.steering.sweep = v,
+        Tune::Lookahead => w.steering.lookahead = v,
+        Tune::TurnRate => w.steering.turn_rate = v,
+        Tune::PostPortal => w.post_portal = v,
+        Tune::ClosestWaypoint => w.closest_waypoint = hundredths > 0,
+        Tune::BoostNav => w.boost_nav = hundredths > 0,
+        Tune::OpenDoors => w.open_doors = hundredths > 0,
+        Tune::DoorRange => w.door_range = v,
+        Tune::DoorsOnPath => w.doors_on_path = hundredths > 0,
+        Tune::UnlockDoors => w.unlock_doors = hundredths > 0,
+        Tune::Coverage => {
+            w.coverage = match hundredths / 100 {
+                1 => pyreal_automation::Coverage::Loops,
+                2 => pyreal_automation::Coverage::Everything,
+                3 => pyreal_automation::Coverage::Sweep,
+                _ => pyreal_automation::Coverage::Patrol,
+            }
+        }
+        Tune::Sight => w.sight = v,
+        Tune::DeadEnds => w.dead_ends = hundredths / 100,
+        Tune::LookIn => w.look_in = v,
+    }
+}
+
+/// How a route is walked, as the interface carries it.
+fn walking(w: &pyreal_plugin_host::automation::hunt::WhereToHunt) -> [u32; Tune::ALL.len()] {
+    let hundredths = |v: f32| {
+        u32::try_from(pyreal_primitives::num::to_i32((v * 100.0).round()).max(0)).unwrap_or(0)
+    };
+    Tune::ALL.map(|t| match t {
+        Tune::StopTurn => hundredths(w.steering.stop_turn),
+        Tune::ResumeTurn => hundredths(w.steering.resume_turn),
+        Tune::DeadZone => hundredths(w.steering.dead_zone),
+        Tune::Sweep => hundredths(w.steering.sweep),
+        Tune::Lookahead => hundredths(w.steering.lookahead),
+        Tune::TurnRate => hundredths(w.steering.turn_rate),
+        Tune::PostPortal => hundredths(w.post_portal),
+        Tune::ClosestWaypoint => hundredths(f32::from(u8::from(w.closest_waypoint))),
+        Tune::BoostNav => hundredths(f32::from(u8::from(w.boost_nav))),
+        Tune::OpenDoors => hundredths(f32::from(u8::from(w.open_doors))),
+        Tune::DoorRange => hundredths(w.door_range),
+        Tune::DoorsOnPath => hundredths(f32::from(u8::from(w.doors_on_path))),
+        Tune::UnlockDoors => hundredths(f32::from(u8::from(w.unlock_doors))),
+        // An explore is set in the file only; the window shows it as the whole dungeon.
+        Tune::Coverage => match w.coverage {
+            pyreal_automation::Coverage::Loops => 100,
+            pyreal_automation::Coverage::Everything => 200,
+            pyreal_automation::Coverage::Sweep => 300,
+            pyreal_automation::Coverage::Patrol | pyreal_automation::Coverage::Explore => 0,
+        },
+        Tune::Sight => hundredths(w.sight),
+        Tune::DeadEnds => w.dead_ends.saturating_mul(100),
+        Tune::LookIn => hundredths(w.look_in),
+    })
+}
+
 /// A Where to Hunt change carried out.
 pub(crate) fn hunt_request(host: &mut pyreal_plugin_host::PluginHost, a: HuntAsk) {
     let Some((was, routes)) = host
@@ -766,6 +888,7 @@ pub(crate) fn hunt_request(host: &mut pyreal_plugin_host::PluginHost, a: HuntAsk
         HuntAsk::Range(m) => w.range = m,
         HuntAsk::Roam(on) => w.roam = on,
         HuntAsk::OnLogin(on) => w.on_login = on,
+        HuntAsk::Walking(t, hundredths) => set_walking(&mut w, t, hundredths),
         HuntAsk::Pick(i) => {
             w.pick = match i {
                 0 => pyreal_automation::HuntPick::Nearest,
@@ -838,6 +961,7 @@ impl AutomationSurface {
                 named_row(native, NamedFile::Layout),
             );
         }
+        view.scribe = scribe_view(native);
         view.profiles.clone_from(&self.named.0);
         view.layouts.clone_from(&self.named.1);
         if let Some((_, _, loot, knobs)) = &self.settings {
@@ -954,6 +1078,7 @@ mod tests {
     /// of the row's range is kept as it was written.
     #[test]
     fn the_settings_windows_engine_rows_are_the_engines_settings() {
+        use ports::Looter;
         use pyreal_horizon::ui::panels::rynth_settings::{
             gate_of, ports, setting_rows, Bind, Code, Kind, Val,
         };
@@ -962,10 +1087,21 @@ mod tests {
         let settings = native().0.knob_settings();
         let mut wrong = Vec::new();
         let mut rows = 0;
-        for port in ports::PORTS {
-            let Bind::Engine(key, code) = port.bind else {
-                continue;
+        // Each row's setting, and the one it is while the Rynth looter is picked.
+        let binds = ports::PORTS.iter().flat_map(|port| {
+            let own = match port.bind {
+                Bind::Engine(key, code) => Some((port, key, code, port.range)),
+                _ => None,
             };
+            let rynths = match port.looter {
+                Looter::Instead {
+                    key, code, range, ..
+                } => Some((port, key, code, range)),
+                _ => None,
+            };
+            own.into_iter().chain(rynths)
+        });
+        for (port, key, code, range) in binds {
             rows += 1;
             let Some(knob) = knob_of(key) else {
                 wrong.push(format!("{key} is no setting of the engine's"));
@@ -975,7 +1111,7 @@ mod tests {
             let (_, row) = setting_rows()
                 .find(|(_, r)| r.id == port.id)
                 .expect("a row");
-            let ends = port.range.map(|(lo, hi, _)| (lo, hi)).or(match row.kind {
+            let ends = range.map(|(lo, hi, _)| (lo, hi)).or(match row.kind {
                 Kind::Int { min, max, .. } => Some((f64::from(min), f64::from(max))),
                 Kind::Float { min, max, .. } => Some((f64::from(min), f64::from(max))),
                 _ => None,
@@ -1068,6 +1204,7 @@ mod tests {
             (LootAsk::Chests(false), LootChange::Chests(false)),
             (LootAsk::CombineBags(false), LootChange::CombineBags(false)),
             (LootAsk::Range(35), LootChange::Range(35)),
+            (LootAsk::Looter(true), LootChange::Looter(true)),
         ];
         for (a, c) in pairs {
             assert_eq!(ask_of(AutomationRequest::Loot(a)), ToEngine::Loot(c));
@@ -1688,7 +1825,7 @@ mod tests {
         let as_set = super::combat_page(&n).reach.expect("a character");
         assert_eq!(
             (as_set.monster, as_set.ring, as_set.blast, as_set.nav_tenths),
-            (20, 5, 0, 30)
+            (20, 5, 0, 15)
         );
         n.set_combat_range(RangeChange::Monster(150.0));
         n.set_combat_range(RangeChange::Ring(9.0));

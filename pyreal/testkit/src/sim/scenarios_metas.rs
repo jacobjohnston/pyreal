@@ -1,5 +1,5 @@
 //! The Metas tab and what a switch keeps on: a meta from the metas folder follows automation's
-//! pause, Auto-Combat keeps Auto-Heal and Auto-Buff on, a meta's option lines rest features, a
+//! pause, switches stand on their own, a meta's option lines rest features, a
 //! chain is as strict as its strictest part, and `/vt meta load` chooses from the folder.
 
 use pyreal_plugin_api::{BotFeature, BotRule, PolicyOrigin, PolicySource, WorldPolicy};
@@ -26,7 +26,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "combat-keeps-heal-and-buff-on",
-        about: "Auto-Combat turns Auto-Heal and Auto-Buff on and keeps them on while it fights; turning it off puts back only what it turned on.",
+        about: "Auto-Combat turns Auto-Heal on, leaving Auto-Buff alone; every switch can be turned off while the others run, and turning Auto-Combat off leaves them as they are.",
         features: &[F::Combat, F::Vitals, F::SelfBuff],
         activities: &[A::AutoHeal, A::AutoBuff],
         rows: &[],
@@ -219,23 +219,9 @@ fn combat_keeps_heal_and_buff_on(pace: &Pace) -> Report {
     let heal = sim.is_on(F::Vitals);
     let buff = sim.is_on(F::SelfBuff);
     sim.check(
-        "Auto-Heal and Auto-Buff come on with Auto-Combat",
-        heal && buff,
+        "Auto-Heal comes on with Auto-Combat and Auto-Buff doesn't",
+        heal && !buff,
         sim.log_tail(4),
-    );
-    let kept = feature(&mut sim, F::Vitals).and_then(|f| f.kept_for);
-    sim.check(
-        "Auto-Heal says it is kept on for Auto-Combat",
-        kept.as_deref() == Some("Auto-Combat"),
-        format!("{kept:?}"),
-    );
-    sim.switch(F::Vitals, false);
-    sim.run_for(0.5);
-    let still = sim.is_on(F::Vitals);
-    sim.check(
-        "Auto-Heal can't be turned off while Auto-Combat runs",
-        still,
-        format!("{:?}", sim.run.printed()),
     );
     let all_dead = sim.run_until(120.0, |s| {
         ids.iter().all(|id| !s.world.mobs.contains_key(id))
@@ -243,20 +229,23 @@ fn combat_keeps_heal_and_buff_on(pace: &Pace) -> Report {
     sim.check("the fight goes on", all_dead, sim.log_tail(6));
     sim.switch(F::Combat, false);
     sim.run_for(0.5);
-    let gone = !sim.is_on(F::Vitals) && !sim.is_on(F::SelfBuff);
+    let stays = sim.is_on(F::Vitals);
     sim.check(
-        "turning Auto-Combat off turns off what it turned on",
-        gone,
+        "Auto-Heal stays on when Auto-Combat goes off",
+        stays,
         sim.log_tail(4),
     );
-    // Auto-Heal switched on by the player stays on after Auto-Combat goes off.
-    sim.switch(F::Vitals, true);
+    sim.switch(F::SelfBuff, true);
     sim.switch(F::Combat, true);
     sim.run_for(0.5);
-    sim.switch(F::Combat, false);
+    sim.switch(F::SelfBuff, false);
     sim.run_for(0.5);
-    let kept = sim.is_on(F::Vitals) && !sim.is_on(F::SelfBuff);
-    sim.check("the player's own Auto-Heal stays on", kept, sim.log_tail(4));
+    let off = sim.is_on(F::Combat) && !sim.is_on(F::SelfBuff);
+    sim.check(
+        "Auto-Buff can be turned off while Auto-Combat runs",
+        off,
+        sim.log_tail(4),
+    );
     sim.finish()
 }
 
@@ -268,6 +257,7 @@ fn meta_rests_combat_while_selling(pace: &Pace) -> Report {
     let mut sim = Sim::new(pace, spec);
     ring(&mut sim, &drudge(), 1, 6.0);
     sim.run_for(0.5);
+    sim.switch(F::Combat, true);
     choose_and_turn_on(&mut sim, "Seller.af");
     sim.run_for(1.0);
     let start = sim.run.now();
@@ -392,9 +382,9 @@ fn metas_load_from_the_folder(pace: &Pace) -> Report {
     let r = sim.run.host().meta_ask(MetaAsk::Switch(true));
     sim.check("its switch goes on", r.is_ok(), format!("{r:?}"));
     sim.run_for(12.0);
-    let on = sim.is_on(F::Combat) && !said(&sim).is_empty();
+    let on = !sim.is_on(F::Combat) && !said(&sim).is_empty();
     sim.check(
-        "turned on, it keeps Auto-Combat on and runs",
+        "turned on, it runs without switching Auto-Combat on",
         on,
         sim.log_tail(4),
     );
@@ -424,7 +414,7 @@ fn vt_meta_load(pace: &Pace) -> Report {
     );
     sim.run.type_line("/vt meta load ticker");
     sim.run_for(12.0);
-    let on = meta_on(&mut sim) && sim.is_on(F::Combat);
+    let on = meta_on(&mut sim);
     sim.check("it is chosen and turned on", on, sim.log_tail(4));
     let lines = said(&sim).len();
     sim.check("it runs", lines >= 1, format!("{lines} lines"));

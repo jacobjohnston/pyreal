@@ -592,7 +592,7 @@ fn turning_keep_hunting_on_turns_auto_combat_on_and_auto_combat_off_turns_it_off
     assert!(combat < away, "{log:#?}");
     h.switch(BotFeature::Combat, false).unwrap();
     assert!(!h.fight.engine.is_on(BotFeature::CombatUnattended));
-    assert!(!h.fight.engine.any_on());
+    assert!(!h.fight.engine.is_on(BotFeature::Combat));
     // Keep Hunting off leaves Auto-Combat on.
     h.switch(BotFeature::CombatUnattended, true).unwrap();
     h.switch(BotFeature::CombatUnattended, false).unwrap();

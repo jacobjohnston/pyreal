@@ -58,15 +58,16 @@ fn each_feature_turned_on_is_running_by_its_policy_key_and_off_is_not() {
         assert_eq!(r.auto.server_status(), status(&[], true), "{f:?} before");
         r.on(f).unwrap_or_else(|e| panic!("{f:?}: {e}"));
         r.tick();
-        // Keep Hunting While I Am Away and the ways of hunting run Auto-Combat with them, and
-        // Auto-Combat keeps Auto-Heal and Auto-Buff on.
-        let combat = f == BotFeature::Combat || f.needs() == Some(BotFeature::Combat);
+        // Keep Hunting While I Am Away and hunting an area run Auto-Combat with them, and
+        // Auto-Combat and a route bring Auto-Heal.
+        let combat = f == BotFeature::Combat || f.goes_with() == Some(BotFeature::Combat);
         let with: Vec<BotFeature> = BotFeature::ALL
             .into_iter()
             .filter(|w| {
                 *w == f
+                    || f.brings().contains(w)
                     || (combat
-                        && (*w == BotFeature::Combat || BotFeature::Combat.keeps().contains(w)))
+                        && (*w == BotFeature::Combat || BotFeature::Combat.brings().contains(w)))
             })
             .collect();
         let s = r.auto.server_status();

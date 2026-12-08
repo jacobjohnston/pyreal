@@ -2,42 +2,42 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing.
 
-133 of 353 settings are ported; 220 are not.
+229 of 375 settings are ported; 146 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
-| Interface | 9 | 74 |
+| Interface | 17 | 74 |
 | Game Client | 1 | 12 |
 | Hotkeys | 0 | 2 |
 | General | 13 | 22 |
 | Recharge | 12 | 16 |
-| Combat | 34 | 49 |
-| Spell Combat | 12 | 24 |
+| Combat | 38 | 52 |
+| Spell Combat | 20 | 24 |
 | Ranges | 5 | 6 |
-| Navigation | 6 | 43 |
-| Buffing | 23 | 37 |
-| Looting | 13 | 31 |
-| Inventory | 4 | 20 |
-| Vendoring | 0 | 9 |
+| Navigation | 32 | 43 |
+| Buffing | 31 | 37 |
+| Looting | 36 | 44 |
+| Inventory | 8 | 20 |
+| Vendoring | 15 | 15 |
 | Diagnostics | 1 | 8 |
 
-## Interface (9 of 74 ported)
+## Interface (17 of 74 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
 | Look: RynthAi Dashboard Look | Choice of Modern (compact), Classic (retail), default Modern (compact) | no | Pyreal's RynthAi panel has one look, with no retail-style one. |
-| Look: Theme | Choice of RynthCore, (presets and saved schemes), Custom, default RynthCore | yes | Pyreal Options: colour scheme. Pyreal's own colour schemes, kept on this PC. |
-| Look: Save colours as | Text, default empty | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Saved scheme | Button "Delete it" | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Accent | Colour, default #5BD6C8 | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Highlight | Colour, default #E8B23C | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Background | Colour, default #101820 | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Title bars | Colour, default #1A2733 | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Buttons | Colour, default #22303D | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Borders | Colour, default #3A4B5C | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Text | Colour, default #D8E1E8 | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Muted text | Colour, default #8497A8 | no | Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete. |
-| Look: Reset Colours | Button "Use RynthCore's" | yes | sets the Horizon colour scheme. Puts back Pyreal's usual scheme, Horizon. |
+| Look: Theme | Choice of RynthCore, (presets and saved schemes), Custom, default RynthCore | yes | RynthSuite's Theme. Pyreal's Theme takes its colors from Pyreal's color scheme. Custom draws RynthSuite in the colors below. Kept on this PC. |
+| Look: Save colors as | Text, default empty | no | Pyreal keeps one set of colors of your own, under Custom. It has no saved schemes to name or delete. |
+| Look: Saved scheme | Button "Delete it" | no | Pyreal keeps one set of colors of your own, under Custom. It has no saved schemes to name or delete. |
+| Look: Accent | Color, default #5BD6C8 | yes | RynthSuite's Custom color: accent. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
+| Look: Highlight | Color, default #E8B23C | yes | RynthSuite's Custom color: highlight. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
+| Look: Background | Color, default #101820 | yes | RynthSuite's Custom color: background. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
+| Look: Title bars | Color, default #1A2733 | yes | RynthSuite's Custom color: title bars. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
+| Look: Buttons | Color, default #22303D | yes | RynthSuite's Custom color: buttons. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
+| Look: Borders | Color, default #3A4B5C | yes | RynthSuite's Custom color: borders. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
+| Look: Text | Color, default #D8E1E8 | yes | RynthSuite's Custom color: text. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
+| Look: Muted text | Color, default #8497A8 | yes | RynthSuite's Custom color: muted text. Type a color as #RRGGBB. Used while the Theme is Custom, and kept on this PC. |
+| Look: Reset Colors | Button "Use RynthCore's" | yes | sets the Custom colors to the color scheme's. Sets the Custom colors to the ones Pyreal's color scheme gives. |
 | Text Size (in-game panels): All Panels | Choice of 100%, 110%, 120%, 130%, 140%, 150%, 160%, 170%, 180%, 190%, 250%, default 100% | yes | Pyreal Options: Interface Scale. Pyreal's Interface Scale: the size of every window and the HUD together, in the steps the game window's size allows. |
 | Text Size (in-game panels): Size Each Panel Separately | On/off, default off | no | Pyreal has one Interface Scale for every window (All Panels sets it). No panel has a size of its own. |
 | Text Size (in-game panels): RynthAi Dashboard | Choice of 100%, 110%, 120%, 130%, 140%, 150%, 160%, 170%, 180%, 190%, 250%, default 100% | no | Pyreal has one Interface Scale for every window (All Panels sets it). No panel has a size of its own. |
@@ -172,7 +172,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Kits & Potions: Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.min_chance). Pyreal has one number for every way of healing: a way surer than this later in the order is used before one under it, and the surest when none reaches it. Pyreal starts at 50. |
 | Kits & Potions: Stamina Kit Min Success % | Whole number 0 to 100, default 70 | no | Pyreal has one success number for every way of healing, set by the kit success row, with none of its own for stamina kits. |
 
-## Combat (34 of 49 ported)
+## Combat (38 of 52 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -203,14 +203,17 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Weapon Swaps: Prefer Dual Wield | On/off, default off | no | Pyreal has no preference for dual wielding; Off-hand Default says what the other hand holds. |
 | Weapon Swaps: Off-hand Default | Choice of Auto, Shield, Weapon, None, default Auto | yes | Auto-Combat (combat.off_hand) |
 | Line Of Sight: Enable Raycasting | On/off, default on | yes | Auto-Combat (combat.sight). Pyreal looks for anything between you and a monster. Off, every monster counts as in sight. |
-| Line Of Sight: Show Line of Sight | On/off, default off | no | Pyreal draws no lines of sight, writes no log of them, and keeps an arc's clearance to itself. |
+| Line Of Sight: Show Line of Sight | On/off, default off | no | Pyreal draws no lines of sight and writes no log of them. |
 | Line Of Sight: Use Arcs for Missile LoS | On/off, default off | yes | Auto-Combat (combat.missile_arcs). On in Pyreal until turned off. |
 | Line Of Sight: Bow | Number 10 to 60, default 25 | yes | Auto-Combat (combat.bow_speed) |
 | Line Of Sight: Crossbow | Number 10 to 80, default 40 | yes | Auto-Combat (combat.crossbow_speed) |
 | Line Of Sight: Atlatl | Number 10 to 60, default 22 | yes | Auto-Combat (combat.thrown_speed). Atlatls and every other thrown weapon. |
 | Line Of Sight: Magic Arc | Number 10 to 60, default 40 | yes | Auto-Combat (combat.arc_speed) |
-| Line Of Sight: Arc Clearance (m) | Number 0 to 3, default 0.5 | no | Pyreal draws no lines of sight, writes no log of them, and keeps an arc's clearance to itself. |
-| Line Of Sight: LoS Debug Log | On/off, default off | no | Pyreal draws no lines of sight, writes no log of them, and keeps an arc's clearance to itself. |
+| Line Of Sight: Arrow Arc Height | Number 0 to 3, default 0.5 | yes | Auto-Combat (combat.arrow_arc_height). RynthAi's Arc Clearance. Short shots that hardly rise are judged by the straight line. |
+| Line Of Sight: Arrow Arc Length | Number 0 to 200, default 0 | yes | Auto-Combat (combat.arrow_arc_length). Pyreal's own. |
+| Line Of Sight: Spell Arc Height | Number 0 to 3, default 0 | yes | Auto-Combat (combat.spell_arc_height). Pyreal's own. |
+| Line Of Sight: Spell Arc Length | Number 0 to 200, default 0 | yes | Auto-Combat (combat.spell_arc_length). Pyreal's own. |
+| Line Of Sight: LoS Debug Log | On/off, default off | no | Pyreal draws no lines of sight and writes no log of them. |
 | Hitting the Environment: Missile Response | Choice of Off, Move closer, New target, Move closer, then new target, default Off | no | Pyreal has no response of its own to missiles or spells hitting the environment. |
 | Hitting the Environment: Magic Response | Choice of Off, Move closer, New target, Move closer, then new target, default Off | no | Pyreal has no response of its own to missiles or spells hitting the environment. |
 | Hitting the Environment: Hits to trip | Whole number 1 to 10, default 2 | no | Pyreal has no response of its own to missiles or spells hitting the environment. |
@@ -226,7 +229,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Native Attack And Pets: Pet Min Monsters | Whole number 1 to 20, default 1 | yes | Auto-Combat (combat.pet_monsters) |
 | Native Attack And Pets: Pet Range | Whole number 1 to 50, default 5 | yes | Auto-Combat (combat.pet_range) |
 
-## Spell Combat (12 of 24 ported)
+## Spell Combat (20 of 24 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -246,14 +249,14 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Blast Spell Override: Min Blast Targets | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.blast_targets) |
 | Wall Spell Override: Wall Range (yd) | Whole number 0 to 100, default 0 | yes | Auto-Combat (combat.wall_range). RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
 | Wall Spell Override: Min Wall Targets | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.wall_targets) |
-| Spell Difficulty (Min Buffed Skill): Level 1 | Whole number 1 to 500, default 35 | no | Pyreal picks spell levels by one margin of its own; it has no minimum skill for each level. |
-| Spell Difficulty (Min Buffed Skill): Level 2 | Whole number 1 to 500, default 85 | no | Pyreal picks spell levels by one margin of its own; it has no minimum skill for each level. |
-| Spell Difficulty (Min Buffed Skill): Level 3 | Whole number 1 to 500, default 135 | no | Pyreal picks spell levels by one margin of its own; it has no minimum skill for each level. |
-| Spell Difficulty (Min Buffed Skill): Level 4 | Whole number 1 to 500, default 185 | no | Pyreal picks spell levels by one margin of its own; it has no minimum skill for each level. |
-| Spell Difficulty (Min Buffed Skill): Level 5 | Whole number 1 to 500, default 235 | no | Pyreal picks spell levels by one margin of its own; it has no minimum skill for each level. |
-| Spell Difficulty (Min Buffed Skill): Level 6 | Whole number 1 to 500, default 285 | no | Pyreal picks spell levels by one margin of its own; it has no minimum skill for each level. |
-| Spell Difficulty (Min Buffed Skill): Level 7 | Whole number 1 to 500, default 335 | no | Pyreal picks spell levels by one margin of its own; it has no minimum skill for each level. |
-| Spell Difficulty (Min Buffed Skill): Level 8 | Whole number 1 to 500, default 435 | no | Pyreal picks spell levels by one margin of its own; it has no minimum skill for each level. |
+| Spell Difficulty (Min Buffed Skill): Level 1 | Whole number 1 to 500, default 35 | yes | Auto-Combat (combat.level_1). Level I is always cast, whatever its number. |
+| Spell Difficulty (Min Buffed Skill): Level 2 | Whole number 1 to 500, default 85 | yes | Auto-Combat (combat.level_2) |
+| Spell Difficulty (Min Buffed Skill): Level 3 | Whole number 1 to 500, default 135 | yes | Auto-Combat (combat.level_3) |
+| Spell Difficulty (Min Buffed Skill): Level 4 | Whole number 1 to 500, default 185 | yes | Auto-Combat (combat.level_4) |
+| Spell Difficulty (Min Buffed Skill): Level 5 | Whole number 1 to 500, default 235 | yes | Auto-Combat (combat.level_5) |
+| Spell Difficulty (Min Buffed Skill): Level 6 | Whole number 1 to 500, default 285 | yes | Auto-Combat (combat.level_6) |
+| Spell Difficulty (Min Buffed Skill): Level 7 | Whole number 1 to 500, default 335 | yes | Auto-Combat (combat.level_7) |
+| Spell Difficulty (Min Buffed Skill): Level 8 | Whole number 1 to 500, default 435 | yes | Auto-Combat (combat.level_8) |
 
 ## Ranges (5 of 6 ported)
 
@@ -263,50 +266,50 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Standard Ranges (Yards): Ring Range | Whole number 1 to 50, default 5 | yes | the dashboard's ring-range. RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
 | Standard Ranges (Yards): Approach Range | Whole number 1 to 50, default 4 | no | Pyreal has no approach range (RynthAi's own engine leaves it unread). |
 | Standard Ranges (Yards): Disengage Range | Whole number 0 to 200, default 0 | yes | Auto-Combat (combat.disengage). RynthAi's combat "yards" are the game's metres, as Pyreal's are. |
-| Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Pyreal keeps whole metres: a yard here is 0.9144 of one. |
-| Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | Auto-Loot (loot.walk_within). Auto-Loot walks up to a corpse until it is this near, and never stops farther off than the corpse opens from. Kept in metres, half a metre at the least. |
+| Corpse Acquisition (Yards): Corpse Max (yd) | Number 0.5 to 50, default 10 | yes | the dashboard's corpse-range. Pyreal keeps whole metres: a yard here is 0.9144 of one. With the Rynth looter: rynth.range_max_yards. The Rynth looter keeps yards, as RynthAi does. |
+| Corpse Acquisition (Yards): Corpse Min (yd) | Number 0.5 to 20, default 2 | yes | Auto-Loot (loot.walk_within). Auto-Loot walks up to a corpse until it is this near, and never stops farther off than the corpse opens from. Kept in metres, half a metre at the least. With the Rynth looter: rynth.range_min_yards. How near the Rynth looter walks to a corpse, never farther than Corpse Max. |
 
-## Navigation (6 of 43 ported)
+## Navigation (32 of 43 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Boost Nav Priority | On/off, default off | no | Pyreal has no priority boost for navigation. |
+| Boost Nav Priority | On/off, default off | yes | Where to Hunt: boost nav priority |
 | Nav point reach (yd) | Number 0.5 to 20, default 1.5 | yes | the dashboard's nav-reach. A tenth of a metre at the least, as the dashboard sets it. |
-| Nav Marker Display: Breadcrumbs | On/off, default on | no | Route Overlay turns Pyreal's markers on and off. It has no setting for breadcrumbs, thickness, height, slope, passability, labels or a guide line. |
+| Nav Marker Display: Breadcrumbs | On/off, default on | no | Pyreal keeps no trail of where the character has walked. |
 | Nav Marker Display: Route Overlay | On/off, default on | yes | Pyreal Options: Navigation Markers. Pyreal's Navigation Markers: all of its marks in the world. |
-| Nav Marker Display: Ring Thickness | Number 1 to 16, default 6 | no | Route Overlay turns Pyreal's markers on and off. It has no setting for breadcrumbs, thickness, height, slope, passability, labels or a guide line. |
-| Nav Marker Display: Line Thickness | Number 1 to 16, default 6 | no | Route Overlay turns Pyreal's markers on and off. It has no setting for breadcrumbs, thickness, height, slope, passability, labels or a guide line. |
-| Nav Marker Display: Height Offset | Number -5 to 5, default 0.05 | no | Route Overlay turns Pyreal's markers on and off. It has no setting for breadcrumbs, thickness, height, slope, passability, labels or a guide line. |
-| Nav Marker Display: Slope Sink | Number 0 to 8, default 1.5 | no | Route Overlay turns Pyreal's markers on and off. It has no setting for breadcrumbs, thickness, height, slope, passability, labels or a guide line. |
-| Nav Marker Display: Show Terrain Passability | On/off, default on | no | Route Overlay turns Pyreal's markers on and off. It has no setting for breadcrumbs, thickness, height, slope, passability, labels or a guide line. |
-| Nav Marker Display: Waypoint Labels | Choice of Off, Numbers, Numbers and names, default Numbers | no | Route Overlay turns Pyreal's markers on and off. It has no setting for breadcrumbs, thickness, height, slope, passability, labels or a guide line. |
-| Nav Marker Display: Guide Line | On/off, default off | no | Route Overlay turns Pyreal's markers on and off. It has no setting for breadcrumbs, thickness, height, slope, passability, labels or a guide line. |
-| Navmesh View: Show Navmesh | On/off, default off | no | Pyreal has no navmesh to draw. |
-| Navmesh View: Green Floor | On/off, default off | no | Pyreal has no navmesh to draw. |
-| Navmesh View: Red Walls | On/off, default off | no | Pyreal has no navmesh to draw. |
-| Navmesh View: Mesh Radius | Whole number 10 to 150, default 60 | no | Pyreal has no navmesh to draw. |
-| Navmesh View: Mesh Detail | Whole number 200 to 7000, default 3000 | no | Pyreal has no navmesh to draw. |
-| Doors: Open Doors While Navigating | On/off, default off | no | Pyreal's hunts always open a door that stops them (levers, plates, keys, lockpicks); there is no switch, range or path-only choice. |
-| Doors: Door Detection Range (yd) | Number 0.1 to 70, default 5 | no | Pyreal's hunts always open a door that stops them (levers, plates, keys, lockpicks); there is no switch, range or path-only choice. |
-| Doors: Only Doors On My Path | On/off, default off | no | Pyreal's hunts always open a door that stops them (levers, plates, keys, lockpicks); there is no switch, range or path-only choice. |
-| Doors: Auto-Unlock Doors | On/off, default off | no | Pyreal's hunts always open a door that stops them (levers, plates, keys, lockpicks); there is no switch, range or path-only choice. |
-| Getting Back On Route: Go To Closest Waypoint | On/off, default on | no | Pyreal always rejoins a route at its nearest point after being moved away; there is no switch. |
-| Dungeon Patrol: Coverage | Choice of Whole dungeon, Loops only, Everything, Sweep (by sight), default Whole dungeon | yes | Where to Hunt (hunt.coverage). Everything walks every room, round after round. Sweep stops only in rooms near enough to see the rest, by a distance of Pyreal's own. Greyed choice Whole dungeon: Pyreal skips no dead ends; Everything walks every room. Greyed choice Loops only: Pyreal has no patrol of the loops alone. |
-| Dungeon Patrol: Sight Distance (yd) | Number 5 to 60, default 20 | no | Pyreal's patrol has no sight distance, dead end skipping, wall distance or room distance to set. |
-| Dungeon Patrol: Skip Dead Ends Up To (cells) | Whole number 0 to 30, default 10 | no | Pyreal's patrol has no sight distance, dead end skipping, wall distance or room distance to set. |
-| Dungeon Patrol: Avoid Lava/Acid Floors | On/off, default on | no | Pyreal's hunts walk round spots that hurt; there is no switch for it. |
-| Dungeon Patrol: Distance From Walls (yd) | Number 0.5 to 2, default 1 | no | Pyreal's patrol has no sight distance, dead end skipping, wall distance or room distance to set. |
-| Dungeon Patrol: Walk Into Rooms From (yd) | Number 3 to 40, default 10 | no | Pyreal's patrol has no sight distance, dead end skipping, wall distance or room distance to set. |
+| Nav Marker Display: Ring Thickness | Number 1 to 16, default 6 | yes | the navigation marks' ring thickness |
+| Nav Marker Display: Line Thickness | Number 1 to 16, default 6 | yes | the navigation marks' line thickness |
+| Nav Marker Display: Height Offset | Number -5 to 5, default 0.05 | no | Pyreal paints its marks onto the ground itself, so they have no height to set. |
+| Nav Marker Display: Slope Sink | Number 0 to 8, default 1.5 | no | Pyreal paints its marks onto the ground itself, so a slope needs no correction. |
+| Nav Marker Display: Show Terrain Passability | On/off, default on | yes | the land colored where it can't be crossed. Steep ground in red and water that stops a character in blue, judged on the original land as the server judges it. It starts off in Pyreal. |
+| Nav Marker Display: Waypoint Labels | Choice of Off, Numbers, Numbers and names, default Numbers | yes | the navigation marks' labels. Names give the kind of thing done at a point, such as portal or jump. |
+| Nav Marker Display: Guide Line | On/off, default off | yes | the navigation marks' guide line |
+| Navmesh View: Show Navmesh | On/off, default off | yes | the land colored where it can and can't be crossed. Pyreal colors the land itself. It judges each piece as the server does, and leaves buildings, trees and dungeons out. |
+| Navmesh View: Green Floor | On/off, default off | yes | that coloring's walkable ground |
+| Navmesh View: Red Walls | On/off, default off | yes | that coloring's ground that can't be crossed. Pyreal colors the steep ground and the water itself, with a stronger edge where it meets walkable ground. |
+| Navmesh View: Mesh Radius | Whole number 10 to 150, default 60 | yes | that coloring's reach |
+| Navmesh View: Mesh Detail | Whole number 200 to 7000, default 3000 | yes | that coloring's most triangles. The nearest triangles of the land are kept first. Pyreal draws them on the ground itself, so there is no buffer to share. |
+| Doors: Open Doors While Navigating | On/off, default off | yes | Where to Hunt: open doors. Off, Pyreal still opens a door a walk is stopped at. |
+| Doors: Door Detection Range (yd) | Number 0.1 to 70, default 5 | yes | Where to Hunt: door range |
+| Doors: Only Doors On My Path | On/off, default off | yes | Where to Hunt: only doors on my path |
+| Doors: Auto-Unlock Doors | On/off, default off | yes | Where to Hunt: unlock doors. The keys carried are tried, then a lockpick. On unless turned off. |
+| Getting Back On Route: Go To Closest Waypoint | On/off, default on | yes | Where to Hunt: go to closest waypoint. A route started again still begins as Pyreal begins one. |
+| Dungeon Patrol: Coverage | Choice of Whole dungeon, Loops only, Everything, Sweep (by sight), default Whole dungeon | yes | Where to Hunt (hunt.coverage). Dead ends are counted over Pyreal's rooms. Once through, then stop is Pyreal's own. |
+| Dungeon Patrol: Sight Distance (yd) | Number 5 to 60, default 20 | yes | Where to Hunt: sight distance |
+| Dungeon Patrol: Skip Dead Ends Up To (cells) | Whole number 0 to 30, default 10 | yes | Where to Hunt: skip dead ends |
+| Dungeon Patrol: Avoid Lava/Acid Floors | On/off, default on | no | Pyreal has no list of floors that hurt to switch off. Its planner learns one when it hurts and keeps routes off it. |
+| Dungeon Patrol: Distance From Walls (yd) | Number 0.5 to 2, default 1 | no | Pyreal's patrol walks to each room's middle, and its planner keeps its own distance from walls. |
+| Dungeon Patrol: Walk Into Rooms From (yd) | Number 3 to 40, default 10 | yes | Where to Hunt: walk into rooms from. A room this big across is never skipped as a dead end. |
 | Outdoor Hunt: Hunt Range (yd) | Number 10 to 2000, default 60 | yes | Where to Hunt: range. Where to Hunt's range, whole metres (RynthAi's yards are the game's metres). |
 | Outdoor Hunt: Hunt Radius (yd) | Number 0 to 2000, default 0 | yes | Where to Hunt: radius. Where to Hunt's radius, whole metres; 0 is anywhere. |
 | Outdoor Hunt: Go for | Choice of Nearest monster, Biggest pack, Most XP, default Nearest monster | yes | Where to Hunt: go for |
-| Steering: Stop & Turn Angle | Number 1 to 90, default 20 | no | Pyreal steers by its own movement code, with no turn angles, dead zone, lookahead or turn rate to set. |
-| Steering: Resume Run Angle | Number 1 to 45, default 10 | no | Pyreal steers by its own movement code, with no turn angles, dead zone, lookahead or turn rate to set. |
-| Steering: Dead Zone | Number 0.5 to 20, default 4 | no | Pyreal steers by its own movement code, with no turn angles, dead zone, lookahead or turn rate to set. |
-| Steering: Sweep Detect Mult | Number 0.5 to 10, default 2.5 | no | Pyreal steers by its own movement code, with no turn angles, dead zone, lookahead or turn rate to set. |
-| Steering: Lookahead (yd) | Number 0 to 30, default 4 | no | Pyreal steers by its own movement code, with no turn angles, dead zone, lookahead or turn rate to set. |
-| Steering: Turn Rate (deg/s) | Number 30 to 720, default 270 | no | Pyreal steers by its own movement code, with no turn angles, dead zone, lookahead or turn rate to set. |
-| Steering: Post-Portal Delay (s) | Number 0 to 30, default 4 | no | Pyreal has no wait after a portal to set. |
+| Steering: Stop & Turn Angle | Number 1 to 90, default 20 | yes | Where to Hunt: stop and turn angle |
+| Steering: Resume Run Angle | Number 1 to 45, default 10 | yes | Where to Hunt: resume run angle |
+| Steering: Dead Zone | Number 0.5 to 20, default 4 | yes | Where to Hunt: dead zone |
+| Steering: Sweep Detect Mult | Number 0.5 to 10, default 2.5 | yes | Where to Hunt: sweep detect |
+| Steering: Lookahead (yd) | Number 0 to 30, default 4 | yes | Where to Hunt: lookahead |
+| Steering: Turn Rate (deg/s) | Number 30 to 720, default 270 | yes | Where to Hunt: turn rate |
+| Steering: Post-Portal Delay (s) | Number 0 to 30, default 4 | yes | Where to Hunt: post-portal delay. How long a route stands after its own portal and recall points. |
 | Tier 2 Tuning: Speed | Number 0.1 to 5, default 1 | no | Pyreal has no second movement tier (RynthAi's engine leaves these unread). |
 | Tier 2 Tuning: Walk Within (yd) | Number 1 to 50, default 5 | no | Pyreal has no second movement tier (RynthAi's engine leaves these unread). |
 | Tier 2 Tuning: Stop Distance (yd) | Number 0.1 to 10, default 0.5 | no | Pyreal has no second movement tier (RynthAi's engine leaves these unread). |
@@ -314,7 +317,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Tier 2 Tuning: Max Range (yd) | Number 50 to 2000, default 500 | no | Pyreal has no second movement tier (RynthAi's engine leaves these unread). |
 | Tier 2 Tuning: Max Landblock Dist | Whole number 1 to 20, default 3 | no | Pyreal has no second movement tier (RynthAi's engine leaves these unread). |
 
-## Buffing (23 of 37 ported)
+## Buffing (31 of 37 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -347,65 +350,78 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Banes (untick to skip): Blade Bane | On/off, default on | yes | Auto-Buff (buff.cast.blade_bane). Unticked, Auto-Buff never casts it. |
 | Banes (untick to skip): Piercing Bane | On/off, default on | yes | Auto-Buff (buff.cast.piercing_bane). Unticked, Auto-Buff never casts it. |
 | Banes (untick to skip): Bludgeoning Bane | On/off, default on | yes | Auto-Buff (buff.cast.bludgeoning_bane). Unticked, Auto-Buff never casts it. |
-| Buff Difficulty (Min Buffed Skill): Level 1 | Whole number 1 to 500, default 35 | no | Pyreal picks buff levels by one margin of its own; it has no minimum skill for each level. |
-| Buff Difficulty (Min Buffed Skill): Level 2 | Whole number 1 to 500, default 85 | no | Pyreal picks buff levels by one margin of its own; it has no minimum skill for each level. |
-| Buff Difficulty (Min Buffed Skill): Level 3 | Whole number 1 to 500, default 135 | no | Pyreal picks buff levels by one margin of its own; it has no minimum skill for each level. |
-| Buff Difficulty (Min Buffed Skill): Level 4 | Whole number 1 to 500, default 185 | no | Pyreal picks buff levels by one margin of its own; it has no minimum skill for each level. |
-| Buff Difficulty (Min Buffed Skill): Level 5 | Whole number 1 to 500, default 235 | no | Pyreal picks buff levels by one margin of its own; it has no minimum skill for each level. |
-| Buff Difficulty (Min Buffed Skill): Level 6 | Whole number 1 to 500, default 285 | no | Pyreal picks buff levels by one margin of its own; it has no minimum skill for each level. |
-| Buff Difficulty (Min Buffed Skill): Level 7 | Whole number 1 to 500, default 335 | no | Pyreal picks buff levels by one margin of its own; it has no minimum skill for each level. |
-| Buff Difficulty (Min Buffed Skill): Level 8 | Whole number 1 to 500, default 435 | no | Pyreal picks buff levels by one margin of its own; it has no minimum skill for each level. |
+| Buff Difficulty (Min Buffed Skill): Level 1 | Whole number 1 to 500, default 35 | yes | Auto-Buff (buff.level_1). Level I is always cast, whatever its number. |
+| Buff Difficulty (Min Buffed Skill): Level 2 | Whole number 1 to 500, default 85 | yes | Auto-Buff (buff.level_2) |
+| Buff Difficulty (Min Buffed Skill): Level 3 | Whole number 1 to 500, default 135 | yes | Auto-Buff (buff.level_3) |
+| Buff Difficulty (Min Buffed Skill): Level 4 | Whole number 1 to 500, default 185 | yes | Auto-Buff (buff.level_4) |
+| Buff Difficulty (Min Buffed Skill): Level 5 | Whole number 1 to 500, default 235 | yes | Auto-Buff (buff.level_5) |
+| Buff Difficulty (Min Buffed Skill): Level 6 | Whole number 1 to 500, default 285 | yes | Auto-Buff (buff.level_6) |
+| Buff Difficulty (Min Buffed Skill): Level 7 | Whole number 1 to 500, default 335 | yes | Auto-Buff (buff.level_7) |
+| Buff Difficulty (Min Buffed Skill): Level 8 | Whole number 1 to 500, default 435 | yes | Auto-Buff (buff.level_8) |
 
-## Looting (13 of 31 ported)
+## Looting (36 of 44 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| Loot Profile | Choice of (the loot profiles), default (the loot profiles) | yes | Auto-Loot: profile. The first choice is Pyreal's Keep marks only, with no profile. |
-| Enable Looting | On/off, default off | yes | the Auto-Loot switch. Auto-Loot's switch. |
-| Boost Loot Priority | On/off, default off | yes | Auto-Loot (loot.boost) |
-| Loot Mode | Choice of Profile, Rares and needed mana stones only, default Profile | no | Pyreal loots by a loot profile and the Keep marks, with no rares and mana stones mode. |
-| Loot Only Rare Corpses | On/off, default off | no | Pyreal has no setting to loot rare corpses only. |
-| Learn Unknown Spells | On/off, default on | yes | Auto-Loot (loot.learn_spells) |
+| Loot Profile | Choice of (the loot profiles), default (the loot profiles) | yes | Auto-Loot: profile. The first choice is Pyreal's Keep marks only, with no profile. Both looters use it. |
+| Enable Looting | On/off, default off | yes | the Auto-Loot switch. Auto-Loot's switch, for whichever looter is picked under Looter. |
+| Boost Loot Priority | On/off, default off | yes | Auto-Loot (loot.boost). With the Rynth looter: rynth.boost. |
+| Loot Mode | Choice of Profile, Rares and needed mana stones only, default Profile | yes | The Rynth looter (rynth.loot_mode). The Rynth looter only. |
+| Loot Only Rare Corpses | On/off, default off | yes | The Rynth looter (rynth.only_rare_corpses). The Rynth looter only. |
+| Learn Unknown Spells | On/off, default on | yes | Auto-Loot (loot.learn_spells). With the Rynth looter: rynth.read_unknown_scrolls. |
 | Pickup with macro off | On/off, default on | no | Pyreal loots only while Auto-Loot is on. |
-| Leave the chest open | On/off, default off | no | Pyreal has no setting to leave a chest open. |
-| Loot Nearby Chests | On/off, default off | yes | Auto-Loot: chests. Auto-Loot's Open and loot chests too. |
-| Chest relock wait (s) | Whole number 5 to 600, default 125 | yes | Auto-Loot (loot.chest_reset_seconds). How long before a chest already looted is opened again. |
-| Stop Looting When Pack Full | On/off, default on | no | Pyreal always stops looting when the packs are full; there is no switch. |
-| Jump When Looting | On/off, default off | no | Pyreal does not jump when looting. |
-| Jump Height | Whole number 1 to 100, default 10 | no | Pyreal does not jump when looting. |
-| Loot Items On Ground | On/off, default off | no | Pyreal's Auto-Loot takes from corpses and chests only. |
-| Loot By Name: Names | Text, default empty | no | Pyreal has no list of names to open or pick up. |
-| Loot By Name: Radius (yd) | Number 3 to 200, default 30 | no | Pyreal has no list of names to open or pick up. |
-| Corpse Ownership: Loot From | Choice of My Kills Only, Fellowship Kills, All Corpses, default My Kills Only | yes | Auto-Loot (loot.from) |
-| Corpse Ownership: Recover My Corpse | On/off, default on | yes | Auto-Loot (loot.own_corpse) |
+| Leave the chest open | On/off, default off | no | Neither looter has a setting to leave a chest open. |
+| Loot Nearby Chests | On/off, default off | yes | Auto-Loot: chests. Auto-Loot's Open and loot chests too. Pyreal's looter only. The Rynth looter loots a chest you open yourself. It doesn't go and open nearby ones. |
+| Chest relock wait (s) | Whole number 5 to 600, default 125 | yes | Auto-Loot (loot.chest_reset_seconds). How long before a chest already looted is opened again. With the Rynth looter: rynth.chest_relock_seconds. The wait of the chest looter with keys, on Auto-Loot's row. |
+| Stop Looting When Pack Full | On/off, default on | yes | The Rynth looter (rynth.stop_when_pack_full). The Rynth looter only. |
+| Jump When Looting | On/off, default off | no | Neither looter jumps when looting. The walk to a corpse takes its place. |
+| Jump Height | Whole number 1 to 100, default 10 | no | Neither looter jumps when looting. The walk to a corpse takes its place. |
+| Loot Items On Ground | On/off, default off | yes | The Rynth looter (rynth.ground_loot). The Rynth looter only. |
+| Looter: Looter | Choice of Pyreal's, RynthAi's, default Pyreal's | yes | Auto-Loot: which looter. Pyreal's is the usual one. |
+| Looter: Peace Before Opening | On/off, default on | yes | The Rynth looter (rynth.peace_before_open). The Rynth looter only. |
+| Looter: Drain Into Mana Stones | On/off, default on | yes | The Rynth looter (rynth.mana_tapping). The Rynth looter only. |
+| Looter: Drain Mana At Least | Whole number 0 to 1000000, default 2500 | yes | The Rynth looter (rynth.mana_tap_min). The Rynth looter only. |
+| Looter: Mana Stones To Keep | Whole number 0 to 100, default 5 | yes | The Rynth looter (rynth.mana_stones_keep). The Rynth looter only. |
+| Looter: Why Not Looted | Button "Why Not Looted?" | yes | sends the Rynth looter a command. The Rynth looter only. |
+| Looter: Stack Now | Button "Stack Now" | yes | sends the Rynth looter a command. The Rynth looter only. |
+| Looter: Cram Now | Button "Cram Now" | yes | sends the Rynth looter a command. The Rynth looter only. |
+| Looter: Level VIII Scrolls | Button "Open" | yes | opens the Level VIII Scrolls window. Works with either looter. |
+| Chest Looter With Keys: Chest | Button "Use as Chest" | yes | sends the Rynth looter a command. The Rynth looter only. |
+| Chest Looter With Keys: Key | Button "Use as Key" | yes | sends the Rynth looter a command. The Rynth looter only. |
+| Chest Looter With Keys: Start | Button "Start" | yes | sends the Rynth looter a command. The Rynth looter only. |
+| Chest Looter With Keys: Stop | Button "Stop" | yes | sends the Rynth looter a command. The Rynth looter only. |
+| Loot By Name: Names | Text, default empty | yes | The Rynth looter (rynth.loot_names). The Rynth looter only. |
+| Loot By Name: Radius (yd) | Number 3 to 200, default 30 | yes | The Rynth looter (rynth.loot_name_radius_yards). The Rynth looter only. |
+| Corpse Ownership: Loot From | Choice of My Kills Only, Fellowship Kills, All Corpses, default My Kills Only | yes | Auto-Loot (loot.from). With the Rynth looter: rynth.loot_from. |
+| Corpse Ownership: Recover My Corpse | On/off, default on | yes | Auto-Loot (loot.own_corpse). With the Rynth looter: rynth.own_corpse. |
 | Corpse Ownership: Travel Back To My Corpse | On/off, default off | yes | Staying Safe (safe.travel_back). On, Keep Hunting goes back for the corpse after a death. Off, it still goes back to hunt and leaves the corpse. |
 | Corpse Ownership: Where Is My Corpse | Button "Say in chat" | yes | sets the map's waypoint on your corpse. Sets the map's waypoint on your last corpse and opens the map. |
 | Corpse Ownership: Go To My Corpse | Button "Go" | no | Pyreal's Travel, which walks to a place, is held back in this version, so there is no walk to start or stop by hand. Where Is My Corpse marks it on the map, and Keep Hunting goes back for it after a death. |
 | Corpse Ownership: Stop Going To My Corpse | Button "Stop" | no | Pyreal's Travel, which walks to a place, is held back in this version, so there is no walk to start or stop by hand. Where Is My Corpse marks it on the map, and Keep Hunting goes back for it after a death. |
-| Loot Timers (ms): Optimized defaults | Button "Use optimized defaults" | no | Pyreal paces these steps itself, with no timer or preset to set. |
-| Loot Timers (ms): Inter-Item Delay | Whole number 0 to 5000, default 50 | no | Pyreal paces these steps itself, with no timer or preset to set. |
-| Loot Timers (ms): Content Settle | Whole number 0 to 5000, default 100 | no | Pyreal paces these steps itself, with no timer or preset to set. |
-| Loot Timers (ms): Empty Corpse Wait | Whole number 0 to 5000, default 300 | yes | Auto-Loot (loot.empty_wait_ms). How long Auto-Loot waits for an opened corpse to show what it holds. |
-| Loot Timers (ms): Closing Delay | Whole number 0 to 5000, default 200 | no | Pyreal paces these steps itself, with no timer or preset to set. |
-| Loot Timers (ms): Assess Window | Whole number 0 to 5000, default 200 | yes | Auto-Loot (loot.assess_wait_ms). How long Auto-Loot waits for an item's appraisal. |
-| Loot Timers (ms): Loot Retry Timeout | Whole number 0 to 10000, default 500 | no | Pyreal paces these steps itself, with no timer or preset to set. |
-| Loot Timers (ms): Corpse Open Retry | Whole number 0 to 10000, default 1500 | yes | Auto-Loot (loot.open_retry_ms). How long before a corpse that would not open is tried again. |
-| Loot Timers (ms): Corpse Timeout | Whole number 0 to 60000, default 12000 | no | Pyreal paces these steps itself, with no timer or preset to set. |
+| Loot Timers (ms): Optimized defaults | Button "Use optimized defaults" | yes | sets the Rynth looter's loot timers to their defaults. Sets the six loot timers the Rynth looter reads to RynthAi's defaults. The Rynth looter only. |
+| Loot Timers (ms): Inter-Item Delay | Whole number 0 to 5000, default 50 | no | Neither looter has this delay. Each pickup waits for the server's answer. |
+| Loot Timers (ms): Content Settle | Whole number 0 to 5000, default 100 | yes | The Rynth looter (rynth.content_settle_ms). The Rynth looter only. |
+| Loot Timers (ms): Empty Corpse Wait | Whole number 0 to 5000, default 300 | yes | Auto-Loot (loot.empty_wait_ms). How long Auto-Loot waits for an opened corpse to show what it holds. With the Rynth looter: rynth.empty_corpse_ms. |
+| Loot Timers (ms): Closing Delay | Whole number 0 to 5000, default 200 | no | Neither looter has this delay. Each pickup waits for the server's answer. |
+| Loot Timers (ms): Assess Window | Whole number 0 to 5000, default 200 | yes | Auto-Loot (loot.assess_wait_ms). How long Auto-Loot waits for an item's appraisal. With the Rynth looter: rynth.assess_window_ms. |
+| Loot Timers (ms): Loot Retry Timeout | Whole number 0 to 10000, default 500 | yes | The Rynth looter (rynth.retry_timeout_ms). The Rynth looter only. |
+| Loot Timers (ms): Corpse Open Retry | Whole number 0 to 10000, default 1500 | yes | Auto-Loot (loot.open_retry_ms). How long before a corpse that would not open is tried again. With the Rynth looter: rynth.open_retry_ms. |
+| Loot Timers (ms): Corpse Timeout | Whole number 0 to 60000, default 12000 | yes | The Rynth looter (rynth.corpse_timeout_ms). The Rynth looter only. |
 
-## Inventory (4 of 20 ported)
+## Inventory (8 of 20 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
 | AC's Own Bags: AC's own bags | Button "Use AC's bags" | no | Pyreal has no retail bags to switch to. |
-| Packs: Enable Autostack | On/off, default on | yes | Auto-Loot (loot.tidy). Auto-Loot's tidy: after looting it joins part stacks in the main pack and puts the pack in order. |
-| Packs: Enable Autocram | On/off, default off | no | Pyreal moves items to side packs only by its loot sorting rules; it has no autocram. |
+| Packs: Enable Autostack | On/off, default on | yes | Auto-Loot (loot.tidy). Auto-Loot's tidy: after looting it joins part stacks in the main pack and puts the pack in order. With the Rynth looter: rynth.auto_stack. The Rynth looter joins part stacks. |
+| Packs: Enable Autocram | On/off, default off | yes | The Rynth looter (rynth.auto_cram). The Rynth looter only. |
 | Packs: Tidy Packs Now | Button "Stack and cram" | yes | tidies the main pack. Tidies the main pack: part stacks joined and the pack put in order; while loot sorting is on, items its rules name go to their side packs. |
 | Packs: Floating HUDs | Button "Inventory HUDs..." | yes | turns on Item Counts and opens the inventory. Turns on Pyreal's Item Counts and opens the inventory: right-click an item and choose to count it on screen. |
-| Aetheria: Unbox Aetheria When Idle | On/off, default off | no | Pyreal does not unbox Aetheria. |
-| Aetheria: Unbox Aetheria Now | Button "Unbox" | no | Pyreal does not unbox Aetheria. |
-| Salvage: Combine Salvage Bags | On/off, default on | yes | Auto-Loot: combine bags. Auto-Loot's Combine salvage bags of one material. |
-| Salvage: Combine Bags During Salvage | On/off, default on | no | Pyreal always salvages without the panel, and has no setting to join bags during salvage. |
-| Salvage: Salvage Without The Panel | On/off, default on | no | Pyreal always salvages without the panel, and has no setting to join bags during salvage. |
+| Aetheria: Unbox Aetheria When Idle | On/off, default off | yes | The Rynth looter (rynth.unbox_aetheria). The Rynth looter only. |
+| Aetheria: Unbox Aetheria Now | Button "Unbox" | yes | the Rynth looter unboxes Aetheria. Auto-Loot must be on. The Rynth looter only. |
+| Salvage: Combine Salvage Bags | On/off, default on | yes | Auto-Loot: combine bags. Auto-Loot's Combine salvage bags of one material. With the Rynth looter: rynth.combine_salvage. |
+| Salvage: Combine Bags During Salvage | On/off, default on | yes | The Rynth looter (rynth.combine_during_salvage). The Rynth looter only. |
+| Salvage: Salvage Without The Panel | On/off, default on | no | Pyreal always salvages without the panel. |
 | Salvage Timers (ms), First / Fast: Open (First) | Whole number 0 to 5000, default 400 | no | Pyreal paces its salvaging itself, with no timers to set. |
 | Salvage Timers (ms), First / Fast: Open (Fast) | Whole number 0 to 2000, default 50 | no | Pyreal paces its salvaging itself, with no timers to set. |
 | Salvage Timers (ms), First / Fast: Add Item (First) | Whole number 0 to 5000, default 600 | no | Pyreal paces its salvaging itself, with no timers to set. |
@@ -417,19 +433,25 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Item Info: Describe Items When Selected | On/off, default on | no | Pyreal prints no line about an item as it is selected, so it has no options for one. |
 | Item Info: Item Info Options | Button "Open..." | no | Pyreal prints no line about an item as it is selected, so it has no options for one. |
 
-## Vendoring (0 of 9 ported)
+## Vendoring (15 of 15 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
-| AutoVendor: Enabled | On/off, default off | no | Pyreal's Auto-Sell makes a vendor trip when the packs fill. It has no AutoVendor that trades when you open a vendor. |
-| AutoVendor: Test Mode (only print what it would do) | On/off, default on | no | Pyreal's Auto-Sell makes a vendor trip when the packs fill. It has no AutoVendor that trades when you open a vendor. |
-| AutoVendor: Buy | On/off, default on | no | Pyreal's Auto-Sell makes a vendor trip when the packs fill. It has no AutoVendor that trades when you open a vendor. |
-| AutoVendor: Sell | On/off, default on | no | Pyreal's Auto-Sell makes a vendor trip when the packs fill. It has no AutoVendor that trades when you open a vendor. |
-| AutoVendor: Only Sell From Main Pack | On/off, default off | no | Pyreal's Auto-Sell makes a vendor trip when the packs fill. It has no AutoVendor that trades when you open a vendor. |
-| AutoVendor: Show Merchant Info | On/off, default on | no | Pyreal's Auto-Sell makes a vendor trip when the packs fill. It has no AutoVendor that trades when you open a vendor. |
-| AutoVendor: Think When Finished | On/off, default off | no | Pyreal's Auto-Sell makes a vendor trip when the packs fill. It has no AutoVendor that trades when you open a vendor. |
-| /ub vendor open: Tries | Whole number 1 to 20, default 4 | no | Pyreal opens vendors on its trips itself, with no tries or wait to set. |
-| /ub vendor open: Time Between Tries (ms) | Whole number 500 to 30000, default 5000 | no | Pyreal opens vendors on its trips itself, with no tries or wait to set. |
+| AutoVendor: Enabled | On/off, default off | yes | AutoVendor (vendor.enabled). Pyreal's profiles are in its RynthSuite folder, in <server>\AutoVendor\<character>, <server>\AutoVendor, AutoVendor\<server> and AutoVendor. A RynthAi AutoVendor folder copied there whole is read. Auto-Sell keeps its own switch and trips. |
+| AutoVendor: Test Mode | On/off, default on | yes | AutoVendor (vendor.test_mode). Nothing is sent while this is on: no trade, no appraisal and no think tell. |
+| AutoVendor: Buy | On/off, default on | yes | AutoVendor (vendor.buy) |
+| AutoVendor: Sell | On/off, default on | yes | AutoVendor (vendor.sell). What Auto-Sell would never sell is never sold here either: worn, attuned, retained, tinkered, imbued, inscribed, rare, Keep-marked, trade notes, never appraised, worth nothing, packs and foci. |
+| AutoVendor: Only Sell From Main Pack | On/off, default off | yes | AutoVendor (vendor.main_pack_only) |
+| AutoVendor: Show Merchant Info | On/off, default on | yes | AutoVendor (vendor.merchant_info) |
+| AutoVendor: Think When Finished | On/off, default off | yes | AutoVendor (vendor.think) |
+| /ub vendor open: Tries | Whole number 1 to 20, default 4 | yes | AutoVendor (vendor.tries). How many times /ub vendor open uses a vendor that has not opened. |
+| /ub vendor open: Time Between Tries (ms) | Whole number 500 to 30000, default 5000 | yes | AutoVendor (vendor.tries_ms). How long /ub vendor open waits between tries. |
+| AutoTrade: Enabled | On/off, default off | yes | AutoTrade (trade.enabled) |
+| AutoTrade: Test Mode | On/off, default off | yes | AutoTrade (trade.test_mode) |
+| AutoTrade: Only Trade From Main Pack | On/off, default off | yes | AutoTrade (trade.only_main_pack) |
+| AutoTrade: Auto Accept After Adding | On/off, default off | yes | AutoTrade (trade.auto_accept) |
+| AutoTrade: Think When Finished | On/off, default off | yes | AutoTrade (trade.think) |
+| AutoTrade: Auto-accept trades from | Text, default empty | yes | AutoTrade (trade.accept_from) |
 
 ## Diagnostics (1 of 8 ported)
 
@@ -448,41 +470,17 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 
 Grouped by feature, the largest first. Each says what the rows need.
 
-### Spell difficulty tiers (16 rows)
-
-Pyreal picks spell levels by one margin of its own; it has no minimum skill for each level. Pyreal picks buff levels by one margin of its own; it has no minimum skill for each level.
-
-Rows: Spell Combat: Level 1; Spell Combat: Level 2; Spell Combat: Level 3; Spell Combat: Level 4; Spell Combat: Level 5; Spell Combat: Level 6; Spell Combat: Level 7; Spell Combat: Level 8; Buffing: Level 1; Buffing: Level 2; Buffing: Level 3; Buffing: Level 4; and 4 more.
-
 ### Text size per panel (16 rows)
 
 Pyreal has one Interface Scale for every window (All Panels sets it). No panel has a size of its own.
 
 Rows: Interface: Size Each Panel Separately; Interface: RynthAi Dashboard; Interface: Meta; Interface: Damage; Interface: Settings; Interface: Monsters; Interface: Nav; Interface: Items; Interface: Lua; Interface: Radar; Interface: Chat Filters; Interface: RynthNav; and 4 more.
 
-### Colours of your own (10 rows)
-
-Pyreal's colour schemes are fixed (Theme picks one). It has no colours of your own to set, save or delete.
-
-Rows: Interface: Save colours as; Interface: Saved scheme; Interface: Accent; Interface: Highlight; Interface: Background; Interface: Title bars; Interface: Buttons; Interface: Borders; Interface: Text; Interface: Muted text.
-
 ### Chat window minimal mode (8 rows)
 
 Pyreal's chat windows have no minimal mode that hides their tabs and frame.
 
 Rows: Interface: Minimal Mode: Every Chat Window; Interface: Minimal Mode: Main Chat; Interface: Minimal Mode: Chat 2; Interface: Minimal Mode: Chat 3; Interface: Minimal Mode: Chat 4; Interface: Minimal Mode: Chat 5; Interface: Minimal Mode: Chat 6; Interface: Minimal Mode: Chat 7.
-
-### Nav marker details (8 rows)
-
-Route Overlay turns Pyreal's markers on and off. It has no setting for breadcrumbs, thickness, height, slope, passability, labels or a guide line.
-
-Rows: Navigation: Breadcrumbs; Navigation: Ring Thickness; Navigation: Line Thickness; Navigation: Height Offset; Navigation: Slope Sink; Navigation: Show Terrain Passability; Navigation: Waypoint Labels; Navigation: Guide Line.
-
-### AutoVendor (7 rows)
-
-Pyreal's Auto-Sell makes a vendor trip when the packs fill. It has no AutoVendor that trades when you open a vendor.
-
-Rows: Vendoring: Enabled; Vendoring: Test Mode (only print what it would do); Vendoring: Buy; Vendoring: Sell; Vendoring: Only Sell From Main Pack; Vendoring: Show Merchant Info; Vendoring: Think When Finished.
 
 ### Environment hits (7 rows)
 
@@ -496,23 +494,11 @@ Pyreal paces its salvaging itself, with no timers to set.
 
 Rows: Inventory: Open (First); Inventory: Open (Fast); Inventory: Add Item (First); Inventory: Add Item (Fast); Inventory: Salvage Click; Inventory: Result (First); Inventory: Result (Fast).
 
-### Steering tuning (7 rows)
-
-Pyreal steers by its own movement code, with no turn angles, dead zone, lookahead or turn rate to set. Pyreal has no wait after a portal to set.
-
-Rows: Navigation: Stop & Turn Angle; Navigation: Resume Run Angle; Navigation: Dead Zone; Navigation: Sweep Detect Mult; Navigation: Lookahead (yd); Navigation: Turn Rate (deg/s); Navigation: Post-Portal Delay (s).
-
 ### Extra shortcut bars (6 rows)
 
 Pyreal's Hotbars are one HUD element; it has no extra shortcut bars to show or size.
 
 Rows: Interface: Shortcut bar 2; Interface: Shortcut bar 2 size; Interface: Shortcut bar 3; Interface: Shortcut bar 3 size; Interface: Shortcut bar 4; Interface: Shortcut bar 4 size.
-
-### Loot timers (6 rows)
-
-Pyreal paces these steps itself, with no timer or preset to set.
-
-Rows: Looting: Optimized defaults; Looting: Inter-Item Delay; Looting: Content Settle; Looting: Closing Delay; Looting: Loot Retry Timeout; Looting: Corpse Timeout.
 
 ### Tier 2 movement (6 rows)
 
@@ -520,35 +506,17 @@ Pyreal has no second movement tier (RynthAi's engine leaves these unread).
 
 Rows: Navigation: Speed; Navigation: Walk Within (yd); Navigation: Stop Distance (yd); Navigation: Reissue Timeout (ms); Navigation: Max Range (yd); Navigation: Max Landblock Dist.
 
-### Dungeon patrol details (5 rows)
-
-Pyreal's patrol has no sight distance, dead end skipping, wall distance or room distance to set. Pyreal's hunts walk round spots that hurt; there is no switch for it.
-
-Rows: Navigation: Sight Distance (yd); Navigation: Skip Dead Ends Up To (cells); Navigation: Avoid Lava/Acid Floors; Navigation: Distance From Walls (yd); Navigation: Walk Into Rooms From (yd).
-
 ### Hiding retail pieces (5 rows)
 
 Pyreal draws its own interface and never the retail pieces, so there are none to hide.
 
 Rows: Interface: Hide retail radar; Interface: Hide retail power bar; Interface: Hide retail vitals bar; Interface: Hide retail toolbar; Interface: Hide retail spell bar.
 
-### Navmesh view (5 rows)
-
-Pyreal has no navmesh to draw.
-
-Rows: Navigation: Show Navmesh; Navigation: Green Floor; Navigation: Red Walls; Navigation: Mesh Radius; Navigation: Mesh Detail.
-
 ### Window layout memory (5 rows)
 
 Pyreal always remembers where its windows were; there is no switch to stop it. Pyreal always keeps a HUD layout for each character; there is no switch to share one. Pyreal has no layout that new characters start from. Named layouts are saved and loaded under Loaded files. Pyreal's popped-out panels always return to their last spot; there is no switch. Pyreal saves its windows' places by itself, and HUD Layout has its own Save.
 
 Rows: Interface: Remember Open Windows and Positions; Interface: Panel Layout Per Character; Interface: Layout for New Characters; Interface: Pop-outs Return to Their Last Spot; Interface: Save Layout Now.
-
-### Door options (4 rows)
-
-Pyreal's hunts always open a door that stops them (levers, plates, keys, lockpicks); there is no switch, range or path-only choice.
-
-Rows: Navigation: Open Doors While Navigating; Navigation: Door Detection Range (yd); Navigation: Only Doors On My Path; Navigation: Auto-Unlock Doors.
 
 ### Frame limits (4 rows)
 
@@ -567,12 +535,6 @@ Rows: Spell Combat: Attack Spell Delay (ms); Spell Combat: Cast Dispel Self; Spe
 Auto-Buff casts what is missing by its own rules; there is no switch for dispelled buffs in a fight. Pyreal buffs only the items worn and the skills trained; there is no switch for it. Pyreal paces its casting itself, with no interval to set.
 
 Rows: Buffing: Recast dispelled buffs in a fight; Buffing: Skip buffs this character can't use; Buffing: Buff Spell Interval (ms).
-
-### Line of sight details (3 rows)
-
-Pyreal draws no lines of sight, writes no log of them, and keeps an arc's clearance to itself.
-
-Rows: Combat: Show Line of Sight; Combat: Arc Clearance (m); Combat: LoS Debug Log.
 
 ### Logging options (3 rows)
 
@@ -603,12 +565,6 @@ Rows: Diagnostics: Time the UI frame's parts; Diagnostics: Slow frame (ms); Diag
 Pyreal has no retail inventory to switch to: its own is the only one. Pyreal has no retail bags to switch to.
 
 Rows: Interface: AC's own bags; Inventory: AC's own bags.
-
-### Aetheria unboxing (2 rows)
-
-Pyreal does not unbox Aetheria.
-
-Rows: Inventory: Unbox Aetheria When Idle; Inventory: Unbox Aetheria Now.
 
 ### Day and night timer (2 rows)
 
@@ -642,7 +598,7 @@ Rows: Inventory: Describe Items When Selected; Inventory: Item Info Options.
 
 ### Jump when looting (2 rows)
 
-Pyreal does not jump when looting.
+Neither looter jumps when looting. The walk to a corpse takes its place.
 
 Rows: Looting: Jump When Looting; Looting: Jump Height.
 
@@ -652,23 +608,23 @@ Auto-Heal has no switch for using kits in magic mode. Auto-Heal has no switch to
 
 Rows: Recharge: Use Kits In Magic Mode; Recharge: Peace Mode For Kits.
 
+### Line of sight details (2 rows)
+
+Pyreal draws no lines of sight and writes no log of them.
+
+Rows: Combat: Show Line of Sight; Combat: LoS Debug Log.
+
 ### Login behaviour (2 rows)
 
 Pyreal turns back on the features that were on when the character left; it has no switch to start them at every login. Pyreal always brings a meta's switch back as it was; there is no setting to stop that.
 
 Rows: General: Start Macro On Login; General: Resume Meta After Reload.
 
-### Loot by name (2 rows)
+### Loot timers (2 rows)
 
-Pyreal has no list of names to open or pick up.
+Neither looter has this delay. Each pickup waits for the server's answer.
 
-Rows: Looting: Names; Looting: Radius (yd).
-
-### Loot modes (2 rows)
-
-Pyreal loots by a loot profile and the Keep marks, with no rares and mana stones mode. Pyreal has no setting to loot rare corpses only.
-
-Rows: Looting: Loot Mode; Looting: Loot Only Rare Corpses.
+Rows: Looting: Inter-Item Delay; Looting: Closing Delay.
 
 ### Loot window choice (2 rows)
 
@@ -678,21 +634,15 @@ Rows: Interface: Rynth loot window; Interface: Hide AC's loot window.
 
 ### Pickup with the bot off (2 rows)
 
-Pyreal loots only while Auto-Loot is on. Pyreal has no setting to leave a chest open.
+Pyreal loots only while Auto-Loot is on. Neither looter has a setting to leave a chest open.
 
 Rows: Looting: Pickup with macro off; Looting: Leave the chest open.
 
-### Salvage options (2 rows)
+### Saved color schemes (2 rows)
 
-Pyreal always salvages without the panel, and has no setting to join bags during salvage.
+Pyreal keeps one set of colors of your own, under Custom. It has no saved schemes to name or delete.
 
-Rows: Inventory: Combine Bags During Salvage; Inventory: Salvage Without The Panel.
-
-### Vendor open retries (2 rows)
-
-Pyreal opens vendors on its trips itself, with no tries or wait to set.
-
-Rows: Vendoring: Tries; Vendoring: Time Between Tries (ms).
+Rows: Interface: Save colors as; Interface: Saved scheme.
 
 ### Walking to your corpse on demand (2 rows)
 
@@ -712,17 +662,17 @@ Pyreal has no approach range (RynthAi's own engine leaves it unread).
 
 Rows: Ranges: Approach Range.
 
-### Autocram (1 rows)
-
-Pyreal moves items to side packs only by its loot sorting rules; it has no autocram.
-
-Rows: Inventory: Enable Autocram.
-
 ### Background identify (1 rows)
 
 Pyreal has one switch for this under Pyreal Options, assessing what is looted. It has no All, Limited and Off levels for what is identified in the background.
 
 Rows: Game Client: Background Identify.
+
+### Breadcrumbs (1 rows)
+
+Pyreal keeps no trail of where the character has walked.
+
+Rows: Navigation: Breadcrumbs.
 
 ### Buff items (1 rows)
 
@@ -760,6 +710,18 @@ Pyreal has no switch to close itself when the server disconnects.
 
 Rows: Game Client: Close Client on Server Disconnect.
 
+### Dungeon patrol floors (1 rows)
+
+Pyreal has no list of floors that hurt to switch off. Its planner learns one when it hurts and keeps routes off it.
+
+Rows: Navigation: Avoid Lava/Acid Floors.
+
+### Dungeon patrol walls (1 rows)
+
+Pyreal's patrol walks to each room's middle, and its planner keeps its own distance from walls.
+
+Rows: Navigation: Distance From Walls (yd).
+
 ### Fellowship buffs (1 rows)
 
 Pyreal casts no fellowship buffs.
@@ -772,23 +734,11 @@ Pyreal makes no field rations.
 
 Rows: Recharge: Make Field Rations Below.
 
-### Full pack (1 rows)
-
-Pyreal always stops looting when the packs are full; there is no switch.
-
-Rows: Looting: Stop Looting When Pack Full.
-
 ### Give interval (1 rows)
 
 Pyreal has no give interval to set.
 
 Rows: Inventory: Give Interval (ms).
-
-### Ground items (1 rows)
-
-Pyreal's Auto-Loot takes from corpses and chests only.
-
-Rows: Looting: Loot Items On Ground.
 
 ### Hotkeys editor (1 rows)
 
@@ -808,6 +758,18 @@ Pyreal has no Insert toggle that passes clicks through its windows.
 
 Rows: Hotkeys: Insert Key Releases the UI.
 
+### Marker height (1 rows)
+
+Pyreal paints its marks onto the ground itself, so they have no height to set.
+
+Rows: Navigation: Height Offset.
+
+### Marker height on slopes (1 rows)
+
+Pyreal paints its marks onto the ground itself, so a slope needs no correction.
+
+Rows: Navigation: Slope Sink.
+
 ### Melee through walls (1 rows)
 
 Pyreal has no setting of its own for melee and sight; Enable Raycasting turns every sight check on or off.
@@ -826,17 +788,11 @@ Pyreal has no switch for the game's own attack.
 
 Rows: Combat: Use Native Attack.
 
-### Navigation priority (1 rows)
+### Salvage options (1 rows)
 
-Pyreal has no priority boost for navigation.
+Pyreal always salvages without the panel.
 
-Rows: Navigation: Boost Nav Priority.
-
-### Rejoining a route (1 rows)
-
-Pyreal always rejoins a route at its nearest point after being moved away; there is no switch.
-
-Rows: Navigation: Go To Closest Waypoint.
+Rows: Inventory: Salvage Without The Panel.
 
 ### Server pick (1 rows)
 

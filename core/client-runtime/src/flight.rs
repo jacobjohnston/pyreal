@@ -22,8 +22,8 @@ pub const ARC_SPELL_SPEED: f32 = 40.0;
 /// attacks leave from the body's middle.
 pub const ARC_SPELL_FROM: f32 = 1.8;
 
-/// Room a missile's path is given above itself at its middle, none at its ends, metres: its own
-/// size, and what its launch height and speed are not known to.
+/// Room a missile's path is given above itself at its middle, none at its ends, metres, until a
+/// player sets it: its own size, and what its launch height and speed are not known to.
 pub const CLEARANCE: f32 = 0.5;
 
 /// A path that rises less than this above the straight line is flown as that line, metres.
@@ -33,13 +33,14 @@ pub const FLAT: f32 = 0.15;
 const PIECE: f32 = 2.5;
 const PIECES: (i32, i32) = (6, 24);
 
-/// How a thing sent at a far end flies.
+/// How a thing sent at a far end flies, and the `room` its path is given above itself at its
+/// middle, none at its ends, metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Flight {
     /// An arrow, a quarrel or a dart, sent at `speed` metres a second.
-    Missile { speed: f32 },
+    Missile { speed: f32, room: f32 },
     /// An arc spell, going `speed` metres a second over the ground.
-    Lob { speed: f32 },
+    Lob { speed: f32, room: f32 },
 }
 
 /// A flight solved from its start to its far end.
@@ -63,25 +64,21 @@ impl Flight {
             return None;
         }
         let (slope, bend, room) = match self {
-            Self::Missile { speed } => {
+            Self::Missile { speed, room } => {
                 let v2 = speed * speed;
                 let under = v2 * v2 - GRAVITY * (GRAVITY * run * run + 2.0 * rise * v2);
                 if under < 0.0 || v2 <= 0.0 {
                     return None;
                 }
                 let slope = (v2 - under.sqrt()) / (GRAVITY * run);
-                (
-                    slope,
-                    GRAVITY * (1.0 + slope * slope) / (2.0 * v2),
-                    CLEARANCE,
-                )
+                (slope, GRAVITY * (1.0 + slope * slope) / (2.0 * v2), room)
             }
-            Self::Lob { speed } => {
+            Self::Lob { speed, room } => {
                 if speed <= 0.0 {
                     return None;
                 }
                 let bend = GRAVITY / (2.0 * speed * speed);
-                (rise / run + bend * run, bend, 0.0)
+                (rise / run + bend * run, bend, room)
             }
         };
         Some(Path {
@@ -124,7 +121,10 @@ mod tests {
 
     #[test]
     fn a_bows_arrow_rises_with_the_distance_and_lands_on_its_far_end() {
-        let flight = Flight::Missile { speed: BOW_SPEED };
+        let flight = Flight::Missile {
+            speed: BOW_SPEED,
+            room: CLEARANCE,
+        };
         for (run, rise) in [(10.0, 0.0), (40.0, 0.0), (30.0, 4.0), (30.0, -6.0)] {
             let p = flight.path(run, rise).expect("in reach");
             assert!(p.height(0.0).abs() < 1e-4);
@@ -145,6 +145,7 @@ mod tests {
     fn an_arc_spell_rises_a_little_over_a_metre_at_forty_metres() {
         let flight = Flight::Lob {
             speed: ARC_SPELL_SPEED,
+            room: 0.0,
         };
         let p = flight.path(40.0, -0.8).expect("always in reach");
         assert!((p.height(1.0) + 0.8).abs() < 1e-3);
@@ -154,12 +155,35 @@ mod tests {
     }
 
     #[test]
+    fn room_lifts_a_paths_middle_and_leaves_its_ends() {
+        for room in [0.0, 2.0] {
+            for flight in [
+                Flight::Missile {
+                    speed: BOW_SPEED,
+                    room,
+                },
+                Flight::Lob {
+                    speed: ARC_SPELL_SPEED,
+                    room,
+                },
+            ] {
+                let p = flight.path(30.0, 0.0).expect("in reach");
+                assert!(p.height(0.0).abs() < 1e-3 && p.height(1.0).abs() < 1e-3);
+                assert!((p.height(0.5) - p.sag() - room).abs() < 0.01, "{flight:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_path_is_swept_in_six_to_twenty_four_pieces() {
         let pieces = |run| {
-            Flight::Lob { speed: 40.0 }
-                .path(run, 0.0)
-                .expect("a path")
-                .pieces()
+            Flight::Lob {
+                speed: 40.0,
+                room: 0.0,
+            }
+            .path(run, 0.0)
+            .expect("a path")
+            .pieces()
         };
         assert_eq!((pieces(3.0), pieces(30.0), pieces(500.0)), (6, 12, 24));
     }

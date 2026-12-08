@@ -810,7 +810,7 @@ impl super::Native {
         use pyreal_automation::GateKind;
         use pyreal_plugin_api::BotFeature;
         let st = self.engine.status();
-        for f in [BotFeature::Combat, BotFeature::Vitals, BotFeature::SelfBuff] {
+        for f in [BotFeature::Combat, BotFeature::Vitals] {
             if st
                 .feature(f)
                 .is_some_and(|s| s.gate == GateKind::NotAllowed)

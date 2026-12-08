@@ -7,7 +7,9 @@ use pyreal_plugin_api::{AutoDomain, BotFeature, BotRule, DomainRule};
 
 use crate::away::AwaySettings;
 use crate::combat::CombatSettings;
-use crate::hunt::{Area, Fence, HuntSettings, RoomSpot, Rooms, Route, RouteKind, Walked, Waypoint};
+use crate::hunt::{
+    Area, Coverage, Fence, HuntSettings, RoomSpot, Rooms, Route, RouteKind, Walked, Waypoint,
+};
 use crate::sample_combat::HERE;
 use crate::sample_hunt::{Beat, Door, Portal, LIFESTONE, LOCKPICK};
 use crate::{Clock, Command, InputKind, Place};
@@ -46,6 +48,7 @@ fn places(r: &Route) -> Vec<Place> {
 
 fn route_on(b: &mut Beat, r: Arc<Route>) {
     b.hunt.set_route(Some(r));
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoute, true).expect("allowed");
 }
 
@@ -58,10 +61,6 @@ fn a_circular_route_is_followed_point_by_point_from_the_nearest_and_starts_over(
     let mut b = Beat::new(vec![]);
     let r = square(RouteKind::Circular);
     route_on(&mut b, Arc::clone(&r));
-    assert!(
-        b.fight.engine.is_on(BotFeature::Combat),
-        "hunting turns Auto-Combat on"
-    );
     b.run_for(200.0);
     let order = visited(&b.walks(), &places(&r));
     assert!(order.len() >= 8, "{order:?}");
@@ -263,11 +262,10 @@ fn a_route_says_its_line_jumps_and_recalls_at_its_points() {
         "{:?}",
         b.log()
     );
-    assert_eq!(b.said, ["Hello there"], "another bot's command is not said");
+    assert_eq!(b.said, ["Hello there"], "a bot's command is not said");
     assert!(b
-        .log()
-        .iter()
-        .any(|l| l.contains("Point 3 says /vt, another bot's command, which is not sent.")));
+        .commands()
+        .contains(&Command::BotLine("/vt nav load Somewhere".into())));
     assert!(b.commands().contains(&Command::Jump {
         heading: Some(90.0),
         hold: 0.4,
@@ -320,6 +318,38 @@ fn a_jump_point_is_walked_to_closely_before_the_jump() {
         b.here().across(&ledge)
     );
     assert_eq!(visited(&b.walks(), &[ledge]), [0], "walked to the jump");
+}
+
+#[test]
+fn a_jump_is_never_made_from_short_of_its_point() {
+    // The walk to the ledge ends 3 m short, inside the reach a walk point would count.
+    let (a, ledge) = (Beat::off(5.0, 0.0), Beat::off(12.5, 0.0));
+    let route = Arc::new(Route {
+        name: "Ledge".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Walk(a),
+            Waypoint::Jump {
+                at: Some(ledge),
+                heading: 90.0,
+                hold: 0.4,
+                walk: false,
+            },
+        ],
+    });
+    let mut b = Beat::new(vec![]);
+    b.stand(a);
+    b.short.push((ledge, 3.0));
+    route_on(&mut b, route);
+    b.run_for(30.0);
+    assert!(
+        !b.commands()
+            .iter()
+            .any(|c| matches!(c, Command::Jump { .. })),
+        "jumped {} m short: {:?}",
+        b.here().across(&ledge),
+        b.log()
+    );
 }
 
 #[test]
@@ -405,7 +435,7 @@ fn a_route_that_goes_on_starts_at_the_nearest_point_to_walk_to_never_at_a_step()
 }
 
 #[test]
-fn a_route_joins_again_at_the_nearest_point_ahead_never_past_one_that_is_not_a_walk() {
+fn a_route_joins_again_at_its_nearest_point_and_a_route_walked_once_skips_no_step() {
     use crate::hunt::rejoin;
     let walk = |x: f32| Waypoint::Walk(Beat::off(x, 0.0));
     let route = Route {
@@ -422,8 +452,16 @@ fn a_route_joins_again_at_the_nearest_point_ahead_never_past_one_that_is_not_a_w
     };
     // Going to point 2 (20 m), taken off to beside point 4 (60 m): on from there.
     assert_eq!(rejoin(&route, 1, false, &Beat::off(61.0, 5.0)), Some(3));
-    // Beside the point after the pause: the pause is not skipped.
-    assert_eq!(rejoin(&route, 1, false, &Beat::off(100.0, 5.0)), Some(3));
+    // A loop goes on from its nearest point, wherever that is, as RynthAi's does.
+    assert_eq!(rejoin(&route, 1, false, &Beat::off(100.0, 5.0)), Some(5));
+    // Walked once, the pause is not skipped.
+    let once = Route {
+        kind: RouteKind::Once,
+        ..route.clone()
+    };
+    assert_eq!(rejoin(&once, 1, false, &Beat::off(100.0, 5.0)), Some(3));
+    // Already past the nearest point toward the next: on to the next.
+    assert_eq!(rejoin(&route, 1, false, &Beat::off(47.0, 0.0)), Some(3));
     // Nearer the point it was going to: that one.
     assert_eq!(rejoin(&route, 1, false, &Beat::off(15.0, 5.0)), Some(1));
     // Going to the pause itself: no rejoin.
@@ -493,6 +531,7 @@ fn roaming_stays_inside_its_radius_and_auto_combat_fights_what_comes_in_its_rang
         centre: Some(HERE),
         radius: 40.0,
     });
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(900.0);
     assert!(struck(&b).contains(&0x8000_0001));
@@ -545,6 +584,7 @@ fn an_outdoor_hunt_walks_to_the_nearest_monster_it_sees_beyond_auto_combats_reac
     let near = Beat::at(0x8000_0011, "Drudge Skulker", Beat::off(-35.0, 0.0));
     let far = Beat::at(0x8000_0012, "Drudge Skulker", Beat::off(45.0, 0.0));
     let mut b = hunt_by(crate::hunt::HuntPick::Nearest, vec![near, far]);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(120.0, |b| b.fight.hp(0x8000_0011) <= 0),
@@ -581,6 +621,7 @@ fn an_outdoor_hunt_by_pack_walks_to_the_biggest_group() {
         crate::hunt::HuntPick::Pack,
         std::iter::once(lone).chain(pack).collect(),
     );
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(b.run_until(30.0, |b| !b.walks().is_empty()));
     let first = b.walks()[0];
@@ -606,6 +647,7 @@ fn an_outdoor_hunt_leaves_a_monster_on_another_floor_out_of_sight() {
     ] {
         b.walls.push((a, c));
     }
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(30.0);
     // Auto-Combat may go round to it once near; the hunt never walks to it.
@@ -635,6 +677,7 @@ fn hunting_within(radius: f32, monsters: Vec<crate::combat::Monster>) -> Beat {
         centre: Some(HERE),
         radius,
     });
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b
 }
@@ -669,6 +712,7 @@ fn an_outdoor_hunt_waits_for_the_walks_before_it_sends_one() {
         radius: 60.0,
     });
     b.walks_take = Duration::from_secs(2);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(1.5);
     assert!(b.walks().is_empty(), "{:?}", b.walks());
@@ -765,6 +809,7 @@ fn an_outdoor_hunt_picks_by_the_straight_line_when_no_walks_are_answered() {
         radius: 60.0,
     });
     b.plans_walks = false;
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(4.0);
     assert!(b.walks().is_empty(), "it waits first: {:?}", b.walks());
@@ -855,6 +900,7 @@ fn an_outdoor_hunt_keeps_the_monster_it_walks_to_out_past_its_range() {
         centre: Some(HERE),
         radius: 400.0,
     });
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(10.0, |b| !b.walks().is_empty()),
@@ -917,6 +963,7 @@ fn roaming_covers_the_area_square_by_square_before_it_comes_back() {
         centre: Some(HERE),
         radius: 60.0,
     });
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(400.0, |b| b.walks().len() >= 10),
@@ -983,6 +1030,7 @@ fn most_xp_walks_to_the_monster_whose_kills_gave_the_most_experience() {
     let mut b = hunt_by(crate::hunt::HuntPick::Experience, monsters);
     b.hunt.teach_xp("Mosswart", 40);
     b.hunt.teach_xp("Olthoi Soldier", 900);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(10.0, |b| !b.walks().is_empty()),
@@ -1018,6 +1066,7 @@ fn pyreal_primitives_quadrant(dx: f32, dy: f32) -> i32 {
 fn roaming_begins_where_the_character_stands_when_no_middle_is_set() {
     let mut b = Beat::new(vec![]);
     b.stand(Beat::off(30.0, 30.0));
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(300.0);
     let middle = Beat::off(30.0, 30.0);
@@ -1057,6 +1106,7 @@ fn ring() -> (Rooms, Place) {
             centre: at(i),
             cells: vec![cell(i)],
             neighbours: vec![(i + 1) % 6, (i + 5) % 6],
+            span: 0.0,
         })
         .collect();
     (
@@ -1081,6 +1131,7 @@ fn patrol(settings: HuntSettings) -> Beat {
 fn a_patrol_visits_every_room_smaller_branch_first_comes_back_and_goes_out_again_at_once() {
     let mut b = patrol(HuntSettings::default());
     let (rooms, start) = ring();
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(20.0, |b| b.fight.world.obs.rooms.is_some()),
@@ -1134,6 +1185,7 @@ fn branches() -> Rooms {
         centre: at(x, y, i),
         cells: vec![cell(i)],
         neighbours: n.to_vec(),
+        span: 0.0,
     };
     Rooms {
         dungeon: 0x01E3,
@@ -1180,6 +1232,7 @@ fn an_explore_enters_every_room_once_then_stops() {
         ..HuntSettings::default()
     });
     let (rooms, _) = ring();
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(300.0, |b| b
@@ -1221,6 +1274,7 @@ fn a_round_ends_by_walking_to_a_monster_left_in_the_dungeon() {
     );
     b.rooms = Ok(rooms);
     b.stand(start);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(400.0, |b| b.fight.hp(0x8000_0077) <= 0),
@@ -1242,6 +1296,7 @@ fn a_room_no_walk_reaches_closes_the_way_there_for_the_round() {
     let (rooms, _) = ring();
     // Room 4 can't be got into: a walk there stops short of half way from either side.
     b.stuck.push((rooms.rooms[4].centre, 16.0));
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(400.0, |b| b.hunt.progress().rounds == 1),
@@ -1275,6 +1330,7 @@ fn a_hunt_in_a_building_roams_it_rather_than_standing_still() {
         y: 40.0,
         z: 0.0,
     });
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(30.0, |b| !b.walks().is_empty()),
@@ -1297,6 +1353,7 @@ fn a_hunt_in_a_building_roams_it_rather_than_standing_still() {
 fn a_dungeon_whose_rooms_are_not_found_says_why_and_asks_again_a_minute_later() {
     let mut b = patrol(HuntSettings::default());
     b.rooms = Err("no_place".into());
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(10.0);
     assert_eq!(b.rooms_asked, 1);
@@ -1380,6 +1437,7 @@ fn the_rooms_search_goes_on_through_a_heal_a_loot_and_the_players_hold_and_the_p
     b.rooms_take = Duration::from_secs(12);
     let heal = turn(&mut b, "heal", crate::Priority::Vitals, BotFeature::Vitals);
     let loot = turn(&mut b, "loot", crate::Priority::Loot, BotFeature::Loot);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(1.0);
     assert_eq!(b.rooms_asked, 1);
@@ -1428,6 +1486,7 @@ fn rooms_found_during_a_fight_start_the_patrol_after_it_and_a_dungeon_entered_ag
     b.rooms = Ok(rooms.clone());
     b.rooms_take = Duration::from_secs(3);
     b.stand(start);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(60.0, |b| b.fight.hp(0x8000_0078) <= 0),
@@ -1543,6 +1602,7 @@ fn stuck_on_each_way_of_hunting_the_watchdog_unsticks_the_character() {
                     centre: Some(HERE),
                     radius: 40.0,
                 });
+                b.switch(BotFeature::Combat, true).expect("allowed");
                 b.switch(BotFeature::CombatRoam, true).expect("allowed");
             }
             _ => b.switch(BotFeature::CombatRoam, true).expect("allowed"),
@@ -1641,7 +1701,7 @@ fn route_and_area_are_gated_refused_at_the_keyboard_and_unknown() {
 }
 
 #[test]
-fn a_route_and_an_area_run_one_at_a_time_and_auto_combat_off_turns_them_off() {
+fn a_route_and_an_area_run_one_at_a_time_and_a_route_walks_on_without_auto_combat() {
     let mut b = Beat::new(vec![]);
     route_on(&mut b, square(RouteKind::Circular));
     let why = b
@@ -1652,10 +1712,10 @@ fn a_route_and_an_area_run_one_at_a_time_and_auto_combat_off_turns_them_off() {
         "Hunting a route is running. A character hunts a route or an area, one at a time."
     );
     b.switch(BotFeature::Combat, false).expect("off");
-    assert!(!b.fight.engine.is_on(BotFeature::CombatRoute));
+    assert!(b.fight.engine.is_on(BotFeature::CombatRoute));
     let walks = b.walks().len();
     b.run_for(30.0);
-    assert_eq!(b.walks().len(), walks);
+    assert!(b.walks().len() > walks, "the route is walked on");
 }
 
 #[test]
@@ -1871,6 +1931,7 @@ fn timing_an_hour_patrolling_three_hundred_rooms() {
                 },
                 cells: vec![cell(i)],
                 neighbours: n,
+                span: 0.0,
             }
         })
         .collect();
@@ -1890,6 +1951,7 @@ fn timing_an_hour_patrolling_three_hundred_rooms() {
         start: 0,
     });
     b.stand(start);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     let mut ticks = Vec::with_capacity(36_000);
     for _ in 0..36_000_u32 {
@@ -1925,6 +1987,7 @@ fn a_patrol_goes_to_the_room_fewest_steps_away_and_not_by_number() {
                 .into_iter()
                 .flatten()
                 .collect(),
+            span: 0.0,
         })
         .collect();
     let mut b = Beat::new(vec![]);
@@ -1934,6 +1997,7 @@ fn a_patrol_goes_to_the_room_fewest_steps_away_and_not_by_number() {
         start: 2,
     });
     b.stand(at(2));
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(b.run_until(200.0, |b| b.hunt.progress().rounds == 1));
     let centres: Vec<Place> = (0..5).map(at).collect();
@@ -2046,6 +2110,7 @@ fn rooms_passed_over_behind_a_shut_door_are_walked_to_once_it_stands_open() {
                 .into_iter()
                 .flatten()
                 .collect(),
+            span: 0.0,
         })
         .collect();
     let mut b = Beat::new(vec![]);
@@ -2070,6 +2135,7 @@ fn rooms_passed_over_behind_a_shut_door_are_walked_to_once_it_stands_open() {
         lever_only: None,
     });
     b.stand(at(0));
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(120.0, |b| b
@@ -2119,6 +2185,7 @@ fn a_route_past_lava_that_hurt_goes_round_it_and_is_not_hurt_again() {
 #[test]
 fn a_patrol_walks_through_the_next_rooms_in_one_walk() {
     let mut b = patrol(HuntSettings::default());
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(200.0, |b| b.hunt.progress().rounds == 1),
@@ -2292,6 +2359,7 @@ fn rooms_behind_a_door_given_up_on_are_left_out_of_a_round_together_not_one_a_ro
                 .into_iter()
                 .flatten()
                 .collect(),
+            span: 0.0,
         })
         .collect();
     let mut b = Beat::new(vec![]);
@@ -2316,6 +2384,7 @@ fn rooms_behind_a_door_given_up_on_are_left_out_of_a_round_together_not_one_a_ro
         lever_only: None,
     });
     b.stand(at(0));
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(400.0, |b| b.hunt.progress().rounds >= 4),
@@ -2371,6 +2440,7 @@ fn blow_from(name: &str, other: Option<u32>) -> pyreal_plugin_api::CombatEvent {
 fn a_patrol_lets_go_of_its_walk_and_starts_none_while_a_monster_it_cannot_place_strikes() {
     let mut b = patrol(HuntSettings::default());
     b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(
         b.run_until(30.0, |b| !b.walks().is_empty()),
@@ -2402,4 +2472,207 @@ fn a_patrol_lets_go_of_its_walk_and_starts_none_while_a_monster_it_cannot_place_
         "{:?}",
         b.log()
     );
+}
+
+/// A place in a dungeon of another landblock, far from where the tests stand.
+fn dungeon(x: f32) -> Place {
+    Place {
+        cell: 0x0285_0100,
+        x,
+        y: 20.0,
+        z: 0.0,
+    }
+}
+
+#[test]
+fn a_named_portal_point_uses_no_other_portal_and_stops_when_the_route_goes_on_far_off() {
+    let route = Arc::new(Route {
+        name: "Down".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Portal {
+                at: Beat::off(5.0, 0.0),
+                name: "Portal to the Mine".into(),
+            },
+            Waypoint::Walk(dungeon(30.0)),
+        ],
+    });
+    let mut b = Beat::new(vec![]);
+    b.portals.push(Portal {
+        id: 0x7100_0002,
+        name: "Portal to Somewhere Else".into(),
+        at: Beat::off(6.0, 0.0),
+        to: dungeon(30.0),
+    });
+    route_on(&mut b, route);
+    b.run_for(30.0);
+    assert!(!b.commands().contains(&Command::Use(0x7100_0002)));
+    assert!(
+        b.log().iter().any(|l| l.contains("so it stopped")),
+        "{:?}",
+        b.log()
+    );
+    assert!(b.walks().iter().all(|p| p.cell >> 16 != 0x0285));
+}
+
+#[test]
+fn a_route_for_somewhere_else_goes_on_from_its_point_here_or_stops() {
+    let here = Beat::off(10.0, 0.0);
+    let route = Arc::new(Route {
+        name: "Two places".into(),
+        kind: RouteKind::Once,
+        points: vec![Waypoint::Walk(dungeon(30.0)), Waypoint::Walk(here)],
+    });
+    let mut b = Beat::new(vec![]);
+    route_on(&mut b, route);
+    assert!(
+        b.run_until(30.0, |b| b.here().across(&here) <= 1.5),
+        "{:?}",
+        b.log()
+    );
+
+    let away = Arc::new(Route {
+        name: "Mine".into(),
+        kind: RouteKind::Circular,
+        points: vec![Waypoint::Walk(dungeon(30.0)), Waypoint::Walk(dungeon(60.0))],
+    });
+    let mut b = Beat::new(vec![]);
+    route_on(&mut b, away);
+    b.run_for(30.0);
+    assert!(b.walks().is_empty(), "{:?}", b.walks());
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("Mine is a route for somewhere else, so it stopped.")),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn boost_nav_priority_walks_the_route_past_a_monster_without_fighting_it() {
+    for boost in [false, true] {
+        let mut b = Beat::new(vec![Beat::at(0x8000_0001, "Drudge", Beat::off(8.0, 3.0))]);
+        b.hunt.set_settings(HuntSettings {
+            boost_nav: boost,
+            ..HuntSettings::default()
+        });
+        let end = Beat::off(30.0, 0.0);
+        let route = Arc::new(Route {
+            name: "Past".into(),
+            kind: RouteKind::Once,
+            points: vec![Waypoint::Walk(Beat::off(15.0, 0.0)), Waypoint::Walk(end)],
+        });
+        route_on(&mut b, route);
+        assert!(
+            b.run_until(60.0, |b| b.here().across(&end) <= 1.5),
+            "{:?}",
+            b.log()
+        );
+        assert_eq!(struck(&b).is_empty(), boost, "{:?}", struck(&b));
+    }
+}
+
+/// A ring of four rooms (0 to 3), a closet off room 0 (4) and a passage of four rooms off room 2
+/// (5 to 8), one dungeon cell to a room.
+fn ring_with_dead_ends(last_span: f32) -> Rooms {
+    let joins: [&[u32]; 9] = [
+        &[1, 3, 4],
+        &[0, 2],
+        &[1, 3, 5],
+        &[2, 0],
+        &[0],
+        &[2, 6],
+        &[5, 7],
+        &[6, 8],
+        &[7],
+    ];
+    Rooms {
+        dungeon: 0x01E3,
+        rooms: (0..9_u32)
+            .map(|i| RoomSpot {
+                centre: Place {
+                    cell: 0x01E3_0100 + i,
+                    x: f32::from(u8::try_from(i).unwrap()) * 10.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                cells: vec![0x01E3_0100 + i],
+                neighbours: joins[i as usize].to_vec(),
+                span: if i == 8 { last_span } else { 5.0 },
+            })
+            .collect(),
+        start: 0,
+    }
+}
+
+#[test]
+fn a_patrol_leaves_out_small_dead_ends_as_rynthai_does() {
+    let rooms = ring_with_dead_ends(5.0);
+    let out = |coverage, cells, look_in| {
+        rooms
+            .left_out(coverage, cells, look_in)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    // The closet, and the end of the long passage once only two cells are left ahead.
+    assert_eq!(out(Coverage::Patrol, 2, 10.0), [4, 7, 8]);
+    assert_eq!(out(Coverage::Sweep, 2, 10.0), [4, 7, 8]);
+    assert_eq!(out(Coverage::Patrol, 10, 10.0), [4, 5, 6, 7, 8]);
+    assert!(out(Coverage::Patrol, 0, 10.0).is_empty());
+    assert_eq!(out(Coverage::Loops, 0, 10.0), [4, 5, 6, 7, 8]);
+    assert!(out(Coverage::Everything, 10, 10.0).is_empty());
+    // A big room at the end keeps the whole way to it.
+    let big = ring_with_dead_ends(20.0);
+    assert_eq!(
+        big.left_out(Coverage::Patrol, 10, 10.0)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [4]
+    );
+    // The rooms left out are not in the round.
+    let skip = rooms.left_out(Coverage::Patrol, 10, 10.0);
+    let round = rooms.tour_but(
+        0,
+        &std::collections::BTreeSet::new(),
+        Coverage::Patrol,
+        20.0,
+        &skip,
+    );
+    assert_eq!(round.len(), 3, "{round:?}");
+}
+
+#[test]
+fn a_dungeon_with_no_loop_is_walked_along_its_longest_way() {
+    // 0 - 1 - 2 - 3 - 4, with a closet (5) off room 2.
+    let mut rooms = ring_with_dead_ends(5.0);
+    rooms.rooms.truncate(6);
+    for (i, joins) in [&[1][..], &[0, 2], &[1, 3, 5], &[2, 4], &[3], &[2]]
+        .into_iter()
+        .enumerate()
+    {
+        rooms.rooms[i].neighbours = joins.to_vec();
+    }
+    let out = rooms.left_out(Coverage::Patrol, 10, 10.0);
+    assert_eq!(out.len(), 1, "{out:?}");
+}
+
+#[test]
+fn with_auto_unlock_off_no_lockpick_is_used_on_a_door() {
+    let mut b = through_a_door(false, Some(1));
+    b.hunt.set_settings(HuntSettings {
+        unlock: false,
+        ..HuntSettings::default()
+    });
+    b.give_lockpick();
+    b.run_for(60.0);
+    assert!(
+        !b.commands()
+            .iter()
+            .any(|c| matches!(c, Command::UseOn { .. })),
+        "{:?}",
+        b.commands()
+    );
+    let said = "it stayed shut and Auto-Unlock Doors is off";
+    assert!(b.log().iter().any(|l| l.contains(said)), "{:?}", b.log());
 }

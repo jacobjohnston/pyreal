@@ -155,6 +155,8 @@ pub struct HuntView {
     pub pick: usize,
     /// Hunting an area, with Auto-Combat, goes on at login (RynthAi's Hunt On Login).
     pub on_login: bool,
+    /// How a route is walked, by [`Tune::ALL`]'s order, in hundredths.
+    pub walking: [u32; Tune::ALL.len()],
     /// How far the hunt has got, in a sentence; empty while it is not hunting.
     pub progress: String,
     /// While a meta is on, what it chose: "The meta chooses where to hunt. Now: the route Colier
@@ -173,6 +175,9 @@ impl Default for HuntView {
             roam: true,
             pick: 0,
             on_login: false,
+            walking: [
+                2000, 1000, 400, 250, 400, 27000, 400, 100, 0, 0, 500, 0, 100, 0, 2000, 1000, 1000,
+            ],
             progress: String::new(),
             meta_says: None,
         }
@@ -181,6 +186,75 @@ impl Default for HuntView {
 
 /// What the route line says with no route files.
 pub const NO_ROUTES: &str = "There are no routes yet. Record one in the Navigation window.";
+
+/// How a route is walked, as RynthAi's Navigation settings tune it. Their values are carried in
+/// hundredths; a switch is 0 or 100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tune {
+    StopTurn,
+    ResumeTurn,
+    DeadZone,
+    Sweep,
+    Lookahead,
+    TurnRate,
+    PostPortal,
+    ClosestWaypoint,
+    BoostNav,
+    OpenDoors,
+    DoorRange,
+    DoorsOnPath,
+    UnlockDoors,
+    /// 0 whole dungeon, 1 loops only, 2 everything, 3 sweep.
+    Coverage,
+    Sight,
+    DeadEnds,
+    LookIn,
+}
+
+impl Tune {
+    pub const ALL: [Self; 17] = [
+        Self::StopTurn,
+        Self::ResumeTurn,
+        Self::DeadZone,
+        Self::Sweep,
+        Self::Lookahead,
+        Self::TurnRate,
+        Self::PostPortal,
+        Self::ClosestWaypoint,
+        Self::BoostNav,
+        Self::OpenDoors,
+        Self::DoorRange,
+        Self::DoorsOnPath,
+        Self::UnlockDoors,
+        Self::Coverage,
+        Self::Sight,
+        Self::DeadEnds,
+        Self::LookIn,
+    ];
+
+    #[must_use]
+    pub const fn says(self) -> &'static str {
+        match self {
+            Self::StopTurn => "stop and turn angle",
+            Self::ResumeTurn => "resume run angle",
+            Self::DeadZone => "dead zone",
+            Self::Sweep => "sweep detect",
+            Self::Lookahead => "lookahead",
+            Self::TurnRate => "turn rate",
+            Self::PostPortal => "post-portal delay",
+            Self::ClosestWaypoint => "go to closest waypoint",
+            Self::BoostNav => "boost nav priority",
+            Self::OpenDoors => "open doors",
+            Self::DoorRange => "door range",
+            Self::DoorsOnPath => "only doors on my path",
+            Self::UnlockDoors => "unlock doors",
+            Self::Coverage => "dungeon coverage",
+            Self::Sight => "sight distance",
+            Self::DeadEnds => "skip dead ends",
+            Self::LookIn => "walk into rooms from",
+        }
+    }
+}
 
 /// What the player asked of Where to Hunt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +270,8 @@ pub enum HuntAsk {
     Pick(usize),
     /// Hunting an area, with Auto-Combat, on at login or not.
     OnLogin(bool),
+    /// One of how a route is walked, in hundredths.
+    Walking(Tune, u32),
 }
 
 /// What happens after a death.

@@ -52,7 +52,7 @@ pub fn running(status: &Status) -> (Running, bool) {
     let unwatched = status
         .features
         .iter()
-        .any(|f| f.on && f.kept_for.is_none() && runs_unwatched(f.feature));
+        .any(|f| f.on && runs_unwatched(f.feature));
     (running, unwatched)
 }
 
@@ -109,7 +109,6 @@ mod tests {
                     state: ActivityState::Running,
                     report: pyreal_automation::Report::default(),
                     lease: None,
-                    kept_for: None,
                     resting: None,
                     by_meta: false,
                 })

@@ -172,12 +172,9 @@ fn a_route_file_is_followed_through_the_client_and_fights_on_the_way() {
             ..WhereToHunt::default()
         },
     );
+    switch(&mut run, BotFeature::Combat, true);
     switch(&mut run, BotFeature::CombatRoute, true);
     assert!(is_on(&mut run, BotFeature::CombatRoute));
-    assert!(
-        is_on(&mut run, BotFeature::Combat),
-        "hunting turns Auto-Combat on"
-    );
     let mut alive = vec![0x8000_0701, 0x8000_0702];
     let (trail, killed) = hunt_for(&mut run, 150, &mut alive);
     assert_eq!(killed, 2, "both drudges on the way: {:#?}", log(&mut run));
@@ -220,6 +217,7 @@ fn roaming_stays_inside_its_radius_through_the_client_and_leaves_what_is_outside
             ..WhereToHunt::default()
         },
     );
+    switch(&mut run, BotFeature::Combat, true);
     switch(&mut run, BotFeature::CombatRoam, true);
     let mut alive = vec![0x8000_0711, 0x8000_0712];
     let (trail, killed) = hunt_for(&mut run, 300, &mut alive);

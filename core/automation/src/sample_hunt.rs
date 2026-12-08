@@ -739,6 +739,15 @@ impl Beat {
             else {
                 continue;
             };
+            // This world walks a route's leg as it walks to any place: the steering is the
+            // host's.
+            let cmd = match cmd {
+                Command::Leg(leg) => Command::Walk {
+                    to: leg.to,
+                    within: leg.within,
+                },
+                c => c,
+            };
             match cmd {
                 Command::Walk { to, within } => {
                     self.fight.world.hold(id);
@@ -902,6 +911,7 @@ impl Beat {
             .into_iter()
             .flat_map(|c| match c {
                 Command::Walk { to, .. } => vec![to],
+                Command::Leg(leg) => vec![leg.to],
                 Command::WalkThrough(points) => points,
                 _ => Vec::new(),
             })

@@ -51,6 +51,7 @@ fn roaming_on_a_slope_arrives_at_each_place_and_never_walks_to_it_over_and_over(
     let mut b = Beat::new(vec![]);
     b.slope = 0.3;
     area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(120.0);
     let walks = b.walks();
@@ -75,6 +76,7 @@ fn a_roaming_place_the_walk_stops_short_of_is_given_up_and_another_chosen() {
     // A lake over the whole north of the area.
     b.short.push((Beat::off(0.0, 60.0), 50.0));
     area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(180.0);
     let walks = b.walks();
@@ -106,6 +108,7 @@ fn a_monster_the_walk_stops_short_of_is_left_alone_not_walked_to_again_and_again
     let mut b = Beat::new(vec![across]);
     b.short.push((Beat::off(0.0, 50.0), 30.0));
     area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(30.0);
     let to_it = b
@@ -131,12 +134,14 @@ fn turned_on_again_elsewhere_the_hunt_is_round_where_the_character_stands_now() 
     let there = Beat::off(150.0, 0.0);
     let near_there = Beat::at(0x8000_0061, "Drudge Skulker", Beat::off(165.0, 0.0));
     let mut b = Beat::new(vec![near_there]);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(5.0);
     b.switch(BotFeature::CombatRoam, false).expect("allowed");
     // The walk under way runs out.
     b.run_for(30.0);
     b.stand(there);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(60.0);
     assert_eq!(
@@ -181,6 +186,7 @@ fn a_monster_its_rule_leaves_alone_is_not_walked_to() {
         vec![left],
     );
     area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(30.0);
     assert!(
@@ -214,6 +220,7 @@ fn an_outdoor_hunt_goes_for_the_higher_priority_first() {
     );
     let mut b = b;
     area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(b.run_until(30.0, |b| !b.walks().is_empty()));
     let first = b.walks()[0];
@@ -230,6 +237,7 @@ fn turned_on_in_portal_space_the_hunt_is_round_where_the_character_lands() {
     let mut b = Beat::new(vec![]);
     b.fight.world.obs.portal_space = true;
     b.stand(Beat::off(-150.0, 0.0));
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(2.0);
     b.fight.world.obs.portal_space = false;
@@ -252,6 +260,7 @@ fn a_monster_beside_the_character_past_the_areas_edge_is_fought() {
     let mut b = Beat::new(vec![beside]);
     area_here(&b, 60.0);
     b.stand(Beat::off(80.0, 0.0));
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.switch(BotFeature::Combat, true).ok();
     assert!(
@@ -275,6 +284,7 @@ fn a_monster_past_the_hunt_range_is_not_walked_to() {
         vec![far],
     );
     area_here(&b, 100.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(20.0);
     assert!(b.walks().is_empty(), "{:?}", b.walks());
@@ -289,6 +299,7 @@ fn an_area_of_anywhere_goes_for_a_monster_far_from_its_middle() {
     let mut b = Beat::new(vec![far]);
     area_here(&b, 0.0);
     b.stand(Beat::off(70.0, 0.0));
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     assert!(b.run_until(30.0, |b| !b.walks().is_empty()));
     assert!(
@@ -311,6 +322,7 @@ fn roaming_anywhere_stays_within_the_hunt_range_of_the_middle() {
         vec![],
     );
     area_here(&b, 0.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(120.0);
     let walks = b.walks();
@@ -330,6 +342,7 @@ fn with_roaming_off_it_waits_where_it_is() {
         vec![],
     );
     area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(60.0);
     assert!(b.walks().is_empty(), "{:?}", b.walks());
@@ -339,6 +352,7 @@ fn with_roaming_off_it_waits_where_it_is() {
 #[test]
 fn a_new_radius_keeps_the_middle_the_hunt_took() {
     let mut b = Beat::new(vec![]);
+    b.switch(BotFeature::Combat, true).expect("allowed");
     b.switch(BotFeature::CombatRoam, true).expect("allowed");
     b.run_for(5.0);
     let took = b.hunt.area().centre.expect("a middle");

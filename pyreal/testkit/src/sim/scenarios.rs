@@ -1778,6 +1778,7 @@ fn hunt_a_route(pace: &Pace) -> Report {
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);
+    sim.switch(F::Combat, true);
     sim.switch(F::CombatRoute, true);
     let mut reached = [false; 4];
     sim.run_until(400.0, |s| {
@@ -1859,6 +1860,7 @@ fn patrol_covers_every_room(pace: &Pace) -> Report {
         ..WhereToHunt::default()
     });
     sim.run_for(0.5);
+    sim.switch(F::Combat, true);
     sim.switch(F::CombatRoam, true);
     sim.run_until(300.0, |s| {
         s.metrics.rooms_seen.len() == 5 && !s.world.mobs.contains_key(&g)

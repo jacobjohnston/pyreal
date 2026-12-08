@@ -1047,7 +1047,16 @@ fn an_arrow_rising_down_a_dungeon_meets_ceilings_its_straight_line_passes_under(
             continue;
         }
         straight += 1;
-        let flies = |speed| s.flies(&a, &b, Flight::Missile { speed }) == Some(true);
+        let flies = |speed| {
+            s.flies(
+                &a,
+                &b,
+                Flight::Missile {
+                    speed,
+                    room: pyreal_client_runtime::flight::CLEARANCE,
+                },
+            ) == Some(true)
+        };
         fast += usize::from(flies(400.0));
         bow += usize::from(flies(pyreal_client_runtime::flight::BOW_SPEED));
     }

@@ -13,9 +13,19 @@ use pyreal_primitives::Position;
 
 use crate::ui::colours::nav as colour;
 
-/// The settings file's keys: the marks shown, and how far from the character they are drawn.
+/// The settings file's keys: the marks shown, how far from the character they are drawn, and
+/// RynthAi's marker display settings.
 pub const ON_KEY: &str = "nav-markers";
 pub const REACH_KEY: &str = "nav-marker-reach";
+pub const RING_KEY: &str = "nav-marker-ring";
+pub const LINE_KEY: &str = "nav-marker-line";
+pub const LABELS_KEY: &str = "nav-marker-labels";
+pub const GUIDE_KEY: &str = "nav-marker-guide";
+/// RynthAi's range of ring and line thickness, and its usual, drawn as Pyreal draws its own.
+pub const THICKNESS_RANGE: (f32, f32) = (1.0, 16.0);
+pub const USUAL_THICKNESS: f32 = 6.0;
+/// How near a point's label is shown, metres (RynthAi's 60 yd).
+pub const LABEL_WITHIN: f32 = 54.9;
 /// The reach's range and its default, metres.
 pub const REACH_RANGE: (f32, f32) = (10.0, 400.0);
 pub const DEFAULT_REACH: f32 = 60.0;
@@ -45,6 +55,13 @@ pub struct Settings {
     pub on: bool,
     /// Metres.
     pub reach: f32,
+    /// The rings' and the trails' thickness, on RynthAi's scale.
+    pub ring: f32,
+    pub line: f32,
+    /// Text over the points near: 0 none, 1 numbers, 2 numbers and what is done there.
+    pub labels: u8,
+    /// A line from the character to the point walked to.
+    pub guide: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +69,10 @@ impl Default for Settings {
         Self {
             on: true,
             reach: DEFAULT_REACH,
+            ring: USUAL_THICKNESS,
+            line: USUAL_THICKNESS,
+            labels: 1,
+            guide: false,
         }
     }
 }
@@ -66,6 +87,22 @@ impl Settings {
                     self.reach = m.round();
                 }
             }
+            RING_KEY => {
+                if let Some(t) = crate::options::parse_in(value, THICKNESS_RANGE) {
+                    self.ring = t;
+                }
+            }
+            LINE_KEY => {
+                if let Some(t) = crate::options::parse_in(value, THICKNESS_RANGE) {
+                    self.line = t;
+                }
+            }
+            LABELS_KEY => {
+                if let Ok(n) = value.trim().parse::<u8>() {
+                    self.labels = n.min(2);
+                }
+            }
+            GUIDE_KEY => self.guide = crate::options::parse_switch(value),
             _ => return false,
         }
         true
@@ -74,7 +111,11 @@ impl Settings {
     /// The settings file's lines for them.
     #[must_use]
     pub fn to_text(&self) -> String {
-        format!("{ON_KEY}={}\n{REACH_KEY}={}\n", self.on, self.reach)
+        format!(
+            "{ON_KEY}={}\n{REACH_KEY}={}\n{RING_KEY}={}\n{LINE_KEY}={}\n{LABELS_KEY}={}\n\
+             {GUIDE_KEY}={}\n",
+            self.on, self.reach, self.ring, self.line, self.labels, self.guide
+        )
     }
 }
 
@@ -315,6 +356,13 @@ pub fn marks(
     }
     let travel = Travel::new(route, next);
     let start = travel.ahead_from();
+    // The guide line takes two of the frame's marks: its ends, with no rings of their own.
+    let guided = settings.guide && walking && !route.recording;
+    let most = if guided { MOST - 2 } else { MOST };
+    let weights = (
+        settings.ring / USUAL_THICKNESS,
+        settings.line / USUAL_THICKNESS,
+    );
     let reach = settings.reach;
     // The steps chosen, the points behind first (nearest the next first), then those ahead.
     let mut behind = [0usize; MOST];
@@ -344,7 +392,7 @@ pub fn marks(
     let mut met = 0;
     let mut first = None;
     for k in start..n {
-        if nb + na == MOST {
+        if nb + na == most {
             break;
         }
         let Some(at) = placed(travel.at(k)) else {
@@ -389,8 +437,61 @@ pub fn marks(
             heading,
             next: role == Role::Next,
             joined,
+            ring_weight: weights.0,
+            trail_weight: weights.1,
         });
         last = Some((k, at, breaks));
+    }
+    let to = out.iter().find(|m| m.next).map(|m| m.at);
+    if let Some(to) = to.filter(|to| guided && distance(here, to) <= ALWAYS_WITHIN) {
+        let end = |at: Position, joined: bool| NavMark {
+            at,
+            radius: 0.0,
+            colour: colour::NEXT,
+            glyph: NavGlyph::Point,
+            heading: 0.0,
+            next: false,
+            joined,
+            ring_weight: weights.0,
+            trail_weight: weights.1,
+        };
+        out.push(end(*here, false));
+        out.push(end(to, true));
+    }
+}
+
+/// The text over the route's points near the character, with where each stands, into `out`
+/// (emptied first): each point's number as the Navigation window counts them, and with names also
+/// what is done there. A point with no place is told over the point before it.
+pub fn labels(
+    route: &NavRoute,
+    here: Option<&Position>,
+    settings: Settings,
+    out: &mut Vec<(Position, String)>,
+) {
+    out.clear();
+    let (Some(here), true) = (here, settings.on && settings.labels > 0 && !route.recording) else {
+        return;
+    };
+    for (i, point) in route.points.iter().enumerate() {
+        let Some(at) = point.at.filter(|at| distance(here, at) <= LABEL_WITHIN) else {
+            continue;
+        };
+        let mut text = (i + 1).to_string();
+        let (glyph, ..) = look(route, i);
+        let does = match glyph {
+            NavGlyph::Point => None,
+            NavGlyph::Pause => Some("pause"),
+            NavGlyph::Chat => Some("chat"),
+            NavGlyph::Portal => Some("portal"),
+            NavGlyph::Recall => Some("recall"),
+            NavGlyph::Jump => Some("jump"),
+            NavGlyph::Use => Some("use"),
+        };
+        if let Some(does) = does.filter(|_| settings.labels > 1) {
+            text = format!("{text} {does}");
+        }
+        out.push((at, text));
     }
 }
 
@@ -436,6 +537,37 @@ mod tests {
     }
 
     #[test]
+    fn the_thickness_guide_line_and_labels_are_as_set() {
+        let route = east(&[0.0, 10.0, 20.0, 200.0], Some(1), Shape::Once);
+        let set = Settings {
+            ring: 12.0,
+            line: 3.0,
+            guide: true,
+            ..Settings::default()
+        };
+        let out = laid(&route, 4.0, set);
+        assert!(out
+            .iter()
+            .all(|m| (m.ring_weight - 2.0).abs() < 1e-6 && (m.trail_weight - 0.5).abs() < 1e-6));
+        // The guide's two ends come last: from the character to the next point, with no rings.
+        let guide = &out[out.len() - 2..];
+        assert_eq!(xs(guide), [4.0, 10.0]);
+        assert!(guide.iter().all(|m| m.radius == 0.0));
+        assert!(!guide[0].joined && guide[1].joined);
+        let mut said = Vec::new();
+        labels(&route, Some(&at(4.0)), set, &mut said);
+        let words: Vec<&str> = said.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(words, ["1", "2", "3"], "the fourth is too far off");
+        labels(
+            &route,
+            Some(&at(4.0)),
+            Settings { labels: 0, ..set },
+            &mut said,
+        );
+        assert!(said.is_empty());
+    }
+
+    #[test]
     fn the_next_point_is_drawn_turning_in_its_colour_the_passed_grey_and_those_ahead_teal() {
         let route = east(&[0.0, 10.0, 20.0, 30.0, 40.0], Some(2), Shape::Once);
         let out = laid(&route, 15.0, Settings::default());
@@ -471,6 +603,7 @@ mod tests {
             Settings {
                 on: true,
                 reach: 60.0,
+                ..Settings::default()
             },
         );
         // The two passed within 60 m, and the next three however far.
@@ -486,6 +619,7 @@ mod tests {
             Settings {
                 on: true,
                 reach: 400.0,
+                ..Settings::default()
             },
         );
         assert_eq!(
@@ -505,6 +639,7 @@ mod tests {
             Settings {
                 on: true,
                 reach: 400.0,
+                ..Settings::default()
             },
         );
         assert_eq!(out.len(), MOST);
@@ -619,6 +754,7 @@ mod tests {
             Settings {
                 on: true,
                 reach: 40.0,
+                ..Settings::default()
             },
         );
         assert_eq!(xs(&out), [0.0, 10.0, 20.0, 30.0]);
@@ -634,6 +770,7 @@ mod tests {
             Settings {
                 on: true,
                 reach: 600.0,
+                ..Settings::default()
             },
         );
         assert_eq!(xs(&out), [500.0, 10.0, 5.0, 0.0]);
@@ -646,6 +783,7 @@ mod tests {
             Settings {
                 on: true,
                 reach: 30.0,
+                ..Settings::default()
             },
         );
         assert_eq!(xs(&near), [10.0, 5.0, 0.0]);

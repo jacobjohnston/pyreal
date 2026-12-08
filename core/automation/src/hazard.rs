@@ -131,13 +131,19 @@ impl HazardHandle {
 #[must_use]
 pub fn escape_hazards() -> (HazardEscape, HazardHandle) {
     let s = Rc::new(RefCell::new(State::default()));
-    (HazardEscape { s: Rc::clone(&s) }, HazardHandle { s })
+    let escape = HazardEscape {
+        s: Rc::clone(&s),
+        with: BotFeature::Combat,
+    };
+    (escape, HazardHandle { s })
 }
 
 /// The activity.
 #[derive(Debug)]
 pub struct HazardEscape {
     s: Rc<RefCell<State>>,
+    /// The switch it is going with.
+    with: BotFeature,
 }
 
 impl State {
@@ -204,7 +210,19 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
     }
 
     fn feature(&self) -> Option<BotFeature> {
-        Some(BotFeature::Combat)
+        Some(self.with)
+    }
+
+    // It goes with whatever walks the character: fighting, a route or an area.
+    fn follow(&mut self, running: &dyn Fn(BotFeature) -> bool) {
+        self.with = [
+            BotFeature::Combat,
+            BotFeature::CombatRoute,
+            BotFeature::CombatRoam,
+        ]
+        .into_iter()
+        .find(|f| running(*f))
+        .unwrap_or(BotFeature::Combat);
     }
 
     fn observe(&mut self, view: &View<'_>) {

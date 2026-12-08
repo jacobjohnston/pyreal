@@ -136,12 +136,31 @@ impl BotFeature {
         }
     }
 
-    /// The features it keeps on while it runs: turned on with it, locked on, and turned off with
-    /// it where it turned them on. Auto-Combat keeps Auto-Heal and Auto-Buff.
+    /// The feature whose switch takes it down with it: Keep Hunting While I Am Away is an option
+    /// of Auto-Combat. Every other switch stands on its own, though a world must still allow what
+    /// it [`needs`](Self::needs).
     #[must_use]
-    pub const fn keeps(self) -> &'static [Self] {
+    pub const fn goes_with(self) -> Option<Self> {
         match self {
-            Self::Combat => &[Self::Vitals, Self::SelfBuff],
+            Self::CombatRoute | Self::CombatRoam => None,
+            _ => self.needs(),
+        }
+    }
+
+    /// What a world must allow besides it for it to run. Nothing is locked on for it.
+    #[must_use]
+    pub const fn needs_allowed(self) -> &'static [Self] {
+        match self {
+            Self::Combat => &[Self::Vitals],
+            _ => &[],
+        }
+    }
+
+    /// The features turned on with it. Each stays on, and can be turned off, by its own switch.
+    #[must_use]
+    pub const fn brings(self) -> &'static [Self] {
+        match self {
+            Self::Combat | Self::CombatRoute | Self::CombatRoam => &[Self::Vitals],
             _ => &[],
         }
     }

@@ -1,7 +1,6 @@
-//! What a switch keeps on, and the meta's switch: a feature turns on what it needs
-//! ([`BotFeature::keeps`]) and locks it on while it runs; turning it off puts back only what it
-//! turned on. The meta keeps Auto-Combat on, chooses its route, and rests features with its option
-//! lines instead of switching them. A chain is as strict as its strictest part.
+//! What a switch brings on, and the meta's switch. Every switch stands on its own: a feature turns
+//! on what it brings ([`BotFeature::brings`]), which stays on after it. The meta switches nothing
+//! by being turned on; its lines switch features, choose its route and rest them.
 
 use pyreal_plugin_api::{BotFeature, Gate};
 
@@ -9,34 +8,6 @@ use super::Automation;
 use crate::log::LineKind;
 use crate::status::GateKind;
 use crate::world::World;
-
-/// What keeps a feature on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Keeper {
-    /// The meta's switch.
-    Meta,
-    Feature(BotFeature),
-}
-
-impl Keeper {
-    /// The keeper as a row names it: "for Auto-Combat", "for the meta".
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Meta => "the meta",
-            Self::Feature(f) => f.name(),
-        }
-    }
-
-    /// Why the player can't turn a kept feature off.
-    #[must_use]
-    pub fn lock_sentence(self) -> String {
-        match self {
-            Self::Meta => "The meta keeps this on. Turn the meta off first.".to_owned(),
-            Self::Feature(f) => format!("{} keeps this on. Turn {} off first.", f.name(), f.name()),
-        }
-    }
-}
 
 /// The meta switched on: its name, the state it is in and the route it chose.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,39 +57,19 @@ impl<W: World> Automation<W> {
         self.meta.as_ref()
     }
 
-    /// What keeps `f` locked on now, if anything: the meta keeps Auto-Combat and the route it
-    /// walks, and a feature that is on keeps what it keeps.
-    #[must_use]
-    pub fn kept_for(&self, f: BotFeature) -> Option<Keeper> {
-        if let Some(m) = &self.meta {
-            if f == BotFeature::Combat || (f == BotFeature::CombatRoute && m.route.is_some()) {
-                return Some(Keeper::Meta);
-            }
-        }
-        self.on
-            .iter()
-            .find(|k| k.keeps().contains(&f))
-            .map(|k| Keeper::Feature(*k))
-    }
-
-    /// What turned `f` on, where a keeper did: it goes off with that keeper.
-    #[must_use]
-    pub fn kept_by(&self, f: BotFeature) -> Option<Keeper> {
-        self.kept_by.get(&f).copied()
-    }
-
     /// Why `f` is resting, as its row says it, while it rests.
     #[must_use]
     pub fn resting(&self, f: BotFeature) -> Option<&str> {
         self.resting.get(&f).map(String::as_str)
     }
 
-    /// Whether `f` stays on only because of the meta, which turned it on.
-    pub(crate) fn turned_on_by_meta(&self, f: BotFeature) -> bool {
-        self.kept_by.get(&f) == Some(&Keeper::Meta)
+    /// Whether the meta turned `f` on: it goes off with the meta.
+    #[must_use]
+    pub fn turned_on_by_meta(&self, f: BotFeature) -> bool {
+        self.by_meta.contains(&f)
     }
 
-    /// Why `f` can't be turned on by `by_player` because of what it keeps, if it can't.
+    /// Why `f` can't be turned on by `by_player` because of what it needs, if it can't.
     pub(super) fn chain_refusal(
         &self,
         world: &W,
@@ -126,7 +77,7 @@ impl<W: World> Automation<W> {
         by_player: bool,
     ) -> Option<String> {
         let now = self.clock.now();
-        f.keeps().iter().find_map(|k| {
+        f.needs_allowed().iter().find_map(|k| {
             if self.on.contains(k) || self.leases.get(k).is_some_and(|l| l.runs) {
                 return None;
             }
@@ -144,27 +95,13 @@ impl<W: World> Automation<W> {
         })
     }
 
-    /// Turn on what `f` keeps, each recorded as kept by `f`.
+    /// Turn on what `f` brings, each named in `f`'s line.
     pub(super) fn keep_on(&mut self, world: &mut W, f: BotFeature, by_player: bool) {
-        for k in f.keeps() {
+        for k in f.brings() {
             if self.on.contains(k) || self.leases.get(k).is_some_and(|l| l.runs) {
                 continue;
             }
-            let _ = self.switch_kept(world, *k, true, by_player, Some(Keeper::Feature(f)));
-        }
-    }
-
-    /// Turn off what `keeper` turned on.
-    pub(super) fn let_go_kept(&mut self, world: &mut W, keeper: Keeper, by_player: bool) {
-        let kept: Vec<BotFeature> = self
-            .kept_by
-            .iter()
-            .filter(|(_, k)| **k == keeper)
-            .map(|(f, _)| *f)
-            .collect();
-        for f in kept {
-            self.kept_by.remove(&f);
-            let _ = self.switch_kept(world, f, false, by_player, Some(keeper));
+            let _ = self.switch_in(world, *k, true, by_player, true);
         }
     }
 
@@ -186,7 +123,7 @@ impl<W: World> Automation<W> {
         if self.on.contains(&c) {
             return None;
         }
-        c.keeps().iter().find_map(|k| {
+        c.needs_allowed().iter().find_map(|k| {
             let runs = self.on.contains(k) || self.leases.get(k).is_some_and(|l| l.runs);
             (!runs
                 && self
@@ -202,9 +139,9 @@ impl<W: World> Automation<W> {
         })
     }
 
-    /// The player turns the meta `name` on or off. Turning it on turns on Auto-Combat, and with
-    /// it Auto-Heal and Auto-Buff; turning it off puts back only what it turned on and ends its
-    /// rests. It counts as input.
+    /// The player turns the meta `name` on or off. Turning it on switches nothing else: its own
+    /// lines do. Turning it off puts back what those lines turned on and ends its rests. It counts
+    /// as input.
     ///
     /// # Errors
     /// Why the meta can't be turned on here.
@@ -226,34 +163,18 @@ impl<W: World> Automation<W> {
             );
             return Err(why);
         }
-        if self.on.contains(&BotFeature::CombatRoam) {
-            let _ = self.switch(world, BotFeature::CombatRoam, false, true);
+        if self.on.is_empty() {
+            self.run_started = Some(self.clock.now());
+            self.stopped = None;
+            self.hard = None;
+            self.log_out_at = None;
         }
-        let mark = self.joined.len();
-        if self.on.contains(&BotFeature::Combat) {
-            self.keep_on(world, BotFeature::Combat, true);
-        } else if let Err(why) =
-            self.switch_kept(world, BotFeature::Combat, true, true, Some(Keeper::Meta))
-        {
-            self.joined.truncate(mark);
-            self.line(
-                LineKind::Refusal,
-                &format!("The meta {name} was not turned on. {why}"),
-            );
-            return Err(why);
-        }
-        let with = self.joined.split_off(mark);
         self.meta = Some(MetaSwitch {
             name: name.to_owned(),
             state: None,
             route: None,
         });
-        let text = if with.is_empty() {
-            format!("The meta {name} was turned on.")
-        } else {
-            format!("The meta {name} was turned on, with {}.", listed(&with))
-        };
-        self.line(LineKind::Note, &text);
+        self.line(LineKind::Note, &format!("The meta {name} was turned on."));
         Ok(())
     }
 
@@ -265,7 +186,9 @@ impl<W: World> Automation<W> {
         };
         self.resting.clear();
         let mark = self.joined.len();
-        self.let_go_kept(world, Keeper::Meta, why.is_none());
+        for f in std::mem::take(&mut self.by_meta) {
+            let _ = self.switch_in(world, f, false, why.is_none(), true);
+        }
         let with = self.joined.split_off(mark);
         let mut text = if with.is_empty() {
             format!("The meta {} was turned off.", m.name)
@@ -335,7 +258,7 @@ impl<W: World> Automation<W> {
                 return Ok(());
             }
             self.switch(world, f, true, false)?;
-            self.kept_by.entry(f).or_insert(Keeper::Meta);
+            self.by_meta.insert(f);
             self.line(LineKind::Note, &format!("{by} turned {} on.", f.name()));
             return Ok(());
         }
@@ -354,8 +277,8 @@ impl<W: World> Automation<W> {
         Ok(())
     }
 
-    /// The meta chose a route to walk (`None`: it stopped its route). Hunting a route is kept on
-    /// for it, or rests while it walks none.
+    /// The meta chose a route to walk (`None`: it stopped its route). Hunting a route is turned
+    /// on for it, or rests while it walks none.
     ///
     /// # Errors
     /// No meta is on, or hunting a route couldn't be turned on.
@@ -380,8 +303,12 @@ impl<W: World> Automation<W> {
                     );
                 }
                 if !self.on.contains(&r) {
+                    // A route and an area aren't walked at once.
+                    if self.on.contains(&BotFeature::CombatRoam) {
+                        let _ = self.switch(world, BotFeature::CombatRoam, false, false);
+                    }
                     self.switch(world, r, true, false)?;
-                    self.kept_by.insert(r, Keeper::Meta);
+                    self.by_meta.insert(r);
                 }
                 self.detail(LineKind::Note, &format!("{by} walks the route {name}."));
             }
@@ -396,11 +323,11 @@ impl<W: World> Automation<W> {
         self.drop_feature(world, f, &crate::activity::ActivityState::Idle);
     }
 
-    /// The strictest gate of `f` and what it keeps, as the policy stands at the last tick.
+    /// The strictest gate of `f` and what it needs, as the policy stands at the last tick.
     #[must_use]
     pub fn chain_gate(&self, f: BotFeature) -> GateKind {
         std::iter::once(f)
-            .chain(f.keeps().iter().copied())
+            .chain(f.needs_allowed().iter().copied())
             .map(|k| self.gates.get(&k).map_or(GateKind::Allowed, GateKind::of))
             .max_by_key(|g| strictness(*g))
             .unwrap_or(GateKind::Allowed)

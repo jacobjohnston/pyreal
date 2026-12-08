@@ -593,8 +593,10 @@ impl Windows {
         if busy(state, dragging) {
             self.sorter.busy_at = now;
         }
+        // A stopped macro sorts nothing; what came in waits for it to start.
+        let stopped = self.automation.view.run == super::automation::RunState::Paused;
         let quiet = now - self.sorter.busy_at;
-        if !self.sorting_loot(state) || quiet < MADE_SETTLE {
+        if stopped || !self.sorting_loot(state) || quiet < MADE_SETTLE {
             return;
         }
         let packs: Vec<ObjectId> = state.side_packs.iter().map(|(p, _)| p.id).collect();

@@ -167,15 +167,16 @@ fn every_switch_the_rows_toggles_and_the_pause_come_back_after_a_relog() {
         [true, true, false],
         "Hold health and stamina"
     );
-    // Resumed, the fighting off with its ways of hunting, then an area in place of the route.
+    // Resumed, the fighting off, then an area in place of the route.
     ask(&mut run, Ask::Resume);
     ask(&mut run, Ask::Switch(BotFeature::Combat, false));
+    ask(&mut run, Ask::Switch(BotFeature::CombatRoute, false));
     ask(&mut run, Ask::Switch(BotFeature::CombatRoam, true));
     ask(&mut run, Ask::Toggle(BotFeature::Vitals, 0, false));
     relog(&mut run, "Alba");
     let now = on(&mut run);
     assert!(
-        now.contains(&BotFeature::CombatRoam) && now.contains(&BotFeature::Combat),
+        now.contains(&BotFeature::CombatRoam) && !now.contains(&BotFeature::Combat),
         "{now:?}"
     );
     assert!(
@@ -289,11 +290,7 @@ fn a_feature_the_world_refuses_at_the_next_login_stays_off_and_says_why() {
     run.host().set_world_policy(WorldPolicy::unpublished());
     run.log_on("Alba");
     run.advance(1.0);
-    // Auto-Combat comes back with Auto-Buff, which it keeps on.
-    assert_eq!(
-        on(&mut run),
-        [BotFeature::SelfBuff, BotFeature::Vitals, BotFeature::Combat]
-    );
+    assert_eq!(on(&mut run), [BotFeature::Vitals, BotFeature::Combat]);
     dir.cleanup().expect("cleaned up");
 }
 
@@ -370,10 +367,7 @@ fn kept_paused(run: &mut PluginRun, dir: &pyreal_dat::testing::ScratchDir, line:
 
 /// At the login after: the switches on again through the gate, paused, with `line` in the log.
 fn back_paused(run: &mut PluginRun, line: &str) {
-    // Auto-Combat comes back with Auto-Buff, which it keeps on.
-    let mut with: Vec<BotFeature> = STOPPED.to_vec();
-    with.insert(0, BotFeature::SelfBuff);
-    assert_eq!(on(run), with);
+    assert_eq!(on(run), STOPPED.to_vec());
     assert_eq!(phase(run), Phase::Paused { until: None });
     assert_eq!(held(run).get(1), Some(&true));
     let lines = log(run);
@@ -458,7 +452,10 @@ fn each_character_on_each_world_keeps_its_own() {
     assert_eq!(on(&mut run), [BotFeature::Vitals]);
     relog(&mut run, "Bryn");
     assert_eq!(on(&mut run), [BotFeature::SelfBuff]);
-    assert_eq!(kept_on(&file(&dir, "Elsewhere", "Alba")), ["combat"]);
+    assert_eq!(
+        kept_on(&file(&dir, "Elsewhere", "Alba")),
+        ["vitals", "combat"]
+    );
     dir.cleanup().expect("cleaned up");
 }
 

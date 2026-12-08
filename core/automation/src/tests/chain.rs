@@ -1,5 +1,5 @@
-//! What a switch keeps on, and the meta's switch: the chain Meta, Auto-Combat, Auto-Heal and
-//! Auto-Buff, locks, putting back, rests and the strictest gate.
+//! Switches that stand on their own, the macro's pause over all of them, and the meta's switch:
+//! what stays on, rests and the strictest gate.
 
 use pyreal_plugin_api::{BotFeature, BotRule};
 
@@ -33,36 +33,99 @@ fn feature(r: &Rig, f: BotFeature) -> crate::FeatureStatus {
 }
 
 #[test]
-fn combat_turns_on_heal_and_buff_in_one_line_and_locks_them() {
+fn combat_turns_on_heal_without_locking_it_and_leaves_buffing_alone() {
     let mut r = rig();
     r.on(C).unwrap();
-    assert!(r.auto.is_on(H) && r.auto.is_on(B));
+    assert!(r.auto.is_on(H));
+    assert!(!r.auto.is_on(B));
     assert!(r
         .lines(LineKind::Note)
-        .contains(&"Auto-Combat was turned on, with Auto-Heal and Auto-Buff.".to_owned()));
-    assert_eq!(feature(&r, H).kept_for.as_deref(), Some("Auto-Combat"));
-    assert_eq!(feature(&r, B).kept_for.as_deref(), Some("Auto-Combat"));
-    assert_eq!(feature(&r, C).kept_for, None);
-    let e = r.auto.set_feature(&mut r.world, H, false).unwrap_err();
-    assert_eq!(e, "Auto-Combat keeps this on. Turn Auto-Combat off first.");
-    assert!(r.auto.is_on(H));
+        .contains(&"Auto-Combat was turned on, with Auto-Heal.".to_owned()));
+    r.auto.set_feature(&mut r.world, H, false).unwrap();
+    assert!(r.auto.is_on(C) && !r.auto.is_on(H));
 }
 
 #[test]
-fn turning_combat_off_puts_back_only_what_it_turned_on() {
+fn turning_combat_off_leaves_the_rest_running() {
     let mut r = rig();
-    r.on(H).unwrap();
+    let route = BotFeature::CombatRoute;
+    r.add(
+        TestActivity::new("route", Priority::Travel, Some(route)),
+        None,
+        None,
+    );
+    let area = BotFeature::CombatRoam;
+    r.add(
+        TestActivity::new("roam", Priority::Travel, Some(area)),
+        None,
+        None,
+    );
+    r.on(area).unwrap();
+    assert!(!r.auto.is_on(C), "hunting doesn't turn fighting on");
     r.on(C).unwrap();
-    assert!(r
-        .lines(LineKind::Note)
-        .contains(&"Auto-Combat was turned on, with Auto-Buff.".to_owned()));
     r.auto.set_feature(&mut r.world, C, false).unwrap();
-    assert!(r.auto.is_on(H), "the player's own Auto-Heal stays on");
-    assert!(!r.auto.is_on(B));
-    assert_eq!(feature(&r, H).kept_for, None);
+    assert!(r.auto.is_on(area), "and fighting off leaves it hunting");
+    r.auto.set_feature(&mut r.world, area, false).unwrap();
+    r.on(route).unwrap();
+    assert!(!r.auto.is_on(C), "a route doesn't turn fighting on");
+    assert!(r.auto.is_on(H));
+    r.on(C).unwrap();
+    r.on(B).unwrap();
+    r.auto.set_feature(&mut r.world, C, false).unwrap();
+    assert!(r.auto.is_on(H) && r.auto.is_on(B) && r.auto.is_on(route));
     assert!(r
         .lines(LineKind::Note)
-        .contains(&"Auto-Combat was turned off, with Auto-Buff.".to_owned()));
+        .contains(&"Auto-Combat was turned off.".to_owned()));
+    assert_ne!(r.auto.phase(), Phase::Off);
+}
+
+#[test]
+fn buffing_goes_off_while_combat_runs_and_stays_off() {
+    let mut r = rig();
+    r.on(B).unwrap();
+    r.on(C).unwrap();
+    r.auto.set_feature(&mut r.world, B, false).unwrap();
+    r.run(1.0, 0.1);
+    assert!(r.auto.is_on(C) && !r.auto.is_on(B));
+    r.auto.set_feature(&mut r.world, C, false).unwrap();
+    r.on(C).unwrap();
+    assert!(
+        !r.auto.is_on(B),
+        "turning fighting on again doesn't bring it"
+    );
+}
+
+#[test]
+fn a_stopped_macro_does_nothing_keeps_its_switches_and_carries_on() {
+    let mut r = rig();
+    r.on(C).unwrap();
+    r.on(L).unwrap();
+    r.auto.pause(&mut r.world);
+    let sent = r.world.sent.len();
+    r.run(1.0, 0.1);
+    assert_eq!(r.world.sent.len(), sent, "nothing acts while stopped");
+    assert!(r.auto.is_on(C) && r.auto.is_on(H) && r.auto.is_on(L));
+    // Changes made while stopped are kept for the start, even through none at all.
+    for f in [C, H, L] {
+        r.auto.set_feature(&mut r.world, f, false).unwrap();
+    }
+    assert_eq!(r.auto.phase(), Phase::Paused { until: None });
+    r.on(B).unwrap();
+    r.run(1.0, 0.1);
+    assert_eq!(r.world.sent.len(), sent, "a switch doesn't start it");
+    r.auto.resume();
+    r.run(1.0, 0.1);
+    assert!(r.world.sent.iter().any(|(_, a)| a.what == "buff acting"));
+    assert!(!r.auto.is_on(C) && !r.auto.is_on(L));
+}
+
+#[test]
+fn the_macro_can_be_stopped_with_nothing_on() {
+    let mut r = rig();
+    r.auto.pause(&mut r.world);
+    assert_eq!(r.auto.phase(), Phase::Paused { until: None });
+    r.on(C).unwrap();
+    assert_eq!(r.auto.phase(), Phase::Paused { until: None });
 }
 
 #[test]
@@ -88,6 +151,7 @@ fn combat_is_refused_where_heal_is_not_allowed() {
 fn heal_refused_mid_run_stops_combat_and_the_meta_with_it() {
     let mut r = rig();
     r.auto.set_meta(&mut r.world, "Hunt", true).unwrap();
+    r.on(C).unwrap();
     r.tick();
     r.world.set_policy(&[(H, BotRule::Deny)], &[]);
     r.tick();
@@ -100,39 +164,36 @@ fn heal_refused_mid_run_stops_combat_and_the_meta_with_it() {
 }
 
 #[test]
-fn the_meta_keeps_the_chain_on_and_turning_it_off_restores_what_was() {
+fn a_meta_switches_nothing_by_itself_and_locks_nothing() {
     let mut r = rig();
     r.on(B).unwrap();
     r.auto
         .set_meta(&mut r.world, "Colier Mines Hunt", true)
         .unwrap();
-    assert!(r.lines(LineKind::Note).contains(
-        &"The meta Colier Mines Hunt was turned on, with Auto-Combat and Auto-Heal.".to_owned()
-    ));
-    assert_eq!(feature(&r, C).kept_for.as_deref(), Some("the meta"));
-    assert_eq!(feature(&r, H).kept_for.as_deref(), Some("Auto-Combat"));
-    assert_eq!(
-        r.auto.set_feature(&mut r.world, C, false).unwrap_err(),
-        "The meta keeps this on. Turn the meta off first."
-    );
-    assert_eq!(
-        r.auto.status().meta.map(|m| m.name).as_deref(),
-        Some("Colier Mines Hunt")
-    );
+    assert!(r
+        .lines(LineKind::Note)
+        .contains(&"The meta Colier Mines Hunt was turned on.".to_owned()));
+    assert!(!r.auto.is_on(C) && !r.auto.is_on(H));
+    r.auto.meta_option(&mut r.world, C, true).unwrap();
+    assert!(r.auto.is_on(C));
+    r.auto.set_feature(&mut r.world, C, false).unwrap();
+    assert!(!r.auto.is_on(C), "the player's switch wins");
+    r.auto.meta_option(&mut r.world, C, true).unwrap();
     r.auto
         .set_meta(&mut r.world, "Colier Mines Hunt", false)
         .unwrap();
     assert!(r.auto.is_on(B), "the player's Auto-Buff stays on");
-    assert!(!r.auto.is_on(C) && !r.auto.is_on(H));
-    assert!(r.lines(LineKind::Note).contains(
-        &"The meta Colier Mines Hunt was turned off, with Auto-Combat and Auto-Heal.".to_owned()
-    ));
+    assert!(!r.auto.is_on(C), "what its line turned on goes off");
+    assert!(r
+        .lines(LineKind::Note)
+        .contains(&"The meta Colier Mines Hunt was turned off, with Auto-Combat.".to_owned()));
 }
 
 #[test]
 fn a_metas_option_lines_rest_features_and_heal_never_rests() {
     let mut r = rig();
     r.auto.set_meta(&mut r.world, "Hunt", true).unwrap();
+    r.on(C).unwrap();
     r.auto.meta_state("Sell");
     r.auto.meta_option(&mut r.world, C, false).unwrap();
     assert!(r.auto.is_on(C), "a rest keeps the switch on");
@@ -163,7 +224,7 @@ fn a_free_feature_the_meta_switches_on_goes_off_with_the_meta() {
     r.auto.meta_option(&mut r.world, L, true).unwrap();
     assert!(r.auto.is_on(L));
     let st = feature(&r, L);
-    assert!(st.by_meta && st.kept_for.is_none());
+    assert!(st.by_meta);
     r.auto.meta_option(&mut r.world, L, false).unwrap();
     assert!(feature(&r, L).resting.is_some());
     r.auto.set_meta(&mut r.world, "Hunt", false).unwrap();
@@ -175,6 +236,7 @@ fn a_free_feature_the_meta_switches_on_goes_off_with_the_meta() {
 fn stop_all_turns_the_meta_off_with_the_rest() {
     let mut r = rig();
     r.auto.set_meta(&mut r.world, "Hunt", true).unwrap();
+    r.on(C).unwrap();
     r.auto.meta_option(&mut r.world, C, false).unwrap();
     r.auto.stop_all(&mut r.world);
     assert!(r.auto.meta().is_none());
@@ -186,7 +248,7 @@ fn stop_all_turns_the_meta_off_with_the_rest() {
 }
 
 #[test]
-fn the_meta_chooses_the_route_and_hunting_an_area_waits() {
+fn the_metas_route_takes_the_place_of_hunting_an_area() {
     let mut r = rig();
     r.add(
         TestActivity::new("route", Priority::Travel, Some(BotFeature::CombatRoute)),
@@ -200,19 +262,12 @@ fn the_meta_chooses_the_route_and_hunting_an_area_waits() {
     );
     r.on(BotFeature::CombatRoam).unwrap();
     r.auto.set_meta(&mut r.world, "Hunt", true).unwrap();
-    assert!(!r.auto.is_on(BotFeature::CombatRoam));
-    assert_eq!(
-        r.on(BotFeature::CombatRoam).unwrap_err(),
-        "The meta chooses where to hunt."
-    );
+    assert!(r.auto.is_on(BotFeature::CombatRoam));
     r.auto
         .meta_route(&mut r.world, Some("Colier Loop"))
         .unwrap();
     assert!(r.auto.is_on(BotFeature::CombatRoute));
-    assert_eq!(
-        feature(&r, BotFeature::CombatRoute).kept_for.as_deref(),
-        Some("the meta")
-    );
+    assert!(!r.auto.is_on(BotFeature::CombatRoam));
     // EnableNav off rests the meta's route.
     r.auto
         .meta_option(&mut r.world, BotFeature::Follow, false)
@@ -225,8 +280,8 @@ fn the_meta_chooses_the_route_and_hunting_an_area_waits() {
 #[test]
 fn the_metas_chain_shows_its_strictest_gate() {
     let mut r = rig();
-    r.world.set_policy(&[(B, BotRule::Attended)], &[]);
+    r.world.set_policy(&[(H, BotRule::Attended)], &[]);
     r.tick();
     assert_eq!(r.auto.status().meta_gate, GateKind::AtTheKeyboard);
-    assert_eq!(r.auto.chain_gate(H), GateKind::Allowed);
+    assert_eq!(r.auto.chain_gate(B), GateKind::Allowed);
 }

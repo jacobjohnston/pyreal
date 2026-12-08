@@ -129,6 +129,7 @@ fn an_attended_feature_waits_when_the_player_is_away_and_resumes_on_input() {
     );
     r.world.policy.bots.attended_minutes = 10;
     r.on(BotFeature::Combat).unwrap();
+    r.on(BotFeature::SelfBuff).unwrap();
     r.tick();
     assert_eq!(r.world.sent.len(), 1);
     r.world.answer_last(Ok(()));

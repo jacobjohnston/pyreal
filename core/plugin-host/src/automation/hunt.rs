@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pyreal_automation::{
-    Area, Coverage, HuntPick, HuntSettings, Place, RoomSpot, Rooms, Route, RouteKind, Waypoint,
+    Area, Coverage, HuntPick, HuntSettings, Place, RoomSpot, Rooms, Route, RouteKind, Steering,
+    Waypoint,
 };
 use pyreal_plugin_api::Value;
 
@@ -60,8 +61,33 @@ pub struct WhereToHunt {
     pub pick: HuntPick,
     /// How near a route's point or a room's middle is reached, metres.
     pub arrive: f32,
+    /// How a route's points are walked (RynthAi's Steering).
+    pub steering: Steering,
+    /// How long a route stands after a portal or a recall, seconds.
+    pub post_portal: f32,
+    /// Back from a fight or a loot, a route goes on from its nearest point (RynthAi's Go To
+    /// Closest Waypoint).
+    pub closest_waypoint: bool,
+    /// A route goes ahead of fighting and looting (RynthAi's Boost Nav Priority).
+    pub boost_nav: bool,
     /// Hunting an area, with Auto-Combat, is turned on at login (RynthAi's Hunt On Login).
     pub on_login: bool,
+    /// A walk opens the shut doors it comes near (RynthAi's Open Doors While Navigating); off,
+    /// a door is opened only once the walk is stopped at it.
+    pub open_doors: bool,
+    /// How near a door is opened from, yards (RynthAi's Door Detection Range).
+    pub door_range: f32,
+    /// Only a door on the walk's way (RynthAi's Only Doors On My Path).
+    pub doors_on_path: bool,
+    /// A locked door is tried with keys and a lockpick (RynthAi's Auto-Unlock Doors).
+    pub unlock_doors: bool,
+    /// Dead ends of this many dungeon cells or fewer are not patrolled.
+    pub dead_ends: u32,
+    /// A room this many metres across is never left out as a dead end (RynthAi's window calls
+    /// them yards, and so does Pyreal's).
+    pub look_in: f32,
+    /// How far a sweep sees from a stop, metres.
+    pub sight: f32,
 }
 
 impl Default for WhereToHunt {
@@ -75,7 +101,18 @@ impl Default for WhereToHunt {
             coverage: Coverage::Patrol,
             pick: HuntPick::Nearest,
             arrive: HuntSettings::default().arrive,
+            steering: Steering::default(),
+            post_portal: HuntSettings::default().post_portal.as_secs_f32(),
+            closest_waypoint: true,
+            boost_nav: false,
             on_login: false,
+            open_doors: false,
+            door_range: 5.0,
+            doors_on_path: false,
+            unlock_doors: true,
+            dead_ends: HuntSettings::default().dead_ends,
+            look_in: HuntSettings::default().look_in,
+            sight: HuntSettings::default().sight,
         }
     }
 }
@@ -98,11 +135,68 @@ impl WhereToHunt {
             coverage: self.coverage,
             pick: self.pick,
             arrive: self.arrive,
+            steering: self.steering,
+            post_portal: Duration::from_secs_f32(
+                self.post_portal.clamp(POST_PORTAL.0, POST_PORTAL.1),
+            ),
+            resume_nearest: self.closest_waypoint,
+            boost_nav: self.boost_nav,
             range: f32::from(u16::try_from(self.range.clamp(RANGE.0, RANGE.1)).unwrap_or(175)),
             roam: self.roam,
+            unlock: self.unlock_doors,
+            dead_ends: self.dead_ends.min(DEAD_ENDS_MOST),
+            look_in: self.look_in.clamp(LOOK_IN.0, LOOK_IN.1),
+            sight: self.sight.clamp(SIGHT.0, SIGHT.1),
             ..HuntSettings::default()
         }
     }
+}
+
+impl WhereToHunt {
+    /// Which doors a walk opens as it goes, if any.
+    #[must_use]
+    pub fn opens_doors(&self) -> Option<crate::nav::OpensDoors> {
+        /// RynthAi's door range is in yards.
+        const YARD: f64 = 0.9144;
+        self.open_doors.then(|| crate::nav::OpensDoors {
+            range: f64::from(self.door_range.clamp(DOOR_RANGE.0, DOOR_RANGE.1)) * YARD,
+            on_path: self.doors_on_path,
+        })
+    }
+}
+
+/// The bounds of the door and dungeon patrol settings (RynthAi's own).
+pub const DOOR_RANGE: (f32, f32) = (0.1, 70.0);
+pub const DEAD_ENDS_MOST: u32 = 30;
+pub const LOOK_IN: (f32, f32) = (3.0, 40.0);
+pub const SIGHT: (f32, f32) = (5.0, 60.0);
+
+/// The bounds of the wait after a portal, seconds.
+pub const POST_PORTAL: (f32, f32) = (0.0, 30.0);
+
+/// Each steering setting: its name in `hunt.toml`, its bounds (RynthAi's own) and where it is.
+fn steering_fields(s: &mut Steering) -> [(&'static str, (f32, f32), &mut f32); 6] {
+    [
+        ("stop_turn", (1.0, 90.0), &mut s.stop_turn),
+        ("resume_turn", (1.0, 45.0), &mut s.resume_turn),
+        ("dead_zone", (0.5, 20.0), &mut s.dead_zone),
+        ("sweep", (0.5, 10.0), &mut s.sweep),
+        ("lookahead", (0.0, 30.0), &mut s.lookahead),
+        ("turn_rate", (30.0, 720.0), &mut s.turn_rate),
+    ]
+}
+
+/// A finite number of `doc`, written whole or not.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn number(doc: &toml::Table, key: &str) -> Option<f32> {
+    doc.get(key)
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+        .filter(|v| v.is_finite())
+        .map(|v| v as f32)
+}
+
+fn hundredths(v: f32) -> f64 {
+    (f64::from(v) * 100.0).round() / 100.0
 }
 
 /// `hunt.toml` read; what was wrong with it, if anything.
@@ -139,11 +233,51 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
     {
         w.arrive = (m as f32).clamp(NAV_REACH.0, NAV_REACH.1);
     }
+    for (key, (low, high), field) in steering_fields(&mut w.steering) {
+        if let Some(v) = number(&doc, key) {
+            *field = v.clamp(low, high);
+        }
+    }
+    if let Some(v) = number(&doc, "post_portal") {
+        w.post_portal = v.clamp(POST_PORTAL.0, POST_PORTAL.1);
+    }
+    if let Some(on) = doc.get("closest_waypoint").and_then(toml::Value::as_bool) {
+        w.closest_waypoint = on;
+    }
+    if let Some(on) = doc.get("boost_nav").and_then(toml::Value::as_bool) {
+        w.boost_nav = on;
+    }
+    for (key, field) in [
+        ("open_doors", &mut w.open_doors),
+        ("doors_on_path", &mut w.doors_on_path),
+        ("unlock_doors", &mut w.unlock_doors),
+    ] {
+        if let Some(on) = doc.get(key).and_then(toml::Value::as_bool) {
+            *field = on;
+        }
+    }
+    for (key, (low, high), field) in [
+        ("door_range", DOOR_RANGE, &mut w.door_range),
+        ("look_in", LOOK_IN, &mut w.look_in),
+        ("sight", SIGHT, &mut w.sight),
+    ] {
+        if let Some(v) = number(&doc, key) {
+            *field = v.clamp(low, high);
+        }
+    }
+    if let Some(n) = doc.get("dead_ends").and_then(toml::Value::as_integer) {
+        let n = n.clamp(0, i64::from(DEAD_ENDS_MOST));
+        w.dead_ends = u32::try_from(n).unwrap_or(10);
+    }
     let mut why = None;
     if let Some(c) = doc.get("coverage").and_then(toml::Value::as_str) {
         match Coverage::from_word(c) {
             Some(c) => w.coverage = c,
-            None => why = Some(format!("{FILE}: coverage is patrol, sweep or explore.")),
+            None => {
+                why = Some(format!(
+                    "{FILE}: coverage is patrol, loops, everything, sweep or explore."
+                ))
+            }
         }
     }
     if let Some(p) = doc.get("pick").and_then(toml::Value::as_str) {
@@ -197,6 +331,46 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         let metres = (f64::from(w.arrive) * 100.0).round() / 100.0;
         doc.insert("arrive".into(), metres.into());
     }
+    let (mut set, mut usual) = (w.steering, Steering::default());
+    for ((key, _, v), (_, _, was)) in steering_fields(&mut set)
+        .into_iter()
+        .zip(steering_fields(&mut usual))
+    {
+        if (*v - *was).abs() > f32::EPSILON {
+            doc.insert(key.into(), hundredths(*v).into());
+        }
+    }
+    if (w.post_portal - WhereToHunt::default().post_portal).abs() > f32::EPSILON {
+        doc.insert("post_portal".into(), hundredths(w.post_portal).into());
+    }
+    if !w.closest_waypoint {
+        doc.insert("closest_waypoint".into(), false.into());
+    }
+    if w.boost_nav {
+        doc.insert("boost_nav".into(), true.into());
+    }
+    let usual = WhereToHunt::default();
+    for (key, on, was) in [
+        ("open_doors", w.open_doors, usual.open_doors),
+        ("doors_on_path", w.doors_on_path, usual.doors_on_path),
+        ("unlock_doors", w.unlock_doors, usual.unlock_doors),
+    ] {
+        if on != was {
+            doc.insert(key.into(), on.into());
+        }
+    }
+    for (key, v, was) in [
+        ("door_range", w.door_range, usual.door_range),
+        ("look_in", w.look_in, usual.look_in),
+        ("sight", w.sight, usual.sight),
+    ] {
+        if (v - was).abs() > f32::EPSILON {
+            doc.insert(key.into(), hundredths(v).into());
+        }
+    }
+    if w.dead_ends != usual.dead_ends {
+        doc.insert("dead_ends".into(), i64::from(w.dead_ends).into());
+    }
     if w.coverage != Coverage::Patrol {
         doc.insert("coverage".into(), w.coverage.word().into());
     }
@@ -246,10 +420,10 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
             )),
             ("portal", Some(at)) => Waypoint::Portal {
                 at,
-                name: p
-                    .get("name")
-                    .as_str()
-                    .map_or_else(|| "the portal".to_owned(), str::to_owned),
+                name: p.get("name").as_str().map_or_else(
+                    || pyreal_automation::UNNAMED_PORTAL.to_owned(),
+                    str::to_owned,
+                ),
             },
             ("recall", _) => match p.get("spell").as_i64().and_then(|n| u32::try_from(n).ok()) {
                 Some(spell) => Waypoint::Recall { spell },
@@ -341,6 +515,7 @@ pub fn rooms_of(g: &pyreal_navigation::RoomGraph, dungeon: u16) -> Rooms {
                 centre: super::inventory::place_of(&r.centre),
                 cells: r.cells.iter().map(|c| c.0).collect(),
                 neighbours: r.neighbours.clone(),
+                span: r.area.sqrt(),
             })
             .collect(),
         start: g.start,
@@ -579,7 +754,25 @@ mod tests {
             coverage: pyreal_automation::Coverage::Sweep,
             pick: pyreal_automation::HuntPick::Pack,
             arrive: 5.5,
+            steering: pyreal_automation::Steering {
+                stop_turn: 35.0,
+                resume_turn: 8.0,
+                dead_zone: 2.5,
+                sweep: 3.0,
+                lookahead: 6.0,
+                turn_rate: 720.0,
+            },
+            post_portal: 1.25,
+            closest_waypoint: false,
+            boost_nav: true,
             on_login: true,
+            open_doors: true,
+            door_range: 12.5,
+            doors_on_path: true,
+            unlock_doors: false,
+            dead_ends: 3,
+            look_in: 25.0,
+            sight: 45.0,
         };
         let (back, why) = where_to_hunt(&where_to_hunt_toml(&w));
         assert_eq!(why, None);
@@ -597,7 +790,19 @@ mod tests {
         assert!(!w.settings().roam);
         assert!(where_to_hunt("").0.settings().roam);
         let arrive = |text: &str| where_to_hunt(text).0.settings().arrive;
-        assert!((arrive("") - 3.0).abs() < f32::EPSILON, "as set");
+        assert!((arrive("") - 1.5).abs() < f32::EPSILON, "RynthAi's");
+        let steered = where_to_hunt(
+            "stop_turn = 500
+turn_rate = 1
+post_portal = 99
+",
+        )
+        .0;
+        assert_eq!(
+            (steered.steering.stop_turn, steered.steering.turn_rate),
+            (90.0, 30.0)
+        );
+        assert!((steered.post_portal - 30.0).abs() < f32::EPSILON);
         assert!((arrive("arrive = 90\n") - 20.0).abs() < f32::EPSILON);
         assert!((arrive("arrive = 0\n") - 0.5).abs() < f32::EPSILON);
         let (_, why) = where_to_hunt("centre = { cell = 5 }\n");
@@ -610,10 +815,12 @@ mod tests {
             (w.coverage, why),
             (pyreal_automation::Coverage::Explore, None)
         );
-        let (_, why) = where_to_hunt("coverage = \"everything\"\n");
+        let (w, _) = where_to_hunt("coverage = \"everything\"\n");
+        assert_eq!(w.coverage, pyreal_automation::Coverage::Everything);
+        let (_, why) = where_to_hunt("coverage = \"all\"\n");
         assert_eq!(
             why.as_deref(),
-            Some("hunt.toml: coverage is patrol, sweep or explore.")
+            Some("hunt.toml: coverage is patrol, loops, everything, sweep or explore.")
         );
         let (w, why) = where_to_hunt("not toml");
         assert!(why.is_some());

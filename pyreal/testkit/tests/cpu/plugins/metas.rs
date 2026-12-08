@@ -371,6 +371,7 @@ fn a_metas_command_words_and_options_reach_the_automation_and_the_world() {
               \t\t\tDoExpr {setvar[pets, 1]}\n\
               \t\t\tSetOpt {SummonPets} {getvar[pets]==1}\n\
               \t\t\tChat {/vt opt set OpenDoors true}\n\
+              \t\t\tChat {/vt opt set AutoStack true}\n\
               \t\t\tChat {/ub prepclick yes}\n\
               \t\t\tChat {/vt nav load Nowhere}\n\
               \t\t\tSetState {Done}\n~~ }\n\
@@ -391,8 +392,10 @@ fn a_metas_command_words_and_options_reach_the_automation_and_the_world() {
     let s = run.host().automation().expect("engine").combat.settings();
     assert!((s.range - 12.0).abs() < 0.01, "{}", s.range);
     assert!(s.summon, "SetOpt's value was evaluated");
+    let hunt = &run.host().automation().expect("engine").where_to_hunt;
+    assert!(hunt.open_doors, "OpenDoors turned opening doors on");
     for said in [
-        "/vt opt set OpenDoors true: OpenDoors is not available here: Pyreal's automation doesn't open doors.",
+        "/vt opt set AutoStack true: AutoStack is not available here: Auto-Loot doesn't stack items by itself.",
         "/ub prepclick yes: /ub prepclick yes is not available here: Pyreal answers the game's yes-or-no questions only for a plugin's own combine.",
     ] {
         assert!(out.contains(&said.to_owned()), "{said} in {out:?}");

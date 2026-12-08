@@ -57,6 +57,7 @@
 //! doors on it, answered without moving, as `nav.plan` is. Whether a straight line between two
 //! places is clear (`nav.sight`) is the frame's own answer, swept through the body's world.
 
+use pyreal_automation::command::Steering;
 use pyreal_client_runtime::frame_hook::{HookFrame, NavKey, NavRequest};
 use pyreal_client_runtime::travel::{
     Learned, TravelAllow, TravelEvent, TravelLeg, TravelPlan, TravelRequest, TravelRoute,
@@ -72,7 +73,9 @@ use crate::overlay::Anchor;
 use crate::places;
 
 mod escape;
+mod route_leg;
 pub use escape::{near_portal, nearest_named, on_foot, portals, PORTAL_KEEP_OUT};
+use route_leg::RouteLeg;
 
 /// How far off the target's bearing, in degrees, a move to may be and still run; beyond it, it
 /// stops and turns in place.
@@ -107,6 +110,13 @@ pub const DOOR_ACROSS: f64 = 1.0;
 /// a journey's walk gives a door.
 pub const DOOR_WAIT: f64 = 4.0;
 pub const DOOR_TRIES: u32 = 4;
+/// A walk that opens doors as it goes takes one for on its way this far to either side of it,
+/// and no higher or lower than this, metres (RynthAi's figures).
+const PATH_DOOR_ACROSS: f64 = 1.5;
+const PATH_DOOR_RISE: f64 = 4.0;
+/// Seconds a door that would not open as a walk went by is left alone, for the walk's own ways
+/// round it and the hunt's keys and lockpicks.
+const DOOR_LEFT: f64 = 30.0;
 /// The physics state of an object that bodies pass through: a door standing open.
 const ETHEREAL: u32 = 0x0000_0004;
 /// The most points one move along takes.
@@ -117,6 +127,10 @@ pub const CHAIN_FRAMES: u32 = 2;
 /// And at most this long, in seconds, however few frames that is: at a low frame rate the
 /// plugin has the one frame it hears of the arrival in.
 pub const CHAIN_SECS: f64 = 0.1;
+/// A route's leg with another to walk after it holds the run longer: the engine hears of the
+/// arrival, moves its route on and asks for the next walk.
+pub const ROUTE_CHAIN_FRAMES: u32 = 6;
+pub const ROUTE_CHAIN_SECS: f64 = 0.3;
 /// How long, in seconds, a change of the run lock asked of the client stands for the lock
 /// before the client shows it: it takes the change a frame or more later.
 pub const LOCK_ASKED_SECS: f64 = 0.5;
@@ -185,6 +199,15 @@ struct Chain {
     follower: Option<Follower>,
 }
 
+/// Which shut doors a walk opens as it goes (RynthAi's Open Doors While Navigating).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpensDoors {
+    /// How near a door must be, metres.
+    pub range: f64,
+    /// Only a door across the way to the point and on to the next; else any within range.
+    pub on_path: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Running {
     plugin: String,
@@ -214,6 +237,10 @@ struct Running {
     chase: Option<Chase>,
     /// A hunt's straight walk: how it gets itself unstuck.
     walk: Option<escape::Escape>,
+    /// A route's leg: its steering.
+    leg: Option<RouteLeg>,
+    /// A walk that opens doors as it goes.
+    opens: Option<OpensDoors>,
 }
 
 /// The appraised property a door's lock is picked against (its resistance, as an appraisal
@@ -294,6 +321,8 @@ pub struct Nav {
     /// The doors the server has answered a use of as locked, until one is seen open: a move along
     /// meeting one does not use it again.
     locked_doors: std::collections::BTreeSet<ObjectId>,
+    /// The doors a walk could not open as it went by, until when it leaves each alone.
+    left_doors: std::collections::BTreeMap<ObjectId, f64>,
     /// A movement just arrived, what it ran with still held.
     chain: Option<Chain>,
     /// What an arrival held was let go of for another action of the plugin's, which waits a
@@ -385,8 +414,25 @@ impl Nav {
             door: None,
             chase: None,
             walk: None,
+            leg: None,
+            opens: None,
         });
         old.map(|r| settled(&r, Err("replaced".into())))
+    }
+
+    /// The straight walk just started is a route's leg: it is steered as RynthAi steers one,
+    /// toward `next` after it when there is one.
+    pub fn steer_as_route(&mut self, steering: Steering, next: Option<Position>, tight: bool) {
+        if let Some(r) = self.running.as_mut() {
+            r.leg = Some(RouteLeg::new(steering, next, tight));
+        }
+    }
+
+    /// The walk just started opens doors as it goes.
+    pub fn open_doors_on_walk(&mut self, doors: OpensDoors) {
+        if let Some(r) = self.running.as_mut() {
+            r.opens = Some(doors);
+        }
     }
 
     /// The controls held for the movement that just ended between frames are let go at the next
@@ -1032,9 +1078,22 @@ impl Nav {
                             .walk
                             .as_ref()
                             .is_some_and(|e| e.busy() || now - best_at > escape::ESCAPE_AFTER);
-                        if d <= range {
+                        let there = match r.leg.as_mut() {
+                            Some(leg) => leg.arrived(&me, &at, range, now, |to| {
+                                self.goes_straight(frame, &me, to, now)
+                            }),
+                            None => d <= range,
+                        };
+                        if there {
+                            // A route's leg with nothing to run on to stops on its point.
+                            if r.leg.as_ref().is_some_and(|l| !l.runs_on()) {
+                                self.run(frame, &plugin, false);
+                            }
                             self.arrived(&r, now);
                             Some(Ok(Value::map().with("distance", (d * 10.0).round() / 10.0)))
+                        } else if self.open_near(&mut r, frame, &me, &at, now) {
+                            r.best = Some((d, now));
+                            None
                         } else if escaping {
                             if self.escape(&mut r, frame, &me, &at, range, now) {
                                 return None;
@@ -1051,7 +1110,13 @@ impl Nav {
                             self.run(frame, &plugin, false);
                             Some(Err("timeout".to_owned()))
                         } else {
-                            if !stopping {
+                            if let Some(leg) = r.leg.as_mut() {
+                                let drive = leg.drive(&me, &at, range, now);
+                                self.run(frame, &plugin, drive.run);
+                                if let Some(heading) = drive.heading {
+                                    frame.nav(NavRequest::Heading(heading));
+                                }
+                            } else if !stopping {
                                 self.steer(&mut r, frame, &me, &at, range, now);
                             }
                             None
@@ -1179,10 +1244,15 @@ impl Nav {
     /// `r` arrived: what it ran with stays held a moment, for its plugin's next movement.
     fn arrived(&mut self, r: &Running, now: f64) {
         if self.run_owner.as_deref() == Some(r.plugin.as_str()) || !self.held.is_empty() {
+            let (frames, secs) = if r.leg.as_ref().is_some_and(RouteLeg::runs_on) {
+                (ROUTE_CHAIN_FRAMES, ROUTE_CHAIN_SECS)
+            } else {
+                (CHAIN_FRAMES, CHAIN_SECS)
+            };
             self.chain = Some(Chain {
                 plugin: r.plugin.clone(),
-                frames: CHAIN_FRAMES,
-                until: now + CHAIN_SECS,
+                frames,
+                until: now + secs,
                 follower: r.follower.clone(),
             });
         }
@@ -1269,6 +1339,102 @@ impl Nav {
                 Some(Err("stuck".to_owned()))
             }
         }
+    }
+
+    /// A walk that opens doors as it goes: with a shut door near, it stands while the door is
+    /// used, and `true` is answered. A door that will not open (locked, the server says, or
+    /// still shut after its uses) is left alone for a while and the walk goes on: it never
+    /// ends the walk. A door only a lever works is left to the hunt.
+    #[allow(clippy::cast_possible_truncation)]
+    fn open_near(
+        &mut self,
+        r: &mut Running,
+        frame: &mut HookFrame<'_>,
+        me: &Position,
+        at: &Position,
+        now: f64,
+    ) -> bool {
+        let Some(doors) = r.opens else {
+            return false;
+        };
+        if r.walk.as_ref().is_some_and(|e| e.busy()) {
+            return false;
+        }
+        self.left_doors.retain(|_, until| now < *until);
+        let open = |id: ObjectId| {
+            frame
+                .world
+                .physics(id)
+                .is_some_and(|p| p.state & ETHEREAL != 0)
+        };
+        let (door, since, tries) = match r.door {
+            Some((door, ..)) if open(door) => {
+                self.locked_doors.remove(&door);
+                r.door = None;
+                return false;
+            }
+            Some(used) => used,
+            None => {
+                let (ax, ay, az) = places::global(me);
+                let mut way = vec![(ax, ay)];
+                for p in std::iter::once(*at).chain(r.leg.as_ref().and_then(RouteLeg::next)) {
+                    let (x, y, _) = places::global(&p);
+                    way.push((x, y));
+                }
+                let on_way = |x: f64, y: f64| {
+                    way.windows(2).any(|leg| {
+                        let ((fx, fy), (tx, ty)) = (leg[0], leg[1]);
+                        let (dx, dy) = (tx - fx, ty - fy);
+                        let len2 = (dx * dx + dy * dy).max(1e-6);
+                        let t = (((x - fx) * dx + (y - fy) * dy) / len2).clamp(0.0, 1.0);
+                        ((x - fx - t * dx).powi(2) + (y - fy - t * dy).powi(2)).sqrt()
+                            <= PATH_DOOR_ACROSS
+                    })
+                };
+                let nearest = frame
+                    .world
+                    .tables
+                    .weenies
+                    .iter()
+                    .filter(|(id, w)| {
+                        crate::reads::class_of(w).1 == "Door"
+                            && crate::automation::combat::lever_only(w.pwd.useability) != Some(true)
+                            && !open(*id)
+                            && !self.locked_doors.contains(id)
+                            && !self.left_doors.contains_key(id)
+                    })
+                    .filter_map(|(id, _)| {
+                        let place = frame.places.object(id)?;
+                        let (x, y, z) = places::global(&place);
+                        let near = places::ground_distance(me, &place);
+                        (near <= doors.range
+                            && (z - az).abs() <= PATH_DOOR_RISE
+                            && (!doors.on_path || on_way(x, y)))
+                        .then_some((near, id))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                let Some((_, door)) = nearest else {
+                    return false;
+                };
+                (door, f64::NEG_INFINITY, 0)
+            }
+        };
+        let waited = now - since > DOOR_WAIT;
+        if self.locked_doors.contains(&door) || (waited && tries >= DOOR_TRIES) {
+            self.left_doors.insert(door, now + DOOR_LEFT);
+            r.door = None;
+            return false;
+        }
+        self.run(frame, &r.plugin, false);
+        self.set_held(frame, NavKey::Forward, false);
+        self.set_turn(frame, None);
+        if waited {
+            frame.request(pyreal_client_contract::UiRequest::Use(door));
+            r.door = Some((door, now, tries + 1));
+        } else {
+            r.door = Some((door, since, tries));
+        }
+        true
     }
 
     /// A shut door across a move along's way, near: the character stands, and the door is used,

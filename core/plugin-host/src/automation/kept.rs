@@ -139,10 +139,7 @@ impl Kept {
             }
         } else {
             self.on.remove(&f);
-            self.on.retain(|g| g.needs() != Some(f));
-            if after.is_empty() {
-                self.set_paused(false);
-            }
+            self.on.retain(|g| g.goes_with() != Some(f));
         }
     }
 
@@ -234,7 +231,7 @@ mod tests {
             &set(&[]),
         );
         assert!(k.on.contains(&BotFeature::CombatUnattended));
-        // Auto-Combat off takes the ways of hunting with it, refused ones too.
+        // Auto-Combat off takes what goes with it, refused ones too.
         k.paused = true;
         k.switched(
             BotFeature::Combat,
@@ -244,7 +241,7 @@ mod tests {
             &set(&[]),
         );
         assert!(k.on.is_empty());
-        assert!(!k.paused);
+        assert!(k.paused, "a stopped macro stays stopped");
         // The area in place of the route.
         k.on.insert(BotFeature::CombatRoute);
         k.switched(
