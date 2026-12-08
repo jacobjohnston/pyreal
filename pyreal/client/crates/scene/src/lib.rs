@@ -7,7 +7,8 @@
 //! `pyreal-primitives`, `pyreal-dat`, `pyreal-assets`, `pyreal-physics`, `pyreal-animation`,
 //! `pyreal-audio`, `pyreal-world-data`, `pyreal-world-render` (the sky's day groups and the preview
 //! spaces' model), the picture codecs (`pyreal-codecs`), the contract's camera and overlay types
-//! (`pyreal-client-contract`), character creation's model (`pyreal-chargen`) and the art pack
+//! (`pyreal-client-contract`), character creation's model (`pyreal-chargen`), the passable land
+//! shading (`pyreal-navigation`) and the art pack
 //! (`pyreal-art-pack`, re-exported as `art_pack`). **Used by** the client shell
 //! (`pyreal-client-shell`) and the desktop client (`pyreal-client`).
 //!
@@ -41,6 +42,9 @@ pub mod first_pixel;
 /// The presentation on the engine.
 #[cfg(gpu)]
 pub mod gpu;
+/// The land's passability on the drawn ground.
+#[cfg(gpu)]
+pub mod land_shade;
 /// Marks a front end places in the world, and their geometry.
 pub mod marks;
 /// The popped-out windows' surfaces.

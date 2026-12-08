@@ -126,7 +126,7 @@ A line of text.
 | property | takes |
 |---|---|
 | `text` | a string |
-| `color` | a colour, "#RRGGBB" or a number 0xRRGGBB |
+| `color` | a color, "#RRGGBB" or a number 0xRRGGBB |
 | `width` | a whole number from 0 to 10000 |
 | `tooltip` | a string |
 | `grow` | a number from 0 to 1000 |
@@ -278,7 +278,7 @@ A free drawing `width` by `height` pixels: its `draw` commands (`line`, `rect`, 
 |---|---|
 | `width` | a whole number from 0 to 10000 |
 | `height` | a whole number from 0 to 10000 |
-| `background` | a colour, "#RRGGBB" or a number 0xRRGGBB |
+| `background` | a color, "#RRGGBB" or a number 0xRRGGBB |
 | `draw` | a list of draw commands (`line`, `rect`, `circle`, `text`) |
 | `grow` | a number from 0 to 1000 |
 | `min_width` | a whole number from 0 to 10000 |
