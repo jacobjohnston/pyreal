@@ -13,6 +13,9 @@ use super::plugins::host_mut;
 use super::{ClientShell, Cx};
 use crate::platform::host::Host;
 
+/// How far over a route's point its text stands, metres.
+const LABEL_RISE: f32 = 1.0;
+
 /// The route last read, kept while it stays the same so a frame builds nothing new.
 #[derive(Debug, Default)]
 pub(crate) struct NavMarksSurface {
@@ -21,6 +24,8 @@ pub(crate) struct NavMarksSurface {
     route: NavRoute,
     /// The marks of the frame, kept to reuse their room.
     marks: Vec<NavMark>,
+    /// The text over the points of the frame, with where each stands.
+    labels: Vec<(pyreal_primitives::Position, String)>,
 }
 
 /// Held, the route cannot be dropped and another made at its address while it is the key.
@@ -80,6 +85,7 @@ impl<H: Host> ClientShell<H> {
         let shown = self.horizon.ui.as_ref().and_then(|ui| ui.nav_marks_shown());
         let surface = &mut self.nav_marks;
         surface.marks.clear();
+        surface.labels.clear();
         if let Some(settings) = shown {
             if let Some(host) = host_mut(cx) {
                 let here = host.overlays().player;
@@ -104,11 +110,37 @@ impl<H: Host> ClientShell<H> {
                             settings,
                             &mut surface.marks,
                         );
+                        nav_marks::labels(
+                            &surface.route,
+                            here.as_ref(),
+                            settings,
+                            &mut surface.labels,
+                        );
                     }
                 }
             }
         }
         cx.present_mut().set_nav_marks(&surface.marks);
+        // RynthSuite's colouring of the land a character can't cross.
+        let shade = self
+            .horizon
+            .ui
+            .as_ref()
+            .and_then(|ui| ui.land_shade_shown());
+        cx.present_mut().set_land_shade(shade);
+        // The text stands a little over each point.
+        let labels = surface
+            .labels
+            .iter()
+            .filter_map(|(at, text)| {
+                let mut over = *at;
+                over.frame.origin.z += LABEL_RISE;
+                cx.screen_point(&over).map(|(x, y)| (x, y, text.clone()))
+            })
+            .collect();
+        if let Some(ui) = self.horizon.ui.as_mut() {
+            ui.set_nav_labels(labels);
+        }
     }
 }
 

@@ -20,6 +20,8 @@ pyreal-assets.workspace = true
 pyreal-world-data.workspace = true
 # The outdoor tests place scenery and landblock statics the way the client does.
 pyreal-client-runtime.workspace = true
+# The drawn ground, to show passability never follows Landscape Smoothing.
+pyreal-terrain.workspace = true
 
 [features]
 # Tier switch only: no code is gated on it. It selects the `dat` test binary, whose

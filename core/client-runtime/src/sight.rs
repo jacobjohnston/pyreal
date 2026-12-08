@@ -11,7 +11,8 @@
 //! which meets the walls, a low table or an altar the body cannot step onto, and anything placed in
 //! the way; and the floor looked for under the line every [`FLOOR_STEP`]
 //! metres, each no more than a step above or below the last, so a walk that would step off a ledge
-//! or into a pit is not straight.
+//! or into a pit is not straight. Outdoors the floor must also be land the server walks: no
+//! triangle too steep to stand on and no landblock of water.
 
 use std::cell::RefCell;
 
@@ -204,9 +205,12 @@ impl<'w> Sight<'w> {
                 floor + FLOOR_RISE + SIGHT_RADIUS + 0.05,
             );
             top.cell = cell;
-            let Some(c) = world.adjust_position(&top, Vec3::ZERO).and_then(|(_, c)| c) else {
+            let Some((over, Some(c))) = world.adjust_position(&top, Vec3::ZERO) else {
                 return Some(Err(Snag::NoCell { at }));
             };
+            if let Some(snag @ Snag::Water { .. }) = land_snag(&world, &over, f32::NAN, at) {
+                return Some(Err(snag));
+            }
             cell = c;
             let top = Position::new(c, top.frame);
             let mut bottom = top;
@@ -231,6 +235,9 @@ impl<'w> Sight<'w> {
                     rise: stood - floor,
                 }));
             }
+            if let Some(snag) = land_snag(&world, &t.sphere_path.curr_pos, stood, at) {
+                return Some(Err(snag));
+            }
             floor = stood;
         }
         if (floor - b.z).abs() > END_RISE {
@@ -254,6 +261,31 @@ pub enum Snag {
     NoCell { at: f32 },
     /// The floor at the end is on another level from the end.
     Level { rise: f32 },
+    /// Land too steep to stand on this far along, as the server judges it.
+    Steep { at: f32 },
+    /// A landblock of water this far along, which stops a walking body.
+    Water { at: f32 },
+}
+
+/// How far above the land's triangle a probe's floor may be and still be the land, metres: the
+/// probe's sphere rides up to about this much over a steep face.
+const ON_LAND: f32 = 0.5;
+
+/// What the original land says of the floor a probe found at height `stood` over `p`, this far
+/// `at`: steep where its triangle is too steep and the floor is that triangle, not a bridge
+/// over it; water anywhere in a landblock of water. The drawn ground plays no part.
+fn land_snag(world: &PhysicsWorld, p: &Position, stood: f32, at: f32) -> Option<Snag> {
+    use pyreal_physics::Footing;
+    if !p.cell.is_outdoor() {
+        return None;
+    }
+    let land = world.land().landblock(p.cell.landblock())?;
+    let (z, footing) = land.ground_at(p.frame.origin)?;
+    match footing {
+        Footing::Water => Some(Snag::Water { at }),
+        Footing::Steep if (stood - z).abs() <= ON_LAND => Some(Snag::Steep { at }),
+        _ => None,
+    }
 }
 
 /// `p` raised `h` metres.

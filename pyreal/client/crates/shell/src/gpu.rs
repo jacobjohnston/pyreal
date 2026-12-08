@@ -373,6 +373,10 @@ mod imp {
             self.device.set_nav_marks(marks);
         }
 
+        fn set_land_shade(&mut self, shade: Option<pyreal_client_contract::overlay::LandShade>) {
+            self.device.set_land_shade(shade);
+        }
+
         fn set_tele_aim(&mut self, at: Option<(f32, f32)>) {
             self.device.set_tele_aim(at);
         }

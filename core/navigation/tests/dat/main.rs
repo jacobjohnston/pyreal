@@ -11,6 +11,7 @@ mod interiors;
 mod obstacles;
 mod outdoors;
 mod parts;
+mod passability;
 mod patches;
 mod room_times;
 mod routes;

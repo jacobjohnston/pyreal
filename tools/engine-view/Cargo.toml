@@ -20,6 +20,8 @@ pyreal-engine.workspace = true
 pyreal-dat.workspace = true
 pyreal-primitives.workspace = true
 pyreal-world-data.workspace = true
+# The land's passability for --land-shade.
+pyreal-navigation.workspace = true
 # Motion commands for the bodies it places.
 pyreal-animation.workspace = true
 # A character dressed as creation dresses one: the creation tables and their palette sets.

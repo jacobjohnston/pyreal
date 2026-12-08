@@ -57,6 +57,7 @@ mod follow;
 mod gridhash;
 mod journey;
 mod mesh;
+pub mod passability;
 mod path;
 mod places;
 mod portals;

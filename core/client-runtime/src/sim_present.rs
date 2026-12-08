@@ -344,6 +344,9 @@ impl Presentation for SimPresentation {
     fn set_nav_marks(&mut self, marks: &[pyreal_client_contract::overlay::NavMark]) {
         self.device.set_nav_marks(marks);
     }
+    fn set_land_shade(&mut self, shade: Option<pyreal_client_contract::overlay::LandShade>) {
+        self.device.set_land_shade(shade);
+    }
 
     fn preview_ensure(
         &mut self,

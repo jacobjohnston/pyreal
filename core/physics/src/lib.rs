@@ -49,7 +49,7 @@ pub use cell::{Cell, CellArray, CellResolver, CellRuntime};
 pub use geom::{
     BBoxExt, BspTree, CylSphere, CylSphereExt, Plane, PlaneExt, Polygon, Sphere, SphereExt,
 };
-pub use land::{LandblockCollision, SurfChar, WaterType};
+pub use land::{Footing, LandblockCollision, SurfChar, WaterType};
 pub use math::V3;
 pub use motion::{MotionSource, NullMotion, ScriptedMotion};
 pub use obj::{

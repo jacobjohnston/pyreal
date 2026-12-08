@@ -33,6 +33,7 @@ pyreal-world-render.workspace = true
 pyreal-dat.workspace = true
 pyreal-assets.workspace = true
 pyreal-physics.workspace = true
+pyreal-navigation.workspace = true
 pyreal-animation.workspace = true
 # The landscape's terrain neighbourhood, which picks the ambient sounds.
 pyreal-audio.workspace = true

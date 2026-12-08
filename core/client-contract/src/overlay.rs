@@ -227,6 +227,32 @@ pub struct NavMark {
     pub next: bool,
     /// A trail runs on the ground to it from the mark before it.
     pub joined: bool,
+    /// How thick its ring's lines and the trail to it are drawn, as a share of the usual.
+    pub ring_weight: f32,
+    pub trail_weight: f32,
+}
+
+/// The land's passability laid on the drawn ground round the character: each triangle of the
+/// original land within the radius coloured by what a walking body makes of it, as the server
+/// judges it (`pyreal_navigation::passability`), however smoothed the ground is drawn. Whoever
+/// asks picks the colours; a colour of no alpha leaves that kind undrawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandShade {
+    /// How far round the character, metres.
+    pub radius: f32,
+    /// The most triangles coloured, the nearest kept.
+    pub most: usize,
+    /// Walkable ground, packed `0xAARRGGBB`.
+    pub floor: u32,
+    /// Walkable ground under water the body wades.
+    pub wade: u32,
+    /// Ground too steep to stand on.
+    pub steep: u32,
+    /// A landblock of water, which stops a walking body.
+    pub water: u32,
+    /// How opaque the rim of steep ground or water is drawn in its own colour where it meets
+    /// ground a body walks, 0 to 1; 0 draws no rim.
+    pub outline: f32,
 }
 
 /// Where an administrator's teleport aims: the drawn surface under the pointer (the ground, a

@@ -434,6 +434,73 @@ impl LandblockCollision {
     }
 }
 
+/// What a walking body makes of one terrain triangle, by the server's rules (ACE
+/// `LandCell.find_env_collisions`, `ObjectInfo.ValidateWalkable`, `PhysicsGlobals.FloorZ`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Footing {
+    /// Walkable ground: the normal is at least [`crate::globals::FLOOR_Z`] up.
+    Floor,
+    /// Walkable ground in a cell with water: the body wades, sunk by the water's depth.
+    Wade,
+    /// Too steep to stand on: the normal leans past [`crate::globals::FLOOR_Z`].
+    Steep,
+    /// A landblock entirely of water: every body but a viewer or a missile is stopped.
+    Water,
+}
+
+impl Footing {
+    /// Whether a body can walk on it.
+    #[must_use]
+    pub const fn walkable(self) -> bool {
+        matches!(self, Self::Floor | Self::Wade)
+    }
+}
+
+impl LandblockCollision {
+    /// The footing of triangle `which` (0 or 1, as [`Self::polygons`] holds them) of land cell
+    /// `(cx, cy)`: blocking water first, then the slope, then wading.
+    #[must_use]
+    pub fn footing(&self, cx: usize, cy: usize, which: usize) -> Option<Footing> {
+        let k = self.side_polygon_count as usize * cx + cy;
+        let poly = self.polygons.get(2 * k + which.min(1))?;
+        let water = *self.cell_water.get(k)?;
+        Some(if self.water_type == WaterType::EntirelyWater {
+            Footing::Water
+        } else if poly.plane.normal.z < crate::globals::FLOOR_Z {
+            Footing::Steep
+        } else if water == WaterType::NotWater {
+            Footing::Floor
+        } else {
+            Footing::Wade
+        })
+    }
+
+    /// The footing of the triangle under block-local `local`; `None` off the block.
+    #[must_use]
+    pub fn footing_at(&self, local: Vec3) -> Option<Footing> {
+        self.ground_at(local).map(|(_, f)| f)
+    }
+
+    /// The ground's height under block-local `local` and its footing; `None` off the block.
+    #[must_use]
+    pub fn ground_at(&self, local: Vec3) -> Option<(f32, Footing)> {
+        use crate::geom::PlaneExt;
+        let (cx, cy) = (landdefs::cell_of(local.x), landdefs::cell_of(local.y));
+        if !(0..8).contains(&cx) || !(0..8).contains(&cy) || self.side_cell_count != 8 {
+            return None;
+        }
+        #[allow(clippy::cast_sign_loss)]
+        let (cx, cy) = (cx as usize, cy as usize);
+        let k = self.side_polygon_count as usize * cx + cy;
+        let which = usize::from(!self.polygons[2 * k].point_in_poly2d(local, PolySide::Positive));
+        let mut p = Vec3::new(local.x, local.y, 0.0);
+        if !self.polygons[2 * k + which].plane.set_height(&mut p) {
+            return None;
+        }
+        Some((p.z, self.footing(cx, cy, which)?))
+    }
+}
+
 /// Look at the cell's four corner vertices.
 /// Returns `(any_water, all_water)`.
 #[must_use]
@@ -856,5 +923,49 @@ mod tests {
         h[0] = 1;
         let bumpy = block(h, [0; VERTEX_COUNT]);
         assert!(bumpy.polygons.iter().any(|p| p.pos_surface == 1));
+    }
+
+    /// A ramp along x rising `per` table steps (2 m each) a vertex.
+    fn ramp(per: u8, terrain: [u16; VERTEX_COUNT]) -> LandblockCollision {
+        let mut h = [0_u8; VERTEX_COUNT];
+        for x in 0..9 {
+            for y in 0..9 {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    h[x * 9 + y] = x as u8 * per;
+                }
+            }
+        }
+        block(h, terrain)
+    }
+
+    #[test]
+    fn footing_turns_steep_just_past_the_floor_z() {
+        // 26 m over a 24 m cell keeps the normal above FLOOR_Z, 28 m drops it below.
+        let gentle = ramp(13, [0; VERTEX_COUNT]);
+        let steep = ramp(14, [0; VERTEX_COUNT]);
+        for (cx, cy, which) in [(0, 0, 0), (3, 5, 1), (7, 7, 0)] {
+            assert_eq!(gentle.footing(cx, cy, which), Some(Footing::Floor));
+            assert_eq!(steep.footing(cx, cy, which), Some(Footing::Steep));
+        }
+        let at = Vec3::new(30.0, 40.0, 0.0);
+        assert_eq!(gentle.footing_at(at), Some(Footing::Floor));
+        assert_eq!(steep.footing_at(at), Some(Footing::Steep));
+        assert_eq!(steep.footing_at(Vec3::new(-1.0, 4.0, 0.0)), None);
+    }
+
+    #[test]
+    fn footing_wades_in_water_cells_and_stops_in_a_block_of_water() {
+        // Terrain type 16 (running water) is word 16 << 2.
+        let mut t = [0_u16; VERTEX_COUNT];
+        t[0] = 16 << 2;
+        let b = ramp(0, t);
+        assert_eq!(b.footing(0, 0, 0), Some(Footing::Wade));
+        assert_eq!(b.footing(1, 1, 0), Some(Footing::Floor));
+        let sea = ramp(14, [16 << 2; VERTEX_COUNT]);
+        assert_eq!(sea.water_type, WaterType::EntirelyWater);
+        assert_eq!(sea.footing(4, 4, 1), Some(Footing::Water));
+        assert!(!Footing::Water.walkable() && !Footing::Steep.walkable());
+        assert!(Footing::Wade.walkable() && Footing::Floor.walkable());
     }
 }
