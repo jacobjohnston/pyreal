@@ -337,6 +337,7 @@ fn a_settings_list_hanging_past_its_window_takes_the_press_from_the_window_under
         key: "Test".into(),
         anchor,
         names: (0..6).map(|i| format!("Choice {i}")).collect(),
+        tips: Vec::new(),
         at: 0,
         top: 0,
     });

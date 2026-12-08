@@ -227,9 +227,17 @@ fn a_quality_preset_sets_its_values_and_shows_until_a_box_changes() {
     let (shown, at) = presets_shown(&mut h, &state);
     assert_eq!(
         shown,
-        ["Very Low", "Low", "Medium", "High", "Ultra", "Custom"]
+        [
+            "Old School",
+            "Very Low",
+            "Low",
+            "Medium",
+            "High",
+            "Ultra",
+            "Custom"
+        ]
     );
-    assert_eq!(at, 5);
+    assert_eq!(at, 6);
     // High chosen: what it sets is set, and it is shown, though Medium sets the same.
     let r =
         h.ui.windows
@@ -241,18 +249,21 @@ fn a_quality_preset_sets_its_values_and_shows_until_a_box_changes() {
     h.frame(&state);
     h.release();
     h.frame(&state);
-    h.ui.windows.options_page.choose_in_open_list(3);
+    h.ui.windows.options_page.choose_in_open_list(4);
     let asked = h.frame(&state).requests;
-    for (name, value) in fidelity::PRESETS[3].values() {
+    for (name, value) in fidelity::PRESETS[4].values() {
         assert_eq!(sets(&asked, name), Some(value), "{name}");
     }
     let (shown, at) = presets_shown(&mut h, &state);
-    assert_eq!(shown, ["Very Low", "Low", "Medium", "High", "Ultra"]);
-    assert_eq!(at, 3);
+    assert_eq!(
+        shown,
+        ["Old School", "Very Low", "Low", "Medium", "High", "Ultra"]
+    );
+    assert_eq!(at, 4);
     // A box of the preset's changed: the player's own settings.
     let asked = tick(&mut h, &state, caption(names::SHADOWS));
     assert_eq!(sets(&asked, names::SHADOWS), Some(PrefValue::Bool(false)));
-    assert_eq!(presets_shown(&mut h, &state).1, 5);
+    assert_eq!(presets_shown(&mut h, &state).1, 6);
 }
 
 #[test]
@@ -266,14 +277,14 @@ fn the_preset_suggested_for_the_graphics_card_is_set_by_its_button() {
     });
     h.frame(&state);
     let asked = tick(&mut h, &state, "Use High");
-    for (name, value) in fidelity::PRESETS[3].values() {
+    for (name, value) in fidelity::PRESETS[4].values() {
         assert_eq!(sets(&asked, name), Some(value), "{name}");
     }
     assert_eq!(
         sets(&asked, auto_quality::CHOSEN_PRESET),
         Some(PrefValue::Int(3))
     );
-    assert_eq!(presets_shown(&mut h, &state).1, 3);
+    assert_eq!(presets_shown(&mut h, &state).1, 4);
     // In use, the button is greyed and sets nothing.
     let asked = tick(&mut h, &state, "Use High");
     assert_eq!(sets(&asked, auto_quality::CHOSEN_PRESET), None);
@@ -478,7 +489,7 @@ fn the_client_page_is_an_interface_tab_a_graphics_tab_and_a_sound_tab() {
     }
     for row in [
         "Interface Scale",
-        "Colour Scheme",
+        "Color Scheme",
         BLUR_CAPTION,
         "Status Bar Style",
         "Assess Looted Items",
@@ -564,6 +575,7 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
     let keys: Vec<&str> = own.iter().map(|(k, _)| k.as_str()).collect();
     for key in [
         "scale",
+        "cursor-size",
         "colour-scheme",
         "status-bar-style",
         "waypoints",
@@ -589,6 +601,7 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
         assert!(keys.contains(&key), "{key} in {keys:?}");
     }
     assert!(own.contains(&("scale".to_owned(), "auto".to_owned())));
+    assert!(own.contains(&("cursor-size".to_owned(), "100%".to_owned())));
     assert!(own.contains(&("colour-scheme".to_owned(), "horizon".to_owned())));
     for kept in ["movement", "chat-input", "gamepad", "minimap-rotates"] {
         assert!(!keys.contains(&kept), "{kept}");

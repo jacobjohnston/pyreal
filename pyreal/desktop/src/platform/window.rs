@@ -310,6 +310,12 @@ pub struct DesktopWindow {
     event_loop: std::cell::RefCell<winit::event_loop::EventLoop<()>>,
     /// How the window holds the pointer for a camera drag, if it does.
     hold: std::cell::Cell<Hold>,
+    /// Whether the window keeps the pointer inside it while full screen ([`super::fence`]).
+    fence: std::cell::Cell<super::fence::Fence>,
+    /// The player's Keep Pointer on Game Screen, as the client last told it.
+    keep_pointer_chosen: std::cell::Cell<bool>,
+    /// Where the pointer was last reported, in the window's pixels: where a Mac puts it back.
+    pointer_at: std::cell::Cell<Option<(f64, f64)>>,
     /// What the client counts the window's size and the pointer in.
     units: ClientUnits,
     /// A datagram woke the loop through [`WindowHost::packet_waker`] since the last wait.
@@ -400,9 +406,10 @@ fn is_x11(window: &winit::window::Window) -> bool {
 }
 
 impl Drop for DesktopWindow {
-    /// A pointer held for a camera drag is let go of before the window closes.
+    /// A pointer held for a camera drag or kept in the window is let go of before it closes.
     fn drop(&mut self) {
         self.let_pointer_go(None);
+        self.lift_fence();
     }
 }
 
@@ -424,35 +431,89 @@ pub struct CursorPicture(winit::window::CustomCursorSource);
 #[derive(Debug, Clone)]
 pub struct HostCursor(winit::window::CustomCursor);
 
-/// The picture of the cursor `bits` describes, with its hotspot.
+/// The picture of the cursor `bits` describes, `side` pixels square, with its hotspot.
 ///
-/// The picture is the 32x32 image the icon builder made, so a cursor keeps its size, its
-/// placement in the top-left corner and its transparent surround, and every pixel is either
-/// shown or transparent ([`pyreal_codecs::cursor::IconBits::rgba`]). The window system refuses a
-/// hotspot outside the image, which a 32x32 cursor's bitmap pair would have accepted; one is held
-/// to the image's last row or column instead, the nearest place the window system will take.
+/// The picture is the 32x32 image the icon builder made, drawn `side` pixels square
+/// ([`pyreal_codecs::cursor::IconBits::rgba_at`]), so a cursor keeps its placement in the top-left
+/// corner and its transparent surround, and every pixel is either shown or transparent. The window
+/// system refuses a hotspot outside the image, which a 32x32 cursor's bitmap pair would have
+/// accepted; one is held to the image's last row or column instead, the nearest place the window
+/// system will take.
 ///
 /// # Errors
 /// The window system's reason when it will not take the picture.
-pub fn cursor_picture(bits: &pyreal_codecs::cursor::IconBits) -> Result<CursorPicture, String> {
-    let extent = u16::try_from(pyreal_codecs::cursor::CURSOR_EXTENT).unwrap_or(u16::MAX);
+pub fn cursor_picture(
+    bits: &pyreal_codecs::cursor::IconBits,
+    side: u32,
+    premultiplied: bool,
+) -> Result<CursorPicture, String> {
+    let extent = u16::try_from(side).unwrap_or(u16::MAX);
+    let mut rgba = bits.rgba_at(u32::from(extent));
+    if premultiplied {
+        premultiply(&mut rgba);
+    }
     winit::window::CustomCursor::from_rgba(
-        bits.rgba(),
+        rgba,
         extent,
         extent,
-        picture_hotspot(bits.hot_x),
-        picture_hotspot(bits.hot_y),
+        picture_hotspot(bits.hot_x, extent.into()),
+        picture_hotspot(bits.hot_y, extent.into()),
     )
     .map(CursorPicture)
     .map_err(|e| e.to_string())
 }
 
-/// One coordinate of a cursor's hotspot inside its 32x32 picture: itself, or the last row or
-/// column when it is past the picture's edge.
-fn picture_hotspot(h: u32) -> u16 {
-    let last = pyreal_codecs::cursor::CURSOR_EXTENT - 1;
-    u16::try_from(h.min(last)).unwrap_or(0)
+/// Each pixel's colour times its alpha, as macOS and X11 read a cursor's picture.
+fn premultiply(rgba: &mut [u8]) {
+    for p in rgba.as_chunks_mut::<4>().0 {
+        let a = u16::from(p[3]);
+        for c in &mut p[..3] {
+            *c = u8::try_from((u16::from(*c) * a + 127) / 255).unwrap_or(u8::MAX);
+        }
+    }
 }
+
+/// One coordinate of a cursor's hotspot in its picture `side` pixels square: itself in the 32x32
+/// picture, or that picture's last row or column when it is past the edge, drawn at `side`.
+fn picture_hotspot(h: u32, side: u32) -> u16 {
+    let extent = pyreal_codecs::cursor::CURSOR_EXTENT;
+    let h = u64::from(h.min(extent - 1)) * u64::from(side) / u64::from(extent);
+    u16::try_from(h.min(u64::from(side.saturating_sub(1)))).unwrap_or(0)
+}
+
+/// The side in pixels of the cursor's picture: retail's 32 drawn at the larger of the interface's
+/// scale and the display's own, so it grows with the interface and is never smaller than the
+/// system sizes a 32-pixel cursor, times the player's Cursor Size (`size`). macOS draws a
+/// picture's pixels as points (`in_points`), so there the picture is that many of the window's
+/// pixels divided by the display's scale.
+#[must_use]
+pub fn cursor_side(interface: f32, size: f32, display: f64, in_points: bool) -> u32 {
+    let display = if display.is_finite() {
+        display.clamp(1.0, 8.0)
+    } else {
+        1.0
+    };
+    let interface = if interface.is_finite() {
+        f64::from(interface)
+    } else {
+        1.0
+    };
+    let size = if size.is_finite() {
+        f64::from(size).clamp(LEAST_CURSOR_SIZE, MOST_CURSOR_SCALE)
+    } else {
+        1.0
+    };
+    let pixels = (interface.max(1.0).max(display) * size).min(MOST_CURSOR_SCALE);
+    let side = f64::from(pyreal_codecs::cursor::CURSOR_EXTENT) * pixels
+        / if in_points { display } else { 1.0 };
+    u32::try_from(pyreal_primitives::num::to_i32_f64(side.round())).unwrap_or(0)
+}
+
+/// The smallest Cursor Size: three quarters of retail's 32 pixels at the least.
+const LEAST_CURSOR_SIZE: f64 = 0.75;
+
+/// The most window pixels a cursor's pixel is drawn at.
+const MOST_CURSOR_SCALE: f64 = 6.0;
 
 impl DesktopWindow {
     /// The window system's pixels one of the client's units takes on the game window now.
@@ -485,6 +546,19 @@ impl DesktopWindow {
         self.window.scale_factor()
     }
 
+    /// Whether the window system reads a cursor's picture with its colours premultiplied by their
+    /// alpha: macOS and X11 do; Windows and Wayland take them straight.
+    #[must_use]
+    pub fn cursor_premultiplied(&self) -> bool {
+        cfg!(target_os = "macos") || is_x11(&self.window)
+    }
+
+    /// Whether the window keeps the pointer on its screen while full screen: the player's Keep
+    /// Pointer on Game Screen. Followed after the next drain.
+    pub fn keep_pointer_on_game_screen(&self, keep: bool) {
+        self.keep_pointer_chosen.set(keep);
+    }
+
     /// Hide the pointer and hold it still for a camera drag, where it is at `at` in client
     /// pixels. While it is held the window reports the mouse's movement
     /// ([`HostEvent::PointerMotion`]) and not the pointer's.
@@ -501,6 +575,9 @@ impl DesktopWindow {
         if self.hold.get() != Hold::Free {
             return true;
         }
+        // The drag holds the pointer its own way; on Windows a hidden pointer kept in the window
+        // would be held in its middle, with no movement to read.
+        self.lift_fence();
         let window = &self.window;
         let hold = if is_wayland(window) {
             if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
@@ -581,10 +658,105 @@ impl DesktopWindow {
         self.hold.get() == Hold::Locked
     }
 
+    /// Keep the pointer inside the window or let it go, as [`super::fence`] says for the window
+    /// now. On a Mac the window system is asked nothing: the window puts the pointer back itself
+    /// ([`Self::pointer_back_inside`]).
+    fn keep_pointer_on_screen(&self) {
+        use super::fence::{fence_step, Fence, FenceStep, Now, WARPS_BACK};
+        use winit::window::CursorGrabMode;
+        let window = &self.window;
+        let now = Now {
+            chosen: self.keep_pointer_chosen.get(),
+            full_screen: window.fullscreen().is_some(),
+            focused: window.has_focus(),
+            held: self.hold.get() != Hold::Free,
+            popped_out: self.popouts.borrow().any_open(),
+        };
+        let size = window.inner_size();
+        let area = (
+            window.inner_position().ok().map(|p| (p.x, p.y)),
+            (size.width, size.height),
+        );
+        let at = std::time::Instant::now();
+        match fence_step(self.fence.get(), now, area, cfg!(windows), at) {
+            FenceStep::Keep => {}
+            FenceStep::Lift => self.lift_fence(),
+            FenceStep::Forget => self.fence.set(Fence::Off),
+            FenceStep::Put if WARPS_BACK => {
+                if self.fence.replace(Fence::On(area)) == Fence::Off {
+                    tracing::debug!("pointer kept in the full-screen window");
+                }
+            }
+            FenceStep::Put => match window.set_cursor_grab(CursorGrabMode::Confined) {
+                Ok(()) => {
+                    if self.fence.replace(Fence::On(area)) == Fence::Off {
+                        tracing::debug!("pointer kept in the full-screen window");
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!("pointer not kept in the full-screen window: {e}");
+                    self.fence.set(Fence::Refused(at));
+                }
+            },
+        }
+    }
+
+    /// Let go of a pointer kept inside the window. Nothing when it is not kept.
+    fn lift_fence(&self) {
+        use super::fence::Fence;
+        if matches!(self.fence.replace(Fence::Off), Fence::On(_)) {
+            if super::fence::WARPS_BACK {
+                return;
+            }
+            let _ = self
+                .window
+                .set_cursor_grab(winit::window::CursorGrabMode::None);
+            tracing::debug!("pointer let go of by the full-screen window");
+        }
+    }
+
+    /// On a Mac, put a pointer kept in the window back at its edge when it goes past it: on
+    /// leaving the window, to where it was last inside, and on a drag past the edge, to the
+    /// nearest point inside. `true` when it left the window, which is then not reported.
+    fn pointer_back_inside(&self, seen: Seen) -> bool {
+        let (to, left) = match seen {
+            Seen::PointerAt(at) => {
+                self.pointer_at.set(Some(at));
+                (at, false)
+            }
+            Seen::PointerLeft => match self.pointer_at.get() {
+                Some(at) => (at, true),
+                None => return false,
+            },
+            _ => return false,
+        };
+        let kept = matches!(self.fence.get(), super::fence::Fence::On(_));
+        if !super::fence::WARPS_BACK || !kept || self.hold.get() != Hold::Free {
+            return false;
+        }
+        let size = self.window.inner_size();
+        let back = super::fence::back_inside(to, (size.width, size.height)).unwrap_or(to);
+        if left || back != to {
+            let _ = self
+                .window
+                .set_cursor_position(winit::dpi::PhysicalPosition::new(back.0, back.1));
+            self.pointer_at.set(Some(back));
+        }
+        left
+    }
+
     /// What the window makes of one of its events, while it may hold the pointer.
     fn held(&self, event: &winit::event::WindowEvent) -> HeldEvent {
+        let seen = Seen::of(event);
+        // Let go at once, while the window system still counts the window as the active one.
+        if seen == Seen::Away {
+            self.lift_fence();
+        }
+        if self.pointer_back_inside(seen) {
+            return HeldEvent::Swallow;
+        }
         let mut hold = self.hold.get();
-        let held = held_event(&mut hold, Seen::of(event));
+        let held = held_event(&mut hold, seen);
         self.hold.set(hold);
         if held == HeldEvent::LetGo {
             self.let_pointer_go(None);
@@ -593,13 +765,14 @@ impl DesktopWindow {
     }
 }
 
-/// Let go of a pointer held for a camera drag by the window this thread opened, leaving it where
-/// it is: before the operating system's own modal box takes the pointer.
+/// Let go of a pointer held for a camera drag or kept in the window this thread opened, leaving it
+/// where it is: before the operating system's own modal box takes the pointer.
 pub fn let_go_of_pointer() {
     let window =
         CURSOR_WINDOW.with(|w| w.borrow().as_ref().and_then(|(_, window)| window.upgrade()));
     if let Some(window) = window {
         window.let_pointer_go(None);
+        window.lift_fence();
     }
 }
 
@@ -1389,6 +1562,9 @@ pub fn open_window(
         popouts: std::cell::RefCell::default(),
         event_loop: std::cell::RefCell::new(event_loop),
         hold: std::cell::Cell::new(Hold::Free),
+        fence: std::cell::Cell::default(),
+        keep_pointer_chosen: std::cell::Cell::new(true),
+        pointer_at: std::cell::Cell::new(None),
         units: ClientUnits::of(look),
         packet_woke: std::cell::Cell::new(false),
     });
@@ -2125,6 +2301,7 @@ impl WindowHost for WinitWindow {
         // A held pointer that moved during the drain is put back, as the final client put it
         // back once a frame under mouse look.
         self.shared.put_pointer_back();
+        self.shared.keep_pointer_on_screen();
         // PumpStatus::Exit is winit's WM_QUIT. "WM_QUIT stops the drain but does not by itself
         // set the done flag" -- but by the time winit reports Exit its window is gone, so the only
         // honest response is to end the loop.
@@ -3257,11 +3434,11 @@ mod tests {
     /// its last row or column.
     #[test]
     fn a_cursor_hotspot_is_carried_and_held_inside_the_picture() {
-        assert_eq!(picture_hotspot(0), 0);
-        assert_eq!(picture_hotspot(14), 14);
-        assert_eq!(picture_hotspot(31), 31);
-        assert_eq!(picture_hotspot(32), 31);
-        assert_eq!(picture_hotspot(u32::MAX), 31);
+        assert_eq!(picture_hotspot(0, 32), 0);
+        assert_eq!(picture_hotspot(14, 32), 14);
+        assert_eq!(picture_hotspot(31, 32), 31);
+        assert_eq!(picture_hotspot(32, 32), 31);
+        assert_eq!(picture_hotspot(u32::MAX, 32), 31);
     }
 
     /// While the window holds the pointer by putting it back, its reports of the pointer become
@@ -3381,5 +3558,63 @@ mod tests {
         assert_eq!(monitor_work_area(0), None);
         assert_eq!(monitor_work_area(-1), None);
         assert_eq!(monitor_metrics(None, (3, 23, 3)).work_area, None);
+    }
+
+    /// The cursor grows with the interface and the display, never below retail's 32 pixels; on
+    /// a Mac, whose cursor pixels are points, a Retina display's own doubling is taken out.
+    #[test]
+    fn the_cursor_is_drawn_at_the_interface_or_display_scale() {
+        // 1920 by 1080 at 100%, the interface at 100%.
+        assert_eq!(cursor_side(1.0, 1.0, 1.0, false), 32);
+        // The same screen set to 125% by the system.
+        assert_eq!(cursor_side(1.0, 1.0, 1.25, false), 40);
+        // 3840 by 2160 at 150%, the interface at 200%.
+        assert_eq!(cursor_side(2.0, 1.0, 1.5, false), 64);
+        // A short window shrinks the interface but not the cursor.
+        assert_eq!(cursor_side(0.6, 1.0, 1.0, false), 32);
+        assert_eq!(cursor_side(3.0, 1.0, 1.0, false), 96);
+        assert_eq!(cursor_side(9.0, 1.0, 1.0, false), 192, "held at six times");
+        assert_eq!(cursor_side(f32::NAN, 1.0, f64::NAN, false), 32);
+        // A Retina Mac: 32 points is 64 pixels already.
+        assert_eq!(cursor_side(2.0, 1.0, 2.0, true), 32);
+        assert_eq!(cursor_side(1.0, 1.0, 2.0, true), 32);
+        assert_eq!(cursor_side(3.0, 1.0, 2.0, true), 48);
+        assert_eq!(cursor_side(1.0, 1.0, 1.0, true), 32);
+    }
+
+    /// Premultiplied, a pixel's colour is scaled by its alpha; shown and clear pixels keep theirs.
+    #[test]
+    fn a_cursor_picture_is_premultiplied() {
+        let mut rgba = vec![200, 100, 50, 128, 10, 20, 30, 255, 0, 0, 0, 0];
+        premultiply(&mut rgba);
+        assert_eq!(rgba, [100, 50, 25, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
+    }
+
+    /// The Cursor Size multiplies the size the interface and display give the cursor.
+    #[test]
+    fn the_cursor_size_multiplies_the_cursor() {
+        // 3840 by 2160 at 100%, the interface at 200%: 64 pixels, and the sizes around it.
+        assert_eq!(cursor_side(2.0, 0.75, 1.0, false), 48);
+        assert_eq!(cursor_side(2.0, 1.5, 1.0, false), 96);
+        assert_eq!(cursor_side(2.0, 3.0, 1.0, false), 192);
+        // 1080p at 100%: 75% is smaller than retail's 32.
+        assert_eq!(cursor_side(1.0, 0.75, 1.0, false), 24);
+        assert_eq!(cursor_side(1.0, 1.25, 1.0, false), 40);
+        // A Retina Mac at 200%: 32 points, 64 at 200%.
+        assert_eq!(cursor_side(2.0, 2.0, 2.0, true), 64);
+        assert_eq!(cursor_side(1.0, 0.75, 2.0, true), 24);
+        assert_eq!(cursor_side(1.0, f32::NAN, 1.0, false), 32);
+    }
+
+    /// A hotspot moves with the picture it is in, and one past the 32x32 picture is held to its
+    /// edge at any size.
+    #[test]
+    fn a_hotspot_is_drawn_at_the_cursors_size() {
+        assert_eq!(picture_hotspot(14, 32), 14);
+        assert_eq!(picture_hotspot(14, 64), 28);
+        assert_eq!(picture_hotspot(14, 48), 21);
+        assert_eq!(picture_hotspot(0, 96), 0);
+        assert_eq!(picture_hotspot(40, 32), 31);
+        assert_eq!(picture_hotspot(40, 64), 62);
     }
 }

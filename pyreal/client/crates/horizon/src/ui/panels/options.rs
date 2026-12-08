@@ -90,9 +90,29 @@ const SCALE_CAPTION: &str = "Interface Scale";
 const SCALE_NOTE: &str =
     "Sets the size of the windows, text and HUD. Auto picks the largest size that fits the window.";
 
+/// The caption of the pointer's size row, under the interface scale, and what it does.
+pub const CURSOR_SIZE_CAPTION: &str = "Cursor Size";
+const CURSOR_SIZE_NOTE: &str =
+    "Sets the size of the mouse pointer. At 100% it follows the Interface Scale and your \
+     display's scaling, and the other sizes are larger or smaller than that.";
+
+/// Which of `steps` the list shows for `chosen`: the nearest, for a value a settings file holds
+/// that the list does not offer.
+fn nearest_step(steps: &[f32], chosen: f32) -> usize {
+    steps
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - chosen).abs().total_cmp(&(b.1 - chosen).abs()))
+        .map_or(0, |(i, _)| i)
+}
+
 /// The caption of the colour scheme's row, under the interface scale, and what it does.
-const COLOUR_SCHEME_CAPTION: &str = "Colour Scheme";
-const COLOUR_SCHEME_NOTE: &str = "Sets the colours of the windows, the HUD and the chat.";
+const COLOUR_SCHEME_CAPTION: &str = "Color Scheme";
+const COLOUR_SCHEME_NOTE: &str = "Sets the colors of the windows, the HUD and the chat.";
+
+/// The caption of the pop-out switch's row, under the colour scheme, and what it does.
+const POPOUTS_CAPTION: &str = "Allow Window Pop-Outs";
+const POPOUTS_NOTE: &str = "Puts a button on each window's title bar that moves the window into a window of its own on the desktop. Turning this off brings every popped-out window back into the game's window.";
 
 /// The caption of the status bar style's row, first under HUD, and what it does.
 const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
@@ -100,7 +120,7 @@ const STATUS_STYLE_NOTE: &str = "Sets what the health, stamina and mana bars sho
 
 /// The caption of the waypoints' row, under the status bar style, and what it does.
 pub const NAV_MARKERS_CAPTION: &str = "Navigation Markers";
-const NAV_MARKERS_NOTE: &str = "Lays rings on the ground at the points of the route automation walks, or the one being recorded. The next point turns in aqua, the points after it are teal and those passed are grey. Portals, recalls, jumps, vendors and waits have colours of their own, and a dashed trail joins the points.";
+const NAV_MARKERS_NOTE: &str = "Lays rings on the ground at the points of the route automation walks, or the one being recorded. The next point turns in aqua, the points after it are teal and those passed are grey. Portals, recalls, jumps, vendors and waits have colors of their own, and a dashed trail joins the points.";
 pub const NAV_MARKER_REACH_CAPTION: &str = "Navigation Marker Distance";
 const NAV_MARKER_REACH_NOTE: &str = "How far from your character a route's points are marked. The next three points are always marked. Type a distance in the box and press Enter, or drag the slider.";
 /// The Navigation Marker Distance box's name among the page's controls.
@@ -171,7 +191,7 @@ const EXPERIMENTAL_WARNING: &str =
     "These features are still under active development and may be incomplete or buggy at this time.";
 pub const RYNTHSUITE_CAPTION: &str = "Enable RynthSuite";
 pub const RYNTHSUITE_NOTE: &str =
-    "Lets RynthSuite's automation run and puts RynthAi in the Character menu. Turning it off closes its windows and stops everything it runs.";
+    "Lets RynthSuite's automation run and puts RynthSuite in the Character menu. Turning it off closes its windows and stops everything it runs.";
 
 /// The caption of the chat input's row, at the top of the Chat page, and what it does.
 const KEY_LAYOUT_CAPTION: &str = "Key Layout";
@@ -210,6 +230,8 @@ pub struct OpenMenu {
     /// The box, where it was last drawn.
     pub anchor: Rect,
     pub names: Vec<String>,
+    /// Each name's tooltip, for a choice the window cannot draw now: drawn dim. Empty for none.
+    pub tips: Vec<Option<String>>,
     /// The choice the box shows.
     pub at: usize,
     /// The first row shown of a long list.
@@ -226,6 +248,8 @@ pub struct OptionsState {
     key_group: usize,
     /// The interface scale the player chose; `None` for the automatic one.
     pub scale: Option<f32>,
+    /// The pointer's size the player chose, times the size the interface and display give it.
+    pub cursor_size: f32,
     /// The window's size in pixels, which says which scales are offered.
     pub window: (f32, f32),
     /// The camera's movement scheme and pointer directions as they stand.
@@ -242,6 +266,9 @@ pub struct OptionsState {
     pub experience_tracker: bool,
     /// Whether item details show what is worn in the same place without Shift held.
     pub compare_worn: bool,
+    /// Whether windows can be popped out, and whether the host offers it at all.
+    pub allow_popouts: bool,
+    pub popouts_host: bool,
     /// Whether spell bar slots dim for a missing component or a target out of range.
     pub spell_dimming: bool,
     /// Whether the ammunition slot shows over the stance button in the missile stance.
@@ -270,6 +297,10 @@ pub struct OptionsState {
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
     /// Whether a route's points are marked on the ground, and how far from the character.
     pub nav_marks: crate::nav_marks::Settings,
+    /// RynthSuite's Theme and the player's own colours.
+    pub rynth_colours: crate::rynth_colours::Settings,
+    /// RynthSuite's views of the land a character can't cross, which its Settings window sets.
+    pub land_view: crate::land_view::Settings,
     /// The reach typed into its box, while it is being typed.
     pub nav_reach_typed: Option<String>,
     /// How the chat input line works.
@@ -393,8 +424,22 @@ impl Windows {
         // The open list, over the page, its choice acted on by its row next frame.
         if let Some(menu) = self.options_page.menu.as_mut() {
             let names: Vec<&str> = menu.names.iter().map(String::as_str).collect();
-            if let Some(i) = kit::dropdown_list(p, ctx, menu.anchor, &names, menu.at, &mut menu.top)
-            {
+            let greyed: Vec<bool> = menu.tips.iter().map(Option::is_some).collect();
+            let (chosen, over) = kit::dropdown_list_greyed(
+                p,
+                ctx,
+                menu.anchor,
+                &names,
+                menu.at,
+                &mut menu.top,
+                &greyed,
+            );
+            if let Some(i) = over {
+                if let Some(Some(tip)) = menu.tips.get(i) {
+                    self.tip = Some((menu.names[i].clone(), vec![tip.clone()]));
+                }
+            }
+            if let Some(i) = chosen {
                 let key = menu.key.clone();
                 self.options_page.menu = None;
                 self.options_page.menu_choice = Some((key, i));
@@ -414,6 +459,22 @@ impl Windows {
         names: &[&str],
         at: usize,
     ) -> Option<usize> {
+        self.dropdown_with_tips(p, ctx, key, r, names, at, &[])
+    }
+
+    /// [`Self::dropdown`], each name with a tooltip in `tips` drawn dim in the list, still to be
+    /// chosen.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dropdown_with_tips(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        key: &str,
+        r: Rect,
+        names: &[&str],
+        at: usize,
+        tips: &[Option<String>],
+    ) -> Option<usize> {
         let page = &mut self.options_page;
         let open = page.menu.as_ref().is_some_and(|m| m.key == key);
         if open {
@@ -428,6 +489,7 @@ impl Windows {
                 key: key.to_owned(),
                 anchor: r,
                 names: names.iter().map(|n| (*n).to_owned()).collect(),
+                tips: tips.to_vec(),
                 at,
                 top: at.saturating_sub(kit::DROPDOWN_ROWS / 2),
             });
@@ -1034,14 +1096,14 @@ Press Escape to leave it as it is.",
         }
         y += row_h;
         if on {
-            p.text_in(&label, caption_at(y), Align::Left, "Highlight Colour");
-            self.mark("Highlight Colour", control_at(y));
+            p.text_in(&label, caption_at(y), Align::Left, "Highlight Color");
+            self.mark("Highlight Color", control_at(y));
             let names = Highlight::ALL.map(Highlight::name);
             let shown = Highlight::ALL
                 .iter()
                 .position(|c| *c == look.highlight)
                 .unwrap_or(0);
-            if let Some(i) = self.dropdown(p, ctx, "Highlight Colour", control_at(y), &names, shown)
+            if let Some(i) = self.dropdown(p, ctx, "Highlight Color", control_at(y), &names, shown)
             {
                 out.settings.push((
                     "chat-highlight-colour".into(),
@@ -1049,7 +1111,7 @@ Press Escape to leave it as it is.",
                 ));
             }
         } else {
-            greyed(p, y, "Highlight Colour", look.highlight.name());
+            greyed(p, y, "Highlight Color", look.highlight.name());
         }
         y += row_h;
         p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Alerts");
@@ -1466,15 +1528,15 @@ Press Escape to leave it as it is.",
                 &label,
                 Rect::new(x, y, caption_w, row_h),
                 Align::Left,
-                "Colour",
+                "Color",
             );
-            self.mark("Colour", first);
+            self.mark("Color", first);
             let names: Vec<&str> = Colouring::ALL.iter().map(|c| c.name()).collect();
             let at = Colouring::ALL
                 .iter()
                 .position(|c| *c == rule.colouring)
                 .unwrap_or(0);
-            if let Some(i) = self.dropdown(p, ctx, "Colour", first, &names, at) {
+            if let Some(i) = self.dropdown(p, ctx, "Color", first, &names, at) {
                 let colouring = Colouring::ALL[i];
                 set(&|e| e.colouring = colouring);
                 dirty = true;
@@ -1796,12 +1858,10 @@ Press Escape to leave it as it is.",
                 rows.insert(at + 1, Line::ArtPack);
             }
         }
-        // Under the scale's choices, what a larger window would offer, when there is something
-        // to say.
-        let scale_note = crate::scale::note(self.options_page.scale, self.options_page.window);
-        if scale_note.is_some() {
-            if let Some(at) = rows.iter().position(|l| matches!(l, Line::Scale)) {
-                rows.insert(at + 1, Line::ScaleNote);
+        // Where the host offers windows of their own, the switch for them under the colours.
+        if page_tab == tab::INTERFACE && self.options_page.popouts_host {
+            if let Some(at) = rows.iter().position(|l| matches!(l, Line::ColourScheme)) {
+                rows.insert(at + 1, Line::AllowPopouts);
             }
         }
         let row_h = 34.0 * k;
@@ -1835,6 +1895,15 @@ Press Escape to leave it as it is.",
                     Line::Row(row) => {
                         let at = Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h);
                         self.caption(p, ctx, at, list, row.caption, row.note, None, row.impact);
+                        // What the effect needs and lacks, in red at the tooltip's end.
+                        if let Some(why) = effect_box(row)
+                            .and_then(|name| effect_blocked(name, state))
+                            .filter(|why| why.in_tooltip())
+                        {
+                            if self.tip.as_ref().is_some_and(|(t, _)| t == row.caption) {
+                                self.tip_alert = Some(why.reason().to_owned());
+                            }
+                        }
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
                         self.mark(row.caption, control);
@@ -2023,27 +2092,65 @@ Press Escape to leave it as it is.",
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
                         self.mark(SCALE_CAPTION, control);
-                        // Auto, then the steps the window offers; a step it does not offer is
-                        // left out, and the note under the row says why.
-                        let steps = crate::scale::ladder(self.options_page.window);
-                        let labels: Vec<String> =
-                            steps.iter().map(|s| crate::scale::label(*s)).collect();
+                        // Auto, then every step; one the window does not offer is dim, its
+                        // tooltip says what it needs, and chosen it is drawn at the largest that
+                        // fits.
+                        let window = self.options_page.window;
+                        let steps = crate::scale::STEPS;
+                        let labels = steps.map(crate::scale::label);
                         let names: Vec<&str> = std::iter::once(AUTOMATIC_SCALE)
                             .chain(labels.iter().map(String::as_str))
                             .collect();
-                        let at = match self.options_page.scale {
-                            None => Some(0),
-                            Some(chosen) => steps
-                                .iter()
-                                .position(|s| (s - chosen).abs() < 0.01)
-                                .map(|i| i + 1),
-                        };
-                        if let Some(i) = kit::radios(p, ctx, control, &names, at) {
+                        let tips: Vec<Option<String>> = std::iter::once(None)
+                            .chain(
+                                steps
+                                    .iter()
+                                    .map(|s| crate::scale::withheld_because(*s, window)),
+                            )
+                            .collect();
+                        let at = self
+                            .options_page
+                            .scale
+                            .map_or(0, |chosen| nearest_step(&steps, chosen) + 1);
+                        if let Some(i) = self.dropdown_with_tips(
+                            p,
+                            ctx,
+                            SCALE_CAPTION,
+                            control,
+                            &names,
+                            at,
+                            &tips,
+                        ) {
                             let value = i
                                 .checked_sub(1)
                                 .and_then(|i| steps.get(i))
                                 .map_or_else(|| "auto".to_owned(), |s| format!("{s:.2}"));
                             out.settings.push(("scale".into(), value));
+                        }
+                    }
+                    Line::CursorSize => {
+                        use crate::options::{CURSOR_SIZES, CURSOR_SIZE_KEY};
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            CURSOR_SIZE_CAPTION,
+                            Some(CURSOR_SIZE_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(CURSOR_SIZE_CAPTION, control);
+                        let labels = CURSOR_SIZES.map(crate::scale::label);
+                        let names: Vec<&str> = labels.iter().map(String::as_str).collect();
+                        let at = nearest_step(&CURSOR_SIZES, self.options_page.cursor_size);
+                        if let Some(i) =
+                            self.dropdown(p, ctx, CURSOR_SIZE_CAPTION, control, &names, at)
+                        {
+                            out.settings
+                                .push((CURSOR_SIZE_KEY.into(), format!("{:.2}", CURSOR_SIZES[i])));
                         }
                     }
                     Line::ColourScheme => {
@@ -2071,6 +2178,27 @@ Press Escape to leave it as it is.",
                         {
                             out.settings
                                 .push(("colour-scheme".into(), ColourScheme::ALL[i].word().into()));
+                        }
+                    }
+                    Line::AllowPopouts => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            POPOUTS_CAPTION,
+                            Some(POPOUTS_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(POPOUTS_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.allow_popouts)
+                        {
+                            out.settings
+                                .push((crate::options::POPOUTS_KEY.into(), on.to_string()));
                         }
                     }
                     Line::StatusStyle => {
@@ -2517,16 +2645,6 @@ Press Escape to leave it as it is.",
                         p.text_in(&dim, at, Align::Left, EXPERIMENTAL_WARNING);
                         self.mark(EXPERIMENTAL_WARNING, at);
                     }
-                    Line::ScaleNote => {
-                        if let Some(text) = &scale_note {
-                            let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim())
-                                .edge(ctx.colours.edge());
-                            let at = Rect::new(list.x + 16.0 * k, y, list.w - 32.0 * k, row_h);
-                            p.text_in(&dim, at, Align::Left, text);
-                            // Marked by its words, so a run can read what the page says.
-                            self.mark(text, at);
-                        }
-                    }
                 }
             }
             y += row_h;
@@ -2640,6 +2758,12 @@ Press Escape to leave it as it is.",
                         names.push(fidelity::CUSTOM_PRESET);
                         names.len() - 1
                     });
+                // An effect whose prerequisite is off shows its choice, greyed.
+                if effect_box(row).is_some() && effect_greyed(name, state) {
+                    let shown = names.get(at).copied().unwrap_or("");
+                    kit::dropdown_box(p, ctx, control, shown, false, false);
+                    return;
+                }
                 if let Some(i) = self.dropdown(p, ctx, name, control, &names, at) {
                     if let Some((value, _)) = choices.get(i) {
                         set_preference(name, PrefValue::Int(*value), out);
@@ -3173,8 +3297,12 @@ enum Line {
     WindowSize,
     /// This interface's scale, under the window's size.
     Scale,
+    /// The mouse pointer's size, under the interface's scale.
+    CursorSize,
     /// The interface's colour scheme, under its scale.
     ColourScheme,
+    /// Whether windows can be popped out, under the colour scheme.
+    AllowPopouts,
     /// What the vitals' bars read.
     StatusStyle,
     /// Where the way to a waypoint is shown.
@@ -3220,9 +3348,6 @@ enum Line {
     RadarShow(Option<usize>),
     /// Why the world turns the feature of this key off, under its greyed row.
     Refused(&'static str),
-    /// Under the scale, which scales a larger window would offer, or why the one chosen is not
-    /// the one drawn.
-    ScaleNote,
     /// The pack drawn, first under Surfaces & Detail while the library holds one.
     ArtPack,
 }
@@ -3516,6 +3641,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
             // The interface's scale opens the Interface tab.
             sheet::GENERAL_HEADING => {
                 push(Line::Scale);
+                push(Line::CursorSize);
                 push(Line::ColourScheme);
             }
             // The window's size, which its own edges set, opens the Graphics tab.
@@ -3539,6 +3665,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
             if let Some(why) = effect_box(row)
                 .filter(|_| effects(state).offered())
                 .and_then(|name| effect_blocked(name, state))
+                .filter(|why| !why.in_tooltip())
             {
                 push(Line::Notice(why.reason()));
             }

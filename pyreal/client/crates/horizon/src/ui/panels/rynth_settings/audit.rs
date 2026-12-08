@@ -58,7 +58,7 @@ pub fn type_of(row: &Row) -> String {
                 format!("Text, default {default}")
             }
         }
-        Kind::Colour { default } => format!("Colour, default #{:06X}", default & 0x00FF_FFFF),
+        Kind::Colour { default } => format!("Color, default #{:06X}", default & 0x00FF_FFFF),
         Kind::Button { caption } => format!("Button \"{caption}\""),
         Kind::Hotkeys => "Hotkeys editor".to_owned(),
         Kind::Server => "Server list".to_owned(),
@@ -95,6 +95,23 @@ fn tab_table(out: &mut String, tab: &Tab) {
                 if !port.note.is_empty() {
                     says.push_str(". ");
                     says.push_str(port.note);
+                }
+                if !matches!(port.looter, ports::Looter::Either) && !says.ends_with('.') {
+                    says.push('.');
+                }
+                match port.looter {
+                    ports::Looter::Either => {}
+                    ports::Looter::Instead { key, note, .. } => {
+                        let _ = write!(says, " With the Rynth looter: {key}.");
+                        if !note.is_empty() {
+                            says.push(' ');
+                            says.push_str(note);
+                        }
+                    }
+                    ports::Looter::Pyreal(why) => {
+                        let _ = write!(says, " Pyreal's looter only. {why}");
+                    }
+                    ports::Looter::Rynth => says.push_str(" The Rynth looter only."),
                 }
                 for (i, why) in port.greyed_items {
                     // Pyreal's own choices where the row has them, else RynthAi's.

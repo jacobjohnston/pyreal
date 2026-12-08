@@ -277,7 +277,7 @@ fn it_lists_the_profiles_rules_with_their_actions_and_requirements_in_words() {
     assert!(shows(&h, "Salvage"));
     assert!(shows(&h, "class Trade Note."));
     assert!(shows(&h, "Material is Iron; Value at least 1000."));
-    assert!(shows_part(&h, "colour (armour group) (never matches)"));
+    assert!(shows_part(&h, "color (armour group) (never matches)"));
     assert!(shows(&h, &format!("{FILE}   (in use)")));
 }
 

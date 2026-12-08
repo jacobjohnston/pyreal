@@ -361,6 +361,12 @@ pub trait CursorImages {
     fn build(&mut self, key: CursorKey, bits: &pyreal_codecs::cursor::IconBits) -> bool;
     /// Put the cursor built for `key` on the window. `None` where the host installs no cursors.
     fn install(&mut self, key: CursorKey) -> Option<CursorInstall>;
+    /// Draw the cursors for an interface drawn `scale` window pixels to its unit from now on, times
+    /// the player's Cursor Size (`size`); `true` when the cursor on the window is to be put on
+    /// again to take the new size.
+    fn set_scale(&mut self, _scale: f32, _size: f32) -> bool {
+        false
+    }
 }
 
 /// Cursor images that are resolved and cached and never installed: the pointer stays the system
@@ -447,6 +453,17 @@ impl CursorSystem {
     pub fn last_cursor(&self) -> Option<CursorKey> {
         self.picture
             .filter(|(did, _, _)| did.0 & INTERFACE_PICTURE == 0)
+    }
+
+    /// Draw the cursors for an interface drawn `scale` window pixels to its unit, times the
+    /// player's Cursor Size (`size`), putting the cursor on the window again when its size
+    /// changes.
+    pub fn set_scale(&mut self, scale: f32, size: f32) {
+        if self.images.set_scale(scale, size) {
+            if let Some(key) = self.picture {
+                self.images.install(key);
+            }
+        }
     }
 
     /// Put a wholly transparent cursor on the window, for an interface that draws its own
@@ -1084,6 +1101,37 @@ mod tests {
                 took: true,
             })
         }
+    }
+
+    /// A new size puts the cursor on the window again, and a size the host already draws at
+    /// does not.
+    #[test]
+    fn a_new_cursor_size_puts_the_cursor_on_again() {
+        struct Sized(Recording, f32);
+        impl CursorImages for Sized {
+            fn build(&mut self, key: CursorKey, bits: &pyreal_codecs::cursor::IconBits) -> bool {
+                self.0.build(key, bits)
+            }
+            fn install(&mut self, key: CursorKey) -> Option<CursorInstall> {
+                self.0.install(key)
+            }
+            fn set_scale(&mut self, scale: f32, size: f32) -> bool {
+                let size = scale * size;
+                (size - std::mem::replace(&mut self.1, size)).abs() > f32::EPSILON
+            }
+        }
+        let log = Recording::default();
+        let seen = std::rc::Rc::clone(&log.0);
+        let mut cursors = CursorSystem::with_images(Box::new(Sized(log, 1.0)));
+        cursors.set_scale(2.0, 1.0);
+        assert!(seen.borrow().1.is_empty(), "no cursor is up yet");
+        let pixels = || Some((1, 1, vec![[255, 255, 255, 255]]));
+        cursors.show_picture(0x0600_0086, (0, 0), pixels);
+        cursors.set_scale(2.0, 1.0);
+        cursors.set_scale(1.5, 1.0);
+        cursors.set_scale(1.5, 2.0);
+        let key = (DataId(0x8600_0086), 0, 0);
+        assert_eq!(seen.borrow().1, [key, key, key]);
     }
 
     /// Hiding the pointer forgets the cursor it covered, so the same cursor chosen next is put

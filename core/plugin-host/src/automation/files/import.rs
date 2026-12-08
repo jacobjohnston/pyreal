@@ -334,7 +334,7 @@ pub fn report(
             for n in never {
                 r.left_out.push(LeftOut {
                     name: n.clone(),
-                    why: "This rule names a colour, a palette or a buff-computed value, which never match here".into(),
+                    why: "This rule names a color, a palette or a buff-computed value, which never match here".into(),
                 });
             }
             features = vec![BotFeature::Loot];

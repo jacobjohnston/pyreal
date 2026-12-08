@@ -42,6 +42,9 @@ pub trait HostPointer {
     /// Show the pointer again at `at`, in client pixels, and report its movement as before. A
     /// host that has let go of it meanwhile (the window lost the focus) leaves it where it is.
     fn release(&mut self, at: (f64, f64));
+    /// Whether a full-screen window is to keep the pointer on its screen: the player's Keep
+    /// Pointer on Game Screen, told every frame.
+    fn keep_on_screen(&mut self, _keep: bool) {}
 }
 
 /// A host that never holds the pointer: every drag keeps it shown.
@@ -358,6 +361,11 @@ impl PointerHold {
         drag.held = self.host.capture(at);
         drag.refused = !drag.held;
         drag.camera = at;
+    }
+
+    /// Tell the host whether a full-screen window keeps the pointer on its screen.
+    pub fn keep_on_screen(&mut self, keep: bool) {
+        self.host.keep_on_screen(keep);
     }
 
     /// Let the pointer go now, whatever the drag: the client is closing, or the interface is

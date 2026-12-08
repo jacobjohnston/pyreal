@@ -705,6 +705,18 @@ impl<H: Host> Shell for ClientShell<H> {
                     found,
                 ),
         };
+        // The cursor is drawn at the interface's scale, or at the player's Cursor Size.
+        if let Some(ui) = self.horizon.ui.as_ref() {
+            let (w, h) = cx.present().size();
+            #[allow(clippy::cast_precision_loss)]
+            let screen = (w as f32, h as f32);
+            self.shared
+                .cursor
+                .set_scale(ui.ui.layout_scale(screen), ui.ui.options.cursor_size);
+        }
+        self.shared
+            .pointer
+            .keep_on_screen(pyreal_client_contract::options::pointer_fence::keeps_pointer());
         let store = std::sync::Arc::clone(cx.store());
         self.shared.cursor.update_cursor(&store, inputs);
     }

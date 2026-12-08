@@ -100,37 +100,19 @@ pub fn in_effect(chosen: Option<f32>, window: (f32, f32)) -> f32 {
     }
 }
 
-/// The smallest step the window does not offer, if there is one.
+/// Why the window does not offer `step`, for its tooltip in the Interface Scale's list; `None`
+/// when it does.
 #[must_use]
-pub fn first_withheld(window: (f32, f32)) -> Option<f32> {
-    STEPS.iter().copied().find(|s| !offered(*s, window))
-}
-
-/// What the options say under the scale's choices, when there is something to say: why the step
-/// the player chose is not the one drawn, or which steps a larger window would offer.
-#[must_use]
-pub fn note(chosen: Option<f32>, window: (f32, f32)) -> Option<String> {
-    let needs = |step: f32| {
-        let (w, h) = smallest_window(step);
-        format!("a window of {w} \u{d7} {h} or larger")
-    };
-    if let Some(step) = chosen.filter(|s| !offered(*s, window)) {
-        return Some(format!(
-            "{} needs {}: {} until then.",
-            label(step),
-            needs(step),
-            label(in_effect(chosen, window))
-        ));
+pub fn withheld_because(step: f32, window: (f32, f32)) -> Option<String> {
+    if offered(step, window) {
+        return None;
     }
-    let step = first_withheld(window)?;
-    let last = STEPS
-        .last()
-        .is_some_and(|s| (*s - step).abs() < f32::EPSILON);
-    Some(if last {
-        format!("{} needs {}.", label(step), needs(step))
-    } else {
-        format!("{} and larger need {}.", label(step), needs(step))
-    })
+    let (w, h) = smallest_window(step);
+    Some(format!(
+        "{} needs a window of {w} \u{d7} {h} or larger. Until then, the interface uses the \
+         largest size that fits.",
+        label(step)
+    ))
 }
 
 #[cfg(test)]
@@ -238,20 +220,18 @@ mod tests {
     }
 
     #[test]
-    fn the_options_say_which_steps_a_larger_window_offers_and_why_a_chosen_one_is_not_drawn() {
+    fn a_step_the_window_does_not_offer_says_what_it_needs() {
+        let uhd = (3840.0, 2160.0);
+        assert_eq!(withheld_because(2.0, uhd), None);
         assert_eq!(
-            note(None, (1920.0, 1080.0)).as_deref(),
-            Some("150% and larger need a window of 2160 \u{d7} 1296 or larger.")
+            withheld_because(3.0, uhd).as_deref(),
+            Some(
+                "300% needs a window of 4320 \u{d7} 2592 or larger. Until then, the interface \
+                 uses the largest size that fits."
+            )
         );
-        assert_eq!(
-            note(None, (3840.0, 2160.0)).as_deref(),
-            Some("300% needs a window of 4320 \u{d7} 2592 or larger.")
-        );
-        assert_eq!(
-            note(Some(2.0), (1920.0, 1080.0)).as_deref(),
-            Some("200% needs a window of 2880 \u{d7} 1728 or larger: 100% until then.")
-        );
-        assert_eq!(note(Some(1.5), (6016.0, 3384.0)), None, "nothing withheld");
+        assert!(withheld_because(1.5, (1920.0, 1080.0)).is_some());
+        assert_eq!(withheld_because(1.0, (640.0, 480.0)), None);
         assert_eq!(label(1.5), "150%");
     }
 }

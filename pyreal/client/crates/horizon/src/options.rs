@@ -37,6 +37,9 @@ pub struct HorizonOptions {
     /// the interface at the largest scale the window offers up to 200% ([`crate::scale`]). A
     /// choice the window does not offer is kept, and drawn at once the window offers it.
     pub scale: Option<f32>,
+    /// The mouse pointer's size the player chose, one of [`CURSOR_SIZES`]: a multiple of the size
+    /// the interface scale or the display's own scaling gives it, whichever is larger.
+    pub cursor_size: f32,
     pub screen: StartScreen,
     pub open: Vec<String>,
     pub auto_login: bool,
@@ -96,12 +99,18 @@ pub struct HorizonOptions {
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
     /// Whether a route's points are marked on the ground, and how far from the character.
     pub nav_marks: crate::nav_marks::Settings,
+    /// RynthSuite's Theme and the player's own colours.
+    pub rynth_colours: crate::rynth_colours::Settings,
+    /// RynthSuite's views of the land a character can't cross.
+    pub land_view: crate::land_view::Settings,
     /// The radar's rings, markers and land.
     pub awareness: crate::ui::awareness::Settings,
     /// How the chat input line works: Modern or the original game's Classic.
     pub chat_style: crate::ui::chat::ChatStyle,
     /// The interface's colours.
     pub colour_scheme: crate::ui::scheme::ColourScheme,
+    /// Whether windows can be popped out of the game's window, where the host offers it.
+    pub allow_popouts: bool,
     /// The keys the interface plays with; `None` until a new player has been asked.
     pub key_layout: Option<KeyLayout>,
     /// The camera keys turn and tilt the camera the opposite ways.
@@ -123,6 +132,7 @@ impl Default for HorizonOptions {
     fn default() -> Self {
         Self {
             scale: None,
+            cursor_size: 1.0,
             screen: StartScreen::default(),
             open: Vec::new(),
             auto_login: false,
@@ -157,9 +167,12 @@ impl Default for HorizonOptions {
             status_style: crate::ui::hud::StatusStyle::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
             nav_marks: crate::nav_marks::Settings::default(),
+            rynth_colours: crate::rynth_colours::Settings::default(),
+            land_view: crate::land_view::Settings::default(),
             awareness: crate::ui::awareness::Settings::default(),
             chat_style: crate::ui::chat::ChatStyle::default(),
             colour_scheme: crate::ui::scheme::ColourScheme::default(),
+            allow_popouts: true,
             key_layout: Some(KeyLayout::Modern),
             inverted_camera_keys: false,
             chat: crate::chat_tabs::ChatTabs::default(),
@@ -275,6 +288,7 @@ impl HorizonOptions {
             match key.trim().to_ascii_lowercase().as_str() {
                 VERSION_KEY => version = value.parse().unwrap_or(0),
                 "scale" => o.scale = parse_scale(value),
+                CURSOR_SIZE_KEY => o.cursor_size = parse_cursor_size(value),
                 "movement" => {
                     if let Some(m) = parse_movement(value) {
                         o.orbit.movement = m;
@@ -330,6 +344,8 @@ impl HorizonOptions {
                 key if o.combat_numbers.set(key, value) => {}
                 key if o.awareness.set(key, value) => {}
                 key if o.nav_marks.set(key, value) => {}
+                key if o.rynth_colours.set(key, value) => {}
+                key if o.land_view.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         o.low_health = at;
@@ -363,6 +379,7 @@ impl HorizonOptions {
                         o.colour_scheme = s;
                     }
                 }
+                POPOUTS_KEY => o.allow_popouts = parse_switch(value),
                 "key-layout" => {
                     layout_named = true;
                     o.key_layout = if value == KeyLayout::ASK {
@@ -408,6 +425,7 @@ impl HorizonOptions {
         use std::fmt::Write as _;
         let mut text = format!(
             "scale={}
+cursor-size={}
 movement={}
 reverse-x={}
 reverse-y={}
@@ -444,10 +462,12 @@ status-bar-style={}
 waypoints={}
 chat-input={}
 colour-scheme={}
+{POPOUTS_KEY}={}
 key-layout={}
 {INVERTED_CAMERA_KEYS}={}
 ",
             scale_word(self.scale),
+            scale_word(Some(self.cursor_size)),
             movement_word(self.orbit.movement),
             self.orbit.reverse_x,
             self.orbit.reverse_y,
@@ -484,12 +504,15 @@ key-layout={}
             self.waypoint_style.word(),
             self.chat_style.word(),
             self.colour_scheme.word(),
+            self.allow_popouts,
             self.key_layout.map_or(KeyLayout::ASK, KeyLayout::word),
             self.inverted_camera_keys,
         );
         text.push_str(&self.combat_numbers.to_text());
         text.push_str(&self.awareness.to_text());
         text.push_str(&self.nav_marks.to_text());
+        text.push_str(&self.rynth_colours.to_text());
+        text.push_str(&self.land_view.to_text());
         let _ = writeln!(text, "{VERSION_KEY}={VERSION}");
         for (key, value) in self.chat_look.entries() {
             let _ = writeln!(text, "{key}={value}");
@@ -581,14 +604,26 @@ pub const INVERTED_CAMERA_KEYS: &str = "inverted-camera-keys";
 pub const VERSION_KEY: &str = "settings-version";
 pub const VERSION: u32 = 2;
 
+/// The Cursor Size's key.
+pub const CURSOR_SIZE_KEY: &str = "cursor-size";
+
+/// The pointer sizes the Cursor Size offers, as multiples of the size the interface and the
+/// display give it.
+pub const CURSOR_SIZES: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+
+/// The Allow Window Pop-Outs switch's key.
+pub const POPOUTS_KEY: &str = "window-pop-outs";
+
 /// The Enable RynthSuite switch's key.
 pub const RYNTHSUITE_KEY: &str = "rynthsuite";
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 19] = [
+pub const INTERFACE_KEYS: [&str; 21] = [
     "scale",
+    CURSOR_SIZE_KEY,
     "colour-scheme",
+    POPOUTS_KEY,
     "assess-on-hover",
     "assess-looted",
     crate::ui::panels::xp_tracker::ON_KEY,
@@ -620,6 +655,21 @@ pub fn parse_rows(value: &str) -> Option<usize> {
 #[must_use]
 pub fn scale_word(scale: Option<f32>) -> String {
     scale.map_or_else(|| "auto".to_owned(), |s| format!("{}%", s * 100.0))
+}
+
+/// The pointer size a settings file's word names, held between 75% and 300%: 100% for a word it
+/// cannot read.
+#[must_use]
+pub fn parse_cursor_size(value: &str) -> f32 {
+    let value = value.trim();
+    value
+        .strip_suffix('%')
+        .map_or_else(
+            || value.parse::<f32>().ok(),
+            |p| p.trim().parse::<f32>().ok().map(|p| p / 100.0),
+        )
+        .filter(|n| n.is_finite())
+        .map_or(1.0, |n| n.clamp(0.75, 3.0))
 }
 
 /// The interface scale a settings file's word names, held between 0.5 and 3: `None` for `auto`,
@@ -898,6 +948,34 @@ camera-height=lots",
         );
         assert_eq!(parse_scale("auto"), None);
         assert_eq!(parse_scale("900%"), Some(3.0));
+    }
+
+    #[test]
+    fn the_cursor_size_is_100_until_one_is_chosen_and_each_reads_back() {
+        let fresh = HorizonOptions::default();
+        assert!((fresh.cursor_size - 1.0).abs() < f32::EPSILON);
+        assert!(fresh.to_text().lines().any(|l| l == "cursor-size=100%"));
+        for chosen in CURSOR_SIZES {
+            let o = HorizonOptions {
+                cursor_size: chosen,
+                ..HorizonOptions::default()
+            };
+            let back = HorizonOptions::parse(&o.to_text()).cursor_size;
+            assert!((back - chosen).abs() < 1e-6, "{chosen}");
+        }
+        assert!((parse_cursor_size("150%") - 1.5).abs() < f32::EPSILON);
+        assert!(
+            (parse_cursor_size("2.00") - 2.0).abs() < f32::EPSILON,
+            "as the page sends it"
+        );
+        assert!((parse_cursor_size("900%") - 3.0).abs() < f32::EPSILON);
+        assert!((parse_cursor_size("50%") - 0.75).abs() < f32::EPSILON);
+        for unread in ["huge", "auto"] {
+            assert!(
+                (parse_cursor_size(unread) - 1.0).abs() < f32::EPSILON,
+                "{unread}"
+            );
+        }
     }
 
     #[test]

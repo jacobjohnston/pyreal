@@ -82,6 +82,105 @@ impl IconBits {
         }
         rgba
     }
+
+    /// [`Self::rgba`] drawn `side` pixels square. Larger, the picture is doubled with Scale2x
+    /// until it is at least twice `side`, which fills the steps of its diagonals, then shrunk to
+    /// `side` by averaging, which smooths its edges. The alpha is straight, not premultiplied.
+    #[must_use]
+    pub fn rgba_at(&self, side: u32) -> Vec<u8> {
+        let rgba = self.rgba();
+        if side == CURSOR_EXTENT {
+            return rgba;
+        }
+        let side = side as usize;
+        let mut n = CURSOR_EXTENT as usize;
+        let mut px: Vec<[u8; 4]> = rgba.as_chunks::<4>().0.to_vec();
+        while n < 2 * side {
+            px = scale2x(&px, n);
+            n *= 2;
+        }
+        shrink(&px, n, side).into_flattened()
+    }
+}
+
+/// `src`, `n` pixels square, doubled by Scale2x: each pixel becomes four, and a corner of the
+/// four takes the colour of the two neighbours it touches when they agree and the other two do
+/// not, so a staircase becomes a diagonal and a straight edge stays straight.
+fn scale2x(src: &[[u8; 4]], n: usize) -> Vec<[u8; 4]> {
+    let at = |x: usize, y: usize| src[y * n + x];
+    let mut out = vec![[0; 4]; 4 * n * n];
+    for y in 0..n {
+        for x in 0..n {
+            let p = at(x, y);
+            let up = if y > 0 { at(x, y - 1) } else { p };
+            let right = if x + 1 < n { at(x + 1, y) } else { p };
+            let left = if x > 0 { at(x - 1, y) } else { p };
+            let down = if y + 1 < n { at(x, y + 1) } else { p };
+            let corner = |a: [u8; 4], b: [u8; 4], c: [u8; 4], d: [u8; 4]| {
+                if a == b && a != c && b != d {
+                    a
+                } else {
+                    p
+                }
+            };
+            let o = 4 * n * y + 2 * x;
+            out[o] = corner(left, up, down, right);
+            out[o + 1] = corner(up, right, left, down);
+            out[o + 2 * n] = corner(down, left, right, up);
+            out[o + 2 * n + 1] = corner(right, down, up, left);
+        }
+    }
+    out
+}
+
+/// `src`, `m` pixels square, shrunk to `n` square: each pixel the average of the area of `src`
+/// it covers, its colour weighted by its alpha so no dark fringe creeps in from the transparent
+/// pixels around the picture.
+fn shrink(src: &[[u8; 4]], m: usize, n: usize) -> Vec<[u8; 4]> {
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = m as f32 / n as f32;
+    // Each output row or column's source rows or columns, and how much of each it covers.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    let spans: Vec<Vec<(usize, f32)>> = (0..n)
+        .map(|i| {
+            let (from, to) = (i as f32 * ratio, (i + 1) as f32 * ratio);
+            (from.floor() as usize..(to.ceil() as usize).min(m))
+                .map(|s| (s, (to.min(s as f32 + 1.0) - from.max(s as f32)).max(0.0)))
+                .collect()
+        })
+        .collect();
+    let area = ratio * ratio;
+    let mut out = vec![[0; 4]; n * n];
+    for (y, rows) in spans.iter().enumerate() {
+        for (x, cols) in spans.iter().enumerate() {
+            let mut sum = [0.0f32; 4];
+            for &(sy, wy) in rows {
+                for &(sx, wx) in cols {
+                    let p = src[sy * m + sx];
+                    let a = f32::from(p[3]) * wx * wy;
+                    for c in 0..3 {
+                        sum[c] += f32::from(p[c]) * a;
+                    }
+                    sum[3] += a;
+                }
+            }
+            if sum[3] > 0.0 {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let byte = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+                out[y * n + x] = [
+                    byte(sum[0] / sum[3]),
+                    byte(sum[1] / sum[3]),
+                    byte(sum[2] / sum[3]),
+                    byte(sum[3] / area),
+                ];
+            }
+        }
+    }
+    out
 }
 
 /// Why a surface could not become a cursor.
@@ -274,6 +373,36 @@ mod tests {
                 .all(|p| p[3] == 0 || p[3] == 0xFF),
             "no pixel is blended"
         );
+    }
+
+    /// Drawn larger, the inside of a shape keeps its colour, the space around it stays clear, and
+    /// a diagonal edge is smoothed into partly shown pixels with no dark fringe.
+    #[test]
+    fn a_cursor_drawn_larger_is_smoothed() {
+        // A triangle of one colour below the diagonal of a 16x16 picture.
+        let colour = [0x10, 0x20, 0x30, 0xFF];
+        let px: Vec<[u8; 4]> = (0..16 * 16)
+            .map(|i| if i % 16 <= i / 16 { colour } else { [0; 4] })
+            .collect();
+        let bits = build(16, 16, &px, 0, 0).expect("16x16 fits");
+        assert_eq!(bits.rgba_at(32), bits.rgba());
+        let shown = [0x30, 0x20, 0x10, 0xFF];
+        for side in [40usize, 48, 64, 96, 128, 192] {
+            let big = bits.rgba_at(u32::try_from(side).unwrap());
+            assert_eq!(big.len(), side * side * 4, "{side}");
+            let at = |x: usize, y: usize| big[(y * side + x) * 4..][..4].to_vec();
+            // Inside the triangle, outside it, and past the picture.
+            let k = side / 32;
+            assert_eq!(at(k, 12 * k), shown, "{side}");
+            assert_eq!(at(12 * k, k), [0; 4], "{side}");
+            assert_eq!(at(side - 1, side - 1), [0; 4], "{side}");
+            let pixels = big.as_chunks::<4>().0;
+            assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 0xFF), "{side}");
+            assert!(
+                pixels.iter().all(|p| p[3] == 0 || p[..3] == shown[..3]),
+                "{side}: a blended pixel keeps the colour"
+            );
+        }
     }
 
     // Oracle: the `ICONINFO` the client's cursor builder fills — the hotspot is carried, not clamped or scaled.

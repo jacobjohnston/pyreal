@@ -36,9 +36,10 @@ const W: usize = 1920;
 const H: usize = 1080;
 
 /// The dropdowns of this interface's own that the options sheet doesn't list.
-const OWN_MENUS: [&str; 4] = [
+const OWN_MENUS: [&str; 5] = [
     "Interface Scale",
-    "Colour Scheme",
+    "Cursor Size",
+    "Color Scheme",
     "Status Bar Style",
     "Resolution",
 ];
@@ -351,6 +352,45 @@ fn draw_popped_out_panels_for_a_person_to_look_at() {
         h.ui.windows.close(id);
         h.ui.windows.dock(id);
     }
+    // The icon at the top of the game's window and its list, a closed one among them.
+    h.screen = game;
+    panes::popout::popped(&mut h, &state, WindowId::Options);
+    h.ui.windows.close(WindowId::Options);
+    panes::popout::popped(&mut h, &state, WindowId::Character);
+    panes::popout::popped(&mut h, &state, WindowId::Inventory);
+    settle(&mut h, &state);
+    let icon = h.ui.hud.popped_out_shown().icon.expect("the icon");
+    write_part(
+        &dir.join("popout-icon.png"),
+        &h,
+        &art,
+        Some(pyreal_horizon::draw::Rect::new(
+            icon.x - 400.0,
+            0.0,
+            700.0,
+            300.0,
+        )),
+    );
+    h.move_to(icon.x + icon.w / 2.0, icon.y + icon.h / 2.0);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.release();
+    settle(&mut h, &state);
+    let row = h.ui.hud.popped_out_shown().rows[1].1;
+    h.move_to(row.x + 40.0, row.y + row.h / 2.0);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("popout-list.png"),
+        &h,
+        &art,
+        Some(pyreal_horizon::draw::Rect::new(
+            icon.x - 400.0,
+            0.0,
+            700.0,
+            400.0,
+        )),
+    );
 }
 
 /// Frames enough for the window to fade in and a scroll to land.
@@ -358,6 +398,16 @@ fn settle(h: &mut Harness, state: &GameState) {
     for _ in 0..30 {
         h.frame(state);
     }
+}
+
+/// The frame's quads composited as [`write`] does, row after row, as RGB.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(crate) fn pixels(h: &Harness, art: &Art) -> Vec<[f32; 3]> {
+    let (sw, sh) = (h.screen.0 as usize, h.screen.1 as usize);
+    let mut px = vec![[24.0f32, 26.0, 30.0]; sw * sh];
+    let mut cover = vec![0.0f32; sw * sh];
+    paint(&h.list.quads, art, (sw, sh), &mut px, &mut cover);
+    px
 }
 
 /// The frame's quads composited in software, nearest texels and straight alpha, as a PNG.
@@ -611,7 +661,8 @@ fn write_layers(path: &Path, h: &Harness, art: &Art) {
 /// `PYREAL_UI_HUD_SIZE` (`1280x720`), `PYREAL_UI_HUD_SCALE` (`1.5`) and `PYREAL_UI_HUD_ROWS` set the
 /// window, the interface scale and the spell bar's rows; `PYREAL_UI_HUD_BARE` leaves the window shut
 /// and `PYREAL_UI_HUD_MAGIC` or `PYREAL_UI_HUD_PEACE` puts the character in that stance, and
-/// `PYREAL_UI_HUD_MODE` in the combat mode it names by number.
+/// `PYREAL_UI_HUD_MODE` in the combat mode it names by number. `PYREAL_UI_HUD_BOW` wields a
+/// shortbow with that many arrows (none at 0).
 /// `PYREAL_UI_HUD_FELLOWS` puts that many members (1 to 9) in the fellowship window;
 /// `PYREAL_UI_HUD_AI` makes the second and third AI Players with the character leading, and
 /// `PYREAL_UI_HUD_OFFER` (`waypoint` or `note`) puts an Advocate's offer up. `PYREAL_UI_HUD_CLICK`
@@ -810,6 +861,27 @@ fn draw_the_hud_with_vitals_and_a_fellowship_for_a_person_to_look_at() {
         let (a, b) = v.split_once(',')?;
         Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))
     };
+    if let Some(arrows) = env("PYREAL_UI_HUD_BOW").and_then(|n| n.parse::<u32>().ok()) {
+        use pyreal_horizon::ui::game::Item;
+        use pyreal_rules::slots::loc;
+        let wielded = |n: u32, name: &str, worn: u32, stack: u32| Item {
+            id: pyreal_primitives::ObjectId(0x8000_0600 + n),
+            name: name.into(),
+            stack: Some(stack),
+            worn,
+            equip_locations: worn,
+            ammo_type: 0x1,
+            ..Item::default()
+        };
+        state
+            .equipped
+            .push(wielded(0, "Shortbow", loc::MISSILE_WEAPON, 1));
+        if arrows > 0 {
+            state
+                .equipped
+                .push(wielded(1, "Arrow", loc::MISSILE_AMMO, arrows));
+        }
+    }
     let waypoint = env("PYREAL_UI_HUD_WAYPOINT").and_then(pair);
     let corpse = env("PYREAL_UI_HUD_CORPSE").and_then(pair);
     if waypoint.is_some() || corpse.is_some() {
@@ -6457,12 +6529,12 @@ fn draw_each_colour_scheme_for_a_person_to_look_at() {
             h.ui.windows.open(id, 0.0);
             settle(&mut h, &alone);
             if id == WindowId::Options {
-                // The Interface tab, its Colour Scheme list open.
+                // The Interface tab, its Color Scheme list open.
                 h.ui.windows.options_page.tab = 2;
                 settle(&mut h, &alone);
                 for _ in 0..100 {
                     let list = h.ui.windows.options_page.control("list");
-                    let row = h.ui.windows.options_page.control("Colour Scheme");
+                    let row = h.ui.windows.options_page.control("Color Scheme");
                     if let (Some(l), Some(r)) = (list, row) {
                         if r.y >= l.y && r.bottom() <= l.bottom() - 260.0 {
                             break;
@@ -6474,8 +6546,8 @@ fn draw_each_colour_scheme_for_a_person_to_look_at() {
                 let r =
                     h.ui.windows
                         .options_page
-                        .control("Colour Scheme")
-                        .expect("the Colour Scheme row");
+                        .control("Color Scheme")
+                        .expect("the Color Scheme row");
                 h.move_to(r.x + 10.0, r.y + r.h / 2.0);
                 h.press();
                 h.frame(&alone);

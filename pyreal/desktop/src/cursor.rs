@@ -2,8 +2,9 @@
 //! here) over the desktop's cursor images, and the window's hold on the pointer during a camera
 //! drag ([`desktop_pointer`]).
 //!
-//! A cursor image is the window system's own cursor, made from the dat surface's 32x32 icon and
-//! installed as the window's pointer, on every desktop platform: Windows, macOS, X11 and Wayland.
+//! A cursor image is the window system's own cursor, made from the dat surface's 32x32 icon drawn
+//! smoothed at the interface's scale ([`cursor_side`]) and installed as the window's pointer, on every
+//! desktop platform: Windows, macOS, X11 and Wayland.
 //! Building one needs no window, which is why a headless run still builds them; installing one
 //! needs the window, which a headless run does not have.
 
@@ -11,8 +12,9 @@ use std::collections::HashMap;
 use std::rc::Weak;
 
 use crate::platform::window::{
-    cursor_picture, cursor_window, CursorPicture, DesktopWindow, HostCursor,
+    cursor_picture, cursor_side, cursor_window, DesktopWindow, HostCursor,
 };
+use pyreal_codecs::cursor::IconBits;
 
 pub use pyreal_client_shell::cursor::*;
 use pyreal_client_shell::pointer::HostPointer;
@@ -25,34 +27,53 @@ pub fn desktop_cursor_images(window: Option<isize>) -> Box<dyn CursorImages> {
 
 /// The dat cursors as the window system's cursors, put on the window.
 ///
-/// Each cursor is made once, the first time it is installed, and kept for the rest of the run,
-/// one per did and hotspot, and freed with these images.
+/// Each cursor is made the first time it is installed at the size in effect, and kept until the
+/// size changes, one per did and hotspot, and freed with these images.
 struct WindowCursors {
     /// `None` under `--headless`; a window that has since closed does not upgrade.
     window: Option<Weak<DesktopWindow>>,
-    /// Pictures built and not yet made into cursors, by what the icon builder was given.
+    /// The icons built, by what the icon builder was given, to make cursors from at any size.
     // ORDER-OK: a cache, only ever looked up.
-    pictures: HashMap<CursorKey, CursorPicture>,
-    /// Every cursor made so far.
+    icons: HashMap<CursorKey, IconBits>,
+    /// Every cursor made at [`Self::side`].
     // ORDER-OK: a cache, only ever looked up.
     made: HashMap<CursorKey, HostCursor>,
+    /// The side of the cursors' pictures, in pixels ([`cursor_side`]).
+    side: u32,
 }
 
 impl WindowCursors {
     fn new(window: Option<Weak<DesktopWindow>>) -> Self {
         Self {
             window,
-            pictures: HashMap::new(),
+            icons: HashMap::new(),
             made: HashMap::new(),
+            side: pyreal_codecs::cursor::CURSOR_EXTENT,
         }
     }
 
-    /// The cursor for `key`, made from its picture the first time it is asked for.
+    /// The cursor for `key`, made from its icon the first time it is asked for at this size.
     fn cursor(&mut self, window: &DesktopWindow, key: CursorKey) -> Option<HostCursor> {
         if let Some(made) = self.made.get(&key) {
             return Some(made.clone());
         }
-        let picture = self.pictures.remove(&key)?;
+        let picture = match cursor_picture(
+            self.icons.get(&key)?,
+            self.side,
+            window.cursor_premultiplied(),
+        ) {
+            Ok(picture) => picture,
+            Err(e) => {
+                tracing::warn!(
+                    "cursor ({}, {}, {:#010X}) at {} pixels: {e}",
+                    key.1,
+                    key.2,
+                    key.0 .0,
+                    self.side
+                );
+                return None;
+            }
+        };
         let made = window.make_cursor(picture)?;
         self.made.insert(key, made.clone());
         Some(made)
@@ -60,10 +81,10 @@ impl WindowCursors {
 }
 
 impl CursorImages for WindowCursors {
-    fn build(&mut self, key: CursorKey, bits: &pyreal_codecs::cursor::IconBits) -> bool {
-        match cursor_picture(bits) {
-            Ok(picture) => {
-                self.pictures.insert(key, picture);
+    fn build(&mut self, key: CursorKey, bits: &IconBits) -> bool {
+        match cursor_picture(bits, pyreal_codecs::cursor::CURSOR_EXTENT, false) {
+            Ok(_) => {
+                self.icons.insert(key, bits.clone());
                 true
             }
             Err(e) => {
@@ -74,7 +95,7 @@ impl CursorImages for WindowCursors {
     }
 
     fn install(&mut self, key: CursorKey) -> Option<CursorInstall> {
-        let icon = self.made.contains_key(&key) || self.pictures.contains_key(&key);
+        let icon = self.icons.contains_key(&key);
         let window = self.window.as_ref().and_then(Weak::upgrade);
         let mut took = false;
         if let Some(window) = &window {
@@ -88,6 +109,26 @@ impl CursorImages for WindowCursors {
             icon,
             took,
         })
+    }
+
+    /// The window's display scale is read now too, so a move to another monitor is followed.
+    fn set_scale(&mut self, scale: f32, size: f32) -> bool {
+        let Some(window) = self.window.as_ref().and_then(Weak::upgrade) else {
+            return false;
+        };
+        let side = cursor_side(
+            scale,
+            size,
+            window.scale_factor(),
+            cfg!(target_os = "macos"),
+        );
+        if side == self.side {
+            return false;
+        }
+        tracing::debug!("cursors drawn {side} pixels square");
+        self.side = side;
+        self.made.clear();
+        true
     }
 }
 
@@ -113,6 +154,12 @@ impl HostPointer for WindowPointer {
     fn release(&mut self, at: (f64, f64)) {
         if let Some(window) = self.0.as_ref().and_then(Weak::upgrade) {
             window.let_pointer_go(Some(at));
+        }
+    }
+
+    fn keep_on_screen(&mut self, keep: bool) {
+        if let Some(window) = self.0.as_ref().and_then(Weak::upgrade) {
+            window.keep_pointer_on_game_screen(keep);
         }
     }
 }
@@ -172,6 +219,6 @@ mod tests {
             let hot = (x.unsigned_abs(), y.unsigned_abs());
             assert!(images.build(key, &bits(hot)), "{hot:?}");
         }
-        assert_eq!(images.pictures.len(), 3);
+        assert_eq!(images.icons.len(), 3);
     }
 }

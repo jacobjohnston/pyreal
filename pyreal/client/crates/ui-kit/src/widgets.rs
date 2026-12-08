@@ -885,7 +885,7 @@ fn minimize_rect(close: Rect, button: Rect, k: f32) -> Rect {
 /// Draw a window's Pop Out pip in the middle of `r`, bare on the title bar beside a title `size`
 /// pixels high: a frame open at its top-right corner with an arrow leaving through it, in whole
 /// pixels of `color`.
-fn pop_out_pip(p: &mut Painter<'_>, r: Rect, size: f32, color: Argb) {
+pub fn pop_out_pip(p: &mut Painter<'_>, r: Rect, size: f32, color: Argb) {
     let (long, _) = pip_size(size);
     let side = long.max(7.0);
     let line = (side / 8.0).round().max(1.0);
@@ -2514,6 +2514,20 @@ pub fn dropdown_list(
     at: usize,
     top: &mut usize,
 ) -> Option<usize> {
+    dropdown_list_greyed(p, ctx, anchor, names, at, top, &[]).0
+}
+
+/// [`dropdown_list`] with the rows `greyed` says drawn dim, still to be clicked; also the row
+/// under the pointer, for its tooltip.
+pub fn dropdown_list_greyed(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    anchor: Rect,
+    names: &[&str],
+    at: usize,
+    top: &mut usize,
+    greyed: &[bool],
+) -> (Option<usize>, Option<usize>) {
     let k = p.scale;
     let r = dropdown_list_rect(p, anchor, names.len());
     // Past its window's edge it stands over the windows under that one too.
@@ -2537,7 +2551,9 @@ pub fn dropdown_list(
     p.fill(r, pal.list_ground);
     plain_ground(p, r);
     let style = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
+    let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim()).edge(ctx.colours.edge());
     let mut act = None;
+    let mut hovered = None;
     for (n, i) in (*top..*top + shown).enumerate() {
         #[allow(clippy::cast_precision_loss)]
         let row = Rect::new(
@@ -2555,8 +2571,16 @@ pub fn dropdown_list(
         } else if over {
             p.fill(row, pal.row_hover);
         }
-        let label = p.fit(&style, names[i], row.w - 16.0 * k);
-        p.text_in(&style, row.offset(8.0 * k, 0.0), Align::Left, &label);
+        let style = if greyed.get(i).copied().unwrap_or(false) {
+            &dim
+        } else {
+            &style
+        };
+        let label = p.fit(style, names[i], row.w - 16.0 * k);
+        p.text_in(style, row.offset(8.0 * k, 0.0), Align::Left, &label);
+        if over {
+            hovered = Some(i);
+        }
         if over && ctx.input.clicked(&row) {
             act = Some(i);
         }
@@ -2578,7 +2602,7 @@ pub fn dropdown_list(
         ctx.input.captured = true;
     }
     ctx.input.nav.end_layer();
-    act
+    (act, hovered)
 }
 
 /// Whether the open list of a dropdown box over `anchor` with `count` choices closes this frame:

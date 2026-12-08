@@ -111,7 +111,7 @@ impl PropType {
             Self::Index => "a row number from 1, or nil",
             Self::Drawing => "a list of draw commands (`line`, `rect`, `circle`, `text`)",
             Self::Series => "a list of series, each `{ values, color, label }`",
-            Self::Color => "a colour, \"#RRGGBB\" or a number 0xRRGGBB",
+            Self::Color => "a color, \"#RRGGBB\" or a number 0xRRGGBB",
             Self::Chord => "a key with Ctrl or Alt, as \"Ctrl+Shift+F5\" or \"Alt+K\"",
             Self::Grow => "a number from 0 to 1000",
             Self::Columns => "a list of columns, each a heading or `{ title, width, grow, min_width }`",

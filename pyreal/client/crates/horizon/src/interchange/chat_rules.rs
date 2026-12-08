@@ -362,14 +362,14 @@ pub fn import(text: &str, tabs: &ChatTabs) -> Result<Import, String> {
                 None if colouring != Colouring::None => rule.then = Then::ColourOnly,
                 None => {
                     out.report.skipped.push(format!(
-                        "{shown} has no tab to send lines to and colours nothing."
+                        "{shown} has no tab to send lines to and colors nothing."
                     ));
                     continue;
                 }
             },
         }
         if rule.then == Then::ColourOnly && colouring == Colouring::None {
-            out.report.skipped.push(format!("{shown} colours nothing."));
+            out.report.skipped.push(format!("{shown} colors nothing."));
             continue;
         }
         rule.colouring = colouring;
@@ -450,7 +450,7 @@ pub fn import(text: &str, tabs: &ChatTabs) -> Result<Import, String> {
     };
     note(
         snapped,
-        "rule colours became the nearest of Pyreal's eight colours.",
+        "rule colors became the nearest of Pyreal's eight colors.",
     );
     note(
         by_channel,
@@ -462,7 +462,7 @@ pub fn import(text: &str, tabs: &ChatTabs) -> Result<Import, String> {
     );
     note(
         colour_after_route,
-        "colour rules come after a rule that moves or hides lines. Pyreal stops at that rule, so the lines it moves are no longer coloured by them.",
+        "color rules come after a rule that moves or hides lines. Pyreal stops at that rule, so the lines it moves are no longer colored by them.",
     );
     note(
         cut_spaces,
@@ -609,7 +609,7 @@ fn rule_objects(rules: &ChatRules, tabs: &ChatTabs) -> (Vec<Value>, Vec<String>,
     }
     if colour_after_route > 0 {
         report.changed.push(format!(
-            "{colour_after_route} colour rules come after a rule that moves or hides lines. That format goes on to them, so lines Pyreal leaves plain are coloured there."
+            "{colour_after_route} color rules come after a rule that moves or hides lines. That format goes on to them, so lines Pyreal leaves plain are colored there."
         ));
     }
     if !custom.is_empty() {

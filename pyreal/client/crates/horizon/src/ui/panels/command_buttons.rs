@@ -801,8 +801,8 @@ impl Windows {
             }
             if ctx.input.hover(&colour_r) {
                 self.tip = Some((
-                    "Colour".into(),
-                    vec!["Picks the colour of this button's tile.".into()],
+                    "Color".into(),
+                    vec!["Picks the color of this button's tile.".into()],
                 ));
             }
             let label_r = Rect::new(label_x, y, label_w, 26.0 * k);
@@ -1037,7 +1037,7 @@ impl Windows {
         let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let left = panel.x + 12.0 * k;
         let right = panel.right() - 24.0 * k;
-        let heading = format!("Colour for {}", button.shown());
+        let heading = format!("Color for {}", button.shown());
         let heading = p.fit(&small, &heading, right - left);
         p.text(&small, left, panel.y + 8.0 * k, &heading);
         let (cell, gap) = (40.0 * k, 6.0 * k);

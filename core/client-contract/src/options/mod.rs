@@ -24,6 +24,7 @@ pub mod light_distance;
 pub mod names;
 pub mod object_detail;
 pub mod performance;
+pub mod pointer_fence;
 pub mod portal_style;
 pub mod preferences;
 pub mod render_scale;

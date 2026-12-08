@@ -3133,7 +3133,7 @@ impl ChatLog {
             list(&mut items, LineAct::Also);
         }
         items.push(act("Hide Them", LineAct::Hide));
-        items.push(act("Colour Them", LineAct::Expand(3)));
+        items.push(act("Color Them", LineAct::Expand(3)));
         if open == Some(3) {
             for s in crate::chat_rules::Swatch::ALL {
                 items.push(LineItem::Act(

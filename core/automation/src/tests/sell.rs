@@ -630,7 +630,7 @@ fn a_keep_rule_that_matches_or_might_match_keeps_a_profile_sell_item_from_the_ve
     assert!(e.inv.items.contains_key(&0x5000_0303));
     let lines = notes(&e);
     for line in [
-        "Auto-Sell: Auto-Sell keeps the Gold Sword. The rule Sell would sell it, but the rule Good swords might match it too, since it asks about something Pyreal can't read, such as an item's colours, and a Keep rule always wins when selling.",
+        "Auto-Sell: Auto-Sell keeps the Gold Sword. The rule Sell would sell it, but the rule Good swords might match it too, since it asks about something Pyreal can't read, such as an item's colors, and a Keep rule always wins when selling.",
         "Auto-Sell: Auto-Sell keeps the Silver Sword: a rule before its Sell rule may match it.",
     ] {
         assert!(lines.contains(&line.to_owned()), "{line}: {lines:#?}");

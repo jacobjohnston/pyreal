@@ -954,7 +954,7 @@ impl Creation {
             p,
             ctx,
             Rect::new(r.x, y, r.w, 26.0 * k),
-            "Hair colour",
+            "Hair color",
             sex.hair_colors.len(),
             s.hair_color,
         ) {
@@ -975,7 +975,7 @@ impl Creation {
             p,
             ctx,
             Rect::new(r.x, y, r.w, 26.0 * k),
-            "Eye colour",
+            "Eye color",
             sex.eye_colors.len(),
             s.eye_color,
         ) {
@@ -1071,7 +1071,7 @@ impl Creation {
                 p,
                 ctx,
                 Rect::new(r.x, y, r.w, 26.0 * k),
-                "Colour",
+                "Color",
                 count,
                 colour_at,
             ) {

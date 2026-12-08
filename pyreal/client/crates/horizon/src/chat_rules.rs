@@ -95,10 +95,10 @@ words!(Then,
     MoveTo => "Move To", "move",
     AlsoShowIn => "Also Show In", "also",
     Hide => "Hide", "hide",
-    ColourOnly => "Colour Only", "colour",
+    ColourOnly => "Color Only", "colour",
 );
 words!(Colouring,
-    None => "No Colour", "none",
+    None => "No Color", "none",
     WholeLine => "Whole Line", "line",
     FoundText => "Found Text", "found",
     Band => "Band", "band",
@@ -212,7 +212,7 @@ impl Rule {
             Then::MoveTo => format!("move to {}", tab()),
             Then::AlsoShowIn => format!("also show in {}", tab()),
             Then::Hide => "hide".to_owned(),
-            Then::ColourOnly => "colour".to_owned(),
+            Then::ColourOnly => "color".to_owned(),
         };
         format!(
             "{} '{}' in {within}, then {then}",

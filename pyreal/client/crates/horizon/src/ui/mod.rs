@@ -291,6 +291,8 @@ impl HorizonUi {
         };
         self.windows.options_page.waypoint_style = self.options.waypoint_style;
         self.windows.options_page.nav_marks = self.options.nav_marks;
+        self.windows.options_page.rynth_colours = self.options.rynth_colours;
+        self.windows.options_page.land_view = self.options.land_view;
         self.windows.dungeon.follow(
             state,
             &self.art,
@@ -546,7 +548,7 @@ impl HorizonUi {
             self.windows
                 .follow_command_buttons(dir, &state.address, &state.name);
             // Only where windows can be popped out: elsewhere the file is left as it is.
-            if self.popouts_offered {
+            if self.popouts_offered && self.options.allow_popouts {
                 self.windows
                     .follow_popouts(dir, &state.address, &state.name, self.time);
             }
@@ -646,8 +648,10 @@ impl HorizonUi {
                 self.screen = Screen::Lobby;
             }
         }
-        // Panels pop out in the world only.
-        self.windows.popouts_offered = self.popouts_offered && self.screen == Screen::Game;
+        // Panels pop out in the world only, while the player allows it.
+        self.windows.popouts_offered =
+            self.popouts_offered && self.options.allow_popouts && self.screen == Screen::Game;
+        self.windows.options_page.popouts_host = self.popouts_offered;
         // The map's world is built in the background from the log-on, so the map opens drawn.
         if matches!(
             self.screen,
@@ -694,6 +698,7 @@ impl HorizonUi {
                     || self.windows.is_open(panels::WindowId::BugReport)
                 {
                     self.windows.options_page.scale = self.options.scale;
+                    self.windows.options_page.cursor_size = self.options.cursor_size;
                     self.windows.options_page.window = screen;
                     self.windows.frame(&mut p, &mut ctx, state, &mut out);
                     self.windows
@@ -753,6 +758,7 @@ impl HorizonUi {
                 let open = self.windows.any_open();
                 if open {
                     self.windows.options_page.scale = self.options.scale;
+                    self.windows.options_page.cursor_size = self.options.cursor_size;
                     self.windows.options_page.window = screen;
                     self.windows.frame(&mut p, &mut ctx, state, &mut out);
                 }
@@ -933,6 +939,7 @@ impl HorizonUi {
                     self.windows.rynth_settings.hud_sizes.insert(name, size);
                 }
                 self.windows.options_page.scale = self.options.scale;
+                self.windows.options_page.cursor_size = self.options.cursor_size;
                 self.windows.options_page.window = screen;
                 self.windows.options_page.orbit = self.options.orbit;
                 self.windows.options_page.pad = self.options.pad;
@@ -972,8 +979,11 @@ impl HorizonUi {
                 self.windows.options_page.combat_numbers = self.options.combat_numbers;
                 self.windows.options_page.status_style = self.options.status_style;
                 self.windows.options_page.colour_scheme = self.options.colour_scheme;
+                self.windows.options_page.allow_popouts = self.options.allow_popouts;
                 self.windows.options_page.waypoint_style = self.options.waypoint_style;
                 self.windows.options_page.nav_marks = self.options.nav_marks;
+                self.windows.options_page.rynth_colours = self.options.rynth_colours;
+                self.windows.options_page.land_view = self.options.land_view;
                 self.hud.waypoint_style = self.options.waypoint_style;
                 self.hud.awareness = self.options.awareness;
                 self.windows.options_page.awareness = self.options.awareness;

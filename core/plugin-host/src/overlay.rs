@@ -210,12 +210,12 @@ fn color(v: &Value, kind: Kind) -> Result<u32, CallError> {
             .strip_prefix('#')
             .filter(|h| h.len() == 6)
             .and_then(|h| u32::from_str_radix(h, 16).ok())
-            .ok_or_else(|| bad(format!("{s:?} is not a colour (\"#RRGGBB\")"))),
+            .ok_or_else(|| bad(format!("{s:?} is not a color (\"#RRGGBB\")"))),
         other => other
             .as_i64()
             .and_then(|n| u32::try_from(n).ok())
             .filter(|n| *n <= 0xFF_FF_FF)
-            .ok_or_else(|| bad("a colour is \"#RRGGBB\" or a number 0xRRGGBB")),
+            .ok_or_else(|| bad("a color is \"#RRGGBB\" or a number 0xRRGGBB")),
     }
 }
 

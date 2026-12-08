@@ -260,7 +260,7 @@ impl AutoSell {
                     k.rule
                 ),
                 KeepMatch::Unreadable => format!(
-                    "the rule {} might match it too, since it asks about something Pyreal can't read, such as an item's colours",
+                    "the rule {} might match it too, since it asks about something Pyreal can't read, such as an item's colors",
                     k.rule
                 ),
             };
@@ -675,6 +675,10 @@ impl<C: From<Command>> Activity<C> for AutoSell {
 
     fn feature(&self) -> Option<BotFeature> {
         Some(BotFeature::VendorTrip)
+    }
+
+    fn on_vendor_trip(&self) -> bool {
+        self.trip.is_some()
     }
 
     fn signals(&self) -> &[Signal] {

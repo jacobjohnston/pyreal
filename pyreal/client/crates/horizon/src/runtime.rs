@@ -1727,6 +1727,9 @@ impl HorizonFrontEnd {
             match name.as_str() {
                 // `auto` lets the window choose again.
                 "scale" => options.scale = value.parse::<f32>().ok().map(|s| s.clamp(0.5, 3.0)),
+                crate::options::CURSOR_SIZE_KEY => {
+                    options.cursor_size = crate::options::parse_cursor_size(value);
+                }
                 "movement" => {
                     if let Some(m) = crate::options::parse_movement(value) {
                         options.orbit.movement = m;
@@ -1769,6 +1772,7 @@ impl HorizonFrontEnd {
                     options.quest_notices_all = value == "true";
                 }
                 "compare-worn" => options.compare_worn = value == "true",
+                crate::options::POPOUTS_KEY => options.allow_popouts = value == "true",
                 "item-counts" => options.item_counts = value == "true",
                 "sort-loot" => options.sort_loot = value == "true",
                 "effects-ending" => {
@@ -1779,6 +1783,8 @@ impl HorizonFrontEnd {
                 key if options.combat_numbers.set(key, value) => {}
                 key if options.awareness.set(key, value) => {}
                 key if options.nav_marks.set(key, value) => {}
+                key if options.rynth_colours.set(key, value) => {}
+                key if options.land_view.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         options.low_health = at;
@@ -2286,6 +2292,21 @@ impl HorizonFrontEnd {
     pub fn nav_marks_shown(&self) -> Option<crate::nav_marks::Settings> {
         let s = self.ui.options.nav_marks;
         (s.on && self.in_gameplay() && self.ui.hidden.is_none()).then_some(s)
+    }
+
+    /// What of the land a character can't cross RynthSuite colours on the ground: none while
+    /// RynthSuite is off, its views are off, or the game isn't being played.
+    pub fn land_shade_shown(&self) -> Option<pyreal_client_contract::overlay::LandShade> {
+        let o = &self.ui.options;
+        if !o.rynthsuite || !self.in_gameplay() || self.ui.hidden.is_some() {
+            return None;
+        }
+        o.land_view.shade()
+    }
+
+    /// The text over a route's points this frame, each with where it falls on screen.
+    pub fn set_nav_labels(&mut self, labels: Vec<(f32, f32, String)>) {
+        self.ui.hud.nav_labels = labels;
     }
 
     /// Turn the navigation marks on or off, kept with the interface's settings: what a switch for

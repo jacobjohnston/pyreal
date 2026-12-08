@@ -738,61 +738,93 @@ fn options_at(
     h
 }
 
+/// The list of the dropdown on the row captioned `caption`, opened.
+fn open_list(
+    h: &mut Harness,
+    state: &GameState,
+    caption: &str,
+) -> pyreal_horizon::ui::panels::options::OpenMenu {
+    scroll_to(h, state, caption);
+    let r = control(h, caption);
+    click_at(h, state, r.x + 10.0, r.y + r.h / 2.0);
+    h.ui.windows
+        .options_page
+        .menu
+        .clone()
+        .expect("the list opens")
+}
+
+/// Cursor Size lists every size, 100% shown until another is chosen, and a choice is sent.
 #[test]
-fn the_interface_scale_offers_auto_and_the_steps_the_window_holds_and_says_what_a_larger_needs() {
+fn the_cursor_size_lists_every_size() {
     store::init();
     let state = in_world();
-    // A 4K window: Auto, 100%, 150% and 200%, four marks across the row, each at the left of its
-    // quarter; 300% is left out and the note under the row says what it needs.
+    let fhd = (1920.0, 1080.0);
+    let mut h = options_at("Interface", &state, fhd, HorizonOptions::default());
+    let menu = open_list(&mut h, &state, "Cursor Size");
+    assert_eq!(menu.names, ["75%", "100%", "125%", "150%", "200%", "300%"]);
+    assert_eq!(menu.at, 1);
+    assert!(
+        menu.tips.iter().all(Option::is_none),
+        "every size is offered"
+    );
+    h.ui.windows.options_page.choose_in_open_list(4);
+    let out = h.frame(&state);
+    assert_eq!(
+        out.settings,
+        [("cursor-size".to_owned(), "2.00".to_owned())]
+    );
+    let chose = HorizonOptions {
+        cursor_size: 0.75,
+        ..HorizonOptions::default()
+    };
+    let mut h = options_at("Interface", &state, fhd, chose);
+    assert_eq!(open_list(&mut h, &state, "Cursor Size").at, 0);
+}
+
+/// Interface Scale lists Auto and every step; a step the window does not offer is dim, with what
+/// it needs as its tooltip, and can still be chosen.
+#[test]
+fn the_interface_scale_lists_every_step_and_says_what_a_larger_one_needs() {
+    store::init();
+    let state = in_world();
     let uhd = (3840.0, 2160.0);
     let mut h = options_at("Interface", &state, uhd, HorizonOptions::default());
-    scroll_to(&mut h, &state, "Interface Scale");
-    let r = control(&h, "Interface Scale");
-    let note = "300% needs a window of 4320 \u{d7} 2592 or larger.";
-    assert!(
-        h.ui.windows.options_page.control(note).is_some(),
-        "the note"
+    let menu = open_list(&mut h, &state, "Interface Scale");
+    assert_eq!(menu.names, ["Auto", "100%", "150%", "200%", "300%"]);
+    assert_eq!(menu.at, 0);
+    assert_eq!(
+        menu.tips,
+        [
+            None,
+            None,
+            None,
+            None,
+            Some(
+                "300% needs a window of 4320 \u{d7} 2592 or larger. Until then, the interface \
+                 uses the largest size that fits."
+                    .to_owned()
+            )
+        ]
     );
-    let mark = |n: f32| (r.x + r.w * n / 4.0 + 9.0, r.y + r.h / 2.0);
-    for (n, chosen) in [(1.0, "1.00"), (2.0, "1.50"), (3.0, "2.00")] {
-        let (x, y) = mark(n);
-        let out = click_at(&mut h, &state, x, y);
-        assert_eq!(out.settings, [("scale".to_owned(), chosen.to_owned())]);
-    }
-    // A choice is kept until the player picks Auto, which lets the window choose again.
+    h.ui.windows.options_page.choose_in_open_list(4);
+    let out = h.frame(&state);
+    assert_eq!(out.settings, [("scale".to_owned(), "3.00".to_owned())]);
+
+    // A 1080p window: every step past 100% is dim, and a choice shows until Auto is picked.
+    let fhd = (1920.0, 1080.0);
     let chose = HorizonOptions {
         scale: Some(1.5),
         ..HorizonOptions::default()
     };
-    let mut h = options_at("Interface", &state, uhd, chose);
-    scroll_to(&mut h, &state, "Interface Scale");
-    let r = control(&h, "Interface Scale");
-    let out = click_at(&mut h, &state, r.x + 9.0, r.y + r.h / 2.0);
-    assert_eq!(out.settings, [("scale".to_owned(), "auto".to_owned())]);
-
-    // A 1080p window: Auto and 100% alone, half the row each, and the note says what 150% needs.
-    let fhd = (1920.0, 1080.0);
-    let mut h = options_at("Interface", &state, fhd, HorizonOptions::default());
-    scroll_to(&mut h, &state, "Interface Scale");
-    let r = control(&h, "Interface Scale");
-    let note = "150% and larger need a window of 2160 \u{d7} 1296 or larger.";
-    assert!(
-        h.ui.windows.options_page.control(note).is_some(),
-        "the note"
-    );
-    let out = click_at(&mut h, &state, r.x + r.w / 2.0 + 9.0, r.y + r.h / 2.0);
-    assert_eq!(out.settings, [("scale".to_owned(), "1.00".to_owned())]);
-    // A 200% chosen on a larger window is drawn at 100% here, and the note says so.
-    let chose = HorizonOptions {
-        scale: Some(2.0),
-        ..HorizonOptions::default()
-    };
     let mut h = options_at("Interface", &state, fhd, chose);
-    scroll_to(
-        &mut h,
-        &state,
-        "200% needs a window of 2880 \u{d7} 1728 or larger: 100% until then.",
-    );
+    let menu = open_list(&mut h, &state, "Interface Scale");
+    assert_eq!(menu.at, 2);
+    let dim: Vec<bool> = menu.tips.iter().map(Option::is_some).collect();
+    assert_eq!(dim, [false, false, true, true, true]);
+    h.ui.windows.options_page.choose_in_open_list(0);
+    let out = h.frame(&state);
+    assert_eq!(out.settings, [("scale".to_owned(), "auto".to_owned())]);
 }
 
 #[test]
@@ -1984,7 +2016,7 @@ fn import_adds_a_picked_chat_file_with_its_tab_and_a_denying_world_offers_no_imp
     assert!(h.ui.windows.options_page.control("Import Rules").is_none());
 }
 
-/// The Interface tab's Colour Scheme row offers Horizon and the four schemes after the original
+/// The Interface tab's Color Scheme row offers Horizon and the four schemes after the original
 /// game, and a choice is sent as the settings file's word; the interface opened with a scheme
 /// draws its art and its text in it.
 #[test]
@@ -1994,8 +2026,8 @@ fn the_colour_scheme_row_offers_each_scheme_and_a_choice_is_kept_by_its_word() {
     let state = in_world();
     for (n, scheme) in ColourScheme::ALL.into_iter().enumerate().skip(1) {
         let mut h = options_on("Interface", &state);
-        scroll_to(&mut h, &state, "Colour Scheme");
-        let out = choose(&mut h, &state, "Colour Scheme", n);
+        scroll_to(&mut h, &state, "Color Scheme");
+        let out = choose(&mut h, &state, "Color Scheme", n);
         assert_eq!(
             out.settings,
             [("colour-scheme".to_owned(), scheme.word().to_owned())],
@@ -2086,4 +2118,43 @@ fn the_interface_tab_s_confirmations_set_the_character_s_options() {
             );
         }
     }
+}
+
+/// Allow Window Pop-Outs stands right under Color Scheme where the host offers windows of their
+/// own, is on to begin with and is sent by its key; a host with none to give does not show it.
+#[test]
+fn allow_window_pop_outs_stands_under_the_colour_scheme_where_windows_can_pop_out() {
+    store::init();
+    let state = in_world();
+    let mut h = Harness::new(Default::default());
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Options, -1.0);
+    h.frame(&state);
+    click(&mut h, &state, "Interface");
+    scroll_to(&mut h, &state, "Allow Window Pop-Outs");
+    let scheme = control(&h, "Color Scheme");
+    let row = control(&h, "Allow Window Pop-Outs");
+    assert!(row.y > scheme.y, "under the colour scheme");
+    assert!(
+        row.y - scheme.y < scheme.h * 2.5,
+        "right under it: {scheme:?} {row:?}"
+    );
+    assert!(h.ui.windows.options_page.allow_popouts, "on by default");
+    // The box stands at the control's left.
+    let out = click_at(&mut h, &state, row.x + 10.0, row.y + row.h / 2.0);
+    assert_eq!(
+        out.settings,
+        [("window-pop-outs".to_owned(), "false".to_owned())]
+    );
+
+    let mut h = options_on("Interface", &state);
+    scroll_to(&mut h, &state, "Color Scheme");
+    assert!(
+        h.ui.windows
+            .options_page
+            .control("Allow Window Pop-Outs")
+            .is_none(),
+        "a host with no windows to give"
+    );
 }
