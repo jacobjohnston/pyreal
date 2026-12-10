@@ -62,6 +62,11 @@
 //! timings worth reading, run it under `cargo xtask lock --quiet --`, which has the machine to
 //! itself. `PYREAL_MACHINE_LOCK=off` skips the lock.
 //!
+//! For finding what hangs a card: a run stops with an error once the graphics device is lost.
+//! `PYREAL_DX12_REMOVAL_RECORD=1` has Direct3D 12 say where it stopped (slower), `--diagnose` reads
+//! the switches in a folder's `diagnose.txt` (`pyreal_engine::diagnose`), and
+//! `ENGINE_VIEW_TRACE=1` prints how long each headless frame took to finish.
+//!
 //! Bodies are animated: a library place's setups, each `--object` (a setup, with the motion table
 //! it moves by when not its own and the scale its weenie gives it) and each `--character` (an Aluvian dressed as character creation
 //! dresses one, at its sex's scale) stand where they are put, block-local in the view's block, or in a row in front
@@ -581,9 +586,12 @@ const USAGE: &str =
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
             [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
-            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
             [--turn DEG] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
-            [--faces-async] [--evict-at FRAME]";
+            [--faces-async] [--evict-at FRAME]
+  --diagnose DIR                  reads the switches in DIR/diagnose.txt, for finding what hangs a card
+  PYREAL_DX12_REMOVAL_RECORD=1    has Direct3D 12 say where a lost device stopped
+  ENGINE_VIEW_TRACE=1             prints how long each headless frame took to finish";
 
 fn parse() -> Result<Args, String> {
     let mut a = Args::default();
@@ -749,7 +757,11 @@ fn parse() -> Result<Args, String> {
             "--no-volumes" => a.no_volumes = true,
             "--diagnose" => {
                 // A folder holding a `diagnose.txt` (`pyreal_engine::diagnose`), read before the device.
-                pyreal_engine::diagnose::read_in(&PathBuf::from(val()?));
+                let dir = PathBuf::from(val()?);
+                let file = dir.join(pyreal_engine::diagnose::FILE);
+                std::fs::read_to_string(&file)
+                    .map_err(|e| format!("--diagnose: {}: {e}", file.display()))?;
+                pyreal_engine::diagnose::read_in(&dir);
             }
             "--retail-portals" => a.retail_portals = true,
             "--retail-armor" => a.retail_armor = true,
@@ -1650,18 +1662,12 @@ fn mib(b: u64) -> f64 {
     b as f64 / f64::from(1u32 << 20)
 }
 
-fn headless(a: &Args) -> Result<(), String> {
-    // A render is heavy work; a timing run is wrapped in a quiet hold, which this one then skips.
-    let _lock = pyreal_machine_lock::acquire(pyreal_machine_lock::Mode::Heavy, "engine-view")
-        .map_err(|e| e.to_string())?;
-    let v = view(a)?;
-    // Direct3D's record of where a hang stopped, off unless asked for: it slows every pass.
-    if std::env::var_os("PYREAL_DX12_REMOVAL_RECORD").is_some_and(|v| v == "1") {
-        pyreal_engine::gpu::keep_removal_record();
-    }
-    let gpu = Gpu::headless().map_err(|e| e.to_string())?;
-    // Kept for the frame loop, which stops at the first frame the device is lost in.
-    let lost = Arc::new(std::sync::OnceLock::<String>::new());
+/// Why `gpu`'s device was lost, once it is.
+type Lost = Arc<std::sync::OnceLock<String>>;
+
+/// Keeps why `gpu`'s device is lost, for the frame loop to stop at.
+fn watch_lost(gpu: &Gpu) -> Lost {
+    let lost = Lost::default();
     gpu.device.set_device_lost_callback({
         let lost = Arc::clone(&lost);
         move |reason, message| {
@@ -1670,6 +1676,23 @@ fn headless(a: &Args) -> Result<(), String> {
             }
         }
     });
+    lost
+}
+
+/// `why` the device was lost, and Direct3D's record of where it stopped.
+fn lost_report(gpu: &Gpu, why: &str) -> String {
+    let record = pyreal_engine::gpu::removal_report(&gpu.device)
+        .unwrap_or_else(|| "no record of where it stopped".to_owned());
+    format!("{why}\n{record}")
+}
+
+fn headless(a: &Args) -> Result<(), String> {
+    // A render is heavy work; a timing run is wrapped in a quiet hold, which this one then skips.
+    let _lock = pyreal_machine_lock::acquire(pyreal_machine_lock::Mode::Heavy, "engine-view")
+        .map_err(|e| e.to_string())?;
+    let v = view(a)?;
+    let gpu = Gpu::headless().map_err(|e| e.to_string())?;
+    let lost = watch_lost(&gpu);
     println!("adapter: {}", gpu.adapter.get_info().name);
     let mut engine = Engine::new(
         gpu,
@@ -1944,19 +1967,21 @@ fn headless(a: &Args) -> Result<(), String> {
                 r.new_triangles, r.instances, r.waiting
             );
         }
-        // Read before the pixels, whose read-back needs a device. The wait fails in the frame that hung;
-        // the lost callback may only run at the next call.
+        // Read before the pixels, whose read-back needs a device. The loss may only show a frame
+        // after the one that hung, whose wait can pass.
         let waited = engine.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         let why = lost
             .get()
             .cloned()
             .or_else(|| waited.err().map(|e| e.to_string()));
         if let Some(why) = why {
-            let record = pyreal_engine::gpu::removal_report(&engine.gpu.device)
-                .unwrap_or_else(|| "no record of where it stopped".to_owned());
+            let before = step.checked_sub(1).map_or_else(String::new, |p| {
+                format!(" (frame {p} may be the one that hung)")
+            });
             return Err(format!(
-                "the graphics device was lost at frame {step}, {:.0} ms after it was begun: {why}\n{record}",
-                started.elapsed().as_secs_f64() * 1e3
+                "the graphics device was found lost at frame {step}{before}, {:.0} ms after it was begun: {}",
+                started.elapsed().as_secs_f64() * 1e3,
+                lost_report(&engine.gpu, &why)
             ));
         }
         if std::env::var_os("ENGINE_VIEW_TRACE").is_some() {
@@ -2793,7 +2818,9 @@ fn write_png(path: &std::path::Path, (w, h): (u32, u32), rgba: &[u8]) -> Result<
 mod window {
     //! The window: a surface the engine draws to each frame, and a free camera.
 
-    use super::{bodies, load, report, view, Arc, Args, Body, Instant};
+    use super::{
+        bodies, load, lost_report, report, view, watch_lost, Arc, Args, Body, Instant, Lost,
+    };
     use pyreal_engine::{Engine, Gpu, PoolSizes};
     use winit::application::ApplicationHandler;
     use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
@@ -2806,6 +2833,7 @@ mod window {
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
         engine: Engine,
+        lost: Lost,
         loader: super::AssetLoader,
         view: super::View,
         bodies: Vec<Body>,
@@ -2848,6 +2876,7 @@ mod window {
                 .create_surface(window.clone())
                 .map_err(|e| e.to_string())?;
             let gpu = Gpu::new(instance, Some(&surface)).map_err(|e| e.to_string())?;
+            let lost = watch_lost(&gpu);
             let caps = surface.get_capabilities(&gpu.adapter);
             let format = caps
                 .formats
@@ -2886,6 +2915,7 @@ mod window {
                 surface,
                 config,
                 engine,
+                lost,
                 loader,
                 view: v,
                 bodies,
@@ -3051,7 +3081,18 @@ mod window {
                     r.cursor = (position.x, position.y);
                 }
                 WindowEvent::RedrawRequested => {
-                    r.frame();
+                    // Before the frame too: a lost device's surface can't be set up again.
+                    if r.lost.get().is_none() {
+                        r.frame();
+                    }
+                    if let Some(why) = r.lost.get() {
+                        self.error = Some(format!(
+                            "the graphics device was lost: {}",
+                            lost_report(&r.engine.gpu, why)
+                        ));
+                        el.exit();
+                        return;
+                    }
                     r.window.request_redraw();
                 }
                 _ => {}
@@ -3101,6 +3142,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Direct3D's record of where a hang stopped, off unless asked for: it slows every pass.
+    if std::env::var_os("PYREAL_DX12_REMOVAL_RECORD").is_some_and(|v| v == "1") {
+        pyreal_engine::gpu::keep_removal_record();
+    }
     pyreal_engine::asset::texture::set_high_res_textures(!args.no_high_res);
     pyreal_engine::ground_tint::set_coloring(if args.tod_ground {
         pyreal_engine::ground_tint::GroundColoring::ThroneOfDestiny
