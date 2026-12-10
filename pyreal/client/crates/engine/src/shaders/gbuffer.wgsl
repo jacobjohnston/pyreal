@@ -461,7 +461,7 @@ fn relief(m: Material, in: VsOut, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, 
     r.uv = in.uv;
     r.lit = 1.0;
     r.lamp = 0.0;
-    if (!has(F_RELIEF) || (m.flags & M_HAS_HEIGHT) == 0u || frame.surfaces.x <= 0.0) {
+    if (!HAS_RELIEF || !has(F_RELIEF) || (m.flags & M_HAS_HEIGHT) == 0u || frame.surfaces.x <= 0.0) {
         return r;
     }
     let perp2 = cross(wdy, n);
@@ -542,6 +542,9 @@ fn fs_object(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 // slim object pipelines and the cover leave both out, which makes every other object cheaper.
 override HAS_FACE: bool = true;
 override HAS_PROJECTED: bool = true;
+// Whether it draws depth mapping (`relief`). The cover leaves it out: its plants carry no height, and
+// AMD's Vulkan driver hung a Radeon RX 6800 on the cover's shader with it in.
+override HAS_RELIEF: bool = true;
 
 // `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`).
 fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {

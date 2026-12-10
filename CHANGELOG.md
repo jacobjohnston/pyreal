@@ -10,6 +10,7 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 ### Fixed
 
 - AMD Radeon RX 6800 graphics cards no longer stop responding a few seconds after you log in or arrive near haze, steam, gas or smoke, such as by the graveyard at Holtburg.
+- On Vulkan, AMD Radeon RX 6800 graphics cards no longer stop responding as soon as the ground cover is drawn.
 
 ## [0.5.0-preview.5] - 2026-12-08
 
