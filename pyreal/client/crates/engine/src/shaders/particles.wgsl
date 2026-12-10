@@ -225,10 +225,8 @@ fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
         out.glow = rod;
     }
     if (is_shard(p.flags)) {
-        // Its way out, which it is lit by, and its width over its height.
+        // Its way out, which it is lit by.
         out.glow = vec4<f32>(normalize(vec3<f32>(p.m0.y, p.m1.y, p.m2.y)), 0.0);
-        let across = length(vec3<f32>(p.m0.x, p.m1.x, p.m2.x));
-        out.size = across / max(length(vec3<f32>(p.m0.z, p.m1.z, p.m2.z)), 1e-6);
     }
     out.cell = p.cell;
     out.size = length(p.m0.xyz);
@@ -520,12 +518,11 @@ fn glow_seen(in: PartOut, soft: f32) -> Seen {
 // An armour spell's panel (`spell_armor.rs`): light's bit and mist's without smoke's.
 const SHARD: u32 = 4097u;
 // Its face's colour, lit from above; its sheen as it turns edge-on; its rim's brightness and width
-// (of its shorter half); the most cut from a corner (of the shorter half); its white flash.
+// (of its corners' reach); its white flash.
 const SHARD_BODY: f32 = 0.4;
 const SHARD_SHEEN: f32 = 0.8;
 const SHARD_RIM: f32 = 1.5;
-const SHARD_RIM_WIDTH: f32 = 0.12;
-const SHARD_CUT: f32 = 0.7;
+const SHARD_RIM_WIDTH: f32 = 0.1;
 const SHARD_FLASH: f32 = 1.2;
 // How much deeper its face's shade is than its colour (a power on it).
 const SHARD_DEEP: f32 = 2.2;
@@ -541,10 +538,10 @@ fn is_shard(flags: u32) -> bool {
     return (flags & 4099u) == SHARD && (flags >> 30u) == 0u;
 }
 
-// An armour spell's panel: a flat facet in its colour (its alpha's word), each corner cut by its
-// own share, brighter at its rim and as it turns edge-on, flashing white as it lands; whole, or the
-// half on either side of its diagonal. Laid over what is behind it as solid as its spell's level.
-// `in.size` is its width over its height.
+// An armour spell's panel: a flat hexagon in its colour (its alpha's word), a point at its top and
+// bottom, brighter at its rim and as it turns edge-on, flashing white as it lands; whole, or the
+// half on either side of the line between its points. Laid over what is behind it as solid as its
+// spell's level. Its card is as wide as the hexagon's flats and as tall as its points.
 fn shard_seen(in: PartOut) -> Seen {
     let w = bitcast<u32>(in.alpha);
     let tint = pow(vec3<f32>(f32(w >> 28u), f32((w >> 24u) & 15u), f32((w >> 20u) & 15u)) / 15.0, vec3<f32>(2.2));
@@ -557,19 +554,12 @@ fn shard_seen(in: PartOut) -> Seen {
     let flash = f32((w >> 8u) & 255u) / 255.0;
     let shows = f32(w & 255u) / 255.0;
     let shape = (in.flags >> 13u) & 3u;
-    let seed = in.flags >> 15u;
-    // In its own proportions, its shorter half one.
-    let ext = vec2<f32>(in.size, 1.0) / min(in.size, 1.0);
-    let p = (in.uv * 2.0 - 1.0) * ext;
-    var edge = min(ext.x - abs(p.x), ext.y - abs(p.y));
-    for (var i = 0u; i < 4u; i = i + 1u) {
-        let s = vec2<f32>(select(-1.0, 1.0, (i & 1u) != 0u), select(-1.0, 1.0, (i & 2u) != 0u));
-        let cut = SHARD_CUT * f32((seed >> (i * 3u)) & 7u) / 7.0;
-        edge = min(edge, (ext.x + ext.y - cut - dot(s, p)) * 0.7071);
-    }
+    // Its corners one from its middle.
+    let q = (in.uv * 2.0 - 1.0) * vec2<f32>(0.8660254, 1.0);
+    let flat = 0.8660254;
+    var edge = min(flat - abs(q.x), flat - (0.5 * abs(q.x) + flat * abs(q.y)));
     if (shape != 0u) {
-        let d = (p.x / ext.x + p.y / ext.y) / length(1.0 / ext);
-        edge = min(edge, d * select(-1.0, 1.0, shape == 2u));
+        edge = min(edge, q.x * select(-1.0, 1.0, shape == 2u));
     }
     var out: Seen;
     out.additive = false;
