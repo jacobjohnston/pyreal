@@ -826,24 +826,44 @@ op! {
         RECIPE_ANSWER = 0xF7F1;
         /// `0xF7F3` DDD_DataPartMessage: not a retail message ([`crate::admin::DddDataPart`]).
         DDD_DATA_PART = 0xF7F3;
-        /// `0xF7F8` Dereth_Extensions: not a retail message; the extensions each side knows
-        /// ([`crate::extensions::DerethExtensions`]), in both directions.
-        DERETH_EXTENSIONS = 0xF7F8;
-        /// `0xF7F9` Dereth_AiFellows: not a retail message ([`crate::extensions::AiFellows`]).
-        DERETH_AI_FELLOWS = 0xF7F9;
-        /// `0xF7FA` Dereth_Waypoint: not a retail message ([`crate::extensions::Waypoint`]).
-        DERETH_WAYPOINT = 0xF7FA;
-        /// `0xF7FB` Dereth_JournalEntry: not a retail message ([`crate::extensions::JournalEntry`]).
-        DERETH_JOURNAL_ENTRY = 0xF7FB;
-        /// `0xF7FC` Dereth_QuestTimers: not a retail message ([`crate::extensions::QuestTimers`]).
-        DERETH_QUEST_TIMERS = 0xF7FC;
-        /// `0xF7FD` Dereth_AutomationStatus: not a retail message
-        /// ([`crate::extensions::AutomationStatus`]).
-        DERETH_AUTOMATION_STATUS = 0xF7FD;
-        /// `0xF7FE` Dereth_CharacterLooks: not a retail message
-        /// ([`crate::extensions::CharacterLooks`]).
-        DERETH_CHARACTER_LOOKS = 0xF7FE;
+        /// `0x59500000` Py: not a retail message. Every Pyreal and Empyrean extension message,
+        /// told apart by a [`PySub`] after it ([`crate::extensions`]); no top-level opcode of
+        /// retail or a server has a high word, so none can reach it.
+        PY = 0x5950_0000;
     }
+}
+
+/// The sub-opcode after [`Opcode::PY`]: which Py message it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PySub(pub u16);
+
+impl PySub {
+    /// `0x0000` Py_Version (both directions): [`crate::extensions::PyVersion`].
+    pub const VERSION: Self = Self(0x0000);
+    /// `0x0001` Py_Extensions (both directions): [`crate::extensions::PyExtensions`].
+    pub const EXTENSIONS: Self = Self(0x0001);
+    /// `0x0002` Py_AiFellows (server to client): [`crate::extensions::AiFellows`].
+    pub const AI_FELLOWS: Self = Self(0x0002);
+    /// `0x0003` Py_Waypoint (server to client): [`crate::extensions::Waypoint`].
+    pub const WAYPOINT: Self = Self(0x0003);
+    /// `0x0004` Py_JournalEntry (server to client): [`crate::extensions::JournalEntry`].
+    pub const JOURNAL_ENTRY: Self = Self(0x0004);
+    /// `0x0005` Py_QuestTimers (server to client): [`crate::extensions::QuestTimers`].
+    pub const QUEST_TIMERS: Self = Self(0x0005);
+    /// `0x0006` Py_AutomationStatus (client to server): [`crate::extensions::AutomationStatus`].
+    pub const AUTOMATION_STATUS: Self = Self(0x0006);
+    /// `0x0007` Py_CharacterLooks (server to client): [`crate::extensions::CharacterLooks`].
+    pub const CHARACTER_LOOKS: Self = Self(0x0007);
+    /// `0x0008` Py_Healths (server to client): [`crate::extensions::Healths`].
+    pub const HEALTHS: Self = Self(0x0008);
+    /// `0x0009` Py_HealthWatch (client to server): [`crate::extensions::HealthWatch`].
+    pub const HEALTH_WATCH: Self = Self(0x0009);
+    /// `0x000A` Py_DamageDealt (server to client): [`crate::extensions::DamageDealt`].
+    pub const DAMAGE_DEALT: Self = Self(0x000A);
+    /// `0x000B` Py_LootAll (client to server): [`crate::extensions::LootAll`].
+    pub const LOOT_ALL: Self = Self(0x000B);
+    /// `0x000C` Py_LootAllResult (server to client): [`crate::extensions::LootAllResult`].
+    pub const LOOT_ALL_RESULT: Self = Self(0x000C);
 }
 
 impl Opcode {

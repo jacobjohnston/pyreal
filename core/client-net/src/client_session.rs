@@ -50,7 +50,7 @@ use pyreal_protocol::login::{
     LoginExecuteLogOffRequest, LoginPlayerDescription, LoginSendEnterWorld,
     LoginSendEnterWorldRequest,
 };
-use pyreal_protocol::{read_body, Message, MessageError, Opcode};
+use pyreal_protocol::{read_body, Message, MessageError, Opcode, PySub};
 
 pub use dispatch::database::{DddEvent, DddState};
 pub use dispatch::ui::UiOrdering;
@@ -134,9 +134,11 @@ pub enum SessionEvent {
     TurbineChat(Vec<u8>),
     /// A DDD exchange step.
     Ddd(DddEvent),
-    /// `0xF7F8` answered: the Dereth extensions the world agreed to.
+    /// `Py_Extensions` answered: the extensions the world agreed to.
     Extensions(Vec<String>),
-    /// `0xF7FE`: the listed characters' looks, from a world that agreed to send them.
+    /// `Py_Version` answered by a world that needs a newer Pyreal: no extensions are used.
+    NewerPyrealNeeded,
+    /// `Py_CharacterLooks`: the listed characters' looks, from a world that agreed to send them.
     CharacterLooks(Box<pyreal_protocol::extensions::CharacterLooks>),
     /// A UI-queue message with its ordering resolved: the blob **without** any `OrderedEventHeader`, so it
     /// begins with its own type dword.
@@ -196,12 +198,14 @@ pub struct Session<T: Transport> {
     stampers: std::collections::HashMap<ObjectId, PropertySequenceGate>,
     account: String,
     world_name: Option<String>,
-    /// Whether this connection names Dereth's extensions (`0xF7F8`); off, it sends what retail
+    /// Whether this connection sends `Py_Version` and `Py_Extensions`; off, it sends what retail
     /// sends and nothing more.
     offer_extensions: bool,
     /// Whether the handshake has gone out on this connection.
     extensions_asked: bool,
-    /// The Dereth extensions the world answered with; empty from a world that never answers.
+    /// What the world's `Py_Version` agreed to; `None` until it answers.
+    py: Option<pyreal_protocol::extensions::PyAgreement>,
+    /// The extensions the world answered with; empty from a world that never answers.
     extensions: Vec<String>,
     characters: LoginCharacterSet,
     player_id: Option<ObjectId>,
@@ -270,6 +274,7 @@ impl<T: Transport> Session<T> {
             world_name: None,
             offer_extensions: false,
             extensions_asked: false,
+            py: None,
             extensions: Vec::new(),
             characters: LoginCharacterSet::default(),
             player_id: None,
@@ -335,12 +340,13 @@ impl<T: Transport> Session<T> {
         self.world_name.as_deref()
     }
 
-    /// Name Dereth's extensions to the world once the character list comes, before entering it.
+    /// Send the Py version and extensions to the world once the character list comes, before
+    /// entering it.
     pub fn offer_extensions(&mut self, on: bool) {
         self.offer_extensions = on;
     }
 
-    /// The Dereth extensions the world agreed to (see [`pyreal_protocol::extensions`]).
+    /// The extensions the world agreed to (see [`pyreal_protocol::extensions`]).
     #[must_use]
     pub fn extensions(&self) -> &[String] {
         &self.extensions
@@ -961,33 +967,64 @@ impl<T: Transport> Session<T> {
                 self.characters = set.clone();
                 self.flow.character_set_received(&mut actions);
                 self.events.push(SessionEvent::CharacterSet(Box::new(set)));
-                // Once a connection, before entering the world: a world that knows Dereth's
-                // extensions answers with those it has, and any other drops it unread.
+                // Once a connection, before entering the world: a world that knows Py answers with
+                // its version and the extensions it has, and any other drops both unread.
                 if self.offer_extensions && !self.extensions_asked {
                     self.extensions_asked = true;
                     self.send_extensions_handshake();
                 }
             }
-            // Kept only as the answer to this connection's own handshake.
-            Opcode::DERETH_EXTENSIONS if self.extensions_asked => {
-                let m = decode!(pyreal_protocol::extensions::DerethExtensions);
-                self.extensions = m
-                    .names
-                    .into_iter()
-                    .filter(|n| pyreal_protocol::extensions::KNOWN.contains(&n.as_str()))
-                    .collect();
-                self.events
-                    .push(SessionEvent::Extensions(self.extensions.clone()));
-            }
-            Opcode::DERETH_CHARACTER_LOOKS
-                if self
-                    .extensions
-                    .iter()
-                    .any(|n| n == pyreal_protocol::extensions::CHARACTER_LOOKS) =>
-            {
-                let m = decode!(pyreal_protocol::extensions::CharacterLooks);
-                self.events.push(SessionEvent::CharacterLooks(Box::new(m)));
-            }
+            // Py messages, by sub-opcode; one this client doesn't know is dropped.
+            Opcode::PY => match pyreal_protocol::extensions::py_sub(blob) {
+                // Kept only as the answer to this connection's own handshake, once.
+                Some(PySub::VERSION) if self.extensions_asked && self.py.is_none() => {
+                    use pyreal_protocol::extensions::PyAgreement;
+                    let agreement =
+                        PyAgreement::with(decode!(pyreal_protocol::extensions::PyVersion));
+                    self.py = Some(agreement);
+                    if agreement == PyAgreement::ClientTooOld {
+                        self.events.push(SessionEvent::NewerPyrealNeeded);
+                    }
+                }
+                // Taken only after a version both sides speak.
+                Some(PySub::EXTENSIONS) if self.speaks_py() => {
+                    let m = decode!(pyreal_protocol::extensions::PyExtensions);
+                    self.extensions = m
+                        .names
+                        .into_iter()
+                        .filter(|n| pyreal_protocol::extensions::KNOWN.contains(&n.as_str()))
+                        .collect();
+                    self.events
+                        .push(SessionEvent::Extensions(self.extensions.clone()));
+                }
+                Some(PySub::CHARACTER_LOOKS)
+                    if self
+                        .extensions
+                        .iter()
+                        .any(|n| n == pyreal_protocol::extensions::CHARACTER_LOOKS) =>
+                {
+                    let m = decode!(pyreal_protocol::extensions::CharacterLooks);
+                    self.events.push(SessionEvent::CharacterLooks(Box::new(m)));
+                }
+                // The game layer's, which reads only those of an extension the world agreed to.
+                Some(
+                    PySub::AI_FELLOWS
+                    | PySub::WAYPOINT
+                    | PySub::JOURNAL_ENTRY
+                    | PySub::QUEST_TIMERS
+                    | PySub::HEALTHS
+                    | PySub::DAMAGE_DEALT
+                    | PySub::LOOT_ALL_RESULT,
+                ) => self.events.push(SessionEvent::UiEvent {
+                    opcode: op,
+                    blob: blob.to_vec(),
+                }),
+                _ => self.events.push(SessionEvent::Dropped {
+                    queue: NetQueue::UiQueue,
+                    opcode: op,
+                    reason: DropReason::NoHandler,
+                }),
+            },
             Opcode::LOGIN_WORLD_INFO => {
                 let w = decode!(pyreal_protocol::login::LoginWorldInfo);
                 self.world_name = Some(w.world_name.clone());
@@ -1184,18 +1221,28 @@ impl<T: Transport> Session<T> {
         self.send_bare(&pyreal_protocol::admin::DddEndDdd);
     }
 
-    /// `0xF7F8`: the Dereth extensions this client knows, on queue 5. The message has no row in
-    /// the opcode table, so it is framed here rather than by [`outbound::build`].
+    /// `Py_Version` and then `Py_Extensions`, the extensions this client knows, on queue 5. Py has
+    /// no row in the opcode table, so they are framed here rather than by [`outbound::build`].
     fn send_extensions_handshake(&mut self) {
-        let hello = pyreal_protocol::extensions::DerethExtensions {
+        let hello = pyreal_protocol::extensions::PyExtensions {
             names: pyreal_protocol::extensions::KNOWN
                 .iter()
                 .map(|n| (*n).to_owned())
                 .collect(),
         };
-        if let Ok(payload) = pyreal_protocol::write_blob(&hello) {
-            self.transmit(NetQueue::ClientCache, false, &payload);
+        let version = pyreal_protocol::write_blob(&pyreal_protocol::extensions::PyVersion::OURS);
+        if let (Ok(version), Ok(hello)) = (version, pyreal_protocol::write_blob(&hello)) {
+            self.transmit(NetQueue::ClientCache, false, &version);
+            self.transmit(NetQueue::ClientCache, false, &hello);
         }
+    }
+
+    /// Whether the world's `Py_Version` is one this client speaks.
+    fn speaks_py(&self) -> bool {
+        matches!(
+            self.py,
+            Some(pyreal_protocol::extensions::PyAgreement::Speak(_))
+        )
     }
 
     /// `0xF7EE` on queue 5: the patch stream could not be taken or finished; the server sends
@@ -1221,7 +1268,7 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    /// `0xF7FD` on queue 5: the automation features running and whether the player is at the
+    /// `Py_AutomationStatus` on queue 5: the automation features running and whether the player is at the
     /// keyboard, sent only to a world that agreed to [`AUTOMATION_STATUS`] in the handshake, so no
     /// other server ever reads it. Whether it was sent.
     ///
@@ -1238,6 +1285,25 @@ impl<T: Transport> Session<T> {
             return false;
         }
         match pyreal_protocol::write_blob(status) {
+            Ok(blob) => {
+                self.transmit(NetQueue::ClientCache, false, &blob);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// A Py message of extension `name` on queue 5, sent only to a world that agreed to it, so no
+    /// other server ever reads it. Whether it was sent.
+    pub fn send_py<M: pyreal_protocol::extensions::PyMessage>(
+        &mut self,
+        name: &str,
+        message: &M,
+    ) -> bool {
+        if !self.extensions.iter().any(|n| n == name) {
+            return false;
+        }
+        match pyreal_protocol::write_blob(message) {
             Ok(blob) => {
                 self.transmit(NetQueue::ClientCache, false, &blob);
                 true

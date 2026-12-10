@@ -233,6 +233,11 @@ feedback,channel: 0x1A, text},
                     self.stats.ui_requests_handled += 1;
                     continue;
                 }
+                UiRequest::HealthBars(on) => {
+                    self.health_bars_off = !on;
+                    self.stats.ui_requests_handled += 1;
+                    continue;
+                }
                 UiRequest::AnswerCraft { context, yes } => {
                     if game.crafting.take_question(context).is_some() {
                         self.confirm_server_confirmation(5, context, yes);
@@ -1494,6 +1499,7 @@ feedback,channel: 0x1A, text},
         self.behalf_selects.clear();
         // The Loot All run sends its next move once the last one is answered.
         game.loot_all_step(&mut req, &mut out, now);
+        self.follow_health_watch(game, &mut req);
         // So does an item run.
         game.item_run_step(&mut req, &mut out, now);
         self.absorb(game, out, req);

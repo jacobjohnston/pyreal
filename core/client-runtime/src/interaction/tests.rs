@@ -2007,6 +2007,57 @@ fn the_world_s_extensions_outlive_a_character_session() {
     assert!(interaction.has_extension(pyreal_protocol::extensions::AI_FELLOWS));
 }
 
+/// A world with the health bars extension is told once in the world when the bars are off, again
+/// when they change, and anew on another connection; any other world never.
+#[test]
+fn a_world_sending_every_health_is_told_when_the_bars_are_off() {
+    use pyreal_protocol::extensions::{HealthWatch, HEALTH_BARS};
+    let watches = |inter: &mut Interaction| -> Vec<u32> {
+        inter
+            .take_pending_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                pyreal_client_model::Request::HealthWatch(HealthWatch { on }) => Some(on),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut game = pyreal_client_model::World::new();
+    let mut inter = Interaction::new();
+    let frame = |inter: &mut Interaction, game: &mut pyreal_client_model::World, r| {
+        inter.queue(Vec::new(), r);
+        inter.run_ui_requests(game, false, ServerTime(1.0));
+    };
+    // Bars on: nothing to say, the world sends them anyway.
+    inter.set_extensions(vec![HEALTH_BARS.to_owned()]);
+    game.player = Some(ObjectId(0x5000_0001));
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(true)]);
+    assert!(watches(&mut inter).is_empty());
+    // Off: said once, and not again while it stays off, past a character's session too.
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(false)]);
+    frame(&mut inter, &mut game, Vec::new());
+    assert_eq!(watches(&mut inter), [0]);
+    inter.on_end_character_session();
+    frame(&mut inter, &mut game, Vec::new());
+    assert!(watches(&mut inter).is_empty());
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(true)]);
+    assert_eq!(watches(&mut inter), [1]);
+    // A new connection's world has them on again; off, it is told once the player is in it.
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(false)]);
+    inter.set_extensions(vec![HEALTH_BARS.to_owned()]);
+    game.player = None;
+    frame(&mut inter, &mut game, Vec::new());
+    assert_eq!(watches(&mut inter), [0], "the old connection's");
+    game.player = Some(ObjectId(0x5000_0001));
+    frame(&mut inter, &mut game, Vec::new());
+    assert_eq!(watches(&mut inter), [0]);
+    // A world without the extension is never told.
+    inter.set_extensions(Vec::new());
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(true)]);
+    frame(&mut inter, &mut game, vec![UiRequest::HealthBars(false)]);
+    assert!(watches(&mut inter).is_empty());
+}
+
 /// A world object picked to select is lit bright at once, then dim, bright, dim and restored a
 /// fifth of a second apart, and each frame's drain leaves the queue empty.
 #[test]

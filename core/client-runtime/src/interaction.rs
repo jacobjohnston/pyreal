@@ -385,6 +385,10 @@ pub struct Interaction {
 
     /// The Dereth extensions the world agreed to on this connection.
     extensions: Vec<String>,
+    /// The interface has its health bars off, and the world was told so on this connection: it
+    /// sends every creature's health until told otherwise.
+    health_bars_off: bool,
+    health_watch_off_sent: bool,
 
     /// The report commands typed this frame, each the chat window it came from. App has the
     /// world, the camera and the presentation the report describes, and answers in that window.
@@ -1039,9 +1043,13 @@ impl Interaction {
         let chat_pose_table = self.chat_pose_table.take();
         let extension_verbs = std::mem::take(&mut self.extension_verbs);
         let extensions = std::mem::take(&mut self.extensions);
+        let (health_bars_off, health_watch_off_sent) =
+            (self.health_bars_off, self.health_watch_off_sent);
         *self = Self {
             extension_verbs,
             extensions,
+            health_bars_off,
+            health_watch_off_sent,
             chat,
             stats,
             cursor,
@@ -1231,6 +1239,28 @@ impl Interaction {
     /// The Dereth extensions the world agreed to; none for a new connection.
     pub fn set_extensions(&mut self, names: Vec<String>) {
         self.extensions = names;
+        self.health_watch_off_sent = false;
+    }
+
+    /// Tell a world with the health bars extension whether the interface shows the bars, once the
+    /// player is in the world and whenever that changes.
+    pub(crate) fn follow_health_watch(
+        &mut self,
+        game: &pyreal_client_model::World,
+        req: &mut dyn pyreal_client_model::RequestSink,
+    ) {
+        if self.health_bars_off == self.health_watch_off_sent
+            || game.player.is_none()
+            || !self.has_extension(pyreal_protocol::extensions::HEALTH_BARS)
+        {
+            return;
+        }
+        self.health_watch_off_sent = self.health_bars_off;
+        req.send(pyreal_client_model::Request::HealthWatch(
+            pyreal_protocol::extensions::HealthWatch {
+                on: u32::from(!self.health_bars_off),
+            },
+        ));
     }
 
     /// Whether the world agreed to Dereth extension `name`.

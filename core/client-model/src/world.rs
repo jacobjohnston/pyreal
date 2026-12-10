@@ -71,6 +71,8 @@ pub struct World {
     pub loot_all: Option<crate::inventory::loot_all::LootAll>,
     /// What Loot All has left behind as once-only this session.
     pub loot_memory: crate::inventory::loot_all::LootMemory,
+    /// The world takes a Loot All in one request (the Loot All extension).
+    pub loot_all_batch: bool,
     /// The item run (several items moved, given or dropped one at a time), while one is going.
     pub item_run: Option<crate::inventory::item_run::ItemRun>,
     /// The ground container whose contents were most recently requested.
@@ -112,6 +114,12 @@ pub struct World {
     /// The toolbar's two selected-object meters. They are not part of combat-state reset, so they
     /// remain a separate [`crate::combat::SelectedMeters`] value.
     pub selected_meters: crate::combat::SelectedMeters,
+    /// Every creature's health share, from a world with the health bars extension.
+    pub healths: crate::combat::Healths,
+    /// The hits the player dealt and took, from a world with the damage dealt extension.
+    pub damage_feed: crate::combat::DamageFeed,
+    /// The Dirty Fighting effects the world showed landing, by body.
+    pub proc_scripts: crate::combat::ProcScripts,
     /// The local player's persisted options and social lists — see [`crate::player`].
     pub player_system: crate::player::PlayerSystem,
     /// Talk focus, squelch and the text-type routing model — see [`crate::chat`].
@@ -194,7 +202,7 @@ pub struct World {
     pub player_initialized: bool,
     /// The current fellowship, or `None` when not in one.
     pub fellowship: Option<pyreal_rules::fellowship::Fellowship>,
-    /// The AI Players in the player's company and their modes, from the world's `0xF7F9`; empty
+    /// The AI Players in the player's company and their modes, from the world's `Py_AiFellows`; empty
     /// from a world without the extension.
     pub ai_fellows: Vec<crate::dereth_extensions::AiFellow>,
     /// The secure-trade mirror and the ids needed to reject a second partner and defer an
@@ -249,6 +257,8 @@ pub struct World {
     last_visible_rebuild: ServerTime,
     /// initialized to one at start-up. Not application focus.
     pub maintenance_active: bool,
+    /// Objects the server has answered it does not hold, for the object stream to take out.
+    pub disowned: Vec<ObjectId>,
     /// The complete player qualities delivered by `0x0013 Login_PlayerDescription`. Later private
     /// quality updates write the same store.
     ///
@@ -319,6 +329,7 @@ impl World {
             ground_object: None,
             loot_all: None,
             loot_memory: crate::inventory::loot_all::LootMemory::default(),
+            loot_all_batch: false,
             item_run: None,
             requested_ground_object: None,
             opened_corpses: std::collections::BTreeSet::new(),
@@ -333,6 +344,9 @@ impl World {
             unblock: crate::inventory::equip::UnblockState::default(),
             combat: crate::combat::CombatState::default(),
             selected_meters: crate::combat::SelectedMeters::default(),
+            healths: crate::combat::Healths::default(),
+            damage_feed: crate::combat::DamageFeed::default(),
+            proc_scripts: crate::combat::ProcScripts::default(),
             player_system: crate::player::PlayerSystem::new(),
             chat: crate::chat::ChatState::new(),
             scroll: crate::scroll::Scroll::default(),
@@ -373,6 +387,7 @@ impl World {
             selection_broadcast_pending: false,
             last_visible_rebuild: ServerTime(0.0),
             maintenance_active: true,
+            disowned: Vec::new(),
             player_desc: None,
         }
     }
@@ -1440,6 +1455,7 @@ impl World {
         // Corpse-history cleanup runs even if the base object lookup fails.
         self.opened_corpses.remove(&id);
         self.loot_memory.forget_container(id);
+        self.healths.forget(id);
         let physical = self.tables.physics.remove(id).is_some()
             | self.tables.null_physics.remove(id).is_some();
         if physical {
@@ -2164,7 +2180,16 @@ impl World {
         // The mirror's guard: skip when this object is the subject of the in-flight request, or is
         // owned by the player.
         let guarded = request_object == Some(id) || owned_by_player;
+        let was_in = w.pwd.container_id.unwrap_or_default();
         let effect = mirror_stat_update(w, key, &value, guarded);
+        // A move the client didn't ask for (a Loot All's items): out of the old container's list;
+        // the `0x0022` that follows puts it in the new one's.
+        let now_in = w.pwd.container_id.unwrap_or_default();
+        if effect.move_item && now_in != was_in && was_in.0 != 0 {
+            if let Some(inv) = self.tables.inventories.get_mut(was_in) {
+                inv.remove_content(id);
+            }
+        }
         if effect.icon_changed {
             out.emit(Notice::ItemAttributesChanged {
                 object: id,

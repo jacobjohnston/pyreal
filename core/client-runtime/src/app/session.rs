@@ -623,13 +623,26 @@ impl<S: Shell> App<S> {
                 );
             }
             match e {
+                SessionEvent::NewerPyrealNeeded => {
+                    tracing::warn!("the world needs a newer Pyreal; no extensions are used");
+                    self.host_state.newer_pyreal_needed = true;
+                }
                 SessionEvent::Extensions(names) => {
-                    tracing::info!("the world has Dereth's extensions {names:?}");
+                    tracing::info!("the world has the extensions {names:?}");
                     self.objects.world.journal.set_quests_sent(
                         names
                             .iter()
                             .any(|n| n == pyreal_protocol::extensions::QUEST_TIMERS),
                     );
+                    let has = |name: &str| names.iter().any(|n| n == name);
+                    let world = &mut self.objects.world;
+                    world
+                        .healths
+                        .set_sent(has(pyreal_protocol::extensions::HEALTH_BARS));
+                    world
+                        .damage_feed
+                        .set_sent(has(pyreal_protocol::extensions::DAMAGE_DEALT));
+                    world.loot_all_batch = has(pyreal_protocol::extensions::LOOT_ALL);
                     self.interaction.set_extensions(names.clone());
                 }
                 SessionEvent::CharacterLooks(m) => {
@@ -2154,7 +2167,7 @@ fn players_said(connections: i32, max_connections: i32) -> Option<u32> {
     (connections <= max_connections).then_some(players)
 }
 
-/// The characters' looks of Dereth's `0xF7FE`, as the pre-game view holds them.
+/// The characters' looks of `Py_CharacterLooks`, as the pre-game view holds them.
 fn served_looks(
     m: &pyreal_protocol::extensions::CharacterLooks,
 ) -> Vec<pyreal_client_contract::pregame::ServedLook> {

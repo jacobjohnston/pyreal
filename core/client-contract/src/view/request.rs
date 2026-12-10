@@ -187,6 +187,9 @@ pub enum UiRequest {
         at_keyboard: bool,
         features: Vec<String>,
     },
+    /// Whether the interface shows health bars over creatures: a world with the health bars
+    /// extension stops sending their health while they are off.
+    HealthBars(bool),
     /// Answer the craft question `context` about a combine the interface for plugins sent.
     AnswerCraft {
         context: u32,

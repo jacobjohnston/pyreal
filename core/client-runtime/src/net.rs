@@ -1003,7 +1003,7 @@ impl NetLink {
         )?;
         let socket = NetSocket::bind(Ipv4Addr::UNSPECIFIED, PortMode::Fixed(client_port))?;
         let mut net = net;
-        // A live world is asked for Dereth's extensions; one that does not know them drops it.
+        // A live world is sent the Py version and extensions; one that does not know Py drops them.
         net.session.offer_extensions(true);
         Ok(Self {
             net,

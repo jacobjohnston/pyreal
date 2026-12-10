@@ -419,3 +419,37 @@ fn the_overlay_hides_only_the_names_behind_the_world_and_draws_the_rest_as_befor
         }
     }
 }
+
+/// A world takes the health bars as shown until told: the HUD says nothing while they show, and
+/// tells it once each time they are turned off or back on.
+#[test]
+fn the_game_is_told_of_the_health_bars_only_when_they_differ_from_shown() {
+    use pyreal_client_contract::UiRequest;
+    use pyreal_horizon::ui::awareness::HealthBars;
+    let told = |requests: &[UiRequest]| -> Vec<bool> {
+        requests
+            .iter()
+            .filter_map(|r| match r {
+                UiRequest::HealthBars(on) => Some(*on),
+                _ => None,
+            })
+            .collect()
+    };
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        ..GameState::default()
+    };
+    let mut h = Harness::new(Default::default());
+    for _ in 0..3 {
+        assert!(told(&h.frame(&state).requests).is_empty());
+    }
+    h.ui.options.awareness.health_bars = HealthBars::Off;
+    h.ui.hud.awareness = h.ui.options.awareness;
+    assert_eq!(told(&h.frame(&state).requests), [false]);
+    assert!(told(&h.frame(&state).requests).is_empty());
+    h.ui.options.awareness.health_bars = HealthBars::Target;
+    h.ui.hud.awareness = h.ui.options.awareness;
+    assert_eq!(told(&h.frame(&state).requests), [true]);
+    assert!(told(&h.frame(&state).requests).is_empty());
+}

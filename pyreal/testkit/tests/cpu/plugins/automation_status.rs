@@ -1,6 +1,6 @@
-//! Dereth's automation status (`0xF7FD`) from the client: a world that agreed to it hears which
-//! features run and whether the player is at the keyboard, on change and at most once every 10
-//! seconds; an ACE world, an Empyrean from before the message and a recorded retail session never
+//! The automation status (`Py_AutomationStatus`) from the client: a world that agreed to it hears
+//! which features run and whether the player is at the keyboard, on change and at most once every
+//! 10 seconds; an ACE world, an Empyrean from before the message and a recorded retail session never
 //! do, and keep the session.
 
 use pyreal_client_contract::UiRequest;

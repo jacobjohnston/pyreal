@@ -39,7 +39,7 @@ pub(crate) mod inventory_reads;
 pub(crate) mod automation;
 /// What the Automation window sets, kept over a relog.
 mod automation_kept;
-/// Dereth's automation status: told to a world that agreed to it, on change, never to others.
+/// The automation status: told to a world that agreed to it, on change, never to others.
 pub(crate) mod automation_status;
 /// The Clients list on the local peers: four clients, one gone, one refused, and its buttons.
 pub(crate) mod clients;

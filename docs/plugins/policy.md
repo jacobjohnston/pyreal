@@ -167,11 +167,11 @@ nor a `default`, and the world has no `[automation]` table or the feature acts i
 (`macros`, `multi_client`). It works as Allowed. The Dereth client reads only `[automation]`, `[limits]`
 and `[notes]`, so a document with `[bots]` opens there unchanged.
 
-**What the world is told.** A world that answers Dereth's extensions handshake with
+**What the world is told.** A world that answers the Py extensions handshake with
 `automation_status` is told which of these features run, by their keys, and whether the player is
 at the keyboard (input within `attended_minutes`), when that changes and at most once every 10
-seconds ([12-admin-and-misc.md](../networking/messages/12-admin-and-misc.md), `0xF7FD`). No other
-world is told. It is the client's own word, for a world to log or limit by.
+seconds ([12-admin-and-misc.md](../networking/messages/12-admin-and-misc.md),
+`Py_AutomationStatus`). No other world is told. It is the client's own word, for a world to log or limit by.
 
 **Where it comes from.** The first of these that has a policy wins, and the client keeps which one
 it was and when it read it:

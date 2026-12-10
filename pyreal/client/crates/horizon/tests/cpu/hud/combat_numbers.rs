@@ -1130,3 +1130,135 @@ fn periodic_ticks_on_one_body_add_up_beside_its_hits() {
     }
     assert_eq!(most_ticks, 2, "one nether and one bleed");
 }
+
+fn fed_hit(
+    attacker: ObjectId,
+    target: ObjectId,
+    amount: u32,
+) -> pyreal_client_model::combat::DamageHit {
+    use pyreal_client_model::combat::DamageHit;
+    DamageHit {
+        attacker: attacker.0,
+        target: target.0,
+        vital: DamageHit::HEALTH,
+        source: DamageHit::SOURCE_SPELL,
+        flags: 0,
+        amount,
+        damage_type: 0x40,
+        spell_id: 2122,
+    }
+}
+
+/// What is in the air: over whom, and the words.
+fn shown(n: &CombatNumbers) -> Vec<(ObjectId, String)> {
+    n.numbers.iter().map(|n| (n.id, words(&n.hit))).collect()
+}
+
+#[test]
+fn a_world_s_hits_stand_on_the_body_they_hit_even_of_one_name() {
+    let mut state = fight();
+    state.damage_feed = true;
+    // One spell's two projectiles on two Drudge Skulkers, the unselected one first.
+    state.damage_hits = vec![
+        fed_hit(PLAYER, DRUDGE, 61),
+        fed_hit(PLAYER, OTHER_DRUDGE, 58),
+    ];
+    let mut n = CombatNumbers::default();
+    n.take(&state, 0.0);
+    assert_eq!(
+        shown(&n),
+        [(DRUDGE, "61".to_owned()), (OTHER_DRUDGE, "58".to_owned())]
+    );
+    assert!(n
+        .numbers
+        .iter()
+        .all(|n| n.hit.side == Side::Outgoing && n.hit.element == Element::Electric));
+}
+
+#[test]
+fn a_world_s_hits_show_stamina_mana_ticks_and_the_killing_blow_s_amount() {
+    use pyreal_client_model::combat::DamageHit;
+    let mut state = fight();
+    state.damage_feed = true;
+    let stamina = DamageHit {
+        vital: DamageHit::STAMINA,
+        source: DamageHit::SOURCE_DRAIN,
+        ..fed_hit(PLAYER, DRUDGE, 40)
+    };
+    let mana = DamageHit {
+        vital: DamageHit::MANA,
+        ..fed_hit(DRUDGE, PLAYER, 33)
+    };
+    let dot = DamageHit {
+        source: DamageHit::SOURCE_NETHER_DOT,
+        flags: DamageHit::FLAG_PERIODIC,
+        damage_type: 0x400,
+        ..fed_hit(PLAYER, OTHER_DRUDGE, 9)
+    };
+    let kill = DamageHit {
+        flags: DamageHit::FLAG_CRIT | DamageHit::FLAG_KILLING_BLOW,
+        damage_type: 0x10,
+        ..fed_hit(PLAYER, DRUDGE, 180)
+    };
+    state.damage_hits = vec![stamina, mana, dot, kill];
+    let mut n = CombatNumbers::default();
+    n.take(&state, 0.0);
+    assert_eq!(
+        shown(&n),
+        [
+            (DRUDGE, "40 Stamina".to_owned()),
+            (PLAYER, "33 Mana".to_owned()),
+            (OTHER_DRUDGE, "9".to_owned()),
+            (DRUDGE, "Killed!".to_owned()),
+            (DRUDGE, "180!".to_owned()),
+        ]
+    );
+    let sides: Vec<_> = n.numbers.iter().map(|n| n.hit.side).collect();
+    assert_eq!(sides[1], Side::Incoming, "mana the player lost");
+    assert!(n.numbers[2].hit.periodic, "a damage over time tick");
+    assert_eq!(n.numbers[2].hit.element, Element::Nether);
+}
+
+#[test]
+fn with_a_world_s_hits_the_damage_lines_are_left_and_the_rest_still_read() {
+    let mut state = fight();
+    state.damage_feed = true;
+    state.new_chat = exchange();
+    state.new_chat.push(chat(
+        text_type::COMBAT,
+        &KILL_LINES[0].0.replace("{0}", "Drudge Skulker"),
+    ));
+    let mut n = CombatNumbers::default();
+    n.take(&state, 0.0);
+    // The evade and the heal; the two blows, the one taken and the kill come as hits.
+    let got: Vec<_> = n
+        .numbers
+        .iter()
+        .map(|n| (n.hit.side, n.hit.shown))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Side::Outgoing, Shown::Evaded),
+            (Side::Healing, Shown::Amount(80)),
+        ]
+    );
+    // A world without them reads every line, as before.
+    state.damage_feed = false;
+    let mut n = CombatNumbers::default();
+    n.take(&state, 0.0);
+    assert_eq!(n.numbers.len(), 6);
+}
+
+#[test]
+fn a_pet_s_hits_go_to_its_owner_s_sides() {
+    const PET: ObjectId = ObjectId(0x8300_0800);
+    let mut state = fight();
+    state.damage_feed = true;
+    state.own_pets.insert(PET);
+    state.damage_hits = vec![fed_hit(PET, DRUDGE, 15), fed_hit(DRUDGE, PET, 7)];
+    let mut n = CombatNumbers::default();
+    n.take(&state, 0.0);
+    let got: Vec<_> = n.numbers.iter().map(|n| (n.id, n.hit.side)).collect();
+    assert_eq!(got, [(DRUDGE, Side::Outgoing), (PET, Side::Incoming)]);
+}

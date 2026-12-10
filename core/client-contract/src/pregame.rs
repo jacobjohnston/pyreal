@@ -15,6 +15,10 @@ use pyreal_primitives::ObjectId;
 
 use crate::persist::CharacterSet;
 
+/// What character select tells the player when [`PregameView::newer_pyreal_needed`].
+pub const NEWER_PYREAL_NEEDED: &str = "This world needs a newer version of Pyreal. The world list \
+    shows the newest version with a Download button when one is out.";
+
 /// What the application knows and the pre-game screens read out of globals.
 ///
 /// The *values* come from the client session; the *meanings* are the screens'.
@@ -97,9 +101,11 @@ pub struct PregameView {
     /// The world's places for the map, as its server publishes them (`/places`); `None` until
     /// they come, and on a world that publishes none.
     pub map_places: Option<std::sync::Arc<str>>,
-    /// The listed characters' looks as the world describes them before the world (Dereth's
-    /// `0xF7FE`); empty from a world that sends none.
+    /// The listed characters' looks as the world describes them before the world
+    /// (`Py_CharacterLooks`); empty from a world that sends none.
     pub served_looks: Vec<ServedLook>,
+    /// The world's `Py_Version` needs a newer Pyreal than this one, so no extension is used.
+    pub newer_pyreal_needed: bool,
     /// `DDD_PatchtimeEnd`: there is nothing to patch.
     pub patch_finished: bool,
     /// Data-patch notifications, in arrival order, since the last frame.

@@ -3,9 +3,9 @@
 
 use crate::common;
 
-mod dereth_extensions;
 mod exit_world_teardown;
 mod new_character_joins_list;
+mod py_extensions;
 mod restore_character;
 mod second_entry;
 mod session_state;

@@ -34,6 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod ghosts;
 mod physics_setup;
 
 use pyreal_client_model::World;
@@ -94,6 +95,13 @@ pub struct ObjectStats {
     pub stale_instances: u64,
     /// `0xF747`.
     pub removes: u64,
+    /// Objects taken out because the server answered that it does not hold them.
+    pub ghosts_gone: u64,
+    /// Objects taken out because they had been out of the server's view long enough for it to
+    /// have forgotten them.
+    pub ghosts_forgotten: u64,
+    /// Quiet monsters asked after.
+    pub ghost_asks: u64,
     /// `0xF748` accepted by the position gate and not rolled back for an older teleport stamp.
     pub position_updates: u64,
     /// `0xF748`s that took an object **out of a container** -- it had neither a
@@ -688,6 +696,8 @@ pub struct ObjectStream {
     pub stats: ObjectStats,
     /// The physics bodies of the same objects; see [`crate::object_physics`].
     pub physics: crate::object_physics::ObjectPhysics,
+    /// What is watched to find the objects the server no longer holds.
+    ghosts: ghosts::Watch,
     /// The numbering the server's motion commands arrive in: the world files', as the client of
     /// their day numbered its messages. The final numbering without a store.
     command_numbering: pyreal_world_data::command_numbering::CommandNumbering,
@@ -761,6 +771,7 @@ impl ObjectStream {
             use_position_from_server: false,
             stats: ObjectStats::default(),
             physics: crate::object_physics::ObjectPhysics::new(),
+            ghosts: ghosts::Watch::default(),
             command_numbering: pyreal_world_data::command_numbering::CommandNumbering::Final,
         }
     }
@@ -986,6 +997,7 @@ impl ObjectStream {
             }
         }
         self.publish_physics_cells(world);
+        self.watch_server_view(now.0, world);
     }
 
     /// One publication seam for loaded cells and the object's has-cell flag: immediately after registration
@@ -1291,6 +1303,7 @@ impl ObjectStream {
                 }
                 self.presences.remove(&id);
                 self.position_entries.remove(&id);
+                self.ghosts.forget(id);
                 self.created.retain(|created| *created != id);
                 self.appearance_changed.retain(|changed| *changed != id);
                 self.physics.retire(id);
@@ -1390,7 +1403,14 @@ impl ObjectStream {
         );
         self.apply_notice_projection(notices, dispatch.is_none());
         let mut session = session;
+        match dispatch.as_mut() {
+            Some(callback) => self.take_out_ghosts(now.0, Some(&mut **callback)),
+            None => self.take_out_ghosts(now.0, None),
+        }
         self.retire_session_instances(session.as_deref_mut());
+        if let Some(session) = session.as_deref_mut() {
+            self.ask_after_quiet_monsters(now.0, session);
+        }
         // The other half of the object-maintenance deadline pass:
         // the **null placeholders** that hold WorldObjects blobs parked on objects the client does
         // not have. Queuing a blob creates a null placeholder and schedules its destruction
@@ -1745,6 +1765,7 @@ impl ObjectStream {
             }
             SessionEvent::WorldObject { opcode, body } => {
                 self.world_view(*opcode, body, now, arrived, dispatch);
+                self.heard_of(body, now.0);
             }
             // Ending the character session tears the whole object model down with the session.
             //
@@ -1783,6 +1804,8 @@ impl ObjectStream {
                     self.stats.unhandled += 1;
                     return;
                 };
+                // Sent again, it is at full health until the world says otherwise.
+                self.world.healths.forget(m.0.id);
                 self.create(&m.0, false, now, arrived, dispatch);
             }
             Opcode::ITEM_UPDATE_OBJECT => {
@@ -3089,6 +3112,7 @@ impl ObjectStream {
         self.session_deleted.clear();
         self.session_physics_deleted.clear();
         self.position_entries.clear();
+        self.ghosts.clear();
         // A sound event for an object the session just tore down has nothing to play
         // on and nothing to play it at, so it goes with the tables it named.
         self.sound_events.clear();

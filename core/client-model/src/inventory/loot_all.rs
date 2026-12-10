@@ -7,6 +7,10 @@
 //! An item the character can take only once is left behind with a line saying why: one past its
 //! `Unique` carry limit (known from an assessment), or one the server refused for that limit or
 //! for its quest. Such a refusal is remembered for the container, so a second run does not try it.
+//!
+//! A world with the Loot All extension takes the lot in one request (`Py_LootAll`): one walk and
+//! one pickup. Its usual per-item messages move the items, and its answer (`Py_LootAllResult`)
+//! says what it left and why. A busy player is asked again a few times.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,9 +36,16 @@ const QUEST_TOO_RECENT: u32 = 0x043E;
 const QUEST_TOO_MANY: u32 = 0x043F;
 /// `WeenieError::ItemRequiresQuestToBePickedUp`.
 const QUEST_REQUIRED: u32 = 0x0445;
+/// How long a Loot All request waits for its answer, in seconds.
+const BATCH_WAIT: f64 = 30.0;
+/// How long after a busy answer the request is sent again, in seconds, and how many times.
+const BUSY_RETRY: f64 = 0.75;
+const BUSY_TRIES: u32 = 4;
+/// The most refusal lines one answer shows; the rest are counted.
+const REFUSAL_LINES: usize = 3;
 
 /// A Loot All run over one ground container.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LootAll {
     pub container: ObjectId,
     /// The item whose move the server has not answered yet, and its stack size when sent.
@@ -46,6 +57,15 @@ pub struct LootAll {
     pub skipped: BTreeSet<ObjectId>,
     /// Items left behind because the character can take them only once.
     pub left: BTreeSet<ObjectId>,
+    /// The Loot All request that is out, and when it went.
+    pub batch: Option<(u32, ServerTime)>,
+    /// The world said the player was busy: the request goes again after a moment.
+    pub busy: bool,
+    /// How many busy answers came, and when to ask again.
+    pub busy_tries: u32,
+    pub retry_at: Option<ServerTime>,
+    /// How many items the world's answer left for other reasons.
+    pub refused: usize,
 }
 
 /// Why Loot All left an item the character can't take.
@@ -68,6 +88,8 @@ pub struct LootMemory {
     by_container: BTreeMap<ObjectId, BTreeMap<ObjectId, LeftBehind>>,
     /// Item classes whose quest can't be done again.
     done_classes: BTreeSet<u32>,
+    /// The last Loot All request id.
+    last_request: u32,
 }
 
 impl LootMemory {
@@ -83,7 +105,28 @@ pub enum LootAllEnd {
     Done,
     PackFull,
     Overloaded,
+    /// The player closed the container.
     Closed,
+    /// The world found the container not open to the player, or it closed partway.
+    NotOpen,
+    /// The player stayed busy through every try.
+    Busy,
+    /// The walk to the container or the pickup was cut short.
+    Cancelled,
+    /// The world never answered the request.
+    NoAnswer,
+}
+
+/// The line for a refusal in a Loot All answer: the world's text, or the game's own text for its
+/// error, which a `WeenieErrorWithString` error fills with the world's text.
+fn refusal_line(error: u32, text: &str) -> Option<String> {
+    use pyreal_client_contract::chat::failure::{arm_for, Arm};
+    let line = match arm_for(error) {
+        Some((_, Arm::Lit(lit))) if text.is_empty() => lit.to_owned(),
+        Some((_, Arm::Lit(_) | Arm::Silent)) | None => text.to_owned(),
+        Some((_, arm)) => arm.render(text)?,
+    };
+    (!line.trim().is_empty()).then_some(line)
 }
 
 impl World {
@@ -141,6 +184,9 @@ impl World {
         if !self.request_lock.is_idle() {
             return None;
         }
+        if self.loot_all_batch {
+            return self.loot_all_batch_step(req, out, now);
+        }
         if let Some((item, stack)) = run.waiting_on {
             // A stack that shrank was merged in part, and the rest is tried again.
             let refused = self.loot_items(container).contains(&item)
@@ -196,6 +242,139 @@ impl World {
             run.skipped.insert(item);
         }
         None
+    }
+
+    /// One frame of a run the world takes in one request: send it, wait for the answer, and ask
+    /// again after a busy one.
+    fn loot_all_batch_step(
+        &mut self,
+        req: &mut dyn RequestSink,
+        out: &mut dyn NoticeSink,
+        now: ServerTime,
+    ) -> Option<LootAllEnd> {
+        let run = self.loot_all.as_mut()?;
+        let container = run.container;
+        if let Some((_, sent)) = run.batch {
+            if now.0 - sent.0 > BATCH_WAIT {
+                return Some(self.end_loot_all(out, LootAllEnd::NoAnswer));
+            }
+            return None;
+        }
+        if std::mem::take(&mut run.busy) {
+            run.retry_at = Some(ServerTime(now.0 + BUSY_RETRY));
+        }
+        if run.retry_at.is_some_and(|at| now.0 < at.0) {
+            return None;
+        }
+        // Once-only items the client already knows of stay out of the request.
+        let mut items = Vec::new();
+        let mut every = true;
+        for item in self.loot_items(container) {
+            if self.loot_all.as_ref()?.left.contains(&item) {
+                every = false;
+                continue;
+            }
+            match self.cannot_take(container, item) {
+                Some(why) => {
+                    self.leave_behind(out, container, item, why);
+                    every = false;
+                }
+                None => items.push(item.0),
+            }
+        }
+        if items.is_empty() {
+            return Some(self.end_loot_all(out, LootAllEnd::Done));
+        }
+        self.loot_memory.last_request = self.loot_memory.last_request.wrapping_add(1).max(1);
+        let request_id = self.loot_memory.last_request;
+        req.send(crate::Request::LootAll(
+            pyreal_protocol::extensions::LootAll {
+                request_id,
+                container: container.0,
+                flags: 0,
+                items: if every { Vec::new() } else { items },
+            },
+        ));
+        let run = self.loot_all.as_mut()?;
+        run.batch = Some((request_id, now));
+        run.retry_at = None;
+        None
+    }
+
+    /// Take the world's answer to the Loot All request that is out: say what it left and why,
+    /// and end the run, unless the player was busy and it is asked again.
+    pub fn receive_loot_all_result(
+        &mut self,
+        m: &pyreal_protocol::extensions::LootAllResult,
+        out: &mut dyn NoticeSink,
+    ) {
+        use pyreal_protocol::extensions::LootAllEnd as End;
+        let Some(run) = self
+            .loot_all
+            .as_mut()
+            .filter(|r| r.batch.is_some_and(|(id, _)| id == m.request_id))
+        else {
+            return;
+        };
+        run.batch = None;
+        let container = run.container;
+        if m.end == End::BUSY && run.busy_tries < BUSY_TRIES {
+            run.busy_tries += 1;
+            run.busy = true;
+            return;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let mut others = 0;
+        for f in &m.refused {
+            let item = ObjectId(f.item);
+            match self.batch_once_only(item, f.weenie_error) {
+                Some(why) => self.leave_behind(out, container, item, why),
+                None => {
+                    others += 1;
+                    if let Some(line) = refusal_line(f.weenie_error, &f.text) {
+                        if !lines.contains(&line) {
+                            lines.push(line);
+                        }
+                    }
+                }
+            }
+        }
+        let end = match m.end {
+            End::PACK_FULL => LootAllEnd::PackFull,
+            End::OVERLOADED => LootAllEnd::Overloaded,
+            End::CLOSED => LootAllEnd::NotOpen,
+            End::BUSY => LootAllEnd::Busy,
+            End::CANCELLED => LootAllEnd::Cancelled,
+            _ => LootAllEnd::Done,
+        };
+        // A full pack or too much burden says it in the end line, item by item would be many.
+        if matches!(
+            end,
+            LootAllEnd::Done | LootAllEnd::NotOpen | LootAllEnd::Cancelled
+        ) {
+            for text in lines.into_iter().take(REFUSAL_LINES) {
+                out.emit(Notice::DisplayString {
+                    channel: FEEDBACK_CHANNEL,
+                    text,
+                    feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                });
+            }
+        }
+        if let Some(run) = self.loot_all.as_mut() {
+            run.refused = others;
+        }
+        self.end_loot_all(out, end);
+    }
+
+    /// The once-only reason of a refusal in a Loot All answer, by its error.
+    fn batch_once_only(&self, item: ObjectId, error: u32) -> Option<LeftBehind> {
+        match error {
+            TOO_MANY_UNIQUE => Some(LeftBehind::CarryLimit(self.unique_limit(item).unwrap_or(1))),
+            QUEST_TOO_RECENT => Some(LeftBehind::QuestTooRecent),
+            QUEST_TOO_MANY => Some(LeftBehind::QuestDone),
+            QUEST_REQUIRED => Some(LeftBehind::QuestNeeded),
+            _ => None,
+        }
     }
 
     /// What Loot All takes from `container`: its loose items, then its packs.
@@ -342,11 +521,24 @@ impl World {
     }
 
     fn end_loot_all(&mut self, out: &mut dyn NoticeSink, end: LootAllEnd) -> LootAllEnd {
-        let left = self.loot_all.take().map_or(0, |r| r.skipped.len());
+        let left = self
+            .loot_all
+            .take()
+            .map_or(0, |r| r.skipped.len() + r.refused);
         let text = match end {
             LootAllEnd::PackFull => Some("Loot All stopped because your pack is full.".to_owned()),
             LootAllEnd::Overloaded => {
                 Some("Loot All stopped because you are carrying too much.".to_owned())
+            }
+            LootAllEnd::NotOpen => {
+                Some("Loot All stopped because the container is not open to you.".to_owned())
+            }
+            LootAllEnd::Busy => Some("Loot All stopped because you are busy.".to_owned()),
+            LootAllEnd::Cancelled => {
+                Some("Loot All stopped because you did not reach the container.".to_owned())
+            }
+            LootAllEnd::NoAnswer => {
+                Some("Loot All stopped because the game did not answer.".to_owned())
             }
             LootAllEnd::Done if left == 1 => Some("Loot All left 1 item behind.".to_owned()),
             LootAllEnd::Done if left > 1 => Some(format!("Loot All left {left} items behind.")),
@@ -775,5 +967,203 @@ mod tests {
         w.ground_object = None;
         assert!(!w.start_loot_all(CORPSE));
         assert!(!w.loot_all_running());
+    }
+
+    fn batch_requests(req: &RecordingRequests) -> Vec<pyreal_protocol::extensions::LootAll> {
+        req.0
+            .iter()
+            .filter_map(|r| match r {
+                Request::LootAll(m) => Some(m.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer(
+        request_id: u32,
+        end: pyreal_protocol::extensions::LootAllEnd,
+        refused: &[(u32, u32, &str)],
+    ) -> pyreal_protocol::extensions::LootAllResult {
+        pyreal_protocol::extensions::LootAllResult {
+            request_id,
+            container: CORPSE.0,
+            end,
+            taken: Vec::new(),
+            refused: refused
+                .iter()
+                .map(
+                    |(item, weenie_error, text)| pyreal_protocol::extensions::LootRefused {
+                        item: *item,
+                        weenie_error: *weenie_error,
+                        text: (*text).to_owned(),
+                    },
+                )
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_world_with_the_extension_gets_one_request_and_no_item_moves() {
+        use pyreal_protocol::extensions::LootAllEnd as End;
+        let mut w = corpse_with(&[60, 61, 62], 102);
+        w.loot_all_batch = true;
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        assert!(w.start_loot_all(CORPSE));
+        assert_eq!(w.loot_all_step(&mut req, &mut out, NOW), None);
+        assert_eq!(w.loot_all_step(&mut req, &mut out, ServerTime(2.0)), None);
+        let sent = batch_requests(&req);
+        assert_eq!(sent.len(), 1, "one request, whatever the frames");
+        assert_eq!((sent[0].container, sent[0].flags), (CORPSE.0, 0));
+        assert!(sent[0].items.is_empty(), "everything");
+        assert!(sent_items(&req).is_empty(), "no single moves");
+        // The items stay where they are until the world's own messages move them.
+        assert_eq!(w.loot_items(CORPSE).len(), 3);
+        // An answer to another request is not this one's.
+        w.receive_loot_all_result(&answer(sent[0].request_id + 1, End::DONE, &[]), &mut out);
+        assert!(w.loot_all_running());
+        w.receive_loot_all_result(&answer(sent[0].request_id, End::DONE, &[]), &mut out);
+        assert!(!w.loot_all_running());
+        assert!(lines(&out).is_empty(), "{:?}", lines(&out));
+    }
+
+    #[test]
+    fn a_batch_answer_says_what_was_left_and_why() {
+        use pyreal_protocol::extensions::LootAllEnd as End;
+        let mut w = corpse_with(&[60, 61, 62, 63], 102);
+        quest_key(&mut w, ObjectId(60));
+        carry_key(&mut w, ObjectId(70));
+        w.loot_all_batch = true;
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        let id = batch_requests(&req)[0].request_id;
+        w.receive_loot_all_result(
+            &answer(
+                id,
+                End::DONE,
+                &[
+                    (60, TOO_MANY_UNIQUE, ""),
+                    (61, 0, "You can't pick that up."),
+                    (62, 0, "You can't pick that up."),
+                    (63, 0, ""),
+                ],
+            ),
+            &mut out,
+        );
+        assert_eq!(
+            lines(&out),
+            [
+                "Left the Quest Key behind because you can carry only one.",
+                "You can't pick that up.",
+                "Loot All left 3 items behind.",
+            ]
+        );
+        // The once-only item stays out of the next request while the player carries one.
+        let mut req = RecordingRequests::default();
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(batch_requests(&req)[0].items, [61, 62, 63]);
+    }
+
+    #[test]
+    fn a_busy_player_is_asked_again_and_a_full_pack_says_so_once() {
+        use pyreal_protocol::extensions::LootAllEnd as End;
+        let mut w = corpse_with(&[60, 61], 102);
+        w.loot_all_batch = true;
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        let first = batch_requests(&req)[0].request_id;
+        w.receive_loot_all_result(&answer(first, End::BUSY, &[]), &mut out);
+        assert!(w.loot_all_running());
+        w.loot_all_step(&mut req, &mut out, ServerTime(1.1));
+        w.loot_all_step(&mut req, &mut out, ServerTime(1.5));
+        assert_eq!(batch_requests(&req).len(), 1, "not yet");
+        w.loot_all_step(&mut req, &mut out, ServerTime(2.0));
+        let sent = batch_requests(&req);
+        assert_eq!(sent.len(), 2);
+        assert_ne!(sent[1].request_id, first);
+        let refused = [
+            (60, 0, "Unable to put Gem into container"),
+            (61, 0, "Unable to put Sword into container"),
+        ];
+        w.receive_loot_all_result(
+            &answer(sent[1].request_id, End::PACK_FULL, &refused),
+            &mut out,
+        );
+        assert_eq!(lines(&out), ["Loot All stopped because your pack is full."]);
+        assert!(!w.loot_all_running());
+    }
+
+    #[test]
+    fn a_batch_ends_with_a_line_when_the_world_is_busy_too_long_or_never_answers() {
+        use pyreal_protocol::extensions::LootAllEnd as End;
+        let mut w = corpse_with(&[60], 102);
+        w.loot_all_batch = true;
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        let mut t = 1.0;
+        for _ in 0..=BUSY_TRIES {
+            w.loot_all_step(&mut req, &mut out, ServerTime(t));
+            t += 1.0;
+            w.loot_all_step(&mut req, &mut out, ServerTime(t));
+            let id = batch_requests(&req).last().unwrap().request_id;
+            w.receive_loot_all_result(&answer(id, End::BUSY, &[]), &mut out);
+            t += 1.0;
+        }
+        assert_eq!(lines(&out), ["Loot All stopped because you are busy."]);
+        assert!(!w.loot_all_running());
+        let mut out = RecordingSink::default();
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, ServerTime(100.0));
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, ServerTime(100.0 + BATCH_WAIT + 1.0)),
+            Some(LootAllEnd::NoAnswer)
+        );
+        assert_eq!(
+            lines(&out),
+            ["Loot All stopped because the game did not answer."]
+        );
+    }
+
+    #[test]
+    fn a_refusal_line_is_the_world_s_text_or_the_game_s_own() {
+        assert_eq!(refusal_line(0, ""), None);
+        assert_eq!(
+            refusal_line(0, "You are too encumbered to carry that!").as_deref(),
+            Some("You are too encumbered to carry that!")
+        );
+        // 0x0584, a literal: the game's own text.
+        assert_eq!(
+            refusal_line(TOO_MANY_UNIQUE, "").as_deref(),
+            pyreal_client_contract::chat::failure::handle_failure_event(TOO_MANY_UNIQUE, "")
+                .map(|c| c.body)
+                .as_deref()
+        );
+    }
+
+    #[test]
+    fn a_batch_s_items_leave_the_corpse_by_the_world_s_own_messages() {
+        use crate::qualities::{StatKey, StatType, StatValue};
+        let mut w = corpse_with(&[60, 61], 102);
+        w.loot_all_batch = true;
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        // As a take: the public Container update, then `0x0022`, with no move of the client's out.
+        for (slot, item) in [(0, ObjectId(60)), (1, ObjectId(61))] {
+            let key = StatKey::new(StatType::Iid, 2);
+            assert!(w.apply_stat_update(item, key, StatValue::Iid(PLAYER), 1, &mut out));
+            w.server_says_move_item(item, PLAYER, slot, ObjectId(0), 0, true, &mut out);
+        }
+        assert!(
+            w.loot_items(CORPSE).is_empty(),
+            "{:?}",
+            w.loot_items(CORPSE)
+        );
+        assert_eq!(
+            w.weenie(ObjectId(60)).unwrap().pwd.container_id,
+            Some(PLAYER)
+        );
     }
 }

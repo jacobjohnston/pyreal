@@ -57,9 +57,13 @@ pub fn send_request<T: pyreal_primitives::Transport>(
             s.send_recipe_query(m);
             return true;
         }
-        // `0xF7FD`, not a retail message: queue 5, no action stamp, and only to a world that
+        // `Py_AutomationStatus`, not a retail message: queue 5, no action stamp, and only to a world that
         // agreed to it.
         R::AutomationStatus(m) => return s.send_automation_status(m),
+        // `Py_HealthWatch` and `Py_LootAll`, not retail messages: queue 5, no action stamp, and
+        // only to a world that agreed to their extensions.
+        R::HealthWatch(m) => return s.send_py(pyreal_protocol::extensions::HEALTH_BARS, m),
+        R::LootAll(m) => return s.send_py(pyreal_protocol::extensions::LOOT_ALL, m),
         // `0x00BF`, an ordinary game action on the same global `OrderedActionHeader` counter
         // and the Weenie queue as every arm above.
         R::SetInscription(m) => s.send_action(m),

@@ -137,36 +137,66 @@ server's patch logic works unchanged. A server that knows the extension can do m
   revision downloads its records in the patch itself instead of purging them for the client to ask
   for one by one, and purges only the overlay's whole-landblock deletions.
 
-## 6. Dereth's extensions (this client and Empyrean only)
+## 6. Py: Pyreal's and Empyrean's own messages
 
-Messages only this client and Empyrean read, numbered from `0xF7F8`, clear of upstream's overlay
-and recipe messages (`0xF7EC`–`0xF7F1`) and outside the client's `0xF7E2`–`0xF7EB` range, so a
-retail client never dispatches them. Neither side sends one
-the other has not asked for.
+Messages only this client and Empyrean read, all under one opcode, `0x59500000` ("PY" in the
+high word; bytes `00 00 50 59`). No retail, ACE or upstream opcode has a high word, so none can
+reach it, and a retail client never dispatches it. Each message is the opcode, a `u16`
+sub-opcode, `u16` flags (0; a reader ignores bits it doesn't know), then its body, which starts
+at offset 8 and so keeps its alignment. A reader drops a sub-opcode it doesn't know, and a
+message read as another names the sub-opcode as an invalid value. Neither side sends one the
+other has not asked for. Older builds sent the same bodies under their own opcodes,
+`0xF7F8`–`0xF7FE`, which upstream's numbering was nearing; this client no longer sends or reads
+those.
 
-- **`0xF7F8` handshake** (client to server on queue 5, answered on queue 9): a packed list of extension names (strings). The
-  client sends the ones it knows once its account is in, before entering the world; a server that
-  knows the message answers with those of them it has, and keeps them for the connection. A retail
-  server drops it unread, and the client then uses none. Empyrean has `ai_fellows`,
-  `advocate_offers` and `quest_timers`, and `automation_status` on the fork's
-  `feat/automation-status`.
-- **`0xF7F9` AI fellows** (`ai_fellows`; server to client, queue 9): the AI Players in the
+| Sub | Message | Direction | Extension |
+|---|---|---|---|
+| `0x0000` | Py_Version | both | always |
+| `0x0001` | Py_Extensions | both | the handshake |
+| `0x0002` | Py_AiFellows | server to client | `ai_fellows` |
+| `0x0003` | Py_Waypoint | server to client | `advocate_offers` |
+| `0x0004` | Py_JournalEntry | server to client | `advocate_offers` |
+| `0x0005` | Py_QuestTimers | server to client | `quest_timers` |
+| `0x0006` | Py_AutomationStatus | client to server | `automation_status` |
+| `0x0007` | Py_CharacterLooks | server to client | `character_looks` |
+| `0x0008` | Py_Healths | server to client | `health_bars` |
+| `0x0009` | Py_HealthWatch | client to server | `health_bars` |
+| `0x000A` | Py_DamageDealt | server to client | `damage_dealt` |
+| `0x000B` | Py_LootAll | client to server | `loot_all` |
+| `0x000C` | Py_LootAllResult | server to client | `loot_all` |
+
+- **`0x0000` version** (client to server on queue 5, answered on queue 9): the Py protocol the
+  sender speaks and the oldest it still speaks (dwords; a reader ignores bytes after them). This
+  client speaks version 1, the oldest it speaks. The client sends it once its account is in, before
+  entering the world, right before the handshake. A server answers with its own before answering the
+  handshake. When the client's version is below the server's oldest the world needs a newer client:
+  the client uses no extension and character select says so. When the server's version is below the
+  client's oldest the client uses no extension and says nothing. Otherwise both speak the lower
+  version. The client takes the handshake's answer only after a version it speaks.
+- **`0x0001` handshake** (client to server on queue 5, answered on queue 9): a packed list of
+  extension names (strings). The client sends the ones it knows right after its version; a server
+  that knows the message answers with those of them it has, and keeps them for the connection. A
+  retail server drops both unread, and the client then uses none. Empyrean has `ai_fellows`,
+  `advocate_offers`, `quest_timers`, `automation_status`, `character_looks`, `health_bars`,
+  `damage_dealt` and `loot_all`. The bytes of both messages that both sides test against are
+  `core/protocol/tests/fixtures/py_messages.txt`, the same file in both repositories.
+- **`0x0002` AI fellows** (`ai_fellows`; server to client, queue 9): the AI Players in the
   player's company (in their fellowship, or following them), all of them each time and sent when
   that changes: a packed list of the guid (dword), name (string), mode (string: `aggressive`,
   `defensive`, `assist`, `heal` or `passive`) and whether it is in the fellowship (dword, 0 or 1).
   The player sets a mode with the chat command `@aifellow <name|guid|all> <mode>`, which any
   client can type; a fellowship's leader sets those in it, any player those following them.
-- **`0xF7FA` waypoint** (`advocate_offers`; server to client, queue 9): a waypoint an Advocate
+- **`0x0003` waypoint** (`advocate_offers`; server to client, queue 9): a waypoint an Advocate
   offered and the player accepted in the game's Yes/No dialog: who offered it (guid dword, name
   string), a label (string), and the spot as a cell (dword) and x, y and z in its landblock
   (floats).
-- **`0xF7FB` journal entry** (`advocate_offers`; server to client, queue 9): a note an Advocate
+- **`0x0004` journal entry** (`advocate_offers`; server to client, queue 9): a note an Advocate
   offered and the player accepted: who offered it (guid dword, name string), a title and the text
   (strings), and when the note has a place a dword 1 and its north and east coordinates (floats).
   A client without the extension is sent an accepted waypoint or note as a chat line. The client
   keeps it as a journal page tagged Advocate; the journal itself is the client's own file and is
   never sent to the server.
-- **`0xF7FC` quest timers** (`quest_timers`; server to client, queue 9): the character's quest
+- **`0x0005` quest timers** (`quest_timers`; server to client, queue 9): the character's quest
   registry and when each quest may be solved again. The server's unix time when sent (dword), then
   whether this is the whole list (dword, 1) or only changes (0), a packed list of quests, and a
   packed list of the names of quests erased (strings; empty in a whole list). Each quest is its
@@ -177,7 +207,7 @@ the other has not asked for.
   missing from the quest table). The whole list comes once the character is in the world, then a
   change whenever a quest is solved, set or erased. The client puts each time on its own clock by
   the difference from the server's, and shows the running ones in the Journal's Timers tab.
-- **`0xF7FD` automation status** (`automation_status`; client to server, queue 5, in the world):
+- **`0x0006` automation status** (`automation_status`; client to server, queue 5, in the world):
   the automation features Pyreal is running and whether the player is at the keyboard. Flags
   (dword: bit 0 set when the player has given input within the world's `attended_minutes`; a
   reader ignores bits it doesn't know), then a packed list of the features running, by their
@@ -192,7 +222,7 @@ the other has not asked for.
   session, and shows it to staff with `@automation [character]` (Sentinel and up). It is the
   client's own word: a modified client can lie. The bytes both sides test against are
   `core/protocol/tests/fixtures/automation_status.txt`, the same file in both repositories.
-- **`0xF7FE` character looks** (`character_looks`; server to client, queue 9, at character
+- **`0x0007` character looks** (`character_looks`; server to client, queue 9, at character
   select): how each listed character looks, sent right after the handshake's answer and again
   after a character list the server sends later. A packed list of the guid (dword, as in
   `0xF658`), the setup and motion table (full data ids, the motion table 0 when none), the
@@ -202,6 +232,53 @@ the other has not asked for.
   shows a character never played on this computer. Retail's `0xF658` names the characters only,
   and retail's character select showed no model, so a world without the extension leaves those
   characters bare until each has entered the world once.
+- **`0x0008` healths** (`health_bars`; server to client, queue 9, in the world): the health of
+  the creatures, players and pets the client knows, each as a share of its most from 0 to 1, as
+  `0x01C0` gives the selected one. Flags (dword: bit 0 set for a full snapshot; a reader ignores
+  bits it doesn't know), then a packed list of the guid (dword) and share (float). A reader
+  ignores bytes after the list. A snapshot lists every live creature the client knows that it
+  could select, full or not, once the player is in the world and again after the watch is turned
+  back on or another character enters. After it, about every half second, come those whose share
+  moved by at least 0.01 or came back to full, and those sent again (CreateObject) below full; one
+  never named is at full. It reveals only what selecting shows: never current or most health,
+  which only an assess gives. The client keeps every share, forgets one when its object is sent
+  again or deleted, and draws every bar over a creature live, and bars over players too; on a
+  world without the extension only the selection's bar is live.
+- **`0x0009` health watch** (`health_bars`; client to server, queue 5, in the world): a dword, 0
+  to stop `0x0008` and anything else to start it again with a snapshot. A reader ignores bytes
+  after it. The watch is on once the extension is agreed and stays as last set for the
+  connection, so the client sends 0 once in the world when its health bars are off (Awareness
+  Off, or a world policy that turns them off) and 1 when they come back on.
+- **`0x000A` damage dealt** (`damage_dealt`; server to client, queue 9): the hits since the last
+  one, at most 64 a message. A packed list of 24-byte hits: the attacker (guid dword, 0 when
+  none), the target (guid dword), the vital (byte: 1 health, 2 stamina, 3 mana), the source (byte:
+  0 other, 1 melee, 2 missile, 3 spell, 4 drain, 5 damage over time, 6 nether damage over time),
+  flags (word: 0x1 critical, 0x2 killing blow, 0x4 sneak attack, 0x8 overpower, 0x10 periodic),
+  the amount the vital went down by (dword), the damage type as retail numbers it (dword) and the
+  spell (dword, 0 when none). A reader ignores bytes after the list. A player is sent the hits
+  they and their combat pet dealt or took. The client stands each number on its target by id, so
+  one spell's projectiles on two creatures of one name land on each, shows stamina and mana
+  damage and damage over time, and puts "Killed" over the killing blow's amount. It then reads
+  chat only for evades, resists and healing; on a world without the extension it reads every
+  combat line as before.
+- **`0x000B` loot all** (`loot_all`; client to server, queue 5, in the world): take everything
+  the player may take from the corpse or chest they have open, in one walk and one pickup. A
+  request id, the container's guid and flags (dwords; no flag bits yet), then a packed list of
+  item guids: those to take, or all when it is empty. A reader ignores bytes after the list. The
+  client sends one when the player presses Loot All, leaving out items it already knows it can
+  take only once; on a world without the extension it moves the items one at a time.
+- **`0x000C` loot all result** (`loot_all`; server to client, queue 9): the answer to one loot
+  all, once its items are taken. The request id and the container's guid (dwords), how it ended
+  (dword: 0 done, 1 an item had no room in the packs, 2 an item was too heavy, 3 the container
+  was not open to this player or closed partway, 4 the player was busy, 5 the walk or the pickup
+  was cut short), a packed list of the moves made (the item, where it went and how many, dwords)
+  and a packed list of the items left (the item and the error a single take would have given,
+  dwords, and the server's text, a string, empty when the client's own text for the error says
+  it). A reader ignores bytes after the second list. The items move by the server's usual
+  per-item messages, never ahead of them. The client says why each item it can take only once
+  was left, shows the other refusals' text (a few at most, each once) unless the pack was full or
+  too heavy, says how the run ended, asks again a few times after a busy answer, and gives up
+  after 30 seconds without one.
 
 ## 7. Where reimplementations differ
 
