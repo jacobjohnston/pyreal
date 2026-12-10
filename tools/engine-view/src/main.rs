@@ -27,7 +27,7 @@
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
 //!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
@@ -747,6 +747,10 @@ fn parse() -> Result<Args, String> {
             "--no-webs" => a.no_webs = true,
             "--ambience" => a.ambience = Some(PathBuf::from(val()?)),
             "--no-volumes" => a.no_volumes = true,
+            "--diagnose" => {
+                // A folder holding a `diagnose.txt` (`pyreal_engine::diagnose`), read before the device.
+                pyreal_engine::diagnose::read_in(&PathBuf::from(val()?));
+            }
             "--retail-portals" => a.retail_portals = true,
             "--retail-armor" => a.retail_armor = true,
             "--body-intensity" => a.body_intensity = Some(num(&val()?)?),
@@ -1651,7 +1655,21 @@ fn headless(a: &Args) -> Result<(), String> {
     let _lock = pyreal_machine_lock::acquire(pyreal_machine_lock::Mode::Heavy, "engine-view")
         .map_err(|e| e.to_string())?;
     let v = view(a)?;
+    // Direct3D's record of where a hang stopped, off unless asked for: it slows every pass.
+    if std::env::var_os("PYREAL_DX12_REMOVAL_RECORD").is_some_and(|v| v == "1") {
+        pyreal_engine::gpu::keep_removal_record();
+    }
     let gpu = Gpu::headless().map_err(|e| e.to_string())?;
+    // Kept for the frame loop, which stops at the first frame the device is lost in.
+    let lost = Arc::new(std::sync::OnceLock::<String>::new());
+    gpu.device.set_device_lost_callback({
+        let lost = Arc::clone(&lost);
+        move |reason, message| {
+            if reason == wgpu::DeviceLostReason::Unknown {
+                let _ = lost.set(message);
+            }
+        }
+    });
     println!("adapter: {}", gpu.adapter.get_info().name);
     let mut engine = Engine::new(
         gpu,
@@ -1924,6 +1942,27 @@ fn headless(a: &Args) -> Result<(), String> {
             println!(
                 "rays, first frame: {} triangles of new bottom levels built, {} instances in the top level, {} waiting",
                 r.new_triangles, r.instances, r.waiting
+            );
+        }
+        // Read before the pixels, whose read-back needs a device. The wait fails in the frame that hung;
+        // the lost callback may only run at the next call.
+        let waited = engine.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let why = lost
+            .get()
+            .cloned()
+            .or_else(|| waited.err().map(|e| e.to_string()));
+        if let Some(why) = why {
+            let record = pyreal_engine::gpu::removal_report(&engine.gpu.device)
+                .unwrap_or_else(|| "no record of where it stopped".to_owned());
+            return Err(format!(
+                "the graphics device was lost at frame {step}, {:.0} ms after it was begun: {why}\n{record}",
+                started.elapsed().as_secs_f64() * 1e3
+            ));
+        }
+        if std::env::var_os("ENGINE_VIEW_TRACE").is_some() {
+            println!(
+                "frame {step}: {:.1} ms to finish",
+                started.elapsed().as_secs_f64() * 1e3
             );
         }
         pixels = pyreal_engine::read_texture(&engine.gpu, &target, 4);
