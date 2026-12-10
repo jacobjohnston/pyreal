@@ -422,6 +422,8 @@ pub struct MaterialDesc {
     pub projected: Option<f32>,
     /// A model's water's terrain type ([`flags::BODY`]).
     pub water: Option<u8>,
+    /// Its picture's scroll, repeats a second across and down ([`VIEWS_SCROLL`]).
+    pub scroll: Option<[f32; 2]>,
 }
 
 /// The solid colour (ARGB) of a surface drawn with no picture, `None` for one with a picture.
@@ -606,6 +608,7 @@ pub fn describe_surface(
         face: None,
         projected: pack.projected.filter(|_| grain),
         water,
+        scroll: None,
     }
 }
 
@@ -630,6 +633,11 @@ pub struct MaterialRecord {
 /// boils and its colour turns through the rainbow, by the record's `emissive.y` (seconds a turn),
 /// `.z` (swirl) and `.w` (boil). An impostor's or a face's views word is never a brew's.
 pub const VIEWS_BREW: u32 = 1 << 24;
+
+/// A picture that scrolls (an object's texture velocity), in the views word: `emissive.y` and `.z`
+/// are its repeats a second across and down. Never an impostor's, a face's, a brew's or tinted
+/// ice's, whose words those are.
+pub const VIEWS_SCROLL: u32 = 1 << 25;
 
 /// The bytes of one material record.
 pub const MATERIAL_RECORD_SIZE: u64 = 80;
@@ -698,11 +706,20 @@ impl MaterialRecord {
                 _ => flags &= !flags::FACE,
             }
         }
+        let mut emissive = [desc.emissive, desc.clear[0], desc.clear[1], desc.brighten];
+        if let Some([u, v]) = desc
+            .scroll
+            .filter(|_| flags & (flags::IMPOSTOR | flags::FACE | flags::TINTED_ICE) == 0)
+        {
+            pad |= VIEWS_SCROLL;
+            emissive[1] = u;
+            emissive[2] = v;
+        }
         Self {
             base_color: desc.base_color,
             // Clear ice keeps its clearness and refraction beside its luminosity, and a metal map
-            // its brightening.
-            emissive: [desc.emissive, desc.clear[0], desc.clear[1], desc.brighten],
+            // its brightening; a scrolling picture its scroll.
+            emissive,
             textures,
             flags,
             kind: desc.kind.index(),
@@ -765,5 +782,44 @@ mod tests {
         assert!(molten_dress(core, &[DataId(0x0400_0B9E)], &as_eor));
         assert!(!molten_dress(core, &[], &other));
         assert!(!molten_dress(core, &[], &|_| None));
+    }
+
+    fn plain_desc(flags: u32) -> MaterialDesc {
+        MaterialDesc {
+            base_color: [1.0; 4],
+            emissive: 0.2,
+            roughness: 0.8,
+            metal: 0.0,
+            kind: SurfaceKind::Plain,
+            flags,
+            base: None,
+            normal: None,
+            height: None,
+            roughness_metal: None,
+            occlusion: None,
+            metal_map: None,
+            clear_map: None,
+            clear: [0.0; 2],
+            brighten: 1.0,
+            face: None,
+            projected: None,
+            water: None,
+            scroll: None,
+        }
+    }
+
+    #[test]
+    fn a_scrolling_picture_carries_its_scroll_where_its_record_has_room_for_it() {
+        let still = MaterialRecord::new(&plain_desc(0), |_| None);
+        assert_eq!(still.pad & VIEWS_SCROLL, 0);
+        let mut desc = plain_desc(0);
+        desc.scroll = Some([0.0, 0.45]);
+        let moving = MaterialRecord::new(&desc, |_| None);
+        assert_ne!(moving.pad & VIEWS_SCROLL, 0);
+        assert_eq!(moving.emissive, [0.2, 0.0, 0.45, 1.0]);
+        // Tinted ice keeps its clearness and refraction in those words.
+        let mut ice = plain_desc(flags::TINTED_ICE);
+        ice.scroll = Some([0.0, 0.45]);
+        assert_eq!(MaterialRecord::new(&ice, |_| None).pad & VIEWS_SCROLL, 0);
     }
 }

@@ -1,6 +1,7 @@
 // The far terrain: one 16 by 16 grid patch per quadtree node, its heights from the field's
-// point-sampled mip of the node's level, its vertices morphing toward the next coarser grid near
-// the end of the level's range (CDLOD). Inside the near square the exact cells draw the ground.
+// point-sampled mip of the node's level, its vertices morphing toward the next coarser grid and its
+// heights near the end of the level's range (CDLOD). Inside the near square the exact cells draw
+// the ground.
 
 struct Node {
     origin: vec2<f32>,
@@ -67,6 +68,13 @@ fn height_at(xy: vec2<f32>, level: u32) -> f32 {
     return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
 }
 
+// The height at `xy` a level-`level` vertex `k` of the way through its morph takes: the next
+// level's at the end, so two levels meet whatever their samples (a landmark's footing differs).
+fn morph_height(xy: vec2<f32>, level: u32, k: f32) -> f32 {
+    let next = min(level + 1u, textureNumLevels(heights) - 1u);
+    return mix(height_at(xy, level), height_at(xy, next), k);
+}
+
 struct FarOut {
     @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -86,10 +94,10 @@ fn vs_far(@location(0) grid: vec2<f32>, @builtin(instance_index) n: u32) -> FarO
     let xy = node.origin + g * node.spacing;
     // Inside the near square the patch hangs a steep skirt under the exact cells' edge, so a step
     // between them (Landscape Smoothing's offset there) shows no sky.
-    let z = height_at(xy, node.level) - min(near_inset(xy), node.spacing) * SKIRT_SLOPE;
+    let z = morph_height(xy, node.level, k) - min(near_inset(xy), node.spacing) * SKIRT_SLOPE;
     let s = node.spacing;
-    let dx = height_at(xy - vec2<f32>(s, 0.0), node.level) - height_at(xy + vec2<f32>(s, 0.0), node.level);
-    let dy = height_at(xy - vec2<f32>(0.0, s), node.level) - height_at(xy + vec2<f32>(0.0, s), node.level);
+    let dx = morph_height(xy - vec2<f32>(s, 0.0), node.level, k) - morph_height(xy + vec2<f32>(s, 0.0), node.level, k);
+    let dy = morph_height(xy - vec2<f32>(0.0, s), node.level, k) - morph_height(xy + vec2<f32>(0.0, s), node.level, k);
     var out: FarOut;
     let world = vec3<f32>(xy, z);
     out.world = world;

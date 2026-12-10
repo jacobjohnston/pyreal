@@ -287,9 +287,10 @@ impl Engine {
         };
     }
 
-    /// Takes the placed world out (instances, ground, rooms, far terrain, lamps, land, particles'
-    /// hosts), keeping the meshes, pictures and materials loaded and the sky: an area is loaded
-    /// again from nothing, round another centre, and finds its meshes there.
+    /// Takes the placed world out (instances, ground, rooms, far terrain, lamps, land, models'
+    /// water and ground, particles' hosts), keeping the meshes, pictures and materials loaded and
+    /// the sky: an area is loaded again from nothing, round another centre, and finds its meshes
+    /// there.
     pub fn clear_world(&mut self, loader: &mut world::AssetLoader) {
         self.scene.clear_world();
         loader.clear_world();
@@ -303,6 +304,9 @@ impl Engine {
         self.bodies.clear();
         self.umbrae.clear();
         self.clearings.clear();
+        self.model_water.clear();
+        self.model_ground.clear();
+        self.model_ground_grid.0 = None;
         self.land = None;
         self.renderer.trails.clear();
         self.particles.hosts.clear();
@@ -741,6 +745,9 @@ impl Engine {
         });
         // Room for every piece of every loaded model at once, and the land's own falls.
         let fall_room = crate::falls::fall_room(&self.fall_models);
+        // The falling water reaches as far as the degrade distances, its far curtains' too.
+        self.particles.fall_scale =
+            crate::falls::reach_scale(crate::renderer::lod_scale(camera, self.renderer.lod_bias));
         let mut frame_falls = if self.particles.on {
             crate::falls::frame_falls(
                 &mut self.fall_paths,

@@ -63,19 +63,33 @@ impl Default for PoolSizes {
 }
 
 impl PoolSizes {
-    /// The sizes for an adapter of `kind`: on an integrated GPU, whose memory is the system's,
-    /// smaller vertex, index and visible pools, still about three times a busy town's use.
+    /// The sizes for an adapter of any kind: smaller vertex, index and visible pools than the
+    /// default, still about three times a busy town's use (a discrete GPU never filled the rest).
     #[must_use]
-    pub fn for_device(kind: wgpu::DeviceType) -> Self {
-        let full = Self::default();
-        match kind {
-            wgpu::DeviceType::IntegratedGpu => Self {
-                vertices: 5 << 20,
-                indices: 20 << 20,
-                visible: 1 << 20,
-                ..full
-            },
-            _ => full,
+    pub fn for_device(_kind: wgpu::DeviceType) -> Self {
+        Self {
+            vertices: 5 << 20,
+            indices: 20 << 20,
+            visible: 1 << 20,
+            ..Self::default()
+        }
+    }
+
+    /// The least pools, for an engine kept while nothing of the world is drawn (Low-Power).
+    #[must_use]
+    pub fn resting() -> Self {
+        Self {
+            vertices: 64 << 10,
+            indices: 256 << 10,
+            instances: 4 << 10,
+            visible: 16 << 10,
+            buckets: 1 << 10,
+            meshes: 4 << 10,
+            terrain_cells: 1 << 10,
+            cuts: 4 << 10,
+            cut_lists: 4 << 10,
+            cells: 1 << 10,
+            dynamic_instances: 1 << 10,
         }
     }
 }
@@ -196,6 +210,9 @@ pub const SKINNED: u32 = 0x8000_0000;
 pub const IMPOSTOR_MODE: u32 = 6;
 /// Where a visible entry's material word keeps the drawn level's billboard mode.
 pub const BILLBOARD_SHIFT: u32 = 24;
+/// A visible entry's material word for a picture that scrolls ([`Scene::mark_scrolling`]): the
+/// shaders read its scroll from the material only then.
+pub const DRAW_SCROLLS: u32 = 1 << 31;
 
 /// Entries at the end of the visible list that hold this frame's translucent draws, sorted far
 /// to near.
@@ -207,6 +224,11 @@ pub const LOD_NONE: u32 = u32::MAX;
 pub const LOD_NOTHING: u32 = u32::MAX - 1;
 /// Levels one instance's chain may walk.
 pub const LOD_STEPS: usize = 8;
+/// A level no bigger round than this, metres, is too small to see: it stands in for the next
+/// ([`Scene::stands_in_for`]).
+pub const STAND_IN: f32 = 0.1;
+/// How many times bigger round the next level must be than a stand-in.
+pub const STAND_IN_RATIO: f32 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MeshId(pub u32);
@@ -441,6 +463,10 @@ pub struct Scene {
     /// the visible list its buckets hold in the layout.
     chain_count: Vec<u32>,
     capacity: Vec<u32>,
+    /// Per mesh: the use clock when it was made or its last instance went ([`Self::unused_since`]).
+    unused_since: Vec<u64>,
+    /// Ticks as meshes fall unused; a cleared world's all fall unused at one tick.
+    use_clock: u64,
     /// A degrade link changed under placed instances: the counts are taken again.
     recount: bool,
     /// Times the bucket layout was made.
@@ -462,6 +488,8 @@ pub struct Scene {
     translucent: std::collections::BTreeSet<u32>,
     /// Instances faded by their own translucency (their cell word's top byte).
     faded: std::collections::BTreeSet<u32>,
+    /// Materials whose pictures scroll.
+    scrolling: std::collections::HashSet<u32>,
     ground_instances: std::collections::BTreeSet<u32>,
     ground_dirty: bool,
     /// The bucket layout must be made again.
@@ -589,6 +617,8 @@ impl Scene {
             free_meshes: Vec::new(),
             chain_count: Vec::new(),
             capacity: Vec::new(),
+            unused_since: Vec::new(),
+            use_clock: 1,
             recount: false,
             layouts: 0,
             pinned: std::collections::BTreeSet::new(),
@@ -602,6 +632,7 @@ impl Scene {
             ground: Vec::new(),
             translucent: std::collections::BTreeSet::new(),
             faded: std::collections::BTreeSet::new(),
+            scrolling: std::collections::HashSet::new(),
             ground_instances: std::collections::BTreeSet::new(),
             ground_dirty: false,
             dirty: true,
@@ -702,10 +733,12 @@ impl Scene {
             self.free_meshes.pop();
             self.meshes[i] = mesh;
             self.chain_count[i] = 0;
+            self.unused_since[i] = self.use_clock;
         } else {
             self.meshes.push(mesh);
             self.chain_count.push(0);
             self.capacity.push(0);
+            self.unused_since.push(self.use_clock);
         }
     }
 
@@ -768,6 +801,13 @@ impl Scene {
 
     pub fn unpin(&mut self, mesh: MeshId) {
         self.pinned.remove(&mesh.0);
+    }
+
+    /// When `mesh` was made or its last instance went, on a clock that ticks as meshes fall
+    /// unused: what eviction frees first is the smallest. Nought for no such mesh.
+    #[must_use]
+    pub fn unused_since(&self, mesh: MeshId) -> u64 {
+        self.unused_since.get(mesh.0 as usize).copied().unwrap_or(0)
     }
 
     /// The pinned meshes.
@@ -872,6 +912,29 @@ impl Scene {
         (center, radius)
     }
 
+    /// The level `mesh` stands in for: the next of its chain, where `mesh` is too small to see
+    /// ([`STAND_IN`]) and that one is far bigger ([`STAND_IN_RATIO`]), as a model whose near look something else draws (a
+    /// waterfall's curtain, which Pyreal's own falling water takes the place of up close).
+    #[must_use]
+    pub fn stands_in_for(&self, mesh: MeshId) -> Option<MeshId> {
+        let m = self.meshes.get(mesh.0 as usize)?;
+        if m.radius > STAND_IN || m.lod_next >= LOD_NOTHING {
+            return None;
+        }
+        let next = self.meshes.get(m.lod_next as usize)?;
+        (next.radius > STAND_IN && next.radius > m.radius * STAND_IN_RATIO)
+            .then_some(MeshId(m.lod_next))
+    }
+
+    /// Where an instance of `mesh` is measured from for its degrade, in model space: its own
+    /// centre, or that of the level it stands in for ([`Self::stands_in_for`]), so the chain
+    /// switches by where the model it holds the place of stands.
+    #[must_use]
+    pub fn measured_from(&self, mesh: MeshId) -> Option<Vec3> {
+        let at = self.stands_in_for(mesh).unwrap_or(mesh);
+        self.meshes.get(at.0 as usize).map(|m| m.center)
+    }
+
     /// `mesh` and the coarser meshes it degrades to, in order.
     #[must_use]
     pub fn lod_chain(&self, mesh: MeshId) -> Vec<MeshId> {
@@ -905,7 +968,13 @@ impl Scene {
         self.faded.clear();
         self.ground_instances.clear();
         self.ground_dirty = false;
-        self.chain_count.iter_mut().for_each(|c| *c = 0);
+        for (c, at) in self.chain_count.iter_mut().zip(&mut self.unused_since) {
+            if *c > 0 {
+                *at = self.use_clock;
+            }
+            *c = 0;
+        }
+        self.use_clock += 1;
         self.recount = false;
         self.dirty = true;
         self.instances_written = 0;
@@ -975,8 +1044,12 @@ impl Scene {
         for m in self.lod_chain(mesh) {
             if let Some(c) = self.chain_count.get_mut(m.0 as usize) {
                 *c = c.saturating_sub(1);
+                if *c == 0 {
+                    self.unused_since[m.0 as usize] = self.use_clock;
+                }
             }
         }
+        self.use_clock += 1;
         self.translucent.remove(&id);
         if self.ground_instances.remove(&id) {
             self.ground_dirty = true;
@@ -1077,6 +1150,20 @@ impl Scene {
         inst.cell = cell;
         self.note_fade(id, cell);
         self.stale_id(id);
+    }
+
+    /// Marks `material` as one whose pictures scroll ([`DRAW_SCROLLS`]).
+    pub fn mark_scrolling(&mut self, material: u32) {
+        self.scrolling.insert(material);
+    }
+
+    /// A visible entry's material word for `material`, marked where its pictures scroll.
+    fn entry_word(&self, material: u32) -> u32 {
+        if self.scrolling.contains(&material) {
+            material | DRAW_SCROLLS
+        } else {
+            material
+        }
     }
 
     /// Sets instance `id`'s sway word (an appearing object's share left out,
@@ -1269,7 +1356,7 @@ impl Scene {
                 let turn = m.billboard << BILLBOARD_SHIFT;
                 out.extend(m.draws.iter().filter(|d| !d.pipeline.deferred()).map(|d| {
                     let draw = Draw {
-                        material: d.material | turn,
+                        material: self.entry_word(d.material) | turn,
                         ..*d
                     };
                     (i, draw, far)
@@ -1317,7 +1404,7 @@ impl Scene {
         lod_scale: f32,
     ) -> Option<(f32, MeshId)> {
         let inst = self.instance(i)?;
-        let own = self.meshes.get(inst.mesh.0 as usize)?.center;
+        let own = self.measured_from(inst.mesh)?;
         let m = inst.transform.matrix3;
         let scale = m
             .x_axis
@@ -1382,7 +1469,7 @@ impl Scene {
                 let turn = m.billboard << BILLBOARD_SHIFT;
                 out.extend(m.draws.iter().filter(|d| d.pipeline.faded()).map(|d| {
                     let draw = Draw {
-                        material: d.material | turn,
+                        material: self.entry_word(d.material) | turn,
                         ..*d
                     };
                     (i, draw)
@@ -1569,8 +1656,17 @@ impl Scene {
             for v in [first, count, mesh.lod_next, mesh.lod_switch.to_bits()] {
                 mesh_bytes.extend_from_slice(&v.to_le_bytes());
             }
-            // Its own centre beside the edge: its distance is measured from there.
-            for v in [mesh.edge, mesh.center.x, mesh.center.y, mesh.center.z] {
+            // Where its distance is measured from beside the edge ([`Self::measured_from`]).
+            #[allow(clippy::cast_possible_truncation)] // a mesh's slot
+            let own = self.measured_from(MeshId(m as u32)).unwrap_or(mesh.center);
+            // A stand-in's edge is negative: it gives way at its switch, with no crossfade.
+            #[allow(clippy::cast_possible_truncation)] // a mesh's slot
+            let edge = if self.stands_in_for(MeshId(m as u32)).is_some() {
+                -1.0
+            } else {
+                mesh.edge
+            };
+            for v in [edge, own.x, own.y, own.z] {
                 mesh_bytes.extend_from_slice(&v.to_le_bytes());
             }
         }
@@ -1583,7 +1679,7 @@ impl Scene {
         let mut table = Vec::with_capacity(buckets.len() * 8);
         let mut args = Vec::with_capacity(buckets.len() * 20);
         for b in &buckets {
-            for v in [b.list_base, b.draw.material] {
+            for v in [b.list_base, self.entry_word(b.draw.material)] {
                 table.extend_from_slice(&v.to_le_bytes());
             }
             for v in [b.draw.index_count, 0, b.draw.first_index, 0, b.list_base] {

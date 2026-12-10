@@ -361,3 +361,126 @@ fn the_navigation_marks_lie_on_the_ground_in_their_colours_joined_by_a_trail() {
     );
     assert_eq!(left, 0, "the marks stay after they are taken away");
 }
+
+/// The same marks on a grassy stretch of the meadow west of Holtburg seen low across it, with the cover's grass grown
+/// over them: the light they add is most of what it is on the bare meadow, the grass over them
+/// drawn veiled rather than hiding them.
+#[test]
+fn the_navigation_marks_show_through_the_grass() {
+    use pyreal_engine::renderer::{nav_glyph, NavMarkDraw};
+    const MEADOW: u16 = 0xA9B3;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    // The light the marks add, summed over the frame (each pixel's largest change), and the frame
+    // without them.
+    let render = |grass: bool| -> (u64, Vec<u8>) {
+        let mut engine = super::engine();
+        engine.renderer.exposure = Exposure::Manual(1.0);
+        let mut loader = if grass {
+            AssetLoader::with_pack(pyreal_engine::pack::EnginePack::new(Arc::new(
+                super::cover::grass_pack(),
+            )))
+        } else {
+            AssetLoader::default()
+        };
+        load_area(
+            &mut engine,
+            &mut loader,
+            &store,
+            &region,
+            Area {
+                center: MEADOW,
+                radius: 1,
+            },
+        );
+        let ground = |x: f32, y: f32| {
+            Vec3::new(
+                x,
+                y,
+                ground_height(&store, &region, MEADOW, x, y).expect("the ground"),
+            )
+        };
+        let middle = ground(40.0, 140.0);
+        let camera = Camera {
+            position: middle + Vec3::new(0.0, -6.0, 1.2),
+            pitch: -0.2,
+            far: 300.0,
+            ..Camera::default()
+        };
+        let light = SkyLight::at(&region, 0, 0.5);
+        let laid = [
+            (middle, 1.2, 0xFFD2_F22E, nav_glyph::POINT, true),
+            (
+                ground(42.2, 141.6),
+                0.9,
+                0xFFA6_B41F,
+                nav_glyph::POINT,
+                false,
+            ),
+            (
+                ground(38.0, 142.4),
+                0.9,
+                0xFF3C_F09C,
+                nav_glyph::JUMP,
+                false,
+            ),
+        ];
+        let mut frame = |marks: bool| {
+            engine.renderer.clock = 0.0;
+            engine.renderer.nav.clear();
+            if marks {
+                for (i, &(at, radius, colour, glyph, next)) in laid.iter().enumerate() {
+                    assert!(engine.renderer.nav.push(NavMarkDraw {
+                        at,
+                        radius,
+                        colour,
+                        glyph,
+                        heading: 0.0,
+                        next,
+                        joined: i > 0,
+                        ring_weight: 1.0,
+                        trail_weight: 1.0,
+                    }));
+                }
+            }
+            let mut rgba = Vec::new();
+            for _ in 0..3 {
+                rgba = engine
+                    .render_to_rgba(&camera, &light, (320, 200))
+                    .expect("a frame");
+            }
+            rgba
+        };
+        let bare = frame(false);
+        let marked = frame(true);
+        let added = (0..bare.len() / 4)
+            .map(|i| {
+                (0..3)
+                    .map(|c| u64::from(bare[i * 4 + c].abs_diff(marked[i * 4 + c])))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .sum();
+        if let Some(dir) = std::env::var_os("PYREAL_NAV_GRASS_RGBA") {
+            let name = if grass { "grass.rgba" } else { "bare.rgba" };
+            std::fs::write(std::path::Path::new(&dir).join(name), &marked).expect("written");
+        }
+        (added, bare)
+    };
+    let (open, meadow) = render(false);
+    let (grown, grass) = render(true);
+    let covered = (0..meadow.len() / 4)
+        .filter(|&i| (0..3).any(|c| meadow[i * 4 + c].abs_diff(grass[i * 4 + c]) > 24))
+        .count();
+    eprintln!("the marks add {open} on the bare meadow, {grown} in the grass; grass over {covered} pixels");
+    assert!(
+        covered > 320 * 200 / 8,
+        "too little grass grew to cover the marks: {covered}"
+    );
+    assert!(open > 100_000, "the marks are not on the meadow: {open}");
+    // Hidden by the grass they kept about seven tenths.
+    assert!(
+        grown * 10 > open * 9,
+        "the grass hides the marks: {grown} of {open}"
+    );
+}

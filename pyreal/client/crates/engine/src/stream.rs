@@ -28,6 +28,8 @@
 //!   the centre and everything placed moves with it (instances, rooms and their cut volumes,
 //!   lamps, particles, the far terrain and the land field), with nothing loaded again, so no
 //!   position is ever more than a few kilometres from the origin and f32 keeps millimetres.
+//! - Only the player's block is planned with its dungeon: the rest leave out the rooms sealed off
+//!   from outdoors. A player found in a room left out has the square loaded again round them.
 //! - A jump past the square (a teleport, a portal, a dungeon) loads the square round the new
 //!   place at once, its blocks planned on every worker, beside the drawn far terrain (a new one
 //!   drawn when it comes); the far trees follow over the next frames.
@@ -147,13 +149,15 @@ impl StreamStats {
 
 enum Job {
     /// A block of the square, its pictures decoded ahead (not for a square loaded at once, which
-    /// waits for its plans).
-    Block(u64, Block, bool),
+    /// waits for its plans), and then whether it is planned whole, its dungeon with it.
+    Block(u64, Block, bool, bool),
     /// A far block's trees, their feet on the far terrain's levels about it.
     Trees(u64, Block, std::ops::RangeInclusive<u32>),
     /// A far block's landmarks under the rule.
     Marks(u64, Block, Rule),
-    Far(u64, Area, Block, i32),
+    /// The far field round a block, out so far, its landmarks under the rule standing on their
+    /// ground with the finest level drawn to the range given.
+    Far(u64, Area, Block, i32, Rule, f32),
     Land(u64, Vec<crate::land::BlockLand>, Block, usize, Vec2, Block),
 }
 
@@ -317,8 +321,8 @@ fn work(
                 .keeping(Arc::clone(&pins));
         }
         let done = match job {
-            Job::Block(g, b, ahead) => {
-                let plan = planner.block(store, region, b);
+            Job::Block(g, b, ahead, whole) => {
+                let plan = planner.block_for(store, region, b, whole);
                 // Its pictures decoded here, before it is handed over to be placed.
                 if ahead {
                     prefetch.block(store, &plan, &mut seen);
@@ -336,9 +340,17 @@ fn work(
                     crate::landmarks::gather(store, b, rule, scenery, &mut sizes),
                 )
             }
-            Job::Far(g, area, centre, radius) => {
+            Job::Far(g, area, centre, radius, rule, first) => {
                 let mut field = world::far_field_round(store, region, area, centre, radius);
                 field.smooth = smoothing > 0;
+                if rule != Rule::Off {
+                    let scenery =
+                        scenery.get_or_insert_with(|| crate::landmarks::Scenery::of(store));
+                    let marks = world::landmark_footings(
+                        store, area, centre, radius, rule, scenery, &mut sizes,
+                    );
+                    field.pin_landmarks(marks, first);
+                }
                 field.prepare();
                 Done::Far(g, centre, area.center, Box::new(field))
             }
@@ -427,6 +439,8 @@ pub struct Stream {
     pub budget_ms: f64,
     /// Whether a jump is placed within the budget over several frames rather than at once.
     pub staged: bool,
+    /// The cell the player is in, when there is a player; set before each update.
+    pub player_cell: Option<u32>,
     /// When the jump being placed a step at a time began.
     jump_started: Option<Instant>,
     /// How full the pools grow before what nothing draws is freed.
@@ -533,6 +547,7 @@ impl Stream {
             landmarks: Rule::default(),
             budget_ms: 3.0,
             staged: false,
+            player_cell: None,
             jump_started: None,
             budget: Budget::default(),
             origin: (0, 0),
@@ -739,6 +754,18 @@ impl Stream {
         self.stats.frame_evict_ms = 0.0;
         self.stats.frame_steps = 0;
         self.receive();
+        // A teleport within the square is no jump, so a player may arrive in a room their block
+        // was planned without: that is a jump after all.
+        let left_out = self.player_cell.is_some_and(|c| {
+            self.plans
+                .get(&viewer)
+                .is_some_and(|p| p.sealed.binary_search_by_key(&c, |s| s.0).is_ok())
+        });
+        if left_out {
+            self.centre = None;
+            self.target = None;
+            self.jump_started = None;
+        }
         match self.centre {
             Some(c) if chebyshev(viewer, c) <= self.radius => {
                 // Past the centre block by a margin, the square follows the eye's block.
@@ -942,7 +969,8 @@ impl Stream {
                     && !self.plans.contains_key(&b)
                     && self.asked.insert(b)
                 {
-                    self.workers.ask(Job::Block(self.generation, b, true), true);
+                    self.workers
+                        .ask(Job::Block(self.generation, b, true, false), true);
                 }
             }
             self.ask_far(want);
@@ -1047,8 +1075,17 @@ impl Stream {
             return;
         }
         self.far_asked = Some(want);
-        self.workers
-            .ask(Job::Far(self.generation, self.area(), want, self.far), true);
+        self.workers.ask(
+            Job::Far(
+                self.generation,
+                self.area(),
+                want,
+                self.far,
+                self.landmarks,
+                self.first_range(),
+            ),
+            true,
+        );
     }
 
     /// Whether the square round `target` has far terrain to draw beside it: one come back, or
@@ -1422,12 +1459,20 @@ impl Stream {
         self.stats.switch_ms = started.elapsed().as_secs_f64() * 1e3;
     }
 
-    /// Frees what nothing draws, when the pools are past the budget.
+    /// Frees what nothing draws, oldest first, when the pools are past the budget
+    /// ([`crate::evict::evict_oldest`]).
     pub fn evict_if_over(&mut self, engine: &mut Engine, loader: &mut AssetLoader) {
         if !PoolUse::of(engine).over(engine, &self.budget) {
             return;
         }
-        self.evict(engine, loader);
+        let ground = self
+            .near
+            .values()
+            .chain(self.loading.as_ref().map(|l| &l.near))
+            .filter_map(|n| n.ground.as_ref());
+        let target = self.budget.scaled(crate::evict::EVICT_TO);
+        self.stats.evicted = crate::evict::evict_oldest(engine, loader, ground, &target);
+        self.stats.evictions += 1;
     }
 
     /// Bodies dressed since the last check (each a mesh, materials and pictures) are let free
@@ -1760,12 +1805,20 @@ impl Stream {
         self.target = Some(viewer);
         for b in self.square(viewer, viewer) {
             self.asked.insert(b);
-            self.workers.ask(Job::Block(self.generation, b, true), true);
+            self.workers
+                .ask(Job::Block(self.generation, b, true, b == viewer), true);
         }
         if self.far > self.radius {
             self.far_asked = Some(viewer);
             self.workers.ask(
-                Job::Far(self.generation, self.area(), viewer, self.far),
+                Job::Far(
+                    self.generation,
+                    self.area(),
+                    viewer,
+                    self.far,
+                    self.landmarks,
+                    self.first_range(),
+                ),
                 true,
             );
         }
@@ -1812,7 +1865,7 @@ impl Stream {
         for &b in &blocks {
             self.asked.insert(b);
             self.workers
-                .ask(Job::Block(self.generation, b, false), true);
+                .ask(Job::Block(self.generation, b, false, b == viewer), true);
         }
         self.ask_far(viewer);
         // Wait for the plans (and the far field) to come back.

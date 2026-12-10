@@ -10,8 +10,10 @@
 //!   stream places what it gives when the block comes in range and takes it out when it leaves.
 //! - **The draw** is the object's own model alone (no rooms, lights, particles or collision),
 //!   walking the same chain as the near draw, so nothing changes as the eye crosses the square's
-//!   edge; or the card the near draw hands a pack tree to at the edge. The lighting pass fogs it
-//!   with the far terrain round it.
+//!   edge; or the card the near draw hands a pack tree to at the edge. A near level too small to
+//!   see is left out for the level it stands in for ([`crate::scene::Scene::stands_in_for`]): what
+//!   it holds the place of (a waterfall's falling water) is drawn in the loaded land alone. The
+//!   lighting pass fogs it with the far terrain round it.
 
 use glam::{Affine3A, Vec3};
 use pyreal_assets::{Decode, GfxObj, GfxObjDegradeInfo, LandblockInfo, Scene, Surface};

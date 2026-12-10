@@ -14,6 +14,7 @@ mod landmarks;
 mod later_models;
 mod later_rooms;
 mod particles;
+mod scroll;
 mod variants;
 mod wet;
 

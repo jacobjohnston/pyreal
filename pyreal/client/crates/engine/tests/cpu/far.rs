@@ -1,5 +1,6 @@
 //! The far terrain's quadtree: levels coarsen with distance, the near square is left to the exact
-//! cells but for the skirt round its edge, and the field's bounds hold its heights.
+//! cells but for the skirt round its edge, the field's bounds hold its heights, and a far
+//! landmark's coarse levels keep the ground it stands on.
 
 use glam::{Vec2, Vec3};
 use pyreal_engine::camera::Camera;
@@ -31,7 +32,24 @@ fn field() -> FarField {
         near_max: Vec2::splat(200.0),
         smooth: false,
         prepared: None,
+        footings: Vec::new(),
     }
+}
+
+/// Level `level`'s bilinear height at `at`, texels from the field's origin.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn level_height(f: &FarField, level: u32, at: Vec2) -> f32 {
+    let (s, h) = f.height_level(level);
+    let p = at / (1u32 << level) as f32;
+    let (x, y) = (p.x as usize, p.y as usize);
+    let t = p - p.floor();
+    let v = |x: usize, y: usize| h[y.min(s as usize - 1) * s as usize + x.min(s as usize - 1)];
+    (v(x, y) * (1.0 - t.x) + v(x + 1, y) * t.x) * (1.0 - t.y)
+        + (v(x, y + 1) * (1.0 - t.x) + v(x + 1, y + 1) * t.x) * t.y
 }
 
 #[test]
@@ -160,4 +178,62 @@ fn the_near_square_keeps_to_the_world() {
     assert_eq!(near_blocks(0x80, 4), (0x7C, 0x85));
     assert_eq!(near_blocks(0xFC, 4), (0xF8, 0xFF));
     assert_eq!(near_blocks(0x02, 4), (0x00, 0x07));
+}
+
+/// A building on a summit three texels wide, as Asheron's Castle's: the coarse levels drawn
+/// within its reach (and the one the last morphs to) hold its ground, the rest are left as
+/// sampled, and the bounds hold the ground held up.
+#[test]
+fn a_far_landmark_keeps_the_summit_it_stands_on() {
+    let mut f = field();
+    let n = f.size as usize;
+    f.heights = vec![0.0; n * n];
+    for y in 101..=103 {
+        for x in 101..=103 {
+            f.heights[y * n + x] = 100.0;
+        }
+    }
+    let at = Vec2::new(102.5, 102.5);
+    assert!(
+        level_height(&f, 3, at) < 50.0,
+        "a coarse level cuts the summit off"
+    );
+    // Drawn out to past level 2's start (1000 m): levels 1, 2 and 3 hold it.
+    let xy = f.origin + at * TEXEL;
+    f.pin_landmarks([(xy, 2500.0)], 1000.0);
+    assert_eq!(f.footings.len(), 1);
+    for level in 1..=3 {
+        assert!(level_height(&f, level, at) >= 99.9, "level {level}");
+    }
+    assert!(
+        level_height(&f, 4, at) < 50.0,
+        "level 4 is drawn past its reach"
+    );
+    let levels = levels_for(f.size);
+    let b = f.bounds(levels);
+    for (level, nodes) in b.iter().take(3).enumerate() {
+        let span = (PATCH as usize) << level;
+        let count = n.div_ceil(span);
+        let (x, y) = (102 / span, 102 / span);
+        assert!(nodes[y * count + x].1 >= 99.9, "level {level}'s bounds");
+    }
+}
+
+/// A landmark by the water holds no water texel up, so the far shore stays where it is.
+#[test]
+fn a_far_landmark_leaves_the_water_alone() {
+    let mut f = field();
+    let n = f.size as usize;
+    f.heights = vec![0.0; n * n];
+    f.heights[102 * n + 102] = 10.0;
+    for y in 0..n {
+        for x in 104..n {
+            f.colours[y * n + x][3] = 0;
+        }
+    }
+    f.pin_landmarks([(f.origin + Vec2::splat(102.0) * TEXEL, 5000.0)], 1000.0);
+    let (s, h) = f.height_level(2);
+    let s = s as usize;
+    assert_eq!(h[25 * s + 25], 10.0, "the dry corner");
+    assert_eq!(h[25 * s + 26], 0.0, "the water corner");
 }

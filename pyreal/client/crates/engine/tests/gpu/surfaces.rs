@@ -656,7 +656,17 @@ fn the_distant_ground_keeps_its_texture_and_the_near_ground_is_unchanged() {
         radius: 1,
     };
     load_area(&mut e, &mut loader, &store, &region, area);
-    load_far(&mut e, &mut loader, &store, &region, area, 6, 672.0, false);
+    load_far(
+        &mut e,
+        &mut loader,
+        &store,
+        &region,
+        area,
+        6,
+        672.0,
+        false,
+        pyreal_engine::landmarks::Rule::Off,
+    );
     let camera = Camera {
         position: Vec3::new(193.7, 164.9, 95.3),
         yaw: -5.97,

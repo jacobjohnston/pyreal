@@ -25,8 +25,9 @@ struct MeshInfo {
     // The coarser mesh drawn from `lod_switch` metres on (none, or nothing drawn).
     lod_next: u32,
     lod_switch: f32,
-    // x: its triangles' mean edge, model units (0: not known); yzw: its own centre, from which
-    // its distance is measured (`sphere` holds its whole degrade chain).
+    // x: its triangles' mean edge, model units (0: not known; negative: a stand-in, scene.rs
+    // `stands_in_for`, which gives way at its switch with no crossfade); yzw: where its distance
+    // is measured from (`sphere` holds its whole degrade chain).
     edge: vec4<f32>,
 }
 
@@ -267,8 +268,8 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         if (level.lod_next == LOD_NONE) {
             break;
         }
-        let fades = !shadow || (params.target_list.x == 1u && level.lod_next < LOD_NOTHING
-            && (meshes[level.lod_next].bucket_count >> 24u) != IMPOSTOR);
+        let fades = (!shadow || (params.target_list.x == 1u && level.lod_next < LOD_NOTHING
+            && (meshes[level.lod_next].bucket_count >> 24u) != IMPOSTOR)) && level.edge.x >= 0.0;
         let share = switch_share(level, ds, dm, radius / max(mesh.sphere.w, 1e-6));
         let lo = select(1.0, 1.0 - LOD_BAND, fades);
         if (share < lo) {

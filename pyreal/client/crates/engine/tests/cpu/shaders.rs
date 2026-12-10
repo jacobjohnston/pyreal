@@ -206,6 +206,42 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
     assert!(source::gbuffer().contains(&format!("nav_style: array<vec4<u32>, {NAV_MARKS}>")));
 }
 
+/// The cover's plants, the grass, its flowers and stones carry the ids bit the navigation marks
+/// show through, and the lighting looks the cover's material up without it.
+#[test]
+fn the_grass_carries_the_id_bit_the_navigation_marks_show_through() {
+    let draw = source::cover_draw();
+    let id = |name: &str| -> u32 {
+        let key = format!("const {name}: u32 = 0x");
+        let at = draw.find(&key).expect(name) + key.len();
+        u32::from_str_radix(&draw[at..at + 8], 16).expect(name)
+    };
+    let growth = id("ID_GROWTH");
+    for name in ["BLADE_ID", "FLOWER_ID", "STONE_ID"] {
+        assert_ne!(id(name) & growth, 0, "{name} lacks the bit");
+    }
+    let at = draw.find("fn fs_cover(").expect("the cover's plants");
+    let body = &draw[at..at + draw[at..].find("\n}").expect("its end")];
+    assert!(
+        body.contains("g.id |= ID_GROWTH;"),
+        "the cover's plants lack the bit"
+    );
+    let lighting = source::lighting();
+    assert_eq!(
+        lighting
+            .matches("materials[textureLoad(g_ids, px, 0).r]")
+            .count(),
+        0
+    );
+    assert_eq!(
+        lighting
+            .matches("materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH]")
+            .count(),
+        2
+    );
+    assert!(source::tonemap().contains("(textureLoad(t_ids, px, 0).r & ID_GROWTH) != 0u"));
+}
+
 /// The land's passability fills the frame rows the tone map reads: its grid's place, its colours
 /// and rim, and each cell's word as the shader takes it apart.
 #[test]

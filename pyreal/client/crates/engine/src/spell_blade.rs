@@ -74,6 +74,7 @@ mod tests {
             face: None,
             projected: None,
             water: None,
+            scroll: None,
         };
         polish(&mut d);
         assert_eq!(

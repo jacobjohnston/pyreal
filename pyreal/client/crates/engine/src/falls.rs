@@ -36,9 +36,28 @@ pub fn fall_room(models: &[FallModel]) -> usize {
 }
 /// The rows of a sheet down its water's path.
 const ROWS: usize = 32;
-/// How far from the eye a waterfall is drawn, metres; its mist, nearer.
+/// How far from the eye a waterfall is drawn, metres, as a degrade level with this distance is
+/// (the degrade's own allowance on top); its mist, nearer. Both at the game's own Object Detail:
+/// [`reach_scale`] takes them as far as the degrade distances. A model's far curtain of a fall
+/// takes over from a stand-in level of this distance.
 const FALL_REACH: f32 = 800.0;
 const MIST_REACH: f32 = 300.0;
+/// How much farther than [`FALL_REACH`] across the ground a lip is still walked: its water may
+/// arc this far out toward the eye.
+const LIP_SLACK: f32 = 100.0;
+
+/// How many times [`FALL_REACH`] and [`MIST_REACH`] the falls reach at the view's degrade scale
+/// `lod_scale` ([`crate::renderer::lod_scale`]): as much farther as the degrade distances, so a
+/// model's far curtain takes over where the falling water ends at any Object Detail. No end
+/// where every near level is kept.
+#[must_use]
+pub fn reach_scale(lod_scale: f32) -> f32 {
+    if lod_scale > 0.0 {
+        1.0 / lod_scale
+    } else {
+        f32::INFINITY
+    }
+}
 /// Lips joined into one run: at most this far apart, metres, facing within this cosine, and this
 /// far apart in height.
 const JOIN_GAP: f32 = 15.0;
@@ -638,6 +657,19 @@ fn rows_of(points: &[(Vec3, f32)], from: f32, to: f32) -> Vec<(Vec3, f32, f32)> 
 struct Now {
     clock: f32,
     bow: f32,
+    /// How far the water and its mist are drawn, metres.
+    fall: f32,
+    mist: f32,
+}
+
+impl Now {
+    /// The reaches at the game's own Object Detail.
+    const PLAIN: Self = Self {
+        clock: 0.0,
+        bow: 0.0,
+        fall: FALL_REACH,
+        mist: MIST_REACH,
+    };
 }
 
 /// One piece as `falls.wgsl` reads it.
@@ -671,6 +703,7 @@ fn sees(planes: &[Vec4], at: Vec3, r: f32) -> bool {
 fn lips_of(
     particles: &Particles,
     eye: Vec3,
+    reach: f32,
     seen: impl Fn(u32) -> bool,
 ) -> (Vec<Lip>, Vec<(Vec3, u32)>) {
     let mut lips = Vec::new();
@@ -680,7 +713,11 @@ fn lips_of(
             continue;
         }
         let frame = crate::asset::object::frame_affine(&h.driver.particle_parent_frame());
-        if Vec3::from(frame.translation).distance(eye) > FALL_REACH {
+        if Vec3::from(frame.translation)
+            .truncate()
+            .distance(eye.truncate())
+            > reach + LIP_SLACK
+        {
             continue;
         }
         for e in h.driver.particles.iter() {
@@ -739,15 +776,15 @@ fn pack_water(look: &crate::water::WaterLook) -> (u32, u32) {
     (pack(look.colour, 1.0), pack(look.absorb, 4.0))
 }
 
-/// Whether `brink` lies within the falls' reach of `eye`.
-fn near(brink: &crate::land::Brink, eye: Vec3) -> bool {
+/// Whether `brink` lies within the falls' `reach` of `eye`.
+fn near(brink: &crate::land::Brink, eye: Vec3, reach: f32) -> bool {
     let length = brink.length();
     brink
         .along(length * 0.5)
         .0
         .extend(brink.level)
         .distance(eye)
-        <= FALL_REACH + length
+        <= reach + length
 }
 
 /// Whether an emitter at `at` belongs to the fall over `brink`: within [`BRINK_NEAR`] of its
@@ -1363,8 +1400,8 @@ impl Placed<'_> {
             .any(|&(x, y)| (f32::from(x), f32::from(y)) == (b.x, b.y))
     }
 
-    /// Its sheets within the falls' reach of `eye`, as the frame draws a stretch.
-    fn stretches(&self, eye: Vec3) -> impl Iterator<Item = Stretch> + '_ {
+    /// Its sheets within the falls' `reach` of `eye`, as the frame draws a stretch.
+    fn stretches(&self, eye: Vec3, reach: f32) -> impl Iterator<Item = Stretch> + '_ {
         let looks = crate::water::WaterTable::default().looks;
         let offset = self.offset.extend(0.0);
         self.model
@@ -1374,7 +1411,7 @@ impl Placed<'_> {
                 s.columns.len() >= 2
                     && s.columns
                         .iter()
-                        .any(|c| (c.at + offset).distance(eye) <= FALL_REACH + 100.0)
+                        .any(|c| (c.at + offset).distance(eye) <= reach + 100.0)
             })
             .map(move |s| {
                 let water = pack_water(&looks[usize::from(s.look).min(looks.len() - 1)]);
@@ -1488,22 +1525,28 @@ pub fn frame_falls(
     if !particles.falls {
         return Framed::default();
     }
+    // As far as a degrade level made for FALL_REACH reaches: its distance and the degrade's own
+    // allowance, so a model's curtain from there on takes over where the water ends.
+    let scale = particles.fall_scale;
+    let allowance = pyreal_animation::parts::DegradeSettings::default().degrade_distance;
     #[allow(clippy::cast_possible_truncation)] // a wrapped clock
     let now = Now {
         clock: (particles.clock % CLOCK_WRAP) as f32,
         bow,
+        fall: (FALL_REACH + allowance) * scale,
+        mist: MIST_REACH * scale,
     };
     // The land says where water falls: off each stretch of a pool's edge onto painted water below
     // it. Retail's emitters only hint that a fall is near, so theirs are kept where the land
     // names none (indoors, or by no pool).
-    let (mut lips, mists) = lips_of(particles, eye, seen);
+    let (mut lips, mists) = lips_of(particles, eye, now.fall, seen);
     let modelled = |p: Vec2| models.iter().any(|m| m.holds(p));
     lips.retain(|l| !modelled(l.at.truncate()) && !brinks.iter().any(|b| beside(b, l.at)));
     let mut runs = runs_of(lips);
     runs.extend(
         brinks
             .iter()
-            .filter(|b| near(b, eye) && !modelled(b.along(b.length() * 0.5).0))
+            .filter(|b| near(b, eye, now.fall) && !modelled(b.along(b.length() * 0.5).0))
             .filter_map(|b| brink_run(b, LIP_GAP, SLIDE_LIFT)),
     );
     let (mut sheets, mut foam, mut mist) = (Vec::new(), Vec::new(), Vec::new());
@@ -1516,7 +1559,7 @@ pub fn frame_falls(
         .filter(|s| s.0[0].head > 0.0)
         .map(|s| Loud::of(&s.0, &s.2))
         .collect();
-    stretches.extend(models.iter().flat_map(|m| m.stretches(eye)));
+    stretches.extend(models.iter().flat_map(|m| m.stretches(eye, now.fall)));
     lay(
         stretches,
         eye,
@@ -1535,7 +1578,7 @@ pub fn frame_falls(
     for (at, cell) in mists {
         if modelled(at.truncate())
             || landed.iter().any(|p| p.distance(at) < MIST_ALONE)
-            || at.distance(eye) > MIST_REACH
+            || at.distance(eye) > now.mist
             || !sees(planes, at, MIST_ALONE_SIZE * 3.0)
         {
             continue;
@@ -1570,6 +1613,18 @@ pub fn frame_falls(
     }
 }
 
+/// The middle of a run's water: halfway across what its rows cover, and halfway down from its
+/// lips to where it lands.
+fn middle_of(rows: &[Vec<(Vec3, f32, f32)>]) -> Vec3 {
+    let (lo, hi) = rows
+        .iter()
+        .flatten()
+        .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), r| {
+            (lo.min(r.0), hi.max(r.0))
+        });
+    (lo + hi) * 0.5
+}
+
 /// A frame's pieces by kind, with where its water landed.
 type Laid<'a> = (
     &'a mut Vec<(f32, [u8; PIECE])>,
@@ -1586,6 +1641,11 @@ fn lay(stretches: Vec<Stretch>, eye: Vec3, planes: &[Vec4], now: Now, laid: Laid
     let (sheets, foam, mist, mut bank_pieces, landed) = laid;
     let mut mist = mist;
     for (run, paths, rows, churned) in stretches {
+        // The run is drawn whole while its water's middle is within reach, as a model's curtain
+        // of the same fall is measured from its own centre: the two hand over at one distance.
+        if middle_of(&rows).distance(eye) > now.fall {
+            continue;
+        }
         let mut u = vec![0.0f32];
         for w in run.windows(2) {
             u.push(u[u.len() - 1] + w[0].at.distance(w[1].at));
@@ -1670,7 +1730,7 @@ fn lay(stretches: Vec<Stretch>, eye: Vec3, planes: &[Vec4], now: Now, laid: Laid
                         );
                         let centre = (a + b + c + d) * 0.25;
                         let reach = a.distance(d).max(b.distance(c));
-                        if centre.distance(eye) > FALL_REACH || !sees(planes, centre, reach) {
+                        if !sees(planes, centre, reach) {
                             continue;
                         }
                         sheets.push((
@@ -1712,7 +1772,7 @@ fn lay(stretches: Vec<Stretch>, eye: Vec3, planes: &[Vec4], now: Now, laid: Laid
                         .0
                         .distance(rb[r + 1].0)
                         .max(rb[r].0.distance(ra[r + 1].0));
-                    if centre.distance(eye) > FALL_REACH || !sees(planes, centre, reach) {
+                    if !sees(planes, centre, reach) {
                         continue;
                     }
                     sheets.push((
@@ -1785,7 +1845,7 @@ fn lay(stretches: Vec<Stretch>, eye: Vec3, planes: &[Vec4], now: Now, laid: Laid
                 // Each end by its own lip, so the banks of a run meet.
                 let ((ba, ha), (bb, hb)) = (bank_end(pa, &a), bank_end(pb, &b));
                 let bank = (ba + bb) * 0.5;
-                if bank.distance(eye) <= MIST_REACH
+                if bank.distance(eye) <= now.mist
                     && sees(planes, bank, ba.distance(bb) + ha.max(hb) * 2.0)
                 {
                     let (from, to) = stretch[k];
@@ -1820,7 +1880,7 @@ fn lay(stretches: Vec<Stretch>, eye: Vec3, planes: &[Vec4], now: Now, laid: Laid
                     let s = ((mark - u[k]) / (u[k + 1] - u[k]).max(1e-4)).clamp(0.0, 1.0);
                     let radius = half * MIST_SIZE * wide;
                     let at = pa.lerp(pb, s);
-                    if at.distance(eye) > MIST_REACH || !sees(planes, at, radius * 3.0) {
+                    if at.distance(eye) > now.mist || !sees(planes, at, radius * 3.0) {
                         continue;
                     }
                     let dir = a.dir.lerp(b.dir, s).normalize_or(a.dir);
@@ -1863,10 +1923,7 @@ fn lay(stretches: Vec<Stretch>, eye: Vec3, planes: &[Vec4], now: Now, laid: Laid
 /// make of it at most. Never over [`FallModel::pieces`].
 #[must_use]
 pub fn drawn_at_once(model: &FallModel) -> usize {
-    let now = Now {
-        clock: 0.0,
-        bow: 0.0,
-    };
+    let now = Now::PLAIN;
     model
         .sheets
         .iter()
@@ -1888,7 +1945,7 @@ pub fn drawn_at_once(model: &FallModel) -> usize {
             let (mut sheets, mut foam, mut mist) = (Vec::new(), Vec::new(), Vec::new());
             let (mut banks, mut landed) = (Vec::new(), Vec::new());
             lay(
-                placed.stretches(eye).collect(),
+                placed.stretches(eye, now.fall).collect(),
                 eye,
                 &[],
                 now,
@@ -1987,12 +2044,19 @@ mod tests {
     /// between them comes after the pieces beyond it and before those nearer: a lamp's glow near
     /// the eye is not drawn under a waterfall far off.
     #[test]
+    fn the_falls_reach_as_far_again_as_object_detail_takes_the_degrades() {
+        // The game's own detail: as far as a degrade level made for FALL_REACH.
+        assert!((reach_scale(1.0) - 1.0).abs() < 1e-6);
+        // High halves the degrade measure, so the water reaches twice as far.
+        assert!((reach_scale(0.5) - 2.0).abs() < 1e-6);
+        // Every near level kept: the water is never handed over.
+        assert!(reach_scale(0.0).is_infinite());
+    }
+
+    #[test]
     fn a_falls_pieces_sort_in_among_the_other_translucent_draws() {
         let p = |d: f32, kind: u32| {
-            let now = Now {
-                clock: 0.0,
-                bow: 0.0,
-            };
+            let now = Now::PLAIN;
             (d, piece([[0.0; 4]; 6], kind, 0, now))
         };
         let framed = far_to_near(

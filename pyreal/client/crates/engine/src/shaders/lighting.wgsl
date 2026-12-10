@@ -265,7 +265,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
     var face = false;
     // Only a pixel with something in that channel, or as smooth as an eye, is looked up: most of
     // the world is neither.
-    if ((m.g > 0.0 || m.r < 0.1) && (materials[textureLoad(g_ids, px, 0).r].flags & M_FACE) != 0u) {
+    if ((m.g > 0.0 || m.r < 0.1) && (materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH].flags & M_FACE) != 0u) {
         skin = m.g;
         m.g = 0.0;
         face = true;
@@ -317,7 +317,7 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
                 if ((bits & G_TERRAIN) != 0u) {
                     share = land_wet_share(world.xy);
                 } else {
-                    share = KIND_WET[materials[textureLoad(g_ids, px, 0).r].kind];
+                    share = KIND_WET[materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH].kind];
                 }
                 let dark = soak * sqrt(share);
                 // No sheen far off, where the film would only wash the hills grey.

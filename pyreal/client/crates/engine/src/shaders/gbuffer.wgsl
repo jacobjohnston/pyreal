@@ -188,6 +188,19 @@ fn bearing(rows: array<vec4<f32>, 3>) -> f32 {
     return atan2(dot(to, ay) / max(dot(ay, ay), 1e-8), dot(to, ax) / max(dot(ax, ax), 1e-8));
 }
 
+// The picture scroll of the material visible entry word `word` names, repeats a second
+// (`VIEWS_SCROLL`); none unless the word is marked `DRAW_SCROLLS`.
+fn scroll_of(word: u32) -> vec2<f32> {
+    if ((word & DRAW_SCROLLS) == 0u) {
+        return vec2<f32>(0.0);
+    }
+    let m = materials[word & 0xFFFFu];
+    if ((m.views & VIEWS_SCROLL) == 0u || (m.flags & (M_IMPOSTOR | M_FACE | M_TINTED_ICE)) != 0u) {
+        return vec2<f32>(0.0);
+    }
+    return m.emissive.yz;
+}
+
 // An impostor's quad corner (x across, z up) turned about the axis to face the eye at `turn`.
 fn facing(local: vec3<f32>, turn: f32) -> vec3<f32> {
     return vec3<f32>(-sin(turn) * local.x, cos(turn) * local.x, local.z);
@@ -199,7 +212,7 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
     let inst = instances[e.x];
     // The material word carries the drawn level's billboard mode in its top byte and its
     // crossfade code below it.
-    let mode = e.y >> 24u;
+    let mode = (e.y >> 24u) & 0x7Fu;
     let m = billboard(array<vec4<f32>, 3>(inst.m0, inst.m1, inst.m2), mode);
     let p = billboard(array<vec4<f32>, 3>(inst.p0, inst.p1, inst.p2), mode);
     var local = v.position;
@@ -234,12 +247,17 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
     out.normal = normalize(xform_dir(m[0], m[1], m[2], oct_decode(v.normal)));
-    out.uv = v.uv;
+    let scroll = scroll_of(e.y);
+    out.uv = v.uv + fract(scroll * frame.shore.z);
     out.cur = out.clip;
     out.prev = frame.prev_view_proj * vec4<f32>(prev, 1.0);
     out.material = e.y & 0xFFFFu;
     // A posed body's word is where it stood; any other's, the ground's cell or a polygon's hold.
     out.extra = select(v.extra, 0u, posed);
+    // A scrolling picture repeats, never held to its edge.
+    if (any(scroll != vec2<f32>(0.0))) {
+        out.extra &= ~3u;
+    }
     // The share left out while it appears or vanishes rides in the cell's top byte.
     out.cell = (inst.cell & 0xFFFFFFu) | (appear_share(inst.sway) << 24u);
     out.fade = fade_word(inst.cell >> 24u, (e.y >> 16u) & 0xFFu, e.x);
@@ -375,22 +393,16 @@ fn impostor_uv(m: Material, uv: vec2<f32>, turn: f32, pick: f32) -> vec4<f32> {
     return vec4<f32>((tile + clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998))) / grid, 1.0 / grid);
 }
 
-// A level of pictures from round a model: the view nearest the eye's bearing, its colour cut out,
-// its normal (the model's own, in its frame) turned by the instance.
-fn impostor(in: VsOut, m: Material, dx: vec2<f32>, dy: vec2<f32>) -> GOut {
-    let at = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
-    let gx = dx * at.zw * mip_scale();
-    let gy = dy * at.zw * mip_scale();
-    var c = m.base_color;
-    if ((m.flags & M_HAS_BASE) != 0u) {
-        c *= textureSampleGrad(textures[m.tex_base], samp_clamp, at.xy, gx, gy);
-    }
+// A level of pictures from round a model: the view nearest the eye's bearing (its picture read at
+// `uv`, with its slopes), its colour `c` cut out, its normal (the model's own, in its frame) turned
+// by the instance.
+fn impostor(in: VsOut, m: Material, c: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> GOut {
     if (c.a < m.alpha_cutoff) {
         discard;
     }
     var n = normalize(in.normal);
     if (m.tex_normal != NO_TEXTURE) {
-        let t = textureSampleGrad(textures[m.tex_normal], samp_clamp, at.xy, gx, gy).rgb * 2.0 - 1.0;
+        let t = textureSampleGrad(textures[m.tex_normal], samp_clamp, uv, dx * mip_scale(), dy * mip_scale()).rgb * 2.0 - 1.0;
         n = normalize(t.x * in.ax + t.y * in.ay + t.z * cross(in.ax, in.ay));
     }
     var bits = 0u;
@@ -561,15 +573,22 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (web_card_hidden(m.flags)) {
         discard;
     }
-    if ((m.flags & M_IMPOSTOR) != 0u) {
-        return impostor(in, m, dx, dy);
-    }
+    let card = (m.flags & M_IMPOSTOR) != 0u;
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
     }
     // Every picture is read where the view meets the height (the surface's own place without one).
-    let at = relief(m, in, n, wdx, wdy, dx, dy, hold);
+    // A card's picture is its view's tile. Both are read at the one place below: with a place each, a
+    // Radeon RX 6800 faulted on the cover's plants, under Direct3D 12 and Vulkan alike.
+    var at = Relief(in.uv, 1.0, 0.0);
+    var tile = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    if (card) {
+        tile = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
+        at.uv = tile.xy;
+    } else {
+        at = relief(m, in, n, wdx, wdy, dx, dy, hold);
+    }
     // A face's edge slot shares the views word's high bits ([`MaterialRecord::brews`]).
     let brew = (m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u;
     var uv = at.uv;
@@ -587,8 +606,11 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         if (projected) {
             c *= tri_pic(m.tex_base, pp, pdx, pdy, m.alpha_cutoff, tw);
         } else {
-            c *= pic_grad(m.tex_base, uv, dx, dy, hold);
+            c *= pic_grad(m.tex_base, uv, dx * tile.zw, dy * tile.zw, select(hold, 3u, card));
         }
+    }
+    if (card) {
+        return impostor(in, m, c, uv, dx * tile.zw, dy * tile.zw);
     }
     var face = Face(c, 0.0, 0.0, 0.0, vec3<f32>(0.0, 0.0, 1.0));
     if (HAS_FACE && (m.flags & M_FACE) != 0u) {

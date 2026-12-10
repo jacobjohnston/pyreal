@@ -512,6 +512,7 @@ fn fresh_snow_past_the_loaded_land_keeps_to_snowy_ground() {
         12,
         1344.0,
         true,
+        pyreal_engine::landmarks::Rule::Off,
     );
     let camera = Camera {
         position: Vec3::new(190.87, 77.34, 422.58),

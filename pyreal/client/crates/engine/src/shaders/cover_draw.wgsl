@@ -151,6 +151,7 @@ fn fs_cover(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
         c = c * (1.0 - k) + luma(c) * t * (k / COVER_TINT);
     }
     g.albedo = vec4<f32>(c, g.albedo.a);
+    g.id |= ID_GROWTH;
     return g;
 }
 

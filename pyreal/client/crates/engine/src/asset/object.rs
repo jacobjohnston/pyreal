@@ -4,6 +4,8 @@
 use glam::{Affine3A, Quat, Vec3};
 use pyreal_animation::data::DegradeInfo;
 use pyreal_animation::parts::{get_degrade, DegradeSettings};
+use pyreal_assets::hook::HookData;
+use pyreal_assets::motion::PhysicsScript;
 use pyreal_assets::{Decode, GfxObj, GfxObjDegradeInfo, Setup};
 use pyreal_dat::{divine_type, DbType, RetailDatStore};
 use pyreal_primitives::{DataId, Frame};
@@ -157,6 +159,54 @@ pub fn object_parts(store: &RetailDatStore, id: DataId) -> Vec<Part> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The parts `id` draws ([`object_parts`]), each with the texture scroll its setup's default
+/// script sets it ([`script_scroll`]).
+#[must_use]
+pub fn object_parts_scrolled(store: &RetailDatStore, id: DataId) -> Vec<(Part, Option<[f32; 2]>)> {
+    if divine_type(id) != Some(DbType::Setup) {
+        return object_parts(store, id)
+            .into_iter()
+            .map(|p| (p, None))
+            .collect();
+    }
+    let Some(setup) = decode::<Setup>(store, DbType::Setup, id) else {
+        return Vec::new();
+    };
+    let scroll = script_scroll(store, &setup);
+    setup_parts(&setup)
+        .into_iter()
+        .zip(scroll)
+        .filter_map(|(p, s)| near_mesh(store, p.gfxobj).map(|g| (Part { gfxobj: g, ..p }, s)))
+        .collect()
+}
+
+/// Each of `setup`'s parts' texture scroll, picture repeats a second, that its default script's
+/// texture velocity hooks set (the last one for a part wins); `None` where it stays still.
+#[must_use]
+pub fn script_scroll(store: &RetailDatStore, setup: &Setup) -> Vec<Option<[f32; 2]>> {
+    let mut out = vec![None; setup.parts.len()];
+    let id = setup.default_script_id;
+    if id.0 == 0 {
+        return out;
+    }
+    let Some(script) = decode::<PhysicsScript>(store, DbType::PhysicsScript, id) else {
+        return out;
+    };
+    let moving = |u: f32, v: f32| (u != 0.0 || v != 0.0).then_some([u, v]);
+    for step in &script.script_data {
+        match &step.hook.data {
+            HookData::TextureVelocity(t) => out.fill(moving(t.u_speed, t.v_speed)),
+            HookData::TextureVelocityPart(t) => {
+                if let Some(s) = out.get_mut(t.part_index as usize) {
+                    *s = moving(t.u_speed, t.v_speed);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A setup's parts at the resting placement (key `0` when it has none, the identity when it has

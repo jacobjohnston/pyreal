@@ -130,10 +130,10 @@ struct Frame {
     // The navigation marks (renderer.rs's `NavMarks`): x how many are laid.
     nav_count: vec4<u32>,
     // Each one's middle, w its radius, metres.
-    nav: array<vec4<f32>, 16>,
+    nav: array<vec4<f32>, 64>,
     // Each one's x colour (packed RGBA8), y its picture (low byte), 0x100 the point walked to next,
     // 0x200 a trail from the mark before it; z a jump's way (f32 bits, radians clockwise from north).
-    nav_style: array<vec4<u32>, 16>,
+    nav_style: array<vec4<u32>, 64>,
     // The land's passability (renderer.rs's `LandShade`): xy where its grid's south-west corner
     // lies, render space; z a cell's side, metres (0: none drawn); w the cells along a side.
     passing: vec4<f32>,
@@ -305,6 +305,11 @@ const M_STREAM: u32 = 2147483648u;
 // A liquid that moves (`VIEWS_BREW` in its views word): emissive.y seconds a turn of the rainbow,
 // .z swirl, .w boil.
 const VIEWS_BREW: u32 = 16777216u;
+// A picture that scrolls (`VIEWS_SCROLL`): emissive.y and .z its repeats a second across and down.
+const VIEWS_SCROLL: u32 = 33554432u;
+// A visible entry's material word for a picture that scrolls (scene.rs `DRAW_SCROLLS`), above its
+// billboard mode.
+const DRAW_SCROLLS: u32 = 0x80000000u;
 const NO_TEXTURE: u32 = 0xFFFFFFFFu;
 
 // The G-buffer's shading bits, in the material target's alpha.
@@ -327,6 +332,11 @@ const G_VOLUME: u32 = 256u;
 // Set by the volumes, never stored: as `G_VOLUME`, but taking every lamp, magic light and its own
 // creature's too (a Dark Vapor's own glow lights its smoke).
 const G_VOLUME_LIT: u32 = 512u;
+
+// The ids target's bit for what grows on the ground: the cover's plants (their material's id
+// under it) and the grass, its flowers and stones, whose ids no material takes. The navigation
+// marks show through it.
+const ID_GROWTH: u32 = 0x80000000u;
 
 // Roughness per surface kind, in `SurfaceKind::ALL`'s order.
 const KIND_ROUGHNESS = array<f32, 11>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3);

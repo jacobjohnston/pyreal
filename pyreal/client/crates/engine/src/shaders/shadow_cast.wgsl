@@ -27,7 +27,7 @@ fn sun_bearing(rows: array<vec4<f32>, 3>) -> f32 {
 fn vs_shadow(v: VsIn, @builtin(instance_index) entry: u32) -> ShadowOut {
     let e = visible[entry];
     let inst = instances[e.x];
-    let mode = e.y >> 24u;
+    let mode = (e.y >> 24u) & 0x7Fu;
     let m = billboard(array<vec4<f32>, 3>(inst.m0, inst.m1, inst.m2), mode);
     var local = v.position;
     var turn = 0.0;
@@ -47,7 +47,7 @@ fn vs_shadow(v: VsIn, @builtin(instance_index) entry: u32) -> ShadowOut {
     let cascade = min(entry / frame.lists.x, 4u) - 1u;
     var out: ShadowOut;
     out.clip = frame.cascades[min(cascade, 3u)] * vec4<f32>(world, 1.0);
-    out.uv = v.uv;
+    out.uv = v.uv + fract(scroll_of(e.y) * frame.shore.z);
     out.material = e.y & 0xFFFFu;
     out.turn = turn;
     out.fade = fade_word(0u, (e.y >> 16u) & 0xFFu, e.x);
@@ -64,7 +64,7 @@ fn vs_shelter(v: VsIn, @builtin(instance_index) entry: u32) -> @builtin(position
     let e = visible[entry];
     let inst = instances[e.x];
     let flags = materials[e.y & 0xFFFFFFu].flags;
-    let mode = e.y >> 24u;
+    let mode = (e.y >> 24u) & 0x7Fu;
     if ((flags & (M_CUTOUT | M_FOLIAGE | M_IMPOSTOR)) != 0u || (mode >= 2u && mode <= IMPOSTOR_MODE)) {
         return vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }

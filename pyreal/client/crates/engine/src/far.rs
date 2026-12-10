@@ -11,6 +11,11 @@
 //! patches lie on the same vertices as the exact cells. Their first quad inside hangs a steep skirt
 //! under the cells' edge, so Landscape Smoothing's offset there leaves no gap to the sky.
 //!
+//! A coarse level's point samples can cut off the top a building stands on, so where a far
+//! landmark is drawn ([`FarField::pin_landmarks`]) the corners of its quad on those levels are
+//! raised to its ground. Each vertex's height morphs to the next level's with its position, so
+//! the levels meet without cracks whatever their samples.
+//!
 //! Its water is the near water's: the field's vertices are worked out as a [`LandField`] (how far
 //! inside the water, its level, each body's look), which the water pass reads where the far rings
 //! draw water, so it shades on as the near water does past the square's edge.
@@ -83,6 +88,19 @@ pub struct FarField {
     /// Its textures' levels and its nodes' bounds, worked out where it was made
     /// ([`Self::prepare`]); worked out when it is drawn without.
     pub prepared: Option<FarLevels>,
+    /// The ground under each far landmark, held up on the coarse levels it is drawn over.
+    pub footings: Vec<Footing>,
+}
+
+/// A far landmark's ground ([`FarField::pin_landmarks`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Footing {
+    /// Where it stands, in texels from the field's origin.
+    pub at: Vec2,
+    /// The exact ground there.
+    pub ground: f32,
+    /// The coarsest level it is held on; levels 1 to this.
+    pub levels: u32,
 }
 
 /// A far field's height and colour levels as the textures take them, and its nodes' bounds.
@@ -203,7 +221,74 @@ impl FarField {
             near_max: near.1,
             smooth: false,
             prepared: None,
+            footings: Vec::new(),
         }
+    }
+
+    /// Holds the ground up under far landmarks: each `(xy, reach)` stands at render-space `xy`
+    /// and is drawn out to `reach` metres, with the finest level drawn to `first_range`. On every
+    /// level drawn within its reach, and the one past it that level morphs to, the corners of the
+    /// quad it stands in rise to the exact ground there, unless they are water.
+    pub fn pin_landmarks(
+        &mut self,
+        marks: impl IntoIterator<Item = (Vec2, f32)>,
+        first_range: f32,
+    ) {
+        let n = self.size as usize;
+        #[allow(clippy::cast_precision_loss)]
+        let edge = (self.extent - 1) as f32;
+        let top = self.size.trailing_zeros();
+        for (xy, reach) in marks {
+            let at = (xy - self.origin) / TEXEL;
+            if !(0.0..edge).contains(&at.x) || !(0.0..edge).contains(&at.y) {
+                continue;
+            }
+            // Level k is drawn from first_range * 2^(k - 1) out.
+            let mut levels = 0;
+            #[allow(clippy::cast_precision_loss)]
+            while levels < top && first_range * (1u32 << levels) as f32 <= reach {
+                levels += 1;
+            }
+            if levels == 0 {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let (x, y) = (at.x as usize, at.y as usize);
+            let f = at - at.floor();
+            let h = |x: usize, y: usize| self.heights[y.min(n - 1) * n + x.min(n - 1)];
+            let ground = (h(x, y) * (1.0 - f.x) + h(x + 1, y) * f.x) * (1.0 - f.y)
+                + (h(x, y + 1) * (1.0 - f.x) + h(x + 1, y + 1) * f.x) * f.y;
+            self.footings.push(Footing {
+                at,
+                ground,
+                levels: (levels + 1).min(top),
+            });
+        }
+    }
+
+    /// The texels, in level `level`'s own grid, footing `f` holds up there: the corners of its
+    /// quad that are not water.
+    fn held(&self, f: &Footing, level: u32) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let s = (self.size >> level).max(1) as usize;
+        let step = 1usize << level;
+        let n = self.size as usize;
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let (x, y) = (
+            (f.at.x / step as f32) as usize,
+            (f.at.y / step as f32) as usize,
+        );
+        let on = level >= 1 && level <= f.levels;
+        [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+            .into_iter()
+            .filter(move |&(x, y)| {
+                on && x < s
+                    && y < s
+                    && self.colours[(y * step).min(n - 1) * n + (x * step).min(n - 1)][3] != 0
+            })
     }
 
     /// Its textures' levels and nodes' bounds, worked out now: on the thread that made it, so
@@ -212,8 +297,8 @@ impl FarField {
         self.prepared = Some(self.levels());
     }
 
-    /// Its textures' levels (the colours box-filtered level to level, the heights point-sampled)
-    /// and its nodes' bounds.
+    /// Its textures' levels (the colours box-filtered level to level, the heights point-sampled
+    /// and held up under the landmarks) and its nodes' bounds.
     #[must_use]
     pub fn levels(&self) -> FarLevels {
         let mips = self.size.trailing_zeros() + 1;
@@ -249,7 +334,8 @@ impl FarField {
         }
     }
 
-    /// Level `level`'s heights: every `2^level`-th texel, the vertices a patch of that level sits on.
+    /// Level `level`'s heights: every `2^level`-th texel, the vertices a patch of that level sits
+    /// on, with the landmarks' footings held up.
     #[must_use]
     pub fn height_level(&self, level: u32) -> (u32, Vec<f32>) {
         let s = (self.size >> level).max(1);
@@ -259,6 +345,12 @@ impl FarField {
         for y in 0..s as usize {
             for x in 0..s as usize {
                 out.push(self.heights[(y * step).min(n - 1) * n + (x * step).min(n - 1)]);
+            }
+        }
+        for f in &self.footings {
+            for (x, y) in self.held(f, level) {
+                let h = &mut out[y * s as usize + x];
+                *h = h.max(f.ground);
             }
         }
         (s, out)
@@ -302,6 +394,28 @@ impl FarField {
                 }
             }
             out.push(v);
+        }
+        // A node's vertices take its own level's footings and, morphing, the next one's.
+        for f in &self.footings {
+            for level in 0..levels {
+                for k in level..=(level + 1) {
+                    for (x, y) in self.held(f, k) {
+                        let (tx, ty) = (x << k, y << k);
+                        let span = (PATCH as usize) << level;
+                        let count = n.div_ceil(span).max(1);
+                        // A texel on a node's edge is that node's and the one before's.
+                        for j in [ty.saturating_sub(1) / span, ty / span] {
+                            for i in [tx.saturating_sub(1) / span, tx / span] {
+                                if let Some(b) = out[level as usize]
+                                    .get_mut(j.min(count - 1) * count + i.min(count - 1))
+                                {
+                                    b.1 = b.1.max(f.ground);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         out
     }
