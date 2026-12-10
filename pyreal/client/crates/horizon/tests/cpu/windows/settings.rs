@@ -583,6 +583,7 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
         "assess-looted",
         "experience-tracker",
         "compare-worn",
+        "skill-formulas",
         "effects-ending",
         "low-health",
         "spell-dimming",
@@ -628,7 +629,9 @@ fn the_radar_rows_open_their_choices_unless_the_world_turns_the_feature_off() {
     use pyreal_plugin_api::{FeatureRule, WorldPolicy};
     let (mut h, mut state) = sound_tab();
     let open = |h: &mut Harness, state: &GameState, caption: &str| {
+        // A list closed lets go of the screen it covered on the next frame.
         h.ui.windows.options_page.menu = None;
+        h.frame(state);
         assert!(
             show_on(h, state, tab::INTERFACE, caption),
             "no {caption} row"
@@ -649,7 +652,7 @@ fn the_radar_rows_open_their_choices_unless_the_world_turns_the_feature_off() {
             .as_ref()
             .map(|m| m.names.clone())
     };
-    for caption in ["Radar Rings", "Radar Markers", "Mini Map"] {
+    for caption in ["Radar Rings", "Markers", "Mini Map"] {
         assert!(open(&mut h, &state, caption).is_some(), "{caption} opens");
     }
     assert_eq!(
@@ -665,15 +668,79 @@ fn the_radar_rows_open_their_choices_unless_the_world_turns_the_feature_off() {
         .features
         .insert("radar_styles".into(), FeatureRule::Deny);
     state.world_policy = std::sync::Arc::new(policy);
-    assert_eq!(open(&mut h, &state, "Radar Markers"), None);
+    assert_eq!(open(&mut h, &state, "Markers"), None);
     assert!(open(&mut h, &state, "Mini Map").is_some());
 }
 
-/// Show on Radar stands between Radar Markers and Mini Map with a box for each kind of marker,
+/// Marker Visibility set to Custom, so its boxes show.
+fn custom_markers(h: &mut Harness, state: &GameState) {
+    h.ui.options.awareness.marker_visibility =
+        Some(pyreal_horizon::ui::awareness::MarkerVisibility::Custom);
+    h.frame(state);
+}
+
+/// Marker Visibility is All to start, every marker shown and no box listed; Custom lists a box
+/// for each kind, and a box ticked keeps it Custom.
+#[test]
+fn marker_visibility_is_all_or_custom_and_lists_its_boxes_only_under_custom() {
+    use pyreal_horizon::ui::awareness::{MarkerVisibility, MARKER_VISIBILITY_KEY};
+    let (mut h, state) = sound_tab();
+    assert!(show_on(&mut h, &state, tab::INTERFACE, "Marker Visibility"));
+    assert!(h
+        .ui
+        .options
+        .awareness
+        .visible(pyreal_horizon::ui::awareness::Visible::Stairs));
+    for v in pyreal_horizon::ui::awareness::Visible::ALL {
+        assert!(
+            h.ui.windows.options_page.control(v.caption()).is_none(),
+            "no {} box under All",
+            v.caption()
+        );
+    }
+    let r =
+        h.ui.windows
+            .options_page
+            .control("Marker Visibility")
+            .expect("its dropdown");
+    h.move_to(r.x + 10.0, r.y + r.h / 2.0);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let names =
+        h.ui.windows
+            .options_page
+            .menu
+            .as_ref()
+            .map(|m| m.names.clone());
+    assert_eq!(names, Some(vec!["All".to_owned(), "Custom".to_owned()]));
+    h.ui.windows.options_page.choose_in_open_list(1);
+    let out = h.frame(&state);
+    assert!(
+        out.settings
+            .iter()
+            .any(|(k, v)| k == MARKER_VISIBILITY_KEY && v == "custom"),
+        "{:?}",
+        out.settings
+    );
+    custom_markers(&mut h, &state);
+    assert_eq!(
+        h.ui.options.awareness.marker_mode(),
+        MarkerVisibility::Custom
+    );
+    assert!(
+        show_on(&mut h, &state, tab::INTERFACE, "Stairs"),
+        "the boxes under Custom"
+    );
+}
+
+/// Marker Visibility stands between Markers and Mini Map with a box for each kind of marker,
 /// ticked to start, and a box's press asks for that kind to be left out.
 #[test]
-fn show_on_radar_has_a_box_for_each_kind_of_marker() {
+fn marker_visibility_has_a_box_for_each_kind_of_marker() {
     let (mut h, state) = sound_tab();
+    custom_markers(&mut h, &state);
     let y_of = |h: &mut Harness, caption: &str| {
         assert!(
             show_on(h, &state, tab::INTERFACE, caption),
@@ -682,8 +749,9 @@ fn show_on_radar_has_a_box_for_each_kind_of_marker() {
         let page = &h.ui.windows.options_page;
         page.control(caption).expect("shown").y + page.scroll[tab::INTERFACE]
     };
-    let mut last = y_of(&mut h, "Radar Markers");
-    for (_, caption, _) in pyreal_horizon::ui::awareness::SHOWN {
+    let mut last = y_of(&mut h, "Markers");
+    for v in pyreal_horizon::ui::awareness::Visible::ALL {
+        let caption = v.caption();
         let y = y_of(&mut h, caption);
         assert!(y > last, "{caption} in order");
         last = y;
@@ -707,6 +775,109 @@ fn show_on_radar_has_a_box_for_each_kind_of_marker() {
         "{:?}",
         out.settings
     );
+}
+
+/// A map's Markers button opens the Interface tab from any other with the Markers row at the
+/// list's top and Marker Visibility under it; under Custom its boxes follow, the first on the
+/// page.
+#[test]
+fn show_marker_options_opens_the_interface_tab_at_the_markers() {
+    let (mut h, state) = sound_tab();
+    let opened = |h: &mut Harness| {
+        h.ui.windows.close(WindowId::Options);
+        h.frame(&state);
+        h.ui.windows.show_marker_options(0.0);
+        h.frame(&state);
+        assert!(h.ui.windows.is_open(WindowId::Options));
+        let page = &h.ui.windows.options_page;
+        assert_eq!(page.tab, tab::INTERFACE);
+        let list = page.control("list").expect("the list");
+        let markers = page.control("Markers").expect("the Markers row");
+        assert!(
+            markers.y >= list.y && markers.y < list.y + 34.0,
+            "{markers:?} at the top of {list:?}"
+        );
+        let visibility = page.control("Marker Visibility").expect("its dropdown");
+        assert!(visibility.y > markers.y && visibility.bottom() <= list.bottom());
+        list
+    };
+    opened(&mut h);
+    custom_markers(&mut h, &state);
+    let list = opened(&mut h);
+    let first = pyreal_horizon::ui::awareness::Visible::ALL[0].caption();
+    let r =
+        h.ui.windows
+            .options_page
+            .control(first)
+            .unwrap_or_else(|| panic!("{first}"));
+    assert!(r.bottom() <= list.bottom(), "{first} shown");
+    // Scrolled away, the page stays where the player puts it.
+    h.ui.windows.options_page.scroll[tab::INTERFACE] = 0.0;
+    h.frame(&state);
+    assert_eq!(h.ui.windows.options_page.scroll[tab::INTERFACE], 0.0);
+}
+
+/// Each kind's row draws its marker before its name, in the game's colour for Classic and the
+/// kind's own for Modern, and as Classic where the world turns the marker styles off.
+#[test]
+fn each_kind_s_row_shows_its_marker_in_the_chosen_style() {
+    use pyreal_horizon::ui::awareness::{classic_look, mark_colour, Mark, RadarMarkers};
+    use pyreal_plugin_api::{FeatureRule, WorldPolicy};
+    let (mut h, mut state) = sound_tab();
+    let colours = |h: &mut Harness, state: &GameState, style: RadarMarkers, caption: &str| {
+        h.ui.options.awareness.radar_markers = style;
+        h.ui.options.awareness.marker_visibility =
+            Some(pyreal_horizon::ui::awareness::MarkerVisibility::Custom);
+        h.ui.windows.options_page.awareness = h.ui.options.awareness;
+        h.ui.windows.show_marker_options(0.0);
+        h.frame(state);
+        let at =
+            h.ui.windows
+                .options_page
+                .control(&format!("{caption} marker"))
+                .unwrap_or_else(|| panic!("{caption}'s marker"));
+        h.list
+            .quads
+            .iter()
+            .filter(|q| q.tex.is_none() && at.contains(q.dst.x + 0.5, q.dst.y + 0.5))
+            .map(|q| q.colour)
+            .collect::<Vec<_>>()
+    };
+    let monster = mark_colour(Mark::Monster, 0);
+    let gold = classic_look(Mark::Monster).1;
+    let modern = colours(&mut h, &state, RadarMarkers::Shapes, "Monsters");
+    assert!(
+        modern.contains(&monster) && !modern.contains(&gold),
+        "{modern:x?}"
+    );
+    let classic = colours(&mut h, &state, RadarMarkers::Game, "Monsters");
+    assert!(
+        classic.contains(&gold) && !classic.contains(&monster),
+        "{classic:x?}"
+    );
+    let portal = colours(&mut h, &state, RadarMarkers::Game, "Portals");
+    assert!(
+        portal.contains(&classic_look(Mark::Portal).1),
+        "{portal:x?}"
+    );
+    let mut policy = WorldPolicy::published(std::collections::BTreeMap::new());
+    policy
+        .features
+        .insert("radar_styles".into(), FeatureRule::Deny);
+    state.world_policy = std::sync::Arc::new(policy);
+    let refused = colours(&mut h, &state, RadarMarkers::Shapes, "Monsters");
+    assert!(refused.contains(&gold), "{refused:x?}");
+    // Your Corpse shows the stone that marks it.
+    let at =
+        h.ui.windows
+            .options_page
+            .control("Your Corpse marker")
+            .expect("Your Corpse's marker");
+    assert!(h
+        .list
+        .quads
+        .iter()
+        .any(|q| q.tex.is_some() && at.contains(q.dst.x + q.dst.w / 2.0, q.dst.y + q.dst.h / 2.0)));
 }
 
 /// Weather Sounds is a row of the Sound tab, after Ambient Sounds, and its box turns
@@ -988,4 +1159,31 @@ fn dim_unready_spells_is_an_interface_row_that_saves_its_setting() {
         "{:?}",
         out.settings
     );
+}
+
+/// Navigation on Character and Navigation on Radar are a box each in place of the Waypoints list,
+/// and each click writes the one waypoints setting both read.
+#[test]
+fn navigation_on_character_and_on_radar_each_have_a_box_writing_the_waypoints_setting() {
+    use pyreal_horizon::ui::panels::options::{NAV_CHARACTER_CAPTION, NAV_RADAR_CAPTION};
+    let (mut h, state) = sound_tab();
+    let click = |h: &mut Harness, caption: &str| {
+        assert!(
+            show_on(h, &state, tab::INTERFACE, caption),
+            "no {caption} row"
+        );
+        assert!(h.ui.windows.options_page.control("Waypoints").is_none());
+        let r = h.ui.windows.options_page.control(caption).expect("its box");
+        h.move_to(r.x + 10.0, r.y + r.h / 2.0);
+        h.press();
+        let mut out = h.frame(&state).settings;
+        h.release();
+        out.extend(h.frame(&state).settings);
+        out
+    };
+    let out = click(&mut h, NAV_RADAR_CAPTION);
+    assert_eq!(out, [("waypoints".to_owned(), "character".to_owned())]);
+    // The test keeps the settings as they were: unticking the ring from both leaves the radar.
+    let out = click(&mut h, NAV_CHARACTER_CAPTION);
+    assert_eq!(out, [("waypoints".to_owned(), "radar".to_owned())]);
 }

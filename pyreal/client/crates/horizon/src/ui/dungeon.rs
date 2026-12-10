@@ -1,14 +1,16 @@
 //! The dungeon map: the floors of the dungeon the player is in, from its cells in the data, by
 //! level. The cells the player's cell reaches through its doorways are read off the frame
 //! ([`read_floors`]); each floor polygon facing up is a floor, and the cells fall into levels by
-//! the height of their lowest floor. The level the player stands on is drawn whole and the levels
-//! beside it faint; the rooms the player has walked through are lit, and kept per character.
+//! the height of their lowest floor. The level shown is drawn whole and the levels behind it lit
+//! and faint; the rooms the player has walked through are lit, and kept per character. Both maps
+//! draw it through [`super::dungeon_view`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use pyreal_dat::RetailDatStore;
+use pyreal_primitives::num::math::hypotf;
 
 use crate::art::Image;
 
@@ -29,10 +31,16 @@ const MOST_SIDE: f32 = 1600.0;
 #[derive(Debug, Clone, Copy)]
 struct Tri {
     pts: [(f32, f32); 3],
+    /// Each corner's height.
+    z: [f32; 3],
     cell: u16,
     level: u8,
     ramp: bool,
 }
+
+/// A flat room for [`Floors::of_rooms`]: its cell, its edges and its height.
+#[doc(hidden)]
+pub type Room = (u16, (f32, f32, f32, f32), f32);
 
 /// A dungeon's floors, read from its cells.
 #[derive(Debug)]
@@ -44,16 +52,19 @@ pub struct Floors {
     /// West, south, east and north edges, in landblock metres.
     pub bounds: (f32, f32, f32, f32),
     cell_level: HashMap<u16, usize>,
-    /// The stairs: each run of ramps that rises a metre or more.
+    /// The stairs: each flight of a run of ramps that rises a metre or more.
     pub stairs: Vec<Stair>,
 }
 
-/// A run of ramps that touch: the middles of its lowest and highest ramps in landblock metres,
-/// where it is stepped onto from below and above, and the heights of its foot and top.
+/// A flight of ramps: where it is stepped onto from below and above in landblock metres, a little
+/// way in from its lowest and highest edges, the way up at its foot and down at its top (unit
+/// steps by its slope there), and the heights of the foot and top of the run of ramps it is in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stair {
     pub foot: (f32, f32),
     pub top: (f32, f32),
+    pub up_way: (f32, f32),
+    pub down_way: (f32, f32),
     pub low: f32,
     pub high: f32,
 }
@@ -91,6 +102,70 @@ impl Floors {
             (Some(l), _) | (None, Some(l)) => *l,
             (None, None) => self.level_of(0, z),
         }
+    }
+
+    /// Floors of flat rectangular rooms, for tests and pictures of the windows: each room's cell,
+    /// its west, south, east and north edges in landblock metres, and its height. Rooms are given
+    /// lowest first, and each new height is a level.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn of_rooms(block: u16, rooms: &[Room]) -> Self {
+        let mut levels: Vec<f32> = Vec::new();
+        let mut tris = Vec::new();
+        let mut cell_level = HashMap::new();
+        let mut bounds = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(cell, (w, s, e, n), z) in rooms {
+            if levels.last().is_none_or(|l| z - l > LEVEL_GAP) {
+                levels.push(z);
+            }
+            let level = levels.len() - 1;
+            cell_level.insert(cell, level);
+            bounds = (
+                bounds.0.min(w),
+                bounds.1.min(s),
+                bounds.2.max(e),
+                bounds.3.max(n),
+            );
+            for pts in [[(w, s), (e, s), (e, n)], [(w, s), (e, n), (w, n)]] {
+                tris.push(Tri {
+                    pts,
+                    z: [z; 3],
+                    cell,
+                    level: u8::try_from(level).unwrap_or(u8::MAX),
+                    ramp: false,
+                });
+            }
+        }
+        Self {
+            block,
+            levels,
+            tris,
+            bounds,
+            cell_level,
+            stairs: Vec::new(),
+        }
+    }
+
+    /// The height of level `level`'s floor at `(x, y)` (landblock metres), the highest where
+    /// two stand over each other; `None` where the level has no floor there.
+    #[must_use]
+    pub fn floor_z(&self, level: usize, (x, y): (f32, f32)) -> Option<f32> {
+        self.tris
+            .iter()
+            .filter(|t| usize::from(t.level) == level)
+            .filter_map(|t| {
+                let [a, b, c] = t.pts;
+                let d = (b.1 - c.1) * (a.0 - c.0) + (c.0 - b.0) * (a.1 - c.1);
+                if d.abs() < 1e-9 {
+                    return None;
+                }
+                let u = ((b.1 - c.1) * (x - c.0) + (c.0 - b.0) * (y - c.1)) / d;
+                let v = ((c.1 - a.1) * (x - c.0) + (a.0 - c.0) * (y - c.1)) / d;
+                let w = 1.0 - u - v;
+                (u >= -1e-4 && v >= -1e-4 && w >= -1e-4)
+                    .then(|| u * t.z[0] + v * t.z[1] + w * t.z[2])
+            })
+            .reduce(f32::max)
     }
 
     /// A spot on the floor of room `cell` (its low 16 bits), in landblock metres with its
@@ -251,9 +326,24 @@ pub fn level_phrase(off: isize) -> Option<String> {
 /// A floor polygon's corners in landblock metres, its cell, and whether it is a ramp.
 type Floor = (Vec<(f32, f32, f32)>, u16, bool);
 
-/// The stairs among `polys`: the ramps joined where they share a corner, each run that rises a
-/// metre or more.
-fn stairs_of(polys: &[Floor]) -> Vec<Stair> {
+/// The way up `poly` by its slope in landblock metres, longer the larger and steeper it is.
+fn uphill(poly: &[(f32, f32, f32)]) -> (f32, f32) {
+    let mut n = (0.0, 0.0, 0.0);
+    for (i, a) in poly.iter().enumerate() {
+        let b = poly[(i + 1) % poly.len()];
+        n.0 += (a.1 - b.1) * (a.2 + b.2);
+        n.1 += (a.2 - b.2) * (a.0 + b.0);
+        n.2 += (a.0 - b.0) * (a.1 + b.1);
+    }
+    if n.2 < 0.0 {
+        (n.0, n.1)
+    } else {
+        (-n.0, -n.1)
+    }
+}
+
+/// `0..n` in groups, each holding those `joined` links to one another through the group.
+fn groups(n: usize, joined: impl Fn(usize, usize) -> bool) -> Vec<Vec<usize>> {
     fn root(group: &mut [usize], mut i: usize) -> usize {
         while group[i] != i {
             group[i] = group[group[i]];
@@ -261,62 +351,112 @@ fn stairs_of(polys: &[Floor]) -> Vec<Stair> {
         }
         i
     }
-    let ramps: Vec<&Vec<(f32, f32, f32)>> = polys.iter().filter(|p| p.2).map(|p| &p.0).collect();
-    let near = |a: &(f32, f32, f32), b: &(f32, f32, f32)| {
-        (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05 && (a.2 - b.2).abs() < 0.05
-    };
-    let mut group: Vec<usize> = (0..ramps.len()).collect();
-    for i in 0..ramps.len() {
-        for j in i + 1..ramps.len() {
-            if ramps[i].iter().any(|a| ramps[j].iter().any(|b| near(a, b))) {
+    let mut group: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        for j in i + 1..n {
+            if joined(i, j) {
                 let (a, b) = (root(&mut group, i), root(&mut group, j));
                 group[a] = b;
             }
         }
     }
-    let mut runs: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..ramps.len() {
+    let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
         let r = root(&mut group, i);
-        runs.entry(r).or_default().push(i);
+        out.entry(r).or_default().push(i);
     }
-    runs.values()
-        .filter_map(|run| {
-            let pts: Vec<&(f32, f32, f32)> = run.iter().flat_map(|i| ramps[*i].iter()).collect();
-            let low = pts.iter().map(|p| p.2).fold(f32::MAX, f32::min);
-            let high = pts.iter().map(|p| p.2).fold(f32::MIN, f32::max);
-            // Each ramp's middle and height: the lowest is the foot, the highest the top.
-            let pieces: Vec<((f32, f32), f32)> = run
-                .iter()
-                .map(|i| {
-                    let r = ramps[*i];
-                    #[allow(clippy::cast_precision_loss)] // LINT-OK: a few corners.
-                    let n = r.len().max(1) as f32;
-                    r.iter().fold(((0.0, 0.0), 0.0), |((x, y), z), p| {
-                        ((x + p.0 / n, y + p.1 / n), z + p.2 / n)
-                    })
-                })
-                .collect();
-            let end = |high: bool| {
-                pieces
-                    .iter()
-                    .max_by(|a, b| {
-                        if high {
-                            a.1.total_cmp(&b.1)
-                        } else {
-                            b.1.total_cmp(&a.1)
+    out.into_values().collect()
+}
+
+/// The stairs among `polys`: the ramps joined where they share a corner, each run that rises a
+/// metre or more, a stair for each flight in it (its ramps that slope the same way).
+fn stairs_of(polys: &[Floor]) -> Vec<Stair> {
+    let ramps: Vec<&Vec<(f32, f32, f32)>> = polys.iter().filter(|p| p.2).map(|p| &p.0).collect();
+    let near = |a: &(f32, f32, f32), b: &(f32, f32, f32)| {
+        (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05 && (a.2 - b.2).abs() < 0.05
+    };
+    let touch = |i: usize, j: usize| ramps[i].iter().any(|a| ramps[j].iter().any(|b| near(a, b)));
+    let unit = |v: (f32, f32)| {
+        let l = hypotf(v.0, v.1);
+        (l > 1e-4).then(|| (v.0 / l, v.1 / l))
+    };
+    let ways: Vec<(f32, f32)> = ramps
+        .iter()
+        .map(|r| unit(uphill(r)).unwrap_or((0.0, 0.0)))
+        .collect();
+    let heights = |of: &[usize]| {
+        of.iter()
+            .flat_map(|i| ramps[*i].iter())
+            .fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+                (lo.min(p.2), hi.max(p.2))
+            })
+    };
+    let mut stairs = Vec::new();
+    for run in groups(ramps.len(), touch) {
+        let (low, high) = heights(&run);
+        if high - low < 1.0 {
+            continue;
+        }
+        // Within a run, ramps touching that slope within about 20 degrees of each other.
+        let same_way = |a: usize, b: usize| {
+            let (u, v) = (ways[run[a]], ways[run[b]]);
+            touch(run[a], run[b]) && u.0 * v.0 + u.1 * v.1 > 0.94
+        };
+        for flight in groups(run.len(), same_way) {
+            let flight: Vec<usize> = flight.into_iter().map(|i| run[i]).collect();
+            let (foot_z, top_z) = heights(&flight);
+            if top_z - foot_z < 0.25 {
+                continue;
+            }
+            // The middle of the corners at height `z`, each counted once, and the way up the
+            // ramps that reach it by their slope (split ramps agree; a diagonal doesn't count).
+            let edge = |z: f32| {
+                let mut at: Vec<(f32, f32)> = Vec::new();
+                let mut rise = (0.0, 0.0);
+                for r in flight.iter().map(|i| ramps[*i]) {
+                    let on = |p: &&(f32, f32, f32)| (p.2 - z).abs() < 0.1;
+                    if !r.iter().any(|p| on(&p)) {
+                        continue;
+                    }
+                    for p in r.iter().filter(on) {
+                        if !at
+                            .iter()
+                            .any(|q| (q.0 - p.0).abs() < 0.05 && (q.1 - p.1).abs() < 0.05)
+                        {
+                            at.push((p.0, p.1));
                         }
-                    })
-                    .map_or((0.0, 0.0), |p| p.0)
+                    }
+                    let up = uphill(r);
+                    rise = (rise.0 + up.0, rise.1 + up.1);
+                }
+                #[allow(clippy::cast_precision_loss)] // LINT-OK: a few corners.
+                let n = at.len().max(1) as f32;
+                let mid = at
+                    .iter()
+                    .fold((0.0, 0.0), |m, p| (m.0 + p.0 / n, m.1 + p.1 / n));
+                (mid, rise)
             };
-            let (foot, top) = (end(false), end(true));
-            (high - low >= 1.0).then_some(Stair {
-                foot,
-                top,
+            let ((foot_edge, rise_foot), (top_edge, rise_top)) = (edge(foot_z), edge(top_z));
+            let across = (top_edge.0 - foot_edge.0, top_edge.1 - foot_edge.1);
+            let straight = unit(across).unwrap_or((0.0, 1.0));
+            let up_way = unit(rise_foot).unwrap_or(straight);
+            let up_top = unit(rise_top).unwrap_or(straight);
+            // In from each edge by a quarter of the flight, no more than a few steps.
+            let inset = (hypotf(across.0, across.1) / 4.0).min(2.5);
+            stairs.push(Stair {
+                foot: (
+                    foot_edge.0 + up_way.0 * inset,
+                    foot_edge.1 + up_way.1 * inset,
+                ),
+                top: (top_edge.0 - up_top.0 * inset, top_edge.1 - up_top.1 * inset),
+                up_way,
+                down_way: (-up_top.0, -up_top.1),
                 low,
                 high,
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    stairs
 }
 
 /// The floors of the dungeon cell `start` (its low 16 bits) is in, of landblock `block`: every
@@ -426,6 +566,7 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
                     (pts[i].0, pts[i].1),
                     (pts[i + 1].0, pts[i + 1].1),
                 ],
+                z: [pts[0].2, pts[i].2, pts[i + 1].2],
                 cell,
                 level,
                 ramp,
@@ -442,80 +583,112 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
     })
 }
 
-/// How the picture is drawn: the level whole, the others beside it, and which rooms are lit.
+/// How the picture is drawn: the level whole, the others behind it, and which rooms are lit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Look {
     pub level: usize,
-    /// Every level faint behind it, rather than the one above and the one below alone.
+    /// Every level behind it, rather than the one above and the one below alone.
     pub all_levels: bool,
     /// Every room lit, rather than those walked through.
     pub all_lit: bool,
 }
 
+/// How strongly the levels next to the one shown are drawn behind it, and those beyond.
+pub const NEAR_LEVEL: f32 = 0.10;
+pub const FAR_LEVEL: f32 = 0.06;
+
 /// The picture of `floors` drawn as `look` says, the rooms `walked` lit: BGRA, its side as
-/// [`Floors::scale`] gives it.
+/// [`Floors::scale`] gives it. The other levels are drawn lit and faint, so their walls and ramps
+/// show, nearer ones over farther.
 #[must_use]
 pub fn picture(floors: &Floors, look: Look, walked: &BTreeSet<u16>) -> Image {
     let (_, (w, h)) = floors.scale();
     let grid = floors.grid();
     let mut px = vec![0u8; w * h * 4];
-    let put = |px: &mut [u8], i: usize, c: [u8; 4]| {
-        let a = f32::from(c[3]) / 255.0;
-        for k in 0..3 {
+    let mut behind: Vec<usize> = (0..grid.len())
+        .filter(|l| *l != look.level && (look.all_levels || l.abs_diff(look.level) == 1))
+        .collect();
+    behind.sort_by_key(|l| std::cmp::Reverse(l.abs_diff(look.level)));
+    for lvl in behind {
+        let opacity = if lvl.abs_diff(look.level) == 1 {
+            NEAR_LEVEL
+        } else {
+            FAR_LEVEL
+        };
+        whole_level(&mut px, &grid[lvl], (w, h), opacity, |_| true);
+    }
+    if let Some(g) = grid.get(look.level) {
+        whole_level(&mut px, g, (w, h), 1.0, |c| {
+            look.all_lit || walked.contains(&c)
+        });
+    }
+    image_of(w, h, px)
+}
+
+/// `c` (red, green, blue and opacity) laid over pixel `i` of `px`.
+fn put(px: &mut [u8], i: usize, c: [u8; 4]) {
+    let a = f32::from(c[3]) / 255.0;
+    for k in 0..3 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: a channel.
+        {
+            px[i * 4 + k] = (f32::from(px[i * 4 + k]) * (1.0 - a) + f32::from(c[2 - k]) * a) as u8;
+        }
+    }
+    px[i * 4 + 3] = px[i * 4 + 3].max(c[3]);
+}
+
+/// One level's rooms with their walls and ramps, `opacity` of the whole, the rooms `lit` lit.
+fn whole_level(
+    px: &mut [u8],
+    g: &[(u16, bool)],
+    (w, h): (usize, usize),
+    opacity: f32,
+    lit: impl Fn(u16) -> bool,
+) {
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let (c, ramp) = g[i];
+            if c == 0 {
+                continue;
+            }
+            let empty = |dx: isize, dy: isize| {
+                let (nx, ny) = (x.checked_add_signed(dx), y.checked_add_signed(dy));
+                match (nx, ny) {
+                    (Some(nx), Some(ny)) if nx < w && ny < h => g[ny * w + nx].0 == 0,
+                    _ => true,
+                }
+            };
+            let edge = empty(0, 1) || empty(1, 0) || empty(0, -1) || empty(-1, 0);
+            let mut colour: [u8; 4] = match (edge, ramp, lit(c)) {
+                (true, _, true) => [236, 222, 184, 255],
+                (true, _, false) => [150, 140, 118, 255],
+                (false, true, true) => [176, 142, 96, 240],
+                (false, true, false) => [104, 88, 66, 220],
+                (false, false, true) => [146, 132, 104, 235],
+                (false, false, false) => [82, 76, 66, 215],
+            };
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             // LINT-OK: a channel.
             {
-                px[i * 4 + k] =
-                    (f32::from(px[i * 4 + k]) * (1.0 - a) + f32::from(c[2 - k]) * a) as u8;
+                colour[3] = (f32::from(colour[3]) * opacity) as u8;
             }
-        }
-        px[i * 4 + 3] = px[i * 4 + 3].max(c[3]);
-    };
-    for (lvl, g) in grid.iter().enumerate() {
-        let far = lvl.abs_diff(look.level);
-        if far == 0 || (!look.all_levels && far > 1) {
-            continue;
-        }
-        let a = if far == 1 { 70 } else { 34 };
-        for (i, (c, _)) in g.iter().enumerate() {
-            if *c != 0 {
-                put(&mut px, i, [120, 128, 140, a]);
+            if opacity < 1.0 {
+                // The colour as it is: mixed into the empty picture as well as drawn faint, it
+                // would be too dark to see.
+                px[i * 4..i * 4 + 4].copy_from_slice(&[colour[2], colour[1], colour[0], colour[3]]);
+            } else {
+                put(px, i, colour);
             }
         }
     }
-    if let Some(g) = grid.get(look.level) {
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
-                let (c, ramp) = g[i];
-                if c == 0 {
-                    continue;
-                }
-                let empty = |dx: isize, dy: isize| {
-                    let (nx, ny) = (x.checked_add_signed(dx), y.checked_add_signed(dy));
-                    match (nx, ny) {
-                        (Some(nx), Some(ny)) if nx < w && ny < h => g[ny * w + nx].0 == 0,
-                        _ => true,
-                    }
-                };
-                let edge = empty(0, 1) || empty(1, 0) || empty(0, -1) || empty(-1, 0);
-                let lit = look.all_lit || walked.contains(&c);
-                let colour = match (edge, ramp, lit) {
-                    (true, _, true) => [236, 222, 184, 255],
-                    (true, _, false) => [150, 140, 118, 255],
-                    (false, true, true) => [176, 142, 96, 240],
-                    (false, true, false) => [104, 88, 66, 220],
-                    (false, false, true) => [146, 132, 104, 235],
-                    (false, false, false) => [82, 76, 66, 215],
-                };
-                put(&mut px, i, colour);
-            }
-        }
-    }
+}
+
+fn image_of(w: usize, h: usize, bgra: Vec<u8>) -> Image {
     Image {
         width: u32::try_from(w).unwrap_or(0),
         height: u32::try_from(h).unwrap_or(0),
-        bgra: px,
+        bgra,
     }
 }
 
@@ -578,21 +751,24 @@ pub struct DungeonMap {
     was_block: Option<u16>,
     /// The Map window shows the dungeon, rather than the world.
     pub showing: bool,
-    /// The level chosen with Up and Down; `None` follows the player.
-    pub level: Option<usize>,
-    pub all_levels: bool,
-    pub all_lit: bool,
-    pub creatures: bool,
-    pub doors: bool,
-    /// The pictures drawn, of which landblock and how, newest last: the Map's and the radar's.
+    /// Where the Map's Dungeon tab looks, and what it shows.
+    pub sight: super::dungeon_view::Sight,
+    pub shows: super::dungeon_view::Shows,
+    /// Where the pointer was while it drags the Map's picture.
+    pub drag: Option<(f32, f32)>,
+    /// The Map's picture turned to the player's heading.
+    pub turned: super::dungeon_view::Turned,
+    /// The Dungeon tab's controls drawn this frame by name, and the route's steps drawn by
+    /// number and where, for tests.
+    pub controls: Vec<(&'static str, crate::draw::Rect)>,
+    pub steps: Vec<(u64, (f32, f32))>,
+    /// The pictures drawn, of which landblock and how, newest last: the maps' and the radar's.
     drawn: Vec<(String, u16, Look, usize)>,
     serial: u64,
-    /// How many times the fit the view is, and where its middle is in landblock metres while
-    /// the player has dragged it; `None` follows the player.
-    pub zoom: f32,
-    pub centre: Option<(f32, f32)>,
-    pub drag: Option<(f32, f32)>,
 }
+
+/// How many pictures are kept: the Map's, the Dungeon Map's, the radar's and one changing.
+const KEPT: usize = 4;
 
 impl DungeonMap {
     /// Keep up with the frame: read the floors of a dungeon the player enters, open the Map on it
@@ -626,18 +802,13 @@ impl DungeonMap {
         }
         if !self.was_in {
             self.showing = true;
-            self.level = None;
-            self.centre = None;
-            if self.zoom <= 0.0 {
-                self.zoom = 1.0;
-            }
-            self.creatures = true;
-            self.doors = true;
+            self.sight.level = None;
+            self.sight.centre = None;
         }
         // A portal from one dungeon to another: the level and view chosen were the last one's.
         if self.was_block != Some(block) {
-            self.level = None;
-            self.centre = None;
+            self.sight.level = None;
+            self.sight.centre = None;
             self.drag = None;
         }
         self.was_in = true;
@@ -682,18 +853,11 @@ impl DungeonMap {
         self.walked.get(&block)
     }
 
-    /// The level the map shows where the player stands in `cell` at height `z`.
+    /// The level the Map shows where the player stands in `cell` at height `z`.
     #[must_use]
     pub fn level_shown(&self, cell: Option<u32>, z: f32) -> usize {
         let Some(f) = &self.floors else { return 0 };
-        self.level
-            .map(|l| l.min(f.levels.len().saturating_sub(1)))
-            .unwrap_or_else(|| {
-                f.level_of(
-                    cell.map_or(0, |c| u16::try_from(c & 0xFFFF).unwrap_or(0)),
-                    z,
-                )
-            })
+        self.sight.level_shown(f, self.level_of_player(cell, z))
     }
 
     /// The level the player stands on, in `cell` at height `z`, whatever level the map shows.
@@ -707,7 +871,7 @@ impl DungeonMap {
         })
     }
 
-    /// The picture as `look` draws it, kept by the art while it is one of the last two wanted.
+    /// The picture as `look` draws it, kept by the art while it is one of the last few wanted.
     pub fn picture_sprite(
         &mut self,
         art: &crate::art::Art,
@@ -723,7 +887,7 @@ impl DungeonMap {
         {
             Some(at) => at,
             None => {
-                if self.drawn.len() >= 2 {
+                if self.drawn.len() >= KEPT {
                     let (key, ..) = self.drawn.remove(0);
                     art.let_go(&key);
                 }
@@ -829,12 +993,14 @@ mod tests {
             [
                 Tri {
                     pts: [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)],
+                    z: [z; 3],
                     cell,
                     level,
                     ramp: false,
                 },
                 Tri {
                     pts: [(0.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
+                    z: [z; 3],
                     cell,
                     level,
                     ramp: false,
@@ -883,6 +1049,7 @@ mod tests {
             ]
             .map(|pts| Tri {
                 pts,
+                z: [6.0 * f32::from(level); 3],
                 cell,
                 level,
                 ramp: false,
@@ -943,7 +1110,7 @@ mod tests {
         let mut one = stacked();
         one.levels.truncate(1);
         map.floors = Some(Arc::new(one));
-        map.level = Some(2);
+        map.sight.level = Some(2);
         assert_eq!(map.level_shown(None, 0.0), 0);
 
         // A portal straight from one dungeon to another follows the player again.
@@ -954,13 +1121,13 @@ mod tests {
             ..Default::default()
         };
         map.follow(&state, &art, None, "", 0.0);
-        map.level = Some(2);
-        map.centre = Some((1.0, 1.0));
+        map.sight.level = Some(2);
+        map.sight.centre = Some((1.0, 1.0));
         map.follow(&state, &art, None, "", 0.0);
-        assert_eq!(map.level, Some(2));
+        assert_eq!(map.sight.level, Some(2));
         state.cell = Some(2 << 16 | 0x0100);
         map.follow(&state, &art, None, "", 0.0);
-        assert_eq!((map.level, map.centre), (None, None));
+        assert_eq!((map.sight.level, map.sight.centre), (None, None));
     }
 
     #[test]
@@ -981,6 +1148,104 @@ mod tests {
         assert_eq!(off((15.0, 5.0), 9.0), -1);
         // Off every floor it falls back to the heights alone.
         assert_eq!(off((50.0, 50.0), 12.0), 1);
+    }
+
+    #[test]
+    fn a_level_s_floor_gives_its_height_and_the_levels_behind_are_drawn_fainter_farther_off() {
+        let floors = stacked();
+        assert_eq!(floors.floor_z(1, (5.0, 5.0)), Some(6.0));
+        assert_eq!(floors.floor_z(0, (15.0, 5.0)), Some(0.0));
+        assert_eq!(floors.floor_z(1, (15.0, 5.0)), None);
+        let (ppm, (w, _)) = floors.scale();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let alpha = |image: &Image, x: f32| {
+            let origin = floors.origin();
+            let (px, py) = ((x - origin.0) * ppm, (origin.1 - 5.0) * ppm);
+            image.bgra[(py as usize * w + px as usize) * 4 + 3]
+        };
+        let none = BTreeSet::new();
+        // The room beside the stack is on the bottom level alone.
+        let look = |level, all_levels| Look {
+            level,
+            all_levels,
+            all_lit: false,
+        };
+        // The room beside the stack is on the bottom level, two below the top.
+        let top = picture(&floors, look(2, false), &none);
+        assert_eq!(alpha(&top, 15.0), 0, "two levels down is left out");
+        assert!(alpha(&top, 5.0) > 200, "the level shown is drawn whole");
+        let all = picture(&floors, look(2, true), &none);
+        let far = alpha(&all, 15.0);
+        assert!(far > 0 && far < 40, "faint with all levels: {far}");
+        let middle = picture(&floors, look(1, false), &none);
+        let near = alpha(&middle, 15.0);
+        assert!(
+            near > far && near < 60,
+            "the level next to it a little less faint: {near}"
+        );
+    }
+
+    #[test]
+    fn a_square_ramp_cut_corner_to_corner_still_runs_the_way_it_slopes() {
+        // Rising 4 m to the east over 8 m, as two triangles across its diagonal.
+        let (sw, se, ne, nw) = (
+            (0.0, 0.0, 0.0),
+            (8.0, 0.0, 4.0),
+            (8.0, 8.0, 4.0),
+            (0.0, 8.0, 0.0),
+        );
+        let polys: Vec<Floor> = vec![
+            (vec![sw, se, ne], 0x104, true),
+            (vec![sw, ne, nw], 0x104, true),
+        ];
+        let stairs = stairs_of(&polys);
+        assert_eq!(stairs.len(), 1, "{stairs:?}");
+        let s = stairs[0];
+        let near =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        assert!(
+            near(s.up_way, (1.0, 0.0)) && near(s.down_way, (-1.0, 0.0)),
+            "{s:?}"
+        );
+        assert!(near(s.foot, (2.0, 4.0)) && near(s.top, (6.0, 4.0)), "{s:?}");
+    }
+
+    #[test]
+    fn an_l_of_two_flights_meeting_at_a_landing_is_two_stairs_each_its_own_way() {
+        // East from 0 m to 3 m, then from the landing's far corner south to 6 m.
+        let polys: Vec<Floor> = vec![
+            (
+                vec![
+                    (3.0, 0.0, 3.0),
+                    (0.0, 0.0, 0.0),
+                    (0.0, -3.0, 0.0),
+                    (3.0, -3.0, 3.0),
+                ],
+                0x14a,
+                true,
+            ),
+            (
+                vec![
+                    (6.0, -3.0, 3.0),
+                    (3.0, -3.0, 3.0),
+                    (3.0, -6.0, 6.0),
+                    (6.0, -6.0, 6.0),
+                ],
+                0x14b,
+                true,
+            ),
+        ];
+        let stairs = stairs_of(&polys);
+        assert_eq!(stairs.len(), 2, "{stairs:?}");
+        let ways: Vec<_> = stairs.iter().map(|s| s.up_way).collect();
+        assert!(
+            ways.contains(&(1.0, 0.0)) && ways.contains(&(0.0, -1.0)),
+            "{ways:?}"
+        );
+        assert!(
+            stairs.iter().all(|s| (s.low, s.high) == (0.0, 6.0)),
+            "one run's levels"
+        );
     }
 
     #[test]
@@ -1011,8 +1276,12 @@ mod tests {
         let stairs = stairs_of(&polys);
         assert_eq!(stairs.len(), 1, "{stairs:?}");
         assert_eq!((stairs[0].low, stairs[0].high), (0.0, 6.0));
-        // Stepped onto at the lower ramp's middle and the upper ramp's.
+        // Stepped onto a quarter of the way in from each end, running east.
         assert_eq!((stairs[0].foot, stairs[0].top), ((2.5, 1.5), (7.5, 1.5)));
+        assert_eq!(
+            (stairs[0].up_way, stairs[0].down_way),
+            ((1.0, 0.0), (-1.0, 0.0))
+        );
         let mut floors = stacked();
         floors.stairs = stairs;
         let way = |level| {
@@ -1025,6 +1294,65 @@ mod tests {
         assert_eq!(way(0), [true]);
         assert_eq!(way(1), [false]);
         assert!(way(2).is_empty());
+    }
+
+    /// The stairs' signs are drawn and named under the pointer, unless Stairs is unticked under
+    /// Marker Visibility while it is Custom.
+    #[test]
+    fn stairs_are_drawn_unless_marker_visibility_leaves_them_out() {
+        use crate::ui::awareness::{MarkerVisibility, Settings, STAIRS};
+        use crate::ui::dungeon_view as dv;
+        let ramp = |x0: f32, z0: f32, z1: f32| {
+            (
+                vec![
+                    (x0, 0.0, z0),
+                    (x0 + 5.0, 0.0, z1),
+                    (x0 + 5.0, 3.0, z1),
+                    (x0, 3.0, z0),
+                ],
+                0x104,
+                true,
+            )
+        };
+        let polys = vec![ramp(0.0, 0.0, 3.0), ramp(5.0, 3.0, 6.0)];
+        let mut floors = stacked();
+        floors.stairs = stairs_of(&polys);
+        let stair = floors.stairs[0];
+        let area = crate::draw::Rect::new(0.0, 0.0, 400.0, 400.0);
+        let view = dv::View::of(&floors, area, stair.foot, 4.0, 0.0);
+        let at = view.on(stair.foot);
+        let scene = dv::Scene {
+            floors: &floors,
+            view,
+            area,
+            level: 0,
+            player: 0,
+            shows: dv::Shows::default(),
+            k: 1.0,
+            pointer: Some(at),
+        };
+        let art = crate::art::Art::empty();
+        let mut list = crate::draw::DrawList::default();
+        let mut draw = |shown: Settings| {
+            list.quads.clear();
+            let mut p = crate::ui::paint::Painter {
+                list: &mut list,
+                art: &art,
+                scale: 1.0,
+                screen: (400.0, 400.0),
+                fade: 1.0,
+            };
+            let named = dv::stairs(&mut p, &scene, shown);
+            (named, list.quads.len())
+        };
+        let (named, drawn) = draw(Settings::default());
+        assert_eq!(named.as_deref(), Some("Stairs up"));
+        assert!(drawn > 0, "the sign");
+        let mut off = Settings::default();
+        assert!(off.set(STAIRS.1, "false"));
+        assert_eq!(draw(off), (None, 0), "left out under Custom");
+        off.marker_visibility = Some(MarkerVisibility::All);
+        assert!(draw(off).1 > 0, "All shows them");
     }
 
     #[test]

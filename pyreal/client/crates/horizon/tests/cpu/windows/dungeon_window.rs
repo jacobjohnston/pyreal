@@ -1,0 +1,618 @@
+//! The Dungeon Map window, RynthAi's dungeon map and route editor: it shows the route on the level
+//! shown and those beside it, steps through the levels, turns with the player, adds, moves and
+//! deletes waypoints with Edit Route on, asks before anything unsaved is dropped or another route
+//! written over, and follows the text rules. The Map's Dungeon tab draws the same route from the
+//! same layer. An instrument draws it into a PNG file for a person to look at.
+
+use std::sync::Arc;
+
+use pyreal_horizon::art::Art;
+use pyreal_horizon::draw::{DrawList, Rect};
+use pyreal_horizon::options::HorizonOptions;
+use pyreal_horizon::ui::dungeon::Floors;
+use pyreal_horizon::ui::game::{Blip, BlipKind, GameState};
+use pyreal_horizon::ui::input::{vk, InputFrame};
+use pyreal_horizon::ui::panels::automation::CombatRequest;
+use pyreal_horizon::ui::panels::dungeon_window::Settings;
+use pyreal_horizon::ui::panels::navigation::{
+    MapSpot, NavAt, NavKind, NavPointView, NavRequest, NavView,
+};
+use pyreal_horizon::ui::panels::WindowId;
+use pyreal_horizon::ui::scheme::ColourScheme;
+use pyreal_horizon::ui::HorizonUi;
+use pyreal_primitives::ObjectId;
+
+use super::common::{breaks_text_rules, click_rect, in_world};
+use crate::Harness;
+
+/// Holtburg Dungeon's landblock.
+const BLOCK: u16 = 0x01F6;
+/// Where the player stands, in landblock metres.
+const YOU: (f32, f32, f32) = (50.0, -100.0, -12.0);
+
+/// A hall and a passage on the bottom level, a room over the hall's north end, and a room on a
+/// third level off to the north east.
+fn floors() -> Floors {
+    Floors::of_rooms(
+        BLOCK,
+        &[
+            (0x0100, (30.0, -120.0, 70.0, -80.0), -12.0),
+            (0x0101, (70.0, -104.0, 110.0, -96.0), -12.0),
+            (0x0102, (40.0, -92.0, 66.0, -68.0), 0.0),
+            (0x0103, (74.0, -70.0, 104.0, -50.0), 12.0),
+        ],
+    )
+}
+
+fn spot(x: f32, y: f32, z: f32) -> MapSpot {
+    MapSpot::of(
+        192.0 + f64::from(x),
+        246.0 * 192.0 + f64::from(y),
+        f64::from(z),
+    )
+}
+
+fn step(id: u64, kind: NavKind, label: &str, (x, y, z): (f32, f32, f32)) -> NavPointView {
+    NavPointView {
+        id,
+        kind,
+        label: label.into(),
+        detail: "97.80N, 99.60W".into(),
+        spot: Some(spot(x, y, z)),
+        ..NavPointView::default()
+    }
+}
+
+/// A saved loop: two waypoints on the bottom level and a wait on the level above.
+fn route() -> NavView {
+    NavView {
+        in_world: true,
+        file: Some("Holtburg.nav".into()),
+        name: "Holtburg".into(),
+        routes: vec!["Holtburg.nav".into(), "Mite Maze.nav".into()],
+        points: vec![
+            step(11, NavKind::Point, "Waypoint", (40.0, -110.0, -12.0)),
+            step(12, NavKind::Point, "Waypoint", (62.0, -100.0, -12.0)),
+            step(13, NavKind::Pause, "Wait", (50.0, -80.0, 0.0)),
+        ],
+        ..NavView::default()
+    }
+}
+
+fn in_the_dungeon() -> GameState {
+    GameState {
+        in_dungeon: true,
+        cell: Some(u32::from(BLOCK) << 16 | 0x0100),
+        local: Some(YOU),
+        ..in_world()
+    }
+}
+
+fn harness_and_art() -> (Harness, Arc<Art>) {
+    let scheme = ColourScheme::Horizon;
+    let pieces = pyreal_horizon::pieces::Pieces::built_in();
+    let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
+    let options = HorizonOptions {
+        colour_scheme: scheme,
+        rynthsuite: true,
+        ..HorizonOptions::default()
+    };
+    let h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), options),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (1920.0, 1080.0),
+    };
+    (h, art)
+}
+
+/// The window open in the dungeon over `view`.
+fn opened_with(state: &GameState, view: NavView) -> (Harness, Arc<Art>) {
+    let (mut h, art) = harness_and_art();
+    h.ui.windows.dungeon.floors = Some(Arc::new(floors()));
+    h.frame(state);
+    h.ui.windows.navigation.set_view(view);
+    h.ui.windows.open_by_name("dungeon-map");
+    for _ in 0..3 {
+        h.frame(state);
+    }
+    let _ = h.ui.windows.automation.take_combat_requests();
+    (h, art)
+}
+
+fn opened(view: NavView) -> (Harness, GameState) {
+    let state = in_the_dungeon();
+    let (h, _) = opened_with(&state, view);
+    (h, state)
+}
+
+fn find(h: &Harness, name: &str) -> Option<Rect> {
+    h.ui.windows
+        .dungeon_window
+        .controls
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, r)| *r)
+}
+
+fn click(h: &mut Harness, state: &GameState, name: &str) {
+    let r = find(h, name).unwrap_or_else(|| {
+        panic!(
+            "no control {name:?} in {:?}",
+            h.ui.windows.dungeon_window.controls
+        )
+    });
+    click_rect(h, state, r);
+}
+
+/// The route edits asked for since the last call.
+fn asked(h: &mut Harness) -> Vec<NavRequest> {
+    h.ui.windows
+        .automation
+        .take_combat_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            CombatRequest::Nav(n) => Some(n),
+            _ => None,
+        })
+        .collect()
+}
+
+fn shows(h: &Harness, text: &str) -> bool {
+    h.ui.windows.dungeon_window.texts.iter().any(|t| t == text)
+}
+
+/// Where the map drew the spot `(x, y)` last frame.
+fn on_map(h: &Harness, x: f32, y: f32) -> (f32, f32) {
+    h.ui.windows
+        .dungeon_window
+        .view
+        .expect("the map is drawn")
+        .on((x, y))
+}
+
+fn click_at(h: &mut Harness, state: &GameState, (x, y): (f32, f32)) {
+    click_rect(h, state, Rect::new(x - 1.0, y - 1.0, 2.0, 2.0));
+}
+
+fn drawn(h: &Harness) -> Vec<u64> {
+    let mut ids: Vec<u64> =
+        h.ui.windows
+            .dungeon_window
+            .drawn
+            .iter()
+            .map(|d| d.0)
+            .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The spot an add or a move asked for, in landblock metres.
+fn local(s: MapSpot) -> (f32, f32, f32) {
+    let (east, north, up) = s.metres();
+    #[allow(clippy::cast_possible_truncation)]
+    (
+        (east - 192.0) as f32,
+        (north - 246.0 * 192.0) as f32,
+        up as f32,
+    )
+}
+
+fn near(a: (f32, f32, f32), b: (f32, f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5 && (a.2 - b.2).abs() < 0.05
+}
+
+#[test]
+fn it_opens_by_name_and_shows_the_route_on_the_level_shown_and_those_beside_it() {
+    assert_eq!(
+        WindowId::from_name("dungeon-map"),
+        Some(WindowId::DungeonMap)
+    );
+    assert!(WindowId::ALL.contains(&WindowId::DungeonMap));
+    let (mut h, state) = opened(route());
+    assert!(h.ui.windows.is_open(WindowId::DungeonMap));
+    assert!(shows(&h, "Holtburg"));
+    assert!(shows(&h, "The route has 3 steps."));
+    // The player's level and the one over it, so all three steps.
+    assert_eq!(drawn(&h), [11, 12, 13]);
+    assert!(shows(&h, "Level 3 of 3"), "level 1 is the top");
+    let at = h.ui.windows.dungeon_window.drawn[0].1;
+    let want = on_map(&h, 40.0, -110.0);
+    assert!((at.0 - want.0).abs() < 1.0 && (at.1 - want.1).abs() < 1.0);
+    // Two up, the player's level is too far below to show its steps, until All Levels.
+    click(&mut h, &state, "up");
+    click(&mut h, &state, "up");
+    assert!(shows(&h, "Level 1 of 3"));
+    assert_eq!(drawn(&h), [13]);
+    click(&mut h, &state, "all levels");
+    assert_eq!(drawn(&h), [11, 12, 13]);
+    click(&mut h, &state, "all levels");
+    click(&mut h, &state, "here");
+    assert!(shows(&h, "Level 3 of 3"));
+    assert_eq!(drawn(&h), [11, 12, 13]);
+    click(&mut h, &state, "show route");
+    assert!(drawn(&h).is_empty());
+    assert!(asked(&mut h).is_empty(), "looking changes nothing");
+}
+
+#[test]
+fn outdoors_it_says_the_map_is_for_dungeons() {
+    let mut state = in_the_dungeon();
+    state.in_dungeon = false;
+    state.cell = Some(0xA9B4_0003);
+    let (h, _) = opened_with(&state, route());
+    assert!(shows(
+        &h,
+        "You are outdoors. The map shows while you are in a dungeon."
+    ));
+    assert!(find(&h, "map").is_none());
+    assert!(find(&h, "edit").is_none());
+    assert!(find(&h, "save as").is_some());
+}
+
+#[test]
+fn a_click_adds_nothing_until_edit_route_is_on() {
+    let (mut h, state) = opened(route());
+    let at = on_map(&h, 56.0, -90.0);
+    click_at(&mut h, &state, at);
+    assert!(asked(&mut h).is_empty());
+}
+
+#[test]
+fn edit_route_adds_after_the_step_selected_on_the_floor_clicked() {
+    let (mut h, state) = opened(route());
+    click(&mut h, &state, "edit");
+    assert!(h.ui.windows.dungeon_window.editing);
+    assert!(
+        !h.ui.windows.dungeon_window.follows(),
+        "the map holds still"
+    );
+    let at = on_map(&h, 56.0, -90.0);
+    click_at(&mut h, &state, at);
+    let asks = asked(&mut h);
+    let [NavRequest::AddOnMap(s, NavAt::End)] = asks.as_slice() else {
+        panic!("{asks:?}");
+    };
+    assert!(near(local(*s), (56.0, -90.0, -12.0)), "{:?}", local(*s));
+
+    // The step just added is selected, and the next goes after it.
+    let mut view = route();
+    view.points
+        .push(step(14, NavKind::Point, "Waypoint", (56.0, -90.0, -12.0)));
+    h.ui.windows.navigation.set_view(view);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.dungeon_window.selected, Some(14));
+    let at = on_map(&h, 45.0, -90.0);
+    click_at(&mut h, &state, at);
+    assert!(matches!(
+        asked(&mut h).as_slice(),
+        [NavRequest::AddOnMap(_, NavAt::After(14))]
+    ));
+
+    // Off every floor nothing is added.
+    let at = on_map(&h, 90.0, -75.0);
+    click_at(&mut h, &state, at);
+    assert!(asked(&mut h).is_empty());
+    assert!(shows(&h, "Click on a floor to add a step."));
+
+    // Escape lets the selection go and the window stays.
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.dungeon_window.selected, None);
+    assert!(h.ui.windows.is_open(WindowId::DungeonMap));
+    click(&mut h, &state, "edit");
+    assert!(!h.ui.windows.dungeon_window.editing);
+    assert!(h.ui.windows.dungeon_window.follows(), "following again");
+}
+
+#[test]
+fn edit_route_selects_drags_and_deletes_a_step() {
+    let (mut h, state) = opened(route());
+    click(&mut h, &state, "edit");
+    let first = on_map(&h, 40.0, -110.0);
+    click_at(&mut h, &state, first);
+    assert_eq!(h.ui.windows.dungeon_window.selected, Some(11));
+    assert!(asked(&mut h).is_empty());
+
+    // Dragged to another place on the floor.
+    let to = on_map(&h, 36.0, -86.0);
+    h.move_to(first.0, first.1);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.move_to(to.0, to.1);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let asks = asked(&mut h);
+    let [NavRequest::MoveOnMap(11, s)] = asks.as_slice() else {
+        panic!("{asks:?}");
+    };
+    assert!(near(local(*s), (36.0, -86.0, -12.0)), "{:?}", local(*s));
+
+    // Let go off the floor, it stays put.
+    let off = on_map(&h, 90.0, -75.0);
+    h.move_to(first.0, first.1);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.move_to(off.0, off.1);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    assert!(asked(&mut h).is_empty());
+
+    // A right click on a step offers the rest.
+    h.move_to(first.0, first.1);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.frame(&state);
+    click(&mut h, &state, "menu Go Here Next");
+    assert_eq!(asked(&mut h), vec![NavRequest::GoTo(11)]);
+    h.move_to(first.0, first.1);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.frame(&state);
+    click(&mut h, &state, "menu Delete");
+    assert_eq!(asked(&mut h), vec![NavRequest::Remove(vec![11])]);
+}
+
+#[test]
+fn dragging_the_map_pans_it_and_ends_following() {
+    let (mut h, state) = opened(route());
+    let scale = h.ui.windows.dungeon_window.view.expect("the map").scale;
+    let from = on_map(&h, 50.0, -90.0);
+    h.move_to(from.0, from.1);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.move_to(from.0 + 50.0, from.1);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    let w = &h.ui.windows.dungeon_window;
+    assert!(!w.follows());
+    let centre = w.sight.centre.expect("held where dragged");
+    assert!(
+        (centre.0 - (YOU.0 - 50.0 / scale)).abs() < 0.1,
+        "{centre:?}"
+    );
+    assert!(asked(&mut h).is_empty());
+    // Follow takes it back to the player.
+    click(&mut h, &state, "follow");
+    assert!(h.ui.windows.dungeon_window.follows());
+}
+
+#[test]
+fn nothing_unsaved_is_dropped_and_no_other_route_written_over_without_a_yes() {
+    let (mut h, state) = opened(NavView {
+        dirty: true,
+        ..route()
+    });
+    assert!(shows(&h, "Holtburg (unsaved)"));
+    click(&mut h, &state, "route");
+    click(&mut h, &state, "item Mite Maze");
+    assert!(asked(&mut h).is_empty());
+    assert!(shows(&h, "Drop the unsaved changes to Holtburg?"));
+    click(&mut h, &state, "confirm no");
+    assert!(asked(&mut h).is_empty());
+    click(&mut h, &state, "new");
+    click(&mut h, &state, "confirm yes");
+    assert_eq!(asked(&mut h), vec![NavRequest::New]);
+
+    // Save As to the name of another route asks first.
+    click(&mut h, &state, "save as");
+    h.input.chars = "mite maze".chars().collect();
+    h.frame(&state);
+    click(&mut h, &state, "name ok");
+    assert!(asked(&mut h).is_empty());
+    assert!(shows(&h, "Replace the route Mite Maze?"));
+    click(&mut h, &state, "confirm yes");
+    assert_eq!(
+        asked(&mut h),
+        vec![NavRequest::SaveOver("Mite Maze.nav".into())]
+    );
+
+    // A name no route has is saved at once.
+    click(&mut h, &state, "save as");
+    h.input.chars = "Lower hall".chars().collect();
+    h.frame(&state);
+    click(&mut h, &state, "name ok");
+    assert_eq!(asked(&mut h), vec![NavRequest::SaveAs("Lower hall".into())]);
+    click(&mut h, &state, "save");
+    click(&mut h, &state, "undo");
+    assert_eq!(asked(&mut h), vec![NavRequest::Save]);
+}
+
+#[test]
+fn every_line_the_window_shows_follows_the_text_rules() {
+    let mut state = in_the_dungeon();
+    state.targets = vec![Blip {
+        id: ObjectId(7),
+        dx: 0.0,
+        dy: 8.0,
+        kind: BlipKind::Creature,
+        colour: 0,
+        shape: 0,
+        name: "Drudge Skulker".into(),
+    }];
+    let (mut h, _) = opened_with(&state, route());
+    click(&mut h, &state, "edit");
+    let first = on_map(&h, 40.0, -110.0);
+    h.move_to(first.0, first.1);
+    h.frame(&state);
+    let (title, lines) = h.ui.windows.tip().cloned().expect("the step's tooltip");
+    assert_eq!(title, "Step 1, Waypoint");
+    let mut all = h.ui.windows.dungeon_window.texts.clone();
+    all.push(title);
+    all.extend(lines);
+    for t in &all {
+        assert!(
+            breaks_text_rules(t).is_none(),
+            "{t:?}: {:?}",
+            breaks_text_rules(t)
+        );
+    }
+}
+
+#[test]
+fn the_switches_are_kept_and_read_back() {
+    let mut s = Settings {
+        toolbar: false,
+        ..Settings::default()
+    };
+    s.shows.rotate = true;
+    s.shows.all_levels = true;
+    s.shows.explored = false;
+    s.shows.route = false;
+    assert_eq!(Settings::parse(&s.to_text()), s);
+    // An older file's marker sizes and switches are passed over.
+    let old = "doors=false\ncreatures=true\nrotate=true\nyou=2\nradar-show-monsters=true,1,11\n";
+    let read = Settings::parse(old);
+    assert!(read.shows.rotate);
+    assert_eq!(
+        Settings::parse("rubbish\nroute=maybe\n"),
+        Settings::default()
+    );
+}
+
+#[test]
+fn rotate_turns_the_map_to_the_player_except_while_edit_route_holds_it() {
+    let mut state = in_the_dungeon();
+    state.heading = 90.0;
+    let (mut h, _) = opened_with(&state, route());
+    let heading = |h: &Harness| h.ui.windows.dungeon_window.view.expect("the map").heading;
+    assert!(heading(&h).abs() < 1e-6, "north up at first");
+    click(&mut h, &state, "rotate");
+    assert!(h.ui.windows.dungeon_window.settings.shows.rotate);
+    assert!((heading(&h) - 90.0).abs() < 1e-6);
+    // Facing east, a step east of the player is straight above them on the map.
+    let you = on_map(&h, YOU.0, YOU.1);
+    let east = on_map(&h, YOU.0 + 10.0, YOU.1);
+    assert!(
+        (east.0 - you.0).abs() < 0.5 && east.1 < you.1,
+        "{you:?} {east:?}"
+    );
+    click(&mut h, &state, "edit");
+    assert!(heading(&h).abs() < 1e-6, "north up while editing");
+    click(&mut h, &state, "edit");
+    assert!((heading(&h) - 90.0).abs() < 1e-6, "turned again after");
+}
+
+#[test]
+fn the_zoom_slider_and_markers_key_work_and_the_window_follows_the_dashboard_s_size() {
+    use pyreal_horizon::ui::panels::options::tab;
+    let (mut h, state) = opened(route());
+    let scale = |h: &Harness| h.ui.windows.dungeon_window.view.expect("the map").scale;
+    let fit = scale(&h);
+    let slider = find(&h, "zoom").expect("the zoom slider");
+    click_rect(
+        &mut h,
+        &state,
+        Rect::new(slider.right() - 3.0, slider.y, 2.0, slider.h),
+    );
+    assert!(scale(&h) > fit * 6.0, "{} against {fit}", scale(&h));
+    click(&mut h, &state, "here");
+    assert!((scale(&h) - fit).abs() < 1e-3);
+    click(&mut h, &state, "markers");
+    assert!(h.ui.windows.is_open(WindowId::Options));
+    assert_eq!(h.ui.windows.options_page.tab, tab::INTERFACE);
+    assert!(pyreal_horizon::ui::panels::rynthai::follows_size(
+        WindowId::DungeonMap
+    ));
+    // The markers panel and the level buttons are gone.
+    for gone in ["level 1", "near levels", "markers reset", "reset"] {
+        assert!(find(&h, gone).is_none(), "{gone}");
+    }
+}
+
+#[test]
+fn the_map_s_dungeon_tab_draws_the_same_route_and_switches_it_off_on_its_own() {
+    let state = in_the_dungeon();
+    let (mut h, _) = opened_with(&state, route());
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&state);
+    h.frame(&state);
+    let steps = |h: &Harness| {
+        let mut ids: Vec<u64> = h.ui.windows.dungeon.steps.iter().map(|s| s.0).collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(steps(&h), drawn(&h), "both maps draw the same steps");
+    assert_eq!(steps(&h), [11, 12, 13]);
+    let route =
+        h.ui.windows
+            .dungeon
+            .controls
+            .iter()
+            .find(|c| c.0 == "Route")
+            .map(|c| c.1)
+            .expect("the Map's Route switch");
+    click_rect(&mut h, &state, route);
+    assert!(steps(&h).is_empty());
+    assert_eq!(
+        drawn(&h),
+        [11, 12, 13],
+        "the Dungeon Map's own switch is its own"
+    );
+    assert!(asked(&mut h).is_empty());
+}
+
+/// An instrument, not a check: draws the window into `<PYREAL_UI_SHOTS>/dungeon-map*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_dungeon_map_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let mut state = in_the_dungeon();
+    state.heading = 40.0;
+    state.targets = vec![
+        Blip {
+            id: ObjectId(7),
+            dx: -3.0,
+            dy: 9.0,
+            kind: BlipKind::Creature,
+            colour: 0,
+            shape: 0,
+            name: "Drudge Skulker".into(),
+        },
+        Blip {
+            id: ObjectId(8),
+            dx: 12.0,
+            dy: 6.0,
+            kind: BlipKind::Portal,
+            colour: 0,
+            shape: 0,
+            name: "Surface Portal".into(),
+        },
+    ];
+    let mut view = route();
+    view.dirty = true;
+    view.hunts = true;
+    view.next = Some(1);
+    view.points.extend([
+        step(14, NavKind::Checkpoint, "Checkpoint", (66.0, -112.0, -12.0)),
+        step(15, NavKind::Recall, "Recall", (90.0, -100.0, -12.0)),
+        step(16, NavKind::Portal, "Portal", (34.0, -84.0, -12.0)),
+    ]);
+    view.said = Some("Added step 6: Waypoint.".into());
+    let (mut h, art) = opened_with(&state, view);
+    h.move_to(0.0, 0.0);
+    h.frame(&state);
+    crate::ui_shots::write(&dir.join("dungeon-map.png"), &h, &art);
+    click(&mut h, &state, "rotate");
+    h.move_to(0.0, 0.0);
+    h.frame(&state);
+    crate::ui_shots::write(&dir.join("dungeon-map-turned.png"), &h, &art);
+    click(&mut h, &state, "rotate");
+    click(&mut h, &state, "all levels");
+    click(&mut h, &state, "edit");
+    h.move_to(0.0, 0.0);
+    h.frame(&state);
+    crate::ui_shots::write(&dir.join("dungeon-map-all.png"), &h, &art);
+}

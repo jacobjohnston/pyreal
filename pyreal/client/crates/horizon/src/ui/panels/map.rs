@@ -23,7 +23,6 @@ use pyreal_navigation::{MarkKind, PlaceKind as KnownKind, PlaceStore};
 use pyreal_primitives::num::math::hypotf;
 use pyreal_primitives::Position;
 use pyreal_scene::world_map::{Built, MapBuild, Pixels, WorldMap};
-use pyreal_ui_logic::panels::map as graphic;
 
 use super::Windows;
 use crate::art::{AcArt as _, Art, Family, Image, Sprite};
@@ -63,8 +62,6 @@ const WORLD: (f64, f64) = (-101.95, 102.05);
 
 /// How much a notch of the wheel zooms.
 const WHEEL_STEP: f32 = 1.25;
-/// How much a press of a zoom button zooms.
-const BUTTON_STEP: f32 = 1.5;
 /// How many screen pixels a picture pixel is drawn at, at the most.
 const MOST_MAGNIFIED: f32 = 3.0;
 /// The places built in for each era, by the era's name.
@@ -81,28 +78,46 @@ const TOWN_SIDE: u32 = 64;
 const PORTAL_NAMES_FROM: f32 = 4.0;
 /// The zoom from which spawn areas' names are written beside their marks.
 const SPAWN_NAMES_FROM: f32 = 2.0;
-/// A row of the Places list, in layout units.
-const KIND_ROW: f32 = 20.0;
-/// The Places list's width, in layout units.
-const KIND_LIST_W: f32 = 150.0;
 /// How near the pointer, in layout units, a mark answers it.
 const MARK_REACH: f32 = 6.0;
 /// A mark's side, in layout units.
 const MARK_SIDE: f32 = 5.0;
 /// How far, in layout units, the pointer may move between a press and its release for a click.
 const CLICK_SLOP: f32 = 4.0;
-/// The map's button that opens the Travel window.
-const TRAVEL: &str = "Travel";
-/// What a click on the picture offers at the place clicked, and a click on a link's arrow there.
-pub const CREATE_WAYPOINT: &str = "Create Waypoint";
-/// What puts the waypoint's place on the chat line.
-pub const SHARE_WAYPOINT: &str = "Share Waypoint";
+/// The map's button that opens the Interface options, where the markers are set.
+pub const MARKERS: &str = "Markers";
+const MARKERS_TIP: &str = "Opens the Interface options, where you set how the markers look.";
+/// The magnifier's button, which shows the whole map: its name and what its tooltip says.
+pub const RESET_ZOOM: &str = "Reset Zoom";
+/// The zoom control's minus and plus boxes.
+pub const ZOOM_OUT: &str = "Zoom Out";
+pub const ZOOM_IN: &str = "Zoom In";
+const RESET_ZOOM_TIP: &str = "Shows the whole map.";
+/// What a click on a link's arrow offers there.
+pub const CREATE_WAYPOINT: &str = "Set Waypoint";
+/// The right-click menu's choices: on a map item, then anywhere on the map.
+pub const NAVIGATE: &str = crate::ui::travel::NAVIGATE;
+pub const SHARE_LOCATION: &str = "Share Location";
+pub const ADD_TO_JOURNAL: &str = "Add to Journal";
+pub const FORGET_CORPSE: &str = "Forget Corpse";
+pub const SET_WAYPOINT: &str = "Set Waypoint";
+pub const CREATE_ROUTE: &str = "Create Route";
+/// Why Create Route is greyed: RynthSuite off, or a world without routes.
+pub const ROUTE_NEEDS_RYNTHSUITE: &str =
+    "Turn on Enable RynthSuite in the Interface options to make routes.";
+pub const ROUTE_REFUSED: &str = "This world doesn't allow RynthSuite's routes.";
+/// Create Route's question before it drops a route with unsaved changes, and its answers.
+pub const DROP_THEM: &str = "Drop Them";
+pub const CANCEL: &str = "Cancel";
+/// A map item's tooltip line that names its menu.
+const MENU_TIP: &str = "Right click for more choices.";
 
 /// The zoom the map opens at to show a journal page's place.
 const JOURNAL_ZOOM: f32 = 2.5;
-/// A journal page's mark's side, in layout units, and its colour.
-const JOURNAL_MARK: f32 = 9.0;
-const JOURNAL_COLOUR: u32 = 0xFFD9_C27A;
+/// A journal page's quill, its side in layout units, its orange and its dark edge.
+const JOURNAL_MARK: f32 = 16.0;
+pub const JOURNAL_COLOUR: u32 = 0xFFF0_8A24;
+pub const JOURNAL_EDGE: u32 = 0xFF20_1408;
 /// The waypoint's marker, on the screen at this many layout units a side.
 const WAYPOINT_UNITS: f32 = 26.0;
 /// The corpse's marker, on the screen at this many layout units a side.
@@ -110,17 +125,21 @@ const CORPSE_UNITS: f32 = 22.0;
 /// What sets the waypoint to the corpse, here and under the radar.
 pub const SET_WAYPOINT_TO_CORPSE: &str = "Set Waypoint to Corpse";
 
-/// An administrator's arrow, on the screen at this many layout units tall.
-const ARROW_UNITS: f32 = 30.0;
-/// The arrow's picture's side, in its pixels.
+/// The player's arrow, the radar's tinted green, on the screen at this many layout units tall.
+const YOU_UNITS: f32 = 24.0;
+pub const YOU_TINT: u32 = 0xFF70_FF60;
+/// The width of its white edge, in layout units.
+const YOU_EDGE: f32 = 1.5;
+/// The drawn arrow's picture's side, in its pixels.
 const ARROW_SIDE: u32 = 64;
 /// A link's arrow, on the screen at this many layout units a side, what it is kept under and its
 /// fill: blue, green and red.
 const PIN_UNITS: f32 = 26.0;
 const PIN_KEY: &str = "map.pin";
 const PIN_FILL: [f32; 3] = [240.0, 200.0, 60.0];
-/// An administrator's arrow's fill.
-const ADMIN_FILL: [f32; 3] = [32.0, 32.0, 224.0];
+/// The player's arrow drawn when the radar's is missing, and its fill.
+const YOU_KEY: &str = "map.you";
+const YOU_FILL: [f32; 3] = [48.0, 192.0, 48.0];
 /// The arrow's corners in its picture, from its tip, which points straight down at the middle of
 /// the bottom edge but for a margin for its edge's filter.
 const ARROW: [(f32, f32); 4] = [(32.0, 62.0), (10.0, 4.0), (32.0, 18.0), (54.0, 4.0)];
@@ -177,7 +196,7 @@ pub enum PlaceKind {
 }
 
 impl PlaceKind {
-    /// Every kind, in the order the Places list shows them.
+    /// Every kind.
     pub const ALL: [Self; 17] = [
         Self::Town,
         Self::Landmark,
@@ -225,30 +244,6 @@ impl PlaceKind {
             Self::Bindstone => "bindstone",
             Self::Spawn => "spawn",
             Self::Camp => "camp",
-        }
-    }
-
-    /// Its name in the Places list.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Town => "Towns",
-            Self::Landmark => "Landmarks",
-            Self::Cottage => "Cottages",
-            Self::Villa => "Villas",
-            Self::Mansion => "Mansions",
-            Self::Lifestone => "Lifestones",
-            Self::Dungeon => "Dungeons",
-            Self::Portal => "Portals",
-            Self::Drop => "Portal drops",
-            Self::MeetingHall => "Meeting halls",
-            Self::Apartments => "Apartments",
-            Self::Vendor => "Vendors",
-            Self::Npc => "People",
-            Self::Collector => "Collectors",
-            Self::Bindstone => "Bindstones",
-            Self::Spawn => "Spawn areas",
-            Self::Camp => "Camps",
         }
     }
 
@@ -386,6 +381,26 @@ pub fn position_at(ns: f64, ew: f64) -> Option<Position> {
     ))
 }
 
+/// The ground's height at `at`, an outdoor position, from the landscape of the data `art` holds.
+pub(crate) fn ground_height(art: &Art, at: &Position) -> Option<f32> {
+    let store = art.ac_data()?;
+    let region = pyreal_world_data::landblock::load_region(&store).ok()?;
+    let land = pyreal_world_data::land_source::DatLandSource::new(store, &region).ok()?;
+    let block = pyreal_primitives::LandblockId(u16::try_from(at.cell.0 >> 16).ok()?);
+    land.ground_height(block, at.frame.origin.x, at.frame.origin.y)
+}
+
+/// Whether interior cell `cell` of `store` is a dungeon's room, which can't see outside, rather
+/// than a building's; `None` when the data has no such cell.
+#[must_use]
+pub fn cell_underground(store: &pyreal_dat::RetailDatStore, cell: u32) -> Option<bool> {
+    use pyreal_assets::Decode as _;
+    let id = pyreal_primitives::DataId(cell);
+    let bytes = store.read_typed(pyreal_dat::DbType::Cell, id).ok()?;
+    let cell = pyreal_assets::EnvCell::decode_payload_in(store.era_of(id), id, &bytes).ok()?;
+    Some(cell.flags & 1 == 0)
+}
+
 /// The places built in for an era, from a place store of marks alone; none from text that is no
 /// place store. Their towns and landmarks are those the era's own in-game map drew.
 #[must_use]
@@ -393,16 +408,17 @@ pub fn read_places(bytes: &[u8]) -> Vec<Place> {
     std::str::from_utf8(bytes)
         .ok()
         .and_then(|t| PlaceStore::from_text(t).ok())
-        .map(|store| marks(&store, true))
+        .map(|store| marks(&store, true, &|_| None))
         .unwrap_or_default()
 }
 
-/// A store's marks as places; `built_in` for an era's own list, whose towns and landmarks are on
-/// its map.
-fn marks(store: &PlaceStore, built_in: bool) -> Vec<Place> {
+/// A store's marks as places, less those `underground` says stand in a dungeon; `built_in` for
+/// an era's own list, whose towns and landmarks are on its map.
+fn marks(store: &PlaceStore, built_in: bool, underground: Underground<'_>) -> Vec<Place> {
     store
         .marks()
         .iter()
+        .filter(|m| m.at.cell.0 & 0xFFFF < 0x100 || underground(m.at.cell.0) != Some(true))
         .map(|m| {
             let (ns, ew) = spot(&m.at);
             let kind = PlaceKind::of_mark(m.kind);
@@ -490,11 +506,26 @@ fn with_built_in_marks(mut drawn: Vec<Place>, built_in: &[Place]) -> Vec<Place> 
 /// - else, or for text that is no place store, the built-in places.
 #[must_use]
 pub fn drawn_places(served: Option<&str>, built_in: Vec<Place>) -> Vec<Place> {
+    drawn_places_in(served, built_in, &|_| None)
+}
+
+/// Whether interior cell `cell` is a dungeon's room: `Some(true)` for one that can't see outside,
+/// `Some(false)` for a building's, `None` with no record of it.
+pub type Underground<'a> = &'a dyn Fn(u32) -> Option<bool>;
+
+/// [`drawn_places`], with `underground` telling a dungeon's room from a building's. Without its
+/// word a room in a landblock with nothing outdoors and nothing built in is a dungeon's.
+#[must_use]
+pub fn drawn_places_in(
+    served: Option<&str>,
+    built_in: Vec<Place>,
+    underground: Underground<'_>,
+) -> Vec<Place> {
     let Some(store) = served.and_then(|t| PlaceStore::from_text(t).ok()) else {
         return built_in;
     };
     if !store.marks().is_empty() {
-        return with_built_in_marks(marks(&store, false), &built_in);
+        return with_built_in_marks(marks(&store, false, underground), &built_in);
     }
     if store.places().is_empty() {
         return built_in;
@@ -537,7 +568,9 @@ pub fn drawn_places(served: Option<&str>, built_in: Vec<Place>) -> Vec<Place> {
     };
     let mut drops: Vec<Place> = Vec::new();
     for p in store.places() {
-        if !outdoors(&p.at) && !land.contains(&block(&p.at)) {
+        if !outdoors(&p.at)
+            && underground(p.at.cell.0).unwrap_or_else(|| !land.contains(&block(&p.at)))
+        {
             continue;
         }
         let at = spot(&p.at);
@@ -668,20 +701,45 @@ pub struct MapWorld {
     overview: Option<Pixels>,
 }
 
+/// The menu's rows: each choice, and why it is greyed.
+type MenuRows = Vec<(&'static str, Option<&'static str>)>;
+
+/// What a right click on the map was on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapItem {
+    /// A place, or a link's arrow.
+    Place,
+    Waypoint,
+    Corpse,
+    /// A journal page.
+    Page,
+}
+
+/// The right-click menu: where it opened, the place it acts on and its name, and the item there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapMenu {
+    pub at: (f32, f32),
+    pub place: (f64, f64),
+    pub name: Option<String>,
+    pub item: Option<MapItem>,
+}
+
 /// What the places were read from: the world's era, and its own document by its address.
-type PlacesFrom = (pyreal_primitives::EraId, Option<usize>);
+type PlacesFrom = (pyreal_primitives::EraId, Option<usize>, bool);
 
 /// Which part of the picture the map window shows.
 #[derive(Debug)]
 pub struct MapView {
-    /// How many times the fit: 1 shows the whole picture.
+    /// How many times the fit: 1 shows the whole picture across the view's shorter side.
     pub zoom: f32,
+    /// The size of the view on the screen, which sets the shape of the part shown.
+    frame: (f32, f32),
     /// The picture's pixel in the middle of the view.
     pub centre: (f32, f32),
-    /// Where the out, in and Reset buttons were drawn this frame.
-    pub buttons: Option<[Rect; 3]>,
-    /// What was drawn under the picture this frame, by name: the buttons, the coordinates, the
-    /// journal's controls and the date and time, which must never overlap.
+    /// Where the controls over the picture stand this frame.
+    pub overlays: Vec<Rect>,
+    /// The controls this frame, by name: the zoom slider and the buttons under the picture, the
+    /// coordinates and the date and time over it, which must never overlap.
     pub bar: Vec<(&'static str, Rect)>,
     /// Where the pointer last was in a pan under way.
     drag: Option<(f32, f32)>,
@@ -693,7 +751,9 @@ pub struct MapView {
     /// The waypoint marker's tooltip, while the pointer is on it.
     pub(super) waypoint_tip: Option<(String, Vec<String>)>,
     /// Where the waypoint's marker was drawn this frame.
-    waypoint_mark: Option<Rect>,
+    pub waypoint_mark: Option<Rect>,
+    /// Where the player's arrow was drawn this frame.
+    pub you_mark: Option<Rect>,
     /// Where the corpse's marker was drawn this frame.
     pub corpse_mark: Option<Rect>,
     /// The arrow a coordinate link stood on the map: its place, and the name a waypoint there takes.
@@ -704,14 +764,22 @@ pub struct MapView {
     pub offer: Option<((f64, f64), Option<String>)>,
     /// Where Create Waypoint was drawn this frame.
     pub offer_button: Option<Rect>,
+    /// The right-click menu open on the map.
+    pub menu: Option<MapMenu>,
+    /// Create Route waiting for a yes to drop the unsaved route: the place, and where it was asked.
+    pub route_ask: Option<((f64, f64), (f32, f32))>,
+    /// The question is Navigate's, to the place of this name.
+    pub route_ask_navigate: Option<String>,
+    /// The question's buttons this frame.
+    pub route_ask_buttons: Vec<(&'static str, Rect)>,
+    /// The menu's rows drawn this frame: each choice, where, and why it is greyed.
+    pub menu_rows: Vec<(&'static str, Rect, Option<&'static str>)>,
+    /// The journal page under the pointer this frame: its place and name.
+    page_pointed: Option<((f64, f64), String)>,
     /// The tiles drawn, and when a view last needed each.
     tiles: HashMap<(u32, u32), f64>,
     /// The places, once read, and what from: the era, and the world's own document by address.
     places: Option<(PlacesFrom, Arc<Vec<Place>>)>,
-    /// The kinds an administrator has turned off in the Places list.
-    pub hidden: Vec<PlaceKind>,
-    /// Whether the Places list is open.
-    pub kinds_open: bool,
     /// The world the picture is drawn from.
     pub world: MapWorld,
 }
@@ -720,8 +788,9 @@ impl Default for MapView {
     fn default() -> Self {
         Self {
             zoom: 1.0,
+            frame: (1.0, 1.0),
             centre: (MAP_SIZE / 2.0, MAP_SIZE / 2.0),
-            buttons: None,
+            overlays: Vec::new(),
             bar: Vec::new(),
             drag: None,
             press: None,
@@ -729,31 +798,35 @@ impl Default for MapView {
             pointed_name: None,
             waypoint_tip: None,
             waypoint_mark: None,
+            you_mark: None,
             corpse_mark: None,
             pin: None,
             pin_mark: None,
             offer: None,
             offer_button: None,
+            menu: None,
+            route_ask: None,
+            route_ask_navigate: None,
+            route_ask_buttons: Vec::new(),
+            menu_rows: Vec::new(),
+            page_pointed: None,
             tiles: HashMap::new(),
             places: None,
-            hidden: Vec::new(),
-            kinds_open: false,
             world: MapWorld::default(),
         }
     }
 }
 
 impl MapView {
-    /// The part of the picture shown, in its pixels.
+    /// The part of the picture shown, in its pixels: shaped as the view, its shorter side
+    /// `MAP_SIZE / zoom` across.
     #[must_use]
     pub fn shown(&self) -> Rect {
+        let (w, h) = self.frame;
+        let side = w.min(h).max(1.0);
         let span = MAP_SIZE / self.zoom;
-        Rect::new(
-            self.centre.0 - span / 2.0,
-            self.centre.1 - span / 2.0,
-            span,
-            span,
-        )
+        let (sw, sh) = (span * w / side, span * h / side);
+        Rect::new(self.centre.0 - sw / 2.0, self.centre.1 - sh / 2.0, sw, sh)
     }
 
     /// The screen point of picture pixel `at`, the view drawn over `area`.
@@ -772,12 +845,21 @@ impl MapView {
         (shown.x + (at.0 - area.x) * k, shown.y + (at.1 - area.y) * k)
     }
 
-    /// The view held on the picture, at a zoom `area` can show.
+    /// The view shaped as `area` and held on the picture, at a zoom `area` can show; along a side
+    /// that shows more than the whole picture, the picture stays in the middle.
     fn settle(&mut self, area: Rect) {
+        self.frame = (area.w.max(1.0), area.h.max(1.0));
         self.zoom = self.zoom.clamp(1.0, most_zoom(area));
-        let half = MAP_SIZE / self.zoom / 2.0;
-        self.centre.0 = self.centre.0.clamp(half, MAP_SIZE - half);
-        self.centre.1 = self.centre.1.clamp(half, MAP_SIZE - half);
+        let shown = self.shown();
+        let hold = |at: f32, span: f32| {
+            let half = span / 2.0;
+            if span >= MAP_SIZE {
+                MAP_SIZE / 2.0
+            } else {
+                at.clamp(half, MAP_SIZE - half)
+            }
+        };
+        self.centre = (hold(self.centre.0, shown.w), hold(self.centre.1, shown.h));
     }
 
     /// Zoom to `zoom`, picture pixel `anchor` staying where it is on the screen.
@@ -793,8 +875,13 @@ impl MapView {
     }
 
     /// The tiles under the view, each with the part of the picture it draws.
+    #[cfg(test)]
     fn tiles_shown(&self) -> Vec<((u32, u32), Rect)> {
-        let shown = self.shown();
+        Self::tiles_under(self.shown())
+    }
+
+    /// The tiles under the part `shown` of the picture, each with the part of it it draws.
+    fn tiles_under(shown: Rect) -> Vec<((u32, u32), Rect)> {
         let mut tiles = Vec::new();
         for row in 0..TILES {
             for col in 0..TILES {
@@ -897,6 +984,77 @@ impl MapView {
             art.cached(OVERVIEW_KEY, || Some(image(overview)));
         }
     }
+
+    /// The part `shown` of the picture, in its pixels, drawn over `area`: the picture of the
+    /// whole, or its tiles where it is drawn larger than that has pixels for, over the sea. The
+    /// Map draws its view through it, and the Navigation window its map.
+    pub fn draw_part(&mut self, p: &mut Painter<'_>, time: f64, area: Rect, shown: Rect) {
+        let close = area.w / shown.w.max(1e-3) * MAP_SIZE > OVERVIEW * OVERVIEW_STRETCH;
+        self.keep_picture(p.art);
+        let overview = p.art.lookup(OVERVIEW_KEY).flatten();
+        // The sea under it all, past the picture's edges where the view shows more than it.
+        let [r, g, b] = pyreal_scene::world_map::sea_colour();
+        p.fill(area, u32::from_be_bytes([0xFF, r, g, b]));
+        let on_screen = |part: Rect| {
+            let k = area.w / shown.w;
+            Rect::new(
+                area.x + (part.x - shown.x) * k,
+                area.y + (part.y - shown.y) * k,
+                part.w * k,
+                part.h * k,
+            )
+        };
+        let draw_overview = |p: &mut Painter<'_>| {
+            let whole_picture = Rect::new(0.0, 0.0, MAP_SIZE, MAP_SIZE);
+            if let (Some(whole), Some(part)) = (&overview, shown.intersect(&whole_picture)) {
+                let k = whole.src.w / MAP_SIZE;
+                let src = Rect::new(part.x * k, part.y * k, part.w * k, part.h * k);
+                p.sprite(&Sprite { src, ..*whole }, on_screen(part), WHITE);
+            }
+        };
+        if !close {
+            draw_overview(p);
+            self.let_tiles_go(p.art, time - TILE_KEPT);
+            return;
+        }
+        let map = match &self.world.picture {
+            Picture::Ready(map) => Some(Arc::clone(map)),
+            _ => None,
+        };
+        let mut drawn = false;
+        let mut parts = Vec::new();
+        let mut waiting = false;
+        for ((col, row), part) in Self::tiles_under(shown) {
+            let key = tile_key(col, row);
+            let tile = p.art.lookup(&key).unwrap_or_else(|| {
+                let map = map.as_ref().filter(|_| !drawn)?;
+                drawn = true;
+                p.art
+                    .cached(&key, || Some(image(map.tile((col as usize, row as usize)))))
+            });
+            match tile {
+                Some(tile) => {
+                    self.tiles.insert((col, row), time);
+                    parts.push((tile, (col, row), part));
+                }
+                None => waiting = true,
+            }
+        }
+        if waiting {
+            draw_overview(p);
+        }
+        for (tile, (col, row), part) in parts {
+            #[allow(clippy::cast_precision_loss)]
+            let src = Rect::new(
+                part.x - col as f32 * TILE,
+                part.y - row as f32 * TILE,
+                part.w,
+                part.h,
+            );
+            p.sprite(&Sprite { src, ..tile }, on_screen(part), WHITE);
+        }
+        self.let_tiles_go(p.art, time - TILE_KEPT);
+    }
 }
 
 /// `pixels` as the art keeps a picture.
@@ -959,6 +1117,79 @@ fn arrow_image(fill: [f32; 3]) -> Image {
         height: ARROW_SIDE,
         bgra,
     }
+}
+
+/// The radar's arrow, the part `src` of `atlas`, tinted [`YOU_TINT`] over a white edge
+/// [`YOU_EDGE`] layout units wide, with a margin for the edge.
+fn you_image(atlas: &Image, src: Rect) -> Option<Image> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (x0, y0, w, h) = (src.x as u32, src.y as u32, src.w as u32, src.h as u32);
+    // The edge in the piece's own pixels, as wide on the screen at every size of the piece.
+    #[allow(clippy::cast_precision_loss)]
+    let edge = YOU_EDGE * h as f32 / YOU_UNITS;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let m = edge.ceil() as u32 + 1;
+    let (ow, oh) = (w + 2 * m, h + 2 * m);
+    let alpha = |x: i64, y: i64| -> f32 {
+        if x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(h) {
+            return 0.0;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let a = atlas.pixel(x0 + x as u32, y0 + y as u32)[3];
+        f32::from(a) / 255.0
+    };
+    let tint = YOU_TINT.to_be_bytes();
+    let reach = i64::from(m);
+    let mut bgra = Vec::with_capacity((ow * oh * 4) as usize);
+    for oy in 0..i64::from(oh) {
+        for ox in 0..i64::from(ow) {
+            let (sx, sy) = (ox - reach, oy - reach);
+            // The white edge: the arrow grown by `edge`, softened over its last pixel.
+            let mut white: f32 = 0.0;
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    #[allow(clippy::cast_precision_loss)]
+                    let d = ((dx * dx + dy * dy) as f32).sqrt();
+                    let soft = (edge + 0.5 - d).clamp(0.0, 1.0);
+                    if soft > 0.0 {
+                        // A thin, soft tip grows a whole edge too.
+                        let a = (alpha(sx + dx, sy + dy) * 2.0).min(1.0);
+                        white = white.max(a * soft);
+                    }
+                }
+            }
+            let [b, g, r, a] = if sx >= 0 && sy >= 0 && sx < i64::from(w) && sy < i64::from(h) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                atlas.pixel(x0 + sx as u32, y0 + sy as u32)
+            } else {
+                [0; 4]
+            };
+            let fa = f32::from(a) / 255.0;
+            let out_a = fa + white * (1.0 - fa);
+            let mix = |c: u8, t: u8| {
+                let tinted = f32::from(c) * f32::from(t) / 255.0;
+                let v = (tinted * fa + 255.0 * white * (1.0 - fa)) / out_a.max(1e-6);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                // LINT-OK: a colour channel within 0..255.
+                {
+                    v.clamp(0.0, 255.0) as u8
+                }
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // LINT-OK: a coverage in 0..1 scaled to a byte.
+            bgra.extend_from_slice(&[
+                mix(b, tint[3]),
+                mix(g, tint[2]),
+                mix(r, tint[1]),
+                (out_a * 255.0).round() as u8,
+            ]);
+        }
+    }
+    Some(Image {
+        width: ow,
+        height: oh,
+        bgra,
+    })
 }
 
 /// Which of the retail map's town glyphs a town wears: its heritage's, or a settlement's.
@@ -1162,22 +1393,9 @@ pub fn town_icon(style: TownStyle) -> Image {
     }
 }
 
-/// Where the Places list is drawn over the picture `area`, at scale `k`.
-fn kinds_rect(area: Rect, k: f32) -> Rect {
-    #[allow(clippy::cast_precision_loss)] // LINT-OK: a handful of rows.
-    let rows = PlaceKind::ALL.len() as f32;
-    let w = KIND_LIST_W * k;
-    Rect::new(
-        area.right() - w - 8.0 * k,
-        area.y + 8.0 * k,
-        w,
-        (rows * KIND_ROW + 8.0) * k,
-    )
-}
-
 /// The most `area` zooms the picture.
 fn most_zoom(area: Rect) -> f32 {
-    (MOST_MAGNIFIED * MAP_SIZE / area.w.max(1.0)).max(1.0)
+    (MOST_MAGNIFIED * MAP_SIZE / area.w.min(area.h).max(1.0)).max(1.0)
 }
 
 /// `text` written as a link from `(x, y)`: underlined in its own colour. Where it was drawn, and
@@ -1211,104 +1429,213 @@ pub const DATE_PREFIX: &str = "Date: ";
 /// See [`DATE_PREFIX`].
 pub const TIME_PREFIX: &str = "Time: ";
 
-/// The room under the picture: two rows of controls, the date's row and a margin, in points.
-const UNDER: f32 = 92.0;
-/// Where the date's row starts under the picture, in points: past the two rows of controls.
-const DATE_ROW_AT: f32 = 64.0;
-/// The date's row's height, in points.
-const DATE_ROW: f32 = 20.0;
-/// The width of the button that zooms the map back out to the whole of it, `Reset`, in points:
-/// room for its word at the buttons' size.
-const RESET_WIDTH: f32 = 66.0;
+/// The controls over the map stand this far in from its sides and its foot, clear of the
+/// coordinates written along its edges, in points.
+pub(super) const OVER_X: f32 = 38.0;
+pub(super) const OVER_Y: f32 = 26.0;
+/// A control's height, the room between two, the magnifier's side on its button, and the most
+/// the zoom control runs across, in points.
+const CONTROL_H: f32 = 26.0;
+const CONTROL_GAP: f32 = 6.0;
+const LENS: f32 = 16.0;
+const ZOOM_W: f32 = 260.0;
+/// How much a press of the zoom control's minus or plus zooms.
+const BUTTON_STEP: f32 = 1.5;
+/// The panel of controls under the map: its height and the room at its ends, in points.
+const PANEL_H: f32 = 38.0;
+const PANEL_PAD: f32 = 8.0;
+/// The room inside a backing at either end of its text, in points.
+const CHIP_PAD: f32 = 8.0;
+/// A backing's fill and its rim.
+const CHIP_FILL: u32 = 0xC014_120C;
+const CHIP_RIM: u32 = 0x99C8_9B4E;
+/// The panel's top rule.
+const PANEL_RULE: u32 = 0xFF4A_3E28;
+/// The grid: its lines, the band along the edges its coordinates are written in, in points, the
+/// coordinates' colour, and the closest its lines come in points.
+const GRID_LINE: u32 = 0x38FF_FFFF;
+const GRID_BAND: f32 = 20.0;
+const GRID_TEXT: u32 = 0xFFF3_EAD2;
+const GRID_MIN: f32 = 64.0;
+/// The steps the grid's lines may stand apart, in the game's coordinates.
+const GRID_STEPS: [f64; 7] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
 
-/// The part of `src` of the picture `tex` that holds ink (any texel not wholly clear), in its
-/// texels: its left, top, right and bottom, the last two just past the ink.
-fn inked(art: &Art, tex: crate::art::TexId, src: Rect) -> Option<(f32, f32, f32, f32)> {
-    let pixels = art.pixels(tex)?;
-    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
-    // LINT-OK: a glyph's place in its page, whole texels inside the page.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let (x0, y0, x1, y1) = (
-        (src.x.max(0.0) as usize).min(w),
-        (src.y.max(0.0) as usize).min(h),
-        (src.right().max(0.0) as usize).min(w),
-        (src.bottom().max(0.0) as usize).min(h),
+/// Where the controls stand this frame: in the panel under the map, then over the map's foot.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MapLayout {
+    lens: Rect,
+    zoom: Rect,
+    markers: Rect,
+    teleport: Option<Rect>,
+    coords: Option<Rect>,
+    date: Option<Rect>,
+    time: Option<Rect>,
+}
+
+impl MapLayout {
+    /// Every control's place.
+    fn all(&self) -> Vec<Rect> {
+        [self.lens, self.zoom, self.markers]
+            .into_iter()
+            .chain(self.teleport)
+            .chain(self.coords)
+            .chain(self.date)
+            .chain(self.time)
+            .collect()
+    }
+}
+
+/// The player's coordinates' style over the map.
+fn coords_style(ctx: &Ctx<'_>) -> TextStyle {
+    TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge())
+}
+
+/// The panel under the map in `body`, and the map over it.
+fn map_split(body: Rect, k: f32) -> (Rect, Rect) {
+    let h = (PANEL_H * k).round();
+    let area = Rect::new(
+        body.x.round(),
+        body.y.round(),
+        body.w.floor(),
+        (body.h - h).floor(),
     );
-    let mut ink: Option<(usize, usize, usize, usize)> = None;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let alpha = match (u32::try_from(x), u32::try_from(y)) {
-                (Ok(tx), Ok(ty)) => pixels.pixel(tx, ty)[3],
-                _ => 0,
-            };
-            if alpha > 0 {
-                let (l, t, r, b) = ink.unwrap_or((x, y, x + 1, y + 1));
-                ink = Some((l.min(x), t.min(y), r.max(x + 1), b.max(y + 1)));
-            }
+    (area, Rect::new(area.x, area.bottom(), area.w, h))
+}
+
+/// Where the controls stand: in `panel` under the map the magnifier's button and the zoom
+/// control at the left, and an administrator's Teleport portal, then Markers, at the right; over the foot of `area` the
+/// player's coordinates in the middle over the game's date and time.
+fn map_layout(p: &Painter<'_>, state: &GameState, (area, panel): (Rect, Rect)) -> MapLayout {
+    let k = p.scale;
+    let (h, gap) = (CONTROL_H * k, CONTROL_GAP * k);
+    let y = panel.y + (panel.h - h) / 2.0;
+    let mw = kit::button_label_width(p, MARKERS) + 24.0 * k;
+    let markers = Rect::new(panel.right() - PANEL_PAD * k - mw, y, mw, h);
+    let teleport = state
+        .is_admin
+        .then(|| Rect::new(markers.x - gap - h, y, h, h));
+    let lens = Rect::new(panel.x + PANEL_PAD * k, y, h, h);
+    // The zoom control takes the room the buttons leave, up to its most.
+    let end = teleport.map_or(markers.x, |t| t.x) - 3.0 * gap;
+    let x = lens.right() + gap;
+    let zoom = Rect::new(x, y, (end - x).clamp(0.0, ZOOM_W * k), h);
+    let (left, right, bottom) = (
+        area.x + OVER_X * k,
+        area.right() - OVER_X * k,
+        area.bottom() - OVER_Y * k,
+    );
+    let small = TextStyle::new(Family::Body, 12.0, WHITE);
+    let (date, time, row) = match &state.game_time {
+        Some((date, time)) => {
+            let y = bottom - h;
+            let dw = p.measure(&small, &format!("{DATE_PREFIX}{date}")) + 2.0 * CHIP_PAD * k;
+            let tw = p.measure(&small, &format!("{TIME_PREFIX}{time}")) + 2.0 * CHIP_PAD * k;
+            (
+                Some(Rect::new(left, y, dw, h)),
+                Some(Rect::new(right - tw, y, tw, h)),
+                y - gap,
+            )
         }
+        None => (None, None, bottom),
+    };
+    let coords = state.coords.map(|(n, e)| {
+        let style = TextStyle::new(Family::Body, 14.0, WHITE);
+        let w = p.measure(&style, &coords_text(n, e)) + 2.0 * CHIP_PAD * k;
+        Rect::new(area.x + (area.w - w) / 2.0, row - h, w, h)
+    });
+    MapLayout {
+        lens,
+        zoom,
+        markers,
+        teleport,
+        coords,
+        date,
+        time,
     }
-    // LINT-OK: texel indices inside a page, far inside f32's exact range.
-    #[allow(clippy::cast_precision_loss)]
-    ink.map(|(l, t, r, b)| (l as f32, t as f32, r as f32, b as f32))
 }
 
-/// The left and right of the ink of the letters drawn since quad `from` (a line of `style`), in
-/// screen pixels: their own pass, not the edge drawn about them.
-fn ink_across(p: &Painter<'_>, style: &TextStyle, from: usize) -> Option<(f32, f32)> {
-    let drawn = &p.list.quads[from.min(p.list.quads.len())..];
-    // A line with an edge is drawn five times, the four edge passes first.
-    let letters = if style.edge.is_some() {
-        &drawn[drawn.len() - drawn.len() / 5..]
+/// A backing for a control over the map: a dark fill in a thin rim.
+fn chip(p: &mut Painter<'_>, r: Rect) {
+    let k = p.scale.max(1.0);
+    p.fill(r, CHIP_FILL);
+    p.fill(Rect::new(r.x, r.y, r.w, k), CHIP_RIM);
+    p.fill(Rect::new(r.x, r.bottom() - k, r.w, k), CHIP_RIM);
+    p.fill(Rect::new(r.x, r.y, k, r.h), CHIP_RIM);
+    p.fill(Rect::new(r.right() - k, r.y, k, r.h), CHIP_RIM);
+}
+
+/// Grid lines: each one's coordinate and where it stands on the screen.
+type GridLines = Vec<(f64, f32)>;
+
+/// The grid's lines in `view` drawn over `area`: east-west coordinates with where on the screen
+/// each stands across, then north-south ones with where each stands down; at least
+/// [`GRID_MIN`] points apart.
+fn grid(view: &MapView, area: Rect, k: f32) -> (GridLines, GridLines) {
+    let shown = view.shown();
+    let per_unit = f64::from(area.w / shown.w) * PER_UNIT;
+    let step = GRID_STEPS
+        .into_iter()
+        .find(|s| s * per_unit >= f64::from(GRID_MIN * k))
+        .unwrap_or(100.0);
+    let lines = |lo: f64, hi: f64| {
+        let (lo, hi) = (lo.max(WORLD.0), hi.min(WORLD.1));
+        #[allow(clippy::cast_possible_truncation)] // LINT-OK: a few hundred steps at most.
+        let (a, b) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: as above.
+        (a..=b).map(|i| i as f64 * step).collect::<Vec<_>>()
+    };
+    let ew = |x: f32| (f64::from(x) - ORIGIN.0) / PER_UNIT;
+    let ns = |y: f32| (ORIGIN.1 - f64::from(y)) / PER_UNIT;
+    let across = lines(ew(shown.x), ew(shown.right()))
+        .into_iter()
+        .map(|e| (e, view.on_screen(area, map_pixel(0.0, e)).0))
+        .collect();
+    let down = lines(ns(shown.bottom()), ns(shown.y))
+        .into_iter()
+        .map(|n| (n, view.on_screen(area, map_pixel(n, 0.0)).1))
+        .collect();
+    (across, down)
+}
+
+/// A grid line's coordinate as the edges write it: `40N`, `5W`, `0`.
+fn grid_text(v: f64, plus: &str, minus: &str) -> String {
+    let whole = |v: f64| {
+        let r = (v * 10.0).round() / 10.0;
+        if r.fract() == 0.0 {
+            format!("{r:.0}")
+        } else {
+            format!("{r:.1}")
+        }
+    };
+    if v.abs() < 1e-9 {
+        "0".to_owned()
+    } else if v > 0.0 {
+        format!("{}{plus}", whole(v))
     } else {
-        drawn
-    };
-    letters.iter().fold(None, |span, q| {
-        let (l, _, r, _) = inked(p.art, q.tex?, q.src)?;
-        let k = q.dst.w / q.src.w.max(1.0);
-        let (left, right) = (q.dst.x + (l - q.src.x) * k, q.dst.x + (r - q.src.x) * k);
-        Some(span.map_or((left, right), |(a, b): (f32, f32)| {
-            (a.min(left), b.max(right))
-        }))
-    })
-}
-
-/// `text` in `row`, its ink's left edge on the row's left (`Align::Left`) or its ink's right edge
-/// on the row's right (`Align::Right`), whatever the side bearings of its first and last letters.
-/// Where its ink is.
-fn text_by_ink(
-    p: &mut Painter<'_>,
-    style: &TextStyle,
-    row: Rect,
-    align: Align,
-    text: &str,
-) -> Option<(f32, f32)> {
-    let from = p.list.quads.len();
-    p.text_in(style, row, align, text);
-    let (left, right) = ink_across(p, style, from)?;
-    let dx = match align {
-        Align::Right => row.right() - right,
-        _ => row.x - left,
-    };
-    for q in &mut p.list.quads[from..] {
-        q.dst.x += dx;
+        format!("{}{minus}", whole(-v))
     }
-    Some((left + dx, right + dx))
 }
 
 impl Windows {
     /// Let the map's tiles go while its window is closed; the world is kept.
     pub(super) fn map_closed(&mut self, p: &Painter<'_>) {
-        if !self.map_view.tiles.is_empty() {
+        // The Navigation window's map draws from them too.
+        if !self.map_view.tiles.is_empty() && !self.is_open(super::WindowId::Navigation) {
             self.map_view.let_tiles_go(p.art, f64::INFINITY);
         }
         self.map_view.pin = None;
         self.map_view.offer = None;
+        self.map_view.menu = None;
+        self.map_view.route_ask = None;
     }
 
-    /// Whether `at` is on a list over the map's picture `area`: the Places list or the spawn
-    /// regions shown.
+    /// Whether `at` is on a control or a list over the map's picture `area`: the spawn regions
+    /// shown.
     fn map_on_lists(&self, area: Rect, k: f32, at: (f32, f32)) -> bool {
-        (self.map_view.kinds_open && kinds_rect(area, k).contains(at.0, at.1))
+        self.map_view
+            .overlays
+            .iter()
+            .any(|r| r.contains(at.0, at.1))
             || (self.monsters_allowed
                 && super::map_spawns::list_rect(area, k, self.monsters.picks.list.len())
                     .is_some_and(|r| r.contains(at.0, at.1)))
@@ -1341,6 +1668,8 @@ impl Windows {
             let rest = Rect::new(body.x, body.y + 32.0 * k, body.w, body.h - 32.0 * k);
             if self.dungeon.showing {
                 self.map_picture = None;
+                self.map_view.menu = None;
+                self.map_view.route_ask = None;
                 self.map_dungeon(p, ctx, state, rest);
                 return;
             }
@@ -1348,20 +1677,27 @@ impl Windows {
         } else {
             body
         };
-        // The picture, as large as the window holds it over two rows of controls and the date's,
-        // on whole pixels so what lines up with its edges lines up to the pixel.
-        let top = 8.0 * k;
-        let side = (body.w - 24.0 * k).min(body.h - UNDER * k - top).floor();
+        // The picture fills the tab across, over the panel of controls, on whole pixels so what
+        // lines up with its edges lines up to the pixel.
+        let (area, panel) = map_split(body, k);
         self.map_view.bar.clear();
-        let area = Rect::new(
-            (body.x + (body.w - side) / 2.0).round(),
-            (body.y + top).round(),
-            side,
-            side,
-        );
         self.map_view.settle(area);
-        self.map_zoom_buttons(p, ctx, state, body, area);
-        self.map_travel_button(p, ctx, state, (body, area));
+        let covered = self.map_menu_cover(p, ctx, state);
+        let lay = map_layout(p, state, (area, panel));
+        self.map_view.overlays = lay.all();
+        // Nothing on the picture sees the pointer while it is over a control.
+        let over_control = covered.is_none()
+            && self
+                .map_view
+                .overlays
+                .iter()
+                .any(|r| r.contains(ctx.input.mouse.0, ctx.input.mouse.1));
+        let held = over_control.then(|| {
+            let input = &mut *ctx.input;
+            let held = (input.mouse, input.pressed, input.wheel);
+            (input.mouse, input.pressed, input.wheel) = ((-1.0e6, -1.0e6), [false; 3], 0.0);
+            held
+        });
         // A press anywhere else in the window lets Create Waypoint go, back to a link's arrow.
         self.map_offer_pin(state);
         let offered = self.map_offer_rect(p, area);
@@ -1376,6 +1712,7 @@ impl Windows {
         }
         self.map_pointer(ctx, area, p.scale);
         self.draw_map(p, ctx, area);
+        self.map_grid_lines(p, area);
         // The pad's focus starts on the map itself, none of its places chosen.
         {
             let input = &mut *ctx.input;
@@ -1388,14 +1725,23 @@ impl Windows {
         self.tell_map_presses(ctx, area, p.scale);
         self.map_spawns(p, ctx, state.wall, area);
         self.map_places(p, ctx, state, area);
-        self.map_travel_route(p, state, area);
         self.map_journal(p, ctx, state, area, out);
         self.map_corpse(p, ctx, state, area);
         self.map_waypoint(p, ctx, state, area);
-        self.map_kinds(p, ctx, state, area);
+        if let Some(held) = held {
+            let input = &mut *ctx.input;
+            (input.mouse, input.pressed, input.wheel) = held;
+        }
         self.map_spawn_list(p, ctx, area);
+        let held = over_control.then(|| {
+            let input = &mut *ctx.input;
+            let held = (input.mouse, input.pressed, input.wheel);
+            (input.mouse, input.pressed, input.wheel) = ((-1.0e6, -1.0e6), [false; 3], 0.0);
+            held
+        });
         let clicked = self.map_click(ctx, area, k);
         self.map_offer(p, ctx, state, area, clicked);
+        self.map_menu_open(ctx, state, area, k);
         // The plugins' points and lines on the map.
         if !self.plugins.frame.marks.map.is_empty() {
             let view = &self.map_view;
@@ -1412,104 +1758,517 @@ impl Windows {
             p.list.pop_clip();
         }
         if let Some((n, e)) = state.coords {
-            self.map_player(p, state, area, (n, e));
-            let style =
-                TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
+            self.map_player(p, area, (n, e));
+        }
+        self.map_explore_go(ctx, state, (area, k), clicked.is_some(), out);
+        self.map_grid_labels(p, area);
+        if let Some(held) = held {
+            let input = &mut *ctx.input;
+            (input.mouse, input.pressed, input.wheel) = held;
+        }
+        self.map_overlays(p, ctx, state, (area, panel, &lay), out);
+        // The marker's own tooltip over explore mode's.
+        if let Some(tip) = self.map_view.waypoint_tip.take() {
+            self.tip = Some(tip);
+        }
+        if let Some((mouse, pressed, wheel)) = covered {
+            let input = &mut *ctx.input;
+            (input.mouse, input.pressed, input.wheel) = (mouse, pressed, wheel);
+        }
+        self.map_menu(p, ctx, state, out);
+        self.map_route_ask(p, ctx, state, area, out);
+    }
+
+    /// The controls, where `lay` puts them: in the panel under the map the zoom slider and Reset,
+    /// an administrator's Places and Teleport, and Markers; over the map's foot the player's
+    /// coordinates, a link, over the game's date and time.
+    fn map_overlays(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        (area, panel, lay): (Rect, Rect, &MapLayout),
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        p.fill(Rect::new(panel.x, panel.y, panel.w, k.max(1.0)), PANEL_RULE);
+        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
+        // Zoom: closer about the player while they are in view and otherwise about the view's
+        // middle, a step at a time with minus and plus, or evenly by the times it magnifies along
+        // the track; all the way out shows the whole map.
+        let view = &mut self.map_view;
+        let shown = view.shown();
+        let anchor = state
+            .coords
+            .map(|(n, e)| map_pixel(f64::from(n), f64::from(e)))
+            .filter(|(x, y)| shown.contains(*x, *y))
+            .unwrap_or(view.centre);
+        let most = most_zoom(area);
+        // The magnifier's button shows the whole map again.
+        let zoomed = view.zoom > 1.0;
+        let reset = kit::button(p, ctx, lay.lens, "", zoomed);
+        let side = LENS * k;
+        let glyph = Rect::new(
+            (lay.lens.x + (lay.lens.w - side) / 2.0).round(),
+            (lay.lens.y + (lay.lens.h - side) / 2.0).round(),
+            side,
+            side,
+        );
+        let colour = if zoomed {
+            ctx.colours.text()
+        } else {
+            p.art.palette().label_disabled
+        };
+        glyphs::draw_strokes(p, glyphs::MAGNIFIER, glyph, colour);
+        view.bar.push((RESET_ZOOM, lay.lens));
+        if ctx.over(&lay.lens) {
+            view.waypoint_tip = Some((RESET_ZOOM.to_owned(), vec![RESET_ZOOM_TIP.to_owned()]));
+        }
+        if reset {
+            view.zoom_about(area, 1.0, anchor);
+        }
+        let ln = pyreal_primitives::num::math::logf;
+        let at = ln(view.zoom) / ln(most).max(f32::EPSILON);
+        let usable = (view.zoom > 1.0, view.zoom < most);
+        match kit::step_slider(p, ctx, lay.zoom, at, usable) {
+            Some(kit::StepSlide::Step(step)) => {
+                let by = if step < 0 {
+                    1.0 / BUTTON_STEP
+                } else {
+                    BUTTON_STEP
+                };
+                view.zoom_about(area, view.zoom * by, anchor);
+            }
+            Some(kit::StepSlide::To(t)) => {
+                view.zoom_about(area, pyreal_primitives::num::math::powf(most, t), anchor);
+            }
+            None => {}
+        }
+        view.bar.push(("Zoom", lay.zoom));
+        // Each end of the zoom control names what it does.
+        let (minus, plus) = kit::step_box_rects(lay.zoom);
+        for (r, name) in [(minus, ZOOM_OUT), (plus, ZOOM_IN)] {
+            if ctx.input.hover(&r) {
+                view.waypoint_tip = Some((name.to_owned(), Vec::new()));
+            }
+        }
+        // Markers opens the Options window on its Interface tab at the markers.
+        view.bar.push((MARKERS, lay.markers));
+        if ctx.over(&lay.markers) {
+            view.waypoint_tip = Some((MARKERS.to_owned(), vec![MARKERS_TIP.to_owned()]));
+        }
+        if kit::button(p, ctx, lay.markers, MARKERS, true) {
+            self.open_marker_options(ctx.time);
+        }
+        if let Some(r) = lay.teleport {
+            self.map_teleport(p, ctx, state, (r, area), out);
+        }
+        // The player's own place, a link like any other.
+        if let (Some(r), Some((n, e))) = (lay.coords, state.coords) {
+            chip(p, r);
+            let style = coords_style(ctx);
             let label = coords_text(n, e);
-            let w = p.measure(&style, &label);
-            // In the middle of the room the row's buttons leave, between the zoom buttons and
-            // Travel.
-            let travel = self
-                .map_view
-                .bar
-                .iter()
-                .find(|(n, _)| *n == TRAVEL)
-                .map(|(_, r)| *r);
-            let x = match travel {
-                Some(t) => {
-                    let left = self
-                        .map_view
-                        .bar
-                        .iter()
-                        .filter(|(n, _)| *n != TRAVEL)
-                        .map(|(_, r)| r.right())
-                        .fold(body.x, f32::max);
-                    (left + (t.x - left - w) / 2.0).max(left + 4.0 * k)
-                }
-                None => body.x + (body.w - w) / 2.0,
-            };
-            let at = (x, area.bottom() + 8.0 * k);
-            let (r, hit) = link_text(p, ctx, &style, at, &label);
+            let at = (
+                r.x + CHIP_PAD * k,
+                r.y + (r.h - p.line_height(&style)) / 2.0,
+            );
+            let (_, hit) = link_text(p, ctx, &style, at, &label);
             self.map_view.bar.push(("Coordinates", r));
-            // The player's own place, a link like any other.
             if hit {
                 let here = (f64::from(n), f64::from(e));
                 self.show_place_on_map(here, None, ctx.time);
             }
         }
-        // The second row: the journal's pages on the map or not, and the waypoint made a page.
-        let second = area.bottom() + 34.0 * k;
-        let style = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
-        let caption = "Journal pages";
-        let toggle = Rect::new(
-            body.x + 8.0 * k,
-            second + 2.0 * k,
-            p.measure(&style, caption) + 28.0 * k,
-            22.0 * k,
-        );
-        self.map_view.bar.push(("Journal pages", toggle));
-        if let Some(on) = kit::check_row(p, ctx, toggle, !self.map_journal_hidden, &style, caption)
-        {
-            self.map_journal_hidden = !on;
-        }
-        // From the right: the waypoint made a page, and shared in chat.
-        let mut right = body.right() - 8.0 * k;
-        let mut next = |p: &Painter<'_>, label: &str| {
-            let w = kit::button_label_width(p, label) + 24.0 * k;
-            right -= w;
-            let r = Rect::new(right, second, w, 26.0 * k);
-            right -= 8.0 * k;
-            r
-        };
-        if let Some(w) = self.waypoints.active.clone() {
-            let r = next(p, "Add Waypoint to Journal");
-            self.map_view.bar.push(("Add Waypoint to Journal", r));
-            if kit::button(p, ctx, r, "Add Waypoint to Journal", true) {
-                out.requests
-                    .push(pyreal_client_contract::UiRequest::Journal(
-                        pyreal_client_contract::journal::JournalAction::NewPageAt {
-                            title: w.label(),
-                            ns: w.ns,
-                            ew: w.ew,
-                        },
-                    ));
-                self.open(super::WindowId::Journal, ctx.time);
-                self.show_journal_tab(super::JournalTab::Notebook);
+        // The game's date and time of day, worded as the game's own map window words them.
+        if let Some((date, time)) = &state.game_time {
+            for (name, r, text) in [
+                ("Date", lay.date, format!("{DATE_PREFIX}{date}")),
+                ("Time", lay.time, format!("{TIME_PREFIX}{time}")),
+            ] {
+                if let Some(r) = r {
+                    chip(p, r);
+                    let inside = Rect::new(r.x + CHIP_PAD * k, r.y, r.w - 2.0 * CHIP_PAD * k, r.h);
+                    p.text_in(&small, inside, Align::Left, &text);
+                    self.map_view.bar.push((name, r));
+                }
             }
-            let r = next(p, SHARE_WAYPOINT);
-            self.map_view.bar.push((SHARE_WAYPOINT, r));
-            if ctx.over(&r) {
-                self.map_view.waypoint_tip = Some((
-                    SHARE_WAYPOINT.to_owned(),
-                    vec!["Puts the waypoint's place on the chat line.".to_owned()],
-                ));
-            }
-            if kit::button(p, ctx, r, SHARE_WAYPOINT, true) {
-                out.chat_paste = Some(crate::ui::waypoint::share_text(&w));
-            }
-        }
-        self.map_date_time(p, ctx, state, area);
-        self.map_teleport(p, ctx, state, (body, area), out);
-        self.map_explore_go(ctx, state, (area, k), clicked.is_some(), out);
-        // The marker's own tooltip over explore mode's.
-        if let Some(tip) = self.map_view.waypoint_tip.take() {
-            self.tip = Some(tip);
         }
     }
 
-    /// The Dungeon tab: the level the player stands on, the levels beside it faint and the
-    /// rooms walked through lit, with the creatures, doors and portals the game has sent; Up and
-    /// Down step through the levels, a drag pans and the wheel zooms.
+    /// The lines of the game's coordinates across the picture, as far apart as the zoom keeps
+    /// them readable.
+    fn map_grid_lines(&self, p: &mut Painter<'_>, area: Rect) {
+        let k = p.scale;
+        let (ew, ns) = grid(&self.map_view, area, k);
+        let line = k.max(1.0).round();
+        p.list.push_clip(area);
+        for (_, x) in &ew {
+            p.fill(Rect::new(x.round(), area.y, line, area.h), GRID_LINE);
+        }
+        for (_, y) in &ns {
+            p.fill(Rect::new(area.x, y.round(), area.w, line), GRID_LINE);
+        }
+        p.list.pop_clip();
+    }
+
+    /// Each grid line's coordinate on the picture's edges: east and west along the top and the
+    /// bottom, north and south down either side, edged in black.
+    fn map_grid_labels(&self, p: &mut Painter<'_>, area: Rect) {
+        let k = p.scale;
+        let (ew, ns) = grid(&self.map_view, area, k);
+        let band = GRID_BAND * k;
+        p.list.push_clip(area);
+        let style = TextStyle::new(Family::Body, 11.0, GRID_TEXT).edge(0xFF00_0000);
+        let lh = p.line_height(&style);
+        let tick = |p: &mut Painter<'_>, r: Rect| p.fill(r, GRID_TEXT);
+        for (v, x) in &ew {
+            if *x < area.x + band * 1.5 || *x > area.right() - band * 1.5 {
+                continue;
+            }
+            let text = grid_text(*v, "E", "W");
+            let w = p.measure(&style, &text);
+            p.text(&style, x - w / 2.0, area.y + 4.0 * k, &text);
+            p.text(&style, x - w / 2.0, area.bottom() - 4.0 * k - lh, &text);
+            tick(p, Rect::new(x.round(), area.y, k.max(1.0), 4.0 * k));
+            tick(
+                p,
+                Rect::new(x.round(), area.bottom() - 4.0 * k, k.max(1.0), 4.0 * k),
+            );
+        }
+        for (v, y) in &ns {
+            if *y < area.y + band * 1.5 || *y > area.bottom() - band * 1.5 {
+                continue;
+            }
+            let text = grid_text(*v, "N", "S");
+            let w = p.measure(&style, &text);
+            p.text(&style, area.x + 6.0 * k, y - lh / 2.0, &text);
+            p.text(&style, area.right() - 6.0 * k - w, y - lh / 2.0, &text);
+            tick(p, Rect::new(area.x, y.round(), 4.0 * k, k.max(1.0)));
+            tick(
+                p,
+                Rect::new(area.right() - 4.0 * k, y.round(), 4.0 * k, k.max(1.0)),
+            );
+        }
+        p.list.pop_clip();
+    }
+
+    /// The right-click menu's rows for `menu`: on an item, Navigate (while RynthSuite is on),
+    /// Share Location, Add to Journal (and Forget Corpse on the corpse); then Set Waypoint and
+    /// Create Route. Each with why it is greyed.
+    fn map_menu_rows(&self, state: &GameState, menu: &MapMenu) -> MenuRows {
+        let mut rows = Vec::new();
+        if let Some(item) = menu.item {
+            if self.offers_navigate() {
+                let allowed = crate::ui::travel::navigate_allowed(state).0;
+                rows.push((NAVIGATE, (!allowed).then_some(crate::ui::travel::REFUSED)));
+            }
+            rows.push((SHARE_LOCATION, None));
+            if item != MapItem::Page {
+                rows.push((ADD_TO_JOURNAL, None));
+            }
+            if item == MapItem::Corpse {
+                rows.push((FORGET_CORPSE, None));
+            }
+        }
+        if menu.item != Some(MapItem::Waypoint) {
+            rows.push((SET_WAYPOINT, None));
+        }
+        let why = if !self.rynthsuite {
+            Some(ROUTE_NEEDS_RYNTHSUITE)
+        } else if !self.offers(super::WindowId::Navigation) {
+            Some(ROUTE_REFUSED)
+        } else {
+            None
+        };
+        rows.push((CREATE_ROUTE, why));
+        rows
+    }
+
+    /// The open menu's rows and the box its list hangs from.
+    fn map_menu_anchor(&self, p: &Painter<'_>, state: &GameState) -> Option<(MenuRows, Rect)> {
+        let menu = self.map_view.menu.as_ref()?;
+        let rows = self.map_menu_rows(state, menu);
+        let k = p.scale;
+        let style = TextStyle::new(Family::Body, 13.0, WHITE);
+        let w = rows
+            .iter()
+            .map(|(name, _)| p.measure(&style, name))
+            .fold(0.0, f32::max)
+            + 28.0 * k;
+        // Inside the map: opened up from the pointer when there is no room under it.
+        let area = self
+            .map_picture
+            .unwrap_or(Rect::new(0.0, 0.0, p.screen.0, p.screen.1));
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: a few rows.
+        let h = 24.0 * k * rows.len() as f32 + 6.0 * k;
+        let x = menu.at.0.min(area.right() - w).max(area.x);
+        let y = if menu.at.1 + 2.0 * k + h > area.bottom() {
+            (menu.at.1 - h - 4.0 * k).max(area.y)
+        } else {
+            menu.at.1
+        };
+        Some((rows, Rect::new(x, y, w, 0.0)))
+    }
+
+    /// The open menu closed by a press off it or Escape, and gone in Exploration Mode or with a
+    /// teleport armed. While it or Create Route's question is open the map is given no pointer, so nothing under it answers
+    /// or names itself over it: what the pointer held.
+    fn map_menu_cover(
+        &mut self,
+        p: &Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+    ) -> Option<((f32, f32), [bool; 3], f32)> {
+        if self.admin.map_armed || state.explore.is_some() {
+            self.map_view.menu = None;
+            self.map_view.route_ask = None;
+        }
+        if self.map_view.route_ask.is_none() {
+            let (rows, anchor) = self.map_menu_anchor(p, state)?;
+            if kit::dropdown_dismissed(p, ctx, anchor, rows.len()) {
+                self.map_view.menu = None;
+                return None;
+            }
+        }
+        let input = &mut *ctx.input;
+        let held = (input.mouse, input.pressed, input.wheel);
+        (input.mouse, input.pressed, input.wheel) = ((-1.0e6, -1.0e6), [false; 3], 0.0);
+        Some(held)
+    }
+
+    /// What a right click at `mouse` on the picture is on: the link's arrow, the corpse, the
+    /// waypoint, a journal page, a place, or the ground.
+    fn map_item_at(&self, state: &GameState, area: Rect, mouse: (f32, f32)) -> Option<MapMenu> {
+        let view = &self.map_view;
+        let on = |r: Option<Rect>| r.is_some_and(|r| r.contains(mouse.0, mouse.1));
+        // The corpse before a waypoint set on it, which would hide its Forget Corpse.
+        let (place, name, item) = if on(view.pin_mark) {
+            let (at, name) = view.pin.clone()?;
+            (at, name, Some(MapItem::Place))
+        } else if on(view.corpse_mark) {
+            let w = self.waypoints.corpse.waypoint(&state.name)?;
+            ((w.ns, w.ew), w.name, Some(MapItem::Corpse))
+        } else if on(view.waypoint_mark) {
+            let w = self.waypoints.active.clone()?;
+            ((w.ns, w.ew), w.name, Some(MapItem::Waypoint))
+        } else if let Some((at, name)) = view.page_pointed.clone() {
+            (at, Some(name), Some(MapItem::Page))
+        } else if let Some(at) = view.pointed {
+            (at, view.pointed_name.clone(), Some(MapItem::Place))
+        } else {
+            let (x, y) = view.on_picture(area, mouse);
+            (map_place(x, y)?, None, None)
+        };
+        Some(MapMenu {
+            at: mouse,
+            place,
+            name,
+            item,
+        })
+    }
+
+    /// A right click on the picture opens the menu there, never in Exploration Mode or with a
+    /// teleport armed.
+    fn map_menu_open(&mut self, ctx: &mut Ctx<'_>, state: &GameState, area: Rect, k: f32) {
+        let mouse = ctx.input.mouse;
+        if self.admin.map_armed
+            || state.explore.is_some()
+            || self.map_view.menu.is_some()
+            || self.map_on_lists(area, k, mouse)
+            || !ctx.input.right_clicked(&area)
+        {
+            return;
+        }
+        let menu = self.map_item_at(state, area, mouse);
+        let view = &mut self.map_view;
+        view.menu = menu;
+        view.offer = None;
+        view.offer_button = None;
+        view.press = None;
+        view.drag = None;
+    }
+
+    /// The open menu, over everything in the window; a greyed row says why, and a choice acts.
+    fn map_menu(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) {
+        self.map_view.menu_rows.clear();
+        let Some((rows, anchor)) = self.map_menu_anchor(p, state) else {
+            return;
+        };
+        let k = p.scale;
+        let list = kit::dropdown_list_rect(p, anchor, rows.len());
+        let row_h = 24.0 * k;
+        for (i, &(name, why)) in rows.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: a few rows.
+            let y = list.y + 3.0 * k + i as f32 * row_h;
+            let r = Rect::new(list.x + 3.0 * k, y, list.w - 6.0 * k, row_h);
+            self.map_view.menu_rows.push((name, r, why));
+        }
+        let names: Vec<&str> = rows.iter().map(|(name, _)| *name).collect();
+        let greyed: Vec<bool> = rows.iter().map(|(_, why)| why.is_some()).collect();
+        let mut top = 0;
+        let (chosen, hovered) =
+            kit::dropdown_list_greyed(p, ctx, anchor, &names, usize::MAX, &mut top, &greyed);
+        if let Some(&(name, Some(why))) = hovered.and_then(|i| rows.get(i)) {
+            self.tip = Some((name.to_owned(), vec![why.to_owned()]));
+        }
+        let Some(&(choice, None)) = chosen.and_then(|i| rows.get(i)) else {
+            return;
+        };
+        let Some(menu) = self.map_view.menu.take() else {
+            return;
+        };
+        self.map_choose(p.art, state, choice, &menu, ctx.time, out);
+    }
+
+    /// What a choice on the menu does, at the place it was opened on.
+    fn map_choose(
+        &mut self,
+        art: &Art,
+        state: &GameState,
+        choice: &str,
+        menu: &MapMenu,
+        now: f64,
+        out: &mut Outcome,
+    ) {
+        use crate::ui::waypoint as wp;
+        let (ns, ew) = menu.place;
+        let here = wp::Waypoint {
+            ns,
+            ew,
+            name: menu.name.clone(),
+        };
+        match choice {
+            NAVIGATE if self.navigation.view.dirty => {
+                self.map_view.route_ask = Some((menu.place, menu.at));
+                self.map_view.route_ask_navigate = Some(here.label());
+            }
+            NAVIGATE => {
+                let to = crate::ui::travel::Destination {
+                    name: here.label(),
+                    ns,
+                    ew,
+                };
+                self.navigate(to, state, now, out);
+            }
+            SHARE_LOCATION => out.chat_paste = Some(wp::share_text(&here)),
+            ADD_TO_JOURNAL => {
+                out.requests
+                    .push(pyreal_client_contract::UiRequest::Journal(
+                        pyreal_client_contract::journal::JournalAction::NewPageAt {
+                            title: here.label(),
+                            ns,
+                            ew,
+                        },
+                    ));
+                self.open(super::WindowId::Journal, now);
+                self.show_journal_tab(super::JournalTab::Notebook);
+            }
+            FORGET_CORPSE => {
+                self.waypoints.corpse.forget();
+                self.map_view.corpse_mark = None;
+            }
+            SET_WAYPOINT => {
+                self.waypoints.set(here);
+                let view = &mut self.map_view;
+                if view.pin.as_ref().is_some_and(|(pin, _)| *pin == menu.place) {
+                    view.pin = None;
+                    view.offer = None;
+                }
+            }
+            CREATE_ROUTE if self.navigation.view.dirty => {
+                self.map_view.route_ask = Some((menu.place, menu.at));
+                self.map_view.route_ask_navigate = None;
+            }
+            CREATE_ROUTE => self.map_create_route(art, menu.place, now),
+            _ => {}
+        }
+    }
+
+    /// Create Route's and Navigate's question, where the menu was, while the route open in the
+    /// Navigation window has unsaved changes: Drop Them makes the new route, and Cancel or Escape
+    /// keeps the old.
+    fn map_route_ask(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        area: Rect,
+        out: &mut Outcome,
+    ) {
+        self.map_view.route_ask_buttons.clear();
+        let Some((place, at)) = self.map_view.route_ask else {
+            return;
+        };
+        let k = p.scale;
+        let style = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
+        let words = format!("Drop the unsaved changes to {}?", self.navigation.view.name);
+        let (bw, bh, pad) = (96.0 * k, 26.0 * k, 10.0 * k);
+        let w = (p.measure(&style, &words) + 2.0 * pad).max(2.0 * bw + 3.0 * pad);
+        let h = 22.0 * k + bh + 3.0 * pad;
+        let x = at.0.min(area.right() - w).max(area.x);
+        let y = at.1.min(area.bottom() - h).max(area.y);
+        let r = Rect::new(x, y, w, h);
+        ctx.input.popup(r);
+        let pal = *p.art.palette();
+        p.fill(r, pal.list_ground);
+        kit::plain_ground(p, r);
+        p.text(&style, r.x + pad, r.y + pad, &words);
+        let row = r.bottom() - pad - bh;
+        let yes = Rect::new(r.right() - 2.0 * bw - 2.0 * pad, row, bw, bh);
+        let no = Rect::new(r.right() - bw - pad, row, bw, bh);
+        self.map_view.route_ask_buttons = vec![(DROP_THEM, yes), (CANCEL, no)];
+        if kit::button_danger(p, ctx, yes, DROP_THEM, true) {
+            self.map_view.route_ask = None;
+            match self.map_view.route_ask_navigate.take() {
+                Some(name) => {
+                    let to = crate::ui::travel::Destination {
+                        name,
+                        ns: place.0,
+                        ew: place.1,
+                    };
+                    self.navigate(to, state, ctx.time, out);
+                }
+                None => self.map_create_route(p.art, place, ctx.time),
+            }
+        } else if kit::button(p, ctx, no, CANCEL, true)
+            || ctx.input.take_key(crate::ui::input::vk::ESCAPE)
+        {
+            self.map_view.route_ask = None;
+        }
+    }
+
+    /// Create Route: RynthSuite's Navigation window opened on a new route whose first step is
+    /// `(ns, ew)`, on the ground there.
+    fn map_create_route(&mut self, art: &Art, (ns, ew): (f64, f64), now: f64) {
+        use super::automation::CombatRequest;
+        use super::navigation::{MapSpot, NavAt, NavRequest};
+        let Some(at) = position_at(ns, ew) else {
+            return;
+        };
+        let (cell, local) = (at.cell.0, at.frame.origin);
+        let up = ground_height(art, &at).unwrap_or(local.z);
+        let block = |b: u32, m: f32| f64::from(b) * 192.0 + f64::from(m);
+        let spot = MapSpot::of(
+            block(cell >> 24, local.x),
+            block((cell >> 16) & 0xFF, local.y),
+            f64::from(up),
+        );
+        self.open(super::WindowId::Navigation, now);
+        for ask in [NavRequest::New, NavRequest::AddOnMap(spot, NavAt::End)] {
+            self.automation.combat_request(CombatRequest::Nav(ask));
+        }
+    }
+
+    /// The Dungeon tab: the level shown whole, the levels behind it faint and the rooms walked
+    /// through lit, with what the game has sent and the route open in the Navigation window, as
+    /// RynthSuite's Dungeon Map draws them. Up and Down step through the levels, a drag pans, the
+    /// wheel and the slider zoom, and the icon at the top right turns the map to the player.
     fn map_dungeon(
         &mut self,
         p: &mut Painter<'_>,
@@ -1517,9 +2276,10 @@ impl Windows {
         state: &GameState,
         body: Rect,
     ) {
-        use crate::ui::awareness as aw;
-        use crate::ui::dungeon::Look;
+        use crate::ui::dungeon_view as dv;
         let k = p.scale;
+        self.dungeon.controls.clear();
+        self.dungeon.steps.clear();
         let side = (body.w - 24.0 * k).min(body.h - 78.0 * k);
         let area = Rect::new(body.x + (body.w - side) / 2.0, body.y + 8.0 * k, side, side);
         kit::well(p, area.inset(-4.0 * k));
@@ -1535,161 +2295,139 @@ impl Windows {
             return;
         };
         let (x, y, z) = state.local.unwrap_or((0.0, 0.0, 0.0));
-        let level = self.dungeon.level_shown(state.cell, z);
-        let look = Look {
-            level,
-            all_levels: self.dungeon.all_levels,
-            all_lit: self.dungeon.all_lit,
-        };
-        let Some(sprite) = self.dungeon.picture_sprite(p.art, look) else {
-            return;
-        };
-        let (ppm, (w, h)) = floors.scale();
-        #[allow(clippy::cast_precision_loss)] // LINT-OK: pixels.
-        let fit = (area.w / w as f32).min(area.h / h as f32);
+        let player = self.dungeon.level_of_player(state.cell, z);
+        let level = self.dungeon.sight.level_shown(&floors, player);
+        let shows = self.dungeon.shows;
+        let turn = Rect::new(
+            area.right() - 34.0 * k,
+            area.y + 6.0 * k,
+            28.0 * k,
+            28.0 * k,
+        );
+        self.dungeon.controls.push(("rotate", turn));
+        let mouse = ctx.input.mouse;
+        let free = ctx.over(&area) && !turn.contains(mouse.0, mouse.1);
         // The view: the wheel zooms, a drag pans, and the player is followed until then.
-        if ctx.over(&area) && ctx.input.wheel != 0.0 {
-            self.dungeon.zoom = (self.dungeon.zoom
-                * if ctx.input.wheel > 0.0 { 1.25 } else { 0.8 })
-            .clamp(1.0, 8.0);
+        if free {
+            self.dungeon.sight.wheel(ctx.input.wheel);
         }
-        let scale = ppm * fit * self.dungeon.zoom.max(1.0);
-        let centre = self.dungeon.centre.unwrap_or((x, y));
-        if ctx.input.pressed[0] && ctx.over(&area) {
-            self.dungeon.drag = Some(ctx.input.mouse);
+        let heading = if shows.rotate { state.heading } else { 0.0 };
+        let view = |sight: &dv::Sight| {
+            dv::View::of(
+                &floors,
+                area,
+                sight.centre.unwrap_or((x, y)),
+                sight.zoom,
+                heading,
+            )
+        };
+        if ctx.input.pressed[0] && free {
+            self.dungeon.drag = Some(mouse);
         }
         if let Some((mx, my)) = self.dungeon.drag {
             if ctx.input.down[0] {
-                let (nx, ny) = ctx.input.mouse;
                 // A click that doesn't move leaves the view following the player.
-                if (nx, ny) != (mx, my) {
-                    self.dungeon.centre =
-                        Some((centre.0 - (nx - mx) / scale, centre.1 + (ny - my) / scale));
+                if mouse != (mx, my) {
+                    let at = view(&self.dungeon.sight);
+                    self.dungeon.sight.pan(&at, (mouse.0 - mx, mouse.1 - my));
                 }
-                self.dungeon.drag = Some((nx, ny));
+                self.dungeon.drag = Some(mouse);
             } else {
                 self.dungeon.drag = None;
             }
         }
-        let centre = self.dungeon.centre.unwrap_or((x, y));
-        let on = |(mx, my): (f32, f32)| {
-            (
-                area.x + area.w / 2.0 + (mx - centre.0) * scale,
-                area.y + area.h / 2.0 + (centre.1 - my) * scale,
-            )
+        let scene = dv::Scene {
+            floors: &floors,
+            view: view(&self.dungeon.sight),
+            area,
+            level,
+            player,
+            shows,
+            k,
+            pointer: free.then_some(mouse),
         };
-        let origin = floors.origin();
-        let corner = on(origin);
         p.list.push_clip(area);
-        #[allow(clippy::cast_precision_loss)] // LINT-OK: pixels.
-        p.sprite(
-            &sprite,
-            Rect::new(
-                corner.0,
-                corner.1,
-                w as f32 / ppm * scale,
-                h as f32 / ppm * scale,
-            ),
-            WHITE,
+        let mut turned = std::mem::take(&mut self.dungeon.turned);
+        dv::picture(p, &mut self.dungeon, &scene, &mut turned);
+        self.dungeon.turned = turned;
+        let stair = dv::stairs(p, &scene, self.options_page.awareness);
+        let named = dv::marks(p, &scene, state, self.options_page.awareness);
+        let nav = &self.navigation.view;
+        let placed = if self.rynthsuite {
+            dv::placed(&scene, nav)
+        } else {
+            Vec::new()
+        };
+        let hovered = scene
+            .pointer
+            .and_then(|m| dv::nearest(&placed, &scene.view, m, 8.0 * k));
+        self.dungeon.steps = dv::route(
+            p,
+            &scene,
+            nav,
+            &placed,
+            dv::RouteMarks {
+                hovered: hovered.map(|s| s.index),
+                ..dv::RouteMarks::default()
+            },
         );
-        // The stairs from the level shown, each with an arrow up or down, named under the pointer.
-        for (stair, up) in floors.stairs_from(level) {
-            let at = on(if up { stair.foot } else { stair.top });
-            aw::stair_sign(p, at, k, up);
-            let (mx, my) = ctx.input.mouse;
-            if ctx.over(&area) && (mx - at.0).powi(2) + (my - at.1).powi(2) <= (9.0 * k).powi(2) {
-                let name = if up { "Stairs up" } else { "Stairs down" };
-                self.tip = Some((name.to_owned(), Vec::new()));
-            }
-        }
-        // What the game has sent of the dungeon: creatures, doors and portals. Those on other
-        // levels are dimmed with a sign of which way, the selection whole; nearer levels draw
-        // over farther ones, and the one under the pointer is named.
-        let label = TextStyle::new(Family::Body, 12.0, 0xFFE8_D0FF).edge(0xFF00_0000);
-        let selected = state.target.as_ref().map(|t| t.id);
-        let shown_at = isize::try_from(level).unwrap_or(0);
-        let mut marks = Vec::new();
-        for t in &state.targets {
-            let bits = state.blip_bits.get(&t.id).copied().unwrap_or(0);
-            let mark = aw::mark_of(t.kind, bits, false);
-            let chosen = selected == Some(t.id);
-            let shown = match mark {
-                aw::Mark::Monster => self.dungeon.creatures,
-                aw::Mark::Portal | aw::Mark::Door => self.dungeon.doors,
-                aw::Mark::Person | aw::Mark::Vendor | aw::Mark::Player | aw::Mark::Fellow => {
-                    self.dungeon.creatures
-                }
-                _ => false,
-            };
-            if !shown && !chosen {
-                continue;
-            }
-            let spot = crate::ui::dungeon::spot_of((x, y), state.heading, t.dx, t.dy);
-            let dz = state.heights.get(&t.id).copied().unwrap_or(0.0);
-            let off = isize::try_from(floors.level_at(spot, z + dz)).unwrap_or(0) - shown_at;
-            let Some(a) = crate::ui::dungeon::marker_opacity(off, self.dungeon.all_levels, chosen)
-            else {
-                continue;
-            };
-            marks.push((t, mark, spot, off, a, chosen));
-        }
-        marks.sort_by_key(|m| std::cmp::Reverse(m.3.unsigned_abs()));
-        let mut hovered: Option<(f32, &str, isize)> = None;
-        for (t, mark, spot, off, a, chosen) in marks {
-            let at = on(spot);
-            let from = p.list.mark();
-            aw::draw_mark(p, mark, at, k, aw::mark_colour(mark, 0));
-            if chosen {
-                aw::ring(p, at, 7.5 * k, 1.4 * k, 0xFFFF_E050, false);
-            }
-            if mark == aw::Mark::Portal {
-                p.text(&label, at.0 + 9.0 * k, at.1 - 9.0 * k, &t.name);
-            }
-            if off != 0 {
-                aw::level_sign(p, at, k, (off > 0, off.unsigned_abs() > 1));
-            }
-            aw::fade_from(p, from, a);
-            let (mx, my) = ctx.input.mouse;
-            let dist = (mx - at.0).powi(2) + (my - at.1).powi(2);
-            if ctx.over(&area)
-                && dist <= (10.0 * k).powi(2)
-                && hovered.is_none_or(|(d, ..)| dist < d)
-            {
-                hovered = Some((dist, &t.name, off));
-            }
-        }
-        if let Some((_, name, off)) = hovered {
-            let lines = crate::ui::dungeon::level_phrase(off)
-                .map(|l| vec![format!("{l}.")])
-                .unwrap_or_default();
-            self.tip = Some((name.to_owned(), lines));
-        }
-        if let Some(arrow) = p.piece("minimap.arrow") {
-            let ah = 22.0 * k;
-            let aw_ = ah * arrow.w / arrow.h.max(1.0);
-            let at = on((x, y));
-            p.sprite_turned(
-                &arrow,
-                Rect::new(at.0 - aw_ / 2.0, at.1 - ah / 2.0, aw_, ah),
-                WHITE,
-                state.heading.to_radians(),
-            );
-        }
+        dv::you(p, &scene, state);
         p.list.pop_clip();
-        // Under the picture: the levels, and what shows.
+        if let Some(s) = hovered {
+            self.tip = Some(dv::step_tip(nav, &floors, &s));
+        } else if let Some(tip) = named {
+            self.tip = Some(tip);
+        } else if let Some(name) = stair {
+            self.tip = Some((name, Vec::new()));
+        }
+        if kit::button_lit(p, ctx, turn, "", true, shows.rotate) {
+            self.dungeon.shows.rotate = !shows.rotate;
+            self.dungeon.turned.let_go(p.art);
+        }
+        let pal = *p.art.palette();
+        let sign = if shows.rotate {
+            pal.label_lit
+        } else {
+            pal.label
+        };
+        dv::turn_sign(p, turn.inset(3.0 * k), sign);
+        if ctx.input.hover(&turn) {
+            let tip = if shows.rotate {
+                "Turned to the way you face. Click for north up."
+            } else {
+                "North is up. Click to turn the map to the way you face."
+            };
+            self.tip = Some(("Rotate".to_owned(), vec![tip.to_owned()]));
+        }
+        self.map_dungeon_bar(p, ctx, (area, floors.levels.len()), level);
+    }
+
+    /// The Dungeon tab's two rows under the map: the levels, Here and Show All Levels; the zoom,
+    /// what shows and the Markers button.
+    fn map_dungeon_bar(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        (area, n): (Rect, usize),
+        level: usize,
+    ) {
+        let k = p.scale;
+        let text = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
+        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
         let row = area.bottom() + 10.0 * k;
-        let n = floors.levels.len();
         let (up, down) = (
             Rect::new(area.x, row, 64.0 * k, 26.0 * k),
             Rect::new(area.x + 70.0 * k, row, 64.0 * k, 26.0 * k),
         );
+        self.dungeon.controls.push(("up", up));
+        self.dungeon.controls.push(("down", down));
         let (can_up, can_down) = (level + 1 < n, level > 0);
         if kit::button(p, ctx, up, "", can_up) {
-            self.dungeon.level = Some((level + 1).min(n.saturating_sub(1)));
+            self.dungeon.sight.step(level, true, n);
         }
         kit::glyph_label(p, ctx, up, glyphs::UP_ARROW, "", can_up, false);
         if kit::button(p, ctx, down, "", can_down) {
-            self.dungeon.level = Some(level.saturating_sub(1));
+            self.dungeon.sight.step(level, false, n);
         }
         kit::glyph_label(p, ctx, down, glyphs::DOWN_ARROW, "", can_down, false);
         for (r, tip) in [(up, "Up one level"), (down, "Down one level")] {
@@ -1703,46 +2441,75 @@ impl Windows {
             row + 4.0 * k,
             &format!("Level {} of {n}", n - level),
         );
-        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
         const ALL: &str = "Show All Levels";
         let all_w = p.measure(&small, ALL) + 28.0 * k;
-        if kit::button_lit(
-            p,
-            ctx,
-            Rect::new(area.right() - all_w - 88.0 * k, row, 80.0 * k, 26.0 * k),
-            "Here",
-            true,
-            self.dungeon.level.is_none() && self.dungeon.centre.is_none(),
-        ) {
-            self.dungeon.level = None;
-            self.dungeon.centre = None;
-            self.dungeon.zoom = 1.0;
+        let here = Rect::new(area.right() - all_w - 88.0 * k, row, 80.0 * k, 26.0 * k);
+        self.dungeon.controls.push(("here", here));
+        if kit::button_lit(p, ctx, here, "Here", true, self.dungeon.sight.is_here()) {
+            self.dungeon.sight.here();
         }
         let r = Rect::new(area.right() - all_w, row + 2.0 * k, all_w, 22.0 * k);
-        if let Some(now) = kit::check_row(p, ctx, r, self.dungeon.all_levels, &small, ALL) {
-            self.dungeon.all_levels = now;
+        self.dungeon.controls.push(("all levels", r));
+        let shows = &mut self.dungeon.shows;
+        if let Some(now) = kit::check_row(p, ctx, r, shows.all_levels, &small, ALL) {
+            shows.all_levels = now;
         }
-        let mut left = area.x;
         let second = row + 34.0 * k;
+        let slider = Rect::new(area.x, second, 96.0 * k, 22.0 * k);
+        self.dungeon.controls.push(("zoom", slider));
+        if let Some(t) = kit::track_slider(p, ctx, slider, self.dungeon.sight.along()) {
+            self.dungeon.sight.set_along(t);
+        }
+        if ctx.input.hover(&slider) {
+            self.tip = Some((
+                "Zoom".to_owned(),
+                vec!["From the whole dungeon up to eight times nearer.".to_owned()],
+            ));
+        }
+        let mut left = slider.right() + 16.0 * k;
         // Ticked shows which rooms you have walked; unticked lights every room.
-        let mut explored = !self.dungeon.all_lit;
-        for (caption, on) in [
-            ("Creatures", &mut self.dungeon.creatures),
-            ("Doors and Portals", &mut self.dungeon.doors),
-            ("Explored Status", &mut explored),
-        ] {
+        let mut switches = vec![(
+            "Explored Status",
+            "Lights the rooms you have walked through. Off, every room is lit.",
+        )];
+        if self.rynthsuite {
+            switches.push(("Route", "Shows the route open in the Navigation window."));
+        }
+        for (caption, tip) in switches {
             let r = Rect::new(
                 left,
                 second,
                 p.measure(&small, caption) + 28.0 * k,
                 22.0 * k,
             );
+            self.dungeon.controls.push((caption, r));
+            let shows = &mut self.dungeon.shows;
+            let on = if caption == "Route" {
+                &mut shows.route
+            } else {
+                &mut shows.explored
+            };
             if let Some(now) = kit::check_row(p, ctx, r, *on, &small, caption) {
                 *on = now;
             }
+            if ctx.input.hover(&r) {
+                self.tip = Some((caption.to_owned(), vec![tip.to_owned()]));
+            }
             left = r.right() + 16.0 * k;
         }
-        self.dungeon.all_lit = !explored;
+        const MARKERS: &str = "Markers";
+        let w = kit::button_label_width(p, MARKERS) + 18.0 * k;
+        let r = Rect::new(area.right() - w, second - 2.0 * k, w, 26.0 * k);
+        self.dungeon.controls.push(("markers", r));
+        if kit::button(p, ctx, r, MARKERS, true) {
+            self.open_marker_options(ctx.time);
+        }
+        if ctx.input.hover(&r) {
+            self.tip = Some((
+                MARKERS.to_owned(),
+                vec!["Opens the Interface settings, where the markers are chosen.".to_owned()],
+            ));
+        }
     }
 
     /// In explore mode a click on the picture that does not pan moves the camera there, onto the
@@ -1854,8 +2621,8 @@ impl Windows {
         r
     }
 
-    /// A link's arrow, and Create Waypoint: offered at a place clicked and at the arrow when it is
-    /// clicked, never in Exploration Mode. Choosing it sets the waypoint there.
+    /// A link's arrow, and Create Waypoint: offered at the arrow when it is clicked, never in
+    /// Exploration Mode. Choosing it sets the waypoint there.
     fn map_offer(
         &mut self,
         p: &mut Painter<'_>,
@@ -1866,7 +2633,6 @@ impl Windows {
     ) {
         use crate::ui::waypoint as wp;
         let k = p.scale;
-        let clicked_on_list = clicked.is_some_and(|at| self.map_on_lists(area, k, at));
         let view = &mut self.map_view;
         view.pin_mark = None;
         if let Some(((ns, ew), name)) = view.pin.clone() {
@@ -1893,18 +2659,8 @@ impl Windows {
         }
         if self.admin.map_armed || state.explore.is_some() {
             view.offer = None;
-        } else if let Some(at) = clicked {
-            let on = |r: Option<Rect>| r.is_some_and(|r| r.contains(at.0, at.1));
-            let on_list = clicked_on_list;
-            if on(view.pin_mark) {
-                view.offer.clone_from(&view.pin);
-            } else if !on(view.waypoint_mark) && !on(view.corpse_mark) && !on_list {
-                let (x, y) = view.on_picture(area, at);
-                view.offer = match view.pointed {
-                    Some(at) => Some((at, view.pointed_name.clone())),
-                    None => map_place(x, y).map(|at| (at, None)),
-                };
-            }
+        } else if clicked.is_some_and(|at| view.pin_mark.is_some_and(|r| r.contains(at.0, at.1))) {
+            view.offer.clone_from(&view.pin);
         }
         let Some((at, name)) = self.map_view.offer.clone() else {
             self.map_view.offer_button = None;
@@ -1928,66 +2684,6 @@ impl Windows {
         }
     }
 
-    /// The Travel button, at the right of the row under the map, left of an administrator's
-    /// Teleport: it opens the Travel window, or shuts it. A world that turns Travel off greys it.
-    fn map_travel_button(
-        &mut self,
-        p: &mut Painter<'_>,
-        ctx: &mut Ctx<'_>,
-        state: &GameState,
-        (body, area): (Rect, Rect),
-    ) {
-        if !self.offers(super::WindowId::Travel) || state.explore.is_some() {
-            return;
-        }
-        let allowed = crate::ui::travel::travel_allowed(state).0;
-        let k = p.scale;
-        let mut right = body.right() - 8.0 * k;
-        if state.is_admin {
-            right -= kit::button_label_width(p, "Cancel Teleport") + 18.0 * k + 8.0 * k;
-        }
-        let w = kit::button_label_width(p, TRAVEL) + 18.0 * k;
-        let r = Rect::new(right - w, area.bottom() + 4.0 * k, w, 26.0 * k);
-        self.map_view.bar.push((TRAVEL, r));
-        let open = self.is_open(super::WindowId::Travel);
-        if kit::button_lit(p, ctx, r, TRAVEL, allowed, open) {
-            if open {
-                self.close(super::WindowId::Travel);
-            } else {
-                self.open_travel(None, ctx.time);
-            }
-        }
-        if !allowed && ctx.over(&r) {
-            self.travel_tip(TRAVEL, crate::ui::travel::REFUSED);
-        }
-    }
-
-    /// The trip under way on the map: the way still to go as a gold line from the player.
-    fn map_travel_route(&self, p: &mut Painter<'_>, state: &GameState, area: Rect) {
-        let t = &state.travel;
-        if t.route.is_empty() {
-            return;
-        }
-        let k = p.scale;
-        let view = &self.map_view;
-        let mut points: Vec<(f32, f32)> = state
-            .here
-            .into_iter()
-            .chain(t.route.iter().copied())
-            .map(|(ns, ew)| view.on_screen(area, map_pixel(ns, ew)))
-            .collect();
-        points.dedup();
-        p.list.push_clip(area);
-        for pair in points.windows(2) {
-            crate::ui::awareness::stroke(p, pair[0], pair[1], 3.5 * k, 0xFF20_1808);
-            crate::ui::awareness::stroke(p, pair[0], pair[1], 2.0 * k, 0xFFF3_D36C);
-        }
-        if let Some(end) = points.last() {
-            crate::ui::awareness::ring(p, *end, 8.0 * k, 2.0 * k, 0xFFF3_D36C, false);
-        }
-        p.list.pop_clip();
-    }
-
     /// Open the map on a place, close enough to see what is round it.
     pub(super) fn show_on_map(&mut self, ns: f64, ew: f64, now: f64) {
         self.open(super::WindowId::Map, now);
@@ -1995,8 +2691,9 @@ impl Windows {
         self.map_view.zoom = self.map_view.zoom.max(JOURNAL_ZOOM);
     }
 
-    /// The journal's pages with a place, unless turned off: a mark and the page's name each, its
-    /// notes' first line under the pointer, and a click opens the page.
+    /// The journal's pages with a place, unless Journal Entries is unticked under Marker
+    /// Visibility: an orange quill and the page's name each, its notes' first line under the
+    /// pointer, and a click opens the page.
     fn map_journal(
         &mut self,
         p: &mut Painter<'_>,
@@ -2005,7 +2702,8 @@ impl Windows {
         area: Rect,
         out: &mut Outcome,
     ) {
-        if self.map_journal_hidden {
+        self.map_view.page_pointed = None;
+        if !self.options_page.awareness.shows_journal_entries() {
             return;
         }
         let k = p.scale;
@@ -2019,10 +2717,14 @@ impl Windows {
                 continue;
             }
             let mark = Rect::new(at.0 - side / 2.0, at.1 - side / 2.0, side, side);
-            p.fill(mark, 0xFF10_1010);
-            p.fill(
-                Rect::new(mark.x + k, mark.y + k, side - 2.0 * k, side - 2.0 * k),
+            glyphs::draw_edged(
+                p,
+                glyphs::QUILL,
+                mark,
                 JOURNAL_COLOUR,
+                JOURNAL_EDGE,
+                k,
+                true,
             );
             let name = if page.name().is_empty() {
                 format!("Page {}", page.page_number)
@@ -2039,6 +2741,8 @@ impl Windows {
                     lines.insert(0, first.to_owned());
                 }
                 lines.push("Click to open the page.".to_owned());
+                lines.push(MENU_TIP.to_owned());
+                self.map_view.page_pointed = Some(((page.ns, page.ew), name.clone()));
                 self.map_view.waypoint_tip = Some((name, lines));
                 if ctx.input.clicked(&reach) {
                     open = Some(page.page_number);
@@ -2054,7 +2758,7 @@ impl Windows {
     }
 
     /// The corpse on the map, its stone's foot on the place the player died: a click on it sets
-    /// the waypoint there, and a right click forgets it.
+    /// the waypoint there, and its menu forgets it.
     fn map_corpse(
         &mut self,
         p: &mut Painter<'_>,
@@ -2065,7 +2769,12 @@ impl Windows {
         use crate::ui::corpse as cp;
         let k = p.scale;
         self.map_view.corpse_mark = None;
-        let Some(c) = self.waypoints.corpse.active.filter(|c| !c.in_dungeon) else {
+        let Some(c) = self
+            .waypoints
+            .corpse
+            .active
+            .filter(|c| !c.in_dungeon && self.options_page.awareness.shows_your_corpse())
+        else {
             return;
         };
         let (px, py) = self.map_view.on_screen(area, map_pixel(c.ns, c.ew));
@@ -2100,12 +2809,9 @@ impl Windows {
         if !followed {
             lines.push("Click to set a waypoint to it.".to_owned());
         }
-        lines.push(crate::ui::corpse::FORGET_TIP.to_owned());
+        lines.push(MENU_TIP.to_owned());
         self.map_view.waypoint_tip = Some(("Your corpse".to_owned(), lines));
-        if ctx.input.right_clicked(&dst) {
-            self.waypoints.corpse.forget();
-            self.map_view.corpse_mark = None;
-        } else if !followed && ctx.input.clicked(&dst) {
+        if !followed && ctx.input.clicked(&dst) {
             if let Some(w) = self.waypoints.corpse.waypoint(&state.name) {
                 self.waypoints.set(w);
             }
@@ -2176,88 +2882,8 @@ impl Windows {
             if let Some(here) = state.here {
                 lines.push(format!("{} away.", wp::distance_text(w.way_from(here).1)));
             }
+            lines.push(MENU_TIP.to_owned());
             self.map_view.waypoint_tip = Some(("Waypoint".to_owned(), lines));
-        }
-    }
-
-    /// Under the controls, the game's date on the left and its time of day on the right, worded as
-    /// the game's own map window words them, each lined up with the picture's edge by its ink.
-    fn map_date_time(&mut self, p: &mut Painter<'_>, ctx: &Ctx<'_>, state: &GameState, area: Rect) {
-        let Some((date, time)) = &state.game_time else {
-            return;
-        };
-        let k = p.scale;
-        let style = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
-        let row = Rect::new(
-            area.x,
-            area.bottom() + DATE_ROW_AT * k,
-            area.w,
-            DATE_ROW * k,
-        );
-        let ink = |(l, r): (f32, f32)| Rect::new(l, row.y, r - l, row.h);
-        if let Some(at) = text_by_ink(p, &style, row, Align::Left, &format!("{DATE_PREFIX}{date}"))
-        {
-            self.map_view.bar.push(("Date", ink(at)));
-        }
-        if let Some(at) = text_by_ink(
-            p,
-            &style,
-            row,
-            Align::Right,
-            &format!("{TIME_PREFIX}{time}"),
-        ) {
-            self.map_view.bar.push(("Time", ink(at)));
-        }
-    }
-
-    /// The buttons under the picture: closer about the player while they are in view and otherwise
-    /// about the view's middle, further out the same way, and Reset, back out to the whole map.
-    fn map_zoom_buttons(
-        &mut self,
-        p: &mut Painter<'_>,
-        ctx: &mut Ctx<'_>,
-        state: &GameState,
-        body: Rect,
-        area: Rect,
-    ) {
-        let k = p.scale;
-        let view = &mut self.map_view;
-        let shown = view.shown();
-        let anchor = state
-            .coords
-            .map(|(n, e)| map_pixel(f64::from(n), f64::from(e)))
-            .filter(|(x, y)| shown.contains(*x, *y))
-            .unwrap_or(view.centre);
-        let most = most_zoom(area);
-        let y = area.bottom() + 4.0 * k;
-        let mut x = body.x + 8.0 * k;
-        let mut next = |w: f32| {
-            let r = Rect::new(x, y, w * k, 26.0 * k);
-            x += (w + 4.0) * k;
-            r
-        };
-        let (out_at, in_at, reset_at) = (next(30.0), next(30.0), next(RESET_WIDTH));
-        view.buttons = Some([out_at, in_at, reset_at]);
-        view.bar.extend([
-            ("Zoom Out", out_at),
-            ("Zoom In", in_at),
-            ("Reset", reset_at),
-        ]);
-        if state.is_admin {
-            let places = next(64.0);
-            view.bar.push(("Places", places));
-            if kit::button(p, ctx, places, "Places", true) {
-                view.kinds_open = !view.kinds_open;
-            }
-        }
-        if kit::button(p, ctx, out_at, "-", view.zoom > 1.0) {
-            view.zoom_about(area, view.zoom / BUTTON_STEP, anchor);
-        }
-        if kit::button(p, ctx, in_at, "+", view.zoom < most) {
-            view.zoom_about(area, view.zoom * BUTTON_STEP, anchor);
-        }
-        if kit::button(p, ctx, reset_at, "Reset", view.zoom > 1.0) {
-            view.zoom_about(area, 1.0, anchor);
         }
     }
 
@@ -2301,82 +2927,21 @@ impl Windows {
     /// drawn. Zoomed in past what the picture of the whole holds it is drawn from the tiles, one
     /// newly drawn a frame, the picture of the whole under any not drawn yet.
     fn draw_map(&mut self, p: &mut Painter<'_>, ctx: &Ctx<'_>, area: Rect) {
-        let view = &mut self.map_view;
-        let shown = view.shown();
-        let close = area.w * view.zoom > OVERVIEW * OVERVIEW_STRETCH;
-        view.keep_picture(p.art);
-        let overview = p.art.lookup(OVERVIEW_KEY).flatten();
-        let draw_overview = |p: &mut Painter<'_>| match &overview {
-            Some(whole) => {
-                let k = whole.src.w / MAP_SIZE;
-                let src = Rect::new(shown.x * k, shown.y * k, shown.w * k, shown.h * k);
-                p.sprite(&Sprite { src, ..*whole }, area, WHITE);
-            }
-            None => {
-                let [r, g, b] = pyreal_scene::world_map::sea_colour();
-                p.fill(area, u32::from_be_bytes([0xFF, r, g, b]));
-            }
-        };
-        if !close {
-            draw_overview(p);
-            view.let_tiles_go(p.art, ctx.time - TILE_KEPT);
-            return;
-        }
-        let map = match &view.world.picture {
-            Picture::Ready(map) => Some(Arc::clone(map)),
-            _ => None,
-        };
-        let mut drawn = false;
-        let mut parts = Vec::new();
-        let mut waiting = false;
-        for ((col, row), part) in view.tiles_shown() {
-            let key = tile_key(col, row);
-            let tile = p.art.lookup(&key).unwrap_or_else(|| {
-                let map = map.as_ref().filter(|_| !drawn)?;
-                drawn = true;
-                p.art
-                    .cached(&key, || Some(image(map.tile((col as usize, row as usize)))))
-            });
-            match tile {
-                Some(tile) => {
-                    view.tiles.insert((col, row), ctx.time);
-                    parts.push((tile, (col, row), part));
-                }
-                None => waiting = true,
-            }
-        }
-        if waiting {
-            draw_overview(p);
-        }
-        let k = area.w / shown.w;
-        for (tile, (col, row), part) in parts {
-            #[allow(clippy::cast_precision_loss)]
-            let src = Rect::new(
-                part.x - col as f32 * TILE,
-                part.y - row as f32 * TILE,
-                part.w,
-                part.h,
-            );
-            let dst = Rect::new(
-                area.x + (part.x - shown.x) * k,
-                area.y + (part.y - shown.y) * k,
-                part.w * k,
-                part.h * k,
-            );
-            p.sprite(&Sprite { src, ..tile }, dst, WHITE);
-        }
-        view.let_tiles_go(p.art, ctx.time - TILE_KEPT);
+        let shown = self.map_view.shown();
+        self.map_view.draw_part(p, ctx.time, area, shown);
     }
 
     /// The world's places ([`drawn_places`]): its own when its server published them, over those
     /// built in for its era; read once, and again when either changes.
     pub(crate) fn world_places(&mut self, art: &Art, state: &GameState) -> Arc<Vec<Place>> {
+        let store = art.ac_data();
         let from: PlacesFrom = (
             state.era_id,
             state
                 .map_places
                 .as_ref()
                 .map(|t| Arc::as_ptr(t).cast::<u8>() as usize),
+            store.is_some(),
         );
         match &self.map_view.places {
             Some((was, places)) if *was == from => Arc::clone(places),
@@ -2385,7 +2950,8 @@ impl Windows {
                     .file(places_file(state.era_id))
                     .map(read_places)
                     .unwrap_or_default();
-                let read = drawn_places(state.map_places.as_deref(), built_in);
+                let below = |cell: u32| store.as_deref().and_then(|s| cell_underground(s, cell));
+                let read = drawn_places_in(state.map_places.as_deref(), built_in, &below);
                 let read = Arc::new(read);
                 self.map_view.places = Some((from, Arc::clone(&read)));
                 read
@@ -2417,11 +2983,7 @@ impl Windows {
         let icons =
             TownStyle::ALL.map(|style| p.art.cached(style.key(), || Some(town_icon(style))));
         let full = TOWN_UNITS * k;
-        let towns = !(state.is_admin && view.hidden.contains(&PlaceKind::Town));
-        for place in places
-            .iter()
-            .filter(|pl| towns && pl.kind == PlaceKind::Town)
-        {
+        for place in places.iter().filter(|pl| pl.kind == PlaceKind::Town) {
             let at = view.on_screen(area, map_pixel(place.ns, place.ew));
             if !area.contains(at.0, at.1) {
                 continue;
@@ -2459,7 +3021,6 @@ impl Windows {
                         || kind.players_see()
                         || place.on_era_map
                         || found.is_some_and(|f| f.get(i).copied().unwrap_or(false)))
-                    && !(state.is_admin && view.hidden.contains(&kind))
                     && view.zoom >= kind.marked_from()
             };
             for (_, place) in places.iter().enumerate().filter(|(i, pl)| shown(*i, pl)) {
@@ -2516,63 +3077,39 @@ impl Windows {
         }
     }
 
-    /// An administrator's Places list, when open: a box for each kind, by its mark's colour.
-    fn map_kinds(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, state: &GameState, area: Rect) {
-        let view = &mut self.map_view;
-        if !state.is_admin || !view.kinds_open {
-            return;
-        }
-        let k = p.scale;
-        let list = kinds_rect(area, k);
-        p.fill(list, 0xE01A_1610);
-        let style = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
-        let swatch = 8.0 * k;
-        for (n, kind) in PlaceKind::ALL.into_iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: a handful of rows.
-            let y = list.y + 4.0 * k + n as f32 * KIND_ROW * k;
-            let row = Rect::new(
-                list.x + 10.0 * k + swatch,
-                y,
-                list.w - 14.0 * k - swatch,
-                KIND_ROW * k,
-            );
-            p.fill(
-                Rect::new(list.x + 6.0 * k, y + (row.h - swatch) / 2.0, swatch, swatch),
-                kind.colour(),
-            );
-            let on = !view.hidden.contains(&kind);
-            if let Some(on) = kit::check_row(p, ctx, row, on, &style, kind.label()) {
-                if on {
-                    view.hidden.retain(|&h| h != kind);
-                } else {
-                    view.hidden.push(kind);
-                }
-            }
-        }
-    }
-
-    /// Where the player is, when that is in view: the game's mark, or for an administrator and in
-    /// explore mode an arrow pointing straight down with its tip on the very place.
-    fn map_player(&self, p: &mut Painter<'_>, state: &GameState, area: Rect, at: (f32, f32)) {
+    /// Where the player is, when that is in view: the radar's arrow tinted green in a white edge,
+    /// for everyone, pointing straight down with its tip on the very place.
+    fn map_player(&mut self, p: &mut Painter<'_>, area: Rect, at: (f32, f32)) {
+        self.map_view.you_mark = None;
         let (x, y) = map_pixel(f64::from(at.0), f64::from(at.1));
         if !self.map_view.shown().contains(x, y) {
             return;
         }
         let (px, py) = self.map_view.on_screen(area, (x, y));
-        if state.is_admin || state.explore.is_some() {
-            if let Some(arrow) = p.art.cached("map.arrow", || Some(arrow_image(ADMIN_FILL))) {
-                let side = ARROW_UNITS * p.scale;
-                #[allow(clippy::cast_precision_loss)]
-                let tip = ARROW[0].1 / ARROW_SIDE as f32 * side;
-                let dst = Rect::new(px - side / 2.0, py - tip, side, side);
-                p.sprite(&arrow, dst, WHITE);
-            }
-            return;
-        }
-        let s = 12.0 * p.scale;
-        match p.art.ac_icon(graphic::PLAYER_ICON.0) {
-            Some(icon) => p.sprite(&icon, Rect::new(px - s, py - s, 2.0 * s, 2.0 * s), WHITE),
-            None => p.fill(Rect::new(px - s / 2.0, py - s / 2.0, s, s), 0xFF40_E040),
+        let tall = YOU_UNITS * p.scale;
+        let piece = p.piece("minimap.arrow");
+        let edged = piece.and_then(|piece| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let key = format!("{YOU_KEY}.{}", piece.src.h as u32);
+            let art = p.art;
+            let made = art.cached(&key, || you_image(&*art.image(piece.tex)?, piece.src));
+            Some((piece, made?))
+        });
+        if let Some((piece, arrow)) = edged {
+            // Its tip at the top, turned half round about its middle to the foot; the edge's
+            // margin round it.
+            let k = tall / piece.src.h.max(1.0);
+            let margin = (arrow.src.h - piece.src.h) / 2.0 * k;
+            let (w, h) = (arrow.src.w * k, arrow.src.h * k);
+            let dst = Rect::new(px - w / 2.0, py + margin - h, w, h);
+            p.sprite_turned(&arrow, dst, WHITE, std::f32::consts::PI);
+            self.map_view.you_mark = Some(dst);
+        } else if let Some(arrow) = p.art.cached(YOU_KEY, || Some(arrow_image(YOU_FILL))) {
+            #[allow(clippy::cast_precision_loss)]
+            let tip = ARROW[0].1 / ARROW_SIDE as f32 * tall;
+            let dst = Rect::new(px - tall / 2.0, py - tip, tall, tall);
+            p.sprite(&arrow, dst, WHITE);
+            self.map_view.you_mark = Some(dst);
         }
     }
 
@@ -2657,6 +3194,61 @@ mod tests {
             (view.zoom - most_zoom(area)).abs() < 1e-3,
             "held at the most"
         );
+    }
+
+    /// A view wider than tall shows the whole picture down its height at the fit, with sea to
+    /// either side, and keeps the picture in its middle; zoomed in, it is held on the picture.
+    #[test]
+    fn a_wide_view_shows_the_whole_picture_down_its_height_and_stays_on_it() {
+        let area = Rect::new(0.0, 0.0, 800.0, 500.0);
+        let mut view = MapView {
+            centre: (10.0, 10.0),
+            ..MapView::default()
+        };
+        view.settle(area);
+        let shown = view.shown();
+        assert!((shown.h - MAP_SIZE).abs() < 0.01, "{shown:?}");
+        assert!(
+            (shown.w / shown.h - 800.0 / 500.0).abs() < 1e-4,
+            "shaped as the view"
+        );
+        assert_eq!(
+            view.centre,
+            (MAP_SIZE / 2.0, MAP_SIZE / 2.0),
+            "the picture in the middle"
+        );
+        view.zoom_about(area, 4.0, (0.0, 0.0));
+        let shown = view.shown();
+        assert!(shown.x >= 0.0 && shown.y >= 0.0, "{shown:?}");
+        assert!(shown.right() <= MAP_SIZE && shown.bottom() <= MAP_SIZE);
+        let k = area.w / shown.w;
+        assert!((area.h / shown.h - k).abs() < 1e-4, "one scale both ways");
+    }
+
+    /// The grid's lines stand at whole steps as far apart as the zoom keeps readable, and the
+    /// edges write them as the game writes coordinates.
+    #[test]
+    fn the_grid_steps_with_the_zoom_and_names_its_lines_as_coordinates() {
+        let area = Rect::new(0.0, 0.0, 600.0, 600.0);
+        let mut view = MapView::default();
+        view.settle(area);
+        let (ew, ns) = grid(&view, area, 1.0);
+        let step = |lines: &[(f64, f32)]| lines[1].0 - lines[0].0;
+        assert_eq!(step(&ew), 50.0, "the whole world: every 50");
+        assert_eq!(step(&ns), 50.0);
+        assert!(ew.windows(2).all(|w| w[1].1 - w[0].1 >= GRID_MIN));
+        view.zoom_about(area, 6.0, map_pixel(42.0, 33.0));
+        let (ew, _) = grid(&view, area, 1.0);
+        assert_eq!(step(&ew), 5.0, "closer: every 5");
+        for (e, x) in &ew {
+            let back = view.on_screen(area, map_pixel(0.0, *e)).0;
+            assert!((back - x).abs() < 0.01);
+            assert_eq!(e % 5.0, 0.0);
+        }
+        assert_eq!(grid_text(40.0, "N", "S"), "40N");
+        assert_eq!(grid_text(-35.0, "E", "W"), "35W");
+        assert_eq!(grid_text(0.0, "N", "S"), "0");
+        assert_eq!(grid_text(2.5, "E", "W"), "2.5E");
     }
 
     /// The tiles under the view cover it exactly, and a view of the whole is every tile.
@@ -3124,6 +3716,43 @@ mod tests {
             (fiun.ns - ns).abs() < 1e-9 && (fiun.ew - ew).abs() < 1e-9,
             "at the world's spot"
         );
+    }
+
+    /// With the data's word, a place in a dungeon's room is left out even where its landblock has
+    /// land, and one in a building's room is kept; marks the same.
+    #[test]
+    fn the_data_tells_a_dungeon_s_rooms_from_a_building_s() {
+        let served = "dereth-places-store\t1\nworld\tW\n\
+            place\tportal\tpublished\t1\tHub Portal\t0x15680104 148.667 -0.658 -63.995\t0\t0\t-\t0xC09B0015 64.200 119.300 2.000\n\
+            place\tvendor\tpublished\t2\tIn A Shop\t0x15680150 85.000 6.000 20.000\t0\t0\t-\t-\n\
+            place\tnpc\tpublished\t3\tOut Front\t0x15680021 83.000 9.000 20.000\t0\t0\t-\t-\n";
+        let below = |cell: u32| Some(cell == 0x1568_0104);
+        let names = |places: &[Place]| {
+            let mut v: Vec<String> = places.iter().map(|p| p.name.clone()).collect();
+            v.sort();
+            v
+        };
+        let places = drawn_places_in(Some(served), Vec::new(), &below);
+        assert_eq!(names(&places), ["In A Shop", "Out Front"]);
+        // Without the data the landblock's land keeps both rooms' places.
+        let without = names(&drawn_places(Some(served), Vec::new()));
+        assert!(without.iter().any(|n| n == "Hub Portal"), "{without:?}");
+        let marked = "dereth-places-store\t2\nworld\tW\n\
+            mark\tportal\tHub Portal\t0x15680104 148.667 -0.658 -63.995\t-\n\
+            mark\tvendor\tIn A Shop\t0x15680150 85.000 6.000 20.000\t-\n";
+        let places = drawn_places_in(Some(marked), Vec::new(), &below);
+        assert_eq!(names(&places), ["In A Shop"]);
+    }
+
+    /// The End of Retail data: the portal hub under 0x1568 is a dungeon's room, a Holtburg shop a
+    /// building's.
+    #[test]
+    #[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+    fn the_data_says_which_rooms_are_underground() {
+        let store = pyreal_dat::testing::open_store_or_fail();
+        assert_eq!(cell_underground(&store, 0x1568_0104), Some(true));
+        assert_eq!(cell_underground(&store, 0xA9B4_0150), Some(false));
+        assert_eq!(cell_underground(&store, 0x1568_7FFF), None);
     }
 
     /// A world that publishes only its places (version 1) has its lifestones, vendors, people and

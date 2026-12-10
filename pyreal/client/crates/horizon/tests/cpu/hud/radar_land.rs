@@ -64,7 +64,7 @@ fn the_radar_shows_no_land_until_the_picture_from_above_comes_and_none_in_a_port
     assert_eq!(h.ui.hud.above_ask.take(), Some(ask));
 }
 
-/// A kind left out under Show on Radar is not drawn and takes no click; the rest are.
+/// A kind left out under Marker Visibility is not drawn and takes no click; the rest are.
 #[test]
 fn a_kind_left_off_the_radar_is_not_there_to_click() {
     use pyreal_client_contract::UiRequest;

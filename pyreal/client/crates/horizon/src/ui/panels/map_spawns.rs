@@ -37,9 +37,10 @@ pub fn list_rect(area: Rect, k: f32, rows: usize) -> Option<Rect> {
     }
     #[allow(clippy::cast_precision_loss)] // LINT-OK: five rows at most.
     let body = rows as f32 * ROW_H + if rows >= 2 { ROW_H + 2.0 } else { 0.0 };
+    // At the top left, in from the grid's numbers.
     Some(Rect::new(
-        area.x + 8.0 * k,
-        area.y + 8.0 * k,
+        area.x + super::map::OVER_X * k,
+        area.y + super::map::OVER_Y * k,
         LIST_W * k,
         (HEAD_H + body + 2.0 * LIST_PAD) * k,
     ))

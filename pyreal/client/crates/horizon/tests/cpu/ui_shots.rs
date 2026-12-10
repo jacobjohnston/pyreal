@@ -126,6 +126,16 @@ fn draw_every_options_tab_and_dropdown_for_a_person_to_look_at() {
         );
     }
     h.frame(&state);
+    // `PYREAL_UI_AWARENESS`: the radar's settings, as `key=word;...` in the settings file's words.
+    for item in std::env::var("PYREAL_UI_AWARENESS")
+        .unwrap_or_default()
+        .split(';')
+    {
+        if let Some((key, word)) = item.split_once('=') {
+            h.ui.options.awareness.set(key.trim(), word);
+        }
+    }
+    h.ui.windows.options_page.awareness = h.ui.options.awareness;
     h.ui.windows.open(WindowId::Options, 0.0);
     let tabs = h.ui.windows.options_page.scroll.len();
     let wanted: Vec<usize> = std::env::var("PYREAL_UI_TABS").map_or_else(
@@ -224,6 +234,38 @@ fn draw_every_options_tab_and_dropdown_for_a_person_to_look_at() {
             h.ui.windows.options_page.chat_rules_open = false;
         }
     }
+    // `PYREAL_UI_ROW`: the Interface tab with the row so captioned at the list's top.
+    if let Ok(caption) = std::env::var("PYREAL_UI_ROW") {
+        let at = pyreal_horizon::ui::panels::options::tab::INTERFACE;
+        h.ui.windows.options_page.tab = at;
+        h.ui.windows.options_page.scroll[at] = 0.0;
+        settle(&mut h, &state);
+        for _ in 0..2000 {
+            let page = &h.ui.windows.options_page;
+            match (page.control("list"), page.control(&caption)) {
+                (Some(list), Some(r)) if r.y <= list.y + 4.0 => break,
+                _ => {}
+            }
+            h.ui.windows.options_page.scroll[at] += 2.0;
+            h.frame(&state);
+        }
+        settle(&mut h, &state);
+        write(&dir.join("interface-row.png"), &h, &art);
+    }
+    // The window as a map's Markers button opens it.
+    h.ui.windows.options_page.tab = pyreal_horizon::ui::panels::options::tab::CHARACTER;
+    h.frame(&state);
+    h.ui.windows.show_marker_options(0.0);
+    settle(&mut h, &state);
+    write(&dir.join("interface-markers.png"), &h, &art);
+    // And with Marker Visibility set to Custom, its boxes listed.
+    h.ui.options.awareness.marker_visibility =
+        Some(pyreal_horizon::ui::awareness::MarkerVisibility::Custom);
+    h.ui.windows.options_page.tab = pyreal_horizon::ui::panels::options::tab::CHARACTER;
+    h.frame(&state);
+    h.ui.windows.show_marker_options(0.0);
+    settle(&mut h, &state);
+    write(&dir.join("interface-markers-custom.png"), &h, &art);
 }
 
 #[test]
@@ -417,7 +459,12 @@ pub(crate) fn write(path: &Path, h: &Harness, art: &Art) {
 
 /// [`write`], only the part of the screen `part` covers when given.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn write_part(path: &Path, h: &Harness, art: &Art, part: Option<pyreal_horizon::draw::Rect>) {
+pub(crate) fn write_part(
+    path: &Path,
+    h: &Harness,
+    art: &Art,
+    part: Option<pyreal_horizon::draw::Rect>,
+) {
     let (sw, sh) = (h.screen.0 as usize, h.screen.1 as usize);
     // `PYREAL_UI_ALPHA`: the interface alone, see-through where it draws nothing, and its grounds
     // the world is blurred under beside it (`<name>.grounds.txt`, `x y w h strength` a line), for
@@ -1342,8 +1389,7 @@ fn draw_every_admin_section_for_a_person_to_look_at() {
 /// `cell.dat` pair); `PYREAL_MAP_ERA` the era (`launch`, `infiltration`, `eor`);
 /// `PYREAL_MAP_ADMIN` draws an administrator's map; `PYREAL_MAP_AT` (`42.2,33.8`) and
 /// `PYREAL_MAP_ZOOM` (`4`) the view; `PYREAL_MAP_POINT` (`42.2,33.8`) where the pointer rests;
-/// `PYREAL_MAP_PLACES` a places document to draw in place of the built-in ones;
-/// `PYREAL_MAP_LIST` opens the Places list; `PYREAL_MAP_HIDE` turns kinds off (`npc,camp`).
+/// `PYREAL_MAP_PLACES` a places document to draw in place of the built-in ones.
 /// `PYREAL_MAP_LINK` (`42.2,33.8`) opens the map as a coordinate link does, at that place.
 /// `PYREAL_MAP_CORPSE` and `PYREAL_MAP_WAYPOINT` (`42.2,33.8`) mark a corpse and set a waypoint.
 /// `PYREAL_MAP_SPAWNS` draws made-up spawn regions about the view's middle, three of them picked.
@@ -1351,11 +1397,14 @@ fn draw_every_admin_section_for_a_person_to_look_at() {
 /// every 50 metres between them, so the places come across join the map.
 /// `PYREAL_MAP_COORDS` (`42.1,33.6`) gives the player's coordinates, and `PYREAL_MAP_TIME`
 /// (`Morningthaw 3, 10 P.Y.;Midsong`) the game's date and time of day.
+/// `PYREAL_MAP_PAGE` (`42.2,33.8;Drudge camp`) puts a journal page with that place and name on
+/// the map. `PYREAL_MAP_MENU` (`42.2,33.8`) opens the right-click menu at that place, and
+/// `PYREAL_MAP_RYNTHSUITE` turns RynthSuite on.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS and PYREAL_MAP_DATS"]
 fn draw_the_map_and_its_places_for_a_person_to_look_at() {
     use pyreal_horizon::art::AcArt as _;
-    use pyreal_horizon::ui::panels::map::{map_pixel, PlaceKind, OVERVIEW_KEY};
+    use pyreal_horizon::ui::panels::map::{map_pixel, OVERVIEW_KEY};
     use pyreal_primitives::EraId;
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let (Some(dir), Some(dats)) = (env("PYREAL_UI_SHOTS"), env("PYREAL_MAP_DATS")) else {
@@ -1400,6 +1449,25 @@ fn draw_the_map_and_its_places_for_a_person_to_look_at() {
             let (date, time) = t.split_once(';').expect("date;time");
             (date.to_owned(), time.to_owned())
         }),
+        journal: pyreal_client_contract::journal::JournalView {
+            pages: env("PYREAL_MAP_PAGE")
+                .map(|v| {
+                    let (at, name) = v.split_once(';').unwrap_or((&v, "A journal page"));
+                    let (ns, ew) = pair(at.to_owned());
+                    pyreal_client_contract::journal::JournalPage {
+                        title: name.to_owned(),
+                        page_number: 1,
+                        ns,
+                        ew,
+                        location_set: true,
+                        ..Default::default()
+                    }
+                })
+                .into_iter()
+                .collect(),
+            loaded: true,
+            ..Default::default()
+        },
         ..GameState::default()
     };
     let scale: f32 = env("PYREAL_MAP_SCALE")
@@ -1407,6 +1475,7 @@ fn draw_the_map_and_its_places_for_a_person_to_look_at() {
         .unwrap_or(1.8);
     let options = pyreal_horizon::options::HorizonOptions {
         scale: Some(scale),
+        rynthsuite: env("PYREAL_MAP_RYNTHSUITE").is_some(),
         ..Default::default()
     };
     let mut h = Harness {
@@ -1452,12 +1521,6 @@ fn draw_the_map_and_its_places_for_a_person_to_look_at() {
     view.zoom = env("PYREAL_MAP_ZOOM")
         .and_then(|z| z.parse().ok())
         .unwrap_or(1.0);
-    view.kinds_open = env("PYREAL_MAP_LIST").is_some();
-    for name in env("PYREAL_MAP_HIDE").unwrap_or_default().split(',') {
-        if let Some(kind) = PlaceKind::named(name.trim()) {
-            view.hidden.push(kind);
-        }
-    }
     if let Some(at) = env("PYREAL_MAP_LINK").map(pair) {
         view.centre = map_pixel(at.0, at.1);
         view.pin = Some((at, None));
@@ -1488,6 +1551,17 @@ fn draw_the_map_and_its_places_for_a_person_to_look_at() {
         let on = h.ui.windows.map_view.on_screen(area, map_pixel(at.0, at.1));
         h.move_to(on.0, on.1);
         for _ in 0..40 {
+            h.frame(&state);
+        }
+    }
+    // The right-click menu open on the place given.
+    if let Some(at) = env("PYREAL_MAP_MENU").map(pair) {
+        let area = h.ui.windows.map_picture.expect("the map's picture");
+        let on = h.ui.windows.map_view.on_screen(area, map_pixel(at.0, at.1));
+        h.move_to(on.0, on.1);
+        h.frame(&state);
+        h.input.pressed[1] = true;
+        for _ in 0..3 {
             h.frame(&state);
         }
     }
@@ -1980,7 +2054,7 @@ fn draw_the_skill_groups_shop_row_rank_and_exp_cap_for_a_person_to_look_at() {
         full_name: "Lord Tester".into(),
         logged_in: true,
         rank: 5,
-        cp_cached: 0,
+        cp_tithed: 0,
     };
     let state = GameState {
         player_id: Some(pyreal_primitives::ObjectId(1)),
@@ -5568,14 +5642,13 @@ fn draw_the_radar_s_waypoint_buttons_for_a_person_to_look_at() {
         ..GameState::default()
     };
     let radar = pyreal_horizon::draw::Rect::new(1640.0, 20.0, 270.0, 340.0);
-    for (name, walk) in [("radar-waypoint", false), ("radar-waypoint-walk", true)] {
+    for name in ["radar-waypoint"] {
         let mut h = Harness {
             ui: HorizonUi::new(Arc::clone(&art), Default::default()),
             list: DrawList::default(),
             input: InputFrame::default(),
             screen: (1920.0, 1080.0),
         };
-        h.ui.hud.walk_to.enabled = walk;
         h.frame(&state);
         h.ui.windows.waypoints.set(Waypoint {
             ns: here.0 + 0.5,
@@ -5998,6 +6071,7 @@ fn draw_the_dungeon_map_for_a_person_to_look_at() {
             Arc::clone(&art),
             pyreal_horizon::options::HorizonOptions {
                 scale: Some(scale),
+                rynthsuite: true,
                 ..Default::default()
             },
         ),
@@ -6102,18 +6176,81 @@ fn draw_the_dungeon_map_for_a_person_to_look_at() {
         &art,
         Some(pyreal_horizon::draw::Rect::new(1640.0, 20.0, 270.0, 280.0)),
     );
-    h.ui.windows.dungeon.zoom = 3.0;
+    h.ui.windows.dungeon.sight.zoom = 3.0;
     for _ in 0..5 {
         h.frame(&state);
     }
     write_part(&dir.join("dungeon-map-near.png"), &h, &art, map(&h));
-    h.ui.windows.dungeon.zoom = 1.0;
-    h.ui.windows.dungeon.all_lit = true;
-    h.ui.windows.dungeon.all_levels = true;
+    h.ui.windows.dungeon.sight.zoom = 1.0;
+    h.ui.windows.dungeon.shows.explored = false;
+    h.ui.windows.dungeon.shows.all_levels = true;
     for _ in 0..5 {
         h.frame(&state);
     }
     write_part(&dir.join("dungeon-map-all.png"), &h, &art, map(&h));
+    // A route through the rooms walked, with a recall, and a wait on the level above.
+    {
+        use pyreal_horizon::ui::panels::navigation::{MapSpot, NavKind, NavPointView, NavView};
+        let at = |(x, y, z): (f32, f32, f32)| {
+            MapSpot::of(
+                192.0 + f64::from(x),
+                246.0 * 192.0 + f64::from(y),
+                f64::from(z),
+            )
+        };
+        let mut points: Vec<NavPointView> = walk
+            .iter()
+            .take(6)
+            .enumerate()
+            .filter_map(|(i, room)| {
+                let spot = floors.spot_in(*room)?;
+                Some(NavPointView {
+                    id: 20 + i as u64,
+                    kind: if i == 3 {
+                        NavKind::Recall
+                    } else {
+                        NavKind::Point
+                    },
+                    label: "Waypoint".into(),
+                    spot: Some(at(spot)),
+                    ..NavPointView::default()
+                })
+            })
+            .collect();
+        if let Some(spot) = floors
+            .rooms_on(level + 1)
+            .first()
+            .and_then(|r| floors.spot_in(*r))
+        {
+            points.push(NavPointView {
+                id: 40,
+                kind: NavKind::Pause,
+                label: "Wait".into(),
+                spot: Some(at(spot)),
+                ..NavPointView::default()
+            });
+        }
+        h.ui.windows.navigation.set_view(NavView {
+            in_world: true,
+            name: "Holtburg".into(),
+            hunts: true,
+            next: Some(1),
+            points,
+            ..NavView::default()
+        });
+    }
+    h.ui.windows.dungeon.shows.explored = true;
+    h.ui.windows.dungeon.shows.all_levels = false;
+    h.ui.windows.dungeon.sight.zoom = 2.0;
+    for _ in 0..5 {
+        h.frame(&state);
+    }
+    write_part(&dir.join("dungeon-map-route.png"), &h, &art, map(&h));
+    h.ui.windows.dungeon.shows.rotate = true;
+    for _ in 0..5 {
+        h.frame(&state);
+    }
+    write_part(&dir.join("dungeon-map-turned.png"), &h, &art, map(&h));
 }
 
 /// Not a claim: the Journal's Sense tab with four names, three of them on, and what they found, into
@@ -6227,114 +6364,6 @@ fn draw_the_sense_marks_for_a_person_to_look_at() {
         h.frame(&state);
     }
     write(&dir.join("sense-marks.png"), &h, &art);
-}
-
-/// Not a claim: the Map with the Travel window beside it, on its way from Cragstone to Glenden
-/// Wood by Lifestone Recall, over the world map of `PYREAL_MAP_DATS`, into
-/// `<PYREAL_UI_SHOTS>/travel.png`.
-#[test]
-#[ignore = "an instrument: set PYREAL_UI_SHOTS and PYREAL_MAP_DATS"]
-fn draw_the_travel_window_for_a_person_to_look_at() {
-    use pyreal_horizon::art::AcArt as _;
-    use pyreal_horizon::ui::panels::map::{map_pixel, spot_in, OVERVIEW_KEY};
-    use pyreal_horizon::ui::travel::{Destination, Step, StepKind, TravelState};
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let (Some(dir), Some(dats)) = (env("PYREAL_UI_SHOTS"), env("PYREAL_MAP_DATS")) else {
-        return;
-    };
-    let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).expect("the pictures' folder");
-    let store = pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
-        .expect("the data files open");
-    let art = Arc::new(Art::new(Arc::new(
-        pyreal_horizon::pieces::Pieces::built_in(),
-    )));
-    art.set_ac_store(Arc::new(store));
-    let life = spot_in(0xA9B4_0019, 81.6, 12.0);
-    let glenden = spot_in(0xA1A4_0035, 146.4, 117.6);
-    let crag = spot_in(0xBC9F_003C, 177.6, 79.2);
-    #[allow(clippy::cast_possible_truncation)]
-    let state = GameState {
-        in_world: true,
-        name: "Tester".into(),
-        here: Some(life),
-        coords: Some((life.0 as f32, life.1 as f32)),
-        travel: TravelState {
-            steps: vec![
-                Step {
-                    kind: StepKind::Recall,
-                    text: "Recall with Lifestone Recall.".into(),
-                    detail: Some("It lands at 42.3N 33.6E.".into()),
-                },
-                Step {
-                    kind: StepKind::Walk,
-                    text: "Walk to 31.8N 27.4E.".into(),
-                    detail: None,
-                },
-            ],
-            seconds: 150.0,
-            going: true,
-            step: 1,
-            route: vec![
-                (life.0 - 1.0, life.1 - 0.4),
-                (life.0 - 4.0, life.1 - 2.0),
-                (glenden.0 + 0.5, glenden.1 + 0.6),
-                glenden,
-            ],
-            ..TravelState::default()
-        },
-        ..GameState::default()
-    };
-    let _ = crag;
-    let scale = 1.25;
-    let mut h = Harness {
-        ui: HorizonUi::new(
-            Arc::clone(&art),
-            pyreal_horizon::options::HorizonOptions {
-                scale: Some(scale),
-                ..Default::default()
-            },
-        ),
-        list: DrawList::default(),
-        input: InputFrame::default(),
-        screen: (1920.0, 1080.0),
-    };
-    h.frame(&state);
-    h.ui.windows.travel.enabled = true;
-    h.ui.windows.open(WindowId::Map, 0.0);
-    h.ui.windows.open(WindowId::Travel, 0.0);
-    h.ui.windows.travel.chosen = Some(Destination {
-        name: "Glenden Wood".into(),
-        ns: glenden.0,
-        ew: glenden.1,
-    });
-    h.frame(&state);
-    let start = std::time::Instant::now();
-    while art.lookup(OVERVIEW_KEY).is_none() && start.elapsed().as_secs() < 60 {
-        h.frame(&state);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    h.ui.windows.map_view.centre =
-        map_pixel((life.0 + glenden.0) / 2.0, (life.1 + glenden.1) / 2.0);
-    h.ui.windows.map_view.zoom = 6.0;
-    for _ in 0..60 {
-        h.frame(&state);
-    }
-    let rects = h.ui.windows.rects(scale);
-    let find = |id| rects.iter().find(|(w, _)| *w == id).map(|(_, r)| *r);
-    let (map, travel) = (
-        find(WindowId::Map).expect("the map"),
-        find(WindowId::Travel).expect("travel"),
-    );
-    let x0 = map.x.min(travel.x);
-    let y0 = map.y.min(travel.y);
-    let shot = pyreal_horizon::draw::Rect::new(
-        x0,
-        y0,
-        map.right().max(travel.right()) - x0,
-        map.bottom().max(travel.bottom()) - y0,
-    );
-    write_part(&dir.join("travel.png"), &h, &art, Some(shot));
 }
 
 /// Not a claim: the same game screen (the inventory, the log with a few lines, the vitals and a
@@ -8646,13 +8675,13 @@ fn promo_dungeon(
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     h.ui.windows.open(WindowId::Map, 0.0);
-    h.ui.windows.dungeon.zoom = std::env::var("PYREAL_PROMO_DUNGEON_ZOOM")
+    h.ui.windows.dungeon.sight.zoom = std::env::var("PYREAL_PROMO_DUNGEON_ZOOM")
         .ok()
         .and_then(|z| z.parse().ok())
         .unwrap_or(1.6);
     settle(&mut h, &state);
     shot(&h, "dungeon");
-    h.ui.windows.dungeon.all_lit = true;
+    h.ui.windows.dungeon.shows.explored = false;
     for _ in 0..5 {
         h.frame(&state);
     }
@@ -9303,105 +9332,6 @@ fn draw_an_item_the_character_cannot_equip_for_a_person_to_look_at() {
     }
 }
 
-#[test]
-#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
-fn draw_command_buttons_for_a_person_to_look_at() {
-    use pyreal_horizon::ui::panels::command_buttons::{CommandButton, Scope};
-    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
-        return;
-    };
-    let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).expect("the pictures' folder");
-    let state = GameState {
-        in_world: true,
-        connected: true,
-        name: "Tester".into(),
-        ..GameState::default()
-    };
-    let art = Arc::new(Art::new(Arc::new(
-        pyreal_horizon::pieces::Pieces::built_in(),
-    )));
-    let mut h = Harness {
-        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
-        list: DrawList::default(),
-        input: InputFrame::default(),
-        screen: (W as f32, H as f32),
-    };
-    let settle = |h: &mut Harness| {
-        for _ in 0..30 {
-            h.frame(&state);
-        }
-    };
-    let press = |h: &mut Harness, label: &str| {
-        let r =
-            h.ui.windows
-                .buttons_controls
-                .iter()
-                .find(|(l, _)| l == label)
-                .expect("the control")
-                .1;
-        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
-        h.input.down[0] = true;
-        h.input.pressed[0] = true;
-        h.frame(&state);
-        h.input.down[0] = false;
-        h.input.released[0] = true;
-        h.frame(&state);
-    };
-    // The Settings window at its Command Buttons tab, with room round it for a tooltip.
-    let part = |h: &Harness| {
-        h.ui.windows
-            .rects(1.0)
-            .into_iter()
-            .find(|(w, _)| *w == WindowId::Options)
-            .map(|(_, r)| {
-                pyreal_horizon::draw::Rect::new(r.x - 16.0, r.y - 16.0, r.w + 32.0, r.h + 32.0)
-            })
-    };
-    h.frame(&state);
-    h.ui.windows.show_command_buttons(0.0);
-    settle(&mut h);
-    write_part(&dir.join("command-buttons-empty.png"), &h, &art, part(&h));
-    let b = &mut h.ui.windows.command_buttons;
-    b.add(
-        Scope::Character,
-        CommandButton::new("Snow Angel", "*snow angel*"),
-    );
-    b.add(
-        Scope::Character,
-        CommandButton::new("Fix Combat", "/fixcombat"),
-    );
-    b.add(Scope::World, CommandButton::new("Start Bot", "/ra start"));
-    b.add(Scope::World, CommandButton::new("Stop Bot", "/ra stop"));
-    b.add(Scope::Everyone, CommandButton::new("Home", "@home"));
-    b.add(Scope::Everyone, CommandButton::new("", "/lifestone"));
-    settle(&mut h);
-    write_part(&dir.join("command-buttons.png"), &h, &art, part(&h));
-    let r =
-        h.ui.windows
-            .buttons_controls
-            .iter()
-            .find(|(l, _)| l == "button Start Bot")
-            .expect("the button")
-            .1;
-    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
-    settle(&mut h);
-    write_part(&dir.join("command-buttons-tip.png"), &h, &art, part(&h));
-    press(&mut h, "Edit");
-    h.move_to(0.0, 0.0);
-    settle(&mut h);
-    write_part(&dir.join("command-buttons-editing.png"), &h, &art, part(&h));
-    press(&mut h, "shown for 2");
-    h.move_to(0.0, 0.0);
-    settle(&mut h);
-    write_part(
-        &dir.join("command-buttons-shown-for.png"),
-        &h,
-        &art,
-        part(&h),
-    );
-}
-
 /// Not a claim: command buttons as coloured tiles with their first letters, into
 /// `<PYREAL_UI_SHOTS>/command-button-colours-*.png`: the window, the edit rows, the palette, and
 /// four buttons on the shortcut bar beside an item, one with its tooltip. The item's picture comes
@@ -9522,7 +9452,7 @@ fn draw_command_button_colours_for_a_person_to_look_at() {
         cooldown: None,
         look: None,
     }];
-    h.ui.windows.close(WindowId::Options);
+    h.ui.windows.close(WindowId::CommandButtons);
     settle(&mut h, &state);
     let slot =
         h.ui.hud
@@ -9536,19 +9466,14 @@ fn draw_command_button_colours_for_a_person_to_look_at() {
     write(&dir.join("command-button-colours-bar.png"), &h, &art);
 }
 
-/// Not a claim: Travel outside Automation, with Travel and Walk There turned on for the pictures,
-/// into `<PYREAL_UI_SHOTS>/travel-*.png`: the waypoint card as it is drawn, greyed with its
-/// tooltip, as players have it while Travel is held back, and laid out; the Travel window with a
-/// plan and on a world that turns Travel off; the trip on the radar; and the whole screen with all
-/// of it.
+/// Not a claim: Navigate on the Navigation card, into `<PYREAL_UI_SHOTS>/navigate-*.png`: the card
+/// with RynthSuite on, with it off, and greyed with its tooltip on a world that turns Navigate off.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
-#[allow(clippy::too_many_lines)]
-fn draw_travel_the_waypoint_card_and_the_trip_for_a_person_to_look_at() {
+fn draw_navigate_on_the_waypoint_card_for_a_person_to_look_at() {
     use pyreal_horizon::draw::Rect;
-    use pyreal_horizon::ui::travel::{Destination, Step, StepKind, Trip};
     use pyreal_horizon::ui::waypoint::Waypoint;
-    use pyreal_plugin_api::{AutoDomain, DomainRule, FeatureRule, WorldPolicy};
+    use pyreal_plugin_api::{FeatureRule, WorldPolicy};
     let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
         return;
     };
@@ -9569,43 +9494,14 @@ fn draw_travel_the_waypoint_card_and_the_trip_for_a_person_to_look_at() {
         radar_range: 75.0,
         ..GameState::preview()
     };
-    let denying = |feature: &str| {
-        let mut policy = WorldPolicy::published([(AutoDomain::Nav, DomainRule::Allow)].into());
-        policy.features_default = FeatureRule::Allow;
-        policy.features.insert(feature.into(), FeatureRule::Deny);
-        policy.notes = Some("Travel is turned off on this server.".into());
-        GameState {
-            world_policy: Arc::new(policy),
-            ..plain.clone()
-        }
+    let mut policy = WorldPolicy::published(Default::default());
+    policy.features_default = FeatureRule::Allow;
+    policy.features.insert("travel".into(), FeatureRule::Deny);
+    let refused = GameState {
+        world_policy: Arc::new(policy),
+        ..plain.clone()
     };
-    let mut trip = plain.clone();
-    trip.travel.going = true;
-    trip.travel.step = 1;
-    trip.travel.seconds = 300.0;
-    trip.travel.steps = vec![
-        Step {
-            kind: StepKind::Walk,
-            text: "Walk to the Holtburg town network portal.".into(),
-            detail: None,
-        },
-        Step {
-            kind: StepKind::Portal,
-            text: "Use the Shoushi town network portal.".into(),
-            detail: Some("It leads to 33.6S 73.1E.".into()),
-        },
-        Step {
-            kind: StepKind::Walk,
-            text: "Walk to the Shoushi Lifestone.".into(),
-            detail: None,
-        },
-    ];
-    trip.travel.route = vec![
-        (here.0 + 0.05, here.1 + 0.02),
-        (here.0 + 0.12, here.1 + 0.10),
-        (here.0 + 0.30, here.1 + 0.12),
-    ];
-    let new_harness = |state: &GameState, travel: bool| {
+    let new_harness = |state: &GameState, rynthsuite: bool| {
         let mut h = Harness {
             ui: HorizonUi::new(Arc::clone(&art), Default::default()),
             list: DrawList::default(),
@@ -9613,8 +9509,7 @@ fn draw_travel_the_waypoint_card_and_the_trip_for_a_person_to_look_at() {
             screen: (W as f32, H as f32),
         };
         h.ui.options.experience_tracker = true;
-        h.ui.windows.travel.enabled = travel;
-        h.ui.hud.walk_to.enabled = travel;
+        h.ui.options.rynthsuite = rynthsuite;
         h.frame(state);
         h.ui.windows.waypoints.set(Waypoint {
             ns: here.0 + 0.3,
@@ -9625,20 +9520,22 @@ fn draw_travel_the_waypoint_card_and_the_trip_for_a_person_to_look_at() {
         settle(&mut h, state);
         h
     };
-    let outline = |h: &Harness, name: &str| {
-        h.ui.hud
-            .layout
-            .outlines
+    let right_side = |h: &Harness| {
+        let rs: Vec<Rect> = ["minimap", "waypoint", "xp-tracker"]
             .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, r)| *r)
-            .unwrap_or_else(|| panic!("{name}"))
-    };
-    let around = |rs: &[Rect], m: f32| {
-        let x0 = rs.iter().map(|r| r.x).fold(f32::MAX, f32::min) - m;
-        let y0 = rs.iter().map(|r| r.y).fold(f32::MAX, f32::min) - m;
-        let x1 = rs.iter().map(|r| r.right()).fold(f32::MIN, f32::max) + m;
-        let y1 = rs.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max) + m;
+            .filter_map(|name| {
+                h.ui.hud
+                    .layout
+                    .outlines
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, r)| *r)
+            })
+            .collect();
+        let x0 = rs.iter().map(|r| r.x).fold(f32::MAX, f32::min) - 12.0;
+        let y0 = rs.iter().map(|r| r.y).fold(f32::MAX, f32::min) - 12.0;
+        let x1 = rs.iter().map(|r| r.right()).fold(f32::MIN, f32::max) + 12.0;
+        let y1 = rs.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max) + 12.0;
         Rect::new(
             x0.max(0.0),
             y0.max(0.0),
@@ -9646,103 +9543,36 @@ fn draw_travel_the_waypoint_card_and_the_trip_for_a_person_to_look_at() {
             y1 - y0.max(0.0),
         )
     };
-    let right_side = |h: &Harness| {
-        around(
-            &[
-                outline(h, "minimap"),
-                outline(h, "waypoint"),
-                outline(h, "xp-tracker"),
-            ],
-            12.0,
-        )
-    };
-    // The card, as it is drawn with Travel on, as players have it now, and greyed with its tip.
     let h = new_harness(&plain, true);
-    write_part(&dir.join("travel-card.png"), &h, &art, Some(right_side(&h)));
-    let h = new_harness(&plain, false);
     write_part(
-        &dir.join("travel-card-held-back.png"),
+        &dir.join("navigate-card.png"),
         &h,
         &art,
         Some(right_side(&h)),
     );
-    for (feature, button, file) in [
-        ("travel", "Travel", "travel-card-travel-refused.png"),
-        (
-            "walk_to",
-            "Walk There",
-            "travel-card-walk-there-refused.png",
-        ),
-    ] {
-        let state = denying(feature);
-        let mut h = new_harness(&state, true);
-        let r =
-            h.ui.windows
-                .travel
-                .controls
-                .iter()
-                .find(|(n, _)| n == button)
-                .map(|(_, r)| *r)
-                .expect("the button");
-        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
-        settle(&mut h, &state);
-        let side = right_side(&h);
-        let shot = Rect::new(side.x - 260.0, side.y, side.w + 260.0, side.h + 120.0);
-        write_part(&dir.join(file), &h, &art, Some(shot));
-    }
-    // Laid out in HUD Layout, with no waypoint: the card's sample among the other elements.
-    let mut h = new_harness(&plain, true);
-    h.ui.windows.waypoints.clear();
-    h.ui.windows.open(WindowId::Layout, 0.0);
-    settle(&mut h, &plain);
-    write(&dir.join("travel-card-laid-out.png"), &h, &art);
-    // The Travel window with a plan, the trip on its second step.
-    let mut h = new_harness(&trip, true);
-    h.ui.windows.open_travel(
-        Some(Destination {
-            name: "Shoushi".into(),
-            ns: -33.6,
-            ew: 73.1,
-        }),
-        0.0,
-    );
-    h.ui.windows.travel.plan_wanted = false;
-    h.ui.windows.travel.trip = Some(Trip {
-        to: "Shoushi".into(),
-        asked_at: h.ui.time,
-        finished_before: 0,
-        seen_going: true,
-        held: Vec::new(),
-    });
-    settle(&mut h, &trip);
-    let window = |h: &Harness| {
-        h.ui.windows
-            .rects(1.0)
-            .into_iter()
-            .find(|(id, _)| *id == WindowId::Travel)
-            .map(|(_, r)| around(&[r], 12.0))
-            .expect("the Travel window")
-    };
-    write_part(&dir.join("travel-window.png"), &h, &art, Some(window(&h)));
-    // The radar with the way still to go.
+    let h = new_harness(&plain, false);
     write_part(
-        &dir.join("travel-radar.png"),
+        &dir.join("navigate-card-rynthsuite-off.png"),
         &h,
         &art,
-        Some(around(&[outline(&h, "minimap")], 12.0)),
+        Some(right_side(&h)),
     );
-    // Everything on one screen.
-    write(&dir.join("travel-whole-screen.png"), &h, &art);
-    // The window on a world that turns Travel off.
-    let refused = denying("travel");
     let mut h = new_harness(&refused, true);
-    h.ui.windows.open_travel(None, 0.0);
+    let r =
+        h.ui.windows
+            .navigate
+            .controls
+            .iter()
+            .find(|(n, _)| n == "Navigate")
+            .map(|(_, r)| *r)
+            .expect("Navigate");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
     settle(&mut h, &refused);
     write_part(
-        &dir.join("travel-window-refused.png"),
+        &dir.join("navigate-card-refused.png"),
         &h,
         &art,
-        Some(window(&h)),
+        Some(right_side(&h)),
     );
 }
 
@@ -10085,7 +9915,7 @@ fn draw_the_sign_in_with_several_accounts_for_a_person_to_look_at() {
     h.move_to(4.0, 4.0);
     settle(&mut h, &GameState::default());
     write(&dir.join("sign-in-accounts.png"), &h, &art);
-    let open = control(&h, pyreal_horizon::ui::worlds::KEPT_ACCOUNTS).expect("the list's button");
+    let open = control(&h, pyreal_horizon::ui::worlds::KEPT_ACCOUNTS).expect("the list's arrow");
     h.move_to(open.x + open.w / 2.0, open.y + open.h / 2.0);
     h.frame(&GameState::default());
     h.press();

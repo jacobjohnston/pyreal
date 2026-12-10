@@ -36,8 +36,10 @@ impl Hud {
                 waypoints.set(w.clone());
             }
         }
+        // Its stones, unless Your Corpse is unticked under Marker Visibility.
         let Some((bearing, metres)) = state
             .here
+            .filter(|_| self.awareness.shows_your_corpse())
             .and_then(|here| waypoints.corpse.way(here, state.in_dungeon, state.cell))
         else {
             return;

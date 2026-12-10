@@ -5,8 +5,8 @@
 //! (and the dove for passive); the Keep mark's check and the Junk mark's trash can; loot
 //! sorting's arrow into a tray and an up arrow; Tidy Pack's broom and stop square and the
 //! filter's funnel; the Journal's information ring and treasure chest; the Journal tabs' quill,
-//! page, hourglass, gravestone and eye; a contract's person and map pin; and a Mac's modifier
-//! signs, drawn as strokes.
+//! page, hourglass, gravestone and eye; a contract's person and map pin; and the map's zoom
+//! magnifier and teleport portal and a Mac's modifier signs, drawn as strokes.
 
 use crate::draw::{Argb, Rect};
 use crate::ui::paint::Painter;
@@ -1117,6 +1117,86 @@ pub const COMMAND_KEY: Strokes = &[
         (0.92, 0.92),
         (0.92, 0.66),
         (0.66, 0.66),
+    ],
+];
+
+/// Zoom: a magnifying glass, its lens at the top left and its handle running down to the right.
+pub const MAGNIFIER: Strokes = &[
+    &[
+        (0.67, 0.4),
+        (0.649, 0.503),
+        (0.591, 0.591),
+        (0.503, 0.649),
+        (0.4, 0.67),
+        (0.297, 0.649),
+        (0.209, 0.591),
+        (0.151, 0.503),
+        (0.13, 0.4),
+        (0.151, 0.297),
+        (0.209, 0.209),
+        (0.297, 0.151),
+        (0.4, 0.13),
+        (0.503, 0.151),
+        (0.591, 0.209),
+        (0.649, 0.297),
+        (0.67, 0.4),
+    ],
+    &[(0.60, 0.60), (0.90, 0.90)],
+    &[(0.64, 0.58), (0.92, 0.86)],
+    &[(0.58, 0.64), (0.86, 0.92)],
+];
+
+/// Teleport: a swirling portal, two arms winding into its middle.
+pub const PORTAL: Strokes = &[
+    &[
+        (0.93, 0.5),
+        (0.892, 0.634),
+        (0.815, 0.743),
+        (0.711, 0.819),
+        (0.593, 0.854),
+        (0.475, 0.85),
+        (0.37, 0.808),
+        (0.288, 0.738),
+        (0.236, 0.649),
+        (0.218, 0.553),
+        (0.232, 0.461),
+        (0.273, 0.384),
+        (0.333, 0.329),
+        (0.404, 0.298),
+        (0.476, 0.294),
+        (0.541, 0.313),
+        (0.591, 0.35),
+        (0.622, 0.397),
+        (0.634, 0.448),
+        (0.628, 0.495),
+        (0.607, 0.532),
+        (0.578, 0.555),
+        (0.547, 0.565),
+    ],
+    &[
+        (0.07, 0.5),
+        (0.108, 0.366),
+        (0.185, 0.257),
+        (0.289, 0.181),
+        (0.407, 0.146),
+        (0.525, 0.15),
+        (0.63, 0.192),
+        (0.712, 0.262),
+        (0.764, 0.351),
+        (0.782, 0.447),
+        (0.768, 0.539),
+        (0.727, 0.616),
+        (0.667, 0.671),
+        (0.596, 0.702),
+        (0.524, 0.706),
+        (0.459, 0.687),
+        (0.409, 0.65),
+        (0.378, 0.603),
+        (0.366, 0.552),
+        (0.372, 0.505),
+        (0.393, 0.468),
+        (0.422, 0.445),
+        (0.453, 0.435),
     ],
 ];
 

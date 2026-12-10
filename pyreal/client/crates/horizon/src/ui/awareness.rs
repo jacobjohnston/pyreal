@@ -5,6 +5,7 @@
 //! Each feature asks the world's policy first ([`GameState::allows_feature`]), by the keys in
 //! [`pyreal_plugin_api::CLIENT_FEATURES`].
 
+use crate::ui::waypoint::Units;
 use pyreal_client_contract::overlay::{AboveAsk, AbovePicture};
 use pyreal_primitives::Position;
 
@@ -22,13 +23,14 @@ pub const LAND_FEATURE: &str = "landscape_radar";
 pub const PLATES_FEATURE: &str = "nameplates";
 
 /// The settings file's keys, in the order the file writes them.
-pub const KEYS: [&str; 16] = [
+pub const KEYS: [&str; 20] = [
     "radar-rings",
     "radar-markers",
     "mini-map",
     "health-bars",
     "bar-debuffs",
     "own-bars",
+    MARKER_VISIBILITY_KEY,
     SHOWN[0].2,
     SHOWN[1].2,
     SHOWN[2].2,
@@ -39,6 +41,9 @@ pub const KEYS: [&str; 16] = [
     SHOWN[7].2,
     SHOWN[8].2,
     SHOWN[9].2,
+    YOUR_CORPSE.1,
+    JOURNAL_ENTRIES.1,
+    STAIRS.1,
 ];
 
 /// Each kind of marker the radar can leave out: the mark, its box on the Interface page and its
@@ -51,10 +56,110 @@ pub const SHOWN: [(Mark, &str, &str); 10] = [
     (Mark::Fellow, "Fellows", "radar-show-fellows"),
     (Mark::Portal, "Portals", "radar-show-portals"),
     (Mark::LifeStone, "Life Stones", "radar-show-life-stones"),
-    (Mark::Corpse, "Corpses", "radar-show-corpses"),
+    (Mark::Corpse, "Creature Corpses", "radar-show-corpses"),
     (Mark::Door, "Doors", "radar-show-doors"),
     (Mark::Thing, "Other Things", "radar-show-things"),
 ];
+
+/// The box for the player's own corpse on the Interface page and its key in the settings file.
+pub const YOUR_CORPSE: (&str, &str) = ("Your Corpse", "radar-show-your-corpse");
+
+/// The box for the dungeon maps' stairs and its key in the settings file.
+pub const STAIRS: (&str, &str) = ("Stairs", "radar-show-stairs");
+
+/// Marker Visibility's own setting: every marker shown, or the boxes under it chosen one by one.
+pub const MARKER_VISIBILITY_KEY: &str = "marker-visibility";
+
+/// The box for the journal's pages with a place, on the map, and its key in the settings file.
+pub const JOURNAL_ENTRIES: (&str, &str) = ("Journal Entries", "radar-show-journal-entries");
+
+/// A box under Marker Visibility: a kind of marker by its place in [`SHOWN`], the player's own
+/// corpse, the dungeon maps' stairs, or the journal's pages on the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visible {
+    Kind(usize),
+    YourCorpse,
+    Stairs,
+    JournalEntries,
+}
+
+/// What Marker Visibility shows: every marker, or those whose boxes are ticked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerVisibility {
+    All,
+    Custom,
+}
+
+impl Choice for MarkerVisibility {
+    const ALL: &'static [Self] = &[Self::All, Self::Custom];
+    fn name(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Custom => "Custom",
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+impl Visible {
+    /// The boxes in order, the player's corpse after the creatures', the stairs after the doors,
+    /// the journal's pages before Other Things, which stays last.
+    pub const ALL: [Self; 13] = [
+        Self::Kind(0),
+        Self::Kind(1),
+        Self::Kind(2),
+        Self::Kind(3),
+        Self::Kind(4),
+        Self::Kind(5),
+        Self::Kind(6),
+        Self::Kind(7),
+        Self::YourCorpse,
+        Self::Kind(8),
+        Self::Stairs,
+        Self::JournalEntries,
+        Self::Kind(9),
+    ];
+
+    #[must_use]
+    pub const fn caption(self) -> &'static str {
+        match self {
+            Self::Kind(i) => SHOWN[i].1,
+            Self::YourCorpse => YOUR_CORPSE.0,
+            Self::Stairs => STAIRS.0,
+            Self::JournalEntries => JOURNAL_ENTRIES.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Kind(i) => SHOWN[i].2,
+            Self::YourCorpse => YOUR_CORPSE.1,
+            Self::Stairs => STAIRS.1,
+            Self::JournalEntries => JOURNAL_ENTRIES.1,
+        }
+    }
+
+    /// Its bit in [`Settings::radar_hidden`].
+    const fn bit(self) -> u16 {
+        match self {
+            Self::Kind(i) => 1 << i,
+            Self::YourCorpse => 1 << SHOWN.len(),
+            Self::JournalEntries => 1 << (SHOWN.len() + 1),
+            Self::Stairs => 1 << (SHOWN.len() + 2),
+        }
+    }
+
+    /// The box keyed `key`.
+    fn of_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.key() == key)
+    }
+}
 
 /// A choice of a setting: its name on the page and its word in the settings file.
 pub trait Choice: Copy + PartialEq + 'static {
@@ -76,13 +181,28 @@ pub enum RadarRings {
 }
 
 impl RadarRings {
-    /// The rings' distances, in metres.
+    /// The rings' distances, in metres: round metres, or round feet in [`Units::Imperial`].
     #[must_use]
-    pub const fn metres(self) -> &'static [f32] {
-        match self {
-            Self::Off => &[],
-            Self::Near => &[10.0, 20.0],
-            Self::Far => &[25.0, 50.0],
+    pub const fn metres(self, units: Units) -> &'static [f32] {
+        match (self, units) {
+            (Self::Off, _) => &[],
+            (Self::Near, Units::Metric) => &[10.0, 20.0],
+            (Self::Far, Units::Metric) => &[25.0, 50.0],
+            // 30 and 60 feet, and 75 and 150.
+            (Self::Near, Units::Imperial) => &[9.144, 18.288],
+            (Self::Far, Units::Imperial) => &[22.86, 45.72],
+        }
+    }
+
+    /// Its name in Settings in `units`.
+    #[must_use]
+    pub const fn name_in(self, units: Units) -> &'static str {
+        match (self, units) {
+            (Self::Off, _) => "Off",
+            (Self::Near, Units::Metric) => "10 m and 20 m",
+            (Self::Far, Units::Metric) => "25 m and 50 m",
+            (Self::Near, Units::Imperial) => "30 ft and 60 ft",
+            (Self::Far, Units::Imperial) => "75 ft and 150 ft",
         }
     }
 }
@@ -203,8 +323,11 @@ pub struct Settings {
     pub bar_debuffs: bool,
     /// The player's health, stamina and mana as three thin bars on the screen.
     pub own_bars: bool,
-    /// The kinds the radar leaves out, a bit for each by its place in [`SHOWN`].
+    /// The kinds the radar leaves out, a bit for each by its place in [`SHOWN`], and the player's
+    /// own corpse after them. They count only under [`MarkerVisibility::Custom`].
     pub radar_hidden: u16,
+    /// Marker Visibility as chosen; `None` in a file from before it was offered.
+    pub marker_visibility: Option<MarkerVisibility>,
 }
 
 impl Default for Settings {
@@ -217,6 +340,7 @@ impl Default for Settings {
             bar_debuffs: true,
             own_bars: false,
             radar_hidden: 0,
+            marker_visibility: None,
         }
     }
 }
@@ -232,14 +356,13 @@ impl Settings {
             "health-bars" => Some(self.health_bars.word()),
             "bar-debuffs" => Some(if self.bar_debuffs { "true" } else { "false" }),
             "own-bars" => Some(if self.own_bars { "true" } else { "false" }),
-            _ => {
-                let i = SHOWN.iter().position(|(_, _, k)| *k == key)?;
-                Some(if self.radar_hidden & (1 << i) == 0 {
-                    "true"
-                } else {
-                    "false"
-                })
-            }
+            // Written once chosen; before, it follows the boxes ([`Self::marker_mode`]).
+            MARKER_VISIBILITY_KEY => self.marker_visibility.map(MarkerVisibility::word),
+            _ => Some(if self.ticked(Visible::of_key(key)?) {
+                "true"
+            } else {
+                "false"
+            }),
         }
     }
 
@@ -257,14 +380,19 @@ impl Settings {
             "health-bars" => put(&mut self.health_bars, value),
             "bar-debuffs" => self.bar_debuffs = value.trim() == "true",
             "own-bars" => self.own_bars = value.trim() == "true",
+            MARKER_VISIBILITY_KEY => {
+                if let Some(m) = MarkerVisibility::from_word(value.trim()) {
+                    self.marker_visibility = Some(m);
+                }
+            }
             _ => {
-                let Some(i) = SHOWN.iter().position(|(_, _, k)| *k == key) else {
+                let Some(v) = Visible::of_key(key) else {
                     return false;
                 };
                 if value.trim() == "false" {
-                    self.radar_hidden |= 1 << i;
+                    self.radar_hidden |= v.bit();
                 } else {
-                    self.radar_hidden &= !(1 << i);
+                    self.radar_hidden &= !v.bit();
                 }
             }
         }
@@ -283,7 +411,7 @@ impl Settings {
     #[must_use]
     pub fn rings(self, state: &GameState) -> &'static [f32] {
         if state.allows_feature(RINGS_FEATURE) {
-            self.radar_rings.metres()
+            self.radar_rings.metres(crate::ui::waypoint::units())
         } else {
             &[]
         }
@@ -301,10 +429,57 @@ impl Settings {
         self.own_bars && state.allows_feature(PLATES_FEATURE)
     }
 
+    /// Marker Visibility as it stands: as chosen, or for a file from before it was offered,
+    /// Custom where a box was unticked and All where none was.
+    #[must_use]
+    pub const fn marker_mode(self) -> MarkerVisibility {
+        match self.marker_visibility {
+            Some(m) => m,
+            None if self.radar_hidden != 0 => MarkerVisibility::Custom,
+            None => MarkerVisibility::All,
+        }
+    }
+
+    /// Whether only the ticked boxes' markers show.
+    #[must_use]
+    pub const fn custom(self) -> bool {
+        matches!(self.marker_mode(), MarkerVisibility::Custom)
+    }
+
     /// Whether the radar shows markers of kind `mark`.
     #[must_use]
     pub const fn shows(self, mark: Mark) -> bool {
-        self.radar_hidden & (1 << mark as u16) == 0
+        !self.custom() || self.radar_hidden & (1 << mark as u16) == 0
+    }
+
+    /// Whether the markers of box `v` show: all of them under All, else as it is ticked.
+    #[must_use]
+    pub const fn visible(self, v: Visible) -> bool {
+        !self.custom() || self.ticked(v)
+    }
+
+    /// Whether the box `v` under Marker Visibility is ticked, kept under All too.
+    #[must_use]
+    pub const fn ticked(self, v: Visible) -> bool {
+        self.radar_hidden & v.bit() == 0
+    }
+
+    /// Whether the dungeon maps draw their stairs.
+    #[must_use]
+    pub const fn shows_stairs(self) -> bool {
+        self.visible(Visible::Stairs)
+    }
+
+    /// Whether the radar and the map mark the player's own corpse.
+    #[must_use]
+    pub const fn shows_your_corpse(self) -> bool {
+        self.visible(Visible::YourCorpse)
+    }
+
+    /// Whether the map marks the journal's pages that have a place.
+    #[must_use]
+    pub const fn shows_journal_entries(self) -> bool {
+        self.visible(Visible::JournalEntries)
     }
 
     /// Whether the radar marks the corpses of the player's kills.
@@ -501,6 +676,42 @@ pub fn draw_mark(p: &mut Painter<'_>, mark: Mark, at: (f32, f32), k: f32, colour
     }
 }
 
+/// The game's blip for `mark` on the Classic radar: the shape and colour it gives that kind most
+/// often.
+#[must_use]
+pub const fn classic_look(mark: Mark) -> (pyreal_ui_logic::radar::BlipShape, Argb) {
+    use pyreal_ui_logic::radar::{semantic as c, BlipShape};
+    let (shape, colour) = match mark {
+        Mark::Monster => (BlipShape::Default, c::CREATURE),
+        Mark::Person => (BlipShape::Default, c::NPC),
+        Mark::Vendor => (BlipShape::Default, c::VENDOR),
+        Mark::Fellow => (BlipShape::Fellowship, c::FELLOWSHIP),
+        Mark::Portal => (BlipShape::Default, c::PORTAL),
+        Mark::LifeStone => (BlipShape::Default, c::LIFE_STONE),
+        Mark::Player | Mark::Corpse | Mark::Door | Mark::Thing => (BlipShape::Default, c::DEFAULT),
+    };
+    (shape, 0xFF00_0000 | colour.hex)
+}
+
+/// A marker of kind `mark` at `at` as the radar draws it, in its shape when `shapes` and as the
+/// game's blip otherwise: what the Interface options show before each kind's name.
+pub fn draw_sample(p: &mut Painter<'_>, mark: Mark, at: (f32, f32), k: f32, shapes: bool) {
+    if shapes {
+        draw_mark(p, mark, at, k, mark_colour(mark, 0));
+        return;
+    }
+    let (shape, colour) = classic_look(mark);
+    let cell = 2.0 * k;
+    for (dx, dy) in shape.pixels() {
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: a blip's few pixels.
+        let (x, y) = (at.0 + dx as f32 * cell, at.1 + dy as f32 * cell);
+        p.fill(
+            Rect::new(x - cell / 2.0, y - cell / 2.0, cell, cell),
+            colour,
+        );
+    }
+}
+
 /// A see-through arrowhead on the marker at `at`, drawn with it so it fades with it: pointing up
 /// for a marker on a level above and down for one below, two stacked for two or more levels away.
 pub fn level_sign(p: &mut Painter<'_>, at: (f32, f32), k: f32, (up, two): (bool, bool)) {
@@ -528,22 +739,59 @@ pub fn level_sign(p: &mut Painter<'_>, at: (f32, f32), k: f32, (up, two): (bool,
     }
 }
 
-/// An arrowhead on stairs at `at`, outlined to stand out on any floor: up for stairs that climb
-/// from the level shown, down for stairs that lead below it.
-pub fn stair_sign(p: &mut Painter<'_>, at: (f32, f32), k: f32, up: bool) {
-    let (half, tall) = (4.5 * k, 5.0 * k);
-    for (grow, colour) in [(1.2 * k, 0xB000_0000), (0.0, 0xE6FF_F6E4)] {
-        let (h, w) = (tall + 2.0 * grow, half + 1.4 * grow);
-        let top = at.1 - h / 2.0;
-        let mut dy = 0.0;
-        while dy < h {
-            let t = (dy + 0.5) / h;
-            let half_w = w * if up { t } else { 1.0 - t };
-            p.fill(
-                Rect::new(at.0 - half_w, top + dy, 2.0 * half_w, 1.0),
-                colour,
-            );
-            dy += 1.0;
+/// Half of each stair bar's width in layout units, the far bar first, for stairs that climb from
+/// the level shown: narrowing as they climb. Stairs down widen as they go down.
+const STAIR_STEPS: [f32; 3] = [1.5, 3.0, 4.5];
+
+/// The bars of a stair sign at `at`, `k` pixels a layout unit, across the way the stairs run,
+/// `way` (a unit step on the screen from where they are drawn toward their other end): each
+/// bar's two ends, the far bar first, `grow` longer at each end. Shortest at the far end for
+/// stairs that climb from the level shown, widest there for stairs down.
+#[must_use]
+pub fn stair_bars(
+    at: (f32, f32),
+    k: f32,
+    (up, way): (bool, (f32, f32)),
+    grow: f32,
+) -> [((f32, f32), (f32, f32)); 3] {
+    let (bar, gap) = (1.6 * k, 1.4 * k);
+    let across = (-way.1, way.0);
+    std::array::from_fn(|i| {
+        let half = STAIR_STEPS[if up { i } else { 2 - i }] * k + grow - bar / 2.0;
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: three bars.
+        let along = (bar + gap) * (1.0 - i as f32);
+        let mid = (at.0 + way.0 * along, at.1 + way.1 * along);
+        (
+            (mid.0 - across.0 * half, mid.1 - across.1 * half),
+            (mid.0 + across.0 * half, mid.1 + across.1 * half),
+        )
+    })
+}
+
+/// Stairs at `at` as [`stair_bars`] has them, outlined to stand out on any floor: each bar one
+/// rectangle turned to lie across the way, square at its ends on a slant too.
+pub fn stair_sign(p: &mut Painter<'_>, at: (f32, f32), k: f32, up: bool, way: (f32, f32)) {
+    let bar = 1.6 * k;
+    for (grow, colour) in [(1.0 * k, 0xB000_0000), (0.0, 0xE6FF_F6E4)] {
+        for (a, b) in stair_bars(at, k, (up, way), grow) {
+            let w = bar + 2.0 * grow;
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let long = pyreal_primitives::num::math::hypotf(dx, dy) + w;
+            let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            if dy.abs() < 1e-3 * long {
+                p.fill(
+                    Rect::new(mid.0 - long / 2.0, mid.1 - w / 2.0, long, w),
+                    colour,
+                );
+            } else if dx.abs() < 1e-3 * long {
+                p.fill(
+                    Rect::new(mid.0 - w / 2.0, mid.1 - long / 2.0, w, long),
+                    colour,
+                );
+            } else {
+                let r = Rect::new(mid.0 - long / 2.0, mid.1 - w / 2.0, long, w);
+                p.fill_turned(r, colour, pyreal_primitives::num::math::atan2f(dy, dx));
+            }
         }
     }
 }
@@ -576,8 +824,7 @@ pub fn draw_rings(
             continue;
         }
         ring(p, centre, r, 1.0 * k, 0x80F0_E6C8, true);
-        #[allow(clippy::cast_possible_truncation)] // LINT-OK: tens of metres.
-        let text = format!("{} m", m as i32);
+        let text = crate::ui::waypoint::distance_text(f64::from(m));
         let w = p.measure(&label, &text);
         p.text(
             &label,
@@ -982,6 +1229,7 @@ mod tests {
             bar_debuffs: false,
             own_bars: true,
             radar_hidden: 0b10_1000_0001,
+            marker_visibility: Some(MarkerVisibility::Custom),
         };
         let mut back = Settings::default();
         for line in s.to_text().lines() {
@@ -1121,5 +1369,107 @@ mod tests {
         assert_eq!(mark_of(BlipKind::Item, bits::DOOR, false), Mark::Door);
         // A player keeps the game's colour, which tells a player killer apart.
         assert_eq!(mark_colour(Mark::Player, 0xFFFF_0000), 0xFFFF_0000);
+    }
+
+    #[test]
+    fn each_kind_has_a_classic_blip_in_the_game_s_colour_and_keeps_its_settings_key() {
+        use pyreal_ui_logic::radar::BlipShape;
+        for (mark, _, _) in SHOWN {
+            let (shape, colour) = classic_look(mark);
+            assert!(!shape.pixels().is_empty(), "{mark:?} draws");
+            assert_eq!(colour >> 24, 0xFF, "{mark:?} is opaque");
+        }
+        assert_eq!(
+            classic_look(Mark::Monster),
+            (BlipShape::Default, 0xFFFF_AB00)
+        );
+        assert_eq!(
+            classic_look(Mark::Fellow),
+            (BlipShape::Fellowship, 0xFF00_FF00)
+        );
+        assert_eq!(classic_look(Mark::Portal).1, 0xFFBF_63FF);
+        // The rows' new names leave the saved choices' keys as they were.
+        assert_eq!(KEYS[1], "radar-markers");
+        assert_eq!(SHOWN[0].2, "radar-show-monsters");
+        assert_eq!(SHOWN[9].2, "radar-show-things");
+    }
+
+    #[test]
+    fn marker_visibility_is_all_until_custom_and_an_older_file_with_a_box_off_reads_custom() {
+        let mut s = Settings::default();
+        assert_eq!(s.marker_mode(), MarkerVisibility::All);
+        assert!(s.shows_stairs() && s.shows(Mark::Monster));
+        // A file from before the choice, with a box unticked: Custom, as it was shown.
+        assert!(s.set(STAIRS.1, "false"));
+        assert_eq!(s.marker_mode(), MarkerVisibility::Custom);
+        assert!(!s.shows_stairs() && s.shows(Mark::Monster));
+        // All shows every marker and keeps the boxes as they were.
+        assert!(s.set(MARKER_VISIBILITY_KEY, "all"));
+        assert!(s.shows_stairs() && !s.ticked(Visible::Stairs));
+        assert_eq!(s.get(MARKER_VISIBILITY_KEY), Some("all"));
+        let mut back = Settings::default();
+        for line in s.to_text().lines() {
+            let (k, v) = line.split_once('=').expect("key=value");
+            back.set(k, v);
+        }
+        assert_eq!(back, s, "read back");
+        // Not chosen yet, it is not written, and reads back unchosen.
+        let fresh = Settings::default();
+        assert_eq!(fresh.get(MARKER_VISIBILITY_KEY), None);
+        let n = Visible::ALL.len();
+        assert_eq!(Visible::ALL[n - 4], Visible::Kind(8), "Doors");
+        assert_eq!(Visible::ALL[n - 3], Visible::Stairs, "then Stairs");
+    }
+
+    #[test]
+    fn journal_entries_have_a_box_of_their_own_kept_in_the_settings() {
+        let mut s = Settings::default();
+        assert!(s.shows_journal_entries(), "shown at first");
+        assert!(s.set(JOURNAL_ENTRIES.1, "false"));
+        assert!(!s.shows_journal_entries() && s.shows_your_corpse() && s.shows(Mark::Thing));
+        assert_eq!(s.get(JOURNAL_ENTRIES.1), Some("false"));
+        assert!(s.to_text().contains("radar-show-journal-entries=false"));
+        let n = Visible::ALL.len();
+        assert_eq!(Visible::ALL[n - 2], Visible::JournalEntries);
+        assert_eq!(
+            Visible::ALL[n - 1].caption(),
+            "Other Things",
+            "Other Things last"
+        );
+    }
+
+    #[test]
+    fn your_corpse_has_a_box_of_its_own_after_the_creatures_corpses() {
+        let mut s = Settings::default();
+        assert!(s.shows_your_corpse());
+        assert!(s.set(YOUR_CORPSE.1, "false"));
+        assert!(!s.shows_your_corpse() && s.shows(Mark::Corpse) && s.shows(Mark::Door));
+        assert_eq!(s.get(YOUR_CORPSE.1), Some("false"));
+        assert!(s.to_text().contains("radar-show-your-corpse=false\n"));
+        let mut back = Settings::default();
+        for line in s.to_text().lines() {
+            let (k, v) = line.split_once('=').expect("key=value");
+            back.set(k, v);
+        }
+        assert_eq!(back, s);
+        let at = |v| Visible::ALL.iter().position(|x| *x == v);
+        assert_eq!(
+            at(Visible::YourCorpse),
+            Some(at(Visible::Kind(7)).unwrap() + 1)
+        );
+        assert_eq!(Visible::Kind(7).caption(), "Creature Corpses");
+    }
+
+    #[test]
+    fn the_radar_rings_stand_at_round_feet_in_imperial() {
+        use crate::ui::waypoint::{distance_in, Units};
+        assert_eq!(RadarRings::Near.metres(Units::Metric), [10.0, 20.0]);
+        let feet: Vec<String> = RadarRings::Far
+            .metres(Units::Imperial)
+            .iter()
+            .map(|m| distance_in(f64::from(*m), Units::Imperial))
+            .collect();
+        assert_eq!(feet, ["75 ft", "150 ft"]);
+        assert_eq!(RadarRings::Near.name_in(Units::Imperial), "30 ft and 60 ft");
     }
 }

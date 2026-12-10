@@ -632,6 +632,10 @@ impl Form<'_, '_, '_> {
     }
 }
 
+/// What the map's Teleport button's tooltip says, before it is pressed and while it waits.
+const TELEPORT_HOW: &str = "Press it, then click the map where you want to go.";
+const TELEPORT_STOP: &str = "Press it to stop choosing a place.";
+
 impl Windows {
     /// Every frame, open or not: the flag decides whether there is a window at all, and the
     /// replies are heard while it is closed too.
@@ -658,8 +662,8 @@ impl Windows {
         self.admin.hear(&state.new_chat, ctx.time);
     }
 
-    /// The map's Teleport button, for an administrator: once pressed, the next press on the
-    /// picture sends them there. `at` is the map's body and its picture.
+    /// The map's Teleport button, a portal, for an administrator: once pressed, the next press on the
+    /// picture sends them there. `at` is the button's place over the map, and the map's picture.
     pub(super) fn map_teleport(
         &mut self,
         p: &mut Painter<'_>,
@@ -669,28 +673,48 @@ impl Windows {
         out: &mut Outcome,
     ) {
         const CANCEL: &str = "Cancel Teleport";
-        let (body, area) = at;
-        let k = p.scale;
+        let (button, area) = at;
         self.admin.map_button = None;
         if !state.is_admin {
             return;
         }
         let armed = self.admin.map_armed;
-        let w = kit::button_label_width(p, CANCEL) + 18.0 * k;
-        let button = Rect::new(
-            body.right() - w - 8.0 * k,
-            area.bottom() + 4.0 * k,
-            w,
-            26.0 * k,
-        );
         self.admin.map_button = Some(button);
         self.map_view.bar.push(("Teleport", button));
-        let label = if armed { CANCEL } else { "Teleport" };
-        if kit::button_lit(p, ctx, button, label, true, armed) {
+        // A swirling portal on the button, named by its tooltip.
+        let clicked = kit::button_lit(p, ctx, button, "", true, armed);
+        let side = (button.h * 0.62).round();
+        let glyph = Rect::new(
+            (button.x + (button.w - side) / 2.0).round(),
+            (button.y + (button.h - side) / 2.0).round(),
+            side,
+            side,
+        );
+        crate::ui::hud::glyphs::draw_strokes(
+            p,
+            crate::ui::hud::glyphs::PORTAL,
+            glyph,
+            ctx.colours.text(),
+        );
+        // The world's own aim names the place over it.
+        if ctx.over(&button) && state.world_aim.is_none() {
+            self.tip = Some(if armed {
+                (CANCEL.to_owned(), vec![TELEPORT_STOP.to_owned()])
+            } else {
+                ("Teleport".to_owned(), vec![TELEPORT_HOW.to_owned()])
+            });
+        }
+        if clicked {
             self.admin.map_armed = !armed;
             return;
         }
-        if !armed || !ctx.input.hover(&area) {
+        let mouse = ctx.input.mouse;
+        let on_control = self
+            .map_view
+            .overlays
+            .iter()
+            .any(|r| r.contains(mouse.0, mouse.1));
+        if !armed || !ctx.input.hover(&area) || on_control {
             return;
         }
         let (x, y) = self.map_view.on_picture(area, ctx.input.mouse);

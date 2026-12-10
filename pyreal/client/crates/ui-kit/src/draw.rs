@@ -436,6 +436,23 @@ impl DrawList {
             stretched: false,
         });
     }
+
+    /// As [`Self::fill`], turned `turn` radians clockwise about the centre of `dst`.
+    pub fn fill_turned(&mut self, dst: Rect, colour: Argb, turn: f32) {
+        if dst.w <= 0.0 || dst.h <= 0.0 || colour >> 24 == 0 {
+            return;
+        }
+        self.quads.push(Quad {
+            tex: None,
+            dst,
+            src: Rect::default(),
+            colour,
+            clip: None,
+            turn,
+            depth: None,
+            stretched: false,
+        });
+    }
 }
 
 /// What the overlay has drawn so far.

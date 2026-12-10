@@ -191,7 +191,7 @@ fn a_drudge_with_the_player(
     h.frame(&state);
     h.release();
     h.frame(&state);
-    assert!(h.ui.windows.dungeon.centre.is_none());
+    assert!(h.ui.windows.dungeon.sight.centre.is_none());
     (tip, alpha)
 }
 

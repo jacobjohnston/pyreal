@@ -2161,35 +2161,8 @@ pub fn step_field(
     signs: bool,
 ) -> Option<i32> {
     let k = p.scale;
-    // Whole pixels, so the boxes and the field share their top and foot exactly.
-    let (x, y, h) = (r.x.round(), r.y.round(), r.h.round());
-    let side = h.min((r.w / 3.0).floor());
-    let left = Rect::new(x, y, side, h);
-    let right = Rect::new((r.right() - side).round(), y, side, h);
-    // The field runs from box to box, its own side rules tucked under their frames, so the three
-    // read as one control.
-    let tuck = (side / 16.0).round().max(1.0);
-    let field = Rect::new(
-        left.right() - tuck,
-        y,
-        (right.x - left.right() + 2.0 * tuck).max(0.0),
-        h,
-    );
+    let (field, tuck) = step_ground(p, ctx, r, usable);
     let any = usable.0 || usable.1;
-    // The field's art keeps clear rows above and below its frame (of its 24): drawn over them, so
-    // its frame meets the boxes' top and foot.
-    let ground = if p.art.has_piece("field.mid") {
-        let unit = h / (24.0 - FIELD_CLEAR.0 - FIELD_CLEAR.1);
-        Rect::new(
-            field.x,
-            y - FIELD_CLEAR.0 * unit,
-            field.w,
-            h + (FIELD_CLEAR.0 + FIELD_CLEAR.1) * unit,
-        )
-    } else {
-        field
-    };
-    field_ground(p, ground, any && ctx.input.hover(&r));
     let colour = if any {
         ctx.colours.text()
     } else {
@@ -2205,6 +2178,135 @@ pub fn step_field(
     }
     let shown = p.fit(&style, text, room);
     p.text_in(&style, field, Align::Centre, &shown);
+    step_boxes(p, ctx, r, usable, signs)
+}
+
+/// What a [`step_slider`] was asked for this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StepSlide {
+    /// One step down (`-1`, the minus box) or up (`1`, the plus box).
+    Step(i32),
+    /// A place along the track, 0 at the left and 1 at the right, where the knob is held.
+    To(f32),
+}
+
+/// A slider in a [`step_field`]'s frame over `r`: a minus box, a track in the field with its
+/// knob at `t` (from 0 at the left to 1 at the right), and a plus box; each box usable where
+/// `usable` says (left, right). A box clicked steps; the knob or the track pressed or dragged
+/// goes there.
+pub fn step_slider(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    t: f32,
+    usable: (bool, bool),
+) -> Option<StepSlide> {
+    let k = p.scale;
+    let t = t.clamp(0.0, 1.0);
+    let (field, tuck) = step_ground(p, ctx, r, usable);
+    let pal = *p.art.palette();
+    // The track along the field's middle, filled to the knob, the knob standing on it.
+    let inner = field.inset(tuck + 6.0 * k);
+    let groove_h = (4.0 * k).round().max(2.0);
+    let knob_w = (8.0 * k).round().max(4.0);
+    let (x0, x1) = (inner.x + knob_w / 2.0, inner.right() - knob_w / 2.0);
+    let groove = Rect::new(
+        x0,
+        (field.y + (field.h - groove_h) / 2.0).round(),
+        (x1 - x0).max(0.0),
+        groove_h,
+    );
+    p.fill(groove, pal.track);
+    p.fill(
+        Rect::new(groove.x, groove.y, groove.w * t, groove.h),
+        pal.track_fill,
+    );
+    let kx = (x0 + (x1 - x0) * t).round();
+    let knob_h = (field.h - 2.0 * tuck - 6.0 * k).max(groove_h * 2.0).round();
+    let knob = Rect::new(
+        kx - knob_w / 2.0,
+        (field.y + (field.h - knob_h) / 2.0).round(),
+        knob_w,
+        knob_h,
+    );
+    match p.piece("control.knob") {
+        Some(piece) => p.sprite(&piece, knob, WHITE),
+        None => p.fill(knob, pal.knob),
+    }
+    let step = step_boxes(p, ctx, r, usable, true).map(StepSlide::Step);
+    let hit = Rect::new(field.x, r.y, field.w, r.h);
+    note_slider(ctx, hit, x0, x1, t);
+    if step.is_none() && hold(ctx, hit) {
+        let at = ((ctx.input.mouse.0 - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        return Some(StepSlide::To(at));
+    }
+    step
+}
+
+/// Where a [`step_field`]'s or a [`step_slider`]'s boxes over `r` stand: the left (minus) box,
+/// then the right (plus) one, for their tooltips.
+#[must_use]
+pub fn step_box_rects(r: Rect) -> (Rect, Rect) {
+    let (left, _, right, _) = step_rects(r);
+    (left, right)
+}
+
+/// The square boxes at either end of `r`, and the field between them.
+fn step_rects(r: Rect) -> (Rect, Rect, Rect, f32) {
+    // Whole pixels, so the boxes and the field share their top and foot exactly.
+    let (x, y, h) = (r.x.round(), r.y.round(), r.h.round());
+    let side = h.min((r.w / 3.0).floor());
+    let left = Rect::new(x, y, side, h);
+    let right = Rect::new((r.right() - side).round(), y, side, h);
+    // The field runs from box to box, its own side rules tucked under their frames, so the three
+    // read as one control.
+    let tuck = (side / 16.0).round().max(1.0);
+    let field = Rect::new(
+        left.right() - tuck,
+        y,
+        (right.x - left.right() + 2.0 * tuck).max(0.0),
+        h,
+    );
+    (left, field, right, tuck)
+}
+
+/// The field of a stepped control over `r`, lit under the pointer while a box is usable: where
+/// it is, and how far its side rules tuck under the boxes.
+fn step_ground(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    usable: (bool, bool),
+) -> (Rect, f32) {
+    let (_, field, _, tuck) = step_rects(r);
+    let (y, h) = (field.y, field.h);
+    // The field's art keeps clear rows above and below its frame (of its 24): drawn over them, so
+    // its frame meets the boxes' top and foot.
+    let ground = if p.art.has_piece("field.mid") {
+        let unit = h / (24.0 - FIELD_CLEAR.0 - FIELD_CLEAR.1);
+        Rect::new(
+            field.x,
+            y - FIELD_CLEAR.0 * unit,
+            field.w,
+            h + (FIELD_CLEAR.0 + FIELD_CLEAR.1) * unit,
+        )
+    } else {
+        field
+    };
+    field_ground(p, ground, (usable.0 || usable.1) && ctx.input.hover(&r));
+    (field, tuck)
+}
+
+/// The step boxes at either end of `r`, arrows on them or minus and plus with `signs`, each
+/// usable where `usable` says. -1 or 1 when the left or right box is clicked.
+fn step_boxes(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    usable: (bool, bool),
+    signs: bool,
+) -> Option<i32> {
+    let (left, _, right, _) = step_rects(r);
     let mut step = None;
     for (b, back, on) in [(left, true, usable.0), (right, false, usable.1)] {
         let over = if on {
@@ -2369,9 +2471,30 @@ pub fn dropdown_box(
     let lit = open || over;
     let pal = *p.art.palette();
     field_ground(p, r, lit);
-    // The arrow: the scrollbar's lower cap, square at the right end, else a drawn mark.
     let side = r.h;
-    let arrow = Rect::new(r.right() - side, r.y, side, side);
+    dropdown_arrow(
+        p,
+        Rect::new(r.right() - side, r.y, side, side),
+        lit,
+        enabled,
+    );
+    let colour = if enabled {
+        ctx.colours.text()
+    } else {
+        pal.label_disabled
+    };
+    let style = TextStyle::new(Family::Body, 13.0, colour).edge(ctx.colours.edge());
+    let room = Rect::new(r.x + 8.0 * k, r.y, r.w - side - 12.0 * k, r.h);
+    let shown = p.fit(&style, name, room.w);
+    p.text_in(&style, room, Align::Left, &shown);
+    enabled && over && ctx.input.clicked(&r)
+}
+
+/// A dropdown's down arrow over the square `arrow` at a field's right end: the skin's own field
+/// arrow, else its down-arrow button, else the track's lower cap, else a drawn mark.
+fn dropdown_arrow(p: &mut Painter<'_>, arrow: Rect, lit: bool, enabled: bool) {
+    let pal = *p.art.palette();
+    let side = arrow.h;
     let tint = if !enabled {
         0x70FF_FFFF
     } else if lit {
@@ -2379,7 +2502,6 @@ pub fn dropdown_box(
     } else {
         WHITE
     };
-    // The field's own arrow, else the down-arrow button cut whole, else the track's lower end.
     let arrow_piece = if p.art.has_piece("field.arrow") {
         "field.arrow"
     } else {
@@ -2419,16 +2541,46 @@ pub fn dropdown_box(
             p.text_in(&style, arrow, Align::Centre, "\u{25BC}");
         }
     }
-    let colour = if enabled {
-        ctx.colours.text()
-    } else {
-        pal.label_disabled
-    };
-    let style = TextStyle::new(Family::Body, 13.0, colour).edge(ctx.colours.edge());
-    let room = Rect::new(r.x + 8.0 * k, r.y, r.w - side - 12.0 * k, r.h);
-    let shown = p.fit(&style, name, room.w);
-    p.text_in(&style, room, Align::Left, &shown);
-    enabled && over && ctx.input.clicked(&r)
+}
+
+/// What a [`combo_box`] did this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Combo {
+    /// Enter was pressed in its text.
+    pub enter: bool,
+    /// Its arrow was clicked, or Down pressed in its text while its list is shut: open or shut it.
+    pub toggle: bool,
+}
+
+/// A text box over `r` with a dropdown's down arrow inside its right end, lit while its list is
+/// `open`: typing edits `text` as in [`text_box`], and a click on the arrow gives it the keyboard
+/// and asks for its list. The list is the caller's ([`dropdown_list`] under `r`).
+pub fn combo_box(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    text: &mut String,
+    focus: &mut u32,
+    id: u32,
+    open: bool,
+) -> Combo {
+    let side = r.h;
+    let arrow = Rect::new(r.right() - side, r.y, side, side);
+    let over = ctx.over(&arrow);
+    let mut toggle = false;
+    if over && ctx.input.pressed[0] {
+        // Taken here, so the text keeps the keyboard.
+        ctx.input.pressed[0] = false;
+        ctx.input.captured = true;
+        *focus = id;
+        toggle = true;
+    }
+    let enter = text_box_shown(p, ctx, r, text, focus, id, Align::Left, 64, false, side);
+    if !open && *focus == id && ctx.input.take_key(crate::input::vk::DOWN) {
+        toggle = true;
+    }
+    dropdown_arrow(p, arrow, open || over, true);
+    Combo { enter, toggle }
 }
 
 /// A field's ground over `r`, as a dropdown's box is drawn: the skin's own field where it has
@@ -3078,7 +3230,7 @@ pub fn text_box_holding(
     align: Align,
     max: usize,
 ) -> bool {
-    text_box_shown(p, ctx, r, text, focus, id, align, max, false)
+    text_box_shown(p, ctx, r, text, focus, id, align, max, false, 0.0)
 }
 
 /// [`text_box`] for a password: each character shown as a dot.
@@ -3090,7 +3242,7 @@ pub fn password_box(
     focus: &mut u32,
     id: u32,
 ) -> bool {
-    text_box_shown(p, ctx, r, text, focus, id, Align::Left, 64, true)
+    text_box_shown(p, ctx, r, text, focus, id, Align::Left, 64, true, 0.0)
 }
 
 /// `text` cut at the end with an ellipsis to fit `w`, so a name keeps its start, and whether it
@@ -3165,7 +3317,8 @@ pub fn middle_ellipsis(p: &Painter<'_>, style: &TextStyle, text: &str, w: f32) -
     format!("{}\u{2026}{end}", chars[..n].iter().collect::<String>())
 }
 
-/// [`text_box_holding`], its characters shown as dots when `masked`.
+/// [`text_box_holding`], its characters shown as dots when `masked`, and `trail` kept clear of
+/// text at its right end.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn text_box_shown(
     p: &mut Painter<'_>,
@@ -3177,6 +3330,7 @@ fn text_box_shown(
     align: Align,
     max: usize,
     masked: bool,
+    trail: f32,
 ) -> bool {
     use crate::edit;
     let dots = |t: &str| "\u{2022}".repeat(t.chars().count());
@@ -3228,7 +3382,12 @@ fn text_box_shown(
         6.0 * k
     };
     let mut submitted = false;
-    let inner = Rect::new(r.x + own_pad, r.y, (r.w - 2.0 * own_pad).max(0.0), r.h);
+    let inner = Rect::new(
+        r.x + own_pad,
+        r.y,
+        (r.w - 2.0 * own_pad - trail).max(0.0),
+        r.h,
+    );
     // Where the text runs: the whole box, or for text placed against the right or the middle
     // and narrower than the box, just the text's own width there.
     let placed = |p: &Painter<'_>, text: &str| -> Rect {
@@ -3506,6 +3665,80 @@ mod tests {
             .map(|q| q.dst)
             .collect();
         (submitted, flat)
+    }
+
+    /// One frame of a combo box at (10, 10, 200, 24), its list `open`, with no art behind it.
+    fn combo_frame(
+        input: &mut InputFrame,
+        text: &mut String,
+        focus: &mut u32,
+        open: bool,
+    ) -> Combo {
+        let art = Art::empty();
+        let colours = crate::colours::Colours::default();
+        let mut list = DrawList::default();
+        let mut p = Painter {
+            list: &mut list,
+            art: &art,
+            scale: 1.0,
+            screen: (800.0, 600.0),
+            fade: 1.0,
+        };
+        let mut ctx = Ctx {
+            time: 0.0,
+            dt: 1.0 / 60.0,
+            input,
+            colours: &colours,
+            hot: false,
+        };
+        let r = Rect::new(10.0, 10.0, 200.0, 24.0);
+        let combo = combo_box(&mut p, &mut ctx, r, text, focus, 7, open);
+        input.next_frame();
+        combo
+    }
+
+    /// A click on a combo box's arrow asks for its list and gives its text the keyboard; typing
+    /// edits it, Down asks for the list while it is shut, and Enter is the text's.
+    #[test]
+    fn a_combo_box_opens_from_its_arrow_or_down_and_still_takes_typing() {
+        let mut input = InputFrame::default();
+        let (mut text, mut focus) = ("lark".to_owned(), 0);
+        input.mouse = (200.0, 20.0);
+        input.pressed[0] = true;
+        let combo = combo_frame(&mut input, &mut text, &mut focus, false);
+        assert!(combo.toggle && !combo.enter, "{combo:?}");
+        assert_eq!(focus, 7, "the arrow gives the text the keyboard");
+        input.mouse = (40.0, 20.0);
+        input.pressed[0] = true;
+        let combo = combo_frame(&mut input, &mut text, &mut focus, false);
+        assert!(!combo.toggle, "a click in the text is the text's");
+        input.chars = vec!['s'];
+        combo_frame(&mut input, &mut text, &mut focus, false);
+        assert!(text.len() == 5 && text.contains('s'), "{text}");
+        input.keys = vec![vk::DOWN];
+        assert!(combo_frame(&mut input, &mut text, &mut focus, false).toggle);
+        input.keys = vec![vk::DOWN];
+        let combo = combo_frame(&mut input, &mut text, &mut focus, true);
+        assert!(!combo.toggle, "Down is left to the open list");
+        input.keys = vec![vk::ENTER];
+        assert!(combo_frame(&mut input, &mut text, &mut focus, false).enter);
+    }
+
+    /// No text fitted to no room stays none, so a dropdown box with no name shows no ellipsis.
+    #[test]
+    fn no_text_fits_as_none() {
+        let art = Art::empty();
+        let mut list = DrawList::default();
+        let p = Painter {
+            list: &mut list,
+            art: &art,
+            scale: 1.0,
+            screen: (800.0, 600.0),
+            fade: 1.0,
+        };
+        let style = TextStyle::new(Family::Body, 13.0, WHITE);
+        assert_eq!(p.fit(&style, "", -12.0), "");
+        assert_eq!(p.fit(&style, "", 0.0), "");
     }
 
     /// A marked row of tabs asks each tab for its mark once, a square inside the tab in the

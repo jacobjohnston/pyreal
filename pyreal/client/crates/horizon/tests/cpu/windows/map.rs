@@ -8,7 +8,11 @@ use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::InputFrame;
-use pyreal_horizon::ui::panels::map::{map_pixel, tile_key, PlaceKind, TownStyle, OVERVIEW_KEY};
+use pyreal_horizon::ui::panels::map::{
+    map_pixel, tile_key, PlaceKind, TownStyle, ADD_TO_JOURNAL, CREATE_ROUTE, FORGET_CORPSE,
+    MARKERS, NAVIGATE, OVERVIEW_KEY, RESET_ZOOM, ROUTE_NEEDS_RYNTHSUITE, SET_WAYPOINT,
+    SHARE_LOCATION, ZOOM_IN, ZOOM_OUT,
+};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::HorizonUi;
 use pyreal_scene::world_map::{Built, MapGrid, Pixels, WorldMap};
@@ -97,7 +101,7 @@ fn click(h: &mut Harness, state: &GameState, at: (f32, f32)) -> Vec<UiRequest> {
 }
 
 #[test]
-fn a_player_s_wheel_zooms_about_the_pointer_and_the_buttons_step_and_reset() {
+fn a_player_s_wheel_zooms_about_the_pointer_and_the_zoom_control_steps_and_slides() {
     let (state, art) = (player(), Arc::new(Art::empty()));
     let (mut h, area) = opened(&art, &state);
     let at = (area.x + area.w * 0.7, area.y + area.h * 0.3);
@@ -115,14 +119,72 @@ fn a_player_s_wheel_zooms_about_the_pointer_and_the_buttons_step_and_reset() {
         "the wheel is the map's, not the world's"
     );
 
+    // The zoom control: its track dragged right zooms all the way in, its minus and plus step
+    // out and in, and dragged left it shows the whole map again.
     let zoom = h.ui.windows.map_view.zoom;
-    let [out, closer, reset] = h.ui.windows.map_view.buttons.expect("the buttons");
-    click(&mut h, &state, middle(closer));
-    assert!(h.ui.windows.map_view.zoom > zoom);
-    click(&mut h, &state, middle(out));
-    assert!((h.ui.windows.map_view.zoom - zoom).abs() < 0.01);
-    click(&mut h, &state, middle(reset));
-    assert_eq!(h.ui.windows.map_view.zoom, 1.0);
+    let control = bar_control(&h, "Zoom");
+    let y = control.y + control.h / 2.0;
+    let drag = |h: &mut Harness, x: f32| {
+        h.move_to(control.x + control.w * 0.5, y);
+        h.frame(&state);
+        h.press();
+        h.frame(&state);
+        h.move_to(x, y);
+        h.frame(&state);
+        h.release();
+        h.frame(&state);
+    };
+    drag(&mut h, control.right() + 40.0);
+    let most = h.ui.windows.map_view.zoom;
+    assert!(most > zoom, "{most} {zoom}");
+    let (minus, plus) = (
+        (control.x + control.h / 2.0, y),
+        (control.right() - control.h / 2.0, y),
+    );
+    click(&mut h, &state, minus);
+    let stepped = h.ui.windows.map_view.zoom;
+    assert!((most / stepped - 1.5).abs() < 0.01, "{most} {stepped}");
+    click(&mut h, &state, plus);
+    assert!((h.ui.windows.map_view.zoom - most).abs() < 0.01);
+    click(&mut h, &state, plus);
+    assert!(
+        (h.ui.windows.map_view.zoom - most).abs() < 0.01,
+        "no further in"
+    );
+    drag(&mut h, control.x - 40.0);
+    assert_eq!(
+        h.ui.windows.map_view.zoom, 1.0,
+        "all the way out, the whole map"
+    );
+    // Each zoom button names what it does.
+    for (name, at) in [(ZOOM_OUT, minus), (ZOOM_IN, plus)] {
+        h.move_to(at.0, at.1);
+        h.frame(&state);
+        let (title, _) = h.ui.windows.tip().cloned().expect("its tooltip");
+        assert_eq!(title, name);
+    }
+    // The magnifier's button shows the whole map at once, and names what it does.
+    wheel(&mut h, &state, middle(area), 6.0);
+    assert!(h.ui.windows.map_view.zoom > 2.0);
+    let lens = bar_control(&h, RESET_ZOOM);
+    h.move_to(middle(lens).0, middle(lens).1);
+    h.frame(&state);
+    let (title, lines) = h.ui.windows.tip().cloned().expect("its tooltip");
+    assert_eq!(title, RESET_ZOOM);
+    assert!(lines[0].contains("whole map"), "{lines:?}");
+    click(&mut h, &state, middle(lens));
+    assert_eq!(h.ui.windows.map_view.zoom, 1.0, "the whole map");
+}
+
+/// The control named `name` over the map this frame.
+fn bar_control(h: &Harness, name: &str) -> Rect {
+    h.ui.windows
+        .map_view
+        .bar
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("no {name}"))
 }
 
 #[test]
@@ -194,7 +256,7 @@ fn the_map_is_the_sea_until_its_picture_is_drawn_and_then_the_whole() {
         .list
         .quads
         .iter()
-        .find(|q| q.tex.is_none() && q.dst == area)
+        .rfind(|q| q.tex.is_none() && q.dst == area)
         .expect("the plain ground");
     assert_eq!(sea.colour, 0xFF70_859F, "the sea's colour");
     assert!(art.lookup(OVERVIEW_KEY).is_none(), "no data, no picture");
@@ -493,10 +555,9 @@ fn a_launch_world_s_map_has_no_houses_and_an_end_of_retail_world_s_does() {
     );
 }
 
-/// The world's own places, when its server publishes them, are drawn in place of those built in,
-/// and an administrator's Places list turns a kind off.
+/// The world's own places, when its server publishes them, are drawn in place of those built in.
 #[test]
-fn a_world_s_own_places_are_drawn_and_the_places_list_turns_a_kind_off() {
+fn a_world_s_own_places_are_drawn_in_place_of_those_built_in() {
     let art = built_in();
     let mut state = administrator();
     // Version 2 of a world's places: a vendor marked at 42.2N 33.8E.
@@ -509,55 +570,67 @@ fn a_world_s_own_places_are_drawn_and_the_places_list_turns_a_kind_off() {
     h.frame(&state);
     assert_eq!(kind_marks(&h, PlaceKind::Vendor), 1, "the world's vendor");
     assert_eq!(kind_marks(&h, PlaceKind::Cottage), 0, "none built in");
-
-    // The Places button, beside Fit, opens the list; a kind turned off there is not drawn.
-    let fit = h.ui.windows.map_view.buttons.expect("the buttons")[2];
-    let k = fit.h / 26.0;
-    let places = (fit.right() + 4.0 * k + 32.0 * k, fit.y + fit.h / 2.0);
-    click(&mut h, &state, places);
-    assert!(h.ui.windows.map_view.kinds_open, "the list is open");
-    assert_eq!(
-        kind_marks(&h, PlaceKind::Vendor),
-        2,
-        "the mark and the list's swatch"
-    );
-    h.ui.windows.map_view.hidden.push(PlaceKind::Vendor);
-    h.ui.windows.map_view.kinds_open = false;
-    h.frame(&state);
-    assert_eq!(kind_marks(&h, PlaceKind::Vendor), 0, "turned off");
 }
 
-/// The arrow's quad this frame, when there is one: the only picture of its picture's size.
+/// The player's arrow this frame, when there is one.
 fn arrow_quad(h: &Harness) -> Option<pyreal_horizon::draw::Quad> {
-    h.list
-        .quads
-        .iter()
-        .rfind(|q| q.tex.is_some() && q.src.w == 64.0)
-        .copied()
+    let mark = h.ui.windows.map_view.you_mark?;
+    h.list.quads.iter().rfind(|q| q.dst == mark).copied()
 }
 
+/// A player, an administrator and Exploration Mode all have the radar's arrow tinted green,
+/// pointing straight down with its tip on the place whichever way they face.
 #[test]
-fn an_administrator_s_arrow_points_straight_down_at_the_place_and_no_one_else_has_it() {
-    let art = Arc::new(Art::empty());
-    let mut state = administrator();
+fn everyone_s_arrow_is_the_radar_s_in_green_pointing_straight_down_at_the_place() {
+    let art = built_in();
+    let mut state = player();
     state.coords = Some((42.2, 33.8));
     state.heading = 90.0;
     let (mut h, area) = opened(&art, &state);
-    let q = arrow_quad(&h).expect("the arrow");
-    assert_eq!(q.turn, 0.0, "it does not turn with the heading");
-    let picture = art.image(q.tex.expect("a picture")).expect("its pixels");
-    assert!(picture.pixel(32, 60)[3] > 0, "the tip is at the foot");
-    assert_eq!(picture.pixel(32, 1)[3], 0, "and nothing is at the head");
-    let tip = (q.dst.x + q.dst.w / 2.0, q.dst.y + q.dst.h * 62.0 / 64.0);
-    let place = h.ui.windows.map_view.on_screen(area, map_pixel(42.2, 33.8));
-    assert!(
-        (tip.0 - place.0).abs() < 0.1 && (tip.1 - place.1).abs() < 0.1,
-        "{tip:?} {place:?}"
-    );
+    for state in [state.clone(), administrator_at(&state), exploring()] {
+        h.ui.windows.open(WindowId::Map, 0.0);
+        h.frame(&state);
+        h.frame(&state);
+        let q = arrow_quad(&h).expect("the arrow");
+        assert!(
+            (q.turn - std::f32::consts::PI).abs() < 1e-6,
+            "turned half round, not with the heading: {}",
+            q.turn
+        );
+        let (ns, ew) = state.coords.expect("a place");
+        let place =
+            h.ui.windows
+                .map_view
+                .on_screen(area, map_pixel(f64::from(ns), f64::from(ew)));
+        let picture = art.image(q.tex.expect("a picture")).expect("its pixels");
+        let (w, ht) = (picture.width, picture.height);
+        // Turned half round, its tip is at the picture's top: first its white edge, then green.
+        let at = |y: u32| picture.pixel(w / 2, y);
+        let white = |[b, g, r, a]: [u8; 4]| a > 64 && b > 200 && g > 200 && r > 200;
+        let edge = (0..ht)
+            .find(|&y| white(at(y)))
+            .expect("a white edge over the tip");
+        let green = |[b, g, r, a]: [u8; 4]| a > 128 && g > r.saturating_add(40) && g > b;
+        let tip = (0..ht).find(|&y| green(at(y))).expect("the green arrow");
+        assert!(tip > edge, "the edge is outside the arrow");
+        // The green tip stands on the place.
+        #[allow(clippy::cast_precision_loss)]
+        let k = q.dst.h / ht as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let on = (q.dst.x + q.dst.w / 2.0, q.dst.bottom() - tip as f32 * k);
+        assert!(
+            (on.0 - place.0).abs() < 0.1 && (on.1 - place.1).abs() < 2.5 * k,
+            "{on:?} {place:?}"
+        );
+        assert!(q.dst.h > q.dst.w, "the radar's arrow, taller than wide");
+    }
+}
 
-    state.is_admin = false;
-    h.frame(&state);
-    assert!(arrow_quad(&h).is_none(), "a player keeps the game's mark");
+fn administrator_at(state: &GameState) -> GameState {
+    GameState {
+        is_admin: true,
+        ..state.clone()
+    }
 }
 
 /// Explore mode over Holtburg, with no world and no server.
@@ -798,7 +871,7 @@ fn exploration_mode_sets_and_shows_no_waypoint_and_the_world_s_comes_back_after(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Under the picture every control, the player's coordinates and the game's date and time stand
+/// Over the picture every control, the player's coordinates and the game's date and time stand
 /// inside the window and clear of each other, for a player and for an administrator with Places and
 /// Teleport, at the window's own size and at a larger interface scale.
 #[test]
@@ -841,18 +914,9 @@ fn the_controls_under_the_map_never_overlap_for_a_player_or_an_administrator() {
                     .expect("the map window");
             let bar = h.ui.windows.map_view.bar.clone();
             let names: Vec<&str> = bar.iter().map(|(n, _)| *n).collect();
-            let mut want = vec![
-                "Zoom Out",
-                "Zoom In",
-                "Reset",
-                "Coordinates",
-                "Journal pages",
-                "Add Waypoint to Journal",
-                "Date",
-                "Time",
-            ];
+            let mut want = vec![RESET_ZOOM, "Zoom", "Coordinates", MARKERS, "Date", "Time"];
             if admin {
-                want.extend(["Places", "Teleport"]);
+                want.push("Teleport");
             }
             for w in &want {
                 assert!(
@@ -889,11 +953,54 @@ fn single_click(h: &mut Harness, state: &GameState, at: (f32, f32)) {
     h.frame(state);
 }
 
-/// A single click on the map offers Create Waypoint beside the place clicked, for a player and for
-/// an administrator, and choosing it sets the waypoint there; an administrator's teleport, once
-/// armed, offers nothing.
+/// A right click at `at`; the menu's rows after it.
+fn right_click(h: &mut Harness, state: &GameState, at: (f32, f32)) -> Vec<&'static str> {
+    h.move_to(at.0, at.1);
+    h.frame(state);
+    h.input.pressed[1] = true;
+    h.frame(state);
+    h.frame(state);
+    menu_names(h)
+}
+
+fn menu_names(h: &Harness) -> Vec<&'static str> {
+    h.ui.windows
+        .map_view
+        .menu_rows
+        .iter()
+        .map(|(n, ..)| *n)
+        .collect()
+}
+
+/// The menu's row `label`: where it is and why it is greyed.
+fn menu_row(h: &Harness, label: &str) -> (Rect, Option<&'static str>) {
+    h.ui.windows
+        .map_view
+        .menu_rows
+        .iter()
+        .find(|(n, ..)| *n == label)
+        .map(|(_, r, why)| (*r, *why))
+        .unwrap_or_else(|| panic!("no {label} in {:?}", menu_names(h)))
+}
+
+/// The menu's `label` chosen; what the frames asked for.
+fn choose(h: &mut Harness, state: &GameState, label: &str) -> pyreal_horizon::ui::Outcome {
+    let (r, _) = menu_row(h, label);
+    h.move_to(middle(r).0, middle(r).1);
+    h.frame(state);
+    h.press();
+    let mut out = h.frame(state);
+    h.release();
+    let after = h.frame(state);
+    out.requests.extend(after.requests);
+    out
+}
+
+/// A single click on the map offers nothing. A right click on the ground opens the map's menu,
+/// Set Waypoint and Create Route, for a player and for an administrator, and Set Waypoint sets
+/// the waypoint there; an administrator's teleport, once armed, opens no menu.
 #[test]
-fn a_single_click_on_the_map_offers_create_waypoint_there_for_a_player_or_an_administrator() {
+fn a_right_click_on_the_ground_offers_set_waypoint_and_create_route_and_sets_the_waypoint() {
     for state in [player(), administrator()] {
         let mut h = Harness::with_built_in_art();
         h.frame(&state);
@@ -902,40 +1009,48 @@ fn a_single_click_on_the_map_offers_create_waypoint_there_for_a_player_or_an_adm
         let r = h.ui.windows.map_picture.expect("the map's picture");
         let at = (r.x + r.w * 0.3, r.y + r.h * 0.6);
         single_click(&mut h, &state, at);
-        let (place, name) = h.ui.windows.map_view.offer.clone().expect("an offer");
-        assert_eq!(name, None, "no place under the pointer");
+        assert!(
+            h.ui.windows.map_view.offer.is_none(),
+            "a click offers nothing"
+        );
+        assert!(h.ui.windows.map_view.menu.is_none());
+        assert_eq!(
+            right_click(&mut h, &state, at),
+            [SET_WAYPOINT, CREATE_ROUTE]
+        );
+        let menu = h.ui.windows.map_view.menu.clone().expect("the menu");
+        assert_eq!((menu.name, menu.item), (None, None), "the ground");
         let back =
             h.ui.windows
                 .map_view
-                .on_screen(r, map_pixel(place.0, place.1));
+                .on_screen(r, map_pixel(menu.place.0, menu.place.1));
         assert!((back.0 - at.0).abs() < 2.0 && (back.1 - at.1).abs() < 2.0);
-        assert!(h.ui.windows.waypoints.active.is_none(), "only offered");
-        let button = h.ui.windows.map_view.offer_button.expect("Create Waypoint");
-        assert!(r.contains(button.x, button.y) && r.contains(button.right(), button.bottom()));
+        let (row, _) = menu_row(&h, SET_WAYPOINT);
         assert!(
-            !button.contains(at.0, at.1),
-            "beside the place, clear of a second click"
+            row.y > at.1 && (row.x - at.0).abs() < 4.0,
+            "under the pointer"
         );
-        click(&mut h, &state, middle(button));
+        assert!(h.ui.windows.waypoints.active.is_none(), "only offered");
+        choose(&mut h, &state, SET_WAYPOINT);
         let w = h.ui.windows.waypoints.active.clone().expect("a waypoint");
-        assert_eq!((w.ns, w.ew), place);
-        assert!(h.ui.windows.map_view.offer.is_none());
+        assert_eq!((w.ns, w.ew), menu.place);
+        assert!(h.ui.windows.map_view.menu.is_none(), "a choice closes it");
         if state.is_admin {
             let teleport = h.ui.windows.admin.map_button.expect("Teleport");
             click(&mut h, &state, middle(teleport));
             assert!(h.ui.windows.admin.map_armed);
-            single_click(&mut h, &state, at);
             assert!(
-                h.ui.windows.map_view.offer.is_none(),
-                "the teleport's click"
+                right_click(&mut h, &state, at).is_empty(),
+                "the teleport's press"
             );
         }
     }
 }
 
-/// A drag pans and offers nothing, and a press elsewhere in the window lets an offer go.
+/// A drag pans and offers nothing, and a press elsewhere in the window or Escape closes the menu
+/// without acting on what is under the press.
 #[test]
-fn a_drag_offers_nothing_and_a_press_elsewhere_lets_create_waypoint_go() {
+fn a_drag_offers_nothing_and_a_press_elsewhere_closes_the_menu() {
     let state = player();
     let mut h = Harness::with_built_in_art();
     h.frame(&state);
@@ -954,20 +1069,35 @@ fn a_drag_offers_nothing_and_a_press_elsewhere_lets_create_waypoint_go() {
     h.frame(&state);
     assert_ne!(h.ui.windows.map_view.centre, was, "the drag pans");
     assert!(
-        h.ui.windows.map_view.offer.is_none(),
+        h.ui.windows.map_view.offer.is_none() && h.ui.windows.map_view.menu.is_none(),
         "a drag offers nothing"
     );
-    single_click(&mut h, &state, (r.x + r.w * 0.3, r.y + r.h * 0.6));
-    assert!(h.ui.windows.map_view.offer.is_some());
-    let fit =
-        h.ui.windows
-            .map_view
-            .bar
-            .iter()
-            .find(|(n, _)| *n == "Journal pages");
-    let toggle = fit.expect("the journal's checkbox").1;
-    click(&mut h, &state, middle(toggle));
-    assert!(h.ui.windows.map_view.offer.is_none());
+    let at = (r.x + r.w * 0.3, r.y + r.h * 0.6);
+    assert!(!right_click(&mut h, &state, at).is_empty());
+    // A press on the zoom control's plus closes the menu and does nothing else.
+    let zoom = h.ui.windows.map_view.zoom;
+    let control = bar_control(&h, "Zoom");
+    click(
+        &mut h,
+        &state,
+        (
+            control.right() - control.h / 2.0,
+            control.y + control.h / 2.0,
+        ),
+    );
+    assert!(h.ui.windows.map_view.menu.is_none());
+    assert_eq!(
+        h.ui.windows.map_view.zoom, zoom,
+        "the press closed the menu alone"
+    );
+    assert!(!right_click(&mut h, &state, at).is_empty());
+    h.input.keys.push(pyreal_horizon::ui::input::vk::ESCAPE);
+    h.frame(&state);
+    assert!(h.ui.windows.map_view.menu.is_none(), "Escape closes it");
+    assert!(
+        h.ui.windows.is_open(WindowId::Map),
+        "and leaves the map open"
+    );
 }
 
 /// The player's own coordinates under the map are a link too, but its arrow offers no Create
@@ -998,7 +1128,7 @@ fn the_player_s_own_coordinates_open_an_arrow_with_no_create_waypoint() {
 }
 
 #[test]
-fn the_corpse_stands_on_the_map_a_click_on_it_sets_the_waypoint_and_a_right_click_forgets_it() {
+fn the_corpse_stands_on_the_map_a_click_on_it_sets_the_waypoint_and_its_menu_forgets_it() {
     let dead = |deaths| GameState {
         here: Some((40.4, 34.5)),
         deaths: Some(deaths),
@@ -1046,128 +1176,183 @@ fn the_corpse_stands_on_the_map_a_click_on_it_sets_the_waypoint_and_a_right_clic
         h.ui.windows.map_view.offer.is_none(),
         "no Create Waypoint as well"
     );
-    // A right click on it forgets it.
+    // Its menu forgets it.
     h.frame(&risen);
     let mark = h.ui.windows.map_view.corpse_mark.expect("still marked");
-    h.move_to(middle(mark).0, middle(mark).1);
-    h.frame(&risen);
-    h.input.pressed[1] = true;
-    h.frame(&risen);
-    h.frame(&risen);
+    let rows = right_click(&mut h, &risen, middle(mark));
+    assert!(rows.contains(&FORGET_CORPSE), "{rows:?}");
+    let menu = h.ui.windows.map_view.menu.clone().expect("the menu");
+    assert_eq!(menu.name.as_deref(), Some("Corpse of Tester"));
+    choose(&mut h, &risen, FORGET_CORPSE);
     assert_eq!(h.ui.windows.waypoints.corpse.active, None);
     assert!(h.ui.windows.map_view.corpse_mark.is_none());
 }
 
-/// A click on the map offers Create Waypoint alone: walking there is the waypoint's own Walk to
-/// Waypoint, under the radar. A press just under the offer asks for no walk and sets nothing.
+/// The map's menu has no walk, and its choices ask for none.
 #[test]
-fn a_click_on_the_map_offers_create_waypoint_and_no_walk() {
+fn the_map_s_menu_offers_no_walk() {
     let state = player();
     let mut h = Harness::with_built_in_art();
     h.frame(&state);
     h.ui.windows.open(WindowId::Map, 0.0);
     h.frame(&state);
     let r = h.ui.windows.map_picture.expect("the map's picture");
-    single_click(&mut h, &state, (r.x + r.w * 0.3, r.y + r.h * 0.6));
-    assert!(h.ui.windows.map_view.offer.is_some(), "an offer");
-    let button = h.ui.windows.map_view.offer_button.expect("Create Waypoint");
-    let under = (
-        button.x + button.w / 2.0,
-        button.bottom() + 4.0 + button.h / 2.0,
-    );
-    h.move_to(under.0, under.1);
-    h.frame(&state);
-    h.press();
-    let mut out = h.frame(&state);
-    h.release();
-    out.requests.extend(h.frame(&state).requests);
+    let at = (r.x + r.w * 0.3, r.y + r.h * 0.6);
+    let rows = right_click(&mut h, &state, at);
+    assert!(!rows.iter().any(|n| n.contains("Walk")), "{rows:?}");
+    let out = choose(&mut h, &state, SET_WAYPOINT);
     assert!(
         !out.requests
             .iter()
             .any(|q| matches!(q, UiRequest::TravelGo { .. })),
         "no walk from the map"
     );
-    assert!(h.ui.windows.waypoints.active.is_none());
 }
 
-/// With Travel held back, the Map has no Travel button and nothing opens the Travel window.
+/// With RynthSuite off, the Map's menu has no Navigate.
 #[test]
-fn the_map_has_no_travel_button_while_travel_is_held_back() {
+fn the_map_has_no_navigate_while_rynthsuite_is_off() {
     let state = player();
     let mut h = Harness::with_built_in_art();
+    h.ui.options.rynthsuite = false;
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.ui.windows
+        .waypoints
+        .set(pyreal_horizon::ui::waypoint::Waypoint {
+            ns: 42.1,
+            ew: 33.6,
+            name: None,
+        });
+    h.frame(&state);
+    let mark = waypoint_mark(&mut h, &state);
+    let rows = right_click(&mut h, &state, middle(mark));
+    assert_eq!(rows, [SHARE_LOCATION, ADD_TO_JOURNAL, CREATE_ROUTE]);
+}
+
+/// The waypoint's marker, the map zoomed in on it.
+fn waypoint_mark(h: &mut Harness, state: &GameState) -> Rect {
+    let w = h.ui.windows.waypoints.active.clone().expect("a waypoint");
+    h.ui.windows.map_view.zoom = 8.0;
+    h.ui.windows.map_view.centre = map_pixel(w.ns, w.ew);
+    h.frame(state);
+    h.frame(state);
+    h.ui.windows.map_view.waypoint_mark.expect("its marker")
+}
+
+/// The Navigation window's route asks, taken.
+fn nav_asks(h: &mut Harness) -> Vec<pyreal_horizon::ui::panels::navigation::NavRequest> {
+    use pyreal_horizon::ui::panels::automation::CombatRequest;
+    h.ui.windows
+        .automation
+        .take_combat_requests()
+        .into_iter()
+        .filter_map(|q| match q {
+            CombatRequest::Nav(n) => Some(n),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Navigate on an item's menu asks the way there, and once the planner answers the Navigation
+/// window opens on To Waypoint, the plan with the place last. With the route open there changed,
+/// it asks first, as Create Route does.
+#[test]
+fn navigate_asks_the_way_to_the_place_picked_and_opens_it_as_a_route() {
+    use pyreal_client_runtime::travel::TravelLeg;
+    use pyreal_horizon::ui::panels::navigation::{NavPlanned, NavRequest};
+    let mut state = player();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.ui.windows
+        .waypoints
+        .set(pyreal_horizon::ui::waypoint::Waypoint {
+            ns: 42.1,
+            ew: 33.6,
+            name: Some("The well".into()),
+        });
+    h.frame(&state);
+    let mark = waypoint_mark(&mut h, &state);
+    let rows = right_click(&mut h, &state, middle(mark));
     assert_eq!(
-        h.ui.windows.travel.enabled,
-        pyreal_horizon::ui::travel::TRAVEL_ENABLED
+        rows,
+        [NAVIGATE, SHARE_LOCATION, ADD_TO_JOURNAL, CREATE_ROUTE]
     );
-    h.ui.windows.travel.enabled = false;
-    h.frame(&state);
-    h.ui.windows.open(WindowId::Map, 0.0);
-    h.frame(&state);
-    assert!(h.ui.windows.is_open(WindowId::Map));
-    assert!(!h
-        .ui
-        .windows
-        .map_view
-        .bar
-        .iter()
-        .any(|(n, _)| *n == "Travel"));
-    h.ui.windows.open(WindowId::Travel, 0.0);
-    h.ui.windows.open_by_name("travel");
-    h.frame(&state);
-    h.frame(&state);
-    assert!(!h.ui.windows.is_open(WindowId::Travel));
-}
-
-/// The Travel button opens the Travel window, where picking a place asks for the way there.
-#[test]
-fn the_travel_window_asks_the_way_to_the_place_picked() {
-    use pyreal_client_contract::UiRequest;
-    let state = player();
-    let mut h = Harness::with_built_in_art();
-    h.ui.windows.travel.enabled = true;
-    h.frame(&state);
-    h.ui.windows.open(WindowId::Map, 0.0);
-    h.frame(&state);
-    let travel =
-        h.ui.windows
-            .map_view
-            .bar
-            .iter()
-            .find(|(n, _)| *n == "Travel")
-            .map(|(_, r)| *r)
-            .expect("the Travel button");
-    click(&mut h, &state, middle(travel));
-    assert!(h.ui.windows.is_open(WindowId::Travel));
-    h.ui.windows.travel.typing = "42.1N 33.6E".into();
-    h.frame(&state);
-    let window =
-        h.ui.windows
-            .rects(1.0)
-            .into_iter()
-            .find(|(id, _)| *id == WindowId::Travel)
-            .map(|(_, r)| r)
-            .expect("the window");
-    let mut asked = None;
-    let mut y = window.y + 60.0;
-    while asked.is_none() && y < window.y + 160.0 {
-        h.move_to(window.x + 60.0, y);
-        h.frame(&state);
-        h.press();
-        let mut out = h.frame(&state);
-        h.release();
-        out.requests.extend(h.frame(&state).requests);
-        asked = out.requests.into_iter().find_map(|q| match q {
+    nav_asks(&mut h);
+    let out = choose(&mut h, &state, NAVIGATE);
+    let target = out
+        .requests
+        .into_iter()
+        .find_map(|q| match q {
             UiRequest::TravelPlan { target, .. } => Some(target),
             _ => None,
-        });
-        y += 4.0;
-    }
-    let target = asked.expect("the way asked for");
+        })
+        .expect("the way asked for");
     let (ns, ew) = pyreal_horizon::ui::panels::map::spot(&target);
     assert!((ns - 42.1).abs() < 1e-6 && (ew - 33.6).abs() < 1e-6);
+    assert!(
+        !h.ui.windows.is_open(WindowId::Navigation),
+        "not until it answers"
+    );
+    assert!(h.ui.windows.navigate.pending.is_some());
+
+    state.travel.answers += 1;
+    state.travel.plan = Some(Ok(vec![TravelLeg::Walk {
+        to: target,
+        path: Vec::new(),
+    }]));
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Navigation));
+    let asks = nav_asks(&mut h);
+    let [NavRequest::NewRoute {
+        steps,
+        said,
+        to_waypoint: true,
+    }] = asks.as_slice()
+    else {
+        panic!("{asks:?}");
+    };
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].0, NavPlanned::Point);
     assert_eq!(
-        h.ui.windows.travel.chosen.as_ref().map(|d| d.name.as_str()),
-        Some("42.1N 33.6E")
+        said,
+        "To The well: 1 step from where you stand. Start walks it."
+    );
+
+    // A route with unsaved changes is asked about first; Drop Them asks the way.
+    h.ui.windows.navigation.view.dirty = true;
+    h.ui.windows.close(WindowId::Navigation);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&state);
+    let mark = waypoint_mark(&mut h, &state);
+    right_click(&mut h, &state, middle(mark));
+    let out = choose(&mut h, &state, NAVIGATE);
+    assert!(!out
+        .requests
+        .iter()
+        .any(|q| matches!(q, UiRequest::TravelPlan { .. })));
+    let yes =
+        h.ui.windows
+            .map_view
+            .route_ask_buttons
+            .first()
+            .map(|(_, r)| *r)
+            .expect("Drop Them");
+    let asked = click(&mut h, &state, middle(yes));
+    assert!(asked
+        .iter()
+        .any(|q| matches!(q, UiRequest::TravelPlan { .. })));
+
+    // No way there opens the window with why, and the route open there is kept.
+    state.travel.answers += 1;
+    state.travel.plan = Some(Err("No known way reaches that place.".into()));
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Navigation));
+    assert!(nav_asks(&mut h).is_empty());
+    assert_eq!(
+        h.ui.windows.navigation.note.as_deref(),
+        Some("No way to The well was found. No known way reaches that place.")
     );
 }
 
@@ -1371,4 +1556,530 @@ fn the_map_shows_five_a_sixth_is_refused_and_clear_all_empties_its_list() {
         !h.ui.windows.monster_pick_refused(),
         "the refusal goes once the map has room"
     );
+}
+
+/// Holtburg's icon on a map zoomed in about it.
+fn holtburg(h: &mut Harness, state: &GameState) -> Rect {
+    h.ui.windows.map_view.zoom = 12.0;
+    h.ui.windows.map_view.centre = map_pixel(42.2, 33.8);
+    h.frame(state);
+    let art = Arc::clone(&h.ui.art);
+    let town = art
+        .lookup(TownStyle::Aluvian.key())
+        .flatten()
+        .expect("the town icon")
+        .tex;
+    h.list
+        .quads
+        .iter()
+        .find(|q| q.tex == Some(town))
+        .expect("Holtburg's icon")
+        .dst
+}
+
+/// A right click on a place opens its menu, Travel, Share Location and Add to Journal,
+/// then the map's own. Share puts the place on the chat line and Add to Journal writes it
+/// on a new page, each named for the place.
+#[test]
+fn a_place_s_menu_shares_it_and_adds_it_to_the_journal_by_its_name() {
+    use pyreal_client_contract::journal::JournalAction;
+    let state = player();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&state);
+    let icon = holtburg(&mut h, &state);
+    let rows = right_click(&mut h, &state, middle(icon));
+    assert_eq!(
+        rows,
+        [
+            NAVIGATE,
+            SHARE_LOCATION,
+            ADD_TO_JOURNAL,
+            SET_WAYPOINT,
+            CREATE_ROUTE
+        ]
+    );
+    assert!(
+        h.ui.windows.tip().is_none(),
+        "the place under the pointer is not named over its menu"
+    );
+    let menu = h.ui.windows.map_view.menu.clone().expect("the menu");
+    assert_eq!(menu.name.as_deref(), Some("Holtburg"));
+    assert_eq!(
+        menu.item,
+        Some(pyreal_horizon::ui::panels::map::MapItem::Place)
+    );
+    let out = choose(&mut h, &state, SHARE_LOCATION);
+    let shared = out
+        .requests
+        .iter()
+        .find_map(|q| match q {
+            UiRequest::ChatEntry { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .expect("the chat line");
+    assert!(shared.starts_with("Holtburg at "), "{shared}");
+    assert!(h.ui.windows.map_view.menu.is_none());
+    right_click(&mut h, &state, middle(icon));
+    let out = choose(&mut h, &state, ADD_TO_JOURNAL);
+    let page = out.requests.iter().find_map(|q| match q {
+        UiRequest::Journal(JournalAction::NewPageAt { title, ns, ew }) => {
+            Some((title.clone(), *ns, *ew))
+        }
+        _ => None,
+    });
+    let (title, ns, ew) = page.expect("a new page");
+    assert_eq!(title, "Holtburg");
+    assert_eq!((ns, ew), menu.place);
+    assert!(h.ui.windows.is_open(WindowId::Journal));
+}
+
+/// A journal page's menu acts on its place and has no Add to Journal, which it already
+/// is. Its tooltip names the menu.
+#[test]
+fn a_journal_page_s_menu_has_no_add_to_journal() {
+    use pyreal_client_contract::journal::{JournalPage, JournalView};
+    let page = JournalPage {
+        title: "Drudge camp".into(),
+        page_number: 1,
+        ns: 42.0,
+        ew: 33.0,
+        location_set: true,
+        ..JournalPage::default()
+    };
+    let state = GameState {
+        journal: JournalView {
+            pages: vec![page],
+            loaded: true,
+            ..JournalView::default()
+        },
+        ..player()
+    };
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.ui.windows.map_view.zoom = 8.0;
+    h.ui.windows.map_view.centre = map_pixel(42.0, 33.0);
+    h.frame(&state);
+    let area = h.ui.windows.map_picture.expect("the picture");
+    let at = h.ui.windows.map_view.on_screen(area, map_pixel(42.0, 33.0));
+    h.move_to(at.0, at.1);
+    h.frame(&state);
+    let (_, lines) = h.ui.windows.tip().cloned().expect("the page's tooltip");
+    assert!(lines.iter().any(|l| l.contains("Right click")), "{lines:?}");
+    let rows = right_click(&mut h, &state, at);
+    assert_eq!(rows, [NAVIGATE, SHARE_LOCATION, SET_WAYPOINT, CREATE_ROUTE]);
+    let menu = h.ui.windows.map_view.menu.clone().expect("the menu");
+    assert_eq!(menu.name.as_deref(), Some("Drudge camp"));
+    assert_eq!(menu.place, (42.0, 33.0));
+}
+
+/// Create Route opens RynthSuite's Navigation window on a new route whose first step is the
+/// place clicked. With RynthSuite off it is greyed, says why and does nothing.
+#[test]
+fn create_route_opens_navigation_on_a_new_route_starting_there_or_says_why_it_cannot() {
+    use pyreal_horizon::ui::panels::automation::CombatRequest;
+    use pyreal_horizon::ui::panels::navigation::{NavAt, NavRequest};
+    let state = player();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&state);
+    let r = h.ui.windows.map_picture.expect("the map's picture");
+    let at = (r.x + r.w * 0.3, r.y + r.h * 0.6);
+    right_click(&mut h, &state, at);
+    let place = h.ui.windows.map_view.menu.clone().expect("the menu").place;
+    assert_eq!(menu_row(&h, CREATE_ROUTE).1, None, "RynthSuite is on");
+    h.ui.windows.automation.take_combat_requests();
+    choose(&mut h, &state, CREATE_ROUTE);
+    assert!(h.ui.windows.is_open(WindowId::Navigation));
+    let asks: Vec<NavRequest> =
+        h.ui.windows
+            .automation
+            .take_combat_requests()
+            .into_iter()
+            .filter_map(|q| match q {
+                CombatRequest::Nav(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+    let [NavRequest::New, NavRequest::AddOnMap(spot, NavAt::End)] = asks.as_slice() else {
+        panic!("{asks:?}");
+    };
+    let (east, north, _) = spot.metres();
+    let back = (north / 240.0 - 101.95, east / 240.0 - 101.95);
+    assert!(
+        (back.0 - place.0).abs() < 1e-3 && (back.1 - place.1).abs() < 1e-3,
+        "{back:?} {place:?}"
+    );
+
+    h.ui.windows.close(WindowId::Navigation);
+    h.ui.options.rynthsuite = false;
+    h.frame(&state);
+    right_click(&mut h, &state, at);
+    let (row, why) = menu_row(&h, CREATE_ROUTE);
+    assert_eq!(why, Some(ROUTE_NEEDS_RYNTHSUITE));
+    h.move_to(middle(row).0, middle(row).1);
+    h.frame(&state);
+    let tip = h.ui.windows.tip().cloned().expect("the reason");
+    assert_eq!(
+        tip,
+        (
+            CREATE_ROUTE.to_owned(),
+            vec![ROUTE_NEEDS_RYNTHSUITE.to_owned()]
+        )
+    );
+    choose(&mut h, &state, CREATE_ROUTE);
+    assert!(!h.ui.windows.is_open(WindowId::Navigation));
+    assert!(h.ui.windows.automation.take_combat_requests().is_empty());
+    assert!(
+        h.ui.windows.map_view.menu.is_some(),
+        "a greyed row leaves it open"
+    );
+}
+
+/// Markers opens the Options window on its Interface tab.
+#[test]
+fn markers_opens_the_interface_options() {
+    let state = player();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&state);
+    let markers =
+        h.ui.windows
+            .map_view
+            .bar
+            .iter()
+            .find(|(n, _)| *n == MARKERS)
+            .map(|(_, r)| *r)
+            .expect("Markers");
+    click(&mut h, &state, middle(markers));
+    assert!(h.ui.windows.is_open(WindowId::Options));
+    assert_eq!(
+        h.ui.windows.options_page.tab,
+        pyreal_horizon::ui::panels::options::tab::INTERFACE
+    );
+}
+
+/// Create Route's first step stands on the ground where it was picked, so the hunt can reach it.
+#[test]
+#[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+fn create_route_s_first_step_stands_on_the_ground_there() {
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::panels::automation::CombatRequest;
+    use pyreal_horizon::ui::panels::navigation::NavRequest;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let art = built_in();
+    art.set_ac_store(Arc::clone(&store));
+    let state = player();
+    let mut h = Harness {
+        ui: HorizonUi::new(
+            Arc::clone(&art),
+            HorizonOptions {
+                rynthsuite: true,
+                ..HorizonOptions::default()
+            },
+        ),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (1920.0, 1080.0),
+    };
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.ui.windows.map_view.zoom = 12.0;
+    h.ui.windows.map_view.centre = map_pixel(42.0, 33.5);
+    h.frame(&state);
+    let area = h.ui.windows.map_picture.expect("the picture");
+    let at = h.ui.windows.map_view.on_screen(area, map_pixel(42.0, 33.5));
+    right_click(&mut h, &state, at);
+    choose(&mut h, &state, CREATE_ROUTE);
+    let spot =
+        h.ui.windows
+            .automation
+            .take_combat_requests()
+            .into_iter()
+            .find_map(|q| match q {
+                CombatRequest::Nav(NavRequest::AddOnMap(spot, _)) => Some(spot),
+                _ => None,
+            })
+            .expect("the first step");
+    let (east, north, up) = spot.metres();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let land = pyreal_world_data::land_source::DatLandSource::new(Arc::clone(&store), &region)
+        .expect("the land");
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let block = pyreal_primitives::LandblockId::new((east / 192.0) as u8, (north / 192.0) as u8);
+    #[allow(clippy::cast_possible_truncation)]
+    let ground = land
+        .ground_height(block, (east % 192.0) as f32, (north % 192.0) as f32)
+        .expect("the ground there");
+    assert!(up > 1.0, "Holtburg's ground stands above the sea: {up}");
+    assert!((up - f64::from(ground)).abs() < 0.02, "{up} {ground}");
+}
+
+/// With unsaved changes to the route open in the Navigation window, Create Route asks first:
+/// Cancel keeps the route, and Drop Them makes the new one.
+#[test]
+fn create_route_asks_before_it_drops_a_route_with_unsaved_changes() {
+    use pyreal_horizon::ui::panels::automation::CombatRequest;
+    use pyreal_horizon::ui::panels::map::{CANCEL, DROP_THEM};
+    use pyreal_horizon::ui::panels::navigation::NavRequest;
+    let state = player();
+    let mut h = Harness::with_built_in_art();
+    h.ui.windows.navigation.view.dirty = true;
+    h.ui.windows.navigation.view.name = "Drudge loop".into();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&state);
+    let r = h.ui.windows.map_picture.expect("the map's picture");
+    let at = (r.x + r.w * 0.3, r.y + r.h * 0.6);
+    let asked = |h: &mut Harness| -> Vec<NavRequest> {
+        h.ui.windows
+            .automation
+            .take_combat_requests()
+            .into_iter()
+            .filter_map(|q| match q {
+                CombatRequest::Nav(n) => Some(n),
+                _ => None,
+            })
+            .collect()
+    };
+    let button = |h: &Harness, label: &str| {
+        h.ui.windows
+            .map_view
+            .route_ask_buttons
+            .iter()
+            .find(|(n, _)| *n == label)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("no {label}"))
+    };
+    asked(&mut h);
+    right_click(&mut h, &state, at);
+    choose(&mut h, &state, CREATE_ROUTE);
+    assert!(h.ui.windows.map_view.route_ask.is_some(), "it asks");
+    assert!(asked(&mut h).is_empty(), "and drops nothing yet");
+    assert!(!h.ui.windows.is_open(WindowId::Navigation));
+    let cancel = middle(button(&h, CANCEL));
+    click(&mut h, &state, cancel);
+    assert!(h.ui.windows.map_view.route_ask.is_none());
+    assert!(asked(&mut h).is_empty(), "Cancel keeps the route");
+    assert!(h.ui.windows.is_open(WindowId::Map));
+
+    right_click(&mut h, &state, at);
+    choose(&mut h, &state, CREATE_ROUTE);
+    h.input.keys.push(pyreal_horizon::ui::input::vk::ESCAPE);
+    h.frame(&state);
+    assert!(h.ui.windows.map_view.route_ask.is_none(), "Escape cancels");
+    assert!(
+        h.ui.windows.is_open(WindowId::Map),
+        "and leaves the map open"
+    );
+
+    right_click(&mut h, &state, at);
+    choose(&mut h, &state, CREATE_ROUTE);
+    let yes = middle(button(&h, DROP_THEM));
+    click(&mut h, &state, yes);
+    assert!(matches!(
+        asked(&mut h).as_slice(),
+        [NavRequest::New, NavRequest::AddOnMap(..)]
+    ));
+    assert!(h.ui.windows.is_open(WindowId::Navigation));
+}
+
+/// The map fills the window across over a panel of controls, and a press on a control over the
+/// map, a right press too, neither pans it nor opens its menu.
+#[test]
+fn the_map_fills_the_window_and_its_controls_keep_their_presses() {
+    let state = GameState {
+        coords: Some((42.1, 33.6)),
+        ..player()
+    };
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&state);
+    let area = h.ui.windows.map_picture.expect("the map's picture");
+    let window =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(id, _)| *id == WindowId::Map)
+            .map(|(_, r)| r)
+            .expect("the window");
+    assert!(area.w > window.w * 0.9, "{area:?} in {window:?}");
+    for name in [MARKERS, "Zoom"] {
+        let r = bar_control(&h, name);
+        assert!(
+            r.y >= area.bottom() && r.bottom() <= window.bottom(),
+            "{name} in the panel under the map"
+        );
+    }
+    let coords = bar_control(&h, "Coordinates");
+    assert!(
+        area.contains(coords.x, coords.y) && area.contains(coords.right(), coords.bottom()),
+        "the coordinates over the map"
+    );
+    wheel(&mut h, &state, middle(area), 3.0);
+    let centre = h.ui.windows.map_view.centre;
+    let from = (coords.x + 4.0, coords.y + 4.0);
+    h.move_to(from.0, from.1);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.move_to(from.0 - 60.0, from.1 + 40.0);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    assert_eq!(
+        h.ui.windows.map_view.centre, centre,
+        "a drag from a control pans nothing"
+    );
+    assert!(right_click(&mut h, &state, middle(coords)).is_empty());
+    assert!(
+        h.ui.windows.map_view.menu.is_none(),
+        "no menu from a control"
+    );
+}
+
+/// The game's coordinates run across the map as lines, at whole steps.
+#[test]
+fn coordinate_lines_run_across_the_map() {
+    let state = player();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.ui.windows.map_view.zoom = 6.0;
+    h.ui.windows.map_view.centre = map_pixel(42.0, 33.0);
+    h.frame(&state);
+    h.frame(&state);
+    let area = h.ui.windows.map_picture.expect("the map's picture");
+    let x35 =
+        h.ui.windows
+            .map_view
+            .on_screen(area, map_pixel(0.0, 35.0))
+            .0;
+    let y40 =
+        h.ui.windows
+            .map_view
+            .on_screen(area, map_pixel(40.0, 0.0))
+            .1;
+    let line = |q: &&pyreal_horizon::draw::Quad| q.tex.is_none() && q.colour >> 24 == 0x38;
+    assert!(
+        h.list
+            .quads
+            .iter()
+            .filter(line)
+            .any(|q| (q.dst.x - x35.round()).abs() < 1.0 && q.dst.h >= area.h - 1.0),
+        "35E down the map"
+    );
+    assert!(
+        h.list
+            .quads
+            .iter()
+            .filter(line)
+            .any(|q| (q.dst.y - y40.round()).abs() < 1.0 && q.dst.w >= area.w - 1.0),
+        "40N across it"
+    );
+}
+
+/// An administrator's Teleport is a portal with no word on it, named by its tooltip, which says
+/// how to use it and, once pressed, how to stop.
+#[test]
+fn an_administrator_s_teleport_is_a_portal_named_by_its_tooltip() {
+    let state = administrator();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&state);
+    let button = h.ui.windows.admin.map_button.expect("Teleport");
+    assert!((button.w - button.h).abs() < 0.5, "a square: {button:?}");
+    assert_eq!(bar_control(&h, "Teleport"), button);
+    h.move_to(middle(button).0, middle(button).1);
+    h.frame(&state);
+    let (title, lines) = h.ui.windows.tip().cloned().expect("its tooltip");
+    assert_eq!(title, "Teleport");
+    assert!(lines[0].contains("click the map"), "{lines:?}");
+    click(&mut h, &state, middle(button));
+    assert!(h.ui.windows.admin.map_armed);
+    h.frame(&state);
+    let (title, _) = h.ui.windows.tip().cloned().expect("its tooltip");
+    assert_eq!(title, "Cancel Teleport");
+}
+
+/// A journal page with a place is an orange quill on the map, and none is drawn once Journal
+/// Locations is unticked under Marker Visibility.
+#[test]
+fn journal_entries_are_orange_quills_that_marker_visibility_hides() {
+    use pyreal_client_contract::journal::{JournalPage, JournalView};
+    use pyreal_horizon::ui::awareness::JOURNAL_ENTRIES;
+    use pyreal_horizon::ui::panels::map::JOURNAL_COLOUR;
+    let page = JournalPage {
+        title: "Drudge camp".into(),
+        page_number: 1,
+        ns: 42.0,
+        ew: 33.0,
+        location_set: true,
+        ..JournalPage::default()
+    };
+    let state = GameState {
+        journal: JournalView {
+            pages: vec![page],
+            loaded: true,
+            ..JournalView::default()
+        },
+        ..player()
+    };
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.ui.windows.map_view.zoom = 8.0;
+    h.ui.windows.map_view.centre = map_pixel(42.0, 33.0);
+    h.frame(&state);
+    let area = h.ui.windows.map_picture.expect("the picture");
+    let at = h.ui.windows.map_view.on_screen(area, map_pixel(42.0, 33.0));
+    let orange = |h: &Harness| {
+        h.list
+            .quads
+            .iter()
+            .filter(|q| q.colour == JOURNAL_COLOUR && q.dst.contains(at.0, at.1))
+            .count()
+    };
+    assert!(orange(&h) > 0, "an orange quill on the page's place");
+    assert!(h.ui.options.awareness.set(JOURNAL_ENTRIES.1, "false"));
+    h.frame(&state);
+    assert_eq!(orange(&h), 0, "none with Journal Entries unticked");
+    h.move_to(at.0, at.1);
+    h.frame(&state);
+    assert!(
+        h.ui.windows.tip().is_none_or(|(t, _)| t != "Drudge camp"),
+        "nor named"
+    );
+}
+
+/// A world's portals that stand in a dungeon are left off the World tab, even where the dungeon
+/// lies under land, as the data's rooms say: the portal hub under 0x1568 has no marks, the portal
+/// on the land above it has. Without the data the land above keeps both.
+#[test]
+#[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+fn a_world_s_portals_in_a_dungeon_are_left_off_the_world_map() {
+    use pyreal_horizon::art::AcArt as _;
+    let mut state = administrator();
+    state.map_places = Some(Arc::from(
+        "dereth-places-store\t1\nworld\tW\n\
+         place\tportal\tpublished\t1\tIsle of Tears Portal\t0x15680104 148.667 -0.658 -63.995\t0\t0\t-\t0xC09B0015 64.200 119.300 2.000\n\
+         place\tportal\tpublished\t2\tUp Top\t0x15680021 100.000 10.000 0.000\t0\t0\t-\t0xA9B40021 84.000 7.500 94.000\n",
+    ));
+    let portals = |art: &Arc<Art>| {
+        let (mut h, _) = opened(art, &state);
+        h.ui.windows.map_view.zoom = 12.0;
+        h.ui.windows.map_view.centre = map_pixel(-18.75, -84.5);
+        h.frame(&state);
+        kind_marks(&h, PlaceKind::Portal)
+    };
+    assert_eq!(portals(&built_in()), 2, "the land above keeps both");
+    let art = built_in();
+    art.set_ac_store(Arc::new(pyreal_dat::testing::open_store_or_fail()));
+    assert_eq!(portals(&art), 1, "the hub's portal is underground");
 }
