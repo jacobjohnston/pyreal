@@ -1,4 +1,4 @@
-//! The RynthAi Settings window: RynthAi's Settings ported as it is, a row for each of its
+//! The RynthSuite Settings window: RynthAi's Settings ported as it is, a row for each of its
 //! settings. The tabs and rows follow RynthAi's schema; a ported row reads and writes a Pyreal
 //! setting (the engine's by name, Pyreal's own options, something to open or do); every other row
 //! is greyed, takes no press and says Not ported yet; Hide not-ported rows leaves the greyed out;
@@ -322,8 +322,10 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
         .iter()
         .map(|t| t.rows.iter().filter(|r| r.is_setting()).count())
         .sum();
-    // RynthAi's 362, and the 13 of Pyreal's own looter section.
-    assert_eq!(rows, 362 + 13);
+    // RynthAi's 362, the 13 of Pyreal's own looter section, the 5 for salvaging what you
+    // carry, the 4 of route recording that RynthAi keeps out of its window, Record Spacing from
+    // its Nav panel, and Lines to Other Monsters, which RynthAi draws with Show Line of Sight.
+    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1);
     let sections: usize = tabs
         .iter()
         .map(|t| {
@@ -333,7 +335,7 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
                 .count()
         })
         .sum();
-    assert_eq!(sections, 65 + 2);
+    assert_eq!(sections, 65 + 4);
     // Ids are unique, and every row a condition names is there.
     let mut ids: Vec<&str> = rynth_settings::setting_rows().map(|(_, r)| r.id).collect();
     ids.sort_unstable();
@@ -374,6 +376,13 @@ fn the_window_draws_the_sidebar_header_and_summary() {
     tab(&mut h, &state, "Recharge");
     h.frame(&state);
     assert!(shows(&h, "Advanced Settings > Recharge"));
+    // The summary band shows the counts in figures and says the rest when the pointer rests on it.
+    assert!(shows(&h, &format!("{ported} / {total}")));
+    let band = control(&h, "summary");
+    h.move_to(band.x + 4.0, band.y + band.h / 2.0);
+    for _ in 0..40 {
+        h.frame(&state);
+    }
     let recharge = &rynth_settings::tabs()[h.ui.windows.rynth_settings.tab];
     let (p, of) = ports::counts(recharge);
     let summary = format!("{ported} of {total} settings are ported (this tab {p} of {of}).");
@@ -466,7 +475,7 @@ fn a_row_with_nothing_behind_it_is_greyed_and_cannot_be_pressed_or_changed() {
         );
         pressed += 1;
     }
-    assert!(pressed > 40, "{pressed} greyed rows pressed");
+    assert!(pressed > 30, "{pressed} greyed rows pressed");
     assert_eq!(h.ui.windows.rynthai.state.prefs, before_prefs);
 }
 
@@ -476,7 +485,7 @@ fn a_greyed_row_carries_the_badge_and_a_tooltip_saying_what_is_missing() {
     tab(&mut h, &state, "Combat");
     h.frame(&state);
     assert!(shows(&h, "Not ported yet"));
-    let name = "combat/targeting/melee-through-walls";
+    let name = "combat/weapon-swaps/prefer-dual-wield";
     let r = reach(&mut h, &state, name);
     h.move_to(r.x + 4.0, r.y + 4.0);
     for _ in 0..40 {
@@ -498,7 +507,7 @@ fn a_greyed_row_carries_the_badge_and_a_tooltip_saying_what_is_missing() {
             .rynth_settings
             .texts
             .iter()
-            .any(|t| t.starts_with("On: melee reaches a monster")),
+            .any(|t| t.starts_with("With the off hand on Auto: dual wield")),
         "{:?}",
         h.ui.windows.rynth_settings.texts
     );
@@ -634,6 +643,19 @@ fn ranges_hunting_and_the_corpse_range_write_through_in_their_own_units() {
         matches!(&asks[..], [CombatRequest::Hunt(HuntAsk::Range(n))] if *n > 0),
         "{asks:?}"
     );
+    // Record Spacing is the route recorder's, in tenths of a metre, 1 to 50 metres.
+    click(
+        &mut h,
+        &state,
+        "navigation/route-recording/record-spacing-m up",
+    );
+    assert_eq!(
+        combat_asked(&mut h),
+        [CombatRequest::Nav(
+            pyreal_horizon::ui::panels::navigation::NavRequest::Spacing(55)
+        )]
+    );
+    assert_eq!(h.ui.windows.navigation.view.spacing_tenths, 55);
 }
 
 #[test]
@@ -885,7 +907,8 @@ fn every_control_is_big_enough() {
         tab(&mut h, &state, t);
         h.frame(&state);
         for (name, r) in &h.ui.windows.rynth_settings.controls {
-            if name.ends_with("label") {
+            // The rows' scroll bar is thin, as the dashboard's are: the wheel moves the rows too.
+            if name.ends_with("label") || name == "rows scroll" {
                 continue;
             }
             assert!(r.h >= 16.0 && r.w >= 16.0, "{name}: {r:?}");
@@ -1137,11 +1160,13 @@ fn pyreals_own_options_are_read_and_written() {
         out.settings
     );
 
-    let marks = bound(Bind::Client(Client::NavMarkers));
-    let was = h.ui.windows.options_page.nav_marks.on;
+    let marks = bound(Bind::Client(Client::Mark(
+        pyreal_horizon::ui::panels::rynth_settings::MarkField::Guide,
+    )));
+    let was = h.ui.windows.options_page.nav_marks.guide;
     let out = set_row(&mut h, &state, marks, &Val::Bool(!was));
     assert_eq!(out.settings.len(), 1);
-    assert_eq!(h.ui.windows.options_page.nav_marks.on, !was);
+    assert_eq!(h.ui.windows.options_page.nav_marks.guide, !was);
     assert_eq!(h.ui.windows.rynth_live(&state)[marks], Val::Bool(!was));
 
     let low = bound(Bind::Client(Client::LowPower));
@@ -1317,27 +1342,43 @@ fn the_buttons_do_what_they_say_and_wait_while_there_is_nothing_to_do() {
     assert!(h.ui.windows.is_open(WindowId::Inventory));
 }
 
-/// An instrument: the window on three of its tabs, into `<PYREAL_UI_SHOTS>/rynth-settings-*.png`.
+/// An instrument: the window on several of its tabs and with a list open, in Pyreal's two schemes
+/// and in Custom colours, into `<PYREAL_UI_SHOTS>/rynth-settings-*.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
+    use pyreal_horizon::rynth_colours::{COLOUR_KEYS, THEME_KEY};
     let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
         return;
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("the pictures' folder");
     let state = in_world();
-    for (scheme, scheme_name) in [(ColourScheme::Horizon, "horizon")] {
-        for (name, rynth) in [
-            ("Recharge", false),
-            ("Combat", false),
-            ("Navigation", false),
-            ("Looting", false),
-            ("Interface", false),
-            ("Looting", true),
-            ("Inventory", true),
+    let custom = [
+        "#5BD6C8", "#F0E070", "#141C24", "#0E141A", "#222E3A", "#3A4A5A", "#E6EEF4", "#8A9AA8",
+    ];
+    for (scheme, scheme_name, own) in [
+        (ColourScheme::Horizon, "horizon", false),
+        (ColourScheme::ThroneOfDestiny, "throne", false),
+        (ColourScheme::Horizon, "custom", true),
+    ] {
+        for (name, rynth, list) in [
+            ("Recharge", false, None),
+            ("Combat", false, None),
+            ("Combat", false, Some("combat/targeting/targeting")),
+            ("Navigation", false, None),
+            ("Looting", false, None),
+            ("Interface", false, None),
+            ("Looting", true, None),
+            ("Inventory", true, None),
         ] {
             let (mut h, art) = harness_and_art(scheme);
+            if own {
+                h.ui.options.rynth_colours.set(THEME_KEY, "custom");
+                for (k, v) in COLOUR_KEYS.iter().zip(custom) {
+                    h.ui.options.rynth_colours.set(k, v);
+                }
+            }
             h.frame(&state);
             h.ui.windows.open_by_name("rynth-settings");
             fed(&mut h);
@@ -1352,6 +1393,9 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
                 h.frame(&state);
             }
             tab(&mut h, &state, name);
+            if let Some(id) = list {
+                click(&mut h, &state, id);
+            }
             for _ in 0..10 {
                 h.frame(&state);
             }
@@ -1359,9 +1403,10 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
             h.frame(&state);
             crate::ui_shots::write(
                 &dir.join(format!(
-                    "rynth-settings-{}-{scheme_name}{}.png",
+                    "rynth-settings-{}-{scheme_name}{}{}.png",
                     name.to_lowercase(),
-                    if rynth { "-rynth" } else { "" }
+                    if rynth { "-rynth" } else { "" },
+                    if list.is_some() { "-list" } else { "" }
                 )),
                 &h,
                 &art,
@@ -1393,4 +1438,62 @@ fn the_looter_is_picked_on_the_looting_tab_and_its_buttons_send_their_words() {
     click(&mut h, &state, "looting/looter/level-viii-scrolls");
     h.frame(&state);
     assert!(h.ui.windows.is_open(WindowId::Scribe));
+}
+
+#[test]
+fn salvaging_what_you_carry_shows_its_button_only_once_switched_on() {
+    let (mut h, state) = opened();
+    h.ui.windows
+        .automation
+        .view
+        .knobs
+        .insert("rynth.salvage_carried", "no".to_owned());
+    tab(&mut h, &state, "Looting");
+    click(&mut h, &state, "looting/looter/looter");
+    press(&mut h, &state, "looting/looter/looter item 1");
+    let _ = asked(&mut h);
+    tab(&mut h, &state, "Inventory");
+    h.frame(&state);
+    assert!(find(&h, "inventory/salvage-carried/salvage-them-now").is_none());
+    click(
+        &mut h,
+        &state,
+        "inventory/salvage-carried/list-what-would-go",
+    );
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Word(vec!["autosalvage".into()])]
+    );
+    click(
+        &mut h,
+        &state,
+        "inventory/salvage-carried/salvage-carried-items",
+    );
+    assert!(matches!(
+        &asked(&mut h)[..],
+        [AutomationRequest::Knob("rynth.salvage_carried", _)]
+    ));
+    h.frame(&state);
+    click(&mut h, &state, "inventory/salvage-carried/salvage-them-now");
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Word(vec![
+            "autosalvage".into(),
+            "force".into()
+        ])]
+    );
+}
+
+#[test]
+fn buffs_left_out_asks_for_the_list_in_chat() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "Buffing");
+    click(&mut h, &state, "buffing/top/buffs-left-out");
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Word(vec![
+            "buff".into(),
+            "skipped".into()
+        ])]
+    );
 }

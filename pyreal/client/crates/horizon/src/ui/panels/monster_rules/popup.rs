@@ -1,11 +1,13 @@
 //! The Monsters window's popups: the lists its boxes open, the debuffs of a row and the question
 //! before a monster is forgotten.
 
+use pyreal_rynthai_panel::flat::{self, Look};
+use pyreal_rynthai_panel::ui::Face;
+
 use super::super::automation::{PetsAsk, RuleView, WeaponPick};
-use super::pen::{Look, Pen, Who, SMALL, TEXT};
+use super::pen::{Pen, Who, CONTROL};
 use super::{model, Page};
 use crate::draw::Rect;
-use crate::ui::kit;
 use crate::ui::paint::Align;
 
 /// The box of a rule a list sets.
@@ -74,7 +76,7 @@ pub(super) const OWN_DEBUFFS_TIP: &str = "Spell names, comma separated. A base n
      Vulnerability Other) casts the best of it you know; a full name casts as it is.";
 
 /// A list's line height, and how many it shows before it scrolls.
-const ITEM: f32 = 28.0;
+const ITEM: f32 = 22.0;
 const ITEMS: usize = 12;
 
 impl Pen<'_, '_, '_, '_> {
@@ -88,7 +90,7 @@ impl Pen<'_, '_, '_, '_> {
     /// popup closes it and presses nothing else.
     pub(super) fn cover(&mut self) -> Option<Covered> {
         let r = self.s.popup.as_ref().and(self.s.popup_rect)?;
-        let input = &mut *self.ctx.input;
+        let input = &mut *self.ui.ctx.input;
         if r.contains(input.mouse.0, input.mouse.1) {
             let covered = Covered {
                 pressed: input.pressed,
@@ -110,16 +112,18 @@ impl Pen<'_, '_, '_, '_> {
 
     pub(super) fn popup(&mut self, body: Rect, covered: Option<Covered>) {
         if let Some(c) = covered {
-            let input = &mut *self.ctx.input;
+            let input = &mut *self.ui.ctx.input;
             input.pressed = c.pressed;
             input.mouse = c.mouse;
             input.wheel = c.wheel;
             // Only the popup's own tooltips show over it.
-            self.tip = None;
+            self.ui.clear_tip();
         }
         let Some(popup) = self.s.popup.clone() else {
             return;
         };
+        // The page's words go down first, so the popup covers them.
+        self.ui.flush_text();
         match popup.pop {
             Pop::Pick(who, field) => {
                 let items = self.items(&who, field);
@@ -167,41 +171,33 @@ impl Pen<'_, '_, '_, '_> {
         };
         let r = Rect::new(x, y, w, h);
         self.s.popup_rect = Some(r);
-        self.ctx.over_quiet(&r);
-        let ground = self.t.bg | 0xFF00_0000;
-        self.fill(r, ground);
-        self.rim(r, self.t.accent);
+        self.ui.ctx.over_quiet(&r);
+        flat::popup(&mut self.ui, r);
         r
     }
 
     fn list_popup(&mut self, body: Rect, anchor: Rect, items: &[Item]) -> Option<String> {
         let line = self.u(ITEM);
+        let pad = self.u(4.0);
         let shown = items.len().clamp(1, ITEMS);
+        let style = self.ui.style(Face::Narrow11, self.ui.t.text, 0.0);
         let widest = items
             .iter()
-            .map(|i| {
-                let style = self.style(TEXT, self.t.text);
-                self.p.measure(&style, &i.label)
-            })
+            .map(|i| self.ui.measure(&style, &i.label))
             .fold(0.0_f32, f32::max);
-        let w = (widest + self.u(48.0)).max(anchor.w).min(self.u(360.0));
+        let w = (widest + self.u(44.0)).max(anchor.w).min(self.u(320.0));
         #[allow(clippy::cast_precision_loss)]
         // LINT-OK: a list's lines.
         let (lines, all) = (shown as f32, items.len() as f32);
-        let r = self.place(body, anchor, w, lines * line + self.u(8.0));
-        let area = Rect::new(
-            r.x + self.u(4.0),
-            r.y + self.u(4.0),
-            r.w - self.u(8.0),
-            lines * line,
-        );
+        let r = self.place(body, anchor, w, lines * line + 2.0 * pad);
+        let area = Rect::new(r.x + pad, r.y + pad, r.w - 2.0 * pad, lines * line);
         let mut offset = self.s.popup_scroll;
-        kit::scroll(self.p, self.ctx, area, all * line, &mut offset);
+        flat::scroll(&mut self.ui, "popup scroll", area, all * line, &mut offset);
         self.s.popup_scroll = offset;
         let first =
             usize::try_from(pyreal_primitives::num::to_i32((offset / line).round())).unwrap_or(0);
         let narrow = if items.len() > ITEMS {
-            self.u(14.0)
+            self.u(10.0)
         } else {
             0.0
         };
@@ -211,23 +207,16 @@ impl Pen<'_, '_, '_, '_> {
             // LINT-OK: at most twelve lines.
             let y = area.y + line * n as f32;
             let ir = Rect::new(area.x, y, area.w - narrow, line);
-            let (over, click) = self.hit(&format!("item {}", item.label), ir, item.not.is_none());
-            if over && item.not.is_none() {
-                self.fill(ir, 0x30FF_FFFF);
-            }
-            let colour = if item.not.is_some() {
-                self.t.faint
-            } else if item.on {
-                self.t.accent
-            } else {
-                self.t.text
-            };
-            let inner = Rect::new(ir.x + self.u(8.0), ir.y, ir.w - self.u(12.0), ir.h);
-            self.text(inner, TEXT, colour, Align::Left, &item.label);
-            if let (true, Some(why)) = (over, item.not) {
-                self.tip(&item.label, &[why]);
-            }
-            if click {
+            let look = item.not.map_or(Look::Plain, Look::Off);
+            self.s.texts.push(item.label.clone());
+            if flat::menu_row(
+                &mut self.ui,
+                &format!("item {}", item.label),
+                ir,
+                &item.label,
+                item.on,
+                look,
+            ) {
                 chosen = Some(item.key.clone());
             }
         }
@@ -437,19 +426,13 @@ impl Pen<'_, '_, '_, '_> {
             self.s.popup = None;
             return;
         };
-        let r = self.place(body, anchor, self.u(380.0), self.u(380.0));
+        let r = self.place(body, anchor, self.u(340.0), self.u(330.0));
         let (x, w) = (r.x + self.u(10.0), r.w - self.u(20.0));
         let mut y = r.y + self.u(8.0);
-        let line = self.u(28.0);
+        let t = self.ui.t;
+        let line = self.u(CONTROL + 4.0);
         let title = format!("Debuffs \u{b7} {}", who.title());
-        self.text(
-            Rect::new(x, y, w, line),
-            TEXT,
-            self.t.text,
-            Align::Left,
-            &title,
-        );
-        y += line;
+        self.heading(x, &mut y, w, &title);
         let own = match who {
             Who::Monster(n) => model::own(&self.rules, n).is_some(),
             _ => true,
@@ -460,63 +443,52 @@ impl Pen<'_, '_, '_, '_> {
             Who::Monster(_) => "Following other rules: a change here gives it its own.",
             Who::Rule { .. } => "This rule's own debuffs.",
         };
-        self.text(
-            Rect::new(x, y, w, line),
-            SMALL,
-            self.t.dim,
-            Align::Left,
-            note,
-        );
-        y += line;
-        let half = (w - self.u(8.0)) / 2.0;
-        let right = x + half + self.u(8.0);
+        self.plain(x, &mut y, w, t.dim, note);
+        y += self.u(4.0);
+        let gap = self.u(2.0);
+        let half = (w - gap) / 2.0;
+        let right = x + half + gap;
+        let key_h = self.u(CONTROL);
         let grid = |pen: &mut Self, list: &[model::DebuffRow], y: &mut f32| {
             for (i, d) in list.iter().enumerate() {
                 let cx = if i % 2 == 0 { x } else { right };
-                pen.debuff_check(who, &rule, d, Rect::new(cx, *y, half, line - pen.u(3.0)));
+                pen.debuff_check(who, &rule, d, Rect::new(cx, *y, half, key_h));
                 if i % 2 == 1 || i + 1 == list.len() {
-                    *y += line;
+                    *y += key_h + gap;
                 }
             }
         };
         grid(self, &model::DEBUFFS, &mut y);
-        self.text(
-            Rect::new(x, y, w, line),
-            SMALL,
-            self.t.dim,
-            Align::Left,
-            "Void Magic",
-        );
-        y += line;
+        y += self.u(6.0);
+        self.heading(x, &mut y, w, "Void Magic");
         grid(self, &model::VOID_DEBUFFS, &mut y);
-        y += self.u(4.0);
-        let label = Rect::new(x, y, self.u(100.0), line);
-        self.text(label, TEXT, self.t.dim, Align::Left, "Extra vuln");
-        let b = Rect::new(label.right(), y, w - label.w, line - self.u(2.0));
+        y += self.u(6.0);
+        let label = Rect::new(x, y, self.u(84.0), line);
+        self.caps(label, "Extra vuln", t.dim, Align::Left);
+        let b = Rect::new(label.right(), y + (line - key_h) / 2.0, w - label.w, key_h);
         let mut items = self.items(who, Field::ExtraVuln);
         items.retain(|i| i.not.is_none());
         let names: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         let at = items.iter().position(|i| i.on).unwrap_or(0);
-        self.note("extra vuln", b);
-        if let Some(n) = kit::stepper(self.p, self.ctx, b, &names, at) {
+        if let Some(n) = flat::stepper(&mut self.ui, "extra vuln", b, &names, at, Look::Plain) {
             let key = items[n.min(items.len() - 1)].key.clone();
             self.pick(who, Field::ExtraVuln, &key);
         }
         self.s.texts.push(names[at].to_owned());
-        y += line + self.u(4.0);
-        let label = Rect::new(x, y, self.u(100.0), line);
-        self.text(label, TEXT, self.t.dim, Align::Left, "Your own");
-        let custom = Rect::new(label.right(), y, w - label.w, line - self.u(2.0));
+        y += line;
+        let label = Rect::new(x, y, self.u(84.0), line);
+        self.caps(label, "Your own", t.dim, Align::Left);
+        let custom = Rect::new(label.right(), y + (line - key_h) / 2.0, w - label.w, key_h);
         self.own_debuffs_box(who, &rule, custom, "your own debuffs");
         y += line + self.u(6.0);
-        let done = Rect::new(x + w - self.u(90.0), y, self.u(90.0), line);
-        if self.button("debuffs done", done, "Done", Look::Plain) {
+        let done = Rect::new(x + w - self.u(70.0), y, self.u(70.0), key_h);
+        if self.key("debuffs done", done, "Done", Look::Plain) {
             self.s.popup = None;
         }
         if let Who::Monster(name) = who {
             if own {
-                let back = Rect::new(x, y, self.u(160.0), line);
-                if self.button("back to default", back, "Back to Default", Look::Plain) {
+                let back = Rect::new(x, y, self.u(140.0), key_h);
+                if self.key("back to default", back, "Back to Default", Look::Plain) {
                     self.back_to_default(name);
                     self.s.popup = None;
                 }
@@ -535,73 +507,62 @@ impl Pen<'_, '_, '_, '_> {
         let on = rule.debuffs.iter().any(|d| d == key);
         let look = if on { Look::Lit } else { Look::Plain };
         let control = format!("debuff {name}");
-        if self.ctx.over_quiet(&r) {
+        if self.ui.ctx.over_quiet(&r) {
             self.tip(name, &[spell]);
         }
-        if self.button(&control, r, name, look) {
+        if self.key(&control, r, name, look) {
             self.edit(who, |rule| model::flip_debuff(rule, key));
         }
     }
 
     fn forget_popup(&mut self, body: Rect, anchor: Rect, name: &str) {
-        let r = self.place(body, anchor, self.u(380.0), self.u(150.0));
-        let (x, w) = (r.x + self.u(12.0), r.w - self.u(24.0));
-        let line = self.u(22.0);
-        let mut y = r.y + self.u(10.0);
         let title = format!("Remove {name}?");
-        self.text(
-            Rect::new(x, y, w, line),
-            TEXT,
-            self.t.text,
-            Align::Left,
-            &title,
-        );
-        y += line + self.u(4.0);
-        for words in [
+        let lines = [
             "What was observed of it (the Journal's record too)",
             "and your own rule for it are deleted.",
             "It comes back if you meet it again.",
-        ] {
-            self.text(
-                Rect::new(x, y, w, line),
-                SMALL,
-                self.t.dim,
-                Align::Left,
-                words,
-            );
-            y += line - self.u(4.0);
-        }
-        y += self.u(8.0);
-        let yes = Rect::new(x, y, self.u(110.0), self.u(28.0));
-        let no = Rect::new(yes.right() + self.u(10.0), y, self.u(110.0), self.u(28.0));
-        if self.button("confirm remove", yes, "Remove", Look::Danger) {
+        ];
+        let (yes, no) = self.question(body, anchor, &title, &lines);
+        if self.key("confirm remove", yes, "Remove", Look::Danger) {
             self.forget(name);
             self.s.popup = None;
         }
-        if self.button("cancel remove", no, "Cancel", Look::Plain) {
+        if self.key("cancel remove", no, "Cancel", Look::Plain) {
             self.s.popup = None;
         }
     }
 
+    /// A question's popup: its title, what it means, and where its two keys go.
+    fn question(&mut self, body: Rect, anchor: Rect, title: &str, lines: &[&str]) -> (Rect, Rect) {
+        let r = self.place(body, anchor, self.u(340.0), self.u(124.0));
+        let (x, w) = (r.x + self.u(10.0), r.w - self.u(20.0));
+        let mut y = r.y + self.u(8.0);
+        let t = self.ui.t;
+        self.heading(x, &mut y, w, title);
+        for words in lines {
+            self.plain(x, &mut y, w, t.dim, words);
+        }
+        y += self.u(8.0);
+        let h = self.u(CONTROL);
+        let yes = Rect::new(x, y, self.u(90.0), h);
+        let no = Rect::new(yes.right() + self.u(6.0), y, self.u(90.0), h);
+        (yes, no)
+    }
+
     /// The box the player's own debuffs are typed into, comma separated.
     pub(super) fn own_debuffs_box(&mut self, who: &Who, rule: &RuleView, r: Rect, name: &str) {
-        if self.ctx.over_quiet(&r) {
+        if self.ui.ctx.over_quiet(&r) {
             self.tip("Your own debuffs", &[OWN_DEBUFFS_TIP]);
         }
         let shown = rule.custom_debuffs.join(", ");
-        let colour = if shown.is_empty() {
-            self.t.dim
-        } else {
-            self.t.accent
-        };
         let words = if shown.is_empty() { "none" } else { &shown };
         if let Some(text) = self.typed(
             name,
             &format!("own debuffs {}", who.key()),
             r,
             words,
-            colour,
-            Align::Left,
+            !shown.is_empty(),
+            false,
         ) {
             let text = if text.trim().eq_ignore_ascii_case("none") {
                 ""
@@ -614,40 +575,17 @@ impl Pen<'_, '_, '_, '_> {
     }
 
     fn reset_popup(&mut self, body: Rect, anchor: Rect) {
-        let r = self.place(body, anchor, self.u(400.0), self.u(150.0));
-        let (x, w) = (r.x + self.u(12.0), r.w - self.u(24.0));
-        let line = self.u(22.0);
-        let mut y = r.y + self.u(10.0);
-        self.text(
-            Rect::new(x, y, w, line),
-            TEXT,
-            self.t.text,
-            Align::Left,
-            "Reset every monster's stats?",
-        );
-        y += line + self.u(4.0);
-        for words in [
+        let lines = [
             "Kills, time and XP per kill, blows and damage",
             "start again from nothing. Where each was met,",
             "its loot and your rules stay.",
-        ] {
-            self.text(
-                Rect::new(x, y, w, line),
-                SMALL,
-                self.t.dim,
-                Align::Left,
-                words,
-            );
-            y += line - self.u(4.0);
-        }
-        y += self.u(8.0);
-        let yes = Rect::new(x, y, self.u(110.0), self.u(28.0));
-        let no = Rect::new(yes.right() + self.u(10.0), y, self.u(110.0), self.u(28.0));
-        if self.button("confirm reset", yes, "Reset", Look::Danger) {
+        ];
+        let (yes, no) = self.question(body, anchor, "Reset every monster's stats?", &lines);
+        if self.key("confirm reset", yes, "Reset", Look::Danger) {
             self.asks.push(super::pen::Ask::ResetStats);
             self.s.popup = None;
         }
-        if self.button("cancel reset", no, "Cancel", Look::Plain) {
+        if self.key("cancel reset", no, "Cancel", Look::Plain) {
             self.s.popup = None;
         }
     }

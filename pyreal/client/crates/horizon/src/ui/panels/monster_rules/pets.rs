@@ -1,8 +1,11 @@
 //! The DEFAULT page's Summons and Pull Away sections, RynthAi's pet and kite settings that every
 //! rule shares, and the whole-number box they are typed into.
 
+use pyreal_rynthai_panel::flat::{self, Look};
+use pyreal_rynthai_panel::ui::Face;
+
 use super::super::automation::PetsAsk;
-use super::pen::{Ask, Look, Pen, SMALL};
+use super::pen::{Ask, Pen, CONTROL, LINE};
 use super::popup::{Pop, Popup};
 use super::{model, PetsView};
 use crate::draw::Rect;
@@ -38,34 +41,23 @@ impl Pen<'_, '_, '_, '_> {
         value: u32,
         (lo, hi): (u32, u32),
     ) -> Option<u32> {
-        let side = self.u(28.0);
-        let minus = Rect::new(r.x, r.y, side, r.h);
-        let plus = Rect::new(r.right() - side, r.y, side, r.h);
-        let field = Rect::new(
-            minus.right() + self.u(3.0),
-            r.y,
-            r.w - 2.0 * side - self.u(6.0),
-            r.h,
+        let names = [format!("{name} down"), format!("{name} up")];
+        let (field, step) = flat::plus_minus(
+            &mut self.ui,
+            [names[0].as_str(), names[1].as_str()],
+            r,
+            [Look::Plain, Look::Plain],
         );
-        let mut out = None;
-        if self.button(&format!("{name} down"), minus, "-", Look::Plain) {
-            out = Some(value.saturating_sub(1).max(lo));
-        }
-        if self.button(&format!("{name} up"), plus, "+", Look::Plain) {
-            out = Some((value + 1).min(hi));
-        }
-        if self.ctx.over_quiet(&field) {
+        let mut out = match step {
+            -1 => Some(value.saturating_sub(1).max(lo)),
+            1 => Some((value + 1).min(hi)),
+            _ => None,
+        };
+        if self.ui.ctx.over_quiet(&field) {
             let says = format!("Type {lo} to {hi} and press Enter.");
             self.tip(name, &[&says]);
         }
-        if let Some(text) = self.typed(
-            name,
-            name,
-            field,
-            &value.to_string(),
-            self.t.accent,
-            Align::Centre,
-        ) {
+        if let Some(text) = self.typed(name, name, field, &value.to_string(), true, true) {
             if let Ok(n) = text.trim().parse::<u32>() {
                 out = Some(n.clamp(lo, hi));
             }
@@ -73,13 +65,13 @@ impl Pen<'_, '_, '_, '_> {
         out.filter(|n| *n != value)
     }
 
-    /// A switch, lit while on; the state it is turned to when pressed.
+    /// A check box, ticked while on; the state it is turned to when pressed.
     fn switch(&mut self, name: &str, r: Rect, on: bool, label: &str, says: &str) -> Option<bool> {
-        if self.ctx.over_quiet(&r) {
+        if self.ui.ctx.over_quiet(&r) {
             self.tip(label, &[says]);
         }
-        let look = if on { Look::Lit } else { Look::Plain };
-        self.button(name, r, label, look).then_some(!on)
+        self.s.texts.push(label.to_owned());
+        flat::check(&mut self.ui, name, r, label, on, Look::Plain)
     }
 
     /// A number's line: its label, its box and what it counts.
@@ -91,12 +83,13 @@ impl Pen<'_, '_, '_, '_> {
         value: u32,
         range: (u32, u32),
     ) -> Option<u32> {
-        let line = self.u(30.0);
+        let line = self.u(LINE);
         let b = self.labelled(Rect::new(r.x, *y, r.w, line), label);
-        let b = Rect::new(b.x, b.y, self.u(130.0), b.h);
+        let b = Rect::new(b.x, b.y, self.u(110.0), b.h);
         let n = self.number(&label.to_lowercase(), b, value, range);
         let note = Rect::new(b.right() + self.u(8.0), *y, r.right() - b.right(), line);
-        self.text(note, SMALL, self.t.dim, Align::Left, unit);
+        let dim = self.ui.t.dim;
+        self.text(note, Face::Narrow10, dim, Align::Left, unit);
         *y += line;
         n
     }
@@ -104,8 +97,8 @@ impl Pen<'_, '_, '_, '_> {
     /// The Summons and Pull Away sections of the DEFAULT page, from `y` in `r`.
     pub(super) fn pets_and_kite(&mut self, r: Rect, mut y: f32) -> f32 {
         let v = self.data.facts.pets.clone();
-        let line = self.u(30.0);
-        let gap = self.u(4.0);
+        let line = self.u(LINE);
+        let t = self.ui.t;
         let ask = |pen: &mut Self, a: Option<PetsAsk>| {
             if let Some(a) = a {
                 pen.asks.push(Ask::Pets(a));
@@ -113,35 +106,26 @@ impl Pen<'_, '_, '_, '_> {
         };
         self.heading(r.x, &mut y, r.w, "Summons");
         let half = (r.w - self.u(8.0)) / 2.0;
-        let left = Rect::new(r.x, y, half, line - gap);
-        let right = Rect::new(r.x + half + self.u(8.0), y, half, line - gap);
-        let label = if v.summon {
-            "Summon pets: on"
-        } else {
-            "Summon pets: off"
-        };
+        let h = self.u(CONTROL);
+        let left = Rect::new(r.x, y + (line - h) / 2.0, half, h);
+        let right = Rect::new(r.x + half + self.u(8.0), left.y, half, h);
         let a = self
             .switch(
                 "summon pets",
                 left,
                 v.summon,
-                label,
+                "Summon pets",
                 "Summon a combat pet from an essence carried when enough monsters are near. \
                  Needs Summoning trained.",
             )
             .map(PetsAsk::Summon);
         ask(self, a);
-        let label = if v.refill {
-            "Refill essences: on"
-        } else {
-            "Refill essences: off"
-        };
         let a = self
             .switch(
                 "refill essences",
                 right,
                 v.refill,
-                label,
+                "Refill essences",
                 "Fill an empty essence with an Encapsulated Spirit carried.",
             )
             .map(PetsAsk::Refill);
@@ -168,17 +152,12 @@ impl Pen<'_, '_, '_, '_> {
             .map(PetsAsk::Monsters);
         ask(self, a);
         let b = self.labelled(Rect::new(r.x, y, r.w, line), "Element");
-        let b = Rect::new(b.x, b.y, self.u(200.0), b.h);
+        let b = Rect::new(b.x, b.y, self.u(180.0), b.h);
         let element = v
             .element
             .as_deref()
             .map_or("By its weakness", |k| model::named(&model::DAMAGE, k));
-        let colour = if v.element.is_some() {
-            self.t.accent
-        } else {
-            self.t.dim
-        };
-        if self.choice("pet element", b, element, colour) {
+        if self.choice("pet element", b, element, v.element.is_some()) {
             self.open(Popup::new(Pop::PetElement, b));
         }
         y += line;
@@ -187,8 +166,8 @@ impl Pen<'_, '_, '_, '_> {
         } else {
             format!("Carried: {}", v.essences.join(", "))
         };
-        self.plain(r.x, &mut y, r.w, self.t.dim, &carried);
-        y += self.u(6.0);
+        self.plain(r.x, &mut y, r.w, t.dim, &carried);
+        y += self.u(8.0);
         self.heading(r.x, &mut y, r.w, "Pull away");
         let a = self
             .number_line(
@@ -200,18 +179,13 @@ impl Pen<'_, '_, '_, '_> {
             )
             .map(PetsAsk::KiteMetres);
         ask(self, a);
-        let label = if v.kite_tag_first {
-            "Tag it first: on"
-        } else {
-            "Tag it first: off"
-        };
-        let tag = Rect::new(r.x, y, half, line - gap);
+        let tag = Rect::new(r.x, y + (line - h) / 2.0, half, h);
         let a = self
             .switch(
                 "tag first",
                 tag,
                 v.kite_tag_first,
-                label,
+                "Tag it first",
                 "Land a hit before running, so it follows; off, run at once.",
             )
             .map(PetsAsk::KiteTagFirst);
@@ -221,7 +195,7 @@ impl Pen<'_, '_, '_, '_> {
             r.x,
             &mut y,
             r.w,
-            self.t.dim,
+            t.dim,
             "A rule's Kite chooses which monsters are pulled away.",
         );
         y

@@ -220,8 +220,8 @@ fn the_card_says_when_nothing_runs_and_follows_a_pause() {
     assert!(out.ui.low_power.texts.iter().any(|t| t == "Pyreal"));
 }
 
-/// The Low-Power switch (the RynthAi Settings window's Video patch row) is kept for the character
-/// in its file, and another character starts with it off.
+/// The Low-Power switch (the RynthSuite Settings window's Video patch row) is kept for the
+/// character in its file, and another character starts with it off.
 #[test]
 fn the_low_power_switch_is_kept_for_the_character() {
     let dir = std::env::temp_dir().join(format!("pyreal-low-power-{}", std::process::id()));

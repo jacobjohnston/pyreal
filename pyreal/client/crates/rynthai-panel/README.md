@@ -22,13 +22,13 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 | Where | Control | Why |
 |---|---|---|
 | Launchers | Lua | No Lua scripts window. |
-| Launchers | Patrol (click) | No separate patrol. Auto-Combat's Roam an Area (the Hunt key) visits a dungeon's rooms. Right-click still opens the Patrol drawer. |
+| Launchers | Patrol (click) | Walks the dungeon's rooms as Roam an Area does, lap after lap, not along a route laid as RynthAi lays one. |
 | Launchers | Map, right-click (ACMAPS) | No ACMAPS maps. |
 | Options | Find a feature, Classic look | No search window and no tabbed RynthAi look. |
 | Options | Pop out | The dashboard has no title bar to pop it out from, so it stays in the game's window. Other windows pop out on Windows. |
 | Options | Fight the monster I select, Debuff every monster first | No such Auto-Combat switches. |
 | Options | Active gear, ACMAPS maps, Timed commands, Dirty Fighting heights, Clear busy | Not in Pyreal. |
-| Options | Command buttons | Backed: it opens the Settings window's Command Buttons tab. |
+| Options | Command buttons | Backed: it opens the Command Buttons window. |
 | Options, Launchers | Trade shop, Buffing, Meta, Rates | No such windows in Pyreal. |
 | Character menu | Quest Timers, Pets, Crafting, Global Inventory | No such windows. |
 | Character menu | Item Count, Characters | Not mapped to a window yet. |
@@ -38,7 +38,7 @@ Each is drawn, greyed, and its tooltip says "Not in Pyreal yet". Clicking it ask
 | Loaded files | Loot mode star | No rares-only loot mode. |
 | Loaded files | Save, New (Nav, Loot, Meta) | Routes are kept as recorded; Pyreal has no loot or meta editor. Save As, Rename and Move to Deleted are backed. |
 | Loaded files | Save, Save As, New, Rename, Move to Deleted (Buffs) | Buff profiles are entries of a list, not files. Open folder (the row's own folder under `RynthSuite/<ServerName>/`: `Nav`, `Loot`, `Meta`, `Buffs`, `Layout`, `Character/Profiles`) and Reload are backed for every row. |
-| Patrol | Start patrol, all Patrol settings, hazard cells, recorded hazards | Roam an Area has its own radius and revisit settings, not RynthAi's. |
+| Patrol | Avoid lava/acid floors, distance from walls, hazard cells, recorded hazards | Pyreal learns a floor that hurts when it hurts, and its planner keeps its own distance from walls. |
 | Mini Remote | Item slots, Translate | Not in Pyreal. |
 | My settings | Rows of the settings above | Greyed as in their own drawer. |
 

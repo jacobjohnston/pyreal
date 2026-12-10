@@ -1,23 +1,15 @@
-//! What the Monsters panel draws with: RynthAi's flat controls in the skin's colours, the box a
+//! What the Monsters panel draws with: RynthSuite's flat kit at the dashboard's size, the box a
 //! number or a name is typed into, and the changes the frame asks for.
 
-use pyreal_rynthai_panel::theme::Theme;
+use pyreal_rynthai_panel::flat::{self, Look};
+use pyreal_rynthai_panel::ui::{Face, Ui};
 
 use super::super::automation::{PetsAsk, RuleView};
 use super::{model, Data, MonsterRulesPanel};
-use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::input::vk;
-use crate::ui::kit::{self, Ctx};
-use crate::ui::paint::{Align, Painter, TextStyle};
-
-/// What deletes.
-pub(super) const RED: u32 = 0xFFFF_8A8A;
-const BLACK: u32 = 0xFF00_0000;
-
-/// The size of the panel's text, in points.
-pub(super) const TEXT: f32 = 14.0;
-pub(super) const SMALL: f32 = 12.0;
+use crate::ui::kit;
+use crate::ui::paint::Align;
 
 /// Whose rule a control changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,170 +81,198 @@ const TYPING_KEPT: f64 = 0.5;
 /// The number the kit's text box knows a typed box by.
 const BOX: u32 = 0x4D6F_6E31;
 
-/// How a control looks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Look {
-    Plain,
-    /// A switch that is on.
-    Lit,
-    /// Nothing behind it: drawn faint, saying why.
-    Greyed(&'static str),
-    Danger,
-}
+/// A control's height, a table row's, and a form line's, in RynthAi pixels.
+pub(super) const CONTROL: f32 = 22.0;
+pub(super) const CELL: f32 = 20.0;
+pub(super) const LINE: f32 = 26.0;
 
 /// One frame's drawing of the panel.
 pub(super) struct Pen<'x, 'p, 'a, 'd> {
-    pub p: &'x mut Painter<'p>,
-    pub ctx: &'x mut Ctx<'a>,
-    pub t: Theme,
+    pub ui: Ui<'x, 'p, 'a>,
     pub s: &'d mut MonsterRulesPanel,
     pub data: &'d Data<'d>,
     /// The rules as this frame's changes leave them.
     pub rules: Vec<RuleView>,
     pub asks: Vec<Ask>,
-    pub tip: Option<(String, Vec<String>)>,
 }
 
 impl Pen<'_, '_, '_, '_> {
-    /// `v` layout units on the screen.
+    /// `v` RynthAi pixels on the screen.
     pub fn u(&self, v: f32) -> f32 {
-        v * self.p.scale
+        self.ui.px(v)
     }
 
-    pub fn style(&self, points: f32, colour: u32) -> TextStyle {
-        TextStyle::new(Family::Body, points, self.t.text_colour(self.p.art, colour))
-            .edge(self.ctx.colours.edge())
-            .as_is(self.t.as_is)
-    }
-
-    /// `text` in `r`, cut at the end to fit and whole in a tooltip while cut.
-    pub fn text(&mut self, r: Rect, points: f32, colour: u32, align: Align, text: &str) {
-        let style = self.style(points, colour);
-        let (shown, cut) = kit::end_ellipsis(self.p, &style, text, r.w);
-        self.p.text_in(&style, r, align, &shown);
+    /// `text` in `r` in `face`, cut at the end to fit and whole in a tooltip while cut.
+    pub fn text(&mut self, r: Rect, face: Face, colour: u32, align: Align, text: &str) {
+        let style = self.ui.style(face, colour, 0.0);
+        let (shown, cut) = kit::end_ellipsis(self.ui.p, &style, text, r.w);
+        let w = self.ui.measure(&style, &shown);
+        let x = match align {
+            Align::Left => r.x,
+            Align::Centre => r.x + (r.w - w) / 2.0,
+            Align::Right => r.right() - w,
+        };
+        self.ui.text(style, x.round(), r.y, r.h, &shown);
         self.s.texts.push(text.to_owned());
-        if cut && self.ctx.over_quiet(&r) {
+        if cut && self.ui.ctx.over_quiet(&r) {
             self.tip(text, &[]);
         }
     }
 
+    /// A label in small spaced capitals in `r`, placed by `align`.
+    pub fn caps(&mut self, r: Rect, text: &str, colour: u32, align: Align) {
+        let x = match align {
+            Align::Left => r.x,
+            _ => {
+                let style = self.ui.style(Face::NarrowBold11, colour, 0.18);
+                let w = self.ui.measure(&style, &text.to_uppercase());
+                if align == Align::Right {
+                    r.right() - w
+                } else {
+                    r.x + (r.w - w) / 2.0
+                }
+            }
+        };
+        flat::label(&mut self.ui, x.round(), r.y, r.h, text, colour);
+        self.s.texts.push(text.to_owned());
+    }
+
     /// The tooltip for this frame: the first asked for wins.
     pub fn tip(&mut self, title: &str, lines: &[&str]) {
-        if self.tip.is_none() {
-            self.tip = Some((
-                title.to_owned(),
-                lines.iter().map(|l| (*l).to_owned()).collect(),
-            ));
-        }
+        self.ui.tip(title, lines);
     }
 
     pub fn note(&mut self, name: &str, r: Rect) {
-        self.s.controls.push((name.to_owned(), r));
+        self.ui.note(name, r);
     }
 
-    pub fn fill(&mut self, r: Rect, colour: u32) {
-        if self.t.fills_as_is(colour) {
-            self.p.fill_as_is(r, colour);
+    /// The pointer on the control `name` over `r`: over it, and clicked.
+    pub fn hit(&mut self, name: &str, r: Rect) -> (bool, bool) {
+        let h = self.ui.hit(name, r, true);
+        (h.over, h.click)
+    }
+
+    /// A key in spaced capitals; `true` when clicked.
+    pub fn key(&mut self, name: &str, r: Rect, label: &str, look: Look<'_>) -> bool {
+        self.s.texts.push(label.to_owned());
+        flat::key(&mut self.ui, name, r, label, look)
+    }
+
+    /// A box that opens a list, its value in the accent where `set` here and dim where it
+    /// follows another rule, lit while its list hangs from it. `true` when clicked.
+    pub fn choice(&mut self, name: &str, r: Rect, value: &str, set: bool) -> bool {
+        self.s.texts.push(value.to_owned());
+        let look = if self.list_from(r) {
+            Look::Lit
         } else {
-            self.p.fill(r, colour);
-        }
-    }
-
-    /// A one-unit rim round `r`.
-    pub fn rim(&mut self, r: Rect, colour: u32) {
-        let w = self.u(1.0).max(1.0);
-        self.fill(Rect::new(r.x, r.y, r.w, w), colour);
-        self.fill(Rect::new(r.x, r.bottom() - w, r.w, w), colour);
-        self.fill(Rect::new(r.x, r.y, w, r.h), colour);
-        self.fill(Rect::new(r.right() - w, r.y, w, r.h), colour);
-    }
-
-    /// The pointer on the control `name` over `r`: over it, and clicked. A greyed one takes no
-    /// click.
-    pub fn hit(&mut self, name: &str, r: Rect, usable: bool) -> (bool, bool) {
-        self.note(name, r);
-        if !usable {
-            self.ctx.stop(&r);
-            return (self.ctx.over_quiet(&r), false);
-        }
-        let over = self.ctx.over(&r);
-        (over, over && self.ctx.input.clicked(&r))
-    }
-
-    fn face(&mut self, r: Rect, look: Look, over: bool) -> u32 {
-        let t = self.t;
-        let (ground, rim, text) = match look {
-            Look::Plain => (t.key, if over { t.accent } else { t.line }, t.text),
-            Look::Lit => (Theme::a(self.t.accent, 0.28), self.t.accent, t.text),
-            Look::Greyed(_) => (t.inset, t.line, t.faint),
-            Look::Danger => (Theme::a(RED, 0.16), if over { RED } else { t.line }, RED),
+            Look::Plain
         };
-        self.fill(r, ground);
-        if over && matches!(look, Look::Plain | Look::Lit) {
-            self.fill(r, Theme::a(t.text, 0.08));
-        }
-        self.rim(r, rim);
-        text
+        flat::dropdown_set(&mut self.ui, name, r, value, set, look)
     }
 
-    /// A button; `true` when clicked.
-    pub fn button(&mut self, name: &str, r: Rect, label: &str, look: Look) -> bool {
-        let greyed = matches!(look, Look::Greyed(_));
-        let (over, click) = self.hit(name, r, !greyed);
-        let colour = self.face(r, look, over);
-        let inner = Rect::new(r.x + self.u(4.0), r.y, r.w - self.u(8.0), r.h);
-        self.text(inner, TEXT, colour, Align::Centre, label);
-        if let (Look::Greyed(why), true) = (look, over) {
-            self.tip(label, &[why]);
-        }
-        click
+    /// [`Self::choice`] for a table's row: its words and caret, edged only under the pointer or
+    /// while its list is open.
+    pub fn cell_choice(&mut self, name: &str, r: Rect, value: &str, set: bool) -> bool {
+        self.s.texts.push(value.to_owned());
+        let look = if self.list_from(r) {
+            Look::Lit
+        } else {
+            Look::Plain
+        };
+        flat::cell_dropdown(&mut self.ui, name, r, value, set, look)
     }
 
-    /// A box that opens a list: its value in `colour` and an arrow. `true` when clicked.
-    pub fn choice(&mut self, name: &str, r: Rect, value: &str, colour: u32) -> bool {
-        let (over, click) = self.hit(name, r, true);
-        self.face(r, Look::Plain, over);
-        let arrow = self.u(16.0);
-        let inner = Rect::new(r.x + self.u(6.0), r.y, r.w - arrow - self.u(8.0), r.h);
-        self.text(inner, TEXT, colour, Align::Left, value);
-        let a = Rect::new(r.right() - arrow - self.u(2.0), r.y, arrow, r.h);
-        let mark = self.middle(a, 10.0, 6.0);
-        kit::down_arrow(self.p, mark, self.t.dim);
-        click
-    }
-
-    /// A mark of `w` by `h` layout units in the middle of `r`, for an arrow to fill.
-    pub fn middle(&self, r: Rect, w: f32, h: f32) -> Rect {
-        let (w, h) = (self.u(w), self.u(h));
-        Rect::new(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h)
+    /// Whether the open list hangs from the box over `r`.
+    fn list_from(&self, r: Rect) -> bool {
+        self.s.popup.as_ref().is_some_and(|p| {
+            (p.anchor.x - r.x).abs() < 0.5
+                && (p.anchor.y - r.y).abs() < 0.5
+                && (p.anchor.w - r.w).abs() < 0.5
+        })
     }
 
     /// A control with nothing behind it: what it would say, faint, and why on hover.
     pub fn greyed(&mut self, name: &str, r: Rect, value: &str, why: &str) {
-        let (over, _) = self.hit(name, r, false);
-        self.face(r, Look::Greyed(""), false);
-        let inner = Rect::new(r.x + self.u(6.0), r.y, r.w - self.u(12.0), r.h);
-        self.text(inner, TEXT, self.t.faint, Align::Left, value);
-        if over {
+        let h = self.ui.hit(name, r, false);
+        flat::field(&mut self.ui, r, value, false, false, false, false);
+        self.s.texts.push(value.to_owned());
+        if h.over {
             self.tip(name, &[why]);
         }
     }
 
+    /// A typed box at rest: its ground, lit under the pointer, and `shown` in the accent where
+    /// `set` here, dim where it follows another rule, with `unit` dim after it.
+    fn resting(&mut self, r: Rect, shown: &str, set: bool, numeric: bool, unit: &str) {
+        let t = self.ui.t;
+        let over = self.ui.ctx.over_quiet(&r);
+        flat::fill(&mut self.ui, r, 3.0, t.inset);
+        flat::edge(
+            &mut self.ui,
+            r,
+            3.0,
+            if over {
+                pyreal_rynthai_panel::icons::mix(t.line, t.accent, 0.5)
+            } else {
+                t.line
+            },
+        );
+        let face = if numeric {
+            Face::Dash10
+        } else {
+            Face::Narrow11
+        };
+        let colour = if set { t.accent } else { t.dim };
+        let pad = self.u(6.0);
+        let mut inner = Rect::new(r.x + pad, r.y, (r.w - 2.0 * pad).max(0.0), r.h);
+        if !unit.is_empty() {
+            let style = self.ui.style(Face::Narrow10, t.dim, 0.0);
+            let w = self.ui.measure(&style, unit);
+            self.ui
+                .text(style, (inner.right() - w).round(), r.y, r.h, unit);
+            inner.w = (inner.w - w - self.u(3.0)).max(0.0);
+        }
+        let align = if numeric { Align::Right } else { Align::Left };
+        self.text(inner, face, colour, align, shown);
+    }
+
     /// A box showing `shown` that can be typed into. A click gives it the keyboard with the
     /// whole of it selected, so typing replaces it; Enter or a press anywhere else enters it and
-    /// Escape leaves it as it was. The text to enter, on the frame it is entered.
+    /// Escape leaves it as it was. `numeric` shows figures against its right end. The text to
+    /// enter, on the frame it is entered.
+    #[allow(clippy::too_many_arguments)]
     pub fn typed(
         &mut self,
         name: &str,
         key: &str,
         r: Rect,
         shown: &str,
-        colour: u32,
-        align: Align,
+        set: bool,
+        numeric: bool,
     ) -> Option<String> {
-        self.note(name, r);
-        let now = self.ctx.time;
-        let down = self.ctx.input.down[0];
+        self.typed_unit(name, key, r, shown, set, numeric, "")
+    }
+
+    /// [`Self::typed`] with `unit` dim after its number.
+    #[allow(clippy::too_many_arguments)]
+    pub fn typed_unit(
+        &mut self,
+        name: &str,
+        key: &str,
+        r: Rect,
+        shown: &str,
+        set: bool,
+        numeric: bool,
+        unit: &str,
+    ) -> Option<String> {
+        let kind = if numeric {
+            flat::Entry::figures()
+        } else {
+            flat::Entry::words()
+        }
+        .with_unit(unit);
+        let now = self.ui.ctx.time;
+        let down = self.ui.ctx.input.down[0];
         self.s.typing.retain(|t| now - t.at < TYPING_KEPT);
         let held = self
             .s
@@ -261,9 +281,19 @@ impl Pen<'_, '_, '_, '_> {
             .position(|t| t.key == key)
             .map(|i| self.s.typing.remove(i));
         let Some(mut typing) = held else {
+            let pressed = self.ui.ctx.input.pressed[0] && self.ui.ctx.input.hover(&r);
+            if !pressed {
+                self.note(name, r);
+                let input = &mut *self.ui.ctx.input;
+                input
+                    .nav
+                    .note(r, pyreal_ui_kit::nav::Kind::Text, &input.occluders);
+                self.resting(r, shown, set, numeric, unit);
+                return None;
+            }
             let mut text = shown.to_owned();
             let mut focus = 0;
-            kit::text_box_aligned(self.p, self.ctx, r, &mut text, &mut focus, BOX, align);
+            flat::entry(&mut self.ui, name, r, &mut text, &mut focus, BOX, kind);
             if focus == BOX {
                 self.select_all(&text);
                 self.s.typing.push(Typing {
@@ -274,46 +304,31 @@ impl Pen<'_, '_, '_, '_> {
                     down,
                     at: now,
                 });
-            } else {
-                // At rest it is the panel's own box, its value in the colour that says whose.
-                let over = self.ctx.over_quiet(&r);
-                self.fill(r, self.t.inset | BLACK);
-                self.rim(r, if over { self.t.accent } else { self.t.line });
-                let inner = Rect::new(r.x + self.u(5.0), r.y, r.w - self.u(10.0), r.h);
-                self.text(inner, TEXT, colour, align, shown);
             }
             return None;
         };
         self.s.texts.push(typing.text.clone());
         // A press elsewhere enters it, whatever control took the press.
-        let (mx, my) = self.ctx.input.mouse;
+        let (mx, my) = self.ui.ctx.input.mouse;
         if down && !typing.down && !r.contains(mx, my) {
-            let mut focus = 0;
-            kit::text_box_aligned(
-                self.p,
-                self.ctx,
-                r,
-                &mut typing.text,
-                &mut focus,
-                BOX,
-                align,
-            );
+            self.resting(r, &typing.text, true, numeric, unit);
+            self.note(name, r);
             return (typing.text != typing.was).then_some(typing.text);
         }
-        let escaped = self.ctx.input.keys.contains(&vk::ESCAPE);
+        let escaped = self.ui.ctx.input.keys.contains(&vk::ESCAPE);
         let before = typing.text.clone();
         let mut focus = BOX;
-        let entered = kit::text_box_aligned(
-            self.p,
-            self.ctx,
+        let entered = flat::entry(
+            &mut self.ui,
+            name,
             r,
             &mut typing.text,
             &mut focus,
             BOX,
-            align,
+            kind,
         );
         if escaped {
-            self.ctx.input.take_key(vk::ESCAPE);
+            self.ui.ctx.input.take_key(vk::ESCAPE);
             return None;
         }
         if entered || focus != BOX {
@@ -334,8 +349,30 @@ impl Pen<'_, '_, '_, '_> {
     }
 
     fn select_all(&mut self, text: &str) {
-        self.ctx.input.edit.anchor = 0;
-        self.ctx.input.edit.caret = text.chars().count();
+        self.ui.ctx.input.edit.anchor = 0;
+        self.ui.ctx.input.edit.caret = text.chars().count();
+    }
+
+    /// A free box of the panel's own, `text` typed into it while `focus` holds `id`, and `hint`
+    /// faint in it while it is empty. `true` when Enter is pressed in it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn entry(
+        &mut self,
+        name: &str,
+        r: Rect,
+        text: &mut String,
+        focus: &mut u32,
+        id: u32,
+        hint: &str,
+    ) -> bool {
+        let entered = flat::entry(&mut self.ui, name, r, text, focus, id, flat::Entry::words());
+        if text.is_empty() && *focus != id {
+            let pad = self.u(6.0);
+            let inner = Rect::new(r.x + pad, r.y, r.w - 2.0 * pad, r.h);
+            let faint = self.ui.t.faint;
+            self.text(inner, Face::Narrow11, faint, Align::Left, hint);
+        }
+        entered
     }
 
     /// The rule a change to `who` starts from, and its place; none when its rule has gone.

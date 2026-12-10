@@ -252,6 +252,8 @@ pub static TABS: [Tab; 14] = [
             Row::section("Line Of Sight"),
             Row::boolean("combat/line-of-sight/enable-raycasting", "Enable Raycasting", "", true, Cond::Always),
             Row::boolean("combat/line-of-sight/show-line-of-sight", "Show Line of Sight", "A line from you to the combat target: green when RynthAi's line-of-sight raycast says clear,\nred when it says blocked, with a yellow marker where the raycast hit. Dashed green: clear without\na geometry test (raycasting off or warming up, or no geometry near the path). Thin dim lines go\nto the other monsters in range. A testing aid; off by default. /ra losline [on|off].", false, Cond::Always),
+            // Pyreal's own: RynthAi draws these lines with Show Line of Sight.
+            Row::boolean("combat/line-of-sight/lines-to-other-monsters", "Lines to Other Monsters", "Draws lines on the ground from you to the 12 nearest other monsters combat tested. A line is green when the way is clear and red when it is blocked.", false, Cond::Always),
             Row::boolean("combat/line-of-sight/use-arcs-for-missile-los", "Use Arcs for Missile LoS", "A missile target must pass both the straight line and the real arrow arc, ceilings included (dungeons too).\nWhen off, all missile LoS checks are linear (eye-to-eye).", false, Cond::Always),
             Row::float("combat/line-of-sight/bow", "Bow", "Bow projectile speed (m/s). Lower = higher arc.", 25.0, (10.0, 60.0, 0.5), Cond::Is("combat/line-of-sight/use-arcs-for-missile-los")),
             Row::float("combat/line-of-sight/crossbow", "Crossbow", "", 40.0, (10.0, 80.0, 0.5), Cond::Is("combat/line-of-sight/use-arcs-for-missile-los")),
@@ -364,6 +366,14 @@ pub static TABS: [Tab; 14] = [
             Row::boolean("navigation/nav-marker-display/show-terrain-passability", "Show Terrain Passability", "Highlight impassable terrain triangles in red.", true, Cond::Always),
             Row::combo("navigation/nav-marker-display/waypoint-labels", "Waypoint Labels", "Text over the route's waypoints within 60 yd. Numbers: each point's number (as in the Nav panel).\nNumbers and names: also checkpoints and jumps, and what happens at a point\n(recall, chat, pause, portal, NPC, vendor) above it.", 1, &["Off", "Numbers", "Numbers and names"], Cond::Always),
             Row::boolean("navigation/nav-marker-display/guide-line", "Guide Line", "A line from your character to the waypoint nav is heading for.", false, Cond::Always),
+            Row::spacer(),
+            // Pyreal's own: RynthAi keeps these in its nav overlay settings, which its window does not show.
+            Row::section("Route Recording"),
+            Row::boolean("navigation/route-recording/record-portals", "Record Portals", "While a route is recorded, a teleport adds a step for the portal selected in the 20 seconds before it.", true, Cond::Always),
+            Row::int("navigation/route-recording/wait-after-a-portal-step-ms", "Wait After A Portal Step", "The pause recorded after a portal step, in milliseconds. 0 adds none.", 1500, (0, 30_000, 100), Cond::Is("navigation/route-recording/record-portals")),
+            Row::float("navigation/route-recording/record-spacing-m", "Record Spacing", "How far apart the waypoints of a route being recorded are laid, in metres.", 5.0, (1.0, 50.0, 0.5), Cond::Always),
+            Row::float("navigation/route-recording/breadcrumb-spacing-m", "Breadcrumb Spacing", "How far apart the breadcrumbs of the trail are laid, in metres.", 3.0, (0.5, 50.0, 0.5), Cond::Always),
+            Row::int("navigation/route-recording/breadcrumbs-kept", "Breadcrumbs Kept", "The most breadcrumbs the trail keeps. The oldest go first.", 400, (20, 2000, 20), Cond::Always),
             Row::spacer(),
             Row::section("Navmesh View"),
             Row::note("Navmesh view: RynthNav isn't running, so there is no mesh to draw.", Cond::Never),
@@ -558,6 +568,20 @@ pub static TABS: [Tab; 14] = [
             Row::int("inventory/salvage-timers-ms-first-fast/result-first", "Result (First)", "", 1000, (0, 5000, 50), Cond::Always),
             Row::int("inventory/salvage-timers-ms-first-fast/result-fast", "Result (Fast)", "", 250, (0, 2000, 25), Cond::Always),
             Row::spacer(),
+            // Pyreal's own: RynthAi's /ub autosalvage, which salvages what is already carried.
+            Row::section("Salvage What You Carry"),
+            Row::boolean("inventory/salvage-carried/salvage-carried-items", "Salvage Carried Items", "Allows /ub autosalvage force to salvage items already in your packs. Salvaging destroys them.
+Only items a Salvage rule of your loot profile takes can go. Worn, rare, attuned, bonded, retained,
+tinkered, imbued and inscribed items stay. So do Keep marked items, your weapon and consumable lists,
+and anything a Keep rule may match.", false, Cond::Always),
+            Row::boolean("inventory/salvage-carried/only-from-main-pack", "Only From Main Pack", "Looks only in the main pack for items to salvage by command.
+Also /ub opt set AutoSalvage.OnlyFromMainPack true.", false, Cond::Always),
+            Row::button("inventory/salvage-carried/list-what-would-go", "List What Would Go", "Appraises what it needs to and lists in chat what would be salvaged. Nothing is salvaged.
+Auto-Loot must be on. Also /ub autosalvage.", "List", Cond::Always),
+            Row::button("inventory/salvage-carried/salvage-them-now", "Salvage Them Now", "Salvages the listed items. This destroys them. Auto-Loot must be on.
+Also /ub autosalvage force.", "Salvage", Cond::Is("inventory/salvage-carried/salvage-carried-items")),
+            Row::button("inventory/salvage-carried/salvage-status", "Salvage Status", "Says in chat what waits for salvage and what has been salvaged. Also /ra salvstate.", "Say in chat", Cond::Always),
+            Row::spacer(),
             Row::section("Giving And Trading"),
             Row::int("inventory/giving-and-trading/give-interval-ms", "Give Interval (ms)", "Minimum delay between each item sent by /ra givea commands.", 150, (50, 2000, 50), Cond::Always),
             Row::spacer(),
@@ -589,7 +613,7 @@ pub static TABS: [Tab; 14] = [
             Row::boolean("vendoring/autotrade/enabled", "Enabled", "When a trade window opens, add the items that match Keep and Keep # rules in <Partner Name>.utl,\nelse default.utl, from your character's AutoTrade folder, then the server's, then the one for\nevery server. /ub autotrade does the same.", false, Cond::Always),
             Row::boolean("vendoring/autotrade/test-mode-only-print-what-it-would-add", "Test Mode", "Lists what would go into the trade window and adds nothing. Try this first.", false, Cond::Always),
             Row::boolean("vendoring/autotrade/only-trade-from-main-pack", "Only Trade From Main Pack", "", false, Cond::Always),
-            Row::boolean("vendoring/autotrade/auto-accept-after-adding", "Auto Accept After Adding", "Accept the trade once every item AutoTrade added shows in the window. It does not accept if\nan item would not go in, if either side changes, or if nothing was added. It does not judge\nwhat the other player offers.", false, Cond::Always),
+            Row::boolean("vendoring/autotrade/auto-accept-after-adding", "Auto Accept After Adding", "Accept the trade once every item AutoTrade added shows in the window. It does not accept if\nan item would not go in, if either side changes, or if nothing was added. It accepts only for\na partner with a profile of their own or on your auto-accept list. It does not judge what the\nother player offers.", false, Cond::Always),
             Row::boolean("vendoring/autotrade/think-when-finished", "Think When Finished", "Send 'AutoTrade finished: <partner>' and 'Trade accepted: <partner>' as a /tell to yourself,\nfor metas.", false, Cond::Always),
             Row::text("vendoring/autotrade/auto-accept-trades-from", "Auto-accept trades from", "When one of these players accepts a trade, this character accepts it too, after a second with\nnothing changed, whatever is on either side. Separate names with ; and each must match the whole\nname in any case, where .* stands for any text. The lists of /ub autotrade autoaccept add, addg\nand adds count as well.", "", "Name; Mule .*", Cond::Always),
             Row::note("AutoTrade never adds equipped, attuned, bonded, retained, tinkered, imbued, inscribed, rare or Keep-marked items, packs, unidentified items, or anything on your weapon and consumable lists.", Cond::Always),

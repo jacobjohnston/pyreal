@@ -538,7 +538,56 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 70] = [
+const OPTIONS: [(&str, &str, &str, Conv); 81] = [
+    (
+        "PeaceModeWhenIdle",
+        "auto_combat",
+        "peace_when_idle",
+        Conv::Bool,
+    ),
+    (
+        "AttackSpellIntervalMs",
+        "auto_combat",
+        "spell_delay_ms",
+        Conv::Whole(0, 5_000),
+    ),
+    (
+        "RecastDispelledInFight",
+        "auto_buff",
+        "recast_dispelled",
+        Conv::Bool,
+    ),
+    (
+        "SkipUnusableBuffs",
+        "auto_buff",
+        "skip_unusable",
+        Conv::Bool,
+    ),
+    (
+        "SpellCastIntervalMs",
+        "auto_buff",
+        "cast_interval_ms",
+        Conv::Whole(100, 1_500),
+    ),
+    (
+        "UseFellowshipBuffs",
+        "auto_buff",
+        "fellowship_buffs",
+        Conv::Bool,
+    ),
+    ("AutoFellowMgmt", "fellowship", "manage", Conv::Bool),
+    (
+        "OpenFellowOnCreate",
+        "fellowship",
+        "open_on_create",
+        Conv::Bool,
+    ),
+    (
+        "LootChestsMacroOffLeaveOpen",
+        "auto_loot",
+        "rynth_pickup_leave_open",
+        Conv::Bool,
+    ),
     (
         "StopMacroOnDeath",
         "keep_hunting",
@@ -815,6 +864,13 @@ const OPTIONS: [(&str, &str, &str, Conv); 70] = [
         Conv::Number(300, 4000),
     ),
     ("DunPatrolSightYd", "hunt", "sight", Conv::Number(500, 6000)),
+    ("DunPatrolAvoidFloors", "hunt", "avoid_floors", Conv::Bool),
+    (
+        "DunPatrolWallDistance",
+        "hunt",
+        "wall_distance",
+        Conv::Number(50, 200),
+    ),
 ];
 
 /// RynthAi's switches: which features are on stays with the player's character.
@@ -962,6 +1018,12 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         get("KiteTagFirst").and_then(boolean).map(toml::Value::from),
     );
 }
+
+/// Switches that use or take items unasked: a file may turn one off, never on.
+const OFF_UNTIL_ASKED: [(&str, &str, &str); 2] = [
+    ("UseBuffItems", "auto_buff", "use_buff_items"),
+    ("LootChestsMacroOff", "auto_loot", "rynth_pickup_chests"),
+];
 
 /// Fields RynthAi saves and never reads: not carried, and not listed as left out.
 const INERT: [&str; 31] = [
@@ -1174,7 +1236,7 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                     if value.as_array().is_some_and(|a| !a.is_empty()) {
                         b.leave_out(
                             k,
-                            "These are buff consumables RynthAi may not use, and Auto-Buff uses none",
+                            "Use Buff Items tries all three of its items here, with no list to block them",
                         );
                     }
                 } else if k.eq_ignore_ascii_case("ConsumableRules") {
@@ -1259,6 +1321,19 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                                 table([("name", name.into()), ("never", true.into())]),
                             );
                         }
+                    }
+                } else if let Some((n, section, key)) = OFF_UNTIL_ASKED
+                    .iter()
+                    .find(|(n, ..)| n.eq_ignore_ascii_case(k))
+                {
+                    if boolean(value) == Some(false) {
+                        b.set(section, key, toml::Value::Boolean(false));
+                        b.options.push((*n).to_owned());
+                    } else {
+                        b.leave_out(
+                            k,
+                            "It acts on its own, so turn it on in the RynthSuite Settings window",
+                        );
                     }
                 } else if let Some((n, section, key, conv)) =
                     OPTIONS.iter().find(|(n, ..)| n.eq_ignore_ascii_case(k))

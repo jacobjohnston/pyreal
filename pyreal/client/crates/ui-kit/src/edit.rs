@@ -11,7 +11,7 @@
 //! Enter starting a new line, Up and Down moving between the rows as they are drawn, and Home and
 //! End going to the ends of the caret's row.
 
-use crate::draw::Rect;
+use crate::draw::{Argb, Rect};
 use crate::input::{vk, InputFrame};
 use crate::paint::{Painter, TextStyle};
 
@@ -48,6 +48,12 @@ impl EditState {
     #[must_use]
     pub fn selection(&self) -> std::ops::Range<usize> {
         self.caret.min(self.anchor)..self.caret.max(self.anchor)
+    }
+
+    /// Whether a line has the keyboard: one took it and none has let it go since.
+    #[must_use]
+    pub const fn held(&self) -> bool {
+        self.owner.is_some()
     }
 
     /// No line has the keyboard.
@@ -247,6 +253,23 @@ pub fn draw(
     caret_top: f32,
     blink: bool,
 ) -> f32 {
+    let selection = p.art.fill_colour(SELECTION);
+    draw_selected(p, edit, style, text, area, top, caret_top, blink, selection)
+}
+
+/// [`draw`] with the selection in `selection` as it is, not recoloured to the art's scheme.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_selected(
+    p: &mut Painter<'_>,
+    edit: &mut EditState,
+    style: &TextStyle,
+    text: &str,
+    area: Rect,
+    top: f32,
+    caret_top: f32,
+    blink: bool,
+    selection: Argb,
+) -> f32 {
     let chars: Vec<char> = text.chars().collect();
     let width = |p: &Painter<'_>, from: usize, to: usize| -> f32 {
         let s: String = chars[from..to].iter().collect();
@@ -273,9 +296,9 @@ pub fn draw(
         let (s, e) = (sel.start.max(first), sel.end.max(first));
         let x0 = area.x.round() + width(p, first, s);
         let x1 = area.x.round() + width(p, first, e);
-        p.fill(
+        p.fill_as_is(
             Rect::new(x0, caret_top + lh * 0.14, x1 - x0, lh * 0.74),
-            SELECTION,
+            selection,
         );
     }
     p.list.pop_clip();

@@ -4,17 +4,16 @@
 //! side sliding out beside its tabs. Recharge is this client's own drawer.
 //!
 //! RynthAi's Ranges, Patrol and My settings bodies are the Settings panel's rows (RynthCore draws
-//! them); here they are the kit's sliders, choices and boxes, so they look like the client's own
-//! settings. A row the host has no setting for is drawn greyed and says so.
+//! them); here they are RynthSuite's flat sliders, choices and boxes ([`crate::flat`]), in the
+//! dashboard's look. A row the host has no setting for is drawn greyed and says so.
 
 use std::cell::RefCell;
 
 use pyreal_ui_kit::draw::{Argb, Rect};
 use pyreal_ui_kit::input::vk;
-use pyreal_ui_kit::paint::Align;
-use pyreal_ui_kit::widgets;
 
 use crate::dash::{chip_button, show, slot, CHIP, RADIUS};
+use crate::flat::{self, Look};
 use crate::glyphs::Glyph;
 use crate::icons::{mix, Canvas};
 use crate::interface::{
@@ -381,12 +380,12 @@ fn panel(
     y = header(ui, &mut c, state, out, d, x0, y, w);
     y += ui.px(5.0);
     match d {
-        Drawer::Ranges => ranges(ui, &mut c, view, state, out, x0, y, w),
-        Drawer::Files => files(ui, &mut c, view, state, out, x0, y, w),
-        Drawer::Patrol => patrol(ui, &mut c, view, state, out, x0, y, w),
+        Drawer::Ranges => ranges(ui, view, state, out, x0, y, w),
+        Drawer::Files => files(ui, view, state, out, x0, y, w),
+        Drawer::Patrol => patrol(ui, view, state, out, x0, y, w),
         Drawer::Remote => remote(ui, &mut c, view, state, out, x0, y, w),
-        Drawer::Recharge => recharge(ui, &mut c, view, out, x0, y),
-        Drawer::Pinned => pinned(ui, &mut c, view, state, out, x0, y, w),
+        Drawer::Recharge => recharge(ui, view, out, x0, y),
+        Drawer::Pinned => pinned(ui, view, state, out, x0, y, w),
     }
     show(ui, state, slot::DRAWER_ART[i], &c.ops, visible);
     ui.flush_text();
@@ -661,7 +660,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
              Boost Other, in view within 20 metres. 0 = off.",
         ),
         Setting::RecoveryRetry => (
-            "Recovery Retry (ms)",
+            "Recovery Retry",
             Kind::Range {
                 lo: 1000.0,
                 hi: 5000.0,
@@ -686,6 +685,43 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
             },
             "Rooms wider than this are walked into. Smaller ones are only looked into from the doorway.",
         ),
+    }
+}
+
+/// Whether the list of `kind`'s files hangs open under `field`.
+fn list_open(state: &State, kind: FileKind, field: Rect) -> bool {
+    matches!(state.popup, Some((Popup::Pick(k), at)) if k == kind && (at.0 - field.x).abs() < 1.0)
+}
+
+/// The unit shown dim after a number setting's value.
+#[must_use]
+pub const fn unit(s: Setting) -> &'static str {
+    match s {
+        Setting::MonsterRange
+        | Setting::NavReach
+        | Setting::RingRange
+        | Setting::ApproachRange
+        | Setting::Blast
+        | Setting::CorpseRange
+        | Setting::SightDistance
+        | Setting::DistanceFromWalls
+        | Setting::WalkIntoRooms => "yd",
+        Setting::SkipDeadEnds => "cells",
+        Setting::RecoveryRetry => "ms",
+        Setting::HealAt
+        | Setting::EmergencyHealAt
+        | Setting::StaminaToHealthAt
+        | Setting::StaminaToHealthStamina
+        | Setting::RestamAt
+        | Setting::RestamTo
+        | Setting::GetManaAt
+        | Setting::TopHp
+        | Setting::TopStam
+        | Setting::TopMana
+        | Setting::HealOthers
+        | Setting::RestamOthers
+        | Setting::InfuseOthers => "%",
+        _ => "",
     }
 }
 
@@ -760,10 +796,12 @@ thread_local! {
 /// leaves it as it was. The text to enter, on the frame it is entered.
 fn number_box(
     ui: &mut Ui<'_, '_, '_>,
+    name: &str,
     of: (Drawer, Setting),
     r: Rect,
     shown: &str,
 ) -> Option<String> {
+    let figures = flat::Entry::figures().with_unit(unit(of.1));
     const ID: u32 = 1;
     let now = ui.time();
     let down = ui.ctx.input.down[0];
@@ -776,7 +814,7 @@ fn number_box(
     let Some(mut typing) = held else {
         let mut text = shown.to_owned();
         let mut focus = 0;
-        widgets::text_box_aligned(ui.p, ui.ctx, r, &mut text, &mut focus, ID, Align::Right);
+        flat::entry(ui, name, r, &mut text, &mut focus, ID, figures);
         if focus == ID {
             select_all(ui, &text);
             TYPING.with(|all| {
@@ -796,29 +834,13 @@ fn number_box(
     let (mx, my) = ui.ctx.input.mouse;
     if down && !typing.down && !r.contains(mx, my) {
         let mut focus = 0;
-        widgets::text_box_aligned(
-            ui.p,
-            ui.ctx,
-            r,
-            &mut typing.text,
-            &mut focus,
-            ID,
-            Align::Right,
-        );
+        flat::entry(ui, name, r, &mut typing.text, &mut focus, ID, figures);
         return (typing.text != typing.was).then_some(typing.text);
     }
     let escaped = ui.ctx.input.keys.contains(&vk::ESCAPE);
     let before = typing.text.clone();
     let mut focus = ID;
-    let entered = widgets::text_box_aligned(
-        ui.p,
-        ui.ctx,
-        r,
-        &mut typing.text,
-        &mut focus,
-        ID,
-        Align::Right,
-    );
+    let entered = flat::entry(ui, name, r, &mut typing.text, &mut focus, ID, figures);
     if entered || focus != ID {
         return (!escaped && typing.text != typing.was).then_some(typing.text);
     }
@@ -860,11 +882,16 @@ fn range_row(
     let (label, _, tip) = spec(of.1);
     let lf = ui.style(Face::Narrow11, t.dim, 0.0);
     let tw = ui.text(lf, x0, y, h, label);
-    let bw = ui.px(NUMBER_W);
+    // Wider where the number and its unit need it.
+    let unit_w = match unit(of.1) {
+        "" => 0.0,
+        u => ui.measure(&ui.style(Face::Narrow10, t.dim, 0.0), u) + ui.px(3.0),
+    };
+    let figures_w = ui.measure(&ui.style(Face::Dash10, t.accent, 0.0), &number(hi, step));
+    let bw = ui.px(NUMBER_W).max(figures_w + unit_w + ui.px(14.0)).ceil();
     let field = Rect::new(x0 + w - bw, y + ui.px(2.0), bw, h - ui.px(4.0));
     let track = Rect::new(x0 + ui.px(6.0), y + h, w - ui.px(12.0), ui.px(SLIDER_H));
     labelled(ui, label, Rect::new(x0, y, tw, h), field);
-    ui.note(&format!("setting {label}"), track);
     if ui.ctx.over_quiet(&Rect::new(x0, y, w, h + track.h)) {
         ui.tip(label, &[tip, "Type a number and press Enter, or drag."]);
     }
@@ -873,13 +900,14 @@ fn range_row(
             out.requests.push(Request::Set(of.1, n));
         }
     };
-    if let Some(text) = number_box(ui, of, field, &number(v, step)) {
+    let name = format!("field {label}");
+    if let Some(text) = number_box(ui, &name, of, field, &number(v, step)) {
         if let Some(n) = typed_number(&text, lo, hi, step) {
             set(n);
         }
     }
     let at = (v - lo) / (hi - lo).max(f32::EPSILON);
-    if let Some(at) = widgets::track_slider(ui.p, ui.ctx, track, at) {
+    if let Some(at) = flat::slider(ui, &format!("setting {label}"), track, at, Look::Plain) {
         set(snap(lo + at * (hi - lo), lo, hi, step));
     }
     y + h + track.h
@@ -889,7 +917,6 @@ fn range_row(
 #[allow(clippy::too_many_arguments)]
 fn setting_row(
     ui: &mut Ui<'_, '_, '_>,
-    c: &mut Canvas,
     view: &View,
     out: &mut Output,
     (d, s): (Drawer, Setting),
@@ -925,15 +952,7 @@ fn setting_row(
         if hit.over {
             ui.tip(label, &[tip, NOT_YET]);
         }
-        c.add_rect(
-            (control.x, control.y),
-            (control.right(), control.bottom()),
-            mix(t.bg, t.line, 0.55),
-            ui.px(3.0),
-            1.0,
-        );
-        let df = ui.style(Face::Dash9, t.faint, 0.0);
-        ui.text(df, control.x + ui.px(6.0), y, h, "\u{2014}");
+        flat::field(ui, control, "\u{2014}", true, false, false, false);
         return y + h;
     };
     // The row only shows the tooltip: a press on it is left for the control, which takes it.
@@ -948,14 +967,22 @@ fn setting_row(
             let at = usize::try_from(pyreal_primitives::num::to_i32(v.max(0.0).round()))
                 .unwrap_or(0)
                 .min(names.len() - 1);
-            if let Some(n) = widgets::stepper(ui.p, ui.ctx, control, names, at) {
+            if let Some(n) = flat::stepper(
+                ui,
+                &format!("choice {label}"),
+                control,
+                names,
+                at,
+                Look::Plain,
+            ) {
                 #[allow(clippy::cast_precision_loss)]
                 // LINT-OK: four choices.
                 out.requests.push(Request::Set(s, n as f32));
             }
         }
         Kind::Check => {
-            if let Some(on) = widgets::checkbox(ui.p, ui.ctx, control, v > 0.5) {
+            let name = format!("check {label}");
+            if let Some(on) = flat::check(ui, &name, control, "", v > 0.5, Look::Plain) {
                 out.requests
                     .push(Request::Set(s, if on { 1.0 } else { 0.0 }));
             }
@@ -979,7 +1006,6 @@ const RANGES: [Setting; 6] = [
 #[allow(clippy::too_many_arguments)]
 fn ranges(
     ui: &mut Ui<'_, '_, '_>,
-    c: &mut Canvas,
     view: &View,
     _state: &mut State,
     out: &mut Output,
@@ -990,9 +1016,7 @@ fn ranges(
     let t = ui.t;
     // The selected monster, in an inset.
     let h = ui.px(MONSTER_H);
-    let r = ui.px(3.0);
-    c.add_rect_filled((x0, y), (x0 + w, y + h), t.inset, r);
-    c.add_rect((x0, y), (x0 + w, y + h), mix(t.inset, t.line, 0.75), r, 1.0);
+    flat::readout(ui, Rect::new(x0, y, w, h));
     let small = ui.style(Face::Narrow9, t.faint, 0.14);
     ui.text(
         small,
@@ -1017,7 +1041,7 @@ fn ranges(
     );
     y += h + ui.px(6.0);
     for s in RANGES {
-        y = setting_row(ui, c, view, out, (Drawer::Ranges, s), x0, y, w);
+        y = setting_row(ui, view, out, (Drawer::Ranges, s), x0, y, w);
     }
 }
 
@@ -1035,7 +1059,6 @@ const FILE_ROWS: [(FileKind, &str); 6] = [
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn files(
     ui: &mut Ui<'_, '_, '_>,
-    c: &mut Canvas,
     view: &View,
     state: &mut State,
     out: &mut Output,
@@ -1045,7 +1068,6 @@ fn files(
 ) {
     let t = ui.t;
     let h = ui.px(22.0);
-    let r = ui.px(3.0);
     let gap = ui.px(4.0);
     // The labels' column, wide enough for the longest.
     let lf = ui.style(Face::Narrow9, t.faint, 0.14);
@@ -1071,12 +1093,23 @@ fn files(
         let fw = w - lw - extra * (h + gap) - (h + gap);
         let field = Rect::new(fx, y, fw, h);
         labelled(ui, label, Rect::new(x0, y, tw, h), field);
-        let hit = ui.hit(&format!("file {label}"), field, usable);
         let current = row
             .chosen
             .and_then(|i| row.items.get(i))
             .map_or("(none)", String::as_str);
-        if hit.over {
+        let open = list_open(state, kind, field);
+        let look = match (usable, open) {
+            (false, _) => Look::Off(""),
+            (true, true) => Look::Lit,
+            (true, false) => Look::Plain,
+        };
+        let chosen = row
+            .chosen
+            .and_then(|i| row.items.get(i))
+            .map(String::as_str);
+        let click =
+            flat::dropdown_hint(ui, &format!("file {label}"), field, chosen, "(none)", look);
+        if ui.ctx.over_quiet(&field) {
             let mut lines: Vec<&str> = vec![current];
             if let Some(why) = &row.not {
                 lines.push(why);
@@ -1085,103 +1118,51 @@ fn files(
             }
             ui.tip(&format!("{} file", title_case(label)), &lines);
         }
-        if hit.click {
+        if click {
             state.popup = Some((Popup::Pick(kind), (fx, y + h + ui.px(2.0))));
         }
-        c.add_rect_filled((fx, y), (fx + fw, y + h), t.inset, r);
-        c.add_rect(
-            (fx, y),
-            (fx + fw, y + h),
-            if hit.over {
-                mix(t.line, t.accent, 0.45)
-            } else {
-                t.line
-            },
-            r,
-            1.0,
-        );
-        let vf = ui.style(Face::Narrow11, if usable { t.text } else { t.faint }, 0.0);
-        let clip = Rect::new(fx, y, (fw - ui.px(16.0)).max(1.0), h);
-        ui.text_clipped(vf, fx + ui.px(7.0), y, h, current, clip);
-        ui.glyph(
-            c,
-            Glyph::CaretDown,
-            (fx + fw - ui.px(16.0), y),
-            (ui.px(10.0), h),
-            10.0,
-            t.dim,
-        );
         let mut bx = fx + fw + gap;
         if kind == FileKind::Loot {
             // The loot mode's star: Pyreal has no rares-only mode, so greyed.
             let at = Rect::new(bx, y, h, h);
-            let hit = ui.hit("loot mode", at, false);
-            if hit.over {
-                ui.tip(
-                    "Loot Mode: the loot profile.",
-                    &["Click: loot only rares and needed mana stones.", NOT_YET],
-                );
-            }
-            small_key(ui, c, at, Glyph::Star, false, hit.over, false);
+            let tip = format!(
+                "Loot Mode: the loot profile.\nClick: loot only rares and needed mana stones.\n{NOT_YET}"
+            );
+            small_key(ui, "loot mode", at, Glyph::Star, false, false, &tip);
             bx += h + gap;
             let at = Rect::new(bx, y, h, h);
             let has = view.has(Window::LootRules);
-            let hit = ui.hit("loot editor", at, has);
-            if hit.over {
-                ui.tip_text("Loot Editor: the loot profile in use.");
-            }
-            if hit.click {
+            let open = view.is_open(Window::LootRules);
+            let tip = "Loot Editor: the loot profile in use.";
+            if small_key(ui, "loot editor", at, Glyph::TreasureChest, open, has, tip) {
                 out.requests.push(Request::Toggle(Window::LootRules));
             }
-            small_key(
-                ui,
-                c,
-                at,
-                Glyph::TreasureChest,
-                view.is_open(Window::LootRules),
-                hit.over,
-                !has,
-            );
             bx += h + gap;
         }
         if kind == FileKind::Buffs {
             let at = Rect::new(bx, y, h, h);
             let has = view.has(Window::Spells);
-            let hit = ui.hit("spells", at, has);
-            if hit.over {
-                ui.tip_text("Spells: the spell list and buff profiles.");
-            }
-            if hit.click {
+            let open = view.is_open(Window::Spells);
+            let tip = "Spells: the spell list and buff profiles.";
+            if small_key(ui, "spells", at, Glyph::Sparkle, open, has, tip) {
                 out.requests.push(Request::Toggle(Window::Spells));
             }
-            small_key(
-                ui,
-                c,
-                at,
-                Glyph::Sparkle,
-                view.is_open(Window::Spells),
-                hit.over,
-                !has,
-            );
             bx += h + gap;
         }
         let at = Rect::new(bx, y, h, h);
-        let hit = ui.hit(&format!("file menu {label}"), at, true);
-        if hit.over {
-            ui.tip_text(&file_menu_tip(&row));
-        }
-        if hit.click {
-            state.popup = Some((Popup::Files(kind), (bx, y + h + ui.px(2.0))));
-        }
-        small_key(
+        let open = matches!(state.popup, Some((Popup::Files(k), _)) if k == kind);
+        let name = format!("file menu {label}");
+        if small_key(
             ui,
-            c,
+            &name,
             at,
             Glyph::DotsThree,
-            matches!(state.popup, Some((Popup::Files(k), _)) if k == kind),
-            hit.over,
-            false,
-        );
+            open,
+            true,
+            &file_menu_tip(&row),
+        ) {
+            state.popup = Some((Popup::Files(kind), (bx, y + h + ui.px(2.0))));
+        }
         y += h + gap;
     }
 }
@@ -1218,41 +1199,27 @@ fn title_case(s: &str) -> String {
     out
 }
 
-/// A small square key with an icon.
-#[allow(clippy::fn_params_excessive_bools)]
+/// A small square key bearing `g`, lit while its window or menu is open; greyed where it can't be
+/// used, its tooltip shown all the same. `true` when clicked.
 fn small_key(
-    ui: &Ui<'_, '_, '_>,
-    c: &mut Canvas,
+    ui: &mut Ui<'_, '_, '_>,
+    name: &str,
     at: Rect,
-    icon: Glyph,
+    g: Glyph,
     lit: bool,
-    hot: bool,
-    greyed: bool,
-) {
-    let t = ui.t;
-    let r = ui.px(3.0);
-    let (p, e) = ((at.x, at.y), (at.right(), at.bottom()));
-    c.add_rect_filled(
-        p,
-        e,
-        if lit {
-            mix(t.bg, t.accent, 0.16)
-        } else {
-            t.key
-        },
-        r,
-    );
-    c.add_rect(p, e, if lit { t.accent } else { t.line }, r, 1.0);
-    let fg = if greyed {
-        t.faint
-    } else if lit {
-        t.accent
-    } else if hot {
-        t.text
-    } else {
-        t.dim
+    usable: bool,
+    tip: &str,
+) -> bool {
+    let look = match (usable, lit) {
+        (false, _) => Look::Off(""),
+        (true, true) => Look::Lit,
+        (true, false) => Look::Plain,
     };
-    ui.glyph(c, icon, p, (at.w, at.h), 12.0, fg);
+    let click = flat::icon_key(ui, name, at, g, look, None, tip);
+    if !usable && ui.ctx.over_quiet(&at) {
+        ui.tip_text(tip);
+    }
+    click
 }
 
 // ── Patrol ────────────────────────────────────────────────────────────
@@ -1267,20 +1234,15 @@ const PATROL: [Setting; 6] = [
     Setting::WalkIntoRooms,
 ];
 
-fn section(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, title: &str, x0: f32, y: f32, w: f32) -> f32 {
-    let t = ui.t;
-    let h = ui.px(SECTION);
-    let f = ui.style(Face::Narrow9, t.faint, 0.16);
-    let tw = ui.text(f, x0, y + ui.px(4.0), h - ui.px(4.0), title);
-    let ly = (y + ui.px(4.0) + (h - ui.px(4.0)) * 0.5).round() + 0.5;
-    c.add_line((x0 + tw + ui.px(6.0), ly), (x0 + w, ly), t.line, 1.0);
-    y + h
+/// A section's head: its name in spaced capitals and a hairline after it.
+fn section(ui: &mut Ui<'_, '_, '_>, title: &str, x0: f32, y: f32, w: f32) -> f32 {
+    flat::section(ui, x0, y + ui.px(3.0), w, title);
+    y + ui.px(SECTION)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn patrol(
     ui: &mut Ui<'_, '_, '_>,
-    c: &mut Canvas,
     view: &View,
     _state: &mut State,
     out: &mut Output,
@@ -1294,12 +1256,12 @@ fn patrol(
     let at = Rect::new(x0, y, w, bh);
     let sw = &view.patrol_start;
     let usable = sw.not.is_none();
-    let label = if sw.on {
-        "\u{25a0} Stop patrol"
-    } else {
-        "\u{25b6} Start patrol"
+    let (label, look) = match (usable, sw.on) {
+        (false, _) => ("Start patrol", Look::Off("")),
+        (true, true) => ("Stop patrol", Look::Lit),
+        (true, false) => ("Start patrol", Look::Plain),
     };
-    if widgets::button(ui.p, ui.ctx, at, label, usable) {
+    if flat::key(ui, "patrol start", at, label, look) {
         out.requests.push(Request::Switch(Key::Patrol, !sw.on));
     }
     if ui.ctx.over_quiet(&at) {
@@ -1308,13 +1270,12 @@ fn patrol(
             None => ui.tip_text("Dungeon patrol: walk the whole dungeon, fighting and looting."),
         }
     }
-    ui.note("patrol start", at);
     y += ui.px(26.0);
-    y = section(ui, c, "SETTINGS", x0, y, w);
+    y = section(ui, "SETTINGS", x0, y, w);
     for s in PATROL {
-        y = setting_row(ui, c, view, out, (Drawer::Patrol, s), x0, y, w);
+        y = setting_row(ui, view, out, (Drawer::Patrol, s), x0, y, w);
     }
-    y = section(ui, c, "THIS DUNGEON", x0, y, w);
+    y = section(ui, "THIS DUNGEON", x0, y, w);
     let lf = ui.style(Face::Narrow11, t.dim, 0.0);
     let line = match &view.patrol.dungeon {
         Some(lb) => format!("Landblock {lb}"),
@@ -1332,10 +1293,9 @@ fn patrol(
         );
     }
     y += ui.px(ROW);
-    y = section(ui, c, "RECORDED HAZARDS (0)", x0, y, w);
+    y = section(ui, "RECORDED HAZARDS (0)", x0, y, w);
     y = section(
         ui,
-        c,
         &format!("SAVED ROUTES ({})", view.patrol.routes.len()),
         x0,
         y,
@@ -1489,19 +1449,24 @@ fn remote(
     let bh = ui.px(22.0);
     let half = (w - ui.px(4.0)) / 2.0;
     let reset = Rect::new(x0, y, half, bh);
-    if widgets::button(ui.p, ui.ctx, reset, "Reset XP", view.remote.can_reset) {
+    let off = |usable: bool| if usable { Look::Plain } else { Look::Off("") };
+    if flat::key(
+        ui,
+        "reset xp",
+        reset,
+        "Reset XP",
+        off(view.remote.can_reset),
+    ) {
         out.requests.push(Request::ResetRates);
     }
-    ui.note("reset xp", reset);
     if ui.ctx.over_quiet(&reset) {
         ui.tip_text("Start the session's numbers again.");
     }
     let report = Rect::new(x0 + half + ui.px(4.0), y, half, bh);
     let has = view.has(Window::Automation);
-    if widgets::button(ui.p, ui.ctx, report, "Rates", has) {
+    if flat::key(ui, "rates", report, "Rates", off(has)) {
         out.requests.push(Request::Toggle(Window::Automation));
     }
-    ui.note("rates", report);
     if ui.ctx.over_quiet(&report) {
         ui.tip_text("The XP tracker: the session's numbers in full.");
     }
@@ -1521,48 +1486,29 @@ fn remote(
         Rect::new(x0 + remote_label_w(ui), y, w - remote_label_w(ui), bh),
     );
     let field = Rect::new(x0 + remote_label_w(ui), y, w - remote_label_w(ui), bh);
-    let hit = ui.hit("remote loot", field, row.not.is_none());
-    if hit.over {
+    let look = if row.not.is_none() && list_open(state, FileKind::Loot, field) {
+        Look::Lit
+    } else {
+        off(row.not.is_none())
+    };
+    let chosen = row
+        .chosen
+        .and_then(|i| row.items.get(i))
+        .map(String::as_str);
+    let click = flat::dropdown_hint(ui, "remote loot", field, chosen, "(none)", look);
+    if ui.ctx.over_quiet(&field) {
         ui.tip("Loot profile", &[current, "Click: pick another."]);
     }
-    if hit.click {
+    if click {
         state.popup = Some((
             Popup::Pick(FileKind::Loot),
             (field.x, field.bottom() + ui.px(2.0)),
         ));
     }
-    c.add_rect_filled(
-        (field.x, field.y),
-        (field.right(), field.bottom()),
-        t.inset,
-        r,
-    );
-    c.add_rect(
-        (field.x, field.y),
-        (field.right(), field.bottom()),
-        if hit.over {
-            mix(t.line, t.accent, 0.45)
-        } else {
-            t.line
-        },
-        r,
-        1.0,
-    );
-    let vf = ui.style(Face::Narrow11, t.text, 0.0);
-    let clip = Rect::new(field.x, y, field.w - ui.px(16.0), bh);
-    ui.text_clipped(vf, field.x + ui.px(7.0), y, bh, current, clip);
-    ui.glyph(
-        c,
-        Glyph::CaretDown,
-        (field.right() - ui.px(16.0), y),
-        (ui.px(10.0), bh),
-        10.0,
-        t.dim,
-    );
     y += bh + ui.px(6.0);
 
     // The item slots: RynthAi's quick-use slots, which Pyreal has not.
-    y = section(ui, c, "ITEM SLOTS", x0, y, w);
+    y = section(ui, "ITEM SLOTS", x0, y, w);
     let s = ui.px(28.0);
     let gap = ((w - 6.0 * s) / 5.0).max(0.0);
     let slots = Rect::new(x0, y, w, 5.0 * ui.px(30.0));
@@ -1601,13 +1547,13 @@ fn remote(
         let at = Rect::new(x0 + fi * (third + ui.px(4.0)), y, third, bh);
         let rebuffs = i < 2;
         let usable = rebuffs && view.buffing.on;
-        if widgets::button(ui.p, ui.ctx, at, label, usable) {
-            out.requests.push(Request::ForceRebuff(true));
-        }
+        // The right-click first: the key takes it otherwise.
         if usable && ui.ctx.input.right_clicked(&at) {
             out.requests.push(Request::ForceRebuff(false));
         }
-        ui.note(&format!("remote {label}"), at);
+        if flat::key(ui, &format!("remote {label}"), at, label, off(usable)) {
+            out.requests.push(Request::ForceRebuff(true));
+        }
         if ui.ctx.over_quiet(&at) {
             let why = if !rebuffs {
                 Some(NOT_YET)
@@ -1631,7 +1577,7 @@ fn remote(
 const RECHARGE: [&[(&str, &[Setting])]; 2] = [
     &[
         (
-            "SELF VITALS (%)",
+            "SELF VITALS",
             &[
                 Setting::HealAt,
                 Setting::EmergencyHealAt,
@@ -1649,7 +1595,7 @@ const RECHARGE: [&[(&str, &[Setting])]; 2] = [
     ],
     &[
         (
-            "TOP-OFF VITALS (%)",
+            "TOP-OFF VITALS",
             &[Setting::TopHp, Setting::TopStam, Setting::TopMana],
         ),
         (
@@ -1661,7 +1607,7 @@ const RECHARGE: [&[(&str, &[Setting])]; 2] = [
             ],
         ),
         (
-            "HELPER SETTINGS (%)",
+            "HELPER SETTINGS",
             &[
                 Setting::HealOthers,
                 Setting::RestamOthers,
@@ -1683,22 +1629,15 @@ fn recharge_column(s: Setting) -> Option<usize> {
         .position(|column| column.iter().any(|(_, list)| list.contains(&s)))
 }
 
-fn recharge(
-    ui: &mut Ui<'_, '_, '_>,
-    c: &mut Canvas,
-    view: &View,
-    out: &mut Output,
-    x0: f32,
-    y: f32,
-) {
+fn recharge(ui: &mut Ui<'_, '_, '_>, view: &View, out: &mut Output, x0: f32, y: f32) {
     let mut x = x0;
     for (column, width) in RECHARGE.into_iter().zip(RECHARGE_W) {
         let w = ui.px(width);
         let mut y = y;
         for (title, list) in column {
-            y = section(ui, c, title, x, y, w);
+            y = section(ui, title, x, y, w);
             for s in *list {
-                y = setting_row(ui, c, view, out, (Drawer::Recharge, *s), x, y, w);
+                y = setting_row(ui, view, out, (Drawer::Recharge, *s), x, y, w);
             }
         }
         x += w + ui.px(COLUMN_GAP);
@@ -1713,7 +1652,6 @@ const PIN_EMPTY: &str =
 #[allow(clippy::too_many_arguments)]
 fn pinned(
     ui: &mut Ui<'_, '_, '_>,
-    c: &mut Canvas,
     view: &View,
     state: &mut State,
     out: &mut Output,
@@ -1733,7 +1671,7 @@ fn pinned(
         return;
     }
     for s in state.prefs.pinned.clone() {
-        y = setting_row(ui, c, view, out, (Drawer::Pinned, s), x0, y, w);
+        y = setting_row(ui, view, out, (Drawer::Pinned, s), x0, y, w);
     }
 }
 

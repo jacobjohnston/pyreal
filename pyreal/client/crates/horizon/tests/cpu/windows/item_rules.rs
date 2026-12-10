@@ -175,19 +175,20 @@ fn it_opens_by_name_and_lists_weapons_by_kind_and_the_consumables() {
     let h = opened(&state);
     assert!(h.ui.windows.is_open(WindowId::Items));
     assert_eq!(WindowId::from_name("item-rules"), Some(WindowId::Items));
+    // Section and group heads in small capitals, as the RynthAi panel's labels are.
     for text in [
-        "Weapons",
-        "Consumable Items",
-        "Mana",
-        "Melee  2",
-        "Wands and casters  1",
-        "Shields  1",
-        "Not carried  1",
+        "WEAPONS",
+        "CONSUMABLE ITEMS",
+        "MANA",
+        "MELEE",
+        "WANDS AND CASTERS",
+        "SHIELDS",
+        "NOT CARRIED",
         "Old Axe  (missing)",
         "Healing Kit",
         "Mana Stone",
         "General",
-        "Recharge Items: on",
+        "Recharge Items",
     ] {
         assert!(
             shows(&h, text),
@@ -195,6 +196,10 @@ fn it_opens_by_name_and_lists_weapons_by_kind_and_the_consumables() {
             h.ui.windows.item_rules.texts
         );
     }
+    // Each group's count follows its name.
+    let texts = &h.ui.windows.item_rules.texts;
+    let melee = texts.iter().position(|t| t == "MELEE").expect("melee");
+    assert_eq!(texts.get(melee + 1).map(String::as_str), Some("2"));
     // The default weapon and the caster that debuffs are named on their rows.
     assert!(shows(&h, "default weapon"));
     assert!(shows(&h, "debuffs"));
@@ -205,6 +210,20 @@ fn it_opens_by_name_and_lists_weapons_by_kind_and_the_consumables() {
     h.ui.windows.open_by_name("items");
     h.frame(&in_world());
     assert!(shows(&h, "No character in the world."));
+}
+
+#[test]
+fn it_draws_at_the_rynthai_panels_size() {
+    let state = world();
+    let mut h = opened(&state);
+    let at_100 = control(&h, "Remove Missing");
+    h.ui.windows.rynthai.state.prefs.size = 150;
+    h.frame(&state);
+    let at_150 = control(&h, "Remove Missing");
+    assert!(
+        (at_150.h - at_100.h * 1.5).abs() < 1.0 && (at_150.w - at_100.w * 1.5).abs() < 1.0,
+        "{at_100:?} then {at_150:?}"
+    );
 }
 
 #[test]
@@ -486,8 +505,19 @@ fn draw_the_items_window_for_a_person_to_look_at() {
     for (scheme, name) in [
         (ColourScheme::Horizon, "horizon"),
         (ColourScheme::ThroneOfDestiny, "throne"),
+        (ColourScheme::Horizon, "custom"),
     ] {
         let (mut h, art) = harness_and_art(scheme);
+        if name == "custom" {
+            use pyreal_horizon::rynth_colours::{COLOUR_KEYS, THEME_KEY};
+            h.ui.options.rynth_colours.set(THEME_KEY, "custom");
+            for (key, colour) in COLOUR_KEYS.iter().zip([
+                "#5BD6C8", "#F0E070", "#141C24", "#0E141A", "#222E3A", "#3A4A5A", "#E6EEF4",
+                "#8A9AA8",
+            ]) {
+                h.ui.options.rynth_colours.set(key, colour);
+            }
+        }
         h.frame(&state);
         h.ui.windows.open_by_name("items");
         h.ui.windows.item_rules.set_view(lists());

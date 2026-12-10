@@ -16,6 +16,7 @@ mod pen;
 mod sections;
 
 use pyreal_rynthai_panel::theme::Theme;
+use pyreal_rynthai_panel::ui::Ui;
 
 use super::automation::AutomationRequest;
 use super::Windows;
@@ -200,22 +201,31 @@ impl Windows {
             pack,
             selected: state.target.as_ref().map(|t| (t.id.0, t.name.clone())),
         };
-        let panel = &mut self.item_rules;
-        panel.controls.clear();
-        panel.texts.clear();
-        panel.drawn_at = ctx.time;
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
+        let size = self.rynthai.state.prefs.size;
+        let panel = &mut self.item_rules;
+        panel.drawn_at = ctx.time;
         let mut pen = Pen {
-            p,
-            ctx,
-            t: theme,
+            ui: Ui::with_theme(p, ctx, size, theme),
             s: panel,
             data: &data,
             asks: Vec::new(),
-            tip: None,
+            whole: Vec::new(),
         };
         pen.frame(body, state.in_world);
-        let (asks, tip) = (pen.asks, pen.tip);
+        pen.ui.flush_text();
+        let Pen {
+            ui, asks, whole, ..
+        } = pen;
+        let (controls, mut texts, tip) = ui.finish();
+        texts.extend(whole);
+        if let Some((title, lines)) = &tip {
+            texts.push(title.clone());
+            texts.extend(lines.iter().cloned());
+        }
+        let panel = &mut self.item_rules;
+        panel.controls = controls;
+        panel.texts = texts;
         if self.tip.is_none() {
             self.tip = tip;
         }

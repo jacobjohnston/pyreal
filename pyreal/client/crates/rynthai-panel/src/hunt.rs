@@ -12,13 +12,13 @@ use std::cell::RefCell;
 use pyreal_primitives::num::math::{logf, powf};
 use pyreal_ui_kit::draw::Rect;
 use pyreal_ui_kit::input::vk;
-use pyreal_ui_kit::paint::{Align, TextStyle};
-use pyreal_ui_kit::widgets;
+use pyreal_ui_kit::paint::TextStyle;
 
 use crate::dash::{chip_button, show, slot, CHIP};
 use crate::drawers::NOT_YET;
+use crate::flat::{self, Look};
 use crate::glyphs::Glyph;
-use crate::icons::{mix, Canvas};
+use crate::icons::Canvas;
 use crate::interface::{HuntSet, Key, Output, Request, State, Switch, View};
 use crate::theme::Theme;
 use crate::ui::{Face, Ui};
@@ -238,10 +238,14 @@ pub fn window(
     } else {
         "Start hunting here"
     };
-    if widgets::button(ui.p, ui.ctx, b, label, sw.not.is_none()) {
+    let look = match (&sw.not, sw.on) {
+        (Some(_), _) => Look::Off(""),
+        (None, true) => Look::Lit,
+        (None, false) => Look::Plain,
+    };
+    if flat::key(ui, "hunt start", b, label, look) {
         out.requests.push(Request::Switch(Key::Hunt, !sw.on));
     }
-    ui.note("hunt start", b);
     if ui.ctx.over_quiet(&b) {
         match &sw.not {
             Some(why) => ui.tip(label, &[why.as_str()]),
@@ -296,9 +300,9 @@ pub fn window(
     y = rule(ui, &mut c, x0, y, w);
 
     // Hunt Range and Hunt Radius.
-    y = number(ui, &mut c, out, Number::Range, hw.range, x0, y, w);
+    y = number(ui, out, Number::Range, hw.range, x0, y, w);
     y = said(ui, text, RANGE_SAYS, x0, y, w) + ui.px(GAP);
-    y = number(ui, &mut c, out, Number::Radius, hw.radius, x0, y, w);
+    y = number(ui, out, Number::Radius, hw.radius, x0, y, w);
     y = said(ui, text, RADIUS_SAYS, x0, y, w) + ui.px(GAP);
 
     // Roam when nothing is in range.
@@ -322,26 +326,28 @@ pub fn window(
     ui.text(bold, x0, y, ui.px(18.0), "Go for");
     y += ui.px(18.0);
     let pick = hw.pick.map(|p| p.min(PICKS.len() - 1));
-    let gap = ui.px(4.0);
-    let third = (w - 2.0 * gap) / 3.0;
+    let strip = Rect::new(x0, y, w, ui.px(ROW));
+    let names = PICKS.map(|(name, _)| name);
+    let why = pick.is_none().then_some("");
+    if let Some(i) = flat::segments(ui, "go for", strip, &names, pick, why) {
+        out.requests.push(Request::Hunt(HuntSet::Pick(i)));
+    }
+    // Each choice says what it does; greyed, that it isn't in Pyreal.
+    let cell = strip.w / 3.0;
     for (i, (name, does)) in PICKS.iter().enumerate() {
         #[allow(clippy::cast_precision_loss)]
-        // LINT-OK: three buttons.
-        let bx = x0 + i as f32 * (third + gap);
-        let b = Rect::new(bx.round(), y, third.round(), ui.px(ROW));
-        let chosen = pick == Some(i);
-        let hit = ui.hit(&format!("go for {name}"), b, pick.is_some());
-        if hit.over {
+        // LINT-OK: three choices.
+        let (a, b) = (
+            (strip.x + cell * i as f32).round(),
+            (strip.x + cell * (i + 1) as f32).round(),
+        );
+        if ui.ctx.over_quiet(&Rect::new(a, strip.y, b - a, strip.h)) {
             let tip = format!("It {does}.");
             match pick {
                 Some(_) => ui.tip(name, &[tip.as_str()]),
                 None => ui.tip(name, &[tip.as_str(), NOT_YET]),
             }
         }
-        if hit.click && !chosen {
-            out.requests.push(Request::Hunt(HuntSet::Pick(i)));
-        }
-        segment(ui, &mut c, b, name, chosen, hit.over, pick.is_none());
     }
     y += ui.px(ROW) + ui.px(4.0);
     let does = PICKS[pick.unwrap_or(0)].1;
@@ -438,24 +444,16 @@ fn check(
     let h = ui.px(ROW);
     let row = Rect::new(x0, y, w, h);
     let usable = sw.not.is_none();
-    let boxed = Rect::new(x0, y, h, h);
-    if usable {
-        if let Some(on) = widgets::checkbox(ui.p, ui.ctx, boxed, sw.on) {
-            out.requests.push(Request::Hunt(ask(on)));
-        }
-    } else {
-        widgets::checkbox_greyed(ui.p, boxed, sw.on);
+    // The box and its label, a click on either ticking it.
+    let tw = ui.measure(&ui.style(Face::Narrow11, t.text, 0.0), label);
+    let boxed = Rect::new(x0, y, (ui.px(23.0) + tw).min(w), h);
+    let look = if usable { Look::Plain } else { Look::Off("") };
+    if let Some(on) = flat::check(ui, &format!("check {label}"), boxed, label, sw.on, look) {
+        out.requests.push(Request::Hunt(ask(on)));
     }
-    let lf = ui.style(Face::Narrow11, if usable { t.text } else { t.faint }, 0.0);
-    let lx = x0 + h + ui.px(4.0);
-    let tw = ui.text(lf, lx, y, h, label);
-    // A click on the label ticks it too.
-    let words = Rect::new(lx, y, tw, h);
-    let hit = ui.hit(&format!("check {label}"), words, usable);
-    if hit.click && usable {
-        out.requests.push(Request::Hunt(ask(!sw.on)));
-    }
-    ui.note(&format!("field {label}"), boxed);
+    let side = ui.px(14.0).round();
+    let tick = Rect::new(x0, (y + (h - side) / 2.0).round(), side, side);
+    ui.note(&format!("field {label}"), tick);
     if ui.ctx.over_quiet(&row) {
         match &sw.not {
             Some(why) => ui.tip(label, &[tip, why.as_str()]),
@@ -485,7 +483,16 @@ impl Number {
         if self == Self::Radius && v < 1.0 {
             "anywhere".to_owned()
         } else {
-            format!("{v:.0} yd")
+            format!("{v:.0}")
+        }
+    }
+
+    /// The unit after the number shown for `v`.
+    fn unit(self, v: f32) -> &'static str {
+        if self == Self::Radius && v < 1.0 {
+            ""
+        } else {
+            "yd"
         }
     }
 
@@ -516,7 +523,6 @@ impl Number {
 #[allow(clippy::too_many_arguments)]
 fn number(
     ui: &mut Ui<'_, '_, '_>,
-    c: &mut Canvas,
     out: &mut Output,
     n: Number,
     value: Option<f32>,
@@ -543,7 +549,6 @@ fn number(
     let track = Rect::new(x0 + ui.px(6.0), y + h, w - ui.px(12.0), ui.px(SLIDER_H));
     ui.note(&format!("label {label}"), Rect::new(x0, y, tw, h));
     ui.note(&format!("field {label}"), field);
-    ui.note(&format!("setting {label}"), track);
     let Some(v) = value else {
         let hit = ui.hit(
             &format!("setting {label}"),
@@ -553,15 +558,8 @@ fn number(
         if hit.over {
             ui.tip(label, &[NOT_YET]);
         }
-        c.add_rect(
-            (field.x, field.y),
-            (field.right(), field.bottom()),
-            mix(t.bg, t.line, 0.55),
-            ui.px(3.0),
-            1.0,
-        );
-        let df = ui.style(Face::Dash9, t.faint, 0.0);
-        ui.text(df, field.x + ui.px(6.0), field.y, field.h, "\u{2014}");
+        flat::field(ui, field, "\u{2014}", true, true, false, false);
+        flat::slider(ui, &format!("slider {label}"), track, 0.0, Look::Off(""));
         return y + h + track.h;
     };
     if ui.ctx.over_quiet(&Rect::new(x0, y, w, h + track.h)) {
@@ -576,53 +574,31 @@ fn number(
             out.requests.push(Request::Hunt(n.ask(m)));
         }
     };
-    if let Some(text) = number_box(ui, n, field, &n.shown(v)) {
+    let shown = (n.shown(v), n.unit(v));
+    if let Some(text) = number_box(ui, &format!("field {label}"), n, field, shown) {
         if let Some(m) = typed(&text, lo, hi) {
             set(m);
         }
     }
-    if widgets::button(ui.p, ui.ctx, preset_r, preset, true) {
+    if flat::key(
+        ui,
+        &format!("preset {preset}"),
+        preset_r,
+        preset,
+        Look::Plain,
+    ) {
         set(preset_v);
     }
-    ui.note(&format!("preset {preset}"), preset_r);
-    if let Some(at) = widgets::track_slider(ui.p, ui.ctx, track, n.along(v)) {
+    if let Some(at) = flat::slider(
+        ui,
+        &format!("setting {label}"),
+        track,
+        n.along(v),
+        Look::Plain,
+    ) {
         set(n.at(at));
     }
     y + h + track.h
-}
-
-/// One of Go for's three buttons, lit when chosen.
-fn segment(
-    ui: &mut Ui<'_, '_, '_>,
-    c: &mut Canvas,
-    b: Rect,
-    name: &str,
-    chosen: bool,
-    over: bool,
-    greyed: bool,
-) {
-    let t = ui.t;
-    let r = ui.px(3.0);
-    let (p, e) = ((b.x, b.y), (b.right(), b.bottom()));
-    let fill = if chosen {
-        mix(t.bg, t.accent, 0.35)
-    } else if over && !greyed {
-        mix(t.key, t.text, 0.08)
-    } else {
-        t.key
-    };
-    c.add_rect_filled(p, e, fill, r);
-    c.add_rect(p, e, if chosen { t.accent } else { t.line }, r, 1.0);
-    let colour = if greyed {
-        t.faint
-    } else if chosen {
-        t.text
-    } else {
-        t.dim
-    };
-    let f = ui.style(Face::Narrow11, colour, 0.0);
-    let tw = ui.measure(&f, name);
-    ui.text(f, (b.x + (b.w - tw) * 0.5).round(), b.y, b.h, name);
 }
 
 // ── The boxes a number is typed into ─────────────────────────────────
@@ -649,10 +625,18 @@ thread_local! {
     static TYPING: RefCell<Vec<Typing>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A box showing `shown` that a number can be typed into. A click gives it the keyboard with the
+/// A box showing `shown` and its unit that a number can be typed into. A click gives it the keyboard with the
 /// number selected, so typing replaces it; Enter or a press anywhere else enters it and Escape
 /// leaves it as it was. The text to enter, on the frame it is entered.
-fn number_box(ui: &mut Ui<'_, '_, '_>, of: Number, r: Rect, shown: &str) -> Option<String> {
+fn number_box(
+    ui: &mut Ui<'_, '_, '_>,
+    name: &str,
+    of: Number,
+    r: Rect,
+    (shown, unit): (String, &str),
+) -> Option<String> {
+    let shown = shown.as_str();
+    let figures = flat::Entry::figures().with_unit(unit);
     const ID: u32 = 1;
     let now = ui.time();
     let down = ui.ctx.input.down[0];
@@ -665,7 +649,7 @@ fn number_box(ui: &mut Ui<'_, '_, '_>, of: Number, r: Rect, shown: &str) -> Opti
     let Some(mut typing) = held else {
         let mut text = shown.to_owned();
         let mut focus = 0;
-        widgets::text_box_aligned(ui.p, ui.ctx, r, &mut text, &mut focus, ID, Align::Right);
+        flat::entry(ui, name, r, &mut text, &mut focus, ID, figures);
         if focus == ID {
             select_all(ui, &text);
             TYPING.with(|all| {
@@ -685,29 +669,13 @@ fn number_box(ui: &mut Ui<'_, '_, '_>, of: Number, r: Rect, shown: &str) -> Opti
     let (mx, my) = ui.ctx.input.mouse;
     if down && !typing.down && !r.contains(mx, my) {
         let mut focus = 0;
-        widgets::text_box_aligned(
-            ui.p,
-            ui.ctx,
-            r,
-            &mut typing.text,
-            &mut focus,
-            ID,
-            Align::Right,
-        );
+        flat::entry(ui, name, r, &mut typing.text, &mut focus, ID, figures);
         return (typing.text != typing.was).then_some(typing.text);
     }
     let escaped = ui.ctx.input.keys.contains(&vk::ESCAPE);
     let before = typing.text.clone();
     let mut focus = ID;
-    let entered = widgets::text_box_aligned(
-        ui.p,
-        ui.ctx,
-        r,
-        &mut typing.text,
-        &mut focus,
-        ID,
-        Align::Right,
-    );
+    let entered = flat::entry(ui, name, r, &mut typing.text, &mut focus, ID, figures);
     if entered || focus != ID {
         return (!escaped && typing.text != typing.was).then_some(typing.text);
     }

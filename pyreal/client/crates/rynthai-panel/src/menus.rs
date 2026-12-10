@@ -6,10 +6,10 @@
 //! behind is greyed and says so.
 
 use pyreal_ui_kit::draw::Rect;
-use pyreal_ui_kit::widgets;
 
 use crate::dash::{show, slot};
 use crate::drawers::{self, NOT_YET};
+use crate::flat::{self, Look};
 use crate::glyphs::Glyph;
 use crate::icons::Canvas;
 use crate::interface::{
@@ -840,10 +840,9 @@ fn two_keys(
     let gap = ui.px(6.0);
     let no_r = Rect::new(x + w - kw, y, kw, h);
     let yes_r = Rect::new(no_r.x - gap - kw, y, kw, h);
-    let yes_hit = widgets::button(ui.p, ui.ctx, yes_r, yes, can);
-    ui.note("file yes", yes_r);
-    let no_hit = widgets::button(ui.p, ui.ctx, no_r, no, true);
-    ui.note("file no", no_r);
+    let look = if can { Look::Plain } else { Look::Off("") };
+    let yes_hit = flat::key(ui, "file yes", yes_r, yes, look);
+    let no_hit = flat::key(ui, "file no", no_r, no, Look::Plain);
     (yes_hit && can, no_hit)
 }
 
@@ -887,15 +886,15 @@ fn name_box(
     ui.text(tf, x + pad, iy, line_h, &title);
     iy += line_h;
     let field = Rect::new(x + pad, iy, iw, box_h);
-    let entered = widgets::text_box(
-        ui.p,
-        ui.ctx,
+    let entered = flat::entry(
+        ui,
+        "file name",
         field,
         &mut state.file_name,
         &mut state.file_focus,
         NAME_BOX,
+        flat::Entry::words(),
     );
-    ui.note("file name", field);
     iy += box_h;
     let check = name_check(&row, kind, verb, &state.file_name);
     let (said, colour) = match &check {
@@ -1092,15 +1091,15 @@ fn pick(
     ground(ui, &mut g, r);
     show(ui, state, slot::POPUP, &g.ops, r);
     let search = Rect::new(x + pad, y + pad, w - 2.0 * pad, sh);
-    let entered = widgets::text_box(
-        ui.p,
-        ui.ctx,
+    let entered = flat::entry(
+        ui,
+        "pick search",
         search,
         &mut state.pick_search,
         &mut state.pick_focus,
         PICK_SEARCH,
+        flat::Entry::words(),
     );
-    ui.note("pick search", search);
     if state.pick_search.is_empty() && state.pick_focus != PICK_SEARCH {
         let f = ui.style(Face::Narrow11, t.faint, 0.0);
         ui.text(f, search.x + ui.px(7.0), search.y, sh, "Search");
@@ -1113,7 +1112,10 @@ fn pick(
         h - 3.0 * pad - sh,
     );
     let content = f32::from(u16::try_from(rows.len()).unwrap_or(u16::MAX)) * ih;
-    let off = widgets::scroll(ui.p, ui.ctx, area, content, &mut state.popup_scroll);
+    flat::scroll(ui, "list scroll", area, content, &mut state.popup_scroll);
+    let off = state.popup_scroll;
+    // The search box's words, before the list's clip.
+    ui.flush_text();
     let mut c = Canvas::new();
     ui.p.list.push_clip(area);
     let mut chosen = None;
@@ -1182,19 +1184,22 @@ fn pins(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, at: (f32, 
     ground(ui, &mut g, r);
     show(ui, state, slot::POPUP, &g.ops, r);
     let search = Rect::new(x + pad, y + pad, w - 2.0 * pad, ui.px(22.0));
-    widgets::text_box(
-        ui.p,
-        ui.ctx,
+    flat::entry(
+        ui,
+        "pin search",
         search,
         &mut state.search,
         &mut state.search_focus,
         0x5259_4e01,
+        flat::Entry::words(),
     );
-    ui.note("pin search", search);
     let mut c = Canvas::new();
     let area = Rect::new(x + pad, y + pad + ui.px(26.0), w - 2.0 * pad, n * ih);
     let content = f32::from(u16::try_from(shown.len()).unwrap_or(u16::MAX)) * ih;
-    let off = widgets::scroll(ui.p, ui.ctx, area, content, &mut state.popup_scroll);
+    flat::scroll(ui, "list scroll", area, content, &mut state.popup_scroll);
+    let off = state.popup_scroll;
+    // The search box's words, before the list's clip.
+    ui.flush_text();
     ui.p.list.push_clip(area);
     let mut iy = area.y - off;
     let mut toggled = None;

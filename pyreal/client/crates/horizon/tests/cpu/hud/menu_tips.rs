@@ -237,6 +237,10 @@ fn each_sub_menu_entry_shows_its_bound_key_beside_it() {
             ("RynthSuite", None),
         ]
     );
+    // RynthSuite's own key, Ctrl+R by default.
+    let keys = action_keys(&[(window(WindowId::RynthAi), &["Ctrl+R"])]);
+    let (h, _) = open_menu(&world(keys), "Character");
+    assert_eq!(shown(&h)[2], ("RynthSuite", Some("Ctrl+R")));
     let keys = action_keys(&[(window(WindowId::Map), &["M"])]);
     let (h, _) = open_menu(&world(keys), "Travel");
     assert_eq!(shown(&h)[0], ("Map", Some("M")));

@@ -1,4 +1,4 @@
-//! Command Buttons, a tab of the Settings window: buttons, each a label, a colour and one chat
+//! Command Buttons, a window in RynthSuite's look: buttons, each a label, a colour and one chat
 //! line, kept in three lists (this character, every character on this world, every character) in small text
 //! files in the settings folder. A click sends its line once, as if typed; nothing repeats and no
 //! world permission is needed. A later Repeat Every on a button would sit behind the `macros` key.
@@ -12,12 +12,17 @@ use std::path::{Path, PathBuf};
 
 use pyreal_primitives::ObjectId;
 
-use super::options::tab;
+use pyreal_rynthai_panel::flat::{self, Look};
+use pyreal_rynthai_panel::glyphs::Glyph;
+use pyreal_rynthai_panel::theme::Theme;
+use pyreal_rynthai_panel::ui::{Face, Ui};
+use pyreal_ui_kit::input::vk;
+
 use super::{WindowId, Windows};
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::game::GameState;
-use crate::ui::kit::{self, Ctx};
+use crate::ui::kit::Ctx;
 use crate::ui::paint::{Painter, TextStyle};
 
 /// The label and line boxes of the edit view: the row's number is added to each.
@@ -517,29 +522,6 @@ pub struct ButtonDrag {
     pub letter: char,
 }
 
-/// A tile that is a control: ringed in gold while `lit`, in light while the pointer is over it;
-/// `true` when clicked.
-fn tile_button(
-    p: &mut Painter<'_>,
-    ctx: &mut Ctx<'_>,
-    r: Rect,
-    colour: u32,
-    letter: char,
-    lit: bool,
-) -> bool {
-    let k = p.scale;
-    let over = ctx.over(&r);
-    let clicked = over && ctx.input.clicked(&r);
-    draw_tile(p, r, colour, letter);
-    let ring = Rect::new(r.x - 3.0 * k, r.y - 3.0 * k, r.w + 6.0 * k, r.h + 6.0 * k);
-    if lit {
-        p.outline(ring, 2.0 * k, 0xFFF0_C860);
-    } else if over {
-        p.outline(ring, 1.5 * k, 0xFFEF_E6D2);
-    }
-    clicked
-}
-
 /// Draw a button's tile over `r`: `colour`, with `letter` on it.
 pub fn draw_tile(p: &mut Painter<'_>, r: Rect, colour: u32, letter: char) {
     let k = p.scale;
@@ -560,6 +542,22 @@ pub fn draw_tile(p: &mut Painter<'_>, r: Rect, colour: u32, letter: char) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopeList(pub Scope, pub usize);
 
+/// What each list's row in the Shown For list says it does.
+const SHOWN_FOR: [&str; 3] = [
+    "Only this character shows it.",
+    "Every character on this world shows it.",
+    "Every character shows it.",
+];
+
+/// The pointer as the frame began: where it was, whether it pressed, and what the open list took
+/// from the rows under it (its buttons pressed and the wheel).
+#[derive(Debug, Clone, Copy)]
+struct Pointer {
+    mouse: (f32, f32),
+    pressed: bool,
+    taken: Option<([bool; 3], f32)>,
+}
+
 impl Windows {
     /// Read the character's command buttons when a character comes in.
     pub fn follow_command_buttons(&mut self, dir: Option<&Path>, address: &str, name: &str) {
@@ -570,26 +568,18 @@ impl Windows {
         }
     }
 
-    /// Open the Settings window at its Command Buttons tab.
+    /// Open the Command Buttons window.
     pub fn show_command_buttons(&mut self, now: f64) {
-        self.options_page.tab = tab::COMMAND_BUTTONS;
-        self.options_page.menu = None;
-        if !self.is_open(WindowId::Options) {
-            self.open(WindowId::Options, now);
-        }
+        self.open(WindowId::CommandButtons, now);
     }
 
-    /// The Command Buttons key: the Settings window at its Command Buttons tab, or shut while it
-    /// shows them.
-    pub fn toggle_command_buttons(&mut self, now: f64) {
-        if self.is_open(WindowId::Options) && self.options_page.tab == tab::COMMAND_BUTTONS {
-            self.toggle(WindowId::Options, now);
-        } else {
-            self.show_command_buttons(now);
-        }
+    /// Whether the window's Shown For list is open, which takes Escape.
+    pub(super) fn buttons_list_open(&self) -> bool {
+        self.buttons_list.is_some() && self.is_open(WindowId::CommandButtons)
     }
 
-    /// The Command Buttons tab: the buttons, or while editing, a row for each.
+    /// The window's body: the buttons, or while editing, a row for each, or the colours for one;
+    /// in RynthSuite's look at the RynthAi panel's size.
     pub(super) fn command_buttons_window(
         &mut self,
         p: &mut Painter<'_>,
@@ -597,166 +587,213 @@ impl Windows {
         state: &GameState,
         panel: Rect,
     ) {
-        self.buttons_controls.clear();
-        if self.buttons_picking.is_some() {
-            self.command_buttons_colours(p, ctx, panel);
-        } else if self.buttons_editing {
-            self.command_buttons_edit(p, ctx, panel);
-        } else {
-            self.command_buttons_use(p, ctx, state, panel);
+        let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
+        let size = self.rynthai.state.prefs.size;
+        let pressed = ctx.input.pressed[0] || ctx.input.pressed[1];
+        let mouse = ctx.input.mouse;
+        // The open list takes the pointer from the rows under it.
+        let list_at = self.buttons_list.and(self.buttons_list_at);
+        let masked = list_at
+            .filter(|r| ctx.input.hover(r))
+            .map(|_| (ctx.input.pressed, ctx.input.wheel));
+        if masked.is_some() {
+            ctx.input.mouse = (-1.0e6, -1.0e6);
+            ctx.input.pressed = [false; 3];
+            ctx.input.wheel = 0.0;
         }
-        if ctx.input.hover(&panel) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
+        let mut in_hand = None;
+        let mut ui = Ui::with_theme(p, &mut ctx.kit, size, theme);
+        if self.buttons_picking.is_some() {
+            self.buttons_colours(&mut ui, panel);
+        } else if self.buttons_editing {
+            let pointer = Pointer {
+                mouse,
+                pressed,
+                taken: masked,
+            };
+            self.buttons_edit(&mut ui, panel, pointer);
+        } else {
+            self.buttons_use(&mut ui, state, panel, &mut in_hand);
+        }
+        ui.flush_text();
+        let (controls, _, tip) = ui.finish();
+        self.buttons_controls = controls;
+        if tip.is_some() {
+            self.tip = tip;
+        }
+        if let Some(d) = in_hand {
+            *ctx.drag = Some(d);
+        }
+        if ctx.input.hover(&panel) && pressed {
             ctx.input.captured = true;
         }
     }
 
-    /// The footer's button at the right: Edit or Done.
-    fn buttons_footer(p: &Painter<'_>, panel: Rect) -> Rect {
-        let k = p.scale;
-        Rect::new(
-            panel.right() - 102.0 * k,
-            panel.bottom() - 36.0 * k,
-            90.0 * k,
-            28.0 * k,
-        )
+    /// The footer's band at the bottom of `panel`.
+    fn buttons_foot(ui: &Ui<'_, '_, '_>, panel: Rect) -> Rect {
+        let h = ui.px(flat::CONTROL_H);
+        Rect::new(panel.x, panel.bottom() - h, panel.w, h)
     }
 
-    fn command_buttons_use(
+    /// The buttons, a section a list, each sending its line on a click and picked up by a drag.
+    fn buttons_use(
         &mut self,
-        p: &mut Painter<'_>,
-        ctx: &mut Ctx<'_>,
+        ui: &mut Ui<'_, '_, '_>,
         state: &GameState,
         panel: Rect,
+        in_hand: &mut Option<crate::ui::Drag>,
     ) {
-        let k = p.scale;
-        let body = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
-        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        let foot = Self::buttons_footer(p, panel);
-        let area = Rect::new(
-            panel.x,
-            panel.y + 8.0 * k,
-            panel.w,
-            foot.y - 8.0 * k - (panel.y + 8.0 * k),
-        );
-        // Each list starts a row of its own; a row wraps where the next button would not fit.
-        let (h, gap) = (28.0 * k, 6.0 * k);
-        let left = panel.x + 12.0 * k;
-        let right = panel.right() - 24.0 * k;
-        let tile_side = 20.0 * k;
-        let mut placed: Vec<(usize, Rect, String, CommandButton)> = Vec::new();
-        let (mut x, mut y) = (left, 0.0);
-        let mut last = None;
-        for (n, (scope, _, b)) in self.command_buttons.all().into_iter().enumerate() {
-            let label = p.fit(&body, b.shown(), right - left - 28.0 * k - tile_side);
-            let w = (p.measure(&body, &label) + 28.0 * k + tile_side)
-                .max(64.0 * k)
-                .min(right - left);
-            let new_list = last.is_some_and(|l| l != scope);
-            if (new_list || x + w > right) && x > left {
-                x = left;
-                y += h + gap + if new_list { 4.0 * k } else { 0.0 };
+        let t = ui.t;
+        let (gap, h) = (ui.px(6.0), ui.px(flat::CONTROL_H));
+        let foot = Self::buttons_foot(ui, panel);
+        let area = Rect::new(panel.x, panel.y, panel.w, foot.y - gap - panel.y);
+        let w = area.w - ui.px(flat::SCROLL_W + 4.0);
+        let body = ui.style(Face::Narrow11, t.text, 0.0);
+        let (tile, inner) = (ui.px(14.0), ui.px(8.0));
+        let section_h = ui.px(20.0);
+        // Laid out from the top: each list under its own heading, its buttons wrapping in rows.
+        let mut heads: Vec<(f32, &str)> = Vec::new();
+        let mut placed: Vec<(Rect, CommandButton)> = Vec::new();
+        let mut y = 0.0;
+        for scope in Scope::ALL {
+            let list = self.command_buttons.list(scope);
+            if list.is_empty() {
+                continue;
             }
-            last = Some(scope);
-            placed.push((n, Rect::new(x, y, w, h), label, b.clone()));
-            x += w + gap;
+            if !heads.is_empty() {
+                y += gap;
+            }
+            heads.push((y, scope.name()));
+            y += section_h;
+            let mut x = 0.0;
+            for b in list {
+                let bw = (ui.measure(&body, b.shown()) + tile + 3.0 * inner)
+                    .max(ui.px(56.0))
+                    .min(w);
+                if x > 0.0 && x + bw > w {
+                    x = 0.0;
+                    y += h + gap;
+                }
+                placed.push((Rect::new(x, y, bw, h), b.clone()));
+                x += bw + gap;
+            }
+            y += h;
         }
         if placed.is_empty() {
             let note = "No buttons yet. Click Edit to add one.";
-            p.text(&body, left, area.y + 4.0 * k, note);
-            self.buttons_controls
-                .push((note.into(), Rect::new(left, area.y, area.w, 24.0 * k)));
+            let style = ui.style(Face::Narrow11, t.dim, 0.0);
+            let r = Rect::new(area.x, area.y, area.w, ui.px(flat::ROW_H));
+            ui.text(style, r.x, r.y, r.h, note);
+            ui.note(note, r);
         }
-        let content = y + h + 6.0 * k;
-        let offset = kit::scroll(p, ctx, area, content, &mut self.buttons_scroll);
-        let top = area.y + 3.0 * k - offset;
+        let offset = flat::scroll(ui, "scroll", area, y, &mut self.buttons_scroll);
+        let top = area.y - offset;
         let live = state.in_world && state.connected;
-        p.list.push_clip(area);
-        for (_, r, label, b) in placed {
-            let r = Rect::new(r.x, r.y + top, r.w, r.h);
+        // What was queued above the list is drawn now, outside its clip.
+        ui.flush_text();
+        ui.p.list.push_clip(area);
+        for (hy, name) in heads {
+            flat::section(ui, area.x, top + hy, w, name);
+        }
+        for (r, b) in placed {
+            let r = Rect::new(area.x + r.x, top + r.y, r.w, r.h);
             if r.bottom() < area.y || r.y > area.bottom() {
-                ctx.input.nav.note_hidden(r);
+                ui.ctx.input.nav.note_hidden(r);
                 continue;
             }
             let line = b.line.trim().to_owned();
             let enabled = live && !line.is_empty();
-            self.buttons_controls.push((format!("button {label}"), r));
+            let look = if enabled { Look::Plain } else { Look::Off("") };
             // Picked up by the press: a release that did not drag it sends its line, and a drag
             // can put it on the shortcut bar.
-            if kit::button(p, ctx, r, "", enabled) {
-                *ctx.drag = Some(button_in_hand(&b, None, enabled, ctx.input.mouse));
+            if flat::key(ui, &format!("button {}", b.shown()), r, "", look) {
+                *in_hand = Some(button_in_hand(&b, None, enabled, ui.ctx.input.mouse));
             }
-            let fade = p.fade;
-            if !enabled {
-                p.fade *= 0.5;
-            }
-            let ir = Rect::new(
-                r.x + 10.0 * k,
-                r.y + (r.h - tile_side) / 2.0,
-                tile_side,
-                tile_side,
-            );
-            draw_tile(p, ir, b.tile_colour(), b.letter());
-            let text = Rect::new(
-                ir.right() + 6.0 * k,
+            let ir = Rect::new(r.x + inner, r.y + (r.h - tile) / 2.0, tile, tile);
+            flat::tile(ui, ir, b.tile_colour(), &b.letter().to_string(), !enabled);
+            let x = ir.right() + inner * 0.75;
+            let style = ui.style(Face::Narrow11, if enabled { t.text } else { t.faint }, 0.0);
+            ui.text_clipped(
+                style,
+                x,
                 r.y,
-                r.right() - ir.right() - 14.0 * k,
                 r.h,
+                b.shown(),
+                Rect::new(x, r.y, r.right() - x - inner / 2.0, r.h),
             );
-            p.text_in(&body, text, crate::ui::paint::Align::Left, &label);
-            p.fade = fade;
-            if ctx.input.hover(&r) {
+            if ui.ctx.input.hover(&r) {
                 let says = if line.is_empty() {
                     "This button has no chat line yet.".to_owned()
-                } else {
+                } else if live {
                     format!("Sends {line}")
+                } else {
+                    format!("Sends {line} once you are in the world.")
                 };
-                let bar = "Drag it to the shortcut bar to keep it there.".to_owned();
-                self.tip = Some((label, vec![says, bar]));
+                ui.tip(
+                    b.shown(),
+                    &[&says, "Drag it to the shortcut bar to keep it there."],
+                );
             }
         }
-        p.list.pop_clip();
+        ui.flush_text();
+        ui.p.list.pop_clip();
         let count = self.command_buttons.all().len();
-        let note = match count {
-            0 => String::new(),
-            1 => "1 button".to_owned(),
-            n => format!("{n} buttons"),
-        };
-        p.text(&small, left, foot.y + 7.0 * k, &note);
-        self.buttons_controls.push(("Edit".into(), foot));
-        if kit::button(p, ctx, foot, "Edit", true) {
+        if count > 0 {
+            let n = ui.style(Face::Dash10, t.dim, 0.0);
+            let nw = ui.text(n, foot.x, foot.y, foot.h, &count.to_string());
+            let word = if count == 1 { "button" } else { "buttons" };
+            let style = ui.style(Face::Narrow10, t.dim, 0.0);
+            ui.text(style, foot.x + nw + ui.px(4.0), foot.y, foot.h, word);
+        }
+        let edit = Rect::new(foot.right() - ui.px(64.0), foot.y, ui.px(64.0), foot.h);
+        if flat::key_tip(
+            ui,
+            "Edit",
+            edit,
+            "Edit",
+            Look::Plain,
+            "Edit\nAdd, change, move and remove buttons.",
+        ) {
             self.buttons_editing = true;
             self.buttons_scroll = 0.0;
         }
-        if ctx.input.hover(&foot) {
-            self.tip = Some((
-                "Edit".into(),
-                vec!["Add, change, move and remove buttons.".into()],
-            ));
-        }
     }
 
-    fn command_buttons_edit(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, panel: Rect) {
-        let k = p.scale;
-        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        let body = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
-        let left = panel.x + 12.0 * k;
-        let colour_w = 26.0 * k;
-        let label_x = left + colour_w + 6.0 * k;
-        let label_w = 120.0 * k;
-        let scope_w = 156.0 * k;
-        let (up_w, gone_w) = (30.0 * k, 26.0 * k);
-        let line_x = label_x + label_w + 6.0 * k;
-        let scope_x = panel.right() - 24.0 * k - gone_w - 4.0 * k - up_w - 6.0 * k - scope_w;
-        let line_w = scope_x - 6.0 * k - line_x;
-        p.text(&small, label_x, panel.y + 8.0 * k, "Label");
-        p.text(&small, line_x, panel.y + 8.0 * k, "Chat line");
-        p.text(&small, scope_x, panel.y + 8.0 * k, "Shown for");
-        let foot = Self::buttons_footer(p, panel);
+    /// A row a button: its colour, label, chat line, list, Move Up and Remove; Add Button and
+    /// Done under them, and the Shown For list over them while it is open. `pointer` is the pointer
+    /// as the frame began.
+    #[allow(clippy::too_many_lines)]
+    fn buttons_edit(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect, pointer: Pointer) {
+        let t = ui.t;
+        let (gap, ctl) = (ui.px(6.0), ui.px(flat::CONTROL_H));
+        let row_h = ui.px(26.0);
+        let foot = Self::buttons_foot(ui, panel);
+        let head = Rect::new(panel.x, panel.y, panel.w, ui.px(flat::ROW_H));
         let area = Rect::new(
             panel.x,
-            panel.y + 28.0 * k,
+            head.bottom() + ui.px(2.0),
             panel.w,
-            foot.y - 8.0 * k - (panel.y + 28.0 * k),
+            foot.y - gap - head.bottom() - ui.px(2.0),
+        );
+        let w = area.w - ui.px(flat::SCROLL_W + 4.0);
+        let x0 = area.x + ui.px(4.0);
+        let colour_x = x0;
+        let label_x = colour_x + ctl + gap;
+        let label_w = ui.px(110.0);
+        let line_x = label_x + label_w + gap;
+        let gone_x = area.x + w - ctl;
+        let up_x = gone_x - ui.px(2.0) - ctl;
+        let scope_w = ui.px(132.0);
+        let scope_x = up_x - gap - scope_w;
+        let line_w = (scope_x - gap - line_x).max(ui.px(40.0));
+        flat::table_head(
+            ui,
+            head,
+            &[
+                ("Label", label_x + ui.px(2.0)),
+                ("Chat line", line_x + ui.px(2.0)),
+                ("Shown for", scope_x + ui.px(2.0)),
+            ],
         );
         let rows: Vec<(Scope, usize, CommandButton)> = self
             .command_buttons
@@ -764,142 +801,148 @@ impl Windows {
             .into_iter()
             .map(|(s, i, b)| (s, i, b.clone()))
             .collect();
-        let row_h = 32.0 * k;
-        #[allow(clippy::cast_precision_loss)]
-        let content = row_h * rows.len() as f32 + 6.0 * k;
-        let offset = kit::scroll(p, ctx, area, content, &mut self.buttons_scroll);
-        let top = area.y + 3.0 * k - offset;
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen rows.
+        let content = row_h * rows.len() as f32;
+        let offset = flat::scroll(ui, "scroll", area, content, &mut self.buttons_scroll);
+        let top = area.y - offset;
         if rows.is_empty() {
-            p.text(
-                &body,
-                left,
-                area.y + 4.0 * k,
-                "No buttons yet. Click Add Button to make one.",
-            );
+            let style = ui.style(Face::Narrow11, t.dim, 0.0);
+            let note = "No buttons yet. Click Add Button to make one.";
+            ui.text(style, x0, area.y, ui.px(flat::ROW_H), note);
         }
         let open = self.buttons_list;
-        let mut anchors: Vec<(ScopeList, Rect)> = Vec::new();
-        let mut remove = None;
-        let mut raise = None;
-        let mut pick = None;
-        p.list.push_clip(area);
+        let mut anchor = None;
+        let (mut remove, mut raise, mut pick, mut toggled) = (None, None, None, false);
+        // What was queued above the list is drawn now, outside its clip.
+        ui.flush_text();
+        ui.p.list.push_clip(area);
         for (n, (scope, i, b)) in rows.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: a few dozen rows.
             let y = top + n as f32 * row_h;
-            let row = Rect::new(left, y, panel.w - 36.0 * k, 26.0 * k);
-            if row.bottom() < area.y || row.y > area.bottom() {
-                ctx.input.nav.note_hidden(row);
+            let band = Rect::new(area.x, y, w, row_h);
+            let this = ScopeList(*scope, *i);
+            if band.bottom() < area.y || band.y > area.bottom() {
+                ui.ctx.input.nav.note_hidden(band);
                 continue;
             }
+            flat::table_row(ui, band, n, flat::RowMark::default());
+            let cy = y + (row_h - ctl) / 2.0;
             let n32 = u32::try_from(n).unwrap_or(0);
-            let colour_r = Rect::new(left, y, colour_w, 26.0 * k);
-            self.buttons_controls
-                .push((format!("colour {n}"), colour_r));
-            let tile = colour_r.inset(2.0 * k);
-            if tile_button(p, ctx, tile, b.tile_colour(), b.letter(), false) {
+            let colour_r = Rect::new(colour_x, cy, ctl, ctl);
+            if flat::swatch(
+                ui,
+                &format!("colour {n}"),
+                colour_r,
+                b.tile_colour(),
+                Look::Plain,
+            ) {
                 pick = Some((*scope, *i));
             }
-            if ctx.input.hover(&colour_r) {
-                self.tip = Some((
-                    "Color".into(),
-                    vec!["Picks the color of this button's tile.".into()],
-                ));
+            let side = ui.px(2.0);
+            flat::tile(
+                ui,
+                colour_r.inset(side),
+                b.tile_colour(),
+                &b.letter().to_string(),
+                false,
+            );
+            if ui.ctx.input.hover(&colour_r) {
+                ui.tip("Color", &["Picks the color of this button's tile."]);
             }
-            let label_r = Rect::new(label_x, y, label_w, 26.0 * k);
-            let line_r = Rect::new(line_x, y, line_w, 26.0 * k);
-            self.buttons_controls.push((format!("label {n}"), label_r));
-            self.buttons_controls.push((format!("line {n}"), line_r));
             let mut label = b.label.clone();
-            kit::text_box_holding(
-                p,
-                ctx,
-                label_r,
+            flat::entry(
+                ui,
+                &format!("label {n}"),
+                Rect::new(label_x, cy, label_w, ctl),
                 &mut label,
                 &mut self.typing_field,
                 LABEL_FIELD + n32,
-                crate::ui::paint::Align::Left,
-                LABEL_MOST,
+                flat::Entry {
+                    max: LABEL_MOST,
+                    ..flat::Entry::words()
+                },
             );
             let mut line = b.line.clone();
-            kit::text_box_holding(
-                p,
-                ctx,
-                line_r,
+            flat::entry(
+                ui,
+                &format!("line {n}"),
+                Rect::new(line_x, cy, line_w, ctl),
                 &mut line,
                 &mut self.typing_field,
                 LINE_FIELD + n32,
-                crate::ui::paint::Align::Left,
-                LINE_MOST,
+                flat::Entry {
+                    max: LINE_MOST,
+                    ..flat::Entry::words()
+                },
             );
             if label != b.label || line != b.line {
-                self.command_buttons.replace(
-                    *scope,
-                    *i,
-                    CommandButton {
-                        label,
-                        line,
-                        ..b.clone()
-                    },
-                );
+                let changed = CommandButton {
+                    label,
+                    line,
+                    ..b.clone()
+                };
+                self.command_buttons.replace(*scope, *i, changed);
             }
-            let scope_r = Rect::new(scope_x, y, scope_w, 26.0 * k);
-            let this = ScopeList(*scope, *i);
-            self.buttons_controls
-                .push((format!("shown for {n}"), scope_r));
-            if kit::dropdown_box(p, ctx, scope_r, scope.name(), open == Some(this), true) {
+            let scope_r = Rect::new(scope_x, cy, scope_w, ctl);
+            if flat::dropdown(
+                ui,
+                &format!("shown for {n}"),
+                scope_r,
+                scope.name(),
+                if open == Some(this) {
+                    Look::Lit
+                } else {
+                    Look::Plain
+                },
+            ) {
                 self.buttons_list = (open != Some(this)).then_some(this);
+                toggled = true;
             }
-            anchors.push((this, scope_r));
-            if ctx.input.hover(&scope_r) && open.is_none() {
-                self.tip = Some((
-                    "Shown for".into(),
-                    vec!["Which of your characters show this button.".into()],
-                ));
+            if open == Some(this) {
+                anchor = Some(scope_r);
+            } else if ui.ctx.input.hover(&scope_r) {
+                ui.tip("Shown for", &["Which of your characters show this button."]);
             }
-            let up_r = Rect::new(scope_r.right() + 6.0 * k, y, up_w, 26.0 * k);
             let first = n == 0;
-            self.buttons_controls.push((format!("up {n}"), up_r));
-            if kit::button(p, ctx, up_r, "", !first) {
+            let up_look = if first { Look::Off("") } else { Look::Plain };
+            let up_r = Rect::new(up_x, cy, ctl, ctl);
+            let up_tip = "Move Up\nMoves this button one place up.";
+            if flat::icon_key(
+                ui,
+                &format!("up {n}"),
+                up_r,
+                Glyph::CaretUp,
+                up_look,
+                None,
+                up_tip,
+            ) {
                 raise = Some((*scope, *i));
             }
-            let side = 12.0 * k;
-            let fade = p.fade;
-            if first {
-                p.fade *= 0.4;
-            }
-            crate::ui::hud::glyphs::draw(
-                p,
-                crate::ui::hud::glyphs::UP_ARROW,
-                Rect::new(
-                    up_r.x + (up_r.w - side) / 2.0,
-                    up_r.y + (up_r.h - side) / 2.0,
-                    side,
-                    side,
-                ),
-                0xFFEF_E6D2,
-                0xFF00_0000,
-            );
-            p.fade = fade;
-            if !first && ctx.input.hover(&up_r) {
-                self.tip = Some((
-                    "Move Up".into(),
-                    vec!["Moves this button one place up.".into()],
-                ));
-            }
-            let gone_r = Rect::new(up_r.right() + 4.0 * k, y, gone_w, 26.0 * k);
-            self.buttons_controls.push((format!("remove {n}"), gone_r));
-            if kit::button(p, ctx, gone_r, "x", true) {
+            let gone_r = Rect::new(gone_x, cy, ctl, ctl);
+            let gone_tip = "Remove\nRemoves this button.";
+            if flat::icon_key(
+                ui,
+                &format!("remove {n}"),
+                gone_r,
+                Glyph::X,
+                Look::Danger,
+                None,
+                gone_tip,
+            ) {
                 remove = Some((*scope, *i));
             }
-            if ctx.input.hover(&gone_r) {
-                self.tip = Some(("Remove".into(), vec!["Removes this button.".into()]));
-            }
         }
-        p.list.pop_clip();
-        let add = Rect::new(left, foot.y, 120.0 * k, 28.0 * k);
-        self.buttons_controls.push(("Add Button".into(), add));
-        self.buttons_controls.push(("Done".into(), foot));
-        if kit::button(p, ctx, add, "Add Button", true) {
+        ui.flush_text();
+        ui.p.list.pop_clip();
+        let add = Rect::new(foot.x, foot.y, ui.px(96.0), foot.h);
+        if flat::key_tip(
+            ui,
+            "Add Button",
+            add,
+            "Add Button",
+            Look::Plain,
+            "Add Button\nAdds a button for this character.",
+        ) {
             self.command_buttons
                 .add(Scope::Character, CommandButton::default());
             self.buttons_list = None;
@@ -909,7 +952,8 @@ impl Windows {
             self.typing_field = LABEL_FIELD + n;
             self.buttons_scroll = f32::MAX;
         }
-        if kit::button(p, ctx, foot, "Done", true) {
+        let done = Rect::new(foot.right() - ui.px(64.0), foot.y, ui.px(64.0), foot.h);
+        if flat::key(ui, "Done", done, "Done", Look::Plain) {
             self.buttons_editing = false;
             self.buttons_list = None;
             self.buttons_scroll = 0.0;
@@ -932,31 +976,94 @@ impl Windows {
             self.buttons_list = None;
             self.typing_field = 0;
         }
-        // The open list, over the rows below it; one whose row scrolled away closes.
-        let anchor = anchors
-            .iter()
-            .find(|(l, _)| Some(*l) == self.buttons_list)
-            .map(|(_, r)| *r);
-        if let (Some(ScopeList(scope, i)), Some(anchor)) = (self.buttons_list, anchor) {
-            let names = Scope::ALL.map(Scope::name);
-            let list = kit::dropdown_list_rect(p, anchor, names.len());
-            self.buttons_controls.push(("list".into(), list));
-            if let Some(c) = kit::dropdown_list(
-                p,
-                ctx,
-                anchor,
-                &names,
-                scope.index(),
-                &mut self.buttons_list_top,
-            ) {
-                self.command_buttons.move_to(scope, i, Scope::ALL[c]);
-                self.buttons_list = None;
-                self.typing_field = 0;
-            } else if kit::dropdown_dismissed(p, ctx, anchor, names.len()) {
-                self.buttons_list = None;
+        // The open list, over the rows below it, with the pointer the rows were kept from; one
+        // whose row scrolled away closes, and so does one pressed outside or Escape.
+        let Pointer {
+            mouse,
+            pressed,
+            taken,
+        } = pointer;
+        if let Some((was, wheel)) = taken {
+            ui.ctx.input.mouse = mouse;
+            ui.ctx.input.pressed = was;
+            ui.ctx.input.wheel = wheel;
+        }
+        self.buttons_list_at = None;
+        match (self.buttons_list, anchor) {
+            (Some(ScopeList(scope, i)), Some(anchor)) if !toggled => {
+                let rows: Vec<(&str, &str)> = Scope::ALL
+                    .iter()
+                    .zip(SHOWN_FOR)
+                    .map(|(s, says)| (s.name(), says))
+                    .collect();
+                let within = Rect::new(0.0, 0.0, ui.p.screen.0, ui.p.screen.1);
+                let (r, chosen) =
+                    flat::menu(ui, "shown for", anchor, within, &rows, Some(scope.index()));
+                ui.note("list", r);
+                self.buttons_list_at = Some(r);
+                if let Some(c) = chosen {
+                    self.command_buttons.move_to(scope, i, Scope::ALL[c]);
+                    self.buttons_list = None;
+                    self.typing_field = 0;
+                } else if ui.ctx.input.take_key(vk::ESCAPE)
+                    || (pressed && !r.contains(mouse.0, mouse.1))
+                {
+                    self.buttons_list = None;
+                }
             }
-        } else if anchor.is_none() {
-            self.buttons_list = None;
+            (Some(_), None) if !toggled => self.buttons_list = None,
+            _ => {}
+        }
+    }
+
+    /// The colours for the button being given one: a tile of each with its letter, and Cancel.
+    fn buttons_colours(&mut self, ui: &mut Ui<'_, '_, '_>, panel: Rect) {
+        let Some((scope, i)) = self.buttons_picking else {
+            return;
+        };
+        let Some(button) = self.command_buttons.list(scope).get(i).cloned() else {
+            self.buttons_picking = None;
+            return;
+        };
+        let t = ui.t;
+        let gap = ui.px(6.0);
+        let heading = format!("Color for {}", button.shown());
+        let top = flat::section(ui, panel.x, panel.y, panel.w, &heading);
+        let cell = ui.px(30.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // LINT-OK: a few columns.
+        let cols = ((panel.w + gap) / (cell + gap)).floor().clamp(1.0, 8.0) as usize;
+        let letter = button.letter().to_string();
+        let mut picked = None;
+        for (n, (name, colour)) in PALETTE.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: sixteen colours.
+            let r = Rect::new(
+                panel.x + (n % cols) as f32 * (cell + gap),
+                top + (n / cols) as f32 * (cell + gap),
+                cell,
+                cell,
+            );
+            if flat::swatch(ui, &format!("colour {name}"), r, *colour, Look::Plain) {
+                picked = Some(*colour);
+            }
+            flat::tile(ui, r.inset(ui.px(2.0)), *colour, &letter, false);
+            if *colour == button.tile_colour() {
+                let ring = ui.px(2.0);
+                flat::edge(ui, r.inset(-ring), 5.0, t.accent);
+            }
+            if ui.ctx.input.hover(&r) {
+                ui.tip(name, &[]);
+            }
+        }
+        let foot = Self::buttons_foot(ui, panel);
+        let cancel = Rect::new(foot.right() - ui.px(64.0), foot.y, ui.px(64.0), foot.h);
+        let cancelled = flat::key(ui, "Cancel", cancel, "Cancel", Look::Plain);
+        if let Some(colour) = picked {
+            self.command_buttons
+                .replace(scope, i, button.with_colour(colour));
+        }
+        if picked.is_some() || cancelled {
+            self.buttons_picking = None;
         }
     }
 }
@@ -1020,58 +1127,6 @@ impl Windows {
             }
             (None, Some(from)) => self.command_buttons.take_off_bar(from),
             (None, None) => {}
-        }
-    }
-
-    /// The palette for the button being given a colour: a tile of each colour with its letter,
-    /// and Cancel.
-    fn command_buttons_colours(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, panel: Rect) {
-        let Some((scope, i)) = self.buttons_picking else {
-            return;
-        };
-        let Some(button) = self.command_buttons.list(scope).get(i).cloned() else {
-            self.buttons_picking = None;
-            return;
-        };
-        let k = p.scale;
-        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        let left = panel.x + 12.0 * k;
-        let right = panel.right() - 24.0 * k;
-        let heading = format!("Color for {}", button.shown());
-        let heading = p.fit(&small, &heading, right - left);
-        p.text(&small, left, panel.y + 8.0 * k, &heading);
-        let (cell, gap) = (40.0 * k, 6.0 * k);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let cols = ((right - left + gap) / (cell + gap)).floor().max(1.0) as usize;
-        let top = panel.y + 30.0 * k;
-        let letter = button.letter();
-        let mut picked = None;
-        for (n, (name, colour)) in PALETTE.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let r = Rect::new(
-                left + (n % cols) as f32 * (cell + gap),
-                top + (n / cols) as f32 * (cell + gap),
-                cell,
-                cell,
-            );
-            self.buttons_controls.push((format!("colour {name}"), r));
-            let lit = *colour == button.tile_colour();
-            if tile_button(p, ctx, r.inset(4.0 * k), *colour, letter, lit) {
-                picked = Some(*colour);
-            }
-            if ctx.input.hover(&r) {
-                self.tip = Some(((*name).to_owned(), Vec::new()));
-            }
-        }
-        let foot = Self::buttons_footer(p, panel);
-        self.buttons_controls.push(("Cancel".into(), foot));
-        let cancel = kit::button(p, ctx, foot, "Cancel", true);
-        if let Some(colour) = picked {
-            self.command_buttons
-                .replace(scope, i, button.with_colour(colour));
-        }
-        if picked.is_some() || cancel {
-            self.buttons_picking = None;
         }
     }
 }

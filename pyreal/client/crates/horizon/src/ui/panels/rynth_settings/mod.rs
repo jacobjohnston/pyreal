@@ -1,4 +1,4 @@
-//! The RynthAi Settings window: RynthAi's Settings panel (RynthCore's `SettingsFace`, over its
+//! The RynthSuite Settings window: RynthAi's Settings panel (RynthCore's `SettingsFace`, over its
 //! `SettingsSchema`) ported as it is, with a row for every setting RynthAi has, in its order, with
 //! its label, tooltip, kind, range, default and the condition that shows it.
 //!
@@ -35,8 +35,8 @@ use crate::ui::paint::Painter;
 use crate::ui::Outcome;
 
 pub use bind::{
-    gate_of, Bind, Client, Code, HuntField, LandField, LootField, Press, HUD_ELEMENTS, LAYOUT_OPEN,
-    LOG_FOLDER, NOTHING_POPPED, NO_CHARACTER, NO_CORPSE, NO_FOLDER,
+    gate_of, Bind, Client, Code, HuntField, LandField, LootField, MarkField, Press, HUD_ELEMENTS,
+    LAYOUT_OPEN, LOG_FOLDER, NOTHING_POPPED, NO_CHARACTER, NO_CORPSE, NO_FOLDER,
 };
 pub use ports::{Gap, Port, Status};
 
@@ -473,7 +473,7 @@ impl Data {
 }
 
 impl Windows {
-    /// The RynthAi Settings window's body.
+    /// The RynthSuite Settings window's body.
     pub(super) fn rynth_settings_window(
         &mut self,
         p: &mut Painter<'_>,
@@ -486,22 +486,27 @@ impl Windows {
             pyreal_rynthai_panel::theme::Theme::pyreal(ctx.colours.text(), ctx.colours.dim());
         self.rynth_settings.scheme_colours = Some(pyreal.shown(p.art));
         let data = self.rynth_data(state);
+        let size = self.rynthai.state.prefs.size;
         let panel = &mut self.rynth_settings;
         panel.controls.clear();
         panel.texts.clear();
         let theme =
             pyreal_rynthai_panel::theme::Theme::of(ctx, self.options_page.rynth_colours.custom());
         let mut pen = draw::Pen {
-            p,
-            ctx,
-            t: theme,
+            ui: pyreal_rynthai_panel::ui::Ui::with_theme(p, ctx, size, theme),
             s: panel,
             data: &data,
             asks: Vec::new(),
-            tip: None,
         };
         pen.frame(body);
-        let (asks, tip) = (pen.asks, pen.tip);
+        let draw::Pen { ui, s, asks, .. } = pen;
+        let (controls, texts, tip) = ui.finish();
+        s.controls.extend(controls);
+        s.texts.extend(texts);
+        if let Some((title, lines)) = &tip {
+            s.texts.push(title.clone());
+            s.texts.extend(lines.iter().cloned());
+        }
         if self.tip.is_none() {
             self.tip = tip;
         }

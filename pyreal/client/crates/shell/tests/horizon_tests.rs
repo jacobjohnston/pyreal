@@ -2335,6 +2335,7 @@ fn the_classic_layout_binds_the_original_game_s_keys_and_the_interface_s_own_on_
     // The interface's own keys, on keys the game left free.
     assert_eq!(does(0x2C, ALT), ["HideInterface"], "Alt+Z");
     assert_eq!(does(0x58, SHIFT), ["ToggleBugReport"], "Shift+F12");
+    assert_eq!(does(0x13, CTRL), ["ToggleRynthSuite"], "Ctrl+R");
     assert_eq!(does(0x58, CTRL), ["CaptureScreenshot"], "Ctrl+F12");
     assert_eq!(does(0x25, CTRL), ["MarkKeep"], "Ctrl+K");
     assert_eq!(does(0x2F, 0), ["LookAtFront"], "V");
@@ -2474,8 +2475,8 @@ fn a_classic_player_s_own_keys_are_read_back_at_the_next_start() {
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn the_modern_layout_hides_the_interface_with_alt_z_and_reports_a_bug_with_shift_f12() {
-    use crate::input::horizon_scheme::SHIFT;
+fn the_modern_layout_keeps_alt_z_shift_f12_and_ctrl_r() {
+    use crate::input::horizon_scheme::{CTRL, SHIFT};
     let state = std::env::temp_dir().join(format!("pyreal-modern-own-{}", std::process::id()));
     let mut c = Client::new(&state);
     let input = c.shell.shared.input.as_mut().expect("input");
@@ -2485,6 +2486,12 @@ fn the_modern_layout_hides_the_interface_with_alt_z_and_reports_a_bug_with_shift
         ["HideInterface"]
     );
     assert_eq!(bindings_of(&live, &live, 0x58, SHIFT), ["ToggleBugReport"]);
+    assert_eq!(bindings_of(&live, &live, 0x13, CTRL), ["ToggleRynthSuite"]);
+    assert_eq!(
+        bindings_of(&live, &live, 0x13, 0),
+        ["MovementRunLock"],
+        "R alone"
+    );
     c.finish();
     let _ = std::fs::remove_dir_all(&state);
 }

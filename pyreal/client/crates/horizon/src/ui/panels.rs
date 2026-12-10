@@ -30,6 +30,7 @@ pub mod bug_report;
 pub mod command_buttons;
 mod commerce;
 pub mod component_watch;
+pub mod dungeon_window;
 mod enlighten;
 mod examine;
 pub mod file_exchange;
@@ -51,6 +52,7 @@ mod map_spawns;
 pub mod marks;
 pub mod monster_rules;
 pub mod monsters_tab;
+mod navigate;
 pub mod navigation;
 mod notebook;
 pub mod options;
@@ -66,6 +68,7 @@ pub mod rynthai;
 pub mod scribe;
 mod sense;
 mod social;
+pub use social::ALLEGIANCE_REFRESH_SECONDS;
 pub mod sort;
 mod spells;
 mod split;
@@ -73,7 +76,6 @@ mod stats;
 pub mod tidy;
 pub mod titles;
 pub mod tracker;
-mod travel;
 pub mod world;
 pub mod xp_tracker;
 
@@ -111,8 +113,6 @@ pub enum WindowId {
     Burden,
     /// An administrator's commands.
     Admin,
-    /// A trip to a place by walking, portals and recalls, beside the map.
-    Travel,
     /// Report a Bug.
     BugReport,
     /// Loot sorting's rules.
@@ -140,13 +140,17 @@ pub enum WindowId {
     RynthSettings,
     /// Level VIII scroll crafting.
     Scribe,
+    /// RynthAi's dungeon map and its route editor.
+    DungeonMap,
+    /// Buttons that each send a chat line, in RynthSuite's look.
+    CommandButtons,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -170,7 +174,6 @@ impl WindowId {
         Self::Vitae,
         Self::Burden,
         Self::Admin,
-        Self::Travel,
         Self::BugReport,
         Self::Enlightenment,
         Self::LootSorting,
@@ -184,6 +187,8 @@ impl WindowId {
         Self::LootEditor,
         Self::RynthSettings,
         Self::Scribe,
+        Self::DungeonMap,
+        Self::CommandButtons,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -197,6 +202,8 @@ impl WindowId {
                 | Self::Items
                 | Self::LootEditor
                 | Self::RynthSettings
+                | Self::DungeonMap
+                | Self::CommandButtons
         )
     }
 
@@ -217,12 +224,12 @@ impl WindowId {
             "house" => Self::House,
             "chess" | "game-center" => Self::GameCenter,
             "admin" => Self::Admin,
-            "travel" => Self::Travel,
             "bug-report" | "report-a-bug" => Self::BugReport,
             "enlightenment" => Self::Enlightenment,
             "rynthai" | "rynth" => Self::RynthAi,
             "monsters" | "monster-rules" => Self::Monsters,
             "navigation" | "nav" | "routes" => Self::Navigation,
+            "dungeon-map" | "dungeonmap" => Self::DungeonMap,
             "items" | "item-rules" => Self::Items,
             "loot-editor" | "loot-rules" => Self::LootEditor,
             "rynth-settings" | "rynthai-settings" | "advanced-settings" => Self::RynthSettings,
@@ -231,6 +238,7 @@ impl WindowId {
             "loot-sorting" => Self::LootSorting,
             "scribe" | "scrolls" => Self::Scribe,
             "filter-items" | "filter" => Self::FilterItems,
+            "command-buttons" | "buttons" => Self::CommandButtons,
             _ => return None,
         })
     }
@@ -260,7 +268,6 @@ impl WindowId {
             Self::Vitae => "Vitae",
             Self::Burden => "Burden",
             Self::Admin => "Admin",
-            Self::Travel => "Travel",
             Self::BugReport => "Report a Bug",
             Self::Enlightenment => "Enlightenment",
             Self::AwayReport => "While You Were Away",
@@ -270,10 +277,12 @@ impl WindowId {
             Self::FilterItems => "Filter Items",
             Self::Monsters => "Monsters",
             Self::Navigation => "Navigation",
+            Self::DungeonMap => "Dungeon Map",
             Self::Items => "Items",
             Self::LootEditor => "Loot Editor",
-            Self::RynthSettings => "RynthAi Settings",
+            Self::RynthSettings => "RynthSuite Settings",
             Self::Scribe => "Level VIII Scrolls",
+            Self::CommandButtons => "Command Buttons",
             Self::Plugin(_) => "Plugin",
         }
     }
@@ -290,8 +299,9 @@ impl WindowId {
             Self::Social => ((600.0, 454.0), (560.0, 200.0)),
             Self::Allegiance => ((520.0, 474.0), (640.0, 160.0)),
             Self::Map => ((562.0, 594.0), (680.0, 120.0)),
-            // Wide enough for its eight tabs' names.
-            Self::Options => ((840.0, 554.0), (560.0, 180.0)),
+            // Wide enough for its seven tabs' names.
+            // Tall enough to show the Markers row and every Marker Visibility box together.
+            Self::Options => ((840.0, 566.0), (560.0, 180.0)),
             Self::Layout => ((420.0, 254.0), (760.0, 300.0)),
             Self::Examine => ((440.0, 514.0), (1180.0, 160.0)),
             Self::Loot => ((440.0, 374.0), (560.0, 260.0)),
@@ -308,7 +318,6 @@ impl WindowId {
             Self::Vitae => ((420.0, 434.0), (1240.0, 120.0)),
             Self::Burden => ((420.0, 334.0), (1240.0, 120.0)),
             Self::Admin => ((880.0, 654.0), (300.0, 100.0)),
-            Self::Travel => ((440.0, 534.0), (1160.0, 210.0)),
             Self::BugReport => ((600.0, 494.0), (420.0, 130.0)),
             Self::Enlightenment => ((520.0, 520.0), (660.0, 120.0)),
             Self::AwayReport => ((600.0, 580.0), (20.0, 150.0)),
@@ -317,11 +326,12 @@ impl WindowId {
             // Room on its left for the widest drawer to slide out.
             Self::RynthAi => ((340.0, 230.0), (340.0, 120.0)),
             // Wide enough for the table's thirteen columns, as RynthAi's Damage panel.
-            Self::Monsters => ((1220.0, 640.0), (350.0, 150.0)),
+            Self::Monsters => ((1100.0, 540.0), (350.0, 150.0)),
             // Wide enough for the add bar's tiles in a row, tall enough for a dozen steps.
-            Self::Navigation => ((980.0, 780.0), (380.0, 90.0)),
-            // A row's name, its arrows, its element and its switches, as RynthAi's Items panel.
-            Self::Items => ((660.0, 880.0), (700.0, 60.0)),
+            Self::Navigation => ((700.0, 520.0), (380.0, 90.0)),
+            Self::DungeonMap => ((620.0, 640.0), (40.0, 120.0)),
+            // A row's name, its arrows, its element and its switches at the RynthAi panel's size.
+            Self::Items => ((600.0, 740.0), (700.0, 60.0)),
             // Wide enough for a rule's requirements in words beside its name and action.
             Self::LootEditor => ((1000.0, 640.0), (300.0, 120.0)),
             // RynthAi's sidebar of fourteen tabs and, beside it, rows with room for a badge.
@@ -331,6 +341,8 @@ impl WindowId {
             Self::Scribe => ((560.0, 620.0), (420.0, 90.0)),
             // Opened from the inventory, it first stands beside it: [`Windows::filter_button`].
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
+            // A few rows of buttons, or their edit rows; at the RynthAi panel's size.
+            Self::CommandButtons => ((520.0, 300.0), (560.0, 220.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
             Self::Plugin(n) => {
                 #[allow(clippy::cast_precision_loss)]
@@ -659,6 +671,8 @@ pub struct Windows {
     /// Whether the HUD shows its party bars, which need the fellowship's updates.
     pub party_bars: bool,
     allegiance_updates: bool,
+    /// When the allegiance was last asked for, on the game's clock.
+    allegiance_asked: f64,
     fellowship_name: String,
     friend_name: String,
     typing_field: u32,
@@ -759,6 +773,8 @@ pub struct Windows {
     pub auto_assess: crate::ui::auto_assess::AutoAssess,
     /// Item details show what is worn in the same place without Shift held.
     pub compare_worn: bool,
+    /// A skill's tooltip shows how attributes make its base.
+    pub skill_formulas: bool,
     /// The items on Item Counts, whether the setting shows it, and where the Quest Tracker's
     /// foot was last drawn, which it stands under.
     pub item_counts: item_counts::ItemCounts,
@@ -781,11 +797,13 @@ pub struct Windows {
     pub monster_rules: monster_rules::MonsterRulesPanel,
     /// The Navigation window: RynthAi's Navigation tab over the route open in it.
     pub navigation: navigation::NavigationPanel,
+    /// The Dungeon Map window: the route open in the Navigation window on the dungeon's floors.
+    pub dungeon_window: dungeon_window::DungeonWindow,
     /// The Items window: RynthAi's panel over the weapons and consumables automation uses.
     pub item_rules: item_rules::ItemRulesPanel,
     /// The Loot Editor window: RynthAi's editor over the loot profiles.
     pub loot_editor: loot_editor::LootEditorPanel,
-    /// The RynthAi Settings window: RynthAi's Settings with a row for each of its settings.
+    /// The RynthSuite Settings window: RynthAi's Settings with a row for each of its settings.
     pub rynth_settings: rynth_settings::RynthSettingsPanel,
     /// The Level VIII Scrolls window.
     pub scribe: scribe::ScribePanel,
@@ -797,16 +815,16 @@ pub struct Windows {
     pub player_shop_chosen: Option<u32>,
     pub player_shop_count: u32,
     pub player_shop_drawn: shop::PlayerShopDrawn,
-    /// The Settings window's Command Buttons tab's lists, whether it is editing, how far it is scrolled, and its
-    /// open list.
+    /// The Command Buttons window's lists, whether it is editing, how far it is scrolled, and its
+    /// open list and where that list was last drawn.
     pub command_buttons: command_buttons::CommandButtons,
     pub buttons_editing: bool,
     buttons_scroll: f32,
     buttons_list: Option<command_buttons::ScopeList>,
-    buttons_list_top: usize,
+    buttons_list_at: Option<Rect>,
     /// The button whose colour is being picked.
     pub buttons_picking: Option<(command_buttons::Scope, usize)>,
-    /// The Command Buttons tab's controls this frame by name, for tests.
+    /// The Command Buttons window's controls this frame by name, for tests.
     pub buttons_controls: Vec<(String, Rect)>,
     pub sorter: sort::Sorter,
     pub sort_loot: bool,
@@ -850,8 +868,6 @@ pub struct Windows {
     my_quests_asked: Option<f64>,
     /// Where the Timers tab drew its views, Refresh, its status and its setting this frame.
     pub timers_parts: Vec<(String, Rect)>,
-    /// Whether the map leaves the journal's pages off.
-    pub map_journal_hidden: bool,
     /// The places written on the open page this frame, each a link to the map: where, and which.
     pub notebook_links: Vec<(Rect, (f64, f64))>,
     /// The chosen contract's places this frame, each a link that sets the waypoint: where, and which.
@@ -874,8 +890,8 @@ pub struct Windows {
     pub map_picture: Option<Rect>,
     /// Which part of the picture the map window shows.
     pub map_view: map::MapView,
-    /// The Travel window's destination and choices.
-    pub travel: crate::ui::travel::Travel,
+    /// Navigate's plan waited for.
+    pub navigate: crate::ui::travel::Navigate,
     /// Sense's names and what it has told.
     pub sense: crate::ui::sense::Sense,
     /// The dungeon map: the floors of the dungeon the player is in, and its view.
@@ -899,8 +915,7 @@ pub struct Windows {
 
 impl Windows {
     /// Open the window named `name` (as `--horizon-open` spells it) once the world is up. The
-    /// Journal's Deaths tab is `deaths`, its Sense tab `sense`, and the Settings window's
-    /// Command Buttons tab `command-buttons`.
+    /// Journal's Deaths tab is `deaths` and its Sense tab `sense`.
     pub fn open_by_name(&mut self, name: &str) {
         if matches!(name, "deaths" | "death-recap") {
             self.pending.push(WindowId::Journal);
@@ -908,9 +923,6 @@ impl Windows {
         } else if name == "sense" {
             self.pending.push(WindowId::Journal);
             self.show_journal_tab(JournalTab::Sense);
-        } else if matches!(name, "command-buttons" | "buttons") {
-            self.pending.push(WindowId::Options);
-            self.options_page.tab = options::tab::COMMAND_BUTTONS;
         } else if let Some(id) = WindowId::from_name(name) {
             if id == WindowId::FilterItems {
                 self.pending.push(WindowId::Inventory);
@@ -966,6 +978,12 @@ impl Windows {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
             WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
             WindowId::RynthAi => (self.rynthai.size.unwrap_or(size), pos),
+            // Its body draws at the dashboard's size, so it grows and shrinks with it.
+            id if rynthai::follows_size(id) => {
+                #[allow(clippy::cast_precision_loss)] // LINT-OK: a percent.
+                let k = self.rynthai.state.prefs.size.clamp(50, 200) as f32 / 100.0;
+                ((size.0 * k, size.1 * k), pos)
+            }
             _ => (size, pos),
         }
     }
@@ -1336,21 +1354,24 @@ impl Windows {
             self.sort_menu = None;
         }
         // Escape closes the window on top, but for a key the key bindings page is waiting for, a
-        // dropdown list open in the settings, Filter Items, Command Buttons or the RynthAi panel,
-        // and a text box with the keyboard, which take it themselves.
+        // dropdown list open in the settings, Filter Items, Command Buttons, the RynthAi panel or
+        // the Map's menu, and a text box with the keyboard, which take it themselves.
         let capturing = state
             .key_bindings
             .as_ref()
             .is_some_and(|k| k.capture.is_some())
             || self.options_page.menu.is_some()
             || self.filter_list.is_some()
-            || self.buttons_list.is_some()
+            || self.buttons_list_open()
             || (self.is_open(WindowId::RynthAi) && self.rynthai.state.popup.is_some())
             || (self.is_open(WindowId::Monsters) && self.monster_rules.takes_escape())
             || (self.is_open(WindowId::Navigation) && self.navigation.takes_escape())
+            || (self.is_open(WindowId::DungeonMap) && self.dungeon_window.takes_escape())
             || (self.is_open(WindowId::Items) && self.item_rules.takes_escape())
             || (self.is_open(WindowId::LootEditor) && self.loot_editor.takes_escape())
             || (self.is_open(WindowId::RynthSettings) && self.rynth_settings.takes_escape())
+            || (self.is_open(WindowId::Map)
+                && (self.map_view.menu.is_some() || self.map_view.route_ask.is_some()))
             || self.has_text_focus();
         if !capturing && self.menu_open() && ctx.input.take_key(vk::ESCAPE) {
             // An item menu, its Sort Into list and the split box close before any window.
@@ -1402,6 +1423,9 @@ impl Windows {
         }
         if !self.is_open(WindowId::Navigation) {
             self.navigation.closed();
+        }
+        if !self.is_open(WindowId::DungeonMap) {
+            self.dungeon_window.closed();
         }
         if !self.is_open(WindowId::Items) {
             self.item_rules.closed();
@@ -1479,6 +1503,30 @@ impl Windows {
                 let saved = self.rynthai.state.prefs.at;
                 let keep = rynthai::keep(&self.rynthai.state);
                 rynthai::bare_window(p, ctx, &mut s, size, (pos.0 * k, pos.1 * k), saved, keep)
+            } else if let Some(glyph) = rynthai::flat_glyph(id) {
+                let frame = pyreal_rynthai_panel::flat::Frame {
+                    title: &title,
+                    glyph,
+                    opacity: self.rynthai.state.prefs.opacity,
+                    size: if rynthai::follows_size(id) {
+                        self.rynthai.state.prefs.size
+                    } else {
+                        100
+                    },
+                };
+                let theme = pyreal_rynthai_panel::theme::Theme::of(
+                    ctx,
+                    self.options_page.rynth_colours.custom(),
+                );
+                pyreal_rynthai_panel::flat::window(
+                    p,
+                    ctx,
+                    &mut s,
+                    theme,
+                    frame,
+                    size,
+                    (pos.0 * k, pos.1 * k),
+                )
             } else {
                 kit::window(p, ctx, &mut s, &title, size, (pos.0 * k, pos.1 * k))
             };
@@ -1570,7 +1618,6 @@ impl Windows {
             WindowId::Vitae => self.vitae(p, ctx, state, body),
             WindowId::Burden => self.burden(p, ctx, state, body),
             WindowId::Admin => self.admin_window(p, ctx, state, body, out),
-            WindowId::Travel => self.travel_window(p, ctx, state, body, out),
             WindowId::BugReport => self.bug_report_window(p, ctx, body),
             WindowId::LootSorting => self.loot_sorting_window(p, ctx, state, body, out),
             WindowId::FilterItems => self.filter_items_window(p, ctx, state, body),
@@ -1580,10 +1627,12 @@ impl Windows {
             WindowId::RynthAi => self.rynthai_window(p, ctx, state, body, out),
             WindowId::Monsters => self.monster_rules_window(p, ctx, state, body),
             WindowId::Navigation => self.navigation_window(p, ctx, state, body),
+            WindowId::DungeonMap => self.dungeon_map_window(p, ctx, state, body),
             WindowId::Items => self.item_rules_window(p, ctx, state, body),
             WindowId::LootEditor => self.loot_editor_window(p, ctx, state, body),
             WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body, out),
             WindowId::Scribe => self.scribe_window(p, ctx, body),
+            WindowId::CommandButtons => self.command_buttons_window(p, ctx, state, body),
             WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
         }
     }

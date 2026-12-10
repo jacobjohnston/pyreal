@@ -1,15 +1,17 @@
-//! The Loot Editor's pages, bars and lists.
+//! The Loot Editor's pages, bars and lists, in RynthSuite's flat look.
 
+use pyreal_rynthai_panel::flat::{self, Entry, Look, RowMark};
+use pyreal_rynthai_panel::glyphs::Glyph;
 use pyreal_rynthai_panel::theme::Theme;
+use pyreal_rynthai_panel::ui::Face;
 
 use super::model::{self, Kind, LootRule, ACTIONS, KEEP_UP_TO};
-use super::pen::{Look, Pen, OVER_WASH, RED, SMALL, TEXT};
+use super::pen::{Pen, FORM_ROW, KEY_H, NUMBER, RED, ROW, SIDE};
 use super::{
     vocab, Confirm, Data, LootEditRequest, Naming, Page, Pop, Popup, Then, Verdict, FILTER_BOX,
     NAME_BOX, SEARCH_BOX,
 };
 use crate::draw::Rect;
-use crate::ui::kit;
 use crate::ui::paint::Align;
 
 /// `n` as a length on the screen.
@@ -24,6 +26,13 @@ fn first_row(offset: f32, row: f32) -> usize {
     usize::try_from(pyreal_primitives::num::to_i32((offset / row).floor())).unwrap_or(0)
 }
 
+/// How many rows `row` tall fit in `h`, at least one.
+fn rows_in(h: f32, row: f32) -> usize {
+    usize::try_from(pyreal_primitives::num::to_i32((h / row).floor()))
+        .unwrap_or(1)
+        .max(1)
+}
+
 /// The action filter's choices: its label and the action, `None` for all.
 const FILTERS: [(&str, Option<i64>); 6] = [
     ("All", None),
@@ -32,6 +41,23 @@ const FILTERS: [(&str, Option<i64>); 6] = [
     ("Salvage", Some(2)),
     ("Sell", Some(3)),
     ("Read", Some(4)),
+];
+
+/// The pages' strip, its labels in lower case: the strip shows them in capitals and names its
+/// cells by them (`page rules`, `page items`).
+const PAGES: [(&str, Page, &str, &str); 2] = [
+    (
+        "rules",
+        Page::Rules,
+        "Rules",
+        "The profile's rules, first to last.",
+    ),
+    (
+        "items",
+        Page::Items,
+        "Items",
+        "Tries the profile as edited on the items you carry and in the open corpse or chest.",
+    ),
 ];
 
 /// What Save says while there is nothing to save, and while nothing is open.
@@ -67,35 +93,45 @@ pub(super) struct Covered {
 }
 
 /// A list's line height, and how many it shows before it scrolls.
-const ITEM: f32 = 26.0;
+const ITEM: f32 = 22.0;
 const ITEMS: usize = 14;
 
 impl Pen<'_, '_, '_> {
     // ---- The bars ----
 
     /// The file bar and the search bar: where the page starts.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn toolbar(&mut self, body: Rect, data: &Data) -> f32 {
-        let h = self.u(24.0);
+        let h = self.u(KEY_H);
         let gap = self.u(6.0);
-        let x0 = body.x + self.u(8.0);
-        let mut y = body.y + self.u(6.0);
+        let x0 = body.x;
+        let mut y = body.y;
         let in_use = |f: &str| {
             data.in_use
                 .as_deref()
                 .is_some_and(|u| u.eq_ignore_ascii_case(f))
         };
         // The profile.
-        let pr = Rect::new(x0, y, self.u(260.0), h);
-        let (label, colour) = match &self.s.file {
-            Some(f) if in_use(f) => (format!("{f}   (in use)"), self.t.accent),
-            Some(f) => (f.clone(), self.t.accent),
-            None if data.profiles.is_empty() => ("No profiles yet".to_owned(), self.t.dim),
-            None => ("Choose a profile".to_owned(), self.t.dim),
+        let pr = Rect::new(x0, y, self.u(230.0), h);
+        let chosen = self.s.file.as_ref().map(|f| {
+            if in_use(f) {
+                format!("{f}   (in use)")
+            } else {
+                f.clone()
+            }
+        });
+        let hint = if data.profiles.is_empty() {
+            "No profiles yet"
+        } else {
+            "Choose a profile"
         };
-        if self.choice("profile", pr, &label, colour) {
+        self.s
+            .texts
+            .push(chosen.clone().unwrap_or_else(|| hint.to_owned()));
+        if self.choice_hint("profile", pr, chosen.as_deref(), hint) {
             self.open_popup(Pop::Profiles, pr);
         }
-        if self.ctx.over_quiet(&pr) {
+        if self.over(&pr) {
             self.tip(
                 "Loot profile",
                 &["The profile being edited, from the Loot folder. The one Auto-Loot uses says (in use)."],
@@ -105,13 +141,13 @@ impl Pen<'_, '_, '_> {
         // Save.
         let dirty = self.s.dirty();
         let look = if self.s.doc.is_none() {
-            Look::Greyed(NOTHING_OPEN)
+            Look::Off(NOTHING_OPEN)
         } else if dirty {
             Look::Lit
         } else {
-            Look::Greyed(NOTHING_TO_SAVE)
+            Look::Off(NOTHING_TO_SAVE)
         };
-        let (r, click) = self.button_at(
+        let (r, click) = self.key_at(
             "save",
             x,
             y,
@@ -124,11 +160,11 @@ impl Pen<'_, '_, '_> {
         }
         x = r.right() + gap;
         // The file menu.
-        let fr = Rect::new(x, y, self.u(78.0), h);
-        if self.choice("file menu", fr, "File", self.t.text) {
+        let fr = Rect::new(x, y, self.u(74.0), h);
+        if self.choice("file menu", fr, "File") {
             self.open_popup(Pop::FileMenu, fr);
         }
-        if self.ctx.over_quiet(&fr) {
+        if self.over(&fr) {
             self.tip(
                 "File",
                 &["New, Save As, Rename, Move to Deleted and Reload."],
@@ -138,83 +174,64 @@ impl Pen<'_, '_, '_> {
         // Auto-Loot's profile.
         self.use_button(x, y, data);
         if dirty {
-            let r = Rect::new(body.right() - self.u(130.0), y, self.u(122.0), h);
-            self.text(r, SMALL, self.t.accent, Align::Right, "Unsaved changes");
+            let r = Rect::new(body.right() - self.u(140.0), y, self.u(140.0), h);
+            let accent = self.t().accent;
+            self.text(r, Face::Narrow10, accent, Align::Right, "Unsaved changes");
         }
-        y += h + self.u(8.0);
+        y += h + self.u(6.0);
         // The search and the action filter.
-        let sr = Rect::new(x0, y, self.u(250.0), h);
-        self.note("search", sr);
-        kit::text_box(
-            self.p,
-            self.ctx,
+        let sr = Rect::new(x0, y, self.u(230.0), h);
+        let entry = Entry {
+            hint: "Search names and requirements",
+            ..Entry::default()
+        };
+        flat::entry(
+            &mut self.ui,
+            "search",
             sr,
             &mut self.s.search,
             &mut self.s.focus,
             SEARCH_BOX,
+            entry,
         );
-        if self.s.search.is_empty() && self.s.focus != SEARCH_BOX {
-            let inner = Rect::new(sr.x + self.u(8.0), sr.y, sr.w - self.u(12.0), sr.h);
-            self.text(
-                inner,
-                SMALL,
-                self.t.faint,
-                Align::Left,
-                "Search names and requirements",
-            );
+        // The pages' strip at the right; the filter as wide as it may be up to it.
+        let pw = self.u(2.0 * 70.0);
+        let pr = Rect::new(body.right() - pw, y, pw, h);
+        let fw = self.u(6.0 * 58.0).min(pr.x - gap - sr.right() - gap);
+        let fr = Rect::new(sr.right() + gap, y, fw.max(0.0), h);
+        let labels: Vec<&str> = FILTERS.iter().map(|(l, _)| *l).collect();
+        let chosen = FILTERS.iter().position(|(_, a)| *a == self.s.filter);
+        if let Some(i) = flat::segments(&mut self.ui, "filter", fr, &labels, chosen, None) {
+            self.s.filter = FILTERS[i].1;
+            self.s.list_scroll = 0.0;
+            if self.s.page != Page::Rules {
+                self.s.page = Page::Rules;
+            }
         }
-        let mut x = sr.right() + gap;
-        for (label, action) in FILTERS {
-            let look = if self.s.filter == action {
-                Look::Lit
-            } else {
-                Look::Plain
-            };
-            let (r, click) = self.button_at(
-                &format!("filter {label}"),
-                x,
-                y,
-                label,
-                look,
-                "Shows only the rules of this action.",
-            );
-            if click {
-                self.s.filter = action;
-                self.s.list_scroll = 0.0;
-                if self.s.page != Page::Rules {
-                    self.s.page = Page::Rules;
-                }
+        for (i, (label, _)) in FILTERS.iter().enumerate() {
+            if self.over(&cell(fr, i, FILTERS.len())) {
+                self.tip(label, &["Shows only the rules of this action."]);
             }
-            x = r.right() + self.u(3.0);
         }
-        // The pages.
-        let mut px = body.right() - self.u(8.0);
-        for (name, label, page, tip) in [
-            (
-                "page items",
-                "Your Items",
-                Page::Items,
-                "Tries the profile as edited on the items you carry and in the open corpse or chest.",
-            ),
-            ("page rules", "Rules", Page::Rules, "The profile's rules, first to last."),
-        ] {
-            let w = self.measure(TEXT, label) + self.u(22.0);
-            px -= w;
-            let r = Rect::new(px, y, w, h);
-            let on = self.s.page == page
-                || (page == Page::Rules && matches!(self.s.page, Page::Rule(_)));
-            if self.button(name, r, label, if on { Look::Lit } else { Look::Plain }) {
-                self.s.page = page;
+        // The pages. A rule's page lights Rules, which goes back to the list.
+        let labels: Vec<&str> = PAGES.iter().map(|(l, ..)| *l).collect();
+        let page = match self.s.page {
+            Page::Rule(_) => Page::Rules,
+            p => p,
+        };
+        let chosen = PAGES.iter().position(|(_, p, ..)| *p == page);
+        if let Some(i) = flat::tabs(&mut self.ui, "page", pr, &labels, chosen, None) {
+            self.s.page = PAGES[i].1;
+        }
+        for (i, (_, _, title, tip)) in PAGES.iter().enumerate() {
+            if self.over(&cell(pr, i, PAGES.len())) {
+                self.tip(title, &[tip]);
             }
-            if self.ctx.over_quiet(&r) {
-                self.tip(label, &[tip]);
-            }
-            px -= self.u(3.0);
         }
         y + h + self.u(8.0)
     }
 
-    /// Use for Auto-Loot: the profile open becomes Auto-Loot's; pressed in while it is.
+    /// Use for Auto-Loot: the profile open becomes Auto-Loot's; lit while it is.
     fn use_button(&mut self, x: f32, y: f32, data: &Data) {
         let file = self.s.file.clone();
         let in_use = file.as_ref().is_some_and(|f| {
@@ -227,23 +244,24 @@ impl Pen<'_, '_, '_> {
         } else {
             "Use for Auto-Loot"
         };
+        self.s.texts.push(label.to_owned());
         if let Some(why) = &data.refused {
-            let (r, _) = self.button_at(
+            let (r, _) = self.key_at(
                 "use",
                 x,
                 y,
                 label,
-                Look::Greyed("This world's rules don't allow Auto-Loot."),
+                Look::Off("This world's rules don't allow Auto-Loot."),
                 "",
             );
-            if self.ctx.over_quiet(&r) {
-                self.tip = None;
+            if self.over(&r) {
+                self.ui.clear_tip();
                 self.tip(label, &[why.as_str()]);
             }
             return;
         }
         let Some(file) = file else {
-            let _ = self.button_at("use", x, y, label, Look::Greyed(NOTHING_OPEN), "");
+            let _ = self.key_at("use", x, y, label, Look::Off(NOTHING_OPEN), "");
             return;
         };
         let (look, tip) = if in_use {
@@ -258,7 +276,7 @@ impl Pen<'_, '_, '_> {
                 "Auto-Loot and Auto-Sell use this profile, as saved, from now on.",
             )
         };
-        let (_, click) = self.button_at("use", x, y, label, look, tip);
+        let (_, click) = self.key_at("use", x, y, label, look, tip);
         if click {
             if in_use {
                 self.s.use_asked = Some(None);
@@ -270,13 +288,14 @@ impl Pen<'_, '_, '_> {
         }
     }
 
-    /// The bar at the foot: a question, a name box, or the page's buttons and the last sentence.
+    /// The bar at the foot: a question, a name box, or the page's keys and the last sentence.
     pub(super) fn footer(&mut self, bar: Rect, data: &Data) {
         let _ = data;
-        let h = self.u(24.0);
-        let y = bar.y + (bar.h - h) / 2.0;
-        let x0 = bar.x + self.u(8.0);
-        self.fill(Rect::new(bar.x, bar.y, bar.w, self.u(1.0)), self.t.line);
+        let h = self.u(KEY_H);
+        let y = (bar.y + (bar.h - h) / 2.0 + self.u(2.0)).round();
+        let x0 = bar.x;
+        let line = self.t().line;
+        flat::hairline(&mut self.ui, bar.x, bar.y, bar.w, line);
         if let Some(c) = self.s.confirm.clone() {
             self.question(&c, x0, y, bar);
             return;
@@ -287,7 +306,7 @@ impl Pen<'_, '_, '_> {
         }
         let mut x = x0;
         if self.s.doc.is_some() && self.s.page == Page::Rules {
-            let (r, click) = self.button_at(
+            let (r, click) = self.key_at(
                 "add rule",
                 x,
                 y,
@@ -298,8 +317,8 @@ impl Pen<'_, '_, '_> {
             if click {
                 self.add_rule(None);
             }
-            x = r.right() + self.u(6.0);
-            let (r, click) = self.button_at(
+            x = r.right() + self.u(4.0);
+            let (r, click) = self.key_at(
                 "insert rule",
                 x,
                 y,
@@ -313,11 +332,11 @@ impl Pen<'_, '_, '_> {
             }
             x = r.right() + self.u(10.0);
         }
-        let colour = if self.s.said_bad { RED } else { self.t.dim };
+        let colour = if self.s.said_bad { RED } else { self.t().dim };
         let said = self.s.said.clone();
         self.text(
-            Rect::new(x, y, bar.right() - x - self.u(8.0), h),
-            SMALL,
+            Rect::new(x, y, bar.right() - x, h),
+            Face::Narrow10,
             colour,
             Align::Left,
             &said,
@@ -355,25 +374,27 @@ impl Pen<'_, '_, '_> {
                 false,
             ),
         };
-        let mut x = bar.right() - self.u(8.0);
-        let mut buttons = vec![("confirm no", "Cancel", Look::Plain)];
+        let mut x = bar.right();
+        let mut keys = vec![("confirm no", "Cancel", Look::Plain)];
         if no_reload {
-            buttons.push(("confirm reload", "Reload", Look::Plain));
+            keys.push(("confirm reload", "Reload", Look::Plain));
         }
-        buttons.push(("confirm yes", yes, Look::Danger));
+        keys.push(("confirm yes", yes, Look::Danger));
         let mut clicked = None;
-        for (name, label, look) in buttons {
-            let w = self.measure(TEXT, label) + self.u(22.0);
+        for (name, label, look) in keys {
+            let w = self.key_w(label);
             x -= w;
-            if self.button(name, Rect::new(x, y, w, self.u(24.0)), label, look) {
+            self.s.texts.push(label.to_owned());
+            if self.key(name, Rect::new(x, y, w, self.u(KEY_H)), label, look) {
                 clicked = Some(name);
             }
-            x -= self.u(6.0);
+            x -= self.u(4.0);
         }
+        let accent = self.t().accent;
         self.text(
-            Rect::new(x0, y, x - x0 - self.u(6.0), self.u(24.0)),
-            TEXT,
-            self.t.accent,
+            Rect::new(x0, y, x - x0 - self.u(6.0), self.u(KEY_H)),
+            Face::Narrow11,
+            accent,
             Align::Left,
             &words,
         );
@@ -411,53 +432,53 @@ impl Pen<'_, '_, '_> {
     }
 
     fn name_box(&mut self, n: Naming, x0: f32, y: f32, bar: Rect) {
-        let h = self.u(24.0);
+        let h = self.u(KEY_H);
         let label = n.label();
-        let lw = self.measure(TEXT, label) + self.u(10.0);
-        self.text(
-            Rect::new(x0, y, lw, h),
-            TEXT,
-            self.t.text,
-            Align::Left,
-            label,
+        let dim = self.t().dim;
+        let lw = flat::label(&mut self.ui, x0, y, h, label, dim) + self.u(10.0);
+        self.s.texts.push(label.to_owned());
+        let cancel_w = self.key_w("Cancel");
+        let go_w = self.key_w(n.button());
+        let cancel = Rect::new(bar.right() - cancel_w, y, cancel_w, h);
+        let go = Rect::new(cancel.x - self.u(4.0) - go_w, y, go_w, h);
+        let br = Rect::new(
+            x0 + lw,
+            y,
+            (go.x - self.u(8.0) - x0 - lw).min(self.u(360.0)),
+            h,
         );
-        let cancel_w = self.measure(TEXT, "Cancel") + self.u(22.0);
-        let go_w = self.measure(TEXT, n.button()) + self.u(22.0);
-        let cancel = Rect::new(bar.right() - self.u(8.0) - cancel_w, y, cancel_w, h);
-        let go = Rect::new(cancel.x - self.u(6.0) - go_w, y, go_w, h);
-        let br = Rect::new(x0 + lw, y, go.x - self.u(8.0) - x0 - lw, h);
-        self.note("name box", br);
         // The name offered stays all selected until the player types or clicks, so typing
         // replaces it.
         if self.s.name_fresh {
-            if self.ctx.input.down[0] {
+            if self.ui.ctx.input.down[0] {
                 self.s.name_fresh = false;
             } else {
                 let len = self.s.name_typed.chars().count();
-                self.ctx.input.edit.anchor = 0;
-                self.ctx.input.edit.caret = len;
+                self.ui.ctx.input.edit.anchor = 0;
+                self.ui.ctx.input.edit.caret = len;
             }
         }
         let before = self.s.name_typed.clone();
-        let entered = kit::text_box(
-            self.p,
-            self.ctx,
+        let entered = flat::entry(
+            &mut self.ui,
+            "name box",
             br,
             &mut self.s.name_typed,
             &mut self.s.focus,
             NAME_BOX,
+            Entry::default(),
         );
         if self.s.name_typed != before {
             self.s.name_fresh = false;
         }
         let typed = self.s.name_typed.trim().to_owned();
         let look = if typed.is_empty() {
-            Look::Greyed("Type a name first.")
+            Look::Off("Type a name first.")
         } else {
             Look::Plain
         };
-        let go_click = self.button("name go", go, n.button(), look);
-        if self.button("name cancel", cancel, "Cancel", Look::Plain) {
+        let go_click = self.key("name go", go, n.button(), look);
+        if self.key("name cancel", cancel, "Cancel", Look::Plain) {
             self.s.naming = None;
             self.s.focus = 0;
             return;
@@ -535,51 +556,54 @@ impl Pen<'_, '_, '_> {
     // ---- The Rules page ----
 
     pub(super) fn rules_page(&mut self, area: Rect) {
+        let dim = self.t().dim;
         let Some(doc) = self.s.doc.clone() else {
             let words = if self.s.waiting {
                 "Reading the profile..."
             } else {
                 "Choose a profile above, or make one with File, New."
             };
-            self.text(area, TEXT, self.t.dim, Align::Centre, words);
+            self.text(area, Face::Narrow11, dim, Align::Centre, words);
             return;
         };
-        let x = area.x + self.u(8.0);
-        let w = area.w - self.u(16.0);
-        let row = self.u(30.0);
+        let row = self.u(ROW);
         let shown = model::shown_rules(&doc, &self.s.search, self.s.filter);
         let filtered = shown.len() != doc.rules.len();
         // The columns.
-        let cols = Cols::new(self, x, w);
-        let hy = area.y;
-        let head = self.t.dim;
-        for (r, label) in [
-            (cols.on, "On"),
-            (cols.at, "#"),
-            (cols.action, "Action"),
-            (cols.name, "Name"),
-            (cols.words, "Requirements (all must match)"),
-            (cols.items, "Items"),
-        ] {
-            self.text(
-                Rect::new(r.0, hy, r.1, self.u(20.0)),
-                SMALL,
-                head,
-                Align::Left,
-                label,
-            );
-        }
+        let cols = Cols::new(self, area.x, area.w);
+        let head = Rect::new(area.x, area.y, area.w, self.u(20.0));
+        let (at_x, action_x) = (cols.at.0 + self.u(4.0), cols.action.0 + self.u(6.0));
+        // The requirements' head in full where its column has room for it.
+        let caps = self.ui.style(Face::NarrowBold11, self.t().dim, 0.18);
+        let words_head = if self.ui.measure(&caps, "REQUIREMENTS (ALL MUST MATCH)") <= cols.words.1
+        {
+            "Requirements (all must match)"
+        } else {
+            "Requirements"
+        };
+        flat::table_head(
+            &mut self.ui,
+            head,
+            &[
+                ("On", cols.on.0),
+                ("#", at_x),
+                ("Action", action_x),
+                ("Name", cols.name.0),
+                (words_head, cols.words.0),
+                ("Items", cols.items.0),
+            ],
+        );
         let list = Rect::new(
             area.x,
-            hy + self.u(22.0),
+            head.bottom() + self.u(2.0),
             area.w,
-            area.bottom() - hy - self.u(22.0),
+            area.bottom() - head.bottom() - self.u(2.0),
         );
         if doc.rules.is_empty() {
             self.text(
                 list,
-                TEXT,
-                self.t.dim,
+                Face::Narrow11,
+                dim,
                 Align::Centre,
                 "No rules yet: + Add rule makes one. Items no rule matches are not looted.",
             );
@@ -588,23 +612,41 @@ impl Pen<'_, '_, '_> {
         if shown.is_empty() {
             self.text(
                 list,
-                TEXT,
-                self.t.dim,
+                Face::Narrow11,
+                dim,
                 Align::Centre,
                 "No rule matches the search.",
             );
             return;
         }
         let mut offset = self.s.list_scroll;
-        kit::scroll(self.p, self.ctx, list, f(shown.len()) * row, &mut offset);
+        flat::scroll(
+            &mut self.ui,
+            "rules scroll",
+            list,
+            f(shown.len()) * row,
+            &mut offset,
+        );
         self.s.list_scroll = offset;
         let first = first_row(offset, row);
-        let fit = usize::try_from(pyreal_primitives::num::to_i32((list.h / row).floor()))
-            .unwrap_or(1)
-            .max(1);
         let counts = self.counts(doc.rules.len());
-        for (n, at) in shown.iter().skip(first).take(fit).enumerate() {
-            let r = Rect::new(area.x, list.y + row * f(n), area.w - self.u(14.0), row);
+        for (n, at) in shown
+            .iter()
+            .skip(first)
+            .take(rows_in(list.h, row))
+            .enumerate()
+        {
+            let r = Rect::new(
+                area.x,
+                list.y + row * f(n),
+                area.w - self.u(flat::SCROLL_W),
+                row,
+            );
+            let mark = RowMark {
+                selected: self.s.selected == Some(*at),
+                active: false,
+            };
+            flat::table_row(&mut self.ui, r, first + n, mark);
             if self.rule_row(r, &cols, *at, &doc, &counts[*at], filtered) {
                 break;
             }
@@ -627,7 +669,7 @@ impl Pen<'_, '_, '_> {
     }
 
     /// One rule's row: `true` when the list changed under it.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn rule_row(
         &mut self,
         r: Rect,
@@ -639,20 +681,16 @@ impl Pen<'_, '_, '_> {
     ) -> bool {
         let rule = &doc.rules[at];
         let n = doc.rules.len();
-        let (pad, pads) = (self.u(3.0), self.u(6.0));
-        let k = |c: (f32, f32)| Rect::new(c.0, r.y + pad, c.1, r.h - pads);
-        if self.s.selected == Some(at) {
-            self.fill(r, Theme::a(self.t.accent, 0.2));
-        } else if self.ctx.over_quiet(&r) {
-            self.fill(r, OVER_WASH);
-        }
+        let t = self.t();
+        let side = self.u(SIDE);
+        let k = |c: (f32, f32)| Rect::new(c.0, r.y + (r.h - side) / 2.0, c.1, side);
         let on = rule.enabled();
-        if let Some(now) = self.check(&format!("on {at}"), k(cols.on), on, true) {
+        if let Some(now) = self.check(&format!("on {at}"), k(cols.on), "", on) {
             if let Some(d) = self.doc() {
                 d.rules[at].set_enabled(now);
             }
         }
-        if self.ctx.over_quiet(&k(cols.on)) {
+        if self.over(&k(cols.on)) {
             self.tip(
                 "On",
                 &["Off, the rule never matches; it stays in the file, as VTank switches it off."],
@@ -660,17 +698,22 @@ impl Pen<'_, '_, '_> {
         }
         // Its place, typed to move it.
         let place = (at + 1).to_string();
-        if let Some(t) = self.typed(
+        let entry = Entry {
+            numeric: true,
+            align: Align::Centre,
+            hint: "",
+            max: 256,
+            unit: "",
+        };
+        if let Some(typed) = self.typed(
             &format!("at {at}"),
             &format!("at {at}"),
             k(cols.at),
             &place,
-            self.t.text,
-            Align::Centre,
+            entry,
         ) {
-            match t.trim().parse::<usize>() {
-                Ok(to) if filtered => {
-                    let _ = to;
+            match typed.trim().parse::<usize>() {
+                Ok(_) if filtered => {
                     self.s.say_bad(REORDER_FILTERED);
                 }
                 Ok(to) if to >= 1 => {
@@ -685,90 +728,102 @@ impl Pen<'_, '_, '_> {
                     .say_bad("Type the place to move the rule to: 1 is first."),
             }
         }
-        if self.ctx.over_quiet(&k(cols.at)) {
+        if self.over(&k(cols.at)) {
             self.tip("Place", &["Type a number to move the rule there. The first rule an item meets decides it."]);
         }
-        let colour = action_colour(rule.action, &self.t);
-        if self.choice(
-            &format!("action {at}"),
-            k(cols.action),
-            &rule.action_name(),
-            colour,
-        ) {
+        let action = rule.action_name();
+        self.s.texts.push(action.clone());
+        if self.choice(&format!("action {at}"), k(cols.action), &action) {
             self.open_popup(Pop::Action(at), k(cols.action));
         }
-        let name_colour = if on { self.t.text } else { self.t.faint };
         let nr = Rect::new(cols.name.0, r.y, cols.name.1, r.h);
         let wr = Rect::new(cols.words.0, r.y, cols.words.1, r.h);
-        let (over_n, click_n) = self.hit(&format!("rule {at}"), nr, true);
-        let (_, click_w) = self.hit(&format!("words {at}"), wr, true);
-        let _ = over_n;
-        self.text(nr, TEXT, name_colour, Align::Left, &rule.name);
-        self.text(wr, SMALL, self.t.dim, Align::Left, &rule.words());
-        if click_n || click_w {
+        let over_n = self.ui.hit(&format!("rule {at}"), nr, true);
+        let over_w = self.ui.hit(&format!("words {at}"), wr, true);
+        let name_colour = if over_n.over || over_w.over {
+            t.accent
+        } else if on {
+            t.text
+        } else {
+            t.faint
+        };
+        self.text(nr, Face::Narrow11, name_colour, Align::Left, &rule.name);
+        self.text(wr, Face::Narrow10, t.dim, Align::Left, &rule.words());
+        if over_n.click || over_w.click {
             self.s.selected = Some(at);
             self.s.page = Page::Rule(at);
             self.s.rule_scroll = 0.0;
             return true;
         }
         let ir = Rect::new(cols.items.0, r.y, cols.items.1, r.h);
-        let count = if items.is_empty() {
-            "-".to_owned()
+        let (count, colour) = if items.is_empty() {
+            ("-".to_owned(), t.faint)
         } else {
-            items.len().to_string()
+            (items.len().to_string(), t.text)
         };
-        self.text(ir, TEXT, self.t.text, Align::Centre, &count);
-        if !items.is_empty() && self.ctx.over_quiet(&ir) {
+        self.text(ir, Face::Dash10, colour, Align::Centre, &count);
+        if !items.is_empty() && self.over(&ir) {
             let lines: Vec<&str> = items.iter().take(12).map(String::as_str).collect();
             self.tip("This rule decides these items now", &lines);
         }
         // Up, down, copy, remove.
-        let mut bx = cols.buttons;
-        let s = self.u(26.0);
-        let br = |x: f32| Rect::new(x, r.y + pad, s, r.h - pads);
+        let step = side + self.u(2.0);
+        let key = |i: f32| Rect::new(cols.keys + step * i, r.y + (r.h - side) / 2.0, side, side);
         let still = |why: &'static str, can: bool| {
             if can {
                 Look::Plain
             } else {
-                Look::Greyed(why)
+                Look::Off(why)
             }
         };
         let up = if filtered {
-            Look::Greyed(REORDER_FILTERED)
+            Look::Off(REORDER_FILTERED)
         } else {
             still("It is the first rule.", at > 0)
         };
-        if self.button(&format!("up {at}"), br(bx), "^", up) {
+        if self.icon_key(&format!("up {at}"), key(0.0), Glyph::CaretUp, up, "Move up") {
             if let Some(d) = self.doc() {
                 self.s.selected = d.move_rule(at, at - 1);
             }
             return true;
         }
-        bx += s + self.u(3.0);
         let down = if filtered {
-            Look::Greyed(REORDER_FILTERED)
+            Look::Off(REORDER_FILTERED)
         } else {
             still("It is the last rule.", at + 1 < n)
         };
-        if self.button(&format!("down {at}"), br(bx), "v", down) {
+        if self.icon_key(
+            &format!("down {at}"),
+            key(1.0),
+            Glyph::CaretDown,
+            down,
+            "Move down",
+        ) {
             if let Some(d) = self.doc() {
                 self.s.selected = d.move_rule(at, at + 1);
             }
             return true;
         }
-        bx += s + self.u(3.0);
-        if self.button(&format!("copy {at}"), br(bx), "+", Look::Plain) {
+        if self.icon_key(
+            &format!("copy {at}"),
+            key(2.0),
+            Glyph::Copy,
+            Look::Plain,
+            "Duplicate\nCopies the rule below it.",
+        ) {
             if let Some(d) = self.doc() {
                 self.s.selected = d.duplicate(at);
             }
             self.s.say("Rule copied below it.");
             return true;
         }
-        if self.ctx.over_quiet(&br(bx)) {
-            self.tip("Duplicate", &["Copies the rule below it."]);
-        }
-        bx += s + self.u(3.0);
-        if self.button(&format!("remove {at}"), br(bx), "x", Look::Danger) {
+        if self.icon_key(
+            &format!("remove {at}"),
+            key(3.0),
+            Glyph::Trash,
+            Look::Danger,
+            "Remove\nRemoves the rule. Nothing is written until Save.",
+        ) {
             let name = rule.name.clone();
             if let Some(d) = self.doc() {
                 d.rules.remove(at);
@@ -778,12 +833,6 @@ impl Pen<'_, '_, '_> {
                 "Removed {name}. Save to keep it so, or Reload to have it back."
             ));
             return true;
-        }
-        if self.ctx.over_quiet(&br(bx)) {
-            self.tip(
-                "Remove",
-                &["Removes the rule. Nothing is written until Save."],
-            );
         }
         false
     }
@@ -804,91 +853,56 @@ impl Pen<'_, '_, '_> {
             self.s.rule_was = Some((i, rule.clone()));
         }
         let n = doc.rules.len();
-        let x0 = area.x + self.u(8.0);
-        let right = area.right() - self.u(8.0);
-        let h = self.u(24.0);
+        let t = self.t();
+        let x0 = area.x;
+        let right = area.right();
+        let h = self.u(KEY_H);
+        let gap = self.u(4.0);
         let mut y = area.y;
-        // The header.
-        let (r, back) = self.button_at("back", x0, y, "< Rules", Look::Plain, "Back to the list.");
-        if back {
+        // The header: back, which rule, and the keys that act on it.
+        let back = Rect::new(x0, y, self.u(SIDE), h);
+        if self.icon_key(
+            "back",
+            back,
+            Glyph::ArrowLeft,
+            Look::Plain,
+            "Rules\nBack to the list.",
+        ) {
             self.s.page = Page::Rules;
             return;
         }
-        let mut x = r.right() + self.u(10.0);
         let title = format!("Rule {} of {n}", i + 1);
-        let tw = self.measure(TEXT, &title) + self.u(10.0);
-        self.text(
-            Rect::new(x, y, tw, h),
-            TEXT,
-            self.t.accent,
-            Align::Left,
-            &title,
-        );
-        x += tw;
+        self.s.texts.push(title.clone());
+        let title_x = back.right() + self.u(10.0);
+        let tw = flat::label(&mut self.ui, title_x, y, h, &title, t.accent);
+        let mut x = back.right() + self.u(10.0) + tw + self.u(12.0);
         let prev = if i > 0 {
             Look::Plain
         } else {
-            Look::Greyed("It is the first rule.")
+            Look::Off("It is the first rule.")
         };
-        let (r, click) = self.button_at("previous", x, y, "Previous", prev, "");
+        let (r, click) = self.key_at("previous", x, y, "Previous", prev, "");
         if click {
             self.s.page = Page::Rule(i - 1);
             self.s.selected = Some(i - 1);
             return;
         }
-        x = r.right() + self.u(4.0);
+        x = r.right() + gap;
         let next = if i + 1 < n {
             Look::Plain
         } else {
-            Look::Greyed("It is the last rule.")
+            Look::Off("It is the last rule.")
         };
-        let (r, click) = self.button_at("next", x, y, "Next", next, "");
+        let (_, click) = self.key_at("next", x, y, "Next", next, "");
         if click {
             self.s.page = Page::Rule(i + 1);
             self.s.selected = Some(i + 1);
             return;
         }
-        x = r.right() + self.u(10.0);
-        let was = self.s.rule_was.as_ref().map(|(_, r)| r.clone());
-        let revert = if was.as_ref() == Some(&rule) {
-            Look::Greyed("Nothing has changed since this page opened.")
-        } else {
-            Look::Plain
-        };
-        let (r, click) = self.button_at(
-            "revert",
-            x,
-            y,
-            "Revert",
-            revert,
-            "Puts the rule back as it was when this page opened.",
-        );
-        if click {
-            if let (Some(w), Some(d)) = (was, self.doc()) {
-                d.rules[i] = w;
-            }
-            return;
-        }
-        x = r.right() + self.u(4.0);
-        let (r, click) = self.button_at(
-            "duplicate",
-            x,
-            y,
-            "Duplicate",
-            Look::Plain,
-            "Copies the rule below it and opens the copy.",
-        );
-        if click {
-            if let Some(d) = self.doc() {
-                if let Some(at) = d.duplicate(i) {
-                    self.s.page = Page::Rule(at);
-                    self.s.selected = Some(at);
-                }
-            }
-            return;
-        }
-        x = r.right() + self.u(4.0);
-        let (_, click) = self.button_at(
+        // Remove, Duplicate and Revert against the right.
+        let mut x = right;
+        x -= self.key_w("Remove");
+        let (_, click) = self.key_at(
             "delete rule",
             x,
             y,
@@ -908,94 +922,100 @@ impl Pen<'_, '_, '_> {
             ));
             return;
         }
+        x -= gap + self.key_w("Duplicate");
+        let (_, click) = self.key_at(
+            "duplicate",
+            x,
+            y,
+            "Duplicate",
+            Look::Plain,
+            "Copies the rule below it and opens the copy.",
+        );
+        if click {
+            if let Some(d) = self.doc() {
+                if let Some(at) = d.duplicate(i) {
+                    self.s.page = Page::Rule(at);
+                    self.s.selected = Some(at);
+                }
+            }
+            return;
+        }
+        let was = self.s.rule_was.as_ref().map(|(_, r)| r.clone());
+        let revert = if was.as_ref() == Some(&rule) {
+            Look::Off("Nothing has changed since this page opened.")
+        } else {
+            Look::Plain
+        };
+        x -= gap + self.key_w("Revert");
+        let (_, click) = self.key_at(
+            "revert",
+            x,
+            y,
+            "Revert",
+            revert,
+            "Puts the rule back as it was when this page opened.",
+        );
+        if click {
+            if let (Some(w), Some(d)) = (was, self.doc()) {
+                d.rules[i] = w;
+            }
+            return;
+        }
         y += h + self.u(10.0);
         // Name, action, Keep #, on.
-        self.text(
-            Rect::new(x0, y, self.u(48.0), h),
-            TEXT,
-            self.t.dim,
-            Align::Left,
-            "Name",
-        );
-        let nr = Rect::new(x0 + self.u(50.0), y, self.u(300.0), h);
-        if let Some(t) = self.typed(
+        let lw = flat::label(&mut self.ui, x0, y, h, "Name", t.dim) + self.u(8.0);
+        let nr = Rect::new(x0 + lw, y, self.u(260.0), h);
+        if let Some(typed) = self.typed(
             "rule name",
             &format!("name {i}"),
             nr,
             &rule.name,
-            self.t.accent,
-            Align::Left,
+            Entry::default(),
         ) {
             if let Some(d) = self.doc() {
-                d.rules[i].name = t.trim().to_owned();
+                d.rules[i].name = typed.trim().to_owned();
             }
         }
-        let mut x = nr.right() + self.u(14.0);
-        self.text(
-            Rect::new(x, y, self.u(52.0), h),
-            TEXT,
-            self.t.dim,
-            Align::Left,
-            "Action",
-        );
-        x += self.u(54.0);
-        let ar = Rect::new(x, y, self.u(130.0), h);
+        let mut x = nr.right() + self.u(16.0);
+        x += flat::label(&mut self.ui, x, y, h, "Action", t.dim) + self.u(8.0);
+        let ar = Rect::new(x, y, self.u(120.0), h);
         let label = model::action_name(rule.action, None);
-        if self.choice(
-            "rule action",
-            ar,
-            &label,
-            action_colour(rule.action, &self.t),
-        ) {
+        if self.choice("rule action", ar, &label) {
             self.open_popup(Pop::Action(i), ar);
         }
-        x = ar.right() + self.u(10.0);
+        x = ar.right() + self.u(16.0);
         if rule.action == KEEP_UP_TO {
-            self.text(
-                Rect::new(x, y, self.u(70.0), h),
-                TEXT,
-                self.t.dim,
-                Align::Left,
-                "Keep up to",
-            );
-            x += self.u(72.0);
+            x += flat::label(&mut self.ui, x, y, h, "Keep up to", t.dim) + self.u(8.0);
             let count = rule.keep_count.unwrap_or(1);
-            let kr = Rect::new(x, y, self.u(130.0), h);
+            let kr = Rect::new(x, y, self.u(110.0), h);
             if let Some(v) = self.number("keep count", kr, count, 0) {
                 if let Some(d) = self.doc() {
                     d.rules[i].keep_count = Some(v);
                 }
             }
-            if self.ctx.over_quiet(&kr) {
+            if self.over(&kr) {
                 self.tip("Keep up to", &["Loots the item until you carry this many."]);
             }
-            x += self.u(140.0);
+            x = kr.right() + self.u(16.0);
         }
-        let cr = Rect::new(x, y, self.u(22.0), h);
-        if let Some(on) = self.check("rule on", cr, rule.enabled(), true) {
+        let cr = Rect::new(x, y, self.u(60.0), h);
+        if let Some(on) = self.check("rule on", cr, "On", rule.enabled()) {
             if let Some(d) = self.doc() {
                 d.rules[i].set_enabled(on);
             }
         }
-        self.text(
-            Rect::new(x + self.u(26.0), y, self.u(40.0), h),
-            TEXT,
-            self.t.text,
-            Align::Left,
-            "On",
-        );
-        y += h + self.u(6.0);
+        y += h + self.u(8.0);
         if let Some(e) = rule.expr.as_deref().filter(|e| !e.trim().is_empty()) {
             let line = format!("Custom expression: {e}");
-            let r = Rect::new(x0, y, right - x0, self.u(18.0));
-            self.text(r, SMALL, self.t.faint, Align::Left, &line);
-            if self.ctx.over_quiet(&r) {
+            let r = Rect::new(x0, y, right - x0, self.u(16.0));
+            self.text(r, Face::Narrow10, t.faint, Align::Left, &line);
+            if self.over(&r) {
                 self.tip(
                     "Custom expression",
                     &["VTank and Pyreal don't use it. It is kept as it is."],
                 );
             }
-            y += self.u(20.0);
+            y += self.u(18.0);
         }
         // What the test says of the item tried.
         let focus = self.s.tested.as_ref().and_then(|t| t.focus.clone());
@@ -1010,48 +1030,45 @@ impl Pen<'_, '_, '_> {
                 format!("Tried on {}: {verdict}.", fc.name)
             }
             _ => {
-                "Select an item, or click one on Your Items, to try it requirement by requirement."
+                "Select an item, or click one on the Items page, to try it requirement by requirement."
                     .to_owned()
             }
         };
         self.text(
-            Rect::new(x0, y, right - x0, self.u(20.0)),
-            SMALL,
-            self.t.dim,
+            Rect::new(x0, y, right - x0, self.u(16.0)),
+            Face::Narrow10,
+            t.dim,
             Align::Left,
             &tried,
         );
         y += self.u(24.0);
-        self.text(
-            Rect::new(x0, y, right - x0, self.u(20.0)),
-            TEXT,
-            self.t.text,
-            Align::Left,
-            "Requirements: an item must meet them all.",
+        y = flat::section(
+            &mut self.ui,
+            x0,
+            y,
+            right - x0,
+            "Requirements (all must match)",
         );
-        y += self.u(24.0);
         // The requirements.
         let listed: Vec<usize> = rule.listed().map(|(j, _)| j).collect();
-        let row = self.u(30.0);
-        let words_h = self.u(40.0);
-        let list = Rect::new(
-            area.x,
-            y,
-            area.w,
-            (area.bottom() - y - words_h - h - self.u(10.0)).max(row),
-        );
+        let row = self.u(FORM_ROW);
+        let foot = h + self.u(8.0) + self.u(2.0 * 15.0) + self.u(4.0);
+        let list = Rect::new(x0, y, right - x0, (area.bottom() - y - foot).max(row));
         let mut offset = self.s.rule_scroll;
-        kit::scroll(self.p, self.ctx, list, f(listed.len()) * row, &mut offset);
+        flat::scroll(
+            &mut self.ui,
+            "requirements scroll",
+            list,
+            f(listed.len()) * row,
+            &mut offset,
+        );
         self.s.rule_scroll = offset;
         let first = first_row(offset, row);
-        let fit = usize::try_from(pyreal_primitives::num::to_i32((list.h / row).floor()))
-            .unwrap_or(1)
-            .max(1);
         if listed.is_empty() {
             self.text(
                 list,
-                TEXT,
-                self.t.dim,
+                Face::Narrow11,
+                t.dim,
                 Align::Centre,
                 "No requirements: this rule matches every item.",
             );
@@ -1060,16 +1077,27 @@ impl Pen<'_, '_, '_> {
             .as_ref()
             .filter(|fc| Some(fc.id) == self.focus(data))
             .and_then(|fc| fc.reqs.get(i).cloned());
-        for (n, j) in listed.iter().skip(first).take(fit).enumerate() {
-            let r = Rect::new(x0, list.y + row * f(n), list.w - self.u(30.0), row);
+        for (n, j) in listed
+            .iter()
+            .skip(first)
+            .take(rows_in(list.h, row))
+            .enumerate()
+        {
+            let r = Rect::new(
+                x0,
+                list.y + row * f(n),
+                list.w - self.u(flat::SCROLL_W),
+                row,
+            );
+            flat::table_row(&mut self.ui, r, first + n, RowMark::default());
             let mark = marks.as_ref().and_then(|m| m.get(*j).copied());
             if self.req_row(r, i, *j, &rule, mark) {
                 break;
             }
         }
         // Add, and the rule in words.
-        let ay = list.bottom() + self.u(6.0);
-        let (r, click) = self.button_at(
+        let ay = list.bottom() + self.u(8.0);
+        let (r, click) = self.key_at(
             "add requirement",
             x0,
             ay,
@@ -1081,11 +1109,18 @@ impl Pen<'_, '_, '_> {
             self.open_popup(Pop::Add(i), r);
         }
         let words = format!("In words: {}", rule.words());
-        let style = self.style(SMALL, self.t.dim);
-        let mut wy = r.bottom() + self.u(6.0);
-        for l in self.p.wrap(&style, &words, right - x0).into_iter().take(2) {
-            self.p.text(&style, x0, wy, &l);
-            wy += self.u(16.0);
+        let style = self.ui.style(Face::Narrow10, t.dim, 0.0);
+        let mut wy = r.bottom() + self.u(4.0);
+        let lh = self.u(15.0);
+        for l in self
+            .ui
+            .p
+            .wrap(&style, &words, right - x0)
+            .into_iter()
+            .take(2)
+        {
+            self.ui.text(style, x0, wy, lh, &l);
+            wy += lh;
         }
         self.s.texts.push(words);
     }
@@ -1100,35 +1135,33 @@ impl Pen<'_, '_, '_> {
         mark: Option<Option<bool>>,
     ) -> bool {
         let q = &rule.reqs[j];
-        let h = r.h - self.u(6.0);
-        let y = r.y + self.u(3.0);
-        let mut x = r.x;
+        let t = self.t();
+        let h = self.u(KEY_H);
+        let y = r.y + (r.h - h) / 2.0;
+        let mut x = r.x + self.u(6.0);
         let never = model::never_matches(q.ty);
-        let tw = self.u(210.0);
-        let type_colour = if never.is_some() {
-            self.t.faint
-        } else {
-            self.t.text
-        };
+        let tw = self.u(180.0);
+        let type_colour = if never.is_some() { t.faint } else { t.text };
         self.text(
             Rect::new(x, y, tw, h),
-            TEXT,
+            Face::Narrow11,
             type_colour,
             Align::Left,
             &model::type_name(q.ty),
         );
         x += tw + self.u(6.0);
-        let buttons = self.u(26.0) * 3.0 + self.u(6.0);
-        let mark_w = self.u(110.0);
-        let fields_right = r.right() - buttons - mark_w - self.u(8.0);
+        let side = self.u(SIDE);
+        let keys = side * 3.0 + self.u(4.0) + self.u(6.0);
+        let mark_w = self.u(96.0);
+        let fields_right = r.right() - keys - mark_w - self.u(8.0);
         match model::fields(q.ty) {
             Some(fields) => {
                 for (k, (label, kind)) in fields.iter().enumerate() {
-                    let lw = self.measure(SMALL, label) + self.u(6.0);
+                    let lw = self.measure(Face::Narrow10, label) + self.u(6.0);
                     self.text(
                         Rect::new(x, y, lw, h),
-                        SMALL,
-                        self.t.dim,
+                        Face::Narrow10,
+                        t.dim,
                         Align::Left,
                         label,
                     );
@@ -1136,12 +1169,12 @@ impl Pen<'_, '_, '_> {
                     let w = match kind {
                         Kind::Pattern => self.u(170.0),
                         Kind::Whole | Kind::Number | Kind::YesNo => self.u(80.0),
-                        _ => self.u(160.0),
+                        _ => self.u(150.0),
                     }
                     .min((fields_right - x).max(self.u(40.0)));
                     let br = Rect::new(x, y, w, h);
                     self.line_box(br, i, j, k, *kind, q);
-                    x += w + self.u(8.0);
+                    x += w + self.u(10.0);
                 }
             }
             None => {
@@ -1149,62 +1182,78 @@ impl Pen<'_, '_, '_> {
                 let rr = Rect::new(x, y, (fields_right - x).max(self.u(40.0)), h);
                 self.text(
                     rr,
-                    SMALL,
-                    self.t.faint,
+                    Face::Narrow10,
+                    t.faint,
                     Align::Left,
                     &format!("Kept as it is: {raw}"),
                 );
-                self.note(&format!("kept {j}"), rr);
+                self.ui.note(&format!("kept {j}"), rr);
             }
         }
         if let Some(why) = never {
             let rr = Rect::new(r.x, y, tw, h);
-            if self.ctx.over_quiet(&rr) {
+            if self.over(&rr) {
                 self.tip(&model::type_name(q.ty), &[why]);
             }
         }
         // What the item tried makes of it.
-        let mr = Rect::new(r.right() - buttons - mark_w, y, mark_w, h);
+        let mr = Rect::new(r.right() - keys - mark_w, y, mark_w, h);
         let (words, colour) = match mark {
-            Some(Some(true)) => ("Met", self.t.accent),
+            Some(Some(true)) => ("Met", t.accent),
             Some(Some(false)) => ("Not met", RED),
-            Some(None) => ("Needs appraisal", self.t.accent),
-            None => ("", self.t.dim),
+            Some(None) => ("Needs appraisal", t.accent),
+            None => ("", t.dim),
         };
-        self.text(mr, SMALL, colour, Align::Centre, words);
+        self.text(mr, Face::Narrow10, colour, Align::Centre, words);
         // Up, down, remove.
         let listed: Vec<usize> = rule.listed().map(|(n, _)| n).collect();
         let place = listed.iter().position(|n| *n == j).unwrap_or(0);
-        let s = self.u(26.0);
-        let mut bx = r.right() - buttons;
-        let br = |x: f32| Rect::new(x, y, s, h);
+        let step = side + self.u(2.0);
+        let x1 = r.right() - keys + self.u(6.0);
+        let key = |n: f32| Rect::new(x1 + step * n, y, side, h);
         let up = if place > 0 {
             Look::Plain
         } else {
-            Look::Greyed("It is the first requirement.")
+            Look::Off("It is the first requirement.")
         };
-        if self.button(&format!("req up {j}"), br(bx), "^", up) {
+        if self.icon_key(
+            &format!("req up {j}"),
+            key(0.0),
+            Glyph::CaretUp,
+            up,
+            "Move up",
+        ) {
             let other = listed[place - 1];
             if let Some(d) = self.doc() {
                 d.rules[i].reqs.swap(j, other);
             }
             return true;
         }
-        bx += s + self.u(3.0);
         let down = if place + 1 < listed.len() {
             Look::Plain
         } else {
-            Look::Greyed("It is the last requirement.")
+            Look::Off("It is the last requirement.")
         };
-        if self.button(&format!("req down {j}"), br(bx), "v", down) {
+        if self.icon_key(
+            &format!("req down {j}"),
+            key(1.0),
+            Glyph::CaretDown,
+            down,
+            "Move down",
+        ) {
             let other = listed[place + 1];
             if let Some(d) = self.doc() {
                 d.rules[i].reqs.swap(j, other);
             }
             return true;
         }
-        bx += s + self.u(3.0);
-        if self.button(&format!("req remove {j}"), br(bx), "x", Look::Danger) {
+        if self.icon_key(
+            &format!("req remove {j}"),
+            key(2.0),
+            Glyph::Trash,
+            Look::Danger,
+            "Remove\nRemoves the requirement. Nothing is written until Save.",
+        ) {
             if let Some(d) = self.doc() {
                 d.rules[i].reqs.remove(j);
             }
@@ -1230,31 +1279,24 @@ impl Pen<'_, '_, '_> {
         };
         let shown = model::shown(kind, q, k);
         if listed {
-            if self.choice(&name, br, &shown, self.t.accent) {
+            self.s.texts.push(shown.clone());
+            if self.choice(&name, br, &shown) {
                 self.open_popup(Pop::Line(i, j, k, kind), br);
             }
             return;
         }
-        let colour = self.t.accent;
-        let align = if kind == Kind::Pattern {
-            Align::Left
+        let entry = if kind == Kind::Pattern {
+            Entry::default()
         } else {
-            Align::Right
+            NUMBER
         };
-        if let Some(t) = self.typed(
-            &name,
-            &format!("line {i} {j} {k}"),
-            br,
-            &shown,
-            colour,
-            align,
-        ) {
-            match model::typed(kind, &t) {
+        if let Some(typed) = self.typed(&name, &format!("line {i} {j} {k}"), br, &shown, entry) {
+            match model::typed(kind, &typed) {
                 Ok(v) => self.set_line(i, j, k, v),
                 Err(why) => self.s.say_bad(why),
             }
         }
-        if kind == Kind::Pattern && self.ctx.over_quiet(&br) {
+        if kind == Kind::Pattern && self.over(&br) {
             self.tip("Pattern", &["A regular expression, matched ignoring case, as VTank matches it. Empty matches anything."]);
         }
     }
@@ -1272,34 +1314,42 @@ impl Pen<'_, '_, '_> {
         }
     }
 
-    // ---- Your Items ----
+    // ---- The Items page ----
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn items_page(&mut self, area: Rect, data: &Data) {
-        let x0 = area.x + self.u(8.0);
-        let w = area.w - self.u(16.0);
+        let t = self.t();
+        let x0 = area.x;
+        let w = area.w;
         let mut y = area.y;
         if self.s.doc.is_none() {
             self.text(
                 area,
-                TEXT,
-                self.t.dim,
+                Face::Narrow11,
+                t.dim,
                 Align::Centre,
                 "Open a profile to try it on your items.",
             );
             return;
         }
-        let Some(t) = self.s.tested.clone() else {
+        let Some(tested) = self.s.tested.clone() else {
             self.text(
                 area,
-                TEXT,
-                self.t.dim,
+                Face::Narrow11,
+                t.dim,
                 Align::Centre,
                 "Trying the profile on your items...",
             );
             return;
         };
-        if let Some(e) = &t.error {
-            self.text(Rect::new(x0, y, w, self.u(22.0)), TEXT, RED, Align::Left, e);
+        if let Some(e) = &tested.error {
+            self.text(
+                Rect::new(x0, y, w, self.u(20.0)),
+                Face::Narrow11,
+                RED,
+                Align::Left,
+                e,
+            );
             return;
         }
         let rules = self
@@ -1309,7 +1359,7 @@ impl Pen<'_, '_, '_> {
             .map(|d| d.rules.clone())
             .unwrap_or_default();
         let mut tally: Vec<(String, usize)> = Vec::new();
-        for it in &t.items {
+        for it in &tested.items {
             let key = match it.verdict {
                 Verdict::Rule(r) => rules
                     .get(r)
@@ -1322,7 +1372,7 @@ impl Pen<'_, '_, '_> {
                 None => tally.push((key, 1)),
             }
         }
-        let summary = if t.items.is_empty() {
+        let summary = if tested.items.is_empty() {
             "No items in your packs or the open corpse or chest.".to_owned()
         } else {
             tally
@@ -1332,71 +1382,97 @@ impl Pen<'_, '_, '_> {
                 .join(" | ")
         };
         self.text(
-            Rect::new(x0, y, w, self.u(20.0)),
-            TEXT,
-            self.t.text,
+            Rect::new(x0, y, w, self.u(18.0)),
+            Face::Narrow11,
+            t.text,
             Align::Left,
             &summary,
         );
-        y += self.u(22.0);
+        y += self.u(18.0);
         let hint = "The profile as edited, unsaved, on what you carry and the open corpse or chest. Click an item to see why.";
         self.text(
-            Rect::new(x0, y, w, self.u(18.0)),
-            SMALL,
-            self.t.dim,
+            Rect::new(x0, y, w, self.u(16.0)),
+            Face::Narrow10,
+            t.dim,
             Align::Left,
             hint,
         );
         y += self.u(22.0);
-        let selected = data.target.clone();
-        if let Some((id, name)) = selected {
+        if let Some((id, name)) = data.target.clone() {
+            let h = self.u(KEY_H);
+            let label = "Try the selected item";
+            let kw = self.key_w(label);
             let line = format!("Selected: {name}. A rule's page tries it.");
-            let r = Rect::new(x0, y, w * 0.7, self.u(20.0));
-            self.text(r, SMALL, self.t.accent, Align::Left, &line);
-            let (_, click) = self.button_at(
+            let r = Rect::new(x0, y, w - kw - self.u(10.0), h);
+            self.text(r, Face::Narrow10, t.accent, Align::Left, &line);
+            let (_, click) = self.key_at(
                 "try selected",
-                x0 + w * 0.7,
-                y - self.u(2.0),
-                "Try the selected item",
+                x0 + w - kw,
+                y,
+                label,
                 Look::Plain,
                 "Tries the item selected in the world or a pack.",
             );
             if click {
                 self.s.focus_item = Some(id);
-                self.open_deciding(&t, id);
+                self.open_deciding(&tested, id);
             }
-            y += self.u(26.0);
+            y += h + self.u(8.0);
         }
-        let row = self.u(26.0);
+        let row = self.u(ITEM);
+        let room = w - self.u(flat::SCROLL_W);
+        let nw = room * 0.36;
+        let pw = room * 0.22;
+        let pad = self.u(8.0);
+        let head = Rect::new(x0, y, w, self.u(20.0));
+        flat::table_head(
+            &mut self.ui,
+            head,
+            &[
+                ("Item", x0 + pad),
+                ("Where", x0 + pad + nw),
+                ("What the profile does", x0 + pad + nw + pw),
+            ],
+        );
+        y = head.bottom() + self.u(2.0);
         let list = Rect::new(area.x, y, area.w, area.bottom() - y);
         let mut offset = self.s.items_scroll;
-        kit::scroll(self.p, self.ctx, list, f(t.items.len()) * row, &mut offset);
+        flat::scroll(
+            &mut self.ui,
+            "items scroll",
+            list,
+            f(tested.items.len()) * row,
+            &mut offset,
+        );
         self.s.items_scroll = offset;
         let first = first_row(offset, row);
-        let fit = usize::try_from(pyreal_primitives::num::to_i32((list.h / row).floor()))
-            .unwrap_or(1)
-            .max(1);
-        for (n, it) in t.items.iter().skip(first).take(fit).enumerate() {
-            let r = Rect::new(x0, list.y + row * f(n), w - self.u(14.0), row);
-            let (over, click) = self.hit(&format!("item {}", it.id), r, true);
-            if self.s.focus_item == Some(it.id) {
-                self.fill(r, Theme::a(self.t.accent, 0.2));
-            } else if over {
-                self.fill(r, OVER_WASH);
-            }
-            let nw = r.w * 0.38;
-            let pw = r.w * 0.2;
+        for (n, it) in tested
+            .items
+            .iter()
+            .skip(first)
+            .take(rows_in(list.h, row))
+            .enumerate()
+        {
+            let r = Rect::new(x0, list.y + row * f(n), room, row);
+            let mark = RowMark {
+                selected: self.s.focus_item == Some(it.id),
+                active: false,
+            };
+            flat::table_row(&mut self.ui, r, first + n, mark);
+            let hit = self.ui.hit(&format!("item {}", it.id), r, true);
+            let name_colour = if hit.over { t.accent } else { t.text };
+            let cx = r.x + pad;
             self.text(
-                Rect::new(r.x, r.y, nw, r.h),
-                TEXT,
-                self.t.text,
+                Rect::new(cx, r.y, nw - self.u(6.0), r.h),
+                Face::Narrow11,
+                name_colour,
                 Align::Left,
                 &it.name,
             );
             self.text(
-                Rect::new(r.x + nw, r.y, pw, r.h),
-                SMALL,
-                self.t.dim,
+                Rect::new(cx + nw, r.y, pw - self.u(6.0), r.h),
+                Face::Narrow10,
+                t.dim,
                 Align::Left,
                 &it.place,
             );
@@ -1405,23 +1481,21 @@ impl Pen<'_, '_, '_> {
                     rules.get(i).map_or_else(String::new, |r| {
                         format!("{}: rule {}, {}", r.action_name(), i + 1, r.name)
                     }),
-                    rules
-                        .get(i)
-                        .map_or(self.t.text, |r| action_colour(r.action, &self.t)),
+                    rules.get(i).map_or(t.text, |r| action_colour(r.action, &t)),
                 ),
-                Verdict::Appraise => ("Needs an appraisal first".to_owned(), self.t.accent),
-                Verdict::Nothing => ("Not looted: no rule matches".to_owned(), self.t.faint),
+                Verdict::Appraise => ("Needs an appraisal first".to_owned(), t.accent),
+                Verdict::Nothing => ("Not looted: no rule matches".to_owned(), t.faint),
             };
             self.text(
-                Rect::new(r.x + nw + pw, r.y, r.w - nw - pw, r.h),
-                TEXT,
+                Rect::new(cx + nw + pw, r.y, r.right() - cx - nw - pw, r.h),
+                Face::Narrow11,
                 colour,
                 Align::Left,
                 &verdict,
             );
-            if click {
+            if hit.click {
                 self.s.focus_item = Some(it.id);
-                self.open_deciding(&t, it.id);
+                self.open_deciding(&tested, it.id);
                 return;
             }
         }
@@ -1452,7 +1526,7 @@ impl Pen<'_, '_, '_> {
     /// closes it and presses nothing else.
     pub(super) fn cover(&mut self) -> Option<Covered> {
         let r = self.s.popup.as_ref().and(self.s.popup_rect)?;
-        let input = &mut *self.ctx.input;
+        let input = &mut *self.ui.ctx.input;
         if r.contains(input.mouse.0, input.mouse.1) {
             let covered = Covered {
                 pressed: input.pressed,
@@ -1477,11 +1551,11 @@ impl Pen<'_, '_, '_> {
 
     pub(super) fn popup(&mut self, body: Rect, covered: Option<Covered>, data: &Data) {
         if let Some(c) = covered {
-            let input = &mut *self.ctx.input;
+            let input = &mut *self.ui.ctx.input;
             input.pressed = c.pressed;
             input.mouse = c.mouse;
             input.wheel = c.wheel;
-            self.tip = None;
+            self.ui.clear_tip();
         }
         let Some(popup) = self.s.popup.clone() else {
             return;
@@ -1649,6 +1723,7 @@ impl Pen<'_, '_, '_> {
         numbers: bool,
     ) -> Option<String> {
         let line = self.u(ITEM);
+        let pad = self.u(5.0);
         let filtering = items.len() > ITEMS || numbers;
         let wanted = self.s.popup_filter.trim().to_lowercase();
         let mut shown: Vec<&Item> = items
@@ -1665,14 +1740,14 @@ impl Pen<'_, '_, '_> {
         let lines = shown.len().clamp(1, ITEMS);
         let widest = items
             .iter()
-            .map(|i| self.measure(TEXT, &i.label))
+            .map(|i| self.measure(Face::Narrow11, &i.label))
             .fold(0.0_f32, f32::max);
-        let w = (widest + self.u(48.0))
+        let w = (widest + self.u(36.0))
             .max(anchor.w)
-            .max(self.u(200.0))
-            .min(self.u(420.0));
-        let head = if filtering { line + self.u(6.0) } else { 0.0 };
-        let hgt = f(lines) * line + self.u(8.0) + head;
+            .max(self.u(180.0))
+            .min(self.u(380.0));
+        let head = if filtering { line + pad } else { 0.0 };
+        let hgt = f(lines) * line + 2.0 * pad + head;
         let x = anchor.x.min(body.right() - w).max(body.x);
         let under = anchor.bottom() + self.u(2.0);
         let y = if under + hgt <= body.bottom() {
@@ -1684,39 +1759,31 @@ impl Pen<'_, '_, '_> {
         };
         let r = Rect::new(x, y, w, hgt);
         self.s.popup_rect = Some(r);
-        self.ctx.over_quiet(&r);
-        let ground = self.t.bg | 0xFF00_0000;
-        self.fill(r, ground);
-        self.rim(r, self.t.accent);
+        self.ui.ctx.over_quiet(&r);
+        flat::popup(&mut self.ui, r);
         let mut chosen = None;
         if filtering {
-            let fr = Rect::new(
-                r.x + self.u(4.0),
-                r.y + self.u(4.0),
-                r.w - self.u(8.0),
-                line,
-            );
-            self.note("list filter", fr);
+            let fr = Rect::new(r.x + pad, r.y + pad, r.w - 2.0 * pad, line);
             if self.s.focus == 0 {
                 self.s.focus = FILTER_BOX;
             }
-            let entered = kit::text_box(
-                self.p,
-                self.ctx,
+            let entry = Entry {
+                hint: if numbers {
+                    "Type to filter, or a number"
+                } else {
+                    "Type to filter"
+                },
+                ..Entry::default()
+            };
+            let entered = flat::entry(
+                &mut self.ui,
+                "list filter",
                 fr,
                 &mut self.s.popup_filter,
                 &mut self.s.focus,
                 FILTER_BOX,
+                entry,
             );
-            if self.s.popup_filter.is_empty() {
-                let hint = if numbers {
-                    "Type to filter, or a number"
-                } else {
-                    "Type to filter"
-                };
-                let inner = Rect::new(fr.x + self.u(8.0), fr.y, fr.w - self.u(12.0), fr.h);
-                self.text(inner, SMALL, self.t.faint, Align::Left, hint);
-            }
             if entered {
                 if let Some(first) = shown.first() {
                     chosen = Some(first.key.clone());
@@ -1724,39 +1791,38 @@ impl Pen<'_, '_, '_> {
             }
         }
         let area = Rect::new(
-            r.x + self.u(4.0),
-            r.y + self.u(4.0) + head,
-            r.w - self.u(8.0),
+            r.x + pad,
+            r.y + pad + head,
+            r.w - 2.0 * pad,
             f(lines) * line,
         );
         let mut offset = self.s.popup_scroll;
-        kit::scroll(self.p, self.ctx, area, f(shown.len()) * line, &mut offset);
+        flat::scroll(
+            &mut self.ui,
+            "list scroll",
+            area,
+            f(shown.len()) * line,
+            &mut offset,
+        );
         self.s.popup_scroll = offset;
         let first = first_row(offset, line);
         let narrow = if shown.len() > ITEMS {
-            self.u(14.0)
+            self.u(flat::SCROLL_W + 2.0)
         } else {
             0.0
         };
         for (n, item) in shown.iter().skip(first).take(ITEMS).enumerate() {
             let ir = Rect::new(area.x, area.y + line * f(n), area.w - narrow, line);
-            let (over, click) = self.hit(&format!("pick {}", item.label), ir, item.not.is_none());
-            if over && item.not.is_none() {
-                self.fill(ir, 0x30FF_FFFF);
-            }
-            let colour = if item.not.is_some() {
-                self.t.faint
-            } else if item.on {
-                self.t.accent
-            } else {
-                self.t.text
-            };
-            let inner = Rect::new(ir.x + self.u(8.0), ir.y, ir.w - self.u(12.0), ir.h);
-            self.text(inner, TEXT, colour, Align::Left, &item.label);
-            if let (true, Some(why)) = (over, item.not) {
-                self.tip(&item.label, &[why]);
-            }
-            if click {
+            let look = item.not.map_or(Look::Plain, Look::Off);
+            self.s.texts.push(item.label.clone());
+            if flat::menu_row(
+                &mut self.ui,
+                &format!("pick {}", item.label),
+                ir,
+                &item.label,
+                item.on,
+                look,
+            ) {
                 chosen = Some(item.key.clone());
             }
         }
@@ -1764,7 +1830,14 @@ impl Pen<'_, '_, '_> {
     }
 }
 
-/// The columns of the rules list: each one's left and width, and where the buttons start.
+/// Cell `i` of `n` of a strip across `r`, as the kit's segments cut it.
+fn cell(r: Rect, i: usize, n: usize) -> Rect {
+    let w = r.w / f(n);
+    let x = (r.x + w * f(i)).round();
+    Rect::new(x, r.y, (r.x + w * f(i + 1)).round() - x, r.h)
+}
+
+/// The columns of the rules list: each one's left and width, and where the row keys start.
 struct Cols {
     on: (f32, f32),
     at: (f32, f32),
@@ -1772,21 +1845,21 @@ struct Cols {
     name: (f32, f32),
     words: (f32, f32),
     items: (f32, f32),
-    buttons: f32,
+    keys: f32,
 }
 
 impl Cols {
     fn new(pen: &Pen<'_, '_, '_>, x: f32, w: f32) -> Self {
         let u = |v: f32| pen.u(v);
-        let on = (x, u(26.0));
-        let at = (on.0 + on.1 + u(4.0), u(44.0));
-        let action = (at.0 + at.1 + u(6.0), u(104.0));
-        let name = (action.0 + action.1 + u(8.0), u(220.0));
-        let buttons = x + w - u(14.0) - u(26.0) * 4.0 - u(9.0);
-        let items = (buttons - u(52.0), u(46.0));
+        let on = (x + u(8.0), u(SIDE));
+        let at = (on.0 + on.1 + u(6.0), u(34.0));
+        let action = (at.0 + at.1 + u(6.0), u(96.0));
+        let name = (action.0 + action.1 + u(10.0), u(190.0));
+        let keys = x + w - u(flat::SCROLL_W) - u(6.0) - u(SIDE) * 4.0 - u(6.0);
+        let items = (keys - u(10.0) - u(40.0), u(40.0));
         let words = (
             name.0 + name.1 + u(8.0),
-            items.0 - name.0 - name.1 - u(14.0),
+            (items.0 - name.0 - name.1 - u(16.0)).max(0.0),
         );
         Self {
             on,
@@ -1795,18 +1868,16 @@ impl Cols {
             name,
             words,
             items,
-            buttons,
+            keys,
         }
     }
 }
 
-/// An action's colour in the list: Keep in the accent, Salvage green, Sell blue, the rest plain.
+/// An action's colour in the lists: Keep and Keep # in the accent, Delete faint, the rest plain.
 fn action_colour(code: i64, t: &Theme) -> u32 {
     match code {
         1 | KEEP_UP_TO => t.accent,
-        2 => 0xFF33_CC66,
-        3 => 0xFF8A_C4FF,
-        0 => Theme::a(t.text, 0.6),
+        0 => t.faint,
         _ => t.text,
     }
 }

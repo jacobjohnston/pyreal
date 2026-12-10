@@ -3,14 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use pyreal_rynthai_panel::theme::Theme;
+use pyreal_rynthai_panel::flat::{self, Look, RowMark};
+use pyreal_rynthai_panel::glyphs::Glyph;
+use pyreal_rynthai_panel::ui::Face;
 
 use super::super::automation::{RuleView, WeaponPick};
-use super::pen::{Look, Pen, Who, RED, SMALL, TEXT};
+use super::pen::{Pen, Who, CELL, CONTROL};
 use super::popup::{Field, Pop, Popup};
 use super::{model, HealthFrom, EXPRESSION_BOX, NAME_BOX, SEARCH_BOX};
 use crate::draw::Rect;
-use crate::ui::kit;
 use crate::ui::monsters::plain_name;
 use crate::ui::paint::Align;
 
@@ -27,25 +28,25 @@ pub(super) enum Column {
     Seconds,
 }
 
-/// The table's columns: heading, width in layout units, and what pressing the heading sorts by.
+/// The table's columns: heading, share of the width, and what pressing the heading sorts by.
 const COLUMNS: [(&str, f32, Option<Column>); 13] = [
-    ("", 32.0, None),
-    ("Monster", 214.0, Some(Column::Monster)),
-    ("Priority", 132.0, Some(Column::Priority)),
-    ("HP", 70.0, Some(Column::Health)),
+    ("", 30.0, None),
+    ("Monster", 206.0, Some(Column::Monster)),
+    ("Priority", 112.0, Some(Column::Priority)),
+    ("HP", 60.0, Some(Column::Health)),
     ("Weak to", 84.0, Some(Column::Weak)),
-    ("Weapon", 156.0, Some(Column::Weapon)),
-    ("Offhand", 100.0, None),
-    ("Pet", 56.0, None),
-    ("Prefer", 100.0, Some(Column::Prefer)),
+    ("Weapon", 160.0, Some(Column::Weapon)),
+    ("Offhand", 110.0, None),
+    ("Pet", 76.0, None),
+    ("Prefer", 104.0, Some(Column::Prefer)),
     ("Kills", 52.0, Some(Column::Kills)),
     ("Sec/Kill", 72.0, Some(Column::Seconds)),
     ("Debuffs", 84.0, None),
-    ("", 32.0, None),
+    ("", 30.0, None),
 ];
 
-/// A row's height, in layout units.
-const ROW: f32 = 32.0;
+/// A row's height, in RynthAi pixels.
+const ROW: f32 = 24.0;
 /// The most name rules shown before their list scrolls.
 const RULES_SHOWN: usize = 5;
 
@@ -202,30 +203,25 @@ impl Pen<'_, '_, '_, '_> {
     pub(super) fn list(&mut self, body: Rect) {
         let rows = self.rows();
         self.s.wanted = rows.iter().map(|r| r.name.clone()).collect();
-        let (x, w) = (body.x + self.u(4.0), body.w - self.u(8.0));
-        let mut y = body.y + self.u(4.0);
+        let (x, w) = (body.x, body.w);
         let shown = self.shown(&rows);
-        y = self.top_bar(x, y);
+        let mut y = self.top_bar(x, body.y, w);
         y = self.name_rules(x, y, w, shown.len());
         self.table(Rect::new(x, y, w, body.bottom() - y), &rows, &shown);
     }
 
-    fn top_bar(&mut self, x: f32, y: f32) -> f32 {
-        let h = self.u(30.0);
-        let gap = self.u(8.0);
-        let mut at = x;
-        let mut next = |width: f32, pen: &Self| {
-            let r = Rect::new(at, y, pen.u(width), h);
-            at = r.right() + gap;
-            r
-        };
-        let weapon = next(176.0, self);
-        let search = next(224.0, self);
-        let nearby = next(122.0, self);
-        let prefer = next(176.0, self);
-        let add = next(226.0, self);
-        let reset = next(100.0, self);
-        let tier = next(100.0, self);
+    fn top_bar(&mut self, x: f32, y: f32, w: f32) -> f32 {
+        let h = self.u(CONTROL);
+        let gap = self.u(6.0);
+        let at = |from: f32, width: f32, pen: &Self| Rect::new(from, y, pen.u(width), h);
+        let weapon = at(x, 170.0, self);
+        let search = at(weapon.right() + gap, 200.0, self);
+        let nearby = at(search.right() + gap, 110.0, self);
+        let prefer = at(nearby.right() + gap, 150.0, self);
+        // Adding and the stats keep to the right.
+        let tier = Rect::new(x + w - self.u(90.0), y, self.u(90.0), h);
+        let reset = Rect::new(tier.x - gap - self.u(100.0), y, self.u(100.0), h);
+        let add = Rect::new(reset.x - gap - self.u(196.0), y, self.u(196.0), h);
 
         let filter = self
             .s
@@ -233,74 +229,62 @@ impl Pen<'_, '_, '_, '_> {
             .as_ref()
             .map_or_else(|| "All".to_owned(), |w| model::weapon_words(w, false, None));
         let label = format!("Weapon: {filter}");
-        if self.choice("weapon filter", weapon, &label, self.t.text) {
+        let set = self.s.weapon_filter.is_some();
+        if self.choice("weapon filter", weapon, &label, set) {
             self.open(Popup::new(Pop::WeaponFilter, weapon));
         }
-        self.note("search", search);
         let mut words = std::mem::take(&mut self.s.search);
-        kit::text_box(
-            self.p,
-            self.ctx,
+        let mut focus = self.s.focus;
+        self.entry(
+            "search",
             search,
             &mut words,
-            &mut self.s.focus,
+            &mut focus,
             SEARCH_BOX,
+            "Search monster",
         );
-        if words.is_empty() && self.s.focus != SEARCH_BOX {
-            let r = Rect::new(search.x + self.u(8.0), search.y, search.w, search.h);
-            self.text(r, TEXT, self.t.faint, Align::Left, "Search monster");
-        }
+        self.s.focus = focus;
         self.s.search = words;
-        let look = if !self.s.nearby_off {
-            Look::Lit
-        } else {
+        let look = if self.s.nearby_off {
             Look::Plain
+        } else {
+            Look::Lit
         };
-        if self.button("nearby first", nearby, "Nearby first", look) {
+        if self.key("nearby first", nearby, "Nearby first", look) {
             self.s.nearby_off = !self.s.nearby_off;
         }
         let style = self
             .resolve(&Who::Anything)
             .map_or_else(String::new, |(_, r)| r.style);
         let label = format!("Prefer: {}", model::named(&model::PREFER, &style));
-        let colour = if style.is_empty() {
-            self.t.text
-        } else {
-            self.t.accent
-        };
-        if self.choice("prefer", prefer, &label, colour) {
+        if self.choice("prefer", prefer, &label, !style.is_empty()) {
             self.open(Popup::new(Pop::Pick(Who::Anything, Field::Prefer), prefer));
         }
         let selected = self.data.selected().map(|(_, n)| plain_name(n).to_owned());
-        match selected {
-            Some(name) => {
-                if self.button("add selected", add, "Add the selected monster", Look::Plain) {
-                    if model::own(&self.rules, &name).is_none() {
-                        let rule = model::copy_for(&self.rules, &name);
-                        self.set(None, rule);
-                    }
-                    self.show(Who::Monster(name));
+        let look = if selected.is_some() {
+            Look::Plain
+        } else {
+            Look::Off("Select a monster in the world first.")
+        };
+        if self.key("add selected", add, "Add the selected monster", look) {
+            if let Some(name) = selected {
+                if model::own(&self.rules, &name).is_none() {
+                    let rule = model::copy_for(&self.rules, &name);
+                    self.set(None, rule);
                 }
-            }
-            None => {
-                self.button(
-                    "add selected",
-                    add,
-                    "Add the selected monster",
-                    Look::Greyed("Select a monster in the world first."),
-                );
+                self.show(Who::Monster(name));
             }
         }
         let look = if self.data.observed.is_some() {
             Look::Plain
         } else {
-            Look::Greyed(NO_RESET)
+            Look::Off(NO_RESET)
         };
-        if self.button("reset stats", reset, "Reset stats", look) {
+        if self.key("reset stats", reset, "Reset stats", look) {
             self.open(Popup::new(Pop::ResetStats, reset));
         }
-        self.button("tier", tier, "Tier: none", Look::Greyed(NO_TIER));
-        y + h + self.u(8.0)
+        self.key("tier", tier, "Tier: none", Look::Off(NO_TIER));
+        y + h + self.u(10.0)
     }
 
     /// The folded list of name rules and its add line, from `y`; where the table starts.
@@ -312,36 +296,28 @@ impl Pen<'_, '_, '_, '_> {
             .filter(|(_, r)| !model::is_default(r))
             .map(|(i, r)| (i, r.clone()))
             .collect();
-        let h = self.u(28.0);
-        let head = Rect::new(x, y, self.u(190.0), h);
-        let label = format!("     Name rules ({})", named.len());
+        let h = self.u(CELL);
+        let head = Rect::new(x, y, self.u(150.0), h);
+        let label = format!("Name rules ({})", named.len());
         let look = if self.s.rules_open {
             Look::Lit
         } else {
             Look::Plain
         };
-        let clicked = self.button("name rules", head, &label, look);
-        let arrow = Rect::new(head.x + self.u(8.0), head.y, self.u(16.0), head.h);
-        if self.s.rules_open {
-            let mark = self.middle(arrow, 10.0, 6.0);
-            kit::down_arrow(self.p, mark, self.t.text);
-        } else {
-            let mark = self.middle(arrow, 6.0, 10.0);
-            kit::side_arrow(self.p, mark, false, self.t.text);
-        }
-        if clicked {
+        if self.key("name rules", head, &label, look) {
             self.s.rules_open = !self.s.rules_open;
             self.s.delete_rule = None;
         }
-        let hint = Rect::new(head.right() + self.u(10.0), y, self.u(640.0), h);
+        let t = self.ui.t;
+        let hint = Rect::new(head.right() + self.u(10.0), y, self.u(520.0), h);
         self.text(
             hint,
-            SMALL,
-            self.t.dim,
+            Face::Narrow10,
+            t.dim,
             Align::Left,
-            "one rule for many monsters (e.g. Olthoi), or for one you haven't met yet",
+            "One rule for many monsters (e.g. Olthoi), or for one you haven't met yet.",
         );
-        if self.ctx.over_quiet(&hint) {
+        if self.ui.ctx.over_quiet(&hint) {
             self.tip("Name rules", &[NAME_RULE_TIP]);
         }
         let weapons = self.data.combat.weapons.len();
@@ -351,20 +327,20 @@ impl Pen<'_, '_, '_, '_> {
             if weapons == 1 { "weapon" } else { "weapons" },
         );
         let sr = Rect::new(x + w - self.u(240.0), y, self.u(240.0), h);
-        self.text(sr, SMALL, self.t.dim, Align::Right, &status);
-        y += h + self.u(4.0);
+        self.text(sr, Face::Narrow10, t.dim, Align::Right, &status);
+        y += h + self.u(6.0);
         if !self.s.rules_open {
-            return y + self.u(4.0);
+            return y + self.u(2.0);
         }
         let row = self.u(ROW);
         if named.is_empty() {
             let r = Rect::new(x + self.u(8.0), y, w, row);
             self.text(
                 r,
-                TEXT,
-                self.t.dim,
+                Face::Narrow11,
+                t.dim,
                 Align::Left,
-                "No name rules yet: add one below.",
+                "No name rules yet. Add one below.",
             );
             y += row;
         } else {
@@ -373,32 +349,32 @@ impl Pen<'_, '_, '_, '_> {
             let (count, most) = (named.len() as f32, named.len().min(RULES_SHOWN) as f32);
             let area = Rect::new(x, y, w, row * most);
             let mut offset = self.s.rules_scroll;
-            kit::scroll(self.p, self.ctx, area, row * count, &mut offset);
+            flat::scroll(&mut self.ui, "rules scroll", area, row * count, &mut offset);
             self.s.rules_scroll = offset;
             let first = first_row(offset, row);
             for (n, (at, rule)) in named.iter().skip(first).take(RULES_SHOWN).enumerate() {
                 #[allow(clippy::cast_precision_loss)]
                 // LINT-OK: at most five rows.
                 let ry = y + row * n as f32;
-                self.name_rule(Rect::new(x, ry, w - self.u(14.0), row), n, *at, rule);
+                let r = Rect::new(x, ry, w - self.u(10.0), row);
+                flat::table_row(&mut self.ui, r, first + n, RowMark::default());
+                self.name_rule(r, *at, rule);
             }
             y += area.h;
         }
-        y = self.add_line(x, y + self.u(2.0));
-        y + self.u(8.0)
+        y = self.add_line(x, y + self.u(4.0));
+        y + self.u(10.0)
     }
 
-    fn name_rule(&mut self, r: Rect, n: usize, at: usize, rule: &RuleView) {
-        if n % 2 == 1 {
-            self.fill(r, Theme::a(self.t.text, 0.04));
-        }
+    fn name_rule(&mut self, r: Rect, at: usize, rule: &RuleView) {
         let who = Who::Rule {
             at,
             name: rule.name.clone(),
         };
-        let h = r.h - self.u(4.0);
-        let y = r.y + self.u(2.0);
-        let name = Rect::new(r.x + self.u(4.0), y, self.u(290.0), h);
+        let h = self.u(CELL);
+        let y = r.y + (r.h - h) / 2.0;
+        let gap = self.u(6.0);
+        let name = Rect::new(r.x + self.u(4.0), y, self.u(280.0), h);
         let label = if rule.name.trim().is_empty() {
             "(by expression)".to_owned()
         } else if rule.part {
@@ -411,21 +387,35 @@ impl Pen<'_, '_, '_, '_> {
         } else {
             rule.name.clone()
         };
-        if self.link(&format!("rule {id}"), name, &label, self.t.accent) {
+        let accent = self.ui.t.accent;
+        if self.link(&format!("rule {id}"), name, &label, accent) {
             self.show(who.clone());
         }
-        let pri = Rect::new(name.right() + self.u(8.0), y, self.u(132.0), h);
+        let pri = Rect::new(name.right() + gap, y, self.u(104.0), h);
         self.priority(&who, pri, rule.priority, true);
-        let expr = Rect::new(pri.right() + self.u(10.0), y, self.u(240.0), h);
+        let expr = Rect::new(pri.right() + gap, y, self.u(240.0), h);
         self.expression_box(&who, rule, expr, &format!("expression {id}"));
-        let edit = Rect::new(expr.right() + self.u(10.0), y, self.u(70.0), h);
-        if self.button(&format!("edit rule {id}"), edit, "Edit", Look::Plain) {
+        let edit = Rect::new(expr.right() + gap, y, self.u(60.0), h);
+        if self.key(&format!("edit rule {id}"), edit, "Edit", Look::Plain) {
             self.show(who);
         }
         let asked = self.s.delete_rule.as_deref() == Some(id.as_str());
-        let x = Rect::new(edit.right() + self.u(10.0), y, self.u(90.0), h);
-        let face = if asked { "Delete?" } else { "X" };
-        if self.button(&format!("delete rule {id}"), x, face, Look::Danger) {
+        let x = Rect::new(edit.right() + gap, y, self.u(60.0), h);
+        let name = format!("delete rule {id}");
+        let pressed = if asked {
+            self.key(&name, x, "Delete?", Look::Danger)
+        } else {
+            flat::icon_key(
+                &mut self.ui,
+                &name,
+                x,
+                Glyph::X,
+                Look::Danger,
+                None,
+                "Delete rule\nPress again to delete it.",
+            )
+        };
+        if pressed {
             if asked {
                 self.s.delete_rule = None;
                 self.remove(at);
@@ -437,22 +427,22 @@ impl Pen<'_, '_, '_, '_> {
 
     /// The box a rule's match expression is typed into.
     pub(super) fn expression_box(&mut self, who: &Who, rule: &RuleView, r: Rect, name: &str) {
-        if self.ctx.over_quiet(&r) {
+        if self.ui.ctx.over_quiet(&r) {
             self.tip("Match expression", &EXPRESSION_TIP);
         }
         let set = model::by_expression(rule);
-        let (words, colour) = if set {
-            (rule.expression.as_str(), self.t.accent)
+        let words = if set {
+            rule.expression.as_str()
         } else {
-            ("by name only", self.t.dim)
+            "by name only"
         };
         if let Some(text) = self.typed(
             name,
             &format!("expression {}", who.key()),
             r,
             words,
-            colour,
-            Align::Left,
+            set,
+            false,
         ) {
             let text = text.trim();
             let text = if text.eq_ignore_ascii_case("by name only") {
@@ -469,69 +459,55 @@ impl Pen<'_, '_, '_, '_> {
     }
 
     fn add_line(&mut self, x: f32, y: f32) -> f32 {
-        let h = self.u(28.0);
-        let gap = self.u(8.0);
-        let name = Rect::new(x + self.u(4.0), y, self.u(290.0), h);
-        self.note("new name part", name);
+        let h = self.u(CELL);
+        let gap = self.u(6.0);
+        let name = Rect::new(x + self.u(4.0), y, self.u(280.0), h);
         let mut text = std::mem::take(&mut self.s.new_name);
-        let mut entered = kit::text_box(
-            self.p,
-            self.ctx,
+        let mut focus = self.s.focus;
+        let mut entered = self.entry(
+            "new name part",
             name,
             &mut text,
-            &mut self.s.focus,
+            &mut focus,
             NAME_BOX,
+            "Name part, e.g. Olthoi",
         );
-        if text.is_empty() && self.s.focus != NAME_BOX {
-            let r = Rect::new(name.x + self.u(8.0), name.y, name.w, name.h);
-            self.text(r, TEXT, self.t.faint, Align::Left, "Name part, e.g. Olthoi");
-        }
         self.s.new_name = text;
-        let expr = Rect::new(name.right() + gap, y, self.u(280.0), h);
-        self.note("new expression", expr);
-        if self.ctx.over_quiet(&expr) {
+        let expr = Rect::new(name.right() + gap + self.u(110.0), y, self.u(240.0), h);
+        if self.ui.ctx.over_quiet(&expr) {
             self.tip("Match expression", &EXPRESSION_TIP);
         }
         let mut text = std::mem::take(&mut self.s.new_expression);
-        entered |= kit::text_box(
-            self.p,
-            self.ctx,
+        entered |= self.entry(
+            "new expression",
             expr,
             &mut text,
-            &mut self.s.focus,
+            &mut focus,
             EXPRESSION_BOX,
+            "Match expression (optional)",
         );
-        if text.is_empty() && self.s.focus != EXPRESSION_BOX {
-            let r = Rect::new(expr.x + self.u(8.0), expr.y, expr.w, expr.h);
-            self.text(
-                r,
-                TEXT,
-                self.t.faint,
-                Align::Left,
-                "Match expression (optional)",
-            );
-        }
+        self.s.focus = focus;
         self.s.new_expression = text;
-        let target = Rect::new(expr.right() + gap, y, self.u(90.0), h);
+        let target = Rect::new(expr.right() + gap, y, self.u(60.0), h);
         let selected = self.data.selected().map(|(_, n)| plain_name(n).to_owned());
         let look = if selected.is_some() {
             Look::Plain
         } else {
-            Look::Greyed("Select a monster in the world first.")
+            Look::Off("Select a monster in the world first.")
         };
-        if self.button("target", target, "Target", look) {
+        if self.key("target", target, "Target", look) {
             if let Some(n) = selected {
                 self.s.new_name = n;
             }
         }
-        let add = Rect::new(target.right() + gap, y, self.u(80.0), h);
+        let add = Rect::new(target.right() + gap, y, self.u(70.0), h);
         let ready = !self.s.new_name.trim().is_empty() || !self.s.new_expression.trim().is_empty();
         let look = if ready {
             Look::Plain
         } else {
-            Look::Greyed("Type part of a name or an expression first.")
+            Look::Off("Type part of a name or an expression first.")
         };
-        entered |= self.button("add name rule", add, "Add", look);
+        entered |= self.key("add name rule", add, "Add", look);
         if entered && ready {
             self.add_name_rule();
         }
@@ -570,35 +546,32 @@ impl Pen<'_, '_, '_, '_> {
 
     /// A name that opens its detail: flat, lit under the pointer.
     pub(super) fn link(&mut self, name: &str, r: Rect, label: &str, colour: u32) -> bool {
-        let (over, click) = self.hit(name, r, true);
+        let (over, click) = self.hit(name, r);
         if over {
-            self.fill(r, Theme::a(self.t.text, 0.1));
+            let key = self.ui.t.key;
+            flat::fill(&mut self.ui, r, 3.0, key);
         }
         let inner = Rect::new(r.x + self.u(4.0), r.y, r.w - self.u(8.0), r.h);
-        self.text(inner, TEXT, colour, Align::Left, label);
+        self.text(inner, Face::Narrow11, colour, Align::Left, label);
         click
     }
 
     /// A priority's minus, typed box and plus.
     pub(super) fn priority(&mut self, who: &Who, r: Rect, value: i32, mine: bool) {
         let title = who.title().to_owned();
-        let side = self.u(28.0);
-        let minus = Rect::new(r.x, r.y, side, r.h);
-        let plus = Rect::new(r.right() - side, r.y, side, r.h);
-        let field = Rect::new(
-            minus.right() + self.u(3.0),
-            r.y,
-            r.w - 2.0 * side - self.u(6.0),
-            r.h,
+        let names = [
+            format!("priority down {title}"),
+            format!("priority up {title}"),
+        ];
+        let (field, step) = flat::plus_minus(
+            &mut self.ui,
+            [names[0].as_str(), names[1].as_str()],
+            r,
+            [Look::Plain, Look::Plain],
         );
-        if self.button(&format!("priority down {title}"), minus, "-", Look::Plain) {
+        if step != 0 {
             self.edit(who, |rule| {
-                rule.priority = model::priority_step(rule.priority, false);
-            });
-        }
-        if self.button(&format!("priority up {title}"), plus, "+", Look::Plain) {
-            self.edit(who, |rule| {
-                rule.priority = model::priority_step(rule.priority, true);
+                rule.priority = model::priority_step(rule.priority, step > 0);
             });
         }
         // As this frame's presses leave it.
@@ -606,8 +579,7 @@ impl Pen<'_, '_, '_, '_> {
             Who::Monster(n) => model::fought(&self.rules, n).priority,
             _ => self.resolve(who).map_or(value, |(_, r)| r.priority),
         };
-        let colour = if mine { self.t.accent } else { self.t.dim };
-        if self.ctx.over_quiet(&field) {
+        if self.ui.ctx.over_quiet(&field) {
             self.tip(
                 "Priority",
                 &[
@@ -621,8 +593,8 @@ impl Pen<'_, '_, '_, '_> {
             &format!("priority {}", who.key()),
             field,
             &model::priority_shown(now),
-            colour,
-            Align::Centre,
+            mine,
+            true,
         ) {
             if let Some(p) = model::priority_typed(&text) {
                 self.edit(who, |rule| rule.priority = p);
@@ -631,7 +603,7 @@ impl Pen<'_, '_, '_, '_> {
     }
 
     fn table(&mut self, area: Rect, rows: &[Row], shown: &[Row]) {
-        let scroll_room = self.u(14.0);
+        let scroll_room = self.u(10.0);
         let total: f32 = COLUMNS.iter().map(|c| c.1).sum();
         let kx = (area.w - scroll_room) / total;
         let mut x = area.x;
@@ -643,27 +615,25 @@ impl Pen<'_, '_, '_, '_> {
                 at
             })
             .collect();
-        let head_h = self.u(24.0);
-        self.fill(
-            Rect::new(area.x, area.y, area.w, head_h),
-            self.t.inset | 0xFF00_0000,
-        );
+        let head_h = self.u(CELL);
+        flat::table_head(&mut self.ui, Rect::new(area.x, area.y, area.w, head_h), &[]);
+        let t = self.ui.t;
         for ((label, _, sort), (cx, cw)) in COLUMNS.iter().zip(&cells) {
-            let r = Rect::new(cx + self.u(4.0), area.y, cw - self.u(8.0), head_h);
+            let r = Rect::new(cx + self.u(4.0), area.y, cw - self.u(6.0), head_h);
             let Some(column) = sort else {
-                self.text(r, SMALL, self.t.dim, Align::Left, label);
+                self.caps(r, label, t.dim, Align::Left);
                 continue;
             };
-            let (over, click) = self.hit(&format!("sort {label}"), r, true);
+            let (over, click) = self.hit(&format!("sort {label}"), r);
             let sorted = self.s.sort.map(|(c, _)| c) == Some(*column);
             let colour = if sorted {
-                self.t.accent
+                t.accent
             } else if over {
-                self.t.text
+                t.text
             } else {
-                self.t.dim
+                t.dim
             };
-            self.text(r, SMALL, colour, Align::Left, label);
+            self.caps(r, label, colour, Align::Left);
             if click {
                 // Once sorts, again turns it round, a third time lets it go.
                 self.s.sort = match self.s.sort {
@@ -677,16 +647,16 @@ impl Pen<'_, '_, '_, '_> {
         let mut y = area.y + head_h;
         self.default_row(Rect::new(area.x, y, area.w - scroll_room, row), &cells);
         y += row;
-        self.fill(Rect::new(area.x, y, area.w, self.u(2.0)), self.t.line);
+        flat::hairline(&mut self.ui, area.x, y, area.w, t.line);
         y += self.u(2.0);
         if shown.is_empty() {
             let why = if rows.is_empty() {
-                "No monsters yet: fight some and they show up here."
+                "No monsters yet. Fight some and they show up here."
             } else {
                 "No monsters match the current filter."
             };
             let r = Rect::new(area.x, y + self.u(12.0), area.w, row);
-            self.text(r, TEXT, self.t.dim, Align::Centre, why);
+            self.text(r, Face::Narrow11, t.dim, Align::Centre, why);
             return;
         }
         let fit = ((area.bottom() - y) / row).floor().max(1.0);
@@ -695,7 +665,7 @@ impl Pen<'_, '_, '_, '_> {
         // LINT-OK: a count of monsters.
         let content = shown.len() as f32 * row;
         let mut offset = self.s.table_scroll;
-        kit::scroll(self.p, self.ctx, list, content, &mut offset);
+        flat::scroll(&mut self.ui, "table scroll", list, content, &mut offset);
         self.s.table_scroll = offset;
         let first = first_row(offset, row);
         let count = usize::try_from(pyreal_primitives::num::to_i32(fit)).unwrap_or(1);
@@ -704,35 +674,47 @@ impl Pen<'_, '_, '_, '_> {
             // LINT-OK: the rows on screen.
             let ry = y + row * n as f32;
             let r = Rect::new(area.x, ry, area.w - scroll_room, row);
-            if (first + n) % 2 == 1 {
-                self.fill(r, Theme::a(self.t.text, 0.04));
-            }
+            let mark = RowMark {
+                selected: m.selected,
+                active: m.nearby && !m.selected,
+            };
+            flat::table_row(&mut self.ui, r, first + n, mark);
             self.monster_row(r, &cells, m);
         }
     }
 
-    /// Cell `i` of the row `r`, with room round it.
+    /// Cell `i` of the row `r` with room for its words to start clear of the column's edge.
+    fn words(&self, r: Rect, cells: &[(f32, f32)], i: usize) -> Rect {
+        let c = self.cell(r, cells, i);
+        Rect::new(c.x + self.u(4.0), c.y, c.w - self.u(4.0), c.h)
+    }
+
+    /// Cell `i` of the row `r`, a control's height in its middle.
     fn cell(&self, r: Rect, cells: &[(f32, f32)], i: usize) -> Rect {
         let (x, w) = cells[i];
-        Rect::new(
-            x + self.u(3.0),
-            r.y + self.u(3.0),
-            w - self.u(6.0),
-            r.h - self.u(6.0),
-        )
+        let h = self.u(CELL);
+        Rect::new(x + self.u(2.0), r.y + (r.h - h) / 2.0, w - self.u(4.0), h)
     }
 
     fn default_row(&mut self, r: Rect, cells: &[(f32, f32)]) {
-        self.fill(r, Theme::a(self.t.accent, 0.1));
+        let t = self.ui.t;
+        let lift = pyreal_rynthai_panel::icons::mix(t.bg, t.accent, 0.08);
+        flat::fill(&mut self.ui, r, 0.0, lift);
         let who = Who::Anything;
         let Some((_, rule)) = self.resolve(&who) else {
             return;
         };
         let name = self.cell(r, cells, 1);
-        if self.link("default", name, "DEFAULT", self.t.text) {
+        let (over, click) = self.hit("default", name);
+        if over {
+            flat::fill(&mut self.ui, name, 3.0, t.key);
+        }
+        let inner = Rect::new(name.x + self.u(4.0), name.y, name.w, name.h);
+        self.caps(inner, "DEFAULT", t.accent, Align::Left);
+        if click {
             self.show(who.clone());
         }
-        if self.ctx.over_quiet(&name) {
+        if over {
             self.tip(
                 "DEFAULT",
                 &["The settings every monster without a rule of its own fights by. Press to open them."],
@@ -742,17 +724,17 @@ impl Pen<'_, '_, '_, '_> {
         self.priority(&who, pri, rule.priority, true);
         let hp = self.cell(r, cells, 3);
         let weak = self.cell(r, cells, 4);
-        let label = Rect::new(hp.x, hp.y, weak.right() - hp.x - self.u(4.0), hp.h);
-        self.text(label, TEXT, self.t.dim, Align::Right, "weapon:");
+        let label = Rect::new(hp.x, hp.y, weak.right() - hp.x - self.u(6.0), hp.h);
+        self.caps(label, "Weapon", t.dim, Align::Right);
         let weapon = self.cell(r, cells, 5);
         let words =
             model::weapon_words(&rule.weapon, true, self.data.facts.fight.weapon.as_deref());
-        let colour = if rule.weapon == WeaponPick::Default {
-            self.t.dim
-        } else {
-            self.t.accent
-        };
-        if self.choice("weapon DEFAULT", weapon, &words, colour) {
+        if self.cell_choice(
+            "weapon DEFAULT",
+            weapon,
+            &words,
+            rule.weapon != WeaponPick::Default,
+        ) {
             self.open(Popup::new(Pop::Pick(who.clone(), Field::Weapon), weapon));
         }
         self.off_hand_cell(&who, self.cell(r, cells, 6), &rule, true);
@@ -764,12 +746,7 @@ impl Pen<'_, '_, '_, '_> {
     fn off_hand_cell(&mut self, who: &Who, r: Rect, rule: &RuleView, mine: bool) {
         let set = rule.off_hand.is_some() || rule.off_hand_item.is_some();
         let words = model::off_hand_words(rule);
-        let colour = if mine && set {
-            self.t.accent
-        } else {
-            self.t.dim
-        };
-        if self.choice(&format!("off hand {}", who.title()), r, &words, colour) {
+        if self.cell_choice(&format!("off hand {}", who.title()), r, &words, mine && set) {
             self.open(Popup::new(Pop::Pick(who.clone(), Field::OffHand), r));
         }
     }
@@ -777,24 +754,24 @@ impl Pen<'_, '_, '_, '_> {
     fn pet_cell(&mut self, who: &Who, r: Rect, rule: &RuleView, mine: bool) {
         let key = rule.pet_damage.as_deref().unwrap_or("");
         let words = model::named(&model::DAMAGE, key).to_owned();
-        let colour = if mine && !key.is_empty() {
-            self.t.accent
-        } else {
-            self.t.dim
-        };
-        if self.choice(&format!("pet {}", who.title()), r, &words, colour) {
+        if self.cell_choice(
+            &format!("pet {}", who.title()),
+            r,
+            &words,
+            mine && !key.is_empty(),
+        ) {
             self.open(Popup::new(Pop::Pick(who.clone(), Field::Pet), r));
         }
     }
 
     fn prefer_cell(&mut self, who: &Who, r: Rect, rule: &RuleView, mine: bool) {
         let words = model::named(&model::PREFER, &rule.style).to_owned();
-        let colour = if mine && !rule.style.is_empty() {
-            self.t.accent
-        } else {
-            self.t.dim
-        };
-        if self.choice(&format!("prefer {}", who.title()), r, &words, colour) {
+        if self.cell_choice(
+            &format!("prefer {}", who.title()),
+            r,
+            &words,
+            mine && !rule.style.is_empty(),
+        ) {
             self.open(Popup::new(Pop::Pick(who.clone(), Field::Prefer), r));
         }
     }
@@ -803,17 +780,12 @@ impl Pen<'_, '_, '_, '_> {
         let letters = model::letters(rule);
         let some = !letters.is_empty();
         let words = if some { letters } else { "none".to_owned() };
-        let colour = if mine && some {
-            self.t.accent
-        } else {
-            self.t.dim
-        };
-        if self.choice(&format!("debuffs {}", who.title()), r, &words, colour) {
+        if self.cell_choice(&format!("debuffs {}", who.title()), r, &words, mine && some) {
             self.open(Popup::new(Pop::Debuffs(who.clone()), r));
         }
     }
 
-    /// The D switch: lit while the monster follows the DEFAULT row.
+    /// The D switch: lit while the monster follows the DEFAULT row, N while a name rule.
     fn follows(&mut self, r: Rect, name: &str) {
         let own = model::own(&self.rules, name).is_some();
         let covering = model::deciding(&self.rules, name)
@@ -821,24 +793,13 @@ impl Pen<'_, '_, '_, '_> {
             .map(|i| self.rules[i].name.clone());
         let side = r.h.min(r.w);
         let b = Rect::new(r.x + (r.w - side) / 2.0, r.y, side, side);
-        let (over, click) = self.hit(&format!("follow {name}"), b, true);
-        let (ground, face) = match (&covering, own) {
-            (None, _) => (self.t.accent, "D"),
-            (Some(_), false) => (self.t.hi, "N"),
-            (Some(_), true) => (self.t.key, "D"),
+        let (face, look) = match (&covering, own) {
+            (None, _) => ("D", Look::Lit),
+            (Some(_), false) => ("N", Look::Lit),
+            (Some(_), true) => ("D", Look::Plain),
         };
-        self.fill(b, ground);
-        if over {
-            self.rim(b, self.t.text);
-        }
-        self.text(
-            b,
-            TEXT,
-            if own { self.t.text } else { self.t.inset },
-            Align::Centre,
-            face,
-        );
-        if over {
+        let click = self.key(&format!("follow {name}"), b, face, look);
+        if self.ui.ctx.over_quiet(&b) {
             let says = match (&covering, own) {
                 (None, _) => "Follows DEFAULT. Press to give it its own rule.".to_owned(),
                 (Some(n), false) => {
@@ -861,34 +822,29 @@ impl Pen<'_, '_, '_, '_> {
     #[allow(clippy::too_many_lines)]
     fn monster_row(&mut self, r: Rect, cells: &[(f32, f32)], m: &Row) {
         let name = m.name.clone();
-        if m.selected {
-            self.fill(r, Theme::a(self.t.accent, 0.2));
-            self.rim(r, self.t.accent);
-        } else if m.nearby {
-            self.fill(r, Theme::a(self.t.hi, 0.13));
-        }
+        let t = self.ui.t;
         let who = Who::Monster(name.clone());
         self.follows(self.cell(r, cells, 0), &name);
         let mine = model::own(&self.rules, &name).is_some();
         let rule = model::fought(&self.rules, &name);
         // What the player set on this monster's own rule; the rest comes from other rules.
         let own = model::own(&self.rules, &name).map(|i| self.rules[i].clone());
-        let colour = if mine { self.t.accent } else { self.t.text };
+        let colour = if mine { t.accent } else { t.text };
         let cell = self.cell(r, cells, 1);
         if self.link(&format!("monster {name}"), cell, &name, colour) {
             self.show(who.clone());
         }
         self.priority(&who, self.cell(r, cells, 2), rule.priority, mine);
-        let hp = self.cell(r, cells, 3);
+        let hp = self.words(r, cells, 3);
         match self.health(&name) {
             Some((h, from)) => {
                 let colour = if from == HealthFrom::Appraised {
-                    self.t.text
+                    t.text
                 } else {
-                    self.t.dim
+                    t.dim
                 };
-                self.text(hp, TEXT, colour, Align::Left, &h.to_string());
-                if self.ctx.over_quiet(&hp) {
+                self.text(hp, Face::Dash10, colour, Align::Left, &h.to_string());
+                if self.ui.ctx.over_quiet(&hp) {
                     let says = match from {
                         HealthFrom::Appraised => "As appraised.",
                         HealthFrom::Kills => "Learned from your kills of the name this session.",
@@ -896,16 +852,16 @@ impl Pen<'_, '_, '_, '_> {
                     self.tip("Health", &[says]);
                 }
             }
-            None => self.text(hp, TEXT, self.t.faint, Align::Left, "?"),
+            None => self.text(hp, Face::Dash10, t.faint, Align::Left, "?"),
         }
-        let weak = self.cell(r, cells, 4);
+        let weak = self.words(r, cells, 4);
         let first = self.weakest(&name);
         let words = first.map_or_else(
             || "?".to_owned(),
             |(k, _)| model::named(&model::DAMAGE, &k).to_owned(),
         );
-        self.text(weak, TEXT, self.t.text, Align::Left, &words);
-        if self.ctx.over_quiet(&weak) {
+        self.text(weak, Face::Narrow11, t.text, Align::Left, &words);
+        if self.ui.ctx.over_quiet(&weak) {
             self.weakness_tip(&name);
         }
         let weapon = self.cell(r, cells, 5);
@@ -913,8 +869,7 @@ impl Pen<'_, '_, '_, '_> {
             .as_ref()
             .is_some_and(|o| o.weapon != WeaponPick::Default);
         let words = model::weapon_words(&rule.weapon, false, None);
-        let colour = if set { self.t.accent } else { self.t.dim };
-        if self.choice(&format!("weapon {name}"), weapon, &words, colour) {
+        if self.cell_choice(&format!("weapon {name}"), weapon, &words, set) {
             self.open(Popup::new(Pop::Pick(who.clone(), Field::Weapon), weapon));
         }
         let set = own
@@ -927,9 +882,9 @@ impl Pen<'_, '_, '_, '_> {
         self.prefer_cell(&who, self.cell(r, cells, 8), &rule, set);
         let kills = m.kills.map_or_else(|| "0".to_owned(), |k| k.to_string());
         self.text(
-            self.cell(r, cells, 9),
-            TEXT,
-            self.t.text,
+            self.words(r, cells, 9),
+            Face::Dash10,
+            t.text,
             Align::Left,
             &kills,
         );
@@ -937,25 +892,25 @@ impl Pen<'_, '_, '_, '_> {
             .seconds
             .map_or_else(|| "?".to_owned(), |s| format!("{s:.1}"));
         self.text(
-            self.cell(r, cells, 10),
-            TEXT,
-            self.t.text,
+            self.words(r, cells, 10),
+            Face::Dash10,
+            t.text,
             Align::Left,
             &seconds,
         );
         self.debuff_cell(&who, self.cell(r, cells, 11), &rule, mine);
         if mine || m.recorded {
             let x = self.cell(r, cells, 12);
-            let (over, click) = self.hit(&format!("remove {name}"), x, true);
-            if over {
-                self.fill(x, Theme::a(RED, 0.2));
-                self.tip(
-                    "Remove monster",
-                    &["Forget what was observed and your rule for it."],
-                );
-            }
-            self.text(x, TEXT, RED, Align::Centre, "X");
-            if click {
+            let side = x.h.min(x.w);
+            let x = Rect::new(x.x + (x.w - side) / 2.0, x.y, side, side);
+            if flat::chip(
+                &mut self.ui,
+                &format!("remove {name}"),
+                x,
+                Glyph::X,
+                "Remove monster\nForget what was observed and your rule for it.",
+                false,
+            ) {
                 self.open(Popup::new(Pop::Forget(name), x));
             }
         }

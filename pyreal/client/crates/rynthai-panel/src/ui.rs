@@ -105,6 +105,23 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
         }
     }
 
+    /// A frame in the colours `t`, at `size` percent: for a window that has its theme already.
+    pub fn with_theme(p: &'x mut Painter<'p>, ctx: &'x mut Ctx<'a>, size: u32, t: Theme) -> Self {
+        let size = f32::from(u16::try_from(size.clamp(50, 200)).unwrap_or(100)) / 100.0;
+        let k = p.scale * size;
+        Self {
+            p,
+            ctx,
+            t,
+            k,
+            size,
+            lines: Vec::new(),
+            tip: None,
+            controls: Vec::new(),
+            texts: Vec::new(),
+        }
+    }
+
     /// `v` RynthAi pixels at this size.
     #[must_use]
     pub fn px(&self, v: f32) -> f32 {
@@ -172,6 +189,15 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
         }
     }
 
+    /// The text queued so far and its colour, for tests.
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> Vec<(String, Argb)> {
+        self.lines
+            .iter()
+            .map(|l| (l.text.clone(), l.style.colour))
+            .collect()
+    }
+
     /// The text queued so far, drawn now (over the shapes drawn before it).
     pub fn flush_text(&mut self) {
         for l in std::mem::take(&mut self.lines) {
@@ -220,6 +246,12 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
                 lines.iter().map(|l| (*l).to_owned()).collect(),
             ));
         }
+    }
+
+    /// The tooltip asked for so far this frame.
+    #[must_use]
+    pub const fn tooltip(&self) -> Option<&(String, Vec<String>)> {
+        self.tip.as_ref()
     }
 
     /// A tooltip whose text RynthAi gives as lines joined by `\n`: its first line the title.

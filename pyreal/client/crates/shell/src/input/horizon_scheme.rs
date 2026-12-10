@@ -475,12 +475,13 @@ pub fn default_map(
 /// attack's height and power, aim), the spells (cast, step, turn the tab: Insert, Page Up, Delete,
 /// Page Down, End), the shortcut and spell slots on the number keys, mouse look, the game's
 /// Escape, which the interface hands on when it has nothing of its own to close or let go of (an
-/// attack charging or repeating, which it stops), and this client's Alt+Z and Shift+F12. The
-/// thirteenth to eighteenth shortcuts keep no key: the bar has twelve.
+/// attack charging or repeating, which it stops), and this client's Alt+Z, Shift+F12 and
+/// Ctrl+R. The thirteenth to eighteenth shortcuts keep no key: the bar has twelve.
 const KEPT_FROM_GAME: &[&str] = &[
     "EscapeKey",
     "HideInterface",
     "ToggleBugReport",
+    "ToggleRynthSuite",
     "CombatToggleCombat",
     "CombatDecreaseAttackPower",
     "CombatIncreaseAttackPower",

@@ -51,7 +51,7 @@ fn a_shoulder_button_turns_the_tab_of_the_window_the_focus_is_in() {
     h.frame(&state);
     assert_eq!(
         h.ui.windows.options_page.tab,
-        pyreal_horizon::ui::panels::options::tab::COMMAND_BUTTONS,
+        pyreal_horizon::ui::panels::options::tab::KEYS,
         "round from the first tab to the last"
     );
 }

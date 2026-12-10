@@ -8,7 +8,7 @@
 //! inserted, duplicated, moved and removed there. A rule's page sets its name, action, Keep #
 //! count and switch, and each requirement: a property chosen from a list that can be typed to
 //! filter, a number typed. A requirement the editor has no editor for (a colour, a type it does
-//! not know) is kept as it is and shown read only, with why. The Your Items page tries the
+//! not know) is kept as it is and shown read only, with why. The Items page tries the
 //! profile as edited on the items carried and in the open corpse or chest, and a rule's page
 //! shows, requirement by requirement, how the item selected fares. Save, Save As, New, Rename,
 //! Move to Deleted and Reload act on the profile's file, and Use for Auto-Loot makes it the
@@ -28,6 +28,7 @@ mod pen;
 pub mod vocab;
 
 use pyreal_rynthai_panel::theme::Theme;
+use pyreal_rynthai_panel::ui::{Face, Ui};
 
 use super::automation::{AutomationRequest, LootAsk};
 use super::{WindowId, Windows};
@@ -37,7 +38,7 @@ use crate::ui::kit::Ctx;
 use crate::ui::paint::{Align, Painter};
 
 pub use model::{LootBlock, LootDoc, LootReq, LootRule};
-use pen::{Pen, Typing, TEXT};
+use pen::{Pen, Typing};
 
 /// What the window asks of the profiles' files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,7 +247,7 @@ pub struct LootEditorPanel {
     /// The test as last told, and what was last asked.
     pub tested: Option<LootTestView>,
     test_asked: Option<(LootDoc, Option<u32>, f64)>,
-    /// The item clicked on Your Items, tried rule by rule; else the item selected.
+    /// The item clicked on the Items page, tried rule by rule; else the item selected.
     pub focus_item: Option<u32>,
     /// A profile asked for from outside, to open.
     want: Option<String>,
@@ -430,15 +431,17 @@ impl Windows {
         panel.controls.clear();
         panel.texts.clear();
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
+        let size = self.rynthai.state.prefs.size;
         let mut pen = Pen {
-            p,
-            ctx,
-            t: theme,
+            ui: Ui::with_theme(p, ctx, size, theme),
             s: panel,
-            tip: None,
         };
         pen.frame(body, state.in_world, &data);
-        let tip = pen.tip;
+        let Pen { mut ui, s } = pen;
+        ui.flush_text();
+        let (controls, texts, tip) = ui.finish();
+        s.controls.extend(controls);
+        s.texts.extend(texts);
         if self.tip.is_none() {
             self.tip = tip;
         }
@@ -455,10 +458,11 @@ impl Windows {
 impl Pen<'_, '_, '_> {
     fn frame(&mut self, body: Rect, in_world: bool, data: &Data) {
         if !in_world {
+            let dim = self.t().dim;
             self.text(
                 body,
-                TEXT,
-                self.t.dim,
+                Face::Narrow11,
+                dim,
                 Align::Centre,
                 "No character in the world.",
             );
@@ -469,7 +473,7 @@ impl Pen<'_, '_, '_> {
         self.ask_test(data);
         let covered = self.cover();
         let top = self.toolbar(body, data);
-        let foot = self.u(40.0);
+        let foot = self.u(32.0);
         let area = Rect::new(body.x, top, body.w, body.bottom() - foot - top);
         match self.s.page {
             Page::Rules => self.rules_page(area),
@@ -477,6 +481,8 @@ impl Pen<'_, '_, '_> {
             Page::Items => self.items_page(area, data),
         }
         self.footer(Rect::new(body.x, body.bottom() - foot, body.w, foot), data);
+        // The words drawn so far go under the list open over them.
+        self.ui.flush_text();
         self.popup(body, covered, data);
     }
 
@@ -484,7 +490,7 @@ impl Pen<'_, '_, '_> {
     /// page for the rules.
     fn escape(&mut self) {
         use crate::ui::input::vk;
-        if !self.ctx.input.keys.contains(&vk::ESCAPE) {
+        if !self.ui.ctx.input.keys.contains(&vk::ESCAPE) {
             return;
         }
         // A list, or the name box, closes on Escape while its own box has the keyboard.
@@ -507,7 +513,7 @@ impl Pen<'_, '_, '_> {
         } else {
             return;
         }
-        self.ctx.input.take_key(vk::ESCAPE);
+        self.ui.ctx.input.take_key(vk::ESCAPE);
     }
 
     /// With nothing open, the profile asked for, else the one Auto-Loot uses, is opened.
@@ -542,7 +548,7 @@ impl Pen<'_, '_, '_> {
         }
     }
 
-    /// The item tried rule by rule: the one clicked on Your Items, else the one selected.
+    /// The item tried rule by rule: the one clicked on the Items page, else the one selected.
     fn focus(&self, data: &Data) -> Option<u32> {
         self.s.focus_item.or(data.target.as_ref().map(|t| t.0))
     }

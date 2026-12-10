@@ -66,7 +66,6 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::Vitae => "vitae",
         WindowId::Burden => "burden",
         WindowId::Admin => "admin",
-        WindowId::Travel => "travel",
         WindowId::BugReport => "bug-report",
         WindowId::LootSorting => "loot-sorting",
         WindowId::FilterItems => "filter-items",
@@ -75,10 +74,12 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::PlayerShop => "player-shop",
         WindowId::Monsters => "monsters",
         WindowId::Navigation => "navigation",
+        WindowId::DungeonMap => "dungeon-map",
         WindowId::Items => "items",
         WindowId::LootEditor => "loot-editor",
         WindowId::RynthSettings => "rynth-settings",
         WindowId::Scribe => "scribe",
+        WindowId::CommandButtons => "command-buttons",
         WindowId::Layout | WindowId::RynthAi | WindowId::Plugin(_) => return None,
     })
 }
@@ -98,15 +99,16 @@ const fn reopens(id: WindowId) -> bool {
             | WindowId::Journal
             | WindowId::House
             | WindowId::Admin
-            | WindowId::Travel
             | WindowId::LootSorting
             | WindowId::Enlightenment
             | WindowId::Monsters
             | WindowId::Navigation
+            | WindowId::DungeonMap
             | WindowId::Items
             | WindowId::LootEditor
             | WindowId::RynthSettings
             | WindowId::Scribe
+            | WindowId::CommandButtons
     )
 }
 
@@ -143,6 +145,19 @@ pub fn foot_button(foot: Rect, k: f32) -> Rect {
         foot.y + 5.0 * k,
         110.0 * k,
         30.0 * k,
+    )
+}
+
+/// A RynthSuite window's Dock key in the room `foot`, at `k` screen pixels to its pixel: a flat
+/// key against the right, as tall as the kit's controls.
+#[must_use]
+pub fn flat_foot_key(foot: Rect, k: f32) -> Rect {
+    let (w, h) = (64.0 * k, pyreal_rynthai_panel::flat::CONTROL_H * k);
+    Rect::new(
+        (foot.right() - w).round(),
+        (foot.y + (foot.h - h) / 2.0).round(),
+        w.round(),
+        h.round(),
     )
 }
 
@@ -337,7 +352,7 @@ impl Windows {
                 .is_some_and(|b| b.capture.is_some())
             || self.options_page.menu.is_some()
             || self.filter_list.is_some()
-            || self.buttons_list.is_some();
+            || self.buttons_list_open();
         if !capturing && ctx.input.take_key(vk::ESCAPE) {
             if self.menu_open() {
                 self.close_menus();
@@ -360,20 +375,67 @@ impl Windows {
             opened_at: ctx.time - 1.0,
             ..kit::WindowState::default()
         };
-        let win = kit::window(
-            p,
-            ctx,
-            &mut frame,
-            &title,
-            (all.w / k, all.h / k),
-            (0.0, 0.0),
-        );
+        // A RynthSuite window's theme and size, for its frame and its Dock key.
+        let flat = super::rynthai::flat_glyph(id).map(|glyph| {
+            let theme = pyreal_rynthai_panel::theme::Theme::of(
+                ctx,
+                self.options_page.rynth_colours.custom(),
+            );
+            let size = if super::rynthai::follows_size(id) {
+                self.rynthai.state.prefs.size
+            } else {
+                100
+            };
+            (glyph, theme, size)
+        });
+        let win = match flat {
+            Some((glyph, theme, size)) => {
+                let look = pyreal_rynthai_panel::flat::Frame {
+                    title: &title,
+                    glyph,
+                    opacity: 1.0,
+                    size,
+                };
+                pyreal_rynthai_panel::flat::window(
+                    p,
+                    ctx,
+                    &mut frame,
+                    theme,
+                    look,
+                    (all.w / k, all.h / k),
+                    (0.0, 0.0),
+                )
+            }
+            None => kit::window(
+                p,
+                ctx,
+                &mut frame,
+                &title,
+                (all.w / k, all.h / k),
+                (0.0, 0.0),
+            ),
+        };
         ctx.input.nav.rename(id.title());
         let (content, foot) = split_foot(win.body, k);
         self.window_body(p, ctx, state, id, content, out);
-        let button = foot_button(foot, k);
-        self.popout_buttons.insert(id, button);
-        if kit::button(p, ctx, button, "Dock", true) {
+        let docked = match flat {
+            Some((_, theme, size)) => {
+                let mut ui = pyreal_rynthai_panel::ui::Ui::with_theme(p, ctx, size, theme);
+                let button = flat_foot_key(foot, ui.k);
+                self.popout_buttons.insert(id, button);
+                let look = pyreal_rynthai_panel::flat::Look::Plain;
+                let docked = pyreal_rynthai_panel::flat::key(&mut ui, "dock", button, "Dock", look);
+                ui.flush_text();
+                let _ = ui.finish();
+                docked
+            }
+            None => {
+                let button = foot_button(foot, k);
+                self.popout_buttons.insert(id, button);
+                kit::button(p, ctx, button, "Dock", true)
+            }
+        };
+        if docked {
             self.dock(id);
         }
         ctx.input.occluders.clear();

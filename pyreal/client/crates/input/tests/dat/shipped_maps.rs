@@ -253,3 +253,36 @@ fn the_game_selects_the_closest_monster_with_the_apostrophe() {
         .iter()
         .all(|s| s.keys_for_action(action).is_empty()));
 }
+
+/// No shipped map binds a chord this client's default keys take, so a default never takes a key
+/// from the game: Ctrl+R, for one, is bound to nothing with Ctrl in either map.
+#[test]
+fn the_shipped_maps_bind_none_of_this_client_s_default_chords() {
+    let f = shipped();
+    for bytes in [&f.keymap_gm, &f.keymap_default] {
+        let map = MasterInputMap::read(bytes).expect("the map must decode");
+        let control = map.meta_mode_from_key(ControlCode::new(0, SubControlIndex::None, 0x1D));
+        assert_eq!(
+            control, 0x4000_0000,
+            "{}: Ctrl is the second meta key",
+            map.name
+        );
+        for (scan, meta, action) in pyreal_input::pyreal::DEFAULT_KEYS {
+            for section in &map.sections {
+                for (chord, bound) in section.bindings() {
+                    assert!(
+                        !(chord.control.offset() == *scan && chord.meta_mode == *meta),
+                        "{} binds {chord:?} to {bound:?}, which {action:?} takes",
+                        map.name
+                    );
+                }
+            }
+        }
+    }
+    let rynthsuite = (
+        0x13,
+        0x4000_0000,
+        pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE,
+    );
+    assert!(pyreal_input::pyreal::DEFAULT_KEYS.contains(&rynthsuite));
+}

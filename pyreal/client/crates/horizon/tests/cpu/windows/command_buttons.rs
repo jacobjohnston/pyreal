@@ -1,8 +1,8 @@
-//! Command Buttons, a tab of the Settings window: each button sends its one chat line on a
-//! click, the three lists show in order (this character, this world, every character), the edit
-//! view adds, changes, moves and removes buttons, and the key and the `command-buttons` name open
-//! the tab. A button takes a colour from the palette, shown as a tile
-//! with its first letter, and can stand in a shortcut bar slot, kept with the character.
+//! Command Buttons, a RynthSuite window: each button sends its one chat line on a click, the
+//! three lists show in order (this character, this world, every character), the edit view adds,
+//! changes, moves and removes buttons, and the key and the `command-buttons` name open the
+//! window. A button takes a colour from the palette, shown as a tile with its first letter, and
+//! can stand in a shortcut bar slot, kept with the character.
 
 use pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS;
 use pyreal_client_contract::view::DropTarget;
@@ -10,7 +10,6 @@ use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{GameState, Shortcut};
 use pyreal_horizon::ui::panels::command_buttons::{self, CommandButton, Scope, PALETTE};
-use pyreal_horizon::ui::panels::options::tab;
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::Outcome;
 use pyreal_primitives::ObjectId;
@@ -70,59 +69,42 @@ fn type_into(h: &mut Harness, state: &GameState, label: &str, text: &str) {
     h.frame(state);
 }
 
-/// Whether the Settings window is open at its Command Buttons tab.
-fn on_the_tab(h: &Harness) -> bool {
-    h.ui.windows.is_open(WindowId::Options) && h.ui.windows.options_page.tab == tab::COMMAND_BUTTONS
+/// Whether the Command Buttons window is open.
+fn shown(h: &Harness) -> bool {
+    h.ui.windows.is_open(WindowId::CommandButtons)
 }
 
-/// The tab opened by its key and drawn.
+/// The window opened by its key and drawn.
 fn opened(state: &GameState) -> Harness {
     let mut h = Harness::with_built_in_art();
     h.frame(state);
     h.input.actions.push(TOGGLE_COMMAND_BUTTONS.0);
     h.frame(state);
     h.frame(state);
-    assert!(on_the_tab(&h));
+    assert!(shown(&h));
     h
 }
 
-/// Click the Settings window's control `label`.
-fn click_settings(h: &mut Harness, state: &GameState, label: &str) {
-    let r =
-        h.ui.windows
-            .options_page
-            .control(label)
-            .unwrap_or_else(|| panic!("no {label:?}"));
-    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
-    h.frame(state);
-    h.press();
-    h.frame(state);
-    h.release();
-    h.frame(state);
+/// The window's place on screen.
+fn window_rect(h: &Harness) -> Rect {
+    h.ui.windows
+        .rects(1.0)
+        .into_iter()
+        .find(|(w, _)| *w == WindowId::CommandButtons)
+        .map(|(_, r)| r)
+        .expect("the window is open")
 }
 
 #[test]
-fn the_key_and_the_name_open_the_settings_window_at_command_buttons() {
+fn the_key_and_the_name_open_the_command_buttons_window_and_settings_has_no_tab_for_it() {
     let state = in_world();
-    // The key opens the tab, and shuts the window while it shows it.
+    // The key opens the window, and shuts it.
     let mut h = opened(&state);
-    h.input.actions.push(TOGGLE_COMMAND_BUTTONS.0);
-    h.frame(&state);
     assert!(!h.ui.windows.is_open(WindowId::Options));
-    // On another tab the key turns to Command Buttons rather than shutting the window.
-    h.ui.windows.open(WindowId::Options, 0.0);
-    h.ui.windows.options_page.tab = tab::CHAT;
-    h.frame(&state);
+    assert!(labels(&h).contains(&"Edit".to_owned()));
     h.input.actions.push(TOGGLE_COMMAND_BUTTONS.0);
     h.frame(&state);
-    assert!(on_the_tab(&h));
-    // The tab is the last of the window's, and its strip click shows it.
-    click_settings(&mut h, &state, "Chat");
-    assert_eq!(h.ui.windows.options_page.tab, tab::CHAT);
-    click_settings(&mut h, &state, "Command Buttons");
-    assert!(on_the_tab(&h));
-    h.frame(&state);
-    assert!(labels(&h).contains(&"Edit".to_owned()));
+    assert!(!shown(&h));
     // `--horizon-open command-buttons` and `buttons`.
     for name in ["command-buttons", "buttons"] {
         let mut h = Harness::with_built_in_art();
@@ -130,48 +112,79 @@ fn the_key_and_the_name_open_the_settings_window_at_command_buttons() {
         h.ui.windows.open_by_name(name);
         h.frame(&state);
         h.frame(&state);
-        assert!(on_the_tab(&h), "{name}");
+        assert!(shown(&h), "{name}");
+        assert!(!h.ui.windows.is_open(WindowId::Options), "{name}");
     }
-    assert_eq!(WindowId::from_name("command-buttons"), None);
+    // The Settings window keeps seven tabs, Key Bindings the last.
+    h.ui.windows.open(WindowId::Options, 0.0);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(h.ui.windows.options_page.control("Key Bindings").is_some());
+    assert!(h
+        .ui
+        .windows
+        .options_page
+        .control("Command Buttons")
+        .is_none());
 }
 
 #[test]
-fn the_settings_strip_fits_its_eight_names_and_the_page_fits_the_window() {
+fn with_rynthsuite_off_neither_the_key_nor_the_name_opens_the_window() {
+    let state = in_world();
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions::default());
+    assert!(!h.ui.options.rynthsuite, "RynthSuite starts off");
+    h.frame(&state);
+    h.input.actions.push(TOGGLE_COMMAND_BUTTONS.0);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(!shown(&h));
+    h.ui.windows.open_by_name("command-buttons");
+    h.frame(&state);
+    assert!(!shown(&h));
+}
+
+#[test]
+fn the_window_is_drawn_in_rynthsuite_s_look_and_its_controls_fit_it() {
     let state = in_world();
     let mut h = opened(&state);
-    let window =
-        h.ui.windows
-            .rects(1.0)
-            .into_iter()
-            .find(|(w, _)| *w == WindowId::Options)
-            .map(|(_, r)| r)
-            .expect("the window is open");
-    let names = [
-        "Character",
-        "Chat",
-        "Interface",
-        "Graphics",
-        "Sound",
-        "Controls",
-        "Key Bindings",
-        "Command Buttons",
-    ];
-    for n in names {
-        let r = h.ui.windows.options_page.control(n).expect("a tab");
-        assert!(r.right() <= window.right(), "{n} {r:?} in {window:?}");
-    }
+    // RynthSuite's frame: its title strip's close and pop out, no interface title bar.
+    assert_eq!(
+        pyreal_horizon::ui::panels::rynthai::flat_glyph(WindowId::CommandButtons),
+        Some(pyreal_rynthai_panel::glyphs::Glyph::SquaresFour)
+    );
+    let window = window_rect(&h);
     click(&mut h, &state, "Edit");
     h.ui.windows
         .command_buttons
         .add(Scope::Character, CommandButton::new("Home", "@home"));
     h.frame(&state);
-    for l in ["Add Button", "Done", "remove 0", "shown for 0", "line 0"] {
+    for l in [
+        "Add Button",
+        "Done",
+        "colour 0",
+        "label 0",
+        "line 0",
+        "shown for 0",
+        "up 0",
+        "remove 0",
+    ] {
         let r = control(&h, l);
         assert!(
             r.x >= window.x && r.right() <= window.right() && r.bottom() <= window.bottom(),
             "{l} {r:?} in {window:?}"
         );
     }
+    // It follows the RynthAi panel's Size.
+    h.ui.windows.rynthai.state.prefs.size = 150;
+    h.frame(&state);
+    h.frame(&state);
+    let big = window_rect(&h);
+    assert!(
+        (big.w / window.w - 1.5).abs() < 0.01,
+        "{window:?} then {big:?}"
+    );
+    let done = control(&h, "Done");
+    assert!(done.right() <= big.right() && done.bottom() <= big.bottom());
 }
 
 #[test]
@@ -305,7 +318,7 @@ fn the_lists_are_kept_per_character() {
         said(h.ui.windows.command_buttons.list(Scope::Character)),
         [("Old", "/old")]
     );
-    assert!(!h.ui.windows.is_open(WindowId::Options));
+    assert!(!shown(&h));
     h.ui.windows.show_command_buttons(0.0);
     h.frame(&state);
     let b = &mut h.ui.windows.command_buttons;
@@ -334,7 +347,7 @@ fn the_lists_are_kept_per_character() {
     let mut theirs = Harness::with_built_in_art();
     theirs.ui.hud.settings_dir = Some(dir.clone());
     theirs.frame(&other);
-    assert!(!theirs.ui.windows.is_open(WindowId::Options));
+    assert!(!shown(&theirs));
     let names: Vec<&str> = theirs
         .ui
         .windows
@@ -639,4 +652,123 @@ fn a_button_on_the_bar_comes_back_with_the_character() {
     assert_eq!(theirs.ui.windows.command_buttons.all().len(), 1);
     assert_eq!(theirs.ui.windows.command_buttons.held_slots(), 0);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An instrument: Command Buttons in Pyreal's two schemes and in Custom colours, into
+/// `<PYREAL_UI_SHOTS>/command-buttons-<scheme>-*.png`: the buttons with a tooltip, the edit rows,
+/// a Shown For list open and the colours.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_command_buttons_window_for_a_person_to_look_at() {
+    use std::sync::Arc;
+
+    use pyreal_horizon::art::Art;
+    use pyreal_horizon::draw::DrawList;
+    use pyreal_horizon::options::HorizonOptions;
+    use pyreal_horizon::ui::input::InputFrame;
+    use pyreal_horizon::ui::scheme::ColourScheme;
+    use pyreal_horizon::ui::HorizonUi;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_world();
+    let colour = |name: &str| PALETTE.iter().find(|(n, _)| *n == name).map_or(0, |c| c.1);
+    for (scheme, name) in [
+        (ColourScheme::Horizon, "horizon"),
+        (ColourScheme::ThroneOfDestiny, "throne"),
+        (ColourScheme::Horizon, "custom"),
+    ] {
+        let pieces = pyreal_horizon::pieces::Pieces::built_in();
+        let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
+        let options = HorizonOptions {
+            colour_scheme: scheme,
+            rynthsuite: true,
+            ..HorizonOptions::default()
+        };
+        let mut h = Harness {
+            ui: HorizonUi::new(Arc::clone(&art), options),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: (1920.0, 1080.0),
+        };
+        if name == "custom" {
+            use pyreal_horizon::rynth_colours::{COLOUR_KEYS, THEME_KEY};
+            h.ui.options.rynth_colours.set(THEME_KEY, "custom");
+            for (key, c) in COLOUR_KEYS.iter().zip([
+                "#5BD6C8", "#F0E070", "#141C24", "#0E141A", "#222E3A", "#3A4A5A", "#E6EEF4",
+                "#8A9AA8",
+            ]) {
+                h.ui.options.rynth_colours.set(key, c);
+            }
+        }
+        h.frame(&state);
+        h.ui.windows.show_command_buttons(0.0);
+        let b = &mut h.ui.windows.command_buttons;
+        b.add(
+            Scope::Character,
+            CommandButton::new("Snow Angel", "*snow angel*").with_colour(colour("Sky")),
+        );
+        b.add(
+            Scope::Character,
+            CommandButton::new("", "/fixcombat").with_colour(colour("Teal")),
+        );
+        b.add(
+            Scope::World,
+            CommandButton::new("Start Bot", "/ra start").with_colour(colour("Green")),
+        );
+        b.add(
+            Scope::World,
+            CommandButton::new("Stop Bot", "/ra stop").with_colour(colour("Red")),
+        );
+        b.add(
+            Scope::Everyone,
+            CommandButton::new("Home", "@home").with_colour(colour("Gold")),
+        );
+        b.add(
+            Scope::Everyone,
+            CommandButton::new("Lifestone", "/lifestone").with_colour(colour("Plum")),
+        );
+        let settle = |h: &mut Harness| {
+            for _ in 0..30 {
+                h.frame(&state);
+            }
+        };
+        // The window on top, with room round it for a tooltip or an open list.
+        let part = |h: &Harness| {
+            h.ui.windows
+                .rects(1.0)
+                .last()
+                .map(|(_, r)| Rect::new(r.x - 16.0, r.y - 16.0, r.w + 200.0, r.h + 120.0))
+        };
+        let shot = |h: &mut Harness, what: &str| {
+            h.frame(&state);
+            crate::ui_shots::write_part(
+                &dir.join(format!("command-buttons-{name}-{what}.png")),
+                h,
+                &art,
+                part(h),
+            );
+        };
+        settle(&mut h);
+        let (x, y) = centre(control(&h, "button Start Bot"));
+        h.move_to(x, y);
+        settle(&mut h);
+        shot(&mut h, "buttons");
+        click(&mut h, &state, "Edit");
+        h.move_to(0.0, 0.0);
+        settle(&mut h);
+        shot(&mut h, "editing");
+        click(&mut h, &state, "shown for 2");
+        h.move_to(0.0, 0.0);
+        settle(&mut h);
+        shot(&mut h, "shown-for");
+        click(&mut h, &state, "shown for 2");
+        click(&mut h, &state, "colour 2");
+        let (x, y) = centre(control(&h, "colour Violet"));
+        h.move_to(x, y);
+        settle(&mut h);
+        shot(&mut h, "colours");
+    }
 }

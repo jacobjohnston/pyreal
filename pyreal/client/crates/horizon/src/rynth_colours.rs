@@ -1,5 +1,6 @@
 //! RynthSuite's Theme, saved for this PC: Pyreal's Theme, whose colours come from the colour
-//! scheme, or Custom, the player's own eight colours on the RynthAi Settings window's Interface tab.
+//! scheme, or Custom, the player's own eight colours on the RynthSuite Settings window's Interface
+//! tab.
 
 use pyreal_rynthai_panel::theme::{Custom, Theme};
 

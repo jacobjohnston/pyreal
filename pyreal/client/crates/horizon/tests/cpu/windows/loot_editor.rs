@@ -20,6 +20,7 @@ use pyreal_horizon::ui::panels::loot_editor::{
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::HorizonUi;
+use pyreal_rynthai_panel::theme::Custom;
 
 use super::common::{breaks_text_rules, click_rect, in_world};
 use crate::Harness;
@@ -79,11 +80,20 @@ fn doc() -> LootDoc {
 }
 
 fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
+    harness_coloured(scheme, None)
+}
+
+/// The harness in `scheme`, or in the player's Custom colours where `custom` gives them.
+fn harness_coloured(scheme: ColourScheme, custom: Option<Custom>) -> (Harness, Arc<Art>) {
     let pieces = pyreal_horizon::pieces::Pieces::built_in();
     let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
     let options = HorizonOptions {
         colour_scheme: scheme,
         rynthsuite: true,
+        rynth_colours: pyreal_horizon::rynth_colours::Settings {
+            custom: custom.is_some(),
+            colours: custom,
+        },
         ..HorizonOptions::default()
     };
     let h = Harness {
@@ -121,7 +131,15 @@ fn frames(h: &mut Harness, state: &GameState, n: usize) {
 
 /// The window open on the profile Auto-Loot uses, as read.
 fn opened_with(scheme: ColourScheme, state: &GameState) -> (Harness, Arc<Art>) {
-    let (mut h, art) = harness_and_art(scheme);
+    opened_coloured(scheme, None, state)
+}
+
+fn opened_coloured(
+    scheme: ColourScheme,
+    custom: Option<Custom>,
+    state: &GameState,
+) -> (Harness, Arc<Art>) {
+    let (mut h, art) = harness_coloured(scheme, custom);
     h.frame(state);
     h.ui.windows.automation.view.loot = Some(loot_view(Some(FILE)));
     h.ui.windows.open_by_name("loot-editor");
@@ -482,6 +500,16 @@ fn revert_puts_a_rule_back_as_its_page_found_it() {
 }
 
 #[test]
+fn a_rules_page_lights_the_rules_tab_which_goes_back_to_the_list() {
+    let state = in_world();
+    let mut h = opened(&state);
+    click(&mut h, &state, "rule 2");
+    assert_eq!(h.ui.windows.loot_editor.page, Page::Rule(2));
+    click(&mut h, &state, "page rules");
+    assert_eq!(h.ui.windows.loot_editor.page, Page::Rules);
+}
+
+#[test]
 fn a_save_over_a_change_on_disk_asks_first_and_saves_anyway_when_told() {
     let state = in_world();
     let mut h = opened(&state);
@@ -719,7 +747,14 @@ fn its_controls_are_big_enough_to_hit() {
     let state = in_world();
     let mut h = opened(&state);
     let check = |h: &Harness, page: &str| {
-        for (name, r) in &h.ui.windows.loot_editor.controls {
+        // A list's scroll bar is a thin line, as the dashboard's; the wheel scrolls it too.
+        for (name, r) in
+            h.ui.windows
+                .loot_editor
+                .controls
+                .iter()
+                .filter(|(n, _)| !n.ends_with(" scroll"))
+        {
             assert!(
                 r.w >= 20.0 && r.h >= 20.0,
                 "{page}: {name} is {}x{}",
@@ -733,6 +768,22 @@ fn its_controls_are_big_enough_to_hit() {
     check(&h, "a rule");
     click(&mut h, &state, "req 0 line 0");
     check(&h, "a list");
+}
+
+#[test]
+fn its_insides_follow_the_dashboards_size() {
+    let state = in_world();
+    let mut h = opened(&state);
+    let at_100 = control(&h, "save");
+    h.ui.windows.rynthai.state.prefs.size = 150;
+    frames(&mut h, &state, 2);
+    let at_150 = control(&h, "save");
+    assert!(
+        (at_150.h - at_100.h * 1.5).abs() < 0.5,
+        "{at_100:?} at 100%, {at_150:?} at 150%"
+    );
+    click(&mut h, &state, "on 0");
+    assert!(!edited(&h).rules[0].enabled(), "it still takes clicks");
 }
 
 #[test]
@@ -756,7 +807,8 @@ fn every_line_the_window_shows_follows_the_text_rules() {
 }
 
 /// An instrument: the window as a character would have it, its rules, a rule's page with the
-/// item selected tried, and the items page, into `<PYREAL_UI_SHOTS>/loot-editor-*.png`.
+/// item selected tried, and the items page, in Pyreal's two schemes and in Custom colours, and the
+/// rules at the dashboard's Size 150, into `<PYREAL_UI_SHOTS>/loot-editor-*.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_loot_editor_for_a_person_to_look_at() {
@@ -766,11 +818,22 @@ fn draw_the_loot_editor_for_a_person_to_look_at() {
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("the pictures' folder");
     let state = in_world();
-    for (scheme, name) in [
-        (ColourScheme::Horizon, "horizon"),
-        (ColourScheme::ThroneOfDestiny, "throne"),
+    let custom = Custom::from_all([
+        0xFF5B_D6C8,
+        0xFFF0_E070,
+        0xFF14_1C24,
+        0xFF0E_141A,
+        0xFF22_2E3A,
+        0xFF3A_4A5A,
+        0xFFE6_EEF4,
+        0xFF8A_9AA8,
+    ]);
+    for (scheme, custom, name) in [
+        (ColourScheme::Horizon, None, "horizon"),
+        (ColourScheme::ThroneOfDestiny, None, "throne"),
+        (ColourScheme::Horizon, Some(custom), "custom"),
     ] {
-        let (mut h, art) = opened_with(scheme, &state);
+        let (mut h, art) = opened_coloured(scheme, custom, &state);
         let tested = LootTestView {
             items: vec![
                 TestedLine {
@@ -844,4 +907,10 @@ fn draw_the_loot_editor_for_a_person_to_look_at() {
         frames(&mut h, &state, 2);
         crate::ui_shots::write(&dir.join(format!("loot-editor-{name}-items.png")), &h, &art);
     }
+    // The dashboard at Size 150: the insides grow with it, the frame keeps the interface's scale.
+    let (mut h, art) = opened_with(ColourScheme::Horizon, &state);
+    h.ui.windows.rynthai.state.prefs.size = 150;
+    h.move_to(0.0, 0.0);
+    frames(&mut h, &state, 2);
+    crate::ui_shots::write(&dir.join("loot-editor-horizon-size150-rules.png"), &h, &art);
 }

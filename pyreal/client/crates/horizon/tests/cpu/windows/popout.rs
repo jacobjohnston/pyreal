@@ -388,6 +388,23 @@ fn a_popped_out_panel_takes_its_own_pointer_and_dock_puts_it_back_where_it_stood
     assert!((back.x - stood.x).abs() < 0.5 && (back.y - stood.y).abs() < 0.5);
 }
 
+#[test]
+fn a_rynthsuite_window_popped_out_docks_with_a_flat_key() {
+    let state = in_world();
+    let id = WindowId::RynthSettings;
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    popped(&mut h, &state, id);
+    let dock = h.ui.windows.popout_buttons[&id];
+    // The flat key's shape, 64 by a control's height; Pyreal's own Dock button is 110 by 30.
+    let shape = dock.w / dock.h;
+    let flat = 64.0 / pyreal_rynthai_panel::flat::CONTROL_H;
+    assert!((shape - flat).abs() < 0.2, "{dock:?}");
+    pane_press(&mut h, &state, id, dock);
+    assert!(h.ui.popped_out().is_empty(), "docked");
+}
+
 /// The height of popped-out panel `id`'s title bar and the width of its window, in its pixels.
 fn title_bar(h: &mut Harness, id: WindowId) -> (f32, f32) {
     let bar = TITLE_BAR * h.ui.layout_scale(h.screen);

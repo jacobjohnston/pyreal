@@ -41,7 +41,7 @@ described in [nav.md](nav.md). No code is copied.
 
 RynthSuite's author ports RynthAi into Pyreal. Pyreal's automation follows RynthAi's own code in
 the route steering, the RynthAi looter (`core/automation/src/rynth_loot/`), AutoVendor, the spell
-difficulty levels and the independent automation switches. The RynthAi Settings window
+difficulty levels and the independent automation switches. The RynthSuite Settings window
 (`pyreal/client/crates/horizon/src/ui/panels/rynth_settings/`) takes its rows, labels and tooltips
 from RynthCore's `SettingsData.cs`, the dashboard redraws RynthAi's `InstrumentDashboard.cs`, and
 the meta harness's conformance table comes from `ExpressionTests.cs`. The readers of RynthAi's
