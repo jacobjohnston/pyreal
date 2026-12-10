@@ -68,7 +68,9 @@ fn what_a_frame_behind_portal_space_gathered_is_not_piled_into_the_next() {
 /// The flags word of each instance in `run`, as the GPU reads them.
 fn run_flags(p: &Particles, run: (u32, u32, f32)) -> Vec<u32> {
     p.bytes()
-        .chunks_exact(64)
+        .as_chunks::<64>()
+        .0
+        .iter()
         .skip(run.0 as usize)
         .take(run.1 as usize)
         .map(|c| u32::from_le_bytes([c[60], c[61], c[62], c[63]]))
@@ -162,7 +164,7 @@ fn a_runs_strike_lines_are_numbered_so_its_last_entry_says_how_many_are_balls() 
         strike(&mut p, 1, lines);
         p.collect(Vec3::ZERO, &[], |_| true);
         let flags = run_flags(&p, p.puff_runs[0]);
-        assert_eq!(flags.len() as u32, 2 + lines);
+        assert_eq!(flags.len(), 2 + lines as usize);
         assert_eq!(trailing(&flags), lines);
         assert!(flags[..2].iter().all(|f| f & 1 == 0));
     }

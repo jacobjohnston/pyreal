@@ -17,7 +17,7 @@ fn the_shader_counts_a_runs_balls_before_its_strike_lines() {
     let mut flags = Vec::new();
     let mut asked = Vec::new();
     for (balls, lines) in runs {
-        asked.extend([flags.len() as u32, balls + lines]);
+        asked.extend([u32::try_from(flags.len()).unwrap(), balls + lines]);
         // A ball's flags are its age and seed, never bit 0; a line's are bit 0 and its number.
         flags.extend((0..balls).map(|_| 0xFFFF_FFFEu32));
         flags.extend((1..=lines).map(|nth| 1 | nth << 1));
@@ -79,13 +79,15 @@ fn the_shader_counts_a_runs_balls_before_its_strike_lines() {
         let mut pass = enc.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(runs.len() as u32, 1, 1);
+        pass.dispatch_workgroups(u32::try_from(runs.len()).unwrap(), 1, 1);
     }
     gpu.queue.submit([enc.finish()]);
     let counts: Vec<u32> = gpu
         .read_buffer(&buffers[2], 0, 4 * runs.len() as u64)
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .collect();
     assert_eq!(counts, runs.map(|r| r.0));
 }
