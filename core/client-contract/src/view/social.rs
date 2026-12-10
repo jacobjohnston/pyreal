@@ -150,9 +150,9 @@ pub struct AllegianceEntry {
     pub logged_in: bool,
     /// The number `ID_Allegiance_Rank` prints beside the title.
     pub rank: u16,
-    /// The experience this vassal has passed up, the
-    /// value variable of `ID_Allegiance_VassalExperiencePassedUp` on element `0x10000269`.
-    pub cp_cached: u32,
+    /// The experience this member has passed up to their patron, `_cp_tithed`. Every shard
+    /// fills `_cp_cached` with the member's own uncollected pass-up instead.
+    pub cp_tithed: u32,
 }
 
 /// The allegiance header, monarch, patron and direct vassals.
@@ -174,10 +174,12 @@ pub struct AllegianceRoster {
     /// The player's total-vassal count for the whole follower subtree. The player row
     /// shows it unchanged.
     pub total_vassals: u32,
-    /// The player's own tithed experience. Unlike a vassal row's
-    /// [`AllegianceEntry::cp_cached`], this is the value the patron-is-monarch arm puts in child
+    /// The player's own tithed experience, the value the patron-is-monarch arm puts in child
     /// `0x10000492`.
     pub own_cp_tithed: u32,
+    /// The player's own record lacks the may-pass-up-experience flag: a server following the 2005
+    /// rule passes nothing up from a vassal sworn to a lower-level patron until the patron catches up.
+    pub own_held_back: bool,
     /// The player's own node, when the tree holds one.
     pub subject: Option<AllegianceEntry>,
     /// The player's allegiance-rank quality (int property 30) as the ordinary quality read answers

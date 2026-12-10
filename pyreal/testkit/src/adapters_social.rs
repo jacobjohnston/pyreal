@@ -38,10 +38,11 @@ pub fn allegiance_member(id: ObjectId, name: &str, rank: u32, logged_in: bool) -
         rank,
         level: 10 * rank,
         bitfield,
-        cp_tithed: 0,
         // A number that differs per member and is nobody's rank, so a row that drew the wrong
         // member's is visible. The low bits only: the ids are high and the product must not wrap.
-        cp_cached: 7 * (id.0 & 0xFFF),
+        cp_tithed: 7 * (id.0 & 0xFFF),
+        // Different again, so a row that drew the uncollected pass-up is visible too.
+        cp_cached: 5 * (id.0 & 0xFFF),
         loyalty: 0,
         leadership: 0,
         time_online: 0,

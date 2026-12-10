@@ -242,7 +242,7 @@ runs, so a read made again in the same run (a field of `game.player` or of an ob
 | `attributes` | the six attributes, `{ id, name, base, current, cost }` each (`strength`, `endurance`, `quickness`, `coordination`, `focus`, `self`; `current` counts enchantments; `cost` the experience to raise it one) |
 | `vital_stats` | the vitals' maximums as attributes, `{ id, name, base, current, cost }` each (`health`, `stamina`, `mana`) |
 | `fellowship` | the fellowship, or nil: `{ name, leader, share_xp, even_split, open, locked, members }`, each member `{ id, name, level, xp_percent, health, stamina, mana }` with each vital `{ current, max }` |
-| `allegiance` | the allegiance, or nil: `{ name, members, followers, rank, monarch, patron, vassals }`, each person `{ id, name, online, rank, passed_up }` |
+| `allegiance` | the allegiance, or nil: `{ name, members, followers, rank, monarch, patron, vassals }`, each person `{ id, name, online, rank, passed_up }`, where `passed_up` is the experience that person has passed up to their patron |
 | `monarch` | the monarch's id, or nil |
 | `titles` | `{ current, current_name, list }`: the title shown, and each earned `{ id, name }` |
 | `augmentations` | the augmentations held, by name (`bonus_xp`, `innate_strength`, `resistance_fire`, `luminance_damage_rating`, …) to how many times; those not held are absent |

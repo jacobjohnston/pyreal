@@ -47,6 +47,14 @@ pub fn roster(
             .subject
             .and_then(|id| w.allegiance.look_up(id))
             .map_or(0, |data| data.cp_tithed),
+        own_held_back: ids
+            .subject
+            .and_then(|id| w.allegiance.look_up(id))
+            .is_some_and(|data| {
+                data.bitfield
+                    & pyreal_client_model::allegiance::allegiance_index::MAY_PASSUP_EXPERIENCE
+                    == 0
+            }),
         subject: ids.subject.and_then(entry),
         // Seeded with 0 and left there when the player carries no rank; otherwise enchanted,
         // never with negatives allowed.
@@ -59,8 +67,8 @@ pub fn roster(
     }
 }
 
-/// Look up one allegiance node and project the identity, login state, rank, and cached contribution
-/// fields the panel reads from it.
+/// Look up one allegiance node and project the identity, login state, rank, and passed-up
+/// experience the panel reads from it.
 fn entry_for(
     w: &pyreal_client_model::World,
     id: pyreal_primitives::ObjectId,
@@ -73,7 +81,7 @@ fn entry_for(
         full_name: d.full_name(),
         logged_in: d.is_logged_in(),
         rank: d.rank,
-        cp_cached: d.cp_cached,
+        cp_tithed: d.cp_tithed,
     })
 }
 
@@ -121,6 +129,45 @@ mod tests {
             spell_set_id: None,
         });
         q
+    }
+
+    /// Each member carries what they passed up (`_cp_tithed`), not their own uncollected
+    /// pass-up (`_cp_cached`).
+    #[test]
+    fn each_member_carries_the_experience_they_passed_up() {
+        use pyreal_client_model::allegiance::AllegianceData;
+        let mut w = pyreal_client_model::World::new();
+        let node = |id: u32, cp_tithed: u32, cp_cached: u32| AllegianceData {
+            id: ObjectId(id),
+            name: format!("M{id}"),
+            rank: 1,
+            cp_tithed,
+            cp_cached,
+            ..AllegianceData::default()
+        };
+        w.allegiance.add(None, node(1, 0, 900));
+        w.allegiance
+            .add(Some(ObjectId(1)), node(2, 3_000_000_000, 7));
+        w.allegiance.add(Some(ObjectId(2)), node(3, 1_234_567, 8));
+        w.player = Some(ObjectId(2));
+        let r = roster(&w, None, None);
+        assert!(
+            r.own_held_back,
+            "the player's record has no may-pass-up flag"
+        );
+        assert_eq!(r.own_cp_tithed, 3_000_000_000);
+        assert_eq!(r.subject.map(|e| e.cp_tithed), Some(3_000_000_000));
+        assert_eq!(r.patron.map(|e| e.cp_tithed), Some(0));
+        w.allegiance
+            .data
+            .get_mut(&ObjectId(2))
+            .expect("the player")
+            .bitfield |= pyreal_client_model::allegiance::allegiance_index::MAY_PASSUP_EXPERIENCE;
+        assert!(!roster(&w, None, None).own_held_back);
+        assert_eq!(
+            r.vassals.iter().map(|e| e.cp_tithed).collect::<Vec<_>>(),
+            [1_234_567]
+        );
     }
 
     #[test]

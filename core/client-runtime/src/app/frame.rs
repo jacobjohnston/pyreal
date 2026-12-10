@@ -246,6 +246,8 @@ impl<S: Shell> App<S> {
                 },
             );
             self.deliver_object_notices();
+            self.write_ghost_log();
+            self.write_allegiance_log();
         }
         self.sync_objects();
         // The teleport's second half. Run the smart-box teleport arm at its own frame step and

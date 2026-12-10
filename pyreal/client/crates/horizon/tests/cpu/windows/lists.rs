@@ -171,7 +171,7 @@ fn the_vassals_scroll_and_the_buttons_under_them_keep_their_presses() {
         full_name: name.into(),
         logged_in: true,
         rank: 1,
-        cp_cached: 0,
+        cp_tithed: 0,
     };
     state.roster = AllegianceRoster {
         total_members: 42,

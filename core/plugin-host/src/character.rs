@@ -328,7 +328,7 @@ pub fn allegiance(view: &dyn GameView) -> Value {
             .with("name", e.full_name.as_str())
             .with("online", e.logged_in)
             .with("rank", u32::from(e.rank))
-            .with("passed_up", e.cp_cached)
+            .with("passed_up", e.cp_tithed)
     };
     Value::map()
         .with("name", r.allegiance_name.as_str())
@@ -341,4 +341,41 @@ pub fn allegiance(view: &dyn GameView) -> Value {
             "vassals",
             Value::List(r.vassals.iter().map(person).collect()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyreal_client_contract::view::{AllegianceEntry, AllegianceRoster};
+    use pyreal_primitives::ObjectId;
+
+    #[derive(Debug)]
+    struct V(AllegianceRoster);
+    impl GameView for V {
+        fn allegiance_roster(&self) -> AllegianceRoster {
+            self.0.clone()
+        }
+    }
+
+    /// `passed_up` is what each person passed up to their patron.
+    #[test]
+    fn each_persons_passed_up_is_what_they_passed_to_their_patron() {
+        let e = |id: u32, cp_tithed: u32| AllegianceEntry {
+            id: ObjectId(id),
+            full_name: format!("M{id}"),
+            logged_in: true,
+            rank: 1,
+            cp_tithed,
+        };
+        let a = allegiance(&V(AllegianceRoster {
+            total_members: 3,
+            monarch: Some(e(1, 0)),
+            patron: Some(e(1, 0)),
+            vassals: vec![e(3, 4_000_000_000)],
+            ..AllegianceRoster::default()
+        }));
+        let vassals = a.get("vassals").as_list().expect("a list");
+        assert_eq!(vassals[0].get("passed_up").as_i64(), Some(4_000_000_000));
+        assert_eq!(a.get("patron").get("passed_up").as_i64(), Some(0));
+    }
 }

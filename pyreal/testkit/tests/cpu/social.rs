@@ -413,8 +413,8 @@ pub fn the_allegiance_tree_is_walked_from_the_player_outwards() {
     // Who is online, and what each has passed up, carried per entry.
     let carried = !r.vassals[0].logged_in
         && r.vassals[1].logged_in
-        && r.vassals[0].cp_cached == 7 * (VASSAL_NEW.0 & 0xFFF)
-        && r.vassals[1].cp_cached == 7 * (VASSAL_OLD.0 & 0xFFF);
+        && r.vassals[0].cp_tithed == 7 * (VASSAL_NEW.0 & 0xFFF)
+        && r.vassals[1].cp_tithed == 7 * (VASSAL_OLD.0 & 0xFFF);
 
     c.assert_behaviour(
         "allegiance.roster.is-walked-from-the-player-outwards-and-titled-by-rank",

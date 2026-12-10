@@ -574,6 +574,40 @@ fn nine_fellows_keep_to_their_list_and_leave_the_options_and_buttons_their_press
     );
 }
 
+/// An open Allegiance window asks again every 30 seconds, so a world that answers asks and
+/// pushes nothing after them still shows what the player has passed up since it opened.
+#[test]
+fn an_open_allegiance_window_asks_again_every_thirty_seconds() {
+    use pyreal_horizon::ui::panels::ALLEGIANCE_REFRESH_SECONDS;
+    let on = |r: &UiRequest| matches!(r, UiRequest::AllegianceUpdateRequest { on: true });
+    let off = |r: &UiRequest| matches!(r, UiRequest::AllegianceUpdateRequest { on: false });
+    let mut state = in_world();
+    state.clock = 100.0;
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Allegiance, 0.0);
+    let opened = h.frame(&state).requests;
+    assert_eq!(opened.iter().filter(|r| on(r)).count(), 1, "{opened:?}");
+    state.clock += ALLEGIANCE_REFRESH_SECONDS - 1.0;
+    let early = h.frame(&state).requests;
+    assert!(!early.iter().any(on), "{early:?}");
+    state.clock += 1.0;
+    let again = h.frame(&state).requests;
+    assert_eq!(again.iter().filter(|r| on(r)).count(), 1, "{again:?}");
+    let next = h.frame(&state).requests;
+    assert!(!next.iter().any(on), "{next:?}");
+    // A clock that went back (a new session) asks at once rather than waiting.
+    state.clock = 5.0;
+    let reset = h.frame(&state).requests;
+    assert_eq!(reset.iter().filter(|r| on(r)).count(), 1, "{reset:?}");
+    h.ui.windows.close(WindowId::Allegiance);
+    state.clock += 2.0 * ALLEGIANCE_REFRESH_SECONDS;
+    let closed = h.frame(&state).requests;
+    assert!(closed.iter().any(off), "{closed:?}");
+    let later = h.frame(&state).requests;
+    assert!(!later.iter().any(on) && !later.iter().any(off), "{later:?}");
+}
+
 /// The HUD's party bars are kept live while the character is in a fellowship, whatever window
 /// is open; leaving the fellowship stops the updates, and with the bars hidden none are asked.
 #[test]

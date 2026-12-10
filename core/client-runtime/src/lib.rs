@@ -174,12 +174,14 @@ pub mod object_step;
 /// The game model: the HUD model and its `GameView` provider, the interaction layer (selection, combat, use, the
 /// `UiRequest` router), the shop/trade/allegiance projections, and the cursor decision's item-use
 /// predicates.
+pub mod allegiance_log;
 pub mod allegiance_view;
 pub mod cursor;
 /// The questions the game asks the player, whatever UI shows them.
 pub mod dialogs;
 /// The frame's one extension point, which a product installs and the runtime runs once per frame.
 pub mod frame_hook;
+mod ghost_log;
 pub mod hud;
 pub mod interaction;
 mod kept_appraisals;

@@ -39,6 +39,10 @@ const AI_CONTROLS_H: f32 = 64.0;
 /// One AI fellow control: its name, what it does, whether it is lit, and what it asks.
 type ControlButton<'a> = (&'a str, &'a str, bool, UiRequest);
 
+/// How often an open Allegiance window asks again, in seconds: ACE answers an ask and pushes
+/// nothing after it, so the figures would stay as they were when the window opened.
+pub const ALLEGIANCE_REFRESH_SECONDS: f64 = 30.0;
+
 impl Windows {
     /// While the social or allegiance window is open, or the HUD's party bars show a
     /// fellowship, the game keeps it up to date; when neither does, it stops.
@@ -51,8 +55,12 @@ impl Windows {
                 .push(UiRequest::FellowshipUpdateRequest { on: party });
         }
         let allegiance = self.is_open(WindowId::Allegiance);
-        if allegiance != self.allegiance_updates {
+        let since = state.clock - self.allegiance_asked;
+        if allegiance != self.allegiance_updates
+            || (allegiance && !(0.0..ALLEGIANCE_REFRESH_SECONDS).contains(&since))
+        {
             self.allegiance_updates = allegiance;
+            self.allegiance_asked = state.clock;
             out.requests
                 .push(UiRequest::AllegianceUpdateRequest { on: allegiance });
         }
@@ -816,18 +824,10 @@ impl Windows {
         p.text(&head, body.x + 8.0 * k, y, title);
         y += 32.0 * k;
         if let Some(me) = &a.subject {
-            p.text(
-                &dim,
-                body.x + 8.0 * k,
-                y,
-                &format!(
-                    "{}  ·  {} followers  ·  {} XP passed up",
-                    rank_text(me.rank, a.player_rank_quality),
-                    a.total_vassals,
-                    crate::ui::hud::grouped(u64::from(a.own_cp_tithed))
-                ),
-            );
-            y += 22.0 * k;
+            for line in own_lines(a, me) {
+                p.text(&dim, body.x + 8.0 * k, y, &line);
+                y += 22.0 * k;
+            }
         }
         let online = |on: bool| if on { 0xFF6E_CB5C } else { 0xFF60_6060 };
         let person = |p: &mut Painter<'_>,
@@ -921,10 +921,7 @@ impl Windows {
                 &dim,
                 row.offset(-8.0 * k, 0.0),
                 Align::Right,
-                &format!(
-                    "{} XP passed up",
-                    crate::ui::hud::grouped(u64::from(v.cp_cached))
-                ),
+                &passed_up(v.cp_tithed),
             );
             if ctx.over(&row) && ctx.input.clicked(&row) {
                 selected = Some(v.id);
@@ -1067,9 +1064,90 @@ fn rank_text(rank: u16, quality: i32) -> String {
     }
 }
 
+/// The player's lines: rank, followers and, under a patron, what the player has passed up. While
+/// nothing passes up, [`HELD_BACK`] is a second line in place of the figure.
+fn own_lines(
+    a: &pyreal_client_contract::view::AllegianceRoster,
+    me: &pyreal_client_contract::view::AllegianceEntry,
+) -> Vec<String> {
+    let followers = match a.total_vassals {
+        1 => "1 follower".to_owned(),
+        n => format!("{n} followers"),
+    };
+    let mut line = format!(
+        "{}  ·  {followers}",
+        rank_text(me.rank, a.player_rank_quality)
+    );
+    if a.patron.is_none() {
+        return vec![line];
+    }
+    if a.own_held_back {
+        return vec![line, HELD_BACK.to_owned()];
+    }
+    line.push_str("  ·  ");
+    line.push_str(&passed_up(a.own_cp_tithed));
+    vec![line]
+}
+
+/// What the player line says while the server passes none of the player's experience up.
+const HELD_BACK: &str = "No experience passes up until your patron reaches your level";
+
+/// Experience a member has passed up to their patron.
+fn passed_up(xp: u32) -> String {
+    format!("{} XP passed up", crate::ui::hud::grouped(u64::from(xp)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pyreal_client_contract::view::{AllegianceEntry, AllegianceRoster};
+
+    fn member(id: u32, cp_tithed: u32) -> AllegianceEntry {
+        AllegianceEntry {
+            id: ObjectId(id),
+            full_name: format!("Member {id}"),
+            logged_in: true,
+            rank: 2,
+            cp_tithed,
+        }
+    }
+
+    #[test]
+    fn the_player_line_shows_what_was_passed_up_only_under_a_patron() {
+        let me = member(1, 0);
+        let mut a = AllegianceRoster {
+            total_vassals: 1,
+            own_cp_tithed: 4_294_967_295,
+            subject: Some(me.clone()),
+            monarch: Some(me.clone()),
+            ..AllegianceRoster::default()
+        };
+        assert_eq!(own_lines(&a, &me), ["Rank 2  ·  1 follower"]);
+        a.patron = Some(member(2, 0));
+        a.total_vassals = 12;
+        assert_eq!(
+            own_lines(&a, &me),
+            ["Rank 2  ·  12 followers  ·  4,294,967,295 XP passed up"]
+        );
+        a.own_held_back = true;
+        a.own_cp_tithed = 0;
+        assert_eq!(
+            own_lines(&a, &me),
+            [
+                "Rank 2  ·  12 followers",
+                "No experience passes up until your patron reaches your level"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_vassal_row_shows_what_the_vassal_passed_up() {
+        assert_eq!(
+            passed_up(member(3, 1_234_567).cp_tithed),
+            "1,234,567 XP passed up"
+        );
+        assert_eq!(passed_up(0), "0 XP passed up");
+    }
 
     #[test]
     fn swear_says_a_patron_already_held_is_why_it_is_off() {

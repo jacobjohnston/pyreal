@@ -51,6 +51,7 @@ Besides the sound tables and the server's events, three inputs come from the wor
 - **The ambient scan's terrain.** `BlockResidency::terrain_neighbourhood` gives the 3×3 blocks'
   terrain round the viewer. Without it no ambient sound (birds, wind, water) plays.
 - **The weather's sound.** The scene hands the engine's rain, storm, gusts and indoors to the
-  rain and wind synthesis (`pyreal_audio::WeatherBed`) through `Scene::weather_sound`.
+  rain and wind synthesis (`pyreal_audio::WeatherBed`) through `Scene::weather_sound`. It is
+  heard outdoors, muffled in a building's room and not at all in a dungeon (the echo's `Room`).
 - **Thunder.** Each lightning strike the engine draws is heard as one of the six thunder peals one
-  to five seconds later.
+  to five seconds later, only where the rain is: quieter in a building, never in a dungeon.
