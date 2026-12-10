@@ -2268,7 +2268,9 @@ impl Particles {
             } else {
                 Vec::new()
             };
-            let n = (end - k + lines.len()).min(BLOB_RUN);
+            // No more than the list has room for: the word's count is what the shaders read.
+            let room = MAX_PARTICLES - self.instances.len();
+            let n = (end - k + lines.len()).min(BLOB_RUN).min(room);
             let count = u32::try_from(n).unwrap_or(0);
             let kind = match self.drawn[k].look {
                 Look::Blob(b) | Look::Puff(b) => u32::from(b),
@@ -2284,12 +2286,7 @@ impl Particles {
             runs.push((start, count, distance));
             k = end;
         }
-        self.instances.truncate(MAX_PARTICLES);
         let last = u32::try_from(self.instances.len()).unwrap_or(0);
-        runs.retain_mut(|r| {
-            r.1 = r.1.min(last.saturating_sub(r.0));
-            r.1 > 0
-        });
         ((first, last - first), runs)
     }
 
