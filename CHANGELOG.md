@@ -7,6 +7,10 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+### Fixed
+
+- AMD Radeon RX 6800 graphics cards no longer stop responding a few seconds after you log in or arrive near haze, steam, gas or smoke, such as by the graveyard at Holtburg.
+
 ## [0.5.0-preview.5] - 2026-12-08
 
 ### Added

@@ -2306,12 +2306,14 @@ impl Particles {
             };
             let (a, b) = (anchor + s.chord.0, anchor + s.chord.1);
             let c = s.colour * flash;
+            // Flag 1, then how many lines there are up to this one (`puff_count` in `bolts.wgsl`).
+            let nth = u32::try_from(out.len() + 1).unwrap_or(0);
             out.push(self.drawn.len() + self.records.len());
             self.records.push((
                 [a.x, a.y, a.z, 0.0, b.x, b.y, b.z, 0.0, c.x, c.y, c.z, 0.0],
                 flash,
                 cell,
-                1,
+                1 | nth << 1,
             ));
         }
         out
@@ -3910,7 +3912,9 @@ impl Particles {
                 p.seed
             };
             // The seed's 17 bits, then whether it is a glow and its shape; fire sets bits 0 and 1.
-            let mut flags = u32::from(p.light || p.look == Look::Fire)
+            // A volume's ball never has bit 0, which marks its run's strike lines.
+            let ball = matches!(p.look, Look::Puff(_));
+            let mut flags = u32::from((p.light && !ball) || p.look == Look::Fire)
                 | u32::from(p.look == Look::Smoke || p.look == Look::Fire) << 1
                 | age << 2
                 | u32::from(p.look == Look::Mist) << 12

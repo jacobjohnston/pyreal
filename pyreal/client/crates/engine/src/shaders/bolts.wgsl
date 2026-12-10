@@ -17,13 +17,12 @@ const BOLT_LIGHT_REACH: f32 = 6.0;
 // The least of a channel seen through its cloud (what scatters out round it).
 const BOLT_SEEN: f32 = 0.08;
 
-// How many of a volume run's entries are balls: its strikes' lines come last (flag 1).
+// How many of a volume run's entries are balls: its strikes' lines come last (flag 1), each carrying
+// how many lines there are up to it (the bits above), so the last entry alone says. A loop back over
+// the lines here hung Radeon RX 6800 cards at a body's second ball, with no line in sight.
 fn puff_count(first: u32, count: u32) -> u32 {
-    var n = count;
-    while (n > 0u && (particles[first + n - 1u].flags & 1u) != 0u) {
-        n--;
-    }
-    return n;
+    let last = particles[first + max(count, 1u) - 1u].flags;
+    return count - min(count, select(0u, last >> 1u, (last & 1u) != 0u));
 }
 
 // The light the strikes in a volume run give at `x`: each its chord's light, whole within a core

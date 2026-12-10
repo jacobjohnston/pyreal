@@ -15,7 +15,7 @@
 //!   ([`Particles::flashes`](crate::particles::Particles::flashes)).
 //!
 //! A volume kind uses it by calling `bolt_light(x, first, count)` in its march and
-//! `puff_count(first, count)` for its balls (strike lines trail a run, flag 1).
+//! `puff_count(first, count)` for its balls (strike lines trail a run, each with flag 1 and its number).
 
 use glam::Vec3;
 use pyreal_primitives::num::math::{cosf, sinf};
