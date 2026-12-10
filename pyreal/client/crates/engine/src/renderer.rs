@@ -693,12 +693,6 @@ pub struct View<'a> {
 
 /// The object shader's overrides for the slim pipelines (`gbuffer.wgsl`): no faces, no stone.
 const SLIM_OBJECTS: &[(&str, f64)] = &[("HAS_FACE", 0.0), ("HAS_PROJECTED", 0.0)];
-/// The cover's plants: the slim pipelines' leavings, and no depth mapping.
-const COVER_OBJECTS: &[(&str, f64)] = &[
-    ("HAS_FACE", 0.0),
-    ("HAS_PROJECTED", 0.0),
-    ("HAS_RELIEF", 0.0),
-];
 
 /// The drawn pixels a level's mean triangle edge must cover before it gives way to the next: the
 /// detail Object Detail asks for past the game's own distances, never finer than the picture can
@@ -3671,7 +3665,7 @@ impl Renderer {
                             // The cover's plants are the pack's own models: never a face, never
                             // a retail surface's stone.
                             compilation_options: wgpu::PipelineCompilationOptions {
-                                constants: if fs == "fs_cover" { COVER_OBJECTS } else { &[] },
+                                constants: if fs == "fs_cover" { SLIM_OBJECTS } else { &[] },
                                 ..Default::default()
                             },
                             targets: &cover_targets,

@@ -375,22 +375,16 @@ fn impostor_uv(m: Material, uv: vec2<f32>, turn: f32, pick: f32) -> vec4<f32> {
     return vec4<f32>((tile + clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998))) / grid, 1.0 / grid);
 }
 
-// A level of pictures from round a model: the view nearest the eye's bearing, its colour cut out,
-// its normal (the model's own, in its frame) turned by the instance.
-fn impostor(in: VsOut, m: Material, dx: vec2<f32>, dy: vec2<f32>) -> GOut {
-    let at = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
-    let gx = dx * at.zw * mip_scale();
-    let gy = dy * at.zw * mip_scale();
-    var c = m.base_color;
-    if ((m.flags & M_HAS_BASE) != 0u) {
-        c *= textureSampleGrad(textures[m.tex_base], samp_clamp, at.xy, gx, gy);
-    }
+// A level of pictures from round a model: the view nearest the eye's bearing (its picture read at
+// `uv`, with its slopes), its colour `c` cut out, its normal (the model's own, in its frame) turned
+// by the instance.
+fn impostor(in: VsOut, m: Material, c: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> GOut {
     if (c.a < m.alpha_cutoff) {
         discard;
     }
     var n = normalize(in.normal);
     if (m.tex_normal != NO_TEXTURE) {
-        let t = textureSampleGrad(textures[m.tex_normal], samp_clamp, at.xy, gx, gy).rgb * 2.0 - 1.0;
+        let t = textureSampleGrad(textures[m.tex_normal], samp_clamp, uv, dx * mip_scale(), dy * mip_scale()).rgb * 2.0 - 1.0;
         n = normalize(t.x * in.ax + t.y * in.ay + t.z * cross(in.ax, in.ay));
     }
     var bits = 0u;
@@ -461,7 +455,7 @@ fn relief(m: Material, in: VsOut, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, 
     r.uv = in.uv;
     r.lit = 1.0;
     r.lamp = 0.0;
-    if (!HAS_RELIEF || !has(F_RELIEF) || (m.flags & M_HAS_HEIGHT) == 0u || frame.surfaces.x <= 0.0) {
+    if (!has(F_RELIEF) || (m.flags & M_HAS_HEIGHT) == 0u || frame.surfaces.x <= 0.0) {
         return r;
     }
     let perp2 = cross(wdy, n);
@@ -542,9 +536,6 @@ fn fs_object(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 // slim object pipelines and the cover leave both out, which makes every other object cheaper.
 override HAS_FACE: bool = true;
 override HAS_PROJECTED: bool = true;
-// Whether it draws depth mapping (`relief`). The cover leaves it out: its plants carry no height, and
-// AMD's Vulkan driver hung a Radeon RX 6800 on the cover's shader with it in.
-override HAS_RELIEF: bool = true;
 
 // `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`).
 fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
@@ -564,15 +555,22 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (web_card_hidden(m.flags)) {
         discard;
     }
-    if ((m.flags & M_IMPOSTOR) != 0u) {
-        return impostor(in, m, dx, dy);
-    }
+    let card = (m.flags & M_IMPOSTOR) != 0u;
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
     }
     // Every picture is read where the view meets the height (the surface's own place without one).
-    let at = relief(m, in, n, wdx, wdy, dx, dy, hold);
+    // A card's picture is its view's tile. Both are read at the one place below: with a place each, a
+    // Radeon RX 6800 faulted on the cover's plants, under Direct3D 12 and Vulkan alike.
+    var at = Relief(in.uv, 1.0, 0.0);
+    var tile = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    if (card) {
+        tile = impostor_uv(m, in.uv, in.turn, door(in.clip.xy + vec2<f32>(37.0, 91.0)));
+        at.uv = tile.xy;
+    } else {
+        at = relief(m, in, n, wdx, wdy, dx, dy, hold);
+    }
     // A face's edge slot shares the views word's high bits ([`MaterialRecord::brews`]).
     let brew = (m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u;
     var uv = at.uv;
@@ -590,8 +588,11 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         if (projected) {
             c *= tri_pic(m.tex_base, pp, pdx, pdy, m.alpha_cutoff, tw);
         } else {
-            c *= pic_grad(m.tex_base, uv, dx, dy, hold);
+            c *= pic_grad(m.tex_base, uv, dx * tile.zw, dy * tile.zw, select(hold, 3u, card));
         }
+    }
+    if (card) {
+        return impostor(in, m, c, uv, dx * tile.zw, dy * tile.zw);
     }
     var face = Face(c, 0.0, 0.0, 0.0, vec3<f32>(0.0, 0.0, 1.0));
     if (HAS_FACE && (m.flags & M_FACE) != 0u) {
