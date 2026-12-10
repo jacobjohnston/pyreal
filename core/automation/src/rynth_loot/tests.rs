@@ -614,6 +614,26 @@ fn a_chest_is_unlocked_opened_looted_shut_and_keyed_again_after_the_wait() {
 }
 
 #[test]
+fn keys_the_server_keeps_calling_unusable_stop_the_run() {
+    let mut e = keyed(20);
+    put(&mut e.inv, thing(KEY + 1, "Legendary Key", ME));
+    e.keys_unusable = true;
+    option(&mut e, "rynth_chest_run", "start");
+    e.run(300);
+    let used = e
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, Command::UseOn { target: CHEST, .. }))
+        .count();
+    assert_eq!(used, 3, "{:?}", notes(&e));
+    assert!(
+        notes(&e).iter().any(|n| n.contains("can't be used")),
+        "{:?}",
+        notes(&e)
+    );
+}
+
+#[test]
 fn a_key_that_does_not_fit_stops_the_run_with_the_reason() {
     let mut e = keyed(20);
     option(&mut e, "rynth_chest_run", "start");
@@ -1035,4 +1055,281 @@ fn an_action_dropped_without_an_answer_does_not_stop_the_looter() {
     let mut budget = crate::clock::Budget::new(&clock, std::time::Duration::from_secs(1), 100);
     let step: Step<Command> = loot.next(&view, &mut budget);
     assert!(matches!(step, Step::Done(_)), "{step:?}");
+}
+
+/// A tooled pack with salvage already carried: `things` in the main pack.
+fn carrying(things: Vec<Thing>) -> Inventory {
+    let mut inv = tooled();
+    for t in things {
+        put(&mut inv, t);
+    }
+    inv
+}
+
+/// The looter with Salvage Carried Items as `on` says.
+fn salvaging(on: bool, inv: Inventory) -> Errands {
+    let settings = RynthSettings {
+        salvage_carried: on,
+        ..RynthSettings::default()
+    };
+    with(settings, inv)
+}
+
+fn said(e: &Errands, part: &str) -> bool {
+    notes(e).iter().any(|n| n.contains(part))
+}
+
+const OLD: u32 = 0x5000_0100;
+
+#[test]
+fn carried_items_are_listed_and_salvaged_only_when_forced_with_the_switch_on() {
+    let goblet = || carrying(vec![salvage(OLD, "Old Goblet", ME)]);
+    for (on, how) in [(false, "list"), (false, "force"), (true, "list")] {
+        let mut e = salvaging(on, goblet());
+        option(&mut e, "rynth_salvage_now", how);
+        e.run(40);
+        assert!(salvaged(&e).is_empty(), "{on} {how}");
+        assert!(said(&e, "Salvage would take 1 item you carry. Old Goblet."));
+        assert_eq!(!on, said(&e, "Salvage Carried Items is off"), "{on} {how}");
+    }
+    let mut e = salvaging(true, goblet());
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(40);
+    assert_eq!(salvaged(&e), [vec![OLD]]);
+}
+
+#[test]
+fn salvage_by_command_keeps_everything_a_protection_covers() {
+    let guarded = |n: u32, name: &str, change: fn(&mut Thing)| {
+        let mut t = salvage(OLD + n, name, ME);
+        change(&mut t);
+        t
+    };
+    let judgement = |t: &mut Thing, change: fn(&mut Judgement)| {
+        change(t.judged.as_mut().expect("judged"));
+    };
+    let mut kept_by = guarded(13, "Also Kept", |_| {});
+    judgement(&mut kept_by, |j| {
+        j.kept_by = Some(crate::inventory::KeptBy {
+            rule: "Keep it".into(),
+            how: crate::inventory::KeepMatch::Unreadable,
+        });
+    });
+    let mut unsure = guarded(14, "Unsure", |_| {});
+    judgement(&mut unsure, |j| j.certain = false);
+    let inv = carrying(vec![
+        guarded(1, "Marked", |t| t.mark = Some(Mark::Keep)),
+        guarded(2, "Listed", |t| t.extra.listed = true),
+        guarded(3, "Retained", |t| t.extra.retained = true),
+        guarded(4, "Tinkered", |t| t.never_sell = Some(NeverSell::Tinkered)),
+        guarded(5, "Imbued", |t| t.never_sell = Some(NeverSell::Imbued)),
+        guarded(6, "Inscribed", |t| {
+            t.never_sell = Some(NeverSell::Inscribed);
+        }),
+        guarded(7, "Rare", |t| t.extra.rare = true),
+        guarded(8, "Attuned", |t| t.attuned = true),
+        guarded(9, "Bonded", |t| t.bonded = true),
+        guarded(10, "Plain", |t| t.extra.material = 0),
+        guarded(11, "Worn", |t| t.worn = true),
+        guarded(12, "Foolproof Opal", |_| {}),
+        kept_by,
+        unsure,
+        keep(OLD + 15, "Wanted", ME),
+        guarded(16, "Gold Goblet", |_| {}),
+    ]);
+    let mut e = salvaging(true, inv);
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(40);
+    assert_eq!(salvaged(&e), [vec![OLD + 16]]);
+    assert!(said(
+        &e,
+        "The Also Kept is not salvaged because the rule Keep it may keep it."
+    ));
+}
+
+#[test]
+fn salvage_by_command_appraises_first_and_leaves_what_no_appraisal_came_for() {
+    let unseen = |id, name| {
+        let mut t = salvage(id, name, ME);
+        t.appraised = false;
+        t
+    };
+    let inv = carrying(vec![
+        unseen(OLD, "Seen Goblet"),
+        unseen(OLD + 1, "Dim Goblet"),
+    ]);
+    let mut e = salvaging(true, inv);
+    e.silent.push(OLD + 1);
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(100);
+    assert!(e.commands().contains(&Command::Appraise(OLD)));
+    assert_eq!(salvaged(&e), [vec![OLD]]);
+    assert!(said(&e, "1 item could not be appraised"));
+}
+
+#[test]
+fn salvage_by_command_can_be_held_to_the_main_pack() {
+    const SIDE: u32 = 0x5000_0900;
+    let mut inv = carrying(vec![salvage(OLD, "Main Goblet", ME)]);
+    inv.packs.push(Pack {
+        id: SIDE,
+        slots: 24,
+        used: 0,
+    });
+    put(&mut inv, salvage(OLD + 1, "Side Goblet", SIDE));
+    let mut e = salvaging(true, inv);
+    option(&mut e, "rynth_salvage_main_only", "yes");
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(40);
+    assert_eq!(salvaged(&e), [vec![OLD]]);
+}
+
+#[test]
+fn stopping_looting_or_the_switch_drops_salvage_asked_for() {
+    for by_switch in [false, true] {
+        let mut e = salvaging(true, carrying(vec![salvage(OLD, "Old Goblet", ME)]));
+        option(&mut e, "rynth_salvage_now", "force");
+        e.run(3);
+        assert!(said(&e, "Salvaging 1 item."), "{:?}", notes(&e));
+        if by_switch {
+            option(&mut e, "rynth_salvage_carried", "no");
+            option(&mut e, "rynth_salvage_carried", "yes");
+        } else {
+            e.switch(BotFeature::Loot, false).expect("allowed");
+            e.switch(BotFeature::Loot, true).expect("allowed");
+        }
+        e.run(60);
+        assert!(salvaged(&e).is_empty(), "{by_switch}");
+    }
+}
+
+#[test]
+fn salvage_by_command_waits_for_nothing_without_a_tool() {
+    let mut inv = carrying(vec![salvage(OLD, "Old Goblet", ME)]);
+    inv.salvage_tool = None;
+    let mut e = salvaging(true, inv);
+    option(&mut e, "rynth_salvage_now", "force");
+    e.run(20);
+    assert!(said(&e, "there is no salvaging tool"));
+    e.inv.salvage_tool = Some(UST);
+    e.run(60);
+    assert!(salvaged(&e).is_empty());
+}
+
+/// A corpse with one item to salvage, whose pickup is not answered or is refused.
+fn on_the_way(refuse: Option<&str>) -> Errands {
+    let mut inv = tooled();
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![salvage(SWORD, "Gold Goblet", CORPSE)],
+    );
+    let mut e = errands(inv);
+    match refuse {
+        Some(why) => e.refuse.push((SWORD, why.to_owned())),
+        None => e.silent.push(SWORD),
+    }
+    for _ in 0..100 {
+        e.run(1);
+        if !taken(&e).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(taken(&e), [SWORD]);
+    e.run(1);
+    e
+}
+
+/// The item turns up in the pack with its corpse gone.
+fn turns_up(e: &mut Errands) {
+    let mut t = crate::sample_loot::take_out(&mut e.inv, SWORD).expect("there");
+    t.container = ME;
+    put(&mut e.inv, t);
+    e.inv.containers.clear();
+}
+
+#[test]
+fn salvage_that_arrives_after_its_corpse_is_gone_is_still_salvaged() {
+    let mut e = on_the_way(None);
+    turns_up(&mut e);
+    e.run(400);
+    assert_eq!(salvaged(&e), [vec![SWORD]]);
+}
+
+#[test]
+fn salvage_whose_pickup_was_refused_is_not_salvaged_if_the_player_takes_it() {
+    let mut e = on_the_way(Some("You must complete a quest first (0x043E)"));
+    turns_up(&mut e);
+    e.run(80);
+    assert!(salvaged(&e).is_empty(), "{:?}", salvaged(&e));
+}
+
+#[test]
+fn looted_salvage_put_on_before_it_goes_is_kept_with_a_line() {
+    let mut inv = tooled();
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![salvage(SWORD, "Gold Goblet", CORPSE)],
+    );
+    let mut e = errands(inv);
+    for _ in 0..100 {
+        e.run(1);
+        if e.inv.items[&SWORD].container == ME {
+            break;
+        }
+    }
+    e.inv.items.get_mut(&SWORD).expect("taken").worn = true;
+    e.run(80);
+    assert!(salvaged(&e).is_empty());
+    assert!(said(
+        &e,
+        "The Gold Goblet is not salvaged because you are wearing it."
+    ));
+}
+
+#[test]
+fn a_chest_picked_up_with_looting_off_is_only_taken_from() {
+    use crate::sample_loot::take_out;
+    use std::time::Duration;
+
+    let mut inv = tooled();
+    let mut chest = corpse(CORPSE, "Chest", 2.0);
+    chest.source = Source::Chest;
+    chest.open = true;
+    add_corpse(
+        &mut inv,
+        chest,
+        vec![
+            keep(SWORD, "Sword", CORPSE),
+            salvage(RING, "Gold Ring", CORPSE),
+            thing(CLOAK, "Cloak", CORPSE),
+        ],
+    );
+    let mut pickup = super::ChestPickup::new(&RynthSettings::default(), CORPSE, Duration::ZERO);
+    let (mut sent, mut done) = (Vec::new(), None);
+    for tick in 0..200 {
+        let now = Duration::from_millis(tick * 100);
+        match pickup.step(&inv, now) {
+            super::PickupStep::Wait => {}
+            super::PickupStep::Send(command, _) => {
+                if let Command::Take { item, container } = command {
+                    let mut t = take_out(&mut inv, item).expect("in the chest");
+                    t.container = container;
+                    put(&mut inv, t);
+                    sent.push(item);
+                } else {
+                    panic!("only takes: {command:?}");
+                }
+                pickup.answered(&inv, None, now);
+            }
+            super::PickupStep::Done { took, .. } => {
+                done = Some(took);
+                break;
+            }
+        }
+    }
+    sent.sort_unstable();
+    assert_eq!(sent, [SWORD, RING]);
+    assert_eq!(done, Some(2));
 }

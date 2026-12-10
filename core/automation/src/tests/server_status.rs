@@ -116,6 +116,16 @@ fn a_paused_or_stopped_run_has_nothing_running() {
 }
 
 #[test]
+fn stop_all_with_every_switch_off_still_ends_a_pause() {
+    let mut r = rig();
+    r.auto.pause(&mut r.world);
+    r.auto.stop_all(&mut r.world);
+    r.on(BotFeature::Loot).unwrap();
+    r.tick();
+    assert_eq!(r.auto.server_status().running.len(), 1, "not still paused");
+}
+
+#[test]
 fn at_the_keyboard_is_input_within_the_policy_s_attended_minutes() {
     let mut r = rig();
     r.world

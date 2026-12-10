@@ -247,14 +247,11 @@ fn a_buff_is_cast_again_its_rebuff_time_before_it_runs_out_and_earlier_when_idle
     age(&mut c, Duration::from_secs(2));
     set(&mut r, &c);
     r.run(1.5, 0.5);
-    assert!(
-        r.world.sent.is_empty(),
-        "299 seconds left is due, after the fight"
+    assert_eq!(
+        commands(&r),
+        [cast(7, None)],
+        "299 seconds left is due, and goes in the fight too"
     );
-    c.fighting = false;
-    set(&mut r, &c);
-    r.run(1.5, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)], "the fight is over");
     // Idle: 500 seconds before.
     let mut c2 = caster(catalogue(1800), 400);
     lands(&mut c2, 7);
@@ -700,14 +697,14 @@ fn the_player_taking_the_controls_holds_casting_a_few_seconds() {
     let c = caster(catalogue(1800), 400);
     let mut r = rig(&c, settings(&["Strength Self"]));
     r.auto.note_input(InputKind::Movement);
-    r.run(9.5, 0.5);
+    r.run(2.5, 0.5);
     assert!(r.world.sent.is_empty());
     r.run(1.0, 0.5);
     assert_eq!(commands(&r), [cast(7, None)]);
 }
 
 #[test]
-fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_last_action() {
+fn auto_buff_casts_and_changes_no_stance_or_wield_until_3_s_after_the_players_last_action() {
     // A fighter standing still: sword in hand, the wand in the pack, at peace after a fight.
     let mut c = caster(catalogue(1800), 400);
     c.caster = None;
@@ -720,8 +717,8 @@ fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_l
         r.run(2.0, 0.5);
     }
     assert!(r.world.sent.is_empty(), "nothing while the player moves");
-    r.run(7.5, 0.5);
-    assert!(r.world.sent.is_empty(), "nothing until 10 s after the last");
+    r.run(0.5, 0.5);
+    assert!(r.world.sent.is_empty(), "nothing until 3 s after the last");
     r.run(1.0, 0.5);
     assert_eq!(commands(&r), [String::from(crate::Command::Wield(WAND))]);
     c.caster = Some(WAND);
@@ -734,7 +731,7 @@ fn auto_buff_casts_and_changes_no_stance_or_wield_until_10_s_after_the_players_l
     r.auto.note_input(InputKind::Movement);
     r.after(0.1);
     assert_eq!(r.world.count("halt"), 1);
-    r.run(9.5, 0.5);
+    r.run(2.5, 0.5);
     assert_eq!(r.world.sent.len(), 2);
     let mut notes = r.lines(LineKind::Note);
     notes.retain(|l| !l.starts_with("You took the controls"));
@@ -1554,26 +1551,73 @@ fn details(r: &Rig) -> Vec<String> {
         .collect()
 }
 
+// BuffManager.BuffsWaitForFight: buffs go in a fight, and only health under Heal At holds a new
+// cast, until the heals bring it back over the line or the fight ends.
 #[test]
-fn buffs_wait_while_a_monster_is_near_and_go_once_the_fight_is_over() {
-    let c = caster(catalogue(1800), 400);
+fn buffs_go_in_a_fight_and_wait_only_while_health_is_under_heal_at() {
+    let mut c = caster(catalogue(1800), 400);
+    c.health = (300, 300);
     let mut r = rig(&c, settings(&["Strength Self"]));
-    monster_at(&mut r, Some(30.0));
+    r.world.obs.heal_at = Some(60);
+    monster_at(&mut r, Some(10.0));
     r.tick();
-    assert_eq!(commands(&r), [cast(7, None)], "30 metres off is no fight");
+    assert_eq!(
+        commands(&r),
+        [cast(7, None)],
+        "full health casts in the fight"
+    );
+    c.health = (150, 300);
     let mut r = rig(&c, settings(&["Strength Self"]));
+    r.world.obs.heal_at = Some(60);
     monster_at(&mut r, Some(10.0));
     r.run(20.0, 0.5);
     assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
-    assert!(details(&r).contains(
-        &"Auto-Buff: Buffs wait for the fight because a monster is within 20 metres.".to_owned()
-    ));
+    assert!(
+        details(&r).contains(
+            &"Auto-Buff: Buffs wait for the fight because a monster is within 20 metres and health is 50%, under Heal At 60%. The heals go first."
+                .to_owned()
+        ),
+        "{:?}",
+        details(&r)
+    );
+    c.health = (200, 300);
+    set(&mut r, &c);
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast(7, None)]);
+    assert!(details(&r)
+        .iter()
+        .any(|l| l.starts_with("Auto-Buff: Buffs go on because health is back over Heal At.")));
+    // No Heal At known (nothing heals): nothing counts as under it.
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    c.health = (60, 300);
+    set(&mut r, &c);
+    monster_at(&mut r, Some(10.0));
+    r.tick();
+    assert_eq!(commands(&r), [cast(7, None)]);
+}
+
+// With Recast dispelled buffs in a fight off, a fight with only gone buffs due waits for its end
+// (BuffsWaitForFight's dispel wait).
+#[test]
+fn with_recast_dispelled_off_a_fight_holds_buffs_that_are_gone() {
+    let mut c = caster(catalogue(1800), 400);
+    c.health = (300, 300);
+    let mut s = settings(&["Strength Self"]);
+    s.recast_dispelled = false;
+    let mut r = rig(&c, s);
+    monster_at(&mut r, Some(10.0));
+    r.run(5.0, 0.5);
+    assert!(r.world.sent.is_empty(), "{:?}", commands(&r));
+    assert!(
+        details(&r)
+            .iter()
+            .any(|l| l.contains("Only gone buffs are due")),
+        "{:?}",
+        details(&r)
+    );
     monster_at(&mut r, None);
     r.run(1.0, 0.5);
     assert_eq!(commands(&r), [cast(7, None)]);
-    assert!(details(&r).contains(
-        &"Auto-Buff: Buffs go on because the fight is over. They waited 20 seconds.".to_owned()
-    ));
 }
 
 #[test]
@@ -1583,29 +1627,53 @@ fn falling_health_counts_as_a_fight_for_5_seconds() {
     let mut r = Rig::new();
     r.auto
         .add(Box::new(AutoBuff::new(settings(&["Strength Self"]))));
+    r.world.obs.heal_at = Some(60);
     set(&mut r, &c);
     r.tick();
-    c.health = (250, 300);
+    c.health = (150, 300);
     set(&mut r, &c);
     r.on(BotFeature::SelfBuff).expect("allowed");
     r.run(4.5, 0.5);
     assert!(r.world.sent.is_empty(), "health fell 4.5 seconds ago");
-    assert!(details(&r).contains(
-        &"Auto-Buff: Buffs wait for the fight because something is hurting the character."
-            .to_owned()
-    ));
+    assert!(
+        details(&r).contains(
+            &"Auto-Buff: Buffs wait for the fight because something is hurting the character and health is 50%, under Heal At 60%. The heals go first."
+                .to_owned()
+        ),
+        "{:?}",
+        details(&r)
+    );
     r.run(1.0, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)]);
+    assert_eq!(commands(&r), [cast(7, None)], "the fight is over");
 }
 
 #[test]
-fn a_round_under_way_pauses_for_a_fight_and_carries_on_after() {
+fn a_round_under_way_goes_on_in_a_fight_and_pauses_under_heal_at() {
     let mut c = caster(catalogue(1800), 400);
+    c.health = (300, 300);
+    let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
+    r.world.obs.heal_at = Some(60);
+    r.tick();
+    assert_eq!(commands(&r), [cast(17, None)]);
+    lands(&mut c, 17);
+    set(&mut r, &c);
+    monster_at(&mut r, Some(8.0));
+    r.world.answer_last(Ok(()));
+    r.run(1.5, 0.5);
+    assert_eq!(
+        commands(&r),
+        [cast(17, None), cast(7, None)],
+        "the round goes on in the fight"
+    );
+    // Hurt in the fight: the round waits for the heals.
+    let mut c = caster(catalogue(1800), 400);
+    c.health = (150, 300);
     let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
     r.tick();
     assert_eq!(commands(&r), [cast(17, None)]);
     lands(&mut c, 17);
     set(&mut r, &c);
+    r.world.obs.heal_at = Some(60);
     monster_at(&mut r, Some(8.0));
     r.world.answer_last(Ok(()));
     r.run(30.0, 0.5);
@@ -1622,6 +1690,7 @@ fn the_weapon_goes_back_in_hand_when_a_fight_pauses_a_round() {
     c.weapon = Some(SWORD);
     c.pack_casters = vec![WAND];
     c.stance = Stance::Peace;
+    c.health = (150, 300);
     let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
     r.tick();
     assert_eq!(commands(&r), [String::from(crate::Command::Wield(WAND))]);
@@ -1630,6 +1699,8 @@ fn the_weapon_goes_back_in_hand_when_a_fight_pauses_a_round() {
     c.stance = Stance::Magic;
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
+    // A fight with health under Heal At pauses the round.
+    r.world.obs.heal_at = Some(60);
     monster_at(&mut r, Some(8.0));
     r.run(1.0, 0.5);
     assert_eq!(
@@ -1651,33 +1722,6 @@ fn the_weapon_goes_back_in_hand_when_a_fight_pauses_a_round() {
     monster_at(&mut r, None);
     r.run(1.0, 0.5);
     assert_eq!(commands(&r)[2], String::from(crate::Command::Wield(WAND)));
-}
-
-#[test]
-fn a_fight_that_does_not_end_lets_a_round_through_after_two_minutes_but_not_under_60_percent_health(
-) {
-    let mut c = caster(catalogue(1800), 400);
-    c.health = (300, 300);
-    let mut r = rig(&c, settings(&["Strength Self"]));
-    monster_at(&mut r, Some(8.0));
-    r.run(119.0, 0.5);
-    assert!(r.world.sent.is_empty());
-    r.run(1.5, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)], "a round goes in the fight");
-    assert!(r.lines(LineKind::Note).contains(
-        &"Auto-Buff: Buffs waited 2 minutes for a fight that does not end, so a round goes now."
-            .to_owned()
-    ));
-    // Hurt: the round waits however long the fight lasts.
-    c.health = (150, 300);
-    let mut r = rig(&c, settings(&["Strength Self"]));
-    monster_at(&mut r, Some(8.0));
-    r.run(200.0, 0.5);
-    assert!(r.world.sent.is_empty(), "never under 60 percent health");
-    c.health = (200, 300);
-    set(&mut r, &c);
-    r.run(1.0, 0.5);
-    assert_eq!(commands(&r), [cast(7, None)]);
 }
 
 #[test]
@@ -1793,8 +1837,9 @@ fn auto_buff_steps_aside_after_three_stance_changes_that_do_not_take() {
     c.stance = Stance::Peace;
     let mut r = rig(&c, settings(&["Strength Self"]));
     fighter(&mut r);
+    // Each answered within RynthAi's 2 s for a stance change.
     for _ in 0..3 {
-        r.run(2.5, 0.5);
+        r.run(1.5, 0.5);
         r.world.answer_last(Ok(()));
     }
     let stances = commands(&r)
@@ -1810,8 +1855,10 @@ fn auto_buff_steps_aside_after_three_stance_changes_that_do_not_take() {
     ));
 }
 
+// RynthAiPlugin.cs, the buffing coma: buffs wanting the turn for 5 minutes with nothing cast for
+// 90 seconds give the others one tick every 10 seconds, said once.
 #[test]
-fn auto_buff_steps_aside_after_wanting_to_cast_for_90_seconds_with_nothing_cast() {
+fn auto_buff_gives_the_others_a_turn_after_wanting_one_for_5_minutes_with_nothing_cast() {
     // The wand can't be taken: the client never has its hands free.
     let mut c = caster(catalogue(1800), 400);
     c.caster = None;
@@ -1821,14 +1868,24 @@ fn auto_buff_steps_aside_after_wanting_to_cast_for_90_seconds_with_nothing_cast(
     c.items_ready = false;
     let mut r = rig(&c, settings(&["Strength Self"]));
     fighter(&mut r);
-    r.run(89.0, 0.5);
+    r.run(299.0, 0.5);
     assert_eq!(attacks(&r), 0);
     r.run(2.0, 0.5);
     assert_eq!(attacks(&r), 1);
-    assert!(r.lines(LineKind::Note).contains(
-        &"Auto-Buff: Auto-Buff has wanted to cast for 90 seconds and cast nothing, so it steps aside for 10 seconds. The stance may be stuck."
-            .to_owned()
-    ));
+    let said = "Auto-Buff: Auto-Buff has wanted a turn for 5 minutes with buffs still due and cast nothing for 90 seconds, so it gives the others a turn every 10 seconds. The stance may be stuck.";
+    let notes = r.lines(LineKind::Note);
+    assert!(notes.contains(&said.to_owned()), "{notes:?}");
+    r.world.answer_last(Ok(()));
+    r.run(11.0, 0.5);
+    assert_eq!(attacks(&r), 2, "one turn every 10 seconds");
+    assert_eq!(
+        r.lines(LineKind::Note)
+            .iter()
+            .filter(|l| *l == said)
+            .count(),
+        1,
+        "said once"
+    );
 }
 
 #[test]
@@ -1989,7 +2046,7 @@ fn a_cannot_be_cast_on_refusal_is_never_retried() {
     let mut r = rig(&c, settings(&["Impenetrability"]));
     r.tick();
     r.world.answer_last(Err("refused by the client"));
-    r.run(130.0, 1.0);
+    r.run(125.0, 1.0);
     assert_eq!(r.world.sent.len(), 2, "tried again once, two minutes on");
     r.world.answer_last(Err("refused by the client"));
     r.run(1800.0, 5.0);
@@ -2209,11 +2266,14 @@ fn a_put_back_that_fails_is_tried_again_and_the_shield_still_follows() {
 #[test]
 fn a_fight_gets_both_hands_back() {
     let mut c = two_handed_up(SHIELD);
+    c.health = (150, 300);
     let mut r = rig(&c, settings(&["Strength Self", "Focus Self"]));
     r.tick();
     takes_wand(&mut c);
     set(&mut r, &c);
     r.world.answer_last(Ok(()));
+    // Health under Heal At in a fight pauses the round.
+    r.world.obs.heal_at = Some(60);
     monster_at(&mut r, Some(8.0));
     r.run(1.0, 0.5);
     takes_up(&mut c, SWORD);
@@ -2534,4 +2594,133 @@ fn the_items_windows_stones_and_no_buff_reach_auto_buff_while_it_runs() {
         .auto
         .set_option(BotFeature::SelfBuff, "never", " ")
         .is_err());
+}
+
+#[test]
+fn a_dispelled_buff_goes_back_on_in_a_fight_unless_set_to_wait() {
+    for recast in [true, false] {
+        let mut c = caster(catalogue(1800), 400);
+        let mut r = rig(
+            &c,
+            BuffSettings {
+                recast_dispelled: recast,
+                ..settings(&["Strength Self"])
+            },
+        );
+        assert_eq!(serve(&mut r, &mut c, 1), [cast(7, None)]);
+        c.fighting = true;
+        set(&mut r, &c);
+        r.run(5.0, 0.5);
+        c.effects.clear();
+        set(&mut r, &c);
+        r.run(5.0, 0.5);
+        assert_eq!(commands(&r).len(), if recast { 2 } else { 1 }, "{recast}");
+    }
+}
+
+#[test]
+fn two_buff_casts_are_the_interval_apart() {
+    let mut c = caster(catalogue(1800), 400);
+    let mut r = rig(
+        &c,
+        BuffSettings {
+            cast_interval: Duration::from_secs(5),
+            ..settings(&["Strength Self", "Focus Self"])
+        },
+    );
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast(17, None)]);
+    lands(&mut c, 17);
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    r.run(3.0, 0.5);
+    assert_eq!(commands(&r).len(), 1);
+    r.run(3.0, 0.5);
+    assert_eq!(commands(&r), [cast(17, None), cast(7, None)]);
+}
+
+#[test]
+fn weapon_buffs_with_nothing_to_go_on_are_left_out_and_said() {
+    let mut c = caster(catalogue(1800), 400);
+    c.arms = Some(crate::Arms {
+        physical: false,
+        caster: true,
+    });
+    let blood = |s: &BuffSettings| {
+        buff::wanted(&c, s)
+            .0
+            .iter()
+            .any(|w| w.name == "Blood Drinker")
+    };
+    let skip = BuffSettings::default();
+    assert!(!blood(&skip));
+    assert_eq!(
+        buff::left_out(&c, &skip),
+        ["Left out with no melee or missile weapon: Blood Drinker."]
+    );
+    let all = BuffSettings {
+        skip_unusable: false,
+        ..BuffSettings::default()
+    };
+    assert!(blood(&all));
+    assert_eq!(buff::left_out(&c, &all), ["No buff is left out."]);
+    // One the player added is cast all the same.
+    assert!(blood(&BuffSettings {
+        extra: vec!["Blood Drinker".into()],
+        ..BuffSettings::default()
+    }));
+}
+
+#[test]
+fn a_buff_item_is_used_only_when_asked_and_rested_when_its_buff_never_shows() {
+    let favor = 0x5000_0020;
+    let mut c = caster(catalogue(1800), 400);
+    c.buff_items = vec![(favor, "Blackmoor's Favor".into())];
+    lands(&mut c, 7);
+    let used = String::from(crate::Command::Use(favor));
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    r.run(10.0, 0.5);
+    assert!(r.world.sent.is_empty(), "off until asked");
+    let mut r = rig(
+        &c,
+        BuffSettings {
+            use_items: true,
+            ..settings(&["Strength Self"])
+        },
+    );
+    for _ in 0..200 {
+        r.after(0.5);
+        for id in r.world.outstanding.iter().copied().collect::<Vec<_>>() {
+            r.world.answer(id, Ok(()));
+        }
+    }
+    assert_eq!(commands(&r), [used.clone(), used]);
+}
+
+#[test]
+fn in_a_fellowship_the_fellowship_version_is_cast_when_asked() {
+    let mut spells = Vec::new();
+    family(
+        &mut spells,
+        901,
+        "Fellowship Strength",
+        1,
+        School::Creature,
+        Aim::Caster,
+        1800,
+    );
+    let cat = catalogue(1800).with_fellowship_spells(spells);
+    for (asked, in_one, spell) in [(true, true, 907), (true, false, 7), (false, true, 7)] {
+        let mut c = caster(cat.clone(), 400);
+        c.in_fellowship = in_one;
+        let r = &mut rig(
+            &c,
+            BuffSettings {
+                fellowship: asked,
+                ..settings(&["Strength Self"])
+            },
+        );
+        r.run(1.0, 0.5);
+        assert_eq!(commands(r), [cast(spell, None)], "{asked} {in_one}");
+    }
 }

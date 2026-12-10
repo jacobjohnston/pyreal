@@ -130,7 +130,17 @@ fn left_monster_fought_when_it_hits(pace: &Pace) -> Report {
 
 fn attacker_behind_a_wall_not_chased(pace: &Pace) -> Report {
     const TUSKER: &str = "Goldenback Tusker";
-    let mut sim = Sim::new(pace, fighter("attacker-behind-a-wall-not-chased"));
+    // RynthAi's Melee through walls would strike the Tusker behind the wall, 1.8 m off, where
+    // it stands. Off here, so the fight's own rule for a walled monster is what is tried.
+    let mut spec = fighter("attacker-behind-a-wall-not-chased");
+    spec.files = vec![(
+        "auto-combat.toml".into(),
+        "[sight]
+melee_through_walls = false
+"
+        .into(),
+    )];
+    let mut sim = Sim::new(pace, spec);
     // One of the name close by to the north, which the fight leaves alone.
     let hidden = sim.spawn_near(&unhurtable(TUSKER), 1.8, 0.0);
     sim.run_for(0.5);

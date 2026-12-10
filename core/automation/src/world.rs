@@ -127,6 +127,9 @@ pub struct Observation {
     pub signals: Vec<Signal>,
     /// The server's answers to actions since the last tick: done, or failed and why.
     pub answers: Vec<(ActionId, Result<(), String>)>,
+    /// The route leg the host's navigation is still walking. It has no timeout while it does,
+    /// since RynthAi's route walk gets itself unstuck for as long as it takes.
+    pub working: Option<ActionId>,
     /// What the client knows of the character, for the activities that cast and use items.
     pub character: Option<Arc<Character>>,
     /// What the client knows of the character's things, for the activities that loot and sell.
@@ -165,6 +168,10 @@ pub struct Observation {
     /// Combat has the turn because no heal has landed for a while: a heal changes no stance or
     /// wield meanwhile. Filled by the controller each tick.
     pub heal_hold: bool,
+    /// Auto-Heal's Heal At, in percent of health, filled by the controller each tick from the
+    /// activity that heals (RynthAi's HealAt): buffs and Boost Loot weigh health against it. None
+    /// where nothing heals, and nothing counts as under it then.
+    pub heal_at: Option<u32>,
     /// The time of day, filled by the controller each tick.
     pub wall: Option<WallTime>,
 }
@@ -185,6 +192,7 @@ impl Default for Observation {
             components_out: false,
             signals: Vec::new(),
             answers: Vec::new(),
+            working: None,
             character: None,
             inventory: None,
             party: None,
@@ -202,6 +210,7 @@ impl Default for Observation {
             buff_run: None,
             threat: crate::fight::Threat::default(),
             heal_hold: false,
+            heal_at: None,
             wall: None,
         }
     }
@@ -230,6 +239,9 @@ pub trait World {
     fn cancel(&mut self, _id: ActionId) {
         self.halt();
     }
+    /// The engine stopped waiting for the action `id`, which had no answer in its time: the world
+    /// lets go of it if it still holds it, as RynthAi's pacer does, and leaves the rest alone.
+    fn timed_out(&mut self, _id: ActionId) {}
     /// Ask for peace mode.
     fn peace(&mut self);
     /// Get unstuck: back up, turn and jump.

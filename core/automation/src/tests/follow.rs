@@ -357,12 +357,12 @@ fn a_leader_whose_client_goes_quiet_or_leaves_is_waited_for() {
 fn the_players_own_movement_holds_following_and_an_interrupted_move_waits() {
     let mut s = run(20.0);
     s.sample.engine.note_input(InputKind::Movement);
-    for _ in 0..18 {
+    for _ in 0..5 {
         s.after(0.5);
     }
-    assert_eq!(moves(&s), 0, "9 seconds after the player moved");
-    s.after(1.5);
-    assert_eq!(moves(&s), 1, "10 seconds after: following starts");
+    assert_eq!(moves(&s), 0, "2.5 seconds after the player moved");
+    s.after(1.0);
+    assert_eq!(moves(&s), 1, "3 seconds after: following starts");
     // The player moves the character during the move: the host ends it `interrupted`.
     let id = s.sample.world.sent[0].0;
     s.sample.engine.note_input(InputKind::Movement);
@@ -371,7 +371,7 @@ fn the_players_own_movement_holds_following_and_an_interrupted_move_waits() {
         .obs
         .answers
         .push((id, Err("interrupted".into())));
-    for _ in 0..18 {
+    for _ in 0..5 {
         s.after(0.5);
     }
     assert_eq!(moves(&s), 1, "the player's movement comes first");

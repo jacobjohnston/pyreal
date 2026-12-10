@@ -186,14 +186,14 @@ fn the_players_movement_takes_the_controls_and_hands_them_back() {
             "You have the controls. Automated movement and casting wait a few seconds."
         );
         assert_eq!(r.auto.status().held, Some(Held::Controls));
-        r.after(9.8);
+        r.after(2.8);
         assert_eq!(r.world.sent.len(), before, "{kind:?} waits");
         assert_eq!(r.auto.status().held, Some(Held::Controls), "the whole wait");
         r.after(0.2);
         assert_eq!(
             r.world.sent.len(),
             before + 1,
-            "{kind:?} goes on after 10 seconds"
+            "{kind:?} goes on after 3 seconds"
         );
         assert_eq!(r.auto.status().held, None);
         // The bar says it; the log names what started the hold, once.
@@ -269,7 +269,7 @@ fn stance_changes_and_wields_wait_while_the_player_has_the_controls() {
         r.tick();
         assert_eq!(r.world.sent.is_empty(), waits, "{what}");
         if waits {
-            r.after(9.8);
+            r.after(2.8);
             assert!(r.world.sent.is_empty(), "{what}");
             r.after(0.3);
             assert_eq!(r.world.sent.len(), 1, "{what}");
@@ -295,7 +295,7 @@ fn an_action_under_way_gives_way_when_the_player_moves_and_goes_again_after_the_
             .any(|l| l.routine && l.text == "a gave way to you."));
         // Its late answer changes nothing, and nothing goes again while the player holds on.
         r.world.answer_last(Ok(()));
-        r.after(9.8);
+        r.after(2.8);
         assert_eq!(r.world.sent.len(), 1, "{kind:?} waits");
         r.after(0.2);
         assert_eq!(r.world.sent.len(), 2, "{kind:?} goes again");
@@ -340,11 +340,11 @@ fn the_status_says_when_the_player_last_acted_so_the_hold_shows_it_starting_agai
     r.after(1.0);
     r.auto.note_input(InputKind::Movement);
     let first = r.clock.now();
-    r.after(3.0);
+    r.after(2.0);
     assert_eq!(r.auto.status().controls_since, Some(first));
     r.auto.note_input(InputKind::Movement);
     let again = r.clock.now();
-    r.after(3.0);
+    r.after(2.0);
     assert_eq!(r.auto.status().controls_since, Some(again));
     r.after(10.0);
     assert_eq!(r.auto.status().controls_since, None);
@@ -367,10 +367,10 @@ fn the_status_says_how_much_of_the_hold_is_left_and_nothing_waits_once_it_ends()
     r.auto.note_input(InputKind::Movement);
     r.tick();
     assert_eq!(r.auto.hold(), Some(Hold::PlayerHasControls));
-    r.after(4.0);
+    r.after(1.0);
     let left = r.auto.status().hold_left.expect("a hold");
-    assert!((left.as_secs_f64() - 6.0).abs() < 0.2, "{left:?}");
-    r.after(6.0);
+    assert!((left.as_secs_f64() - 2.0).abs() < 0.2, "{left:?}");
+    r.after(2.0);
     let s = r.auto.status();
     assert_eq!((s.held, s.hold_left), (None, None), "the hold is over");
     assert_eq!(r.world.sent.len(), 1, "the cast went");
@@ -484,4 +484,50 @@ fn with_rynthsuite_off_no_switch_starts_and_turning_it_on_leaves_it_stopped() {
     assert!(!r.auto.any_on(), "turning it on starts nothing");
     assert_eq!(r.world.sent.len(), sent);
     r.on(BotFeature::Combat).expect("a switch works again");
+}
+
+// MacroStopWho.DescribeMacroStop: a stop or pause says who asked, and with health under a heal
+// line that no heal goes meanwhile, flagged when it was not the player's own hands.
+#[test]
+fn a_stop_says_who_asked_and_the_heal_line_health_is_under() {
+    let rig = |hp: u32| {
+        let mut r = Rig::new();
+        r.auto.add(Box::new(crate::AutoHeal::new(
+            crate::HealSettings::default(),
+        )));
+        r.add(
+            TestActivity::new("a", Priority::Combat, Some(BotFeature::Combat)),
+            Some("a drudge is near"),
+            None,
+        );
+        r.on(BotFeature::Combat).unwrap();
+        let mut c = crate::sample::caster(crate::sample::catalogue(1800), 400);
+        c.health = (hp, 300);
+        r.world.obs.character = Some(std::sync::Arc::new(c));
+        r.tick();
+        r
+    };
+    let mut r = rig(150);
+    r.auto.stop_all_by(&mut r.world, "the meta", false);
+    assert_eq!(
+        r.auto.phase(),
+        Phase::Stopped(
+            "Stopped by the meta. Health is 50%, under Top Off HP 95%, and no heal goes while automation is stopped. It was not you who stopped it, and a heal was due."
+                .into()
+        )
+    );
+    let mut r = rig(150);
+    r.auto.stop_all(&mut r.world);
+    assert_eq!(
+        r.auto.phase(),
+        Phase::Stopped(
+            "Stopped by you. Health is 50%, under Top Off HP 95%, and no heal goes while automation is stopped."
+                .into()
+        )
+    );
+    let mut r = rig(300);
+    r.auto.pause_by(&mut r.world, "a typed stop command", false);
+    assert!(r
+        .lines(LineKind::Stop)
+        .contains(&"Paused by a typed stop command.".to_owned()));
 }

@@ -1,5 +1,6 @@
-//! Generated from the tables of the player's `scroll-scribe.lua`, which were themselves generated
-//! from the ACE world database (recipes, cook book, names, scroll spells), v0.9.293.
+//! Generated from the tables of `scroll-scribe.lua`, a RynthLua script this port's author wrote.
+//! Its tables were generated from the ACE world database v0.9.293 (recipes, cook book, names,
+//! scroll spells).
 //! Do not edit by hand.
 
 /// Every item the recipes use or make: weenie class and name, in class order.

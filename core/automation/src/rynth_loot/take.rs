@@ -188,7 +188,7 @@ impl RynthLoot {
             return Step::Working;
         }
         // Salvaging waits for the corpse to be emptied, unless the pack needs the room.
-        if inv.free_slots() <= RESERVE {
+        if !self.take_only && inv.free_slots() <= RESERVE {
             if let Some(step) = self.salvage_step(inv, now) {
                 return step;
             }
@@ -381,6 +381,9 @@ impl RynthLoot {
         };
         let what = format!("taking the {} from the {name}", t.name);
         let spell = t.learn;
+        if kind == Kind::Salvage && pack.is_some() {
+            self.salvager.noted(id, &t.name, now);
+        }
         if let Some(claim) = self.claim.as_mut() {
             claim.taking = Some(Taking {
                 item: id,
@@ -460,6 +463,10 @@ impl RynthLoot {
             }
             return;
         };
+        // A refusal, unlike no answer, means it is not on its way.
+        if !why.is_empty() {
+            self.salvager.forget_unarrived(taking.item);
+        }
         let name = self.claim_name();
         if let Some(claim) = self.claim.as_mut() {
             claim.taking = None;

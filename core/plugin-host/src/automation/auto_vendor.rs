@@ -36,7 +36,7 @@ pub const SECTION: &str = "auto_vendor";
 const PYREAL: u32 = 273;
 /// A container's and a focus's object classes.
 const CONTAINER: u32 = 10;
-const FOCUS: u32 = 38;
+pub(super) const FOCUS: u32 = 38;
 /// How often the pack is looked at while nothing waits to be judged, in seconds.
 const LOOK_EVERY: f64 = 0.1;
 /// The most command words kept for the next frame.
@@ -289,8 +289,8 @@ pub struct Vendoring {
     looting: Looting,
     /// The same profile, for what to buy.
     profile: Option<Profile>,
-    /// What the profile says to each ware, by its id.
-    wants: HashMap<u32, Option<Wanted>>,
+    /// What the profile says to each ware, by its id, and the appraisal it was said of.
+    wants: HashMap<u32, (u64, Option<Wanted>)>,
     /// The vendor open at the last frame, and its name.
     open: Option<(u32, String)>,
     /// Command words for the next frame.
@@ -860,17 +860,22 @@ impl Native {
             .iter()
             .map(|p| {
                 let wanted = v.profile.as_ref().and_then(|profile| {
-                    v.wants
-                        .entry(p.iid.0)
-                        .or_insert_with(|| {
-                            profile
-                                .purchase(world, &ch, p.iid)
-                                .map(|(rule, keep)| Wanted {
-                                    keep,
-                                    rule: rule.name.clone(),
-                                })
-                        })
-                        .clone()
+                    // A ware appraised since is asked about again.
+                    let stamp = world.appraisal.delivery(p.iid);
+                    match v.wants.get(&p.iid.0) {
+                        Some((s, wanted)) if *s == stamp => wanted.clone(),
+                        _ => {
+                            let wanted =
+                                profile
+                                    .purchase(world, &ch, p.iid)
+                                    .map(|(rule, keep)| Wanted {
+                                        keep,
+                                        rule: rule.name.clone(),
+                                    });
+                            v.wants.insert(p.iid.0, (stamp, wanted.clone()));
+                            wanted
+                        }
+                    }
                 });
                 Listing {
                     id: p.iid.0,

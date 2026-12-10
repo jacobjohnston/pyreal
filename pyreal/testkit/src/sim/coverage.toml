@@ -4,21 +4,21 @@
 # closes them clears its `gap` and writes this file again.
 
 [features]
-self_buff = ["self-buff-round", "armor-banes-cast-on-oneself", "buffs-wait-for-the-fight", "dead-character-holds"]
+self_buff = ["self-buff-round", "armor-banes-cast-on-oneself", "buffs-go-in-the-fight", "dead-character-holds"]
 vitals = ["poor-network-fight", "heal-kit-under-fire", "failed-kits-are-used-again", "potions-without-healing", "heal-spells-through-fizzles", "keep-hunting-hour", "keep-hunting-8h-soak"]
 loot = ["loot-own-kills-only", "fellowship-kills-are-looted", "rares-are-kept", "unknown-scrolls-are-read", "full-pack-stops-looting-not-the-run", "vendor-trip", "keep-hunting-hour", "keep-hunting-8h-soak"]
 vendor_trip = ["vendor-trip", "never-sells-a-rare"]
 follow = ["follow-the-leader"]
 macros = ["repeating-commands-keep-their-own-meaning"]
 multi_client = ["four-clients"]
-combat = ["drudges-melee", "poor-network-fight", "ghost-is-left-quickly", "monster-on-another-floor", "bow-wields-its-arrows", "player-takes-the-controls", "heal-kit-under-fire", "stay-alive-steps-back", "buffs-wait-for-the-fight", "loot-own-kills-only", "rares-are-kept", "unknown-scrolls-are-read", "full-pack-stops-looting-not-the-run", "hunt-a-route", "patrol-covers-every-room", "death-recovery-walks-back", "dead-character-holds", "keep-hunting-hour", "keep-hunting-8h-soak"]
+combat = ["drudges-melee", "poor-network-fight", "ghost-is-left-quickly", "monster-on-another-floor", "bow-wields-its-arrows", "player-takes-the-controls", "heal-kit-under-fire", "stay-alive-steps-back", "buffs-go-in-the-fight", "loot-own-kills-only", "rares-are-kept", "unknown-scrolls-are-read", "full-pack-stops-looting-not-the-run", "hunt-a-route", "patrol-covers-every-room", "death-recovery-walks-back", "dead-character-holds", "keep-hunting-hour", "keep-hunting-8h-soak"]
 combat_route = ["hunt-a-route"]
 combat_roam = ["patrol-covers-every-room"]
 combat_unattended = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hunting-8h-soak"]
 
 [activities]
 "Auto-Heal" = ["poor-network-fight", "heal-kit-under-fire", "failed-kits-are-used-again", "potions-without-healing", "heal-spells-through-fizzles", "keep-hunting-hour"]
-"Auto-Buff" = ["self-buff-round", "armor-banes-cast-on-oneself", "buffs-wait-for-the-fight"]
+"Auto-Buff" = ["self-buff-round", "armor-banes-cast-on-oneself", "buffs-go-in-the-fight"]
 "Stay alive" = ["stay-alive-steps-back"]
 "Auto-Loot" = ["loot-own-kills-only", "fellowship-kills-are-looted", "rares-are-kept", "unknown-scrolls-are-read", "full-pack-stops-looting-not-the-run", "keep-hunting-hour"]
 "Auto-Sell" = ["vendor-trip", "never-sells-a-rare"]
@@ -105,7 +105,7 @@ combat_unattended = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hun
 "buffheal:61" = { status = "Missing", scenarios = [] }
 "buffheal:62" = { status = "Missing", scenarios = [] }
 "buffheal:63" = { status = "Missing", scenarios = [] }
-"buffheal:132" = { status = "Missing", scenarios = ["buffs-wait-for-the-fight"] }
+"buffheal:132" = { status = "Missing", scenarios = ["buffs-go-in-the-fight"] }
 "nav:1" = { status = "Have", scenarios = ["hunt-a-route"] }
 "nav:14" = { status = "Have", scenarios = ["hunt-a-route"] }
 "nav:50" = { status = "Have", scenarios = ["hunt-a-route"] }

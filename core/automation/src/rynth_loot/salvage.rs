@@ -1,9 +1,11 @@
-//! Salvage and bag combining, as RynthAi's `SalvageManager` does them: only items this looter
-//! itself picked up by a Salvage rule are ever salvaged, so nothing already carried is touched.
+//! Salvage and bag combining, as RynthAi's `SalvageManager` does them: the items this looter
+//! picked up by a Salvage rule are salvaged. Items already carried are salvaged only when the
+//! player asks for it by command, which `carried` sees to.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
+use super::carried;
 use crate::inventory::{Inventory, Mark, Thing};
 
 /// How long salvage items gather before a batch goes.
@@ -47,6 +49,35 @@ struct Tracked {
     tries: u32,
     rests: u32,
     rest_until: Duration,
+    /// It was carried already and salvage was asked for by command.
+    commanded: bool,
+}
+
+impl Tracked {
+    fn new(name: &str, now: Duration) -> Self {
+        Self {
+            name: name.to_owned(),
+            noted: now,
+            seen: false,
+            tries: 0,
+            rests: 0,
+            rest_until: Duration::ZERO,
+            commanded: false,
+        }
+    }
+}
+
+/// What salvaging has done this session, and what waits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub queued: usize,
+    pub watched: usize,
+    pub salvaged: u32,
+    pub requests: u32,
+    pub kept: u32,
+    pub combines: u32,
+    pub merged: u32,
+    pub failed: u32,
 }
 
 /// What a request out is for.
@@ -81,6 +112,7 @@ pub(crate) struct Salvager {
     last_combine: Option<Duration>,
     /// Bag sets that did not combine.
     stuck: BTreeSet<Vec<u32>>,
+    tally: Tally,
 }
 
 /// Whether `t` is carried: in a pack, and neither worn nor a pack itself.
@@ -123,6 +155,55 @@ fn part_full(inv: &Inventory) -> impl Iterator<Item = ((u32, u32, u32), u32)> + 
 }
 
 impl Salvager {
+    /// A pickup by a Salvage rule has been sent: the item is watched for, so that one that
+    /// arrives with its corpse already shut is still salvaged.
+    pub(crate) fn noted(&mut self, id: u32, name: &str, now: Duration) {
+        if !is_bag_name(name) && !is_foolproof(name) {
+            self.tracked
+                .entry(id)
+                .or_insert_with(|| Tracked::new(name, now));
+        }
+    }
+
+    /// The pickup of `id` was refused or given up: unless it is here already, it is not salvaged.
+    pub(crate) fn forget_unarrived(&mut self, id: u32) {
+        if self.tracked.get(&id).is_some_and(|t| !t.seen) && !self.queue.contains(&id) {
+            self.tracked.remove(&id);
+        }
+    }
+
+    /// Looting stopped: nothing still on its way is waited for.
+    pub(crate) fn forget_all_unarrived(&mut self) {
+        let queue = &self.queue;
+        self.tracked.retain(|id, t| t.seen || queue.contains(id));
+    }
+
+    /// A carried item the player asked to have salvaged.
+    pub(crate) fn commanded(&mut self, id: u32, name: &str, now: Duration) {
+        self.tracked.entry(id).or_insert_with(|| Tracked {
+            seen: true,
+            commanded: true,
+            ..Tracked::new(name, now)
+        });
+        self.enqueue(id, now);
+    }
+
+    /// Drop what was asked for by command and has not gone yet.
+    pub(crate) fn drop_commanded(&mut self) {
+        let tracked = &self.tracked;
+        self.queue
+            .retain(|id| tracked.get(id).is_none_or(|t| !t.commanded));
+        self.tracked.retain(|_, t| !t.commanded);
+    }
+
+    pub(crate) fn tally(&self) -> Tally {
+        Tally {
+            queued: self.queue.len(),
+            watched: self.tracked.len(),
+            ..self.tally
+        }
+    }
+
     /// An item picked up by a Salvage rule has arrived.
     pub(crate) fn looted(&mut self, id: u32, name: &str, now: Duration) {
         if is_bag_name(name) {
@@ -132,14 +213,9 @@ impl Salvager {
         if is_foolproof(name) {
             return;
         }
-        self.tracked.entry(id).or_insert_with(|| Tracked {
-            name: name.to_owned(),
-            noted: now,
-            seen: false,
-            tries: 0,
-            rests: 0,
-            rest_until: Duration::ZERO,
-        });
+        self.tracked
+            .entry(id)
+            .or_insert_with(|| Tracked::new(name, now));
         self.enqueue(id, now);
     }
 
@@ -211,11 +287,16 @@ impl Salvager {
         let mut forget = Vec::new();
         let mut again = Vec::new();
         for (id, t) in &mut self.tracked {
-            if let Some(thing) = carried(inv, *id) {
+            if inv.items.get(id).is_some_and(|x| x.worn) {
+                notes.push(format!(
+                    "The {} is not salvaged because you are wearing it.",
+                    t.name
+                ));
+                self.tally.kept += 1;
+                forget.push(*id);
+            } else if carried(inv, *id).is_some() {
                 t.seen = true;
-                if thing.worn {
-                    forget.push(*id);
-                } else if now >= t.rest_until && !self.queue.contains(id) {
+                if now >= t.rest_until && !self.queue.contains(id) {
                     again.push(*id);
                 }
             } else if t.seen || now.saturating_sub(t.noted) >= ARRIVAL {
@@ -256,9 +337,12 @@ impl Salvager {
                             "The {} could not be salvaged, so it stays in the pack.",
                             t.name
                         ));
+                        self.tally.kept += 1;
                         self.tracked.remove(id);
                     }
                 }
+                self.tally.salvaged += gone;
+                self.tally.requests += u32::from(gone > 0);
                 match gone {
                     0 => {}
                     1 => notes.push("Salvaged 1 item.".to_owned()),
@@ -272,12 +356,15 @@ impl Salvager {
                 let left = bags.iter().filter(|i| carried(inv, **i).is_some()).count();
                 if left == bags.len() {
                     self.stuck.insert(bags.clone());
+                    self.tally.failed += 1;
                     notes.push(
                         "Salvage bags could not be combined, so they are left as they are."
                             .to_owned(),
                     );
                 } else {
                     notes.push(format!("Combined {} salvage bags.", bags.len()));
+                    self.tally.combines += 1;
+                    self.tally.merged += u32::try_from(bags.len()).unwrap_or(0);
                     // More may merge now.
                     self.combine_pending = true;
                 }
@@ -292,6 +379,7 @@ impl Salvager {
         inv: &Inventory,
         now: Duration,
         with_bags: bool,
+        main_only: bool,
         notes: &mut Vec<String>,
     ) -> Option<Batch> {
         if !self.items_due(now) || inv.salvage_tool.is_none() {
@@ -304,9 +392,9 @@ impl Salvager {
         // takes one workmanship band of each; the others wait for the next.
         let mut bands: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
         for id in queued {
-            if !self.tracked.contains_key(&id) {
+            let Some(commanded) = self.tracked.get(&id).map(|t| t.commanded) else {
                 continue;
-            }
+            };
             if items.len() >= MOST_IN_A_BATCH {
                 later.push(id);
                 continue;
@@ -319,9 +407,20 @@ impl Salvager {
             else {
                 continue;
             };
-            if let Some(why) = Self::skip(inv, t) {
+            // Asked for by command, it is held to everything again as it goes.
+            if commanded && t.judged.is_none() {
+                later.push(id);
+                continue;
+            }
+            let why = if commanded {
+                carried::refusal(inv, t, main_only)
+            } else {
+                Self::skip(inv, t).map(str::to_owned)
+            };
+            if let Some(why) = why {
                 notes.push(format!("The {} is not salvaged because {why}.", t.name));
                 self.tracked.remove(&id);
+                self.tally.kept += 1;
                 continue;
             }
             if let Some(band) = group_of(inv, t.extra.material, t.extra.workmanship) {

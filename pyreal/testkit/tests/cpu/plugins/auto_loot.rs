@@ -619,6 +619,70 @@ fn salvage_by_the_profile_and_bags_combined_through_the_client() {
 }
 
 #[test]
+fn autosalvage_by_command_takes_only_what_nothing_protects_through_the_client() {
+    const NUM_TIMES_TINKERED: u32 = 171;
+    const BONDED: u32 = 33;
+    const GOOD: u32 = 0x5000_0302;
+    let ust = ScriptedObject {
+        id: 0x5000_0301,
+        name: "Ust".into(),
+        obj_type: item_type::TINKERING_TOOL,
+        container: Some(SCRIPTED_PLAYER),
+        ..ScriptedObject::default()
+    };
+    let mace = |id: u32, name: &str, value: u32, ints: Vec<(u32, i32)>| {
+        let mut m = item(id, name, SCRIPTED_PLAYER, value, item_type::MELEE_WEAPON);
+        m.material = Some(64);
+        m.workmanship = Some(5.0);
+        m.ints = ints;
+        m
+    };
+    let (mut run, mut dir) = rig(
+        "auto-loot-autosalvage",
+        &[
+            (
+                "auto-loot.toml",
+                "looter = \"rynth\"
+profile = \"Loot.utl\"
+rynth_salvage_carried = true
+",
+            ),
+            ("Loot.utl", &profile()),
+        ],
+        vec![
+            ust,
+            mace(GOOD, "Iron Mace", 200, Vec::new()),
+            mace(
+                0x5000_0303,
+                "Tinkered Mace",
+                200,
+                vec![(NUM_TIMES_TINKERED, 1)],
+            ),
+            mace(0x5000_0304, "Bonded Mace", 200, vec![(BONDED, 1)]),
+            mace(0x5000_0305, "Prize Mace", 6000, Vec::new()),
+        ],
+    );
+    switch(&mut run, BotFeature::Loot);
+    run.advance(10.0);
+    // Nothing carried is salvaged on its own.
+    assert!(in_pack(&run, GOOD));
+    run.type_line("/ub autosalvage force");
+    run.advance(30.0);
+    let printed = run.printed();
+    assert!(!in_pack(&run, GOOD), "{printed:#?}");
+    for id in [0x5000_0303, 0x5000_0304, 0x5000_0305] {
+        assert!(in_pack(&run, id), "{id:#x} {printed:#?}");
+    }
+    assert!(
+        printed
+            .iter()
+            .any(|l| l == "Salvage would take 1 item you carry. Iron Mace."),
+        "{printed:#?}"
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
 fn auto_sell_walks_to_the_vendor_when_two_slots_are_left_sells_junk_and_walks_back() {
     let vendor = ScriptedObject {
         id: 0x8000_0901,

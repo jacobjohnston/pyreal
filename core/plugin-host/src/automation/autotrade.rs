@@ -1,7 +1,8 @@
 //! AutoTrade, ported from UtilityBelt's (MIT licensed, see `docs/plugins/THIRD-PARTY.md`) as
 //! RynthAi has it. When a trade opens with AutoTrade on, or on `/ub autotrade`, the items a Keep
 //! or `Keep #` rule of `<partner>.utl` or `default.utl` matches go into the trade window, and with
-//! Auto Accept After Adding on the trade is then accepted. Apart from that, the accept of a
+//! Auto Accept After Adding on the trade is then accepted, if the profile was the partner's own
+//! or the partner is on an auto-accept list. Apart from that, the accept of a
 //! partner whose name is on an auto-accept list is answered with ours. All of it is off until the
 //! player turns it on.
 //!
@@ -28,6 +29,7 @@ use pyreal_client_runtime::platform::files as disk;
 use pyreal_plugin_api::{AutoDomain, BotFeature, DomainRule, Value};
 use pyreal_primitives::ObjectId;
 
+use super::auto_vendor::FOCUS;
 use super::files::layout::{safe_name, AUTO_TRADE};
 use super::{items, Native, NATIVE};
 use crate::loot::{LootAction, Profile};
@@ -115,6 +117,7 @@ impl TradeSettings {
             test_mode: self.test_mode,
             only_main_pack: self.only_main_pack,
             auto_accept: self.auto_accept,
+            trusted: false,
         }
     }
 }
@@ -145,6 +148,8 @@ struct Run {
     session: Session,
     profile: Profile,
     judged: Judged,
+    /// AutoTrade may accept this one by itself.
+    trusted: bool,
 }
 
 /// The profile's word on each item, kept until the item changes.
@@ -200,8 +205,9 @@ impl AutoTrade {
     }
 }
 
-/// Walking, looting, buffing and fighting wait while the trade window is being filled; heals and
-/// safety go first, and so does the fight when a monster is close.
+/// Walking, looting and fighting wait while the trade window is being filled. Safety, heals and
+/// buffs go first. RynthAi runs BuffManager ahead of AutoTrade's hold and no combat, looting or
+/// navigation while it trades, a monster close or not.
 struct Holder(Arc<AtomicBool>);
 
 impl Activity<Command> for Holder {
@@ -213,16 +219,22 @@ impl Activity<Command> for Holder {
         "AutoTrade"
     }
 
+    // Raised to buffs from the fight's place, so Auto-Buff goes first and combat waits.
     fn priority(&self) -> Priority {
-        Priority::Vitals
+        Priority::Buffs
+    }
+
+    fn class(&self) -> Priority {
+        Priority::Combat
     }
 
     fn feature(&self) -> Option<BotFeature> {
         None
     }
 
-    fn want(&mut self, view: &View<'_>) -> Option<Want> {
-        (self.0.load(Ordering::Relaxed) && !view.world.threat.close)
+    fn want(&mut self, _view: &View<'_>) -> Option<Want> {
+        self.0
+            .load(Ordering::Relaxed)
             .then(|| Want::because("AutoTrade is filling the trade window."))
     }
 
@@ -258,6 +270,18 @@ fn find_profile(dirs: &[PathBuf], name: &str) -> Result<PathBuf, PathBuf> {
         .flat_map(|n| dirs.iter().map(move |d| d.join(n)))
         .find(|p| disk::exists(p))
         .ok_or_else(|| dirs.last().map_or_else(PathBuf::new, |d| d.join(name)))
+}
+
+/// Whether AutoTrade may accept by itself: the profile is the partner's own, or the partner is on
+/// an auto-accept list. `default.utl` serves anyone who opens a trade, so it earns no accept.
+fn trusted(profile: &Path, partner: &str, patterns: &[String]) -> bool {
+    let own = format!("{}.utl", file_of(partner));
+    let theirs = !own.eq_ignore_ascii_case("default.utl")
+        && profile
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(&own));
+    theirs || rules::listed(partner, patterns).is_some()
 }
 
 /// The names in a folder's auto-accept file; none when there is no file.
@@ -455,10 +479,12 @@ impl Native {
                 ""
             }
         );
+        let trusted = trusted(&path, &seen.partner_name, &self.accept_patterns());
         self.autotrade.run = Some(Run {
             session,
             profile,
             judged: Judged::new(),
+            trusted,
         });
         self.autotrade.busy.store(true, Ordering::Relaxed);
         Ok(said)
@@ -514,7 +540,7 @@ impl Native {
         if key == "auto_accept" && on && !typed {
             return Err(
                 "AutoTrade: a meta or a route can't turn auto accept on. Type it yourself, or \
-                 use RynthAi Settings."
+                 use RynthSuite Settings."
                     .to_owned(),
             );
         }
@@ -591,7 +617,7 @@ impl Native {
         if add && !typed {
             return Err(
                 "AutoTrade: a meta or a route can't add to the auto-accept list. Type it \
-                 yourself, or use RynthAi Settings."
+                 yourself, or use RynthSuite Settings."
                     .to_owned(),
             );
         }
@@ -734,6 +760,11 @@ impl Native {
             let reply = acceptor.watch(now, &seen, &listed);
             self.autotrade.acceptor = acceptor;
             match reply {
+                Some(Reply::Accept(name)) if self.autotrade.settings.test_mode => {
+                    self.tell(format!(
+                        "AutoTrade test mode would have accepted {name}'s trade."
+                    ));
+                }
                 Some(Reply::Accept(name)) => {
                     accept(frame);
                     let said = format!("Trade accepted: {name}");
@@ -751,7 +782,7 @@ impl Native {
 
         for partner in std::mem::take(&mut self.autotrade.finished) {
             let said = format!("AutoTrade finished: {partner}");
-            if !self.think(frame, &said, chat_out) {
+            if self.autotrade.settings.test_mode || !self.think(frame, &said, chat_out) {
                 self.tell(said);
             }
         }
@@ -788,7 +819,10 @@ impl Native {
         let busy = frame.world.item_run.is_some()
             || frame.world.loot_all.is_some()
             || frame.world.ready_for_inventory_request().is_err();
-        let opts = self.autotrade.settings.options();
+        let opts = Options {
+            trusted: run.trusted,
+            ..self.autotrade.settings.options()
+        };
         let in_use = self.items_in_use();
         let outs = {
             let frame: &HookFrame<'_> = frame;
@@ -797,6 +831,7 @@ impl Native {
                 session,
                 profile,
                 judged,
+                ..
             } = &mut run;
             session.step(now, seen, busy, opts, &mut || {
                 carried(frame, looting, &in_use, profile, judged)
@@ -839,7 +874,7 @@ impl Native {
 
     /// The names the character uses: the Items window's weapons, casters, essences and
     /// consumables, and the weapons the monster rules name.
-    fn items_in_use(&self) -> BTreeSet<String> {
+    pub(super) fn items_in_use(&self) -> BTreeSet<String> {
         let c = self.combat.settings();
         let ruled = c.rules.rules.iter().flat_map(|r| {
             let weapon = match &r.weapon {
@@ -911,11 +946,12 @@ fn carried(
         let facts = Facts {
             appraised: world.appraisal.get(id).is_some(),
             worn,
-            pack: side.contains(&id) || w.is_container(),
+            pack: side.contains(&id) || w.is_container() || crate::reads::class_of(w).0 == FOCUS,
             keep_marked: looting.marked_keep(id),
             in_use: in_use.contains(&w.pwd.name.trim().to_lowercase()),
             attuned: safety.attuned || crate::reads::int(world, id, ATTUNED).is_some_and(|v| v > 0),
-            bonded: crate::reads::int(world, id, BONDED) == Some(1),
+            // Bonded (1) and sticky (2); slippery items are below nought.
+            bonded: crate::reads::int(world, id, BONDED).is_some_and(|v| v > 0),
             retained: safety.retained,
             rare: safety.rare,
             tinkered: safety.tinkered,

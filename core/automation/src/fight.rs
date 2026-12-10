@@ -151,6 +151,9 @@ pub struct Threat {
     pub unplaced: bool,
     /// Auto-Combat attacked or cast in the last [`LOCKED_FOR`]: its target is locked.
     pub locked: bool,
+    /// A reachable monster in sight stands within Auto-Combat's Monster Range while Auto-Combat
+    /// runs (RynthAi's HasEngageableTarget). Filled by the controller each tick.
+    pub in_range: bool,
     /// The reachable monsters, by id.
     pub reachable: Vec<u32>,
 }
@@ -174,6 +177,13 @@ impl Threat {
     #[must_use]
     pub const fn struck(&self) -> bool {
         self.striking || self.unplaced
+    }
+
+    /// A fight is on for the item chores: a monster within Monster Range, or the fight engaged
+    /// (RynthAi's FightIsOn, RynthAiPlugin.Chores.cs).
+    #[must_use]
+    pub const fn fight_is_on(&self) -> bool {
+        self.in_range || self.engaged()
     }
 
     /// No reachable monster is close, as far as the client knows.
@@ -210,6 +220,29 @@ pub fn judge(
         }
     }
     (near, t)
+}
+
+/// Whether a reachable monster in sight stands within `range` metres: Auto-Combat's Monster Range,
+/// never under a metre (CombatManager.HasCloseThreat).
+#[must_use]
+pub fn within_range(obs: &Observation, threat: &Threat, range: f32) -> bool {
+    let range = range.max(1.0);
+    obs.field.as_ref().is_some_and(|f| {
+        f.monsters
+            .iter()
+            .any(|m| threat.reachable.contains(&m.id) && m.seen() && m.distance <= range)
+    })
+}
+
+/// Whether the character's health is under Heal At (RynthAi's BuffManager.BuffsWaitForFight
+/// `hurt`): a line over 0, and a health known and over 0.
+#[must_use]
+pub fn under_heal_at(obs: &Observation) -> bool {
+    let (Some(at), Some(c)) = (obs.heal_at, obs.character.as_deref()) else {
+        return false;
+    };
+    let (cur, most) = c.health;
+    at > 0 && most > 0 && cur > 0 && u64::from(cur) * 100 < u64::from(most) * u64::from(at)
 }
 
 /// Why it is a fight, from what [`judge`] found and the character.

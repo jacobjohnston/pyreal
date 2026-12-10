@@ -77,7 +77,7 @@ impl Default for StaySafe {
             after_death: AfterDeath::GoBack,
             log_out_minutes: 0,
             escape_hazards: true,
-            components_stop: true,
+            components_stop: false,
             pack_full_stops: false,
         }
     }

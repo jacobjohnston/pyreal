@@ -30,6 +30,8 @@ pub struct Options {
     pub test_mode: bool,
     pub only_main_pack: bool,
     pub auto_accept: bool,
+    /// This partner may be accepted without the player's say.
+    pub trusted: bool,
 }
 
 /// One item the character carries or wears, as the profile and the safety checks see it.
@@ -264,7 +266,12 @@ impl Session {
             self.finish();
             return;
         }
-        if self.resend {
+        // Test mode turned on part way: nothing more goes to the server.
+        if opts.test_mode && !matches!(self.phase, Phase::Identify) {
+            self.finish();
+            return;
+        }
+        if self.resend && !opts.test_mode {
             self.resend = false;
             match &self.waiting {
                 Some(Wait::Appraise(id)) => self.out.push(Out::Appraise(*id)),
@@ -279,7 +286,6 @@ impl Session {
         }
         match self.phase.clone() {
             Phase::Identify if self.waiting.is_none() => self.identify(now, trade, opts, look),
-            Phase::Add if opts.test_mode => self.finish(),
             Phase::Add if self.waiting.is_none() && !busy => self.add(now, trade, opts, look),
             Phase::Split(s) => self.split(now, s, look),
             Phase::Accept { from, deadline } => self.accept(now, trade, opts, from, deadline),
@@ -307,9 +313,14 @@ impl Session {
                 .session_items(&carried)
                 .filter(|i| i.to_identify())
                 .count();
-            if n > 0 {
+            if n > 0 && !opts.test_mode {
                 self.say(format!("identifying {n} item(s)..."));
             }
+        }
+        if opts.test_mode {
+            self.test(&carried);
+            self.finish();
+            return;
         }
         let next = self
             .session_items(&carried)
@@ -321,11 +332,6 @@ impl Session {
             self.waiting = Some(Wait::Appraise(id));
             self.progressed = now;
             self.out.push(Out::Appraise(id));
-            return;
-        }
-        if opts.test_mode {
-            self.test(&carried);
-            self.finish();
             return;
         }
         // What is on the table already counts towards what a rule gives.
@@ -353,11 +359,13 @@ impl Session {
     fn test(&mut self, carried: &[Item]) {
         let mut give = Vec::new();
         let mut held = Vec::new();
+        let mut unread = Vec::new();
         let mut wanted: Vec<&Item> = self.session_items(carried).collect();
         wanted.sort_by_key(|i| (i.stack, i.id));
         for i in wanted {
             match (&i.say, i.facts.held_back()) {
                 (Say::No, _) => {}
+                _ if i.to_identify() => unread.push(i.counted()),
                 (_, Some(why)) => held.push(format!("  {} - {why}", i.name)),
                 (Say::Unsure(rule), None) => held.push(format!(
                     "  {} - rule '{rule}' can't be read for sure",
@@ -383,6 +391,12 @@ impl Session {
             if more > 0 {
                 self.out.push(Out::Line(format!("  ...and {more} more")));
             }
+        }
+        if !unread.is_empty() {
+            self.out.push(Out::Line(format!(
+                "Test mode asks the server nothing, so it can't judge {}.",
+                unread.join(", ")
+            )));
         }
         self.out.push(Out::Line(
             "TestMode is on: nothing was added (/ub opt set AutoTrade.TestMode false).".to_owned(),
@@ -434,7 +448,14 @@ impl Session {
             }
         }
         // Nothing is left to decide.
-        if opts.auto_accept {
+        if opts.auto_accept && !opts.trusted && !self.added.is_empty() {
+            let who = self.partner_name.clone();
+            self.say(format!(
+                "you have to accept this one. {who} has no profile of their own and isn't on your \
+                 auto-accept list."
+            ));
+        }
+        if opts.auto_accept && opts.trusted {
             self.phase = Phase::Accept {
                 from: now + ACCEPT_AFTER,
                 deadline: now + BAIL,
@@ -499,7 +520,7 @@ impl Session {
 
     /// Accept, once everything asked for is in the window and nothing else has changed.
     fn accept(&mut self, now: f64, trade: &TradeSeen, opts: Options, from: f64, deadline: f64) {
-        if !opts.auto_accept || trade.accepted {
+        if !opts.auto_accept || !opts.trusted || trade.accepted {
             self.finish();
             return;
         }

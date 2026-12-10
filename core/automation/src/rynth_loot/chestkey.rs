@@ -108,6 +108,8 @@ pub(super) struct ChestKeys {
     busy: u32,
     open_fails: u32,
     refusals: u32,
+    /// Keys in a row the server called unusable.
+    unusable: u32,
     open_elsewhere: u32,
     key_uses: u32,
     unlocked_line: bool,
@@ -337,6 +339,7 @@ impl ChestKeys {
             None => {
                 self.key_uses += 1;
                 self.busy = 0;
+                self.unusable = 0;
                 open_next(self);
             }
             // The first time the chest simply is not locked. After a looted chest it has not
@@ -363,6 +366,12 @@ impl ChestKeys {
                 }
             }
             Some(UNUSABLE) => {
+                // A world that says this of every key would have them swapped for ever.
+                self.unusable += 1;
+                if self.unusable >= REFUSALS {
+                    self.finish("the server says your keys can't be used", notes);
+                    return;
+                }
                 self.used_up = true;
                 self.spent = true;
                 self.phase = Phase::KeyPending;

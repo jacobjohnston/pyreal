@@ -1,7 +1,7 @@
 //! AutoTrade through the real client in the scripted world: a partner opens a trade, the items the
 //! loot profile keeps go into the window (a `Keep #` splitting its stack), nothing unsafe goes
-//! with them, the accept follows only when the player turned it on, and a listed partner's accept
-//! is answered.
+//! with them, the accept follows only when the player turned it on and knows the partner, and a
+//! listed partner's accept is answered.
 
 use pyreal_rules::weenie::{bitfield, item_type};
 use pyreal_testkit::plugins::{PluginRun, ScriptedObject, SCRIPTED_PLAYER, START_EW, START_NS};
@@ -117,9 +117,22 @@ fn the_profiles_items_go_in_and_nothing_is_accepted_unless_asked() {
 }
 
 #[test]
-fn with_auto_accept_on_it_accepts_what_it_added() {
+fn a_partner_served_by_the_default_profile_is_left_to_the_player_to_accept() {
+    let (mut run, mut dir) = rig("autotrade-stranger");
+    run.type_line("/ub opt set AutoTrade.AutoAccept true");
+    run.type_line("/ub autotrade on");
+    run.partner_opens(MULE);
+    run.advance(20.0);
+    assert_eq!(offered(&run).len(), 2, "{:?}", run.printed());
+    assert!(!asked_to_accept(&run), "{:?}", run.printed());
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
+fn with_auto_accept_on_it_accepts_what_it_added_for_a_listed_partner() {
     let (mut run, mut dir) = rig("autotrade-accept");
     run.type_line("/ub opt set AutoTrade.AutoAccept true");
+    run.type_line("/ub autotrade autoaccept add Mule");
     run.type_line("/ub autotrade on");
     run.partner_opens(MULE);
     run.advance(20.0);

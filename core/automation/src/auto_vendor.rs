@@ -227,6 +227,8 @@ struct Session {
     failures: u32,
     /// Items a trade left unsold.
     skip: BTreeSet<u32>,
+    /// Wares a buy was sent for that never came: not asked for again this run.
+    unbought: BTreeSet<String>,
     told_waiting: bool,
 }
 
@@ -377,6 +379,7 @@ impl AutoVendor {
             next_at: now,
             failures: 0,
             skip: BTreeSet::new(),
+            unbought: BTreeSet::new(),
             told_waiting: false,
         });
     }
@@ -654,15 +657,23 @@ impl AutoVendor {
                     .copied()
                     .filter(|id| inv.items.contains_key(id))
                     .collect();
-                let short = expect
+                let short: Vec<String> = expect
                     .bought
                     .iter()
-                    .any(|(name, target)| held_of(inv, name) < *target);
-                if unsold.is_empty() && !short {
+                    .filter(|(name, target)| held_of(inv, name) < *target)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                if unsold.is_empty() && short.is_empty() {
                     s.bail_at = now;
                     s.phase = Phase::Ready;
                 } else if now > *until {
                     s.skip.extend(unsold);
+                    for name in short {
+                        out.push(Out::Say(format!(
+                            "AutoVendor: {name} didn't arrive, so I won't buy it again this visit."
+                        )));
+                        s.unbought.insert(name);
+                    }
                     out.push(Out::Clear { sell: !*buy });
                     s.phase = Phase::Ready;
                 }
@@ -696,11 +707,12 @@ impl AutoVendor {
         now: Duration,
         out: &mut Vec<Out>,
     ) -> bool {
-        let wishes = if self.settings.buying {
+        let mut wishes = if self.settings.buying {
             planner::wishes(counter, seen)
         } else {
             Vec::new()
         };
+        wishes.retain(|w| !s.unbought.contains(&counter.listings[w.listing].name));
         let sales = planner::for_sale(counter, seen, &self.settings, &s.skip);
         match planner::next_trade(counter, seen, &wishes, &sales) {
             Trade::Done => return false,

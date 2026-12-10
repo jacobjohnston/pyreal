@@ -188,6 +188,8 @@ pub struct Errands {
     pub serving: bool,
     /// Keys and the chests each opens.
     pub fits: Vec<(u32, u32)>,
+    /// The server calls every key used on a chest unusable.
+    pub keys_unusable: bool,
     /// A walk gets stuck and fails.
     pub walks_fail: bool,
 }
@@ -234,6 +236,7 @@ impl Errands {
             silent: Vec::new(),
             serving: true,
             fits: Vec::new(),
+            keys_unusable: false,
             walks_fail: false,
         };
         s.set();
@@ -387,6 +390,9 @@ impl Errands {
             }
             // A key on a chest: it unlocks if it fits.
             Command::UseOn { item, target } if inv.containers.iter().any(|c| c.id == *target) => {
+                if self.keys_unusable {
+                    return Some(Err("You can't use that (0x058D)".into()));
+                }
                 if !self.fits.contains(&(*item, *target)) {
                     return Some(Err("The key doesn't fit this lock (0x04B2)".into()));
                 }

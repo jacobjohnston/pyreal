@@ -354,6 +354,7 @@ impl<S: Shell> App<S> {
             player_looked: false,
             look_from: None,
             steered_heading_sent: 0.0,
+            steered_heading_at: f64::NEG_INFINITY,
             last_link_status: None,
             last_rejected: 0,
             last_net_error: None,

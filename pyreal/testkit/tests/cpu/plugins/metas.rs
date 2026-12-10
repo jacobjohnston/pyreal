@@ -257,7 +257,11 @@ fn the_bots_command_words_typed_switch_stop_pause_and_start_the_automation() {
     run.type_line("/ub mexec 1");
     run.advance(0.5);
     let lines = engine_lines(&mut run);
-    assert!(lines.contains(&"Paused by you.".to_owned()), "{lines:?}");
+    // RynthAi's MacroStopWho names a typed stop for what it was.
+    assert!(
+        lines.contains(&"Paused by a typed stop command.".to_owned()),
+        "{lines:?}"
+    );
     assert!(lines.contains(&"Resumed by you.".to_owned()), "{lines:?}");
     assert!(
         lines.iter().any(|l| l.starts_with("Paused by you for")),

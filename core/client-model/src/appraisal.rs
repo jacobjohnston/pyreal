@@ -513,6 +513,10 @@ impl World {
             let place = self.keeping_place(id);
             self.appraisal.kept.keep(id, stamp.clone(), place, &p);
         }
+        // An answer with nothing in it is how the server says it has no such object.
+        if p.flags == 0 && p.success_flag == 0 && stamp.is_some() && self.player != Some(id) {
+            self.disowned.push(id);
+        }
         self.appraisal.set(id, p);
         match stamp {
             Some(s) => self.appraisal.stamps.insert(id, s),

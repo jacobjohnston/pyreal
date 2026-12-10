@@ -590,8 +590,10 @@ fn wield_sets(world: &pyreal_client_model::World, id: ObjectId) -> Vec<(i64, i64
 /// What the character attacks with, as far as the way it flies goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Aim {
-    /// Along the straight line, or by hand.
+    /// Along the straight line: a caster without arc spells.
     Line,
+    /// By hand: a melee weapon, or none.
+    Hand,
     /// A launcher or thrown weapons, whose missiles rise on their way.
     Missile(Flight),
     /// A caster, knowing arc spells.
@@ -645,7 +647,7 @@ impl Aim {
                 room: rules.arrow_height,
             });
         }
-        Self::Line
+        Self::Hand
     }
 }
 
@@ -813,7 +815,7 @@ impl Fighting {
                     .map(|a| pyreal_primitives::position::distance(&here, a));
                 let why = if bits & bitfield::ATTACKABLE == 0 {
                     Some(Unlist::Unattackable)
-                } else if w.pwd.container_id.is_some() {
+                } else if held(w.pwd.container_id, off.is_some()) {
                     Some(Unlist::Held)
                 } else if off.is_none() {
                     Some(Unlist::Unplaced)
@@ -1031,6 +1033,7 @@ impl Fighting {
         // Not looked for: every monster is taken to be in sight.
         if !self.rules.on {
             self.sights.clear();
+            arc_limits(self.aim, &self.rules, &mut field.monsters);
             return;
         }
         let Some(here) = frame.places.player() else {
@@ -1046,7 +1049,7 @@ impl Fighting {
             .filter(|(at, ..)| now - *at >= SIGHT_KEPT)
             .collect();
         due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        for (_, distance, id) in due.into_iter().take(SWEEPS_PER_BUILD) {
+        for (.., id) in due.into_iter().take(SWEEPS_PER_BUILD) {
             let Some(at) = frame.places.object(ObjectId(id)) else {
                 continue;
             };
@@ -1057,21 +1060,10 @@ impl Fighting {
             };
             let mut lob = None;
             match self.aim {
-                // Past the arc's length it is no shot either, and the character goes closer.
-                Aim::Missile(_)
-                    if pyreal_automation::SightRules::past(self.rules.arrow_length, distance) =>
-                {
-                    clear = false;
-                }
                 // An arrow that would hit the ceiling on its way is no shot.
                 Aim::Missile(flight) if clear => {
                     self.sweeps += 1;
                     clear = frame.places.flies(&eye(&here), &eye(&at), flight) != Some(false);
-                }
-                Aim::Arcs
-                    if pyreal_automation::SightRules::past(self.rules.spell_length, distance) =>
-                {
-                    lob = Some(false);
                 }
                 Aim::Arcs if clear => {
                     self.sweeps += 1;
@@ -1091,12 +1083,54 @@ impl Fighting {
             m.in_sight = seen.map(|(c, ..)| *c);
             m.lob = seen.and_then(|(_, l, _)| *l);
         }
+        if self.aim == Aim::Hand && self.rules.melee_through_walls {
+            let cell_of = |id: u32| frame.places.object(ObjectId(id)).map(|p| p.cell);
+            melee_through_walls(here.cell, &cell_of, &mut field.monsters);
+        }
+        arc_limits(self.aim, &self.rules, &mut field.monsters);
     }
 
     /// The monster `id` as the field would hold it, for the Test button.
     #[must_use]
     pub fn monster(field: &Field, id: ObjectId) -> Option<Monster> {
         field.monster(id.0).cloned()
+    }
+}
+
+/// Melee reaches a monster within [`SightRules::MELEE_THROUGH`] through a corner, a pillar or a
+/// thin dungeon wall, where the line of sight is stricter than the swing (RynthAi's "Melee through
+/// walls"). Without it a monster at arm's length behind a corner was walked round to, which with
+/// several about turned the character in circles. Not across a building's outer wall, one of the
+/// two inside and the other out: that is left to the hunt, which goes in by the door.
+///
+/// [`SightRules::MELEE_THROUGH`]: pyreal_automation::SightRules::MELEE_THROUGH
+fn melee_through_walls(
+    here: pyreal_primitives::CellId,
+    cell_of: &dyn Fn(u32) -> Option<pyreal_primitives::CellId>,
+    monsters: &mut [Monster],
+) {
+    for m in monsters {
+        if m.in_sight != Some(false) || m.distance > pyreal_automation::SightRules::MELEE_THROUGH {
+            continue;
+        }
+        if cell_of(m.id).is_some_and(|c| c.is_outdoor() == here.is_outdoor()) {
+            m.in_sight = Some(true);
+        }
+    }
+}
+
+/// Past its arc's length a missile or an arc spell is no shot, and the character goes closer. This
+/// holds with raycasting off too, and goes by the distance as it is now.
+fn arc_limits(aim: Aim, rules: &pyreal_automation::SightRules, monsters: &mut [Monster]) {
+    use pyreal_automation::SightRules;
+    for m in monsters {
+        match aim {
+            Aim::Missile(_) if SightRules::past(rules.arrow_length, m.distance) => {
+                m.in_sight = Some(false);
+            }
+            Aim::Arcs if SightRules::past(rules.spell_length, m.distance) => m.lob = Some(false),
+            _ => {}
+        }
     }
 }
 
@@ -1109,7 +1143,7 @@ const MAX_DISENGAGE: f32 = 250.0;
 /// `height`, `power`, `weapon`, `weapons`, `caster`, `selected_first`, `off_hand`, `debuff_all`,
 /// `ranking`, `target_lock`, `spell_margin`, `drain_under_percent`, `keep_weapon_under_percent`,
 /// `give_up_seconds` (0 never), `tries`, `unreached_seconds`, `attack_settle_ms`,
-/// `swap_gain_percent`, the `[sight]` table, the
+/// `swap_gain_percent`, `spell_delay_ms`, `peace_when_idle`, the `[sight]` table, the
 /// `[stay_alive]`, `[kite]` and `[summons]` tables, and
 /// the `[[monster]]` rules (each with its `style` and `shapes`, `expression`, `kite`,
 /// `pet_damage`, `custom_debuffs` and `off_hand_item`).
@@ -1273,6 +1307,12 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
     if let Some(n) = whole("swap_gain_percent", 0, 200) {
         s.swap_gain_percent = n;
     }
+    if let Some(n) = whole("spell_delay_ms", 0, 5000) {
+        s.spell_delay = std::time::Duration::from_millis(n.into());
+    }
+    if let Some(b) = doc.get("peace_when_idle").and_then(toml::Value::as_bool) {
+        s.peace_when_idle = b;
+    }
     if let Some(t) = doc.get("sight").and_then(toml::Value::as_table) {
         let flag = |k: &str, d: bool| t.get(k).and_then(toml::Value::as_bool).unwrap_or(d);
         #[allow(clippy::cast_possible_truncation)]
@@ -1317,6 +1357,7 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
                 was.spell_length,
                 pyreal_automation::SightRules::LENGTHS,
             ),
+            melee_through_walls: flag("melee_through_walls", was.melee_through_walls),
         };
     }
     if let Some(t) = doc.get("stay_alive").and_then(toml::Value::as_table) {
@@ -1600,6 +1641,13 @@ pub fn combat_toml(s: &CombatSettings) -> String {
         "swap_gain_percent".into(),
         i64::from(s.swap_gain_percent).into(),
     );
+    doc.insert(
+        "spell_delay_ms".into(),
+        i64::try_from(s.spell_delay.as_millis())
+            .unwrap_or(1500)
+            .into(),
+    );
+    doc.insert("peace_when_idle".into(), s.peace_when_idle.into());
     let mut sight = toml::Table::new();
     sight.insert("check".into(), s.sight.on.into());
     sight.insert("missile_arcs".into(), s.sight.missile_arcs.into());
@@ -1611,6 +1659,10 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     sight.insert("spell_height".into(), num(s.sight.spell_height));
     sight.insert("arrow_length".into(), num(s.sight.arrow_length));
     sight.insert("spell_length".into(), num(s.sight.spell_length));
+    sight.insert(
+        "melee_through_walls".into(),
+        s.sight.melee_through_walls.into(),
+    );
     doc.insert("sight".into(), sight.into());
     let mut stay = toml::Table::new();
     let pct = |f: f32| i64::from(pyreal_primitives::num::to_i32((f * 100.0).round()));
@@ -1801,12 +1853,19 @@ pub fn lever_only(useability: Option<u32>) -> Option<bool> {
     useability.map(|u| u & USE_REMOTE == 0)
 }
 
+/// Whether a creature or a fixture is in a container, and so not in the world. A container of 0
+/// is none, and one with a place in the world is in it whatever container is on record: the record
+/// can be left over from before, and a monster passed over for it goes on hitting.
+fn held(container: Option<pyreal_primitives::ObjectId>, placed: bool) -> bool {
+    !placed && container.is_some_and(|c| c.0 != 0)
+}
+
 /// The doors, levers and portals within [`FIXTURE_RANGE`] of `here`, nearest first.
 fn fixtures(frame: &HookFrame<'_>, here: &pyreal_primitives::Position) -> Vec<Fixture> {
     let world = frame.world;
     let mut out = Vec::new();
     for (id, w) in world.tables.weenies.iter() {
-        if w.pwd.container_id.is_some() {
+        if held(w.pwd.container_id, frame.places.object(id).is_some()) {
             continue;
         }
         let kind = match crate::reads::class_of(w).1 {
@@ -1842,6 +1901,71 @@ fn fixtures(frame: &HookFrame<'_>, here: &pyreal_primitives::Position) -> Vec<Fi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_creature_with_a_place_in_the_world_is_not_in_a_container() {
+        use pyreal_primitives::ObjectId;
+        assert!(!super::held(None, true));
+        assert!(!super::held(Some(ObjectId(0)), false));
+        assert!(!super::held(Some(ObjectId(9)), true));
+        assert!(super::held(Some(ObjectId(9)), false));
+    }
+
+    #[test]
+    fn arc_lengths_hold_without_a_look_for_walls() {
+        let rules = pyreal_automation::SightRules {
+            on: false,
+            spell_length: 20.0,
+            ..Default::default()
+        };
+        let at = |id, distance| Monster {
+            id,
+            name: "Drudge".to_owned(),
+            distance,
+            health: None,
+            max_health: None,
+            place: None,
+            wcid: None,
+            species: None,
+            in_sight: None,
+            lob: None,
+        };
+        let mut monsters = vec![at(1, 30.0), at(2, 10.0)];
+        arc_limits(Aim::Arcs, &rules, &mut monsters);
+        assert_eq!(monsters[0].lob, Some(false));
+        assert_eq!(monsters[1].lob, None);
+    }
+
+    /// A monster at arm's length behind a corner is fought where it stands, not walked round
+    /// to; one farther off, or across a building's outer wall, stays out of sight.
+    #[test]
+    fn melee_reaches_through_a_wall_within_four_metres_but_not_out_of_a_building() {
+        use pyreal_primitives::CellId;
+        let at = |id, distance, in_sight| Monster {
+            id,
+            name: "Olthoi Slayer".to_owned(),
+            distance,
+            health: None,
+            max_health: None,
+            place: None,
+            wcid: None,
+            species: None,
+            in_sight,
+            lob: None,
+        };
+        let dungeon = CellId(0x02E7_0136);
+        let outside = CellId(0xA9B4_0031);
+        let mut monsters = vec![
+            at(1, 2.0, Some(false)),
+            at(2, 6.0, Some(false)),
+            at(3, 3.0, Some(false)),
+            at(4, 1.0, None),
+        ];
+        let cell_of = |id: u32| Some(if id == 3 { outside } else { dungeon });
+        melee_through_walls(dungeon, &cell_of, &mut monsters);
+        let seen: Vec<_> = monsters.iter().map(|m| m.in_sight).collect();
+        assert_eq!(seen, [Some(true), Some(false), Some(false), None]);
+    }
 
     #[test]
     fn auto_combat_toml_reads_every_setting_and_its_rules_and_writes_them_back_the_same() {

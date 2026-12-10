@@ -9,6 +9,17 @@ use pyreal_plugin_api::AutoDomain;
 /// How much longer than the host queue the engine waits, so the queue's own timeout answers first.
 pub const HOST_GRACE: Duration = Duration::from_secs(1);
 
+/// RynthAi's longest wait for the server to answer a use of something in the world, such as a
+/// corpse or a door (`ActionPacer.WorldUseMaxMs`).
+pub const WORLD_USE_MOST: Duration = Duration::from_millis(5000);
+/// RynthAi's longest wait for the server to answer a use of something carried
+/// (`ActionPacer.ItemUseMaxMs`).
+pub const ITEM_USE_MOST: Duration = Duration::from_millis(3500);
+/// RynthAi's longest wait for the server to answer a cast (`ActionPacer.CastMaxMs`).
+pub const CAST_MOST: Duration = Duration::from_millis(7000);
+/// RynthAi's longest wait for the client to read a stance change (`ActionPacer.ModeMaxMs`).
+pub const MODE_MOST: Duration = Duration::from_millis(2000);
+
 /// The host queue's answer for an action it gave up waiting on, which the engine reads as
 /// [`crate::Answer::TimedOut`].
 pub const HOST_TIMEOUT: &str = "timeout";
@@ -71,8 +82,10 @@ impl ActionKind {
         )
     }
 
-    /// How long the server is given to answer, when the activity does not say: the host queue's
-    /// time for the longest of the kind's commands, and [`HOST_GRACE`] for its answer to come.
+    /// How long the server is given to answer, when the activity does not say. A use, a cast and
+    /// a stance change have RynthAi's times (`ActionPacer`), and when one runs out the host lets
+    /// go of it (see [`crate::World::timed_out`]). The rest have the host queue's time for the
+    /// longest of the kind's commands, and [`HOST_GRACE`] for its answer to come.
     #[must_use]
     pub fn default_timeout(self) -> Duration {
         use pyreal_plugin_api::pace::timeout as t;
@@ -81,13 +94,15 @@ impl ActionKind {
             Self::Move => return Duration::from_secs(30),
             Self::Recall => return Duration::from_secs(20),
             Self::Chat => return Duration::from_secs(2),
-            Self::Cast | Self::Give | Self::Vendor => t::OTHER,
+            // A use is of something in the world or carried, and the longer of the two is kept.
+            Self::Use => return WORLD_USE_MOST.max(ITEM_USE_MOST),
+            Self::Cast => return CAST_MOST,
+            Self::Mode => return MODE_MOST,
+            Self::Give | Self::Vendor => t::OTHER,
             Self::Attack => t::ATTACK,
-            // A use is also a kit on a target and a wield; a pick-up is a take or a join.
-            Self::Use => t::USE_ON.max(t::OTHER).max(t::APPRAISE),
+            // A pick-up is a take or a join.
             Self::PickUp => t::TAKE.max(t::OTHER),
             Self::Trade => t::TRADE_OPEN.max(t::OTHER),
-            Self::Mode => t::MODE,
         };
         Duration::from_secs_f64(host) + HOST_GRACE
     }

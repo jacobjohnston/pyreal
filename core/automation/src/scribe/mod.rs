@@ -590,7 +590,17 @@ impl Job {
                     before,
                     mut until,
                 } => {
-                    match self.answer.take() {
+                    let answer = self.answer.take();
+                    // Made is made, whatever the answer said.
+                    if look.pack.count(sent.makes) > before {
+                        self.state = State::Combine {
+                            recipe,
+                            steps,
+                            total,
+                        };
+                        continue;
+                    }
+                    match answer {
                         Some(Err(e)) => {
                             self.finish(Some(format!(
                                 "{} on {}: {e}",
@@ -601,14 +611,6 @@ impl Job {
                         }
                         Some(Ok(())) => until = look.now + STEP_WAIT,
                         None => {}
-                    }
-                    if look.pack.count(sent.makes) > before {
-                        self.state = State::Combine {
-                            recipe,
-                            steps,
-                            total,
-                        };
-                        continue;
                     }
                     if look.now >= until {
                         self.finish(Some(format!(
@@ -634,8 +636,8 @@ impl Job {
                         self.finish(Some(format!("no {} in your packs", name_of(recipe.scroll))));
                         return None;
                     };
+                    // Already known: nothing to read, and nothing learned.
                     if known(recipe, look.knows) {
-                        self.learned += 1;
                         self.state = State::Next;
                         continue;
                     }

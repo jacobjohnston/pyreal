@@ -109,11 +109,19 @@ range = 30.0                 # level_skills, give_up_seconds, [auto_combat.stay_
                              # differ; variable_power_min (50) and variable_power_max (100);
                              # dirty_fighting (off), dirty_fighting_order ("HML") and
                              # dirty_fighting_then (none: the attack height);
-                             # keep_weapon_under_percent (25; 0 swaps at any health)
+                             # keep_weapon_under_percent (25; 0 swaps at any health);
+                             # spell_delay_ms (1500: the least time between two spells in a
+                             # fight, 300 at most for a new target's first) and
+                             # peace_when_idle (on)
 
 [auto_buff]                  # profile, rebuff_minutes, idle_minutes, refresh_minutes,
 profile = "Fight"            # level_skills, max_level, items, cast_over_item_buffs,
-                             # swap_to_caster, [auto_buff.recharge]
+                             # swap_to_caster, recast_dispelled (on: a dispelled buff goes
+                             # back on in a fight), skip_unusable (on: no weapon buffs for
+                             # arms the character lacks; /ra buff skipped lists them),
+                             # cast_interval_ms (400, 100 to 1500), use_buff_items (off:
+                             # Asheron's Benediction, the Lesser one and Blackmoor's Favor),
+                             # fellowship_buffs (off), [auto_buff.recharge]
 
 [[auto_buff.item]]           # items named for item buffs: by name, or by object id for an
 name = "Iron Sword"          # item a profile named that this character doesn't hold
@@ -143,7 +151,11 @@ families = ["Blood Drinker", "Defender"]
                              # boost_nav false. Doors: open_doors false, door_range 5 (yards),
                              # doors_on_path false, unlock_doors true. Dungeon patrol: coverage
                              # (patrol, loops, everything, sweep or explore), dead_ends 10
-                             # (cells), look_in 10 and sight 20 (metres)
+                             # (cells), look_in 10 and sight 20 (metres). patrol false: the
+                             # Patrol key sets it while its patrol runs
+
+[fellowship]                 # manage (off) and open_on_create (on): with both, a closed
+                             # fellowship that a meta creates is opened. No one is invited
 
 [items]                      # item lists: the Items window's consumables, and those brought
                              # in from a VTank or RynthAi profile; kind is kit, health,
@@ -259,7 +271,7 @@ character can learn now, on) and `boost`.
 
 ### RynthAi's looter
 
-`[auto_loot] looter` is `pyreal` (the default) or `rynth`, also set under Looter on the Looting tab of RynthAi Settings. Under
+`[auto_loot] looter` is `pyreal` (the default) or `rynth`, also set under Looter on the Looting tab of RynthSuite Settings. Under
 `rynth` the looter is a port of RynthAi's and reads `profile` and these keys, with RynthAi's
 defaults; distances are in yards, as RynthAi's are:
 
@@ -273,12 +285,23 @@ defaults; distances are in yards, as RynthAi's are:
 - Items: `rynth_read_unknown_scrolls`, `rynth_combine_salvage`, `rynth_combine_during_salvage`,
   `rynth_mana_tapping`, `rynth_mana_tap_min`, `rynth_mana_stones_keep`, `rynth_unbox_aetheria`,
   `rynth_auto_stack`, `rynth_auto_cram`.
+- Salvage by command, both off: `rynth_salvage_carried` and `rynth_salvage_main_only`.
 - Elsewhere: `rynth_ground_loot`, `rynth_loot_names` (names separated by `|`, `*` for part of a
   name), `rynth_loot_name_radius_yards`, `rynth_chest_relock_seconds`.
+- With Looting off, under either looter: `rynth_pickup_chests` (off: a chest you open is looted
+  by the loot profile) and `rynth_pickup_leave_open` (off: and it is not shut after).
 
 Chat has `/ra looter`, `/ra loot why`, `/ra loot mode`, `/ra lootname`, `/ra groundloot`,
 `/ra itemtool chest`, `/ra aetheria`, `/ra autocram`, `/ra autostack` and `/ra scribe` (level VIII
 scrolls, with either looter; its two options are kept under `[scribe]`).
+
+On its own the looter salvages only what it picked up by a Salvage rule. `/ub autosalvage` (or
+`/ra autosalvage`) lists the carried items a Salvage rule takes, appraising those it needs to, and
+`/ub autosalvage force` salvages them while `rynth_salvage_carried` is on. Only the player and the
+client's meta runner may use the force form. By command it also keeps anything not appraised, rare,
+attuned, bonded, tinkered, imbued, inscribed, without a material, or that a Keep rule may match,
+besides what looted salvage keeps. `/ub opt get|set AutoSalvage.OnlyFromMainPack` is
+`rynth_salvage_main_only`. `/ra salvstate` says how salvaging stands.
 
 ### Pyreal's own loot profile requirements
 
@@ -498,7 +521,13 @@ item), `DeathRecallSpellId`, `DeathRecallItem`, `LowCompsRecall`, `LowCompsTaper
 `NavSweepMult`, `NavLookaheadYards`, `NavTurnRateDegPerSec`, `PostPortalDelaySec`,
 `NavResumeNearest`, `BoostNavPriority`, `OpenDoors`, `OpenDoorRange`, `OpenDoorsOnPathOnly`,
 `AutoUnlockDoors`, `DunPatrolCoverage`, `DunPatrolSkipDeadEnds`, `DunPatrolLookInSize` and
-`DunPatrolSightYd` to Where to Hunt. Options RynthAi saves and never reads
+`DunPatrolSightYd` to Where to Hunt; `PeaceModeWhenIdle` and `AttackSpellIntervalMs` to Auto-Combat's
+`peace_when_idle` and `spell_delay_ms`; `RecastDispelledInFight`, `SkipUnusableBuffs`,
+`SpellCastIntervalMs` and `UseFellowshipBuffs` to Auto-Buff's `recast_dispelled`, `skip_unusable`,
+`cast_interval_ms` and `fellowship_buffs`; `AutoFellowMgmt` and `OpenFellowOnCreate` to
+`fellowship.manage` and `open_on_create`; `LootChestsMacroOffLeaveOpen` to
+`auto_loot.rynth_pickup_leave_open`. `UseBuffItems` and `LootChestsMacroOff` come in only when off:
+one that is on is listed as left out, for you to turn on yourself. Options RynthAi saves and never reads
 itself (`ApproachRange`, the Tier 2 tuning and the like) are passed over without a
 mention.
 
@@ -536,6 +565,7 @@ files.
 | `DefaultMeleeAttackHeight` | Auto-Combat's attack height (1 high, 2 medium, 3 low) |
 | `SummonPets`, `PetMonsterDensity` | Auto-Combat's pet summoning, and how many monsters bring a pet out |
 | `AutoAttackPower` | Auto-Combat's power: automatic, or set |
+| `IdlePeaceMode` | Auto-Combat's Peace Mode When Idle |
 | `LootPriorityBoost`, `LootFellowCorpses`, `LootAllCorpses`, `CombineSalvage`, `ReadUnknownScrolls`, `CorpseApproachRange-Max` | Auto-Loot's Boost Loot, fellows' corpses, every corpse, combined salvage bags, learning scrolls and range |
 | `NavCloseStopRange` | the nav reach |
 | `OpenDoors`, `NavPriorityBoost` | opening doors while navigating, and a route going ahead of fighting and looting |
@@ -544,7 +574,7 @@ files.
 | `EnableMeta` | the meta's own switch (off turns the meta off) |
 
 Asked of an option Pyreal has nothing for, the answer says so and why: `DoorOpenRange`,
-`DoorIDRange`, `IdlePeaceMode`, `LootOnlyRareCorpses`, `AutoStack`, `AutoCram`,
+`DoorIDRange`, `LootOnlyRareCorpses`, `AutoStack`, `AutoCram`,
 `ApproachDistance`, `StopMacroOnDeath` (Staying Safe sets that), and every other VTank option.
 UtilityBelt's `/ub opt set vtank.patchexpressionengine` needs nothing here and is taken as done.
 

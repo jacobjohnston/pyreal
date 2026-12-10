@@ -2704,6 +2704,36 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         Some(BotFeature::Vitals)
     }
 
+    fn heal_at(&self) -> Option<u32> {
+        Some(self.settings.health_below)
+    }
+
+    // BuffManager.ActiveHealLine: Emergency Heal At, Stamina To Health At, then Heal At in a fight
+    // or Top Off HP out of one.
+    fn health_line(&self, view: &View<'_>) -> Option<(&'static str, u32)> {
+        let c = view.world.character.as_deref()?;
+        let pct = |(cur, most): (u32, u32)| {
+            (most > 0).then(|| u32::try_from(u64::from(cur) * 100 / u64::from(most)).unwrap_or(100))
+        };
+        let hp = pct(c.health)?;
+        let s = &self.settings;
+        if s.health_emergency_below > 0 && hp <= s.health_emergency_below {
+            return Some(("Emergency Heal At", s.health_emergency_below));
+        }
+        if s.stamina_to_health_below > 0
+            && hp < s.stamina_to_health_below
+            && pct(c.stamina).is_some_and(|st| st > s.stamina_to_health_stamina)
+        {
+            return Some(("Stamina To Health At", s.stamina_to_health_below));
+        }
+        let (name, line) = if view.world.fight.on() {
+            ("Heal At", s.health_below)
+        } else {
+            ("Top Off HP", s.health_idle_below)
+        };
+        (hp < line).then_some((name, line))
+    }
+
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
         let c = Self::character(view)?.clone();
         let now = view.now;

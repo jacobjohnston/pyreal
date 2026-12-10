@@ -105,6 +105,10 @@ impl<C: From<Command>> Activity<C> for LootSwitch {
         picked!(self, C, gives_way_to_fights())
     }
 
+    fn fight_cuts_in(&self, threat: &crate::fight::Threat, starved: bool) -> bool {
+        picked!(self, C, fight_cuts_in(threat, starved))
+    }
+
     fn buff_run(&mut self, view: &View<'_>) -> Option<BuffRun> {
         picked!(mut self, C, buff_run(view))
     }

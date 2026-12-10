@@ -31,6 +31,7 @@
 
 pub mod action;
 pub mod activity;
+pub mod anim_stuck;
 pub mod auto_vendor;
 pub mod away;
 pub mod buff;
@@ -83,8 +84,8 @@ pub use auto_vendor::{AutoVendor, VendorSettings};
 pub use away::{keep_hunting, AwayHandle, AwaySettings, Recovering};
 pub use buff::{AutoBuff, BuffNeed, BuffSettings, BuffedItem, Profile, Recharge};
 pub use character::{
-    buff_name, same_buff, Aim, Appraised, Catalogue, Character, Effect, Family, FamilyKey, Item,
-    ItemSpell, ManaSource, School, Skill, Spell, Spellbook, Stance,
+    buff_name, same_buff, Aim, Appraised, Arms, Catalogue, Character, Effect, Family, FamilyKey,
+    Item, ItemSpell, ManaSource, School, Skill, Spell, Spellbook, Stance,
 };
 pub use clock::{Budget, Clock, FakeClock, SystemClock, WallTime};
 pub use combat::{
@@ -118,7 +119,8 @@ pub use loot::{AutoLoot, Combine, LootSettings};
 pub use loot_switch::LootSwitch;
 pub use report::AwayReport;
 pub use rynth_loot::{
-    is_mana_stone, ChestSeen, ChestShown, LootFrom, RynthLoot, RynthSettings, KEYS as RYNTH_KEYS,
+    is_mana_stone, ChestPickup, ChestSeen, ChestShown, LootFrom, PickupStep, RynthLoot,
+    RynthSettings, SalvageSeen, SalvageShown, Tally as SalvageTally, KEYS as RYNTH_KEYS,
 };
 pub use sell::{AutoSell, SellSettings};
 pub use server_status::{ServerStatus, StatusOutbox};

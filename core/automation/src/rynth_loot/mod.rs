@@ -6,19 +6,21 @@
 //! but loots one the player opened. Each item is judged by the loot profile as RynthAi judges it;
 //! a rare is always taken, and a scroll of a spell to learn is taken ahead of the profile.
 //!
-//! Only what it picked up by a Salvage rule is salvaged, and part-full salvage bags are combined.
-//! The walk to a corpse, the floors that hurt and holding back while attacked are Auto-Loot's.
+//! What it picked up by a Salvage rule is salvaged, and part-full salvage bags are combined.
+//! What was carried already is salvaged only when the player asks for it by command. The walk to a corpse, the floors that hurt and holding back while attacked are Auto-Loot's.
 //!
-//! RynthAi's other looting work is here too, each in its own file: the chest looter with keys,
-//! loot by name, ground loot, mana stones, Aetheria unboxing, and Auto Cram and Auto Stack.
+//! RynthAi's other looting work is here too, each in its own file: salvage by command, the chest
+//! looter with keys, loot by name, ground loot, mana stones, Aetheria unboxing, and Auto Cram and Auto Stack.
 
 mod aetheria;
 mod byname;
+mod carried;
 mod chestkey;
 mod claim;
 mod ground;
 mod mana;
 mod packs;
+mod pickup;
 mod salvage;
 mod scrolls;
 mod settings;
@@ -36,7 +38,7 @@ use crate::activity::{Activity, After, Answer, Priority, Report, Step, View, Wan
 use crate::character::Stance;
 use crate::clock::Budget;
 use crate::command::Command;
-use crate::inventory::{Inventory, Thing};
+use crate::inventory::{Inventory, Source, Thing};
 use crate::loot::{
     in_hurt, too_busy, walk_leg, Attacks, MOST_WALKS, REFUSED_HOLD, STARVE_AFTER, USE_TIMEOUT,
     WALK_TIMEOUT,
@@ -45,11 +47,14 @@ use crate::world::Place;
 
 use aetheria::Aetheria;
 use byname::ByName;
+use carried::Look;
 use chestkey::{ChestKeys, KeyStep};
 use ground::Ground;
 pub use mana::is_stone as is_mana_stone;
 use mana::Mana;
 use packs::Packs;
+pub use pickup::{ChestPickup, PickupStep};
+pub use salvage::Tally;
 use salvage::{Batch, Salvager};
 use scrolls::Scrolls;
 pub use settings::{LootFrom, RynthSettings, KEYS};
@@ -75,9 +80,17 @@ enum Extra {
     Named(u32),
     GroundLook,
     GroundTake,
-    Drain { stone: u32, item: u32 },
+    Drain {
+        stone: u32,
+        item: u32,
+    },
     Unbox(u32),
-    Pack { key: (u32, u32), stacks: (u32, u32) },
+    /// An appraisal before salvage by command.
+    Look(u32),
+    Pack {
+        key: (u32, u32),
+        stacks: (u32, u32),
+    },
 }
 
 /// One send of one of those jobs.
@@ -211,6 +224,53 @@ pub struct ChestSeen {
 /// The chest looter's state, which the window reads while the engine holds the looter.
 pub type ChestShown = std::sync::Arc<std::sync::Mutex<ChestSeen>>;
 
+/// What is told of salvaging: how it stands, and what a command asked for came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SalvageSeen {
+    pub tally: Tally,
+    /// A request is out.
+    pub busy: bool,
+    /// The packs are being looked over for a command.
+    pub looking: bool,
+    /// There is no salvaging tool in the packs.
+    pub no_tool: bool,
+    /// Lines for the chat, which whoever shows them takes.
+    pub said: Vec<String>,
+}
+
+impl SalvageSeen {
+    /// How salvaging stands, in words (RynthAi's `/ra salvstate`).
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let t = &self.tally;
+        let mut lines = vec![
+            if self.busy {
+                "A salvage request is out.".to_owned()
+            } else if self.looking {
+                "Your packs are being looked over for salvage.".to_owned()
+            } else {
+                "Salvage is idle.".to_owned()
+            },
+            format!("Items queued {}. Items watched {}.", t.queued, t.watched),
+            format!(
+                "This session. Items salvaged {}, requests {}, items kept back {}.",
+                t.salvaged, t.requests, t.kept
+            ),
+            format!(
+                "Bag combines {}, bags taken in {}, combines failed {}.",
+                t.combines, t.merged, t.failed
+            ),
+        ];
+        if self.no_tool {
+            lines.push("There is no salvaging tool in your pack.".to_owned());
+        }
+        lines
+    }
+}
+
+/// Salvaging's state, read while the engine holds the looter.
+pub type SalvageShown = std::sync::Arc<std::sync::Mutex<SalvageSeen>>;
+
 /// The Rynth looter.
 #[derive(Debug, Default)]
 pub struct RynthLoot {
@@ -236,6 +296,9 @@ pub struct RynthLoot {
     counted: BTreeMap<u32, String>,
     refused_packs: BTreeMap<u32, Duration>,
     salvager: Salvager,
+    salvage_shown: SalvageShown,
+    /// A look over the packs for salvage by command.
+    look: Option<Look>,
     scrolls: Scrolls,
     /// When peace was last asked for to read a scroll.
     reading_peace: Option<Duration>,
@@ -250,7 +313,14 @@ pub struct RynthLoot {
     killed_at: Option<Duration>,
     /// No looting until then: the policy or the client refused.
     hold: Option<Duration>,
+    /// No side jobs until then: one was refused, and looting goes on.
+    side_hold: Option<Duration>,
     boosting: bool,
+    /// Boost Loot puts corpses ahead of a fight engaged, as the last ask saw (RynthAi's
+    /// BoostLootFirst).
+    first: bool,
+    /// An open chest is to be looted, as the last ask saw (RynthAi's OpenChestWaiting).
+    chest_waiting: bool,
     notes: Vec<String>,
     said: BTreeSet<String>,
     recent: VecDeque<String>,
@@ -266,6 +336,8 @@ pub struct RynthLoot {
     /// The time of the last turn, for what is asked between turns.
     now: Duration,
     report: Report,
+    /// Looting only to take, for Pickup with macro off: nothing is salvaged.
+    take_only: bool,
 }
 
 impl RynthLoot {
@@ -281,6 +353,23 @@ impl RynthLoot {
     #[must_use]
     pub fn chest_shown(&self) -> ChestShown {
         self.chest_shown.clone()
+    }
+
+    /// Salvaging's state, kept up to date.
+    #[must_use]
+    pub fn salvage_shown(&self) -> SalvageShown {
+        self.salvage_shown.clone()
+    }
+
+    fn show_salvage(&self, inv: Option<&Inventory>) {
+        if let Ok(mut shown) = self.salvage_shown.lock() {
+            shown.tally = self.salvager.tally();
+            shown.busy = matches!(self.sent, Some(Sent::Salvage(_)));
+            shown.looking = self.look.is_some();
+            if let Some(inv) = inv {
+                shown.no_tool = inv.salvage_tool.is_none();
+            }
+        }
     }
 
     fn show_chest(&self) {
@@ -303,6 +392,7 @@ impl RynthLoot {
             Sent::Extra(Extra::Chest(_)) => self.chest_keys.stopped(),
             Sent::Extra(Extra::Drain { .. }) => self.mana.stop(),
             Sent::Extra(Extra::Unbox(_)) => self.aetheria.stop(),
+            Sent::Extra(Extra::Look(id)) => self.look_stopped(*id),
             _ => {}
         }
         // A pickup stopped is looked at again: it may have gone through.
@@ -337,6 +427,7 @@ impl RynthLoot {
                 }
                 _ => Err(format!("{key} takes start or stop.")),
             },
+            "rynth_salvage_now" => self.look_command(value),
             "rynth_unbox_now" => {
                 self.aetheria.unbox_now();
                 Ok(())
@@ -355,12 +446,14 @@ impl RynthLoot {
         Some(done)
     }
 
-    /// The jobs done with nothing else to do, between fights.
+    /// The jobs done with nothing else to do, between fights: a fight is a monster within
+    /// Auto-Combat's Monster Range or one engaged (RynthAi's FightIsOn, RynthAiPlugin.Chores.cs).
     fn chore(&self, inv: &Inventory, view: &View<'_>) -> Option<Job> {
-        if view.world.fight.on() || view.world.threat.engaged() {
+        if view.world.threat.fight_is_on() || self.side_held(view.now) {
             return None;
         }
-        self.drain_job(inv, view.now)
+        self.look_job(inv, view.now)
+            .or_else(|| self.drain_job(inv, view.now))
             .or_else(|| self.unbox_job(inv, view.now))
             .or_else(|| self.packs_job(inv, view.now))
     }
@@ -371,6 +464,7 @@ impl RynthLoot {
             Extra::Named(id) => self.by_name.used(*id, now),
             Extra::Drain { stone, item } => self.drain_sent(*stone, *item, now),
             Extra::Unbox(target) => self.unbox_sent(*target, now),
+            Extra::Look(id) => self.look_sent(*id, now),
             Extra::Pack { key, stacks } => self.pack_sent(*key, *stacks, now),
             Extra::GroundLook | Extra::GroundTake => {}
         }
@@ -398,7 +492,11 @@ impl RynthLoot {
             }
             Extra::Unbox(_) => self.aetheria.answered(failed, now),
             // Seen to land, or not, by what the world shows.
-            Extra::Named(_) | Extra::GroundLook | Extra::Drain { .. } | Extra::Pack { .. } => {}
+            Extra::Named(_)
+            | Extra::GroundLook
+            | Extra::Drain { .. }
+            | Extra::Look(_)
+            | Extra::Pack { .. } => {}
         }
     }
 
@@ -421,6 +519,7 @@ impl RynthLoot {
     }
 
     fn leave(&mut self, thing: &Thing, container: &str, because: &str) {
+        self.salvager.forget_unarrived(thing.id);
         self.left.insert(thing.id, because.to_owned());
         let line = format!(
             "Left the {} in the {container} because {because}.",
@@ -438,7 +537,33 @@ impl RynthLoot {
     fn may_open(&self, view: &View<'_>) -> bool {
         !view.world.fight.on()
             || (view.world.threat.clear() && !self.attacks.attacked(view))
-            || (self.settings.boost && !view.world.threat.engaged())
+            || (self.settings.boost && (!view.world.threat.engaged() || self.first_now(view)))
+    }
+
+    /// An open chest is to be looted: the one claimed, or the next to claim (OpenChestWaiting).
+    fn open_chest_waiting(&self, inv: &Inventory, now: Duration) -> bool {
+        let open_chest = |id: u32| {
+            inv.containers
+                .iter()
+                .any(|c| c.id == id && c.open && c.source == Source::Chest)
+        };
+        match &self.claim {
+            Some(claim) => open_chest(claim.id),
+            None => self
+                .claimable(inv, now)
+                .is_some_and(|c| c.open && c.source == Source::Chest),
+        }
+    }
+
+    /// Boost Loot's corpses first (RynthAiPlugin.BoostLootFirst): Boost Loot can run
+    /// (BoostLootCanRun, rare corpses only off and the pack not blocking) and health is at or over
+    /// Heal At, or not known. A monster close or fought then waits for the corpses. Under Heal At
+    /// a monster on the character is fought as before.
+    fn first_now(&self, view: &View<'_>) -> bool {
+        self.settings.boost
+            && !self.settings.only_rare_corpses
+            && Self::inventory(view).is_none_or(|inv| !self.blocked_by_pack(inv))
+            && !crate::fight::under_heal_at(view.world)
     }
 
     /// Whether the corpse of a kill just made may still be on its way.
@@ -481,6 +606,7 @@ impl RynthLoot {
             inv,
             now,
             self.settings.combine_during_salvage,
+            self.settings.salvage_main_only,
             &mut self.notes,
         )?;
         Some(self.salvage(batch, now))
@@ -503,12 +629,16 @@ impl RynthLoot {
         )
     }
 
+    fn side_held(&self, now: Duration) -> bool {
+        self.side_hold.is_some_and(|t| now < t)
+    }
+
     fn salvage_due(&self, inv: &Inventory, now: Duration) -> bool {
-        inv.salvage_tool.is_some() && self.salvager.items_due(now)
+        !self.side_held(now) && inv.salvage_tool.is_some() && self.salvager.items_due(now)
     }
 
     fn bags_due(&self, inv: &Inventory, now: Duration) -> Option<Vec<u32>> {
-        if !self.settings.combine_salvage {
+        if !self.settings.combine_salvage || self.side_held(now) {
             return None;
         }
         self.salvager.bags(inv, now)
@@ -623,6 +753,7 @@ impl RynthLoot {
 
     fn update_report(&mut self, inv: Option<&Inventory>) {
         self.show_chest();
+        self.show_salvage(inv);
         let profile = inv.and_then(|i| i.profile.clone());
         let mut settings = match &profile {
             Some(p) => format!("RynthAi's looter with {p}."),
@@ -688,9 +819,15 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         "Auto-Loot"
     }
 
-    /// A corpse waiting behind a fight gets a turn after a while, with no monster close.
+    /// A corpse waiting behind a fight gets a turn after a while, with no monster close. An open
+    /// chest gets it at once, since a chest shuts when the character walks off
+    /// (RynthAiPlugin.ChestLoot.cs, IsOpenChestTurn).
     fn starves_after(&self) -> Option<Duration> {
-        Some(STARVE_AFTER)
+        Some(if self.chest_waiting {
+            Duration::ZERO
+        } else {
+            STARVE_AFTER
+        })
     }
 
     /// Ahead of combat while Boost Loot has a corpse to loot and no fight is engaged.
@@ -714,8 +851,22 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         true
     }
 
+    // Boost Loot's corpses first keeps the turn from any monster. Boost Loot otherwise keeps it
+    // from all but a fight engaged (ActivityArbiter.Decide).
+    fn fight_cuts_in(&self, threat: &crate::fight::Threat, starved: bool) -> bool {
+        if self.first && self.boosting {
+            false
+        } else if self.boosting {
+            threat.engaged()
+        } else {
+            threat.pressing() || !starved
+        }
+    }
+
     fn lets_go(&mut self, view: &View<'_>) -> bool {
-        matches!(self.sent, Some(Sent::Walk | Sent::Open)) && self.attacks.attacked(view)
+        matches!(self.sent, Some(Sent::Walk | Sent::Open))
+            && self.attacks.attacked(view)
+            && !self.first_now(view)
     }
 
     fn feature(&self) -> Option<BotFeature> {
@@ -761,6 +912,8 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         self.counted
             .retain(|id, _| inv.items.get(id).is_none_or(|t| t.judged.is_none()));
         self.salvager.tick(inv, view.now, &mut self.notes);
+        self.look_tick(inv, view.now);
+        self.show_salvage(Some(inv));
         self.scrolls.tick(
             inv,
             view.now,
@@ -775,10 +928,12 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         self.boosting = false;
         let inv = inv?;
         let now = view.now;
-        if self.hold.is_some_and(|t| now < t) || self.attacks.attacked(view) {
+        self.first = self.first_now(view);
+        self.chest_waiting = self.open_chest_waiting(&inv, now);
+        if self.hold.is_some_and(|t| now < t) || (self.attacks.attacked(view) && !self.first) {
             return None;
         }
-        let boost = self.settings.boost && !view.world.threat.engaged();
+        let boost = self.settings.boost && (!view.world.threat.engaged() || self.first);
         if let Some(claim) = &self.claim {
             let shut = inv.containers.iter().any(|c| c.id == claim.id && !c.open);
             // An open not made yet waits, wanting nothing, while a fight holds it.
@@ -953,11 +1108,23 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             return After::More;
         }
         if let Answer::Refused(why) = answer {
+            // Salvage, mana, Aetheria and pack work refused say nothing about corpses or chests.
+            if matches!(
+                sent,
+                Sent::Salvage(_)
+                    | Sent::Extra(
+                        Extra::Drain { .. } | Extra::Unbox(_) | Extra::Look(_) | Extra::Pack { .. }
+                    )
+            ) {
+                self.side_hold = Some(now + REFUSED_HOLD);
+                self.put_back(&sent, now);
+                self.say_once(format!(
+                    "Auto-Loot leaves its side jobs for a minute. {why}"
+                ));
+                return After::Done(String::new());
+            }
             // The gate or the client refused: no looting for a minute, or every tick would ask.
             self.hold = Some(now + REFUSED_HOLD);
-            if let Sent::Salvage(batch) = &sent {
-                self.salvager.stopped(batch, now);
-            }
             if matches!(sent, Sent::Extra(_)) {
                 self.chest_keys
                     .finish("the client refused", &mut self.notes);
@@ -1043,6 +1210,11 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             .finish("looting was stopped", &mut self.notes);
         self.aetheria.cancel();
         self.packs.cancel();
+        // Salvage asked for by command is not carried on later.
+        self.look = None;
+        self.salvager.drop_commanded();
+        self.salvager.forget_all_unarrived();
+        self.show_salvage(None);
     }
 
     fn take_notes(&mut self) -> Vec<String> {
@@ -1054,8 +1226,13 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
     }
 
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
-        self.command(key, value)
-            .unwrap_or_else(|| self.settings.set(key, value))
+        let done = self
+            .command(key, value)
+            .unwrap_or_else(|| self.settings.set(key, value));
+        if !self.settings.salvage_carried {
+            self.salvager.drop_commanded();
+        }
+        done
     }
 }
 

@@ -1586,7 +1586,7 @@ fn boost_loot_opens_a_corpse_mid_fight_ahead_of_combat() {
 }
 
 #[test]
-fn boost_loot_never_goes_ahead_of_a_fight_engaged() {
+fn boost_loot_goes_ahead_of_a_fight_engaged_only_at_or_over_heal_at() {
     let mut inv = inventory(20);
     with_ring(
         &mut inv,
@@ -1603,7 +1603,9 @@ fn boost_loot_never_goes_ahead_of_a_fight_engaged() {
     e.engine.add(Box::new(Fight));
     let mut c = crate::sample::caster(crate::sample::catalogue(1800), 300);
     c.fighting = true;
-    e.world.obs.character = Some(std::sync::Arc::new(c));
+    c.health = (100, 300);
+    e.world.obs.heal_at = Some(60);
+    e.world.obs.character = Some(std::sync::Arc::new(c.clone()));
     // A drudge in sight 3 m off: the fight is engaged.
     e.world.obs.field = Some(std::sync::Arc::new(crate::combat::Field {
         monsters: vec![crate::sample_combat::monster(0x8000_5000, "Drudge", 3.0)],
@@ -1612,6 +1614,15 @@ fn boost_loot_never_goes_ahead_of_a_fight_engaged() {
     e.run(30);
     assert!(taken(&e).is_empty(), "the fight comes first");
     assert!(!e.commands().contains(&Command::Use(CORPSE)));
+    // Health at or over Heal At: the corpses first (RynthAiPlugin.BoostLootFirst.cs).
+    c.health = (300, 300);
+    e.world.obs.character = Some(std::sync::Arc::new(c));
+    e.run(30);
+    assert!(
+        e.commands().contains(&Command::Use(CORPSE)),
+        "{:?}",
+        e.commands()
+    );
 }
 
 /// A shut chest `metres` away, its lock read or not, holding a ring.
@@ -2040,7 +2051,7 @@ fn looting_starts_a_few_seconds_after_the_last_hit_with_no_monsters_known() {
 }
 
 #[test]
-fn neither_boost_loot_nor_the_waiting_turn_loots_while_something_attacks() {
+fn neither_boost_loot_nor_the_waiting_turn_loots_while_something_attacks_under_heal_at() {
     const ARCHER: u32 = 0x8000_5000;
     let mut inv = inventory(20);
     with_ring(
@@ -2056,6 +2067,11 @@ fn neither_boost_loot_nor_the_waiting_turn_loots_while_something_attacks() {
         inv,
     );
     e.engine.add(Box::new(Fight));
+    // Boost Loot's corpses first gives way to an attacker only under Heal At.
+    let mut c = crate::sample::caster(crate::sample::catalogue(1800), 300);
+    c.health = (100, 300);
+    e.world.obs.heal_at = Some(60);
+    e.world.obs.character = Some(std::sync::Arc::new(c));
     let mut archer = crate::sample_combat::monster(ARCHER, "Tusker Archer", 15.0);
     archer.in_sight = Some(true);
     e.world.obs.field = Some(std::sync::Arc::new(crate::combat::Field {

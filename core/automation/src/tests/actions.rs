@@ -27,8 +27,8 @@ fn one_action_is_in_flight_until_the_server_answers() {
     assert_eq!(r.world.sent.len(), 1);
     assert!(r.auto.in_flight());
     assert_eq!(r.state("buff"), ActivityState::WaitingForServer);
-    // Well past its rate limit, still nothing more while it waits.
-    r.run(9.0, 0.5);
+    // Well past its rate limit, still nothing more while it waits within RynthAi's 7 s for a cast.
+    r.run(6.5, 0.5);
     assert_eq!(r.world.sent.len(), 1);
     assert_eq!(b.borrow().nexts, 1);
     r.world.answer_last(Ok(()));
@@ -66,6 +66,25 @@ fn an_action_with_no_answer_times_out_and_the_activity_hears_it() {
     assert!(r.lines(LineKind::Decision).contains(
         &"buff: casting Strength Self had no answer from the game within 4 seconds.".to_owned()
     ));
+}
+
+#[test]
+fn a_route_leg_the_navigation_still_walks_has_no_timeout() {
+    // RynthAi's route walk has no timeout: it gets itself unstuck for as long as it takes.
+    let mut r = Rig::new();
+    let b = buff(&mut r);
+    b.borrow_mut().repeat =
+        Some(action(ActionKind::Move, "walking to point 2").with_timeout(Duration::from_secs(4)));
+    r.on(BotFeature::SelfBuff).unwrap();
+    r.tick();
+    let id = r.world.sent.last().expect("the walk was sent").0;
+    r.world.obs.working = Some(id);
+    r.run(60.0, 0.5);
+    assert!(r.auto.in_flight());
+    assert!(b.borrow().answers.is_empty());
+    r.world.obs.working = None;
+    r.after(0.1);
+    assert_eq!(b.borrow().answers, [Answer::TimedOut]);
 }
 
 #[test]

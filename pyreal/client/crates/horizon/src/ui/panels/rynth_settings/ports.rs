@@ -243,7 +243,7 @@ pub static PORTS: &[Port] = &[
     port("general/safety-stops/escape-acid-and-lava", Bind::Engine("safe.escape_hazards", Code::Flag), "A hunt walks back out of lava and acid."),
     port("general/safety-stops/stop-macro-on-death", Bind::StopOnDeath, "Staying Safe's After a death: Stop. Off picks \"Rebuff, go back and take the corpse back\"."),
     port("general/safety-stops/leave-game-on-death", Bind::Engine("safe.leave_on_death", Code::Words(&["off", "logout", ""])), "Log out sets Staying Safe's After a death to Stop and logs out after the minutes set there, one at the least. That log out follows other stops you didn't ask for too.").greyed(NO_EXIT),
-    port("general/safety-stops/stop-macro-on-no-components", Bind::Engine("safe.components_stop", Code::Flag), "Keep Hunting's run stops when a spell component runs out. On in Pyreal until turned off."),
+    port("general/safety-stops/stop-macro-on-no-components", Bind::Engine("safe.components_stop", Code::Flag), "Stops automation after 3 refusals for missing components within a minute, or when a component carried at the start runs out. Off until turned on."),
     port("general/safety-stops/recall-when-low-on-components", Bind::Engine("recall.low_components", Code::Flag), ""),
     port("general/safety-stops/low-tapers-at", Bind::Engine("recall.low_tapers", Code::Num), ""),
     port("general/safety-stops/low-scarabs-at", Bind::Engine("recall.low_scarabs", Code::Num), ""),
@@ -251,6 +251,9 @@ pub static PORTS: &[Port] = &[
     port("general/on-death/recall-on-death", Bind::Engine("recall.after_death", Code::Words(&["off", "spell", "item"])), "The way back to the hunt after a death."),
     port("general/on-death/recall-spell", Bind::Engine("recall.spell", Code::Words(&["48"])), ""),
     port("general/on-death/recall-item", Bind::Engine("recall.item", Code::Text), "The item's name, or a part of it, as your packs show it."),
+    port("general/between-fights/peace-mode-when-idle", Bind::Engine("combat.peace_when_idle", Code::Flag), "With Auto-Combat on, peace mode two seconds after the last fight. On until turned off."),
+    port("general/fellowship/auto-fellowship-management", Bind::Engine("fellow.manage", Code::Flag), "Only the setting below uses it. No one is invited or dismissed. Off until turned on."),
+    port("general/fellowship/open-fellowship-on-create", Bind::Engine("fellow.open_on_create", Code::Flag), "A fellowship a meta creates is opened once you lead it."),
     // Recharge.
     pinned("recharge/in-combat-target-within-monster-range/heal-at", Setting::HealAt, ""),
     pinned("recharge/in-combat-target-within-monster-range/re-stam-at", Setting::RestamAt, ""),
@@ -288,7 +291,10 @@ pub static PORTS: &[Port] = &[
     port("combat/weapon-swaps/weakness-swap-min-gain", Bind::Engine("combat.swap_gain_percent", Code::Num), ""),
     port("combat/weapon-swaps/no-swap-under-target-health", Bind::Engine("combat.keep_weapon_under_percent", Code::Num), ""),
     port("combat/weapon-swaps/off-hand-default", Bind::Engine("combat.off_hand", Code::Words(&["auto", "shield", "weapon", "none"])), ""),
+    port("combat/targeting/melee-through-walls", Bind::Engine("combat.melee_through_walls", Code::Flag), ""),
     port("combat/line-of-sight/enable-raycasting", Bind::Engine("combat.sight", Code::Flag), "Pyreal looks for anything between you and a monster. Off, every monster counts as in sight."),
+    port("combat/line-of-sight/lines-to-other-monsters", Bind::Client(Client::Mark(MarkField::LosOthers)), ""),
+    port("combat/line-of-sight/show-line-of-sight", Bind::Client(Client::Mark(MarkField::Los)), "Pyreal paints a line to the combat target on the ground, green when clear and red when blocked. Lines to Other Monsters draws the others'."),
     port("combat/line-of-sight/use-arcs-for-missile-los", Bind::Engine("combat.missile_arcs", Code::Flag), "On in Pyreal until turned off."),
     port("combat/line-of-sight/bow", Bind::Engine("combat.bow_speed", Code::Num), ""),
     port("combat/line-of-sight/crossbow", Bind::Engine("combat.crossbow_speed", Code::Num), ""),
@@ -316,6 +322,7 @@ pub static PORTS: &[Port] = &[
     port("spell-combat/blast-spell-override/min-blast-targets", Bind::Engine("combat.blast_targets", Code::Num), ""),
     port("spell-combat/wall-spell-override/wall-range-yd", Bind::Engine("combat.wall_range", Code::Num), COMBAT_METRES),
     port("spell-combat/wall-spell-override/min-wall-targets", Bind::Engine("combat.wall_targets", Code::Num), ""),
+    port("spell-combat/casting/attack-spell-delay-ms", Bind::Engine("combat.spell_delay_ms", Code::Num), "Debuff casts are spaced by it too. A new target waits a third of a second at the most."),
     // Ranges.
     pinned("ranges/standard-ranges-yards/monster-range", Setting::MonsterRange, COMBAT_METRES),
     pinned("ranges/standard-ranges-yards/ring-range", Setting::RingRange, COMBAT_METRES),
@@ -418,9 +425,44 @@ pub static PORTS: &[Port] = &[
         "A room this big across is never skipped as a dead end.",
     ),
     port(
-        "navigation/nav-marker-display/route-overlay",
-        Bind::Client(Client::NavMarkers),
-        "Pyreal's Navigation Markers: all of its marks in the world.",
+        "navigation/dungeon-patrol/avoid-lava-acid-floors",
+        Bind::Engine("hunt.avoid_floors", Code::Flag),
+        "The floor pictures are listed in HazardTextures.txt in Pyreal's RynthSuite folder, as RynthAi lists them. /ra hazard learnhere adds one.",
+    ),
+    port(
+        "navigation/dungeon-patrol/distance-from-walls-yd",
+        Bind::Engine("hunt.wall_metres", Code::Num),
+        "Kept in metres.",
+    ),
+    port(
+        "navigation/nav-marker-display/breadcrumbs",
+        Bind::Client(Client::Crumbs),
+        "The one switch for the trail: on, it is kept and drawn on the ground and on the Navigation window's map. How far apart the breadcrumbs are laid and how many are kept are under Route Recording.",
+    ),
+    port(
+        "navigation/route-recording/record-portals",
+        Bind::Engine("routes.record_portals", Code::Flag),
+        "",
+    ),
+    port(
+        "navigation/route-recording/wait-after-a-portal-step-ms",
+        Bind::Engine("routes.portal_pause_ms", Code::Num),
+        "",
+    ),
+    port(
+        "navigation/route-recording/record-spacing-m",
+        Bind::Client(Client::RecordSpacing),
+        "RynthAi's Record Spacing, from its Nav panel.",
+    ),
+    port(
+        "navigation/route-recording/breadcrumb-spacing-m",
+        Bind::Engine("routes.breadcrumb_spacing", Code::Num),
+        "",
+    ),
+    port(
+        "navigation/route-recording/breadcrumbs-kept",
+        Bind::Engine("routes.breadcrumbs_most", Code::Num),
+        "",
     ),
     port(
         "navigation/nav-marker-display/ring-thickness",
@@ -435,12 +477,12 @@ pub static PORTS: &[Port] = &[
     port(
         "navigation/nav-marker-display/waypoint-labels",
         Bind::Client(Client::Mark(MarkField::Labels)),
-        "Names give the kind of thing done at a point, such as portal or jump.",
+        "Numbers at first. Names give the kind of thing done at a point, such as portal or jump.",
     ),
     port(
         "navigation/nav-marker-display/guide-line",
         Bind::Client(Client::Mark(MarkField::Guide)),
-        "",
+        "Off at first. Pyreal draws it as a trail like the one between the route's points.",
     ),
     port(
         "navigation/nav-marker-display/show-terrain-passability",
@@ -512,6 +554,12 @@ pub static PORTS: &[Port] = &[
     port("buffing/top/also-refresh-under-seconds-left", Bind::Engine("buff.refresh_minutes", Code::Seconds), WHOLE_MINUTES).range((60.0, 3600.0, 60.0)),
     port("buffing/top/idle-margin-minutes", Bind::Engine("buff.idle_margin_minutes", Code::Num), ""),
     port("buffing/top/cast-buffs-even-when-an-item-gives-them", Bind::Engine("buff.cast_over_item_buffs", Code::Flag), ""),
+    port("buffing/top/recast-dispelled-buffs-in-a-fight", Bind::Engine("buff.recast_dispelled", Code::Flag), "A buff that is only running out still waits for the fight to end, and so does a dispelled one while your health is low."),
+    port("buffing/top/skip-buffs-this-character-can-t-use", Bind::Engine("buff.skip_unusable", Code::Flag), "For the built-in buff list. A custom buff profile is cast as written."),
+    port("buffing/top/use-fellowship-buffs-in-a-fellowship", Bind::Engine("buff.fellowship", Code::Flag), "Off until turned on, since the buffs land on other players."),
+    port("buffing/top/buffs-left-out", Bind::Press(Press::BuffsLeftOut), ""),
+    port("buffing/top/buff-spell-interval-ms", Bind::Engine("buff.cast_interval_ms", Code::Num), ""),
+    port("buffing/top/use-buff-items", Bind::Engine("buff.use_items", Code::Flag), "Off until turned on. Items are used only while Auto-Buff is on and out of a fight."),
     port("buffing/protections-untick-to-skip/armor", Bind::Engine("buff.cast.armor", Code::Flag), SKIPPED),
     port("buffing/protections-untick-to-skip/fire-protection", Bind::Engine("buff.cast.fire_protection", Code::Flag), SKIPPED),
     port("buffing/protections-untick-to-skip/cold-protection", Bind::Engine("buff.cast.cold_protection", Code::Flag), SKIPPED),
@@ -544,6 +592,8 @@ pub static PORTS: &[Port] = &[
     rynth_press("looting/looter/start-chest-looter", Press::Word(&["itemtool", "chest", "start"]), ""),
     rynth_press("looting/looter/stop-chest-looter", Press::Word(&["itemtool", "chest", "stop"]), ""),
     port("looting/top/loot-profile", Bind::Loot(LootField::Profile), "The first choice is Pyreal's Keep marks only, with no profile. Both looters use it."),
+    port("looting/top/pickup-with-macro-off", Bind::Engine("rynth.pickup_chests", Code::Flag), "Off until turned on. It only takes, by the Rynth looter's rules and with either looter picked, from a chest you open while Looting is off."),
+    port("looting/top/leave-the-chest-open", Bind::Engine("rynth.pickup_leave_open", Code::Flag), ""),
     port("looting/top/enable-looting", Bind::Feature(BotFeature::Loot), "Auto-Loot's switch, for whichever looter is picked under Looter."),
     port("looting/top/boost-loot-priority", Bind::Engine("loot.boost", Code::Flag), "").rynth("rynth.boost", Code::Flag, ""),
     rynth("looting/top/loot-mode", "rynth.loot_mode", Code::Words(&["profile", "rares"]), ""),
@@ -575,6 +625,11 @@ pub static PORTS: &[Port] = &[
     rynth_press("inventory/aetheria/unbox-aetheria-now", Press::UnboxNow, "Auto-Loot must be on."),
     port("inventory/salvage/combine-salvage-bags", Bind::Loot(LootField::CombineBags), "Auto-Loot's Combine salvage bags of one material.").rynth("rynth.combine_salvage", Code::Flag, ""),
     rynth("inventory/salvage/combine-bags-during-salvage", "rynth.combine_during_salvage", Code::Flag, ""),
+    rynth("inventory/salvage-carried/salvage-carried-items", "rynth.salvage_carried", Code::Flag, ""),
+    rynth("inventory/salvage-carried/only-from-main-pack", "rynth.salvage_main_only", Code::Flag, ""),
+    rynth_press("inventory/salvage-carried/list-what-would-go", Press::Word(&["autosalvage"]), ""),
+    rynth_press("inventory/salvage-carried/salvage-them-now", Press::Word(&["autosalvage", "force"]), ""),
+    rynth_press("inventory/salvage-carried/salvage-status", Press::Word(&["salvstate"]), ""),
     // Vendoring.
     port("vendoring/autovendor/enabled", Bind::Engine("vendor.enabled", Code::Flag), "Pyreal's profiles are in its RynthSuite folder, in <server>\\AutoVendor\\<character>, <server>\\AutoVendor, AutoVendor\\<server> and AutoVendor. A RynthAi AutoVendor folder copied there whole is read. Auto-Sell keeps its own switch and trips."),
     port("vendoring/autovendor/test-mode-only-print-what-it-would-do", Bind::Engine("vendor.test_mode", Code::Flag), "Nothing is sent while this is on: no trade, no appraisal and no think tell."),
@@ -796,11 +851,6 @@ pub static GAPS: &[Gap] = &[
         "Pyreal has no VTank to yield to.",
     ),
     gap(
-        "general/between-fights/peace-mode-when-idle",
-        "Idle peace mode",
-        "Pyreal's Auto-Combat has no setting to go to peace mode with nothing to fight.",
-    ),
-    gap(
         "general/between-fights/",
         "Weapons after heals",
         "Pyreal always puts the weapon back after healing with a caster from the pack; there is no switch for it.",
@@ -809,11 +859,6 @@ pub static GAPS: &[Gap] = &[
         "general/safety-stops/",
         "Component warning",
         "Pyreal warns on its HUD as components run low; it has no popup warning to switch.",
-    ),
-    gap(
-        "general/fellowship/",
-        "Fellowship management",
-        "Pyreal has no automatic fellowship management.",
     ),
     gap(
         "general/server-features/",
@@ -843,11 +888,6 @@ pub static GAPS: &[Gap] = &[
     ),
     // Combat.
     gap(
-        "combat/targeting/",
-        "Melee through walls",
-        "Pyreal has no setting of its own for melee and sight; Enable Raycasting turns every sight check on or off.",
-    ),
-    gap(
         "combat/weapon-swaps/wait-after-target-switch-ms",
         "Weapon swap options",
         "Pyreal has no wait to set after it switches target.",
@@ -858,9 +898,9 @@ pub static GAPS: &[Gap] = &[
         "Pyreal has no preference for dual wielding; Off-hand Default says what the other hand holds.",
     ),
     gap(
-        "combat/line-of-sight/",
-        "Line of sight details",
-        "Pyreal draws no lines of sight and writes no log of them.",
+        "combat/line-of-sight/los-debug-log",
+        "Line of sight log",
+        "Pyreal writes no log of its lines of sight.",
     ),
     gap(
         "combat/hitting-the-environment/",
@@ -880,8 +920,8 @@ pub static GAPS: &[Gap] = &[
     // Spell Combat.
     gap(
         "spell-combat/casting/",
-        "Spell casting options",
-        "Pyreal has no attack spell delay, self or item dispels, or mana charge option to set.",
+        "Dispels and mana charges",
+        "RynthAi saves this and its engine never acts on it, so there is nothing to port.",
     ),
     // Ranges.
     gap(
@@ -891,9 +931,9 @@ pub static GAPS: &[Gap] = &[
     ),
     // Navigation.
     gap(
-        "navigation/nav-marker-display/breadcrumbs",
-        "Breadcrumbs",
-        "Pyreal keeps no trail of where the character has walked.",
+        "navigation/nav-marker-display/route-overlay",
+        "Route overlay",
+        "Pyreal always marks the route on the ground and shows it on the Navigation card.",
     ),
     gap(
         "navigation/nav-marker-display/height-offset",
@@ -906,62 +946,12 @@ pub static GAPS: &[Gap] = &[
         "Pyreal paints its marks onto the ground itself, so a slope needs no correction.",
     ),
     gap(
-        "navigation/dungeon-patrol/avoid-lava-acid-floors",
-        "Dungeon patrol floors",
-        "Pyreal has no list of floors that hurt to switch off. Its planner learns one when it hurts and keeps routes off it.",
-    ),
-    gap(
-        "navigation/dungeon-patrol/distance-from-walls-yd",
-        "Dungeon patrol walls",
-        "Pyreal's patrol walks to each room's middle, and its planner keeps its own distance from walls.",
-    ),
-    gap(
         "navigation/tier-2-tuning/",
         "Tier 2 movement",
         "Pyreal has no second movement tier (RynthAi's engine leaves these unread).",
     ),
     // Buffing.
-    gap(
-        "buffing/top/recast-dispelled-buffs-in-a-fight",
-        "Buffing options",
-        "Auto-Buff casts what is missing by its own rules; there is no switch for dispelled buffs in a fight.",
-    ),
-    gap(
-        "buffing/top/skip-buffs-this-character-can-t-use",
-        "Buffing options",
-        "Pyreal buffs only the items worn and the skills trained; there is no switch for it.",
-    ),
-    gap(
-        "buffing/top/use-fellowship-buffs-in-a-fellowship",
-        "Fellowship buffs",
-        "Pyreal casts no fellowship buffs.",
-    ),
-    gap(
-        "buffing/top/buffs-left-out",
-        "Buffs left out",
-        "Pyreal has no list of the buffs it leaves out to print.",
-    ),
-    gap(
-        "buffing/top/buff-spell-interval-ms",
-        "Buffing options",
-        "Pyreal paces its casting itself, with no interval to set.",
-    ),
-    gap(
-        "buffing/top/",
-        "Buff items",
-        "Pyreal has no switch for buffing from items.",
-    ),
     // Looting.
-    gap(
-        "looting/top/pickup-with-macro-off",
-        "Pickup with the bot off",
-        "Pyreal loots only while Auto-Loot is on.",
-    ),
-    gap(
-        "looting/top/leave-the-chest-open",
-        "Pickup with the bot off",
-        "Neither looter has a setting to leave a chest open.",
-    ),
     gap(
         "looting/top/jump",
         "Jump when looting",
@@ -986,12 +976,12 @@ pub static GAPS: &[Gap] = &[
     gap(
         "inventory/salvage/",
         "Salvage options",
-        "Pyreal always salvages without the panel.",
+        "Pyreal sends the salvage request itself and never opens a salvage panel, so there is nothing to switch.",
     ),
     gap(
         "inventory/salvage-timers-ms-first-fast/",
         "Salvage timers",
-        "Pyreal paces its salvaging itself, with no timers to set.",
+        "These time the clicks in RynthAi's salvage panel. Pyreal opens no panel and waits for the server's answer.",
     ),
     gap(
         "inventory/giving-and-trading/",

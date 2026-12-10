@@ -1,5 +1,5 @@
 //! What the controller judges of the character each tick for every activity: whether it is in a
-//! fight, and whether it is down (dead or in portal space), when nothing acts.
+//! fight, and whether it is down (dead, or recalling after a death), when nothing acts.
 
 use std::time::Duration;
 
@@ -10,7 +10,8 @@ use crate::world::Observation;
 
 /// How long a fall in health counts as a fight.
 const FELL_COUNTS: Duration = Duration::from_secs(5);
-/// How long automation waits after the character is alive and out of portal space.
+/// How long automation waits after a death, once the character is alive and out of portal space
+/// (RynthAi's DeathSettleMs). A portal by itself holds nothing: RynthAi has no portal hold.
 pub const BACK_AFTER: Duration = Duration::from_secs(5);
 
 /// Reads the fight from the character, the reachable monsters about and the fall of its health.
@@ -54,7 +55,6 @@ impl FightSense {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Down {
     Dead,
-    Portal,
     /// The client recalls the character after a death.
     Recall,
 }
@@ -67,7 +67,8 @@ pub(super) enum Change {
     Ended(Down),
 }
 
-/// The hold while the character is dead or in portal space, until [`BACK_AFTER`] after.
+/// The hold from a death until [`BACK_AFTER`] after the character is alive and out of portal
+/// space (RynthAiPlugin.Safety.cs, HoldForDeath).
 #[derive(Debug, Default)]
 pub(super) struct Downtime {
     deaths: Option<u32>,
@@ -89,21 +90,19 @@ impl Downtime {
                 Change::Started(Down::Dead)
             };
         }
+        // Portal space on the way back from a death keeps the hold. Portal space by itself
+        // starts none.
         if obs.portal_space || obs.recalling {
-            let why = if obs.portal_space {
-                Down::Portal
-            } else {
-                Down::Recall
-            };
             return match &mut self.hold {
                 Some((_, back)) => {
                     *back = None;
                     Change::None
                 }
-                None => {
-                    self.hold = Some((why, None));
-                    Change::Started(why)
+                None if obs.recalling => {
+                    self.hold = Some((Down::Recall, None));
+                    Change::Started(Down::Recall)
                 }
+                None => Change::None,
             };
         }
         let Some((down, back)) = &mut self.hold else {

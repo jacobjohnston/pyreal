@@ -139,13 +139,13 @@ pub const ALL: &[Scenario] = &[
         run: armor_banes_cast_on_oneself,
     },
     Scenario {
-        name: "buffs-wait-for-the-fight",
-        about: "Buffs end in the middle of a fight with drudges: no buff is cast while a monster chases the character.",
+        name: "buffs-go-in-the-fight",
+        about: "Buffs end in the middle of a fight with drudges and health stays over Heal At: the buffs due are cast in the fight, as RynthAi's BuffsWaitForFight holds them only under Heal At, and the drudges still die.",
         features: &[F::SelfBuff, F::Combat],
         activities: &[A::AutoBuff],
         rows: &["buffheal:132"],
         gap: None,
-        run: buffs_wait_for_the_fight,
+        run: buffs_go_in_the_fight,
     },
     // Auto-Loot
     Scenario {
@@ -1159,8 +1159,8 @@ fn armor_banes_cast_on_oneself(pace: &Pace) -> Report {
     sim.finish()
 }
 
-fn buffs_wait_for_the_fight(pace: &Pace) -> Report {
-    let mut spec = mage("buffs-wait-for-the-fight", 300.0);
+fn buffs_go_in_the_fight(pace: &Pace) -> Report {
+    let mut spec = mage("buffs-go-in-the-fight", 300.0);
     spec.me.skills.insert("Heavy Weapons".into(), 250.0);
     spec.objects.push(ScriptedObject {
         worn: false,
@@ -1182,12 +1182,12 @@ fn buffs_wait_for_the_fight(pace: &Pace) -> Report {
         8.0,
     );
     sim.switch(F::Combat, true);
-    // The fight's first two minutes: a round may go after that in a fight that never ends,
-    // which is its own scenario's.
+    // Health stays over Heal At, so the buffs due go in the fight. The casts take some of the
+    // fight's time, so the drudges are given four minutes.
     let mut casts_in_fight = 0;
     let mut seen = sim.sent_at.len();
     let on_me = format!(" {SCRIPTED_PLAYER:#x}");
-    sim.run_until(120.0, |s| {
+    sim.run_until(240.0, |s| {
         let chasing = s.world.alive().any(|m| m.aggro);
         for (_, l) in &s.sent_at[seen..] {
             if chasing
@@ -1201,8 +1201,8 @@ fn buffs_wait_for_the_fight(pace: &Pace) -> Report {
         ids.iter().all(|id| !s.world.mobs.contains_key(id))
     });
     sim.check(
-        "no buff is cast on the character while a monster chases it",
-        casts_in_fight == 0,
+        "the buffs due are cast while a monster chases the character",
+        casts_in_fight > 0,
         format!("{casts_in_fight} casts"),
     );
     let dead = ids
@@ -1210,7 +1210,7 @@ fn buffs_wait_for_the_fight(pace: &Pace) -> Report {
         .filter(|id| !sim.world.mobs.contains_key(id))
         .count();
     sim.check(
-        "the drudges die within two minutes",
+        "the drudges die within four minutes",
         dead == ids.len(),
         format!("{dead} of {}: {}", ids.len(), sim.log_tail(6)),
     );

@@ -55,7 +55,7 @@ scenarios! {
     stay_alive_steps_back => "stay-alive-steps-back",
     self_buff_round => "self-buff-round",
     armor_banes_cast_on_oneself => "armor-banes-cast-on-oneself",
-    buffs_wait_for_the_fight => "buffs-wait-for-the-fight",
+    buffs_go_in_the_fight => "buffs-go-in-the-fight",
     loot_own_kills_only => "loot-own-kills-only",
     fellowship_kills_are_looted => "fellowship-kills-are-looted",
     rares_are_kept => "rares-are-kept",
@@ -195,7 +195,7 @@ mod more {
         fight_outranks_a_begun_corpse => "fight-outranks-a-begun-corpse",
         struck_mid_walk_fights => "struck-mid-walk-fights",
         reads_wait_for_the_loot_run => "reads-wait-for-the-loot-run",
-        buffs_wait_for_near_corpses => "buffs-wait-for-near-corpses",
+        buffs_go_before_near_corpses => "buffs-go-before-near-corpses",
         unseen_monster_behind_a_wall_is_no_fight => "unseen-monster-behind-a-wall-is-no-fight",
         loot_starves_after_8_seconds => "loot-starves-after-8-seconds",
     }

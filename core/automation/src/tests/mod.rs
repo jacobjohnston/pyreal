@@ -23,6 +23,7 @@ mod order;
 mod priority;
 mod random;
 mod report;
+mod route_points;
 mod sell;
 mod server_status;
 mod shop_window;
@@ -67,6 +68,8 @@ pub(crate) struct ScriptedWorld {
     /// Every call other than `observe` and `send`, in order.
     pub calls: Vec<String>,
     pub told: Vec<String>,
+    /// The actions the engine stopped waiting for, which the world let go of.
+    pub let_go: Vec<ActionId>,
 }
 
 impl ScriptedWorld {
@@ -86,6 +89,7 @@ impl ScriptedWorld {
             can_recall: true,
             calls: Vec::new(),
             told: Vec::new(),
+            let_go: Vec::new(),
         }
     }
 
@@ -164,6 +168,11 @@ impl World for ScriptedWorld {
     fn cancel(&mut self, id: ActionId) {
         self.outstanding.remove(&id);
         self.calls.push(format!("cancel {}", id.0));
+    }
+
+    fn timed_out(&mut self, id: ActionId) {
+        self.outstanding.remove(&id);
+        self.let_go.push(id);
     }
 
     fn peace(&mut self) {

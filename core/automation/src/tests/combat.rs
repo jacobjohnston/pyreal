@@ -372,7 +372,7 @@ fn debuffs_go_on_first_in_the_rules_order_from_a_caster_and_the_weapon_comes_bac
         vec![monster(1, "Drudge Skulker", 3.0)],
     );
     on(&mut f);
-    f.run(20);
+    f.run(60);
     let cmds = f.commands();
     assert_eq!(
         cmds[..7],
@@ -1173,7 +1173,7 @@ fn a_bolt_refused_for_its_components_drops_a_level() {
     f.tough(1, 100_000);
     f.refuse_casts.push_back("failed (0x0400)".into());
     on(&mut f);
-    f.run(30);
+    f.run(60);
     assert_eq!(casts_of(&f, 0x1001), 1, "{:?}", f.commands());
     assert!(casts_of(&f, 0x1002) > 1, "{:?}", f.commands());
     assert!(!left_alone(&f));
@@ -1343,4 +1343,51 @@ fn the_most_health_of_a_name_is_learned_from_its_kills() {
     assert!(f.hp(1) <= 0);
     let learned = f.handle.learned_health("Mattekar").expect("a kill");
     assert!(learned > 0.0, "{learned}");
+}
+
+#[test]
+fn attack_casts_at_one_monster_are_the_spell_delay_apart() {
+    let casts = |delay_ms| {
+        let mut f = Fight::new(
+            CombatSettings {
+                spell_delay: Duration::from_millis(delay_ms),
+                ..wand()
+            },
+            vec![monster(1, "Drudge Skulker", 12.0)],
+        );
+        f.tough(1, 100_000);
+        on(&mut f);
+        f.run(60);
+        casts_of(&f, 0x1001)
+    };
+    let (none, long) = (casts(0), casts(5000));
+    assert!((1..=2).contains(&long), "{long}");
+    assert!(none > long + 3, "{none} {long}");
+}
+
+#[test]
+fn with_nothing_to_fight_the_character_goes_to_peace_unless_set_not_to() {
+    for peace_when_idle in [true, false] {
+        let mut f = Fight::new(
+            CombatSettings {
+                peace_when_idle,
+                ..CombatSettings::default()
+            },
+            Vec::new(),
+        );
+        f.character.stance = crate::Stance::Melee;
+        f.set();
+        on(&mut f);
+        // Not while the player has the controls.
+        f.engine.note_input(InputKind::Movement);
+        f.run(25);
+        assert!(f.commands().is_empty(), "{:?}", f.commands());
+        f.run(165);
+        let want: &[Command] = if peace_when_idle {
+            &[Command::Fight(false)]
+        } else {
+            &[]
+        };
+        assert_eq!(f.commands(), want);
+    }
 }

@@ -409,6 +409,9 @@ pub struct AutoLoot {
     keys_tried: BTreeMap<u32, BTreeSet<String>>,
     /// Boost Loot has the turn: there is a container to loot and no fight engaged.
     boosting: bool,
+    /// Boost Loot puts corpses ahead of a fight engaged, as the last ask saw (RynthAi's
+    /// BoostLootFirst).
+    first: bool,
     /// Each container's number in the lines, by id, and the next number.
     numbers: BTreeMap<u32, u32>,
     next_number: u32,
@@ -462,6 +465,7 @@ impl AutoLoot {
             keyed: BTreeMap::new(),
             keys_tried: BTreeMap::new(),
             boosting: false,
+            first: false,
             numbers: BTreeMap::new(),
             next_number: 1,
             walks: BTreeMap::new(),
@@ -510,7 +514,14 @@ impl AutoLoot {
     fn may_open(&self, view: &View<'_>) -> bool {
         !Self::fighting(view)
             || Self::clear(view)
-            || (self.settings.boost && !view.world.threat.engaged())
+            || (self.settings.boost && (!view.world.threat.engaged() || Self::first(self, view)))
+    }
+
+    /// Boost Loot's corpses first (RynthAiPlugin.BoostLootFirst.cs): with Boost Loot on and health
+    /// at or over Heal At (or not known), a monster close or fought waits for the corpses. Under
+    /// Heal At a monster on the character is fought as before.
+    fn first(&self, view: &View<'_>) -> bool {
+        self.settings.boost && !crate::fight::under_heal_at(view.world)
     }
 
     /// The container's number in the lines, given the first time it is asked for.
@@ -1560,10 +1571,24 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
         true
     }
 
+    // Boost Loot's corpses first keeps the turn from any monster. Boost Loot otherwise keeps it
+    // from all but a fight engaged (ActivityArbiter.Decide).
+    fn fight_cuts_in(&self, threat: &crate::fight::Threat, starved: bool) -> bool {
+        if self.first && self.boosting {
+            false
+        } else if self.boosting {
+            threat.engaged()
+        } else {
+            threat.pressing() || !starved
+        }
+    }
+
     // A walk to a container or its open stops while something attacks the character; the job
-    // goes on after.
+    // goes on after. Boost Loot's corpses first goes on.
     fn lets_go(&mut self, view: &View<'_>) -> bool {
-        matches!(self.sent, Some(Sent::Walk | Sent::Open)) && self.attacked(view)
+        matches!(self.sent, Some(Sent::Walk | Sent::Open))
+            && self.attacked(view)
+            && !Self::first(self, view)
     }
 
     fn feature(&self) -> Option<BotFeature> {
@@ -1595,8 +1620,9 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
             self.boosting = false;
             return None;
         }
-        // Nothing while anything attacks the character: no turn, no waiting for one.
-        if self.attacked(view) {
+        self.first = Self::first(self, view);
+        // Nothing while anything attacks the character, unless Boost Loot puts corpses first.
+        if self.attacked(view) && !self.first {
             self.boosting = false;
             return None;
         }
@@ -1604,9 +1630,9 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
             self.job,
             Some(Job::Open { .. } | Job::Judge { .. } | Job::Take { .. } | Job::Unlock { .. })
         );
-        // Boost Loot: corpses first, but never ahead of a fight engaged.
+        // Boost Loot: corpses first, ahead of a fight engaged only at or over Heal At.
         self.boosting = self.settings.boost
-            && !view.world.threat.engaged()
+            && (!view.world.threat.engaged() || self.first)
             && (looting || self.next_container(&inv, now).is_some());
         // An open not sent yet waits, wanting nothing, while the fight holds it.
         if matches!(

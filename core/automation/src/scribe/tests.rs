@@ -242,6 +242,33 @@ fn a_refused_combine_or_read_stops_the_job() {
 }
 
 #[test]
+fn a_spell_already_known_is_not_counted_as_learned() {
+    let r = recipe("Focus Self");
+    let mut g = Game::with(&[(r.scroll, 1)]);
+    g.known.borrow_mut().extend(r.spells.iter().copied());
+    let mut job = Job::new(Task::Read(vec![r]));
+    assert!(g.run(&mut job).is_empty());
+    assert_eq!(job.outcome(), Some("Learned 0 spell(s)."));
+}
+
+#[test]
+fn an_error_answer_for_a_combine_that_worked_stops_nothing() {
+    let r = recipe("Focus Self");
+    let mut g = Game::with(&pieces(r, 1));
+    let mut job = Job::new(Task::Make {
+        recipes: vec![r],
+        read_after: false,
+    });
+    for _ in 0..20 {
+        if let Some(d) = g.step(&mut job) {
+            g.serve(&mut job, d);
+            job.answered(Err("busy".into()));
+        }
+    }
+    assert_eq!(job.outcome(), Some("Made 1 scroll(s)."));
+}
+
+#[test]
 fn stop_lets_the_running_step_finish_and_sends_no_more() {
     let r = recipe("Focus Self");
     let mut g = Game::with(&pieces(r, 1));

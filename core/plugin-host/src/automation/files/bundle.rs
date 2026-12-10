@@ -96,7 +96,7 @@ impl Part {
 }
 
 /// The feature tables a file may set, with the feature each belongs to.
-pub const SECTIONS: [(&str, pyreal_plugin_api::BotFeature); 9] = {
+pub const SECTIONS: [(&str, pyreal_plugin_api::BotFeature); 10] = {
     use pyreal_plugin_api::BotFeature as F;
     [
         ("auto_combat", F::Combat),
@@ -108,6 +108,8 @@ pub const SECTIONS: [(&str, pyreal_plugin_api::BotFeature); 9] = {
         ("items", F::Vitals),
         ("keep_hunting", F::CombatUnattended),
         ("hunt", F::CombatRoute),
+        // Only a meta's new fellowship is acted on.
+        ("fellowship", F::Macros),
     ]
 };
 

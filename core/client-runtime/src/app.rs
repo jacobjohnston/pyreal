@@ -775,6 +775,9 @@ pub struct App<S: Shell> {
     look_from: Option<(f64, f64)>,
     /// When the server was last told of a heading the client's own steering set.
     steered_heading_sent: f64,
+    /// When the client's own steering (a journey's or a plugin's) last set a heading: the orbit
+    /// camera follows that turn as it follows the game's.
+    steered_heading_at: f64,
     /// The last reported, so a transition is logged once.
     pub last_link_status: Option<crate::net::LinkStatus>,
     /// The bad-packets-received counter, reported when it moves.

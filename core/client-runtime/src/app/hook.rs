@@ -365,6 +365,7 @@ impl<S: Shell> App<S> {
         };
         c.face_heading(heading);
         let now = self.timer.cur_time;
+        self.steered_heading_at = now;
         if (now - self.steered_heading_sent).abs() < crate::camera::ROTATE_SERVER_MESSAGE_INTERVAL {
             return;
         }

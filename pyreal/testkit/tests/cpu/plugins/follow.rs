@@ -220,8 +220,9 @@ fn the_players_own_movement_holds_following_a_few_seconds() {
     together(&mut leader, &mut [&mut follower], 0.5, true, LEADER);
     follower.player_moves();
     let before = follower.player_place().expect("a place");
-    // The player let go at once: for 9 seconds the follower stays where the player left it.
-    together(&mut leader, &mut [&mut follower], 9.0, true, LEADER);
+    // The player let go at once: for RynthAi's 3 seconds the follower stays where the player
+    // left it.
+    together(&mut leader, &mut [&mut follower], 2.5, true, LEADER);
     let held = follower.player_place().expect("a place");
     assert!(
         (held.0 - before.0).abs() < 1.0 * UNIT,

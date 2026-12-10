@@ -167,13 +167,14 @@ fn a_host_timeout_is_no_answer_not_a_failure() {
 }
 
 #[test]
-fn the_engine_waits_for_the_host_queue_to_give_up_first() {
+fn uses_casts_and_stances_wait_rynthai_s_times_and_the_rest_the_host_queue_s() {
+    // ActionPacer: a use in the world 5 s, a cast 7 s, a stance change 2 s.
     let s = Duration::from_secs;
+    assert_eq!(ActionKind::Use.default_timeout(), s(5));
+    assert_eq!(ActionKind::Cast.default_timeout(), s(7));
+    assert_eq!(ActionKind::Mode.default_timeout(), s(2));
     assert_eq!(ActionKind::Attack.default_timeout(), s(21));
-    assert_eq!(ActionKind::Use.default_timeout(), s(21));
     assert_eq!(ActionKind::PickUp.default_timeout(), s(21));
-    assert_eq!(ActionKind::Cast.default_timeout(), s(11));
-    assert_eq!(ActionKind::Mode.default_timeout(), s(6));
     // An attack walked to for ten seconds is still waited for.
     let mut r = Rig::new();
     let a = r.add(
@@ -186,6 +187,25 @@ fn the_engine_waits_for_the_host_queue_to_give_up_first() {
     r.run(10.0, 0.5);
     assert!(a.borrow().answers.is_empty());
     assert_eq!(r.world.sent.len(), 1);
+}
+
+#[test]
+fn a_cast_with_no_answer_in_7_seconds_is_let_go_of_by_the_world() {
+    let mut r = Rig::new();
+    let a = r.add(
+        TestActivity::new("buff", Priority::Buffs, Some(BotFeature::SelfBuff)),
+        Some("Strength Self runs out soon"),
+        Some(action(ActionKind::Cast, "casting Strength Self")),
+    );
+    r.on(BotFeature::SelfBuff).unwrap();
+    r.tick();
+    let id = r.world.sent[0].0;
+    r.run(6.5, 0.5);
+    assert!(r.world.let_go.is_empty());
+    r.run(1.0, 0.5);
+    assert_eq!(a.borrow().answers, [Answer::TimedOut]);
+    assert_eq!(r.world.let_go, [id]);
+    assert_eq!(r.world.count("halt"), 0, "nothing else is stopped");
 }
 
 /// A buff cast held while the player has the controls, and a heal by kit that does not wait.
@@ -230,7 +250,7 @@ fn a_held_action_gives_way_to_a_heal_that_does_not_wait_for_the_player() {
 #[test]
 fn a_held_action_is_chosen_afresh_when_the_players_hold_ends() {
     let (mut r, buff, _) = held_buff();
-    r.run(5.0, 0.5);
+    r.run(2.5, 0.5);
     assert!(r.world.sent.is_empty());
     let held = routine(&r)
         .iter()
@@ -238,7 +258,7 @@ fn a_held_action_is_chosen_afresh_when_the_players_hold_ends() {
         .count();
     assert_eq!(held, 1, "said once");
     let asked = buff.borrow().nexts;
-    r.run(6.0, 0.5);
+    r.run(1.0, 0.5);
     assert_eq!(
         buff.borrow().answers,
         [Answer::Failed(PLAYER_TOOK_OVER.into())]
@@ -329,8 +349,10 @@ fn a_death_counts_even_before_the_health_shows_it_and_the_lifestone_portal_holds
     assert_eq!(r.world.whats(), ["attacking", "attacking"]);
 }
 
+// RynthAi has no portal hold: a portal by itself holds nothing, and only a death's hold lasts
+// through the portal space on the way back (RynthAiPlugin.Safety.cs).
 #[test]
-fn portal_space_lets_the_action_in_flight_finish_and_starts_nothing_new_until_5_seconds_after() {
+fn portal_space_by_itself_holds_nothing() {
     let mut r = Rig::new();
     let t = r.add(
         TestActivity::new("travel", Priority::Travel, Some(BotFeature::CombatRoute)),
@@ -350,22 +372,10 @@ fn portal_space_lets_the_action_in_flight_finish_and_starts_nothing_new_until_5_
         [Answer::Done],
         "the journey is answered"
     );
-    r.run(3.0, 0.5);
-    assert_eq!(r.world.whats(), ["going through the portal"]);
-    assert_eq!(
-        r.auto.status().line,
-        "Waiting while the character is in portal space."
-    );
-    r.world.obs.portal_space = false;
-    r.run(4.5, 0.5);
-    assert_eq!(r.world.whats(), ["going through the portal"]);
-    r.run(1.0, 0.5);
-    assert_eq!(r.world.whats().len(), 2);
+    r.after(0.5);
+    assert_eq!(r.world.whats().len(), 2, "the next goes at once");
     let all: Vec<String> = r.auto.log().lines().map(|l| l.text.clone()).collect();
-    assert!(all.contains(&"Automation waits while the character is in portal space.".to_owned()));
-    assert!(
-        all.contains(&"The character is out of portal space, so automation goes on.".to_owned())
-    );
+    assert!(!all.iter().any(|l| l.contains("portal space")), "{all:?}");
 }
 
 /// A test activity with a kit for its next action, or a cap on how long it starves, or one that

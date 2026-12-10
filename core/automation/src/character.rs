@@ -129,6 +129,9 @@ pub struct Catalogue {
     pub vital_spells: BTreeMap<u32, VitalSpell>,
     /// The Life Magic spells that restore another character's vital, by id.
     pub other_vital_spells: BTreeMap<u32, VitalSpell>,
+    /// The ids in `spells` that are a fellowship's: in no family, so cast only in the place of
+    /// a self buff.
+    pub fellowship: BTreeSet<u32>,
 }
 
 /// A spell name without its level: "Strength Self VI" is "Strength Self", "Incantation of
@@ -246,6 +249,16 @@ impl Catalogue {
     #[must_use]
     pub fn with_other_vital_spells(mut self, spells: Vec<VitalSpell>) -> Self {
         self.other_vital_spells = spells.into_iter().map(|s| (s.id, s)).collect();
+        self
+    }
+
+    /// With the era's lasting spells that reach a whole fellowship.
+    #[must_use]
+    pub fn with_fellowship_spells(mut self, spells: Vec<Spell>) -> Self {
+        for s in spells {
+            self.fellowship.insert(s.id);
+            self.spells.insert(s.id, s);
+        }
         self
     }
 
@@ -410,6 +423,21 @@ pub struct Character {
     /// The client is ready for an item to be used or moved: no attack swing and no other item
     /// request under way. The stance does not matter.
     pub items_ready: bool,
+    /// What the character has to fight with; none when that isn't known.
+    pub arms: Option<Arms>,
+    /// The buff items in the pack ([`crate::buff::BUFF_ITEMS`]), by id and name.
+    pub buff_items: Vec<(u32, String)>,
+    /// The character is in a fellowship.
+    pub in_fellowship: bool,
+}
+
+/// The kinds of weapon a character has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Arms {
+    /// A melee or missile weapon in hand, or carried and listed to fight with.
+    pub physical: bool,
+    /// A wand, staff or orb in hand or carried.
+    pub caster: bool,
 }
 
 /// A weapon of either kind, in the item type.

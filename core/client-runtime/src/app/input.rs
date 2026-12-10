@@ -7,6 +7,11 @@ use crate::actions::Steer;
 /// turning them.
 const STEERED_BY: f32 = 0.01;
 
+/// How long, in seconds, after the client's own steering last set a heading the orbit camera
+/// still counts the character as turned by the game. Steering sets one every frame it turns, so
+/// this only bridges a frame or two missed.
+const STEERED_FOLLOW: f64 = 0.25;
+
 impl<S: Shell> App<S> {
     /// What a window's focus loss does to the controls the runtime itself latches.
     ///
@@ -604,6 +609,7 @@ impl<S: Shell> App<S> {
         let settings = self.orbit;
         let keys = self.orbit_keys;
         let looked = std::mem::take(&mut self.player_looked) || self.looking();
+        let steered = self.timer.cur_time - self.steered_heading_at < STEERED_FOLLOW;
         let Some(c) = self.world.as_mut().and_then(|w| w.character.as_mut()) else {
             return;
         };
@@ -671,9 +677,13 @@ impl<S: Shell> App<S> {
         if keys.camera_comes_behind_moving_ahead(settings, ahead, self.orbit_look) {
             c.camera.orbit.settling_behind = true;
         }
-        // Turned by the game itself (a move or turn toward something used, cast at or fought)
-        // while the player neither steers nor holds a mouse button: the camera comes behind.
-        c.camera.orbit.follow_behind = keys.camera_follows_game_turn(face, c.is_moving_to());
+        // Turned by the game itself (a move or turn toward something used, cast at or fought),
+        // or by the client's own steering (a journey's or automation's, which sets the heading
+        // itself), while the player neither steers nor holds a mouse button: the camera comes
+        // behind. Without the second it stayed put while automation turned the character on the
+        // spot, and swung round only once the character ran.
+        c.camera.orbit.follow_behind =
+            keys.camera_follows_game_turn(face, c.is_moving_to() || steered);
         let Some(face) = face else {
             return;
         };

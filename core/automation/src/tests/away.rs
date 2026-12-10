@@ -17,8 +17,15 @@ fn hunt() -> Hunt {
     hunt_with(AwaySettings::default())
 }
 
+// Keep Hunting's own stops as its Staying Safe settings set them: three deaths in an hour, and the
+// components stop turned on.
 fn hunt_with(s: AwaySettings) -> Hunt {
     let mut h = Hunt::new(s);
+    h.fight.engine.set_limits(Limits {
+        deaths: 3,
+        components_stop: true,
+        ..Limits::default()
+    });
     h.switch(BotFeature::SelfBuff, true).expect("Auto-Buff on");
     h.switch(BotFeature::CombatUnattended, true)
         .expect("Keep Hunting on");

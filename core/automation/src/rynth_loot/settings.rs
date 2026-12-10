@@ -68,6 +68,12 @@ pub struct RynthSettings {
     pub combine_salvage: bool,
     /// `rynth_combine_during_salvage` (Combine Bags During Salvage).
     pub combine_during_salvage: bool,
+    /// `rynth_salvage_carried` (Salvage Carried Items): `/ub autosalvage force` may salvage what
+    /// was carried already. Off, it only lists.
+    pub salvage_carried: bool,
+    /// `rynth_salvage_main_only` (`AutoSalvage.OnlyFromMainPack`): that command reaches only the
+    /// main pack.
+    pub salvage_main_only: bool,
     /// `rynth_peace_before_open` (Peace Mode When Idle, as it bears on looting).
     pub peace_before_open: bool,
     /// `rynth_loot_mode` (Loot Mode): "rares" takes only rares and needed mana stones.
@@ -92,6 +98,11 @@ pub struct RynthSettings {
     pub auto_cram: bool,
     /// `rynth_auto_stack` (Auto Stack): part stacks are put together.
     pub auto_stack: bool,
+    /// `rynth_pickup_chests` (Pickup with macro off): a chest the player opens while Looting
+    /// is off is looted by the loot profile.
+    pub pickup_chests: bool,
+    /// `rynth_pickup_leave_open` (Leave the chest open): and it is not shut after.
+    pub pickup_leave_open: bool,
 }
 
 impl Default for RynthSettings {
@@ -113,6 +124,8 @@ impl Default for RynthSettings {
             read_unknown_scrolls: true,
             combine_salvage: true,
             combine_during_salvage: true,
+            salvage_carried: false,
+            salvage_main_only: false,
             peace_before_open: true,
             rares_mode: false,
             ground_loot: false,
@@ -125,12 +138,14 @@ impl Default for RynthSettings {
             unbox_aetheria: false,
             auto_cram: false,
             auto_stack: true,
+            pickup_chests: false,
+            pickup_leave_open: false,
         }
     }
 }
 
 /// Every key [`RynthSettings::set`] takes.
-pub const KEYS: [&str; 28] = [
+pub const KEYS: [&str; 32] = [
     "rynth_loot_from",
     "rynth_only_rare_corpses",
     "rynth_own_corpse",
@@ -147,6 +162,8 @@ pub const KEYS: [&str; 28] = [
     "rynth_read_unknown_scrolls",
     "rynth_combine_salvage",
     "rynth_combine_during_salvage",
+    "rynth_salvage_carried",
+    "rynth_salvage_main_only",
     "rynth_peace_before_open",
     "rynth_loot_mode",
     "rynth_ground_loot",
@@ -159,6 +176,8 @@ pub const KEYS: [&str; 28] = [
     "rynth_unbox_aetheria",
     "rynth_auto_cram",
     "rynth_auto_stack",
+    "rynth_pickup_chests",
+    "rynth_pickup_leave_open",
 ];
 
 impl RynthSettings {
@@ -219,6 +238,8 @@ impl RynthSettings {
             "rynth_read_unknown_scrolls" => self.read_unknown_scrolls = flag()?,
             "rynth_combine_salvage" => self.combine_salvage = flag()?,
             "rynth_combine_during_salvage" => self.combine_during_salvage = flag()?,
+            "rynth_salvage_carried" => self.salvage_carried = flag()?,
+            "rynth_salvage_main_only" => self.salvage_main_only = flag()?,
             "rynth_peace_before_open" => self.peace_before_open = flag()?,
             "rynth_loot_mode" => {
                 self.rares_mode = match value.trim().trim_matches('"').to_ascii_lowercase().as_str()
@@ -240,6 +261,8 @@ impl RynthSettings {
             "rynth_unbox_aetheria" => self.unbox_aetheria = flag()?,
             "rynth_auto_cram" => self.auto_cram = flag()?,
             "rynth_auto_stack" => self.auto_stack = flag()?,
+            "rynth_pickup_chests" => self.pickup_chests = flag()?,
+            "rynth_pickup_leave_open" => self.pickup_leave_open = flag()?,
             _ => return Err(format!("Auto-Loot has no setting {key}.")),
         }
         Ok(())

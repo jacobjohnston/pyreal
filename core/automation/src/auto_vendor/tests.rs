@@ -535,6 +535,39 @@ fn a_run_identifies_buys_sells_and_says_it_finished() {
 }
 
 #[test]
+fn a_ware_that_never_arrives_is_not_bought_again() {
+    let mut av = AutoVendor::new(live());
+    let mut s = busy_vendor();
+    let mut inv = (*s.inventory).clone();
+    inv.items.get_mut(&0x5000_0002).expect("the ring").appraised = true;
+    s.inventory = Arc::new(inv);
+    av.start(VENDOR, "Test Vendor", secs(0));
+    let mut buys = 0;
+    let mut said = Vec::new();
+    let mut t = 1;
+    while av.running().is_some() && t < 200 {
+        let out = av.tick(secs(t), Some(&s));
+        said.extend(lines(&out).iter().map(|l| (*l).to_owned()));
+        // The server says yes and nothing comes.
+        if out.iter().any(|o| matches!(o, Out::Act(Command::Buy(_)))) {
+            buys += 1;
+            av.answered(&Ok(()), secs(t));
+        }
+        if out.iter().any(|o| matches!(o, Out::Act(Command::Sell(_)))) {
+            av.answered(&Ok(()), secs(t));
+            let mut inv = (*s.inventory).clone();
+            take_out(&mut inv, 0x5000_0001);
+            take_out(&mut inv, 0x5000_0002);
+            s.inventory = Arc::new(inv);
+        }
+        t += 1;
+    }
+    assert_eq!(buys, 1, "{said:?}");
+    assert!(said.iter().any(|l| l.contains("didn't arrive")), "{said:?}");
+    assert!(av.running().is_none());
+}
+
+#[test]
 fn three_refused_trades_end_the_run_and_clear_what_was_listed() {
     let mut av = AutoVendor::new(live());
     let s = seen(pack_of(vec![junk(0x5000_0001, "Bracelet")]), Vec::new());

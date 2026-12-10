@@ -30,21 +30,29 @@ pub struct Limits {
     pub log_out_after: Option<Duration>,
     /// A full pack with Auto-Sell off or refused stops the run; otherwise only looting stops.
     pub pack_full_stops: bool,
-    /// Running out of spell components stops the run.
+    /// Running out of spell components stops the run: the game refusing a cast for missing
+    /// components [`NO_COMPONENTS_STOP`] times within [`NO_COMPONENTS_WITHIN`]
+    /// (RynthAiPlugin.Safety.cs, StopMacroOnNoComponents), or a component carried at the start
+    /// running out.
     pub components_stop: bool,
 }
 
+/// How many refusals for missing components stop the run, and within how long.
+pub const NO_COMPONENTS_STOP: usize = 3;
+pub const NO_COMPONENTS_WITHIN: Duration = Duration::from_secs(60);
+
+// RynthAi's Safety settings are all off until the player turns them on.
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            deaths: 3,
+            deaths: 0,
             deaths_within: Duration::from_secs(3600),
             session: None,
             lag: Duration::from_secs(60),
             away: Duration::from_secs(30 * 60),
             log_out_after: None,
             pack_full_stops: false,
-            components_stop: true,
+            components_stop: false,
         }
     }
 }
@@ -251,6 +259,8 @@ pub struct Watchdog {
     last_progress: Duration,
     ladder: Option<Escalation>,
     last_good: Option<Place>,
+    /// When the game refused casts for missing components lately.
+    no_components: VecDeque<Duration>,
 }
 
 impl Watchdog {
@@ -259,6 +269,14 @@ impl Watchdog {
         Self {
             limits,
             ..Self::default()
+        }
+    }
+
+    /// The game refused a cast for missing components at `now` (RynthAi's OnNoComponentsChat).
+    pub fn no_components(&mut self, now: Duration) {
+        self.no_components.push_back(now);
+        while self.no_components.len() > NO_COMPONENTS_STOP {
+            self.no_components.pop_front();
         }
     }
 
@@ -414,7 +432,12 @@ impl Watchdog {
         if obs.pack_full && w.needs_pack_room && !w.vendor_trip && self.limits.pack_full_stops {
             return Some(HardStop::PackFull);
         }
-        if obs.components_out && self.limits.components_stop {
+        let refused = self.no_components.len() >= NO_COMPONENTS_STOP
+            && self
+                .no_components
+                .front()
+                .is_some_and(|t| w.now.saturating_sub(*t) <= NO_COMPONENTS_WITHIN);
+        if (obs.components_out || refused) && self.limits.components_stop {
             return Some(HardStop::ComponentsOut);
         }
         if w.away_since

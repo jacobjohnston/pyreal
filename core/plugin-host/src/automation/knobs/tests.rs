@@ -67,6 +67,8 @@ const VALUES: &[(&str, &str)] = &[
     ("combat.tries", "7"),
     ("combat.unreached_seconds", "45"),
     ("combat.attack_settle_ms", "1700"),
+    ("combat.spell_delay_ms", "900"),
+    ("buff.cast_interval_ms", "650"),
     ("combat.give_up_seconds", "95"),
     ("combat.swap_gain_percent", "35"),
     ("combat.keep_weapon_under_percent", "15"),
@@ -96,6 +98,10 @@ const VALUES: &[(&str, &str)] = &[
     ("trade.accept_from", "Mule One;Mule .*"),
     ("recall.low_scarabs", "9"),
     ("hunt.coverage", "sweep"),
+    ("hunt.wall_metres", "1.5"),
+    ("routes.portal_pause_ms", "2500"),
+    ("routes.breadcrumb_spacing", "4.5"),
+    ("routes.breadcrumbs_most", "600"),
     ("buff.rebuff_minutes", "7"),
     ("buff.refresh_minutes", "11"),
     ("buff.idle_margin_minutes", "3"),
@@ -231,6 +237,8 @@ fn a_value_out_of_range_is_brought_into_it_and_a_wrong_one_is_refused() {
         ("loot.walk_within", "0", "0.5"),
         ("loot.empty_wait_ms", "1", "500"),
         ("combat.melee_power", "49.6", "50"),
+        ("hunt.wall_metres", "9", "2"),
+        ("hunt.wall_metres", "0.1", "0.5"),
     ] {
         n.set_knob(key, written).expect("taken");
         assert_eq!(all(&n)[key], held, "{key} {written}");
@@ -265,6 +273,7 @@ fn a_world_that_refuses_a_feature_refuses_its_settings() {
         BotFeature::SelfBuff,
         BotFeature::Loot,
         BotFeature::VendorTrip,
+        BotFeature::Macros,
     ] {
         policy.bots.rules.insert(f.key().to_owned(), BotRule::Deny);
     }

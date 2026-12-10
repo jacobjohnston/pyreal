@@ -9,7 +9,7 @@ use pyreal_plugin_api::{PolicyOrigin, WorldPolicy};
 
 use super::rules::{listed, name_pattern, Counts, Facts, Move, Say};
 use super::session::{Acceptor, Item, Options, Out, Reply, Session, STOPPED};
-use super::TradeSettings;
+use super::{trusted, TradeSettings};
 use crate::automation::Native;
 
 const PARTNER: u32 = 0x5000_0002;
@@ -17,6 +17,7 @@ const ACCEPTS: Options = Options {
     test_mode: false,
     only_main_pack: false,
     auto_accept: true,
+    trusted: true,
 };
 
 fn safe() -> Facts {
@@ -334,6 +335,58 @@ fn test_mode_names_what_would_go_in_and_adds_nothing() {
     assert!(said.contains("Key x3 - Keys (Keep # 2)"), "{said}");
     assert!(said.contains("Helm - equipped"), "{said}");
     assert!(said.contains("nothing was added"), "{said}");
+}
+
+#[test]
+fn test_mode_asks_the_server_nothing() {
+    let mut unread = item(1, "Key", 1, gives("Keys", None));
+    unread.facts.appraised = false;
+    let mut r = Rig::new(
+        vec![unread],
+        Options {
+            test_mode: true,
+            ..ACCEPTS
+        },
+    );
+    let outs = r.step();
+    assert!(
+        outs.iter().all(|o| matches!(o, Out::Line(_) | Out::Done)),
+        "{outs:?}"
+    );
+    assert!(r.done);
+    assert!(
+        r.said.join("\n").contains("can't judge Key"),
+        "{:?}",
+        r.said
+    );
+}
+
+#[test]
+fn a_stranger_served_by_the_default_profile_is_never_accepted_for_you() {
+    let mut r = Rig::new(
+        vec![item(1, "Key", 1, gives("Keys", None))],
+        Options {
+            trusted: false,
+            ..ACCEPTS
+        },
+    );
+    r.run();
+    assert_eq!(r.added, [1]);
+    assert!(!r.accepted);
+    assert!(
+        r.said.join("\n").contains("you have to accept"),
+        "{:?}",
+        r.said
+    );
+
+    let path = |n: &str| PathBuf::from("AutoTrade").join(n);
+    let listed = ["Mule".to_owned()];
+    assert!(trusted(&path("Mule.utl"), "Mule", &[]));
+    assert!(trusted(&path("mule.utl"), "Mule", &[]));
+    assert!(trusted(&path("default.utl"), "Mule", &listed));
+    assert!(!trusted(&path("default.utl"), "Mule", &[]));
+    assert!(!trusted(&path("default.utl"), "Default", &[]));
+    assert!(!trusted(&path("Other.utl"), "Mule", &[]));
 }
 
 #[test]

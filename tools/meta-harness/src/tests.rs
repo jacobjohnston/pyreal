@@ -19,7 +19,7 @@ STATE: {Default} ~~ {
 \t\t\t\t\tChat {/vt opt set approachdistance 5}
 \t\t\t\t\tChat {/ub opt set autofellow true}
 \t\t\t\t\tChat {/say hello}
-\t\t\t\t\tSetOpt {idlepeacemode} {True}
+\t\t\t\t\tSetOpt {lootonlyrarecorpses} {True}
 \t\t\t\t\tDoExpr {nosuchfn[1]+1}
 \t\t\t\t\tDoExpr {chatbox[`/ub myquests`]}
 \t\t\t\t\tCreateView {panel} {<view title=\"T\"><control type=\"button\" name=\"b\" left=\"0\" top=\"0\" text=\"Go\"/><control type=\"slider\" name=\"s\" left=\"0\" top=\"30\"/></view>}
@@ -74,7 +74,7 @@ fn a_meta_asking_too_much_shows_each_kind_of_finding() {
     assert!(!has(&r, Category::Command, "/vt opt set"), "{all}");
     assert!(has(&r, Category::Option, "approachdistance"), "{all}");
     assert!(!has(&r, Category::Option, "enablecombat"), "{all}");
-    assert!(has(&r, Category::Option, "idlepeacemode"), "{all}");
+    assert!(has(&r, Category::Option, "lootonlyrarecorpses"), "{all}");
     assert!(has(&r, Category::Option, "ub:autofellow"), "{all}");
     // A plain line to the world is not a finding.
     assert!(
@@ -199,8 +199,8 @@ fn a_command_is_also_judged_as_the_player_would_type_it() {
     assert_eq!(report::typed_answer("/vt meta load Hunt"), "answered");
     assert_eq!(report::typed_answer("/mt usep a on b"), "not answered");
     assert_eq!(
-        report::typed_answer("/vt opt set IdlePeaceMode true"),
-        "IdlePeaceMode is not available here: Pyreal's automation has no idle peace mode."
+        report::typed_answer("/vt opt set LootOnlyRareCorpses true"),
+        "LootOnlyRareCorpses is not available here: Auto-Loot has no rares-only mode."
     );
 }
 

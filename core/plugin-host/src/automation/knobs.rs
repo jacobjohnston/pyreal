@@ -18,6 +18,7 @@ use pyreal_plugin_api::BotFeature;
 
 use super::autotrade::{name_pattern, TradeSettings};
 use super::away::{AfterDeath, StaySafe};
+use super::fellow::FellowSettings;
 use super::hunt::WhereToHunt;
 use super::recall::{RecallSettings, Way, PRIMARY_PORTAL_RECALL};
 use super::{next_serial, Native};
@@ -52,6 +53,9 @@ pub struct Settings {
     pub hunt: WhereToHunt,
     pub vendor: VendorSettings,
     pub trade: TradeSettings,
+    pub fellow: FellowSettings,
+    /// Route recording and the breadcrumb trail, kept in `[routes]`.
+    pub routes: super::route_edit::RouteRecording,
 }
 
 /// Which feature's settings a key is of: how a change is put in force and kept.
@@ -68,6 +72,9 @@ pub enum Group {
     Hunt,
     Vendor,
     Trade,
+    Fellow,
+    /// Route recording and the breadcrumb trail.
+    Routes,
 }
 
 impl Group {
@@ -79,7 +86,10 @@ impl Group {
             Self::Buff => Some(BotFeature::SelfBuff),
             Self::Loot | Self::Rynth => Some(BotFeature::Loot),
             Self::Vendor => Some(BotFeature::VendorTrip),
-            Self::Combat | Self::Safe | Self::Recall | Self::Hunt | Self::Trade => None,
+            Self::Fellow => Some(BotFeature::Macros),
+            Self::Combat | Self::Safe | Self::Recall | Self::Hunt | Self::Trade | Self::Routes => {
+                None
+            }
         }
     }
 }
@@ -526,6 +536,16 @@ pub static KNOBS: &[Knob] = &[
     flags!("combat.target_lock", Combat, combat.target_lock),
     flags!("combat.selected_first", Combat, combat.selected_first),
     flags!("combat.debuff_all", Combat, combat.debuff_all),
+    flags!("combat.peace_when_idle", Combat, combat.peace_when_idle),
+    times!(
+        "combat.spell_delay_ms",
+        Combat,
+        combat.spell_delay,
+        millis,
+        from_millis,
+        0,
+        5000
+    ),
     wholes!("combat.tries", Combat, combat.tries, 1, 20),
     times!(
         "combat.unreached_seconds",
@@ -586,6 +606,11 @@ pub static KNOBS: &[Knob] = &[
     // Line of sight.
     flags!("combat.sight", Combat, combat.sight.on),
     flags!("combat.missile_arcs", Combat, combat.sight.missile_arcs),
+    flags!(
+        "combat.melee_through_walls",
+        Combat,
+        combat.sight.melee_through_walls
+    ),
     reals!("combat.bow_speed", Combat, combat.sight.bow, 10.0, 80.0),
     reals!(
         "combat.crossbow_speed",
@@ -761,6 +786,37 @@ pub static KNOBS: &[Knob] = &[
             Ok(())
         },
     ),
+    flags!("hunt.avoid_floors", Hunt, hunt.avoid_floors),
+    reals!(
+        "hunt.wall_metres",
+        Hunt,
+        hunt.wall_distance,
+        super::hunt::WALL_DISTANCE.0,
+        super::hunt::WALL_DISTANCE.1
+    ),
+    // Route recording and the breadcrumb trail (RynthAi's NavOverlaySettings).
+    flags!("routes.record_portals", Routes, routes.record_portals),
+    wholes!(
+        "routes.portal_pause_ms",
+        Routes,
+        routes.portal_pause_ms,
+        0,
+        super::route_edit::PORTAL_PAUSE_MOST
+    ),
+    reals!(
+        "routes.breadcrumb_spacing",
+        Routes,
+        routes.crumb_spacing,
+        super::route_edit::CRUMB_SPACING.0,
+        super::route_edit::CRUMB_SPACING.1
+    ),
+    wholes!(
+        "routes.breadcrumbs_most",
+        Routes,
+        routes.crumbs_most,
+        20,
+        2000
+    ),
     // Auto-Buff. Pyreal keeps whole minutes.
     knob(
         "buff.rebuff_minutes",
@@ -811,6 +867,21 @@ pub static KNOBS: &[Knob] = &[
         },
     ),
     flags!("buff.cast_over_item_buffs", Buff, buff.cast_over_item_buffs),
+    flags!("buff.recast_dispelled", Buff, buff.recast_dispelled),
+    flags!("buff.skip_unusable", Buff, buff.skip_unusable),
+    flags!("buff.use_items", Buff, buff.use_items),
+    flags!("buff.fellowship", Buff, buff.fellowship),
+    times!(
+        "buff.cast_interval_ms",
+        Buff,
+        buff.cast_interval,
+        millis,
+        from_millis,
+        100,
+        1500
+    ),
+    flags!("fellow.manage", Fellow, fellow.manage),
+    flags!("fellow.open_on_create", Fellow, fellow.open_on_create),
     buff_ticks!("buff.cast.armor", "Armor Self"),
     buff_ticks!("buff.cast.fire_protection", "Fire Protection Self"),
     buff_ticks!("buff.cast.cold_protection", "Cold Protection Self"),
@@ -966,6 +1037,12 @@ pub static KNOBS: &[Knob] = &[
         "rynth_combine_during_salvage",
         |r| yes(r.combine_during_salvage)
     ),
+    rynth_knob!("rynth.salvage_carried", "rynth_salvage_carried", |r| yes(
+        r.salvage_carried
+    )),
+    rynth_knob!("rynth.salvage_main_only", "rynth_salvage_main_only", |r| {
+        yes(r.salvage_main_only)
+    }),
     rynth_knob!("rynth.peace_before_open", "rynth_peace_before_open", |r| {
         yes(r.peace_before_open)
     }),
@@ -1003,6 +1080,12 @@ pub static KNOBS: &[Knob] = &[
         "rynth_auto_stack",
         |r| yes(r.auto_stack)
     ),
+    rynth_knob!("rynth.pickup_chests", "rynth_pickup_chests", |r| yes(
+        r.pickup_chests
+    )),
+    rynth_knob!("rynth.pickup_leave_open", "rynth_pickup_leave_open", |r| {
+        yes(r.pickup_leave_open)
+    }),
     // AutoVendor.
     flags!("vendor.enabled", Vendor, vendor.enabled),
     flags!("vendor.test_mode", Vendor, vendor.test_mode),
@@ -1065,6 +1148,8 @@ impl Native {
             hunt: self.where_to_hunt.clone(),
             vendor: self.vendor_settings(),
             trade: self.trade_settings(),
+            fellow: self.fellow.settings,
+            routes: self.route_edit.recording_settings(),
         }
     }
 
@@ -1135,6 +1220,11 @@ impl Native {
             }
             Group::Vendor => self.set_vendor_settings(now.vendor),
             Group::Trade => self.set_trade_settings(now.trade),
+            Group::Fellow => self.set_fellow_settings(now.fellow),
+            Group::Routes => {
+                self.route_edit.set_recording_settings(now.routes);
+                self.nav_settings_keep()
+            }
         };
         self.settings_serial = next_serial();
         done
@@ -1161,6 +1251,28 @@ impl Native {
             self.engine
                 .set_option(BotFeature::SelfBuff, "cast_over_item_buffs", &yes(on))?;
             t.insert("cast_over_item_buffs".into(), on.into());
+        }
+        for (key, old, new) in [
+            (
+                "recast_dispelled",
+                was.recast_dispelled,
+                now.recast_dispelled,
+            ),
+            ("skip_unusable", was.skip_unusable, now.skip_unusable),
+            ("use_buff_items", was.use_items, now.use_items),
+            ("fellowship_buffs", was.fellowship, now.fellowship),
+        ] {
+            if old != new {
+                self.engine
+                    .set_option(BotFeature::SelfBuff, key, &yes(new))?;
+                t.insert(key.into(), new.into());
+            }
+        }
+        if was.cast_interval != now.cast_interval {
+            let ms = i64::try_from(now.cast_interval.as_millis()).unwrap_or(400);
+            self.engine
+                .set_option(BotFeature::SelfBuff, "cast_interval_ms", &ms.to_string())?;
+            t.insert("cast_interval_ms".into(), ms.into());
         }
         if was.levels != now.levels {
             let levels = now.levels.unwrap_or_default();

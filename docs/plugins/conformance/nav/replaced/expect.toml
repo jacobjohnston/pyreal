@@ -11,4 +11,5 @@ say = "/turn"
 [expect]
 status = "running"
 console = ["move\tfalse\treplaced", "face\ttrue"]
-moves = ["face 90", "autorun on", "autorun off", "face 0"]
+# The turn is asked again every tenth of a second until it is within a degree (RynthAi's Jumper).
+moves = ["face 90", "autorun on", "autorun off", "face 0", "face 0", "face 0", "face 0", "face 0"]

@@ -179,7 +179,7 @@ fn a_player_who_attacks_casts_or_turns_the_camera_standing_still_takes_no_contro
 }
 
 #[test]
-fn a_player_who_keeps_moving_keeps_the_hold_until_ten_seconds_after_stopping() {
+fn a_player_who_keeps_moving_keeps_the_hold_until_three_seconds_after_stopping() {
     let mut run = caster_run();
     run.host()
         .ask_automation(Ask::Switch(BotFeature::SelfBuff, true));
@@ -192,9 +192,10 @@ fn a_player_who_keeps_moving_keeps_the_hold_until_ten_seconds_after_stopping() {
         assert_eq!(status.held, Some(pyreal_automation::Held::Controls));
     }
     assert!(casts(&run).is_empty(), "{:?}", run.sent());
+    // RynthAi holds at most 3 seconds for each ask of the player's turn (PlayerHoldMaxMs).
     run.player_keeps_moving(false);
-    run.advance(9.0);
-    assert!(casts(&run).is_empty(), "9 s after: {:?}", run.sent());
+    run.advance(2.5);
+    assert!(casts(&run).is_empty(), "2.5 s after: {:?}", run.sent());
     run.advance(4.0);
     assert!(!casts(&run).is_empty());
 }

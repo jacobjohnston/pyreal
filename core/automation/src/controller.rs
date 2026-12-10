@@ -27,8 +27,11 @@ pub use chain::MetaSwitch;
 pub use holds::BACK_AFTER;
 pub use lease::{Lease, LeaseNews};
 
-/// How long movement and casting wait after the player takes the controls (the host's
-/// `player_moving` time).
+/// Said once a session when Boost Nav Priority keeps a fight or a corpse waiting behind a route.
+pub const BOOST_NAV_NOTICE: &str = "Boost Nav Priority is on, so while a route runs the bot only follows it and neither hunts nor loots. Turn it off to hunt along the route.";
+
+/// How long movement and casting wait after the player's last input that takes the controls
+/// ([`PLAYER_YIELD_SECS`], RynthAi's PlayerHoldMaxMs); each new input asks again.
 #[must_use]
 pub fn player_yield() -> Duration {
     Duration::from_secs_f64(PLAYER_YIELD_SECS)
@@ -166,14 +169,16 @@ pub const BACKGROUND_EVERY: Duration = Duration::from_secs(5);
 
 /// Where a want ranks, the least first. Equal priorities go by a stated rule: one put after
 /// another (a heal after combat, buffs after the loot run) last; then an urgent want first; then
-/// an activity in its own class before one raised into it (Auto-Buff before Boost Loot); then
-/// the one added first.
+/// an activity in its own class before one raised into it (Auto-Buff before Boost Loot); then,
+/// of two raised, the one raised from further down (Boost Nav before Boost Loot, as RynthAi's
+/// ActivityArbiter.Decide takes the route when both are on); then the one added first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
     priority: Priority,
     after: bool,
     calm: bool,
     raised: bool,
+    from: std::cmp::Reverse<Priority>,
     slot: usize,
 }
 
@@ -197,16 +202,22 @@ const fn interruptible(kind: ActionKind) -> bool {
     )
 }
 
-/// Whether an activity waits out AutoVendor's errand: by its own class, so Boost Nav or Boost Loot
-/// still waits.
+/// Whether an activity waits out AutoVendor's errand: combat, looting, travel and errands, by
+/// their own class, so Boost Nav or Boost Loot still waits. Heals and buffs go on (RynthAi runs
+/// BuffManager ahead of AutoVendor's hold and no combat, looting or navigation during it).
 fn waits_for_errand<C>(a: &dyn Activity<C>) -> bool {
-    a.priority().max(a.class()) >= Priority::Loot
+    a.priority().max(a.class()) >= Priority::Combat
 }
 
 /// Why the run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ending {
-    Player,
+    /// Stopped by the player or by what `who` names. `players` is true when it was the player's
+    /// own hands.
+    Player {
+        who: String,
+        players: bool,
+    },
     /// The Automations switch in Options was turned off.
     Disabled,
     Panic,
@@ -254,6 +265,8 @@ pub struct Automation<W: World> {
     hold: Option<Hold>,
     /// The last line saying who waits on what, so each wait is said once.
     waiting: Option<String>,
+    /// The Boost Nav Priority notice was said this session.
+    boost_nav_said: bool,
     last_input: Option<Duration>,
     controls_at: Option<Duration>,
     /// The player took the controls since the last tick: a yielding action in flight gives way.
@@ -275,7 +288,7 @@ pub struct Automation<W: World> {
     /// unattended.
     carried_since: Option<Duration>,
     fight: holds::FightSense,
-    /// The hold while the character is dead or in portal space.
+    /// The hold from a death until a few seconds after the character is back.
     down: holds::Downtime,
     heal_hold: holds::HealHold,
     /// Combat has the turn this tick because no heal is landing.
@@ -310,8 +323,11 @@ pub struct Automation<W: World> {
     joined: Vec<BotFeature>,
     /// The player's Enable RynthSuite switch: while it is off nothing starts.
     allowed: bool,
-    /// The host's AutoVendor is at work: looting, travel and errands wait.
+    /// The host's AutoVendor is at work: combat, looting, travel and errands wait.
     errand: bool,
+    /// The health in percent and the heal line it is under, with the line's value, at the last
+    /// tick: what a stop or pause says (RynthAi's MacroStopWho).
+    health_line: Option<(u32, &'static str, u32)>,
 }
 
 /// Why a start is refused while the Enable RynthSuite switch is off.
@@ -339,6 +355,7 @@ impl<W: World> Automation<W> {
             pending: None,
             hold: None,
             waiting: None,
+            boost_nav_said: false,
             last_input: None,
             controls_at: None,
             took_controls: false,
@@ -373,6 +390,7 @@ impl<W: World> Automation<W> {
             joined: Vec::new(),
             allowed: true,
             errand: false,
+            health_line: None,
         }
     }
 
@@ -680,7 +698,13 @@ impl<W: World> Automation<W> {
 
     /// Pause until [`Self::resume`].
     pub fn pause(&mut self, world: &mut W) {
-        self.pause_until(world, None);
+        self.pause_until(world, None, "you", true);
+    }
+
+    /// Pause until [`Self::resume`], asked by `who` ("the meta"): the line says who, and a health
+    /// under a heal line with it. `players` is false where the player's own hands did not ask.
+    pub fn pause_by(&mut self, world: &mut W, who: &str, players: bool) {
+        self.pause_until(world, None, who, players);
     }
 
     /// Pause until [`Self::resume`], the log saying `why` in place of "Paused by you."
@@ -698,22 +722,38 @@ impl<W: World> Automation<W> {
     /// Pause for `d`; it resumes by itself.
     pub fn pause_for(&mut self, world: &mut W, d: Duration) {
         let until = self.clock.now() + d;
-        self.pause_until(world, Some(until));
+        self.pause_until(world, Some(until), "you", true);
     }
 
-    fn pause_until(&mut self, world: &mut W, until: Option<Duration>) {
+    fn pause_until(&mut self, world: &mut W, until: Option<Duration>, who: &str, players: bool) {
         self.paused = Some(until);
         self.pending = None;
         world.halt();
         self.drop_walk();
         let text = match until {
-            None => "Paused by you.".to_owned(),
+            None => format!("Paused by {who}."),
             Some(t) => format!(
-                "Paused by you for {}.",
+                "Paused by {who} for {}.",
                 spoken(t.saturating_sub(self.clock.now()))
             ),
         };
+        let text = text + &self.stop_tail("paused", players);
         self.line(LineKind::Stop, &text);
+    }
+
+    /// What a stop or pause adds when health is under a heal line: no heal goes meanwhile, and
+    /// it is flagged when the player's own hands did not stop it (RynthAi's DescribeMacroStop).
+    fn stop_tail(&self, how: &str, players: bool) -> String {
+        let Some((hp, line, value)) = self.health_line else {
+            return String::new();
+        };
+        let mut t = format!(
+            " Health is {hp}%, under {line} {value}%, and no heal goes while automation is {how}."
+        );
+        if !players {
+            t.push_str(" It was not you who stopped it, and a heal was due.");
+        }
+        t
     }
 
     pub fn resume(&mut self) {
@@ -739,6 +779,9 @@ impl<W: World> Automation<W> {
         if !allowed && (!self.on.is_empty() || !self.leases.is_empty() || self.meta.is_some()) {
             self.end(world, Ending::Disabled);
         }
+        if !allowed {
+            self.paused = None;
+        }
     }
 
     /// Whether the Automations switch is on.
@@ -748,7 +791,7 @@ impl<W: World> Automation<W> {
     }
 
     /// The host's AutoVendor begins or ends its work at a vendor. While it works, activities that
-    /// loot, travel or run errands wait, and one of them in flight stops.
+    /// fight, loot, travel or run errands wait, and one of them in flight stops.
     pub fn set_errand(&mut self, world: &mut W, on: bool) {
         self.errand = on;
         if !on {
@@ -775,9 +818,23 @@ impl<W: World> Automation<W> {
 
     /// Stop every feature, and every activity a plugin runs.
     pub fn stop_all(&mut self, world: &mut W) {
+        self.stop_all_by(world, "you", true);
+    }
+
+    /// [`Self::stop_all`], asked by `who`: the line says who, and a health under a heal line
+    /// with it. `players` is false where the player's own hands did not ask.
+    pub fn stop_all_by(&mut self, world: &mut W, who: &str, players: bool) {
         if !self.on.is_empty() || !self.leases.is_empty() || self.meta.is_some() {
-            self.end(world, Ending::Player);
+            self.end(
+                world,
+                Ending::Player {
+                    who: who.to_owned(),
+                    players,
+                },
+            );
         }
+        // A pause set with every switch off goes too.
+        self.paused = None;
     }
 
     /// Stop every feature and ask for peace mode.
@@ -876,6 +933,23 @@ impl<W: World> Automation<W> {
         threat.locked = self
             .fought_at
             .is_some_and(|t| now.saturating_sub(t) < crate::fight::LOCKED_FOR);
+        // Heal At from the activity that heals, switched on or not (RynthAi reads its setting),
+        // and Monster Range from Auto-Combat while it runs.
+        if let Some(at) = self.slots.iter().find_map(|s| s.activity.heal_at()) {
+            obs.heal_at = Some(at);
+        }
+        let range = self
+            .slots
+            .iter()
+            .filter(|s| {
+                s.activity.feature().is_some_and(|f| {
+                    self.on.contains(&f)
+                        && !self.away.contains(&f)
+                        && !self.resting.contains_key(&f)
+                })
+            })
+            .find_map(|s| s.activity.monster_range());
+        threat.in_range = range.is_some_and(|r| crate::fight::within_range(&obs, &threat, r));
         obs.fight = fight;
         obs.threat = threat;
         let down = self.down.see(&obs, now);
@@ -941,7 +1015,7 @@ impl<W: World> Automation<W> {
                 self.slots[i].activity.observe(&view);
             }
         }
-        self.take_answer(world, &obs, now);
+        self.take_answer(&mut *world, &obs, now);
         self.take_background(&obs, now);
         // Every activity of a feature that is on sees the tick, whoever has the turn.
         let view = View { now, world: &obs };
@@ -951,6 +1025,16 @@ impl<W: World> Automation<W> {
                 s.activity.see(&view);
             }
         }
+        let hp = obs.character.as_deref().and_then(|c| {
+            let (cur, most) = c.health;
+            (most > 0).then(|| u32::try_from(u64::from(cur) * 100 / u64::from(most)).unwrap_or(100))
+        });
+        self.health_line = hp.and_then(|hp| {
+            self.slots
+                .iter()
+                .find_map(|s| s.activity.health_line(&view))
+                .map(|(line, value)| (hp, line, value))
+        });
         if self.on.is_empty() || self.paused.is_some() {
             return;
         }
@@ -971,8 +1055,9 @@ impl<W: World> Automation<W> {
         self.send_background(world, &obs, now);
     }
 
-    /// The character died or went into portal space, or is back: on a death nothing goes on, and in
-    /// portal space nothing new starts, until a few seconds after it is back.
+    /// The character died, or is back: from a death nothing goes on until a few seconds after it
+    /// is alive and out of portal space. Portal space by itself holds nothing (RynthAi has no
+    /// portal hold).
     fn went_down(&mut self, world: &mut W, change: holds::Change) {
         use holds::{Change, Down};
         match change {
@@ -989,15 +1074,10 @@ impl<W: World> Automation<W> {
                         self.slots[fl.slot].state = ActivityState::Idle;
                     }
                     self.current = None;
-                } else if down == Down::Recall {
-                    self.detail(
-                        LineKind::Decision,
-                        "Automation waits while the character recalls after its death.",
-                    );
                 } else {
                     self.detail(
                         LineKind::Decision,
-                        "Automation waits while the character is in portal space.",
+                        "Automation waits while the character recalls after its death.",
                     );
                 }
                 if let Some(p) = self.pending.take() {
@@ -1013,10 +1093,6 @@ impl<W: World> Automation<W> {
                     "The character is back, so automation goes on.",
                 );
             }
-            Change::Ended(Down::Portal) => self.detail(
-                LineKind::Decision,
-                "The character is out of portal space, so automation goes on.",
-            ),
             Change::Ended(Down::Recall) => self.detail(
                 LineKind::Decision,
                 "The recall after the death is done, so automation goes on.",
@@ -1080,6 +1156,7 @@ impl<W: World> Automation<W> {
             after,
             calm: !want.urgent,
             raised: p < a.class(),
+            from: std::cmp::Reverse(a.class().max(p)),
             slot: i,
         }
     }
@@ -1180,9 +1257,9 @@ impl<W: World> Automation<W> {
     }
 
     /// An action in flight stops for a want that may cut in: an urgent want of another, for an
-    /// activity that gives way to heals; Auto-Combat while a reachable monster is close or
-    /// striking, for a walk or use of an activity that gives way to fights. Any other activity
-    /// before it that wants a turn waits, and the log says so.
+    /// activity that gives way to heals; Auto-Combat wanting a turn, for a walk or use of an
+    /// activity that gives way to fights and lets it cut in. Any other activity before it that
+    /// wants a turn waits, and the log says so.
     fn pre_empt(&mut self, world: &mut W, obs: &Observation, now: Duration) {
         let Some(fl) = self.in_flight.as_ref() else {
             return;
@@ -1191,9 +1268,11 @@ impl<W: World> Automation<W> {
         let a = &self.slots[slot].activity;
         let p = a.priority();
         let heals_first = a.gives_way_to_heals() && interruptible(kind);
+        // Combat takes the turn from a loot walk or open at Monster Range (RynthAi's arbiter).
+        // A turn given for starving gives way only to a monster close or striking.
         let fights_first = a.gives_way_to_fights()
             && matches!(kind, ActionKind::Move | ActionKind::Use)
-            && obs.threat.pressing();
+            && a.fight_cuts_in(&obs.threat, self.carried == Some(slot));
         let view = View { now, world: obs };
         // Each want before its rank: a priority may change with the want.
         let mut wants: Vec<(usize, Want)> = Vec::new();
@@ -1258,6 +1337,34 @@ impl<W: World> Automation<W> {
             .activity
             .answered(&Answer::Failed(GAVE_WAY.into()), &view);
         self.apply(slot, after);
+    }
+
+    /// Boost Nav Priority put the route ahead of a fight or a corpse that wanted a turn: said
+    /// once a session, as the flag may have come on quietly (RynthAi's `NoteBoostNavSkip`).
+    fn note_boost_nav(&mut self, world: &mut W, chosen: usize, wants: &[Option<Want>]) {
+        let a = &self.slots[chosen].activity;
+        if self.boost_nav_said || a.class() != Priority::Travel || a.priority() >= Priority::Combat
+        {
+            return;
+        }
+        let skipped = wants
+            .iter()
+            .enumerate()
+            .filter(|(j, w)| *j != chosen && w.is_some())
+            .find_map(|(j, _)| match self.slots[j].activity.class() {
+                Priority::Combat => Some("a fight"),
+                Priority::Loot => Some("a corpse"),
+                _ => None,
+            });
+        let Some(skipped) = skipped else {
+            return;
+        };
+        self.boost_nav_said = true;
+        self.detail(
+            LineKind::Note,
+            &format!("{BOOST_NAV_NOTICE} It skipped {skipped}."),
+        );
+        world.tell(BOOST_NAV_NOTICE);
     }
 
     /// A routine line saying who waits on what, once for each wait.
@@ -1543,7 +1650,7 @@ impl<W: World> Automation<W> {
     }
 
     /// The server's answer to the action in flight, or its timeout.
-    fn take_answer(&mut self, world: &W, obs: &Observation, now: Duration) {
+    fn take_answer(&mut self, world: &mut W, obs: &Observation, now: Duration) {
         let Some(fl) = &self.in_flight else {
             return;
         };
@@ -1552,12 +1659,22 @@ impl<W: World> Automation<W> {
             // The host queue gave up waiting: no answer, not a failure.
             Some((_, Err(why))) if why == HOST_TIMEOUT => Answer::TimedOut,
             Some((_, Err(why))) => Answer::Failed(why.clone()),
-            None if now.saturating_sub(fl.sent) >= fl.timeout => Answer::TimedOut,
+            // A route leg the navigation is still walking has no timeout.
+            None if obs.working == Some(fl.id) => return,
+            None if now.saturating_sub(fl.sent) >= fl.timeout => {
+                // The engine's own time ran out: the world lets go of the action, so the next
+                // one does not wait behind it.
+                world.timed_out(fl.id);
+                Answer::TimedOut
+            }
             None => return,
         };
         let Some(fl) = self.in_flight.take() else {
             return;
         };
+        if answer.code() == Some(crate::activity::NO_COMPONENTS) {
+            self.watchdog.no_components(now);
+        }
         let name = self.slots[fl.slot].activity.name().to_owned();
         let text = match &answer {
             Answer::Failed(why) => Some(format!(
@@ -1625,6 +1742,13 @@ impl<W: World> Automation<W> {
             let Some(action) = self.slots[i].activity.background(&view) else {
                 continue;
             };
+            // A stance change beside the turn waits for the player too.
+            if action.waits_for_player() && self.controls_at.is_some() {
+                self.slots[i]
+                    .activity
+                    .background_answered(&Answer::Refused(PLAYER_TOOK_OVER.into()), &view);
+                continue;
+            }
             let name = self.slots[i].activity.name().to_owned();
             let refused = action.domain.and_then(|d| {
                 let f = self.slots[i].activity.feature()?;
@@ -1846,6 +1970,7 @@ impl<W: World> Automation<W> {
             self.carried = None;
             return;
         };
+        self.note_boost_nav(world, i, &wants);
         self.starving.remove(&i);
         // The turn is taken.
         self.granted = self.granted.filter(|g| *g != i);
@@ -1876,7 +2001,8 @@ impl<W: World> Automation<W> {
     }
 
     /// The activity that has waited past its cap behind `best`, the longest first; never ahead of
-    /// an urgent want or a safety one, nor while a reachable monster is close.
+    /// an urgent want or a safety one, nor while a reachable monster is close or one strikes the
+    /// character from further off (RynthAi's IsLootStarvedTurn, IsBeingHitByScanned).
     fn starved(
         &self,
         best: Option<&(usize, Rank, String, bool)>,
@@ -1885,7 +2011,7 @@ impl<W: World> Automation<W> {
         now: Duration,
     ) -> Option<(usize, Duration)> {
         let (bi, brank, _, urgent) = best?;
-        if *urgent || brank.priority == Priority::Safety || obs.threat.close {
+        if *urgent || brank.priority == Priority::Safety || obs.threat.pressing() {
             return None;
         }
         self.starving
@@ -2148,12 +2274,17 @@ impl<W: World> Automation<W> {
         self.run_started = None;
         world.halt();
         let sentence = match &ending {
-            Ending::Player => "Stopped by you.".to_owned(),
+            Ending::Player { who, players } => {
+                format!("Stopped by {who}.") + &self.stop_tail("stopped", *players)
+            }
             Ending::Disabled => "Stopped because RynthSuite was turned off.".to_owned(),
-            Ending::Panic => "Stopped by the panic key. Peace mode was asked for.".to_owned(),
+            Ending::Panic => {
+                "Stopped by the panic key. Peace mode was asked for.".to_owned()
+                    + &self.stop_tail("stopped", true)
+            }
             Ending::Hard(stop) => stop.sentence(),
         };
-        if !matches!(ending, Ending::Player | Ending::Disabled) {
+        if !matches!(ending, Ending::Player { .. } | Ending::Disabled) {
             world.peace();
         }
         let held: Vec<BotFeature> = self.leases.keys().copied().collect();
@@ -2169,7 +2300,7 @@ impl<W: World> Automation<W> {
         self.stopped = Some(sentence);
         self.hard = match ending {
             Ending::Hard(stop) => Some(stop),
-            Ending::Player | Ending::Disabled | Ending::Panic => None,
+            Ending::Player { .. } | Ending::Disabled | Ending::Panic => None,
         };
     }
 
@@ -2312,6 +2443,7 @@ impl<W: World> Automation<W> {
             context: self.ctx(self.player_killer, self.clock.now()),
             meta: self.meta.clone(),
             meta_gate: self.chain_gate(BotFeature::Combat),
+            turn: self.current.map(|i| self.slots[i].activity.id().to_owned()),
         }
     }
 
@@ -2376,9 +2508,6 @@ impl<W: World> Automation<W> {
         match self.down.holding() {
             Some(holds::Down::Dead) => {
                 return "Waiting while the character is dead.".to_owned();
-            }
-            Some(holds::Down::Portal) => {
-                return "Waiting while the character is in portal space.".to_owned();
             }
             Some(holds::Down::Recall) => {
                 return "Waiting while the character recalls after its death.".to_owned();

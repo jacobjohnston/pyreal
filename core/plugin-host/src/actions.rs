@@ -1141,6 +1141,8 @@ pub struct ActionQueue {
     /// The plugin whose attack the client last sent: an attack goes on repeating after its promise
     /// settles, until something cancels it.
     last_attacker: Option<String>,
+    /// A meta queued a fellowship's creation, for fellowship management to see.
+    meta_fellowship: bool,
     /// An attack's swing is to be dropped (or, already out, cancelled): its target stopped being
     /// the selection, so it would go at something else.
     abort_swing: bool,
@@ -1237,6 +1239,9 @@ impl ActionQueue {
                 "a plugin may have at most {MAX_QUEUED} actions queued"
             )));
         }
+        if plugin == crate::automation::metas::RUNNER && plan.kind == Kind::FellowshipCreate {
+            self.meta_fellowship = true;
+        }
         self.next_id += 1;
         self.queue.push_back(Queued {
             id: self.next_id,
@@ -1245,6 +1250,11 @@ impl ActionQueue {
             queued_at: now,
         });
         Ok(self.next_id)
+    }
+
+    /// Whether a meta queued a fellowship's creation since this was last asked.
+    pub fn take_meta_fellowship(&mut self) -> bool {
+        std::mem::take(&mut self.meta_fellowship)
     }
 
     /// An action refused before it was queued (a world that forbids it): its id, settled failed
@@ -1314,6 +1324,17 @@ impl ActionQueue {
         self.appraisals.remove(plugin);
         let attacking = self.last_attacker.take_if(|p| p == plugin).is_some();
         (out, attacking)
+    }
+
+    /// Drop `plugin`'s action `id`, queued or in flight, settling nothing: its asker stopped
+    /// waiting for it. Whether it was there. The next action may go at once, and the server's
+    /// answer to one already sent is not waited for.
+    pub fn drop_action(&mut self, plugin: &str, id: i64) -> bool {
+        let mine = |q: &Queued| q.plugin == plugin && q.id == id;
+        let before = self.queue.len();
+        self.queue.retain(|q| !mine(q));
+        let sent = self.sent.take_if(|s| mine(&s.q)).is_some();
+        sent || self.queue.len() < before
     }
 
     /// Drop everything of `plugin`'s (it is being unloaded, or was suspended). Answers whether the
@@ -1947,22 +1968,17 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{option_named, Kind};
+    use super::{cancel_attack, option_named, ActionQueue, Baseline, Kind, Sent};
     use pyreal_automation::ActionKind;
     use pyreal_client_contract::view::PlayerOption;
     use pyreal_primitives::ObjectId;
 
     #[test]
     fn the_engine_never_gives_up_on_an_action_before_the_queue_does() {
+        // Uses, casts and stance changes wait RynthAi's own times, and on running out the
+        // engine has the queue let go of the action (`ActionQueue::drop_action`).
         let o = ObjectId(1);
         for (kind, engine) in [
-            (Kind::Cast(1), ActionKind::Cast),
-            (Kind::Use(o), ActionKind::Use),
-            (Kind::UseOn { item: o, target: o }, ActionKind::Use),
-            (Kind::Appraise(o), ActionKind::Use),
-            (Kind::Wield(o), ActionKind::Use),
-            (Kind::Salvage(vec![o]), ActionKind::Use),
-            (Kind::CombatMode(true), ActionKind::Mode),
             (Kind::Attack(o), ActionKind::Attack),
             (Kind::CancelAttack, ActionKind::Attack),
             (
@@ -1982,6 +1998,32 @@ mod tests {
             let engine = engine.default_timeout().as_secs_f64();
             assert!(kind.timeout() < engine, "{kind:?}: {engine} s");
         }
+    }
+
+    #[test]
+    fn an_action_dropped_leaves_the_queue_and_the_rest_stays() {
+        let mut q = ActionQueue::default();
+        let a = q.push("p", cancel_attack(), 0.0).expect("queued");
+        let b = q.push("p", cancel_attack(), 0.0).expect("queued");
+        let other = q.push("q", cancel_attack(), 0.0).expect("queued");
+        assert!(!q.drop_action("q", a), "another's id is not dropped");
+        assert!(q.drop_action("p", a));
+        assert!(!q.drop_action("p", a), "only once");
+        let ids: Vec<i64> = q.queue.iter().map(|x| x.id).collect();
+        assert_eq!(ids, [b, other]);
+        // The one in flight goes too, so the next may be sent.
+        let sent = q.queue.pop_front().expect("b");
+        q.sent = Some(Sent {
+            q: sent,
+            at: 0.0,
+            frames: 0,
+            locked: false,
+            base: Baseline::default(),
+            error: None,
+        });
+        assert!(q.drop_action("p", b));
+        assert!(q.sent.is_none());
+        assert_eq!(q.queue.len(), 1);
     }
 
     #[test]

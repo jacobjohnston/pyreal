@@ -7,10 +7,11 @@
 //! before it runs out, or earlier while the character is idle. What can't be cast is skipped with
 //! the reason, and the components a round needs are counted before it starts.
 //!
-//! No new buff starts in a fight, and a round under way pauses until it is over; after two
-//! minutes of a fight that does not end a round goes in it. A round also waits until the corpses
-//! near are looted, unless a buff runs out within a minute. A cast that would leave mana under
-//! the reserve for Stamina to Mana waits up to a minute for a refill first.
+//! Buffs go in a fight as RynthAi's BuffManager.BuffsWaitForFight has them: no new cast starts
+//! while health is under Heal At, and with Recast dispelled buffs in a fight off a fight with only
+//! gone buffs due waits for its end. The early top up before a buff's time is only for quiet
+//! moments. Buffs go ahead of looting, as RynthAi's arbiter puts Buffing first. A cast that would
+//! leave mana under the reserve for Stamina to Mana waits up to a minute for a refill first.
 //!
 //! Worn items are read beside the turn, one every few seconds at most and none in a fight: each
 //! one's mana every 10 minutes, and what is on an item before a buff goes on it. A read never
@@ -25,10 +26,10 @@ use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind};
 use crate::activity::{
-    Activity, After, Answer, BuffRun, Fight, Priority, Report, Signal, Step, View, Want,
+    Activity, After, Answer, BuffRun, Priority, Report, Signal, Step, View, Want,
 };
 use crate::character::{
-    same_buff, Aim, Character, Effect, FamilyKey, Hands, Spell, Stance, PUT_BACK_TRIES,
+    same_buff, Aim, Arms, Character, Effect, FamilyKey, Hands, Spell, Stance, PUT_BACK_TRIES,
     PUT_BACK_WAIT,
 };
 use crate::clock::Budget;
@@ -104,6 +105,16 @@ pub struct BuffSettings {
     pub skip: Vec<String>,
     /// Items named for item buffs: which buffs each takes, or none.
     pub buffed: Vec<BuffedItem>,
+    /// Cast a dispelled buff again at once, a fight or not.
+    pub recast_dispelled: bool,
+    /// Leave out of the [`STANDARD`] profile the weapon buffs the character has nothing for.
+    pub skip_unusable: bool,
+    /// The least time between two buff casts.
+    pub cast_interval: Duration,
+    /// Use the [`BUFF_ITEMS`] carried while their buff isn't on.
+    pub use_items: bool,
+    /// In a fellowship, cast a buff's fellowship version in the place of the self buff.
+    pub fellowship: bool,
 }
 
 /// An item named for item buffs, by its name or object id.
@@ -171,8 +182,108 @@ impl Default for BuffSettings {
             extra: Vec::new(),
             skip: Vec::new(),
             buffed: Vec::new(),
+            recast_dispelled: true,
+            skip_unusable: true,
+            cast_interval: Duration::from_millis(400),
+            use_items: false,
+            fellowship: false,
         }
     }
+}
+
+/// The items used for their buff, and the spells that mean it is on: either Benediction counts
+/// for both. RynthAi's built in list.
+pub const BUFF_ITEMS: [(&str, &[u32]); 3] = [
+    ("Asheron's Benediction", &[3810, 4024]),
+    ("Asheron's Lesser Benediction", &[3810, 4024]),
+    ("Blackmoor's Favor", &[3811]),
+];
+
+/// The least time between two uses of a buff item.
+const ITEM_EVERY: Duration = Duration::from_secs(3);
+/// The same item is not used again this soon, so its buff has time to show.
+const ITEM_AGAIN: Duration = Duration::from_secs(15);
+/// Uses whose buff never showed before an item is rested, and for how long.
+const ITEM_TRIES: u32 = 2;
+const ITEM_REST: Duration = Duration::from_secs(600);
+/// A buff gone with more than this left to run was dispelled.
+const DISPELLED_WITH: Duration = Duration::from_secs(5);
+
+/// What is known of one buff item's use.
+#[derive(Debug, Clone, Copy, Default)]
+struct Used {
+    at: Option<Duration>,
+    /// Uses in a row whose buff hasn't shown.
+    unshown: u32,
+    rest_until: Duration,
+}
+
+/// Why the [`STANDARD`] profile leaves the weapon buff `name` out for `arms`; none for one it
+/// casts.
+fn no_use_for(arms: Arms, name: &str) -> Option<&'static str> {
+    let is = |names: &[&str]| names.iter().any(|n| name.eq_ignore_ascii_case(n));
+    if is(&["Blood Drinker", "Heart Seeker", "Swift Killer"]) {
+        (!arms.physical).then_some("with no melee or missile weapon")
+    } else if is(&["Spirit Drinker", "Hermetic Link"]) {
+        (!arms.caster).then_some("with no wand, staff or orb")
+    } else if is(&["Defender"]) {
+        (!arms.physical && !arms.caster).then_some("with no weapon, wand, staff or orb")
+    } else {
+        None
+    }
+}
+
+/// The buffs left out because the character can't use them, one line for each reason.
+#[must_use]
+pub fn left_out(c: &Character, s: &BuffSettings) -> Vec<String> {
+    if !s.chosen().families.is_empty() {
+        return vec![
+            "Your buff profile casts what it lists, so nothing is left out for you.".to_owned(),
+        ];
+    }
+    let cat = &c.book.catalogue;
+    let mut groups: Vec<(&'static str, Vec<String>)> = Vec::new();
+    let mut add = |why: &'static str, name: &str| {
+        let name = name.strip_suffix(" Self").unwrap_or(name);
+        let name = name.strip_suffix(" Mastery").unwrap_or(name).to_owned();
+        match groups.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, names)) if !names.contains(&name) => names.push(name),
+            Some(_) => {}
+            None => groups.push((why, vec![name])),
+        }
+    };
+    for skill in c.skills.values().filter(|s| !s.trained) {
+        if let Some(n) = skill_buff_names(&skill.name)
+            .into_iter()
+            .find(|n| !cat.family_named(n).is_empty())
+        {
+            add("for skills you haven't trained", &n);
+        }
+    }
+    if let (true, true, Some(arms)) = (s.skip_unusable, s.items, c.arms) {
+        for n in ITEM_BUFFS {
+            if let Some(why) = no_use_for(arms, n) {
+                if !cat.family_named(n).is_empty() && !s.extra.iter().any(|e| same_buff(e, n)) {
+                    add(why, n);
+                }
+            }
+        }
+    }
+    if groups.is_empty() {
+        return vec!["No buff is left out.".to_owned()];
+    }
+    groups
+        .into_iter()
+        .map(|(why, mut names)| {
+            let more = names.len().saturating_sub(5);
+            names.truncate(5);
+            let mut list = names.join(", ");
+            if more > 0 {
+                list = format!("{list} and {more} more");
+            }
+            format!("Left out {why}: {list}.")
+        })
+        .collect()
 }
 
 impl BuffSettings {
@@ -356,6 +467,9 @@ pub fn wanted(c: &Character, s: &BuffSettings) -> (Vec<Wanted>, Vec<String>) {
         }
     }
     names.retain(|n| !s.skip.iter().any(|k| same_buff(k, n)));
+    if let (true, true, Some(arms)) = (standard, s.skip_unusable, c.arms) {
+        names.retain(|n| no_use_for(arms, n).is_none() || s.extra.iter().any(|e| same_buff(e, n)));
+    }
     let cat = &c.book.catalogue;
     let mut out: Vec<Wanted> = Vec::new();
     let mut missing = Vec::new();
@@ -679,33 +793,12 @@ const READ_WAIT: Duration = Duration::from_secs(30);
 /// How long an appraisal of an item tells what is on it before it is read again.
 pub const ITEM_READ_EVERY: Duration = Duration::from_secs(600);
 
-/// A round of buffs waits for the loot run unless a buff due runs out within this long.
-const SOON: Duration = Duration::from_secs(60);
 /// A read with no answer is tried again after this long.
 const READ_RETRY: Duration = Duration::from_secs(60);
 /// Mana reads begin this long after Auto-Buff starts, so a read another makes first counts.
 const READS_AFTER: Duration = Duration::from_secs(5);
 /// An appraisal this fresh (Auto-Combat reading a weapon) counts as an item's first mana read.
 const READ_FRESH: Duration = Duration::from_secs(30);
-
-/// Whether the buff `w`, due, runs out within [`SOON`]: not on at all, or on with less left.
-fn runs_out_soon(
-    c: &Character,
-    s: &BuffSettings,
-    w: &Wanted,
-    items: &BTreeMap<(u32, FamilyKey), ItemCast>,
-    now: Duration,
-) -> bool {
-    let soon = |left: Option<Duration>| left.is_some_and(|l| l <= SOON);
-    if w.item.is_none() && w.armor.is_empty() {
-        return on_character(c, s, w.family.category).is_none_or(|e| soon(e.left));
-    }
-    w.item.into_iter().chain(w.armor.iter().copied()).any(|p| {
-        items
-            .get(&(p, w.family))
-            .is_none_or(|ic| soon(ic.lasts.map(|l| (ic.at + l).saturating_sub(now))))
-    })
-}
 
 /// The buff on the character in `category` as `s` counts it: with buffs cast over items', an
 /// item's own spell counts for nothing.
@@ -804,7 +897,13 @@ fn plan_within(
         .map(|w| {
             let standing = match choose(c, w.family, s) {
                 Err(skip) => Standing::Skipped(skip),
-                Ok((sp, _)) => {
+                Ok((own, _)) => {
+                    let own_buff = w.item.is_none() && w.armor.is_empty();
+                    let sp = if own_buff && w.family.aim == Aim::Caster {
+                        fellowship_version(c, own, s).unwrap_or(own)
+                    } else {
+                        own
+                    };
                     let m = within(sp.duration);
                     match w.item {
                         None if !w.armor.is_empty() => armor_standing(c, &w, sp, items, now, m),
@@ -838,6 +937,34 @@ fn plan_within(
             }
         })
         .collect()
+}
+
+/// The fellowship's spell to cast in the place of the self buff `own`, while in a fellowship
+/// and set to: the same effect in the same school, never a lower level, by the same level rules
+/// as the character's own buffs, with its components carried.
+fn fellowship_version<'a>(c: &'a Character, own: &Spell, s: &BuffSettings) -> Option<&'a Spell> {
+    if !s.fellowship || !c.in_fellowship {
+        return None;
+    }
+    let cat = &c.book.catalogue;
+    let skill = c.skill(own.family.school.skill()).current;
+    cat.fellowship
+        .iter()
+        .filter(|id| c.book.knows(**id))
+        .filter_map(|id| cat.spells.get(id))
+        .filter(|sp| {
+            sp.family.category == own.family.category
+                && sp.family.school == own.family.school
+                && sp.duration.is_some()
+                && sp.level >= own.level
+                && s.max_level.is_none_or(|m| sp.level <= m)
+                && match &s.levels {
+                    Some(levels) => levels.allows(skill, sp.level),
+                    None => skill >= sp.difficulty + s.skill_margin,
+                }
+                && (!c.components_required || components::lacking(c, sp.id).is_none())
+        })
+        .max_by_key(|sp| (sp.level, sp.difficulty))
 }
 
 /// A buff that is on is cast again all the same.
@@ -1157,6 +1284,12 @@ enum Job {
         source: u32,
         why: String,
     },
+    /// A buff item whose buff isn't on.
+    UseItem {
+        item: u32,
+        name: &'static str,
+        why: String,
+    },
 }
 
 /// A cast that ended well, waiting for its buff to show.
@@ -1201,6 +1334,8 @@ enum Sent {
     },
     Stance,
     Wield,
+    /// A buff item used.
+    UseItem,
     /// This item on its way back to hand.
     PutBack(u32),
 }
@@ -1209,16 +1344,17 @@ enum Sent {
 const SHOW_WAIT: Duration = Duration::from_secs(4);
 /// Tries in a row before a spell is left for a while.
 const TRIES: u32 = 5;
-/// How long buffs wait for a fight that does not end before a round goes in it.
-pub const FIGHT_WAIT: Duration = Duration::from_secs(120);
-/// A round in a fight never goes under this share of health, in percent: Auto-Heal's line.
-const PASS_HEALTH: u32 = 60;
 /// How long a cast waits for mana over the reserve before it goes anyway.
 pub const MANA_WAIT: Duration = Duration::from_secs(60);
 /// How long the client may stay busy before Auto-Buff steps aside.
 const BUSY_STALE: Duration = Duration::from_secs(10);
-/// Wanting to cast this long with nothing cast is stuck.
-const COMA: Duration = Duration::from_secs(90);
+/// The buffing coma (RynthAiPlugin.cs, BuffComaThresholdMs, BuffComaIdleMs and
+/// BuffComaBypassEveryMs): buffs wanting the turn this long on end,
+const COMA_WANTING: Duration = Duration::from_secs(300);
+/// with nothing cast for this long,
+const COMA_IDLE: Duration = Duration::from_secs(90);
+/// give the others one turn this often.
+const COMA_EVERY: Duration = Duration::from_secs(10);
 /// Tries to go into the magic stance before Auto-Buff steps aside.
 const STANCE_TRIES: u32 = 3;
 
@@ -1274,8 +1410,9 @@ pub struct AutoBuff {
     reading: Option<u32>,
     /// Items whose read had no answer, and when they are tried again.
     read_retry: BTreeMap<u32, Duration>,
-    /// A buff due runs out within a minute, as the last look saw: the round goes before the loot.
-    soon: bool,
+    /// A buff due is on the character with its time running out, as the last look saw
+    /// (RynthAi's AnyBuffOnTimer).
+    due_on_timer: bool,
     /// Mana reads begin then.
     reads_from: Option<Duration>,
     /// Lines for the log.
@@ -1289,8 +1426,8 @@ pub struct AutoBuff {
     fight_held: bool,
     /// Since when buffs due have waited for the fight.
     fight_wait: Option<Duration>,
-    /// A round let through a fight that does not end.
-    fight_pass: bool,
+    /// The rebuff that goes in this fight was said.
+    fight_run_said: bool,
     /// Since when a cast has waited for mana over the reserve.
     mana_wait: Option<Duration>,
     /// What the cast waiting for mana waits on, while it does.
@@ -1299,9 +1436,12 @@ pub struct AutoBuff {
     mana_needed: Option<u32>,
     /// Since when the client has been busy.
     busy_since: Option<Duration>,
-    /// Since when a cast has been wanted, and when one was last sent.
-    cast_wanted: Option<Duration>,
+    /// Since when Auto-Buff has wanted a turn on end, and when a cast was last sent.
+    wanting_since: Option<Duration>,
     last_cast: Option<Duration>,
+    /// When the coma last gave the others a turn, and whether it was said.
+    coma_yield_at: Option<Duration>,
+    coma_said: bool,
     /// When it was last asked what it wants.
     asked: Option<Duration>,
     /// Stance changes sent without the magic stance showing.
@@ -1320,6 +1460,18 @@ pub struct AutoBuff {
     deaths: Option<u32>,
     /// When the character last died: what an item's appraisal from before says is gone.
     died_at: Option<Duration>,
+    /// The character's own buffs last seen on, by category: when each runs out.
+    seen_on: BTreeMap<u32, Duration>,
+    /// Those gone with time still to run, until they are back.
+    dispelled: BTreeSet<u32>,
+    /// There is a fight, as the last ask saw.
+    fighting: bool,
+    /// The cast in hand is of a dispelled buff, to go in the fight.
+    job_dispelled: bool,
+    /// What is known of each buff item's use, by name.
+    used: BTreeMap<&'static str, Used>,
+    /// No buff item is used before then.
+    item_next: Duration,
 }
 
 impl AutoBuff {
@@ -1344,7 +1496,7 @@ impl AutoBuff {
             unread: Vec::new(),
             reading: None,
             read_retry: BTreeMap::new(),
-            soon: false,
+            due_on_timer: false,
             reads_from: None,
             notes: Vec::new(),
             said: BTreeSet::new(),
@@ -1353,13 +1505,15 @@ impl AutoBuff {
             job: None,
             fight_held: false,
             fight_wait: None,
-            fight_pass: false,
+            fight_run_said: false,
             mana_wait: None,
             mana_line: None,
             mana_needed: None,
             busy_since: None,
-            cast_wanted: None,
+            wanting_since: None,
             last_cast: None,
+            coma_yield_at: None,
+            coma_said: false,
             asked: None,
             stance_tries: 0,
             details: Vec::new(),
@@ -1369,7 +1523,92 @@ impl AutoBuff {
             forced: None,
             deaths: None,
             died_at: None,
+            seen_on: BTreeMap::new(),
+            dispelled: BTreeSet::new(),
+            fighting: false,
+            job_dispelled: false,
+            used: BTreeMap::new(),
+            item_next: Duration::ZERO,
         }
+    }
+
+    /// Which of the character's own buffs in `entries` are gone before their time.
+    fn watch_dispels(&mut self, c: &Character, entries: &[Entry], now: Duration) {
+        for e in entries {
+            if e.wanted.item.is_some() || !e.wanted.armor.is_empty() {
+                continue;
+            }
+            let category = e.wanted.family.category;
+            match on_character(c, &self.settings, category) {
+                Some(on) => {
+                    self.dispelled.remove(&category);
+                    match on.left {
+                        Some(left) => self.seen_on.insert(category, now + left),
+                        None => self.seen_on.remove(&category),
+                    };
+                }
+                None => {
+                    if let Some(until) = self.seen_on.remove(&category) {
+                        if until > now + DISPELLED_WITH {
+                            self.dispelled.insert(category);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The next buff item to use, if one's buff isn't on.
+    fn item_job(&mut self, c: &Character, now: Duration) -> Option<Job> {
+        if !self.settings.use_items || self.fighting || now < self.item_next {
+            return None;
+        }
+        for (id, carried) in &c.buff_items {
+            let Some(&(name, spells)) = BUFF_ITEMS
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(carried))
+            else {
+                continue;
+            };
+            let used = self.used.entry(name).or_default();
+            if c.effects.iter().any(|e| spells.contains(&e.spell)) {
+                used.unshown = 0;
+                continue;
+            }
+            if now < used.rest_until || used.at.is_some_and(|t| now.saturating_sub(t) < ITEM_AGAIN)
+            {
+                continue;
+            }
+            if used.unshown >= ITEM_TRIES {
+                used.unshown = 0;
+                used.rest_until = now + ITEM_REST;
+                self.notes.push(format!(
+                    "{name} was used {ITEM_TRIES} times and its buff didn't show. It is tried again in 10 minutes."
+                ));
+                continue;
+            }
+            return Some(Job::UseItem {
+                item: *id,
+                name,
+                why: format!("The buff of {name} isn't on."),
+            });
+        }
+        None
+    }
+
+    /// The buff item `name` is being used: neither it nor one giving the same buff again soon.
+    fn note_use(&mut self, name: &'static str, now: Duration) {
+        let spells = BUFF_ITEMS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(&[][..], |(_, s)| *s);
+        for (other, theirs) in BUFF_ITEMS {
+            if other == name || theirs.iter().any(|s| spells.contains(s)) {
+                self.used.entry(other).or_default().at = Some(now);
+            }
+        }
+        self.used.entry(name).or_default().unshown += 1;
+        self.item_next = now + ITEM_EVERY;
     }
 
     /// The same, telling `need` at each look whether a buff is due.
@@ -1404,7 +1643,9 @@ impl AutoBuff {
         if self.hold_casting.as_ref().is_some_and(|(t, _)| *t <= now) {
             self.hold_casting = None;
         }
-        let idle = !c.fighting;
+        // The early top up only while idle: a fight brings the line back to Rebuff With
+        // (BuffManager.IdleTopOffNow, EndIdleTopOffRun).
+        let idle = !c.fighting && !self.fighting;
         // An appraisal from before the last death no longer says what is on an item.
         let read_since;
         let c = match self.died_at.map(|t| now.saturating_sub(t)) {
@@ -1445,6 +1686,7 @@ impl AutoBuff {
         let counted = without_lent_caster(c, self.round);
         let c: &Character = &counted;
         let mut entries = plan(c, &self.settings, now, idle, &self.items);
+        self.watch_dispels(c, &entries, now);
         self.take_along(c, now, idle, &mut entries);
         self.take_all(&mut entries);
         let (_, missing) = wanted(c, &self.settings);
@@ -1553,20 +1795,37 @@ impl AutoBuff {
         } else {
             Vec::new()
         };
-        // A force rebuff is asked for outright: it waits for no corpse.
-        self.soon = self.forced.is_some()
-            || due
-                .iter()
-                .any(|(w, ..)| runs_out_soon(c, &self.settings, w, &self.items, now));
+        // A buff due that is on with its time running out, an item's and the armor's counted
+        // as such. With Recast dispelled buffs in a fight off, gone buffs alone wait for a
+        // fight's end.
+        self.due_on_timer = due.iter().any(|(w, ..)| {
+            w.item.is_some()
+                || !w.armor.is_empty()
+                || on_character(c, &self.settings, w.family.category).is_some()
+        });
+        let cast = |(w, spell, why): &(Wanted, u32, String)| Job::Cast {
+            name: w.name.clone(),
+            family: w.family,
+            spell: *spell,
+            item: w.item,
+            armor: w.armor.clone(),
+            why: why.clone(),
+        };
         if self.job.is_none() && self.hold_casting.is_none() {
-            self.job = due.first().map(|(w, spell, why)| Job::Cast {
-                name: w.name.clone(),
-                family: w.family,
-                spell: *spell,
-                item: w.item,
-                armor: w.armor.clone(),
-                why: why.clone(),
+            self.job = self.item_job(c, now).or_else(|| due.first().map(cast));
+        }
+        // In a fight a dispelled buff goes first, ahead of a round that can wait.
+        self.job_dispelled = false;
+        if self.settings.recast_dispelled && self.fighting && self.hold_casting.is_none() {
+            let gone = due.iter().find(|(w, ..)| {
+                w.item.is_none()
+                    && w.armor.is_empty()
+                    && self.dispelled.contains(&w.family.category)
             });
+            if let Some(gone) = gone {
+                self.job = Some(cast(gone));
+                self.job_dispelled = true;
+            }
         }
         self.wait_for_mana(c, now);
         let mut doing = Vec::new();
@@ -1594,6 +1853,9 @@ impl AutoBuff {
                 } else {
                     format!("Casting {name}{on}.")
                 });
+            }
+            (Some(Job::UseItem { name, .. }), _) => {
+                doing.push(format!("Using {name}."));
             }
             (Some(Job::Recharge { item, source, .. }), _) => {
                 let it = c.item(*item).map_or("an item", |i| i.name.as_str());
@@ -1764,6 +2026,36 @@ impl AutoBuff {
         self.last_look = None;
     }
 
+    /// What Auto-Buff wants after its look and the fight's hold. Buffs go ahead of looting
+    /// (RynthAi's arbiter puts Buffing first), so no want of it waits for the corpses.
+    fn wants(&self, c: &Character) -> Option<Want> {
+        if self.fight_held {
+            return self
+                .hands_for_fight(c)
+                .map(|_| Want::because("The weapon goes back in hand for the fight."));
+        }
+        if self.showing.is_some() {
+            return Some(Want::because("A buff was cast and is about to show."));
+        }
+        match &self.job {
+            Some(Job::Cast { why, .. } | Job::Recharge { why, .. } | Job::UseItem { why, .. }) => {
+                return Some(Want::because(why.clone()))
+            }
+            None => {}
+        }
+        if self.mana_line.is_some() {
+            return None;
+        }
+        let r = self.round?;
+        Some(Want::because(if r.hands.next_back(c).is_some() {
+            "The weapon goes back in hand."
+        } else if r.from_peace && c.stance != Stance::Peace {
+            "Back to peace after buffing."
+        } else {
+            "The round of buffs is finished."
+        }))
+    }
+
     /// What goes back to hand while a fight holds the round: only while the caster is still
     /// held, or the rest is already on its way.
     fn hands_for_fight(&self, c: &Character) -> Option<(u32, Command)> {
@@ -1799,77 +2091,113 @@ impl AutoBuff {
         Step::Act(command(ActionKind::Use, cmd, &what).yielding())
     }
 
-    /// Whether the fight holds new casts now: a monster near, the character fighting or its
-    /// health falling. After [`FIGHT_WAIT`] of one fight a round goes in it, but never under
-    /// [`PASS_HEALTH`].
-    fn hold_for_fight(&mut self, c: &Character, fight: Fight, now: Duration) -> bool {
+    /// Whether the fight holds new casts now (BuffManager.BuffsWaitForFight). It does in a fight
+    /// with health under Heal At. With Recast dispelled buffs in a fight off it also does in a
+    /// fight with only gone buffs due and no round under way. The start and end of each wait with a cast due are
+    /// said, and once a fight a rebuff that goes in it.
+    fn hold_for_fight(&mut self, view: &View<'_>, now: Duration) -> bool {
+        let fight = view.world.fight;
         let due = matches!(self.job, Some(Job::Cast { .. }));
         if !fight.on() {
+            self.fight_run_said = false;
+        }
+        let hurt = fight.on() && crate::fight::under_heal_at(view.world);
+        let dispel_wait = fight.on()
+            && !hurt
+            && !self.settings.recast_dispelled
+            && self.forced.is_none()
+            && self.round.is_none()
+            && due
+            && !self.due_on_timer;
+        if !(hurt || dispel_wait) {
             if let Some(since) = self.fight_wait.take() {
+                let why = if fight.on() {
+                    "health is back over Heal At"
+                } else {
+                    "the fight is over"
+                };
                 self.details.push(format!(
-                    "Buffs go on because the fight is over. They waited {}.",
+                    "Buffs go on because {why}. They waited {}.",
                     crate::watchdog::spoken(Duration::from_secs(
                         now.saturating_sub(since).as_secs().max(1)
                     ))
                 ));
             }
-            if std::mem::take(&mut self.fight_pass) {
-                self.details
-                    .push("The round in the fight ended with the fight.".into());
+            if fight.on() && due && !self.fight_run_said {
+                self.fight_run_said = true;
+                self.details.push(if self.forced.is_some() {
+                    format!(
+                        "Rebuffing in the fight because {}. It is the force rebuff you asked for.",
+                        fight.words()
+                    )
+                } else {
+                    format!(
+                        "Rebuffing in the fight because {}. A buff is at its time or gone, so it goes now.",
+                        fight.words()
+                    )
+                });
             }
             return false;
         }
-        let hurt = c.health.1 > 0
-            && u64::from(c.health.0) * 100 < u64::from(c.health.1) * u64::from(PASS_HEALTH);
-        if self.fight_pass {
-            if due {
-                return hurt;
-            }
-            self.fight_pass = false;
-            self.details.push("The round in the fight is done.".into());
-            return true;
-        }
-        if !due {
-            return true;
-        }
-        let since = *self.fight_wait.get_or_insert_with(|| {
-            self.details.push(format!(
-                "Buffs wait for the fight because {}.",
-                fight.words()
-            ));
-            now
-        });
-        if now.saturating_sub(since) >= FIGHT_WAIT && !hurt {
-            self.fight_wait = None;
-            self.fight_pass = true;
-            self.notes.push(
-                "Buffs waited 2 minutes for a fight that does not end, so a round goes now.".into(),
-            );
-            return false;
+        if due && self.fight_wait.is_none() {
+            self.fight_wait = Some(now);
+            let line = if dispel_wait {
+                format!(
+                    "Buffs wait for the fight because {}. Only gone buffs are due, and Recast dispelled buffs in a fight is off.",
+                    fight.words()
+                )
+            } else {
+                let hp = view.world.character.as_deref().map_or(0, |c| {
+                    u32::try_from(u64::from(c.health.0) * 100 / u64::from(c.health.1.max(1)))
+                        .unwrap_or(100)
+                });
+                format!(
+                    "Buffs wait for the fight because {} and health is {hp}%, under Heal At {}%. The heals go first.",
+                    fight.words(),
+                    view.world.heal_at.unwrap_or(0)
+                )
+            };
+            self.details.push(line);
         }
         true
     }
 
-    /// Wanting to cast for a long while with nothing cast: Auto-Buff steps aside a while so the
-    /// others can act.
-    fn check_coma(&mut self, now: Duration) {
+    /// The buffing coma (RynthAiPlugin.cs): Auto-Buff has wanted a turn for [`COMA_WANTING`] on
+    /// end and cast nothing for [`COMA_IDLE`]. It gives the others one turn every [`COMA_EVERY`]
+    /// so combat can put a stuck stance right, says so once, and takes its turn back the next
+    /// tick. Whether this ask is that one turn.
+    fn coma_yields(&mut self, wanting: bool, now: Duration) -> bool {
         let asked = self.asked.replace(now);
-        let gap = asked.is_none_or(|t| now.saturating_sub(t) > Duration::from_secs(5));
-        if gap || !matches!(self.job, Some(Job::Cast { .. })) {
-            self.cast_wanted = None;
+        // Not asked for a while (switched off, paused): a new want.
+        if !wanting || asked.is_none_or(|t| now.saturating_sub(t) > Duration::from_secs(5)) {
+            self.wanting_since = None;
+            self.coma_said = false;
         }
-        if !matches!(self.job, Some(Job::Cast { .. })) {
-            return;
+        if !wanting {
+            return false;
         }
-        let since = *self.cast_wanted.get_or_insert(now);
-        let since = self.last_cast.map_or(since, |t| t.max(since));
-        if now.saturating_sub(since) >= COMA {
-            let line = "Auto-Buff has wanted to cast for 90 seconds and cast nothing, so it steps aside for 10 seconds. The stance may be stuck.".to_owned();
-            self.notes.push(line.clone());
-            self.hold_casting = Some((now + Duration::from_secs(10), line));
-            self.cast_wanted = None;
-            self.job = None;
+        let since = *self.wanting_since.get_or_insert(now);
+        let idle = self
+            .last_cast
+            .map_or(Duration::MAX, |t| now.saturating_sub(t));
+        let wanted = now.saturating_sub(since);
+        if wanted <= COMA_WANTING
+            || idle <= COMA_IDLE
+            || self
+                .coma_yield_at
+                .is_some_and(|t| now.saturating_sub(t) <= COMA_EVERY)
+        {
+            return false;
         }
+        self.coma_yield_at = Some(now);
+        if !self.coma_said {
+            self.coma_said = true;
+            self.notes.push(format!(
+                "Auto-Buff has wanted a turn for {} with buffs still due and cast nothing for 90 seconds, so it gives the others a turn every 10 seconds. The stance may be stuck.",
+                crate::watchdog::spoken(Duration::from_secs(wanted.as_secs() / 60 * 60))
+            ));
+        }
+        true
     }
 
     /// A worn item under the line and a source to refill it from.
@@ -2032,7 +2360,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
 
     // A round is under way while a buff is to be cast, shows, or waits for mana or for a read.
     fn buff_run(&mut self, view: &View<'_>) -> Option<BuffRun> {
-        if view.world.fight.on() && !self.fight_pass {
+        if view.world.fight.on() && (self.fight_held || crate::fight::under_heal_at(view.world)) {
             return None;
         }
         let c = Self::character(view)?.clone();
@@ -2064,45 +2392,23 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
         let c = Self::character(view)?.clone();
         let now = view.now;
+        let fighting = view.world.fight.on();
+        let turned = std::mem::replace(&mut self.fighting, fighting) != fighting;
         // A new look each second, and at once after an answer.
-        if self
-            .last_look
-            .is_none_or(|t| now.saturating_sub(t) >= Duration::from_secs(1))
+        if turned
+            || self
+                .last_look
+                .is_none_or(|t| now.saturating_sub(t) >= Duration::from_secs(1))
         {
             self.look(&c, now);
         }
-        self.fight_held = self.hold_for_fight(&c, view.world.fight, now);
-        if self.fight_held {
-            self.cast_wanted = None;
-            return self
-                .hands_for_fight(&c)
-                .map(|_| Want::because("The weapon goes back in hand for the fight."));
-        }
-        self.check_coma(now);
-        if self.showing.is_some() {
-            return Some(Want::because("A buff was cast and is about to show."));
-        }
-        match &self.job {
-            // A round waits until the corpses near are looted, unless a buff runs out soon.
-            Some(Job::Cast { why, .. }) if !self.soon => {
-                return Some(Want::because(why.clone()).after_loot())
-            }
-            Some(Job::Cast { why, .. } | Job::Recharge { why, .. }) => {
-                return Some(Want::because(why.clone()))
-            }
-            None => {}
-        }
-        if self.mana_line.is_some() {
+        self.fight_held = self.hold_for_fight(view, now);
+        let want = self.wants(&c);
+        // The coma's one turn for the others.
+        if self.coma_yields(want.is_some(), now) {
             return None;
         }
-        let r = self.round?;
-        Some(Want::because(if r.hands.next_back(&c).is_some() {
-            "The weapon goes back in hand."
-        } else if r.from_peace && c.stance != Stance::Peace {
-            "Back to peace after buffing."
-        } else {
-            "The round of buffs is finished."
-        }))
+        want
     }
 
     fn next(&mut self, view: &View<'_>, _budget: &mut Budget<'_>) -> Step<C> {
@@ -2211,6 +2517,19 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             });
         };
         match job {
+            Job::UseItem { item, name, .. } => {
+                if !c.items_ready {
+                    return Step::Working;
+                }
+                self.note_use(name, now);
+                self.job = None;
+                self.sent = Some(Sent::UseItem);
+                Step::Act(command(
+                    ActionKind::Use,
+                    Command::Use(item),
+                    &format!("using {name}"),
+                ))
+            }
             Job::Recharge { item, source, .. } => {
                 self.sent = Some(Sent::Recharge { item, source });
                 let it = c.item(item).map_or("an item", |i| i.name.as_str());
@@ -2297,8 +2616,18 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                     }
                     None => format!("casting {spell_name}"),
                 };
-                // An armor spell cast on oneself names the character as its target.
-                let target = item.or_else(|| (!armor.is_empty()).then_some(c.id));
+                if self
+                    .last_cast
+                    .is_some_and(|t| now.saturating_sub(t) < self.settings.cast_interval)
+                {
+                    return Step::Working;
+                }
+                // An armor spell cast on oneself names the character as its target, and so does
+                // a fellowship's spell that is not cast on oneself, lest it go on what is
+                // selected.
+                let shared = c.book.catalogue.fellowship.contains(&spell)
+                    && sp.is_some_and(|s| s.family.aim != Aim::Caster);
+                let target = item.or_else(|| (!armor.is_empty() || shared).then_some(c.id));
                 self.last_cast = Some(now);
                 self.sent = Some(Sent::Cast {
                     name,
@@ -2332,6 +2661,14 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             Answer::Failed(why) | Answer::Refused(why) => Some(why.clone()),
             Answer::TimedOut => Some("no answer came".to_owned()),
         };
+        // A buff item that did not take is tried again in its own time.
+        if sent == Sent::UseItem {
+            if let Some(why) = failure {
+                self.details
+                    .push(format!("A buff item was not used: {why}"));
+            }
+            return After::More;
+        }
         if let Answer::Refused(why) = answer {
             // The gate or the client refused it: no casting for a minute, or every tick would ask.
             let line = format!("Auto-Buff waits a minute: {why}");
@@ -2494,6 +2831,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 }
                 After::More
             }
+            Sent::UseItem => After::More,
             Sent::Stance | Sent::Wield => {
                 if let Some(why) = failure {
                     let line = format!("Auto-Buff could not get ready to cast: {why}");
@@ -2532,7 +2870,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
     // one's mana when it is due.
     fn background(&mut self, view: &View<'_>) -> Option<Action<C>> {
         // Nothing goes in the host's queue beside combat's attacks.
-        if self.reading.is_some() || (view.world.fight.on() && !self.fight_pass) {
+        if self.reading.is_some() || view.world.fight.on() {
             return None;
         }
         let c = Self::character(view)?.clone();
@@ -2595,6 +2933,8 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         if self.deaths.is_some_and(|d| deaths > d) {
             self.items.clear();
             self.spells_read.clear();
+            self.seen_on.clear();
+            self.dispelled.clear();
             self.died_at = Some(view.now);
             self.last_look = None;
             self.details.push(
@@ -2618,6 +2958,9 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
         self.job = None;
         self.last_look = None;
         self.busy_since = None;
+        self.seen_on.clear();
+        self.dispelled.clear();
+        self.job_dispelled = false;
     }
 
     fn take_notes(&mut self) -> Vec<String> {
@@ -2660,6 +3003,24 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 self.settings.refresh_under = Duration::from_secs(u64::from(m.min(600)) * 60);
                 self.job = None;
                 self.last_look = None;
+            }
+            ("recast_dispelled" | "skip_unusable" | "use_buff_items" | "fellowship_buffs", v) => {
+                let on = crate::loot::yes_no(key, v)?;
+                match key {
+                    "recast_dispelled" => self.settings.recast_dispelled = on,
+                    "skip_unusable" => self.settings.skip_unusable = on,
+                    "use_buff_items" => self.settings.use_items = on,
+                    _ => self.settings.fellowship = on,
+                }
+                self.job = None;
+                self.last_look = None;
+            }
+            ("cast_interval_ms", v) => {
+                let ms = v
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("{key} takes a whole number of milliseconds."))?;
+                self.settings.cast_interval = Duration::from_millis(ms.min(1500));
             }
             ("cast_over_item_buffs", v) => {
                 self.settings.cast_over_item_buffs = crate::loot::yes_no(key, v)?;

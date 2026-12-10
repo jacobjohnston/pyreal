@@ -380,10 +380,32 @@ pub trait Activity<C> {
     fn starves_after(&self) -> Option<Duration> {
         None
     }
-    /// Its walks and uses in flight stop for combat when a reachable monster is close or striking
-    /// ([`crate::fight::Threat::pressing`]): the action is answered [`GAVE_WAY`].
+    /// Its walks and uses in flight stop for Auto-Combat when combat wants a turn and
+    /// [`Self::fight_cuts_in`] says so: the action is answered [`GAVE_WAY`].
     fn gives_way_to_fights(&self) -> bool {
         false
+    }
+    /// Whether Auto-Combat wanting a turn stops its walk or use in flight, given the monsters
+    /// about and whether the turn it has was given for starving. RynthAi gives combat the tick
+    /// whenever a monster is within Monster Range, by the arbiter's default order in
+    /// RynthAiPlugin.cs. A starved turn gives way only to a monster close or striking
+    /// (IsLootStarvedTurn).
+    fn fight_cuts_in(&self, threat: &crate::fight::Threat, starved: bool) -> bool {
+        threat.pressing() || !starved
+    }
+    /// Its Heal At, for the activity that heals: what buffs and Boost Loot weigh health against.
+    fn heal_at(&self) -> Option<u32> {
+        None
+    }
+    /// The health line health is under now and its value, by its name ("Heal At"), for the line
+    /// that says who stopped automation (RynthAi's BuffManager.HealLineNow).
+    fn health_line(&self, _view: &View<'_>) -> Option<(&'static str, u32)> {
+        None
+    }
+    /// Its Monster Range in metres, for Auto-Combat: a reachable monster within it is a fight
+    /// for the item chores and for a loot walk in flight.
+    fn monster_range(&self) -> Option<f32> {
+        None
     }
     /// Its answers take [`GAVE_WAY`] as "choose again": an action of its own held back is dropped
     /// for an activity before it that wants a turn, rather than sent first.

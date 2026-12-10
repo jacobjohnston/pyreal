@@ -292,7 +292,7 @@ fn equal_ranks_go_urgent_first_then_own_class_then_the_one_added_first() {
 }
 
 #[test]
-fn combat_cuts_into_a_loot_walk_while_a_reachable_monster_is_close() {
+fn combat_cuts_into_a_loot_walk_when_it_wants_a_turn() {
     let mut r = Rig::new();
     let loot = stub(
         &mut r,
@@ -314,13 +314,10 @@ fn combat_cuts_into_a_loot_walk_while_a_reachable_monster_is_close() {
     r.on(BotFeature::Combat).unwrap();
     r.tick();
     assert_eq!(r.world.whats(), ["loot"]);
-    // A monster 12 m off: combat waits for the loot step.
+    // Combat wanting a turn for a monster 12 m off, within its range: the loot step stops, its
+    // job kept, and combat has the turn (RynthAi's arbiter puts combat ahead of looting).
     combat.borrow_mut().want = Some(Want::because("A drudge is 12 metres off."));
     r.world.obs = observed(vec![monster(9, 12.0, Some(true))]);
-    r.after(0.5);
-    assert!(r.world.calls.iter().all(|c| !c.starts_with("cancel")));
-    // Close: the loot step stops, its job kept, and combat has the turn.
-    r.world.obs = observed(vec![monster(9, 3.0, Some(true))]);
     r.after(0.5);
     assert_eq!(r.world.count("cancel 1"), 1, "{:?}", r.world.calls);
     assert_eq!(
@@ -364,10 +361,17 @@ fn work_beside_the_turn_goes_with_an_action_in_flight_at_most_one_every_5_second
     assert_eq!(buff.borrow().background_answers, [Answer::Done]);
     // The next is held until 5 seconds after the last.
     buff.borrow_mut().background = read();
+    let reads = |r: &Rig| {
+        r.world
+            .whats()
+            .iter()
+            .filter(|w| w.starts_with("reading"))
+            .count()
+    };
     r.run(4.0, 0.5);
-    assert_eq!(r.world.sent.len(), 2);
+    assert_eq!(reads(&r), 1);
     r.run(1.0, 0.5);
-    assert_eq!(r.world.sent.len(), 3);
+    assert_eq!(reads(&r), 2);
     assert_eq!(
         r.auto.current(),
         Some("loot"),
@@ -398,4 +402,73 @@ fn a_route_or_loot_boosted_above_its_class_still_waits_out_autovendors_errand() 
         r.run(3.0, 0.5);
         assert_eq!(r.world.whats(), [id], "{id} acted during the errand");
     }
+}
+
+// ActivityArbiter.Decide: with Boost Nav and Boost Loot both on, the route goes first. Both are
+// raised to buffs, and the one raised from further down wins.
+#[test]
+fn boost_nav_goes_before_boost_loot() {
+    let mut r = Rig::new();
+    stub(
+        &mut r,
+        "boost-loot",
+        Priority::Buffs,
+        Priority::Loot,
+        BotFeature::Loot,
+        Some(Want::looting("The Corpse of Drudge is near.")),
+    );
+    stub(
+        &mut r,
+        "boost-nav",
+        Priority::Buffs,
+        Priority::Travel,
+        BotFeature::CombatRoute,
+        Some(Want::because("The next point of the route.")),
+    );
+    r.on(BotFeature::Loot).unwrap();
+    r.on(BotFeature::CombatRoute).unwrap();
+    r.tick();
+    assert_eq!(r.auto.current(), Some("boost-nav"));
+}
+
+// RynthAi runs no combat, looting or navigation while AutoVendor works, and BuffManager still runs.
+#[test]
+fn autovendors_errand_holds_combat_and_lets_buffs_go() {
+    let mut r = Rig::new();
+    stub(
+        &mut r,
+        "combat",
+        Priority::Combat,
+        Priority::Combat,
+        BotFeature::Combat,
+        Some(Want::because("A drudge is near.")),
+    );
+    stub(
+        &mut r,
+        "buff",
+        Priority::Buffs,
+        Priority::Buffs,
+        BotFeature::SelfBuff,
+        None,
+    );
+    r.on(BotFeature::Combat).unwrap();
+    r.on(BotFeature::SelfBuff).unwrap();
+    r.auto.set_errand(&mut r.world, true);
+    r.tick();
+    assert_eq!(r.auto.current(), None, "combat waits for the errand");
+    let buff = stub(
+        &mut r,
+        "buff-due",
+        Priority::Buffs,
+        Priority::Buffs,
+        BotFeature::SelfBuff,
+        Some(Want::because("Strength Self is due.")),
+    );
+    r.after(0.5);
+    assert_eq!(r.auto.current(), Some("buff-due"));
+    buff.borrow_mut().want = None;
+    r.world.answer_last(Ok(()));
+    r.auto.set_errand(&mut r.world, false);
+    r.run(1.0, 0.5);
+    assert_eq!(r.auto.current(), Some("combat"));
 }

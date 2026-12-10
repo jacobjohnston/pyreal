@@ -2,9 +2,9 @@
 # Written by `cargo xtask sim --write-coverage`; don't edit. coverage.toml has the first version's.
 
 [features]
-self_buff = ["casts-in-magic-mode", "components-run-out", "recall-when-components-run-low", "portal-walk-holds", "combat-keeps-heal-and-buff-on", "loot-run-keeps-the-controls", "reads-wait-for-the-loot-run", "buffs-wait-for-near-corpses", "unseen-monster-behind-a-wall-is-no-fight"]
+self_buff = ["casts-in-magic-mode", "components-run-out", "recall-when-components-run-low", "portal-walk-holds", "combat-keeps-heal-and-buff-on", "loot-run-keeps-the-controls", "reads-wait-for-the-loot-run", "buffs-go-before-near-corpses", "unseen-monster-behind-a-wall-is-no-fight"]
 vitals = ["potions-on-cooldown", "top-off-between-fights", "emergency-kit-first", "caster-swap-to-heal", "stamina-to-health-first", "life-mage-drinks-no-potions", "combat-gets-the-turn-when-heals-fail", "combat-keeps-heal-and-buff-on", "combat-refused-where-heal-is-not-allowed", "drain-heals-in-a-fight"]
-loot = ["corpse-behind-a-wall-is-walked-round", "corpse-beyond-a-portal-is-not-walked-into-it", "archer-holds-looting", "chest-opened-with-its-key", "chest-looted-again-after-its-reset", "house-storage-left-alone", "strangers-hunt-the-camp", "corpse-that-never-opens", "two-slots-kept-free", "known-scroll-left", "glenden-wood-kills-looted-eor", "loot-run-keeps-the-controls", "fight-outranks-a-begun-corpse", "struck-mid-walk-fights", "reads-wait-for-the-loot-run", "buffs-wait-for-near-corpses", "unseen-monster-behind-a-wall-is-no-fight", "loot-starves-after-8-seconds"]
+loot = ["corpse-behind-a-wall-is-walked-round", "corpse-beyond-a-portal-is-not-walked-into-it", "archer-holds-looting", "chest-opened-with-its-key", "chest-looted-again-after-its-reset", "house-storage-left-alone", "strangers-hunt-the-camp", "corpse-that-never-opens", "two-slots-kept-free", "known-scroll-left", "glenden-wood-kills-looted-eor", "loot-run-keeps-the-controls", "fight-outranks-a-begun-corpse", "struck-mid-walk-fights", "reads-wait-for-the-loot-run", "buffs-go-before-near-corpses", "unseen-monster-behind-a-wall-is-no-fight", "loot-starves-after-8-seconds"]
 vendor_trip = []
 follow = []
 macros = []
@@ -16,9 +16,9 @@ combat_unattended = ["recall-on-death-by-spell", "recall-on-death-by-item"]
 
 [activities]
 "Auto-Heal" = ["potions-on-cooldown", "top-off-between-fights", "emergency-kit-first", "caster-swap-to-heal", "stamina-to-health-first", "life-mage-drinks-no-potions", "combat-gets-the-turn-when-heals-fail", "combat-keeps-heal-and-buff-on", "drain-heals-in-a-fight"]
-"Auto-Buff" = ["casts-in-magic-mode", "components-run-out", "recall-when-components-run-low", "portal-walk-holds", "combat-keeps-heal-and-buff-on", "loot-run-keeps-the-controls", "reads-wait-for-the-loot-run", "buffs-wait-for-near-corpses", "unseen-monster-behind-a-wall-is-no-fight"]
+"Auto-Buff" = ["casts-in-magic-mode", "components-run-out", "recall-when-components-run-low", "portal-walk-holds", "combat-keeps-heal-and-buff-on", "loot-run-keeps-the-controls", "reads-wait-for-the-loot-run", "buffs-go-before-near-corpses", "unseen-monster-behind-a-wall-is-no-fight"]
 "Stay alive" = []
-"Auto-Loot" = ["corpse-behind-a-wall-is-walked-round", "corpse-beyond-a-portal-is-not-walked-into-it", "archer-holds-looting", "chest-opened-with-its-key", "chest-looted-again-after-its-reset", "house-storage-left-alone", "strangers-hunt-the-camp", "corpse-that-never-opens", "two-slots-kept-free", "known-scroll-left", "glenden-wood-kills-looted-eor", "loot-run-keeps-the-controls", "fight-outranks-a-begun-corpse", "struck-mid-walk-fights", "reads-wait-for-the-loot-run", "buffs-wait-for-near-corpses", "unseen-monster-behind-a-wall-is-no-fight", "loot-starves-after-8-seconds"]
+"Auto-Loot" = ["corpse-behind-a-wall-is-walked-round", "corpse-beyond-a-portal-is-not-walked-into-it", "archer-holds-looting", "chest-opened-with-its-key", "chest-looted-again-after-its-reset", "house-storage-left-alone", "strangers-hunt-the-camp", "corpse-that-never-opens", "two-slots-kept-free", "known-scroll-left", "glenden-wood-kills-looted-eor", "loot-run-keeps-the-controls", "fight-outranks-a-begun-corpse", "struck-mid-walk-fights", "reads-wait-for-the-loot-run", "buffs-go-before-near-corpses", "unseen-monster-behind-a-wall-is-no-fight", "loot-starves-after-8-seconds"]
 "Auto-Sell" = []
 "Follow and assist" = []
 "Keep Hunting While Away" = ["recall-on-death-by-spell", "recall-on-death-by-item"]

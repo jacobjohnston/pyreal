@@ -322,6 +322,7 @@ fn the_fight_waits_for_its_kills_corpse_before_moving_on() {
     let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
     f.world.obs.inventory = Some(Arc::new(Inventory::default()));
     on(&mut f);
+    looting(&mut f);
     f.run(20);
     assert!(f.hp(1) <= 0);
     f.bury();
@@ -351,15 +352,52 @@ fn the_fight_waits_for_its_kills_corpse_before_moving_on() {
     }));
     f.run(3);
     assert_ne!(f.engine.current(), Some("auto-combat"));
-    // With no corpse it lets go after 4 seconds.
+    // With no corpse it lets go after the death not learned yet, 2.5 seconds, and 1 more.
     let mut g = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
     on(&mut g);
+    looting(&mut g);
     g.run(20);
     g.bury();
-    g.run(25);
+    g.run(10);
     assert_eq!(g.engine.current(), Some("auto-combat"));
     g.run(30);
     assert_ne!(g.engine.current(), Some("auto-combat"));
+}
+
+/// Auto-Loot counted as running for the death wait: it has no activity in the fight's sample.
+fn looting(f: &mut Fight) {
+    f.switch(BotFeature::Loot, true).expect("allowed");
+}
+
+// RynthAiPlugin.DeathWait.cs: with Auto-Loot off there is no death wait, and after two kills in a
+// row of one monster with no corpse, its kills start none.
+#[test]
+fn no_death_wait_with_looting_off_or_after_two_kills_that_left_no_corpse() {
+    let kill = |f: &mut Fight, id: u32| {
+        f.run(20);
+        assert!(f.hp(id) <= 0);
+        f.bury();
+        f.run(2);
+    };
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    on(&mut f);
+    kill(&mut f, 1);
+    assert_ne!(f.engine.current(), Some("auto-combat"), "looting is off");
+    let mut g = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    on(&mut g);
+    looting(&mut g);
+    for id in 1..=3 {
+        if id > 1 {
+            g.field.monsters = vec![monster(id, "Drudge Skulker", 3.0)];
+            g.tough(id, 100);
+            g.set();
+        }
+        kill(&mut g, id);
+        let n = id - 1;
+        let waits = g.engine.current() == Some("auto-combat");
+        assert_eq!(waits, n < 2, "kill {n}");
+        g.run(40);
+    }
 }
 
 #[test]

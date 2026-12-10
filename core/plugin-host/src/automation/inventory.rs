@@ -165,6 +165,19 @@ impl Looting {
         }
     }
 
+    /// The same profile and marks, judging as the Rynth looter does: for Pickup with macro
+    /// off, which loots while the looter itself is off.
+    #[must_use]
+    pub fn for_pickup(&self) -> Self {
+        Self {
+            profile: self.profile.clone(),
+            profile_error: self.profile_error.clone(),
+            rynth: true,
+            marks: self.marks.clone(),
+            ..Self::default()
+        }
+    }
+
     /// The names on the Items window's weapons and items lists, which are kept.
     pub fn set_listed(&mut self, names: Vec<String>) {
         self.listed = names;
@@ -429,8 +442,9 @@ impl Looting {
                     },
                 },
             );
+            // The tool must be carried: one lying in an open corpse or chest is no use.
             if w.pwd.obj_type & item_type::TINKERING_TOOL != 0
-                && container != 0
+                && inv.is_pack(container)
                 && inv.salvage_tool.is_none()
             {
                 inv.salvage_tool = Some(id.0);
@@ -921,8 +935,8 @@ impl Looting {
         lines
     }
 
-    /// The profile's verdict on `item`; for a Sell verdict, also whether it is sure and whether a
-    /// Keep rule may keep the item.
+    /// The profile's verdict on `item`; for a Sell verdict, and for the Rynth looter's Salvage
+    /// verdict, also whether it is sure and whether a Keep rule may keep the item.
     fn judge(
         &self,
         frame: &HookFrame<'_>,
@@ -951,7 +965,7 @@ impl Looting {
         } else {
             Judgement::new(Verdict::Leave, None)
         };
-        if j.verdict == Verdict::Sell {
+        if j.verdict == Verdict::Sell || (self.rynth && j.verdict == Verdict::Salvage) {
             let sale = profile.sale(frame.world, &ch, item);
             j.certain = sale.certain;
             j.kept_by = sale.kept_by.map(|(r, how)| pyreal_automation::KeptBy {

@@ -480,9 +480,15 @@ pub struct SightRules {
     /// The farthest a missile or an arc spell is sent along its arc, metres; 0 sets no limit.
     pub arrow_length: f32,
     pub spell_length: f32,
+    /// Melee reaches a monster within [`SightRules::MELEE_THROUGH`] metres even when a wall
+    /// stands in the line of sight, as RynthAi's "Melee through walls" does, though not across a
+    /// building's outer wall.
+    pub melee_through_walls: bool,
 }
 
 impl SightRules {
+    /// How near a monster melee reaches through a wall, metres (RynthAi's `MeleeIgnoresLosWithin`).
+    pub const MELEE_THROUGH: f32 = 4.0;
     /// The speeds a player may set, in metres a second.
     pub const SPEEDS: std::ops::RangeInclusive<f32> = 10.0..=80.0;
     /// The arc heights a player may set, and the arc lengths, in metres.
@@ -509,6 +515,7 @@ impl Default for SightRules {
             spell_height: 0.0,
             arrow_length: 0.0,
             spell_length: 0.0,
+            melee_through_walls: true,
         }
     }
 }
@@ -620,6 +627,11 @@ pub struct CombatSettings {
     /// A weapon is swapped for another picked by weakness only when that one gets this many
     /// percent more through.
     pub swap_gain_percent: u32,
+    /// The least time between two spells cast in a fight, debuffs among them. The first spell
+    /// at a new target waits at most 300 ms. Buffing has its own.
+    pub spell_delay: Duration,
+    /// With nothing to fight, put the weapon up and go to peace mode.
+    pub peace_when_idle: bool,
     pub sight: SightRules,
 }
 
@@ -675,6 +687,8 @@ impl Default for CombatSettings {
             leave_unreached: LEAVE_UNREACHED_FOR,
             attack_settle: ATTACK_SETTLE,
             swap_gain_percent: SWAP_GAIN_PERCENT,
+            spell_delay: SPELL_DELAY,
+            peace_when_idle: true,
             sight: SightRules::default(),
         }
     }
@@ -791,6 +805,17 @@ const BLANK_SWINGS: usize = 1;
 /// until it is seen or has been left as long as any other, so that the fight doesn't walk
 /// round a wall to what it has just given up on.
 const LEAVE_UNREACHED_FOR: Duration = Duration::from_secs(30);
+/// The least time between two spells in a fight, unless the settings say: RynthAi's.
+const SPELL_DELAY: Duration = Duration::from_millis(1500);
+/// A new target's first spell waits no longer than this after the last spell.
+const SPELL_ON_NEW_TARGET: Duration = Duration::from_millis(300);
+/// A fighting stance held this long with nothing going on is idle. Another feature that
+/// took the stance up has used it by then.
+const IDLE_BEFORE_PEACE: Duration = Duration::from_secs(2);
+/// Peace that didn't take is asked for again after this, doubled every fourth try...
+const PEACE_AGAIN: Duration = Duration::from_millis(500);
+/// ...up to this.
+const PEACE_AGAIN_MOST: Duration = Duration::from_secs(15);
 /// An attack's hit, evade or resist comes within this long of its answer.
 const ATTACK_SETTLE: Duration = Duration::from_millis(1500);
 /// A target still and unheard of this long after the re-issued attack is a ghost...
@@ -873,8 +898,17 @@ const ON_YOU: f32 = 5.0;
 const LOCKED_FAR: f32 = 6.5;
 /// Ranking by health, another must have this much less health's share to be switched to.
 const WEAKER_BY: f32 = 0.05;
-/// After a kill, the fight waits this long at most for its corpse before anything moves on.
-const CORPSE_WAIT: Duration = Duration::from_secs(4);
+/// The death wait (RynthAiPlugin.DeathWait.cs): after a kill with Auto-Loot on, nothing moves on
+/// for the monster's death animation, learned per monster this session, or this long while it is
+/// not learned (DeathWaitDefaultMs),
+const DEATH_DEFAULT: Duration = Duration::from_millis(2500);
+/// and this long more for the corpse to come and be seen (DeathWaitExtraMs).
+const DEATH_EXTRA: Duration = Duration::from_secs(1);
+/// A learned death longer than this is no death animation (DeathWaitMaxDeathMs).
+const DEATH_MAX: Duration = Duration::from_secs(8);
+/// Kills in a row with no corpse after which a dungeon landblock or a monster gets no wait
+/// (NoCorpseSkipAfter).
+const NO_CORPSE_SKIP: u32 = 2;
 /// A slayer whose bonus is not known counts this much.
 const SLAYER_UNKNOWN: f32 = 1.15;
 /// A slayer bonus must be over this to count.
@@ -1031,6 +1065,95 @@ fn off_by(a: f32, b: f32) -> f32 {
     ((a - b + 540.0).rem_euclid(360.0) - 180.0).abs()
 }
 
+/// The death wait's state: how long each monster's death took, kills in a row that left no
+/// corpse by dungeon landblock and by name, and the kill being waited for.
+#[derive(Debug, Default)]
+struct DeathWait {
+    /// Auto-Loot runs: only then is a corpse waited for (DeathWaitCanRun).
+    loot_on: bool,
+    /// Deaths timed and their time all told, by monster name.
+    timed: BTreeMap<String, (u32, Duration)>,
+    no_corpse_here: BTreeMap<u32, u32>,
+    no_corpse_name: BTreeMap<String, u32>,
+    /// The kill waited for: when, and its dungeon landblock (0 outdoors).
+    kill: Option<(Duration, u32)>,
+}
+
+impl DeathWait {
+    /// The dungeon landblock the character stands in, 0 outdoors.
+    fn landblock(w: &Observation) -> u32 {
+        w.position
+            .filter(Place::indoors)
+            .map_or(0, |p| p.cell >> 16)
+    }
+
+    /// The wait for the corpse of a kill of `name` at `now` (StartDeathWait): its learned death,
+    /// or [`DEATH_DEFAULT`], and [`DEATH_EXTRA`] more. None when Auto-Loot is off or the kills
+    /// here or of that monster have left no corpse lately, with the line that says so.
+    fn start(&mut self, name: &str, w: &Observation, now: Duration) -> (Option<Duration>, String) {
+        if !self.loot_on {
+            return (None, String::new());
+        }
+        let here = Self::landblock(w);
+        if here != 0 && self.no_corpse_here.get(&here).copied().unwrap_or(0) >= NO_CORPSE_SKIP {
+            return (
+                None,
+                format!("No wait for the corpse of {name}, since the last kills here left none."),
+            );
+        }
+        if self.no_corpse_name.get(name).copied().unwrap_or(0) >= NO_CORPSE_SKIP {
+            return (
+                None,
+                format!("No wait for the corpse of {name}, since its last kills left none."),
+            );
+        }
+        self.kill = Some((now, here));
+        let learned = self
+            .timed
+            .get(name)
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, all)| (*all / *n).min(DEATH_MAX));
+        let death = learned.unwrap_or(DEATH_DEFAULT);
+        let why = if learned.is_some() {
+            "its death is learned"
+        } else {
+            "its death is not learned yet"
+        };
+        (
+            Some(death + DEATH_EXTRA),
+            format!(
+                "Waiting up to {:.1} seconds for the corpse of {name}, since {why}.",
+                (death + DEATH_EXTRA).as_secs_f32()
+            ),
+        )
+    }
+
+    /// The kill's corpse came at `now` (NoteCorpseCreated): its death is timed, and the kills
+    /// here and of that monster wait for a corpse again.
+    fn corpse(&mut self, name: &str, now: Duration) {
+        if let Some((at, here)) = self.kill.take() {
+            let took = now.saturating_sub(at);
+            if took <= DEATH_MAX {
+                let e = self.timed.entry(name.to_owned()).or_default();
+                e.0 += 1;
+                e.1 += took;
+            }
+            self.no_corpse_here.remove(&here);
+        }
+        self.no_corpse_name.remove(name);
+    }
+
+    /// No corpse came in the wait (NoteNoCorpse): counted for the landblock and the monster.
+    fn none_came(&mut self, name: &str) {
+        if let Some((_, here)) = self.kill.take() {
+            if here != 0 {
+                *self.no_corpse_here.entry(here).or_default() += 1;
+            }
+        }
+        *self.no_corpse_name.entry(name.to_owned()).or_default() += 1;
+    }
+}
+
 /// What the character's kills of one name have taught: their damage and casts all told.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Learned {
@@ -1126,6 +1249,13 @@ struct State {
     retreats: u32,
     /// When the fight's target was last killed, so the row says so a moment.
     killed_at: Option<Duration>,
+    /// The last spell cast in the fight: when and at whom.
+    last_spell: Option<(Duration, u32)>,
+    /// The fighting stance held with nothing going on, and since when.
+    idle: Option<(Stance, Duration)>,
+    /// Times peace was asked for while idle since it was last reached, and when it may be again.
+    peace_tries: u32,
+    peace_next: Duration,
     /// The time of the tick being read.
     now: Duration,
     /// The monster the last swing or shot went at, whose attack the server may still run.
@@ -1165,6 +1295,8 @@ struct State {
     /// After a kill: the name, the corpses of its own kills already about, and until when to
     /// wait for its corpse.
     corpse_wait: Option<(String, BTreeSet<u32>, Duration)>,
+    /// The death wait's learning and skips (RynthAiPlugin.DeathWait.cs).
+    deaths: DeathWait,
     /// The area hunted: monsters farther across from its middle are not fought.
     bounds: Option<(Place, f32)>,
     /// What the rules' match expressions are read against besides the monster.
@@ -1267,6 +1399,10 @@ pub fn auto_combat<C: From<Command> + 'static>(
         recovering: None,
         retreats: 0,
         killed_at: None,
+        last_spell: None,
+        idle: None,
+        peace_tries: 0,
+        peace_next: Duration::ZERO,
         now: Duration::ZERO,
         swung: None,
         attack_sent: None,
@@ -1286,6 +1422,7 @@ pub fn auto_combat<C: From<Command> + 'static>(
         passed: BTreeSet::new(),
         here: None,
         corpse_wait: None,
+        deaths: DeathWait::default(),
         bounds: None,
         matching: Matching::default(),
         kite: None,
@@ -1622,7 +1759,11 @@ impl State {
                     if self.target.as_ref().is_some_and(|t| t.id == *id) {
                         if *own {
                             let about = own_corpses(w);
-                            self.corpse_wait = Some((name.clone(), about, now + CORPSE_WAIT));
+                            let (wait, line) = self.deaths.start(name, w, now);
+                            if !line.is_empty() {
+                                self.details.push(line);
+                            }
+                            self.corpse_wait = wait.map(|d| (name.clone(), about, now + d));
                         }
                         self.target = None;
                         self.killed_at = Some(now);
@@ -3661,6 +3802,67 @@ fn moved(now: Option<Place>, then: Option<Place>) -> bool {
     }
 }
 
+impl State {
+    /// The last spell was cast too short a while ago for one at `target`.
+    fn spell_too_soon(&self, target: u32, now: Duration) -> bool {
+        self.last_spell.is_some_and(|(at, on)| {
+            let gap = if on == target {
+                self.settings.spell_delay
+            } else {
+                self.settings.spell_delay.min(SPELL_ON_NEW_TARGET)
+            };
+            now.saturating_sub(at) < gap
+        })
+    }
+
+    /// Since when the character has stood in a fighting stance with nothing going on.
+    fn watch_idle(&mut self, world: &Observation, now: Duration) {
+        let Some(c) = world.character.as_deref() else {
+            self.idle = None;
+            return;
+        };
+        if c.stance == Stance::Peace {
+            self.peace_tries = 0;
+        }
+        let still = c.stance != Stance::Peace
+            && self.target.is_none()
+            && self.put_back.is_none()
+            && self.corpse_wait.is_none()
+            && !c.busy
+            && !c.fighting
+            && !world.threat.pressing()
+            && !world.threat.struck()
+            && world.buff_run.is_none();
+        if !still {
+            self.idle = None;
+        } else if self.idle.is_none_or(|(stance, _)| stance != c.stance) {
+            self.idle = Some((c.stance, now));
+        }
+    }
+
+    /// Peace Mode When Idle has its turn now.
+    fn peace_due(&self, now: Duration) -> bool {
+        self.settings.peace_when_idle
+            && now >= self.peace_next
+            && self
+                .idle
+                .is_some_and(|(_, since)| now.saturating_sub(since) >= IDLE_BEFORE_PEACE)
+    }
+
+    /// To peace for being idle, trying again more slowly each time it doesn't take.
+    fn idle_peace<C: From<Command>>(&mut self, now: Duration) -> Action<C> {
+        self.peace_tries = self.peace_tries.saturating_add(1);
+        let doublings = (self.peace_tries / 4).min(5);
+        self.peace_next = now + (PEACE_AGAIN * 2u32.pow(doublings)).min(PEACE_AGAIN_MOST);
+        act(
+            ActionKind::Mode,
+            AutoDomain::Combat,
+            Command::Fight(false),
+            "to peace, with nothing to fight",
+        )
+    }
+}
+
 /// Into the stance of what is held: from another fighting stance by way of peace, as asking
 /// for combat while already in one changes nothing.
 fn ready<C: From<Command>>(s: &mut State, c: Option<&Character>, what: &str) -> Action<C> {
@@ -3876,12 +4078,37 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         Some(BotFeature::Combat)
     }
 
+    fn monster_range(&self) -> Option<f32> {
+        Some(self.s.borrow().settings.range)
+    }
+
+    // The death wait runs only with Auto-Loot on.
+    fn follow(&mut self, running: &dyn Fn(BotFeature) -> bool) {
+        self.s.borrow_mut().deaths.loot_on = running(BotFeature::Loot);
+    }
+
     fn signals(&self) -> &[Signal] {
         &[Signal::TargetHealth, Signal::Experience, Signal::Moved]
     }
 
     fn see(&mut self, view: &View<'_>) {
-        self.s.borrow_mut().read(view.world, view.now);
+        let mut s = self.s.borrow_mut();
+        s.read(view.world, view.now);
+        s.watch_idle(view.world, view.now);
+    }
+
+    // Peace Mode When Idle goes beside the turn, so a walk or a pick up under way goes on.
+    fn background(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        let now = view.now;
+        let mut s = self.s.borrow_mut();
+        s.peace_due(now).then(|| s.idle_peace(now))
+    }
+
+    // One not sent is no try that didn't take.
+    fn background_answered(&mut self, answer: &Answer, _view: &View<'_>) {
+        if matches!(answer, Answer::Refused(_)) {
+            self.s.borrow_mut().peace_tries = 0;
+        }
     }
 
     // The server said it is out of reach: no fight for the others until it comes nearer, or
@@ -3952,9 +4179,14 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 )));
             }
         }
-        // The kill's corpse is waited for before anything moves on.
-        if let Some((_, about, until)) = &s.corpse_wait {
-            if now >= *until || own_corpses(view.world).iter().any(|c| !about.contains(c)) {
+        // The kill's corpse is waited for before anything moves on (DeathWaitHolds). Once it
+        // comes Auto-Loot has the turn ahead of travel, so the wait ends there.
+        if let Some((name, about, until)) = s.corpse_wait.clone() {
+            if own_corpses(view.world).iter().any(|c| !about.contains(c)) {
+                s.deaths.corpse(&name, now);
+                s.corpse_wait = None;
+            } else if now >= until {
+                s.deaths.none_came(&name);
                 s.corpse_wait = None;
             }
         }
@@ -4327,6 +4559,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     if c.is_some_and(|c| c.stance != Stance::Magic) {
                         return Step::Act(ready(&mut s, c, "into the magic stance"));
                     }
+                    if s.spell_too_soon(dm.id, now) {
+                        return Step::Working;
+                    }
+                    s.last_spell = Some((now, dm.id));
                     s.say(format!("Casting {} on {}.", sp.name, dm.name), false);
                     s.sent = Some(Sent::Debuff {
                         target: dm.id,
@@ -4520,6 +4756,10 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 s.details
                     .push(format!("{} is the drain for this fight.", sp.name));
             }
+            if s.spell_too_soon(m.id, now) {
+                return Step::Working;
+            }
+            s.last_spell = Some((now, m.id));
             s.say(format!("Casting {} at {}.", sp.name, m.name), false);
             s.sent = Some(Sent::Bolt {
                 target: m.id,
@@ -4776,6 +5016,8 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         let mut s = self.s.borrow_mut();
         s.sent = None;
         s.target = None;
+        s.idle = None;
+        s.peace_tries = 0;
     }
 
     fn take_notes(&mut self) -> Vec<String> {
