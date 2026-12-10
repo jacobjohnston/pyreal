@@ -203,7 +203,7 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
             fountain: None,
             credit: Default::default(),
         }],
-        images: vec![card.colour, card.normal],
+        images: vec![card.colour, card.normal].into(),
         ..Default::default()
     }
 }

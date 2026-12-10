@@ -370,6 +370,46 @@ fn the_first_world_waits_for_the_base_pack_opening_on_its_thread() {
 
 /// The meshes a preview space holds are kept through an eviction that frees everything else, and
 /// let go once the space holds them no more.
+/// Low-Power's rest gives back the world, its pools and pictures; the next world drawn makes the
+/// engine in full again and loads the land round the viewer.
+#[test]
+fn a_resting_engine_gives_back_the_world_and_wakes_to_draw_it() {
+    let _gpu = gpu_lock();
+    let mut app = app_with_body(2);
+    let r = app.renderer_mut();
+    let scene: &mut pyreal_client_shell::gpu::SceneRenderer = r;
+    let (full, pictures) = (
+        scene.engine.scene.sizes,
+        scene.engine.materials.texture_bytes(),
+    );
+    assert!(
+        scene.engine.scene.live_meshes().count() > 0,
+        "a world drawn"
+    );
+    scene.rest();
+    assert!(scene.resting());
+    assert_eq!(
+        scene.engine.scene.live_meshes().count(),
+        0,
+        "the world given back"
+    );
+    assert!(
+        scene.engine.materials.texture_bytes() < pictures,
+        "and its pictures"
+    );
+    assert!(scene.engine.scene.sizes.vertices < full.vertices);
+    for _ in 0..3 {
+        assert!(app.frame());
+    }
+    let scene: &mut pyreal_client_shell::gpu::SceneRenderer = app.renderer_mut();
+    assert!(!scene.resting(), "drawing the world wakes it");
+    assert_eq!(scene.engine.scene.sizes, full);
+    assert!(
+        scene.engine.scene.live_meshes().count() > 0,
+        "the land loaded again"
+    );
+}
+
 #[test]
 fn a_preview_keeps_its_meshes_from_eviction_until_it_lets_them_go() {
     let _gpu = gpu_lock();

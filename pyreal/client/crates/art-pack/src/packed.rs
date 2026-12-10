@@ -584,6 +584,12 @@ impl PackedFile {
             .ok_or_else(|| format!("{path}: not in {}", self.name))
     }
 
+    /// Whether the pack holds pictures under `key`, unread.
+    #[must_use]
+    pub fn has_pictures(&self, key: &str) -> bool {
+        self.pictures.contains_key(key)
+    }
+
     /// The picture kept under `key` ([`model_key`]).
     ///
     /// # Errors
@@ -1159,8 +1165,9 @@ license = "CC0-1.0"
         // the retail picture, whose fallback colour is not in the folder; and what will not read
         // left out.
         assert_eq!(folder.images.len(), 4);
-        assert!(folder.images.iter().all(|i| i.format.is_some()));
-        assert!(folder.images[2].srgb && !folder.images[3].srgb);
+        assert!(folder.images.held().all(|i| i.format.is_some()));
+        let image = |k| folder.images.get(k).expect("a picture");
+        assert!(image(2).srgb && !image(3).srgb);
         assert_eq!(folder.grounds.len(), 4);
         assert_eq!(folder.materials.len(), 4);
         assert_eq!(folder.problems.len(), 2, "{:?}", folder.problems);
@@ -1223,6 +1230,18 @@ license = "CC0-1.0"
             opened.problems
         );
         assert_eq!(packed.pack.models, folder.models);
+        // Opened to be drawn, it holds none of its models' pictures and reads each as asked.
+        let shared = std::sync::Arc::new(
+            PackedFile::from_storage("test.dat", Box::new(packed.bytes.clone())).expect("opens"),
+        );
+        let drawn = ArtPack::from_shared_packed(&shared).expect("it opens");
+        assert_eq!(drawn.models, folder.models);
+        assert_eq!(drawn.images.len(), folder.images.len());
+        for k in 0..folder.images.len() {
+            assert_eq!(drawn.images.get(k), folder.images.get(k), "picture {k}");
+            assert!(drawn.images.is_packed(k), "picture {k} read as drawn");
+        }
+        assert_eq!(drawn.images.held().count(), 0);
     }
 
     /// A pack with variants opens to what the same entries listed in the main tables after the
@@ -1258,7 +1277,7 @@ license = "CC0-1.0"
                 .material
                 .base_color_image
                 .expect("a picture");
-            pack.images[at as usize].clone()
+            pack.images.get(at as usize).expect("its picture")
         };
         assert_ne!(card(&opened[0], 0), card(&opened[0], 1), "a card each");
         for k in 0..2 {
@@ -1268,6 +1287,18 @@ license = "CC0-1.0"
                 "entry {k}'s own card"
             );
         }
+        // Opened to be drawn, its cards are read from the file as they are asked for.
+        let packed = pack(&moved, &mut reader(&files), PLAIN).expect("the pack packs");
+        let file = PackedFile::from_storage("twins.dat", Box::new(packed.bytes)).expect("opens");
+        let drawn = ArtPack::from_shared_packed(&std::sync::Arc::new(file)).expect("it opens");
+        for k in 0..2 {
+            assert_eq!(
+                card(&drawn, k),
+                card(&folder, k),
+                "entry {k}'s card as drawn"
+            );
+        }
+        assert_eq!(drawn.images.held().count(), 0, "nothing held");
     }
 
     /// A kind of ground cover packs the files and pictures its levels name, and opens from the
@@ -1366,7 +1397,8 @@ license = "CC0-1.0"
         assert_eq!(folder.materials[0].matter.metal, Some(2.0));
         assert!(folder.materials[1].metal.is_none());
         let packed = pack(&banded, &mut reader(&files), PLAIN).expect("the pack packs");
-        let file = PackedFile::from_storage("test.dat", Box::new(packed.bytes)).expect("opens");
+        let file =
+            PackedFile::from_storage("test.dat", Box::new(packed.bytes.clone())).expect("opens");
         let records = &file.contents().records;
         assert!(records.iter().any(|r| r.key == metal_key("m/metal.png")));
         let opened = ArtPack::from_packed(&file).expect("the packed pack opens");
@@ -1375,6 +1407,18 @@ license = "CC0-1.0"
             opened.material_picture(0, crate::MaterialPart::Metal),
             Some(metal.clone())
         );
+        // Opened to be drawn, the metal map keeps only its size and is read as asked for.
+        let shared = std::sync::Arc::new(
+            PackedFile::from_storage("drawn.dat", Box::new(packed.bytes)).expect("opens"),
+        );
+        let drawn = ArtPack::from_shared_packed(&shared).expect("it opens");
+        let kept = drawn.materials[0].metal.as_ref().expect("a metal map");
+        assert!(kept.levels.is_empty() && kept.width == metal.width);
+        assert_eq!(
+            drawn.material_picture(0, crate::MaterialPart::Metal),
+            Some(metal.clone())
+        );
+        assert_eq!(drawn.material_picture(1, crate::MaterialPart::Metal), None);
         // Without the metal map the plain material's pictures pack into the same record.
         let plain = pack(&manifest(""), &mut reader(&files), PLAIN).expect("the pack packs");
         let plain = PackedFile::from_storage("plain.dat", Box::new(plain.bytes)).expect("opens");
@@ -1410,7 +1454,14 @@ license = "CC0-1.0"
             from_file.expect("the packed file opens"),
         );
         assert_eq!(from_file.models, from_folder.models);
-        assert_eq!(from_file.images, from_folder.images);
+        assert_eq!(from_file.images.len(), from_folder.images.len());
+        for k in 0..from_folder.images.len() {
+            assert_eq!(
+                from_file.images.get(k),
+                from_folder.images.get(k),
+                "picture {k}"
+            );
+        }
         assert_eq!(from_file.hash, from_folder.hash);
     }
 

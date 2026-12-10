@@ -113,7 +113,7 @@ fn no_academy_cell_surface_can_paint_the_indoor_grey() {
             "complete academy cell set for {block:04x}"
         );
         for cell in cells {
-            for p in &cell.structure.polygons {
+            for p in &cell.structure().polygons {
                 if p.num_pts < 3 {
                     continue;
                 }
@@ -223,7 +223,7 @@ fn academy_cells_exercise_retail_untextured_subset_guard() {
         let mut solids = BTreeMap::new();
         let mut portal_faces = 0;
         for cell in cells {
-            for (index, polygon) in cell.structure.polygons.iter().enumerate() {
+            for (index, polygon) in cell.structure().polygons.iter().enumerate() {
                 let id = cell.cell.surfaces[usize::from(polygon.pos_surface)];
                 let bytes = store.read_typed(DbType::Surface, id).unwrap();
                 let surface = Surface::decode_payload(id, &bytes).unwrap();

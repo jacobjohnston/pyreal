@@ -20,6 +20,11 @@ pub const IDLE_TICK_MS: u32 = 1_000;
 /// How often the card is drawn.
 pub const CARD_MS: u32 = 1_000;
 
+/// How long Low-Power shows before the presentation gives back what drawing the world holds
+/// ([`crate::present::Presentation::rest`]): long enough that a look at another window and back
+/// reloads nothing.
+pub const REST_AFTER_SECS: f64 = 60.0;
+
 /// What kind of automation runs, for the frame's rate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Running {
@@ -119,6 +124,8 @@ pub struct LowPower {
     card_at: Option<f64>,
     /// When it began to show, on the frame clock.
     since: Option<f64>,
+    /// The presentation was told to rest in this stretch ([`Self::take_rest`]).
+    rested: bool,
     pub counters: Counters,
 }
 
@@ -204,11 +211,21 @@ impl LowPower {
         if showing {
             self.since = Some(now);
             self.card_at = None;
+            self.rested = false;
             Some(Change::Began)
         } else {
             self.since = None;
             Some(Change::Ended)
         }
+    }
+
+    /// Whether the presentation rests now: once a stretch, [`REST_AFTER_SECS`] after it began.
+    pub fn take_rest(&mut self, now: f64) -> bool {
+        let due = !self.rested
+            && self.showing
+            && self.since.is_some_and(|at| now - at >= REST_AFTER_SECS);
+        self.rested |= due;
+        due
     }
 
     /// Whether the card is drawn this frame: on the first frame and once a second after.
@@ -226,6 +243,26 @@ impl LowPower {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The presentation rests once a stretch, a minute in, and again in the next stretch.
+    #[test]
+    fn it_rests_once_a_stretch_a_while_in() {
+        let mut low = LowPower::default();
+        low.set_by_hand(true);
+        assert_eq!(low.follow(true, 10.0), Some(Change::Began));
+        assert!(!low.take_rest(10.0 + REST_AFTER_SECS - 1.0));
+        assert!(low.take_rest(10.0 + REST_AFTER_SECS));
+        assert!(!low.take_rest(10.0 + REST_AFTER_SECS + 5.0), "once");
+        low.player_came_back();
+        assert_eq!(low.follow(true, 200.0), Some(Change::Ended));
+        assert!(!low.take_rest(400.0), "not while it isn't shown");
+        low.set_by_hand(true);
+        assert_eq!(low.follow(true, 500.0), Some(Change::Began));
+        assert!(
+            low.take_rest(500.0 + REST_AFTER_SECS),
+            "again in a new stretch"
+        );
+    }
 
     /// A buff bot ticks twice a second, anything that moves ten times, nothing running once.
     #[test]

@@ -413,7 +413,7 @@ fn open(path: &std::path::Path) -> ExitCode {
             let size = |i: &pyreal_scene::art_pack::Image| -> usize {
                 i.levels.iter().map(|l| l.len()).sum()
             };
-            let models: usize = p.images.iter().chain(&p.grits).map(size).sum();
+            let models: usize = p.images.held().chain(&p.grits).map(size).sum();
             let materials: usize = p
                 .materials
                 .iter()

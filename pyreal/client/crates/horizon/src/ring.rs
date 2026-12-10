@@ -98,17 +98,16 @@ pub fn markers(target: Option<(ObjectId, Relation)>, time: f64, inner: bool) -> 
     out
 }
 
-/// The inner layer's picture, when the art has one.
+/// The ring's picture and its inner layer's, cut together so their atlas is decoded once: the
+/// art's pieces where it has them, else a white ring the tint colours, drawn here, and no inner
+/// layer.
 #[must_use]
-pub fn inner_picture(art: &Art) -> Option<TextureData> {
-    art.piece_picture(RING_INNER_PIECE)
-}
-
-/// The ring's picture: the art's piece when it has one, a white ring the tint colours, drawn
-/// here, when it does not.
-#[must_use]
-pub fn picture(art: &Art) -> TextureData {
-    art.piece_picture(RING_PIECE).unwrap_or_else(drawn)
+pub fn pictures(art: &Art) -> (TextureData, Option<TextureData>) {
+    let mut cut = art
+        .piece_pictures(&[RING_PIECE, RING_INNER_PIECE])
+        .into_iter();
+    let ring = cut.next().flatten().unwrap_or_else(drawn);
+    (ring, cut.next().flatten())
 }
 
 /// A white ring on nothing, soft at both edges, with a fainter ring inside it.

@@ -127,6 +127,10 @@ mod imp {
             self.device.window_hidden()
         }
 
+        fn rest(&mut self) {
+            self.device.rest();
+        }
+
         fn wait_idle(&mut self) -> Result<(), PresentError> {
             self.device.wait_idle();
             Ok(())

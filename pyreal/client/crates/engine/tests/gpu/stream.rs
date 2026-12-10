@@ -735,6 +735,112 @@ fn clear_world_forgets_the_last_places_ripples() {
     );
 }
 
+/// A world cleared for a teleport keeps none of the last place's pack water or model ground,
+/// which only a block's own unplacing took out.
+#[test]
+fn clear_world_forgets_the_last_places_model_water_and_ground() {
+    let mut engine = super::engine();
+    let mut loader = AssetLoader::default();
+    engine.model_water.push(pyreal_engine::water::ModelWater {
+        object: 1,
+        min: Vec2::ZERO,
+        max: Vec2::ONE,
+        level: 0.0,
+    });
+    engine
+        .model_ground
+        .push(pyreal_engine::model_ground::GroundTri {
+            object: 1,
+            at: [Vec3::ZERO, Vec3::X, Vec3::Y],
+            ground: 0,
+        });
+    engine.clear_world(&mut loader);
+    assert!(engine.model_water.is_empty());
+    assert!(engine.model_ground.is_empty());
+}
+
+/// A triangle drawn with a picture of its own: its mesh and its picture's slot.
+fn own_picture(engine: &mut Engine, bgra: [u8; 4]) -> (pyreal_engine::scene::MeshId, u32) {
+    use pyreal_engine::asset::material::{flags, MaterialRecord, NO_TEXTURE};
+    use pyreal_engine::asset::mesh::{MeshData, Sides, SubMesh, Vertex};
+    use pyreal_engine::asset::texture::TexturePixels;
+    let picture = engine
+        .materials
+        .add_texture(&engine.gpu, &TexturePixels::solid(bgra))
+        .expect("a slot");
+    let mut textures = [NO_TEXTURE; 6];
+    textures[0] = picture;
+    let material = engine
+        .materials
+        .add_material(MaterialRecord {
+            textures,
+            flags: flags::HAS_BASE,
+            ..MaterialRecord::default()
+        })
+        .expect("a record");
+    let mut mesh = MeshData::default();
+    for position in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]] {
+        mesh.vertices.push(Vertex {
+            position,
+            normal: [0.0, -1.0, 0.0],
+            uv: [0.0, 0.0],
+            extra: [0, 0],
+        });
+    }
+    mesh.indices = vec![0, 1, 2];
+    mesh.submeshes.push(SubMesh {
+        surface_index: 0,
+        surface: None,
+        sides: Sides::One,
+        first_index: 0,
+        index_count: 3,
+    });
+    mesh.fit_bounds();
+    let id = engine
+        .scene
+        .add_mesh(&engine.gpu, &mesh, |_| {
+            Some((material, pyreal_engine::scene::PipelineKind::Opaque))
+        })
+        .expect("a mesh");
+    (id, picture)
+}
+
+/// Over budget, what has been unused longest goes first, and only as much as brings the pools
+/// under the target: the place left last is kept for a return.
+#[test]
+fn eviction_frees_the_longest_unused_first() {
+    use pyreal_engine::scene::Instance;
+    let mut engine = super::engine();
+    let mut loader = AssetLoader::default();
+    let (old, old_picture) = own_picture(&mut engine, [10, 20, 30, 255]);
+    let (new, new_picture) = own_picture(&mut engine, [40, 50, 60, 255]);
+    let (drawn, drawn_picture) = own_picture(&mut engine, [70, 80, 90, 255]);
+    let place = |e: &mut Engine, mesh| {
+        e.scene
+            .add_instance(Instance::at(mesh, glam::Affine3A::IDENTITY, 1, 0))
+            .expect("an instance")
+    };
+    let (a, b) = (place(&mut engine, old), place(&mut engine, new));
+    place(&mut engine, drawn);
+    // Only what nothing at all holds goes in a full sweep while all three are drawn.
+    pyreal_engine::evict::evict(&mut engine, &mut loader, []);
+    engine.scene.remove_instance(a);
+    engine.scene.remove_instance(b);
+    assert!(engine.scene.unused_since(old) < engine.scene.unused_since(new));
+    let target = Budget::share(1.0, engine.materials.texture_bytes() - 1);
+    pyreal_engine::evict::evict_oldest(&mut engine, &mut loader, [], &target);
+    let live: Vec<_> = engine.scene.live_meshes().collect();
+    assert!(!live.contains(&old), "the longest unused goes");
+    assert!(!engine.materials.texture_live(old_picture));
+    assert!(live.contains(&new), "the last left stays");
+    assert!(engine.materials.texture_live(new_picture));
+    assert!(live.contains(&drawn) && engine.materials.texture_live(drawn_picture));
+    // A cleared world falls unused all at once, after everything before it.
+    let before = engine.scene.unused_since(new);
+    engine.clear_world(&mut loader);
+    assert!(engine.scene.unused_since(drawn) > before);
+}
+
 /// Bodies dressed in place (no block crossed) let the stream free what nothing draws when over
 /// its budget, at most once each `DRESSED_EVICT_EVERY`.
 #[test]
@@ -887,4 +993,26 @@ fn a_drawn_faces_maps_are_kept_through_eviction() {
         ![face_map, edge_map].contains(&next),
         "slot {next} is the face's"
     );
+}
+
+/// Only the player's block is drawn with its dungeon, and a player brought into a room left out,
+/// within the square, has the square loaded again round them.
+#[test]
+fn only_the_players_block_is_drawn_with_its_dungeon() {
+    const HERE: (i32, i32) = (0x01, 0x63);
+    const NEXT: (i32, i32) = (0x01, 0x62);
+    let (store, region) = setup();
+    let mut engine = super::engine();
+    let mut loader = AssetLoader::default();
+    let mut stream = Stream::new(Arc::clone(&store), Arc::clone(&region), 1, 3, &loader);
+    let eye = Vec2::new(96.0, 96.0);
+    stream.player_cell = Some(0x0163_0100);
+    settle(&mut stream, &mut engine, &mut loader, HERE, eye);
+    assert!(engine.cells.slot_of(0x0163_0100).is_some());
+    assert!(engine.cells.slot_of(0x0162_0100).is_none());
+    stream.player_cell = Some(0x0162_0100);
+    settle(&mut stream, &mut engine, &mut loader, NEXT, eye);
+    assert!(engine.cells.slot_of(0x0162_0100).is_some());
+    assert!(engine.cells.slot_of(0x0163_0100).is_none());
+    assert_eq!(stream.stats.full_loads, 2);
 }

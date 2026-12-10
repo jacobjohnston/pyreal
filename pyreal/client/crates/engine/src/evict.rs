@@ -7,9 +7,10 @@
 //! materials' textures and faces' maps, the ground's pictures and their companions), and frees
 //! the rest: pool ranges back to their allocators (merged with their free neighbours), mesh,
 //! material and texture slots to their free lists, and the loader's caches of them, so a place
-//! visited again loads them again. It runs when the pools pass their [`Budget`].
+//! visited again loads them again. It runs when the pools pass their [`Budget`]: [`evict_oldest`]
+//! frees what has been unused longest first, until the pools are back under [`EVICT_TO`] of it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::asset::material::NO_TEXTURE;
 use crate::scene::{MeshId, PoolSizes, LOD_NOTHING};
@@ -123,6 +124,30 @@ impl PoolUse {
     }
 }
 
+/// The share of the budget an [`evict_oldest`] pass frees down to, so the next pass is a while
+/// off.
+pub const EVICT_TO: f32 = 0.85;
+
+impl Budget {
+    /// Every share and the bytes scaled by `k`.
+    #[must_use]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn scaled(&self, k: f32) -> Self {
+        Self {
+            vertices: self.vertices * k,
+            indices: self.indices * k,
+            meshes: self.meshes * k,
+            materials: self.materials * k,
+            textures: self.textures * k,
+            texture_bytes: (self.texture_bytes as f64 * f64::from(k)) as u64,
+        }
+    }
+}
+
 /// What a pass freed.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Evicted {
@@ -132,16 +157,17 @@ pub struct Evicted {
     pub ms: f64,
 }
 
-/// Frees every mesh, material and texture nothing draws (see the module header); `ground` is the
-/// placed ground, whose meshes and pictures are kept whether or not its square is drawn yet.
-pub fn evict<'g>(
-    engine: &mut Engine,
-    loader: &mut AssetLoader,
-    ground: impl IntoIterator<Item = &'g PlacedGround>,
-) -> Evicted {
-    let started = std::time::Instant::now();
-    let ground: Vec<&PlacedGround> = ground.into_iter().collect();
-    // Meshes.
+/// What a pass keeps whatever happens: the meshes drawn (with their degrade chains and shared
+/// ranges), and the materials and textures held for themselves.
+struct Roots {
+    meshes: HashSet<u32>,
+    materials: HashSet<u32>,
+    textures: HashSet<u32>,
+}
+
+/// The drawn meshes and the materials and textures kept for themselves: pinned, the particles',
+/// the placed ground's.
+fn roots(engine: &Engine, ground: &[&PlacedGround]) -> Roots {
     let mut stack: Vec<u32> = engine
         .scene
         .instances()
@@ -172,19 +198,75 @@ pub fn evict<'g>(
             stack.push(s.0);
         }
     }
-    // Materials.
     let (pinned_textures, pinned_materials) = engine.materials.pinned();
     let mut materials: HashSet<u32> = pinned_materials.into_iter().collect();
+    for s in engine.particles.sprites.values().flatten() {
+        materials.extend(s.draws.iter().map(|d| d.material));
+    }
+    let mut textures: HashSet<u32> = pinned_textures.into_iter().collect();
+    textures.extend(
+        ground
+            .iter()
+            .flat_map(|g| g.textures())
+            .filter(|&t| t != NO_TEXTURE),
+    );
+    Roots {
+        meshes,
+        materials,
+        textures,
+    }
+}
+
+/// The textures `material` draws with, its face's maps among them.
+fn material_textures(engine: &Engine, material: u32) -> Vec<u32> {
+    engine
+        .materials
+        .material(material)
+        .map_or_else(Vec::new, |r| {
+            r.textures
+                .iter()
+                .copied()
+                .filter(|&t| t != NO_TEXTURE)
+                .chain(r.face_slots().into_iter().flatten())
+                .collect()
+        })
+}
+
+/// The textures that ride with `texture` (its companions).
+fn companions(engine: &Engine, texture: u32) -> Vec<u32> {
+    engine
+        .materials
+        .companions(texture)
+        .map_or_else(Vec::new, |c| {
+            c[..3]
+                .iter()
+                .copied()
+                .filter(|&k| k != NO_TEXTURE)
+                .collect()
+        })
+}
+
+/// Frees every mesh, material and texture nothing draws (see the module header); `ground` is the
+/// placed ground, whose meshes and pictures are kept whether or not its square is drawn yet.
+pub fn evict<'g>(
+    engine: &mut Engine,
+    loader: &mut AssetLoader,
+    ground: impl IntoIterator<Item = &'g PlacedGround>,
+) -> Evicted {
+    let started = std::time::Instant::now();
+    let ground: Vec<&PlacedGround> = ground.into_iter().collect();
+    let Roots {
+        meshes,
+        mut materials,
+        mut textures,
+    } = roots(engine, &ground);
+    // Materials.
     for &m in &meshes {
         if let Some(mesh) = engine.scene.mesh(MeshId(m)) {
             materials.extend(mesh.draws.iter().map(|d| d.material));
         }
     }
-    for s in engine.particles.sprites.values().flatten() {
-        materials.extend(s.draws.iter().map(|d| d.material));
-    }
     // Textures, and their companions.
-    let mut textures: HashSet<u32> = pinned_textures.into_iter().collect();
     for &m in &materials {
         if let Some(r) = engine.materials.material(m) {
             textures.extend(r.textures.iter().copied().filter(|&t| t != NO_TEXTURE));
@@ -192,12 +274,6 @@ pub fn evict<'g>(
             textures.extend(r.face_slots().into_iter().flatten());
         }
     }
-    textures.extend(
-        ground
-            .iter()
-            .flat_map(|g| g.textures())
-            .filter(|&t| t != NO_TEXTURE),
-    );
     let mut stack: Vec<u32> = textures.iter().copied().collect();
     while let Some(t) = stack.pop() {
         if let Some(c) = engine.materials.companions(t) {
@@ -215,21 +291,186 @@ pub fn evict<'g>(
         .map(|m| m.0)
         .filter(|m| !meshes.contains(m))
         .collect();
-    for &m in &gone_meshes {
-        engine.scene.free_mesh(MeshId(m));
-        engine.renderer.rays.forget(MeshId(m));
-    }
     let gone_materials: HashSet<u32> = (0..u32::try_from(engine.materials.material_count())
         .unwrap_or(0))
         .filter(|&m| engine.materials.material_live(m) && !materials.contains(&m))
         .collect();
-    for &m in &gone_materials {
-        engine.materials.free_material(m);
-    }
     let gone_textures: HashSet<u32> = (0..u32::try_from(engine.materials.texture_count())
         .unwrap_or(0))
         .filter(|&t| engine.materials.texture_live(t) && !textures.contains(&t))
         .collect();
+    free(
+        engine,
+        loader,
+        (gone_meshes, gone_materials, gone_textures),
+        started,
+    )
+}
+
+/// Frees what nothing draws as [`evict`] does, but what has been unused longest first
+/// ([`crate::scene::Scene::unused_since`]), until the pools are under `target`; everything
+/// unused when that is not enough. A mesh is never freed before what degrades to it or draws
+/// its ranges, and a material or texture goes with the last mesh drawing it. A place left is
+/// freed only once older ones are, so a return soon after reloads nothing.
+pub fn evict_oldest<'g>(
+    engine: &mut Engine,
+    loader: &mut AssetLoader,
+    ground: impl IntoIterator<Item = &'g PlacedGround>,
+    target: &Budget,
+) -> Evicted {
+    let started = std::time::Instant::now();
+    let ground: Vec<&PlacedGround> = ground.into_iter().collect();
+    let roots = roots(engine, &ground);
+    let scene = &engine.scene;
+    let live: Vec<u32> = scene.live_meshes().map(|m| m.0).collect();
+    // Each unused mesh's age: the newest of its own and of every unused mesh that degrades to it
+    // or draws its ranges, so freeing the oldest never leaves a link to a freed mesh.
+    let mut unused: Vec<u32> = live
+        .iter()
+        .copied()
+        .filter(|m| !roots.meshes.contains(m))
+        .collect();
+    unused.sort_by_key(|&m| std::cmp::Reverse(scene.unused_since(MeshId(m))));
+    let mut age: HashMap<u32, u64> = HashMap::new();
+    for &m in &unused {
+        let at = scene.unused_since(MeshId(m));
+        let mut stack = vec![m];
+        while let Some(k) = stack.pop() {
+            if roots.meshes.contains(&k) || age.get(&k).is_some_and(|&a| a >= at) {
+                continue;
+            }
+            age.insert(k, at);
+            if let Some(mesh) = scene.mesh(MeshId(k)) {
+                if mesh.lod_next < LOD_NOTHING {
+                    stack.push(mesh.lod_next);
+                }
+                if let Some(s) = mesh.shares {
+                    stack.push(s.0);
+                }
+            }
+        }
+    }
+    unused.sort_by_key(|m| age.get(m).copied().unwrap_or(0));
+    // How many live meshes draw each material, and live materials and textures each texture.
+    let mut material_refs: HashMap<u32, u32> = HashMap::new();
+    for &m in &live {
+        if let Some(mesh) = scene.mesh(MeshId(m)) {
+            for d in &mesh.draws {
+                *material_refs.entry(d.material).or_default() += 1;
+            }
+        }
+    }
+    let live_materials: Vec<u32> = (0..u32::try_from(engine.materials.material_count())
+        .unwrap_or(0))
+        .filter(|&m| engine.materials.material_live(m))
+        .collect();
+    let live_textures: Vec<u32> = (0..u32::try_from(engine.materials.texture_count()).unwrap_or(0))
+        .filter(|&t| engine.materials.texture_live(t))
+        .collect();
+    let mut texture_refs: HashMap<u32, u32> = HashMap::new();
+    for &m in &live_materials {
+        for t in material_textures(engine, m) {
+            *texture_refs.entry(t).or_default() += 1;
+        }
+    }
+    for &t in &live_textures {
+        for k in companions(engine, t) {
+            *texture_refs.entry(k).or_default() += 1;
+        }
+    }
+    let mut now = PoolUse::of(engine);
+    let mut gone = (HashSet::new(), HashSet::new(), HashSet::new());
+    // A texture nothing holds goes, and lets go of its companions.
+    let drop_texture =
+        |t: u32, refs: &mut HashMap<u32, u32>, gone: &mut HashSet<u32>, now: &mut PoolUse| {
+            let mut stack = vec![t];
+            while let Some(t) = stack.pop() {
+                if roots.textures.contains(&t)
+                    || refs.get(&t).copied().unwrap_or(0) > 0
+                    || !engine.materials.texture_live(t)
+                    || !gone.insert(t)
+                {
+                    continue;
+                }
+                now.textures = now.textures.saturating_sub(1);
+                now.texture_bytes = now
+                    .texture_bytes
+                    .saturating_sub(engine.materials.slot_bytes(t));
+                for k in companions(engine, t) {
+                    if let Some(r) = refs.get_mut(&k) {
+                        *r = r.saturating_sub(1);
+                    }
+                    stack.push(k);
+                }
+            }
+        };
+    // A material no mesh draws goes, and lets go of its textures.
+    let drop_material = |m: u32,
+                         texture_refs: &mut HashMap<u32, u32>,
+                         gone: &mut (HashSet<u32>, HashSet<u32>, HashSet<u32>),
+                         now: &mut PoolUse| {
+        if roots.materials.contains(&m) || !gone.1.insert(m) {
+            return;
+        }
+        now.materials = now.materials.saturating_sub(1);
+        for t in material_textures(engine, m) {
+            if let Some(r) = texture_refs.get_mut(&t) {
+                *r = r.saturating_sub(1);
+            }
+            drop_texture(t, texture_refs, &mut gone.2, now);
+        }
+    };
+    // What nothing holds at all goes first.
+    for &m in &live_materials {
+        if material_refs.get(&m).copied().unwrap_or(0) == 0 {
+            drop_material(m, &mut texture_refs, &mut gone, &mut now);
+        }
+    }
+    for &t in &live_textures {
+        drop_texture(t, &mut texture_refs, &mut gone.2, &mut now);
+    }
+    // Then the oldest unused meshes, an age at a time, until under the target.
+    let mut at = 0;
+    while at < unused.len() && now.over(engine, target) {
+        let a = age.get(&unused[at]).copied().unwrap_or(0);
+        while at < unused.len() && age.get(&unused[at]).copied().unwrap_or(0) == a {
+            let m = unused[at];
+            at += 1;
+            let Some(mesh) = engine.scene.mesh(MeshId(m)) else {
+                continue;
+            };
+            gone.0.insert(m);
+            now.meshes = now.meshes.saturating_sub(1);
+            if mesh.shares.is_none() {
+                now.vertices = now.vertices.saturating_sub(mesh.vertex_count);
+                now.indices = now.indices.saturating_sub(mesh.index_count);
+            }
+            for d in &mesh.draws {
+                let r = material_refs.entry(d.material).or_default();
+                *r = r.saturating_sub(1);
+                if *r == 0 {
+                    drop_material(d.material, &mut texture_refs, &mut gone, &mut now);
+                }
+            }
+        }
+    }
+    free(engine, loader, gone, started)
+}
+
+/// Frees `gone`'s meshes, materials and textures, and the loader's memos of them.
+fn free(
+    engine: &mut Engine,
+    loader: &mut AssetLoader,
+    (gone_meshes, gone_materials, gone_textures): (HashSet<u32>, HashSet<u32>, HashSet<u32>),
+    started: std::time::Instant,
+) -> Evicted {
+    for &m in &gone_meshes {
+        engine.scene.free_mesh(MeshId(m));
+        engine.renderer.rays.forget(MeshId(m));
+    }
+    for &m in &gone_materials {
+        engine.materials.free_material(m);
+    }
     for &t in &gone_textures {
         engine.materials.free_texture(t);
     }

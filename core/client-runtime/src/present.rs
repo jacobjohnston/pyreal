@@ -197,6 +197,9 @@ pub trait Presentation: std::fmt::Debug {
     fn window_hidden(&self) -> bool {
         false
     }
+    /// Low-Power has drawn no world for a while: give back what drawing it holds (the world,
+    /// its pools and pictures, the screen's frames). The next world drawn brings them back.
+    fn rest(&mut self) {}
     /// The last release of the shutdown sequence.
     fn wait_idle(&mut self) -> Result<(), PresentError>;
 

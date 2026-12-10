@@ -16,7 +16,7 @@ use pyreal_primitives::DataId;
 
 /// What `pack`'s model `m` draws: the model, with the pictures its parts name in place of their
 /// places among the pack's pictures, which move with the order of its entries.
-fn model_drawn<'p>(pack: &'p ArtPack, m: &PackModel) -> (PackModel, Vec<Option<&'p Image>>) {
+fn model_drawn(pack: &ArtPack, m: &PackModel) -> (PackModel, Vec<Option<Image>>) {
     let mut m = m.clone();
     let mut pictures = Vec::new();
     for p in m.lods.iter_mut().flat_map(|l| &mut l.primitives) {

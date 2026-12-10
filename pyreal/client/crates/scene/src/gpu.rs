@@ -560,6 +560,8 @@ pub struct SceneRenderer {
     /// Bumped whenever the engine is made again (another set of dats), which the preview spaces'
     /// meshes are made in.
     generation: u64,
+    /// The engine is the least one, kept while Low-Power draws nothing of the world.
+    resting: bool,
     preview_pass: pyreal_engine::preview::PreviewPass,
     /// The world, built and stepped by the runtime.
     pub sim: SimPresentation,
@@ -821,12 +823,12 @@ impl<T> Made<'_, T> {
     }
 }
 
-fn engine_on(gpu: &Gpu, format: wgpu::TextureFormat) -> Result<Engine, DeviceError> {
-    let kind = gpu.adapter.get_info().device_type;
-    if kind == wgpu::DeviceType::IntegratedGpu {
-        tracing::info!("integrated GPU: smaller geometry pools and a 512 MiB picture budget");
-    }
-    let mut engine = Engine::new(gpu.clone(), PoolSizes::for_device(kind), format)?;
+fn engine_on(
+    gpu: &Gpu,
+    format: wgpu::TextureFormat,
+    sizes: PoolSizes,
+) -> Result<Engine, DeviceError> {
+    let mut engine = Engine::new(gpu.clone(), sizes, format)?;
     // Only server objects are picked on their translucent surfaces; a static's leaves the pick
     // to what is behind it, as retail's ray never tests one.
     engine.renderer.pick_from = crate::bridge::SERVER_NUMBERS;
@@ -834,6 +836,15 @@ fn engine_on(gpu: &Gpu, format: wgpu::TextureFormat) -> Result<Engine, DeviceErr
         engine.renderer.exposure = pyreal_engine::renderer::Exposure::Manual(e);
     }
     Ok(engine)
+}
+
+/// The pools for `gpu`'s kind of adapter ([`PoolSizes::for_device`]).
+fn device_pools(gpu: &Gpu) -> PoolSizes {
+    let kind = gpu.adapter.get_info().device_type;
+    if kind == wgpu::DeviceType::IntegratedGpu {
+        tracing::info!("integrated GPU: a 512 MiB picture budget");
+    }
+    PoolSizes::for_device(kind)
 }
 
 /// `PYREAL_EXPOSURE`: a fixed exposure in place of the eye's adaptation, for screenshots.
@@ -1057,7 +1068,7 @@ impl SceneRenderer {
                 portal
             });
             let make = || {
-                engine_on(&gpu, format).map(|engine| {
+                engine_on(&gpu, format, device_pools(&gpu)).map(|engine| {
                     let preview = pyreal_engine::preview::PreviewPass::new(&gpu, &engine.materials);
                     (engine, preview)
                 })
@@ -1134,6 +1145,7 @@ impl SceneRenderer {
             format,
             engine,
             generation: 0,
+            resting: false,
             preview_pass,
             sim: SimPresentation::new(width, height),
             store: None,
@@ -1318,9 +1330,15 @@ impl SceneRenderer {
 
     /// The engine made anew: nothing it holds is drawn again.
     fn remake_engine(&mut self) {
-        match engine_on(&self.gpu, self.format) {
+        self.remake_engine_with(device_pools(&self.gpu));
+    }
+
+    /// [`Self::remake_engine`] with pools of `sizes`.
+    fn remake_engine_with(&mut self, sizes: PoolSizes) {
+        match engine_on(&self.gpu, self.format, sizes) {
             Ok(e) => {
                 self.engine = e;
+                self.resting = false;
                 if self.surface.is_none() {
                     self.engine.renderer.frame_seconds = Some(1.0 / 60.0);
                 }
@@ -1442,9 +1460,10 @@ impl SceneRenderer {
         if want == self.format {
             return;
         }
-        match engine_on(&self.gpu, want) {
+        match engine_on(&self.gpu, want, device_pools(&self.gpu)) {
             Ok(e) => {
                 self.engine = e;
+                self.resting = false;
                 if self.surface.is_none() {
                     self.engine.renderer.frame_seconds = Some(1.0 / 60.0);
                 }
@@ -1678,7 +1697,46 @@ impl SceneRenderer {
     }
 
     /// The engine's scene made to say what `ws` says, and the frame's camera and light taken.
+    /// Low-Power's rest: the engine made again at its least ([`PoolSizes::resting`], no world
+    /// and no screen targets) and the loader's caches let go, so the world's pools, pictures and
+    /// frames are given back while nothing of it is drawn. The next world drawn wakes it
+    /// ([`Self::wake`]), loading the land again round the viewer.
+    pub fn rest(&mut self) {
+        if self.resting || self.store.is_none() {
+            return;
+        }
+        self.remake_engine_with(PoolSizes::resting());
+        self.resting = true;
+        self.fresh_loader();
+        if let Some(b) = self.bridge.as_ref() {
+            self.bridge = Some(b.again());
+        }
+        self.gpu.wait();
+        tracing::info!("Low-Power: the engine rests");
+    }
+
+    /// The engine made in full again after [`Self::rest`], its settings applied.
+    fn wake(&mut self) {
+        if !self.resting {
+            return;
+        }
+        self.remake_engine();
+        self.fresh_loader();
+        if let Some(b) = self.bridge.as_ref() {
+            self.bridge = Some(b.again());
+        }
+        self.apply_settings();
+        tracing::info!("Low-Power: the engine woke");
+    }
+
+    /// Whether the engine rests ([`Self::rest`]).
+    #[must_use]
+    pub fn resting(&self) -> bool {
+        self.resting
+    }
+
     pub fn draw_scene(&mut self, ws: Option<&WorldState>) {
+        self.wake();
         self.frame = None;
         self.look.frame.set(self.look.frame.get() + 1);
         // What DLSS and FSR said last frame: which one runs, or why one cannot.
@@ -1799,7 +1857,7 @@ impl SceneRenderer {
         hear_weather(
             &self.engine.renderer.weather,
             self.engine.renderer.clock,
-            camera.cell.is_some(),
+            pyreal_client_runtime::world_build::BlockResidency::sound_room(ws),
             [
                 self.engine
                     .land
@@ -3611,24 +3669,67 @@ pub(crate) fn rgba_levels(data: &pyreal_primitives::TextureData) -> Option<Vec<V
     Some(out)
 }
 
-/// The weather's sound from the weather the engine drew last: its rain (none of its snow), the
-/// storm and its gusts, whether the eye is indoors, and the waterfalls and fountains as heard from it. A strike of lightning is heard as thunder
-/// one to five seconds later, a peal and a loudness of its own.
+/// The weather's sound from the weather the engine drew last, as heard from `room` ([`weather_heard`]).
 fn hear_weather(
     w: &pyreal_engine::weather::Weather,
     clock: f64,
-    indoors: bool,
-    [falls, fountains]: [pyreal_engine::falls::Heard; 2],
+    room: pyreal_audio::Room,
+    falls: [pyreal_engine::falls::Heard; 2],
     due: &mut Vec<(f64, u32, f32)>,
     last_flash: &mut f32,
     look: &Look,
 ) {
-    let storm = w.storminess();
-    look.weather_sound.set(pyreal_audio::WeatherSound {
+    let sky = Sky {
         rain: if w.on { w.rain.clamp(0.0, 1.0) } else { 0.0 },
-        storm,
-        gust: (w.gust() * 0.5 + 0.5) * storm,
-        indoors: if indoors { 1.0 } else { 0.0 },
+        storm: w.storminess(),
+        gust: w.gust(),
+        flash: w.flash,
+    };
+    let (sound, peals) = weather_heard(sky, clock, room, falls, due, last_flash);
+    look.weather_sound.set(sound);
+    let mut heard = look.thunder.borrow_mut();
+    heard.extend(peals.into_iter().map(|(peal, volume)| {
+        pyreal_client_runtime::audio::SoundTrigger::Thunder { peal, volume }
+    }));
+}
+
+/// The weather this frame as the sound takes it: the rain falling, the storm, its gust (-1 to 1)
+/// and the lightning.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sky {
+    rain: f32,
+    storm: f32,
+    gust: f32,
+    flash: f32,
+}
+
+/// How loud the weather is heard through a building's walls, rain and thunder alike.
+const WALLED: f32 = 0.6;
+
+/// The weather's sound from `sky` as heard from `room`, with the waterfalls and fountains, and the
+/// peals of thunder due now. A strike of lightning is heard as thunder one to five seconds later,
+/// a peal and a loudness of its own. Rain and thunder share one rule: heard outdoors, muffled in a
+/// building, and not at all in a dungeon, where a peal due is dropped.
+fn weather_heard(
+    sky: Sky,
+    clock: f64,
+    room: pyreal_audio::Room,
+    [falls, fountains]: [pyreal_engine::falls::Heard; 2],
+    due: &mut Vec<(f64, u32, f32)>,
+    last_flash: &mut f32,
+) -> (pyreal_audio::WeatherSound, Vec<(u32, f32)>) {
+    use pyreal_audio::Room;
+    let (open, walled) = match room {
+        Room::Outdoors => (1.0, 0.0),
+        Room::Building => (1.0, 1.0),
+        Room::Dungeon => (0.0, 1.0),
+    };
+    let storm = sky.storm;
+    let sound = pyreal_audio::WeatherSound {
+        rain: sky.rain * open,
+        storm: storm * open,
+        gust: (sky.gust * 0.5 + 0.5) * storm * open,
+        indoors: walled,
         gain: 0.0,
         falls: pyreal_audio::FallSound {
             level: falls.level,
@@ -3642,8 +3743,8 @@ fn hear_weather(
             near: fountains.near,
             gain: 0.0,
         },
-    });
-    if w.flash > 0.3 && *last_flash <= 0.3 {
+    };
+    if sky.flash > 0.3 && *last_flash <= 0.3 {
         let h = clock.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
         #[allow(clippy::cast_precision_loss)] // under a thousand
         let delay = 1.0 + (h % 1000) as f64 / 250.0;
@@ -3651,16 +3752,19 @@ fn hear_weather(
         let peal = ((h / 1000) % 6) as u32;
         due.push((clock + delay, peal, (0.6 + 0.4 * storm).min(1.0)));
     }
-    *last_flash = w.flash;
-    let mut heard = look.thunder.borrow_mut();
+    *last_flash = sky.flash;
+    let through = open * (1.0 + (WALLED - 1.0) * walled);
+    let mut peals = Vec::new();
     due.retain(|&(at, peal, volume)| {
-        if at <= clock {
-            heard.push(pyreal_client_runtime::audio::SoundTrigger::Thunder { peal, volume });
-            false
-        } else {
-            true
+        if at > clock {
+            return true;
         }
+        if through > 0.0 {
+            peals.push((peal, volume * through));
+        }
+        false
     });
+    (sound, peals)
 }
 
 /// The land's streaming as `bridge` has it after this frame's prepare, into `work`.
@@ -3813,6 +3917,71 @@ mod tests {
                 255, 255, 255, 0, 255, 255, 255, 128, 255, 255, 255, 255
             ]])
         );
+    }
+
+    /// A storm's thunder is heard only where its rain is: outdoors as it always was, through a
+    /// building's walls with the rain muffled, and not at all in a dungeon, where the rain is
+    /// silent too and a peal already on its way is dropped.
+    #[test]
+    fn thunder_is_heard_only_where_the_rain_is() {
+        use pyreal_audio::Room;
+        let storm = super::Sky {
+            rain: 1.0,
+            storm: 1.0,
+            gust: 0.0,
+            flash: 0.0,
+        };
+        let strike = super::Sky {
+            flash: 1.0,
+            ..storm
+        };
+        let hear = |room| {
+            let (mut due, mut last) = (Vec::new(), 0.0);
+            let heard = |sky, clock, due: &mut _, last: &mut _| {
+                super::weather_heard(sky, clock, room, Default::default(), due, last)
+            };
+            heard(strike, 100.0, &mut due, &mut last);
+            let (sound, peals) = heard(storm, 106.0, &mut due, &mut last);
+            assert!(due.is_empty(), "{room:?}: the peal is no longer due");
+            (sound, peals)
+        };
+        let (out, out_peals) = hear(Room::Outdoors);
+        assert_eq!((out.rain, out.storm, out.indoors), (1.0, 1.0, 0.0));
+        assert_eq!(out_peals.len(), 1, "a strike outdoors is heard");
+        assert!((out_peals[0].1 - 1.0).abs() < 1e-6, "at its full loudness");
+
+        let (inside, inside_peals) = hear(Room::Building);
+        assert_eq!(
+            (inside.rain, inside.indoors),
+            (1.0, 1.0),
+            "the rain muffled"
+        );
+        assert_eq!(inside_peals.len(), 1, "a strike is heard from a building");
+        assert!(inside_peals[0].1 < out_peals[0].1, "through the walls");
+
+        let (below, below_peals) = hear(Room::Dungeon);
+        assert_eq!((below.rain, below.storm, below.gust), (0.0, 0.0, 0.0));
+        assert!(below_peals.is_empty(), "no thunder in a dungeon");
+
+        // A peal due as the eye goes below is not heard there.
+        let (mut due, mut last) = (Vec::new(), 0.0);
+        super::weather_heard(
+            strike,
+            100.0,
+            Room::Outdoors,
+            Default::default(),
+            &mut due,
+            &mut last,
+        );
+        let (_, late) = super::weather_heard(
+            storm,
+            106.0,
+            Room::Dungeon,
+            Default::default(),
+            &mut due,
+            &mut last,
+        );
+        assert!(late.is_empty() && due.is_empty());
     }
 
     #[test]

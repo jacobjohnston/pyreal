@@ -168,7 +168,7 @@ pub fn cards_of(models: &[PackModel]) -> Vec<CardOf> {
 /// Each card's pictures by its model, colour first.
 pub fn add_cards(
     models: &mut [PackModel],
-    images: &mut Vec<Image>,
+    images: &mut crate::PackImages,
     skip: &HashSet<DataId>,
     packed: &(dyn Fn(CardOf) -> Option<[Image; 2]> + Sync),
 ) -> Vec<(CardOf, [Image; 2])> {
@@ -188,9 +188,9 @@ pub fn add_cards(
         .collect();
     used.sort_unstable();
     used.dedup();
-    let shared: &[Image] = images;
+    let shared: &crate::PackImages = images;
     let decoded = images::par_map(used.clone(), &|i| {
-        shared.get(i as usize).and_then(Texels::of)
+        shared.get(i as usize).as_ref().and_then(Texels::of)
     });
     let pictures: HashMap<u32, Texels> = used
         .into_iter()
@@ -861,7 +861,7 @@ mod tests {
             ..square(1.0, f32::INFINITY)
         };
         let mut models = vec![own, plain, skipped];
-        let mut images = Vec::new();
+        let mut images = crate::PackImages::default();
         let made = add_cards(
             &mut models,
             &mut images,
@@ -882,14 +882,14 @@ mod tests {
     #[test]
     fn a_packed_card_is_drawn_as_packed_on_the_level_its_model_gives() {
         let mut drawn = vec![square(1.0, f32::INFINITY)];
-        let mut images = Vec::new();
+        let mut images = crate::PackImages::default();
         let [(id, made)] =
             <[_; 1]>::try_from(add_cards(&mut drawn, &mut images, &HashSet::new(), &|_| {
                 None
             }))
             .expect("one card");
         let mut packed = vec![square(1.0, f32::INFINITY)];
-        let mut read = Vec::new();
+        let mut read = crate::PackImages::default();
         add_cards(&mut packed, &mut read, &HashSet::new(), &|asked| {
             (asked == id).then(|| made.clone())
         });

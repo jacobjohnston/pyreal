@@ -250,15 +250,14 @@ impl EnginePack {
         if let Some((part, srgb)) = material {
             return image_pixels(&p.material_picture(i, part)?, srgb);
         }
-        let (image, srgb) = match (what, part) {
-            ("image", "colour") => {
-                let image = p.images.get(i)?;
-                if matted(image) {
-                    return filled_pixels(image);
-                }
-                (image, true)
+        if what == "image" {
+            let image = p.images.get(i)?;
+            if part == "colour" && matted(&image) {
+                return filled_pixels(&image);
             }
-            ("image", _) => (p.images.get(i)?, false),
+            return image_pixels(&image, part == "colour");
+        }
+        let (image, srgb) = match (what, part) {
             ("ground", "albedo") => (&p.grounds.get(i)?.albedo, true),
             ("ground", "normal") => (&p.grounds.get(i)?.normal, false),
             ("ground", "surface") => (&p.grounds.get(i)?.surface, false),

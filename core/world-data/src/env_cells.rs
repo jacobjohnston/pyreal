@@ -59,7 +59,16 @@ const ENVIRONMENT_SPACE: u32 = 0x0D00_0000;
 pub struct DecodedCell {
     pub id: CellId,
     pub cell: EnvCell,
-    pub structure: CellStruct,
+    /// The environment shared by every cell of its shape, not copied per cell.
+    environment: Arc<Environment>,
+}
+
+impl DecodedCell {
+    /// The cell structure, checked in range when the cell was loaded.
+    #[must_use]
+    pub fn structure(&self) -> &CellStruct {
+        &self.environment.cells[self.cell.cell_struct as usize]
+    }
 }
 
 /// What one block's worth of loading did. Counted, and **asserted on** by the tests.
@@ -181,15 +190,13 @@ impl EnvCellLoader {
         let env = self
             .environment(store, cell.environment)
             .ok_or(CellMiss::NoEnvironment)?;
-        let structure = env
-            .cells
-            .get(cell.cell_struct as usize)
-            .cloned()
-            .ok_or(CellMiss::NoEnvironment)?;
+        if env.cells.get(cell.cell_struct as usize).is_none() {
+            return Err(CellMiss::NoEnvironment);
+        }
         Ok(DecodedCell {
             id: CellId(id.0),
             cell,
-            structure,
+            environment: env,
         })
     }
 
@@ -254,6 +261,33 @@ pub fn building_cells(
             seen.into_iter().map(CellId).collect()
         })
         .collect()
+}
+
+/// Takes out of `cells`, a block's decoded cells, those sealed off from outdoors: cells that see
+/// no outside and that no building leads to, as a dungeon's are. Nothing outside such a cell can
+/// see into it or walk into it, so only a block the player is in has a use for them. Returns the
+/// ids taken, ascending.
+pub fn take_sealed_cells(
+    block: u16,
+    buildings: &[pyreal_assets::world::BuildInfo],
+    cells: &mut Vec<DecodedCell>,
+) -> Vec<CellId> {
+    let reached: std::collections::BTreeSet<u32> = building_cells(block, buildings, cells)
+        .into_iter()
+        .flatten()
+        .map(|c| c.0)
+        .collect();
+    let mut sealed = Vec::new();
+    cells.retain(|d| {
+        let open = d.cell.flags & 1 != 0 || reached.contains(&d.id.0);
+        if !open {
+            sealed.push(d.id);
+        }
+        open
+    });
+    cells.shrink_to_fit();
+    sealed.sort_unstable_by_key(|c| c.0);
+    sealed
 }
 
 /// The vertex positions a polygon names, from its container's own vertex array.
@@ -348,7 +382,7 @@ pub fn gfxobj_physics_bsp(g: &GfxObj) -> Option<BspTree> {
 /// that face up, at no steeper than a floor a body stands on, in id order.
 #[must_use]
 pub fn floor_surfaces(d: &DecodedCell) -> Vec<u32> {
-    let cs = &d.structure;
+    let cs = d.structure();
     let mut out: Vec<u32> = cs
         .polygons
         .iter()
@@ -377,6 +411,57 @@ pub fn floor_surfaces(d: &DecodedCell) -> Vec<u32> {
     out
 }
 
+/// One decoded cell as a dungeon map is drawn from it ([`pyreal_physics::DungeonCell`]): its
+/// portals' cells and visible cells as the cell stores them, its drawn polygons with the portal
+/// tag its cell struct's portal list gives them and the surface each front shows, and its
+/// collision polygons.
+#[must_use]
+pub fn dungeon_cell(d: &DecodedCell) -> pyreal_physics::DungeonCell {
+    let cs = d.structure();
+    let drawn = cs
+        .polygons
+        .iter()
+        .map(|p| pyreal_physics::DrawnPolygon {
+            vertices: vertices(&cs.vertex_array, p),
+            portal: cs
+                .portals
+                .iter()
+                .any(|&k| i32::from(k) == i32::from(p.poly_id)),
+            surface: d.cell.surfaces.get(usize::from(p.pos_surface)).map(|s| s.0),
+        })
+        .collect();
+    pyreal_physics::DungeonCell {
+        id: d.id,
+        frame: d.cell.frame,
+        portals: d
+            .cell
+            .portals
+            .iter()
+            .map(|p| {
+                if p.other_cell_id == 0xFFFF_FFFF {
+                    0xFFFF
+                } else {
+                    (p.other_cell_id & 0xFFFF) as u16
+                }
+            })
+            .collect(),
+        visible: d.cell.visible_cells.clone(),
+        drawn,
+        physics: cs
+            .physics_polygons
+            .iter()
+            .map(|p| vertices(&cs.vertex_array, p))
+            .collect(),
+        static_objects: d
+            .cell
+            .static_objects
+            .iter()
+            .filter(|o| o.id != DataId(0))
+            .map(|o| (o.id, o.frame))
+            .collect(),
+    }
+}
+
 /// One decoded cell as [`pyreal_physics::LandSource`] wants it.
 ///
 /// Three details of the cell's serialized layout are load-bearing:
@@ -389,7 +474,7 @@ pub fn floor_surfaces(d: &DecodedCell) -> Vec<u32> {
 ///   (resolved to `polygons + id`), not the polygon's stored `poly_id`.
 #[must_use]
 pub fn physics_geometry(d: &DecodedCell) -> EnvCellGeometry {
-    let cs = &d.structure;
+    let cs = d.structure();
     let block = d.id.0 & 0xFFFF_0000;
     let portals = cell_portals(d);
 
@@ -442,7 +527,7 @@ pub fn physics_geometry(d: &DecodedCell) -> EnvCellGeometry {
 /// A cell's portals in physics shape: [`physics_geometry`]'s, shared with the static
 /// cross-cell search's lighter cells.
 fn cell_portals(d: &DecodedCell) -> Vec<CellPortal> {
-    let cs = &d.structure;
+    let cs = d.structure();
     let block = d.id.0 & 0xFFFF_0000;
     d.cell
         .portals
@@ -652,8 +737,9 @@ impl<'a> BlockCellSource<'a> {
                 let cell_bsp = memo
                     .entry((d.cell.environment, d.cell.cell_struct))
                     .or_insert_with(|| {
-                        (!d.structure.cell_bsp.nodes.is_empty())
-                            .then(|| Arc::new(convert_bsp(&d.structure.cell_bsp, Vec::new(), &[])))
+                        (!d.structure().cell_bsp.nodes.is_empty()).then(|| {
+                            Arc::new(convert_bsp(&d.structure().cell_bsp, Vec::new(), &[]))
+                        })
                     })
                     .clone();
                 (d.id.0, Arc::new(registration_geometry(d, cell_bsp)))
@@ -1226,6 +1312,35 @@ mod tests {
         assert_eq!(
             again.len(),
             EnvCellLoader::new().load_block(&store, first[0]).len()
+        );
+    }
+
+    /// A dungeon's cells built on one structure read that structure from their shared
+    /// environment instead of each holding a copy. Fixture: the 0x019E dungeon.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn cells_of_one_shape_share_its_structure() {
+        let store = pyreal_dat::testing::open_store().expect("the retail dats");
+        let cells = EnvCellLoader::new().load_block(&store, 0x019E);
+        let mut seen: HashMap<(DataId, u16), *const CellStruct> = HashMap::new();
+        let mut shared = 0;
+        for d in &cells {
+            let key = (d.cell.environment, d.cell.cell_struct);
+            let at: *const CellStruct = d.structure();
+            if let Some(&first) = seen.get(&key) {
+                assert_eq!(first, at, "cell {:08X}", d.id.0);
+                shared += 1;
+            } else {
+                seen.insert(key, at);
+            }
+        }
+        assert!(
+            shared > cells.len() / 2,
+            "{shared} of {} cells share",
+            cells.len()
         );
     }
 

@@ -634,6 +634,45 @@ impl Art {
     /// interface hands the world rather than draws itself. `None` when the art has no such piece.
     #[must_use]
     pub fn piece_picture(&self, name: &str) -> Option<pyreal_primitives::TextureData> {
+        self.piece_pictures(&[name]).pop().flatten()
+    }
+
+    /// [`Self::piece_picture`] for each of `names`, each atlas decoded once; an atlas decoded
+    /// only for these (the largest, where the interface draws from a smaller) is let go again.
+    #[must_use]
+    pub fn piece_pictures(&self, names: &[&str]) -> Vec<Option<pyreal_primitives::TextureData>> {
+        let atlases = |inner: &Inner| -> Vec<String> {
+            inner
+                .by_path
+                .keys()
+                .filter(|k| k.starts_with("pieces:"))
+                .cloned()
+                .collect()
+        };
+        let held = self.inner.lock().map(|i| atlases(&i)).unwrap_or_default();
+        let out = names.iter().map(|n| self.cut_piece(n)).collect();
+        if let Ok(mut inner) = self.inner.lock() {
+            for key in atlases(&inner) {
+                if held.contains(&key) {
+                    continue;
+                }
+                let Some(Some(tex)) = inner.by_path.remove(&key) else {
+                    continue;
+                };
+                if inner
+                    .images
+                    .get_mut(tex.id as usize)
+                    .is_some_and(|slot| slot.take().is_some())
+                {
+                    inner.forgotten.push(tex.id);
+                }
+            }
+        }
+        out
+    }
+
+    /// One piece's pixels at its largest size ([`Self::piece_picture`]).
+    fn cut_piece(&self, name: &str) -> Option<pyreal_primitives::TextureData> {
         let sprite = self.piece(name, 4.0)?;
         let image = self.pixels(sprite.tex)?.to_image();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1000,6 +1039,50 @@ mod tests {
         assert_eq!(art.image(tex).as_deref(), Some(&*page));
         assert_eq!(art.font_page(&face, 1), None, "a page it has not");
         assert!(Art::empty().font(Family::Body, 13.0).is_none());
+    }
+
+    /// A piece cut at its largest size lets go of an atlas decoded only for the cut, and keeps
+    /// one the interface draws from.
+    #[test]
+    fn a_cut_lets_go_of_an_atlas_only_it_decoded() {
+        #[derive(Debug)]
+        struct Files(HashMap<String, Vec<u8>>);
+        impl ArtFiles for Files {
+            fn get(&self, name: &str) -> Option<&[u8]> {
+                self.0.get(name).map(Vec::as_slice)
+            }
+        }
+        let png = |side: u32| {
+            let mut bytes = Vec::new();
+            let mut enc = png::Encoder::new(&mut bytes, side, side);
+            enc.set_color(png::ColorType::Rgba);
+            enc.write_header()
+                .and_then(|mut w| w.write_image_data(&vec![200; (side * side * 4) as usize]))
+                .expect("a picture");
+            bytes
+        };
+        let manifest = br#"{"scales":[1,2],"pieces":{"ring":{"size":[2,2],
+            "at":{"1":[0,0,0,2,2],"2":[0,0,0,4,4]}}}}"#;
+        let art = Art::new(Arc::new(Files(HashMap::from([
+            (crate::pieces::MANIFEST.to_owned(), manifest.to_vec()),
+            (crate::pieces::atlas_path(1, 0), png(2)),
+            (crate::pieces::atlas_path(2, 0), png(4)),
+        ]))));
+        let held = |key: &str| art.inner.lock().unwrap().by_path.contains_key(key);
+        let drawn = art.piece("ring", 1.0).expect("drawn from the small atlas");
+        let cut = art.piece_picture("ring").expect("cut from the large atlas");
+        assert_eq!((cut.width, cut.height), (4, 4));
+        assert!(held("pieces:1:0") && !held("pieces:2:0"));
+        assert_eq!(
+            art.take_forgotten().len(),
+            1,
+            "the large atlas's upload goes"
+        );
+        assert!(art.pixels(drawn.tex).is_some());
+        art.piece("ring", 2.0).expect("drawn from the large atlas");
+        assert!(art.piece_picture("ring").is_some());
+        assert!(held("pieces:2:0"), "kept while drawn from");
+        assert!(art.take_forgotten().is_empty());
     }
 
     /// A picture let go is drawn no more, and the overlay is told once.

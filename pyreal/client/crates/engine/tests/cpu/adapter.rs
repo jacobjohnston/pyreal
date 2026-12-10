@@ -58,18 +58,24 @@ const BUSIEST: (u64, u64, u64) = (1_820_348, 6_495_507, 310_248);
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn an_integrated_gpu_has_smaller_pools_freed_at_the_same_use() {
+fn every_gpu_has_smaller_pools_freed_at_the_same_use() {
     use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu};
     let (full, small) = (PoolSizes::default(), PoolSizes::for_device(IntegratedGpu));
-    assert_eq!(PoolSizes::for_device(DiscreteGpu), full);
-    assert_eq!(Budget::for_device(DiscreteGpu), Budget::default());
-    let (budget, default) = (Budget::for_device(IntegratedGpu), Budget::default());
+    assert_eq!(PoolSizes::for_device(DiscreteGpu), small);
+    let default = Budget::default();
     let held = |share: f32, cap: u64| (share * cap as f32).round() as u64;
     let vertices = held(default.vertices, full.vertices);
     let indices = held(default.indices, full.indices);
-    assert_eq!(held(budget.vertices, small.vertices), vertices);
-    assert_eq!(held(budget.indices, small.indices), indices);
-    assert!(budget.texture_bytes < default.texture_bytes);
+    for kind in [IntegratedGpu, DiscreteGpu] {
+        let budget = Budget::for_device(kind);
+        assert_eq!(held(budget.vertices, small.vertices), vertices, "{kind:?}");
+        assert_eq!(held(budget.indices, small.indices), indices, "{kind:?}");
+    }
+    assert!(Budget::for_device(IntegratedGpu).texture_bytes < default.texture_bytes);
+    assert_eq!(
+        Budget::for_device(DiscreteGpu).texture_bytes,
+        default.texture_bytes
+    );
     // A jump loads the new place before freeing the old: both fit.
     assert!(vertices + BUSIEST.0 < small.vertices, "{small:?}");
     assert!(indices + BUSIEST.1 < small.indices, "{small:?}");

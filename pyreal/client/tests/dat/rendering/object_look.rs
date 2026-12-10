@@ -321,7 +321,7 @@ fn an_interior_takes_the_other_eras_room_only_where_it_is_the_same_room_in_the_s
         .load_cell(&interiors, cottage)
         .expect("the older room");
     assert_eq!(a.cell.frame, b.cell.frame);
-    assert_eq!(a.structure.vertex_array, b.structure.vertex_array);
+    assert_eq!(a.structure().vertex_array, b.structure().vertex_array);
     assert_ne!(
         a.cell.surfaces, b.cell.surfaces,
         "the surfaces were renumbered"

@@ -146,7 +146,7 @@ fn academy_cell_extents_probe_the_default_streaming_window_margin() {
         let mut count = 0;
         for cell in &cells {
             let rot = pyreal_physics::math::l2g(cell.cell.frame.rotation);
-            for vertex in &cell.structure.vertex_array.vertices {
+            for vertex in &cell.structure().vertex_array.vertices {
                 let p = cell
                     .cell
                     .frame

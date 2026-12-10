@@ -516,7 +516,7 @@ impl LaterRooms {
             .as_ref()
             .and_then(|e| e.cells.get(usize::from(cs)))
             .is_some_and(|c| {
-                let a = slot_uvs(&d.structure.vertex_array, &d.structure.polygons, slot);
+                let a = slot_uvs(&d.structure().vertex_array, &d.structure().polygons, slot);
                 let b = slot_uvs(&c.vertex_array, &c.polygons, slot);
                 !a.is_empty()
                     && a.len() == b.len()
