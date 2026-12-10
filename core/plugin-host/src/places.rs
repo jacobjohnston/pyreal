@@ -10,9 +10,10 @@
 //! Positions the host reports carry both (map coordinates only outdoors), and a heading in degrees
 //! clockwise from north.
 //!
-//! One map unit is 240 metres (ten 24-metre cells), and the map's origin sits 101.9 units west and
-//! south of the corner of the world, so a cell whose corner is at landscape cell `(lx, ly)` shows as
-//! `(ly − 1024) × 0.1 + 0.5` north and `(lx − 1024) × 0.1 + 0.5` east, as the radar shows it.
+//! One map unit is 240 metres (ten 24-metre cells), and the map's origin sits 101.95 units west and
+//! south of the corner of the world, as in the route files players trade. The radar names the
+//! landscape cell `(lx, ly)` a place is in as `(ly − 1024) × 0.1 + 0.5` north and
+//! `(lx − 1024) × 0.1 + 0.5` east, which is that number at the cell's middle.
 
 use pyreal_plugin_api::{CallError, Value};
 use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
@@ -22,7 +23,7 @@ pub const BLOCK: f64 = 192.0;
 /// Metres per map unit.
 pub const UNIT: f64 = 240.0;
 /// Map units from the world's corner to the map's origin.
-pub const ORIGIN: f64 = 101.9;
+pub const ORIGIN: f64 = 101.95;
 
 /// How far above the ground each end of a line of sight runs, metres: about a body's middle.
 pub const SIGHT_HEIGHT: f64 = 1.0;
@@ -180,6 +181,30 @@ pub fn from_value(v: &Value) -> Result<Position, CallError> {
 #[cfg(test)]
 mod tests {
     use super::{bearing, coords, distance, from_coords, turn};
+
+    /// A route file's coordinates name the same ground here as in the tools that write them,
+    /// `(landblock × 8 + metres / 24 − 1019.5) / 10`, and a cell's middle reads as the radar
+    /// names the cell.
+    #[test]
+    fn map_coordinates_are_those_of_route_files() {
+        use pyreal_primitives::CellId;
+        for (cell, x, y, ns, ew) in [
+            (0xA9B4_0001_u32, 84.0, 84.0, 42.4, 33.6),
+            (0xA9B4_0025, 108.0, 108.0, 42.5, 33.7),
+        ] {
+            let place = pyreal_primitives::Position::new(
+                CellId(cell),
+                pyreal_primitives::Frame::new(
+                    pyreal_primitives::Vec3::new(x, y, 0.0),
+                    pyreal_primitives::Quat::IDENTITY,
+                ),
+            );
+            let (n, e) = coords(&place).expect("outdoors");
+            assert!((n - ns).abs() < 1e-9 && (e - ew).abs() < 1e-9, "{n} {e}");
+            let back = from_coords(ns, ew, 0.0).expect("on the map");
+            assert!(distance(&place, &back) < 0.01);
+        }
+    }
 
     /// A place with a coordinate that is not a number is refused rather than handed on as NaN.
     #[test]

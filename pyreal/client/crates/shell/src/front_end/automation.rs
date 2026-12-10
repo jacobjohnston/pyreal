@@ -92,7 +92,7 @@ pub(crate) enum ToEngine {
     NamedFolder(NamedFile),
     /// A change in the Items window's lists.
     Items(ItemsChange),
-    /// A setting of the RynthAi Settings window's, by its name.
+    /// A setting of the RynthSuite Settings window's, by its name.
     Knob(&'static str, String),
     /// A word of `/ra`'s that a window's button says.
     Word(Vec<String>),
@@ -686,6 +686,7 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
         walking: walking(w),
         routes,
         route,
+        has_route: n.hunt.route().is_some(),
         route_line,
         radius: w.radius,
         range: w.range,
@@ -696,6 +697,7 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
             pyreal_automation::HuntPick::Experience => 2,
         },
         on_login: w.on_login,
+        patrol: w.patrol,
         progress,
         meta_says: n.engine.meta().map(|m| {
             let from = m
@@ -882,12 +884,14 @@ pub(crate) fn hunt_request(host: &mut pyreal_plugin_host::PluginHost, a: HuntAsk
         return;
     };
     let mut w = was.clone();
+    let none = matches!(a, HuntAsk::Route(i) if i >= routes.len());
     match a {
         HuntAsk::Route(i) => w.route = routes.get(i).cloned(),
         HuntAsk::Radius(r) => w.radius = r,
         HuntAsk::Range(m) => w.range = m,
         HuntAsk::Roam(on) => w.roam = on,
         HuntAsk::OnLogin(on) => w.on_login = on,
+        HuntAsk::Patrol(on) => w.patrol = on,
         HuntAsk::Walking(t, hundredths) => set_walking(&mut w, t, hundredths),
         HuntAsk::Pick(i) => {
             w.pick = match i {
@@ -898,6 +902,9 @@ pub(crate) fn hunt_request(host: &mut pyreal_plugin_host::PluginHost, a: HuntAsk
         }
     }
     host.set_where_to_hunt(w);
+    if none {
+        host.drop_to_waypoint();
+    }
 }
 
 /// The interface's mark as the engine's.
@@ -1016,6 +1023,10 @@ impl AutomationSurface {
             self.stopped = None;
         }
         self.on = on;
+        view.turn = status.turn.as_ref().map(|id| {
+            let doing = status.activity(id).and_then(|a| a.report.doing.clone());
+            (id.clone(), doing)
+        });
         view.run_line = match &self.stopped {
             Some(why) if on_empty(status) => why.clone(),
             _ => status.line.clone(),
@@ -1073,7 +1084,7 @@ mod tests {
 
     use super::{ask_of, AutomationSurface, NamedDo, NamedFile, ToEngine};
 
-    /// Every row of the RynthAi Settings window bound to an engine setting names one the engine
+    /// Every row of the RynthSuite Settings window bound to an engine setting names one the engine
     /// has, words it as the engine takes it, and is held by the same gate. A number at either end
     /// of the row's range is kept as it was written.
     #[test]
@@ -1873,6 +1884,7 @@ mod tests {
         let v = super::hunt_view(&n);
         assert_eq!(v.routes, ["Broken.nav", "Square.nav"]);
         assert_eq!(v.route, None);
+        assert!(!v.has_route);
         assert_eq!(v.route_line, "Choose the route Hunting a route follows.");
         assert_eq!(v.radius, 60);
         assert!(v.progress.is_empty());
@@ -1883,6 +1895,7 @@ mod tests {
         });
         let v = super::hunt_view(&n);
         assert_eq!(v.route, Some(1));
+        assert!(v.has_route);
         assert_eq!(v.route_line, "Square: 4 points, circular.");
         assert_eq!(v.radius, 80);
         assert_eq!(n.hunt.settings().revisit, Duration::from_secs(600));
@@ -1895,6 +1908,7 @@ mod tests {
         let v = super::hunt_view(&n);
         assert_eq!(v.route, Some(0));
         assert!(v.route_line.starts_with("Broken.nav: "), "{}", v.route_line);
+        assert!(!v.has_route);
         assert!(n.hunt.route().is_none());
         // The choices are kept in the character's settings and read back at the next login.
         n.set_where_to_hunt(WhereToHunt {

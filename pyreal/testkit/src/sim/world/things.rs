@@ -857,15 +857,19 @@ impl World {
         id
     }
 
-    /// A portal used: too far, the use ends; else portal space and the far side.
+    /// A portal used: too far, the use ends; else portal space and the far side. One in sight
+    /// a little way off is walked to first, as the server's move-to does for a use out of reach
+    /// (the walk itself is not timed here).
     fn use_portal(&mut self, run: &mut PluginRun, id: u32, now: f64) {
+        /// How far off a used portal the server walks the character over, metres.
+        const WALKED_OVER: f64 = 20.0;
         let reply = self.timings.reply;
         let Some(((ns, ew), reach)) = self.portals.get(&id).copied() else {
             run.reply_after(reply, use_done(0));
             return;
         };
         let near = match (here(run), run.places().objects.get(&id)) {
-            (Some(a), Some(b)) => apart(&a, b).0 <= reach,
+            (Some(a), Some(b)) => apart(&a, b).0 <= reach.max(WALKED_OVER),
             _ => false,
         };
         if !near {

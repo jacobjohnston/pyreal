@@ -82,7 +82,7 @@ pub(super) fn apply_player_teleport_at(
     #[allow(clippy::cast_possible_truncation)]
     // LINT-OK: a cell id's top 16 bits are its landblock. Not a float conversion.
     let block = pyreal_primitives::LandblockId((pos.cell.0 >> 16) as u16);
-    character.land().load_block_cells_ahead(block);
+    character.land().load_block_cells_ahead(pos.cell);
     // A block whose static objects are not in yet is, for the body, a block not loaded: it waits
     // out of the world for them, and enters at its destination once they are.
     if pyreal_physics::LandSource::cells_loaded_ahead(character.land().as_ref(), block) {
@@ -128,10 +128,7 @@ pub fn complete_player_blip_at(
     pyreal_primitives::frame::set_heading(&mut pos.frame, heading);
     let distance = pyreal_physics::math::distance(&from, &pos);
     // As for a teleport: this build's land source is prefetched per block.
-    #[allow(clippy::cast_possible_truncation)]
-    // LINT-OK: a cell id's top 16 bits are its landblock. Not a float conversion.
-    let block = pyreal_primitives::LandblockId((pos.cell.0 >> 16) as u16);
-    character.land().load_block_cells_ahead(block);
+    character.land().load_block_cells_ahead(pos.cell);
     character.set_position_simple(pos);
     let far = character
         .world

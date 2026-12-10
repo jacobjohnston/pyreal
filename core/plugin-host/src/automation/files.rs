@@ -5,8 +5,10 @@
 //! - [`usd`]: VTank settings profiles (`.usd`), read and written.
 //! - [`rynth`]: RynthAi's settings and monster files (`.json`).
 //! - [`utl`] and [`nav`]: loot profiles and routes, written back as other tools read them.
+//! - [`navs`]: the routes folder as RynthAi's nav picker lists it, and routes left elsewhere.
 //! - [`metaf`]: metas as Metaf text (`.af`), read into the form a `.met` reads into.
 //! - [`seed`]: RynthSuite's damage seed, read into learned weakness rows.
+//! - [`hazards`]: RynthAi's lava and acid floor pictures and each dungeon's hazard cells.
 //! - [`bundle`]: what a file brings, in the engine's terms; [`import`] turns it into a report and
 //!   applies it as one undo step.
 //! - [`named`]: the RynthAi panel's Loaded files: named settings profiles and layouts, and the
@@ -17,11 +19,13 @@
 //! feature on.
 
 pub mod bundle;
+pub mod hazards;
 pub mod import;
 pub mod layout;
 pub mod metaf;
 pub mod named;
 pub mod nav;
+pub mod navs;
 pub mod rynth;
 pub mod seed;
 pub mod suite;

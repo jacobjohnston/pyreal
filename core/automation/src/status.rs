@@ -107,6 +107,9 @@ pub struct Status {
     pub meta: Option<crate::controller::MetaSwitch>,
     /// The strictest gate of the meta's chain: Auto-Combat and what it keeps on.
     pub meta_gate: GateKind,
+    /// The activity the controller gave the turn, by its id, as RynthAi's arbiter writes
+    /// `BotAction`. None when no activity wants it.
+    pub turn: Option<String>,
 }
 
 impl Status {

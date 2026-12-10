@@ -59,6 +59,19 @@ pub trait NavSource {
     fn floor_surfaces(&self, _cell: CellId) -> Vec<u32> {
         Vec::new()
     }
+
+    /// A landblock's interior cells as its dungeon map is drawn from them
+    /// ([`pyreal_physics::DungeonCell`]), read on asking; empty where the source does not say.
+    fn dungeon_cells(&self, _block: u16) -> Vec<pyreal_physics::DungeonCell> {
+        Vec::new()
+    }
+
+    /// The picture (`0x05……`) a surface (`0x08……`) is drawn with, for telling lava and acid
+    /// floors by their pictures ([`crate::dungeon::hazards`]); `None` for a surface of one colour or
+    /// where the source does not say.
+    fn surface_texture(&self, _surface: u32) -> Option<u32> {
+        None
+    }
 }
 
 /// A source of outdoor placements, per landblock.
@@ -134,6 +147,12 @@ where
     }
     fn floor_surfaces(&self, cell: CellId) -> Vec<u32> {
         self.land.floor_surfaces(cell)
+    }
+    fn dungeon_cells(&self, block: u16) -> Vec<pyreal_physics::DungeonCell> {
+        self.land.dungeon_cells(block)
+    }
+    fn surface_texture(&self, surface: u32) -> Option<u32> {
+        self.land.surface_texture(surface)
     }
 }
 

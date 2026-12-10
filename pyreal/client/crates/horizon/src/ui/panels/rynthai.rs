@@ -15,6 +15,7 @@ use panel::{
     View, Window,
 };
 
+use super::automation::combat::Tune;
 use super::automation::{
     AutomationRequest, CombatRequest, HuntAsk, LootAsk, MetaRequest, NamedAct, NamedKind, ReachAsk,
     RechargeAsk, RunState, RECHARGE_VITALS,
@@ -135,6 +136,38 @@ pub struct RynthAiWindow {
 /// to change.
 pub const FRAMED: bool = false;
 
+/// The glyph on the title strip of a window RynthSuite draws in its own look; `None` for the
+/// windows in the interface's frame.
+#[must_use]
+pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
+    use pyreal_rynthai_panel::glyphs::Glyph;
+    Some(match id {
+        WindowId::Monsters => Glyph::Skull,
+        WindowId::Navigation => Glyph::Footprints,
+        WindowId::DungeonMap => Glyph::MapPin,
+        WindowId::Items => Glyph::Backpack,
+        WindowId::LootEditor => Glyph::TreasureChest,
+        WindowId::RynthSettings => Glyph::Gear,
+        WindowId::CommandButtons => Glyph::SquaresFour,
+        _ => return None,
+    })
+}
+
+/// Whether window `id` is drawn at the dashboard's Size, its frame and its size with it.
+#[must_use]
+pub const fn follows_size(id: WindowId) -> bool {
+    matches!(
+        id,
+        WindowId::Monsters
+            | WindowId::Navigation
+            | WindowId::DungeonMap
+            | WindowId::Items
+            | WindowId::LootEditor
+            | WindowId::RynthSettings
+            | WindowId::CommandButtons
+    )
+}
+
 /// The panel's file in the settings folder.
 pub const FILE: &str = "rynthai-panel.txt";
 
@@ -193,26 +226,24 @@ impl RynthAiWindow {
     }
 }
 
-/// Where a panel window opens in the interface: the window, and the Settings tab it shows.
-const fn place(w: Window) -> Option<(WindowId, Option<usize>)> {
+/// The interface window a panel window opens.
+const fn place(w: Window) -> Option<WindowId> {
     Some(match w {
-        Window::Monsters => (WindowId::Monsters, None),
-        Window::Routes => (WindowId::Navigation, None),
-        Window::LootRules => (WindowId::LootEditor, None),
-        Window::CommandButtons => (
-            WindowId::Options,
-            Some(super::options::tab::COMMAND_BUTTONS),
-        ),
-        Window::Sorting => (WindowId::LootSorting, None),
-        Window::Settings => (WindowId::RynthSettings, None),
-        Window::DungeonMap | Window::WorldMap => (WindowId::Map, None),
-        Window::Inventory => (WindowId::Inventory, None),
-        Window::Items => (WindowId::Items, None),
-        Window::Character | Window::Skills => (WindowId::Character, None),
-        Window::Spells => (WindowId::Actions, None),
-        Window::Quests => (WindowId::Journal, None),
-        Window::Fellowship => (WindowId::Social, None),
-        Window::ReportProblem => (WindowId::BugReport, None),
+        Window::Monsters => WindowId::Monsters,
+        Window::Routes => WindowId::Navigation,
+        Window::LootRules => WindowId::LootEditor,
+        Window::CommandButtons => WindowId::CommandButtons,
+        Window::Sorting => WindowId::LootSorting,
+        Window::Settings => WindowId::RynthSettings,
+        Window::DungeonMap => WindowId::DungeonMap,
+        Window::WorldMap => WindowId::Map,
+        Window::Inventory => WindowId::Inventory,
+        Window::Items => WindowId::Items,
+        Window::Character | Window::Skills => WindowId::Character,
+        Window::Spells => WindowId::Actions,
+        Window::Quests => WindowId::Journal,
+        Window::Fellowship => WindowId::Social,
+        Window::ReportProblem => WindowId::BugReport,
         // Buffing, Meta, Trade shop and Rates opened the Automation window, which is gone.
         Window::Buffing
         | Window::Meta
@@ -283,23 +314,31 @@ const RECHARGE_LINES: [(Setting, &str); 14] = [
 /// The Recharge drawer's one line in milliseconds, not a percent.
 const RECOVERY_RETRY: &str = "recovery_retry_ms";
 
+/// The first line of the route list, which follows no route.
+const NO_ROUTE: &str = "(none)";
+/// Why the Navigation key is greyed while no route is chosen.
+pub const NO_ROUTE_CHOSEN: &str =
+    "No route is chosen. Pick one in the route list, or save one in the Navigation window.";
+
+/// What the route list shows while a dungeon patrol runs in a route's place.
+const PATROL_ROW: &str = "Dungeon patrol";
+
+/// What it shows while a dungeon explore, which the Patrol key starts with Explore chosen, runs.
+const EXPLORE_ROW: &str = "Dungeon explore";
+
+/// The Patrol drawer's settings that Where to Hunt has.
+const PATROL_TUNES: [(Setting, Tune); 4] = [
+    (Setting::Coverage, Tune::Coverage),
+    (Setting::SightDistance, Tune::Sight),
+    (Setting::SkipDeadEnds, Tune::DeadEnds),
+    (Setting::WalkIntoRooms, Tune::LookIn),
+];
+
 /// The Recharge drawer's No recharge for now boxes, in [`RECHARGE_VITALS`]' order.
 const RECHARGE_HOLDS: [(Setting, &str); 3] = [
     (Setting::NoHealthRecharge, RECHARGE_VITALS[0]),
     (Setting::NoStaminaRecharge, RECHARGE_VITALS[1]),
     (Setting::NoManaRecharge, RECHARGE_VITALS[2]),
-];
-
-/// The activities, by the activity ids RynthAi's line knows, in the order the turn goes to them.
-const ACTIVITIES: [(BotFeature, &str); 8] = [
-    (BotFeature::Vitals, "auto-heal"),
-    (BotFeature::Combat, "auto-combat"),
-    (BotFeature::Loot, "auto-loot"),
-    (BotFeature::SelfBuff, "auto-buff"),
-    (BotFeature::CombatRoute, "hunt-route"),
-    (BotFeature::CombatRoam, "hunt-area"),
-    (BotFeature::Follow, "follow"),
-    (BotFeature::VendorTrip, "auto-sell"),
 ];
 
 /// Where the dashboard itself lies in its window, in screen pixels from the window's top left
@@ -408,11 +447,9 @@ impl Windows {
         } else {
             self.rynthai.run_since = None;
         }
-        let acting = ACTIVITIES.iter().find_map(|(f, id)| {
-            let v = a.features.get(f)?;
-            let doing = v.doing.clone().filter(|d| v.on && !d.trim().is_empty())?;
-            Some(((*id).to_owned(), Some(doing)))
-        });
+        // The activity the controller gave the turn, as RynthAi's dashboard shows its arbiter's
+        // `BotAction`: decided again with every choice, nothing when no activity wants it.
+        let acting = a.turn.clone();
         let metas = a.metas.as_ref();
         let meta_state = metas
             .and_then(|m| m.states.iter().find(|s| s.now).map(|s| s.name.clone()))
@@ -429,7 +466,13 @@ impl Windows {
         );
         let hunt = &a.combat.hunt;
         let route_line = hunt.route_line.to_lowercase();
-        let nav_kind = if on(BotFeature::CombatRoute) {
+        let patrolling = a.combat.hunt.patrol && on(BotFeature::CombatRoute);
+        // The cell the character stands in, when it is an inside one.
+        let indoors = state.cell.filter(|c| c & 0xFFFF >= 0x100);
+        // The patrol is walked as a route: said first.
+        let nav_kind = if patrolling {
+            NavKind::Patrol
+        } else if on(BotFeature::CombatRoute) {
             if route_line.contains("back and forth") {
                 NavKind::Linear
             } else if route_line.contains("once") {
@@ -451,15 +494,11 @@ impl Windows {
         };
         let has: Vec<Window> = ALL_WINDOWS
             .into_iter()
-            .filter(|w| place(*w).is_some_and(|(id, _)| self.offers(id)))
+            .filter(|w| place(*w).is_some_and(|id| self.offers(id)))
             .collect();
         let open: Vec<Window> = ALL_WINDOWS
             .into_iter()
-            .filter(|w| {
-                place(*w).is_some_and(|(id, tab)| {
-                    self.is_open(id) && tab.is_none_or(|t| self.options_page.tab == t)
-                })
-            })
+            .filter(|w| place(*w).is_some_and(|id| self.is_open(id)))
             .collect();
         let mut files = Vec::new();
         for (kind, named) in [
@@ -517,13 +556,26 @@ impl Windows {
             ));
         }
         if state.in_world {
+            let mut items = vec![NO_ROUTE.to_owned()];
+            items.extend(hunt.routes.iter().cloned());
+            let chosen = if patrolling {
+                let row = if route_line.starts_with("dungeon explore") {
+                    EXPLORE_ROW
+                } else {
+                    PATROL_ROW
+                };
+                items.push(row.to_owned());
+                Some(items.len() - 1)
+            } else {
+                hunt.route.map(|i| i + 1)
+            };
             files.push((
                 FileKind::Nav,
                 FileRow {
-                    items: hunt.routes.clone(),
-                    chosen: hunt.route,
+                    items,
+                    chosen,
                     not: hunt.meta_says.clone(),
-                    verbs: file_verbs(FileKind::Nav, hunt.route.is_some()),
+                    verbs: file_verbs(FileKind::Nav, hunt.route.is_some() && !patrolling),
                 },
             ));
         }
@@ -579,7 +631,18 @@ impl Windows {
             acting,
             combat: switch(BotFeature::Combat),
             buffing: switch(BotFeature::SelfBuff),
-            navigation: switch(BotFeature::CombatRoute),
+            navigation: {
+                let mut nav = switch(BotFeature::CombatRoute);
+                // Turned on with no route it would walk nothing; while on it can still go off.
+                if !nav.on && nav.not.is_none() && !hunt.has_route && hunt.meta_says.is_none() {
+                    nav.not = Some(if hunt.route.is_some() {
+                        hunt.route_line.clone()
+                    } else {
+                        NO_ROUTE_CHOSEN.to_owned()
+                    });
+                }
+                nav
+            },
             looting: switch(BotFeature::Loot),
             meta,
             sort: Some(Switch {
@@ -587,10 +650,21 @@ impl Windows {
                 not: sort_refused,
             }),
             sorting: self.sorting_loot(state) && state.item_run.is_some(),
-            hunt: switch(BotFeature::CombatRoam),
-            patrol_start: Switch::not(
-                "RynthAi's dungeon patrol isn't in Pyreal yet. The Hunt key's Roam an Area visits a dungeon's rooms.",
-            ),
+            hunt: {
+                let mut hunt = switch(BotFeature::CombatRoam);
+                hunt.on &= !patrolling;
+                hunt
+            },
+            patrol_start: {
+                let mut start = switch(BotFeature::CombatRoute);
+                start.on = patrolling;
+                if !patrolling && indoors.is_none() {
+                    start.not = start
+                        .not
+                        .or_else(|| Some("You're not in a dungeon.".to_owned()));
+                }
+                start
+            },
             stance,
             nav_kind,
             nav_priority: false,
@@ -606,7 +680,7 @@ impl Windows {
             settings,
             remote,
             patrol: panel::Patrol {
-                dungeon: None,
+                dungeon: indoors.map(|c| format!("{:04X}", c >> 16)),
                 routes: hunt.routes.clone(),
             },
             selected: state.target.as_ref().map(|t| t.name.clone()),
@@ -648,6 +722,19 @@ impl Windows {
                 Setting::FailsafeRecall,
                 if r.failsafe_recall { 1.0 } else { 0.0 },
             ));
+        }
+        let walking = a.combat.hunt.walking;
+        for (s, tune) in PATROL_TUNES {
+            let Some(v) = Tune::ALL
+                .iter()
+                .position(|t| *t == tune)
+                .map(|i| walking[i])
+            else {
+                continue;
+            };
+            #[allow(clippy::cast_precision_loss)]
+            // LINT-OK: hundredths of a setting in the hundreds at most.
+            settings.push((s, v as f32 / 100.0));
         }
         settings
     }
@@ -825,6 +912,98 @@ impl Windows {
         self.automation.combat_request(CombatRequest::Hunt(ask));
     }
 
+    /// Turn `f` off if it is on.
+    fn switch_off(&mut self, f: BotFeature) {
+        if let Some(v) = self.automation.view.features.get_mut(&f).filter(|v| v.on) {
+            v.on = false;
+            self.automation.request(AutomationRequest::Switch {
+                feature: f,
+                on: false,
+            });
+        }
+    }
+
+    /// Whether automation walks a route or a dungeon patrol now.
+    #[must_use]
+    pub fn navigating(&self) -> bool {
+        let a = &self.automation.view;
+        let on = |f: BotFeature| a.features.get(&f).is_some_and(|v| v.on);
+        on(BotFeature::CombatRoute) || (a.combat.hunt.patrol && on(BotFeature::CombatRoam))
+    }
+
+    /// End Navigation on the Navigation card: a route or a dungeon patrol that automation walks
+    /// stopped, as the RynthAi panel's Patrol key and route list stop them; the waypoint is kept.
+    pub(crate) fn end_navigation(&mut self) {
+        if self.automation.view.combat.hunt.patrol {
+            self.patrol_chosen(false);
+        }
+        self.no_route();
+    }
+
+    /// Set the route list to none and stop the route being walked, shown at once and asked of
+    /// the client.
+    fn no_route(&mut self) {
+        // A place past the list's end is no route, and drops To Waypoint too.
+        let hunt = &mut self.automation.view.combat.hunt;
+        if hunt.route.take().is_some() || std::mem::take(&mut hunt.has_route) {
+            self.automation
+                .combat_request(CombatRequest::Hunt(HuntAsk::Route(usize::MAX)));
+        }
+        self.switch_off(BotFeature::CombatRoute);
+    }
+
+    /// Line `i` of the route list was picked. A pick ends a patrol: a route takes its place,
+    /// walked by Hunting a route as the patrol was, and no route stops the walking.
+    fn rynthai_route(&mut self, i: usize) {
+        let hunt = &self.automation.view.combat.hunt;
+        let routes = hunt.routes.len();
+        let patrolling = hunt.patrol
+            && self
+                .automation
+                .view
+                .features
+                .get(&BotFeature::CombatRoute)
+                .is_some_and(|v| v.on);
+        // The patrol's own line.
+        if i > routes {
+            return;
+        }
+        if patrolling {
+            self.patrol_chosen(false);
+        }
+        let Some(at) = i.checked_sub(1) else {
+            self.no_route();
+            return;
+        };
+        self.automation.view.combat.hunt.route = Some(at);
+        self.automation
+            .combat_request(CombatRequest::Hunt(HuntAsk::Route(at)));
+    }
+
+    /// Whether the Patrol key is on, shown at once and asked of the client.
+    fn patrol_chosen(&mut self, on: bool) {
+        self.automation.view.combat.hunt.patrol = on;
+        self.automation
+            .combat_request(CombatRequest::Hunt(HuntAsk::Patrol(on)));
+    }
+
+    /// The Patrol key (RynthAi's Dungeon Patrol). Starting asks the client to lay the patrol from
+    /// where the character stands, which turns on Auto-Combat and Hunting a route to walk it.
+    /// Stopping turns Hunting a route off, and the patrol waits to go on.
+    fn rynthai_patrol(&mut self, on: bool) {
+        self.patrol_chosen(on);
+        if on {
+            // The patrol takes the route's place, and an area isn't hunted with a route.
+            if self.automation.view.combat.hunt.route.take().is_some() {
+                self.automation
+                    .combat_request(CombatRequest::Hunt(HuntAsk::Route(usize::MAX)));
+            }
+            self.switch_off(BotFeature::CombatRoam);
+        } else {
+            self.switch_off(BotFeature::CombatRoute);
+        }
+    }
+
     /// A Recharge drawer setting changed: shown at once, and asked of the client.
     pub(super) fn rynthai_recharge(&mut self, s: Setting, v: f32) {
         let on = v > 0.5;
@@ -879,7 +1058,17 @@ impl Windows {
                 out.settings
                     .push(("sort-loot".into(), if on { "true" } else { "false" }.into()));
             }
+            Request::Switch(Key::Patrol, on) => self.rynthai_patrol(on),
             Request::Switch(key, on) => {
+                // The Hunt key hunts an area as Where to Hunt says, a patrol no longer.
+                if key == Key::Hunt && on {
+                    self.patrol_chosen(false);
+                    self.no_route();
+                }
+                // A route and an area aren't hunted at once, so the key pressed takes over.
+                if key == Key::Navigation && on {
+                    self.switch_off(BotFeature::CombatRoam);
+                }
                 if let Some(f) = feature(key) {
                     self.automation.view.features.entry(f).or_default().on = on;
                     self.automation
@@ -887,18 +1076,8 @@ impl Windows {
                 }
             }
             Request::Toggle(w) => {
-                if let Some((id, tab)) = place(w) {
-                    match tab {
-                        // Shown on the tab asked for; closed only when it is already on it.
-                        Some(t) if self.is_open(id) && self.options_page.tab != t => {
-                            self.options_page.tab = t;
-                        }
-                        Some(t) => {
-                            self.options_page.tab = t;
-                            self.toggle(id, now);
-                        }
-                        None => self.toggle(id, now),
-                    }
+                if let Some(id) = place(w) {
+                    self.toggle(id, now);
                 }
             }
             Request::Why => {
@@ -936,10 +1115,7 @@ impl Windows {
                         .request(AutomationRequest::Meta(MetaRequest::Choose(n)));
                 }
             }
-            Request::Choose(FileKind::Nav, i) => {
-                self.automation
-                    .combat_request(CombatRequest::Hunt(HuntAsk::Route(i)));
-            }
+            Request::Choose(FileKind::Nav, i) => self.rynthai_route(i),
             Request::OpenFolder(FileKind::Meta) => {
                 self.automation
                     .request(AutomationRequest::Meta(MetaRequest::OpenFolder));
@@ -961,7 +1137,18 @@ impl Windows {
                 | Setting::Blast),
                 v,
             ) => self.rynthai_reach(s, v),
-            Request::Set(s, v) => self.rynthai_recharge(s, v),
+            Request::Set(s, v) => match PATROL_TUNES.into_iter().find(|(k, _)| *k == s) {
+                Some((_, tune)) => {
+                    let n = pyreal_primitives::num::to_i32((v * 100.0).round());
+                    let n = u32::try_from(n.max(0)).unwrap_or(0);
+                    if let Some(i) = Tune::ALL.iter().position(|t| *t == tune) {
+                        self.automation.view.combat.hunt.walking[i] = n;
+                    }
+                    self.automation
+                        .combat_request(CombatRequest::Hunt(HuntAsk::Walking(tune, n)));
+                }
+                None => self.rynthai_recharge(s, v),
+            },
             Request::NoRecharge(on) => {
                 if let Some(r) = &mut self.automation.view.recharge {
                     r.held = [on; 3];

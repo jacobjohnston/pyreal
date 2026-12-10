@@ -29,6 +29,10 @@ pub const LIFESTONE: Place = Place {
 
 /// The lockpick the character carries when it is given one.
 pub const LOCKPICK: u32 = 0x5000_3001;
+/// How near a portal a walk is taken through it, with [`Beat::walk_in`], metres.
+pub const WALK_IN: f32 = 2.5;
+/// How long a portal walked into holds the character in portal space.
+const PORTAL_SPACE: Duration = Duration::from_secs(3);
 
 /// A wall: two ends across the ground, as places.
 pub type Wall = (Place, Place);
@@ -92,6 +96,8 @@ pub struct Beat {
     pub slope: f32,
     /// No walk moves the character at all.
     pub frozen: bool,
+    /// A portal takes whoever walks within [`WALK_IN`] of it, as a server's does.
+    pub walk_in: bool,
     /// The dungeon's rooms the world finds, or why it doesn't.
     pub rooms: Result<Rooms, String>,
     /// How long a search for the rooms takes, and how many the hunt asked for.
@@ -134,8 +140,12 @@ pub struct Beat {
     pub keys: Vec<(u32, String, u32)>,
     /// Recall spells the character casts, and where each lands it.
     pub recalls: Vec<(u32, Place)>,
+    /// The people and vendors a route uses by name, and where each stands.
+    pub people: Vec<(u32, String, Place)>,
     /// The chat lines automation said.
     pub said: Vec<String>,
+    /// The route lines carried out as commands (a bot's, an extension's or the game's).
+    pub commanded: Vec<String>,
     /// Pools of lava, each a middle and a radius: standing in one hurts every second.
     pub lava: Vec<(Place, f32)>,
     burnt_at: Duration,
@@ -195,6 +205,7 @@ impl Beat {
             short: Vec::new(),
             slope: 0.0,
             frozen: false,
+            walk_in: false,
             rooms: Err("no_place".into()),
             rooms_take: Duration::from_secs(1),
             rooms_asked: 0,
@@ -219,6 +230,8 @@ impl Beat {
             picked: Vec::new(),
             keys: Vec::new(),
             recalls: Vec::new(),
+            people: Vec::new(),
+            commanded: Vec::new(),
             said: Vec::new(),
             lava: Vec::new(),
             burnt_at: Duration::ZERO,
@@ -354,9 +367,17 @@ impl Beat {
                     .iter()
                     .find(|(m, _)| m == id)
                     .map(|(_, found)| *found)
-                    .unwrap_or_else(|| match self.walk_length(&w.from, to) {
-                        Some(length) => Walked::Way { length, end: *to },
-                        None => Walked::NoWay,
+                    .unwrap_or_else(|| {
+                        // Only whether the straight walk is clear, when that is all that is asked.
+                        let length = if w.straight {
+                            self.sight(&w.from, to).then(|| w.from.across(to))
+                        } else {
+                            self.walk_length(&w.from, to)
+                        };
+                        match length {
+                            Some(length) => Walked::Way { length, end: *to },
+                            None => Walked::NoWay,
+                        }
                     });
                 self.hunt.walk_found(w.search, *id, walked);
             }
@@ -537,6 +558,7 @@ impl Beat {
                 }
                 Later::Teleport(to) | Later::Journey(to) => {
                     self.fight.world.obs.position = Some(to);
+                    self.fight.world.obs.portal_space = false;
                     if matches!(l, Later::Journey(_)) {
                         self.fight.world.obs.journeys.push(Journey {
                             walked: 50.0,
@@ -663,6 +685,20 @@ impl Beat {
         if !blocked {
             self.fight.world.obs.position = Some(next);
             self.fight.world.obs.signals.push(crate::Signal::Moved);
+            let into = self
+                .portals
+                .iter()
+                .find(|p| self.walk_in && next.across(&p.at) <= WALK_IN)
+                .map(|p| p.to);
+            // Into portal space at once; the walk ends where it lets out.
+            if let Some(to) = into {
+                self.walking = None;
+                self.through.clear();
+                self.fight.world.obs.portal_space = true;
+                self.later
+                    .push((w.id, now + PORTAL_SPACE, Later::Teleport(to)));
+                return;
+            }
         }
         let d = self.here().across(&w.to);
         if d < w.best - 0.5 {
@@ -871,6 +907,52 @@ impl Beat {
                         if d.picks.is_some_and(|n| tries >= n) {
                             d.open = true;
                         }
+                    }
+                    self.fight.world.answer(id, Ok(()));
+                }
+                // A route's chat line, as typed: a command is carried out, anything else said.
+                Command::BotLine(line) => {
+                    self.fight.world.hold(id);
+                    if line.trim_start().starts_with(['/', '@']) {
+                        self.commanded.push(line);
+                    } else {
+                        self.said.push(line);
+                    }
+                    self.fight.world.answer(id, Ok(()));
+                }
+                // The nearest portal, person or vendor with the name in theirs, at any distance.
+                Command::UseNamed { name, .. } => {
+                    self.fight.world.hold(id);
+                    let here = self.here();
+                    let portal = self
+                        .portals
+                        .iter()
+                        .filter(|p| crate::hunt::name_matches(&p.name, &name))
+                        .min_by(|a, b| a.at.distance(&here).total_cmp(&b.at.distance(&here)))
+                        .map(|p| p.to);
+                    let person = self
+                        .people
+                        .iter()
+                        .any(|(_, n, _)| crate::hunt::name_matches(n, &name));
+                    if let Some(to) = portal {
+                        self.fight.world.answer(id, Ok(()));
+                        self.later.push((
+                            ActionId(0),
+                            now + Duration::from_secs(2),
+                            Later::Teleport(to),
+                        ));
+                    } else if person {
+                        self.fight.world.answer(id, Ok(()));
+                    } else {
+                        self.fight
+                            .world
+                            .answer(id, Err(format!("no {name} in sight")));
+                    }
+                }
+                Command::Stop => {
+                    self.fight.world.hold(id);
+                    if let Some(w) = self.walking.take() {
+                        self.fight.world.answer(w.id, Err("stopped".into()));
                     }
                     self.fight.world.answer(id, Ok(()));
                 }

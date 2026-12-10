@@ -38,6 +38,8 @@ pub enum Word {
     LootLoad(String),
     /// `/vt forcebuff` (true), `/vt cancelforcebuff` and `/vt cancelbuff` (false).
     ForceBuff(bool),
+    /// `/ra buff skipped`: the buffs left out because the character can't use them.
+    BuffsLeftOut,
     /// `/vt setattackbar <0 to 1>`.
     AttackBar(f64),
     /// `/vt opt set <option> <value>` for one of VTank's options that sets one of Pyreal's
@@ -56,6 +58,22 @@ pub enum Word {
     /// `/ub autotrade` and `/ra autotrade` with what follows them, and `/ub opt set` or `get` of
     /// an `AutoTrade.` option as `opt ...`: read by [`crate::automation::autotrade`].
     AutoTrade(String),
+    /// RynthAi's `/ra dunnav-explore` with what follows it (`explore`), or `/ra dunnav-patrol`.
+    DunNav { explore: bool, args: Vec<String> },
+    /// RynthAi's `/ra hazard` with what follows it: read by
+    /// [`crate::automation::hazard_words`].
+    Hazard(Vec<String>),
+    /// RynthAi's `/ra dunroute` with what follows it, or `/ra dunpatrol-save` (`patrol_save`):
+    /// read by [`crate::automation::dun_routes`].
+    DunRoute {
+        patrol_save: bool,
+        args: Vec<String>,
+    },
+    /// RynthAi's `/ra dunnav-to` with what follows it.
+    DunNavTo(Vec<String>),
+    /// RynthAi's `/ra nav`, `/ra navtrail` and `/ra navrec` (`verb`) with what follows them:
+    /// read by [`crate::automation::navwords`].
+    Nav { verb: String, args: Vec<String> },
 }
 
 /// A word of level VIII scroll crafting (the scroll-scribe script's window and commands).
@@ -142,6 +160,13 @@ pub enum LootWord {
     ChestRun(bool),
     /// A pass done now: its command key.
     Now(&'static str),
+    /// `/ub autosalvage` lists what carried items would be salvaged, and `force` (`true`)
+    /// salvages them.
+    SalvageCarried(bool),
+    /// `/ra salvstate`.
+    SalvageState,
+    /// `/ub opt get AutoSalvage.OnlyFromMainPack`.
+    SalvageMainOnly,
 }
 
 /// RynthAi's pause with no time, and its limits.
@@ -191,6 +216,28 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
                 _ => Err(format!("/{verb} opt set {} true or false.", words[2])),
             }
         }
+        ("ub" | "ra", "autosalvage") => match w(1).as_str() {
+            "" => Ok(Word::Loot(LootWord::SalvageCarried(false))),
+            "force" if words.len() == 2 => Ok(Word::Loot(LootWord::SalvageCarried(true))),
+            _ => Err(format!(
+                "/{verb} autosalvage lists, and /{verb} autosalvage force salvages."
+            )),
+        },
+        ("ra", "salvstate") => Ok(Word::Loot(LootWord::SalvageState)),
+        ("ub", "opt") if w(2) == "autosalvage.onlyfrommainpack" => {
+            let set = |v: &str| {
+                Ok(Word::Loot(LootWord::Set(
+                    "rynth_salvage_main_only",
+                    v.to_owned(),
+                )))
+            };
+            match (w(1).as_str(), w(3).as_str()) {
+                ("get", _) => Ok(Word::Loot(LootWord::SalvageMainOnly)),
+                ("set", "true" | "on" | "yes" | "1") => set("yes"),
+                ("set", "false" | "off" | "no" | "0") => set("no"),
+                _ => Err("/ub opt set AutoSalvage.OnlyFromMainPack true or false.".to_owned()),
+            }
+        }
         ("vt", "meta") if w(1) == "load" => {
             let name = words.get(2..).map(|w| w.join(" ")).unwrap_or_default();
             if name.trim().is_empty() {
@@ -211,6 +258,27 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
             | "autostack",
         ) => loot_word(words).map(Word::Loot),
         ("ra", "scribe") => scribe_word(words).map(Word::Scribe),
+        ("ra", "dunnav-explore") => Ok(Word::DunNav {
+            explore: true,
+            args: words.get(1..).unwrap_or_default().to_vec(),
+        }),
+        ("ra", "dunnav-patrol") => Ok(Word::DunNav {
+            explore: false,
+            args: Vec::new(),
+        }),
+        ("ra", "hazard") => Ok(Word::Hazard(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "dunroute" | "dunpatrol-save") => Ok(Word::DunRoute {
+            patrol_save: w(0) == "dunpatrol-save",
+            args: words.get(1..).unwrap_or_default().to_vec(),
+        }),
+        ("ra", "dunnav-to") => Ok(Word::DunNavTo(words.get(1..).unwrap_or_default().to_vec())),
+        ("ra", "nav") if w(1) == "load" => named(words, "/ra nav load takes the name of a route.")
+            .map(Word::NavLoad),
+        ("ra", "nav" | "navtrail" | "navrec") => Ok(Word::Nav {
+            verb: w(0),
+            args: words.get(1..).unwrap_or_default().to_vec(),
+        }),
+        ("ra", "buff") if w(1) == "skipped" => Ok(Word::BuffsLeftOut),
         // RynthAi's `/ra hunt fence <x> <y> <radius> [walk]` and `/ra hunt fence off`.
         ("ra", "hunt") if w(1) == "fence" => Ok(Word::Hunt(
             "huntfence".into(),
@@ -292,8 +360,9 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
                 )),
             }
         }
-        ("vt", "nav") if w(1) == "load" => named(words, "/vt nav load takes the name of a route.")
-            .map(Word::NavLoad),
+        ("vt", "nav") if w(1) == "load" => {
+            named(words, "/vt nav load takes the name of a route.").map(Word::NavLoad)
+        }
         ("vt", "loot" | "lootprofile" | "looting") if w(1) == "load" => {
             named(words, "/vt loot load takes the name of a loot profile.").map(Word::LootLoad)
         }
@@ -501,6 +570,11 @@ mod tests {
     }
 
     #[test]
+    fn the_left_out_buffs_word_reads() {
+        assert_eq!(read("ra", &words("buff skipped")), Ok(Word::BuffsLeftOut));
+    }
+
+    #[test]
     fn rynthais_looting_words_read() {
         use super::LootWord as L;
         let loot = |s: &str| read("ra", &words(s));
@@ -529,6 +603,120 @@ mod tests {
         );
         assert!(loot("loot mode everything").is_err());
         assert!(loot("itemtool relock soon").is_err());
+    }
+
+    #[test]
+    fn salvage_words_read_and_only_the_player_and_metas_may_salvage_with_them() {
+        use super::LootWord as L;
+        use crate::automation::metawords::{asker, Asker};
+        let ok = |w: L| Ok(Word::Loot(w));
+        let main = "opt set AutoSalvage.OnlyFromMainPack false";
+        assert_eq!(
+            read("ub", &words("autosalvage")),
+            ok(L::SalvageCarried(false))
+        );
+        assert_eq!(
+            read("ra", &words("autosalvage force")),
+            ok(L::SalvageCarried(true))
+        );
+        assert_eq!(read("ra", &words("salvstate")), ok(L::SalvageState));
+        assert_eq!(
+            read("ub", &words(main)),
+            ok(L::Set("rynth_salvage_main_only", "no".into()))
+        );
+        assert_eq!(
+            read("ub", &words("opt get autosalvage.onlyfrommainpack")),
+            ok(L::SalvageMainOnly)
+        );
+        assert!(read("ub", &words("autosalvage everything")).is_err());
+        for acts in ["autosalvage force", main] {
+            let word = read("ub", &words(acts)).expect("reads");
+            assert_eq!(asker(&word), Asker::Runner, "{acts}");
+        }
+    }
+
+    #[test]
+    fn the_dungeon_explore_and_patrol_words_read_with_what_follows() {
+        use crate::automation::metawords::{asker, Asker};
+        let explore = |s: &str| read("ra", &words(s));
+        assert_eq!(
+            explore("dunnav-explore lever 7001 door 7000 plate"),
+            Ok(Word::DunNav {
+                explore: true,
+                args: ["lever", "7001", "door", "7000", "plate"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            })
+        );
+        assert_eq!(
+            explore("dunnav-explore"),
+            Ok(Word::DunNav {
+                explore: true,
+                args: Vec::new(),
+            })
+        );
+        let patrol = explore("dunnav-patrol").expect("reads");
+        assert_eq!(
+            patrol,
+            Word::DunNav {
+                explore: false,
+                args: Vec::new(),
+            }
+        );
+        assert_eq!(asker(&patrol), Asker::Feature(BotFeature::CombatRoute));
+        let status = explore("dunnav-explore status").expect("reads");
+        assert_eq!(asker(&status), Asker::Anyone);
+        assert!(read("vt", &words("dunnav-explore")).is_err());
+    }
+
+    #[test]
+    fn the_hazard_words_read_with_what_follows_and_only_the_changes_ask_for_the_route() {
+        use crate::automation::metawords::{asker, Asker};
+        assert_eq!(
+            read("ra", &words("hazard texture add 0x0500279C")),
+            Ok(Word::Hazard(
+                ["texture", "add", "0x0500279C"].map(str::to_owned).to_vec()
+            ))
+        );
+        assert_eq!(read("ra", &words("hazard")), Ok(Word::Hazard(Vec::new())));
+        assert_eq!(
+            read("ra", &words("nav load VirindiTank/Hive Loop")),
+            Ok(Word::NavLoad("VirindiTank/Hive Loop".into()))
+        );
+        assert_eq!(
+            read("ra", &words("NavTrail route Back home")),
+            Ok(Word::Nav {
+                verb: "navtrail".into(),
+                args: words("route Back home")
+            })
+        );
+        assert!(read("vt", &words("hazard add")).is_err());
+        for reads in [
+            "hazard",
+            "hazard list",
+            "hazard near",
+            "hazard surfaces",
+            "hazard texture",
+            "hazard texture list",
+            "hazard help",
+        ] {
+            let w = read("ra", &words(reads)).expect("reads");
+            assert_eq!(asker(&w), Asker::Anyone, "{reads}");
+        }
+        for changes in [
+            "hazard add",
+            "hazard del",
+            "hazard learnhere",
+            "hazard texture add 0x05000001",
+            "hazard tex rm 0x05000001",
+        ] {
+            let w = read("ra", &words(changes)).expect("reads");
+            assert_eq!(
+                asker(&w),
+                Asker::Feature(BotFeature::CombatRoute),
+                "{changes}"
+            );
+        }
     }
 
     #[test]

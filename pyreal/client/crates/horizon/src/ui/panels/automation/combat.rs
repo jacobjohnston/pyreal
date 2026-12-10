@@ -143,6 +143,8 @@ pub struct HuntView {
     pub routes: Vec<String>,
     /// The chosen route, by its place in `routes`.
     pub route: Option<usize>,
+    /// Hunting a route has a route to walk: the one chosen, a meta's or one loaded.
+    pub has_route: bool,
     /// What the route is, or why it can't be followed.
     pub route_line: String,
     /// The area's radius, metres; 0 for anywhere.
@@ -155,6 +157,8 @@ pub struct HuntView {
     pub pick: usize,
     /// Hunting an area, with Auto-Combat, goes on at login (RynthAi's Hunt On Login).
     pub on_login: bool,
+    /// Hunting an area was started by the Patrol key.
+    pub patrol: bool,
     /// How a route is walked, by [`Tune::ALL`]'s order, in hundredths.
     pub walking: [u32; Tune::ALL.len()],
     /// How far the hunt has got, in a sentence; empty while it is not hunting.
@@ -169,12 +173,14 @@ impl Default for HuntView {
         Self {
             routes: Vec::new(),
             route: None,
+            has_route: false,
             route_line: NO_ROUTES.into(),
             radius: 60,
             range: 175,
             roam: true,
             pick: 0,
             on_login: false,
+            patrol: false,
             walking: [
                 2000, 1000, 400, 250, 400, 27000, 400, 100, 0, 0, 500, 0, 100, 0, 2000, 1000, 1000,
             ],
@@ -259,7 +265,7 @@ impl Tune {
 /// What the player asked of Where to Hunt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HuntAsk {
-    /// Follow the route at this place in the list.
+    /// Follow the route at this place in the list; a place past its end is no route.
     Route(usize),
     Radius(u32),
     /// How far a hunt outdoors goes for its next monster, metres.
@@ -270,6 +276,8 @@ pub enum HuntAsk {
     Pick(usize),
     /// Hunting an area, with Auto-Combat, on at login or not.
     OnLogin(bool),
+    /// Hunting an area patrols the dungeon the character is in (the Patrol key), or not.
+    Patrol(bool),
     /// One of how a route is walked, in hundredths.
     Walking(Tune, u32),
 }

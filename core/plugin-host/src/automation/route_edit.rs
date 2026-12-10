@@ -9,7 +9,12 @@
 //!
 //! What is open is the route Hunting a route follows once it is saved under a name or opened
 //! from the routes folder; edits to that route reach the hunt at once (see
-//! [`super::Native::nav_ask`]) and the file when it is saved.
+//! [`super::Native::nav_ask`]), and an edit to a route with a file writes the file at once, as
+//! RynthAi's `TryAutoSaveNav` does. Saving under a name another route already has is refused
+//! unless the player chose to replace it, and the old copy is then kept in the `Deleted` folder.
+//!
+//! Undo goes edit by edit (RynthAi's Undo for its delete buttons): steps taken out go back where
+//! they were, and a waypoint added or moved on the Dungeon Map goes back.
 
 use std::path::Path;
 
@@ -22,23 +27,43 @@ use crate::places;
 pub const SPACING: (f32, f32) = (1.0, 50.0);
 /// The spacing a recording starts with, metres (RynthAi's 5).
 pub const SPACING_DEFAULT: f32 = 5.0;
-/// Metres between two breadcrumbs.
-pub const CRUMB_EVERY: f64 = 3.0;
-/// The most breadcrumbs kept; the oldest go first.
-pub const CRUMBS_MOST: usize = 3000;
+/// The least and most metres between two breadcrumbs (RynthAi's Breadcrumb Spacing, 0.5..50).
+pub const CRUMB_SPACING: (f32, f32) = (0.5, 50.0);
+/// Metres between two breadcrumbs unless set (RynthAi's 3).
+pub const CRUMB_SPACING_DEFAULT: f32 = 3.0;
+/// The fewest and most breadcrumbs kept (RynthAi's Breadcrumb Max Points, 20..2000).
+pub const CRUMBS_MOST: (usize, usize) = (20, 2000);
+/// The breadcrumbs kept unless set (RynthAi's 400); the oldest go first.
+pub const CRUMBS_MOST_DEFAULT: usize = 400;
 /// A move farther than this between two frames is a teleport, metres (RynthAi's 50).
 pub const TELEPORT: f64 = 50.0;
-/// How near the character a portal stands to be credited with a teleport, metres.
-pub const PORTAL_NEAR: f64 = 12.0;
-/// The wait a recorded portal step is followed by, milliseconds (RynthAi's 1.5 s).
-pub const PORTAL_PAUSE_MS: i64 = 1500;
-/// After a jump step is added while recording, no point is taken for this long, seconds: the
-/// character is in the air.
-pub const JUMP_HOLD: f64 = 1.5;
+/// A portal selected longer ago than this is not credited with a teleport while recording,
+/// seconds (RynthAi's 20).
+pub const PORTAL_CREDIT: f64 = 20.0;
+/// The wait a recorded portal step is followed by unless set, milliseconds (RynthAi's 1.5 s).
+pub const PORTAL_PAUSE_MS: u32 = 1500;
+/// The longest wait after a recorded portal, milliseconds (RynthAi's 30 s).
+pub const PORTAL_PAUSE_MOST: u32 = 30_000;
+/// A recording writes its route's file every this many points (RynthAi's 10).
+pub const RECORD_SAVE_EVERY: usize = 10;
+/// After a jump step is added while recording, no point is taken for at least this long,
+/// seconds: the character is in the air (RynthAi's 1.2 s).
+pub const JUMP_HOLD_LEAST: f64 = 1.2;
+/// Nor until the character's height has held still this long, seconds (RynthAi's 0.5 s)...
+pub const JUMP_LAND_STILL: f64 = 0.5;
+/// ...or this much time has gone by, seconds (RynthAi's 6 s).
+pub const JUMP_HOLD_MOST: f64 = 6.0;
+/// A height change between two frames under this is still, metres (RynthAi's 0.05).
+pub const JUMP_STILL_M: f64 = 0.05;
 /// The longest a wait step can be, milliseconds (the hunt waits at most ten minutes).
 pub const PAUSE_MOST: u32 = 600_000;
-/// The tolerances Tidy Up offers, metres (RynthAi's 0.5 to 5).
-pub const TIDY: [f32; 5] = [0.5, 1.0, 2.0, 3.0, 5.0];
+/// Simplify's least and most tolerance, metres (RynthAi's 0.2 to 10).
+pub const SIMPLIFY: (f32, f32) = (0.2, 10.0);
+/// Snap to Path refuses a spot closer than this to a waypoint, metres (RynthAi's 0.5).
+pub const SNAP_GAP: f64 = 0.5;
+
+/// The name of the route to the waypoint.
+pub const TO_WAYPOINT: &str = "To Waypoint";
 
 /// RynthAi's recall spells, by id, in its order: what a recall step can cast.
 pub const RECALLS: [u32; 33] = [
@@ -198,7 +223,7 @@ pub fn step_value(step: &Step, here: &Position) -> Value {
             .with("text", text.replace(['\r', '\n'], " ")),
         Step::Jump { heading, ms, shift } => p
             .with("kind", "jump")
-            .with("heading", heading.rem_euclid(360.0).round())
+            .with("heading", tenth_degrees(*heading))
             .with("shift", *shift)
             .with("ms", f64::from((*ms).min(1000))),
         Step::Vendor { id, name } => p
@@ -210,6 +235,27 @@ pub fn step_value(step: &Step, here: &Position) -> Value {
             .with("name", name.as_str())
             .with("class", i64::from(*class))
             .with("at", place_value(npc)),
+    }
+}
+
+/// The first "Route N.nav" that `dir` has no file of (RynthAi's `SaveRoute` for a route never
+/// saved).
+fn unused_route_name(dir: &Path) -> String {
+    (1..)
+        .map(|n| format!("Route {n}.nav"))
+        .find(|f| !pyreal_client_runtime::platform::files::exists(&dir.join(f)))
+        .unwrap_or_else(|| "Route.nav".into())
+}
+
+/// A heading as a jump step keeps it: 0 to 360, to a tenth of a degree (RynthAi's
+/// `Math.Round(NormalizeDegrees(heading), 1)`).
+#[must_use]
+pub fn tenth_degrees(heading: f64) -> f64 {
+    let h = (heading.rem_euclid(360.0) * 10.0).round() / 10.0;
+    if h >= 360.0 {
+        0.0
+    } else {
+        h
     }
 }
 
@@ -248,21 +294,34 @@ impl End {
     }
 }
 
+/// A jump step added while recording: no point is taken until the character has landed
+/// (RynthAi's `NavBreadcrumbTracker.HoldingForJump`).
+#[derive(Debug, Clone, Copy, Default)]
+struct JumpHold {
+    /// When the hold began, seconds; `None` until the next frame.
+    at: Option<f64>,
+    /// Since when the height has held still.
+    still_since: Option<f64>,
+    last_z: Option<f64>,
+}
+
 /// A recording under way.
 #[derive(Debug, Clone, Default)]
 struct Recording {
-    /// Where the last point was taken.
+    /// Where the last point was taken; `None` takes the next at once.
     last_point: Option<Position>,
     /// Where the character stood at the last frame.
     last_seen: Option<Position>,
-    /// The portal standing near the character at the last frame before a teleport.
-    portal: Option<Picked>,
+    /// The last portal selected in the game, and when, for a teleport after it.
+    portal: Option<(Picked, f64)>,
     /// In portal space since the last frame.
     in_space: bool,
-    /// No point is taken before then (a jump in the air).
-    hold_until: f64,
+    /// A jump step just added.
+    jump: Option<JumpHold>,
     /// Points taken.
     taken: usize,
+    /// Points taken since the file was last written.
+    since_save: usize,
 }
 
 /// One breadcrumb: where the character was, and whether a teleport came just before it.
@@ -272,12 +331,17 @@ pub struct Crumb {
     pub after_teleport: bool,
 }
 
-/// What an edit to undo left.
+/// What Undo puts back, edit by edit as RynthAi's Nav panel does (its Undo for the delete
+/// buttons and Clear): the steps an edit took out go back where they were in the route as it
+/// is now, so later edits stay.
 #[derive(Debug, Clone)]
-struct Before {
-    route: Value,
-    ids: Vec<u64>,
-    what: String,
+enum Undo {
+    /// Steps taken out: each with its place in the route then, its number and itself.
+    Removed(Vec<(usize, u64, Value)>),
+    /// A step added on a map.
+    Added(u64),
+    /// A step moved on a map, and the place it had.
+    Moved(u64, Value),
 }
 
 /// The route open in the Navigation window.
@@ -285,28 +349,58 @@ struct Before {
 pub struct RouteEdit {
     /// The file in the routes folder it was opened from or saved as; `None` for a new route.
     pub file: Option<String>,
+    /// It is the route to the waypoint, which Hunting a route follows with no file.
+    pub to_waypoint: bool,
     route: Value,
     ids: Vec<u64>,
     next_id: u64,
     /// Changed since it was opened or saved.
     pub dirty: bool,
-    undo: Option<Before>,
+    undo: Option<Undo>,
     /// The last thing an edit said, for the window.
     pub said: Option<String>,
     recording: Option<Recording>,
-    /// Metres between recorded points.
+    /// Metres between recorded points (RynthAi's Record Spacing).
     pub spacing: f32,
-    /// The breadcrumb trail is kept.
+    /// A teleport while recording adds a step for the portal used before it (RynthAi's Record
+    /// Portals).
+    pub record_portals: bool,
+    /// The wait after a recorded portal step, milliseconds; 0 adds none.
+    pub portal_pause_ms: u32,
+    /// The breadcrumb trail is kept and drawn (RynthAi's Track Breadcrumbs); off until turned on.
     pub crumbs_on: bool,
+    /// Metres between two breadcrumbs.
+    pub crumb_spacing: f32,
+    /// The most breadcrumbs kept.
+    pub crumbs_most: usize,
     crumbs: Vec<Crumb>,
     crumb_break: bool,
     crumb_last: Option<Position>,
+    /// Lines for chat: what a recording did, as RynthAi says it there.
+    pub told: Vec<String>,
+    /// A recording asks for its route's file to be written: every few points and at its end.
+    pub save_due: bool,
+}
+
+/// The recording and breadcrumb settings kept in the character's `[routes]`, as the settings
+/// window reads and changes them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RouteRecording {
+    /// A teleport while recording adds a step for the portal used before it.
+    pub record_portals: bool,
+    /// The wait after a recorded portal step, milliseconds.
+    pub portal_pause_ms: u32,
+    /// Metres between two breadcrumbs.
+    pub crumb_spacing: f32,
+    /// The most breadcrumbs kept.
+    pub crumbs_most: u32,
 }
 
 impl Default for RouteEdit {
     fn default() -> Self {
         Self {
             file: None,
+            to_waypoint: false,
             route: empty(End::Loop),
             ids: Vec::new(),
             next_id: 1,
@@ -315,10 +409,16 @@ impl Default for RouteEdit {
             said: None,
             recording: None,
             spacing: SPACING_DEFAULT,
-            crumbs_on: true,
+            record_portals: true,
+            portal_pause_ms: PORTAL_PAUSE_MS,
+            crumbs_on: false,
+            crumb_spacing: CRUMB_SPACING_DEFAULT,
+            crumbs_most: CRUMBS_MOST_DEFAULT,
             crumbs: Vec::new(),
             crumb_break: true,
             crumb_last: None,
+            told: Vec::new(),
+            save_due: false,
         }
     }
 }
@@ -391,15 +491,21 @@ impl RouteEdit {
     /// The name shown for it.
     #[must_use]
     pub fn name(&self) -> String {
-        self.file
-            .as_deref()
-            .map_or_else(|| "New route".to_owned(), |f| shown_name(f).to_owned())
+        match (&self.file, self.to_waypoint) {
+            (Some(f), _) => shown_name(f).to_owned(),
+            (None, true) => TO_WAYPOINT.to_owned(),
+            (None, false) => "New route".to_owned(),
+        }
     }
 
-    /// Whether the last delete, clear or tidy can be undone.
+    /// Whether the last delete, clear, simplify or edit on the map can be undone.
     #[must_use]
-    pub const fn can_undo(&self) -> bool {
-        self.undo.is_some()
+    pub fn can_undo(&self) -> bool {
+        match &self.undo {
+            Some(Undo::Removed(gone)) => !gone.is_empty(),
+            Some(Undo::Added(id) | Undo::Moved(id, _)) => self.index_of(*id).is_some(),
+            None => false,
+        }
     }
 
     fn points_mut(&mut self) -> &mut Vec<Value> {
@@ -428,12 +534,25 @@ impl RouteEdit {
         self.next_id = start + n;
     }
 
-    fn keep_for_undo(&mut self, what: &str) {
-        self.undo = Some(Before {
-            route: self.route.clone(),
-            ids: self.ids.clone(),
-            what: what.to_owned(),
-        });
+    /// The points whose `keep` is false taken out, kept for Undo with their places (RynthAi's
+    /// `RememberNavDelete`). How many went.
+    fn take_out(&mut self, keep: &[bool]) -> usize {
+        let gone: Vec<(usize, u64, Value)> = keep
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| !**k)
+            .filter_map(|(i, _)| Some((i, *self.ids.get(i)?, self.points().get(i)?.clone())))
+            .collect();
+        if gone.is_empty() {
+            return 0;
+        }
+        let n = gone.len();
+        self.undo = Some(Undo::Removed(gone));
+        let mut it = keep.iter();
+        self.points_mut().retain(|_| *it.next().unwrap_or(&true));
+        let mut it = keep.iter();
+        self.ids.retain(|_| *it.next().unwrap_or(&true));
+        n
     }
 
     fn changed(&mut self, said: impl Into<String>) {
@@ -441,14 +560,61 @@ impl RouteEdit {
         self.said = Some(said.into());
     }
 
-    /// A new route, with nothing in it.
+    /// A new route, with nothing in it, walked once and not saved (RynthAi's `newRoute`).
     pub fn new_route(&mut self) {
         self.file = None;
-        self.route = empty(End::Loop);
+        self.to_waypoint = false;
+        self.route = empty(End::Once);
         self.ids.clear();
         self.dirty = false;
         self.undo = None;
-        self.said = Some("A new route. Add steps, or press Record and walk it.".into());
+        self.said = Some(
+            "This new route is empty and not saved. Add steps, or press Record and walk it.".into(),
+        );
+    }
+
+    /// A new route of plain points at `places`, walked as `end` and not saved, in place of the
+    /// one open: the file that was open is not changed (RynthAi's `TrailToRoute`).
+    pub fn new_route_of(&mut self, places: &[Position], end: End) {
+        let places: Vec<(Position, bool)> = places.iter().map(|p| (*p, false)).collect();
+        self.new_route_of_doorways(&places, end);
+    }
+
+    /// A new route of plain points at `places` (a dungeon's patrol lap), those marked doorways
+    /// walked tight, walked as `end` and not saved, in place of the one open.
+    pub fn new_route_of_doorways(&mut self, places: &[(Position, bool)], end: End) {
+        self.record(false);
+        self.file = None;
+        self.to_waypoint = false;
+        self.route = empty(end);
+        *self.points_mut() = places
+            .iter()
+            .map(|(p, doorway)| {
+                let v = step_value(&Step::Point, p);
+                if *doorway {
+                    v.with("doorway", true)
+                } else {
+                    v
+                }
+            })
+            .collect();
+        self.number_all();
+        self.dirty = true;
+        self.undo = None;
+    }
+
+    /// A new route of `steps`, each at its place, walked as `end` and not saved, in place of the
+    /// one open: the file that was open is not changed. The route to the waypoint when
+    /// `to_waypoint`, which has nothing to save until it is changed.
+    pub fn new_route_of_steps(&mut self, steps: &[(Step, Position)], end: End, to_waypoint: bool) {
+        self.record(false);
+        self.file = None;
+        self.to_waypoint = to_waypoint;
+        self.route = empty(end);
+        *self.points_mut() = steps.iter().map(|(s, p)| step_value(s, p)).collect();
+        self.number_all();
+        self.dirty = !to_waypoint;
+        self.undo = None;
     }
 
     /// The route read from `text`, as the file `file`.
@@ -458,11 +624,13 @@ impl RouteEdit {
     pub fn open_text(&mut self, file: &str, text: &str) -> Result<(), String> {
         let route = crate::navfile::parse(text).map_err(|e| format!("{file}: {e}"))?;
         self.file = Some(file.to_owned());
+        self.to_waypoint = false;
+        // What stopped the reading short is said, as RynthAi's LoadWarning is.
+        self.said = route.get("warning").as_str().map(str::to_owned);
         self.route = route;
         self.number_all();
         self.dirty = false;
         self.undo = None;
-        self.said = None;
         Ok(())
     }
 
@@ -484,24 +652,48 @@ impl RouteEdit {
         super::files::nav::write(&self.route)
     }
 
-    /// Saved in `dir` as `file` (the file it was opened from when `None`).
+    /// Saved in `dir` as `file`; with `None`, the file it was opened from, or for a new route
+    /// the first "Route N" no route has (RynthAi's `SaveRoute`).
     ///
     /// # Errors
-    /// A new route with no name, or the file could not be written.
+    /// A new route with nothing in it, or the file could not be written.
     pub fn save(&mut self, dir: &Path, file: Option<&str>) -> Result<String, String> {
-        let file = match file {
-            Some(f) => file_name(f)?,
-            None => self
-                .file
-                .clone()
-                .ok_or("Save the new route under a name first.")?,
+        let file = match (file, &self.file) {
+            (Some(f), _) => file_name(f)?,
+            (None, Some(f)) => f.clone(),
+            (None, None) => {
+                if self.points().is_empty() {
+                    return Err("No waypoints to save.".into());
+                }
+                unused_route_name(dir)
+            }
         };
         let text = self.text()?;
         super::files::layout::write_file(&dir.join(&file), text.as_bytes())?;
         self.file = Some(file.clone());
+        self.to_waypoint = false;
         self.dirty = false;
-        self.said = Some(format!("Saved {}.", shown_name(&file)));
+        let n = self.points().len();
+        self.said = Some(format!(
+            "Saved {n} {} to {file}.",
+            if n == 1 { "waypoint" } else { "waypoints" }
+        ));
         Ok(file)
+    }
+
+    /// The route written to its file after an edit, saying nothing (RynthAi's
+    /// `TryAutoSaveNav`): a new route with no file is left until it is saved.
+    ///
+    /// # Errors
+    /// The file could not be written.
+    pub fn write_back(&mut self, dir: &Path) -> Result<(), String> {
+        let Some(file) = self.file.clone() else {
+            return Ok(());
+        };
+        let text = self.text()?;
+        super::files::layout::write_file(&dir.join(&file), text.as_bytes())?;
+        self.dirty = false;
+        Ok(())
     }
 
     /// The route's end.
@@ -543,65 +735,54 @@ impl RouteEdit {
         self.changed(format!("Added step {}: {words}.", i + 1));
         if matches!(step, Step::Jump { .. }) {
             if let Some(r) = self.recording.as_mut() {
-                r.hold_until = f64::INFINITY;
+                r.jump = Some(JumpHold::default());
             }
         }
         Ok(id)
     }
 
-    /// The points numbered `ids` taken out.
+    /// The points numbered `ids` taken out (RynthAi's `deletePoints`). Undo puts them back.
     pub fn remove(&mut self, ids: &[u64]) {
         let keep: Vec<bool> = self.ids.iter().map(|i| !ids.contains(i)).collect();
-        let gone = keep.iter().filter(|k| !**k).count();
+        let first = keep.iter().position(|k| !*k).map_or(0, |i| i + 1);
+        let gone = self.take_out(&keep);
         if gone == 0 {
             return;
         }
-        self.keep_for_undo(if gone == 1 {
-            "Deleted a step"
-        } else {
-            "Deleted steps"
-        });
-        let mut it = keep.iter();
-        self.points_mut().retain(|_| *it.next().unwrap_or(&true));
-        let mut it = keep.iter();
-        self.ids.retain(|_| *it.next().unwrap_or(&true));
         self.changed(if gone == 1 {
-            "Deleted a step.".to_owned()
+            format!("Deleted step {first}.")
         } else {
             format!("Deleted {gone} steps.")
         });
     }
 
-    /// The points numbered `ids` moved `delta` places up (negative) or down, together.
+    /// Each point numbered `ids` moved one place up (`delta` below 0) or down, in the order
+    /// RynthAi's `NavRouteEditing.Move` takes them: a point keeps its place when the edge, or
+    /// another point being moved, is next to it that way.
     pub fn move_by(&mut self, ids: &[u64], delta: i32) {
-        let n = self.ids.len();
-        let mut chosen: Vec<usize> = ids.iter().filter_map(|id| self.index_of(*id)).collect();
-        chosen.sort_unstable();
-        chosen.dedup();
-        if chosen.is_empty() || delta == 0 {
+        let sel: Vec<bool> = self.ids.iter().map(|i| ids.contains(i)).collect();
+        if !sel.contains(&true) || delta == 0 {
             return;
         }
-        let steps = delta.unsigned_abs() as usize;
-        for _ in 0..steps {
-            if delta < 0 {
-                if chosen[0] == 0 {
-                    break;
+        let mut sel = sel;
+        let n = sel.len();
+        if delta < 0 {
+            for i in 1..n {
+                if sel[i] && !sel[i - 1] {
+                    self.swap(i - 1, i);
+                    sel.swap(i - 1, i);
                 }
-                for k in &mut chosen {
-                    self.swap(*k, *k - 1);
-                    *k -= 1;
-                }
-            } else {
-                if chosen[chosen.len() - 1] + 1 >= n {
-                    break;
-                }
-                for k in chosen.iter_mut().rev() {
-                    self.swap(*k, *k + 1);
-                    *k += 1;
+            }
+        } else {
+            for i in (0..n.saturating_sub(1)).rev() {
+                if sel[i] && !sel[i + 1] {
+                    self.swap(i, i + 1);
+                    sel.swap(i, i + 1);
                 }
             }
         }
-        self.changed(format!("Moved to step {}.", chosen[0] + 1));
+        let first = sel.iter().position(|s| *s).unwrap_or(0);
+        self.changed(format!("Moved to step {}.", first + 1));
     }
 
     fn swap(&mut self, a: usize, b: usize) {
@@ -609,19 +790,35 @@ impl RouteEdit {
         self.ids.swap(a, b);
     }
 
-    /// The points numbered `ids` copied, each copy after the last of them.
+    /// Each point numbered `ids` copied, the copy right after it (RynthAi's
+    /// `NavRouteEditing.Duplicate`).
     pub fn duplicate(&mut self, ids: &[u64]) {
-        let mut chosen: Vec<usize> = ids.iter().filter_map(|id| self.index_of(*id)).collect();
-        chosen.sort_unstable();
-        chosen.dedup();
-        let Some(&last) = chosen.last() else { return };
-        let copies: Vec<Value> = chosen.iter().map(|i| self.points()[*i].clone()).collect();
-        for (k, v) in copies.into_iter().enumerate() {
-            let id = self.fresh_id();
-            self.points_mut().insert(last + 1 + k, v);
-            self.ids.insert(last + 1 + k, id);
+        let pts = self.points().to_vec();
+        let old_ids = self.ids.clone();
+        let mut points = Vec::with_capacity(pts.len());
+        let mut new_ids = Vec::with_capacity(pts.len());
+        let mut copies = 0usize;
+        for (p, id) in pts.into_iter().zip(old_ids) {
+            let copy = ids.contains(&id).then(|| p.clone());
+            points.push(p);
+            new_ids.push(id);
+            if let Some(c) = copy {
+                let fresh = self.fresh_id();
+                points.push(c);
+                new_ids.push(fresh);
+                copies += 1;
+            }
         }
-        self.changed(format!("Copied after step {}.", last + 1));
+        if copies == 0 {
+            return;
+        }
+        *self.points_mut() = points;
+        self.ids = new_ids;
+        self.changed(if copies == 1 {
+            "Duplicated 1 step.".to_owned()
+        } else {
+            format!("Duplicated {copies} steps.")
+        });
     }
 
     fn with_point(&mut self, id: u64, f: impl FnOnce(Value) -> Value, said: String) -> bool {
@@ -642,6 +839,32 @@ impl RouteEdit {
             |p| p.with("position", place_value(here)),
             format!("Step {i} moved to where you stand."),
         );
+    }
+
+    /// A waypoint at `place`, a spot picked on a map, added at `at`: its number. Undo takes it
+    /// out again.
+    ///
+    /// # Errors
+    /// A follow route has no steps.
+    pub fn add_on_map(&mut self, place: &Position, at: At) -> Result<u64, String> {
+        let id = self.add(&Step::Point, place, at)?;
+        self.undo = Some(Undo::Added(id));
+        Ok(id)
+    }
+
+    /// The point numbered `id` moved to `place`, a spot picked on a map. Everything else the step
+    /// holds is kept. Undo puts it back where it was.
+    pub fn move_on_map(&mut self, id: u64, place: &Position) {
+        let Some(i) = self.index_of(id) else {
+            return;
+        };
+        let was = self.points()[i].get("position").clone();
+        self.with_point(
+            id,
+            |p| p.with("position", place_value(place)),
+            format!("Step {} moved.", i + 1),
+        );
+        self.undo = Some(Undo::Moved(id, was));
     }
 
     /// A chat step's line.
@@ -668,18 +891,44 @@ impl RouteEdit {
         );
     }
 
-    /// A jump step's facing (degrees), charge (milliseconds, at most a second) and walk.
+    /// A jump step's facing (degrees), charge (milliseconds, at most a second) and walk
+    /// (RynthAi's `setJump`).
     pub fn set_jump(&mut self, id: u64, heading: f64, ms: u32, shift: bool) {
-        let heading = heading.rem_euclid(360.0).round();
+        let Some(i) = self.index_of(id) else {
+            return;
+        };
+        if Kind::of(&self.points()[i]) != Kind::Jump {
+            return;
+        }
+        let heading = tenth_degrees(heading);
+        let ms = ms.min(1000);
         self.with_point(
             id,
             |p| {
                 p.with("heading", heading)
-                    .with("ms", f64::from(ms.min(1000)))
+                    .with("ms", f64::from(ms))
                     .with("shift", shift)
             },
-            "Changed the jump.".into(),
+            format!(
+                "Step {}: {}.",
+                i + 1,
+                jump_words(heading, f64::from(ms), shift)
+            ),
         );
+    }
+
+    /// A jump step facing `heading`, the way the character faces ("Mine"), its charge and walk
+    /// kept.
+    pub fn set_jump_facing(&mut self, id: u64, heading: f64) {
+        let Some(p) = self.index_of(id).map(|i| self.points()[i].clone()) else {
+            return;
+        };
+        let ms = p.get("ms").as_f64().unwrap_or(f64::from(JUMP_MS));
+        let ms = u32::try_from(pyreal_primitives::num::to_i64_f64(
+            ms.round().clamp(0.0, 1000.0),
+        ))
+        .unwrap_or(JUMP_MS);
+        self.set_jump(id, heading, ms, p.get("shift").as_bool() == Some(true));
     }
 
     /// A recall step's spell.
@@ -701,86 +950,98 @@ impl RouteEdit {
         self.changed("Reversed: the last step is now the first.");
     }
 
-    /// Plain points that lie within `metres` of the line between their neighbours taken out, as
-    /// RynthAi's Tidy Up does; steps of every other kind, and the points either side of one,
-    /// stay.
-    pub fn tidy(&mut self, metres: f32) {
+    /// RynthAi's Simplify (`NavRouteEditing.Simplify`): Douglas-Peucker over each run of
+    /// consecutive waypoints, taking out those that lie within `metres` (0.2 to 10) of the line
+    /// kept. Every other kind of step ends a run and stays, so do a run's two ends, and so does
+    /// the step numbered `keep` (the one walked to next). Undo puts them back.
+    pub fn simplify(&mut self, metres: f32, keep: Option<u64>) {
+        let tol = f64::from(if metres.is_finite() {
+            metres.clamp(SIMPLIFY.0, SIMPLIFY.1)
+        } else {
+            1.0
+        });
         let pts: Vec<Value> = self.points().to_vec();
-        let n = pts.len();
-        if n < 3 {
-            return;
-        }
         let at: Vec<Option<(f64, f64)>> = pts
             .iter()
-            .map(|p| {
-                Kind::of(p)
-                    .walked()
-                    .then(|| position_of(p.get("position")))
-                    .flatten()
-                    .map(|q| {
-                        let (x, y, _) = places::global(&q);
-                        (x, y)
-                    })
-            })
+            .map(|p| (Kind::of(p) == Kind::Point).then(|| coords_of(p)).flatten())
             .collect();
-        let mut keep = vec![true; n];
-        let mut prev = 0;
-        for i in 1..n - 1 {
-            let (Some(a), Some(b), Some(c)) = (at[prev], at[i], at[i + 1]) else {
-                prev = i;
-                continue;
-            };
-            if Kind::of(&pts[i]) == Kind::Point && off_line(a, c, b) <= f64::from(metres) {
-                keep[i] = false;
-            } else {
-                prev = i;
+        let mut drop = vec![false; pts.len()];
+        let mut run: Option<usize> = None;
+        for i in 0..=pts.len() {
+            let point = at.get(i).copied().flatten().is_some();
+            match (point, run) {
+                (true, None) => run = Some(i),
+                (false, Some(first)) => {
+                    if i - 1 - first >= 2 {
+                        douglas_peucker(&at, first, i - 1, tol, &mut drop);
+                    }
+                    run = None;
+                }
+                _ => {}
             }
         }
-        let gone = keep.iter().filter(|k| !**k).count();
-        if gone == 0 {
-            self.said = Some("Nothing to tidy: every point turns a corner.".into());
-            return;
+        if let Some(k) = keep.and_then(|id| self.index_of(id)) {
+            drop[k] = false;
         }
-        self.keep_for_undo("Tidied");
-        let mut it = keep.iter();
-        self.points_mut().retain(|_| *it.next().unwrap_or(&true));
-        let mut it = keep.iter();
-        self.ids.retain(|_| *it.next().unwrap_or(&true));
-        self.changed(format!(
-            "Tidied: took out {gone} points on a straight line."
+        let keep: Vec<bool> = drop.iter().map(|d| !*d).collect();
+        let gone = self.take_out(&keep);
+        let tol_words = metres_words(tol);
+        self.said = Some(format!(
+            "Simplify at {tol_words} took out {gone} {}.",
+            if gone == 1 { "point" } else { "points" }
         ));
+        if gone > 0 {
+            self.dirty = true;
+        }
     }
 
-    /// Every step taken out.
+    /// Every step taken out. Undo puts them back.
     pub fn clear(&mut self) {
-        if self.points().is_empty() {
+        let keep = vec![false; self.points().len()];
+        let gone = self.take_out(&keep);
+        if gone > 0 {
+            self.changed("Cleared every step.");
+        }
+    }
+
+    /// The last edit put back (RynthAi's `UndoNavDelete`): steps taken out go back where they
+    /// were, lowest first, so each lands in its place; a step added on a map goes again; a step
+    /// moved on a map goes back.
+    pub fn undo(&mut self) {
+        if !self.can_undo() {
+            self.said = Some("Nothing to undo.".into());
             return;
         }
-        self.keep_for_undo("Cleared");
-        self.points_mut().clear();
-        self.ids.clear();
-        self.changed("Cleared every step.");
-    }
-
-    /// The last delete, clear, tidy or trail put back.
-    pub fn undo(&mut self) {
-        if let Some(b) = self.undo.take() {
-            self.route = b.route;
-            self.ids = b.ids;
-            self.changed(format!("{} undone.", b.what));
+        match self.undo.take() {
+            Some(Undo::Removed(gone)) => {
+                for (i, id, v) in &gone {
+                    let at = (*i).min(self.points().len());
+                    self.points_mut().insert(at, v.clone());
+                    self.ids.insert(at, *id);
+                }
+                self.changed(if gone.len() == 1 {
+                    format!("Step {} is back.", gone[0].0 + 1)
+                } else {
+                    format!("{} steps are back.", gone.len())
+                });
+            }
+            Some(Undo::Added(id)) => {
+                if let Some(i) = self.index_of(id) {
+                    self.points_mut().remove(i);
+                    self.ids.remove(i);
+                    self.changed(format!("Took out step {} again.", i + 1));
+                }
+            }
+            Some(Undo::Moved(id, was)) => {
+                let i = self.index_of(id).map_or(0, |i| i + 1);
+                self.with_point(
+                    id,
+                    |p| p.with("position", was),
+                    format!("Step {i} is back where it was."),
+                );
+            }
+            None => {}
         }
-    }
-
-    /// The points replaced by plain points at `places` (a trail or a dungeon's rooms), undoable.
-    pub fn replace_with(&mut self, places: &[Position], end: End, what: &str) {
-        self.keep_for_undo(what);
-        let pts: Vec<Value> = places.iter().map(|p| step_value(&Step::Point, p)).collect();
-        *self.points_mut() = pts;
-        self.number_all();
-        if self.end() != End::Follow {
-            self.route = std::mem::take(&mut self.route).with("kind", end.word());
-        }
-        self.changed(format!("{what}: {} points.", places.len()));
     }
 
     // ── Recording ──
@@ -791,7 +1052,8 @@ impl RouteEdit {
     }
 
     /// Start or stop recording: points at the end, every [`Self::spacing`] metres, and a portal
-    /// step for a portal gone through.
+    /// step for a portal gone through. Stopping writes the route's file, as RynthAi's
+    /// `StopRecordingSession` does.
     pub fn record(&mut self, on: bool) {
         if on == self.recording.is_some() {
             return;
@@ -802,12 +1064,21 @@ impl RouteEdit {
         }
         if on {
             self.recording = Some(Recording::default());
-            self.said = Some("Recording: walk the route.".into());
+            self.said =
+                Some("Recording is on. Walk the route, and points are added for you.".into());
         } else if let Some(r) = self.recording.take() {
-            self.said = Some(match r.taken {
-                1 => "Recorded 1 step.".to_owned(),
-                n => format!("Recorded {n} steps."),
-            });
+            let added = match r.taken {
+                1 => "1 waypoint added".to_owned(),
+                n => format!("{n} waypoints added"),
+            };
+            let line = if self.file.is_some() {
+                self.save_due = true;
+                format!("Recording stopped with {added}, and the route is saved.")
+            } else {
+                format!("Recording stopped with {added}. Save the route under a name to keep it.")
+            };
+            self.said = Some(line.clone());
+            self.told.push(line);
         }
     }
 
@@ -818,6 +1089,51 @@ impl RouteEdit {
         }
     }
 
+    /// The breadcrumbs' spacing (metres) and how many are kept, as RynthAi clamps them.
+    pub fn set_crumb_options(&mut self, metres: f32, most: usize) {
+        self.crumb_spacing = if metres.is_finite() {
+            metres.clamp(CRUMB_SPACING.0, CRUMB_SPACING.1)
+        } else {
+            CRUMB_SPACING_DEFAULT
+        };
+        self.crumbs_most = most.clamp(CRUMBS_MOST.0, CRUMBS_MOST.1);
+        if self.crumbs.len() > self.crumbs_most {
+            let over = self.crumbs.len() - self.crumbs_most;
+            self.crumbs.drain(..over);
+            if let Some(c) = self.crumbs.first_mut() {
+                c.after_teleport = true;
+            }
+        }
+    }
+
+    /// The recording and breadcrumb settings as they are.
+    #[must_use]
+    pub fn recording_settings(&self) -> RouteRecording {
+        RouteRecording {
+            record_portals: self.record_portals,
+            portal_pause_ms: self.portal_pause_ms,
+            crumb_spacing: self.crumb_spacing,
+            crumbs_most: u32::try_from(self.crumbs_most).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The recording and breadcrumb settings `s` put in force.
+    pub fn set_recording_settings(&mut self, s: RouteRecording) {
+        self.set_portal_options(s.record_portals, s.portal_pause_ms);
+        self.set_crumb_options(
+            s.crumb_spacing,
+            usize::try_from(s.crumbs_most).unwrap_or(usize::MAX),
+        );
+    }
+
+    /// Whether a recording adds portal steps, and the wait after one (milliseconds, to 30 s).
+    pub fn set_portal_options(&mut self, on: bool, pause_ms: u32) {
+        self.record_portals = on;
+        self.portal_pause_ms = pause_ms.min(PORTAL_PAUSE_MOST);
+    }
+
+    /// A point taken by the recording, at the end (RynthAi's `AddRecorded`): every
+    /// [`RECORD_SAVE_EVERY`] the route's file is to be written.
     fn take_point(&mut self, step: &Step, at: &Position) {
         let v = step_value(step, at);
         let id = self.fresh_id();
@@ -826,21 +1142,32 @@ impl RouteEdit {
         self.dirty = true;
         if let Some(r) = self.recording.as_mut() {
             r.taken += 1;
+            r.since_save += 1;
+            if r.since_save >= RECORD_SAVE_EVERY {
+                r.since_save = 0;
+                if self.file.is_some() {
+                    self.save_due = true;
+                }
+            }
         }
     }
 
     /// One frame of the character: where it stands, at `now` seconds; whether it is in portal
-    /// space; the portal standing within [`PORTAL_NEAR`] of it, if any. Records and lays
-    /// breadcrumbs.
+    /// space; the object selected in the game when it is a portal. Records and lays breadcrumbs
+    /// (RynthAi's `NavBreadcrumbTracker.Tick`).
     pub fn frame(
         &mut self,
         here: &Position,
         now: f64,
         in_portal_space: bool,
-        portal: Option<Picked>,
+        selected_portal: Option<Picked>,
     ) {
         self.crumb(here, in_portal_space);
-        let spacing = f64::from(self.spacing);
+        let (record_portals, pause, spacing) = (
+            self.record_portals,
+            self.portal_pause_ms,
+            f64::from(self.spacing),
+        );
         let Some(r) = self.recording.as_mut() else {
             return;
         };
@@ -848,49 +1175,70 @@ impl RouteEdit {
             r.in_space = true;
             return;
         }
-        let jumped = r
-            .last_seen
-            .is_some_and(|l| places::distance(&l, here) > TELEPORT);
-        if r.in_space || jumped {
-            // Through a portal: a step to use the portal that stood by the place left, a wait,
-            // and a point where it let out. A recall or a teleport with no portal near leaves
-            // just the point.
-            r.in_space = false;
-            let (portal, from) = (r.portal.take(), r.last_seen);
-            r.last_point = Some(*here);
-            r.last_seen = Some(*here);
-            if let (Some(p), Some(from)) = (portal, from) {
-                let said = format!("Recorded the portal {}.", p.name);
-                self.take_point(
-                    &Step::Portal {
-                        name: p.name,
-                        class: p.class,
-                        exit: *here,
-                    },
-                    &from,
-                );
-                self.take_point(
-                    &Step::Pause(u32::try_from(PORTAL_PAUSE_MS).unwrap_or(1500)),
-                    &from,
-                );
-                self.said = Some(said);
+        // The portal selected last, refreshed about once a second (TrackPortalSelection).
+        if let Some(p) = selected_portal {
+            if r.portal.as_ref().is_none_or(|(_, at)| now - at >= 1.0) {
+                r.portal = Some((p, now));
             }
-            self.take_point(&Step::Point, here);
+        }
+        let from = r.last_seen;
+        let jumped = from.is_some_and(|l| places::ground_distance(&l, here) > TELEPORT);
+        let teleported = (r.in_space || jumped) && from.is_some();
+        r.in_space = false;
+        r.last_seen = Some(*here);
+        if teleported {
+            // A portal used just before the jump: a step to use it where the character stood,
+            // with the portal's own place, then a wait where it let out. The point where it let
+            // out is taken at once.
+            let portal = r
+                .portal
+                .take()
+                .filter(|(_, at)| record_portals && now - at <= PORTAL_CREDIT)
+                .map(|(p, _)| p);
+            r.last_point = None;
+            let from = from.unwrap_or(*here);
+            match portal {
+                Some(p) => {
+                    let line = format!("Recording added a portal step for {}.", p.name);
+                    let exit = p.at.unwrap_or(from);
+                    self.take_point(
+                        &Step::Portal {
+                            name: p.name,
+                            class: p.class,
+                            exit,
+                        },
+                        &from,
+                    );
+                    if pause > 0 {
+                        self.take_point(&Step::Pause(pause), here);
+                    }
+                    self.said = Some(line.clone());
+                    self.told.push(line);
+                }
+                None => self.told.push(
+                    "Recording saw a teleport. Add a portal or recall step for it if the route needs one."
+                        .into(),
+                ),
+            }
+        }
+        let Some(r) = self.recording.as_mut() else {
+            return;
+        };
+        if let Some(j) = r.jump.as_mut() {
+            if holding_for_jump(j, here, now) {
+                return;
+            }
+            r.jump = None;
+            // The landing spot is taken at once.
+            r.last_point = None;
+        }
+        if r.last_point
+            .is_some_and(|l| places::ground_distance(&l, here) < spacing)
+        {
             return;
         }
-        if r.hold_until.is_infinite() {
-            r.hold_until = now + JUMP_HOLD;
-        }
-        let far = r
-            .last_point
-            .is_none_or(|l| places::distance(&l, here) >= spacing);
-        let take = far && now >= r.hold_until;
-        r.last_seen = Some(*here);
-        r.portal = portal;
-        if take {
-            r.last_point = Some(*here);
-            self.take_point(&Step::Point, here);
-        }
+        r.last_point = Some(*here);
+        self.take_point(&Step::Point, here);
     }
 
     // ── Breadcrumbs ──
@@ -901,12 +1249,11 @@ impl RouteEdit {
         &self.crumbs
     }
 
-    /// Breadcrumbs kept or not; off, the trail is cleared.
+    /// Breadcrumbs kept or not. Off, the trail stays as it is and is not lengthened; turned on
+    /// again it goes on as a new stretch.
     pub fn set_crumbs(&mut self, on: bool) {
         self.crumbs_on = on;
-        if !on {
-            self.clear_crumbs();
-        }
+        self.crumb_break = true;
     }
 
     pub fn clear_crumbs(&mut self) {
@@ -915,26 +1262,35 @@ impl RouteEdit {
         self.crumb_last = None;
     }
 
+    /// RynthAi's `SampleCrumb`: a crumb every [`Self::crumb_spacing`] metres, a teleport starting
+    /// a new stretch, at most [`Self::crumbs_most`] kept.
     fn crumb(&mut self, here: &Position, in_portal_space: bool) {
-        if !self.crumbs_on {
-            return;
-        }
-        if in_portal_space {
+        if in_portal_space || !self.crumbs_on {
             self.crumb_break = true;
             return;
         }
-        match self.crumb_last {
-            Some(l) if places::distance(&l, here) > TELEPORT => self.crumb_break = true,
-            Some(l) if places::distance(&l, here) < CRUMB_EVERY => return,
-            _ => {}
+        if let Some(l) = self.crumb_last {
+            if places::ground_distance(&l, here) > TELEPORT {
+                self.crumb_break = true;
+            }
         }
+        if !self.crumb_break {
+            if let Some(last) = self.crumbs.last() {
+                if places::ground_distance(&last.at, here) < f64::from(self.crumb_spacing) {
+                    self.crumb_last = Some(*here);
+                    return;
+                }
+            }
+        }
+        let start = self.crumb_break || self.crumbs.is_empty();
         self.crumbs.push(Crumb {
             at: *here,
-            after_teleport: std::mem::take(&mut self.crumb_break),
+            after_teleport: start,
         });
+        self.crumb_break = false;
         self.crumb_last = Some(*here);
-        if self.crumbs.len() > CRUMBS_MOST {
-            let over = self.crumbs.len() - CRUMBS_MOST;
+        if self.crumbs.len() > self.crumbs_most {
+            let over = self.crumbs.len() - self.crumbs_most;
             self.crumbs.drain(..over);
             if let Some(c) = self.crumbs.first_mut() {
                 c.after_teleport = true;
@@ -942,8 +1298,8 @@ impl RouteEdit {
         }
     }
 
-    /// The trail since the last teleport, as places every [`Self::spacing`] metres; the other way
-    /// round for `back` (RynthAi's backtrack).
+    /// The trail since the last teleport as places every [`Self::spacing`] metres, its last
+    /// place always kept; the other way round for `back` (RynthAi's `TrailToPoints`).
     #[must_use]
     pub fn trail_places(&self, back: bool) -> Vec<Position> {
         let from = self
@@ -951,57 +1307,203 @@ impl RouteEdit {
             .iter()
             .rposition(|c| c.after_teleport)
             .unwrap_or(0);
+        let trail = &self.crumbs[from.min(self.crumbs.len())..];
         let mut out: Vec<Position> = Vec::new();
-        for c in &self.crumbs[from..] {
-            if out
-                .last()
-                .is_none_or(|l| places::distance(l, &c.at) >= f64::from(self.spacing))
+        for (k, c) in trail.iter().enumerate() {
+            let last = k + 1 == trail.len();
+            if !last
+                && out
+                    .last()
+                    .is_some_and(|l| places::ground_distance(l, &c.at) < f64::from(self.spacing))
             {
-                out.push(c.at);
+                continue;
             }
-        }
-        if let (Some(last), Some(end)) = (out.last(), self.crumbs.last()) {
-            if places::distance(last, &end.at) >= 1.0 {
-                out.push(end.at);
-            }
+            out.push(c.at);
         }
         if back {
             out.reverse();
         }
         out
     }
-}
 
-impl RouteEdit {
-    /// A waypoint where the character stands, `here`, fitted between the two neighbouring walk
-    /// points it is nearest the line between (RynthAi's "waypoint fitted into the route"); at
-    /// the end when there are fewer than two. Its number.
+    /// RynthAi's Snap to Path (`NavRouteEditing.TrySnapInsert`): the spot where the character
+    /// stands, `here`, put on the nearest leg between two waypoints, with the height between
+    /// theirs, inserted before the leg's far end. Its number.
     ///
     /// # Errors
-    /// A follow route has no steps.
+    /// No leg between two waypoints, or the spot lies on a waypoint already.
     pub fn fit(&mut self, here: &Position) -> Result<u64, String> {
-        let pts = self.points();
-        let flat = |p: &Value| {
-            position_of(p.get("position")).map(|q| {
-                let (x, y, _) = places::global(&q);
-                (x, y)
-            })
+        if self.end() == End::Follow {
+            return Err("A follow route has no steps to add to.".into());
+        }
+        let (Some((hns, hew)), pts) = (places::coords(here), self.points().to_vec()) else {
+            return Err("Your place has no map coordinates.".into());
         };
-        let (hx, hy, _) = places::global(here);
-        let mut best: Option<(f64, usize)> = None;
+        let mut best: Option<(f64, usize, f64)> = None;
         for i in 0..pts.len().saturating_sub(1) {
-            if !Kind::of(&pts[i]).walked() || !Kind::of(&pts[i + 1]).walked() {
+            if Kind::of(&pts[i]) != Kind::Point || Kind::of(&pts[i + 1]) != Kind::Point {
                 continue;
             }
-            if let (Some(a), Some(b)) = (flat(&pts[i]), flat(&pts[i + 1])) {
-                let d = off_line(a, b, (hx, hy));
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, i));
-                }
+            let (Some(a), Some(b)) = (coords_of(&pts[i]), coords_of(&pts[i + 1])) else {
+                continue;
+            };
+            let t = along(a, b, (hns, hew));
+            let spot = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            let d = map_metres(spot, (hns, hew));
+            if best.is_none_or(|(bd, _, _)| d < bd) {
+                best = Some((d, i, t));
             }
         }
-        let at = best.map_or(At::End, |(_, i)| At::After(self.ids[i]));
-        self.add(&Step::Point, here, at)
+        let Some((_, leg, t)) = best else {
+            return Err("The route has no leg between two waypoints to snap onto.".into());
+        };
+        let (pa, pb) = (pts[leg].get("position"), pts[leg + 1].get("position"));
+        let lerp = |k: &str| {
+            let a = pa.get(k).as_f64().unwrap_or(0.0);
+            a + (pb.get(k).as_f64().unwrap_or(0.0) - a) * t
+        };
+        let spot = (lerp("ns"), lerp("ew"));
+        let a = (
+            pa.get("ns").as_f64().unwrap_or(0.0),
+            pa.get("ew").as_f64().unwrap_or(0.0),
+        );
+        let b = (
+            pb.get("ns").as_f64().unwrap_or(0.0),
+            pb.get("ew").as_f64().unwrap_or(0.0),
+        );
+        if map_metres(spot, a) < SNAP_GAP || map_metres(spot, b) < SNAP_GAP {
+            return Err(format!(
+                "The nearest spot on the path is on step {} already.",
+                if t < 0.5 { leg + 1 } else { leg + 2 }
+            ));
+        }
+        let v = Value::map()
+            .with(
+                "position",
+                Value::map()
+                    .with("ns", spot.0)
+                    .with("ew", spot.1)
+                    .with("z", lerp("z")),
+            )
+            .with("kind", "point");
+        let id = self.fresh_id();
+        self.points_mut().insert(leg + 1, v);
+        self.ids.insert(leg + 1, id);
+        self.changed(format!("Put a point on the path at step {}.", leg + 2));
+        Ok(id)
+    }
+}
+
+/// How far along the leg from `a` to `b` the point nearest `p` lies, 0 to 1 (map coordinates).
+fn along(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
+    let (vn, ve) = (b.0 - a.0, b.1 - a.1);
+    let len2 = vn * vn + ve * ve;
+    if len2 < 1e-12 {
+        0.0
+    } else {
+        (((p.0 - a.0) * vn + (p.1 - a.1) * ve) / len2).clamp(0.0, 1.0)
+    }
+}
+
+/// Metres between two map coordinates across the ground (RynthAi's `DistanceYards`).
+fn map_metres(a: (f64, f64), b: (f64, f64)) -> f64 {
+    ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt() * places::UNIT
+}
+
+/// RynthAi's `DouglasPeucker` over `at[first..=last]`, a stack in place of recursion so a long
+/// recorded run can't run out of it.
+fn douglas_peucker(
+    at: &[Option<(f64, f64)>],
+    first: usize,
+    last: usize,
+    tol: f64,
+    drop: &mut [bool],
+) {
+    let mut stack = vec![(first, last)];
+    while let Some((a, b)) = stack.pop() {
+        if b - a < 2 {
+            continue;
+        }
+        let (Some(pa), Some(pb)) = (at[a], at[b]) else {
+            continue;
+        };
+        let mut far = (-1.0, a);
+        for (i, p) in at.iter().enumerate().take(b).skip(a + 1) {
+            let Some(p) = *p else { continue };
+            let t = along(pa, pb, p);
+            let d = map_metres(p, (pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t));
+            if d > far.0 {
+                far = (d, i);
+            }
+        }
+        if far.0 > tol {
+            stack.push((a, far.1));
+            stack.push((far.1, b));
+        } else {
+            for d in drop.iter_mut().take(b).skip(a + 1) {
+                *d = true;
+            }
+        }
+    }
+}
+
+/// RynthAi's `HoldingForJump`: true while a jump just added holds the recording. The hold lasts
+/// at least [`JUMP_HOLD_LEAST`], then until the height has held still for [`JUMP_LAND_STILL`],
+/// and never past [`JUMP_HOLD_MOST`].
+fn holding_for_jump(j: &mut JumpHold, here: &Position, now: f64) -> bool {
+    let at = *j.at.get_or_insert(now);
+    let z = places::global(here).2;
+    let still = j.last_z.is_some_and(|l| (z - l).abs() < JUMP_STILL_M);
+    j.last_z = Some(z);
+    if !still {
+        j.still_since = None;
+    } else if j.still_since.is_none() {
+        j.still_since = Some(now);
+    }
+    let since = now - at;
+    let landed =
+        since >= JUMP_HOLD_LEAST && j.still_since.is_some_and(|s| now - s >= JUMP_LAND_STILL);
+    !landed && since < JUMP_HOLD_MOST
+}
+
+/// A distance in metres in words: "2 metres", "0.5 metres", "1 metre".
+fn metres_words(m: f64) -> String {
+    if (m - 1.0).abs() < 1e-9 {
+        "1 metre".to_owned()
+    } else if (m - m.round()).abs() < 1e-9 {
+        format!("{m:.0} metres")
+    } else {
+        format!("{m:.1} metres")
+    }
+}
+
+/// A jump in words: "jumps facing 90 degrees at 30 percent power, walking".
+fn jump_words(heading: f64, ms: f64, shift: bool) -> String {
+    format!(
+        "jumps facing {heading:.0} degrees at {:.0} percent power{}",
+        (ms / 10.0).clamp(0.0, 100.0),
+        if shift { ", walking" } else { "" }
+    )
+}
+
+/// A spot picked on a map: metres east and north of the world's south-west corner, and its
+/// height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub east: f64,
+    pub north: f64,
+    pub up: f64,
+}
+
+impl Spot {
+    /// The spot as a route can hold it.
+    fn place(self) -> Result<Position, String> {
+        places::from_coords(
+            self.north / places::UNIT - places::ORIGIN,
+            self.east / places::UNIT - places::ORIGIN,
+            self.up,
+        )
+        .ok_or_else(|| "That spot is off the world's edge, so a route can't hold it.".to_owned())
     }
 }
 
@@ -1014,8 +1516,10 @@ pub enum NavAsk {
     Open(String),
     /// Saved to its file.
     Save,
-    /// Saved under this name, and followed.
+    /// Saved under this name, and followed. Refused when another route has the name.
     SaveAs(String),
+    /// Saved under this name over the route that has it, whose old copy is kept in Deleted.
+    SaveOver(String),
     /// Its file renamed.
     Rename(String),
     /// The route file of this name deleted.
@@ -1029,14 +1533,22 @@ pub enum NavAsk {
     Duplicate(Vec<u64>),
     /// The step moved to where the character stands.
     MoveToMe(u64),
+    /// A waypoint at a spot picked on the Dungeon Map, at `At`.
+    AddOnMap(Spot, At),
+    /// The step moved to a spot picked on the Dungeon Map.
+    MoveOnMap(u64, Spot),
     Chat(u64, String),
     /// A wait's length, milliseconds.
     Pause(u64, u32),
     /// A jump's facing (degrees), charge (milliseconds) and walk.
     Jump(u64, f64, u32, bool),
+    /// A jump step facing the way the character faces (RynthAi's Mine).
+    JumpMine(u64),
+    /// The jump step tried where the character stands, as the route would jump it.
+    TryJump(u64),
     Recall(u64, u32),
     Reverse,
-    /// Points on a straight line within this many metres taken out.
+    /// RynthAi's Simplify: waypoints within this many metres of the line kept taken out.
     Tidy(f32),
     Clear,
     Undo,
@@ -1055,8 +1567,31 @@ pub enum NavAsk {
     TrailToRoute {
         back: bool,
     },
-    /// The route made from the rooms of the dungeon the character is in.
+    /// The route made from the lap the Dungeon Patrol walks from where the character stands.
     DungeonRoute,
+    /// A new route of these steps, each at its spot, walked once and not saved (Navigate's plan),
+    /// with the window's line. The route to the waypoint when `to_waypoint`: Hunting a route
+    /// follows it with no file, in place of Where to Hunt's route.
+    NewRoute {
+        steps: Vec<(PlannedStep, Spot)>,
+        said: String,
+        to_waypoint: bool,
+    },
+}
+
+/// A step of a route made whole at once (Navigate's plan).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlannedStep {
+    Point,
+    /// Use the portal of this name; it lets out at `exit`.
+    Portal {
+        name: String,
+        exit: Spot,
+    },
+    Recall(u32),
+    Chat(String),
+    /// A wait of this many milliseconds.
+    Pause(u32),
 }
 
 /// A step the window adds.
@@ -1072,6 +1607,14 @@ pub enum NewStep {
     Chat(String),
     /// A jump facing where the character faces, at 30 percent.
     Jump,
+    /// A jump facing `heading` (where the character faces when `None`), charged `ms`
+    /// milliseconds, walking with `shift` (RynthAi's `/ra nav addjump`).
+    JumpAs {
+        /// Tenths of a degree.
+        heading: Option<u32>,
+        ms: u32,
+        shift: bool,
+    },
     /// The vendor selected in the game.
     Vendor,
     /// The person selected in the game.
@@ -1109,8 +1652,24 @@ impl super::Native {
     pub fn nav_is_hunts(&self) -> bool {
         match (&self.route_edit.file, &self.where_to_hunt.route) {
             (Some(f), Some(r)) => f.eq_ignore_ascii_case(r) && self.engine.meta().is_none(),
+            (None, None) => self.route_edit.to_waypoint && self.engine.meta().is_none(),
             _ => false,
         }
+    }
+
+    /// Hunting a route set to no route: To Waypoint, when it was followed, is dropped, and the
+    /// window's route with it unless it was changed.
+    pub fn drop_to_waypoint(&mut self) {
+        if !self.route_edit.to_waypoint || self.where_to_hunt.route.is_some() {
+            return;
+        }
+        if self.route_edit.dirty {
+            self.route_edit.to_waypoint = false;
+        } else {
+            self.route_edit.new_route();
+        }
+        self.route_edit.said = Some("Navigation ended.".into());
+        self.hunt.set_route(None);
     }
 
     /// The object selected in the game, as the window last saw it.
@@ -1133,10 +1692,10 @@ impl super::Native {
         self.nav_dungeon().is_some()
     }
 
-    /// Whether a route from the dungeon's rooms is waited for.
+    /// Whether a route from the dungeon's patrol is waited for.
     #[must_use]
-    pub const fn nav_rooms_waited(&self) -> bool {
-        self.nav_dungeon_route.is_some()
+    pub fn nav_rooms_waited(&self) -> bool {
+        self.dun_routes.lap_waited()
     }
 
     /// The dungeon the character stands in, by landblock.
@@ -1150,6 +1709,15 @@ impl super::Native {
 
     /// What the Navigation window asked, carried out; why not, in the window's line.
     pub fn nav_ask(&mut self, ask: NavAsk) {
+        let _ = self.nav_try(ask);
+    }
+
+    /// [`Self::nav_ask`], with what the window's line says after it: the error when it was not
+    /// done. An edit to a route with a file writes the file, as RynthAi's `TryAutoSaveNav` does.
+    ///
+    /// # Errors
+    /// Why it was not done.
+    pub fn nav_try(&mut self, ask: NavAsk) -> Result<String, String> {
         // The step walked to next, by its number, to keep it through the edit.
         let next = if self.nav_is_hunts() {
             self.hunt
@@ -1160,10 +1728,18 @@ impl super::Native {
         };
         let before = self.route_edit.value().clone();
         let file = self.route_edit.file.clone();
-        if let Err(why) = self.nav_carry(ask) {
-            self.route_edit.said = Some(why);
+        self.route_edit.said = None;
+        let done = self.nav_carry(ask);
+        if let Err(why) = &done {
+            self.route_edit.said = Some(why.clone());
         }
-        if self.route_edit.value() != &before {
+        let edited = self.route_edit.value() != &before;
+        if (edited && self.route_edit.file == file && self.route_edit.dirty)
+            || self.route_edit.save_due
+        {
+            self.nav_write_back();
+        }
+        if edited {
             // Another route opened starts where Hunting a route chooses.
             let next = next.filter(|_| self.route_edit.file == file);
             let keep = next.map(|(i, id)| {
@@ -1172,6 +1748,18 @@ impl super::Native {
                     .unwrap_or_else(|| i.min(self.route_edit.points().len().saturating_sub(1)))
             });
             self.nav_to_hunt(keep);
+        }
+        done.map(|()| self.route_edit.said.clone().unwrap_or_default())
+    }
+
+    /// The route open written to its file, when it has one; why not, in the window's line.
+    fn nav_write_back(&mut self) {
+        self.route_edit.save_due = false;
+        let done = self
+            .nav_dir()
+            .and_then(|dir| self.route_edit.write_back(&dir));
+        if let Err(why) = done {
+            self.route_edit.said = Some(format!("The route could not be saved: {why}"));
         }
     }
 
@@ -1192,11 +1780,43 @@ impl super::Native {
             NavAsk::Save => {
                 let dir = self.nav_dir()?;
                 let file = self.route_edit.save(&dir, None)?;
+                self.nav_saved(&dir, &file);
                 self.nav_follow(&file);
             }
             NavAsk::SaveAs(name) => {
                 let dir = self.nav_dir()?;
+                if let Some(other) = self.nav_other_route(&dir, &file_name(&name)?) {
+                    return Err(format!(
+                        "There is already a route {}. Choose Replace to write over it.",
+                        shown_name(&other)
+                    ));
+                }
                 let file = self.route_edit.save(&dir, Some(&name))?;
+                self.nav_saved(&dir, &file);
+                self.nav_follow(&file);
+            }
+            NavAsk::SaveOver(name) => {
+                use super::files::named;
+                let dir = self.nav_dir()?;
+                let other = self.nav_other_route(&dir, &file_name(&name)?);
+                // The route that has the name is written under the name it has.
+                let name = other.clone().unwrap_or(name);
+                // Nothing is written over until a route that can be saved is open.
+                self.route_edit.text()?;
+                let kept = match other {
+                    Some(f) => {
+                        named::copy_to_deleted(&dir.join(f), &named::stamp(self.clock.wall()))?
+                    }
+                    None => None,
+                };
+                let file = self.route_edit.save(&dir, Some(&name))?;
+                self.nav_saved(&dir, &file);
+                if kept.is_some() {
+                    self.route_edit.said = Some(format!(
+                        "Saved {}. The route it replaced is kept in the Deleted folder.",
+                        shown_name(&file)
+                    ));
+                }
                 self.nav_follow(&file);
             }
             NavAsk::Rename(name) => {
@@ -1206,7 +1826,11 @@ impl super::Native {
                     .file
                     .clone()
                     .ok_or("A new route has no file to rename: save it under a name.")?;
-                let new = file_name(&name)?;
+                // A route in a subfolder stays in it (RynthAi's TryProfileVerb rename).
+                let new = match old.rsplit_once('/') {
+                    Some((folder, _)) => format!("{folder}/{}", file_name(&name)?),
+                    None => file_name(&name)?,
+                };
                 if new.eq_ignore_ascii_case(&old) {
                     return Ok(());
                 }
@@ -1288,18 +1912,67 @@ impl super::Native {
                 let here = self.nav_here().ok_or(STAND)?;
                 self.route_edit.move_to(id, &here);
             }
+            NavAsk::AddOnMap(spot, at) => {
+                self.route_edit.add_on_map(&spot.place()?, at)?;
+            }
+            NavAsk::MoveOnMap(id, spot) => self.route_edit.move_on_map(id, &spot.place()?),
             NavAsk::Chat(id, text) => self.route_edit.set_chat(id, &text),
             NavAsk::Pause(id, ms) => self.route_edit.set_pause(id, ms),
             NavAsk::Jump(id, heading, ms, shift) => {
                 self.route_edit.set_jump(id, heading, ms, shift)
             }
+            NavAsk::JumpMine(id) => {
+                let h = self.world.obs.heading.ok_or("Your facing is not known.")?;
+                self.route_edit.set_jump_facing(id, f64::from(h));
+            }
+            NavAsk::TryJump(id) => {
+                let p = self
+                    .route_edit
+                    .index_of(id)
+                    .map(|i| self.route_edit.points()[i].clone())
+                    .filter(|p| Kind::of(p) == Kind::Jump)
+                    .ok_or("That step is not a jump.")?;
+                let heading = p.get("heading").as_f64().unwrap_or(0.0);
+                let ms = p.get("ms").as_f64().unwrap_or(f64::from(JUMP_MS));
+                let shift = p.get("shift").as_bool() == Some(true);
+                // RynthAi's Try jump: faced and jumped where the character stands.
+                #[allow(clippy::cast_possible_truncation)]
+                let jump = pyreal_automation::Action::command(
+                    pyreal_automation::ActionKind::Move,
+                    None,
+                    super::Command::Jump {
+                        heading: Some(heading as f32),
+                        hold: (ms / 1000.0).clamp(0.0, 1.0) as f32,
+                        walk: shift,
+                    },
+                    "trying a route's jump",
+                );
+                pyreal_automation::World::send(&mut self.world, &jump)?;
+                self.route_edit.said = Some(format!(
+                    "Trying the jump: {}.",
+                    jump_words(heading, ms, shift)
+                ));
+            }
             NavAsk::Recall(id, spell) => self.route_edit.set_recall(id, spell),
             NavAsk::Reverse => self.route_edit.reverse(),
-            NavAsk::Tidy(m) => self.route_edit.tidy(m),
+            NavAsk::Tidy(m) => {
+                // The step walked to next stays (RynthAi keeps the active waypoint).
+                let keep = if self.nav_is_hunts() {
+                    self.hunt
+                        .next_point()
+                        .and_then(|i| self.route_edit.ids().get(i).copied())
+                } else {
+                    None
+                };
+                self.route_edit.simplify(m, keep);
+            }
             NavAsk::Clear => self.route_edit.clear(),
             NavAsk::Undo => self.route_edit.undo(),
             NavAsk::Record(on) => self.route_edit.record(on),
-            NavAsk::Spacing(m) => self.route_edit.set_spacing(m),
+            NavAsk::Spacing(m) => {
+                self.route_edit.set_spacing(m);
+                self.nav_settings_keep()?;
+            }
             NavAsk::GoTo(id) => {
                 let i = self.route_edit.index_of(id).ok_or("That step is gone.")?;
                 self.nav_hunts_or_why()?;
@@ -1316,39 +1989,86 @@ impl super::Native {
                 self.hunt.set_next(Some(0));
                 self.route_edit.said = Some("Starts over at step 1.".into());
             }
-            NavAsk::Crumbs(on) => self.route_edit.set_crumbs(on),
+            NavAsk::Crumbs(on) => {
+                self.route_edit.set_crumbs(on);
+                self.nav_settings_keep()?;
+            }
             NavAsk::ClearCrumbs => self.route_edit.clear_crumbs(),
             NavAsk::TrailToRoute { back } => {
+                // RynthAi's TrailToRoute: a new route, walked once and not saved, so the file
+                // that was open is not changed.
                 let places = self.route_edit.trail_places(back);
                 if places.len() < 2 {
-                    return Err("Walk a little first: the trail has fewer than two places.".into());
+                    return Err(if self.route_edit.crumbs_on {
+                        "The trail is too short to make a route. Walk a while first.".into()
+                    } else {
+                        "There is no trail to make a route from. Turn Breadcrumbs on with /ra navtrail on and walk a while.".into()
+                    });
                 }
-                let end = if back {
-                    End::Once
-                } else {
-                    self.route_edit.end()
-                };
-                let what = if back {
-                    "Made the way back from your trail"
-                } else {
-                    "Made the route from your trail"
-                };
-                self.route_edit.replace_with(&places, end, what);
+                self.route_edit.new_route_of(&places, End::Once);
+                self.route_edit.said = Some(format!(
+                    "{} route made: {} points (unsaved).",
+                    if back { "Backtrack" } else { "Trail" },
+                    places.len()
+                ));
+            }
+            NavAsk::NewRoute {
+                steps,
+                said,
+                to_waypoint,
+            } => {
+                let steps = steps
+                    .into_iter()
+                    .map(|(step, at)| {
+                        let step = match step {
+                            PlannedStep::Point => Step::Point,
+                            PlannedStep::Portal { name, exit } => Step::Portal {
+                                name,
+                                class: PORTAL_CLASS,
+                                exit: exit.place()?,
+                            },
+                            PlannedStep::Recall(spell) => Step::Recall(spell),
+                            PlannedStep::Chat(text) => Step::Chat(text),
+                            PlannedStep::Pause(ms) => Step::Pause(ms),
+                        };
+                        Ok((step, at.place()?))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                if steps.is_empty() {
+                    return Err("The route has no steps.".into());
+                }
+                if to_waypoint && self.where_to_hunt.route.is_some() {
+                    let mut w = self.where_to_hunt.clone();
+                    w.route = None;
+                    self.set_where_to_hunt(w);
+                }
+                self.route_edit
+                    .new_route_of_steps(&steps, End::Once, to_waypoint);
+                self.route_edit.said = Some(said);
             }
             NavAsk::DungeonRoute => {
-                let d = self
-                    .nav_dungeon()
-                    .ok_or("Go into a dungeon to make a route of its rooms.")?;
-                if self.rooms_found.contains_key(&d) {
-                    self.nav_dungeon_route = None;
-                    self.nav_rooms_route(d)?;
-                } else {
-                    self.nav_dungeon_route = Some(d);
-                    self.route_edit.said = Some("Finding this dungeon's rooms…".into());
-                }
+                self.nav_dungeon()
+                    .ok_or("Go into a dungeon to make a route of its patrol.")?;
+                self.nav_lap_wanted();
+                self.route_edit.said = Some("Laying this dungeon's patrol…".into());
             }
         }
         Ok(())
+    }
+
+    /// The route file in `dir` that has the name `file`, when it is not the one open.
+    fn nav_other_route(&self, dir: &Path, file: &str) -> Option<String> {
+        if self
+            .route_edit
+            .file
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case(file))
+        {
+            return None;
+        }
+        super::hunt::route_names(dir)
+            .into_iter()
+            .find(|n| n.eq_ignore_ascii_case(file))
     }
 
     /// Why Go Here Next and the like can't steer the hunt, if they can't.
@@ -1376,16 +2096,20 @@ impl super::Native {
             NewStep::Checkpoint => Step::Checkpoint,
             NewStep::Recall(spell) => Step::Recall(spell),
             NewStep::Pause(ms) => Step::Pause(ms),
-            NewStep::Chat(text) => {
-                if text.trim().is_empty() {
-                    return Err("Type the chat line first.".into());
-                }
-                Step::Chat(text.trim().to_owned())
-            }
+            // An empty line is passed over until the step bar gives it one.
+            NewStep::Chat(text) => Step::Chat(text.trim().to_owned()),
             NewStep::Jump => Step::Jump {
                 heading: f64::from(self.world.obs.heading.unwrap_or(0.0)),
                 ms: JUMP_MS,
                 shift: false,
+            },
+            NewStep::JumpAs { heading, ms, shift } => Step::Jump {
+                heading: match heading {
+                    Some(h) => f64::from(h) / 10.0,
+                    None => f64::from(self.world.obs.heading.ok_or("Your facing is not known.")?),
+                },
+                ms: ms.min(1000),
+                shift,
             },
             NewStep::Portal => {
                 let p = picked(PORTAL_CLASS, "portal")?;
@@ -1441,7 +2165,7 @@ impl super::Native {
 
     /// The route open handed to Hunting a route, when it is the one it follows, going on at
     /// step `next` (from 0) when given.
-    fn nav_to_hunt(&mut self, next: Option<usize>) {
+    pub(super) fn nav_to_hunt(&mut self, next: Option<usize>) {
         if !self.nav_is_hunts() {
             return;
         }
@@ -1480,54 +2204,8 @@ impl super::Native {
         }
     }
 
-    /// The rooms of dungeon `d` could not be found: a route waited for from them is given up.
-    pub(super) fn nav_rooms_not_found(&mut self, d: u16, why: &str) {
-        if self.nav_dungeon_route == Some(d) {
-            self.nav_dungeon_route = None;
-            self.route_edit.said = Some(format!("This dungeon's rooms could not be found: {why}."));
-        }
-    }
-
-    /// The route of the rooms of dungeon `d`, made: round them all from the room nearest the
-    /// character, and back.
-    fn nav_rooms_route(&mut self, d: u16) -> Result<(), String> {
-        let rooms = self
-            .rooms_found
-            .get(&d)
-            .cloned()
-            .ok_or("This dungeon's rooms are not known.")?;
-        let here = self
-            .world
-            .obs
-            .position
-            .ok_or("Your character is not in the world.")?;
-        let from = rooms
-            .room_near(&here)
-            .ok_or("No room of this dungeon is near you.")?;
-        let mut order = vec![from];
-        order.extend(rooms.tour(
-            from,
-            &std::collections::BTreeSet::new(),
-            pyreal_automation::Coverage::Patrol,
-        ));
-        let places: Vec<Position> = order
-            .iter()
-            .filter_map(|r| rooms.rooms.get(*r as usize))
-            .map(|r| super::inventory::position_of(&r.centre))
-            .collect();
-        if places.len() < 2 {
-            return Err("This dungeon has only one room: there is no route to make.".into());
-        }
-        self.route_edit.replace_with(
-            &places,
-            End::Loop,
-            "Made the route from this dungeon's rooms",
-        );
-        Ok(())
-    }
-
-    /// One frame for the Navigation window: the object selected, the recording, the breadcrumbs,
-    /// and a dungeon's route once its rooms are found.
+    /// One frame for the Navigation window: the object selected, the recording and the
+    /// breadcrumbs.
     pub(super) fn nav_frame(&mut self, frame: &pyreal_client_runtime::frame_hook::HookFrame<'_>) {
         self.nav_picked = frame.world.selected.and_then(|id| {
             let w = frame.world.weenie(id)?;
@@ -1549,91 +2227,82 @@ impl super::Native {
                     .collect();
             }
         }
-        if let Some(d) = self.nav_dungeon_route {
-            if self.nav_dungeon() != Some(d) {
-                self.nav_dungeon_route = None;
-                self.route_edit.said = Some("Left the dungeon before its rooms were found.".into());
-            } else if self.rooms_found.contains_key(&d) {
-                self.nav_dungeon_route = None;
-                let before = self.route_edit.value().clone();
-                if let Err(why) = self.nav_rooms_route(d) {
-                    self.route_edit.said = Some(why);
-                }
-                if self.route_edit.value() != &before {
-                    self.nav_to_hunt(None);
+        let recording = self.route_edit.recording().is_some();
+        if recording || self.route_edit.crumbs_on {
+            if let Some(here) = frame.places.player() {
+                // The portal selected in the game: a teleport within 20 seconds of it is
+                // credited to it (RynthAi's TrackPortalSelection).
+                let portal = self
+                    .nav_picked
+                    .clone()
+                    .filter(|p| recording && p.class == PORTAL_CLASS);
+                let count = self.route_edit.points().len();
+                let space = self.world.obs.portal_space;
+                self.route_edit
+                    .frame(&here, frame.local_time, space, portal);
+                if self.route_edit.points().len() != count {
+                    let next = self.hunt.next_point();
+                    self.nav_to_hunt(next);
                 }
             }
         }
-        let recording = self.route_edit.recording().is_some();
-        if !recording && !self.route_edit.crumbs_on {
-            return;
+        if self.route_edit.save_due {
+            self.nav_write_back();
         }
-        let Some(here) = frame.places.player() else {
-            return;
-        };
-        let portal = if recording {
-            nearest_portal(frame, &here, self.nav_picked.as_ref())
-        } else {
-            None
-        };
-        let count = self.route_edit.points().len();
-        let space = self.world.obs.portal_space;
-        self.route_edit
-            .frame(&here, frame.local_time, space, portal);
-        if self.route_edit.points().len() != count {
-            let next = self.hunt.next_point();
-            self.nav_to_hunt(next);
+        self.world.told.append(&mut self.route_edit.told);
+    }
+
+    /// The recording and breadcrumb settings, from the character's settings.
+    pub(super) fn nav_settings_read(&mut self) {
+        let t = self.doc.section("routes");
+        // Settings in metres and tenths, well inside an f32.
+        #[allow(clippy::cast_possible_truncation)]
+        let f = |k: &str| t.get(k).and_then(toml::Value::as_float).map(|v| v as f32);
+        let n = |k: &str| t.get(k).and_then(toml::Value::as_integer);
+        let r = &mut self.route_edit;
+        if let Some(m) = f("record_spacing") {
+            r.set_spacing(m);
         }
+        r.set_portal_options(
+            t.get("record_portals").and_then(toml::Value::as_bool) != Some(false),
+            n("portal_pause_ms")
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(PORTAL_PAUSE_MS),
+        );
+        r.crumbs_on = t.get("breadcrumbs").and_then(toml::Value::as_bool) == Some(true);
+        r.set_crumb_options(
+            f("breadcrumb_spacing").unwrap_or(CRUMB_SPACING_DEFAULT),
+            n("breadcrumbs_most")
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(CRUMBS_MOST_DEFAULT),
+        );
     }
-}
 
-/// The portal a recording credits a teleport to: the one selected when it stands near, else the
-/// nearest within [`PORTAL_NEAR`] of `here`.
-fn nearest_portal(
-    frame: &pyreal_client_runtime::frame_hook::HookFrame<'_>,
-    here: &Position,
-    selected: Option<&Picked>,
-) -> Option<Picked> {
-    let near = |p: &Position| places::distance(p, here) <= PORTAL_NEAR;
-    if let Some(s) = selected.filter(|s| s.class == PORTAL_CLASS && s.at.as_ref().is_some_and(near))
-    {
-        return Some(s.clone());
+    /// The recording and breadcrumb settings kept in the character's settings.
+    ///
+    /// # Errors
+    /// The settings could not be written.
+    pub(super) fn nav_settings_keep(&mut self) -> Result<(), String> {
+        let r = &self.route_edit;
+        let mut t = self.doc.section("routes");
+        t.insert("record_spacing".into(), f64::from(r.spacing).into());
+        t.insert("record_portals".into(), r.record_portals.into());
+        t.insert(
+            "portal_pause_ms".into(),
+            i64::from(r.portal_pause_ms).into(),
+        );
+        t.insert("breadcrumbs".into(), r.crumbs_on.into());
+        t.insert(
+            "breadcrumb_spacing".into(),
+            f64::from(r.crumb_spacing).into(),
+        );
+        t.insert(
+            "breadcrumbs_most".into(),
+            i64::try_from(r.crumbs_most).unwrap_or(i64::MAX).into(),
+        );
+        self.doc.set_section("routes", t);
+        self.keep_settings("Route recording")
     }
-    frame
-        .world
-        .tables
-        .weenies
-        .iter()
-        .filter(|(_, w)| crate::reads::class_of(w).0 == PORTAL_CLASS)
-        .filter_map(|(id, w)| {
-            let at = frame.places.object(id)?;
-            let d = places::distance(&at, here);
-            (d <= PORTAL_NEAR).then(|| {
-                (
-                    d,
-                    Picked {
-                        id: id.0,
-                        name: w.pwd.name.clone(),
-                        class: PORTAL_CLASS,
-                        at: Some(at),
-                    },
-                )
-            })
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, p)| p)
-}
-
-/// How far `p` lies off the line from `a` to `b`, metres, across the ground.
-fn off_line(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len2 = dx * dx + dy * dy;
-    if len2 < 1e-9 {
-        return ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt();
-    }
-    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
-    let (cx, cy) = (a.0 + t * dx, a.1 + t * dy);
-    ((p.0 - cx).powi(2) + (p.1 - cy).powi(2)).sqrt()
 }
 
 /// A wait in words: "1.5 seconds", "1 second".

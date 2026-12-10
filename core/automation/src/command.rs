@@ -39,13 +39,19 @@ impl Default for Steering {
 pub struct Leg {
     /// The point walked to.
     pub to: Place,
-    /// The point to walk to after it, with no step between: it is run on to without stopping,
-    /// and its corner may be rounded.
+    /// The point the route walks to after it, with no step between: it is run on to without
+    /// stopping.
     pub next: Option<Place>,
+    /// Whether `next` is a plain walk point, whose corner may be rounded (RynthAi's lookahead
+    /// blends only toward a plain waypoint).
+    pub round: bool,
     /// How near `to` is reached, metres.
     pub within: f32,
     /// A point to be reached closely, such as the edge a jump leaps from.
     pub tight: bool,
+    /// The first leg after a teleport: it turns in place until it faces the point, from any
+    /// angle past the one it runs again at (RynthAi's `_postTeleport`).
+    pub turn_first: bool,
     pub steering: Steering,
 }
 
@@ -115,8 +121,10 @@ pub enum Command {
     /// Walk a route's leg, steering as RynthAi does: straight where the line there is clear,
     /// else by the walking route, as [`Command::Walk`] goes.
     Leg(Box<Leg>),
-    /// A bot's command line (`/ra`, `/vt`, `/mt`, `/ub`) the client carries out itself: it is
-    /// never sent to the server.
+    /// A route's chat line, carried out as if the player typed it: a bot's command (`/ra`,
+    /// `/vt`, `/mt`, `/ub`) by the client itself and never sent to the server, another
+    /// extension's command as typed, and anything else where a typed line goes (the game's own
+    /// commands run, the rest is said).
     BotLine(String),
     /// Walk to each place in turn by the walking route, without stopping between them.
     WalkThrough(Vec<Place>),
@@ -130,6 +138,9 @@ pub enum Command {
     },
     /// Turn at once to face this heading, degrees clockwise from north.
     Face(f32),
+    /// Stop the character where it stands: the walk under way and the run lock let go, as after
+    /// a teleport (RynthAi's `StopCompletely`).
+    Stop,
     /// Use the nearest object named `name` within `within` metres (a person to talk to).
     UseNamed { name: String, within: f32 },
     /// Split `count` off a carried stack, into the main pack.

@@ -1,48 +1,101 @@
-//! A hunt's straight walk, and how it gets itself unstuck.
+//! The engine's straight walk, and how it gets itself unstuck as RynthAi's navigation does
+//! (`NavigationEngine.UpdateWatchdog`, `BeginRecovery`, `PickRoomiestEscape`, the escape portal
+//! check, the detours of `NavRecovery` and the off-track check).
 //!
 //! The engine's walk goes straight only where the body walks the line (the frame's body test:
 //! clear at its width from its knees to its head, with floor the whole way), the line keeps
-//! [`PORTAL_KEEP_OUT`] from every portal, and it passes no spot where walks keep snagging; else it
-//! goes as a journey on foot, which plans round walls, portals and what stands in the way.
+//! [`PORTAL_KEEP_OUT`] from every portal, and it passes no spot where walks keep snagging; else a
+//! route's leg goes round by a journey on foot that ends when it is stuck, and the walk then goes
+//! on straight from wherever that journey stopped.
 //!
-//! A straight walk that stops getting closer for [`ESCAPE_AFTER`] climbs a ladder, one rung each
-//! time: a jump, a side-step of 75° to the right, one to the left, a back-out of 165°, each step
-//! turned to a heading with room for the body and keeping off portals; then it goes on as a
-//! journey from where it stands, a detour the travel plans round the spot. Each spot a walk
-//! stopped at is remembered for [`SNAG_MEMORY`], and a walk past one that stopped walks twice goes
-//! as a journey from the start.
+//! Every [`WATCH_SECS`] the walk looks at how far the body went. Running, and less than
+//! [`STUCK_METRES`], it is stuck, and each stuck in a row takes the next rung of the ladder. The
+//! first jumps where it stands. The second plans a detour back to the route, a journey on foot
+//! that ends when it is stuck or out of time. The third runs 75 degrees to the right of where the
+//! body faces for [`BURST_SECS`], the fourth 75 degrees to the left, and the fifth backs out at 165
+//! degrees. After that the ladder starts over at the jump, for as long as it takes. In a dungeon a
+//! step whose own heading runs straight into something is turned to the side with the most room,
+//! and no step runs at a portal. A spot that stopped [`SPOT_REPEAT`] walks within [`SPOT_NEAR`]
+//! gets its detour at the first rung. Each point has [`DETOURS`] detours, and the escapes alone
+//! after them. A route's leg never gives up and never passes its point over. Any other walk fails
+//! `stuck` where the ladder would start over.
 
 use pyreal_client_runtime::frame_hook::{HookFrame, NavKey, NavRequest, Places};
-use pyreal_client_runtime::travel::{TravelAllow, TravelTarget};
+use pyreal_client_runtime::travel::{TravelAllow, TravelPlan, TravelRequest, TravelTarget};
 use pyreal_primitives::Position;
 
+use super::route_leg::RouteLeg;
 use super::{Goal, Nav, Running};
 use crate::overlay::Anchor;
 use crate::places;
 
-/// Seconds a hunt's straight walk may come no nearer before it climbs the next rung.
-pub const ESCAPE_AFTER: f64 = 3.0;
-/// Seconds a rung's jump is charged.
+/// How often the walk looks at how far the body went, seconds (RynthAi's `WatchdogMs`).
+pub const WATCH_SECS: f64 = pyreal_client_runtime::travel::WATCH_SECS;
+/// The least a running body must go between two looks, metres (`StuckYd`).
+pub const STUCK_METRES: f64 = 2.0;
+/// Seconds the first rung's jump is charged: half the power bar (`JumpNonAutonomous(0.5)`).
 pub const JUMP_HOLD: f64 = 0.5;
-/// Seconds after the leap before the walk is judged again.
-const JUMP_SETTLE: f64 = 1.0;
-/// Seconds a side-step or a back-out runs, its turn included.
-pub const BURST_SECS: f64 = 2.5;
-/// How far a side-step or a back-out aims, metres.
-pub const BURST_LENGTH: f64 = 4.0;
-/// How much room ahead a step's heading must have for the body, metres.
-const ROOM: f64 = 2.0;
-/// The ladder's side-steps and back-out, degrees off the heading to the target.
-pub const RUNGS: [f64; 3] = [75.0, -75.0, 165.0];
-/// The headings tried when a rung's own has no room or runs at a portal, in order.
-const FALLBACKS: [f64; 12] = [
-    75.0, -75.0, 165.0, -165.0, 120.0, -120.0, 40.0, -40.0, 100.0, -100.0, 20.0, -20.0,
-];
+/// Seconds after the leap before the walk goes on (`RecoveryMs`).
+pub const JUMP_SETTLE: f64 = 1.2;
+/// Seconds a step aside or a back-out runs (`RecoveryBurstMs`).
+pub const BURST_SECS: f64 = 1.5;
+/// Degrees off the body's heading of the steps aside and the back-out (`SideStepDeg`,
+/// `BackOutDeg`).
+pub const SIDE_STEP: f64 = 75.0;
+pub const BACK_OUT: f64 = 165.0;
+/// At this many stucks in a row the ladder starts over (`StuckRestartAfter`).
+pub const RESTART_AFTER: u32 = 5;
+/// How far a step can carry the body, metres: its run time at a run, rounded well up
+/// (`EscapeBurstMeters`).
+pub const BURST_LENGTH: f64 = 7.0;
 /// How near a portal's middle a walk not going through it may come, metres: its touch (1.9 m)
-/// and room to spare.
+/// and room to spare (`DungeonPathfinder.PortalKeepOutDefault`).
 pub const PORTAL_KEEP_OUT: f64 = 3.5;
-/// How far above or below the character a portal still counts, metres.
+/// How far above or below the character a portal still counts, metres (`PortalLevelBand`).
 const PORTAL_LEVEL: f64 = 3.0;
+/// Portals farther than this are left out of a step's check, metres (`EscapePortalRangeMeters`).
+const PORTAL_RANGE: f64 = 25.0;
+/// The headings a step tries after its own when that one runs at a portal, in order
+/// (`EscapeFallbackDeg`).
+const FALLBACKS: [f64; 12] = [
+    SIDE_STEP, -SIDE_STEP, BACK_OUT, -BACK_OUT, 120.0, -120.0, 40.0, -40.0, 100.0, -100.0, 20.0,
+    -20.0,
+];
+/// The headings a step may be turned to for room on the dungeon map (`EscapeRoomDeg`).
+const ROOM_HEADINGS: [f64; 4] = [SIDE_STEP, -SIDE_STEP, BACK_OUT, -BACK_OUT];
+/// A step with less room than this ahead runs head-on into something, metres
+/// (`EscapeRoomTight`), and another heading is taken when it has this much more
+/// (`EscapeRoomBetter`).
+pub const ROOM_TIGHT: f64 = 0.5;
+pub const ROOM_BETTER: f64 = 0.5;
+/// How far ahead the room for a step is looked at, metres, and in steps of how much
+/// (`EscapeLookMeters`).
+const ROOM_LOOK: f64 = 2.0;
+const ROOM_STEP: f64 = 0.25;
+/// Stucks within [`SPOT_NEAR`] metres of each other, at this many, have the detour at once
+/// (`StuckSpotRepeat`, `StuckSpotYards`).
+pub const SPOT_REPEAT: u32 = 3;
+pub const SPOT_NEAR: f64 = 5.0;
+/// Detours tried for one point before only the escapes are left (`NavMaxDetourAttempts`).
+pub const DETOURS: u32 = 3;
+/// A detour has this long, seconds, and this much more for each metre of its way
+/// (`TryStartDetour`'s deadline).
+const DETOUR_SECS: f64 = 15.0;
+const DETOUR_SECS_PER_METRE: f64 = 0.6;
+/// Taken this far from where a detour was stopped, metres, it is planned again from there
+/// (`DetourReplanMovedYd`). A plan at least [`REPLAN_NEARER`] shorter than the best before is
+/// progress, and [`MAX_STALLED`] re-plans that are not end it (`DetourMaxReplans`).
+const REPLAN_MOVED: f64 = 5.0;
+const REPLAN_NEARER: f64 = 5.0;
+const MAX_STALLED: u32 = 3;
+/// Farther than this from its point for [`OFF_TRACK_SECS`] after being nearer, a walk is off the
+/// route and plans a detour back (`NavOffTrackYards`, its default, and `OffTrackGraceMs`).
+pub const OFF_TRACK: f64 = 170.0;
+const OFF_TRACK_SECS: f64 = 5.0;
+/// A detour rejoins at the point after its own when that is nearer the body by this much, metres,
+/// and no farther on along the route than [`REJOIN_AHEAD`] (`PickRejoinIndex`).
+const REJOIN_BETTER: f64 = 0.5;
+const REJOIN_AHEAD: f64 = 20.0;
 /// How near the line a remembered snag must be to send the walk by the journey, metres.
 const SNAG_NEAR: f64 = 2.0;
 /// Seconds a spot where a walk stopped is remembered.
@@ -51,23 +104,32 @@ pub const SNAG_MEMORY: f64 = 600.0;
 const SNAG_REPEATS: u32 = 2;
 
 /// What a straight walk's ladder is doing.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Move {
-    /// A jump charging, and whether it has leapt.
-    Jump { leapt: bool },
-    /// A side-step or a back-out toward this place.
-    Burst { toward: Position },
+    /// A jump charging since then, and when it leapt.
+    Jump { since: f64, leapt: Option<f64> },
+    /// A step aside or a back-out running until then.
+    Burst { until: f64 },
 }
 
-/// A hunt's straight walk: its ladder and the portals it keeps off.
+/// A straight walk's own part of getting unstuck.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Escape {
-    /// The rungs climbed.
-    rung: usize,
-    /// The rung under way, and when it began.
-    doing: Option<(Move, f64)>,
+    /// The rung under way.
+    doing: Option<Move>,
     /// The portals near when the walk began.
     portals: Vec<Position>,
+    /// A route's leg, which never gives up.
+    route: bool,
+    /// The leg's steering as it set out, taken up afresh after a step: the way it came at its
+    /// point is lost.
+    fresh: Option<RouteLeg>,
+    /// The walk has been within [`OFF_TRACK`] of its point, and has been beyond it since then.
+    off_armed: bool,
+    off_since: Option<f64>,
+    /// A rung to take at once, with no detour in it: a detour ended stuck, or found no way, and
+    /// the watchdog's window is the ladder's.
+    due: bool,
 }
 
 impl Escape {
@@ -75,6 +137,71 @@ impl Escape {
     pub(super) const fn busy(&self) -> bool {
         self.doing.is_some()
     }
+
+    /// Whether the walk is a route's leg, which never gives up.
+    pub(super) const fn route(&self) -> bool {
+        self.route
+    }
+}
+
+/// A detour back to the route (`NavigationEngine.Detour`).
+#[derive(Debug, Clone)]
+struct Detour {
+    number: u32,
+    reason: String,
+    /// Where it rejoins the route, and whether that passes the point over.
+    rejoin: Position,
+    skipped: bool,
+    started: f64,
+    deadline: f64,
+    /// The journey walking it, while one does.
+    travel: Option<u64>,
+    /// The journey's plan came.
+    planned: bool,
+    /// The journey is a plan again after a stop.
+    replanning: bool,
+    best: f64,
+    replans: u32,
+    stalled: u32,
+    /// Stopped (a fight, a loot) then, there.
+    paused: Option<(f64, Option<Position>)>,
+}
+
+/// What getting unstuck knows across walks: the point walked to, the watchdog's last look, the
+/// stucks in a row, the detours tried, and the spot that keeps snagging.
+#[derive(Debug, Default)]
+pub(super) struct Recovery {
+    target: Option<Position>,
+    /// Where the body was at the watchdog's last look, and when.
+    watch: Option<(Position, f64)>,
+    watch_next: f64,
+    /// What the last look saw: metres moved, over how long.
+    moved: Option<(f64, f64)>,
+    stuck: u32,
+    detours: u32,
+    said_gave_up: bool,
+    number: u32,
+    spot: Option<(Position, u32)>,
+    detour: Option<Detour>,
+    /// Every detour for the point used up and still stuck there: where, for the dungeon patrol.
+    for_good: Option<String>,
+    /// Lines for the chat.
+    said: Vec<String>,
+    /// Where the body was last seen, and the frame clock then.
+    seen: Option<Position>,
+    pub(super) clock: f64,
+}
+
+/// What a frame of a straight walk's getting unstuck says to do.
+pub(super) enum Recovered {
+    /// Steer to the point as ever.
+    Steer,
+    /// A rung has the controls this frame.
+    Busy,
+    /// The walk went on as a journey.
+    Journey,
+    /// The walk gives up.
+    Failed(String),
 }
 
 /// A spot where a straight walk stopped getting closer.
@@ -85,7 +212,7 @@ pub(super) struct SnagSpot {
     last: f64,
 }
 
-/// The walk a hunt's straight walk becomes when its ladder is used up: on foot, round what
+/// The walk a hunt's straight walk becomes when it cannot go straight: on foot, round what
 /// stands in the way.
 #[must_use]
 pub const fn on_foot() -> TravelAllow {
@@ -95,6 +222,17 @@ pub const fn on_foot() -> TravelAllow {
         items: false,
         commands: false,
         fall_share: 0.0,
+        ends_when_stuck: false,
+    }
+}
+
+/// A detour's journey, and a route's leg that goes round from the start: on foot, ending when
+/// it is stuck so the walk's ladder takes over.
+#[must_use]
+pub const fn detour() -> TravelAllow {
+    TravelAllow {
+        ends_when_stuck: true,
+        ..on_foot()
     }
 }
 
@@ -116,7 +254,9 @@ pub fn portals(frame: &HookFrame<'_>) -> Vec<Position> {
         .collect()
 }
 
-/// The nearest object named `name` (any case) within `within` metres of the character.
+/// The nearest object in the world named `name` or with `name` in its name (any case), within
+/// `within` metres of the character, as RynthAi's portal, person and vendor points look
+/// (`FirePortalNpcUse`): the character itself is never one.
 #[must_use]
 pub fn nearest_named(
     frame: &HookFrame<'_>,
@@ -124,22 +264,24 @@ pub fn nearest_named(
     within: f64,
 ) -> Option<pyreal_primitives::ObjectId> {
     let me = frame.places.player()?;
+    let player = frame.world.player;
     frame
         .world
         .tables
         .physics
         .iter()
         .filter(|(id, _)| {
-            frame
-                .world
-                .weenie(*id)
-                .is_some_and(|w| w.pwd.name.eq_ignore_ascii_case(name))
+            Some(*id) != player
+                && frame
+                    .world
+                    .weenie(*id)
+                    .is_some_and(|w| pyreal_automation::hunt::name_matches(&w.pwd.name, name))
         })
         .filter_map(|(id, _)| {
             let d = places::distance(&me, &frame.places.object(id)?);
             (d <= within).then_some((d, id))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1 .0.cmp(&b.1 .0)))
         .map(|(_, id)| id)
 }
 
@@ -148,14 +290,19 @@ fn off_segment(p: &Position, a: &Position, b: &Position) -> f64 {
     let (px, py, _) = places::global(p);
     let (ax, ay, _) = places::global(a);
     let (bx, by, _) = places::global(b);
-    let (dx, dy) = (bx - ax, by - ay);
+    segment_distance((ax, ay), (bx, by), (px, py))
+}
+
+/// The least distance from `p` to the segment `a`–`b` (`SegmentDistance`).
+fn segment_distance(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 {
-        (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
-    } else {
+    let t = if len2 < 1e-12 {
         0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
     };
-    ((ax + dx * t - px).powi(2) + (ay + dy * t - py).powi(2)).sqrt()
+    ((a.0 + dx * t - p.0).powi(2) + (a.1 + dy * t - p.1).powi(2)).sqrt()
 }
 
 /// Whether the walk `a`–`b` comes within `PORTAL_KEEP_OUT` of a portal on its level.
@@ -183,34 +330,200 @@ fn ahead(from: &Position, heading: f64, metres: f64) -> Position {
     p
 }
 
-/// The place a rung `offset` degrees off the heading to `at` steps toward: that heading when the
-/// body has room that way (to that side, or behind) and it comes no nearer a portal than the
-/// keep-out (or than the body is now), else the first of the others that does; `None` when none
-/// does.
-fn step_toward(
-    places_: &dyn Places,
-    portals: &[Position],
-    me: &Position,
-    at: &Position,
+/// `deg` in 0 to 360 (`Wrap360`).
+fn wrap(deg: f64) -> f64 {
+    deg.rem_euclid(360.0)
+}
+
+/// The rung's offset when it has [`ROOM_TIGHT`] ahead (or the map does not say), else the side
+/// step or back-out offset with the most room, when that has [`ROOM_BETTER`] more
+/// (`PickRoomiestEscape`). `room_at` answers the room along a heading, metres, `None` where the
+/// map does not say. The offset it turned to, with a line saying so. `None` when it kept the
+/// rung's own.
+pub(super) fn roomiest(
+    facing: f64,
     offset: f64,
-) -> Option<Position> {
-    let to_target = places::bearing(me, at);
-    std::iter::once(offset)
-        .chain(FALLBACKS.into_iter().filter(|o| (o - offset).abs() > 1e-9))
-        .find_map(|o| {
-            let h = (to_target + o).rem_euclid(360.0);
-            let end = ahead(me, h, BURST_LENGTH);
-            // A step at a slant to what stops the walk slides along it: the room that counts is
-            // to the side, or behind.
-            let side = (to_target + o.signum() * o.abs().max(90.0)).rem_euclid(360.0);
-            let room = places_.walkable(me, &ahead(me, side, ROOM)) != Some(false);
-            let clear = portals.iter().all(|p| {
-                let keep = PORTAL_KEEP_OUT.min(places::ground_distance(me, p)) - 0.05;
-                (places::global(p).2 - places::global(me).2).abs() >= PORTAL_LEVEL
-                    || off_segment(p, me, &end) >= keep
-            });
-            (room && clear).then_some(end)
+    room_at: impl Fn(f64) -> Option<f64>,
+) -> Option<(f64, String)> {
+    let own = room_at(wrap(facing + offset))?;
+    if own >= ROOM_TIGHT {
+        return None;
+    }
+    let mut pick: Option<(f64, f64)> = None;
+    for off in ROOM_HEADINGS {
+        if (off - offset).abs() < 0.01 {
+            continue;
+        }
+        if let Some(r) = room_at(wrap(facing + off)) {
+            if pick.is_none_or(|(_, best)| r > best) {
+                pick = Some((off, r));
+            }
+        }
+    }
+    let (off, room) = pick?;
+    (room > own + ROOM_BETTER).then(|| {
+        (
+            off,
+            format!(
+                "the step turned {off:+.0} degrees instead of {offset:+.0} for room on the dungeon map ({room:.1} m clear that way, {own:.1} m its own way)"
+            ),
+        )
+    })
+}
+
+/// Keeps a step at heading `facing + offset` from `here` away from every portal in `portals`
+/// (`EscapeOffsetClear`). `Ok` with the offset to take, and a line when it is another than
+/// `offset`. `Err` with the portal in the way when every heading runs at one. A step is clear
+/// when, over its [`BURST_LENGTH`], it never comes nearer a portal on its level than
+/// [`PORTAL_KEEP_OUT`], or (the body already that near) than it is now.
+pub(super) fn portal_clear(
+    here: (f64, f64, f64),
+    facing: f64,
+    offset: f64,
+    portals: &[(f64, f64, f64)],
+) -> Result<(f64, Option<String>), String> {
+    let (px, py, pz) = here;
+    let mut worst: Option<String> = None;
+    for off in
+        std::iter::once(offset).chain(FALLBACKS.into_iter().filter(|f| (f - offset).abs() > 0.01))
+    {
+        let h = (facing + off).to_radians();
+        let end = (
+            px + pyreal_primitives::num::math::sin(h) * BURST_LENGTH,
+            py + pyreal_primitives::num::math::cos(h) * BURST_LENGTH,
+        );
+        let blocked = portals.iter().find(|&&(x, y, z)| {
+            let now = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
+            let keep = PORTAL_KEEP_OUT.min(now) - 0.05;
+            (z - pz).abs() <= PORTAL_LEVEL && segment_distance((px, py), end, (x, y)) < keep
+        });
+        match blocked {
+            Some(&(x, y, _)) => {
+                worst.get_or_insert_with(|| {
+                    let now = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
+                    format!("the portal {now:.1} m away")
+                });
+            }
+            None => {
+                let note = ((off - offset).abs() > 0.01).then(|| {
+                    format!(
+                        "the step turned {off:+.0} degrees instead of {offset:+.0}, as that way runs at {}",
+                        worst.as_deref().unwrap_or("a portal")
+                    )
+                });
+                return Ok((off, note));
+            }
+        }
+    }
+    Err(worst.unwrap_or_else(|| "a portal".to_owned()))
+}
+
+/// The length of a planned journey's walking, metres.
+fn plan_length(plan: &TravelPlan) -> f64 {
+    plan.legs
+        .iter()
+        .filter_map(|leg| match leg {
+            pyreal_client_runtime::travel::TravelLeg::Walk { to, path } => Some((to, path)),
+            _ => None,
         })
+        .map(|(to, path)| {
+            path.iter()
+                .chain(std::iter::once(to))
+                .collect::<Vec<_>>()
+                .windows(2)
+                .map(|w| places::ground_distance(w[0], w[1]))
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+/// The two places are one point of a route.
+fn same_point(a: &Position, b: &Position) -> bool {
+    a.cell == b.cell && places::distance(a, b) < 0.01
+}
+
+/// The room for a step along `heading` from `me`, metres, up to [`ROOM_LOOK`]: how far the body
+/// walks before it runs into something (`EscapeRoom`). `None` where the frame cannot tell.
+fn room(places_: &dyn Places, me: &Position, heading: f64) -> Option<f64> {
+    let steps = pyreal_primitives::num::to_i32_f64(ROOM_LOOK / ROOM_STEP);
+    let mut clear = 0.0;
+    for k in 1..=steps {
+        let d = f64::from(k) * ROOM_STEP;
+        match places_.walkable(me, &ahead(me, heading, d)) {
+            None if k == 1 => return None,
+            Some(true) => clear = d,
+            _ => return Some(clear),
+        }
+    }
+    Some(clear)
+}
+
+impl Recovery {
+    /// A walk to `target` begins: a new point has a fresh set of detours, and a detour for
+    /// another is called off. The stucks in a row and the stuck spot carry on, as RynthAi's do
+    /// when it reaches a waypoint (`Advance`).
+    fn aim_at(&mut self, target: &Position) {
+        if self.target.is_some_and(|t| same_point(&t, target)) {
+            return;
+        }
+        if let Some(d) = self.detour.take() {
+            tracing::info!(
+                target: "nav",
+                "recovery #{} called off: the walk's point changed",
+                d.number
+            );
+        }
+        self.target = Some(*target);
+        self.detours = 0;
+        self.said_gave_up = false;
+        self.for_good = None;
+    }
+
+    /// A stuck at `here`: the latest stuck spot's count (`NoteStuckSpot`).
+    fn note_spot(&mut self, here: &Position) {
+        match self.spot.as_mut() {
+            Some((at, hits)) if places::distance(at, here) <= SPOT_NEAR => *hits += 1,
+            _ => self.spot = Some((*here, 1)),
+        }
+    }
+
+    fn spot_hits(&self) -> u32 {
+        self.spot.map_or(0, |(_, n)| n)
+    }
+
+    /// Every detour for the point tried, and no way back found: said once (`NotifyGaveUp`).
+    fn gave_up(&mut self) {
+        if std::mem::replace(&mut self.said_gave_up, true) {
+            return;
+        }
+        let line = format!(
+            "Navigation couldn't find a way back to its point after {} tries, so it goes on with the jump and the steps aside.",
+            self.detours
+        );
+        tracing::info!(target: "nav", "{line}");
+        self.said.push(line);
+    }
+
+    /// The one line a detour ends with (`EndDetour`).
+    fn end_detour(&mut self, result: &str, ok: bool, now: f64) {
+        let Some(d) = self.detour.take() else {
+            return;
+        };
+        let pass = if d.skipped {
+            ", rejoining at the point after"
+        } else {
+            ""
+        };
+        tracing::info!(
+            target: "nav",
+            "recovery #{} {} after {:.1} s: why {}{pass}; {} re-plans; result {result}",
+            d.number,
+            if ok { "OK" } else { "FAILED" },
+            now - d.started,
+            d.reason,
+            d.replans,
+        );
+    }
 }
 
 impl Nav {
@@ -280,6 +593,7 @@ impl Nav {
             range,
         };
         let replaced = self.start(plugin, id, goal, now);
+        self.recovery.aim_at(&target);
         if let Some(r) = self.running.as_mut() {
             r.walk = Some(Escape {
                 portals,
@@ -289,106 +603,692 @@ impl Nav {
         replaced
     }
 
-    /// One frame of a straight walk's ladder, toward `at` from `me`: `true` when the ladder is
-    /// used up and the walk has gone on as a journey.
-    pub(super) fn escape(
+    /// The walk just started is a route's leg (see [`Nav::steer_as_route`]): it never gives up,
+    /// and its steering is taken up afresh after a step.
+    pub(super) fn walk_is_route(r: &mut Running) {
+        let fresh = r.leg.clone();
+        if let Some(e) = r.walk.as_mut() {
+            e.route = true;
+            e.fresh = fresh;
+        }
+    }
+
+    /// The route's leg just started goes round by a journey on foot from the start, which ends
+    /// when it is stuck; the walk then goes on straight from there with its ladder. What a
+    /// journey running is replaced with comes back.
+    pub fn go_round(&mut self) -> Vec<crate::actions::Settled> {
+        let Some(r) = self.running.take() else {
+            return Vec::new();
+        };
+        let Goal::MoveTo {
+            target: Anchor::Place(to),
+            ..
+        } = r.goal
+        else {
+            self.running = Some(r);
+            return Vec::new();
+        };
+        if self
+            .recovery
+            .detour
+            .as_ref()
+            .is_some_and(|d| d.paused.is_some())
+        {
+            // A detour stopped for a fight goes on: the walk takes it up at its first frame.
+            self.running = Some(r);
+            return Vec::new();
+        }
+        self.park(r, to)
+    }
+
+    /// Put the walk `r` aside and go on by a journey on foot to `to`, ending when stuck: the
+    /// walk is taken up again when the journey ends without arriving.
+    fn park(&mut self, r: Running, to: Position) -> Vec<crate::actions::Settled> {
+        let (plugin, id) = (r.plugin.clone(), r.id);
+        let out = self.start_journey(&plugin, id, TravelTarget::Place(to), detour(), false);
+        if let Some(j) = self.journey.as_ref() {
+            self.parked = Some((j.travel, Box::new(r)));
+        }
+        out
+    }
+
+    /// The parked walk taken up again at `now`, as it set out but for the ladder's own state.
+    fn take_up(&mut self, mut r: Running, now: f64, due: bool) {
+        r.started = now;
+        r.best = None;
+        r.from = None;
+        r.turned = None;
+        r.door = None;
+        if let Some(e) = r.walk.as_mut() {
+            e.doing = None;
+            e.off_since = None;
+            e.due = due;
+            if e.fresh.is_some() {
+                r.leg.clone_from(&e.fresh);
+            }
+        }
+        self.running = Some(r);
+    }
+
+    /// Every detour for the point used up, and stuck there again, since the last call: where.
+    /// RynthAi's dungeon patrol and explore take it as a way they can't get through
+    /// (`DetoursUsedUpAndStuck`).
+    pub fn take_stuck_for_good(&mut self) -> Option<String> {
+        self.recovery.for_good.take()
+    }
+
+    /// The lines for the chat since the last call.
+    pub fn take_said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.recovery.said)
+    }
+
+    /// Where the walk is and what it is doing, for the stuck lines (`StuckWhere`).
+    fn stuck_where(&self, r: &Running, me: &Position, at: &Position) -> String {
+        let (x, y, z) = (me.frame.origin.x, me.frame.origin.y, me.frame.origin.z);
+        let moved = self
+            .recovery
+            .moved
+            .map_or_else(|| "?".to_owned(), |(m, s)| format!("{m:.2}m/{s:.1}s"));
+        format!(
+            "cell={:08X} at=({x:.2},{y:.2},{z:.2}) heading={:.0} to=({:.2},{:.2},{:.2}) {:.1}m moved={moved} walk={}",
+            me.cell.0,
+            places::heading(me),
+            at.frame.origin.x,
+            at.frame.origin.y,
+            at.frame.origin.z,
+            places::ground_distance(me, at),
+            if r.walk.as_ref().is_some_and(|e| e.route) {
+                "route"
+            } else {
+                "walk"
+            }
+        )
+    }
+
+    /// One frame of a straight walk's getting unstuck, toward `at` from `me`
+    /// (`UpdateWatchdog`, the recovery wait and `CheckOffTrack`).
+    pub(super) fn recover(
         &mut self,
         r: &mut Running,
         frame: &mut HookFrame<'_>,
         me: &Position,
         at: &Position,
-        range: f64,
         now: f64,
-    ) -> bool {
-        let Some(e) = r.walk.as_ref() else {
-            return false;
-        };
-        let d = places::ground_distance(me, at);
+    ) -> Recovered {
         let plugin = r.plugin.clone();
-        match e.doing.clone() {
-            Some((Move::Jump { leapt }, since)) => {
-                self.steer(r, frame, me, at, range, now);
-                if !leapt && now - since >= JUMP_HOLD {
-                    frame.nav(NavRequest::Hold(NavKey::Jump, false));
-                    self.held.retain(|k| *k != NavKey::Jump);
-                    if let Some(e) = r.walk.as_mut() {
-                        e.doing = Some((Move::Jump { leapt: true }, since));
+        self.recovery.seen = Some(*me);
+        // A detour stopped for a fight goes on, planned again when the fight took the body away.
+        if let Some(d) = self.recovery.detour.as_mut() {
+            if let Some((since, there)) = d.paused.take() {
+                d.deadline += now - since;
+                let moved = there.map_or(0.0, |p| places::ground_distance(&p, me));
+                d.replanning = moved > REPLAN_MOVED;
+                d.planned = false;
+                tracing::info!(
+                    target: "nav",
+                    "recovery #{} goes on after a stop{}",
+                    d.number,
+                    if d.replanning {
+                        format!(", planned again from {moved:.0} m away")
+                    } else {
+                        String::new()
                     }
+                );
+                let rejoin = d.rejoin;
+                self.run(frame, &plugin, false);
+                Self::let_go_of(frame, &mut self.held);
+                for s in self.park(r.clone(), rejoin) {
+                    tracing::warn!(target: "nav", "a detour replaced {s:?}");
                 }
-                if now - since >= JUMP_HOLD + JUMP_SETTLE {
-                    if let Some(e) = r.walk.as_mut() {
-                        e.doing = None;
+                if let (Some(d), Some(j)) = (self.recovery.detour.as_mut(), self.journey.as_ref()) {
+                    d.travel = Some(j.travel);
+                }
+                return Recovered::Journey;
+            }
+        }
+        // The watchdog: every few seconds, how far the body went while it ran.
+        let due = r.walk.as_mut().is_some_and(|e| std::mem::take(&mut e.due));
+        let mut stuck = false;
+        if due {
+            // The rung a detour left due takes this window: the next look is a full one on.
+            self.recovery.watch = Some((*me, now));
+            self.recovery.watch_next = now + WATCH_SECS;
+        } else if now >= self.recovery.watch_next {
+            let running =
+                self.run_owner.as_deref() == Some(plugin.as_str()) && frame.places.autorun();
+            let rec = &mut self.recovery;
+            if let Some((was, t)) = rec.watch {
+                if now - t <= 2.0 * WATCH_SECS && running {
+                    let moved = places::ground_distance(&was, me);
+                    rec.moved = Some((moved, now - t));
+                    if moved < STUCK_METRES {
+                        rec.stuck += 1;
+                        stuck = true;
+                    } else {
+                        rec.stuck = 0;
                     }
-                    r.best = Some((d, now));
                 }
             }
-            Some((Move::Burst { toward }, since)) => {
-                if places::ground_distance(me, &toward) < 0.7 || now - since > BURST_SECS {
-                    if let Some(e) = r.walk.as_mut() {
-                        e.doing = None;
+            rec.watch = Some((*me, now));
+            rec.watch_next = now + WATCH_SECS;
+        }
+        if stuck || due {
+            return self.rung(r, frame, me, at, now, !due);
+        }
+        // The rung under way.
+        match r.walk.as_ref().and_then(|e| e.doing) {
+            Some(Move::Jump { since, leapt }) => {
+                match leapt {
+                    None if now - since >= JUMP_HOLD => {
+                        frame.nav(NavRequest::Hold(NavKey::Jump, false));
+                        self.held.retain(|k| *k != NavKey::Jump);
+                        if let Some(e) = r.walk.as_mut() {
+                            e.doing = Some(Move::Jump {
+                                since,
+                                leapt: Some(now),
+                            });
+                        }
                     }
-                    r.best = Some((d, now));
-                } else {
-                    self.steer(r, frame, me, &toward, 0.5, now);
+                    Some(l) if now - l >= JUMP_SETTLE => {
+                        if let Some(e) = r.walk.as_mut() {
+                            e.doing = None;
+                        }
+                    }
+                    _ => {}
                 }
+                return Recovered::Busy;
             }
-            None => {
-                self.note_snag(me, now);
-                let rung = e.rung;
-                let step = rung
-                    .checked_sub(1)
-                    .and_then(|i| RUNGS.get(i))
-                    .map(|&o| step_toward(frame.places, &e.portals, me, at, o));
-                if let Some(e) = r.walk.as_mut() {
-                    e.rung += 1;
-                }
-                if rung > RUNGS.len() {
-                    tracing::info!(
-                        target: "nav",
-                        "a straight walk stuck at {:08X} {:?} after its ladder: on as a journey",
-                        me.cell.0,
-                        me.frame.origin
-                    );
+            Some(Move::Burst { until }) => {
+                if now >= until {
+                    // The step was running: it stops before the walk steers again.
                     self.run(frame, &plugin, false);
-                    Self::let_go_of(frame, &mut self.held);
-                    for s in self.start_journey(
-                        &plugin,
-                        r.id,
-                        TravelTarget::Place(*at),
-                        on_foot(),
-                        false,
-                    ) {
-                        tracing::warn!(target: "nav", "a detour replaced {s:?}");
+                    if let Some(e) = r.walk.as_mut() {
+                        e.doing = None;
+                        if e.fresh.is_some() {
+                            r.leg.clone_from(&e.fresh);
+                        }
                     }
-                    return true;
                 }
-                let doing = match step {
-                    Some(Some(toward)) => {
-                        tracing::info!(
-                            target: "nav",
-                            "a straight walk stuck at {:08X} {:?}: stepping {:.0}°",
-                            me.cell.0,
-                            me.frame.origin,
-                            places::bearing(me, &toward)
-                        );
-                        Move::Burst { toward }
-                    }
-                    _ => {
-                        tracing::info!(
-                            target: "nav",
-                            "a straight walk stuck at {:08X} {:?}: jumping",
-                            me.cell.0,
-                            me.frame.origin
-                        );
-                        self.press(frame, NavKey::Jump);
-                        Move::Jump { leapt: false }
-                    }
-                };
-                if let Some(e) = r.walk.as_mut() {
-                    e.doing = Some((doing, now));
+                return Recovered::Busy;
+            }
+            None => {}
+        }
+        // Off the route: far from its point, after being nearer, for a while.
+        let off = places::ground_distance(me, at);
+        let mut off_track = false;
+        if let Some(e) = r.walk.as_mut() {
+            if off <= OFF_TRACK {
+                e.off_armed = true;
+                e.off_since = None;
+            } else if e.off_armed {
+                let since = *e.off_since.get_or_insert(now);
+                if now - since >= OFF_TRACK_SECS {
+                    e.off_armed = false;
+                    e.off_since = None;
+                    off_track = true;
                 }
             }
         }
-        false
+        if off_track {
+            let why = format!("off track, {off:.0} m from its point for {OFF_TRACK_SECS:.0} s");
+            if self.start_detour(r, frame, me, at, why, now) {
+                return Recovered::Journey;
+            }
+        }
+        Recovered::Steer
+    }
+
+    /// The next rung of the ladder (`BeginRecovery`); `detour` when this rung may plan one.
+    fn rung(
+        &mut self,
+        r: &mut Running,
+        frame: &mut HookFrame<'_>,
+        me: &Position,
+        at: &Position,
+        now: f64,
+        detour: bool,
+    ) -> Recovered {
+        let plugin = r.plugin.clone();
+        let route = r.walk.as_ref().is_some_and(|e| e.route);
+        let where_ = self.stuck_where(r, me, at);
+        // Stopped, before anything moves the character.
+        self.run(frame, &plugin, false);
+        self.set_turn(frame, None);
+        if self.held.contains(&NavKey::Jump) {
+            frame.nav(NavRequest::CancelJump);
+            self.held.retain(|k| *k != NavKey::Jump);
+        }
+        if let Some(e) = r.walk.as_mut() {
+            e.doing = None;
+        }
+        if self.recovery.stuck >= RESTART_AFTER {
+            if !route {
+                tracing::info!(
+                    target: "nav",
+                    "stuck x{} after the whole ladder, so the walk fails | {where_}",
+                    self.recovery.stuck
+                );
+                self.recovery.stuck = 0;
+                return Recovered::Failed("stuck".into());
+            }
+            // Nothing shook it loose. A point is never passed over: the ladder starts over.
+            tracing::info!(
+                target: "nav",
+                "stuck x{} and still stuck, so the escapes start over | {where_}",
+                self.recovery.stuck
+            );
+            self.recovery.stuck = 1;
+        }
+        let count = self.recovery.stuck.max(1);
+        self.recovery.note_spot(me);
+        self.note_snag(me, now);
+        // A detour once the jump has failed, or at once where this spot keeps snagging.
+        let hits = self.recovery.spot_hits();
+        if detour && (count == 2 || (hits >= SPOT_REPEAT && count == 1)) {
+            let why = if count == 1 {
+                format!("stuck, this spot has snagged walks {hits} times")
+            } else {
+                "stuck, the jump didn't free it".to_owned()
+            };
+            if self.start_detour(r, frame, me, at, why, now) {
+                tracing::info!(target: "nav", "stuck x{count}: detour | {where_}");
+                return Recovered::Journey;
+            }
+        }
+        if self.recovery.detour.is_none() && self.recovery.detours >= DETOURS && count >= 2 {
+            self.recovery.for_good = Some(where_.clone());
+        }
+        if count <= 1 {
+            tracing::info!(target: "nav", "stuck x{count}: jump | {where_}");
+            self.jump(r, frame, now);
+            return Recovered::Busy;
+        }
+        let facing = places::heading(me);
+        let mut offset = match count {
+            2 => SIDE_STEP,
+            3 => -SIDE_STEP,
+            _ => BACK_OUT,
+        };
+        // In a dungeon, a step straight into a wall or something placed is turned to where the
+        // map has room.
+        let pl = frame.places;
+        if !places::outdoors(me.cell) && pl.sealed(me.cell) == Some(true) {
+            if let Some((o, line)) = roomiest(facing, offset, |h| room(pl, me, h)) {
+                tracing::info!(target: "nav", "stuck x{count}: {line} | {where_}");
+                offset = o;
+            }
+        }
+        // A step must not run the body into a portal, which fires at a touch.
+        let (px, py, pz) = places::global(me);
+        let near: Vec<(f64, f64, f64)> = r
+            .walk
+            .as_ref()
+            .map(|e| e.portals.iter().map(places::global).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&(x, y, _)| ((x - px).powi(2) + (y - py).powi(2)).sqrt() <= PORTAL_RANGE)
+            .collect();
+        match portal_clear((px, py, pz), facing, offset, &near) {
+            Err(portal) => {
+                tracing::info!(
+                    target: "nav",
+                    "stuck x{count}: every step runs at {portal}, so it jumps instead | {where_}"
+                );
+                self.jump(r, frame, now);
+            }
+            Ok((o, line)) => {
+                if let Some(line) = line {
+                    tracing::info!(target: "nav", "stuck x{count}: {line} | {where_}");
+                }
+                tracing::info!(
+                    target: "nav",
+                    "stuck x{count}: step {o:+.0} degrees for {BURST_SECS:.1} s | {where_}"
+                );
+                #[allow(clippy::cast_possible_truncation)]
+                frame.nav(NavRequest::Heading(wrap(facing + o) as f32));
+                self.run(frame, &plugin, true);
+                if let Some(e) = r.walk.as_mut() {
+                    e.doing = Some(Move::Burst {
+                        until: now + BURST_SECS,
+                    });
+                }
+            }
+        }
+        Recovered::Busy
+    }
+
+    fn jump(&mut self, r: &mut Running, frame: &mut HookFrame<'_>, now: f64) {
+        self.press(frame, NavKey::Jump);
+        if let Some(e) = r.walk.as_mut() {
+            e.doing = Some(Move::Jump {
+                since: now,
+                leapt: None,
+            });
+        }
+    }
+
+    /// A detour back to the route for the walk `r` (`TryStartDetour`): `true` when one is
+    /// under way, the walk parked until it ends.
+    fn start_detour(
+        &mut self,
+        r: &Running,
+        frame: &mut HookFrame<'_>,
+        me: &Position,
+        at: &Position,
+        reason: String,
+        now: f64,
+    ) -> bool {
+        if self.recovery.detours >= DETOURS {
+            self.recovery.gave_up();
+            return false;
+        }
+        self.recovery.detours += 1;
+        self.recovery.number += 1;
+        // The rejoin: the point, or the one after it when that is nearer and close along the
+        // route. A point reached closely (a doorway, a jump) is never passed over.
+        let next = r
+            .leg
+            .as_ref()
+            .filter(|l| l.runs_on())
+            .and_then(RouteLeg::next)
+            .filter(|n| places::ground_distance(at, n) <= REJOIN_AHEAD)
+            .filter(|n| {
+                places::ground_distance(me, n) < places::ground_distance(me, at) - REJOIN_BETTER
+            });
+        let (rejoin, skipped) = next.map_or((*at, false), |n| (n, true));
+        let length = places::ground_distance(me, &rejoin);
+        tracing::info!(
+            target: "nav",
+            "recovery #{} started ({reason}){}; attempt {}/{DETOURS}",
+            self.recovery.number,
+            if skipped {
+                ", rejoining at the point after"
+            } else {
+                ""
+            },
+            self.recovery.detours,
+        );
+        self.recovery.detour = Some(Detour {
+            number: self.recovery.number,
+            reason,
+            rejoin,
+            skipped,
+            started: now,
+            deadline: now + DETOUR_SECS + length * DETOUR_SECS_PER_METRE,
+            travel: None,
+            planned: false,
+            replanning: false,
+            best: f64::MAX,
+            replans: 0,
+            stalled: 0,
+            paused: None,
+        });
+        let plugin = r.plugin.clone();
+        self.run(frame, &plugin, false);
+        Self::let_go_of(frame, &mut self.held);
+        for s in self.park(r.clone(), rejoin) {
+            tracing::warn!(target: "nav", "a detour replaced {s:?}");
+        }
+        if let (Some(d), Some(j)) = (self.recovery.detour.as_mut(), self.journey.as_ref()) {
+            d.travel = Some(j.travel);
+        }
+        true
+    }
+
+    /// A frame while a parked walk's journey runs: the body seen, and a detour past its
+    /// deadline ended for the walk to go on (`TickDetour`'s deadline).
+    pub(super) fn watch_parked(&mut self, frame: &HookFrame<'_>, now: f64) {
+        self.recovery.clock = now;
+        let Some(travel) = self.parked.as_ref().map(|(t, _)| *t) else {
+            return;
+        };
+        if self.journey.as_ref().is_none_or(|j| j.travel != travel) {
+            self.parked = None;
+            return;
+        }
+        if let Some(me) = frame.places.player() {
+            self.recovery.seen = Some(me);
+        }
+        let late = self
+            .recovery
+            .detour
+            .as_ref()
+            .is_some_and(|d| d.travel == Some(travel) && now > d.deadline);
+        if late {
+            self.cancel_parked(travel, "timed out", now);
+        }
+    }
+
+    /// End the parked walk's journey `travel` here, for `why`: the walk goes on.
+    fn cancel_parked(&mut self, travel: u64, why: &str, now: f64) {
+        self.journey = None;
+        self.travel_out.push(TravelRequest::Cancel {
+            id: travel,
+            reason: why.to_owned(),
+        });
+        self.travel_letting_go = true;
+        self.journey_ended(travel, why, now);
+    }
+
+    /// The journey `travel` planned its way: a detour's length, its deadline, and whether a plan
+    /// again after a stop brought it any nearer (`ReplanDetour`).
+    pub(super) fn journey_planned(&mut self, travel: u64, plan: &TravelPlan, now: f64) {
+        let Some(d) = self
+            .recovery
+            .detour
+            .as_mut()
+            .filter(|d| d.travel == Some(travel) && !d.planned)
+        else {
+            return;
+        };
+        d.planned = true;
+        let length = plan_length(plan);
+        if !d.replanning {
+            if d.best == f64::MAX {
+                d.deadline = d.started + DETOUR_SECS + length * DETOUR_SECS_PER_METRE;
+                d.best = length;
+                tracing::info!(target: "nav", "recovery #{} walks {length:.0} m", d.number);
+            }
+            return;
+        }
+        let nearer = length <= d.best - REPLAN_NEARER;
+        if !nearer && d.stalled >= MAX_STALLED {
+            let why = format!(
+                "out of re-plans ({} brought it no nearer than {:.0} m)",
+                d.stalled, d.best
+            );
+            self.cancel_parked(travel, &why, now);
+            return;
+        }
+        if nearer {
+            d.best = length;
+        } else {
+            d.stalled += 1;
+        }
+        d.replans += 1;
+        tracing::info!(
+            target: "nav",
+            "recovery #{} planned again after a stop: {length:.0} m{}",
+            d.number,
+            if nearer {
+                String::new()
+            } else {
+                format!(" (no nearer, {}/{MAX_STALLED})", d.stalled)
+            }
+        );
+    }
+
+    /// The journey `travel` arrived: a detour back on the route.
+    pub(super) fn journey_arrived(&mut self, travel: u64, now: f64) {
+        if self.parked.take_if(|(t, _)| *t == travel).is_none() {
+            return;
+        }
+        if self
+            .recovery
+            .detour
+            .as_ref()
+            .is_some_and(|d| d.travel == Some(travel))
+        {
+            self.recovery.end_detour("rejoined the route", true, now);
+        }
+    }
+
+    /// The journey `travel` ended without arriving for `why`: a parked walk goes on straight,
+    /// and a stuck there is the ladder's next rung at once. `true` when the walk went on, and
+    /// the journey's promise is the walk's.
+    pub(super) fn journey_ended(&mut self, travel: u64, why: &str, now: f64) -> bool {
+        if matches!(why, "interrupted" | "dead" | "replaced" | "stopped") {
+            // The player, a death or another movement: the walk ends with its journey.
+            self.journey_stopped(travel);
+            return false;
+        }
+        let Some((_, walk)) = self.parked.take_if(|(t, _)| *t == travel) else {
+            return false;
+        };
+        let stuck = why == "stuck";
+        let mut due = false;
+        let state = self
+            .recovery
+            .detour
+            .as_ref()
+            .filter(|d| d.travel == Some(travel))
+            .map(|d| (d.planned, d.replanning));
+        match state {
+            Some((false, true)) => {
+                // `ReplanDetour` found nothing: the walk steers from here.
+                let line = format!("planned again after a stop and found nothing ({why})");
+                self.recovery.end_detour(&line, false, now);
+            }
+            Some((false, false)) => {
+                // No way was found: the escapes take this window.
+                let line = format!("no plan ({why}), using the escapes");
+                self.recovery.end_detour(&line, false, now);
+                if self.recovery.detours >= DETOURS {
+                    self.recovery.gave_up();
+                }
+                due = true;
+            }
+            Some(_) => {
+                let line = if stuck {
+                    "stuck on the detour".to_owned()
+                } else {
+                    why.to_owned()
+                };
+                self.recovery.end_detour(&line, false, now);
+                if stuck {
+                    self.recovery.stuck += 1;
+                    due = true;
+                }
+            }
+            None if stuck => {
+                // A leg that went round from the start: the ladder, from where it stands.
+                self.recovery.stuck += 1;
+                due = true;
+            }
+            None => {}
+        }
+        self.take_up(*walk, now, due);
+        true
+    }
+
+    /// The journey `travel` was stopped or replaced from outside (a fight, the player): a detour
+    /// it walked waits to go on where the walk is taken up again (`MarkDetourPaused`).
+    pub(super) fn journey_stopped(&mut self, travel: u64) {
+        if self.parked.take_if(|(t, _)| *t == travel).is_none() {
+            return;
+        }
+        let (seen, now) = (self.recovery.seen, self.recovery.clock);
+        if let Some(d) = self
+            .recovery
+            .detour
+            .as_mut()
+            .filter(|d| d.travel == Some(travel))
+        {
+            d.travel = None;
+            d.paused = Some((now, seen));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 0.5
+    }
+
+    /// RynthAi's `PickRoomiestEscape` cases: a rung with room keeps its heading; one head-on into
+    /// a wall turns to the heading with the most room when that is enough more.
+    #[test]
+    fn a_step_with_no_room_turns_to_the_side_with_the_most() {
+        // Room enough its own way: kept.
+        assert!(roomiest(0.0, SIDE_STEP, |_| Some(1.0)).is_none());
+        // The map does not say: kept.
+        assert!(roomiest(0.0, SIDE_STEP, |_| None).is_none());
+        // Head-on into a wall to the right, open behind: turned to the back-out.
+        let room = |h: f64| {
+            Some(if near(h, 75.0) {
+                0.2
+            } else if near(h, 285.0) {
+                0.6
+            } else if near(h, 165.0) {
+                2.0
+            } else {
+                1.0
+            })
+        };
+        let (o, line) = roomiest(0.0, SIDE_STEP, room).expect("turned");
+        assert!((o - BACK_OUT).abs() < 1e-9, "{o}");
+        assert!(line.contains("+165"), "{line}");
+        // Every way as tight: kept.
+        assert!(roomiest(0.0, SIDE_STEP, |_| Some(0.3)).is_none());
+        // Only a little more room elsewhere: kept.
+        assert!(roomiest(0.0, SIDE_STEP, |h| Some(if near(h, 75.0) {
+            0.2
+        } else {
+            0.6
+        }))
+        .is_none());
+    }
+
+    /// RynthAi's `EscapeOffsetClear` cases (`PatrolPortalTests`): a step toward a portal turns to
+    /// the first heading that keeps off it, and one with every way blocked has none.
+    #[test]
+    fn a_step_keeps_off_the_portals_near() {
+        let here = (0.0, 0.0, 0.0);
+        assert_eq!(
+            portal_clear(here, 0.0, SIDE_STEP, &[]),
+            Ok((SIDE_STEP, None))
+        );
+        // A portal 4 m east, the step at +75 from north runs by it: the next heading, -75.
+        let portal = [(4.0, 1.0, 0.0)];
+        let (o, line) = portal_clear(here, 0.0, SIDE_STEP, &portal).expect("clear");
+        assert!((o + SIDE_STEP).abs() < 1e-9, "{o}");
+        assert!(line.is_some_and(|l| l.contains("portal")));
+        // A portal on another floor does not count.
+        let below = [(4.0, 1.0, -6.0)];
+        assert_eq!(
+            portal_clear(here, 0.0, SIDE_STEP, &below),
+            Ok((SIDE_STEP, None))
+        );
+        // Standing in a ring of portals: none is clear.
+        let ring: Vec<_> = (0..12)
+            .map(|k| {
+                let a = (f64::from(k) * 30.0).to_radians();
+                (
+                    3.0 * pyreal_primitives::num::math::sin(a),
+                    3.0 * pyreal_primitives::num::math::cos(a),
+                    0.0,
+                )
+            })
+            .collect();
+        assert!(portal_clear(here, 0.0, SIDE_STEP, &ring).is_err());
+        // Already inside the keep-out: a step that comes no nearer is clear.
+        let close = [(0.0, -2.0, 0.0)];
+        assert_eq!(
+            portal_clear(here, 0.0, SIDE_STEP, &close),
+            Ok((SIDE_STEP, None))
+        );
     }
 }

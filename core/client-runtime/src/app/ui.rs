@@ -187,6 +187,7 @@ impl<S: Shell> App<S> {
                     items: recalls,
                     commands: recalls,
                     fall_share: 0.0,
+                    ends_when_stuck: false,
                 };
                 self.travel.request(if go {
                     TravelRequest::Go { id, target, allow }

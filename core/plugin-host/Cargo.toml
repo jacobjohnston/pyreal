@@ -22,6 +22,8 @@ pyreal-client-model.workspace = true
 pyreal-client-contract.workspace = true
 # The portal store's types, read for `nav.known_portals` and journeys' targets.
 pyreal-navigation.workspace = true
+# The dungeon cells and their drawn polygons, read from the game's data for the hazard words.
+pyreal-physics.workspace = true
 pyreal-primitives.workspace = true
 # The appraisal profile's types, read for the loot matcher.
 pyreal-protocol.workspace = true
@@ -35,6 +37,8 @@ pyreal-assets.workspace = true
 toml.workspace = true
 # RynthAi's settings and the damage seed players import.
 serde_json.workspace = true
+# The SHA-256 the dungeon route maker's doorway list keeps of each route it saved.
+sha2.workspace = true
 # Escaping a loot pattern that does not compile, to match it as plain text.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 # The patterns (loot profiles, `text.match`): Perl classes and case folding, without the large

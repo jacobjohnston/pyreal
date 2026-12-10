@@ -58,7 +58,8 @@ pub use obj::{
 };
 pub use pmanager::{InterpolateDecision, InterpolationManager, InterpolationStep, PositionManager};
 pub use source::{
-    BuildingGeometry, EnvCellGeometry, LandSource, PhysicsPart, SetupGeometry, StaticLandSource,
+    BuildingGeometry, DrawnPolygon, DungeonCell, EnvCellGeometry, LandSource, PhysicsPart,
+    SetupGeometry, StaticLandSource,
 };
 pub use step::{EtherealResult, MoveOrTeleport, PhysicsNotice, PhysicsWorld};
 pub use transition::{CollisionCounters, Transition, TransitionState};

@@ -66,6 +66,14 @@ impl<'w> Sight<'w> {
         }
     }
 
+    /// Whether `cell` is an interior with no view of the sky; `None` for a land cell or one the
+    /// world does not hold.
+    #[must_use]
+    pub fn sealed(&self, cell: pyreal_primitives::CellId) -> Option<bool> {
+        let world = self.world.try_borrow().ok()?;
+        world.land().env_cell(cell).map(|g| !g.seen_outside)
+    }
+
     /// Whether the straight line from `from` to `to` is clear; `None` when the sweep cannot be
     /// made (no place to start it from).
     #[must_use]

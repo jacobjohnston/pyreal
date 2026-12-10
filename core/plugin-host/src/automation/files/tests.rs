@@ -871,8 +871,13 @@ fn metaf_keeps_braces_whole_and_says_the_line_where_it_stopped() {
     let e = metaf::parse("\tIF:\tAlways\n\t\tDO:\tNone\n").expect_err("no state");
     assert!(e.contains("outside a state"), "{e}");
     let e = metaf::parse("STATE: {S} ~~ {\n\tIF:\tAlways\n\t\tDO:\tEmbedNav nope {x}\n~~ }\n")
-        .expect_err("no route");
-    assert!(e.contains("no NAV: block"), "{e}");
+        .expect("reads");
+    // An EmbedNav with no NAV: block names a route for the routes folder, as RynthAi reads it.
+    let walk = e.get("rules").as_list().expect("rules")[0]
+        .get("action")
+        .clone();
+    assert_eq!(walk.get("data").get("name").as_str(), Some("x"));
+    assert!(walk.get("data").get("route").is_nil());
     // A keyword this reader doesn't know is kept by its name.
     let m = metaf::parse("STATE: {S} ~~ {\n\tIF:\tMainLuckGE 50\n\t\tDO:\tNone\n~~ }\n")
         .expect("reads");
@@ -2611,7 +2616,8 @@ fn rynthai_navigation_settings_come_into_the_hunts_file() {
         "PostPortalDelaySec": 2.5, "NavResumeNearest": false, "BoostNavPriority": true,
         "OpenDoors": true, "OpenDoorRange": 8, "OpenDoorsOnPathOnly": true,
         "AutoUnlockDoors": false, "DunPatrolCoverage": 3, "DunPatrolSkipDeadEnds": 4,
-        "DunPatrolLookInSize": 15, "DunPatrolSightYd": 99}"#;
+        "DunPatrolLookInSize": 15, "DunPatrolSightYd": 99, "DunPatrolAvoidFloors": false,
+        "DunPatrolWallDistance": 1.25}"#;
     let (kind, v) = rynth::read(json).expect("reads");
     let b = rynth::bundle(kind, &v, &dereth());
     let t = b.sections.get("hunt").cloned().expect("a hunt section");
@@ -2636,6 +2642,16 @@ fn rynthai_navigation_settings_come_into_the_hunts_file() {
     assert_eq!(w.coverage, pyreal_automation::Coverage::Sweep);
     // Held to RynthAi's own bounds.
     assert_eq!((w.dead_ends, w.look_in, w.sight), (4, 15.0, 60.0));
+    assert!(!w.avoid_floors, "Avoid Lava/Acid Floors off");
+    assert_eq!(w.wall_distance, 1.25);
+    // Distance From Walls out of RynthAi's 0.5 to 2, and the floors left on.
+    let (kind, v) = rynth::read(r#"{"DunPatrolAvoidFloors": true, "DunPatrolWallDistance": 9}"#)
+        .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let t = b.sections.get("hunt").cloned().expect("a hunt section");
+    let (w, _) = crate::automation::hunt::where_to_hunt(&toml::to_string(&t).expect("text"));
+    assert!(w.avoid_floors);
+    assert_eq!(w.wall_distance, 2.0);
 }
 
 #[test]
@@ -2660,4 +2676,47 @@ fn rynthai_spell_difficulty_rows_come_in_as_each_features_levels() {
     );
     assert_eq!(levels("auto_buff"), [35, 85, 135, 185, 235, 285, 335, 420]);
     assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+}
+
+#[test]
+fn rynthai_casting_fellowship_and_pickup_options_come_in_and_none_turns_on_unasked() {
+    let read = |json: &str| {
+        let (kind, v) = rynth::read(json).expect("reads");
+        rynth::bundle(kind, &v, &dereth())
+    };
+    let b = read(
+        r#"{"PeaceModeWhenIdle": false, "AttackSpellIntervalMs": 9000,
+            "RecastDispelledInFight": false, "SkipUnusableBuffs": false,
+            "SpellCastIntervalMs": 600, "UseFellowshipBuffs": true,
+            "AutoFellowMgmt": true, "OpenFellowOnCreate": false,
+            "UseBuffItems": true, "LootChestsMacroOff": true,
+            "LootChestsMacroOffLeaveOpen": true}"#,
+    );
+    let text = |s: &str| toml::to_string(&b.sections[s]).expect("text");
+    let (buff, why) = crate::automation::buff_settings(&text("auto_buff"));
+    assert_eq!(why, None);
+    assert!(!buff.recast_dispelled && !buff.skip_unusable && buff.fellowship);
+    assert!(!buff.use_items);
+    assert_eq!(buff.cast_interval, std::time::Duration::from_millis(600));
+    let combat = &b.sections["auto_combat"];
+    assert_eq!(combat["peace_when_idle"].as_bool(), Some(false));
+    assert_eq!(combat["spell_delay_ms"].as_integer(), Some(5000));
+    let fellow = crate::automation::fellow::FellowSettings::read(&b.sections["fellowship"]);
+    assert!(fellow.manage && !fellow.open_on_create);
+    let loot = &b.sections["auto_loot"];
+    assert_eq!(loot["rynth_pickup_leave_open"].as_bool(), Some(true));
+    assert!(!loot.contains_key("rynth_pickup_chests"));
+    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(left, ["LootChestsMacroOff", "UseBuffItems"]);
+    // Off comes in as off.
+    let b = read(r#"{"UseBuffItems": false, "LootChestsMacroOff": false}"#);
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    assert_eq!(
+        b.sections["auto_buff"]["use_buff_items"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_pickup_chests"].as_bool(),
+        Some(false)
+    );
 }

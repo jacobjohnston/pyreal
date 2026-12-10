@@ -385,10 +385,15 @@ fn action(
         "destroyallviews" => ("destroy_all_views".into(), zero),
         "embednav" => {
             let tag = w.arg(0)?.to_owned();
-            let name = w.a.get(1).cloned().unwrap_or_else(|| "[None]".into());
-            let body = navs
-                .get(&tag)
-                .ok_or_else(|| format!("EmbedNav names {tag:?}, which no NAV: block has"))?;
+            let name = crate::automation::metas::clean_route_name(
+                w.a.get(1).map_or("[None]", String::as_str),
+            );
+            // A route the meta does not carry is looked for in the routes folder by name when
+            // the meta is chosen, as RynthAi's MetaManager does (metas::fill_routes).
+            let Some(body) = navs.get(&tag) else {
+                let name = if name.is_empty() { tag } else { name };
+                return Ok(("walk".into(), Value::map().with("name", name)));
+            };
             let read = match crate::navfile::parse(body) {
                 Ok(r) => Value::map().with("name", name).with("route", r),
                 Err(e) => Value::map().with("name", name).with("error", e),

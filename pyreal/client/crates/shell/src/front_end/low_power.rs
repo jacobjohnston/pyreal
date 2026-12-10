@@ -118,6 +118,7 @@ mod tests {
             context: Default::default(),
             meta: None,
             meta_gate: GateKind::Allowed,
+            turn: None,
         }
     }
 

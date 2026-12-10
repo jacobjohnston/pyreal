@@ -238,7 +238,7 @@ fn kind_name(table: &[&str], v: &Value) -> Value {
 /// An embedded route: a name line and a count line before the route's own text, which is kept
 /// as it was (`text`) so that the meta can be written again.
 fn route(text: &str) -> Value {
-    let name = text.lines().next().unwrap_or_default().trim().to_owned();
+    let name = crate::automation::metas::clean_route_name(text.lines().next().unwrap_or_default());
     let body = text.find("uTank2 NAV").map_or("", |i| &text[i..]);
     let read = match crate::navfile::parse(body) {
         Ok(r) => Value::map().with("name", name).with("route", r),

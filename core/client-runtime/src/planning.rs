@@ -14,6 +14,10 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use pyreal_dat::RetailDatStore;
+use pyreal_navigation::dungeon::hazards::DungeonHazardSurfaces;
+use pyreal_navigation::dungeon::{
+    dungeon_map, try_build_dun_patrol, DunBuildRefusal, DungeonMap, PatrolAsk, PatrolOutcome,
+};
 use pyreal_navigation::{
     plan_journey_or_drop, Done, FallCost, HandBack, Journey, JourneyConfig, NavPath, NoPath,
     Obstacle, PortalEdge, Realm, RoomBuild, RoomGraph, Task, Teleport,
@@ -78,6 +82,9 @@ pub enum Job {
     Hazard(Position),
     /// The rooms of the dungeon `at` stands in, a patrol starting there.
     Rooms { id: u64, at: Position },
+    /// RynthAi's dungeon patrol laid from where the character stands, as `ask` says
+    /// ([`pyreal_navigation::dungeon::patrol`]).
+    DungeonPatrol { id: u64, ask: Box<PatrolAsk> },
 }
 
 /// What the planning answers.
@@ -106,6 +113,13 @@ pub enum Answer {
     Rooms {
         id: u64,
         rooms: Result<RoomGraph, String>,
+        ms: f64,
+    },
+    /// A [`Job::DungeonPatrol`]'s patrol or why there is none, with the lines the build writes
+    /// to the log, and the milliseconds it took.
+    DungeonPatrol {
+        id: u64,
+        outcome: Box<PatrolOutcome>,
         ms: f64,
     },
 }
@@ -173,12 +187,20 @@ struct Worker {
     land: Arc<DatLandSource>,
     nav: Planner,
     queue: VecDeque<Job>,
-    /// The landblocks whose cells the next job reads, still to decode, one a slice; and the job.
-    loading: VecDeque<pyreal_primitives::LandblockId>,
+    /// The landblocks whose cells the next job reads, still to decode, one a slice, each with
+    /// whether it holds one of the job's ends (only those are loaded with their dungeons); and
+    /// the job.
+    loading: VecDeque<(pyreal_primitives::LandblockId, bool)>,
     loaded_for: Option<Job>,
     running: Option<Running>,
     /// The objects in the world last set.
     obstacles: Vec<ObjectId>,
+    /// The dungeon map last built, and its landblock: a patrol is laid again and again in one
+    /// dungeon, and RynthAi keeps the last one's map as this does.
+    dungeon_map: Option<(u16, Option<DungeonMap>)>,
+    /// The lava and acid floor pictures last asked about, and the floor cells they mark, kept for
+    /// the last landblock.
+    hazard_surfaces: Option<(Vec<u32>, DungeonHazardSurfaces)>,
 }
 
 impl Worker {
@@ -192,6 +214,8 @@ impl Worker {
             loaded_for: None,
             running: None,
             obstacles: Vec::new(),
+            dungeon_map: None,
+            hazard_surfaces: None,
         })
     }
 
@@ -204,25 +228,35 @@ impl Worker {
     }
 
     /// The landblocks whose cells `job` reads: round its two ends, as the client keeps them.
-    fn blocks_of(job: &Job) -> Vec<pyreal_primitives::LandblockId> {
+    fn blocks_of(job: &Job) -> Vec<(pyreal_primitives::LandblockId, bool)> {
         let cell = |g: &Goal| match g {
             Goal::Place(p) => p.cell,
             Goal::Cell(c) => *c,
         };
-        match job {
-            Job::Prepare(at) | Job::Rooms { at, .. } => blocks_round(at.cell, at.cell),
-            Job::Route { from, to, .. } => blocks_round(from.cell, cell(to)),
+        let (blocks, ends) = match job {
+            Job::Prepare(at) | Job::Rooms { at, .. } => {
+                (blocks_round(at.cell, at.cell), vec![at.cell])
+            }
+            Job::Route { from, to, .. } => {
+                (blocks_round(from.cell, cell(to)), vec![from.cell, cell(to)])
+            }
             Job::Journey { from, to, .. } => {
                 let mut v = blocks_round(from.cell, from.cell);
                 v.extend(blocks_round(cell(to), cell(to)));
-                v
+                (v, vec![from.cell, cell(to)])
             }
+            // A dungeon's cells for its map are read off disk by the build itself.
             Job::Obstacles(_)
             | Job::Fences(_)
             | Job::Block { .. }
             | Job::Unblock
-            | Job::Hazard(_) => Vec::new(),
-        }
+            | Job::Hazard(_)
+            | Job::DungeonPatrol { .. } => (Vec::new(), Vec::new()),
+        };
+        blocks
+            .into_iter()
+            .map(|b| (b, ends.iter().any(|c| c.0 >> 16 == u32::from(b.0))))
+            .collect()
     }
 
     /// Start the next job, or do a quick one whole.
@@ -254,6 +288,15 @@ impl Worker {
             Job::Unblock => out.push(Answer::Unblocked(self.nav.unblock())),
             Job::Prepare(at) => {
                 self.running = Some(Running::Prepare(Box::new(Task::place(at, 0.0))));
+            }
+            Job::DungeonPatrol { id, ask } => {
+                let clock = std::time::Instant::now();
+                let outcome = self.dungeon_patrol(&ask);
+                out.push(Answer::DungeonPatrol {
+                    id,
+                    outcome: Box::new(outcome),
+                    ms: clock.elapsed().as_secs_f64() * 1000.0,
+                });
             }
             Job::Rooms { id, at } => {
                 if at.cell.0 & 0xFFFF < 0x0100 {
@@ -335,6 +378,62 @@ impl Worker {
         }
     }
 
+    /// The patrol `ask` asks for, built whole: the dungeon's map and its lava and acid floor cells
+    /// read from the planner's source, once for a landblock, and the patrol laid over them.
+    fn dungeon_patrol(&mut self, ask: &PatrolAsk) -> PatrolOutcome {
+        // A saved route described reads the cells of any landblock (`/ra dunroute info`).
+        if let Some(pyreal_navigation::dungeon::RouteAsk::Info { points, circular }) = &ask.route {
+            return pyreal_navigation::dungeon::route_maker::info_outcome(
+                ask,
+                points,
+                *circular,
+                self.nav.source(),
+            );
+        }
+        let block = ask.landblock();
+        let indoors = ask.player_cell & 0xFFFF >= 0x0100;
+        // A patrol follows the character into a dungeon and never into a building's cells on the
+        // landscape (`IsDungeonLandblock`), which open onto the land.
+        if ask.follow && indoors {
+            #[allow(clippy::cast_possible_truncation)]
+            let at = Position::new(
+                CellId(ask.player_cell),
+                pyreal_primitives::Frame::new(
+                    pyreal_primitives::Vec3::new(ask.x as f32, ask.y as f32, ask.z as f32),
+                    pyreal_primitives::Quat::IDENTITY,
+                ),
+            );
+            if self.nav.realm(&at) == Some(Realm::Outdoors) {
+                return PatrolOutcome::refused(DunBuildRefusal::Building, "a building");
+            }
+        }
+        if indoors && self.dungeon_map.as_ref().is_none_or(|(b, _)| *b != block) {
+            self.dungeon_map = Some((block, dungeon_map(self.nav.source(), block)));
+        }
+        let map = self
+            .dungeon_map
+            .as_ref()
+            .filter(|(b, _)| indoors && *b == block)
+            .and_then(|(_, m)| m.as_ref());
+        let surface = (indoors && map.is_some()).then(|| {
+            if self
+                .hazard_surfaces
+                .as_ref()
+                .is_none_or(|(t, _)| *t != ask.hazard_textures)
+            {
+                self.hazard_surfaces = Some((
+                    ask.hazard_textures.clone(),
+                    DungeonHazardSurfaces::new(ask.hazard_textures.iter().copied()),
+                ));
+            }
+            self.hazard_surfaces
+                .as_mut()
+                .map(|(_, h)| h.compute_hazard_cells(block, self.nav.source()))
+                .unwrap_or_default()
+        });
+        try_build_dun_patrol(ask, map, surface.as_ref())
+    }
+
     /// The journey from `from` to `to`, and how long it took to plan.
     fn journey(&self, ask: &Ask, to: &Position) -> Option<(Journey, f64)> {
         let clock = std::time::Instant::now();
@@ -370,6 +469,8 @@ impl Worker {
             &ask.hand_backs,
             drops,
             &realm,
+            // A walk in a dungeon goes the way its cells join, not the straight line.
+            &|a: &Position, b: &Position| nav.dungeon_walk(a, b),
             &JourneyConfig {
                 falls: ask.falls,
                 ..JourneyConfig::default()
@@ -576,8 +677,12 @@ impl Worker {
     fn work(&mut self, deadline: Option<std::time::Instant>) -> Vec<Answer> {
         let mut out = Vec::new();
         loop {
-            if let Some(block) = self.loading.pop_front() {
-                self.land.load_block_cells(block);
+            if let Some((block, end)) = self.loading.pop_front() {
+                if end {
+                    self.land.load_block_cells(block);
+                } else {
+                    self.land.load_open_block_cells(block);
+                }
             } else if let Some(job) = self.loaded_for.take() {
                 self.start(job, &mut out);
                 continue;
@@ -730,7 +835,11 @@ impl Planning {
     pub fn ask(&mut self, job: Job) {
         let answered = matches!(
             job,
-            Job::Route { .. } | Job::Journey { .. } | Job::Unblock | Job::Rooms { .. }
+            Job::Route { .. }
+                | Job::Journey { .. }
+                | Job::Unblock
+                | Job::Rooms { .. }
+                | Job::DungeonPatrol { .. }
         );
         match &mut self.backend {
             Backend::Thread { jobs, .. } => {

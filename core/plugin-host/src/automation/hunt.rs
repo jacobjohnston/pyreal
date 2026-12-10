@@ -6,8 +6,10 @@
 //! to be visited again, how a dungeon's rooms are covered (`coverage`: `patrol`, `sweep` or
 //! `explore`), which monster a hunt outdoors walks to (`pick`: `nearest`, `pack` or
 //! `experience`), how far it goes for one (`range`, metres), whether it roams with none in
-//! range (`roam`), and whether it starts at login (`on_login`, RynthAi's Hunt On Login). A
-//! `radius` of 0 is RynthAi's Hunt Radius "anywhere".
+//! range (`roam`), whether it starts at login (`on_login`, RynthAi's Hunt On Login), and whether
+//! the Patrol key started it (`patrol`). A `radius` of 0 is RynthAi's Hunt Radius "anywhere".
+//! The RynthAi dungeon patrol's own two are there too, whether it keeps out of the lava and acid
+//! floors (`avoid_floors`) and how far its points keep from walls (`wall_distance`, metres).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -72,6 +74,8 @@ pub struct WhereToHunt {
     pub boost_nav: bool,
     /// Hunting an area, with Auto-Combat, is turned on at login (RynthAi's Hunt On Login).
     pub on_login: bool,
+    /// Hunting an area was started by the Patrol key, and patrols until it is turned off.
+    pub patrol: bool,
     /// A walk opens the shut doors it comes near (RynthAi's Open Doors While Navigating); off,
     /// a door is opened only once the walk is stopped at it.
     pub open_doors: bool,
@@ -88,6 +92,12 @@ pub struct WhereToHunt {
     pub look_in: f32,
     /// How far a sweep sees from a stop, metres.
     pub sight: f32,
+    /// The RynthAi patrol keeps out of the lava and acid floors `HazardTextures.txt` lists
+    /// (RynthAi's Avoid Lava/Acid Floors).
+    pub avoid_floors: bool,
+    /// How far the RynthAi patrol's points keep from walls, metres (RynthAi's Distance From
+    /// Walls, whose yards are the game's metres).
+    pub wall_distance: f32,
 }
 
 impl Default for WhereToHunt {
@@ -106,6 +116,7 @@ impl Default for WhereToHunt {
             closest_waypoint: true,
             boost_nav: false,
             on_login: false,
+            patrol: false,
             open_doors: false,
             door_range: 5.0,
             doors_on_path: false,
@@ -113,6 +124,8 @@ impl Default for WhereToHunt {
             dead_ends: HuntSettings::default().dead_ends,
             look_in: HuntSettings::default().look_in,
             sight: HuntSettings::default().sight,
+            avoid_floors: HuntSettings::default().avoid_floors,
+            wall_distance: HuntSettings::default().wall_distance,
         }
     }
 }
@@ -144,9 +157,12 @@ impl WhereToHunt {
             range: f32::from(u16::try_from(self.range.clamp(RANGE.0, RANGE.1)).unwrap_or(175)),
             roam: self.roam,
             unlock: self.unlock_doors,
+            patrol: self.patrol,
             dead_ends: self.dead_ends.min(DEAD_ENDS_MOST),
             look_in: self.look_in.clamp(LOOK_IN.0, LOOK_IN.1),
             sight: self.sight.clamp(SIGHT.0, SIGHT.1),
+            avoid_floors: self.avoid_floors,
+            wall_distance: self.wall_distance.clamp(WALL_DISTANCE.0, WALL_DISTANCE.1),
             ..HuntSettings::default()
         }
     }
@@ -170,6 +186,7 @@ pub const DOOR_RANGE: (f32, f32) = (0.1, 70.0);
 pub const DEAD_ENDS_MOST: u32 = 30;
 pub const LOOK_IN: (f32, f32) = (3.0, 40.0);
 pub const SIGHT: (f32, f32) = (5.0, 60.0);
+pub const WALL_DISTANCE: (f32, f32) = (0.5, 2.0);
 
 /// The bounds of the wait after a portal, seconds.
 pub const POST_PORTAL: (f32, f32) = (0.0, 30.0);
@@ -225,6 +242,9 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
     if let Some(on) = doc.get("on_login").and_then(toml::Value::as_bool) {
         w.on_login = on;
     }
+    if let Some(on) = doc.get("patrol").and_then(toml::Value::as_bool) {
+        w.patrol = on;
+    }
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     if let Some(m) = doc
         .get("arrive")
@@ -251,6 +271,7 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         ("open_doors", &mut w.open_doors),
         ("doors_on_path", &mut w.doors_on_path),
         ("unlock_doors", &mut w.unlock_doors),
+        ("avoid_floors", &mut w.avoid_floors),
     ] {
         if let Some(on) = doc.get(key).and_then(toml::Value::as_bool) {
             *field = on;
@@ -260,6 +281,7 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
         ("door_range", DOOR_RANGE, &mut w.door_range),
         ("look_in", LOOK_IN, &mut w.look_in),
         ("sight", SIGHT, &mut w.sight),
+        ("wall_distance", WALL_DISTANCE, &mut w.wall_distance),
     ] {
         if let Some(v) = number(&doc, key) {
             *field = v.clamp(low, high);
@@ -327,6 +349,9 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
     if w.on_login {
         doc.insert("on_login".into(), true.into());
     }
+    if w.patrol {
+        doc.insert("patrol".into(), true.into());
+    }
     if (w.arrive - WhereToHunt::default().arrive).abs() > f32::EPSILON {
         let metres = (f64::from(w.arrive) * 100.0).round() / 100.0;
         doc.insert("arrive".into(), metres.into());
@@ -354,6 +379,7 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         ("open_doors", w.open_doors, usual.open_doors),
         ("doors_on_path", w.doors_on_path, usual.doors_on_path),
         ("unlock_doors", w.unlock_doors, usual.unlock_doors),
+        ("avoid_floors", w.avoid_floors, usual.avoid_floors),
     ] {
         if on != was {
             doc.insert(key.into(), on.into());
@@ -363,6 +389,7 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
         ("door_range", w.door_range, usual.door_range),
         ("look_in", w.look_in, usual.look_in),
         ("sight", w.sight, usual.sight),
+        ("wall_distance", w.wall_distance, usual.wall_distance),
     ] {
         if (v - was).abs() > f32::EPSILON {
             doc.insert(key.into(), hundredths(v).into());
@@ -397,16 +424,33 @@ fn place_of(v: &Value) -> Option<Place> {
 /// A route value, as [`crate::navfile::parse`] reads one, as the engine's route named `name`.
 ///
 /// # Errors
-/// A follow route, which has no points to walk, or one with no point at all.
+/// A follow route that names no one, or another with no point to walk to.
 pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
     let kind = match v.get("kind").as_str() {
         Some("circular") => RouteKind::Circular,
         Some("linear") => RouteKind::Linear,
         Some("once") => RouteKind::Once,
+        // RynthAi's follow-type route file: one character, followed (its `FollowTarget`).
         Some("follow") => {
-            return Err(format!(
-                "{name} follows a player and has no points to walk."
-            ))
+            let target = v
+                .get("target")
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if target.is_empty() {
+                return Err(format!("{name} names no one to follow."));
+            }
+            let id = v
+                .get("target_id")
+                .as_i64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
+            return Ok(Route {
+                name: name.to_owned(),
+                kind: RouteKind::Follow,
+                points: vec![Waypoint::Follow { name: target, id }],
+            });
         }
         _ => return Err(format!("{name} is not a route.")),
     };
@@ -414,6 +458,10 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
     for p in v.get("points").as_list().unwrap_or_default() {
         let at = place_of(p.get("position"));
         let point = match (p.get("kind").as_str().unwrap_or_default(), at) {
+            // A doorway the route maker lined up is walked tight (`NavPoint.Doorway`).
+            ("point" | "checkpoint", Some(at)) if p.get("doorway").as_bool() == Some(true) => {
+                Waypoint::Doorway(at)
+            }
             ("point" | "checkpoint", Some(at)) => Waypoint::Walk(at),
             ("pause", _) => Waypoint::Pause(Duration::from_millis(
                 u64::try_from(p.get("ms").as_i64().unwrap_or(0).clamp(0, 600_000)).unwrap_or(0),
@@ -426,7 +474,7 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
                 ),
             },
             ("recall", _) => match p.get("spell").as_i64().and_then(|n| u32::try_from(n).ok()) {
-                Some(spell) => Waypoint::Recall { spell },
+                Some(spell) => Waypoint::Recall { spell, at },
                 None => Waypoint::Other {
                     at,
                     what: "recall".into(),
@@ -477,30 +525,24 @@ pub fn route_of(v: &Value, name: &str) -> Result<Route, String> {
 /// # Errors
 /// The file can't be read, or isn't a route to walk.
 pub fn load_route(dir: &Path, name: &str) -> Result<Arc<Route>, String> {
-    let text = pyreal_client_runtime::platform::files::read_to_string(&dir.join(name))
+    let bytes = pyreal_client_runtime::platform::files::read(&dir.join(name))
         .map_err(|e| format!("{name} could not be read: {e}"))?;
-    let v = crate::navfile::parse(&text).map_err(|e| format!("{name}: {e}"))?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| format!("{name} could not be read: {e}"))?;
+    let v = crate::navfile::parse(text).map_err(|e| format!("{name}: {e}"))?;
     let shown = name.trim_end_matches(".nav");
-    route_of(&v, shown).map(Arc::new)
+    let mut route = route_of(&v, shown)?;
+    // The doorway points of a route the route maker saved (`TickDunDoorways`).
+    if let Some(line) = super::dun_sidecar::restore(dir, name, &bytes, &mut route) {
+        tracing::info!(target: "automation", "{line}");
+    }
+    Ok(Arc::new(route))
 }
 
-/// The route files in `dir`, by name.
+/// The route files in `dir`, by name: the top of the folder, then its subfolders' as
+/// `Folder/Name.nav` (see [`super::files::navs::list`]).
 #[must_use]
 pub fn route_names(dir: &Path) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(dir)
-        .map(|r| {
-            r.filter_map(Result::ok)
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| {
-                    Path::new(n)
-                        .extension()
-                        .is_some_and(|x| x.eq_ignore_ascii_case("nav"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort_by_key(|n| n.to_lowercase());
-    out
+    super::files::navs::list(dir)
 }
 
 /// The travel's rooms of `dungeon` as the engine takes them.
@@ -674,17 +716,24 @@ impl super::Native {
     }
 }
 
-/// Where a walk to `to` goes: a place read from a route file's map coordinates in the landblock
-/// of the dungeon the character is in is in that dungeon, and planned from its cell.
+/// Where a walk to `to` goes. A place read from a route file's map coordinates names a land cell,
+/// and a dungeon's floor reaches outside its own landblock's square, so that land cell is often a
+/// neighbour's. With the character in a dungeon (`sealed`), or on the same landblock, the place is
+/// taken to be indoors where the character is: in their landblock's space, planned from their cell.
 #[must_use]
 pub fn walk_target(
     here: Option<&pyreal_primitives::Position>,
     to: &Place,
+    sealed: bool,
 ) -> pyreal_primitives::Position {
     let mut target = super::inventory::position_of(to);
     if let Some(h) = here {
         let same_block = h.cell.0 >> 16 == target.cell.0 >> 16;
-        if same_block && !crate::places::outdoors(h.cell) && crate::places::outdoors(target.cell) {
+        let land = crate::places::outdoors(target.cell);
+        if (same_block || sealed) && !crate::places::outdoors(h.cell) && land {
+            let off = pyreal_primitives::position::block_offset(h.cell, target.cell);
+            target.frame.origin.x += off.x;
+            target.frame.origin.y += off.y;
             target.cell = h.cell;
         }
     }
@@ -766,6 +815,7 @@ mod tests {
             closest_waypoint: false,
             boost_nav: true,
             on_login: true,
+            patrol: true,
             open_doors: true,
             door_range: 12.5,
             doors_on_path: true,
@@ -773,6 +823,8 @@ mod tests {
             dead_ends: 3,
             look_in: 25.0,
             sight: 45.0,
+            avoid_floors: false,
+            wall_distance: 1.75,
         };
         let (back, why) = where_to_hunt(&where_to_hunt_toml(&w));
         assert_eq!(why, None);
@@ -830,6 +882,42 @@ post_portal = 99
     }
 
     #[test]
+    fn the_patrols_floors_and_walls_read_and_write_and_keep_rynthais_bounds() {
+        // RynthAi's defaults, and nothing written for them.
+        let usual = WhereToHunt::default();
+        assert!(usual.avoid_floors);
+        assert!((usual.wall_distance - 1.0).abs() < f32::EPSILON);
+        let text = where_to_hunt_toml(&usual);
+        assert!(
+            !text.contains("avoid_floors") && !text.contains("wall_distance"),
+            "{text}"
+        );
+        // Changed, they are written and read back.
+        let w = WhereToHunt {
+            avoid_floors: false,
+            wall_distance: 0.75,
+            ..WhereToHunt::default()
+        };
+        let text = where_to_hunt_toml(&w);
+        assert!(text.contains("avoid_floors = false"), "{text}");
+        assert!(text.contains("wall_distance = 0.75"), "{text}");
+        let (back, why) = where_to_hunt(&text);
+        assert_eq!(why, None);
+        assert_eq!(back, w);
+        assert!(!back.settings().avoid_floors);
+        assert!((back.settings().wall_distance - 0.75).abs() < f32::EPSILON);
+        // Out of RynthAi's 0.5 to 2 metres, it is brought into them.
+        let walls = |text: &str| where_to_hunt(text).0.wall_distance;
+        for (text, held) in [
+            ("wall_distance = 9", 2.0),
+            ("wall_distance = 0.1", 0.5),
+            ("wall_distance = 1", 1.0),
+        ] {
+            assert!((walls(text) - held).abs() < f32::EPSILON, "{text}");
+        }
+    }
+
+    #[test]
     fn every_kind_of_waypoint_becomes_a_walk_a_pause_a_portal_or_a_point_passed_over() {
         let all = "uTank2 NAV 1.2\n1\n10\n0\n1\n2\n0.01\n0\n8\n1\n2\n0\n0\n1\n1\n2\n0\n0\n77\n6\n1\n2\n0\n0\nA Portal\n14\nFalse\n3\n4\n0.02\n2\n1\n2\n0\n0\n1635\n3\n1\n2\n0\n0\n900\n4\n1\n2\n0\n0\n/say hi\n5\n1\n2\n0\n0\n55\nA Vendor\n7\n1\n2\n0\n0\nAn NPC\n37\nFalse\n5\n6\n0\n9\n1\n2\n0\n0\n90\nTrue\n400\n";
         let v = crate::navfile::parse(all).expect("reads");
@@ -840,9 +928,10 @@ post_portal = 99
             .iter()
             .map(|p| match p {
                 Waypoint::Walk(_) => "walk".to_owned(),
+                Waypoint::Doorway(_) => "doorway".to_owned(),
                 Waypoint::Pause(d) => format!("pause {}", d.as_millis()),
                 Waypoint::Portal { name, .. } => format!("portal {name}"),
-                Waypoint::Recall { spell } => format!("recall {spell}"),
+                Waypoint::Recall { spell, .. } => format!("recall {spell}"),
                 Waypoint::Chat(line) => format!("chat {line}"),
                 Waypoint::Jump {
                     heading,
@@ -855,6 +944,7 @@ post_portal = 99
                 Waypoint::Vendor { name, .. } => format!("vendor {name}"),
                 Waypoint::Npc { name, .. } => format!("talk to {name}"),
                 Waypoint::Other { what, .. } => what.clone(),
+                Waypoint::Follow { name, .. } => format!("follow {name}"),
             })
             .collect();
         assert_eq!(
@@ -882,11 +972,24 @@ post_portal = 99
             (ns - 2.0).abs() < 1e-3 && (ew - 1.0).abs() < 1e-3,
             "{ns} {ew}"
         );
-        // A follow route has no points to walk, and one with none to walk is no route.
-        let f = crate::navfile::parse("uTank2 NAV 1.2\n3\nLeader\n1342177281\n").expect("reads");
+        // A follow route follows the character it names, as RynthAi's does; one with no point
+        // to walk is no route.
+        let f = crate::navfile::parse(
+            "uTank2 NAV 1.2
+3
+Leader
+1342177281
+",
+        )
+        .expect("reads");
+        let follow = route_of(&f, "Leader").expect("a follow route");
+        assert_eq!(follow.kind, RouteKind::Follow);
         assert_eq!(
-            route_of(&f, "Leader"),
-            Err("Leader follows a player and has no points to walk.".into())
+            follow.points,
+            [Waypoint::Follow {
+                name: "Leader".into(),
+                id: 1_342_177_281
+            }]
         );
         let p = crate::navfile::parse("uTank2 NAV 1.2\n4\n1\n3\n1\n2\n0\n0\n900\n").expect("reads");
         assert_eq!(
@@ -950,19 +1053,45 @@ post_portal = 99
             y: -30.0,
             z: 0.0,
         };
-        let to = walk_target(Some(&dungeon), &point);
+        let to = walk_target(Some(&dungeon), &point, false);
         assert_eq!(to.cell, dungeon.cell);
         assert!((to.frame.origin.x - 50.0).abs() < f32::EPSILON);
         // Outdoors, or in another landblock, it stays as it is.
         let outside = crate::places::from_coords(42.0, 33.0, 0.0).expect("on the map");
         assert_eq!(
-            walk_target(Some(&outside), &point).cell,
+            walk_target(Some(&outside), &point, false).cell,
             CellId(0x01E3_0001)
         );
         let elsewhere = Position::new(CellId(0x01EE_0105), Frame::default());
         assert_eq!(
-            walk_target(Some(&elsewhere), &point).cell,
+            walk_target(Some(&elsewhere), &point, false).cell,
             CellId(0x01E3_0001)
+        );
+    }
+
+    #[test]
+    fn a_dungeon_point_past_its_landblocks_square_is_walked_to_in_the_dungeon() {
+        // Matron Hive East is landblock 6146 and its floor is south of that block's square, so a
+        // point's map coordinates name a land cell of 6145.
+        let dungeon = Position::new(
+            CellId(0x6146_018C),
+            Frame::new(Vec3::new(140.0, -172.0, 0.0), Quat::IDENTITY),
+        );
+        let point = Place {
+            cell: 0x6145_0029,
+            x: 121.2,
+            y: 21.1,
+            z: -6.0,
+        };
+        let to = walk_target(Some(&dungeon), &point, true);
+        assert_eq!(to.cell, dungeon.cell);
+        assert!((to.frame.origin.x - 121.2).abs() < 1e-3);
+        assert!((to.frame.origin.y + 170.9).abs() < 1e-3);
+        assert!((to.frame.origin.z + 6.0).abs() < 1e-3);
+        // In a building a land cell next door is the land next door.
+        assert_eq!(
+            walk_target(Some(&dungeon), &point, false).cell,
+            CellId(0x6145_0029)
         );
     }
 }

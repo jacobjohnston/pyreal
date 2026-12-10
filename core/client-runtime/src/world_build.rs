@@ -498,6 +498,25 @@ pub fn body_sound_table(c: &crate::character::Character) -> Option<DataId> {
         .or(Some(crate::character::ALUVIAN_MALE_SOUND_TABLE))
 }
 
+/// The block `cell` is in, by its x and y.
+fn block_of_cell(cell: CellId) -> (i32, i32) {
+    #[allow(clippy::cast_possible_wrap)] // a landblock index, 0..=255
+    (
+        ((cell.0 >> 24) & 0xFF) as i32,
+        ((cell.0 >> 16) & 0xFF) as i32,
+    )
+}
+
+/// Whether `block` is the player's, which holds its dungeon: the one the window is round, or the
+/// one the body stands in a room of before the window has followed it.
+fn holds_player(ws: &WorldState, block: (i32, i32)) -> bool {
+    ws.streamer.window.viewer_block() == Some(block)
+        || ws.character.as_ref().is_some_and(|c| {
+            let cell = c.position().cell;
+            !pyreal_physics::landdefs::is_outdoors(cell) && block_of_cell(cell) == block
+        })
+}
+
 /// Put `character` in the world: the interior cells of every block already resident are loaded
 /// into its land source (the window was built before the body existed, so nothing has prefetched
 /// them), and it becomes the world's body. The caller registers the blocks' statics and
@@ -505,20 +524,21 @@ pub fn body_sound_table(c: &crate::character::Character) -> Option<DataId> {
 ///
 /// Each block comes with whether the window has built it with its static objects: a block whose
 /// objects are still being made, or one beyond the scenery radius that grows none, is loaded ahead
-/// of them, and the server's objects wait to enter it until they are in.
+/// of them, and the server's objects wait to enter it until they are in. With that come the cells
+/// the block was built without.
 pub fn place_body(
     ws: &mut WorldState,
     character: crate::character::Character,
-    resident: impl IntoIterator<Item = ((i32, i32), bool)>,
+    resident: impl IntoIterator<Item = ((i32, i32), bool, Vec<CellId>)>,
 ) {
-    for ((bx, by), built) in resident {
+    let home = block_of_cell(character.position().cell);
+    for ((bx, by), built, bare) in resident {
         if let Some(id) = block_id(bx, by) {
             let id = pyreal_primitives::LandblockId(id);
-            if built {
-                character.land().load_built_block_cells(id);
-            } else {
-                character.land().load_block_cells_before_statics(id);
-            }
+            let whole = (bx, by) == home || (built && bare.is_empty());
+            character
+                .land()
+                .load_window_block_cells(id, built, whole, &bare);
         }
     }
     ws.character = Some(character);
@@ -700,6 +720,9 @@ struct ResidentBlock {
     side_cell_count: u8,
     /// The terrain word per vertex, indexed `x * 9 + y`, for the ambient sound's scan.
     terrain: Vec<u16>,
+    /// The interior cells it was built without: those sealed off from outdoors, in a block the
+    /// player was not in. Ascending.
+    sealed: Vec<CellId>,
 }
 
 /// The resident landblocks of a world with no device, and the work queued for them: the
@@ -709,6 +732,9 @@ struct ResidentBlock {
 /// in full, one whose ring or stitch changed is re-meshed and keeps its objects when its detail
 /// level did not change, a block that scrolls into or out of the scenery radius gains or loses
 /// its objects, and a block that leaves the window releases its interiors.
+///
+/// Only the player's block is built with its dungeon: every other leaves out the cells sealed off
+/// from outdoors ([`pyreal_world_data::env_cells::take_sealed_cells`]).
 #[derive(Debug)]
 pub struct BlockResidency {
     region: Region,
@@ -906,6 +932,7 @@ impl BlockResidency {
         budget: Option<f64>,
         mut take: impl FnMut((i32, i32)) -> bool,
     ) {
+        self.want_players_cells(ws);
         let (mut order, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
             .into_iter()
             .partition(|(block, _): &((i32, i32), BlockWork)| take(*block));
@@ -940,15 +967,34 @@ impl BlockResidency {
                     let id = pyreal_primitives::LandblockId(id);
                     // A block beyond the scenery radius grows no statics, so the server's objects
                     // do not enter it.
-                    if self.blocks.get(&(bx, by)).is_some_and(|b| b.with_objects) {
-                        land.load_built_block_cells(id);
-                    } else {
-                        land.load_block_cells_before_statics(id);
-                    }
+                    let resident = self.blocks.get(&(bx, by));
+                    let built = resident.is_some_and(|b| b.with_objects);
+                    let bare = resident.map_or(&[][..], |b| b.sealed.as_slice());
+                    // A block built with nothing left out has nothing to leave out here either.
+                    let whole = holds_player(ws, (bx, by)) || (built && bare.is_empty());
+                    land.load_window_block_cells(id, built, whole, bare);
                 }
             }
         }
         self.register(ws, store, cfg);
+    }
+
+    /// The player standing in a cell their block was built without (brought there with no
+    /// teleport to build the window again) has the block built again, whole.
+    fn want_players_cells(&mut self, ws: &WorldState) {
+        let Some(cell) = ws.character.as_ref().map(|c| c.position().cell) else {
+            return;
+        };
+        let block = block_of_cell(cell);
+        let left_out = self
+            .blocks
+            .get(&block)
+            .is_some_and(|b| b.sealed.binary_search_by_key(&cell.0, |c| c.0).is_ok());
+        if left_out {
+            if let Some((xi, yi)) = Self::slot_of_block(ws, block) {
+                self.want(ws, xi, yi, BlockWork::Full);
+            }
+        }
     }
 
     /// Register every resident block's not-yet-registered statics and restrictions: after a
@@ -1006,9 +1052,19 @@ impl BlockResidency {
                     by,
                     cfg.lod_object_guard,
                 );
-                let decoded = block_id(bx, by)
+                let mut decoded = block_id(bx, by)
                     .map(|id| self.cells.load_block(store, id))
                     .unwrap_or_default();
+                let sealed = match (block_id(bx, by), &land.lbi) {
+                    (Some(id), Some(info)) if !holds_player(ws, (bx, by)) => {
+                        pyreal_world_data::env_cells::take_sealed_cells(
+                            id,
+                            &info.buildings,
+                            &mut decoded,
+                        )
+                    }
+                    _ => Vec::new(),
+                };
                 let (interior_restrictions, per_cell) =
                     interior_content(&decoded, cfg.cell_statics);
                 let mut cell_restrictions = land.cell_restrictions;
@@ -1024,6 +1080,7 @@ impl BlockResidency {
                     with_objects: true,
                     side_cell_count: mesh.side_cell_count,
                     terrain: Vec::new(),
+                    sealed,
                 }
             }
             _ => ResidentBlock::default(),
@@ -1152,10 +1209,10 @@ pub fn attach_body(
         .map_err(|e| pyreal_world_data::landblock::WorldError::Render(e.to_string()))?;
     ws.character_sound_table = body_sound_table(&character);
     // This world builds every block it holds in one call, statics and all where it grows them.
-    let resident: Vec<((i32, i32), bool)> = residency
+    let resident: Vec<((i32, i32), bool, Vec<CellId>)> = residency
         .blocks
         .iter()
-        .map(|(&b, r)| (b, r.with_objects))
+        .map(|(&b, r)| (b, r.with_objects, r.sealed.clone()))
         .collect();
     place_body(ws, character, resident);
     residency.register(ws, store, cfg);
@@ -1183,6 +1240,72 @@ mod tests {
                 pyreal_dat::testing::dat_dir().display()
             )
         }))
+    }
+
+    /// The window round a dungeon holds none of the dungeons in the blocks round it, and a player
+    /// brought into one of those, by a teleport or without one, has it whole.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_window_holds_the_dungeon_of_the_players_block_only() {
+        use pyreal_primitives::Position;
+        const HERE: (i32, i32) = (0x01, 0x63);
+        const NEXT: (i32, i32) = (0x01, 0x62);
+        let store = retail_store();
+        let cfg = SceneConfig {
+            landblock: 0x0163,
+            character: true,
+            land_radius: 2,
+            scenery_radius: 1,
+            ..SceneConfig::default()
+        };
+        let (mut ws, mut residency) = load(&store, &cfg).expect("the dungeon loads");
+        let room_of = |block: u16| {
+            let d = pyreal_world_data::env_cells::EnvCellLoader::new()
+                .load_block(&store, block)
+                .swap_remove(0);
+            Position::new(d.id, d.cell.frame)
+        };
+        let (here, next) = (room_of(0x0163), room_of(0x0162));
+        let resident = |ws: &WorldState, at: &Position| {
+            let land = ws.character.as_ref().expect("a body").land();
+            pyreal_physics::LandSource::env_cell(land.as_ref(), at.cell).is_some()
+        };
+        let left_out =
+            |residency: &BlockResidency, b: (i32, i32)| residency.blocks[&b].sealed.len();
+        residency.stream(&mut ws, &store, &cfg);
+        assert_eq!(
+            (left_out(&residency, HERE), left_out(&residency, NEXT)),
+            (0, 286)
+        );
+        assert!(resident(&ws, &here) && !resident(&ws, &next));
+
+        crate::app::complete_player_teleport_at(
+            next,
+            ws.character.as_mut().expect("a body"),
+            &mut crate::character::MovementCommands::default(),
+            &mut crate::character::CharacterInput::default(),
+            |_| {},
+        );
+        let _ = residency.release_for_teleport(&mut ws, &cfg, next.cell.landblock());
+        residency.stream(&mut ws, &store, &cfg);
+        assert_eq!(
+            (left_out(&residency, HERE), left_out(&residency, NEXT)),
+            (178, 0)
+        );
+        assert!(!resident(&ws, &here) && resident(&ws, &next));
+
+        // The server putting the player back, with no teleport to build the window again.
+        let _ = crate::app::complete_player_blip_at(
+            here,
+            ws.character.as_mut().expect("a body"),
+            |_| {},
+        );
+        residency.stream(&mut ws, &store, &cfg);
+        assert_eq!(left_out(&residency, HERE), 0);
+        assert!(resident(&ws, &here));
     }
 
     /// In each room of a dungeon (`0x01D9`) the standable point is where the body fits: none of its

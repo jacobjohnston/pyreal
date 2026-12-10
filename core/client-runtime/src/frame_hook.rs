@@ -274,6 +274,11 @@ pub trait Places {
     ) -> Option<bool> {
         None
     }
+    /// Whether `cell` is an interior with no view of the sky, as a dungeon's are and a
+    /// building's are not; `None` where it cannot tell.
+    fn sealed(&self, _cell: pyreal_primitives::CellId) -> Option<bool> {
+        None
+    }
 }
 
 /// No positions: a frame with no world.
@@ -353,6 +358,10 @@ impl Places for StreamPlaces<'_> {
         to: &pyreal_primitives::Position,
     ) -> Option<bool> {
         self.sight?.walkable(from, to)
+    }
+
+    fn sealed(&self, cell: pyreal_primitives::CellId) -> Option<bool> {
+        self.sight?.sealed(cell)
     }
 }
 

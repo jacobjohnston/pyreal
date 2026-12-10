@@ -434,6 +434,7 @@ impl Bridge {
             s
         });
         stream.staged = self.staged;
+        stream.player_cell = ws.character.as_ref().map(|c| c.position().cell.0);
         let was_jumping = stream.jumping();
         let changed = if self.settle {
             stream.finish(engine, loader, self.viewer, eye)

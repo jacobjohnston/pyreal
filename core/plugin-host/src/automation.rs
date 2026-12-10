@@ -23,12 +23,20 @@
 //! The buyer's side of a shop window between two Pyreal clients runs here too
 //! ([`shop`](mod@shop)), hiding its compact lines from chat.
 
+mod areas;
 pub mod auto_vendor;
 pub mod autotrade;
 pub mod away;
 pub mod combat;
 mod deaths;
+pub mod dun_explore;
+mod dun_nav_to;
+pub mod dun_patrol;
+pub mod dun_routes;
+pub mod dun_sidecar;
+pub mod fellow;
 pub mod files;
+pub mod hazard_words;
 pub mod hunt;
 pub mod inventory;
 pub mod items;
@@ -37,6 +45,8 @@ pub mod knobs;
 pub mod loot_edit;
 pub mod metas;
 pub mod metawords;
+pub mod navwords;
+mod pickup;
 pub mod recall;
 pub mod route_edit;
 pub mod scribe;
@@ -157,6 +167,11 @@ pub const NATIVE: &str = "native automation";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
     Pause,
+    /// A typed stop command, or the meta's (`by_meta`): a pause whose line says who asked
+    /// (RynthAi's MacroStopWho).
+    PauseByCommand {
+        by_meta: bool,
+    },
     /// Pause for this many seconds; it resumes by itself.
     PauseFor(u32),
     Resume,
@@ -180,6 +195,8 @@ pub struct ClientWorld {
     pub(crate) halted: bool,
     /// The halt stops the engine's action in flight for another: its attack is aborted too.
     pub(crate) cancelled: bool,
+    /// The engine's actions that had no answer in its time, for the host's queue to let go of.
+    pub(crate) timed_out: Vec<ActionId>,
     pub(crate) peace: bool,
     pub(crate) told: Vec<String>,
     pub(crate) log_out: bool,
@@ -264,6 +281,7 @@ impl ClientWorld {
             outbox: Vec::new(),
             halted: false,
             cancelled: false,
+            timed_out: Vec::new(),
             peace: false,
             told: Vec::new(),
             log_out: false,
@@ -273,6 +291,24 @@ impl ClientWorld {
             recall_asked: false,
         }
     }
+}
+
+/// Whether another player could have written the line, so the looter must not act on it.
+fn players_words(ty: u8, body: &str) -> bool {
+    use pyreal_client_model::chat::text_type as t;
+    matches!(
+        u32::from(ty),
+        t::SPEECH
+            | t::SPEECH_DIRECT
+            | t::SPEECH_DIRECT_SEND
+            | t::CHANNEL
+            | t::CHANNEL_SEND
+            | t::SOCIAL
+            | t::SOCIAL_SEND
+            | t::EMOTE
+            | t::ALLEGIANCE
+            | t::FELLOWSHIP
+    ) || body.contains(", \"")
 }
 
 impl World for ClientWorld {
@@ -319,6 +355,10 @@ impl World for ClientWorld {
     fn cancel(&mut self, _id: ActionId) {
         self.halted = true;
         self.cancelled = true;
+    }
+
+    fn timed_out(&mut self, id: ActionId) {
+        self.timed_out.push(id);
     }
 
     fn peace(&mut self) {
@@ -411,6 +451,15 @@ pub fn catalogue_with_burn(
             spells.push(s);
         }
     }
+    let shared: Vec<Spell> = table
+        .spells
+        .iter()
+        .filter(|(_, b)| is_fellowship(b))
+        .filter_map(|(id, b)| lasting_spell(*id, b))
+        .collect();
+    for b in shared.iter().filter_map(|s| table.spells.get(&s.id)) {
+        comps.extend(b.comps.iter().copied());
+    }
     let shape = |text: &str| -> String {
         text.chars()
             .map(|c| if c.is_ascii_digit() { '#' } else { c })
@@ -489,6 +538,12 @@ pub fn catalogue_with_burn(
         .with_burn(burn)
         .with_vital_spells(vitals)
         .with_other_vital_spells(others)
+        .with_fellowship_spells(shared)
+}
+
+/// A spell that reaches a whole fellowship.
+fn is_fellowship(b: &SpellBase) -> bool {
+    b.bitfield & pyreal_client_model::magic::spell_index::FELLOWSHIP_SPELL != 0
 }
 
 /// One spell table row as a spell Follow and Assist casts on its leader: a Life Magic boost cast
@@ -601,9 +656,17 @@ fn unenchantable(world: &pyreal_client_model::World, id: ObjectId) -> bool {
 /// One spell table row as the engine's spell, when it is an enchantment of a school.
 #[must_use]
 pub fn spell_of(id: u32, b: &SpellBase) -> Option<Spell> {
+    // A fellowship's are kept apart, in no family.
+    if is_fellowship(b) {
+        return None;
+    }
+    lasting_spell(id, b)
+}
+
+fn lasting_spell(id: u32, b: &SpellBase) -> Option<Spell> {
     use pyreal_client_model::magic::spell_index;
-    // Enchantments only: a buff that lasts (not a fellowship's, not a boost or a bolt).
-    if b.meta_spell_type != 1 || b.bitfield & spell_index::FELLOWSHIP_SPELL != 0 {
+    // Enchantments only: a buff that lasts (not a boost or a bolt).
+    if b.meta_spell_type != 1 {
         return None;
     }
     let school = School::from_table(b.school)?;
@@ -643,7 +706,8 @@ pub fn spell_of(id: u32, b: &SpellBase) -> Option<Spell> {
 
 /// Auto-Buff's settings for the character, from its `[auto_buff]` table: `profile`,
 /// `rebuff_minutes`, `idle_minutes`, `refresh_minutes`, `items`, `cast_over_item_buffs`,
-/// `swap_to_caster`, `[[profiles]]` with `name` and `families`, `[recharge]` with `on`,
+/// `swap_to_caster`, `recast_dispelled`, `skip_unusable`, `cast_interval_ms`,
+/// `use_buff_items`, `fellowship_buffs`, `[[profiles]]` with `name` and `families`, `[recharge]` with `on`,
 /// `below_percent` and `sources`, `extra` and `skip` families, and `[[item]]` rows of `name` or
 /// `id`, `families` and `never`.
 #[must_use]
@@ -696,6 +760,14 @@ pub fn buff_settings(text: &str) -> (BuffSettings, Option<String>) {
     }
     if let Some(b) = doc.get("swap_to_caster").and_then(toml::Value::as_bool) {
         s.swap_to_caster = b;
+    }
+    let flag = |k: &str, d: bool| doc.get(k).and_then(toml::Value::as_bool).unwrap_or(d);
+    s.recast_dispelled = flag("recast_dispelled", s.recast_dispelled);
+    s.skip_unusable = flag("skip_unusable", s.skip_unusable);
+    s.use_items = flag("use_buff_items", s.use_items);
+    s.fellowship = flag("fellowship_buffs", s.fellowship);
+    if let Some(ms) = int(&doc, "cast_interval_ms") {
+        s.cast_interval = Duration::from_millis(u64::try_from(ms.clamp(100, 1500)).unwrap_or(400));
     }
     if let Some(list) = doc.get("profiles").and_then(toml::Value::as_array) {
         for p in list.iter().filter_map(toml::Value::as_table) {
@@ -933,12 +1005,15 @@ pub struct Native {
     clock: Arc<dyn Clock>,
     /// The host's action ids of the engine's actions still queued or out, and the engine's.
     in_flight: BTreeMap<i64, ActionId>,
+    /// The route leg last handed to the navigation: the host's id and the engine's.
+    leg_walk: Option<(i64, ActionId)>,
     /// Where floors hurt the character since the travel was last told.
-    hazards_hurt: Vec<Position>,
     /// The rooms found of each dungeon, by landblock, and the search under way: its dungeon and
     /// when it was asked. A search holds no action and nothing stops it.
     rooms_found: BTreeMap<u16, Arc<pyreal_automation::hunt::Rooms>>,
     rooms_asking: Option<(u16, f64)>,
+    /// A route's chat lines that are no bot's command, to go where a typed line goes.
+    route_lines: Vec<String>,
     /// The walks the area hunt weighs monsters by, being found.
     walks: walks::WalkAsking,
     /// Answers the host settled since the last tick.
@@ -965,6 +1040,9 @@ pub struct Native {
     scribe: scribe::Desk,
     /// What the Rynth looter's chest looter is at.
     chest_shown: pyreal_automation::ChestShown,
+    salvage_shown: pyreal_automation::SalvageShown,
+    /// RynthAi's watch on a character busy long after its fight ended (`AnimStuckWatch`).
+    anim_stuck: pyreal_automation::anim_stuck::AnimStuckWatch,
     /// AutoVendor: its settings, its run at the open vendor and its command words.
     vendoring: auto_vendor::Vendoring,
     /// The loot editor's profiles and its test.
@@ -1005,9 +1083,26 @@ pub struct Native {
     buff_need: pyreal_automation::BuffNeed,
     /// A meta asked NeedToBuff: the character is read for it though nothing is switched on.
     need_asked: std::sync::atomic::AtomicBool,
+    /// The buffs left out were asked for: said once the character is read.
+    left_out_asked: bool,
+    pickup: pickup::Pickup,
+    fellow: fellow::Fellow,
     /// The shop window opened on another player's shop.
     browsing: Option<shop::Browsing>,
     autotrade: autotrade::AutoTrade,
+    /// Dead, or stopped by Staying Safe, at the last frame.
+    downed: bool,
+    /// Hunting a route was on at the last frame.
+    routing: bool,
+    /// RynthAi's Dungeon Patrol: the patrol laid by the travel and walked as Hunting a route.
+    pub dun_patrol: dun_patrol::DunPatrol,
+    /// RynthAi's Dungeon Explore: every room walked once, laid by the travel.
+    pub dun_explore: dun_explore::DunExplore,
+    /// Hunt On Login (RynthAi's Patrol On Login with it) waits for the character's place, which
+    /// says whether it patrols a dungeon or hunts outdoors.
+    login_start: bool,
+    /// When the objects were last looked through for lava and acid pools (frame time).
+    hazards_seen_at: Option<f64>,
     /// Keep Hunting While I Am Away: the engine's hold on it and the client's share.
     pub away: pyreal_automation::AwayHandle,
     pub away_host: away::AwayHost,
@@ -1023,10 +1118,14 @@ pub struct Native {
     pub where_to_hunt: hunt::WhereToHunt,
     pub route_trouble: Option<String>,
     /// The route open in the Navigation window, the object selected in the game as it saw it,
-    /// and the dungeon whose rooms it waits for to make a route of them.
+    /// and the dungeon of the patrol's lap it was last given.
     pub route_edit: route_edit::RouteEdit,
     nav_picked: Option<route_edit::Picked>,
-    nav_dungeon_route: Option<u16>,
+    nav_lap_landblock: Option<u16>,
+    /// RynthAi's dungeon route maker (`/ra dunroute`, `/ra dunpatrol-save`).
+    pub dun_routes: dun_routes::DunRoutes,
+    /// RynthAi's `/ra dunnav-to` and its walk-only trip.
+    dun_nav_to: dun_nav_to::DunNavTo,
     /// RynthAi's recall spells with their names in the world's spell table, once it is read.
     pub nav_recalls: Vec<(u32, String)>,
     /// The switches, toggles and pause kept in `[kept.automation]`, and what the file holds.
@@ -1201,6 +1300,7 @@ impl Native {
         ));
         let rynth = RynthLoot::new(rynth);
         let chest_shown = rynth.chest_shown();
+        let salvage_shown = rynth.salvage_shown();
         engine.add(Box::new(LootSwitch::new(
             AutoLoot::new(loot),
             rynth,
@@ -1214,7 +1314,10 @@ impl Native {
         for a in fights {
             engine.add(a);
         }
-        let where_to_hunt: hunt::WhereToHunt = settings_file(dir, hunt::FILE, hunt::where_to_hunt);
+        let mut where_to_hunt: hunt::WhereToHunt =
+            settings_file(dir, hunt::FILE, hunt::where_to_hunt);
+        // A patrol does not outlast the session: Patrol On Login starts one afresh.
+        where_to_hunt.patrol = false;
         let (hunts, hunt_handle) = pyreal_automation::hunting::<Command>(
             where_to_hunt.settings(),
             Some(combat_handle.clone()),
@@ -1250,6 +1353,7 @@ impl Native {
         }
         away.set_resume(hunt_handle.resume());
         let autotrade = autotrade::AutoTrade::new(&doc);
+        let fellow = fellow::Fellow::new(&doc.section("fellowship"));
         engine.add(autotrade.holder());
         let mut asks = Vec::new();
         let mut kept_automation = kept::Kept::default();
@@ -1267,21 +1371,13 @@ impl Native {
             pause_why = k.why.clone();
             kept_automation = k;
         }
-        // Hunt On Login (RynthAi's): Auto-Combat and Hunting an area go on at login, whatever
-        // was on when the character left, through the gate as the rest.
-        if where_to_hunt.on_login {
-            for f in [BotFeature::Combat, BotFeature::CombatRoam] {
-                if !asks
-                    .iter()
-                    .any(|a| matches!(a, Ask::Switch(g, true) if *g == f))
-                {
-                    asks.push(Ask::Switch(f, true));
-                }
-            }
-        }
+        // Hunt On Login and Patrol On Login (RynthAi's, one switch here) start once the
+        // character's place is known ([`Native::login_start`]).
+        let login_start = where_to_hunt.on_login;
         let _ = character;
         let mut metas_host = metas::Metas::default();
         metas_host.dir = files.as_ref().map(files::layout::Files::metas_dir);
+        metas_host.routes = files.as_ref().map(files::layout::Files::routes_dir);
         metas_host.relist();
         // The runner forgets the meta it had, for this character's own.
         metas_host
@@ -1308,9 +1404,10 @@ impl Native {
             character: character.to_owned(),
             clock,
             in_flight: BTreeMap::new(),
-            hazards_hurt: Vec::new(),
+            leg_walk: None,
             rooms_found: BTreeMap::new(),
             rooms_asking: None,
+            route_lines: Vec::new(),
             walks: walks::WalkAsking::default(),
             server_status: pyreal_automation::StatusOutbox::new(),
             settled: Vec::new(),
@@ -1327,6 +1424,8 @@ impl Native {
             looting,
             scribe: scribe::Desk::default(),
             chest_shown,
+            salvage_shown,
+            anim_stuck: pyreal_automation::anim_stuck::AnimStuckWatch::default(),
             vendoring,
             loot_edit: loot_edit::Desk::default(),
             settings_serial: next_serial(),
@@ -1349,8 +1448,17 @@ impl Native {
             asked_options,
             buff_need,
             need_asked: std::sync::atomic::AtomicBool::new(false),
+            left_out_asked: false,
+            pickup: pickup::Pickup::default(),
+            fellow,
             browsing: None,
             autotrade,
+            downed: false,
+            routing: false,
+            dun_patrol: dun_patrol::DunPatrol::default(),
+            dun_explore: dun_explore::DunExplore::default(),
+            login_start,
+            hazards_seen_at: None,
             away,
             away_host,
             recall_settings,
@@ -1362,7 +1470,9 @@ impl Native {
             route_trouble,
             route_edit: route_edit::RouteEdit::default(),
             nav_picked: None,
-            nav_dungeon_route: None,
+            nav_lap_landblock: None,
+            dun_routes: dun_routes::DunRoutes::default(),
+            dun_nav_to: dun_nav_to::DunNavTo::default(),
             nav_recalls: Vec::new(),
             kept_written: kept_automation.clone(),
             kept: kept_automation,
@@ -1372,6 +1482,12 @@ impl Native {
             metas_kept: (chosen, meta_on),
         };
         // The Navigation window opens on the route Hunting a route follows.
+        native.nav_settings_read();
+        // VirindiTank routes left where the route list can't see them, said once.
+        let strays = native.nav_strays_notice();
+        if !strays.is_empty() {
+            native.world.told.push(strays);
+        }
         native.nav_route_chosen();
         native
     }
@@ -1388,6 +1504,30 @@ impl Native {
     /// Where to Hunt changed in the window: the route read, the area and the revisit time set,
     /// and all of it kept.
     pub fn set_where_to_hunt(&mut self, w: hunt::WhereToHunt) {
+        // The Patrol key lays the patrol afresh from where the character stands, or with Explore
+        // chosen starts the explore.
+        if w.patrol && !self.where_to_hunt.patrol {
+            if w.coverage == pyreal_automation::Coverage::Explore {
+                self.dun_explore.want_key();
+            } else {
+                self.dun_patrol.want_start();
+            }
+        }
+        self.apply_where_to_hunt(w);
+    }
+
+    /// Show the Patrol key on or off, kept as the rest of Where to Hunt is, with no start.
+    fn set_patrol_flag(&mut self, on: bool) {
+        if self.where_to_hunt.patrol == on {
+            return;
+        }
+        let mut w = self.where_to_hunt.clone();
+        w.patrol = on;
+        self.apply_where_to_hunt(w);
+    }
+
+    /// Where to Hunt set, read and kept.
+    fn apply_where_to_hunt(&mut self, w: hunt::WhereToHunt) {
         if w == self.where_to_hunt {
             return;
         }
@@ -1674,7 +1814,6 @@ impl Native {
                 }
                 // Said only of the dungeon the character still stands in; elsewhere it is asked again.
                 Err(why) if here == Some(asked) => {
-                    self.nav_rooms_not_found(asked, &why);
                     self.hunt.rooms_not_found(asked, &why);
                 }
                 Err(_) => {}
@@ -1691,12 +1830,7 @@ impl Native {
                 self.world.obs.rooms = Some(Arc::clone(r));
             }
         }
-        let Some(wanted) = self
-            .hunt
-            .rooms_wanted()
-            .or(self.nav_dungeon_route)
-            .filter(|d| Some(*d) == here)
-        else {
+        let Some(wanted) = self.hunt.rooms_wanted().filter(|d| Some(*d) == here) else {
             return;
         };
         if self.rooms_found.contains_key(&wanted) {
@@ -1705,7 +1839,6 @@ impl Native {
         match self.rooms_asking {
             Some((d, at)) if d == wanted && now - at >= ROOMS_TOO_LONG => {
                 self.rooms_asking = None;
-                self.nav_rooms_not_found(wanted, "it took too long");
                 self.hunt.rooms_not_found(wanted, "it took too long");
             }
             Some((d, _)) if d == wanted => {}
@@ -1866,6 +1999,15 @@ impl Native {
     #[must_use]
     pub fn chest_seen(&self) -> pyreal_automation::ChestSeen {
         self.chest_shown
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    /// How salvaging stands under the Rynth looter.
+    #[must_use]
+    pub fn salvage_seen(&self) -> pyreal_automation::SalvageSeen {
+        self.salvage_shown
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default()
@@ -2105,6 +2247,18 @@ impl Native {
     }
 
     /// Carry out a bot's command line, as though the player typed it: what came of it.
+    /// The landblocks Hunting a route's area check asks about, read from the game's data.
+    pub fn read_landblocks(&mut self, data: &dyn crate::gamedata::PluginGameData) {
+        for block in self.hunt.blocks_wanted() {
+            self.hunt.learn_block(block, areas::landblock(data, block));
+        }
+    }
+
+    /// A route's chat lines that go where a typed line goes, since the last ask.
+    pub fn take_route_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.route_lines)
+    }
+
     fn run_bot_line(&mut self, line: &str) -> String {
         let mut words = line.split_whitespace().map(str::to_owned);
         let verb = words
@@ -2522,11 +2676,13 @@ impl Native {
             self.built = None;
         }
         self.observe(frame);
+        self.say_left_out();
         self.serve_loot_test(frame);
         self.rooms_answered(frame, nav);
         self.walks_answered(frame, nav);
         self.nav_frame(frame);
         self.say(frame, policy);
+        self.login_start_step();
         for ask in std::mem::take(&mut self.asks) {
             self.carry_ask(ask);
         }
@@ -2536,7 +2692,38 @@ impl Native {
             }
         }
         self.world.obs.recalling = self.death_recall.pending();
+        // A route leg has no timeout while the navigation still walks it.
+        self.leg_walk = self
+            .leg_walk
+            .filter(|(h, _)| self.in_flight.contains_key(h) && nav.works_on(NATIVE, *h));
+        self.world.obs.working = self.leg_walk.map(|(_, id)| id);
         self.engine.tick(&mut self.world);
+        // A death or a safety stop ends a visit to a vendor and a trade under way. Both are
+        // looked at again once the player starts them.
+        let dead = frame
+            .world
+            .player
+            .and_then(|p| frame.view.vital(p, pyreal_client_contract::Vital::Health))
+            .is_some_and(|(now, _)| now == 0);
+        let downed = dead || self.engine.hard_stop().is_some();
+        if downed && !self.downed {
+            self.vendoring.cancel();
+            self.stop_trading();
+        }
+        self.downed = downed;
+        // The Patrol key goes off when Hunting a route does, whatever turned it off, unless the
+        // patrol is being started. The patrol keeps its route and goes on when it is on again.
+        let routing = self.engine.is_on(BotFeature::CombatRoute);
+        if self.routing
+            && !routing
+            && self.where_to_hunt.patrol
+            && !self.dun_patrol.is_starting()
+            && !self.dun_explore.is_active()
+        {
+            self.set_patrol_flag(false);
+        }
+        self.routing = routing;
+        self.dun_patrol_step(frame, nav, actions);
         let root = self
             .files
             .as_ref()
@@ -2549,6 +2736,10 @@ impl Native {
         );
         self.carry_out(frame, actions, nav, printed, chat_out);
         self.auto_vendor_step(frame, actions, nav, printed, chat_out);
+        // After `carry_out`, as AutoTrade is, so the engine's halt drops nothing of theirs.
+        self.pickup_step(frame, actions);
+        let asked = actions.take_meta_fellowship();
+        self.fellow_step(asked, frame, actions);
         // After `carry_out`, whose halt would drop what AutoTrade had just queued.
         self.trade_step(frame, actions, chat_out);
         self.recalls(frame, actions, chat_out);
@@ -2583,6 +2774,21 @@ impl Native {
                     }
                 }
             }
+            Ask::PauseByCommand { by_meta } => {
+                self.scribe.paused = false;
+                let who = if by_meta {
+                    "the meta"
+                } else {
+                    "a typed stop command"
+                };
+                self.engine.pause_by(&mut self.world, who, !by_meta);
+                if matches!(
+                    self.engine.phase(),
+                    pyreal_automation::Phase::Paused { until: None }
+                ) {
+                    self.kept.set_paused(true);
+                }
+            }
             Ask::PauseFor(secs) => {
                 self.scribe.paused = false;
                 let d = std::time::Duration::from_secs(u64::from(secs));
@@ -2601,6 +2807,10 @@ impl Native {
                 self.engine.panic(&mut self.world);
             }
             Ask::Switch(f, on) => {
+                // A route walked to its end starts over at step 1 when turned on again.
+                if f == BotFeature::CombatRoute && on && self.hunt.route_finished() {
+                    self.hunt.set_next(Some(0));
+                }
                 let before = self.kept_on();
                 let was_stopped =
                     matches!(self.engine.phase(), pyreal_automation::Phase::Stopped(_));
@@ -2626,6 +2836,8 @@ impl Native {
         }
         if matches!(ask, Ask::StopAll | Ask::Panic) {
             self.vendoring.cancel();
+            self.pickup.cancel();
+            self.fellow.cancel();
             self.stop_trading();
             self.kept.ended();
         }
@@ -2761,20 +2973,44 @@ impl Native {
             }
             self.in_flight.clear();
         }
+        // An action the engine stopped waiting for leaves the host's queue, so the next is not
+        // held behind it. The rest of the queue and the navigation are left alone.
+        for id in std::mem::take(&mut self.world.timed_out) {
+            let host = self
+                .in_flight
+                .iter()
+                .find_map(|(h, e)| (*e == id).then_some(*h));
+            if let Some(h) = host {
+                self.in_flight.remove(&h);
+                actions.drop_action(NATIVE, h);
+            }
+        }
         if std::mem::take(&mut self.world.peace) {
             let args = Value::map().with("mode", "peace");
             if let Ok(plan) = crate::actions::plan("combat.set_mode", &args, frame) {
                 let _ = actions.push(NATIVE, plan, now);
             }
         }
+        // What a salvage command came to.
+        if let Ok(mut shown) = self.salvage_shown.lock() {
+            self.world.told.append(&mut shown.said);
+        }
+        self.world.told.extend(nav.take_said());
+        // Busy long after the fight with nothing to fight: said in the log (`TickAnimStuck`). The
+        // client's busy count stands in for RynthAi's animation queue.
+        let step = self.anim_stuck.sample(
+            now,
+            frame.world.magic.busy_count > 0,
+            self.combat.target().is_some(),
+        );
+        if let Some(line) = pyreal_automation::anim_stuck::AnimStuckWatch::line(step) {
+            tracing::info!(target: "automation", "{line}");
+        }
         for line in std::mem::take(&mut self.world.told) {
             printed.push(line_of(&line));
         }
         if std::mem::take(&mut self.world.log_out) {
             frame.session_request(pyreal_client_runtime::frame_hook::SessionRequest::LogOff);
-        }
-        for at in std::mem::take(&mut self.hazards_hurt) {
-            nav.tell_hazard(at);
         }
         // The watchdog's own moves: a jump backwards, or a run back to a place.
         let watchdog = if std::mem::take(&mut self.world.unstick) {
@@ -2783,6 +3019,7 @@ impl Native {
                 hold: 0.3,
                 walk: false,
                 direction: Some(pyreal_client_runtime::frame_hook::NavKey::Backward),
+                settle: false,
             })
         } else {
             self.world.go_to.take().map(|p| crate::nav::Goal::MoveTo {
@@ -2816,12 +3053,27 @@ impl Native {
                     continue;
                 }
             };
-            // A route's bot command: carried out here, and said what came of it.
+            // A route's chat line, as if typed: a bot's command is carried out here and said what
+            // came of it; anything else goes where a typed line goes, with the next frame.
             if let Command::BotLine(line) = &cmd {
-                let said = self.run_bot_line(line);
-                // Empty: what comes of it is said as it happens.
-                if !said.is_empty() {
-                    self.world.told.push(said);
+                if bot_line(line) {
+                    let said = self.run_bot_line(line);
+                    // Empty: what comes of it is said as it happens.
+                    if !said.is_empty() {
+                        self.world.told.push(said);
+                    }
+                } else {
+                    self.route_lines.push(line.clone());
+                }
+                self.world.obs.answers.push((id, Ok(())));
+                continue;
+            }
+            // The stop after a teleport: the walk under way and the run lock let go.
+            if matches!(cmd, Command::Stop) {
+                if nav.owner() == Some(NATIVE) {
+                    if let Some(s) = nav.stop(NATIVE) {
+                        actions.settle_later(s);
+                    }
                 }
                 self.world.obs.answers.push((id, Ok(())));
                 continue;
@@ -2869,22 +3121,45 @@ impl Native {
                     continue;
                 }
                 let here = frame.places.player();
-                let target = hunt::walk_target(here.as_ref(), &to);
+                let sealed = here.and_then(|h| frame.places.sealed(h.cell)) == Some(true);
+                let target = hunt::walk_target(here.as_ref(), &to, sealed);
                 let host_id = actions.allocate();
                 self.in_flight.insert(host_id, id);
-                if here.is_some_and(|h| nav.goes_straight(frame, &h, &target, now)) {
+                let straight = here.is_some_and(|h| nav.goes_straight(frame, &h, &target, now));
+                // A route's leg is RynthAi's walk to its waypoint: where it can't go straight it
+                // goes round by a journey that ends when stuck, and the walk's ladder takes over
+                // from there (`NavigationEngine`'s watchdog and detours).
+                if leg.is_some() {
+                    self.leg_walk = Some((host_id, id));
+                }
+                if straight || leg.is_some() {
                     let portals = crate::nav::portals(frame);
                     let range = f64::from(within);
                     let settled = nav.start_walk(NATIVE, host_id, target, range, portals, now);
                     if let Some(leg) = leg {
-                        let next = leg.next.map(|n| hunt::walk_target(Some(&target), &n));
-                        nav.steer_as_route(leg.steering, next, leg.tight);
+                        let next = leg
+                            .next
+                            .map(|n| hunt::walk_target(Some(&target), &n, sealed));
+                        nav.steer_as_route(
+                            leg.steering,
+                            next,
+                            leg.round,
+                            leg.tight,
+                            leg.turn_first,
+                        );
+                    } else {
+                        nav.steer_as_walk(self.where_to_hunt.steering);
                     }
                     if let Some(doors) = self.where_to_hunt.opens_doors() {
                         nav.open_doors_on_walk(doors);
                     }
                     if let Some(s) = settled {
                         actions.settle_later(s);
+                    }
+                    if !straight {
+                        for s in nav.go_round() {
+                            actions.settle_later(s);
+                        }
                     }
                 } else {
                     let target = pyreal_client_runtime::travel::TravelTarget::Place(target);
@@ -2914,6 +3189,7 @@ impl Native {
                     hold: f64::from(hold.clamp(0.0, 1.0)),
                     walk: *walk,
                     direction: heading.map(|_| pyreal_client_runtime::frame_hook::NavKey::Forward),
+                    settle: true,
                 };
                 if let Some(s) = nav.start(NATIVE, host_id, goal, now) {
                     actions.settle_later(s);
@@ -2926,7 +3202,11 @@ impl Native {
                     match crate::nav::nearest_named(frame, &name, f64::from(within)) {
                         Some(object) => Command::Use(object.0),
                         None => {
-                            let why = format!("no {name} within {within:.0} metres");
+                            let why = if within.is_finite() {
+                                format!("no {name} within {within:.0} metres")
+                            } else {
+                                format!("no {name} in sight")
+                            };
                             self.world.obs.answers.push((id, Err(why)));
                             continue;
                         }
@@ -3022,7 +3302,10 @@ impl Native {
 
     /// An answer the host settled for one of the engine's actions.
     pub(crate) fn settle(&mut self, host_id: i64, result: Result<(), String>) {
-        if self.scribe_answered(host_id, &result) || self.vendoring.settle(host_id, &result) {
+        if self.scribe_answered(host_id, &result)
+            || self.vendoring.settle(host_id, &result)
+            || self.pickup.settle(host_id, &result)
+        {
             return;
         }
         if let Some(id) = self.in_flight.remove(&host_id) {
@@ -3102,19 +3385,14 @@ impl Native {
             .is_none_or(|(t, _)| frame.local_time - t >= REBUILD || frame.local_time < *t)
             || !self.world.obs.answers.is_empty();
         if in_use {
-            // What lava or acid did to the character: Escape Hazards walks back out of it, and
-            // the travel learns the floor.
-            let hits = frame
-                .chat
-                .iter()
-                .filter_map(|l| pyreal_automation::hazard::HazardHit::read(&l.body))
-                .collect::<Vec<_>>();
-            if !hits.is_empty() {
-                if let Some(at) = frame.places.player() {
-                    self.hazards_hurt.push(at);
-                }
-            }
-            self.world.obs.hazard_hits.extend(hits);
+            // What lava or acid did to the character: Escape Hazards walks back out of it. As in
+            // RynthAi, a hit marks no floor for the routes.
+            self.world.obs.hazard_hits.extend(
+                frame
+                    .chat
+                    .iter()
+                    .filter_map(|l| pyreal_automation::hazard::HazardHit::read(&l.body)),
+            );
             // The game's line for a kit used on the character: Auto-Heal settles the kit by it.
             self.world.obs.kit_results.extend(
                 frame
@@ -3189,7 +3467,7 @@ impl Native {
                 frame
                     .chat
                     .iter()
-                    .filter(|l| !l.spell_words)
+                    .filter(|l| !l.spell_words && !players_words(l.ty, &l.body))
                     .map(|l| l.body.clone()),
             );
         }
@@ -3211,16 +3489,7 @@ impl Native {
             || !self.world.obs.answers.is_empty();
         if stocking && due {
             if self.looting.rynth() {
-                let s = self.combat.settings();
-                let mut listed = s.weapons.clone();
-                listed.extend(s.weapon.clone());
-                listed.extend(s.caster.clone());
-                listed.extend(s.pets.clone());
-                listed.extend(
-                    items::assist_rows(&self.doc.section("items"))
-                        .into_iter()
-                        .map(|(name, _)| name),
-                );
+                let listed = self.looter_listed();
                 self.looting.set_listed(listed);
             }
             let inv = self.looting.build(frame);
@@ -3232,6 +3501,11 @@ impl Native {
             self.world.obs.pack_full = false;
             self.stocked = None;
         }
+    }
+
+    /// The names of the items in use, which the Rynth looter neither salvages nor drains.
+    fn looter_listed(&self) -> Vec<String> {
+        self.items_in_use().into_iter().collect()
     }
 
     /// What the client knows of the character now.
@@ -3394,6 +3668,10 @@ impl Native {
         let mut stowed = Vec::new();
         let mut mana_sources = Vec::new();
         let mut restoratives = Vec::new();
+        let mut buff_items = Vec::new();
+        let listed = self.combat.settings().weapons;
+        // A weapon in hand, or one carried that is listed to fight with (any, with no list).
+        let mut carried_weapon = false;
         let in_pack = |w: &pyreal_client_model::weenie::Weenie| {
             let holder = w.pwd.container_id;
             holder == Some(me)
@@ -3438,6 +3716,18 @@ impl Native {
                         unenchantable: unenchantable(world, id),
                     });
                 }
+                if t & item_type::WEAPON != 0
+                    && (listed.is_empty()
+                        || listed.iter().any(|n| n.eq_ignore_ascii_case(&w.pwd.name)))
+                {
+                    carried_weapon = true;
+                }
+                if pyreal_automation::buff::BUFF_ITEMS
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(&w.pwd.name))
+                {
+                    buff_items.push((id.0, w.pwd.name.clone()));
+                }
                 if let Some(r) = restorative_of(world, id, w) {
                     restoratives.push(r);
                 }
@@ -3451,6 +3741,13 @@ impl Native {
             }
         }
         pack_casters.extend(unread_casters);
+        let arms = pyreal_automation::Arms {
+            physical: weapon.is_some() || carried_weapon,
+            caster: caster.is_some() || !pack_casters.is_empty(),
+        };
+        // With nothing seen to fight with, nothing is known and no buff is left out.
+        let arms = (arms.physical || arms.caster).then_some(arms);
+        buff_items.sort_unstable();
         let vital = |v| view.vital(me, v).unwrap_or_default();
         let mana = vital(pyreal_client_contract::Vital::Mana);
         let kit_rules = match view.era().map(|e| e.era) {
@@ -3494,6 +3791,9 @@ impl Native {
             fighting,
             busy: world.magic.busy_count > 0,
             items_ready: world.ready_for_inventory_request().is_ok(),
+            arms,
+            buff_items,
+            in_fellowship: view.fellowship().is_some(),
         })
     }
 }
@@ -3661,6 +3961,7 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
         | Command::BotLine(_)
         | Command::Jump { .. }
         | Command::Face(_)
+        | Command::Stop
         | Command::UseNamed { .. }
         | Command::WalkThrough(_) => {
             return Err("not an action of the host's queue".into());
@@ -3686,6 +3987,18 @@ fn line_of(text: &str) -> pyreal_client_contract::chat::interface::ChatMessage {
     }
 }
 
+/// Whether a route's chat line is a bot's command (`/ra`, `/vt`, `/mt`, `/ub`), which the client
+/// carries out itself.
+fn bot_line(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with(['/', '@'])
+        && line
+            .split_whitespace()
+            .next()
+            .map(|w| w.trim_start_matches(['/', '@']).to_lowercase())
+            .is_some_and(|verb| crate::botwords::BOT_VERBS.contains(&verb.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -3704,6 +4017,29 @@ mod tests {
             utc_offset_secs: 0,
         }));
         Native::with(clock, Log::in_memory(), "Alba", None)
+    }
+
+    #[test]
+    fn salvage_by_command_is_the_rynth_looters_and_waits_for_auto_loot() {
+        let mut n = native();
+        assert!(n
+            .run_bot_line("/ub autosalvage")
+            .contains("/ra looter rynth"));
+        n.set_looter(true).expect("picked");
+        assert_eq!(
+            n.run_bot_line("/ub autosalvage force"),
+            "Switch Auto-Loot on first. It does the salvaging."
+        );
+        assert!(n
+            .run_bot_line("/ra salvstate")
+            .starts_with("Salvage is idle."));
+        // Both switches start off, and the command sets only the one for the main pack.
+        let (s, _) = n.rynth_loot_choice();
+        assert!(!s.salvage_carried && !s.salvage_main_only);
+        n.run_bot_line("/ub opt set AutoSalvage.OnlyFromMainPack true");
+        assert!(n.rynth_loot_choice().0.salvage_main_only);
+        // A meta's CombineSalvage reaches the Rynth looter's own switch.
+        n.meta_setting("CombineSalvage", "false").expect("taken");
     }
 
     /// The engine's world takes only a tell to a plain name for a chat line: no other command,
@@ -4003,5 +4339,18 @@ mod tests {
         assert!(w.can_recall());
         assert!(w.recall());
         assert!(w.recall_asked);
+    }
+
+    /// A route's chat line is a bot's command only when its verb is one; anything else goes
+    /// where a typed line goes (RynthAi's `ChatSubmit`).
+    #[test]
+    fn a_route_line_is_a_bots_command_only_by_its_verb() {
+        assert!(super::bot_line("/vt nav load Mine"));
+        assert!(super::bot_line("  @RA start"));
+        assert!(super::bot_line("/ub"));
+        assert!(!super::bot_line("/tell Bob hi"));
+        assert!(!super::bot_line("/vtank"));
+        assert!(!super::bot_line("Hello there"));
+        assert!(!super::bot_line("vt nav load Mine"));
     }
 }

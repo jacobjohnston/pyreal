@@ -128,3 +128,35 @@ fn activity_state_names_are_the_plans() {
         ]
     );
 }
+
+/// The turn names the activity the controller chose, as RynthAi's arbiter writes `BotAction`: the
+/// higher rank while both want it, the other once that lets go, and none when nothing wants it.
+#[test]
+fn the_turn_names_the_chosen_activity_and_none_when_nothing_wants_it() {
+    let mut r = Rig::new();
+    let heal = r.add(
+        TestActivity::new("auto-heal", Priority::Vitals, Some(BotFeature::Vitals)),
+        None,
+        None,
+    );
+    let fight = r.add(
+        TestActivity::new("auto-combat", Priority::Combat, Some(BotFeature::Combat)),
+        None,
+        None,
+    );
+    r.on(BotFeature::Vitals).unwrap();
+    r.on(BotFeature::Combat).unwrap();
+    let turn = |r: &Rig| r.auto.status().turn;
+    r.tick();
+    assert_eq!(turn(&r), None);
+    fight.borrow_mut().want = Some("A drudge is close.".into());
+    heal.borrow_mut().want = Some("Health is under its line.".into());
+    r.after(0.1);
+    assert_eq!(turn(&r).as_deref(), Some("auto-heal"));
+    heal.borrow_mut().want = None;
+    r.after(0.1);
+    assert_eq!(turn(&r).as_deref(), Some("auto-combat"));
+    fight.borrow_mut().want = None;
+    r.after(0.1);
+    assert_eq!(turn(&r), None);
+}

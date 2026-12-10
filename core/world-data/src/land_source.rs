@@ -115,6 +115,12 @@ pub struct DatLandSource {
     loader: Mutex<EnvCellLoader>,
     /// Blocks whose cells have already been pulled, so a second scroll over the same block is free.
     prefetched: Mutex<std::collections::BTreeSet<u16>>,
+    /// Of those, the blocks holding every one of their cells. The rest were pulled without the
+    /// ones sealed off from outdoors ([`Self::load_open_block_cells`]).
+    whole: Mutex<std::collections::BTreeSet<u16>>,
+    /// Built blocks whose listed cells, ascending, have none of their static objects: the window
+    /// built them while the player was elsewhere.
+    bare: Mutex<BTreeMap<u16, Vec<CellId>>>,
     /// Of those, the blocks the window has built with their static objects
     /// ([`Self::load_built_block_cells`]). A block leaves the set only when it is released, which
     /// is when its static objects' bodies go: one the window later holds without drawing them
@@ -171,6 +177,8 @@ impl DatLandSource {
             building_stats: Mutex::new(BuildingLoadStats::default()),
             loader: Mutex::new(EnvCellLoader::new()),
             prefetched: Mutex::new(std::collections::BTreeSet::new()),
+            whole: Mutex::new(std::collections::BTreeSet::new()),
+            bare: Mutex::new(BTreeMap::new()),
             built: Mutex::new(std::collections::BTreeSet::new()),
             ahead: Mutex::new(std::collections::BTreeSet::new()),
             missing: Mutex::new(std::collections::BTreeSet::new()),
@@ -251,12 +259,26 @@ impl DatLandSource {
             .map_or(0, |b| b.values().filter(|v| v.is_some()).count())
     }
 
-    /// [`Self::load_block_cells`] for the local body arriving in `block`. The body stands in the
-    /// cells at once; a block the window has not built yet has none of its static objects, so
-    /// until the window builds it ([`Self::load_built_block_cells`]) or releases it, its cells are
-    /// loaded ahead of them ([`LandSource::cells_loaded_ahead`]), whatever else pulled them first.
-    pub fn load_block_cells_ahead(&self, block: LandblockId) {
-        if !self.built.lock().is_ok_and(|b| b.contains(&block.0)) {
+    /// [`Self::load_block_cells`] for the local body arriving in `cell`. The body stands in the
+    /// block's cells at once; a block the window has not built yet, or built without that cell's
+    /// static objects, is missing them, so until the window builds it
+    /// ([`Self::load_built_block_cells`]) or releases it, its cells are loaded ahead of them
+    /// ([`LandSource::cells_loaded_ahead`]), whatever else pulled them first.
+    pub fn load_block_cells_ahead(&self, cell: CellId) {
+        #[allow(clippy::cast_possible_truncation)]
+        // LINT-OK: a cell id's top 16 bits are its landblock. Not a float conversion.
+        let block = LandblockId((cell.0 >> 16) as u16);
+        let bare = self.bare.lock().is_ok_and(|b| {
+            b.get(&block.0)
+                .is_some_and(|l| l.binary_search_by_key(&cell.0, |c| c.0).is_ok())
+        });
+        let whole = self.built.lock().is_ok_and(|mut b| {
+            if bare {
+                b.remove(&block.0);
+            }
+            b.contains(&block.0)
+        });
+        if !whole {
             if let Ok(mut ahead) = self.ahead.lock() {
                 ahead.insert(block.0);
             }
@@ -270,30 +292,58 @@ impl DatLandSource {
     /// ([`Self::load_built_block_cells`]) or releases it. A block already built with them keeps
     /// their bodies until it is released, so it stays whole.
     pub fn load_block_cells_before_statics(&self, block: LandblockId) {
-        if !self.built.lock().is_ok_and(|b| b.contains(&block.0)) {
-            if let Ok(mut ahead) = self.ahead.lock() {
-                ahead.insert(block.0);
-            }
-        }
-        self.load_block_cells(block);
+        self.load_window_block_cells(block, false, true, &[]);
     }
 
     /// [`Self::load_block_cells`] for the window building `block` with its static objects: they
     /// get their bodies next, before any other object is placed, so its cells are no longer loaded
     /// ahead of them.
     pub fn load_built_block_cells(&self, block: LandblockId) {
-        self.load_block_cells(block);
-        if let Ok(mut built) = self.built.lock() {
-            built.insert(block.0);
+        self.load_window_block_cells(block, true, true, &[]);
+    }
+
+    /// [`Self::load_built_block_cells`] when `built` and [`Self::load_block_cells_before_statics`]
+    /// when not, for a window that takes the cells sealed off from outdoors only when `whole`:
+    /// for the block the player is in. `bare` are the cells, ascending, that a built block has
+    /// none of the static objects of.
+    pub fn load_window_block_cells(
+        &self,
+        block: LandblockId,
+        built: bool,
+        whole: bool,
+        bare: &[CellId],
+    ) {
+        if !built && !self.built.lock().is_ok_and(|b| b.contains(&block.0)) {
+            if let Ok(mut ahead) = self.ahead.lock() {
+                ahead.insert(block.0);
+            }
         }
-        if let Ok(mut ahead) = self.ahead.lock() {
-            ahead.remove(&block.0);
+        if whole {
+            self.load_block_cells(block);
+        } else {
+            self.load_open_block_cells(block);
+        }
+        if built {
+            if let Ok(mut b) = self.bare.lock() {
+                if bare.is_empty() {
+                    b.remove(&block.0);
+                } else {
+                    b.insert(block.0, bare.to_vec());
+                }
+            }
+            if let Ok(mut b) = self.built.lock() {
+                b.insert(block.0);
+            }
+            if let Ok(mut ahead) = self.ahead.lock() {
+                ahead.remove(&block.0);
+            }
         }
     }
 
-    /// Prefetch the block's cells and wire its buildings to those cells.
+    /// Prefetch all the block's cells and wire its buildings to those cells. A block pulled
+    /// without its sealed cells ([`Self::load_open_block_cells`]) is given them.
     ///
-    /// **This is the only thing that reads an env cell off disk**, and it is called from the
+    /// **This and the open form are the only things that read an env cell off disk**, and it is called from the
     /// landblock loading path, never from `LandSource::env_cell` — see the module comment. It is
     /// idempotent: a block already pulled costs a set lookup.
     ///
@@ -303,44 +353,92 @@ impl DatLandSource {
     /// through the
     /// doorway (transit-cell discovery).
     pub fn load_block_cells(&self, block: LandblockId) {
+        if let Ok(mut whole) = self.whole.lock() {
+            if !whole.insert(block.0) {
+                return;
+            }
+        }
+        let fresh = self
+            .prefetched
+            .lock()
+            .map_or(true, |mut done| done.insert(block.0));
+        if fresh {
+            self.read_block(block, true);
+        } else {
+            self.keep_cells(&self.decode_block(block));
+        }
+    }
+
+    /// [`Self::load_block_cells`] without the cells sealed off from outdoors
+    /// ([`crate::env_cells::take_sealed_cells`]), for a block the player is not in. A block
+    /// already pulled is left as it is.
+    pub fn load_open_block_cells(&self, block: LandblockId) {
         if let Ok(mut done) = self.prefetched.lock() {
             if !done.insert(block.0) {
                 return;
             }
         }
+        self.read_block(block, false);
+    }
+
+    /// Every cell of the block, off disk.
+    fn decode_block(&self, block: LandblockId) -> Vec<crate::env_cells::DecodedCell> {
         // Decoded with the loader taken out of its lock, so another thread loading a block
         // meanwhile (the frame, the travel planner) finds a loader of its own there and never
         // waits on this decode. The two are put back together after.
         let Ok(mut loader) = self.loader.lock().map(|mut l| std::mem::take(&mut *l)) else {
-            return;
+            return Vec::new();
         };
         let decoded = loader.load_block(&self.store(), block.0);
         if let Ok(mut l) = self.loader.lock() {
             let meanwhile = std::mem::replace(&mut *l, loader);
             l.absorb(meanwhile);
         }
+        decoded
+    }
+
+    /// Hold the collision shape and floors of each of `decoded`.
+    fn keep_cells(&self, decoded: &[crate::env_cells::DecodedCell]) {
         if let Ok(mut cells) = self.cells.lock() {
-            for d in &decoded {
-                cells.insert(d.id.0, Arc::new(physics_geometry(d)));
+            for d in decoded {
+                cells
+                    .entry(d.id.0)
+                    .or_insert_with(|| Arc::new(physics_geometry(d)));
             }
         }
         if let Ok(mut floors) = self.floors.lock() {
-            for d in &decoded {
-                floors.insert(d.id.0, crate::env_cells::floor_surfaces(d));
+            for d in decoded {
+                floors
+                    .entry(d.id.0)
+                    .or_insert_with(|| crate::env_cells::floor_surfaces(d));
             }
         }
+    }
+
+    /// The first pull of a block: its cells, all of them when `whole`, and its buildings.
+    fn read_block(&self, block: LandblockId, whole: bool) {
+        let mut decoded = self.decode_block(block);
         // Each building portal's other-cell id is the interior cell behind the
         // building's own portal polygon; building initialization puts the building in the land
         // cell its origin falls in, so that is where the transit test has to find it.
         let lbi_id = crate::landblock::lbi_did(block.0);
-        let Ok(bytes) = self.store().read_typed(DbType::Lbi, lbi_id) else {
-            return;
-        };
-        let Ok(lbi) = pyreal_assets::world::LandblockInfo::decode_payload_in(
-            self.store().era_of(lbi_id),
-            lbi_id,
-            &bytes,
-        ) else {
+        let lbi = self
+            .store()
+            .read_typed(DbType::Lbi, lbi_id)
+            .ok()
+            .and_then(|bytes| {
+                pyreal_assets::world::LandblockInfo::decode_payload_in(
+                    self.store().era_of(lbi_id),
+                    lbi_id,
+                    &bytes,
+                )
+                .ok()
+            });
+        if let (false, Some(lbi)) = (whole, &lbi) {
+            crate::env_cells::take_sealed_cells(block.0, &lbi.buildings, &mut decoded);
+        }
+        self.keep_cells(&decoded);
+        let Some(lbi) = lbi else {
             return;
         };
         let mut stats = BuildingLoadStats::default();
@@ -434,8 +532,14 @@ impl DatLandSource {
         if let Ok(mut done) = self.prefetched.lock() {
             done.remove(&block.0);
         }
+        if let Ok(mut whole) = self.whole.lock() {
+            whole.remove(&block.0);
+        }
         if let Ok(mut built) = self.built.lock() {
             built.remove(&block.0);
+        }
+        if let Ok(mut bare) = self.bare.lock() {
+            bare.remove(&block.0);
         }
         if let Ok(mut ahead) = self.ahead.lock() {
             ahead.remove(&block.0);
@@ -684,6 +788,25 @@ impl LandSource for DatLandSource {
             .ok()
             .and_then(|f| f.get(&cell.0).cloned())
             .unwrap_or_default()
+    }
+
+    fn dungeon_cells(&self, block: u16) -> Vec<pyreal_physics::DungeonCell> {
+        // A loader of its own, so the window's load counts stay the window's.
+        EnvCellLoader::new()
+            .load_block(&self.store, block)
+            .iter()
+            .map(crate::env_cells::dungeon_cell)
+            .collect()
+    }
+
+    fn surface_texture(&self, surface: u32) -> Option<u32> {
+        let store = self.store();
+        let id = pyreal_primitives::DataId(surface);
+        let bytes = store.read_typed(DbType::Surface, id).ok()?;
+        pyreal_assets::Surface::decode_payload_in(store.era_of(id), id, &bytes)
+            .ok()?
+            .orig_texture_id
+            .map(|t| t.0)
     }
 
     fn env_cell(&self, cell: CellId) -> Option<Arc<EnvCellGeometry>> {
@@ -1026,5 +1149,26 @@ mod tests {
             before,
             "the residency did not come back"
         );
+    }
+
+    // Oracle: the retail cell dat. The Redoubt (`0x0163`) is a dungeon of 178 cells that no
+    // building leads to, and Holtburg's 123 cells are its buildings' own.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_block_pulled_open_has_its_dungeon_only_once_asked_whole() {
+        let s = source();
+        let redoubt = LandblockId(0x0163);
+        s.load_open_block_cells(redoubt);
+        assert_eq!(s.resident_cells(), 0);
+        s.load_block_cells(redoubt);
+        assert_eq!(s.resident_cells(), 178);
+        s.release_visible_cells(redoubt);
+        s.load_open_block_cells(redoubt);
+        assert_eq!(s.resident_cells(), 0);
+        s.load_open_block_cells(LandblockId(0xA9B4));
+        assert_eq!(s.resident_cells(), 123);
     }
 }

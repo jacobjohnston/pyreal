@@ -1,7 +1,8 @@
 //! RynthAi's route steering (its `NavigationEngine`), for a walk of a route's leg that goes
 //! straight: it runs at the point while turning toward it, stands to turn only when the point is
 //! well off to the side, rounds a corner by aiming toward the next point as it nears this one,
-//! and counts a point it has gone by as reached rather than turning back to it.
+//! and counts a point it has gone by as reached rather than turning back to it. Automation's other
+//! straight walks, to a corpse or a monster, turn and run the same way but must get within reach.
 
 use pyreal_automation::command::Steering;
 use pyreal_primitives::num::math;
@@ -24,20 +25,21 @@ const ROUND_PER_METRE: f64 = 2.0;
 const PASS_LEAST_LEG: f64 = 1.0;
 /// How much farther off than it came is going away again, metres.
 const SWEEP_SLACK: f64 = 0.3;
-/// With no walk to the next point from where it would turn, it goes on to this near the point,
-/// metres, for at most this long, seconds.
-const HELD_REACH: f64 = 0.5;
-const HELD_SECS: f64 = 4.0;
+/// The run is asked for again this often while it runs, seconds (RynthAi's `HeartbeatMs`): a
+/// cast, a stance change or the server can stop it without a word.
+const RUN_AGAIN_SECS: f64 = 0.5;
 /// The most one frame turns for, seconds: after a stall it does not swing round at once.
 const LONGEST_FRAME: f64 = 0.1;
 /// The first frame's length, taken as RynthAi's own tick.
 const FIRST_FRAME: f64 = 1.0 / 30.0;
 
-/// What a frame of a leg does: whether it runs, and the heading it takes.
+/// What a frame of a leg does: whether it runs, the heading it takes, and whether the run is
+/// asked for again this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Drive {
     pub run: bool,
     pub heading: Option<f32>,
+    pub run_again: bool,
 }
 
 /// One leg's steering.
@@ -45,14 +47,20 @@ pub struct Drive {
 pub struct RouteLeg {
     steering: Steering,
     next: Option<Position>,
+    /// Whether the corner toward `next` is rounded.
+    round: bool,
     tight: bool,
+    /// Not a route's leg: reached only within its reach, never by going by.
+    walk: bool,
+    /// Turns in place first, as after a teleport.
+    turn_first: bool,
     /// Where it set out from, for the way it comes at the point.
     from: Option<(f64, f64)>,
     closest: f64,
     turning: bool,
     last: Option<f64>,
-    held_since: Option<f64>,
-    held: bool,
+    /// When the run was last asked for.
+    ran_at: Option<f64>,
 }
 
 fn xy(p: &Position) -> (f64, f64) {
@@ -71,25 +79,46 @@ impl RouteLeg {
         self.next
     }
 
+    /// A route's leg: `next` is run on to, its corner rounded when `round`.
     #[must_use]
-    pub fn new(steering: Steering, next: Option<Position>, tight: bool) -> Self {
+    pub fn new(steering: Steering, next: Option<Position>, round: bool, tight: bool) -> Self {
         Self {
             steering,
             next,
+            round,
             tight,
+            walk: false,
+            turn_first: false,
             from: None,
             closest: f64::MAX,
             turning: false,
             last: None,
-            held_since: None,
-            held: false,
+            ran_at: None,
         }
     }
 
-    /// Whether it goes on running past its point to the next.
+    /// The steering of a straight walk that is not a route's leg.
+    #[must_use]
+    pub fn walk(steering: Steering) -> Self {
+        Self {
+            walk: true,
+            ..Self::new(steering, None, false, false)
+        }
+    }
+
+    /// It turns in place until it faces the point, from any angle past the one it runs again at,
+    /// as RynthAi's first steer after a teleport.
+    #[must_use]
+    pub const fn turning_first(mut self) -> Self {
+        self.turn_first = true;
+        self
+    }
+
+    /// Whether it goes on running past its point to the next. RynthAi never stops between two
+    /// points it walks to, a doorway point included.
     #[must_use]
     pub const fn runs_on(&self) -> bool {
-        self.next.is_some() && !self.tight
+        self.next.is_some()
     }
 
     fn reach(&self, range: f64) -> f64 {
@@ -110,7 +139,8 @@ impl RouteLeg {
             }
     }
 
-    /// Whether the point `at` was gone by: it is behind, and near enough to the side.
+    /// Whether the point `at` was gone by: it is behind, and near enough to the side (RynthAi's
+    /// `PassedThrough`).
     fn passed(&self, me: (f64, f64), at: (f64, f64), range: f64) -> bool {
         let Some(from) = self.from.filter(|_| !self.tight) else {
             return false;
@@ -124,39 +154,29 @@ impl RouteLeg {
         ax * ux + ay * uy > 0.0 && (ax * uy - ay * ux).abs() <= self.sweep(range)
     }
 
-    /// Whether the point `at` is reached from `me`: within `range` of it, gone by, or come near
-    /// and going away again. `walks` answers whether a straight walk goes from `me` to a place:
-    /// where it would turn for a next point there is no walk to, it goes on to this one first.
-    pub fn arrived(
-        &mut self,
-        me: &Position,
-        at: &Position,
-        range: f64,
-        now: f64,
-        walks: impl Fn(&Position) -> bool,
-    ) -> bool {
+    /// Whether the point `at` is reached from `me`: nearer than `range`, gone by, or come near
+    /// and going away again (RynthAi's arrival, pass-through and sweep-pass checks, in its order).
+    /// A route's corner is never held for a straight walk to the point after it: RynthAi gates
+    /// only its own planner's walks, never a saved route.
+    pub fn arrived(&mut self, me: &Position, at: &Position, range: f64) -> bool {
         let (here, point) = (xy(me), xy(at));
         let d = apart(here, point);
-        let leaving = d <= self.reach(range)
-            || self.passed(here, point, range)
-            || (self.closest < self.sweep(range) && d > self.closest + SWEEP_SLACK);
+        if d < self.reach(range) {
+            return true;
+        }
+        // The first frame on the point: where the approach starts, for the pass-through rule.
         self.from.get_or_insert(here);
-        self.held = false;
-        if leaving {
-            let corner = self.next.filter(|_| !self.tight && d > HELD_REACH);
-            if corner.is_some_and(|next| !walks(&next) && walks(at)) {
-                let since = *self.held_since.get_or_insert(now);
-                self.held = now - since <= HELD_SECS;
-            }
-            if !self.held {
-                return true;
-            }
+        if !self.walk
+            && (self.passed(here, point, range)
+                || (self.closest < self.sweep(range) && d > self.closest + SWEEP_SLACK))
+        {
+            return true;
         }
         self.closest = self.closest.min(d);
         false
     }
 
-    /// The frame's steering toward `at`.
+    /// The frame's steering toward `at` (RynthAi's `SteerToWaypoint` and `DriveHeading`).
     #[allow(clippy::cast_possible_truncation)]
     pub fn drive(&mut self, me: &Position, at: &Position, range: f64, now: f64) -> Drive {
         let s = self.steering;
@@ -164,7 +184,7 @@ impl RouteLeg {
         let d = apart(here, aim);
         let rounding = (ROUND_PER_METRE * (self.reach(range) - ROUND_FROM))
             .clamp(0.0, f64::from(s.lookahead).max(0.0));
-        if let Some(next) = self.next.filter(|_| !self.tight && !self.held) {
+        if let Some(next) = self.next.filter(|_| !self.tight && self.round) {
             if d < rounding {
                 let next = xy(&next);
                 let t = 1.0 - d / rounding;
@@ -189,8 +209,13 @@ impl RouteLeg {
         let resume = resume.max(dead + 0.5);
         if self.turning {
             self.turning = off > resume;
+            if !self.turning {
+                self.turn_first = false;
+            }
+        } else if off > stop.max(resume) || (self.turn_first && off > resume) {
+            self.turning = true;
         } else {
-            self.turning = off > stop.max(resume);
+            self.turn_first = false;
         }
 
         let frame = self
@@ -198,10 +223,18 @@ impl RouteLeg {
             .map_or(FIRST_FRAME, |t| (now - t).clamp(0.0, LONGEST_FRAME));
         self.last = Some(now);
         let most = f64::from(s.turn_rate).max(10.0) * frame;
+        let run = !self.turning;
+        let run_again = run && self.ran_at.is_none_or(|t| now - t > RUN_AGAIN_SECS);
+        if run_again {
+            self.ran_at = Some(now);
+        } else if !run {
+            self.ran_at = None;
+        }
         Drive {
-            run: !self.turning,
+            run,
             heading: (off > dead)
                 .then(|| (heading + error.clamp(-most, most)).rem_euclid(360.0) as f32),
+            run_again,
         }
     }
 }

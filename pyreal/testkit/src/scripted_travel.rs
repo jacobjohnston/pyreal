@@ -691,6 +691,20 @@ impl ScriptedTravel {
                         events.push(TravelEvent::Rooms { id, rooms });
                     }
                 }
+                // No dungeon map is scripted: the patrol is refused as the travel with no world
+                // refuses it.
+                TravelRequest::DungeonPatrol { id, .. } => {
+                    self.moves.push(String::from("travel patrol"));
+                    events.push(TravelEvent::DungeonPatrol {
+                        id,
+                        outcome: std::sync::Arc::new(
+                            pyreal_navigation::dungeon::PatrolOutcome::refused(
+                                pyreal_navigation::dungeon::DunBuildRefusal::NotReady,
+                                "no_world",
+                            ),
+                        ),
+                    });
+                }
                 // Only real floors can be learned.
                 TravelRequest::Hazard { at } => {
                     if let Some(g) = &places.geometry {

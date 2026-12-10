@@ -1256,7 +1256,8 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::Footprints,
         label: "Patrol",
-        tip: "Patrol. Click: start dungeon patrol. Right-click: the Patrol drawer (hazards and routes).",
+        tip: "Patrol. Click: start or stop the dungeon patrol.
+Right-click: the Patrol drawer (settings and routes).",
     },
     Launcher {
         icon: Glyph::Crosshair,
@@ -1316,7 +1317,8 @@ fn launchers(
         let window = launcher_window(l.label);
         let (lit, usable, why) = match l.label {
             "Patrol" => (
-                state.prefs.left == Some(Drawer::Patrol)
+                view.patrol_start.on
+                    || state.prefs.left == Some(Drawer::Patrol)
                     || state.prefs.right == Some(Drawer::Patrol),
                 view.patrol_start.not.is_none(),
                 view.patrol_start.not.clone(),
@@ -1349,7 +1351,9 @@ fn launchers(
         }
         if hit.click && usable {
             match l.label {
-                "Patrol" => out.requests.push(Request::Switch(Key::Patrol, true)),
+                "Patrol" => out
+                    .requests
+                    .push(Request::Switch(Key::Patrol, !view.patrol_start.on)),
                 "Hunt" => out.requests.push(Request::Switch(Key::Hunt, !view.hunt.on)),
                 _ => {
                     if let Some(w) = window {

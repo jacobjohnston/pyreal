@@ -66,6 +66,12 @@ pub struct TravelAllow {
     /// How much of the character's health now (0 to 1) the journey's drops off ledges may cost
     /// together; 0 takes only drops it lands from unhurt.
     pub fall_share: f32,
+    /// The walk is watched as RynthAi's navigation watches its own (`UpdateWatchdog`): every
+    /// [`WATCH_SECS`], with the forward key held, a body that moved less than [`WATCH_METRES`]
+    /// since the last look is stuck, and that ends the journey `stuck` for the one who asked to
+    /// get it unstuck. Its own jump, steps aside and re-plans at a stop are left out, and its
+    /// re-plans round a stop have no limit.
+    pub ends_when_stuck: bool,
 }
 
 impl Default for TravelAllow {
@@ -76,9 +82,16 @@ impl Default for TravelAllow {
             items: true,
             commands: true,
             fall_share: 0.0,
+            ends_when_stuck: false,
         }
     }
 }
+
+/// How often a journey that ends when stuck looks at how far the body went, seconds, and the
+/// least it must have gone with the forward key held, metres (RynthAi's `WatchdogMs` and
+/// `StuckYd`, whose yards are the world's metres).
+pub const WATCH_SECS: f64 = 5.0;
+pub const WATCH_METRES: f32 = 2.0;
 
 /// Where a journey goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,6 +134,12 @@ pub enum TravelRequest {
     Route { id: u64, target: TravelTarget },
     /// The rooms of the dungeon the character stands in, a patrol starting where it stands.
     Rooms { id: u64 },
+    /// RynthAi's dungeon patrol laid from where `ask` says the character stands, built off the
+    /// frame over the dungeon's map.
+    DungeonPatrol {
+        id: u64,
+        ask: Box<pyreal_navigation::dungeon::PatrolAsk>,
+    },
     /// End journey `id` with `reason`.
     Cancel { id: u64, reason: String },
     /// The floor where the character stands hurt it (lava, acid): walks keep out of the cells
@@ -329,6 +348,12 @@ pub enum TravelEvent {
     Rooms {
         id: u64,
         rooms: Result<Arc<pyreal_navigation::RoomGraph>, String>,
+    },
+    /// The answer to [`TravelRequest::DungeonPatrol`]: the patrol or why there is none, with the
+    /// lines its build wrote to the log. Refused as not ready (`no_world`) without a world.
+    DungeonPatrol {
+        id: u64,
+        outcome: Arc<pyreal_navigation::dungeon::PatrolOutcome>,
     },
 }
 
@@ -729,6 +754,9 @@ struct Trip {
     snags: Vec<(Position, u32)>,
     /// A side-step or a back-out under way: until when (game seconds).
     escape: Option<f64>,
+    /// A journey that ends when stuck: where the body was at the last look, and when the next
+    /// look is due (game seconds).
+    watch: Option<(Position, f64)>,
 }
 
 /// How many times a journey is planned again before it gives up.
@@ -822,7 +850,11 @@ fn block_of(cell: CellId) -> LandblockId {
 /// over; a long way apart, only those round `a`.
 pub fn preload(land: &DatLandSource, a: CellId, b: CellId) {
     for block in blocks_round(a, b) {
-        land.load_block_cells(block);
+        if block == block_of(a) || block == block_of(b) {
+            land.load_block_cells(block);
+        } else {
+            land.load_open_block_cells(block);
+        }
     }
 }
 
@@ -938,6 +970,8 @@ pub struct Travel {
     routes_asked: BTreeMap<u64, u64>,
     /// Rooms asked for (`TravelRequest::Rooms`): the job, and the request it answers.
     rooms_asked: BTreeMap<u64, u64>,
+    /// Dungeon patrols asked for (`TravelRequest::DungeonPatrol`), the same way.
+    patrols_asked: BTreeMap<u64, u64>,
     /// Plans asked for (`TravelRequest::Plan`): the job, and the request it answers.
     plans_asked: BTreeMap<u64, u64>,
     /// The objects last handed to the planning: id, kind and where, to tell when they change.
@@ -1009,6 +1043,7 @@ impl Travel {
             jobs: 0,
             routes_asked: BTreeMap::new(),
             rooms_asked: BTreeMap::new(),
+            patrols_asked: BTreeMap::new(),
             plans_asked: BTreeMap::new(),
             obstacles_sent: Vec::new(),
             fences: Vec::new(),
@@ -1103,11 +1138,15 @@ impl Travel {
             planning.ask(Job::Prepare(*p));
         }
         // Where the planning shares the frame's thread, this is its slice; a search for rooms
-        // answered meanwhile is kept.
+        // or a patrol answered meanwhile is kept.
         let answers = planning.answers();
         for a in answers {
-            if let Answer::Rooms { id, rooms, ms } = a {
-                self.rooms_answered(id, rooms, ms);
+            match a {
+                Answer::Rooms { id, rooms, ms } => self.rooms_answered(id, rooms, ms),
+                Answer::DungeonPatrol { id, outcome, ms } => {
+                    self.patrol_answered(id, outcome, ms);
+                }
+                _ => {}
             }
         }
     }
@@ -2680,6 +2719,7 @@ impl Travel {
                     }
                 }
                 Answer::Rooms { id, rooms, ms } => self.rooms_answered(id, rooms, ms),
+                Answer::DungeonPatrol { id, outcome, ms } => self.patrol_answered(id, outcome, ms),
                 Answer::Unblocked(n) => {
                     if n > 0 {
                         tracing::info!(target: "travel", "put back {n} places taken out");
@@ -2706,6 +2746,37 @@ impl Travel {
                 rooms: rooms.map(Arc::new),
             });
         }
+    }
+
+    /// A dungeon patrol answered: its build's lines logged as RynthAi logs them, and the event
+    /// for the request that asked.
+    fn patrol_answered(
+        &mut self,
+        id: u64,
+        outcome: Box<pyreal_navigation::dungeon::PatrolOutcome>,
+        ms: f64,
+    ) {
+        let Some(request) = self.patrols_asked.remove(&id) else {
+            return;
+        };
+        for line in &outcome.log {
+            tracing::info!(target: "travel", "{line}");
+        }
+        match &outcome.result {
+            Ok(b) => tracing::info!(
+                target: "travel",
+                "DunNav-Patrol: {} waypoints from {} in {ms:.0} ms",
+                b.route.points.len(),
+                b.start_idx
+            ),
+            Err((why, line)) => {
+                tracing::info!(target: "travel", "DunNav-Patrol: none ({why:?}: {line}) after {ms:.0} ms");
+            }
+        }
+        self.events.push(TravelEvent::DungeonPatrol {
+            id: request,
+            outcome: Arc::from(outcome),
+        });
     }
 
     /// Take up the requests waiting.
@@ -2823,6 +2894,22 @@ impl Travel {
                         Err(e) => self.events.push(TravelEvent::Rooms {
                             id,
                             rooms: Err(e.to_owned()),
+                        }),
+                    }
+                }
+                TravelRequest::DungeonPatrol { id, ask } => {
+                    let job = self.job();
+                    match (input.land, self.planning.as_mut()) {
+                        (Some(_), Some(planning)) => {
+                            planning.ask(Job::DungeonPatrol { id: job, ask });
+                            self.patrols_asked.insert(job, id);
+                        }
+                        _ => self.events.push(TravelEvent::DungeonPatrol {
+                            id,
+                            outcome: Arc::new(pyreal_navigation::dungeon::PatrolOutcome::refused(
+                                pyreal_navigation::dungeon::DunBuildRefusal::NotReady,
+                                "no_world",
+                            )),
                         }),
                     }
                 }
@@ -3354,9 +3441,51 @@ impl Travel {
         }
     }
 
+    /// A journey that ends when stuck, looked at as RynthAi's `UpdateWatchdog` looks: every
+    /// [`WATCH_SECS`], whether the body moved [`WATCH_METRES`] since the last look with the forward
+    /// key held. `true` when it did not, and the journey has ended `stuck`.
+    fn watchdog(&mut self, p: &Position, out: &mut Vec<TravelCommand>) -> bool {
+        let (now, forward) = (self.now, self.forward);
+        let Some(t) = self.trip.as_mut().filter(|t| t.allow.ends_when_stuck) else {
+            return false;
+        };
+        match t.watch {
+            Some((_, next)) if now < next => false,
+            // Not followed for a while (a portal, a recall): a new look from here.
+            Some((_, next)) if now - next > WATCH_SECS => {
+                t.watch = Some((*p, now + WATCH_SECS));
+                false
+            }
+            Some((at, _)) => {
+                t.watch = Some((*p, now + WATCH_SECS));
+                let (a, b) = (global(&at), global(p));
+                let moved = hypotf(b.x - a.x, b.y - a.y);
+                if forward && moved < WATCH_METRES {
+                    tracing::info!(
+                        target: "travel",
+                        "stuck at {:08X} {:?}: moved {moved:.2} m in {WATCH_SECS:.0} s; the walk ends for its owner to get unstuck",
+                        p.cell.0,
+                        p.frame.origin
+                    );
+                    t.stats.stuck += 1;
+                    self.end(out, Some(p), Some("stuck"));
+                    return true;
+                }
+                false
+            }
+            None => {
+                t.watch = Some((*p, now + WATCH_SECS));
+                false
+            }
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     fn follow(&mut self, p: &Position, out: &mut Vec<TravelCommand>) {
         self.ask_ahead();
+        if self.watchdog(p, out) {
+            return;
+        }
         let now = self.now;
         let wall = self.wall;
         let Some(t) = self.trip.as_mut() else { return };
@@ -3400,6 +3529,12 @@ impl Travel {
                     }
                     _ => {}
                 }
+            }
+            Steer::Stuck { .. } if t.allow.ends_when_stuck => {
+                // Its owner gets it unstuck when the watchdog says so: here it only plans again
+                // from where it stands, as often as it takes.
+                t.stats.replans += 1;
+                self.replan_leg(p, out);
             }
             Steer::Stuck { waypoint } => {
                 let toward = f.path().waypoints.get(waypoint).map(|w| w.position);
@@ -3619,6 +3754,7 @@ impl Trip {
             then: std::collections::VecDeque::new(),
             snags: Vec::new(),
             escape: None,
+            watch: None,
         }
     }
 }
@@ -4953,6 +5089,91 @@ mod tests {
         let (rooms, frames) = glenden_wood_rooms(&mut travel, &land, &store, |_, _| {});
         let g = rooms.expect("answered").expect("found");
         assert!(g.len() > 100, "{} rooms in {frames} frames", g.len());
+    }
+
+    /// RynthAi's patrol of Glenden Wood Dungeon asked from a cell's middle, built off the frame
+    /// over the dungeon's map: answered once, its lines logged, and asked again from the same
+    /// dungeon it is built over the map kept from the first.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_dungeon_patrol_is_answered_off_the_frame() {
+        let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+        let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+        let land = Arc::new(DatLandSource::new(Arc::clone(&store), &region).expect("the land"));
+        let mut travel = Travel::new(StoreFiles::default());
+        land.load_block_cells(LandblockId(0x01E3));
+        let at = middle(&land, CellId(0x01E3_0100)).expect("the cell");
+        let o = at.frame.origin;
+        let ask = pyreal_navigation::dungeon::PatrolAsk::new(
+            at.cell.0,
+            f64::from(o.x),
+            f64::from(o.y),
+            f64::from(o.z),
+        );
+        let object = |_: ObjectId| None;
+        let holds = |_: &str| None;
+        let mut answers = Vec::new();
+        for id in [11, 12] {
+            travel.request(TravelRequest::DungeonPatrol {
+                id,
+                ask: Box::new(ask.clone()),
+            });
+            let started = std::time::Instant::now();
+            let mut frames = 0_u32;
+            'frames: while started.elapsed().as_secs_f64() < 120.0 {
+                let input = TravelInput {
+                    now: f64::from(frames) / 30.0,
+                    wall: f64::from(frames) / 30.0,
+                    at: Some(at),
+                    idle: true,
+                    land: Some(&land),
+                    store: &store,
+                    character: CharacterState::default(),
+                    stance: Stance::default(),
+                    portals: Vec::new(),
+                    world: Some(String::from("patrol")),
+                    player_input: false,
+                    fizzled: false,
+                    object: &object,
+                    hand_backs: Vec::new(),
+                    holds: &holds,
+                    answer: None,
+                    dead: false,
+                };
+                if travel.wanted() || travel.planning.is_none() {
+                    let _ = travel.use_time(&input);
+                } else {
+                    travel.idle(Some(&at));
+                }
+                frames += 1;
+                for e in travel.take_events() {
+                    if let TravelEvent::DungeonPatrol { id: got, outcome } = e {
+                        assert_eq!(got, id);
+                        answers.push(outcome);
+                        break 'frames;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        assert_eq!(answers.len(), 2, "both answered");
+        for a in &answers {
+            let b = a.result.as_ref().expect("a patrol");
+            assert_eq!(b.landblock, 0x01E3);
+            assert!(b.route.points.len() > 10, "{} points", b.route.points.len());
+            assert!(b.start_idx < b.route.points.len());
+            assert!(a
+                .log
+                .iter()
+                .any(|l| l.starts_with("DunNav-Patrol wp build: player cell 01E30100")));
+        }
+        assert_eq!(
+            answers[0].result, answers[1].result,
+            "the same patrol again"
+        );
     }
 
     #[test]

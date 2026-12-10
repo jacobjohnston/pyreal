@@ -1,13 +1,16 @@
-//! The navigation marks fed to the world each frame: the route Hunting a route follows, read from
-//! the automation engine and laid out by
-//! [`pyreal_horizon::nav_marks::marks`], then handed to the world to draw on the ground.
+//! The navigation marks fed each frame: the route Hunting a route follows, or the rooms a dungeon
+//! patrol walks to next, with the breadcrumb trail and combat's lines of sight, read from the
+//! automation engine and laid out by [`pyreal_horizon::nav_marks`]. The marks go to the world to paint on the ground, the labels
+//! and the Navigation card's route lines to the interface.
 
 use std::sync::Arc;
 
 use pyreal_automation::{Route, RouteKind, Waypoint};
-use pyreal_client_contract::overlay::{NavGlyph, NavMark};
-use pyreal_horizon::nav_marks::{self, NavPoint, NavRoute, Shape};
+use pyreal_client_contract::overlay::NavMark;
+use pyreal_horizon::nav_marks::{self, Frame, Kind, NavPoint, NavRoute, Shape, Sight};
+use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::inventory::position_of;
+use pyreal_plugin_host::places;
 
 use super::plugins::host_mut;
 use super::{ClientShell, Cx};
@@ -21,7 +24,7 @@ const LABEL_RISE: f32 = 1.0;
 pub(crate) struct NavMarksSurface {
     /// What the route was read from: the engine's route, by its address.
     key: Option<Key>,
-    route: NavRoute,
+    route: Option<NavRoute>,
     /// The marks of the frame, kept to reuse their room.
     marks: Vec<NavMark>,
     /// The text over the points of the frame, with where each stands.
@@ -41,82 +44,166 @@ impl PartialEq for Key {
     }
 }
 
-/// One of a route's points as the marks read it.
-pub(crate) fn nav_point(w: &Waypoint) -> NavPoint {
-    let glyph = match w {
-        Waypoint::Walk(_) | Waypoint::Other { .. } => NavGlyph::Point,
-        Waypoint::Pause(_) => NavGlyph::Pause,
-        Waypoint::Portal { .. } => NavGlyph::Portal,
-        Waypoint::Recall { .. } => NavGlyph::Recall,
-        Waypoint::Chat(_) => NavGlyph::Chat,
-        Waypoint::Jump { .. } => NavGlyph::Jump,
-        Waypoint::Vendor { .. } | Waypoint::Npc { .. } => NavGlyph::Use,
-    };
-    let heading = match w {
-        Waypoint::Jump { heading, .. } => heading.to_radians(),
-        _ => 0.0,
+#[allow(clippy::cast_possible_truncation)]
+fn narrow(v: f64) -> f32 {
+    v as f32
+}
+
+/// One of a route's points as the overlay reads it, recall spells named from `recalls`
+/// (RynthAi's `NavPoint`). The steps done in place have no place on the ground, as RynthAi's
+/// markers leave their coordinates out (`HasGroundCoords`).
+pub(crate) fn nav_point(w: &Waypoint, recalls: &[(u32, String)]) -> NavPoint {
+    let place = w.place().map(position_of);
+    let (kind, ground) = match w {
+        Waypoint::Walk(_) | Waypoint::Doorway(_) => (Kind::Point, true),
+        Waypoint::Other { what, .. } => (Kind::Named(what.clone()), true),
+        Waypoint::Jump {
+            heading,
+            hold,
+            walk,
+            ..
+        } => (
+            Kind::Jump {
+                heading: *heading,
+                hold: *hold,
+                walk: *walk,
+            },
+            true,
+        ),
+        Waypoint::Recall { spell, .. } => (
+            Kind::Recall(
+                recalls
+                    .iter()
+                    .find(|(id, _)| id == spell)
+                    .map_or_else(|| format!("spell {spell}"), |(_, n)| n.clone()),
+            ),
+            false,
+        ),
+        Waypoint::Pause(d) => (Kind::Pause(d.as_secs_f32()), false),
+        Waypoint::Chat(line) => (Kind::Chat(line.clone()), false),
+        Waypoint::Vendor { name, .. } => (Kind::Vendor(name.clone()), false),
+        Waypoint::Portal { name, .. } => (Kind::Portal(name.clone()), false),
+        Waypoint::Npc { name, .. } => (Kind::Npc(name.clone()), false),
+        Waypoint::Follow { name, .. } => (Kind::Named(format!("Follow {name}")), false),
     };
     NavPoint {
-        at: w.place().map(position_of),
-        glyph,
-        heading,
+        at: place.filter(|_| ground),
+        kind,
+        doorway: matches!(w, Waypoint::Doorway(_)),
+        coords: place
+            .as_ref()
+            .and_then(places::coords)
+            .map(|(ns, ew)| (narrow(ns), narrow(ew))),
     }
 }
 
-/// The route as the marks read it.
-pub(crate) fn nav_route(route: &Route) -> NavRoute {
+/// The route as the overlay reads it.
+pub(crate) fn nav_route(route: &Route, recalls: &[(u32, String)]) -> NavRoute {
     NavRoute {
-        points: route.points.iter().map(nav_point).collect(),
+        name: route.name.clone(),
+        points: route.points.iter().map(|w| nav_point(w, recalls)).collect(),
         shape: match route.kind {
             RouteKind::Circular => Shape::Circular,
-            RouteKind::Linear => Shape::BackAndForth,
-            RouteKind::Once => Shape::Once,
+            RouteKind::Linear => Shape::Linear,
+            RouteKind::Once | RouteKind::Follow => Shape::Once,
         },
-        next: None,
-        backward: false,
-        recording: false,
+        active: None,
     }
+}
+
+/// The rooms a dungeon patrol walks to next as the overlay reads them: walked once, the first
+/// active.
+pub(crate) fn patrol_route(rooms: &[pyreal_automation::Place]) -> NavRoute {
+    NavRoute {
+        name: "Patrol".into(),
+        points: rooms
+            .iter()
+            .map(|p| NavPoint::walk(position_of(p)))
+            .collect(),
+        shape: Shape::Once,
+        active: (!rooms.is_empty()).then_some(0),
+    }
+}
+
+/// A monster combat sees, for the line of sight, where it has a place.
+fn sight(m: &pyreal_automation::Monster) -> Option<Sight> {
+    m.place.as_ref().map(|p| Sight {
+        at: position_of(p),
+        clear: m.in_sight,
+    })
 }
 
 impl<H: Host> ClientShell<H> {
-    /// Each frame: the marks of the route shown, or none while they are off, the interface is
-    /// hidden or no route is chosen.
+    /// Each frame: the marks of the route shown, or of the rooms a patrol walks to next, and the
+    /// line of sight; none while the interface is hidden.
     pub(super) fn follow_nav_marks(&mut self, cx: &mut Cx<'_, H>) {
         let shown = self.horizon.ui.as_ref().and_then(|ui| ui.nav_marks_shown());
         let surface = &mut self.nav_marks;
         surface.marks.clear();
         surface.labels.clear();
+        let mut card = None;
         if let Some(settings) = shown {
             if let Some(host) = host_mut(cx) {
                 let here = host.overlays().player;
-                if let Some(n) = host.automation() {
+                if let (Some(n), Some(here)) = (host.automation(), here) {
                     if let Some(route) = n.hunt.route() {
                         let key = Key::Route(route);
-                        if surface.key.as_ref() != Some(&key) {
+                        if surface.key.as_ref() != Some(&key) || surface.route.is_none() {
                             let Key::Route(r) = &key;
-                            surface.route = nav_route(r);
+                            surface.route = Some(nav_route(r, &n.nav_recalls));
                             surface.key = Some(key);
                         }
-                        surface.route.next =
-                            n.hunt.progress().point.and_then(|(i, _)| i.checked_sub(1));
+                        if let Some(r) = surface.route.as_mut() {
+                            r.active = n.hunt.progress().point.and_then(|(i, _)| i.checked_sub(1));
+                        }
                     } else {
                         surface.key = None;
-                        surface.route = NavRoute::default();
+                        // Hunting an area's patrol walks a dungeon's rooms, not a route: the rooms
+                        // ahead are drawn as the route's points would be.
+                        let ahead = if n.engine.is_on(BotFeature::CombatRoam) {
+                            n.hunt.patrol_ahead(nav_marks::MOST)
+                        } else {
+                            Vec::new()
+                        };
+                        surface.route = (!ahead.is_empty()).then(|| patrol_route(&ahead));
                     }
-                    if surface.key.is_some() {
-                        nav_marks::marks(
-                            &surface.route,
-                            here.as_ref(),
-                            settings,
-                            &mut surface.marks,
-                        );
-                        nav_marks::labels(
-                            &surface.route,
-                            here.as_ref(),
-                            settings,
-                            &mut surface.labels,
-                        );
+                    let route = surface.route.as_ref();
+                    let target = n.combat.target();
+                    let monsters = n.field().map_or(&[][..], |f| f.monsters.as_slice());
+                    let recorded = n.route_edit.recording();
+                    // The other monsters nearest first, and the trail, only while drawn.
+                    let mut others: Vec<(f32, Sight)> = if settings.los_others {
+                        monsters
+                            .iter()
+                            .filter(|m| Some(m.id) != target)
+                            .filter_map(|m| sight(m).map(|s| (m.distance, s)))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    others.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let frame = Frame {
+                        target: monsters
+                            .iter()
+                            .find(|m| Some(m.id) == target)
+                            .and_then(sight),
+                        others: others.into_iter().map(|(_, s)| s).collect(),
+                        crumbs: if n.route_edit.crumbs_on {
+                            n.route_edit
+                                .crumbs()
+                                .iter()
+                                .map(|c| (c.at, c.after_teleport))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        },
+                        recording: recorded.is_some(),
+                    };
+                    nav_marks::marks(route, &here, &frame, settings, &mut surface.marks);
+                    if let Some(r) = route {
+                        nav_marks::labels(r, &here, settings, &mut surface.labels);
                     }
+                    card = nav_marks::card(route, &here, recorded);
                 }
             }
         }
@@ -128,7 +215,6 @@ impl<H: Host> ClientShell<H> {
             .as_ref()
             .and_then(|ui| ui.land_shade_shown());
         cx.present_mut().set_land_shade(shade);
-        // The text stands a little over each point.
         let labels = surface
             .labels
             .iter()
@@ -140,6 +226,7 @@ impl<H: Host> ClientShell<H> {
             .collect();
         if let Some(ui) = self.horizon.ui.as_mut() {
             ui.set_nav_labels(labels);
+            ui.set_nav_card(card);
         }
     }
 }
@@ -159,9 +246,24 @@ mod tests {
     }
 
     #[test]
-    fn a_routes_points_keep_what_they_do_and_where() {
+    fn a_patrols_rooms_ahead_are_drawn_as_a_route_walked_once_from_the_first() {
+        let r = patrol_route(&[place(10.0), place(30.0)]);
+        assert_eq!(r.shape, Shape::Once);
+        assert_eq!(r.active, Some(0));
+        assert_eq!(r.points.len(), 2);
+        assert!(r
+            .points
+            .iter()
+            .all(|p| p.kind == Kind::Point && p.at.is_some()));
+        let at = r.points[1].at.expect("a room's middle");
+        assert!((at.frame.origin.x - 30.0).abs() < f32::EPSILON);
+        assert!(patrol_route(&[]).active.is_none());
+    }
+
+    #[test]
+    fn a_routes_points_keep_what_they_do_and_only_the_walked_ones_a_place() {
         let route = Route {
-            name: "r".into(),
+            name: "Holtburg loop".into(),
             kind: RouteKind::Linear,
             points: vec![
                 Waypoint::Walk(place(10.0)),
@@ -169,7 +271,10 @@ mod tests {
                     at: place(20.0),
                     name: "Portal".into(),
                 },
-                Waypoint::Recall { spell: 1 },
+                Waypoint::Recall {
+                    spell: 48,
+                    at: None,
+                },
                 Waypoint::Jump {
                     at: Some(place(30.0)),
                     heading: 90.0,
@@ -181,28 +286,44 @@ mod tests {
                     name: "Someone".into(),
                 },
                 Waypoint::Chat("hi".into()),
-                Waypoint::Pause(std::time::Duration::from_secs(1)),
+                Waypoint::Pause(std::time::Duration::from_millis(1500)),
+                Waypoint::Doorway(place(50.0)),
             ],
         };
-        let r = nav_route(&route);
-        assert_eq!(r.shape, Shape::BackAndForth);
-        let glyphs: Vec<NavGlyph> = r.points.iter().map(|p| p.glyph).collect();
+        let r = nav_route(&route, &[(48, "Lifestone Recall".into())]);
+        assert_eq!(r.shape, Shape::Linear);
+        assert_eq!(r.name, "Holtburg loop");
+        let words: Vec<&str> = r
+            .points
+            .iter()
+            .map(|p| match p.kind {
+                Kind::Point => "Point",
+                Kind::Portal(_) => "Portal",
+                Kind::Recall(_) => "Recall",
+                Kind::Jump { .. } => "Jump",
+                Kind::Npc(_) => "NPC",
+                Kind::Chat(_) => "Chat",
+                Kind::Pause(_) => "Pause",
+                _ => "other",
+            })
+            .collect();
         assert_eq!(
-            glyphs,
-            [
-                NavGlyph::Point,
-                NavGlyph::Portal,
-                NavGlyph::Recall,
-                NavGlyph::Jump,
-                NavGlyph::Use,
-                NavGlyph::Chat,
-                NavGlyph::Pause
-            ]
+            words,
+            ["Point", "Portal", "Recall", "Jump", "NPC", "Chat", "Pause", "Point"]
         );
-        assert!(r.points[2].at.is_none() && r.points[5].at.is_none());
-        let jump = r.points[3];
-        assert!((jump.heading - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
-        let at = jump.at.expect("a jump with a place");
+        let placed: Vec<bool> = r.points.iter().map(|p| p.at.is_some()).collect();
+        assert_eq!(
+            placed,
+            [true, false, false, true, false, false, false, true]
+        );
+        assert_eq!(r.points[2].kind, Kind::Recall("Lifestone Recall".into()));
+        assert_eq!(r.points[6].kind, Kind::Pause(1.5));
+        assert!(r.points[7].doorway && !r.points[0].doorway);
+        assert!(
+            r.points[0].coords.is_some(),
+            "a point outdoors has map coordinates"
+        );
+        let at = r.points[3].at.expect("a jump with a place");
         assert_eq!(at.cell.0, 0xA9B4_0001);
         assert!((at.frame.origin.x - 30.0).abs() < f32::EPSILON);
     }

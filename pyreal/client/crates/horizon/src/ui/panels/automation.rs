@@ -93,6 +93,8 @@ pub struct AutomationView {
     pub run: RunState,
     /// The run's one line: what it does, or why it paused or stopped. The Low-Power card shows it.
     pub run_line: String,
+    /// The activity the controller gave the turn, by its id, and what it says it does.
+    pub turn: Option<(String, Option<String>)>,
     /// The player killer status and session time the gate is asked with.
     pub gate_context: GateContext,
     /// Auto-Combat's rules, ranges and hunt.
@@ -111,7 +113,7 @@ pub struct AutomationView {
     pub profiles: Option<NamedRow>,
     /// The named layouts, while the character has a settings folder.
     pub layouts: Option<NamedRow>,
-    /// The engine's settings the RynthAi Settings window edits, each by its name and as the
+    /// The engine's settings the RynthSuite Settings window edits, each by its name and as the
     /// engine words it; empty with no character.
     pub knobs: BTreeMap<&'static str, String>,
 }

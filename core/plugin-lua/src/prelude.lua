@@ -726,6 +726,10 @@ api.automation = {
 			running = function()
 				return hostcall("automation.running")
 			end,
+			-- RynthAi's ranav[]: the route walked, as one JSON line.
+			nav = function()
+				return hostcall("automation.nav")
+			end,
 			set_option = function(name, value)
 				local r = hostcall("automation.set_option", tostring(name), value)
 				return r ~= nil and r.ok == true, r and r.why
@@ -1334,8 +1338,8 @@ builtin["dereth.nav"] = function()
 		end
 		local bx = math.floor(me.cell / 0x1000000)
 		local by = math.floor(me.cell / 0x10000) % 0x100
-		local x = (where.ew + 101.9) * 240 - bx * 192
-		local y = (where.ns + 101.9) * 240 - by * 192
+		local x = (where.ew + 101.95) * 240 - bx * 192
+		local y = (where.ns + 101.95) * 240 - by * 192
 		if math.abs(x) > DUNGEON_REACH or math.abs(y) > DUNGEON_REACH then
 			return where
 		end
@@ -3391,9 +3395,13 @@ builtin["pyreal.metas_runner"] = function()
 	local visits = {} -- state -> when it was last left
 	local polls = 0
 
-	local function load(name, text)
+	-- `given`: the meta as the host read it, with the routes it walks from the routes folder.
+	local function load(name, text, given)
 		m, file, loaded, err, visits, noted = nil, nil, nil, nil, {}, {}
-		local ok, parsed = pcall(metalib.read_met, text)
+		local ok, parsed = true, given
+		if parsed == nil then
+			ok, parsed = pcall(metalib.read_met, text)
+		end
 		if not ok then
 			err = tostring(parsed)
 			return
@@ -3501,7 +3509,7 @@ builtin["pyreal.metas_runner"] = function()
 			if m ~= nil then
 				m:stop()
 			end
-			load(a.name, a.text)
+			load(a.name, a.text, a.meta)
 		elseif m == nil then
 			return
 		elseif a.kind == "goto" and m.states[a.state] ~= nil then
@@ -4128,6 +4136,14 @@ builtin["dereth.expr"] = function()
 	fns.echo = function(_, text, _color)
 		api.chat.print(str(text))
 		return true
+	end
+	-- RynthAi's ranav[]: the route walked as one JSON line ("{}" with no engine to ask).
+	fns.ranav = function(env)
+		local e = env and env.meta and env.meta.engine
+		if e ~= nil and e.nav ~= nil then
+			return str(e.nav())
+		end
+		return "{}"
 	end
 	fns.chatbox = function(env, text)
 		meta_line(str(text), env and env.meta and env.meta.engine, env)

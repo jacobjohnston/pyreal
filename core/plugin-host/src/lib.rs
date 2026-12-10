@@ -9,7 +9,8 @@
 //! objects are classified by (`pyreal-rules`), the appraisal's wire types and the message codecs (`pyreal-protocol`),
 //! the wield requirements the examine window shows (`pyreal-presentation`) and
 //! the game-data decoders (`pyreal-assets`, for the landblocks and cells plugins read), the portal
-//! store's types (`pyreal-navigation`, for journeys and what the store knows); on the packages
+//! store's types (`pyreal-navigation`, for journeys and what the store knows), the dungeon cells'
+//! shapes the patrol's hazards are read from (`pyreal-physics`); on the packages
 //! crate (`pyreal-plugin-package`) for packages and their manifests; on the automation engine
 //! (`pyreal-automation`), which it runs each frame over the session ([`automation`]); `toml` reads the
 //! world's policy document and `regex` matches loot profiles' patterns. **Used by** the client, which
@@ -477,6 +478,8 @@ pub struct PluginHost {
     pending: VecDeque<Pending>,
     /// `/ra` words a window's buttons asked for, answered with the next frame's game.
     window_words: Vec<Vec<String>>,
+    /// A route's chat lines that are no bot's command, taken as typed with the next frame.
+    route_lines: Vec<String>,
     observer: observe::Observer,
     /// The fights' typed events, decoded from the frame's messages.
     fights: combat_events::CombatTracker,
@@ -620,6 +623,7 @@ impl PluginHost {
             plugins: Vec::new(),
             pending: VecDeque::new(),
             window_words: Vec::new(),
+            route_lines: Vec::new(),
             observer: observe::Observer::default(),
             fights: combat_events::CombatTracker::new(),
             ui_inbox: VecDeque::new(),
@@ -953,6 +957,13 @@ impl PluginHost {
         }
     }
 
+    /// Hunting a route set to no route, which drops To Waypoint when it was followed.
+    pub fn drop_to_waypoint(&mut self) {
+        if let Some(n) = self.shared.automation.as_mut() {
+            n.drop_to_waypoint();
+        }
+    }
+
     /// The player changed one of Auto-Combat's ranges.
     pub fn set_combat_range(&mut self, change: automation::RangeChange) {
         if let Some(n) = self.shared.automation.as_mut() {
@@ -1115,6 +1126,32 @@ impl PluginHost {
         }
     }
 
+    /// A route's chat line as the extension command it is, when it is one: the host's own verbs
+    /// or a plugin's.
+    fn extension_line(
+        &self,
+        line: &str,
+    ) -> Option<pyreal_client_runtime::frame_hook::ExtensionCommand> {
+        let line = line.trim();
+        let rest = line.strip_prefix(['/', '@'])?;
+        let (verb, args) = match rest.find(char::is_whitespace) {
+            Some(i) => (&rest[..i], rest[i..].trim()),
+            None => (rest, ""),
+        };
+        let verb = verb.to_ascii_lowercase();
+        let known = verb == HOST_VERB
+            || verb == SHOP_VERB
+            || self
+                .plugins
+                .iter()
+                .any(|s| s.state.commands.contains_key(&verb));
+        known.then(|| pyreal_client_runtime::frame_hook::ExtensionCommand {
+            words: pyreal_client_model::cmd::interp::find_all_words(args),
+            args: args.to_owned(),
+            verb,
+        })
+    }
+
     /// A bot's command word the player typed, answered by the client's automation.
     fn bot_command(&mut self, verb: &str, words: &[String], frame: &HookFrame<'_>) {
         let word = match botwords::read(verb, words) {
@@ -1133,6 +1170,10 @@ impl PluginHost {
             botwords::Word::Loot(word) => n.loot_word(word, Some(frame)),
             // About what the character carries.
             botwords::Word::Scribe(word) => n.scribe_word(word, Some(frame)),
+            // About where the character stands, and what is near.
+            botwords::Word::Hazard(args) => {
+                n.hazard_word(&args, Some(frame), Some(self.game_data.as_ref()))
+            }
             word => n.answer_word(verb, word, false),
         };
         // Empty: what comes of it is said as it happens.
@@ -2878,7 +2919,16 @@ impl PluginHost {
         for words in std::mem::take(&mut self.window_words) {
             self.bot_command("ra", &words, frame);
         }
-        let typed: Vec<_> = frame.typed.to_vec();
+        let mut typed: Vec<_> = frame.typed.to_vec();
+        // A route's chat lines, as typed: another extension's command runs as one typed would,
+        // and anything else goes where a typed line goes (the game's own commands run, the rest
+        // is said).
+        for line in std::mem::take(&mut self.route_lines) {
+            match self.extension_line(&line) {
+                Some(c) => typed.push(c),
+                None => self.shared.chat_out.push(line),
+            }
+        }
         for c in typed {
             if c.verb == HOST_VERB {
                 self.host_command(&c.words, Some(frame));
@@ -3066,6 +3116,7 @@ impl PluginHost {
         let sh = &mut self.shared;
         if let Some(n) = sh.automation.as_mut() {
             if context_of(frame) == Context::World {
+                n.read_landblocks(self.game_data.as_ref());
                 n.step(
                     frame,
                     &self.config.policy,
@@ -3079,6 +3130,7 @@ impl PluginHost {
                 for m in n.take_peers_out() {
                     self.peers.send(&m);
                 }
+                self.route_lines.extend(n.take_route_lines());
             }
         }
         self.lease_news();

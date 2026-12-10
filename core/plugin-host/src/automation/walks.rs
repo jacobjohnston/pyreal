@@ -1,5 +1,7 @@
 //! The walks Hunting an area weighs the monsters outdoors by: the straight line where the body
-//! walks it, else a walking route asked of the travel, one at a time and without moving.
+//! walks it, else a walking route asked of the travel, one at a time and without moving. Hunting
+//! a route asks the same for its start's pick indoors, and asks only whether a straight walk is
+//! clear on the dungeon's map for the route in sight after a pause.
 
 use std::cmp::Reverse;
 use std::collections::VecDeque;
@@ -21,6 +23,8 @@ pub(super) struct WalkAsking {
     out: Option<(u64, u32)>,
     /// Routes asked, to number the next.
     asked: u64,
+    /// Only whether each straight walk is clear is asked.
+    straight: bool,
 }
 
 impl WalkAsking {
@@ -31,7 +35,12 @@ impl WalkAsking {
         }
         self.search = wanted.search;
         self.out = None;
-        self.left = in_order(&wanted.from, wanted.to);
+        self.straight = wanted.straight;
+        self.left = if wanted.straight {
+            wanted.to.into()
+        } else {
+            in_order(&wanted.from, wanted.to)
+        };
     }
 }
 
@@ -92,7 +101,22 @@ impl Native {
                 .walk_found(self.walks.search, monster, Walked::Unknown);
             return;
         };
-        let target = hunt::walk_target(Some(&here), &to);
+        let sealed = frame.places.sealed(here.cell) == Some(true);
+        let target = hunt::walk_target(Some(&here), &to, sealed);
+        if self.walks.straight {
+            // A straight walk on the map (RynthAi's `StraightWalkInSight`): unknown where the map
+            // can't say.
+            let walked = match frame.places.walkable(&here, &target) {
+                Some(true) => Walked::Way {
+                    length: inventory::place_of(&here).across(&to),
+                    end: to,
+                },
+                Some(false) => Walked::NoWay,
+                None => Walked::Unknown,
+            };
+            self.hunt.walk_found(self.walks.search, monster, walked);
+            return;
+        }
         // The walk the hunt would send goes straight here (see its handling), so that is its
         // length, and nothing need be planned.
         if nav.goes_straight(frame, &here, &target, frame.local_time) {

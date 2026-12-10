@@ -8,7 +8,8 @@ use pyreal_plugin_api::{AutoDomain, BotFeature, BotRule, DomainRule};
 use crate::away::AwaySettings;
 use crate::combat::CombatSettings;
 use crate::hunt::{
-    Area, Coverage, Fence, HuntSettings, RoomSpot, Rooms, Route, RouteKind, Walked, Waypoint,
+    Area, Coverage, Fence, HuntSettings, Landblock, RoomSpot, Rooms, Route, RouteKind, Walked,
+    Waypoint,
 };
 use crate::sample_combat::HERE;
 use crate::sample_hunt::{Beat, Door, Portal, LIFESTONE, LOCKPICK};
@@ -84,6 +85,37 @@ fn a_circular_route_is_followed_point_by_point_from_the_nearest_and_starts_over(
             "never came to {p:?}"
         );
     }
+}
+
+#[test]
+fn a_doorway_point_is_walked_to_tight_and_within_a_metre() {
+    let mut b = Beat::new(vec![]);
+    let door = Beat::off(10.0, 0.0);
+    let r = Arc::new(Route {
+        name: "the dungeon patrol".into(),
+        kind: RouteKind::Circular,
+        points: vec![
+            Waypoint::Doorway(door),
+            Waypoint::Walk(Beat::off(10.0, 20.0)),
+        ],
+    });
+    route_on(&mut b, r);
+    b.run_for(30.0);
+    let legs: Vec<_> = b
+        .commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Leg(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    let to_door = legs
+        .iter()
+        .find(|l| l.to.distance(&door) < 0.01)
+        .expect("a leg to the doorway point");
+    assert!(to_door.tight);
+    assert!(to_door.within <= 1.0, "{}", to_door.within);
+    assert!(legs.iter().any(|l| !l.tight), "the walk point is not tight");
 }
 
 #[test]
@@ -247,15 +279,22 @@ fn a_route_says_its_line_jumps_and_recalls_at_its_points() {
                 hold: 0.4,
                 walk: false,
             },
-            Waypoint::Recall { spell: 1635 },
+            Waypoint::Recall {
+                spell: 1635,
+                at: None,
+            },
             Waypoint::Walk(home.offset(10.0, 0.0)),
         ],
     });
     let mut b = Beat::new(vec![]);
     b.recalls.push((1635, home));
-    // In the magic stance already, a caster in hand.
+    // In the magic stance already, a caster in hand. The harness holds no wand to take the
+    // stance up with again, so nothing is to put it away while idle.
     b.fight.character.caster = Some(0x5000_5001);
     b.fight.character.stance = crate::character::Stance::Magic;
+    let mut fighting = b.fight.handle.settings();
+    fighting.peace_when_idle = false;
+    b.fight.handle.set_settings(fighting);
     route_on(&mut b, route);
     assert!(
         b.run_until(90.0, |b| b.here().across(&home.offset(10.0, 0.0)) <= 3.0),
@@ -366,7 +405,10 @@ fn a_route_walked_once_starts_with_its_opening_steps_wherever_the_character_stan
         kind: RouteKind::Once,
         points: vec![
             Waypoint::Chat("Off to town".into()),
-            Waypoint::Recall { spell: 1635 },
+            Waypoint::Recall {
+                spell: 1635,
+                at: None,
+            },
             Waypoint::Walk(p),
             Waypoint::Walk(q),
         ],
@@ -436,7 +478,9 @@ fn a_route_that_goes_on_starts_at_the_nearest_point_to_walk_to_never_at_a_step()
 
 #[test]
 fn a_route_joins_again_at_its_nearest_point_and_a_route_walked_once_skips_no_step() {
-    use crate::hunt::rejoin;
+    // RynthAi's RepickNearestWaypoint: a loop or a linear route looks over all of its plain
+    // points, a route walked once only from the point it is on up to its next step.
+    use crate::hunt::following::pick_nearest;
     let walk = |x: f32| Waypoint::Walk(Beat::off(x, 0.0));
     let route = Route {
         name: "Line".into(),
@@ -450,22 +494,232 @@ fn a_route_joins_again_at_its_nearest_point_and_a_route_walked_once_skips_no_ste
             walk(100.0),
         ],
     };
+    let pick = |r: &Route, cur: usize, x: f32, y: f32| {
+        pick_nearest(r, Some(cur), false, &Beat::off(x, y)).map(|(i, _)| i)
+    };
     // Going to point 2 (20 m), taken off to beside point 4 (60 m): on from there.
-    assert_eq!(rejoin(&route, 1, false, &Beat::off(61.0, 5.0)), Some(3));
-    // A loop goes on from its nearest point, wherever that is, as RynthAi's does.
-    assert_eq!(rejoin(&route, 1, false, &Beat::off(100.0, 5.0)), Some(5));
+    assert_eq!(pick(&route, 1, 61.0, 5.0), Some(3));
+    // A loop goes on from its nearest point, wherever that is.
+    assert_eq!(pick(&route, 1, 100.0, 5.0), Some(5));
     // Walked once, the pause is not skipped.
     let once = Route {
         kind: RouteKind::Once,
         ..route.clone()
     };
-    assert_eq!(rejoin(&once, 1, false, &Beat::off(100.0, 5.0)), Some(3));
+    assert_eq!(pick(&once, 1, 100.0, 5.0), Some(3));
+    // A linear route looks over the whole route, as RynthAi's does: the pause is no bound.
+    let linear = Route {
+        kind: RouteKind::Linear,
+        ..route.clone()
+    };
+    assert_eq!(pick(&linear, 1, 100.0, 5.0), Some(5));
     // Already past the nearest point toward the next: on to the next.
-    assert_eq!(rejoin(&route, 1, false, &Beat::off(47.0, 0.0)), Some(3));
+    assert_eq!(pick(&route, 1, 47.0, 0.0), Some(3));
     // Nearer the point it was going to: that one.
-    assert_eq!(rejoin(&route, 1, false, &Beat::off(15.0, 5.0)), Some(1));
-    // Going to the pause itself: no rejoin.
-    assert_eq!(rejoin(&route, 4, false, &Beat::off(0.0, 0.0)), None);
+    assert_eq!(pick(&route, 1, 15.0, 5.0), Some(1));
+    // Going to the pause itself: kept.
+    assert_eq!(pick(&route, 4, 0.0, 0.0), None);
+}
+
+#[test]
+fn a_route_started_with_resume_nearest_off_starts_at_its_first_point() {
+    use crate::hunt::following::first_point;
+    let r = square(RouteKind::Circular);
+    let here = Beat::off(-15.0, 36.0);
+    assert_eq!(first_point(&r, Some(&here), true), 2);
+    assert_eq!(first_point(&r, Some(&here), false), 0);
+    let once = square(RouteKind::Once);
+    assert_eq!(first_point(&once, Some(&here), true), 0);
+}
+
+#[test]
+fn turned_on_again_the_route_goes_on_from_its_nearest_point() {
+    // RynthAi's macro start: the route picks its nearest point again, not the one it was
+    // walking to when it was stopped; with Resume Nearest off it keeps that one.
+    for (resume, first) in [(true, 3), (false, 1)] {
+        let settings = HuntSettings {
+            resume_nearest: resume,
+            ..HuntSettings::default()
+        };
+        let mut b = Beat::with(CombatSettings::default(), settings, vec![]);
+        let r = square(RouteKind::Circular);
+        b.stand(Beat::off(20.0, 30.0));
+        route_on(&mut b, Arc::clone(&r));
+        b.run(2);
+        b.hunt.set_next(Some(1));
+        b.run(2);
+        b.switch(BotFeature::CombatRoute, false).expect("allowed");
+        b.run(2);
+        b.stand(Beat::off(-19.0, 5.0));
+        b.switch(BotFeature::CombatRoute, true).expect("allowed");
+        b.run(2);
+        assert_eq!(b.hunt.next_point(), Some(first), "resume nearest {resume}");
+    }
+}
+
+#[test]
+fn the_point_after_the_nearest_is_taken_when_already_walked_past_it() {
+    use crate::hunt::following::passed_toward;
+    let r = square(RouteKind::Circular);
+    // Just past the first corner on the way to the second.
+    assert_eq!(passed_toward(&r, 0, false, &Beat::off(20.5, 3.0)), Some(1));
+    // Short of it on the way in.
+    assert_eq!(passed_toward(&r, 0, false, &Beat::off(17.0, 0.5)), None);
+    // A linear route at its far end has no leg ahead the way it goes.
+    let linear = square(RouteKind::Linear);
+    assert_eq!(
+        passed_toward(&linear, 3, false, &Beat::off(-20.0, -3.0)),
+        None
+    );
+    assert_eq!(
+        passed_toward(&linear, 3, true, &Beat::off(-17.0, 0.5)),
+        Some(2)
+    );
+}
+
+#[test]
+fn the_route_in_sight_is_tried_cheapest_first_on_the_legs_into_the_point_and_out_of_it() {
+    use crate::hunt::following::in_sight_spots;
+    let walk = |x: f32, y: f32| Waypoint::Walk(Beat::off(x, y));
+    let route = Route {
+        name: "Hall".into(),
+        kind: RouteKind::Circular,
+        points: vec![
+            walk(0.0, 0.0),
+            walk(12.0, 0.0),
+            walk(24.0, 0.0),
+            walk(36.0, 0.0),
+            walk(36.0, 30.0),
+            walk(0.0, 30.0),
+        ],
+    };
+    // Heading for point 3 (24 m), standing 5 m off the leg into it.
+    let spots = in_sight_spots(&route, 2, false, &Beat::off(18.0, 5.0));
+    assert!(!spots.is_empty());
+    assert!(spots.windows(2).all(|w| w[0].cost <= w[1].cost));
+    // The point itself is never one: its walk is the one that failed.
+    assert!(spots
+        .iter()
+        .all(|s| s.spot.across(&Beat::off(24.0, 0.0)) > 0.01 || s.over > 0));
+    // The cheapest is on the leg into it, between the character and the point: a spot nearer
+    // the point costs less of the route walked again.
+    let best = spots[0];
+    assert_eq!((best.from, best.rejoin, best.over), (1, 2, 0));
+    assert!(best.spot.across(&Beat::off(21.0, 0.0)) < 0.5, "{best:?}");
+    // Spots ahead pass over the point and rejoin after it.
+    assert!(spots
+        .iter()
+        .any(|s| s.over == 1 && s.from == 2 && s.rejoin == 3));
+    // Never round the whole loop: no leg out of the point it heads for counts back past it.
+    assert!(spots.iter().all(|s| s.from != s.rejoin));
+}
+
+#[test]
+fn a_route_whose_points_are_all_here_stands_and_counts_no_laps() {
+    let mut b = Beat::new(vec![]);
+    let r = Arc::new(Route {
+        name: "Camp".into(),
+        kind: RouteKind::Circular,
+        points: vec![Waypoint::Walk(Beat::off(0.5, 0.0))],
+    });
+    route_on(&mut b, r);
+    b.run_for(30.0);
+    assert!(b.hunt.progress().rounds <= 1, "{:?}", b.hunt.progress());
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("All of Camp's points are where you stand")),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn points_already_within_reach_are_passed_over_in_one_go() {
+    // RynthAi's dense-waypoint skip: in one tick, up to the first point to move toward.
+    let mut b = Beat::new(vec![]);
+    let r = Arc::new(Route {
+        name: "Dense".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Walk(Beat::off(0.2, 0.0)),
+            Waypoint::Walk(Beat::off(0.4, 0.0)),
+            Waypoint::Walk(Beat::off(0.6, 0.0)),
+            Waypoint::Walk(Beat::off(30.0, 0.0)),
+        ],
+    });
+    route_on(&mut b, Arc::clone(&r));
+    b.run(1);
+    assert_eq!(b.hunt.next_point(), Some(3));
+}
+
+#[test]
+fn a_teleport_the_route_did_not_make_stands_it_a_moment_and_its_next_leg_turns_first() {
+    // RynthAi's global teleport detection: a jump of over 50 m between two ticks, outside the
+    // route's own portal and recall points, stands it for the post-portal delay.
+    let mut b = Beat::new(vec![]);
+    let far = Beat::off(200.0, 0.0);
+    let r = Arc::new(Route {
+        name: "Away".into(),
+        kind: RouteKind::Once,
+        points: vec![
+            Waypoint::Pause(Duration::from_secs(1)),
+            Waypoint::Walk(Beat::off(230.0, 0.0)),
+        ],
+    });
+    route_on(&mut b, r);
+    b.run(3);
+    b.stand(far);
+    b.run(30);
+    let legs = |b: &Beat| -> Vec<crate::command::Leg> {
+        b.commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::Leg(l) => Some(*l),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(legs(&b).is_empty(), "it stood after the teleport");
+    b.run_for(3.0);
+    let after = legs(&b);
+    assert!(!after.is_empty(), "it walked on after the stand");
+    assert!(
+        after[0].turn_first,
+        "the first leg after turns in place first"
+    );
+    assert!(after.iter().skip(1).all(|l| !l.turn_first));
+}
+
+#[test]
+fn a_follow_route_follows_its_character_within_the_arrive_distance() {
+    // RynthAi's follow-type route file: FollowTarget on the character it names.
+    let follows = |id: u32| {
+        let mut b = Beat::new(vec![]);
+        route_on(
+            &mut b,
+            Arc::new(Route {
+                name: "Leader".into(),
+                kind: RouteKind::Follow,
+                points: vec![Waypoint::Follow {
+                    name: "Leader".into(),
+                    id,
+                }],
+            }),
+        );
+        b.run(3);
+        b.commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::Follow { object, range } => Some((object, range)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let arrive = HuntSettings::default().arrive;
+    assert_eq!(follows(77).first(), Some(&(77, arrive)));
+    // No one by that name in view and no id to go by: it stands.
+    assert!(follows(0).is_empty());
 }
 
 #[test]
@@ -492,8 +746,10 @@ fn a_shut_door_with_no_lever_is_tried_with_each_key_carried_until_one_fits() {
     assert_eq!(tried, [0x5000_4001, 0x5000_4002], "each key once, in turn");
 }
 
+/// RynthAi never passes a point it walks to over: the walk there gets itself unstuck for as long
+/// as it takes, and nothing is told to the client as passed over.
 #[test]
-fn a_point_that_cant_be_reached_is_passed_over_after_two_tries() {
+fn a_point_that_cant_be_reached_is_never_passed_over() {
     let mut b = Beat::new(vec![]);
     let r = square(RouteKind::Circular);
     // The second corner stands where no walk gets in.
@@ -501,14 +757,49 @@ fn a_point_that_cant_be_reached_is_passed_over_after_two_tries() {
     route_on(&mut b, Arc::clone(&r));
     b.run_for(240.0);
     let order = visited(&b.walks(), &places(&r));
+    assert_eq!(order.last(), Some(&1), "still walking to it: {order:?}");
     assert!(
-        order.windows(2).any(|w| w == [1, 2]),
+        !order.windows(2).any(|w| w == [1, 2]),
         "went on past it: {order:?}"
     );
     assert!(
+        !b.log().iter().any(|l| l.contains("could not be reached")),
+        "{:?}",
         b.log()
-            .iter()
-            .any(|l| l.contains("Point 2 of 4 could not be reached")),
+    );
+    assert!(b.hunt.take_given_up().is_empty());
+}
+
+#[test]
+fn a_patrol_laid_with_doorway_points_is_walked_from_the_point_it_starts_at() {
+    // RynthAi's patrol picks its own first point and the walk starts there, not at the nearest.
+    let mut b = Beat::new(vec![]);
+    let points = [
+        Beat::off(20.0, 0.0),
+        Beat::off(20.0, 40.0),
+        Beat::off(-20.0, 40.0),
+        Beat::off(-20.0, 0.0),
+    ];
+    let r = Arc::new(Route {
+        name: "Dungeon patrol".into(),
+        kind: RouteKind::Circular,
+        points: vec![
+            Waypoint::Doorway(points[0]),
+            Waypoint::Walk(points[1]),
+            Waypoint::Doorway(points[2]),
+            Waypoint::Walk(points[3]),
+        ],
+    });
+    b.hunt.set_route(Some(Arc::clone(&r)));
+    b.hunt.set_next(Some(2));
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoute, true).expect("allowed");
+    b.run_for(200.0);
+    let order = visited(&b.walks(), &points);
+    assert!(order.len() >= 5, "{order:?}");
+    assert_eq!(order[..5], [2, 3, 0, 1, 2], "{order:?}");
+    assert!(
+        !b.log().iter().any(|l| l.contains("from point 1 of 4")),
         "{:?}",
         b.log()
     );
@@ -1534,7 +1825,7 @@ fn through_a_door(lever: bool, picks: Option<u32>) -> Beat {
 }
 
 #[test]
-fn a_door_that_wont_open_is_opened_by_its_lever_else_picked_else_passed_over() {
+fn a_door_that_wont_open_is_opened_by_its_lever_else_picked_and_never_passed_over() {
     let beyond = Beat::off(20.0, 0.0);
     let mut b = through_a_door(true, None);
     assert!(
@@ -1577,15 +1868,16 @@ fn a_door_that_wont_open_is_opened_by_its_lever_else_picked_else_passed_over() {
     let said =
         "The Iron Door would not open: there is no lever by it and no lockpick to pick it with.";
     assert!(b.log().iter().any(|l| l.contains(said)), "{:?}", b.log());
+    // RynthAi never passes the point over: the walk keeps at it.
     assert!(
-        b.log()
-            .iter()
-            .any(|l| l.contains("Point 2 of 2 could not be reached")),
+        !b.log().iter().any(|l| l.contains("could not be reached")),
         "{:?}",
         b.log()
     );
 }
 
+/// Hunting an area or rooms, the watchdog unsticks the character. A route's walk gets itself
+/// unstuck as RynthAi's navigation does, so the watchdog leaves a route alone.
 #[test]
 fn stuck_on_each_way_of_hunting_the_watchdog_unsticks_the_character() {
     for way in ["route", "area", "rooms"] {
@@ -1615,6 +1907,10 @@ fn stuck_on_each_way_of_hunting_the_watchdog_unsticks_the_character() {
             .iter()
             .filter(|c| **c == "unstick")
             .count();
+        if way == "route" {
+            assert_eq!(unstuck, 0, "{:?}", b.log());
+            continue;
+        }
         assert!(
             unstuck >= 1,
             "{way}: {:?} {:?}",
@@ -2238,7 +2534,7 @@ fn a_recall_point_takes_the_magic_stance_first_and_with_no_caster_is_passed_over
             kind: RouteKind::Once,
             points: vec![
                 Waypoint::Walk(Beat::off(5.0, 0.0)),
-                Waypoint::Recall { spell },
+                Waypoint::Recall { spell, at: None },
                 Waypoint::Walk(Beat::off(10.0, 0.0)),
             ],
         })
@@ -2256,11 +2552,17 @@ fn a_recall_point_takes_the_magic_stance_first_and_with_no_caster_is_passed_over
         .iter()
         .position(|c| matches!(c, Command::Cast { spell: 1635, .. }));
     assert!(cast.is_none_or(|c| Some(c) > stance), "{cmds:?}");
-    // No caster at all: said, and the route goes on without casting.
+    // No caster at all: said, and the route waits at the point as RynthAi's does, then goes on
+    // to the next point near by once the recall's minute is up.
     let mut b = Beat::new(vec![]);
     route_on(&mut b, route(1635));
+    b.run_for(30.0);
     assert!(
-        b.run_until(30.0, |b| b.here().across(&Beat::off(10.0, 0.0)) <= 3.0),
+        b.here().across(&Beat::off(10.0, 0.0)) > 3.0,
+        "still waiting at the recall"
+    );
+    assert!(
+        b.run_until(60.0, |b| b.here().across(&Beat::off(10.0, 0.0)) <= 3.0),
         "{:?}",
         b.log()
     );
@@ -2505,18 +2807,38 @@ fn a_named_portal_point_uses_no_other_portal_and_stops_when_the_route_goes_on_fa
         to: dungeon(30.0),
     });
     route_on(&mut b, route);
-    b.run_for(30.0);
+    // Looked for by name for the minute RynthAi gives a portal, then stopped: the next point is
+    // far off.
+    b.run_for(75.0);
     assert!(!b.commands().contains(&Command::Use(0x7100_0002)));
     assert!(
-        b.log().iter().any(|l| l.contains("so it stopped")),
+        b.log().iter().any(|l| l.contains("so the route stopped")),
         "{:?}",
         b.log()
     );
     assert!(b.walks().iter().all(|p| p.cell >> 16 != 0x0285));
 }
 
+/// The game's data for the area check: landblock 0x0285 a dungeon with cells where
+/// [`dungeon`] puts its places, and the land round [`HERE`](crate::sample_combat::HERE).
+fn learn_blocks(b: &Beat) {
+    b.hunt.learn_block(
+        0x0285,
+        Some(Landblock {
+            dungeon: true,
+            cells: vec![dungeon(30.0), dungeon(60.0)],
+        }),
+    );
+    for block in [0xA9B4, 0xA8B2] {
+        b.hunt.learn_block(block, Some(Landblock::default()));
+    }
+}
+
+/// RynthAi holds a route whose point is in another area, looks along it for a point here and
+/// carries on from it, else waits and says what to do (`AreaCarryOnIntoDungeon`,
+/// `AreaNoneHereLandscape`). Pyreal stopped such a route for good.
 #[test]
-fn a_route_for_somewhere_else_goes_on_from_its_point_here_or_stops() {
+fn a_route_for_somewhere_else_goes_on_from_its_point_here_or_waits() {
     let here = Beat::off(10.0, 0.0);
     let route = Arc::new(Route {
         name: "Two places".into(),
@@ -2524,6 +2846,7 @@ fn a_route_for_somewhere_else_goes_on_from_its_point_here_or_stops() {
         points: vec![Waypoint::Walk(dungeon(30.0)), Waypoint::Walk(here)],
     });
     let mut b = Beat::new(vec![]);
+    learn_blocks(&b);
     route_on(&mut b, route);
     assert!(
         b.run_until(30.0, |b| b.here().across(&here) <= 1.5),
@@ -2537,15 +2860,29 @@ fn a_route_for_somewhere_else_goes_on_from_its_point_here_or_stops() {
         points: vec![Waypoint::Walk(dungeon(30.0)), Waypoint::Walk(dungeon(60.0))],
     });
     let mut b = Beat::new(vec![]);
+    learn_blocks(&b);
     route_on(&mut b, away);
     b.run_for(30.0);
     assert!(b.walks().is_empty(), "{:?}", b.walks());
+    let said: Vec<String> = b
+        .log()
+        .into_iter()
+        .filter(|l| l.contains("nothing ahead on it is where you are"))
+        .collect();
+    assert_eq!(said.len(), 1, "said once: {:?}", b.log());
     assert!(
-        b.log()
-            .iter()
-            .any(|l| l.contains("Mine is a route for somewhere else, so it stopped.")),
-        "{:?}",
-        b.log()
+        said[0].contains("dungeon 0x0285")
+            && said[0].contains("load a route for here")
+            && !said[0].contains("Patrol"),
+        "{said:?}"
+    );
+    assert!(
+        !b.hunt.area_hold_offers_patrol(),
+        "no Patrol on the landscape"
+    );
+    assert!(
+        !b.hunt.route_finished(),
+        "the route waits rather than stopping"
     );
 }
 
@@ -2570,6 +2907,15 @@ fn boost_nav_priority_walks_the_route_past_a_monster_without_fighting_it() {
             b.log()
         );
         assert_eq!(struck(&b).is_empty(), boost, "{:?}", struck(&b));
+        // The fight it skipped is said once, as RynthAi's notice (`NoteBoostNavSkip`).
+        let said = b
+            .fight
+            .world
+            .told
+            .iter()
+            .filter(|l| l.as_str() == crate::controller::BOOST_NAV_NOTICE)
+            .count();
+        assert_eq!(said, usize::from(boost), "{:?}", b.fight.world.told);
     }
 }
 
@@ -2675,4 +3021,60 @@ fn with_auto_unlock_off_no_lockpick_is_used_on_a_door() {
     );
     let said = "it stayed shut and Auto-Unlock Doors is off";
     assert!(b.log().iter().any(|l| l.contains(said)), "{:?}", b.log());
+}
+
+#[test]
+fn the_patrol_waits_outside_a_dungeon_instead_of_roaming() {
+    let mut b = patrol(HuntSettings {
+        patrol: true,
+        ..HuntSettings::default()
+    });
+    b.stand(HERE);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(60.0);
+    assert!(b.walks().is_empty(), "{:?}", b.walks());
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("waits while you are outside one")),
+        "{:?}",
+        b.log()
+    );
+}
+
+#[test]
+fn the_patrol_goes_round_a_portal_and_leaves_out_a_room_it_stands_in() {
+    let mut b = patrol(HuntSettings {
+        patrol: true,
+        ..HuntSettings::default()
+    });
+    let (rooms, _) = ring();
+    let portal = rooms.rooms[3].centre;
+    b.portals.push(Portal {
+        id: 0x8000_0099,
+        name: "Surface".into(),
+        at: portal,
+        to: LIFESTONE,
+    });
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    assert!(
+        b.run_until(400.0, |b| b.hunt.progress().rounds >= 1),
+        "a round: {:?}",
+        b.log()
+    );
+    let before = b.walks().len();
+    assert!(
+        b.run_until(400.0, |b| b.hunt.progress().rounds >= 2),
+        "two rounds: {:?}",
+        b.log()
+    );
+    let here = b.fight.world.obs.position.expect("placed");
+    assert_eq!(here.cell >> 16, 0x01E3, "still in the dungeon");
+    let after = b.walks().split_off(before);
+    assert!(
+        !after.iter().any(|p| p.across(&portal) <= 2.5),
+        "no walk ends at the portal: {after:?}"
+    );
 }

@@ -75,7 +75,12 @@ const fn setting(name: &'static str, target: Target, unit: Unit) -> Setting {
 }
 
 /// VTank's options beyond the four switches that set one of Pyreal's own settings.
-pub const SETTINGS: [Setting; 24] = [
+pub const SETTINGS: [Setting; 25] = [
+    setting(
+        "idlepeacemode",
+        Target::Combat("peace_when_idle"),
+        Unit::Bool,
+    ),
     setting("attackdistance", Target::Combat("range"), Unit::Metres),
     setting(
         "defaultmeleeattackheight",
@@ -167,18 +172,14 @@ pub const SETTINGS: [Setting; 24] = [
 ];
 
 /// VTank's options metas set that Pyreal has nothing for, and why, lower case.
-pub const UNAVAILABLE: [(&str, &str); 10] = [
+pub const UNAVAILABLE: [(&str, &str); 9] = [
     (
         "dooropenrange",
-        "the door range is Door Detection Range in RynthAi Settings",
+        "the door range is Door Detection Range in RynthSuite Settings",
     ),
     (
         "dooridrange",
         "Pyreal knows every door near without a range",
-    ),
-    (
-        "idlepeacemode",
-        "Pyreal's automation has no idle peace mode",
     ),
     ("lootonlyrarecorpses", "Auto-Loot has no rares-only mode"),
     ("autostack", "Auto-Loot doesn't stack items by itself"),
@@ -309,16 +310,53 @@ pub enum Asker {
 #[must_use]
 pub fn asker(word: &Word) -> Asker {
     Asker::Feature(match word {
-        Word::Get(_) | Word::Noted(_) | Word::VendorOption(_, None) => return Asker::Anyone,
+        Word::Get(_) | Word::Noted(_) | Word::VendorOption(_, None) | Word::BuffsLeftOut => {
+            return Asker::Anyone
+        }
         Word::Vendor(_) | Word::VendorOption(..) => BotFeature::VendorTrip,
         // It gives the player's items away: the player and the meta runner alone.
         Word::AutoTrade(args) if crate::automation::autotrade::only_reads(args) => {
             return Asker::Anyone
         }
         Word::AutoTrade(_) => return Asker::Runner,
+        Word::Loot(LootWord::SalvageState | LootWord::SalvageMainOnly) => return Asker::Anyone,
+        // These destroy the player's items, or widen which: the player and the meta runner.
+        Word::Loot(
+            LootWord::SalvageCarried(true) | LootWord::Set("rynth_salvage_main_only", _),
+        ) => return Asker::Runner,
         Word::Set(f, _) => *f,
         Word::Hunt(..) => BotFeature::CombatRoam,
         Word::NavLoad(_) => BotFeature::CombatRoute,
+        // The status reads; the rest walk the character.
+        Word::DunNav {
+            explore: true,
+            args,
+        } if args
+            .first()
+            .is_some_and(|a| a.eq_ignore_ascii_case("status")) =>
+        {
+            return Asker::Anyone
+        }
+        Word::DunNav { .. } => BotFeature::CombatRoute,
+        // The lists read; the rest change what the patrol keeps out of.
+        Word::Hazard(args) if super::hazard_words::only_reads(args) => return Asker::Anyone,
+        Word::Hazard(_) => BotFeature::CombatRoute,
+        // Info and where read; the rest write a route file.
+        Word::DunRoute {
+            patrol_save: false,
+            args,
+        } if args
+            .first()
+            .is_some_and(|a| a.eq_ignore_ascii_case("where") || a.eq_ignore_ascii_case("info")) =>
+        {
+            return Asker::Anyone
+        }
+        Word::DunRoute { .. } | Word::DunNavTo(_) => BotFeature::CombatRoute,
+        // The lists and the trail's state read; the rest change routes and their files.
+        Word::Nav { verb, args } if super::navwords::only_reads(verb, args) => {
+            return Asker::Anyone
+        }
+        Word::Nav { .. } => BotFeature::CombatRoute,
         Word::LootLoad(_) | Word::Loot(_) => BotFeature::Loot,
         Word::ForceBuff(_) => BotFeature::SelfBuff,
         Word::Scribe(_) => BotFeature::Macros,
@@ -373,7 +411,11 @@ impl Native {
                     | Word::Hunt(..)
                     | Word::NavLoad(_)
                     | Word::ForceBuff(true)
-            ) || matches!(&word, Word::Vendor(w) if w.acts()))
+                    | Word::DunNavTo(_)
+            ) || matches!(&word, Word::Vendor(w) if w.acts())
+                || matches!(&word, Word::DunNav { args, .. } if !args.first().is_some_and(|a| {
+                    ["stop", "status", "done"].iter().any(|w| a.eq_ignore_ascii_case(w))
+                })))
         {
             return Err(pyreal_automation::AUTOMATIONS_OFF.to_owned());
         }
@@ -386,7 +428,7 @@ impl Native {
                 Ok("Automation carries on.".to_owned())
             }
             Word::Stop => {
-                self.ask(Ask::Pause);
+                self.ask(Ask::PauseByCommand { by_meta });
                 Ok(format!("Automation is stopped until /{verb} start."))
             }
             Word::Pause(secs) => {
@@ -412,6 +454,10 @@ impl Native {
             Word::NavLoad(name) => self.nav_load(&name),
             Word::LootLoad(name) => self.loot_load(&name),
             Word::ForceBuff(on) => self.force_buff(on),
+            Word::BuffsLeftOut => {
+                self.ask_left_out();
+                Ok(String::new())
+            }
             Word::AttackBar(bar) => self.attack_bar(bar),
             Word::Setting(name, value) => self.meta_setting(&name, &value),
             Word::Vendor(word) => self.vendor_word(word),
@@ -420,6 +466,15 @@ impl Native {
             Word::Loot(word) => self.loot_word(word, None),
             Word::Scribe(word) => self.scribe_word(word, None),
             Word::AutoTrade(args) => self.trade_command(&args, !by_meta),
+            Word::DunNav { explore: true, args } => Ok(self.dun_explore_word(&args)),
+            Word::DunNav { explore: false, .. } => {
+                self.dun_patrol.want_start();
+                Ok(String::new())
+            }
+            Word::Hazard(args) => self.hazard_word(&args, None, None),
+            Word::DunRoute { patrol_save, args } => self.dun_route_word(patrol_save, &args),
+            Word::DunNavTo(args) => self.dun_nav_to_word(&args),
+            Word::Nav { verb, args } => self.nav_word(&verb, &args),
         }
     }
 
@@ -543,6 +598,20 @@ impl Native {
                 self.engine.set_option(BotFeature::Loot, key, "now")?;
                 Ok("Auto-Loot does it when nothing else needs it.".to_owned())
             }
+            LootWord::SalvageCarried(force) => {
+                if !self.engine.is_on(BotFeature::Loot) {
+                    return Err("Switch Auto-Loot on first. It does the salvaging.".to_owned());
+                }
+                let how = if force { "force" } else { "list" };
+                self.engine
+                    .set_option(BotFeature::Loot, "rynth_salvage_now", how)?;
+                Ok("Looking your packs over for salvage.".to_owned())
+            }
+            LootWord::SalvageState => Ok(self.salvage_seen().lines().join("\n")),
+            LootWord::SalvageMainOnly => Ok(format!(
+                "AutoSalvage.OnlyFromMainPack is {}.",
+                settings.salvage_main_only
+            )),
         }
     }
 
@@ -586,6 +655,13 @@ impl Native {
                             .max(1);
                         format!("A pet is summoned with {} monsters near.", c.pet_monsters)
                     }
+                    "peace_when_idle" => {
+                        c.peace_when_idle = v == "yes";
+                        format!(
+                            "Peace Mode When Idle is {}.",
+                            if c.peace_when_idle { "on" } else { "off" }
+                        )
+                    }
                     _ => {
                         c.power_auto = v == "yes";
                         format!(
@@ -598,7 +674,13 @@ impl Native {
                 Ok(said)
             }
             Target::Engine(f, key) => {
-                self.engine.set_option(f, key, &v)?;
+                // The Rynth looter has its own switch for combining.
+                let taken_by = if key == "combine_bags" && self.looting.rynth() {
+                    "rynth_combine_salvage"
+                } else {
+                    key
+                };
+                self.engine.set_option(f, taken_by, &v)?;
                 if f == BotFeature::SelfBuff {
                     let d = std::time::Duration::from_secs_f64((num() * 60.0).max(0.0));
                     if key == "rebuff_minutes" {
@@ -678,26 +760,49 @@ impl Native {
     /// No route of that name, or it doesn't read.
     pub fn nav_load(&mut self, name: &str) -> Result<String, String> {
         let names = self.route_names();
-        let Some(file) = file_named(&names, name, "nav") else {
-            return Err(if names.is_empty() {
-                format!("No route called {name}: there are no routes in the RynthSuite Nav folder.")
-            } else {
-                format!("No route called {name}. Your routes: {}.", names.join(", "))
-            });
+        // A route in a subfolder is found by its own name when only one subfolder has it
+        // (RynthAi's NavFileList.Find).
+        let file = match super::files::navs::find(&names, name) {
+            super::files::navs::Found::One(f) => f,
+            super::files::navs::Found::Many(same) => {
+                return Err(format!(
+                    "{} routes are named {name}: {}. Name the folder too, as in /vt nav load {}.",
+                    same.len(),
+                    same.join(", "),
+                    super::route_edit::shown_name(&same[0])
+                ))
+            }
+            super::files::navs::Found::None if names.is_empty() => {
+                return Err(format!(
+                    "No route called {name}. The RynthSuite Nav folder has no routes."
+                ))
+            }
+            super::files::navs::Found::None => {
+                return Err(format!(
+                    "No route called {name}. Your routes: {}.",
+                    names.join(", ")
+                ))
+            }
         };
         let Some(f) = &self.files else {
             return Err("There is no RynthSuite folder to read routes from.".into());
         };
+        // A route loaded is a new route, even the one already walked: it starts where a new one
+        // starts (RynthAi takes the loaded route as another).
         let route = hunt::load_route(&f.routes_dir(), &file)?;
         if self.engine.meta().is_some() {
             let shown = file.trim_end_matches(".nav").to_owned();
-            self.hunt.set_route(Some(route));
+            self.hunt.load_route(route);
             self.engine.meta_route(&mut self.world, Some(&shown))?;
             return Ok(format!("The meta walks the route {shown}."));
         }
+        let same = self.where_to_hunt.route.as_deref() == Some(file.as_str());
         let mut w = self.where_to_hunt.clone();
         w.route = Some(file.clone());
         self.set_where_to_hunt(w);
+        if same {
+            self.hunt.load_route(route);
+        }
         Ok(format!("Where to Hunt's route is {file}."))
     }
 
@@ -739,6 +844,29 @@ impl Native {
             }
             (false, _) => "The force rebuff is cancelled.".to_owned(),
         })
+    }
+
+    /// `/ra buff skipped`: the character is read for it, and the lines said from the next
+    /// frame on.
+    fn ask_left_out(&mut self) {
+        self.left_out_asked = true;
+        self.need_asked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Say the buffs left out, once the character has been read.
+    pub(super) fn say_left_out(&mut self) {
+        if !self.left_out_asked {
+            return;
+        }
+        let Some((_, c)) = &self.built else {
+            return;
+        };
+        let lines = pyreal_automation::buff::left_out(c, &self.in_force.buff);
+        self.left_out_asked = false;
+        for line in lines {
+            self.tell(line);
+        }
     }
 
     /// `/vt setattackbar <0 to 1>`: Auto-Combat's power, set (not automatic).
@@ -816,7 +944,7 @@ mod tests {
         let why = unavailable("DoorOpenRange").expect("not here");
         assert_eq!(
             why,
-            "DoorOpenRange is not available here: the door range is Door Detection Range in RynthAi Settings."
+            "DoorOpenRange is not available here: the door range is Door Detection Range in RynthSuite Settings."
         );
         let why = unavailable("SwitchWandsToDebuff").expect("a VTank option");
         assert!(

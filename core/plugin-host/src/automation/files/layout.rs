@@ -4,6 +4,8 @@
 //! <suite>/                         C:\Games\Pyreal\RynthSuite, or where [`super::suite`] says
 //!   defaults.toml                  what a character with no file of its own starts from (shared)
 //!   old/                           the files of earlier versions, moved aside once read (shared)
+//!   HazardTextures.txt             the lava and acid floor pictures, as RynthAi keeps it (shared)
+//!   DungeonHazards/XXXX.txt        each dungeon's hazard cells, as RynthAi keeps them (shared)
 //!   <ServerName>/                  one server; every folder below is made at login
 //!     Character/<name>.toml        one character's settings, chosen lists and kept switches
 //!     Character/Profiles/          named settings profiles, each with a Deleted/
@@ -156,6 +158,10 @@ pub const LOOT: &str = "Loot";
 pub const BUFFS: &str = "Buffs";
 pub const AUTO_TRADE: &str = "AutoTrade";
 pub const AUTO_VENDOR: &str = "AutoVendor";
+/// RynthAi's hazard files, shared by every server and named as RynthAi names them in its own
+/// folder, so the files a player has carry over.
+pub const HAZARD_TEXTURES: &str = "HazardTextures.txt";
+pub const DUNGEON_HAZARDS: &str = "DungeonHazards";
 /// Inside `Character/`: the named settings profiles, and the lists its settings name.
 pub const PROFILES: &str = "Profiles";
 pub const LISTS: &str = "Lists";
@@ -258,6 +264,18 @@ impl Files {
     #[must_use]
     pub fn routes_dir(&self) -> PathBuf {
         self.server_dir().join(NAV)
+    }
+
+    /// `HazardTextures.txt`: the lava and acid floor pictures, for every server.
+    #[must_use]
+    pub fn hazard_textures_path(&self) -> PathBuf {
+        self.root.join(HAZARD_TEXTURES)
+    }
+
+    /// `DungeonHazards/`: each dungeon's hazard cells, for every server.
+    #[must_use]
+    pub fn dungeon_hazards_dir(&self) -> PathBuf {
+        self.root.join(DUNGEON_HAZARDS)
     }
 
     #[must_use]

@@ -241,6 +241,7 @@ fn journey_allow(opts: &Value, may_buff: bool) -> Result<(TravelAllow, bool), Ca
                 share
             }
         },
+        ends_when_stuck: false,
     };
     Ok((allow, show))
 }
@@ -829,6 +830,13 @@ impl Call<'_, '_> {
                 }
                 Ok(answer(n.engine.switch_by(&mut n.world, &me, &name, f, on)))
             }
+            // RynthAi's ranav[]: the route walked, as one JSON line.
+            "automation.nav" => Ok(Value::from(
+                self.shared
+                    .automation
+                    .as_ref()
+                    .map_or_else(|| "{}".to_owned(), |n| n.ranav()),
+            )),
             "automation.running" => Ok(Value::from(
                 match self.shared.automation.as_ref().map(|n| n.engine.phase()) {
                     Some(pyreal_automation::Phase::Running) => "running",
@@ -1068,6 +1076,7 @@ impl Call<'_, '_> {
                         }
                     }),
                 },
+                settle: false,
             },
             "nav.motion" => crate::nav::Goal::Motion {
                 key: match args.get("kind").as_str() {

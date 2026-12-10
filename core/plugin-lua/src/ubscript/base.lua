@@ -1070,8 +1070,8 @@ Position.tostring = function(p)
 end
 
 -- The arithmetic of map coordinates and landblocks: a landblock is 192 meters a side, a map unit
--- 240 meters, and the map's origin 101.9 units from the world's corner.
-local MAP_ORIGIN, MAP_UNIT, LANDBLOCK = 101.9, 240, 192
+-- 240 meters, and the map's origin 101.95 units from the world's corner.
+local MAP_ORIGIN, MAP_UNIT, LANDBLOCK = 101.95, 240, 192
 local function block_x(cell)
 	return math.floor(num(cell) / 16777216) % 256
 end

@@ -243,6 +243,36 @@ pub struct EnvCellGeometry {
     pub static_objects: Vec<(pyreal_primitives::DataId, Frame)>,
 }
 
+/// One interior cell as a dungeon map is drawn from it: what RynthAi's dungeon patrol reads of a
+/// cell, in **cell-local** space with [`frame`](Self::frame) to place it, as
+/// [`EnvCellGeometry`] is. Physics never reads it.
+#[derive(Debug, Clone, Default)]
+pub struct DungeonCell {
+    pub id: CellId,
+    /// The cell's placement frame inside its landblock.
+    pub frame: Frame,
+    /// The low 16 bits of the cell each portal opens onto, in the cell's portal order. A portal
+    /// to the outdoors is `0xFFFF`.
+    pub portals: Vec<u16>,
+    /// The low 16 bits of the cells visible from this one, as the cell lists them.
+    pub visible: Vec<u16>,
+    /// The cell's drawn polygons, each with whether it is a portal (an opening) and the surface
+    /// its front shows (`0x08……`, or `None`).
+    pub drawn: Vec<DrawnPolygon>,
+    /// The cell's collision polygons' vertices.
+    pub physics: Vec<Vec<Vec3>>,
+    /// Objects baked into the cell, as `(setup id, frame)`, the frames in **landblock** space.
+    pub static_objects: Vec<(pyreal_primitives::DataId, Frame)>,
+}
+
+/// One drawn polygon of a [`DungeonCell`].
+#[derive(Debug, Clone, Default)]
+pub struct DrawnPolygon {
+    pub vertices: Vec<Vec3>,
+    pub portal: bool,
+    pub surface: Option<u32>,
+}
+
 /// The collision data for one part of an object.
 ///
 /// The original client's part also carries a mesh, palette, clip-plane list and render
@@ -387,6 +417,19 @@ pub trait LandSource: Send + Sync {
     /// the source does not say.
     fn floor_surfaces(&self, _cell: CellId) -> Vec<u32> {
         Vec::new()
+    }
+
+    /// The interior cells of a landblock as its dungeon map is drawn from them, read from the
+    /// data files on asking, in cell order. Empty where the source does not say or the block has
+    /// no interior.
+    fn dungeon_cells(&self, _block: u16) -> Vec<DungeonCell> {
+        Vec::new()
+    }
+
+    /// The picture (`0x05……`) a surface (`0x08……`) is drawn with, read from the data files on
+    /// asking. `None` for a surface of one colour, one not there, or where the source does not say.
+    fn surface_texture(&self, _surface: u32) -> Option<u32> {
+        None
     }
 
     /// **Are this block's cells loaded ahead of the rest of it?** A body arriving in a block the

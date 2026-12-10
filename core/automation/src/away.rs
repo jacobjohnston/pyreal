@@ -184,7 +184,7 @@ impl State {
 pub fn coords(p: &Place) -> Option<String> {
     const BLOCK: f64 = 192.0;
     const UNIT: f64 = 240.0;
-    const ORIGIN: f64 = 101.9;
+    const ORIGIN: f64 = 101.95;
     if p.cell & 0xFFFF >= 0x100 {
         return None;
     }
