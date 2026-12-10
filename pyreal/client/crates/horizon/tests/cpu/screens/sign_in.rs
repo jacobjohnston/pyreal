@@ -1,7 +1,8 @@
-//! The world list's sign-in with several accounts kept for one world: the list of them beside the
-//! Account box, a pick signing in as that account with its kept password, a press off the list
-//! closing it, a row's minus asking before it takes the account off, and no list for a world
-//! with no account kept.
+//! The world list's sign-in with several accounts kept for one world: the Account box a dropdown
+//! of them, a pick signing in as that account with its kept password, the arrow keys, Enter and
+//! Escape working the list while typing still edits the box, a press off the list closing it, a
+//! row's minus asking before it takes the account off, and no list for a world with no account
+//! kept.
 
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::front_door::{
@@ -88,18 +89,20 @@ fn signed_in_as(asked: &[FrontDoorRequest]) -> (String, String, bool) {
 }
 
 #[test]
-fn each_kept_account_is_offered_beside_the_account_box_and_signs_in_with_its_password() {
+fn each_kept_account_is_offered_in_the_account_dropdown_and_signs_in_with_its_password() {
     // admin's password is not kept, so Remember starts unticked and only alt's pick ticks it.
     let mut h = at_world_list(view(vec![
         kept("admin", false),
         kept("alt", true),
         kept("wren", false),
     ]));
-    let open = control(&h, worlds::KEPT_ACCOUNTS).expect("the list's button");
+    let open = control(&h, worlds::KEPT_ACCOUNTS).expect("the list's arrow");
     let account = control(&h, "Account").unwrap();
     assert!(
-        open.x > account.right() && (open.y - account.y).abs() < 0.01,
-        "the button stands at the Account box's end"
+        (open.right() - account.right()).abs() < 0.01
+            && (open.y - account.y).abs() < 0.01
+            && (open.h - account.h).abs() < 0.01,
+        "the arrow is the Account box's own right end"
     );
     assert!(click(&mut h, open).is_empty());
     let alt = control(&h, "account alt").expect("alt's row");
@@ -213,4 +216,130 @@ fn the_remove_question_follows_the_text_rules() {
     let line = worlds::remove_account_text("alt");
     assert_eq!(line, "Remove the account \"alt\" and its saved password?");
     assert!(breaks_text_rules(&line).is_none(), "{line:?}");
+}
+
+fn type_in(h: &mut Harness, text: &str) {
+    h.input.chars = text.chars().collect();
+    h.frame(&GameState::default());
+    h.frame(&GameState::default());
+}
+
+fn listed(h: &Harness) -> bool {
+    control(h, "account alt").is_some()
+}
+
+fn signed_in_as_now(h: &mut Harness) -> (String, String, bool) {
+    let log_in = control(h, "Log In").unwrap();
+    signed_in_as(&click(h, log_in))
+}
+
+/// The arrow opens the list and shuts it again, and a click in the box's text shuts it and
+/// leaves the text to edit.
+#[test]
+fn the_arrow_opens_and_shuts_the_account_list() {
+    let mut h = at_world_list(view(vec![kept("admin", true), kept("alt", true)]));
+    let open = control(&h, worlds::KEPT_ACCOUNTS).unwrap();
+    assert!(click(&mut h, open).is_empty());
+    assert!(listed(&h), "the arrow opens the list");
+    assert!(click(&mut h, open).is_empty());
+    assert!(!listed(&h), "the arrow shuts it");
+    click(&mut h, open);
+    let account = control(&h, "Account").unwrap();
+    click(
+        &mut h,
+        Rect::new(account.x, account.y, account.w / 2.0, account.h),
+    );
+    assert!(!listed(&h), "a click in the text shuts it");
+    type_in(&mut h, "2");
+    assert_eq!(
+        signed_in_as_now(&mut h).0,
+        "admin2",
+        "the click left the text to edit"
+    );
+}
+
+/// With the box's keyboard, Down opens the list on the account in the box, Down and Up move
+/// along it, and Enter picks, filling the account and its kept password.
+#[test]
+fn down_opens_the_account_list_and_the_arrow_keys_and_enter_pick() {
+    let mut h = at_world_list(view(vec![
+        kept("admin", false),
+        kept("alt", true),
+        kept("wren", false),
+    ]));
+    let account = control(&h, "Account").unwrap();
+    click(
+        &mut h,
+        Rect::new(account.x, account.y, account.w / 2.0, account.h),
+    );
+    assert!(!listed(&h));
+    assert!(key(&mut h, vk::DOWN).is_empty());
+    assert!(listed(&h), "Down opens the list");
+    // admin is marked: Down twice goes to wren, Up back to alt.
+    key(&mut h, vk::DOWN);
+    key(&mut h, vk::DOWN);
+    key(&mut h, vk::UP);
+    assert!(
+        key(&mut h, vk::ENTER).is_empty(),
+        "Enter in the list picks, it does not sign in"
+    );
+    assert!(!listed(&h), "a pick shuts the list");
+    assert_eq!(
+        signed_in_as_now(&mut h),
+        ("alt".into(), String::new(), true),
+        "alt and its kept password"
+    );
+}
+
+/// Escape shuts the list and picks nothing, and the box still takes typing after it.
+#[test]
+fn escape_shuts_the_account_list_and_typing_still_works() {
+    let mut h = at_world_list(view(vec![kept("admin", true), kept("alt", true)]));
+    let open = control(&h, worlds::KEPT_ACCOUNTS).unwrap();
+    click(&mut h, open);
+    key(&mut h, vk::DOWN);
+    assert!(key(&mut h, vk::ESCAPE).is_empty());
+    assert!(!listed(&h), "Escape shuts the list");
+    type_in(&mut h, "x");
+    assert_eq!(
+        signed_in_as_now(&mut h).0,
+        "adminx",
+        "nothing picked, and the arrow gave the box the keyboard"
+    );
+}
+
+/// Typing with the list open marks the first account starting with the text, which Enter picks;
+/// a new name marks none, so Enter shuts the list and keeps it, and Enter again signs in.
+#[test]
+fn typing_with_the_account_list_open_marks_a_match_or_keeps_a_new_name() {
+    let accounts = vec![kept("admin", false), kept("alt", true), kept("Wren", true)];
+    let mut h = at_world_list(view(accounts.clone()));
+    let open = control(&h, worlds::KEPT_ACCOUNTS).unwrap();
+    click(&mut h, open);
+    for _ in 0.."admin".len() {
+        key(&mut h, vk::BACK);
+    }
+    type_in(&mut h, "w");
+    assert!(listed(&h), "typing leaves the list open");
+    key(&mut h, vk::ENTER);
+    assert!(!listed(&h));
+    assert_eq!(
+        signed_in_as_now(&mut h),
+        ("Wren".into(), String::new(), true),
+        "the match picked, its name as kept"
+    );
+    let mut h = at_world_list(view(accounts));
+    let open = control(&h, worlds::KEPT_ACCOUNTS).unwrap();
+    click(&mut h, open);
+    for _ in 0.."admin".len() {
+        key(&mut h, vk::BACK);
+    }
+    type_in(&mut h, "zed");
+    assert!(
+        key(&mut h, vk::ENTER).is_empty(),
+        "Enter shuts the list first"
+    );
+    assert!(!listed(&h));
+    let asked = key(&mut h, vk::ENTER);
+    assert_eq!(signed_in_as(&asked).0, "zed", "the new name signs in");
 }

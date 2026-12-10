@@ -108,7 +108,7 @@ pub fn damage_kind(element: Element, text: &str) -> Kind {
         Element::Acid => Kind::Acid,
         Element::Electric => Kind::Lightning,
         Element::Nether => Kind::Nether,
-        Element::Health => Kind::Drain,
+        Element::Health | Element::Stamina | Element::Mana => Kind::Drain,
         Element::Physical => physical_kind(text),
     }
 }
@@ -597,7 +597,7 @@ impl Monsters {
                     }
                     Shown::Evaded => m.it_evaded += 1,
                     Shown::Resisted => m.it_resisted += 1,
-                    Shown::Killed => {}
+                    Shown::Killed | Shown::Proc(_) => {}
                 }
             }
             (Side::Incoming, Over::Player, Some(Over::Named(name))) => {
@@ -614,7 +614,7 @@ impl Monsters {
                     }
                     Shown::Evaded => m.you_evaded += 1,
                     Shown::Resisted => m.you_resisted += 1,
-                    Shown::Killed => {}
+                    Shown::Killed | Shown::Proc(_) => {}
                 }
             }
             _ => {}

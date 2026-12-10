@@ -1292,6 +1292,92 @@ fn a_world_that_turns_the_chat_settings_off_reads_as_before_them() {
     assert_eq!(copy_all(&mut h, &state), "Borin says, \"hello\"");
 }
 
+/// In the world with `options` and `target` selected, a frame of combat and a say line taken.
+fn fighting(
+    options: pyreal_horizon::options::HorizonOptions,
+    target: Option<&str>,
+    lines: &[&str],
+) -> (Harness, GameState) {
+    use pyreal_horizon::ui::game::{ChatLine, Target};
+    let mut state = in_world();
+    state.chat_draft.clear();
+    state.target = target.map(|name| Target {
+        name: name.into(),
+        ..Target::default()
+    });
+    let mut h = Harness::new(options);
+    h.frame(&state);
+    state.new_chat = lines
+        .iter()
+        .map(|text| ChatLine {
+            chat_type: 0,
+            text: (*text).into(),
+            window: 0,
+        })
+        .chain([ChatLine {
+            chat_type: 2,
+            text: "Borin says, \"hello\"".into(),
+            window: 0,
+        }])
+        .collect();
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    (h, state)
+}
+
+/// The text of each line the log draws a rule under.
+fn ruled(h: &Harness) -> Vec<String> {
+    h.ui.hud.log.ruled_lines().map(|l| l.text.clone()).collect()
+}
+
+#[test]
+fn a_line_is_drawn_after_the_selected_target_s_death_and_after_no_other() {
+    use pyreal_horizon::ui::chat::TARGET_DEATH_RULE;
+    let combat = [
+        "Kael has been slain by a Drudge Prowler.",
+        "You killed Mosswart!",
+        "You split Drudge Prowler apart!",
+    ];
+    let mut options = pyreal_horizon::options::HorizonOptions::default();
+    let (h, _) = fighting(options.clone(), Some("Drudge Prowler"), &combat);
+    assert!(ruled(&h).is_empty(), "off until the player turns it on");
+    assert!(h.ui.hud.log.control(TARGET_DEATH_RULE).is_none());
+    options.chat_look.target_death_line = true;
+    let (mut h, state) = fighting(options.clone(), Some("Drudge Prowler"), &combat);
+    assert_eq!(ruled(&h), ["You split Drudge Prowler apart!"]);
+    assert!(h.ui.hud.log.control(TARGET_DEATH_RULE).is_some());
+    // The rule is not a line: copying the log gives the lines alone, and the say line after it.
+    assert_eq!(
+        copy_all(&mut h, &state),
+        "Kael has been slain by a Drudge Prowler.\nYou killed Mosswart!\n\
+         You split Drudge Prowler apart!\nBorin says, \"hello\""
+    );
+    // A kill with nothing selected is the player's fight too.
+    let (h, _) = fighting(options.clone(), None, &["You killed Mosswart!"]);
+    assert_eq!(ruled(&h), ["You killed Mosswart!"]);
+    // Selected or not, another's death is never the player's kill.
+    let (h, _) = fighting(options.clone(), None, &combat[..1]);
+    assert!(ruled(&h).is_empty());
+    // A target cleared as its kill line came still counts, and only it.
+    let (mut h, mut state) = fighting(options, Some("Mosswart"), &[]);
+    state.target = None;
+    state.new_chat = [
+        "You killed Drudge Prowler!",
+        "You beat the Mosswart to a lifeless pulp!",
+    ]
+    .map(|text| pyreal_horizon::ui::game::ChatLine {
+        chat_type: 0,
+        text: text.into(),
+        window: 0,
+    })
+    .to_vec();
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    assert_eq!(ruled(&h), ["You beat the Mosswart to a lifeless pulp!"]);
+}
+
 /// In the world with `options`, a salvage line and a say line taken.
 fn salvaging(options: pyreal_horizon::options::HorizonOptions) -> (Harness, GameState) {
     use pyreal_horizon::ui::game::ChatLine;

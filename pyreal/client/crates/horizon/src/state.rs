@@ -30,6 +30,8 @@ fn skill_of(s: &SkillEntry, adv: Option<SkillAdvancement>) -> Skill {
         cost: adv.cost_to_raise,
         cost_10: adv.cost_to_raise_10,
         count_10: adv.raise_10_count,
+        formula: pyreal_presentation::stats::skill_formula(&s.formula),
+        from_attributes: adv.from_attributes,
     }
 }
 
@@ -229,6 +231,21 @@ pub fn world_address(host: &str, port: u32) -> String {
     format!("{}:{}", spec.host, spec.port)
 }
 
+/// What character select's news panel shows: that the world needs a newer Pyreal when it does,
+/// then the world's own message.
+#[must_use]
+pub fn world_message(pregame: &pyreal_client_contract::pregame::PregameView) -> Option<String> {
+    let own = pregame.character_screen_message.clone();
+    if !pregame.newer_pyreal_needed {
+        return own;
+    }
+    let notice = pyreal_client_contract::pregame::NEWER_PYREAL_NEEDED;
+    Some(match own.filter(|m| !m.trim().is_empty()) {
+        Some(m) => format!("{notice}\n\n{m}"),
+        None => notice.to_owned(),
+    })
+}
+
 /// Take this frame's snapshot, with the chat lines delivered to the interface this frame.
 pub fn snapshot<S: Shell>(
     cx: &crate::runtime::Cx<'_, S>,
@@ -243,7 +260,7 @@ pub fn snapshot<S: Shell>(
         world: pregame.world_name.clone(),
         sigil_slots: cx.hud().view(cx.objects()).aetheria_slots(),
         local_time: local_clock(cx.hud().view(cx.objects()).utc_offset_secs()),
-        world_message: pregame.character_screen_message.clone(),
+        world_message: world_message(pregame),
         targeting: cx.target_mode() != pyreal_client_runtime::interaction::TargetMode::None,
         armed: (cx.target_mode() != pyreal_client_runtime::interaction::TargetMode::None)
             .then(|| cx.objects().world.targeting_object)
@@ -1241,6 +1258,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn character_select_says_once_that_the_world_needs_a_newer_pyreal() {
+        use pyreal_client_contract::pregame::{PregameView, NEWER_PYREAL_NEEDED};
+        let mut v = PregameView::default();
+        assert_eq!(world_message(&v), None);
+        v.character_screen_message = Some("Welcome.".to_owned());
+        assert_eq!(world_message(&v).as_deref(), Some("Welcome."));
+        v.newer_pyreal_needed = true;
+        let shown = world_message(&v).unwrap();
+        assert_eq!(shown.matches(NEWER_PYREAL_NEEDED).count(), 1);
+        assert!(shown.ends_with("Welcome."));
+        v.character_screen_message = None;
+        assert_eq!(world_message(&v).as_deref(), Some(NEWER_PYREAL_NEEDED));
+        assert!(!NEWER_PYREAL_NEEDED.contains('\u{2014}'), "no em-dash");
+    }
+
+    #[test]
     fn a_characters_pk_lite_status_is_worded_as_the_world_words_it() {
         use pyreal_client_contract::view::AppraisalView;
         use pyreal_primitives::{ObjectId, TextKey};
@@ -1572,6 +1605,7 @@ mod tests {
             level,
             effective,
             vitae,
+            formula: Default::default(),
         };
         let adv = None;
         let buffed = skill_of(&entry(200, 235, 0), adv);
@@ -1607,6 +1641,7 @@ mod tests {
             level: 200,
             effective: 190,
             vitae: -10,
+            formula: Default::default(),
         };
         let now = SkillAdvancement {
             level: 200,

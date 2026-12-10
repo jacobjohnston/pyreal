@@ -270,6 +270,12 @@ impl Painter<'_> {
         self.list.fill(dst, c);
     }
 
+    /// A fill over `dst` turned `turn` radians clockwise about its centre.
+    pub fn fill_turned(&mut self, dst: Rect, colour: Argb, turn: f32) {
+        let c = self.a(self.art.fill_colour(colour));
+        self.list.fill_turned(dst, c, turn);
+    }
+
     /// A fill in `colour` itself, not recoloured to the art's scheme: a colour the scheme gave.
     pub fn fill_as_is(&mut self, dst: Rect, colour: Argb) {
         let c = self.a(colour);
@@ -460,10 +466,10 @@ impl Painter<'_> {
         self.text(style, x.round(), y, text)
     }
 
-    /// `text` cut with an ellipsis to fit `max_w` screen pixels.
+    /// `text` cut with an ellipsis to fit `max_w` screen pixels; no text stays none.
     #[must_use]
     pub fn fit(&self, style: &TextStyle, text: &str, max_w: f32) -> String {
-        if self.measure(style, text) <= max_w {
+        if text.is_empty() || self.measure(style, text) <= max_w {
             return text.to_owned();
         }
         let mut s: String = text.to_owned();

@@ -1200,6 +1200,8 @@ impl GameView for HudView<'_> {
             level: raw,
             effective,
             vitae,
+            from_attributes: pyreal_rules::skills::inq_skill_base_level(q, skills, id, true)
+                .unwrap_or(0),
         })
     }
 

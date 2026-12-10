@@ -668,6 +668,8 @@ struct Row {
     marks: Vec<(usize, usize, Argb)>,
     /// A band of this colour is drawn behind it.
     band: Option<Argb>,
+    /// A quiet rule across the row in place of text, under a target's death line.
+    rule: bool,
 }
 
 /// A line as the log shows it: its time before it, its links, and its marks.
@@ -680,6 +682,9 @@ struct Shown {
     /// The band behind it: a rule's, or the highlight of a line that mentions the player.
     band: Option<Argb>,
 }
+
+/// What the rule under a target's death line is marked as among the controls.
+pub const TARGET_DEATH_RULE: &str = "Target Death Line";
 
 /// The colour a line's timestamp is drawn in.
 const STAMP_COLOUR: Argb = 0xFF8A_9499;
@@ -815,6 +820,11 @@ pub struct ChatLog {
     pub left: std::collections::BTreeSet<crate::ui::channels::Channel>,
     /// When the chat last called for an alert, in seconds of the interface's clock.
     alerted: Option<f64>,
+    /// The lines a rule is drawn under, counted from the first line the log ever kept: the
+    /// player's target's death lines.
+    fight_ends: std::collections::BTreeSet<usize>,
+    /// The name of what the player had selected last frame.
+    last_target: Option<String>,
 }
 
 /// The least time between two chat alerts, in seconds.
@@ -866,6 +876,9 @@ impl ChatLog {
         self.times.resize(self.lines.len(), now);
         let added = self.lines.len() - from;
         for i in from..self.lines.len() {
+            if self.ends_fight(&self.lines[i], state) {
+                self.fight_ends.insert(self.dropped + i);
+            }
             let v = self.judge(&self.lines[i]);
             if let Some(by) = v.by {
                 *self.rule_counts.entry(by).or_insert(0) += 1;
@@ -885,6 +898,9 @@ impl ChatLog {
             }
             self.dropped += extra;
         }
+        let first = self.dropped;
+        self.fight_ends.retain(|n| *n >= first);
+        self.last_target = state.target.as_ref().map(|t| t.name.clone());
         self.me.clone_from(&state.name);
         let alert = self.alert(self.lines.len().saturating_sub(added), time);
         for update in &state.chat_entry {
@@ -942,6 +958,22 @@ impl ChatLog {
         }
         self.alerted = Some(now);
         Some(UiRequest::ChatAlert)
+    }
+
+    /// Whether `line` tells the player their blow killed what they had selected this frame or the
+    /// last, or killed anything while nothing was selected.
+    fn ends_fight(&self, line: &ChatLine, state: &GameState) -> bool {
+        use crate::ui::monsters::plain_name;
+        let Some(kill) = crate::ui::combat_numbers::killed(line.chat_type, &line.text) else {
+            return false;
+        };
+        let now = state.target.as_ref().map(|t| t.name.as_str());
+        let mut targets = now
+            .into_iter()
+            .chain(self.last_target.as_deref())
+            .peekable();
+        targets.peek().is_none()
+            || targets.any(|t| plain_name(t).eq_ignore_ascii_case(plain_name(&kill.name)))
     }
 
     /// Gives every tab a scroll and a mark of the lines it has shown, a new tab having seen them
@@ -1201,7 +1233,8 @@ impl ChatLog {
     }
 
     /// Where the control captioned `label` was drawn this frame: a tab by its name, a check box
-    /// or the button of the open tab menu, or a web link in the lines by its address.
+    /// or the button of the open tab menu, a web link in the lines by its address, or the first
+    /// rule under a target's death line ([`TARGET_DEATH_RULE`]).
     #[must_use]
     pub fn control(&self, label: &str) -> Option<Rect> {
         self.controls
@@ -1398,6 +1431,16 @@ impl ChatLog {
     #[must_use]
     pub fn filters_open(&self) -> bool {
         matches!(self.menu, Some(Menu::Tab { .. }))
+    }
+
+    /// The kept lines a rule is drawn under, as the settings stand: the player's target's deaths.
+    pub fn ruled_lines(&self) -> impl Iterator<Item = &ChatLine> + '_ {
+        let on = self.reads.target_death_line;
+        self.lines
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| on && self.fight_ends.contains(&(self.dropped + i)))
+            .map(|(_, l)| l)
     }
 
     /// Whether text is selected in the lines, for Control-C to copy.
@@ -2447,10 +2490,23 @@ impl ChatLog {
                         from: start,
                         marks: marked,
                         band,
+                        rule: false,
                     });
                     from += len;
                 }
                 paragraph_at += chars.len() + 1;
+            }
+            if self.reads.target_death_line && self.fight_ends.contains(&at) {
+                lines.push(Row {
+                    colour: ctx.colours.dim(),
+                    text: String::new(),
+                    links: Vec::new(),
+                    at,
+                    from: paragraph_at.saturating_sub(1),
+                    marks: Vec::new(),
+                    band: None,
+                    rule: true,
+                });
             }
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -2548,7 +2604,21 @@ impl ChatLog {
                 from,
                 marks,
                 band,
+                rule,
             } = row;
+            if *rule {
+                let inset = 6.0 * k;
+                let r = Rect::new(
+                    area.x + inset,
+                    (ly + lh / 2.0).round(),
+                    area.w - 2.0 * inset,
+                    k.max(1.0),
+                );
+                p.fill(r, (*colour & 0x00FF_FFFF) | 0x8000_0000);
+                self.controls.push((TARGET_DEATH_RULE.to_owned(), r));
+                ly += lh;
+                continue;
+            }
             // A line that mentions the player has a band of the highlight colour behind it.
             if let Some(band) = band {
                 p.fill(Rect::new(area.x - 4.0 * k, ly, area.w + 8.0 * k, lh), *band);

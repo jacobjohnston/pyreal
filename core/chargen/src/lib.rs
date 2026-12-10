@@ -382,9 +382,6 @@ pub struct CharGenState {
     /// Empty until the host supplies them, which is exactly the state the client is in before the
     /// table resolves — it writes a colour count of 0.
     pub clothing: Rc<BTreeMap<DataId, ClothingTable>>,
-    /// [`Self::balance_attributes`]' rotating start index. This is static in the client, which is
-    /// why "the order in which points are taken away depends on previous calls".
-    balance_start: u32,
     /// The two streams character generation draws from. Globals in the client; a field here so a
     /// test can pin the roll, and so the host can seed them the way the client's startup does. See
     /// [`CharGenRng`].
@@ -458,7 +455,6 @@ impl Default for CharGenState {
             setup_changed: false,
             anim_id: DataId(0x0300_0003),
             clothing: Rc::new(BTreeMap::new()),
-            balance_start: 1,
             rng: CharGenRng::default(),
             frozen: [false; 3],
         }
@@ -971,7 +967,7 @@ impl CharGenState {
                 } else {
                     self.total_atrb_credits / 6
                 };
-                self.set_attribute_balanced(a, v, false);
+                self.write_attribute(a, v);
             }
         }
         let skill = i32::try_from(hg.skill_credits).unwrap_or(0);
@@ -1149,8 +1145,7 @@ impl CharGenState {
     ///
     /// The budget minus, for attributes 1 to 6, the current value when the attribute is locked or
     /// is `exclude`, and 10 otherwise. Locked attributes and the one being edited count at their
-    /// real value; every other counts as if it were at the minimum. That is what makes "raise one
-    /// and watch the others fall" work.
+    /// real value; every other counts as if it were at the minimum.
     #[must_use]
     pub fn get_abs_remaining_credits(&self, exclude: Option<Attr>) -> i32 {
         let mut remaining = self.total_atrb_credits;
@@ -1165,87 +1160,42 @@ impl CharGenState {
         remaining
     }
 
-    /// The char-gen state's strength write and its five identical siblings.
+    /// The player's attribute write: a raise stops at the unassigned credits, and no other
+    /// attribute moves. Retail balanced the others down instead; this build walls.
     ///
-    /// A raise is refused (the current value is kept) when no credits remain with this attribute
-    /// excluded; otherwise the value is stored and the others are balanced against it.
-    ///
-    /// Returns the value that ended up stored, which is what the client returns.
-    ///
-    /// This is the profession page's call, which passes `balance = 1`. Applying a template passes
-    /// **0**; see [`Self::set_attribute_balanced`].
+    /// Returns the value that ended up stored.
     pub fn set_attribute(&mut self, a: Attr, value: i32) -> i32 {
-        self.set_attribute_balanced(a, value, true)
+        let free = (self.total_atrb_credits - self.attribute_total()).max(0);
+        let ceiling = self.atrb_max.min(self.get(a).max(self.atrb_min) + free);
+        let value = value.clamp(self.atrb_min, ceiling.max(self.atrb_min));
+        self.set_raw(a, value);
+        self.recompute_remaining();
+        self.get(a)
     }
 
-    /// The attribute write with its `balance` argument, which only [`Self::balance_attributes`]
-    /// reads.
+    /// The template and preset write, the client's attribute write with `balance = 0`: a raise is
+    /// refused (the current value is kept) when no credits remain with this attribute excluded.
     ///
     /// The clamp to the attribute floor and ceiling is **this build's**, not the client's: the
     /// client clamps on the *page*, in the `0x100002EF` text box's `to_uint32` arm (`< 0x65` else
     /// 100, `< 10` else 10) and in the attribute-value setter's credit headroom. Keeping it here as
     /// well cannot change a legal build and stops an out-of-range template from reaching the wire.
-    pub fn set_attribute_balanced(&mut self, a: Attr, value: i32, balance: bool) -> i32 {
+    pub fn write_attribute(&mut self, a: Attr, value: i32) -> i32 {
         let value = value.clamp(self.atrb_min, self.atrb_max);
         if value > self.get(a) && self.get_abs_remaining_credits(Some(a)) == 0 {
             return self.get(a);
         }
         self.set_raw(a, value);
-        if balance {
-            self.balance_attributes(Some(a));
-        }
         self.recompute_remaining();
         self.get(a)
     }
 
-    fn recompute_remaining(&mut self) {
-        self.remaining_atrb_credits =
-            self.total_atrb_credits - Attr::ALL.iter().map(|a| self.get(*a)).sum::<i32>();
+    fn attribute_total(&self) -> i32 {
+        Attr::ALL.iter().map(|a| self.get(*a)).sum()
     }
 
-    /// Balance the attributes against the budget, never touching `exclude`.
-    ///
-    /// Runs only when the six attributes total more than the budget. It walks
-    /// [`Attr::BALANCE_ORDER`] starting at whichever attribute the *previous* call left the static
-    /// index pointing at, skipping the excluded attribute, any locked one and any already
-    /// at [`ATTR_MIN`], decrementing one point at a time. When the overspend is gone it leaves the
-    /// static pointing at the attribute after the one that paid, and returns.
-    pub fn balance_attributes(&mut self, exclude: Option<Attr>) {
-        let mut over =
-            Attr::ALL.iter().map(|a| self.get(*a)).sum::<i32>() - self.total_atrb_credits;
-        if over <= 0 {
-            return;
-        }
-        let order = Attr::BALANCE_ORDER;
-        let start = order
-            .iter()
-            .position(|a| *a as u32 == self.balance_start)
-            .unwrap_or(0);
-        // At most one point per attribute per pass, and the loop terminates because every pass that
-        // changes nothing breaks out.
-        let mut i = start;
-        loop {
-            let mut moved = false;
-            for _ in 0..order.len() {
-                let a = order[i];
-                i = (i + 1) % order.len();
-                if Some(a) == exclude || self.is_locked(a) || self.get(a) <= ATTR_MIN {
-                    continue;
-                }
-                self.set_raw(a, self.get(a) - 1);
-                moved = true;
-                over -= 1;
-                if over < 1 {
-                    self.balance_start = order[i] as u32;
-                    self.recompute_remaining();
-                    return;
-                }
-            }
-            if !moved {
-                break;
-            }
-        }
-        self.recompute_remaining();
+    fn recompute_remaining(&mut self) {
+        self.remaining_atrb_credits = self.total_atrb_credits - self.attribute_total();
     }
 
     /// The char-gen state's apply default template — the "Custom" profession.
@@ -1443,7 +1393,7 @@ impl CharGenState {
             (Attr::Focus, t.attributes[4]),
             (Attr::Self_, t.attributes[5]),
         ] {
-            self.set_attribute_balanced(a, i32::try_from(v).unwrap_or(ATTR_MIN), false);
+            self.write_attribute(a, i32::try_from(v).unwrap_or(ATTR_MIN));
         }
         self.reset_skill_levels(cg, skills);
         for s in &t.normal_skills {
@@ -1501,7 +1451,7 @@ impl CharGenState {
         self.locked = [false; 7];
         self.template = -1;
         for (a, value) in Attr::BALANCE_ORDER.into_iter().zip(v.attributes) {
-            self.set_attribute_balanced(a, i32::try_from(value).unwrap_or(ATTR_MIN), false);
+            self.write_attribute(a, i32::try_from(value).unwrap_or(ATTR_MIN));
         }
         self.reset_skill_levels(cg, skills);
         for s in v.trained {
@@ -2037,67 +1987,96 @@ mod tests {
         );
     }
 
-    /// Oracle: the client's attribute write and balance. Evaluated, not restated: the totals below
-    /// are computed by running the code.
-    #[test]
-    fn raising_an_attribute_takes_the_points_from_the_others_and_never_from_the_locked() {
+    /// The default template's six fifties: 300 of a 330 budget, 30 credits unassigned.
+    fn fifties() -> CharGenState {
         let mut s = budgeted(330);
-        {
-            let (cg, sk) = no_tables();
-            s.apply_default_template(&cg, &sk);
-        }
-        // Six attributes of 50 is exactly 300 of the 330; the default template stops there.
+        let (cg, sk) = no_tables();
+        s.apply_default_template(&cg, &sk);
         assert_eq!(Attr::ALL.map(|a| s.get(a)), [50; 6]);
         assert_eq!(s.remaining_atrb_credits, 30);
-
-        // Raise strength past the budget and the others pay for it.
-        s.set_attribute(Attr::Strength, 100);
-        assert_eq!(s.get(Attr::Strength), 100);
-        let total: i32 = Attr::ALL.iter().map(|a| s.get(*a)).sum();
-        assert!(total <= 330, "the budget is never exceeded, got {total}");
-        assert!(Attr::ALL.iter().all(|a| s.get(*a) >= ATTR_MIN));
-
-        // A locked attribute is never the one that pays.
-        let mut s = budgeted(330);
-        {
-            let (cg, sk) = no_tables();
-            s.apply_default_template(&cg, &sk);
-        }
-        s.set_locked(Attr::Self_, true);
-        s.set_attribute(Attr::Strength, 100);
-        assert_eq!(
-            s.get(Attr::Self_),
-            50,
-            "a locked attribute keeps its points"
-        );
-        assert!(Attr::ALL.iter().map(|a| s.get(*a)).sum::<i32>() <= 330);
-
-        // And an attribute cannot be raised at all with no credits left.
-        let mut s = budgeted(60);
-        assert_eq!(s.get_abs_remaining_credits(Some(Attr::Strength)), 0);
-        assert_eq!(s.set_attribute(Attr::Strength, 40), ATTR_MIN, "refused");
+        s
     }
 
-    /// The attribute balance uses a rotating static index, so consecutive calls spread the
-    /// reduction". Two successive one-point overspends must not both come out of the same
-    /// attribute.
     #[test]
-    fn the_balance_start_index_rotates_between_calls() {
-        let mut s = budgeted(330);
-        {
-            let (cg, sk) = no_tables();
-            s.apply_default_template(&cg, &sk);
+    fn with_no_credits_left_a_raise_does_nothing_and_no_other_attribute_moves() {
+        let mut s = fifties();
+        assert_eq!(s.set_attribute(Attr::Focus, 80), 80);
+        assert_eq!(s.remaining_atrb_credits, 0);
+        let spent = Attr::ALL.map(|a| s.get(a));
+        for a in Attr::ALL {
+            let at = s.get(a);
+            assert_eq!(s.set_attribute(a, at + 1), at, "{a:?} one step up");
+            assert_eq!(s.set_attribute(a, 100), at, "{a:?} dragged to the top");
+            assert_eq!(Attr::ALL.map(|a| s.get(a)), spent, "nothing else moved");
+            assert_eq!(s.remaining_atrb_credits, 0);
         }
-        let before = Attr::ALL.map(|a| s.get(a));
-        s.set_attribute(Attr::Focus, 81); // 30 free + 1 => exactly one point must come from elsewhere
-        let first = Attr::ALL.map(|a| s.get(a));
-        s.set_attribute(Attr::Focus, 82);
-        let second = Attr::ALL.map(|a| s.get(a));
-        let paid_first: Vec<usize> = (0..6).filter(|i| first[*i] < before[*i]).collect();
-        let paid_second: Vec<usize> = (0..6).filter(|i| second[*i] < first[*i]).collect();
-        assert_eq!(paid_first.len(), 1, "exactly one point was taken");
-        assert_eq!(paid_second.len(), 1);
-        assert_ne!(paid_first, paid_second, "the start index rotated");
+        // A locked attribute changes nothing about the wall.
+        s.set_locked(Attr::Self_, true);
+        assert_eq!(s.set_attribute(Attr::Strength, 100), 50);
+        assert_eq!(Attr::ALL.map(|a| s.get(a)), spent);
+        // With every other attribute at the minimum there is nothing to raise into either.
+        let mut s = budgeted(60);
+        assert_eq!(s.set_attribute(Attr::Strength, 40), ATTR_MIN);
+        assert_eq!(Attr::ALL.map(|a| s.get(a)), [ATTR_MIN; 6]);
+    }
+
+    #[test]
+    fn a_raise_stops_at_the_most_the_unassigned_credits_reach() {
+        let mut s = fifties();
+        assert_eq!(s.set_attribute(Attr::Strength, 100), 80);
+        assert_eq!(s.remaining_atrb_credits, 0);
+        for a in Attr::ALL.into_iter().filter(|a| *a != Attr::Strength) {
+            assert_eq!(s.get(a), 50, "{a:?} kept its points");
+        }
+        // Raising past the wall again leaves it where it is.
+        assert_eq!(s.set_attribute(Attr::Strength, 95), 80);
+    }
+
+    #[test]
+    fn lowering_frees_credits_that_a_later_raise_can_use() {
+        let mut s = fifties();
+        s.set_attribute(Attr::Focus, 80);
+        assert_eq!(
+            s.set_attribute(Attr::Self_, 40),
+            40,
+            "a lower always goes through"
+        );
+        assert_eq!(s.remaining_atrb_credits, 10);
+        assert_eq!(s.set_attribute(Attr::Strength, 100), 60);
+        assert_eq!(s.remaining_atrb_credits, 0);
+        assert_eq!(s.get(Attr::Self_), 40);
+        assert_eq!(s.get(Attr::Focus), 80);
+    }
+
+    #[test]
+    fn the_wall_keeps_every_attribute_between_ten_and_one_hundred() {
+        let mut s = budgeted(1000);
+        assert_eq!(s.set_attribute(Attr::Strength, 250), 100);
+        assert_eq!(s.set_attribute(Attr::Strength, -5), ATTR_MIN);
+        assert_eq!(s.set_attribute(Attr::Quickness, 9), ATTR_MIN);
+        assert_eq!(s.write_attribute(Attr::Focus, 101), 100);
+        // Over budget (a template that overspent, say): lowering still works, raising does not.
+        let mut s = budgeted(300);
+        for a in Attr::ALL {
+            s.write_attribute(a, 60);
+        }
+        assert_eq!(s.remaining_atrb_credits, -60);
+        assert_eq!(s.set_attribute(Attr::Endurance, 70), 60);
+        assert_eq!(s.set_attribute(Attr::Endurance, 55), 55);
+    }
+
+    /// Random keeps its pairs on an ordinary budget and never spends past a smaller one.
+    #[test]
+    fn random_attributes_stay_inside_the_budget() {
+        for total in [330, 250] {
+            let mut s = budgeted(total);
+            s.randomize_attributes();
+            let sum: i32 = Attr::ALL.iter().map(|a| s.get(*a)).sum();
+            assert!(sum <= total, "{sum} of {total}");
+            assert!(Attr::ALL
+                .iter()
+                .all(|a| (ATTR_MIN..=100).contains(&s.get(*a))));
+        }
     }
 
     /// Oracle: the summary page's name guard — a length below `0x22` is accepted — against a

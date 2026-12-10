@@ -201,6 +201,8 @@ pub struct ChatSettings {
     pub save_log: bool,
     /// The lines that play the alert's chime.
     pub alert_sound: AlertFor,
+    /// A rule is drawn under the death line of the creature the player fought or selected.
+    pub target_death_line: bool,
 }
 
 impl Default for ChatSettings {
@@ -215,14 +217,15 @@ impl Default for ChatSettings {
             highlight: Highlight::Gold,
             save_log: false,
             alert_sound: AlertFor::Tells,
+            target_death_line: false,
         }
     }
 }
 
 impl ChatSettings {
     /// The log as it read before these settings, for a world that turns them off: the same size,
-    /// no timestamps, no highlight, no file, and as many lines; bad language and alerts as the
-    /// player chose.
+    /// no timestamps, no highlight, no file, no line after a kill, and as many lines; bad language
+    /// and alerts as the player chose.
     #[must_use]
     pub fn before(&self) -> Self {
         Self {
@@ -235,6 +238,7 @@ impl ChatSettings {
             highlight: self.highlight,
             save_log: false,
             alert_sound: self.alert_sound,
+            target_death_line: false,
         }
     }
 
@@ -269,6 +273,7 @@ impl ChatSettings {
             ("chat-highlight-colour", self.highlight.word().to_owned()),
             ("chat-log", self.save_log.to_string()),
             ("chat-alert-sound", self.alert_sound.word().to_owned()),
+            ("chat-target-death-line", self.target_death_line.to_string()),
         ]
         .map(|(k, v)| (k.to_owned(), v))
         .to_vec()
@@ -309,6 +314,9 @@ impl ChatSettings {
                 if let Some(a) = AlertFor::from_word(value) {
                     self.alert_sound = a;
                 }
+            }
+            "chat-target-death-line" => {
+                self.target_death_line = crate::options::parse_switch(value);
             }
             _ => return false,
         }
@@ -400,6 +408,7 @@ mod tests {
             highlight: Highlight::Blue,
             save_log: true,
             alert_sound: AlertFor::TellsAndMentions,
+            target_death_line: false,
         };
         let mut back = ChatSettings::default();
         for (k, v) in s.entries() {
@@ -411,6 +420,15 @@ mod tests {
         assert!(s.set("chat-lines-kept", "10"));
         assert_eq!(s.lines_kept, LINES_KEPT.0);
         assert!(!s.set("chat-input", "modern"));
+    }
+
+    #[test]
+    fn the_line_after_a_target_s_death_is_off_until_turned_on_and_off_where_a_world_says() {
+        let mut s = ChatSettings::default();
+        assert!(!s.target_death_line);
+        assert!(s.set("chat-target-death-line", "true"));
+        assert!(s.target_death_line);
+        assert!(!s.before().target_death_line);
     }
 
     #[test]

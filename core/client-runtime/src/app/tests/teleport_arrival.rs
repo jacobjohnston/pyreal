@@ -1108,6 +1108,36 @@ fn a_players_effect_waits_while_he_is_out_of_the_world_and_runs_once_he_is_back(
     }
 }
 
+/// A Dirty Fighting look the world plays on a body reaches the interface with the body's id; the
+/// body's other looks do not.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn a_dirty_fighting_look_reaches_the_interface_by_the_body_it_played_on() {
+    const OTHER: ObjectId = ObjectId(0x5000_0F32);
+    let (mut app, mut shell) = logged_in();
+    object_step(
+        &mut app,
+        &mut shell,
+        &create_with_scripts_at(
+            OTHER,
+            0x0200_0001,
+            0x0408,
+            HOME,
+            Vec3::new(98.0, 96.0, 0.0),
+            Some(HUMAN_SCRIPTS),
+        ),
+    );
+    assert!(app.frame(&mut shell));
+    app.objects.world.proc_scripts.take();
+    object_step(&mut app, &mut shell, &play_script_type(OTHER, HIDE_SCRIPT));
+    object_step(&mut app, &mut shell, &play_script_type(OTHER, 173));
+    assert!(app.frame(&mut shell));
+    assert_eq!(app.objects.world.proc_scripts.take(), [(OTHER, 173)]);
+}
+
 /// Behaviour: rendering.effects.a-play-script-for-an-object-in-no-cell-plays-nothing
 ///
 /// **An effect the server plays on an object it has put where this client stands it in no cell

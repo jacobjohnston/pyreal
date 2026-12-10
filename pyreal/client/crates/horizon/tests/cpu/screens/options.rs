@@ -896,10 +896,9 @@ fn the_controls_page_sets_the_movement_scheme_and_the_turning_directions() {
     assert_eq!(out.settings, [("reverse-x".to_owned(), "true".to_owned())]);
 }
 
-/// Zoom In to First Person is on to begin with, its box turns it off, and the rows under it still
-/// fit in the window.
+/// Zoom In to First Person is on to begin with, and its box turns it off.
 #[test]
-fn the_controls_page_turns_zooming_in_to_first_person_off_and_its_rows_still_fit() {
+fn the_controls_page_turns_zooming_in_to_first_person_off() {
     let state = in_world();
     let mut h = options_on("Controls", &state);
     assert!(h.ui.options.orbit.first_person, "on to begin with");
@@ -909,17 +908,45 @@ fn the_controls_page_turns_zooming_in_to_first_person_off_and_its_rows_still_fit
         out.settings,
         [("first-person".to_owned(), "false".to_owned())]
     );
-    let window =
-        h.ui.windows
-            .rects(1.0)
-            .into_iter()
-            .find(|(id, _)| *id == WindowId::Options)
-            .map(|(_, r)| r)
-            .expect("the window is open");
+}
+
+/// Turn the wheel over the page until it is at its foot.
+fn scroll_to_foot(h: &mut Harness, state: &GameState) {
+    let list = control(h, "list");
+    h.move_to(list.x + list.w / 2.0, list.y + list.h / 2.0);
+    for _ in 0..20 {
+        h.input.wheel = -1.0;
+        h.frame(state);
+    }
+}
+
+/// On a screen too short for the whole page, the wheel brings its last row into sight, where it
+/// takes a press.
+#[test]
+fn the_controls_page_scrolls_to_its_last_row_on_a_short_screen() {
+    let state = in_world();
+    let mut h = options_on("Controls", &state);
+    h.screen = (1280.0, 500.0);
+    h.frame(&state);
+    let list = control(&h, "list");
+    let hidden = control(&h, "Camera Speed");
+    assert!(
+        hidden.bottom() > list.bottom(),
+        "the last row {hidden:?} starts below the page {list:?}"
+    );
+    scroll_to_foot(&mut h, &state);
     let last = control(&h, "Camera Speed");
     assert!(
-        last.bottom() <= window.bottom(),
-        "the last row {last:?} is inside the window {window:?}"
+        last.y >= list.y && last.bottom() <= list.bottom(),
+        "the last row {last:?} is on the page {list:?}"
+    );
+    let out = click_at(&mut h, &state, last.x + 4.0, last.y + last.h / 2.0);
+    assert!(
+        out.settings
+            .iter()
+            .any(|(name, _)| name == "gamepad-camera-speed"),
+        "{:?}",
+        out.settings
     );
 }
 
@@ -986,6 +1013,7 @@ fn the_controls_page_switches_gamepad_mode_on_and_sets_its_dead_zone_and_camera_
     let r = control(&h, "Gamepad Mode");
     let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
     assert_eq!(out.settings, [("gamepad".to_owned(), "true".to_owned())]);
+    scroll_to_foot(&mut h, &state);
     for name in ["Stick Dead Zone", "Camera Speed"] {
         let r = control(&h, name);
         let out = click_at(&mut h, &state, r.x + 4.0, r.y + r.h / 2.0);
@@ -1028,19 +1056,6 @@ fn the_controls_page_sets_how_quickly_the_camera_comes_round_slowly_at_the_left_
     assert!(
         middle > 0.2 && middle < 0.3,
         "three quarters along, a quarter of the slowest: {middle}"
-    );
-    // The page, with the slider among the camera's, is still all inside the window.
-    let window =
-        h.ui.windows
-            .rects(1.0)
-            .into_iter()
-            .find(|(id, _)| *id == WindowId::Options)
-            .map(|(_, w)| w)
-            .expect("Settings open");
-    let last = control(&h, "Camera Speed");
-    assert!(
-        last.bottom() <= window.bottom(),
-        "the pad's last slider {last:?} in the window {window:?}"
     );
 }
 
@@ -1875,6 +1890,12 @@ fn the_chat_page_s_general_sets_how_the_log_reads_and_a_world_can_grey_it() {
     assert_eq!(
         out.settings,
         [("chat-hide-bad-language".to_owned(), "true".to_owned())]
+    );
+    scroll_to(&mut h, &state, "Draw a Line After My Target's Death");
+    let out = click(&mut h, &state, "Draw a Line After My Target's Death");
+    assert_eq!(
+        out.settings,
+        [("chat-target-death-line".to_owned(), "true".to_owned())]
     );
     let out = choose(&mut h, &state, "Timestamps", 2);
     assert!(out

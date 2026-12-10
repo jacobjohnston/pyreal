@@ -1141,6 +1141,7 @@ fn enchantment_and_vitae_notices_rebuild_the_skill_rows() {
             level: 10,
             effective: 10,
             vitae: 0,
+            formula: Default::default(),
         }];
         h.on_object_notice(&w, &notice);
         assert!(h.skills.is_empty(), "{notice:?} rebuilt the stale rows");
@@ -1979,6 +1980,7 @@ fn a_scroll_s_appraisal_names_its_school_while_the_player_has_not_trained_it() {
         level: 10,
         effective: 10,
         vitae: 0,
+        formula: Default::default(),
     };
     hud.skills = vec![skill(1)];
     assert_eq!(school(&hud, &world, scroll), Some(LIFE), "untrained");
@@ -1988,4 +1990,231 @@ fn a_scroll_s_appraisal_names_its_school_while_the_player_has_not_trained_it() {
     assert_eq!(school(&hud, &world, scroll), None, "specialized");
     hud.skills.clear();
     assert_eq!(school(&hud, &world, gem), None, "not a scroll");
+}
+
+/// Show Skill Formulas reads every skill's formula from each era's own skill table: Magic
+/// Defense's divisor fell from 10 to 7 after launch, Leadership and Loyalty lost Self / 4, and
+/// by the end of retail Assess Person, Deception and Assess Creature had no attribute part.
+/// What a formula gives comes from the player's unenchanted attributes.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the end-of-retail, February 2005 and launch dats: --features retail-dats"
+)]
+fn every_era_s_skill_formulas_come_from_its_skill_table() {
+    use pyreal_client_model::{StatKey, StatType, StatValue, Weenie, World};
+    use pyreal_presentation::stats::skill_formula;
+    use pyreal_protocol::types::qualities::{Attribute, AttributeCache, SecondaryAttribute, Skill};
+    type Row = (u32, &'static str, Option<&'static str>);
+    const EOR: [Row; 38] = [
+        (6, "Melee Defense", Some("(Quickness + Coordination) / 3")),
+        (7, "Missile Defense", Some("(Quickness + Coordination) / 5")),
+        (14, "Arcane Lore", Some("Focus / 3")),
+        (15, "Magic Defense", Some("(Self + Focus) / 7")),
+        (16, "Mana Conversion", Some("(Focus + Self) / 6")),
+        (18, "Item Tinkering", Some("(Focus + Coordination) / 2")),
+        (19, "Assess Person", None),
+        (20, "Deception", None),
+        (21, "Healing", Some("(Focus + Coordination) / 3")),
+        (22, "Jump", Some("(Strength + Coordination) / 2")),
+        (23, "Lockpick", Some("(Coordination + Focus) / 3")),
+        (24, "Run", Some("Quickness")),
+        (27, "Assess Creature", None),
+        (28, "Weapon Tinkering", Some("(Focus + Strength) / 2")),
+        (29, "Armor Tinkering", Some("(Focus + Endurance) / 2")),
+        (30, "Magic Item Tinkering", Some("Focus")),
+        (31, "Creature Enchantment", Some("(Focus + Self) / 4")),
+        (32, "Item Enchantment", Some("(Focus + Self) / 4")),
+        (33, "Life Magic", Some("(Focus + Self) / 4")),
+        (34, "War Magic", Some("(Focus + Self) / 4")),
+        (35, "Leadership", None),
+        (36, "Loyalty", None),
+        (37, "Fletching", Some("(Coordination + Focus) / 3")),
+        (38, "Alchemy", Some("(Coordination + Focus) / 3")),
+        (39, "Cooking", Some("(Coordination + Focus) / 3")),
+        (40, "Salvaging", None),
+        (
+            41,
+            "Two Handed Combat",
+            Some("(Strength + Coordination) / 3"),
+        ),
+        (43, "Void Magic", Some("(Focus + Self) / 4")),
+        (44, "Heavy Weapons", Some("(Strength + Coordination) / 3")),
+        (45, "Light Weapons", Some("(Strength + Coordination) / 3")),
+        (
+            46,
+            "Finesse Weapons",
+            Some("(Quickness + Coordination) / 3"),
+        ),
+        (47, "Missile Weapons", Some("Coordination / 2")),
+        (48, "Shield", Some("(Strength + Coordination) / 2")),
+        (49, "Dual Wield", Some("(Coordination + Coordination) / 3")),
+        (50, "Recklessness", Some("(Strength + Quickness) / 3")),
+        (51, "Sneak Attack", Some("(Coordination + Quickness) / 3")),
+        (52, "Dirty Fighting", Some("(Strength + Coordination) / 3")),
+        (54, "Summoning", Some("(Endurance + Self) / 3")),
+    ];
+    const FEB_2005: [Row; 36] = [
+        (1, "Axe", Some("(Strength + Coordination) / 3")),
+        (2, "Bow", Some("Coordination / 2")),
+        (3, "Crossbow", Some("Coordination / 2")),
+        (4, "Dagger", Some("(Quickness + Coordination) / 3")),
+        (5, "Mace", Some("(Strength + Coordination) / 3")),
+        (6, "Melee Defense", Some("(Quickness + Coordination) / 3")),
+        (7, "Missile Defense", Some("(Quickness + Coordination) / 5")),
+        (9, "Spear", Some("(Strength + Coordination) / 3")),
+        (10, "Staff", Some("(Strength + Coordination) / 3")),
+        (11, "Sword", Some("(Strength + Coordination) / 3")),
+        (12, "Thrown Weapons", Some("Coordination / 2")),
+        (13, "Unarmed Combat", Some("(Strength + Coordination) / 3")),
+        (14, "Arcane Lore", Some("Focus / 3")),
+        (15, "Magic Defense", Some("(Self + Focus) / 7")),
+        (16, "Mana Conversion", Some("(Focus + Self) / 6")),
+        (18, "Item Tinkering", Some("(Focus + Coordination) / 2")),
+        (19, "Assess Person", Some("(Focus + Self) / 2")),
+        (20, "Deception", Some("(Focus + Self) / 4")),
+        (21, "Healing", Some("(Focus + Coordination) / 3")),
+        (22, "Jump", Some("(Strength + Coordination) / 2")),
+        (23, "Lockpick", Some("(Coordination + Focus) / 3")),
+        (24, "Run", Some("Quickness")),
+        (27, "Assess Creature", Some("(Focus + Self) / 2")),
+        (28, "Weapon Tinkering", Some("(Focus + Strength) / 2")),
+        (29, "Armor Tinkering", Some("(Focus + Endurance) / 2")),
+        (30, "Magic Item Tinkering", Some("Focus")),
+        (31, "Creature Enchantment", Some("(Focus + Self) / 4")),
+        (32, "Item Enchantment", Some("(Focus + Self) / 4")),
+        (33, "Life Magic", Some("(Focus + Self) / 4")),
+        (34, "War Magic", Some("(Focus + Self) / 4")),
+        (35, "Leadership", None),
+        (36, "Loyalty", None),
+        (37, "Fletching", Some("(Coordination + Focus) / 3")),
+        (38, "Alchemy", Some("(Coordination + Focus) / 3")),
+        (39, "Cooking", Some("(Coordination + Focus) / 3")),
+        (40, "Salvaging", None),
+    ];
+    const LAUNCH: [Row; 35] = [
+        (1, "Axe", Some("(Strength + Coordination) / 3")),
+        (2, "Bow", Some("Coordination / 2")),
+        (3, "Crossbow", Some("Coordination / 2")),
+        (4, "Dagger", Some("(Quickness + Coordination) / 3")),
+        (5, "Mace", Some("(Strength + Coordination) / 3")),
+        (6, "Melee Defense", Some("(Quickness + Coordination) / 3")),
+        (7, "Missile Defense", Some("(Quickness + Coordination) / 5")),
+        (9, "Spear", Some("(Strength + Coordination) / 3")),
+        (10, "Staff", Some("(Strength + Coordination) / 3")),
+        (11, "Sword", Some("(Strength + Coordination) / 3")),
+        (12, "Thrown Weapons", Some("Coordination / 2")),
+        (13, "Unarmed Combat", Some("(Strength + Coordination) / 3")),
+        (14, "Arcane Lore", Some("Focus / 3")),
+        (15, "Magic Defense", Some("(Self + Focus) / 10")),
+        (16, "Mana Conversion", Some("(Focus + Self) / 6")),
+        (18, "Appraise Item", Some("Focus")),
+        (19, "Assess Person", Some("(Focus + Self) / 2")),
+        (20, "Deception", Some("(Focus + Self) / 4")),
+        (21, "Healing", Some("(Focus + Coordination) / 3")),
+        (22, "Jump", Some("(Strength + Coordination) / 2")),
+        (23, "Lockpick", Some("(Coordination + Focus) / 3")),
+        (24, "Run", Some("Quickness")),
+        (27, "Assess Creature", Some("(Focus + Self) / 2")),
+        (28, "Appraise Weapon", Some("Focus")),
+        (29, "Appraise Armor", Some("Focus")),
+        (30, "Appraise Magic Item", Some("Focus")),
+        (31, "Creature Enchantment", Some("(Focus + Self) / 4")),
+        (32, "Item Enchantment", Some("(Focus + Self) / 4")),
+        (33, "Life Magic", Some("(Focus + Self) / 4")),
+        (34, "War Magic", Some("(Focus + Self) / 4")),
+        (35, "Leadership", Some("Self / 4")),
+        (36, "Loyalty", Some("Self / 4")),
+        (37, "Fletching", Some("(Coordination + Focus) / 3")),
+        (38, "Alchemy", Some("(Coordination + Focus) / 3")),
+        (39, "Cooking", Some("(Coordination + Focus) / 3")),
+    ];
+    // Strength 11 to Self 61 by attribute id, every skill trained.
+    let attr = |id: u32| 1 + 10 * id;
+    let player = ObjectId(0x5000_0001);
+    let mut world = World::new();
+    world.player = Some(player);
+    let mut q = pyreal_client_model::Qualities::new();
+    let a = |id| {
+        Some(Attribute {
+            init_level: attr(id),
+            level_from_cp: 0,
+            cp_spent: 0,
+        })
+    };
+    q.attributes = Some(AttributeCache {
+        flags: 0x1FF,
+        strength: a(1),
+        endurance: a(2),
+        quickness: a(3),
+        coordination: a(4),
+        focus: a(5),
+        self_: a(6),
+        health: Some(SecondaryAttribute::default()),
+        stamina: Some(SecondaryAttribute::default()),
+        mana: Some(SecondaryAttribute::default()),
+    });
+    for id in 1..=54 {
+        q.set(
+            StatKey::new(StatType::Skill, id),
+            StatValue::Skill(Skill {
+                sac: 2,
+                ..Skill::default()
+            }),
+        );
+    }
+    let mut row = Weenie::new(player);
+    row.qualities = Some(q);
+    world.tables.weenies.insert(player, row);
+    for (era, store, want) in [
+        (
+            "end of retail",
+            pyreal_dat::testing::open_store_or_fail(),
+            &EOR[..],
+        ),
+        (
+            "February 2005",
+            pyreal_dat::testing::open_classic_store_or_fail(),
+            &FEB_2005[..],
+        ),
+        (
+            "launch",
+            pyreal_dat::testing::open_launch_store_or_fail(),
+            &LAUNCH[..],
+        ),
+    ] {
+        let mut hud = Hud::new();
+        hud.player_desc_received = true;
+        hud.load_tables(&store, &world);
+        hud.rebuild_panel_tables(&world);
+        let view = HudView {
+            hud: &hud,
+            world: &world,
+        };
+        let got: Vec<_> = hud
+            .skills
+            .iter()
+            .map(|s| (s.id, s.name.clone(), skill_formula(&s.formula)))
+            .collect();
+        let want: Vec<_> = want
+            .iter()
+            .map(|(id, name, words)| (*id, (*name).to_owned(), words.map(str::to_owned)))
+            .collect();
+        assert_eq!(got, want, "{era}");
+        for s in &hud.skills {
+            let f = s.formula;
+            let given = view
+                .skill_advancement(s.id)
+                .expect("the skill's numbers")
+                .from_attributes;
+            let term = |id: u32, mult: u32| if id == 0 { 0 } else { mult * attr(id) };
+            let sum = term(f.attr1, f.mult1) + term(f.attr2, f.mult2) + f.add;
+            assert_eq!(
+                given,
+                (2 * sum + f.divisor) / (2 * f.divisor),
+                "{era} {}",
+                s.name
+            );
+        }
+    }
 }

@@ -1,4 +1,4 @@
-//! Vitae wording shared by interfaces.
+//! Vitae and skill formula wording shared by interfaces.
 use crate::numfmt::exact_number;
 use crate::DisplayVariant;
 use pyreal_client_contract::VitaeDisplay;
@@ -48,4 +48,37 @@ pub fn classic_meter_ratio(current: u32, maximum: u32) -> f64 {
     } else {
         (f64::from(current) / f64::from(maximum)).clamp(0.0, 1.0)
     }
+}
+
+/// A skill's base from attributes in words, as "(Strength + Coordination) / 3"; `None` when no
+/// attribute adds to it.
+#[must_use]
+pub fn skill_formula(f: &pyreal_client_contract::SkillBaseFormula) -> Option<String> {
+    if f.divisor == 0 {
+        return None;
+    }
+    let terms: Vec<String> = [(f.attr1, f.mult1), (f.attr2, f.mult2)]
+        .into_iter()
+        .filter(|&(attr, mult)| attr != 0 && mult != 0)
+        .filter_map(|(attr, mult)| {
+            let name = crate::appraisal::attribute_name(attr)?;
+            Some(if mult == 1 {
+                name.to_owned()
+            } else {
+                format!("{mult} times {name}")
+            })
+        })
+        .collect();
+    if terms.is_empty() {
+        return None;
+    }
+    let mut sum = terms.join(" + ");
+    if f.add != 0 {
+        sum = format!("{sum} + {}", f.add);
+    }
+    Some(match f.divisor {
+        1 => sum,
+        d if terms.len() > 1 || f.add != 0 || f.mult1.max(f.mult2) > 1 => format!("({sum}) / {d}"),
+        d => format!("{sum} / {d}"),
+    })
 }

@@ -1636,7 +1636,7 @@ impl Creation {
                 hi as f32,
             ) {
                 let nv = pyreal_primitives::num::to_i32(nv.round());
-                self.state.set_attribute_balanced(attr, nv, true);
+                self.state.set_attribute(attr, nv);
             }
             y += 34.0 * k;
         }
@@ -2849,5 +2849,79 @@ pub(crate) mod tests {
         let before = next(&c);
         c.seed(Some((8, 100)));
         assert_eq!(next(&c), before);
+    }
+
+    /// The Attributes page's sliders, dragged and pressed as the mouse and the pad do: with no
+    /// credits left a raise goes nowhere and no other attribute moves.
+    #[test]
+    fn the_attribute_sliders_stop_at_the_unassigned_credits() {
+        use pyreal_ui_kit::nav::Kind;
+        let mut ui = crate::ui::HorizonUi::new(
+            std::sync::Arc::new(crate::art::Art::empty()),
+            crate::options::HorizonOptions::default(),
+        );
+        ui.screen = crate::ui::Screen::Creation;
+        let mut c = creation();
+        c.step = Step::Attributes;
+        c.state.total_atrb_credits = 330;
+        for (a, _) in ATTRIBUTES {
+            c.state.write_attribute(a, 55);
+        }
+        assert_eq!(c.state.remaining_atrb_credits, 0);
+        ui.pregame.creation = Some(c);
+        let state = lobby();
+        let screen = (1920.0, 1080.0);
+        let mut list = crate::draw::DrawList::default();
+        let mut input = crate::ui::input::InputFrame::default();
+        let mut frame = |ui: &mut crate::ui::HorizonUi,
+                         input: &mut crate::ui::input::InputFrame| {
+            let _ = ui.frame(&mut list, screen, 1.0 / 60.0, &state, input);
+            input.next_frame();
+        };
+        frame(&mut ui, &mut input);
+        frame(&mut ui, &mut input);
+        let mut sliders: Vec<_> = input
+            .nav
+            .last
+            .targets
+            .iter()
+            .filter(|t| matches!(t.kind, Kind::Slider { .. }))
+            .copied()
+            .collect();
+        sliders.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y));
+        assert_eq!(sliders.len(), 6, "one slider per attribute");
+        let ends = |i: usize| {
+            let Kind::Slider { x0, x1, .. } = sliders[i].kind else {
+                unreachable!()
+            };
+            (x0, x1, sliders[i].centre().1)
+        };
+        // Press on a slider at `from`, drag to `to`, let go.
+        let mut drag = |ui: &mut crate::ui::HorizonUi, i: usize, from: f32, to: f32| {
+            let (x0, x1, y) = ends(i);
+            input.mouse = (x0 + (x1 - x0) * from, y);
+            input.down[0] = true;
+            input.pressed[0] = true;
+            frame(ui, &mut input);
+            input.mouse = (x0 + (x1 - x0) * to, y);
+            frame(ui, &mut input);
+            input.down[0] = false;
+            input.released[0] = true;
+            frame(ui, &mut input);
+        };
+        let values = |ui: &crate::ui::HorizonUi| {
+            let c = ui.pregame.creation.as_ref().expect("still creating");
+            ATTRIBUTES.map(|(a, _)| c.state.get(a))
+        };
+        // Strength dragged from its knob to the far end, then Self pressed at its far end.
+        drag(&mut ui, 0, 0.5, 1.2);
+        assert_eq!(values(&ui), [55; 6], "the drag stopped at the wall");
+        drag(&mut ui, 5, 1.0, 1.0);
+        assert_eq!(values(&ui), [55; 6], "the press stopped at the wall");
+        // Self lowered to the floor frees 45, and Strength takes exactly those.
+        drag(&mut ui, 5, 0.5, -0.2);
+        assert_eq!(values(&ui), [55, 55, 55, 55, 55, 10]);
+        drag(&mut ui, 0, 0.5, 1.0);
+        assert_eq!(values(&ui), [100, 55, 55, 55, 55, 10]);
     }
 }

@@ -1879,7 +1879,7 @@ impl PluginRun {
         ))]);
     }
 
-    /// The automation statuses the client sent (`0xF7FD`), oldest first: each whether the player
+    /// The automation statuses the client sent (`Py_AutomationStatus`), oldest first: each whether the player
     /// was at the keyboard and the feature keys running.
     #[must_use]
     pub fn automation_statuses(&self) -> Vec<(bool, Vec<String>)> {
@@ -2253,6 +2253,7 @@ impl PluginRun {
                 level: current,
                 effective: current,
                 vitae: 0,
+                formula: Default::default(),
             });
         }
         self.frame();
@@ -2847,6 +2848,8 @@ impl PluginRun {
         self.frames_since += 1;
         self.frames += 1;
         self.now = self.frame_at(self.frames_since);
+        // The HUD's clock, which an enchantment's time left is counted by.
+        self.hud.now = LocalTime(self.now);
     }
 
     fn frame_at(&self, n: u64) -> f64 {
@@ -2964,6 +2967,7 @@ impl PluginRun {
                 self.interaction.set_extensions(names.clone());
             }
         }
+        self.hud.now = LocalTime(self.now);
         let chat = self.hud.apply_events_with_combat_mode_handler(
             events,
             &mut self.objects.world,

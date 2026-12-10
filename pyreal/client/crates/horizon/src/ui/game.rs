@@ -372,6 +372,10 @@ pub struct Skill {
     pub cost_10: u32,
     /// How many levels the raise by ten buys: ten, or what is left below the cap.
     pub count_10: u32,
+    /// How its base comes from attributes, in words; `None` when no attribute adds to it.
+    pub formula: Option<String>,
+    /// What that formula gives with the unenchanted attributes now.
+    pub from_attributes: u32,
 }
 
 /// An attribute or vital the player can raise with experience, for the character window.
@@ -581,6 +585,11 @@ pub struct GameState {
     pub heights: std::collections::HashMap<ObjectId, f32>,
     /// What the game's assess told of the creatures with a name over them.
     pub assessed: std::collections::HashMap<ObjectId, crate::ui::plates::Assessed>,
+    /// The health share of each body with a name over it, live, from a world that sends every
+    /// creature's health (the health bars extension); empty from any other.
+    pub healths: std::collections::HashMap<ObjectId, f32>,
+    /// The world sends every creature's health.
+    pub health_feed: bool,
     /// The last spell cast at something: a count of such casts, what it was cast at and its
     /// name, so the health bars put a debuff on the one creature it went on.
     pub cast_at: Option<(u64, ObjectId, String)>,
@@ -756,6 +765,15 @@ pub struct GameState {
     /// This frame's melee and missile combat lines, as the game composes them from its combat
     /// notifications, whether or not combat text is squelched in chat.
     pub combat_lines: Vec<ChatLine>,
+    /// This frame's hits the player and their pet dealt and took, from a world with the damage
+    /// dealt extension.
+    pub damage_hits: Vec<pyreal_client_model::combat::DamageHit>,
+    /// The world sends those hits, so combat numbers come from them rather than from chat.
+    pub damage_feed: bool,
+    /// The player's own pets among this frame's hits.
+    pub own_pets: std::collections::BTreeSet<ObjectId>,
+    /// This frame's Dirty Fighting looks the world played: on which body, and the script type.
+    pub proc_scripts: Vec<(ObjectId, u32)>,
     /// The player's own deaths the game reported by object id this frame: the killer's name,
     /// `Some(None)` for no killer (a fall, `@die`), `None` for a killer the client does not know.
     pub own_deaths: Vec<Option<Option<String>>>,

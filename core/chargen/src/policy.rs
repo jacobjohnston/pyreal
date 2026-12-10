@@ -483,7 +483,7 @@ impl CharGenState {
         // Lower unlocked values first to free their credits before assigning the rolled values.
         for &(a, _) in &values {
             if !self.is_locked(a) {
-                self.set_attribute_balanced(a, self.atrb_min, false);
+                self.write_attribute(a, self.atrb_min);
             }
         }
         for (a, value) in values {

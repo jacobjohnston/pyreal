@@ -167,6 +167,16 @@ impl<'a, S: Shell> UiContext<'a, S> {
         self.app.service_kept_appraisals(false);
     }
 
+    /// The hits a world with the damage dealt extension sent since the last call, oldest first.
+    pub fn take_damage_hits(&mut self) -> Vec<pyreal_protocol::extensions::DamageHit> {
+        self.app.objects.world.damage_feed.take()
+    }
+
+    /// The Dirty Fighting looks the world played on bodies since the last call, oldest first.
+    pub fn take_proc_scripts(&mut self) -> Vec<(pyreal_primitives::ObjectId, u32)> {
+        self.app.objects.world.proc_scripts.take()
+    }
+
     pub fn take_journal_io(&mut self) -> Vec<pyreal_client_contract::journal::JournalIo> {
         self.app.objects.world.journal.take_io()
     }

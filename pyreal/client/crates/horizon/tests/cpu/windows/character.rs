@@ -153,6 +153,57 @@ fn a_skill_row_s_tooltip_gives_its_base_and_what_magic_and_vitae_add() {
     );
 }
 
+/// With Show Skill Formulas on, a skill's tooltip adds how attributes make its base and what they
+/// give now; a skill no attribute adds to says so, and an unusable one gives nothing untrained.
+#[test]
+fn show_skill_formulas_adds_each_skill_s_formula_to_its_tooltip() {
+    let mut state = character();
+    state.skills[0].formula = Some("(Quickness + Coordination) / 3".into());
+    state.skills[0].from_attributes = 93;
+    state.skills[1].formula = Some("(Focus + Coordination) / 3".into());
+    state.skills[1].training = 1;
+    state.skills[1].unusable = true;
+    let mut h = opened(&state);
+    to_skills(&mut h, &state);
+    let rows = rows(&h);
+    assert_eq!(
+        tip_over(&mut h, &state, rows[0]),
+        Some(("Melee Defense".into(), vec!["200 (+35)".into()])),
+        "off by default"
+    );
+    h.ui.options.skill_formulas = true;
+    let rows = self::rows(&h);
+    let lines = |h: &mut Harness, row| tip_over(h, &state, row).expect("a tooltip").1;
+    let by_name = |h: &mut Harness, name: &str| {
+        let row = rows
+            .iter()
+            .copied()
+            .find(|r| tip_over(h, &state, *r).is_some_and(|t| t.0 == name))
+            .expect("the skill's row");
+        lines(h, row)
+    };
+    assert_eq!(
+        by_name(&mut h, "Melee Defense"),
+        [
+            "200 (+35)",
+            "Formula: (Quickness + Coordination) / 3",
+            "From Attributes: 93"
+        ]
+    );
+    assert_eq!(
+        by_name(&mut h, "Healing"),
+        [
+            "150 (-30)",
+            "Formula: (Focus + Coordination) / 3",
+            "From Attributes: 0 until trained"
+        ]
+    );
+    assert_eq!(
+        by_name(&mut h, "Run"),
+        ["200", "Vitae: -10", "No attributes add to this skill."]
+    );
+}
+
 #[test]
 fn a_skill_raised_by_magic_is_drawn_green_one_lowered_red_and_one_under_vitae_alone_plain() {
     const GREEN: u32 = 0xFF7C_E07C;

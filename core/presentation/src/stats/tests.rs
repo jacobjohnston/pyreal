@@ -53,3 +53,35 @@ fn fractional_vitae_uses_variant_rounding_without_narrowing() {
 fn the_classic_meter_ratio_is_clamped_to_one() {
     assert_eq!(classic_meter_ratio(2, 1), 1.0);
 }
+
+/// Formulas name the attributes as the game shows them; a skill no attribute adds to has none.
+#[test]
+fn a_skill_formula_names_its_attributes_and_divisor() {
+    use pyreal_client_contract::SkillBaseFormula;
+    let f = |attr1, mult1, attr2, mult2, add, divisor| SkillBaseFormula {
+        attr1,
+        attr2,
+        mult1,
+        mult2,
+        add,
+        divisor,
+    };
+    for (formula, words) in [
+        (f(1, 1, 4, 1, 0, 3), Some("(Strength + Coordination) / 3")),
+        (f(6, 1, 5, 1, 0, 7), Some("(Self + Focus) / 7")),
+        (
+            f(4, 1, 4, 1, 0, 3),
+            Some("(Coordination + Coordination) / 3"),
+        ),
+        (f(5, 1, 0, 0, 0, 3), Some("Focus / 3")),
+        (f(3, 1, 0, 0, 0, 1), Some("Quickness")),
+        (f(2, 2, 0, 0, 0, 1), Some("2 times Endurance")),
+        (f(2, 2, 0, 0, 0, 4), Some("(2 times Endurance) / 4")),
+        (f(5, 1, 0, 0, 10, 2), Some("(Focus + 10) / 2")),
+        (f(5, 0, 0, 0, 0, 1), None),
+        (f(0, 1, 0, 1, 0, 1), None),
+        (f(1, 1, 4, 1, 0, 0), None),
+    ] {
+        assert_eq!(skill_formula(&formula).as_deref(), words, "{formula:?}");
+    }
+}

@@ -194,6 +194,7 @@ mod tests {
             level: effective,
             effective,
             vitae: 0,
+            formula: Default::default(),
         }
     }
 

@@ -144,6 +144,22 @@ pub struct SkillEntry {
     /// `level` and `effective - vitae`, and on a character with vitae and no spells those are
     /// equal, so every row draws plain.
     pub vitae: i32,
+    /// How the skill's base comes from attributes, from its `SkillTable` entry.
+    pub formula: SkillBaseFormula,
+}
+
+/// A skill's base from attributes as its `SkillTable` entry gives it:
+/// `(mult1 × attr1 + mult2 × attr2 + add) / divisor`, rounded to the nearest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SkillBaseFormula {
+    /// The attributes by `STypeAttribute` (1 Strength to 6 Self); 0 for none.
+    pub attr1: u32,
+    pub attr2: u32,
+    pub mult1: u32,
+    pub mult2: u32,
+    pub add: u32,
+    /// 0 when the skill has no formula.
+    pub divisor: u32,
 }
 
 /// Everything the skill footer needs about one skill, already joined.
@@ -180,6 +196,9 @@ pub struct SkillAdvancement {
     pub effective: i32,
     /// [`SkillEntry::vitae`], asked now.
     pub vitae: i32,
+    /// What [`SkillEntry::formula`] gives with the unenchanted attributes, asked now: 0 for a
+    /// skill below its minimum advancement class.
+    pub from_attributes: u32,
 }
 
 /// Everything the attribute footer needs about one of its nine rows, already joined; the

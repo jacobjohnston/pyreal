@@ -1,10 +1,13 @@
 //! Health bars in the names over creatures: what each bar may show, from what the player has
 //! seen. The game sends a creature's health only for the selection, so a bar is live for the
-//! target alone; another keeps the share it had when it was last the target, greyed. An assess
+//! target alone; another keeps the share it had when it was last the target, greyed. A world with
+//! the health bars extension sends every creature's health, so every bar is live, and players
+//! have bars too. An assess
 //! gives the creature's level and, when it succeeds, its maximum health, so the bar can read
 //! "118 / 190". The player's own debuffs on it come from the game's "You cast ... on ..." lines,
 //! timed by the spell's duration in the data. A line names the creature only, so a debuff goes on
-//! the one the spell was last cast at under that name, else the selection of that name.
+//! the one the spell was last cast at under that name, else the selection of that name. The
+//! effects the player's Dirty Fighting sets off go on the body they landed on.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -76,6 +79,8 @@ pub struct Plates {
     seen: HashMap<ObjectId, (f32, f64)>,
     /// Who hit the player, by name, and when.
     hits: Vec<(String, f64)>,
+    /// Who hit the player, by id from a world that names them, and when.
+    hit_by: Vec<(ObjectId, f64)>,
     debuffs: Vec<Debuff>,
     /// The spells cast at creatures lately: what each went at, its name and when.
     casts: Vec<(ObjectId, String, f64)>,
@@ -89,6 +94,7 @@ impl Plates {
     pub fn left_world(&mut self) {
         self.seen.clear();
         self.hits.clear();
+        self.hit_by.clear();
         self.debuffs.clear();
         self.casts.clear();
     }
@@ -102,6 +108,14 @@ impl Plates {
         }
         self.seen.retain(|_, (_, at)| time - *at < SEEN_SECONDS);
         self.hits.retain(|(_, at)| time - *at < ATTACKER_SECONDS);
+        self.hit_by.retain(|(_, at)| time - *at < ATTACKER_SECONDS);
+        for h in &state.damage_hits {
+            if Some(ObjectId(h.target)) == state.player_id && h.attacker != h.target {
+                let by = ObjectId(h.attacker);
+                self.hit_by.retain(|(id, _)| *id != by);
+                self.hit_by.push((by, time));
+            }
+        }
         self.debuffs.retain(|d| d.ends > time);
         if let Some((n, id, name)) = &state.cast_at {
             if *n != self.cast_count {
@@ -124,20 +138,44 @@ impl Plates {
                 if let (Some(f), Some(on)) =
                     (facts.filter(|f| !f.beneficial && f.duration > 0.0), on)
                 {
-                    self.debuffs.retain(|d| {
-                        !(d.on == on && (d.category == f.category || d.spell == spell))
-                    });
-                    self.debuffs.push(Debuff {
-                        on,
-                        spell: spell.to_owned(),
-                        icon: f.icon,
-                        category: f.category,
-                        ends: time + f.duration,
-                        lasts: f.duration,
-                    });
+                    self.put(on, spell, f, time);
                 }
             }
         }
+    }
+
+    /// The player's own Dirty Fighting effects among this frame's procs, as debuffs on the
+    /// bodies they landed on.
+    pub fn landed(
+        &mut self,
+        landed: &[crate::ui::procs::Landed],
+        time: f64,
+        art: &crate::art::Art,
+    ) {
+        use crate::ui::combat_numbers::Side;
+        use crate::ui::procs::Proc;
+        for l in landed {
+            let (Proc::Dirty(_, spell), Side::Outgoing) = (l.proc, l.side) else {
+                continue;
+            };
+            if let Some(f) = self.spell(spell, art).filter(|f| f.duration > 0.0) {
+                self.put(l.on, spell, f, time);
+            }
+        }
+    }
+
+    /// Put `spell` on `on` from `time`, in place of one of its category there.
+    fn put(&mut self, on: ObjectId, spell: &str, f: SpellFacts, time: f64) {
+        self.debuffs
+            .retain(|d| !(d.on == on && (d.category == f.category || d.spell == spell)));
+        self.debuffs.push(Debuff {
+            on,
+            spell: spell.to_owned(),
+            icon: f.icon,
+            category: f.category,
+            ends: time + f.duration,
+            lasts: f.duration,
+        });
     }
 
     /// The creature named `name` a spell just landed on: the last one cast at by that name, else
@@ -171,6 +209,12 @@ impl Plates {
         self.hits.iter().any(|(n, _)| n == name)
     }
 
+    /// Whether the body of `plate` hit the player in the last [`ATTACKER_SECONDS`], by its id where
+    /// the world names who hit, else by its name.
+    fn attacker(&self, plate: &Nameplate) -> bool {
+        self.hit_by.iter().any(|(id, _)| *id == plate.id) || self.attacked_by(&plate.name)
+    }
+
     /// The bar over `plate`, where the settings and the world have one there.
     #[must_use]
     pub fn bar(
@@ -184,11 +228,16 @@ impl Plates {
             return None;
         }
         let target = state.target.as_ref().filter(|t| t.id == plate.id);
+        // A world that sends every creature's health has bars over players too.
+        let feed = state.health_feed;
         let creature = match plate.kind {
             BlipKind::Creature => true,
-            BlipKind::Selected => {
-                target.is_some_and(|t| matches!(t.relation, Relation::Hostile | Relation::Engaged))
-            }
+            BlipKind::Player | BlipKind::Fellow => feed,
+            BlipKind::Selected => target.is_some_and(|t| match t.relation {
+                Relation::Hostile | Relation::Engaged => true,
+                Relation::Player => feed,
+                _ => false,
+            }),
             _ => false,
         };
         if !creature {
@@ -197,14 +246,17 @@ impl Plates {
         let shown = match settings.health_bars {
             HealthBars::Off => false,
             HealthBars::Target => plate.selected,
-            HealthBars::Attackers => plate.selected || self.attacked_by(&plate.name),
+            HealthBars::Attackers => plate.selected || self.attacker(plate),
             HealthBars::All => true,
         };
         if !shown {
             return None;
         }
         let assessed = state.assessed.get(&plate.id).copied().unwrap_or_default();
-        let (share, stale) = match target.and_then(|t| t.health) {
+        let live = target
+            .and_then(|t| t.health)
+            .or_else(|| state.healths.get(&plate.id).copied());
+        let (share, stale) = match live {
             Some(h) => (Some(h), false),
             None => match self.seen.get(&plate.id) {
                 Some((h, _)) => (Some(*h), true),
@@ -552,5 +604,68 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_world_that_sends_every_health_has_every_bar_live_players_too() {
+        let plates = Plates::default();
+        let settings = Settings {
+            health_bars: HealthBars::All,
+            ..Settings::default()
+        };
+        let mut state = GameState {
+            health_feed: true,
+            ..GameState::default()
+        };
+        state.healths.insert(ObjectId(7), 0.25);
+        state.healths.insert(ObjectId(9), 1.0);
+        let bar = |id, kind, state: &GameState| {
+            plates
+                .bar(&plate(id, "Someone", kind, false), state, settings, 0.0)
+                .map(|b| (b.share, b.stale))
+        };
+        assert_eq!(
+            bar(7, BlipKind::Creature, &state),
+            Some((Some(0.25), false))
+        );
+        assert_eq!(bar(9, BlipKind::Player, &state), Some((Some(1.0), false)));
+        assert_eq!(bar(2, BlipKind::Npc, &state), None, "no bars over NPCs");
+        // A world that doesn't send them has no bars over players.
+        state.health_feed = false;
+        state.healths.clear();
+        assert_eq!(bar(9, BlipKind::Player, &state), None);
+    }
+
+    #[test]
+    fn a_creature_the_world_names_as_hitting_the_player_counts_as_an_attacker() {
+        let art = crate::art::Art::empty();
+        let mut plates = Plates::default();
+        let settings = Settings::default();
+        let mut state = GameState {
+            player_id: Some(ObjectId(1)),
+            health_feed: true,
+            ..GameState::default()
+        };
+        state.healths.insert(ObjectId(7), 0.5);
+        state.damage_hits = vec![pyreal_client_model::combat::DamageHit {
+            attacker: 7,
+            target: 1,
+            vital: 1,
+            amount: 12,
+            ..Default::default()
+        }];
+        plates.follow(&state, 1.0, &art);
+        let twin = |id| {
+            plates
+                .bar(
+                    &plate(id, "Drudge", BlipKind::Creature, false),
+                    &state,
+                    settings,
+                    1.0,
+                )
+                .map(|b| b.share)
+        };
+        assert_eq!(twin(7), Some(Some(0.5)), "the one that hit");
+        assert_eq!(twin(8), None, "its namesake");
     }
 }

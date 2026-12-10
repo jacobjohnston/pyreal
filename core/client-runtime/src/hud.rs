@@ -29,7 +29,7 @@ use pyreal_client_contract::floaty::{WindowPlacement, WindowPlacements};
 use pyreal_client_contract::panels::characterinfo as charinfo;
 use pyreal_client_contract::panels::external_container::ExternalContainerNotice;
 use pyreal_client_contract::{
-    GameView, RadarEntry, SelectionQueryFacts, SkillEntry, SpellEntry, Vital,
+    GameView, RadarEntry, SelectionQueryFacts, SkillBaseFormula, SkillEntry, SpellEntry, Vital,
 };
 use pyreal_client_net::client_session::SessionEvent;
 use pyreal_primitives::{DataId, ObjectId};

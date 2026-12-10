@@ -52,6 +52,62 @@ impl WorldForm {
     }
 }
 
+/// The open list of the accounts kept for a world.
+#[derive(Clone, Copy, Debug, Default)]
+struct AccountsMenu {
+    /// Its first row shown.
+    top: usize,
+    /// The row the arrow keys moved to or the typing names, which Enter picks.
+    at: Option<usize>,
+}
+
+impl AccountsMenu {
+    /// The list opened over `names` with `typed` in the box: that account's row marked.
+    fn opened(names: &[&str], typed: &str) -> Self {
+        let at = names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(typed.trim()));
+        let mut menu = Self { top: 0, at };
+        menu.show_at(names.len());
+        menu
+    }
+
+    /// The first of `names` that starts with `typed`, in any case, marked; none for no typing.
+    fn follow(&mut self, names: &[&str], typed: &str) {
+        let typed = typed.trim().to_lowercase();
+        self.at = names
+            .iter()
+            .position(|n| n.to_lowercase().starts_with(&typed))
+            .filter(|_| !typed.is_empty());
+        self.show_at(names.len());
+    }
+
+    /// The mark moved one row down, or up when `up`, among `count`; from none to the first or last.
+    fn step(&mut self, count: usize, up: bool) {
+        let last = count.saturating_sub(1);
+        self.at = Some(match (self.at, up) {
+            (None, false) => 0,
+            (None, true) => last,
+            (Some(i), false) => (i + 1).min(last),
+            (Some(i), true) => i.saturating_sub(1),
+        });
+        self.show_at(count);
+    }
+
+    /// The list scrolled so the marked row is among those shown.
+    fn show_at(&mut self, count: usize) {
+        let rows = kit::DROPDOWN_ROWS;
+        if let Some(i) = self.at {
+            if i < self.top {
+                self.top = i;
+            } else if i >= self.top + rows {
+                self.top = i + 1 - rows;
+            }
+        }
+        self.top = self.top.min(count.saturating_sub(rows));
+    }
+}
+
 /// The world list's state across frames.
 #[derive(Debug, Default)]
 pub struct Worlds {
@@ -63,8 +119,8 @@ pub struct Worlds {
     /// The kept password stands in the password box ([`SAVED`]), for this account.
     saved_for: Option<String>,
     filled_for: Option<String>,
-    /// The kept accounts' list beside the Account box, while open: its first row shown.
-    accounts_menu: Option<usize>,
+    /// The kept accounts' list under the Account box, while open.
+    accounts_menu: Option<AccountsMenu>,
     /// The account whose minus was pressed, while its question stands: the world's slug and the
     /// account.
     removing_account: Option<(String, String)>,
@@ -125,7 +181,8 @@ pub fn remove_account_text(account: &str) -> String {
     format!("Remove the account \"{account}\" and its saved password?")
 }
 
-/// The sign-in's button that opens the list of accounts kept for the world, for tests.
+/// The arrow at the Account box's end that opens the list of accounts kept for the world, for
+/// tests.
 pub const KEPT_ACCOUNTS: &str = "Kept accounts";
 /// Play Several while no world has characters of two accounts.
 pub const ONE_ACCOUNT: &str =
@@ -507,47 +564,74 @@ impl Worlds {
         );
         p.text(&label, x, sign.y + 70.0 * k, "Account");
         let account = Rect::new(x, sign.y + 90.0 * k, fw, 28.0 * k);
-        // With an account kept here, a list of them opens from the box's end.
+        // With an account kept here, the box is a dropdown of them too.
         let names: Vec<&str> = w.accounts.iter().map(|a| a.name.as_str()).collect();
-        let (account, pick) = if !names.is_empty() {
-            let side = account.h;
-            (
-                Rect::new(account.x, account.y, account.w - side - 4.0 * k, account.h),
-                Some(Rect::new(account.right() - side, account.y, side, side)),
-            )
-        } else {
-            (account, None)
-        };
-        if modal || pick.is_none() {
+        let listed = !names.is_empty();
+        if modal || !listed {
             self.accounts_menu = None;
         }
-        let anchor = Rect::new(x, account.y, fw, account.h);
+        let arrow = Rect::new(account.right() - account.h, account.y, account.h, account.h);
         let occluders = ctx.input.occluders.len();
-        if self.accounts_menu.is_some() {
-            if kit::dropdown_dismissed(p, ctx, anchor, names.len()) {
-                self.accounts_menu = None;
+        if let Some(mut menu) = self.accounts_menu {
+            use crate::ui::input::vk;
+            let typing = Rect::new(account.x, account.y, account.w - arrow.w, account.h);
+            let mut shut = false;
+            if ctx.input.pressed[0] && ctx.input.hover(&typing) {
+                // A press in the text shuts the list and leaves the press to place the caret.
+                shut = true;
+            } else if kit::dropdown_dismissed(p, ctx, account, names.len()) {
+                shut = true;
             } else {
+                if ctx.input.take_key(vk::DOWN) {
+                    menu.step(names.len(), false);
+                }
+                if ctx.input.take_key(vk::UP) {
+                    menu.step(names.len(), true);
+                }
+                if ctx.input.take_key(vk::ENTER) {
+                    shut = true;
+                    if let Some(i) = menu.at {
+                        self.pick_account(&w.accounts[i]);
+                    }
+                }
                 ctx.input
                     .occluders
-                    .push(kit::dropdown_list_rect(p, anchor, names.len()));
+                    .push(kit::dropdown_list_rect(p, account, names.len()));
             }
+            self.accounts_menu = (!shut).then_some(menu);
         }
         let mut enter = false;
         let (before_account, before_password) = (self.account.clone(), self.password.clone());
-        if !modal {
+        if !modal && listed {
+            let open = self.accounts_menu.is_some();
+            let combo = kit::combo_box(
+                p,
+                ctx,
+                account,
+                &mut self.account,
+                &mut self.focus,
+                ACCOUNT,
+                open,
+            );
+            enter |= combo.enter;
+            if combo.toggle {
+                self.accounts_menu = (!open).then(|| AccountsMenu::opened(&names, &self.account));
+            }
+            if let Some(menu) = self.accounts_menu.as_mut() {
+                if self.account != before_account {
+                    menu.follow(&names, &self.account);
+                }
+            }
+        } else if !modal {
             enter |= kit::text_box(p, ctx, account, &mut self.account, &mut self.focus, ACCOUNT);
         }
         self.sign_in_drawn
             .controls
             .push(("Account".to_owned(), account));
-        if let Some(pick) = pick {
+        if listed {
             self.sign_in_drawn
                 .controls
-                .push((KEPT_ACCOUNTS.to_owned(), pick));
-            let open = self.accounts_menu.is_some();
-            if kit::dropdown_box(p, ctx, pick, "", open, !modal) {
-                self.accounts_menu = if open { None } else { Some(0) };
-            }
+                .push((KEPT_ACCOUNTS.to_owned(), arrow));
         }
         p.text(&label, x, sign.y + 128.0 * k, "Password");
         let password = Rect::new(x, sign.y + 148.0 * k, fw, 28.0 * k);
@@ -586,13 +670,11 @@ impl Worlds {
         }
         ctx.input.occluders.truncate(occluders);
         // The kept accounts' list, over the password under it.
-        if let Some(top) = self.accounts_menu.as_mut() {
-            let at = names
-                .iter()
-                .position(|n| n.eq_ignore_ascii_case(self.account.trim()))
-                .unwrap_or(0);
-            let list = kit::dropdown_list_rect(p, anchor, names.len());
-            let row_h = anchor.h.max(24.0 * k);
+        if let Some(menu) = self.accounts_menu.as_mut() {
+            let at = menu.at.unwrap_or(usize::MAX);
+            let top = &mut menu.top;
+            let list = kit::dropdown_list_rect(p, account, names.len());
+            let row_h = account.h.max(24.0 * k);
             let mut removes = Vec::new();
             for (n, name) in names.iter().enumerate().skip(*top).take(kit::DROPDOWN_ROWS) {
                 #[allow(clippy::cast_precision_loss)]
@@ -616,7 +698,7 @@ impl Worlds {
                 .iter()
                 .find(|(_, r)| ctx.input.clicked(r))
                 .map(|(n, _)| *n);
-            if let Some(i) = kit::dropdown_list(p, ctx, anchor, &names, at, top) {
+            if let Some(i) = kit::dropdown_list(p, ctx, account, &names, at, top) {
                 self.accounts_menu = None;
                 self.pick_account(&w.accounts[i]);
             }

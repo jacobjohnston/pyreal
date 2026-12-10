@@ -355,7 +355,11 @@ impl Windows {
             );
             ctx.stop(&stop);
             if ctx.input.hover(&stop) && ctx.input.hover(&list) {
-                self.tip = Some((s.name.clone(), s.modifiers.lines()));
+                let mut lines = s.modifiers.lines();
+                if self.skill_formulas {
+                    lines.extend(formula_lines(s));
+                }
+                self.tip = Some((s.name.clone(), lines));
             }
             let key = (true, 0x1000 + s.id);
             let waiting = self.raising(ctx, key, &shown);
@@ -506,6 +510,22 @@ pub(super) struct TrainAsked {
     name: String,
     key: (bool, u32),
     shown: String,
+}
+
+/// Show Skill Formulas' lines under a skill's value: how attributes make its base, and what they
+/// give now.
+pub(crate) fn formula_lines(s: &Skill) -> Vec<String> {
+    match &s.formula {
+        Some(f) => vec![
+            format!("Formula: {f}"),
+            if s.unusable {
+                "From Attributes: 0 until trained".to_owned()
+            } else {
+                format!("From Attributes: {}", s.from_attributes)
+            },
+        ],
+        None => vec!["No attributes add to this skill.".to_owned()],
+    }
 }
 
 /// The skills list's lines, a heading over each group: specialised, trained, untrained, and the

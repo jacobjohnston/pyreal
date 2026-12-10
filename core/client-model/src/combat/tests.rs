@@ -1906,3 +1906,94 @@ fn dual_wield_main_hand_sends_nothing_when_repeat_attacks_is_off() {
     assert!(req.0.is_empty());
     assert!(w.repeats_attacks_itself());
 }
+
+fn healths(full: bool, list: &[(u32, f32)]) -> pyreal_protocol::extensions::Healths {
+    pyreal_protocol::extensions::Healths {
+        full,
+        healths: list
+            .iter()
+            .map(|(guid, share)| pyreal_protocol::extensions::Health {
+                guid: *guid,
+                share: *share,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn every_creature_s_health_is_kept_from_a_world_that_sends_it() {
+    let mut w = World::new();
+    let (drudge, mite) = (ObjectId(0x8000_0100), ObjectId(0x8000_0101));
+    // A world without the extension: no share, and a stray message changes nothing.
+    w.healths.receive(&healths(true, &[(drudge.0, 0.5)]));
+    assert_eq!(w.healths.share(drudge), None);
+    w.healths.set_sent(true);
+    assert_eq!(w.healths.share(drudge), Some(1.0), "never named is full");
+    w.healths
+        .receive(&healths(true, &[(drudge.0, 0.25), (mite.0, 0.75)]));
+    w.healths.receive(&healths(false, &[(drudge.0, 0.5)]));
+    assert_eq!(
+        (w.healths.share(drudge), w.healths.share(mite)),
+        (Some(0.5), Some(0.75))
+    );
+    // A snapshot replaces every share: one it leaves out is full.
+    w.healths.receive(&healths(true, &[(drudge.0, 0.1)]));
+    assert_eq!(w.healths.share(mite), Some(1.0));
+    // The selection's 0x01C0 is the newest share too, selected or not.
+    assert!(!w.update_object_health(drudge, 0.05));
+    assert_eq!(w.healths.share(drudge), Some(0.05));
+    // Sent again or deleted, it is at full until named.
+    w.healths.forget(drudge);
+    assert_eq!(w.healths.share(drudge), Some(1.0));
+    w.healths.set_sent(false);
+    assert_eq!(w.healths.share(mite), None);
+}
+
+#[test]
+fn the_damage_feed_keeps_the_newest_hits_until_taken() {
+    let mut feed = DamageFeed::default();
+    let hit = |amount| DamageHit {
+        target: 7,
+        amount,
+        ..DamageHit::default()
+    };
+    let m = |n: u32| pyreal_protocol::extensions::DamageDealt {
+        hits: (0..n).map(hit).collect(),
+    };
+    feed.receive(&m(3));
+    assert!(
+        feed.take().is_empty(),
+        "not from a world that doesn't send them"
+    );
+    feed.set_sent(true);
+    feed.receive(&m(3));
+    assert_eq!(feed.take().len(), 3);
+    assert!(feed.take().is_empty());
+    for _ in 0..10 {
+        feed.receive(&m(64));
+    }
+    let kept = feed.take();
+    assert_eq!(kept.len(), DamageFeed::KEPT);
+    assert_eq!(kept.last(), Some(&hit(63)));
+}
+
+#[test]
+fn the_proc_scripts_keep_dirty_fighting_s_looks_alone_until_taken() {
+    let mut scripts = ProcScripts::default();
+    let mite = ObjectId(0x8000_0007);
+    for ty in [118, 169, 170, 171, 172, 173, 174] {
+        scripts.note(mite, ty);
+    }
+    assert_eq!(
+        scripts.take(),
+        [(mite, 170), (mite, 171), (mite, 172), (mite, 173)]
+    );
+    assert!(scripts.take().is_empty());
+    for _ in 0..100 {
+        scripts.note(mite, 173);
+    }
+    scripts.note(ObjectId(1), 170);
+    let kept = scripts.take();
+    assert_eq!(kept.len(), ProcScripts::KEPT);
+    assert_eq!(kept.last(), Some(&(ObjectId(1), 170)));
+}

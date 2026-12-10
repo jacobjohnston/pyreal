@@ -74,6 +74,8 @@ pub enum AttackHeight {
 
 /// The power bar's mode, shared with the power-bar widgets.
 pub use pyreal_client_contract::powerbar::PowerBarMode;
+/// One hit a world with the damage dealt extension sends.
+pub use pyreal_protocol::extensions::DamageHit;
 
 /// Ordered power-bar display notices. A final mode snapshot cannot represent combat-level zero
 /// before undefined mode, or a hide/restart in one UI frame.
@@ -2187,6 +2189,126 @@ pub struct SelectedMeters {
     pub mana: Option<f32>,
 }
 
+/// Every creature's health share as a world with the health bars extension sends it
+/// ([`pyreal_protocol::extensions::Healths`]), for the bars over them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Healths {
+    /// The world agreed to send them.
+    sent: bool,
+    shares: std::collections::BTreeMap<ObjectId, f32>,
+}
+
+impl Healths {
+    /// Whether the world sends them; forgets the shares either way.
+    pub fn set_sent(&mut self, sent: bool) {
+        self.sent = sent;
+        self.shares.clear();
+    }
+
+    /// Whether the world sends them.
+    #[must_use]
+    pub const fn sent(&self) -> bool {
+        self.sent
+    }
+
+    /// `object`'s share from 0 to 1, full when the world never named it; `None` from a world that
+    /// doesn't send them.
+    #[must_use]
+    pub fn share(&self, object: ObjectId) -> Option<f32> {
+        self.sent
+            .then(|| self.shares.get(&object).copied().unwrap_or(1.0))
+    }
+
+    /// Take a `Py_Healths`: a full snapshot replaces every share, else only those named change.
+    pub fn receive(&mut self, m: &pyreal_protocol::extensions::Healths) {
+        if !self.sent {
+            return;
+        }
+        if m.full {
+            self.shares.clear();
+        }
+        for h in &m.healths {
+            self.note(ObjectId(h.guid), h.share);
+        }
+    }
+
+    /// Note `object`'s share, from `Py_Healths` or `0x01C0`.
+    pub fn note(&mut self, object: ObjectId, share: f32) {
+        if self.sent && share.is_finite() {
+            self.shares.insert(object, share.clamp(0.0, 1.0));
+        }
+    }
+
+    /// Forget `object`, which the world sent again or deleted: it is at full until named.
+    pub fn forget(&mut self, object: ObjectId) {
+        self.shares.remove(&object);
+    }
+}
+
+/// The hits a world with the damage dealt extension sends, kept until the interface takes them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DamageFeed {
+    /// The world agreed to send them.
+    pub sent: bool,
+    hits: Vec<pyreal_protocol::extensions::DamageHit>,
+}
+
+impl DamageFeed {
+    /// The most hits kept for an interface that hasn't taken them.
+    pub const KEPT: usize = 256;
+
+    /// Whether the world sends them; forgets the hits either way.
+    pub fn set_sent(&mut self, sent: bool) {
+        self.sent = sent;
+        self.hits.clear();
+    }
+
+    /// Take a `Py_DamageDealt`, dropping the oldest past [`Self::KEPT`].
+    pub fn receive(&mut self, m: &pyreal_protocol::extensions::DamageDealt) {
+        if !self.sent {
+            return;
+        }
+        self.hits.extend_from_slice(&m.hits);
+        let over = self.hits.len().saturating_sub(Self::KEPT);
+        self.hits.drain(..over);
+    }
+
+    /// The hits since the last call, oldest first.
+    pub fn take(&mut self) -> Vec<pyreal_protocol::extensions::DamageHit> {
+        std::mem::take(&mut self.hits)
+    }
+}
+
+/// The Dirty Fighting looks the world played on bodies, by script type: which effect landed on
+/// whom, kept until the interface takes them. The server plays one on the body for each effect.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcScripts {
+    seen: Vec<(ObjectId, u32)>,
+}
+
+impl ProcScripts {
+    /// The script types of Dirty Fighting's effects: healing, attack and defense down, and bleed.
+    pub const DIRTY_FIGHTING: std::ops::RangeInclusive<u32> = 170..=173;
+
+    /// The most kept for an interface that hasn't taken them.
+    pub const KEPT: usize = 64;
+
+    /// Note a script of `script_type` played on `id`; only Dirty Fighting's are kept.
+    pub fn note(&mut self, id: ObjectId, script_type: u32) {
+        if !Self::DIRTY_FIGHTING.contains(&script_type) {
+            return;
+        }
+        self.seen.push((id, script_type));
+        let over = self.seen.len().saturating_sub(Self::KEPT);
+        self.seen.drain(..over);
+    }
+
+    /// The scripts since the last call, oldest first.
+    pub fn take(&mut self) -> Vec<(ObjectId, u32)> {
+        std::mem::take(&mut self.seen)
+    }
+}
+
 impl World {
     /// Receive health-query response `0x01C0`.
     ///
@@ -2195,6 +2317,8 @@ impl World {
     /// Returns whether the value was kept — that is, whether the object was the selected one.
     /// The client has no other consumer, so a `false` here is retail behaviour and not a loss.
     pub fn update_object_health(&mut self, object: ObjectId, health: f32) -> bool {
+        // A world with the health bars extension keeps every bar; this one is the newest.
+        self.healths.note(object, health);
         if self.selected != Some(object) {
             return false;
         }

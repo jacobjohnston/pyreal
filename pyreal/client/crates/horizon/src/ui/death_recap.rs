@@ -282,6 +282,8 @@ impl Taken {
             (Kind::Damage, Element::Electric) => "Lightning",
             (Kind::Damage, Element::Nether) => "Nether",
             (Kind::Damage, Element::Health) => "Health",
+            (Kind::Damage, Element::Stamina) => "Stamina",
+            (Kind::Damage, Element::Mana) => "Mana",
         };
         let mut words = kind.to_owned();
         if self.critical {
@@ -725,7 +727,7 @@ pub fn taken(chat_type: u8, text: &str, now: f64) -> Option<Taken> {
     }
     let amount = match hit.shown {
         Shown::Amount(n) => n,
-        Shown::Evaded | Shown::Resisted | Shown::Killed => 0,
+        Shown::Evaded | Shown::Resisted | Shown::Killed | Shown::Proc(_) => 0,
     };
     let kind = match (hit.shown, hit.side, hit.element) {
         (_, Side::Outgoing, _) => return None,

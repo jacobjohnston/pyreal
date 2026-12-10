@@ -113,6 +113,10 @@ impl<S: Shell> App<S> {
         };
         self.interaction.set_extensions(Vec::new());
         self.objects.world.journal.set_quests_sent(false);
+        self.objects.world.healths.set_sent(false);
+        self.objects.world.damage_feed.set_sent(false);
+        self.objects.world.proc_scripts.take();
+        self.objects.world.loot_all_batch = false;
         self.link = Some(link);
         tracing::info!(
             "session begun: {} on {}:{}",

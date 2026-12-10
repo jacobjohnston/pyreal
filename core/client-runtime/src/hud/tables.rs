@@ -365,6 +365,7 @@ impl Hud {
                     level,
                     effective,
                     vitae,
+                    formula: base_formula(&base.formula),
                 }
             })
             .collect()
@@ -706,6 +707,18 @@ pub(super) fn component_row(
 
 /// One skill's three row values from the player's qualities as they are now: its raw level, its
 /// enchanted level, and vitae's part of that, zero or negative.
+/// A skill table formula in the contract's terms.
+pub(crate) fn base_formula(f: &pyreal_assets::tables::SkillFormula) -> SkillBaseFormula {
+    SkillBaseFormula {
+        attr1: f.attr1,
+        attr2: f.attr2,
+        mult1: f.x,
+        mult2: f.y,
+        add: f.w,
+        divisor: f.z,
+    }
+}
+
 pub(crate) fn skill_values(
     q: &pyreal_client_model::Qualities,
     table: &SkillTable,

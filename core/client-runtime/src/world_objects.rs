@@ -637,6 +637,7 @@ pub fn sync_objects<H: ObjectAppearance>(
                 // An int on the wire and an unsigned table key: a negative one names no row.
                 #[allow(clippy::cast_sign_loss)]
                 let script_type = script_type as u32;
+                stream.world.proc_scripts.note(id, script_type);
                 // A look shared by several spells, where the client knows which one landed.
                 if let Some(spell) = stream.world.landed_spell(id, script_type) {
                     if stream.world.spell_is_bludgeoning(spell) {

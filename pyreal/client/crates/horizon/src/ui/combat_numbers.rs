@@ -11,6 +11,15 @@
 //! The game sends no damage line for the blow that kills, only a kill line, so a creature the
 //! player kills shows "Killed" instead. Periodic ticks on one body that come together show as
 //! one smaller number that adds them up.
+//!
+//! A world with the damage dealt extension names each hit's target by id and its amount, the
+//! killing blow's too, so its numbers stand on the body that was hit (of several of one name, the
+//! right one), stamina and mana damage show, and a kill shows its amount under "Killed". Misses,
+//! resists and healing still come from the chat lines.
+//!
+//! What an attack sets off beside its damage shows as words over the same body, in a colour of
+//! its own (see [`crate::ui::procs`]): Sneak Attack and Overpower over the hit's number, and
+//! Dirty Fighting's effects, a cloak's and an aetheria surge over the one they landed on.
 
 use pyreal_primitives::ObjectId;
 
@@ -23,6 +32,9 @@ use crate::ui::paint::{Painter, TextStyle};
 /// How long a number shows, in seconds; a critical one a little longer.
 pub const LIFE: f64 = 1.5;
 pub const CRITICAL_LIFE: f64 = 1.9;
+
+/// How long a proc's words show, in seconds.
+pub const PROC_LIFE: f64 = 2.2;
 
 /// How many numbers one body shows at once: a newer one pushes the oldest out.
 pub const PER_BODY: usize = 6;
@@ -62,6 +74,8 @@ pub enum Shown {
     Resisted,
     /// The player's blow killed it.
     Killed,
+    /// Something the attack set off.
+    Proc(crate::ui::procs::Proc),
 }
 
 /// The damage's type, for the colour of the damage the player deals.
@@ -75,6 +89,10 @@ pub enum Element {
     Nether,
     /// Health drained by life magic.
     Health,
+    /// Stamina lost, from a world that sends it.
+    Stamina,
+    /// Mana lost, from a world that sends it.
+    Mana,
 }
 
 /// Who a number stands over.
@@ -111,6 +129,8 @@ pub struct Switches {
     pub outgoing: bool,
     pub incoming: bool,
     pub healing: bool,
+    /// What attacks set off, and Dirty Fighting's time on the attack heights.
+    pub procs: bool,
 }
 
 impl Default for Switches {
@@ -120,20 +140,22 @@ impl Default for Switches {
             outgoing: true,
             incoming: true,
             healing: true,
+            procs: true,
         }
     }
 }
 
 /// The settings file's keys for the switches, in [`Switches::get`]'s order.
-pub const KEYS: [&str; 4] = [
+pub const KEYS: [&str; 5] = [
     "combat-numbers",
     "combat-numbers-outgoing",
     "combat-numbers-incoming",
     "combat-numbers-healing",
+    "combat-numbers-procs",
 ];
 
 /// The settings page's rows for the switches, in [`KEYS`]' order: each caption and what it does.
-pub const ROWS: [(&str, &str); 4] = [
+pub const ROWS: [(&str, &str); 5] = [
     (
         "Combat Numbers",
         "Shows damage and healing as numbers that rise over the one who took them.",
@@ -150,6 +172,12 @@ pub const ROWS: [(&str, &str); 4] = [
         "Healing",
         "Shows the health restored to you, or by you to another.",
     ),
+    (
+        "Combat Procs",
+        "Shows Dirty Fighting, Sneak Attack, Overpower and cloak and aetheria surges over the \
+         one they land on. The attack heights show how long each Dirty Fighting effect has left \
+         on your target.",
+    ),
 ];
 
 impl Switches {
@@ -164,11 +192,25 @@ impl Switches {
             }
     }
 
+    /// Whether procs show.
+    #[must_use]
+    pub const fn shows_procs(self) -> bool {
+        self.on && self.procs
+    }
+
     /// The switch the settings file's `key` names.
     #[must_use]
     pub fn get(self, key: &str) -> Option<bool> {
         let at = KEYS.iter().position(|k| *k == key)?;
-        Some([self.on, self.outgoing, self.incoming, self.healing][at])
+        Some(
+            [
+                self.on,
+                self.outgoing,
+                self.incoming,
+                self.healing,
+                self.procs,
+            ][at],
+        )
     }
 
     /// Set the switch `key` names from the settings file's `value`; whether `key` is one.
@@ -179,6 +221,7 @@ impl Switches {
             Some(1) => self.outgoing = on,
             Some(2) => self.incoming = on,
             Some(3) => self.healing = on,
+            Some(4) => self.procs = on,
             _ => return false,
         }
         true
@@ -729,7 +772,9 @@ impl Number {
     /// How long it shows, in seconds.
     #[must_use]
     pub fn life(&self) -> f64 {
-        if self.hit.critical || self.hit.shown == Shown::Killed {
+        if matches!(self.hit.shown, Shown::Proc(_)) {
+            PROC_LIFE
+        } else if self.hit.critical || self.hit.shown == Shown::Killed {
             CRITICAL_LIFE
         } else {
             LIFE
@@ -766,18 +811,40 @@ impl CombatNumbers {
             self.fought.clear();
             return;
         }
+        for h in &state.damage_hits {
+            let numbers = fed(h, state);
+            if let Some((hit, id)) = numbers.last() {
+                self.push_procs(crate::ui::procs::flagged(h), *id, hit, now);
+            }
+            for (hit, id) in numbers {
+                if self.switches.shows(hit.side) {
+                    self.push(Number { id, hit, born: now });
+                }
+            }
+        }
+        let feed = state.damage_feed;
         for line in frame_lines(state) {
             let (hit, id) = match parse(line.chat_type, &line.text) {
                 Some(hit) => {
-                    if !self.switches.shows(hit.side) {
+                    // The world's hits carry the damage; its lines are left for the rest.
+                    let damage = matches!(hit.shown, Shown::Amount(_)) && hit.side != Side::Healing;
+                    if feed && damage {
                         continue;
                     }
                     let Some(id) = resolve(&hit.over, state) else {
                         continue;
                     };
+                    if damage {
+                        let procs = crate::ui::procs::openers(&line.text);
+                        self.push_procs(procs, id, &hit, now);
+                    }
+                    if !self.switches.shows(hit.side) {
+                        continue;
+                    }
                     self.struck(id, &hit, now);
                     (hit, id)
                 }
+                None if feed => continue,
                 None => {
                     let Some(kill) = killed(line.chat_type, &line.text) else {
                         continue;
@@ -792,6 +859,55 @@ impl CombatNumbers {
                 }
             };
             self.push(Number { id, hit, born: now });
+        }
+    }
+
+    /// The words of `procs` the hit `hit` on `id` set off, over the hit's number.
+    fn push_procs(
+        &mut self,
+        procs: Vec<crate::ui::procs::Proc>,
+        id: ObjectId,
+        hit: &Hit,
+        now: f64,
+    ) {
+        if !self.switches.shows_procs() {
+            return;
+        }
+        for proc in procs {
+            let hit = Hit {
+                shown: Shown::Proc(proc),
+                critical: false,
+                periodic: false,
+                ..hit.clone()
+            };
+            self.push(Number { id, hit, born: now });
+        }
+    }
+
+    /// The words of the procs [`crate::ui::procs::Procs`] read this frame, over who they landed
+    /// on.
+    pub fn procs(&mut self, landed: &[crate::ui::procs::Landed], now: f64) {
+        if !self.switches.shows_procs() {
+            return;
+        }
+        for l in landed {
+            let hit = Hit {
+                over: if l.side == Side::Incoming {
+                    Over::Player
+                } else {
+                    Over::Named(String::new())
+                },
+                side: l.side,
+                shown: Shown::Proc(l.proc),
+                element: Element::Physical,
+                critical: false,
+                periodic: false,
+            };
+            self.push(Number {
+                id: l.on,
+                hit,
+                born: now,
+            });
         }
     }
 
@@ -932,6 +1048,77 @@ impl CombatNumbers {
     }
 }
 
+/// The numbers for one hit a world with the damage dealt extension sent, over its target: the
+/// amount, and "Killed" over it for the killing blow. Damage to the player or their pet is
+/// incoming, and damage the player or their pet deals is outgoing.
+#[must_use]
+pub fn fed(h: &pyreal_client_model::combat::DamageHit, state: &GameState) -> Vec<(Hit, ObjectId)> {
+    use pyreal_client_model::combat::DamageHit as H;
+    let (target, attacker) = (ObjectId(h.target), ObjectId(h.attacker));
+    let player = state.player_id;
+    if h.amount == 0 || target.0 == 0 {
+        return Vec::new();
+    }
+    let side = if Some(target) == player {
+        Side::Incoming
+    } else if Some(attacker) == player || state.own_pets.contains(&attacker) {
+        Side::Outgoing
+    } else if state.own_pets.contains(&target) {
+        Side::Incoming
+    } else {
+        Side::Outgoing
+    };
+    let element = match h.vital {
+        H::STAMINA => Element::Stamina,
+        H::MANA => Element::Mana,
+        _ => element_of(h.damage_type),
+    };
+    let over = if Some(target) == player {
+        Over::Player
+    } else {
+        Over::Named(String::new())
+    };
+    let hit = Hit {
+        over: over.clone(),
+        side,
+        shown: Shown::Amount(h.amount),
+        element,
+        critical: h.flags & H::FLAG_CRIT != 0,
+        periodic: h.flags & H::FLAG_PERIODIC != 0
+            || matches!(h.source, H::SOURCE_DOT | H::SOURCE_NETHER_DOT),
+    };
+    let mut out = Vec::new();
+    // The kill's word above its amount: the newer stands lower.
+    if h.flags & H::FLAG_KILLING_BLOW != 0 && Some(target) != player && side == Side::Outgoing {
+        out.push((
+            Hit {
+                shown: Shown::Killed,
+                periodic: false,
+                ..hit.clone()
+            },
+            target,
+        ));
+    }
+    out.push((hit, target));
+    out
+}
+
+/// The element of a retail damage type's bits: the first of them named.
+#[must_use]
+pub const fn element_of(damage_type: u32) -> Element {
+    match damage_type {
+        t if t & 0x400 != 0 => Element::Nether,
+        t if t & 0x10 != 0 => Element::Fire,
+        t if t & 0x8 != 0 => Element::Cold,
+        t if t & 0x20 != 0 => Element::Acid,
+        t if t & 0x40 != 0 => Element::Electric,
+        t if t & 0x80 != 0 => Element::Health,
+        t if t & 0x100 != 0 => Element::Stamina,
+        t if t & 0x200 != 0 => Element::Mana,
+        _ => Element::Physical,
+    }
+}
+
 /// The body a hit stands over: the player; the selection by its name; else the nearest of that
 /// name whose name shows, or on the radar.
 #[must_use]
@@ -973,7 +1160,10 @@ pub fn words(hit: &Hit) -> String {
         (Shown::Evaded, _) => "Evaded".to_owned(),
         (Shown::Resisted, _) => "Resisted".to_owned(),
         (Shown::Killed, _) => format!("Killed{bang}"),
+        (Shown::Proc(proc), _) => proc.words().to_owned(),
         (Shown::Amount(n), Side::Healing) => format!("+{n}{bang}"),
+        (Shown::Amount(n), _) if hit.element == Element::Stamina => format!("{n} Stamina{bang}"),
+        (Shown::Amount(n), _) if hit.element == Element::Mana => format!("{n} Mana{bang}"),
         (Shown::Amount(n), _) => format!("{n}{bang}"),
     }
 }
@@ -983,6 +1173,7 @@ pub fn words(hit: &Hit) -> String {
 #[must_use]
 pub const fn colour(hit: &Hit) -> u32 {
     match (hit.shown, hit.side) {
+        (Shown::Proc(proc), _) => proc.colour(),
         (Shown::Evaded | Shown::Resisted, _) => 0xFFE6_E6E6,
         (_, Side::Healing) => 0xFF4C_E65A,
         (_, Side::Incoming) => 0xFFFF_3B30,
@@ -995,6 +1186,8 @@ pub const fn colour(hit: &Hit) -> u32 {
             Element::Electric => 0xFFB0_9CFF,
             Element::Nether => 0xFFC2_6CFF,
             Element::Health => 0xFFFF_6E96,
+            Element::Stamina => 0xFFF2_D64C,
+            Element::Mana => 0xFF4C_8CFF,
         },
     }
 }
@@ -1013,14 +1206,17 @@ const THICK_EDGE: [(f32, f32); 5] = [
 /// popping as it comes, and smaller for a periodic tick), its colour and edge, faded in and out.
 fn style(n: &Number, age: f64, fade: f32) -> TextStyle {
     let killed = n.hit.shown == Shown::Killed;
-    let words = killed || matches!(n.hit.shown, Shown::Evaded | Shown::Resisted);
+    let proc = matches!(n.hit.shown, Shown::Proc(_));
+    let words = killed || proc || matches!(n.hit.shown, Shown::Evaded | Shown::Resisted);
     let pop = 1.0 + 0.3 * narrow((1.0 - age / 0.18).max(0.0));
     let mut points = match (words, n.hit.periodic) {
         (true, _) => 21.0,
         (false, true) => 22.0,
         (false, false) => 28.0,
     };
-    if killed {
+    if proc {
+        points = 24.0 * pop;
+    } else if killed {
         points = if n.hit.critical { 35.0 } else { 30.0 } * pop;
     } else if n.hit.critical {
         points = 35.0 * pop;
