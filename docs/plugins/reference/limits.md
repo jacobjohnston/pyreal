@@ -66,13 +66,13 @@ The numbers the host holds every plugin to, from the host's own constants. Each 
 |---|---|---|
 | turn | 15° | how far off the target's bearing the character may be and still run; beyond it, it stops and turns in place |
 | turn again | 2 s | how long a turn is given to finish before it is asked for again |
-| player first | 10 s | after the player moves the character, how long a movement no gesture asked for is refused (`player_moving`) |
+| player first | 3 s | after the player moves the character, how long a movement no gesture asked for is refused (`player_moving`) |
 | stuck | 6 s | without coming half a metre closer, a move fails as `stuck` |
 | slowest pace | 2 m/s | a move slower than this fails as `timeout` |
 | lost | 3 s | a followed object out of sight this long fails the follow as `lost` |
 | line of sight | 250 m | the longest line `nav.sight` looks along; a longer one answers nil |
 | plans waiting | 16 | plans and walking routes (`nav.plan`, `nav.path`) one plugin may wait on at once |
-| face | 3 s | how long a face may take |
+| face | 5 s | how long a face may take |
 | entry | 60 s | how long entering the world may take |
 | log-off | 30 s | how long a log-off may take |
 

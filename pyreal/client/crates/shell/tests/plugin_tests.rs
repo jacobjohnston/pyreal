@@ -541,10 +541,14 @@ const MAPPED: &str = r#"
 on("map.clicked", function(e) print(e.button, e.position.ns, e.position.ew) end)
 "#;
 
-/// The screen pixel a mark at `ns`, `ew` is drawn on, on Horizon's map picture drawn in `area`.
+/// The screen pixel a mark at `ns`, `ew` is drawn on, on Horizon's map picture as the open map
+/// window shows it, shaped as its picture.
 #[allow(clippy::cast_possible_truncation)]
-fn map_pixel(area: pyreal_ui_kit::draw::Rect, ns: f64, ew: f64) -> (i32, i32) {
-    let (x, y) = pyreal_horizon::ui::panels::map::MapView::default()
+fn map_pixel(c: &Client, ns: f64, ew: f64) -> (i32, i32) {
+    let windows = &c.shell.horizon.ui.as_ref().expect("Horizon").ui.windows;
+    let area = windows.map_picture.expect("the map window is open");
+    let (x, y) = windows
+        .map_view
         .on_screen(area, pyreal_horizon::ui::panels::map::map_pixel(ns, ew));
     (x as i32, y as i32)
 }
@@ -562,9 +566,7 @@ fn a_press_on_the_map_reaches_the_plugins_with_the_place_under_the_pointer() {
     let ui = c.shell.horizon.ui.as_mut().expect("Horizon");
     ui.ui.windows.open(WindowId::Map, 0.0);
     c.frames(3);
-    let ui = c.shell.horizon.ui.as_ref().expect("Horizon");
-    let area = ui.ui.windows.map_picture.expect("the map window is open");
-    let pixel = map_pixel(area, 42.2, 33.8);
+    let pixel = map_pixel(&c, 42.2, 33.8);
     let before = c.console("test.map").len();
     c.click((f64::from(pixel.0) + 0.5, f64::from(pixel.1) + 0.5));
     c.frames(2);
@@ -587,7 +589,7 @@ fn a_press_on_the_map_reaches_the_plugins_with_the_place_under_the_pointer() {
         "Holtburg to within a pixel: {ns}, {ew}"
     );
     assert_eq!(
-        map_pixel(area, ns, ew),
+        map_pixel(&c, ns, ew),
         pixel,
         "a mark at {ns}, {ew} is drawn on the pixel pressed"
     );
@@ -649,19 +651,19 @@ impl Client {
         self.frames(2);
     }
 
-    /// Automation waits all of 9 s more and is done waiting 2 s after that.
-    fn hold_ends_after_ten_seconds(&mut self, what: &str) {
-        self.frames(9 * SECOND);
-        assert!(self.hold().0, "{what}: 9 s after");
+    /// Automation waits all of 2 s more and is done waiting 2 s after that (RynthAi's 3 s hold).
+    fn hold_ends_after_three_seconds(&mut self, what: &str) {
         self.frames(2 * SECOND);
-        assert_eq!(self.hold(), (false, None), "{what}: 11 s after");
+        assert!(self.hold().0, "{what}: 2 s after");
+        self.frames(2 * SECOND);
+        assert_eq!(self.hold(), (false, None), "{what}: 4 s after");
     }
 }
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn a_run_key_held_for_twenty_seconds_keeps_automation_waiting_until_ten_seconds_after_it_is_let_go()
-{
+fn a_run_key_held_for_twenty_seconds_keeps_automation_waiting_until_three_seconds_after_it_is_let_go(
+) {
     use pyreal_client_runtime::orbit::MovementMode;
     for movement in [MovementMode::Camera, MovementMode::Character] {
         let mut c = Client::automating(&format!("held-{movement:?}"));
@@ -692,14 +694,14 @@ fn a_run_key_held_for_twenty_seconds_keeps_automation_waiting_until_ten_seconds_
         }
         c.key(W, false);
         c.frame();
-        c.hold_ends_after_ten_seconds(&format!("{movement:?}: the key let go"));
+        c.hold_ends_after_three_seconds(&format!("{movement:?}: the key let go"));
         c.finish();
     }
 }
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn the_players_run_lock_keeps_automation_waiting_until_ten_seconds_after_it_stops() {
+fn the_players_run_lock_keeps_automation_waiting_until_three_seconds_after_it_stops() {
     let mut c = Client::automating("run-lock");
     c.tap(R);
     let mut last = None;
@@ -718,7 +720,7 @@ fn the_players_run_lock_keeps_automation_waiting_until_ten_seconds_after_it_stop
     }
     c.tap(X);
     assert!(!c.app.ui_context().movement_controls().auto_run);
-    c.hold_ends_after_ten_seconds("stopped");
+    c.hold_ends_after_three_seconds("stopped");
     c.finish();
 }
 
@@ -767,7 +769,7 @@ fn one_middle_click_on_the_world_turns_the_run_lock_on_and_the_next_turns_it_off
         !c.app.ui_context().movement_controls().auto_run,
         "the second click turns it off"
     );
-    c.hold_ends_after_ten_seconds("the run lock off");
+    c.hold_ends_after_three_seconds("the run lock off");
     c.finish();
 }
 
@@ -806,7 +808,7 @@ fn keys_that_move_nothing_and_the_camera_keys_take_no_controls_and_the_movement_
     // A movement key moves the character, and that takes the controls.
     c.tap(W);
     assert!(c.hold().0, "the step forward");
-    c.hold_ends_after_ten_seconds("the step forward");
+    c.hold_ends_after_three_seconds("the step forward");
     c.finish();
 }
 
@@ -919,7 +921,7 @@ fn w_typed_in_the_chat_box_takes_no_controls_and_w_in_the_world_does_once_the_ch
     assert_eq!(took, ["You took the controls: you moved forward."]);
     c.key(W, false);
     c.frame();
-    c.hold_ends_after_ten_seconds("W let go");
+    c.hold_ends_after_three_seconds("W let go");
     c.finish();
 }
 
@@ -989,7 +991,7 @@ fn a_left_drag_or_the_wheel_on_the_world_moves_only_the_camera_and_a_right_drag_
         took,
         ["You took the controls: you turned your character with the mouse."]
     );
-    c.hold_ends_after_ten_seconds("Right steered");
+    c.hold_ends_after_three_seconds("Right steered");
     // The wheel over the world zooms the camera alone.
     c.event(HostEvent::CursorMoved {
         x: world.0,
@@ -1032,8 +1034,8 @@ fn the_engines_hold_runs_down_and_starts_again_with_each_step_while_held() {
     assert!(c.hold().0, "the step forward");
     let left = |c: &mut Client| c.status().hold_left.expect("the hold").as_secs_f32();
     let full = left(&mut c);
-    assert!(full > 9.5, "{full}");
-    for second in 1..=4u8 {
+    assert!(full > 2.5, "{full}");
+    for second in 1..=2u8 {
         c.frames(SECOND);
         let now = left(&mut c);
         let want = full - f32::from(second);
@@ -1041,7 +1043,7 @@ fn the_engines_hold_runs_down_and_starts_again_with_each_step_while_held() {
     }
     // A step while it is held: the engine's hold starts again.
     c.tap(W);
-    assert!(left(&mut c) > 9.5, "full again");
+    assert!(left(&mut c) > 2.5, "full again");
     c.finish();
 }
 

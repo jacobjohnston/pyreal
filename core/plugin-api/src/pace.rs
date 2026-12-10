@@ -10,8 +10,8 @@ pub const CHAT_LINES: usize = 3;
 /// The window [`CHAT_LINES`] counts over, in seconds.
 pub const CHAT_WINDOW_SECS: f64 = 3.0;
 /// Seconds after the player moves the character themselves during which automated movement (and,
-/// for the native engine, casting) waits.
-pub const PLAYER_YIELD_SECS: f64 = 10.0;
+/// for the native engine, casting) waits: RynthAi's PlayerHoldMaxMs.
+pub const PLAYER_YIELD_SECS: f64 = 3.0;
 /// Whether the player's game actions that move nothing (a cast, an attack, a use, a target chosen,
 /// a click on the world) start that wait too. Off, only the player's movement of the character does.
 /// Moving the camera alone never starts it.

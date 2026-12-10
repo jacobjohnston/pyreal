@@ -133,6 +133,164 @@ pub fn find<'a>(files: &'a [MetaFile], name: &str) -> Option<&'a MetaFile> {
 }
 
 /// The rules of a parsed meta, in file order.
+/// An embedded route's name as every reader cleans it (RynthAi's `EmbedNavName.Clean`): no
+/// whitespace round it, and no brackets that wrap the whole name or have no partner, so
+/// "[None]", "None]" and "[None" are all "None". Brackets inside a name (`Hive [East]`) stay.
+#[must_use]
+pub fn clean_route_name(name: &str) -> String {
+    // Whether s[1..len-1] has no ']' before its '[' ("[a] [b]" is not unwrapped to "a] [b").
+    fn balanced(inner: &str) -> bool {
+        let mut depth = 0i32;
+        for c in inner.chars() {
+            match c {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        depth == 0
+    }
+    let mut s = name.trim().to_owned();
+    for _ in 0..4 {
+        if s.is_empty() {
+            break;
+        }
+        let (open, close) = (s.starts_with('['), s.ends_with(']'));
+        if open && close && s.len() >= 2 && balanced(&s[1..s.len() - 1]) {
+            s = s[1..s.len() - 1].trim().to_owned();
+        } else if close && !s.contains('[') {
+            s = s[..s.len() - 1].trim().to_owned();
+        } else if open && !s.contains(']') {
+            s = s[1..].trim().to_owned();
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// VirindiTank's name for a route with no file name, "[None]" in any case (RynthAi's
+/// `EmbedNavName.IsNone`). A "[None]" route with points is still a route.
+#[must_use]
+pub fn is_no_route(name: &str) -> bool {
+    clean_route_name(name).eq_ignore_ascii_case("None")
+}
+
+/// An older meta's route name made plain, as RynthAi's `EmbeddedNavRoute` tries it:
+/// "nav0__MatronHive1_nav" is "MatronHive1".
+#[must_use]
+pub fn legacy_route_name(name: &str) -> String {
+    let mut s = name;
+    if let Some(rest) = s.strip_prefix("nav") {
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let after = &rest[digits..];
+        if digits > 0 && after.starts_with('_') {
+            s = after.trim_start_matches('_');
+        }
+    }
+    let s = if s.len() >= 4 && s[s.len() - 4..].eq_ignore_ascii_case("_nav") {
+        &s[..s.len() - 4]
+    } else {
+        s
+    };
+    s.replace('_', " ").trim().to_owned()
+}
+
+/// The route file in `dir` for an Embedded Nav Route that names a route the meta does not carry
+/// (RynthAi's fallback to `NavProfiles\<name>.nav`, and `MetaNavEmbedding.TryRead`): by its
+/// clean name, then by its older name made plain. A name that leaves the folder, a file that
+/// doesn't read or has no points is none.
+fn route_file(dir: &Path, name: &str) -> Option<(Value, String)> {
+    let clean = clean_route_name(name);
+    let mut tries = vec![clean.clone()];
+    let legacy = legacy_route_name(&clean);
+    if !legacy.is_empty() && legacy != clean {
+        tries.push(legacy);
+    }
+    tries.into_iter().find_map(|n| {
+        if n.is_empty() || is_no_route(&n) || n.contains("..") || n.contains(':') {
+            return None;
+        }
+        let text = read(&dir.join(format!("{n}.nav"))).ok()?;
+        let route = crate::navfile::parse(&text).ok()?;
+        if route.get("warning").as_str().is_some() {
+            return None;
+        }
+        let follow = route.get("kind").as_str() == Some("follow");
+        let points = route.get("points").as_list().map_or(0, <[Value]>::len);
+        (follow || points > 0).then_some((route, text))
+    })
+}
+
+/// The Embedded Nav Routes of `meta` that carry no route filled, as RynthAi's `MetaManager`
+/// runs them: from the routes folder `dir` by name (RynthAi's `EmbedMissing` on load); "Patrol"
+/// with no file of that name becomes the dungeon patrol's `/ra dunnav-patrol`; "[None]" with no
+/// route is an empty route, which stops the route walked. What was read from files, by name.
+pub fn fill_routes(meta: &mut Value, dir: Option<&Path>) -> Vec<String> {
+    fn action(a: &mut Value, dir: Option<&Path>, done: &mut Vec<String>) {
+        let Value::Map(m) = a else { return };
+        match m.get("kind").and_then(Value::as_str) {
+            Some("multiple") => {
+                if let Some(Value::List(items)) = m.get_mut("data") {
+                    for x in items {
+                        action(x, dir, done);
+                    }
+                }
+            }
+            Some("walk") => {
+                let d = m.get("data").cloned().unwrap_or_default();
+                if !d.get("route").is_nil() {
+                    return;
+                }
+                let name = clean_route_name(d.get("name").as_str().unwrap_or_default());
+                if let Some((route, text)) = dir.and_then(|dir| route_file(dir, &name)) {
+                    done.push(name.clone());
+                    m.insert(
+                        "data".into(),
+                        Value::map()
+                            .with("name", name)
+                            .with("route", route)
+                            .with("text", text)
+                            .with("from_file", true),
+                    );
+                } else if name.eq_ignore_ascii_case("Patrol") {
+                    m.insert("kind".into(), "chat".into());
+                    m.insert("data".into(), "/ra dunnav-patrol".into());
+                } else if is_no_route(&name) {
+                    let empty = Value::map()
+                        .with("kind", "once")
+                        .with("points", Value::List(Vec::new()));
+                    m.insert(
+                        "data".into(),
+                        Value::map().with("name", name).with("route", empty),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut done = Vec::new();
+    if let Value::Map(m) = meta {
+        if let Some(Value::List(rules)) = m.get_mut("rules") {
+            for r in rules {
+                if let Value::Map(r) = r {
+                    if let Some(a) = r.get_mut("action") {
+                        action(a, dir, &mut done);
+                    }
+                }
+            }
+        }
+    }
+    done.sort();
+    done.dedup();
+    done
+}
+
 fn rules(v: &Value) -> &[Value] {
     v.get("rules").as_list().unwrap_or_default()
 }
@@ -358,7 +516,7 @@ pub fn action_words(a: &Value) -> String {
         "walk" => match d
             .get("name")
             .as_str()
-            .filter(|n| !n.is_empty() && *n != "[None]")
+            .filter(|n| !n.is_empty() && !is_no_route(n))
         {
             Some(n) => format!("walk the route {n}"),
             None => "stop the route".to_owned(),
@@ -478,7 +636,7 @@ pub fn report(v: &Value) -> MetaReport {
                     if let Some(n) = d
                         .get("name")
                         .as_str()
-                        .filter(|n| !n.is_empty() && *n != "[None]")
+                        .filter(|n| !n.is_empty() && !is_no_route(n))
                     {
                         if !r.routes.iter().any(|x| x == n) {
                             r.routes.push(n.to_owned());
@@ -626,6 +784,8 @@ pub struct MetaView {
 #[derive(Debug, Default)]
 pub struct Metas {
     pub dir: Option<PathBuf>,
+    /// The routes folder, for an Embedded Nav Route the meta has no route for.
+    pub routes: Option<PathBuf>,
     pub files: Vec<MetaFile>,
     /// The chosen file, its parse, and when it was read.
     pub chosen: Option<String>,
@@ -657,9 +817,16 @@ impl Metas {
         let dir = self.dir.clone().ok_or("There is no metas folder.")?;
         let path = dir.join(file);
         let text = read(&path)?;
-        let parsed = parse(&text).map_err(|e| format!("{file} doesn't read as a meta: {e}"))?;
+        let mut parsed = parse(&text).map_err(|e| format!("{file} doesn't read as a meta: {e}"))?;
+        let from_files = fill_routes(&mut parsed, self.routes.as_deref());
+        if !from_files.is_empty() {
+            tracing::info!(
+                "{file} walks routes from the routes folder: {}",
+                from_files.join(", ")
+            );
+        }
         self.chosen = Some(file.to_owned());
-        self.parsed = Some(parsed);
+        self.parsed = Some(parsed.clone());
         self.read_at = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         self.loaded = None;
         self.last_change = None;
@@ -667,7 +834,8 @@ impl Metas {
             Value::map()
                 .with("kind", "choose")
                 .with("name", file)
-                .with("text", text),
+                .with("text", text)
+                .with("meta", parsed),
         );
         Ok(())
     }
@@ -970,7 +1138,7 @@ impl super::Native {
         let name = v
             .get("name")
             .as_str()
-            .filter(|n| !n.is_empty() && *n != "[None]")
+            .filter(|n| !n.is_empty() && !is_no_route(n))
             .unwrap_or("the meta's route")
             .to_owned();
         let route = super::hunt::route_of(v, &name)?;
@@ -1013,6 +1181,82 @@ impl super::Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_embedded_routes_name_is_cleaned_as_rynthai_cleans_it() {
+        // RynthAi's MetaTests on EmbedNavName.Clean.
+        assert_eq!(clean_route_name(" [None] "), "None");
+        assert_eq!(clean_route_name("None]"), "None");
+        assert_eq!(clean_route_name("[None"), "None");
+        assert_eq!(clean_route_name("Hive [East]"), "Hive [East]");
+        assert_eq!(clean_route_name("[a] [b]"), "[a] [b]");
+        assert!(is_no_route("[none]") && !is_no_route("Nonesuch"));
+        assert_eq!(legacy_route_name("nav0__MatronHive1_nav"), "MatronHive1");
+        assert_eq!(legacy_route_name("nav12_Hive_Loop"), "Hive Loop");
+        assert_eq!(legacy_route_name("navigate"), "navigate");
+    }
+
+    #[test]
+    fn a_route_the_meta_does_not_carry_comes_from_the_routes_folder_by_name() {
+        let dir = std::env::temp_dir().join(format!("pyreal-meta-routes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        std::fs::write(
+            dir.join("Hive Loop.nav"),
+            "uTank2 NAV 1.2
+4
+1
+0
+33.8
+42.2
+0
+0
+",
+        )
+        .expect("writes");
+        let text = "STATE: {Default}
+	IF:	Always
+		DO:	DoAll
+			EmbedNav nav0__Hive_Loop_nav {nav0__Hive_Loop_nav}
+			EmbedNav Patrol {Patrol}
+			EmbedNav none {[None]}
+			EmbedNav gone {Gone}
+";
+        let mut meta = parse(text).expect("reads");
+        let done = fill_routes(&mut meta, Some(&dir));
+        assert_eq!(done, ["nav0__Hive_Loop_nav"]);
+        let all = rules(&meta)[0]
+            .get("action")
+            .get("data")
+            .as_list()
+            .unwrap()
+            .to_vec();
+        assert_eq!(
+            all[0]
+                .get("data")
+                .get("route")
+                .get("points")
+                .as_list()
+                .map(<[Value]>::len),
+            Some(1)
+        );
+        assert_eq!(all[1].get("kind").as_str(), Some("chat"));
+        assert_eq!(all[1].get("data").as_str(), Some("/ra dunnav-patrol"));
+        assert_eq!(
+            all[2]
+                .get("data")
+                .get("route")
+                .get("points")
+                .as_list()
+                .map(<[Value]>::len),
+            Some(0)
+        );
+        assert!(
+            all[3].get("data").get("route").is_nil(),
+            "a route nowhere stays missing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     const HUNT: &str = "STATE: {Default}\n\
 \tIF:\tAlways\n\

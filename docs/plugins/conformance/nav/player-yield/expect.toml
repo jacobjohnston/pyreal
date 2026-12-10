@@ -1,4 +1,4 @@
-says = "A movement no gesture asked for gives way to the player: the player's own movement ends it, and for ten seconds after it such a movement is refused as player_moving."
+says = "A movement no gesture asked for gives way to the player: the player's own movement ends it, and for three seconds after it such a movement is refused as player_moving."
 [scenario]
 world = "scripted"
 seconds = 16

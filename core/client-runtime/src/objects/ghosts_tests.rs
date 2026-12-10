@@ -1,0 +1,223 @@
+use pyreal_client_model::World;
+use pyreal_client_net::client_session::testing::MockTransport;
+use pyreal_client_net::client_session::{Session, SessionEvent};
+use pyreal_primitives::{CellId, LocalTime, ObjectId, ServerTime};
+use pyreal_protocol::objects::{ItemCreateObject, ObjectCreatePayload};
+use pyreal_protocol::types::{
+    physicsdesc::flags, AppraisalProfile, ObjDesc, PhysicsDesc, PositionWire, PublicWeenieDesc,
+};
+use pyreal_protocol::{write_body, Opcode};
+use pyreal_rules::weenie::{bitfield, item_type};
+
+use super::{ObjectStream, ServerView};
+
+const PLAYER: ObjectId = ObjectId(0x5000_0001);
+const MONSTER: ObjectId = ObjectId(0x8000_0001);
+/// A dungeon room, one it lists as seen, and one it does not.
+const ROOM: u32 = 0x0112_0100;
+const NEXT: u32 = 0x0112_0101;
+const FAR: u32 = 0x0112_0150;
+
+fn create(s: &mut ObjectStream, id: ObjectId, cell: u32, creature: bool, now: f64) {
+    let physicsdesc = PhysicsDesc {
+        bitfield: flags::SETUP | flags::POSITION,
+        setup_id: Some(0x0200_0001),
+        position: Some(PositionWire {
+            objcell_id: cell,
+            ..PositionWire::default()
+        }),
+        ..PhysicsDesc::default()
+    };
+    let mut wdesc = PublicWeenieDesc {
+        name: "Olthoi Slayer".to_owned(),
+        ..PublicWeenieDesc::default()
+    };
+    if creature {
+        wdesc.obj_type = item_type::CREATURE;
+        wdesc.bitfield = bitfield::ATTACKABLE;
+    }
+    let body = write_body(&ItemCreateObject(ObjectCreatePayload {
+        id,
+        objdesc: ObjDesc::default(),
+        physicsdesc,
+        wdesc,
+    }))
+    .expect("encode");
+    s.apply_event(
+        &SessionEvent::WorldObject {
+            opcode: Opcode::ITEM_CREATE_OBJECT,
+            body,
+        },
+        LocalTime(now),
+    );
+}
+
+/// The player in `ROOM` and a monster in `cell`, both heard of at time 0.
+fn with_monster(cell: u32) -> ObjectStream {
+    let mut s = ObjectStream::new();
+    s.apply_event(&SessionEvent::PlayerCreated(PLAYER), LocalTime(0.0));
+    create(&mut s, PLAYER, ROOM, false, 0.0);
+    create(&mut s, MONSTER, cell, true, 0.0);
+    s.world.publish_physics_cell(PLAYER, Some(CellId(ROOM)));
+    s
+}
+
+fn dungeon(stabs: &[CellId]) -> Option<ServerView<'_>> {
+    Some(ServerView {
+        cell: CellId(ROOM),
+        stabs,
+        outside: false,
+    })
+}
+
+fn tick(s: &mut ObjectStream, now: f64) {
+    s.use_time(ServerTime(now), None::<&mut Session<MockTransport>>);
+}
+
+fn holds(s: &ObjectStream) -> bool {
+    s.presence(MONSTER).is_some()
+}
+
+#[test]
+fn a_monster_out_of_view_for_thirty_seconds_is_taken_out() {
+    let mut s = with_monster(FAR);
+    let seen = [CellId(NEXT)];
+    s.watch_view(1.0, dungeon(&seen));
+    tick(&mut s, 30.9);
+    assert!(holds(&s), "not yet");
+    tick(&mut s, 31.0);
+    assert!(!holds(&s));
+    assert!(s.world.weenie(MONSTER).is_none());
+    assert_eq!(s.stats.ghosts_forgotten, 1);
+    assert_eq!(s.take_ghost_lines().len(), 1);
+}
+
+/// A teleport's release gives what it leaves behind 25 seconds; the forgetting waits for that.
+#[test]
+fn an_object_released_with_a_deadline_waits_out_that_deadline() {
+    let mut s = with_monster(FAR);
+    let seen = [CellId(NEXT)];
+    s.watch_view(1.0, dungeon(&seen));
+    s.world.schedule_destroy(MONSTER, ServerTime(20.0));
+    tick(&mut s, 40.0);
+    assert!(holds(&s), "released at 20 s, it goes at 45 s");
+    assert_eq!(s.stats.ghosts_forgotten, 0);
+    tick(&mut s, 45.1);
+    assert!(!holds(&s), "gone at its own deadline");
+    assert_eq!(
+        s.stats.ghosts_forgotten, 0,
+        "by the release, not the forgetting"
+    );
+}
+
+#[test]
+fn a_monster_in_a_room_seen_from_here_stays() {
+    let mut s = with_monster(NEXT);
+    let seen = [CellId(NEXT)];
+    s.watch_view(1.0, dungeon(&seen));
+    tick(&mut s, 100.0);
+    assert!(holds(&s));
+}
+
+#[test]
+fn coming_back_into_view_starts_the_time_again() {
+    let mut s = with_monster(FAR);
+    s.watch_view(1.0, dungeon(&[]));
+    s.watch_view(20.0, dungeon(&[CellId(FAR)]));
+    s.watch_view(25.0, dungeon(&[]));
+    tick(&mut s, 54.0);
+    assert!(holds(&s));
+    tick(&mut s, 55.0);
+    assert!(!holds(&s));
+}
+
+#[test]
+fn one_the_server_still_speaks_of_stays() {
+    let mut s = with_monster(FAR);
+    s.watch_view(1.0, dungeon(&[]));
+    s.heard_of(&MONSTER.0.to_le_bytes(), 20.0);
+    tick(&mut s, 45.0);
+    assert!(holds(&s));
+}
+
+#[test]
+fn nothing_is_judged_while_the_player_is_between_places() {
+    let mut s = with_monster(FAR);
+    s.watch_view(1.0, dungeon(&[]));
+    s.watch_view(10.0, None);
+    tick(&mut s, 100.0);
+    assert!(holds(&s));
+}
+
+#[test]
+fn outdoors_the_landblocks_around_are_in_view() {
+    let view = |cell| {
+        Some(ServerView {
+            cell: CellId(cell),
+            stabs: &[],
+            outside: true,
+        })
+    };
+    let mut s = with_monster(0xA9B4_0001);
+    s.watch_view(1.0, view(0xAAB5_0001));
+    tick(&mut s, 100.0);
+    assert!(holds(&s), "one landblock off");
+    s.watch_view(101.0, view(0xABB4_0001));
+    tick(&mut s, 131.0);
+    assert!(!holds(&s), "two off");
+}
+
+fn answer(world: &mut World, profile: AppraisalProfile) {
+    let mut out = pyreal_client_model::RecordingSink::default();
+    world.set_appraise_info(MONSTER, profile, &mut out);
+}
+
+#[test]
+fn an_answer_with_nothing_in_it_takes_the_monster_out() {
+    let mut s = with_monster(ROOM);
+    answer(
+        &mut s.world,
+        AppraisalProfile {
+            success_flag: 1,
+            ..AppraisalProfile::default()
+        },
+    );
+    tick(&mut s, 1.0);
+    assert!(holds(&s), "an answered look keeps it");
+    answer(&mut s.world, AppraisalProfile::default());
+    tick(&mut s, 2.0);
+    assert!(!holds(&s));
+    assert_eq!(s.stats.ghosts_gone, 1);
+}
+
+#[test]
+fn a_quiet_monster_close_by_is_asked_after_now_and_then() {
+    let mut s = with_monster(ROOM);
+    s.ask_after_quiet_monsters_while(true);
+    let mut session = Session::new(MockTransport::new());
+    s.watch_view(0.5, dungeon(&[]));
+    for t in 1..=9 {
+        s.use_time(ServerTime(f64::from(t)), Some(&mut session));
+    }
+    assert_eq!(s.stats.ghost_asks, 0, "it has not been quiet long");
+    for t in 10..=39 {
+        s.use_time(ServerTime(f64::from(t)), Some(&mut session));
+    }
+    assert_eq!(s.stats.ghost_asks, 1);
+    s.use_time(ServerTime(40.0), Some(&mut session));
+    assert_eq!(s.stats.ghost_asks, 2);
+}
+
+#[test]
+fn no_monster_is_asked_after_while_automation_is_off() {
+    let mut s = with_monster(ROOM);
+    let mut session = Session::new(MockTransport::new());
+    s.watch_view(0.5, dungeon(&[]));
+    for t in 1..=40 {
+        s.use_time(ServerTime(f64::from(t)), Some(&mut session));
+    }
+    assert_eq!(s.stats.ghost_asks, 0, "an appraisal can wake a monster");
+    s.ask_after_quiet_monsters_while(true);
+    s.use_time(ServerTime(41.0), Some(&mut session));
+    assert_eq!(s.stats.ghost_asks, 1);
+}

@@ -25,7 +25,7 @@ the character as a player at the keyboard would. The server sees ordinary moveme
 - **The player's own movement** (a movement key or button pressed or released, the run lock, a
   jump, under any interface: a pad's stick and the mouse's run included) ends a plugin's movement
   at once: it fails `interrupted`. The run lock is then the
-  player's; the host does not let go of it for them. For 10 seconds after the player's own
+  player's; the host does not let go of it for them. For 3 seconds after the player's own
   movement, a movement no gesture asked for (`nav.move_to`, `nav.move_along`, `nav.follow`, `nav.face`,
   `nav.autorun(true)`) is refused as `player_moving`; one the player asked for with a gesture is
   not.
