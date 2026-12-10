@@ -1,7 +1,7 @@
 //! Vapour is drawn among the translucent: each body's run of balls with its distance, far to near.
 
 use glam::{Affine3A, Vec3};
-use pyreal_engine::particles::{Drawn, Look, Particles};
+use pyreal_engine::particles::{Drawn, Look, Particles, BLOB_RUN, MAX_PARTICLES};
 use pyreal_engine::puffs::STEAM;
 
 fn ball(group: u32, distance: f32) -> Drawn {
@@ -63,4 +63,109 @@ fn what_a_frame_behind_portal_space_gathered_is_not_piled_into_the_next() {
     p.collect(Vec3::ZERO, &[], |_| true);
     assert_eq!(p.puffs.1, 1);
     assert_eq!(p.puff_runs.len(), 1);
+}
+
+/// The flags word of each instance in `run`, as the GPU reads them.
+fn run_flags(p: &Particles, run: (u32, u32, f32)) -> Vec<u32> {
+    p.bytes()
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .skip(run.0 as usize)
+        .take(run.1 as usize)
+        .map(|c| u32::from_le_bytes([c[60], c[61], c[62], c[63]]))
+        .collect()
+}
+
+/// Strikes body `group` `lines` times this frame.
+fn strike(p: &mut Particles, group: u32, lines: u32) {
+    for seed in 0..lines {
+        p.strikes.insert(
+            seed,
+            pyreal_engine::bolts::Strike {
+                pieces: Vec::new(),
+                chord: (Vec3::ZERO, Vec3::Z),
+                colour: Vec3::ONE,
+                born: 0.0,
+                life: 1.0,
+                body: 0,
+                strength: 1.0,
+                crackle: false,
+            },
+        );
+        p.struck.push((group, Vec3::ZERO, seed, 1.0, 0, 1.0));
+    }
+}
+
+/// How many strike lines a run's last entry says trail it, as `puff_count` in `bolts.wgsl` reads it
+/// (the shader's own is run by the `gpu` tests).
+fn trailing(flags: &[u32]) -> u32 {
+    let last = flags[flags.len() - 1];
+    if last & 1 != 0 {
+        last >> 1
+    } else {
+        0
+    }
+}
+
+#[test]
+fn a_run_cut_short_still_says_how_many_of_it_are_balls() {
+    // By the longest a run may be, and by the room left in the list (bodies of one ball before it).
+    for (others, balls, lines, kept) in [
+        (0, BLOB_RUN - 1, 3, 1),
+        (0, BLOB_RUN, 3, 0),
+        (MAX_PARTICLES - 4, 2, 3, 2),
+        (MAX_PARTICLES - 2, 2, 3, 0),
+        (MAX_PARTICLES - 1, 2, 3, 0),
+    ] {
+        let struck = u32::try_from(others + 1).unwrap();
+        let mut external: Vec<Drawn> = (1..struck).map(|g| ball(g, 8.0)).collect();
+        external.extend((0..balls).map(|_| ball(struck, 8.0)));
+        let mut p = Particles {
+            external,
+            ..Particles::default()
+        };
+        strike(&mut p, struck, lines);
+        p.collect(Vec3::ZERO, &[], |_| true);
+        let bytes = p.bytes();
+        assert!(bytes.len() <= MAX_PARTICLES * 64);
+        let mut seen = 0;
+        for &run in &p.puff_runs {
+            // The word the shaders read says the run's length as it was laid.
+            let at = run.0 as usize * 64 + 48;
+            let word = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            assert_eq!((word & 0x7FFF, word >> 15 & 0xFF), (run.0, run.1));
+            let flags: Vec<u32> = (run.0..run.0 + run.1)
+                .map(|i| {
+                    let at = i as usize * 64 + 60;
+                    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+                })
+                .collect();
+            let marked = flags.iter().filter(|f| *f & 1 != 0).count();
+            assert_eq!(trailing(&flags) as usize, marked);
+            seen += marked;
+        }
+        assert_eq!(seen, kept, "{others} others, {balls} balls");
+    }
+}
+
+#[test]
+fn a_runs_strike_lines_are_numbered_so_its_last_entry_says_how_many_are_balls() {
+    // Two balls, one standing for a lamp's light, whose flag is the strike lines' own.
+    for lines in 0..3u32 {
+        let lamp = Drawn {
+            light: true,
+            ..ball(1, 8.0)
+        };
+        let mut p = Particles {
+            external: vec![ball(1, 8.0), lamp],
+            ..Particles::default()
+        };
+        strike(&mut p, 1, lines);
+        p.collect(Vec3::ZERO, &[], |_| true);
+        let flags = run_flags(&p, p.puff_runs[0]);
+        assert_eq!(flags.len(), 2 + lines as usize);
+        assert_eq!(trailing(&flags), lines);
+        assert!(flags[..2].iter().all(|f| f & 1 == 0));
+    }
 }

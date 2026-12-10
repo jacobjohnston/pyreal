@@ -90,6 +90,125 @@ pub(super) fn grass_pack() -> ArtPack {
     }
 }
 
+/// [`grass_pack`] with its blades cut out of a picture, as a real pack's plants are: their
+/// distance card baked from the same picture.
+fn pictured_pack() -> ArtPack {
+    const SIDE: u32 = 64;
+    let texels: Vec<u8> = (0..SIDE * SIDE)
+        .flat_map(|i| {
+            let blade = (i % SIDE) % 16 < 9;
+            [50, 140, 30, if blade { 255 } else { 0 }]
+        })
+        .collect();
+    let mut pack = grass_pack();
+    pack.images = vec![pyreal_art_pack::Image {
+        width: SIDE,
+        height: SIDE,
+        srgb: true,
+        levels: vec![Arc::new(texels)],
+        format: None,
+    }]
+    .into();
+    for p in pack.models[0]
+        .lods
+        .iter_mut()
+        .flat_map(|l| &mut l.primitives)
+    {
+        p.material.base_color_image = Some(0);
+        p.material.alpha_cutoff = Some(0.5);
+        // The picture laid right across the blade, so that some of it is cut away.
+        let mut vertices = p.vertices.to_vec();
+        for (v, u) in vertices
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip([0.0, 1.0, 0.5])
+        {
+            v[10] = u;
+        }
+        p.vertices = Arc::new(vertices);
+    }
+    pack
+}
+
+/// Plants with a picture, from the eye's feet out to their distance cards, are drawn frame after
+/// frame without the graphics device being lost. It can only fail on a card whose driver
+/// mishandles their shader, as an RX 6800's did (`WGPU_BACKEND` `dx12` and `vulkan`) while a plant
+/// and its card read their picture at a place each.
+#[test]
+fn cover_plants_do_not_lose_the_device() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = super::engine();
+    let lost = Arc::new(std::sync::OnceLock::<String>::new());
+    engine.gpu.device.set_device_lost_callback({
+        let lost = Arc::clone(&lost);
+        move |reason, message| {
+            if reason == wgpu::DeviceLostReason::Unknown {
+                let _ = lost.set(message);
+            }
+        }
+    });
+    let mut loader = AssetLoader::with_pack(pyreal_engine::pack::EnginePack::new(Arc::new(
+        pictured_pack(),
+    )));
+    load_area(
+        &mut engine,
+        &mut loader,
+        &store,
+        &region,
+        Area {
+            center: MEADOW,
+            radius: 1,
+        },
+    );
+    let world = engine.renderer.world_origin;
+    let z = ground_height(&store, &region, MEADOW, 90.0, 90.0).expect("the ground");
+    let camera = Camera {
+        position: Vec3::new(
+            f32::from(MEADOW >> 8) * 192.0 + 90.0 - world.x,
+            f32::from(MEADOW & 0xFF) * 192.0 + 90.0 - world.y,
+            z + 2.0,
+        ),
+        pitch: -0.3,
+        far: 300.0,
+        ..Camera::default()
+    };
+    let target = engine.gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("output"),
+        size: wgpu::Extent3d {
+            width: 640,
+            height: 360,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: engine.renderer.output_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&Default::default());
+    for frame in 0..4 {
+        engine
+            .render(&camera, &SkyLight::default(), &view, (640, 360))
+            .expect("a frame");
+        let waited = engine.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(
+            lost.get().is_none() && waited.is_ok(),
+            "the device was lost by frame {frame}: {:?}, {waited:?}",
+            lost.get()
+        );
+    }
+    let cover = engine.renderer.cover.as_ref().expect("the pack's cover");
+    let drawn = cover.read_counts(&engine.gpu);
+    assert!(
+        drawn[0].iter().all(|n| *n > 0),
+        "plants at every level, the cards too: {drawn:?}"
+    );
+}
+
 /// The plants placed in the world square `[x0, x0 + 8) by [y0, y0 + 8)` (world metres), seen
 /// straight down from 25 metres over it (`offset` metres east) with the area loaded round block
 /// `center`: each one's world foot (to the millimetre) and scale, once. The cover reaches twice

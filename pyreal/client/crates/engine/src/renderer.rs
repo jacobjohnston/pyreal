@@ -544,7 +544,7 @@ pub fn graph_decl() -> GraphDecl {
                 .reads(&["hdr", "depth"])
                 .writes(&["bloom"]),
             PassDecl::new("tonemap", PassKind::Render)
-                .reads(&["hdr", "bloom", "exposure", "depth", "objects"])
+                .reads(&["hdr", "bloom", "exposure", "depth", "objects", "ids"])
                 .writes(&["ldr"]),
             PassDecl::new("world marks", PassKind::Render)
                 .reads(&["depth", "ui"])
@@ -814,13 +814,13 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 3056;
+pub const FRAME_SIZE: u64 = 4592;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
 /// Where the navigation marks lie in the frame uniform: after the pictures' mip bias.
 const NAV_AT: usize = 1456;
 /// Where the land's passability lies in the frame uniform: last, after the navigation marks.
-const LAND_AT: usize = 1984;
+const LAND_AT: usize = 3520;
 /// The most shadows' pools of darkness a frame lays.
 pub const UMBRAE: usize = 8;
 /// A shadow's pool of darkness's radius, metres.
@@ -1050,7 +1050,7 @@ pub struct WaypointMark {
 }
 
 /// The most navigation marks a frame lays: the frame uniform holds this many.
-pub const NAV_MARKS: usize = 16;
+pub const NAV_MARKS: usize = 64;
 
 /// The picture inside a navigation mark's ring, by what its route point does there
 /// (`tonemap.wgsl`'s `NAV_GLYPH_` codes).
@@ -1104,10 +1104,19 @@ fn nav_weight(share: f32) -> u32 {
 }
 
 /// The navigation marks laid this frame: the first `count` of `marks`, in the route's order.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavMarks {
     pub marks: [NavMarkDraw; NAV_MARKS],
     pub count: usize,
+}
+
+impl Default for NavMarks {
+    fn default() -> Self {
+        Self {
+            marks: [NavMarkDraw::default(); NAV_MARKS],
+            count: 0,
+        }
+    }
 }
 
 impl NavMarks {
@@ -3454,6 +3463,7 @@ impl Renderer {
                 texture(4, wgpu::TextureSampleType::Depth),
                 texture(5, wgpu::TextureSampleType::Uint),
                 texture(6, unfilterable),
+                texture(7, wgpu::TextureSampleType::Uint),
             ],
         });
         // A full-screen pass of its own module, made on the pool.
@@ -4415,6 +4425,7 @@ impl Renderer {
                     view(4, &views[T_DEPTH]),
                     view(5, &views[T_OBJECTS]),
                     view(6, &views[T_SURFACE]),
+                    view(7, &views[T_IDS]),
                 ],
             });
             let hiz_size = (width.div_ceil(2).max(1), height.div_ceil(2).max(1));

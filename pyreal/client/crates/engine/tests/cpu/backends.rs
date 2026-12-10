@@ -46,6 +46,24 @@ fn modules() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// An object and its distance card read their picture at one place in the shader: with a place each,
+/// an RX 6800 faulted on the cover's plants (`cover_plants_do_not_lose_the_device` draws them).
+#[test]
+fn an_object_and_its_card_read_their_picture_at_one_place() {
+    let wgsl = source::gbuffer();
+    let body = |name: &str| {
+        let from = wgsl.find(&format!("\nfn {name}(")).expect(name);
+        let to = wgsl[from..].find("\n}").expect("its end") + from;
+        &wgsl[from..to]
+    };
+    assert_eq!(body("impostor").matches("tex_base").count(), 0);
+    let surface = body("object_surface");
+    assert_eq!(surface.matches("pic_grad(m.tex_base").count(), 1);
+    // The other is untextured stone's, which the cover leaves out (`HAS_PROJECTED`).
+    assert_eq!(surface.matches("(m.tex_base").count(), 2);
+    assert_eq!(surface.matches("textures[m.tex_base]").count(), 0);
+}
+
 #[test]
 fn every_module_translates_for_vulkan_and_dx12() {
     use naga::back::{hlsl, spv};

@@ -27,7 +27,8 @@
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+//!             [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
 //!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
@@ -49,7 +50,9 @@
 //! pick the object under an output pixel after the first frame and highlight it, a body with its
 //! target ring; `--tele` marks the surface under one as an administrator's teleport aims at it.
 //! `--waypoint` rings the first body with the waypoint's ring, its arrow pointing to
-//! a compass heading.
+//! a compass heading. `--nav` lays a navigation route on the ground at points ahead of and right
+//! of the camera, metres, the first walked to next; `--nav-guide` draws the guide line to it from
+//! another such point and `--nav-crumbs` a breadcrumb trail.
 //!
 //! The place is a landblock and a block-local position (the height defaults to the ground plus
 //! two metres), a compass heading and a pitch, or a report line's camera (the format of
@@ -61,6 +64,11 @@
 //! run takes a heavy hold on the machine lock (`pyreal-machine-lock`), which never waits; for pass
 //! timings worth reading, run it under `cargo xtask lock --quiet --`, which has the machine to
 //! itself. `PYREAL_MACHINE_LOCK=off` skips the lock.
+//!
+//! For finding what hangs a card: a run stops with an error once the graphics device is lost.
+//! `PYREAL_DX12_REMOVAL_RECORD=1` has Direct3D 12 say where it stopped (slower), `--diagnose` reads
+//! the switches in a folder's `diagnose.txt` (`pyreal_engine::diagnose`), and
+//! `ENGINE_VIEW_TRACE=1` prints how long each headless frame took to finish.
 //!
 //! Bodies are animated: a library place's setups, each `--object` (a setup, with the motion table
 //! it moves by when not its own and the scale its weenie gives it) and each `--character` (an Aluvian dressed as character creation
@@ -329,6 +337,11 @@ struct Args {
     tele: Option<(u32, u32)>,
     /// The waypoint's ring round the first body: the compass way to it and its radius.
     waypoint: Option<(f32, f32)>,
+    /// A navigation route's points, the guide line's start and the breadcrumb trail, each metres
+    /// ahead of and right of the camera on the ground.
+    nav: Vec<(f32, f32)>,
+    nav_guide: Option<(f32, f32)>,
+    nav_crumbs: Vec<(f32, f32)>,
 }
 
 impl Args {
@@ -472,6 +485,9 @@ impl Default for Args {
             ui_finish_runs: 0,
             select: None,
             waypoint: None,
+            nav: Vec::new(),
+            nav_guide: None,
+            nav_crumbs: Vec::new(),
             hover: None,
             tele: None,
         }
@@ -516,6 +532,17 @@ fn objects(spec: &str) -> Result<Vec<Placed>, String> {
 
 fn num(s: &str) -> Result<f32, String> {
     s.trim().parse::<f32>().map_err(|e| format!("{s}: {e}"))
+}
+
+/// Points as `AHEAD,RIGHT;AHEAD,RIGHT...`, metres.
+fn ground_points(s: &str) -> Result<Vec<(f32, f32)>, String> {
+    s.split(';')
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| {
+            let (f, r) = p.split_once(',').ok_or(format!("{p}: not AHEAD,RIGHT"))?;
+            Ok((num(f)?, num(r)?))
+        })
+        .collect()
 }
 
 /// The camera, time and field of view of a report line, or of the report line in a pasted
@@ -580,10 +607,13 @@ const USAGE: &str =
             [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
-            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
-            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
+            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
             [--turn DEG] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
-            [--faces-async] [--evict-at FRAME]";
+            [--faces-async] [--evict-at FRAME]
+  --diagnose DIR                  reads the switches in DIR/diagnose.txt, for finding what hangs a card
+  PYREAL_DX12_REMOVAL_RECORD=1    has Direct3D 12 say where a lost device stopped
+  ENGINE_VIEW_TRACE=1             prints how long each headless frame took to finish";
 
 fn parse() -> Result<Args, String> {
     let mut a = Args::default();
@@ -747,6 +777,14 @@ fn parse() -> Result<Args, String> {
             "--no-webs" => a.no_webs = true,
             "--ambience" => a.ambience = Some(PathBuf::from(val()?)),
             "--no-volumes" => a.no_volumes = true,
+            "--diagnose" => {
+                // A folder holding a `diagnose.txt` (`pyreal_engine::diagnose`), read before the device.
+                let dir = PathBuf::from(val()?);
+                let file = dir.join(pyreal_engine::diagnose::FILE);
+                std::fs::read_to_string(&file)
+                    .map_err(|e| format!("--diagnose: {}: {e}", file.display()))?;
+                pyreal_engine::diagnose::read_in(&dir);
+            }
             "--retail-portals" => a.retail_portals = true,
             "--retail-armor" => a.retail_armor = true,
             "--body-intensity" => a.body_intensity = Some(num(&val()?)?),
@@ -853,6 +891,9 @@ fn parse() -> Result<Args, String> {
                 let (deg, radius) = v.split_once(',').unwrap_or((&v, "1.6"));
                 a.waypoint = Some((num(deg)?, num(radius)?));
             }
+            "--nav" => a.nav = ground_points(&val()?)?,
+            "--nav-guide" => a.nav_guide = ground_points(&val()?)?.first().copied(),
+            "--nav-crumbs" => a.nav_crumbs = ground_points(&val()?)?,
             "--hover" => a.hover = Some(pixel(&val()?)?),
             "--tele" => a.tele = Some(pixel(&val()?)?),
             other => return Err(format!("unknown argument {other}")),
@@ -1245,6 +1286,11 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
         // The finest far level reaches past the near square's corners.
         #[allow(clippy::cast_precision_loss)]
         let first = (a.radius as f32 + 0.5) * 192.0 * 1.5 + 384.0;
+        let rule = a.landmarks.unwrap_or(if a.retail {
+            pyreal_engine::landmarks::Rule::Off
+        } else {
+            pyreal_engine::landmarks::Rule::default()
+        });
         load_far(
             engine,
             &mut loader,
@@ -1254,6 +1300,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
             a.far,
             first,
             a.smoothing > 0,
+            rule,
         );
         let rings = pyreal_engine::world::far_tree_rings(a.radius, a.far);
         let t = std::time::Instant::now();
@@ -1267,11 +1314,6 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
         // Short of the loaded land's edge the trees are their cards, as the client draws them.
         engine.renderer.card_edge =
             pyreal_engine::stream::card_edge(a.radius, a.far, loader.pack().is_some());
-        let rule = a.landmarks.unwrap_or(if a.retail {
-            pyreal_engine::landmarks::Rule::Off
-        } else {
-            pyreal_engine::landmarks::Rule::default()
-        });
         let t = std::time::Instant::now();
         let n = pyreal_engine::world::load_far_landmarks(
             engine,
@@ -1477,6 +1519,60 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     (loader, made, poses)
 }
 
+/// The navigation marks asked for, as the client lays a route with the guide line and the
+/// breadcrumb trail on at the usual thickness (horizon's `nav_marks`): the trail first, then the
+/// route's rings joined, the first the point walked to next, then the guide line to it.
+fn lay_nav(engine: &mut Engine, v: &View, a: &Args) {
+    use pyreal_engine::renderer::{nav_glyph, NavMarkDraw};
+    // horizon's `colour::nav` NEXT, AHEAD and BREADCRUMB, packed 0xAABBGGRR.
+    const NEXT: u32 = 0xFFD2_F22E;
+    const AHEAD: u32 = 0xFFA6_B41F;
+    const CRUMB: u32 = 0xFF70_B0D8;
+    let f = v.camera.forward();
+    let fwd = Vec3::new(f.x, f.y, 0.0).normalize_or(Vec3::Y);
+    let right = Vec3::new(fwd.y, -fwd.x, 0.0);
+    let at = |(ahead, side): (f32, f32)| {
+        let p = v.camera.position + fwd * ahead + right * side;
+        let z = engine
+            .land
+            .as_ref()
+            .and_then(|l| l.drawn_height(p.truncate()))
+            .or_else(|| render_ground(v, a, p))
+            .unwrap_or(p.z - 2.0);
+        Vec3::new(p.x, p.y, z)
+    };
+    let mark =
+        |p: Vec3, radius: f32, colour: u32, next: bool, joined: bool, trail: f32| NavMarkDraw {
+            at: p,
+            radius,
+            colour,
+            glyph: nav_glyph::POINT,
+            heading: 0.0,
+            next,
+            joined,
+            ring_weight: 1.0,
+            trail_weight: trail,
+        };
+    let mut laid = Vec::new();
+    for (i, &p) in a.nav_crumbs.iter().enumerate() {
+        laid.push(mark(at(p), 0.0, CRUMB, false, i > 0, 0.8));
+    }
+    for (i, &p) in a.nav.iter().enumerate() {
+        let (radius, colour) = if i == 0 { (1.2, NEXT) } else { (0.9, AHEAD) };
+        laid.push(mark(at(p), radius, colour, i == 0, i > 0, 1.0));
+    }
+    if let (Some(from), Some(&to)) = (a.nav_guide, a.nav.first()) {
+        laid.push(mark(at(from), 0.0, NEXT, false, false, 1.0));
+        laid.push(mark(at(to), 0.0, NEXT, false, true, 1.0));
+    }
+    engine.renderer.nav.clear();
+    for m in laid {
+        if !engine.renderer.nav.push(m) {
+            break;
+        }
+    }
+}
+
 /// The ground's height under render-space point `p`, in the view's area.
 fn render_ground(v: &View, a: &Args, p: Vec3) -> Option<f32> {
     let (cx, cy) = (i32::from(a.block >> 8), i32::from(a.block & 0xFF));
@@ -1646,12 +1742,37 @@ fn mib(b: u64) -> f64 {
     b as f64 / f64::from(1u32 << 20)
 }
 
+/// Why `gpu`'s device was lost, once it is.
+type Lost = Arc<std::sync::OnceLock<String>>;
+
+/// Keeps why `gpu`'s device is lost, for the frame loop to stop at.
+fn watch_lost(gpu: &Gpu) -> Lost {
+    let lost = Lost::default();
+    gpu.device.set_device_lost_callback({
+        let lost = Arc::clone(&lost);
+        move |reason, message| {
+            if reason == wgpu::DeviceLostReason::Unknown {
+                let _ = lost.set(message);
+            }
+        }
+    });
+    lost
+}
+
+/// `why` the device was lost, and Direct3D's record of where it stopped.
+fn lost_report(gpu: &Gpu, why: &str) -> String {
+    let record = pyreal_engine::gpu::removal_report(&gpu.device)
+        .unwrap_or_else(|| "no record of where it stopped".to_owned());
+    format!("{why}\n{record}")
+}
+
 fn headless(a: &Args) -> Result<(), String> {
     // A render is heavy work; a timing run is wrapped in a quiet hold, which this one then skips.
     let _lock = pyreal_machine_lock::acquire(pyreal_machine_lock::Mode::Heavy, "engine-view")
         .map_err(|e| e.to_string())?;
     let v = view(a)?;
     let gpu = Gpu::headless().map_err(|e| e.to_string())?;
+    let lost = watch_lost(&gpu);
     println!("adapter: {}", gpu.adapter.get_info().name);
     let mut engine = Engine::new(
         gpu,
@@ -1691,6 +1812,7 @@ fn headless(a: &Args) -> Result<(), String> {
     engine.renderer.particles_lit_once = !a.particles_every_pixel;
     let (mut loader, mut bodies, poses) = load(&mut engine, &v, a);
     let statics = engine.lamps.len();
+    lay_nav(&mut engine, &v, a);
     engine.renderer.cover_reach = a.cover_reach;
     if let Some(path) = &a.ui {
         let view = load_ui(&engine, path, a.size)?;
@@ -1924,6 +2046,29 @@ fn headless(a: &Args) -> Result<(), String> {
             println!(
                 "rays, first frame: {} triangles of new bottom levels built, {} instances in the top level, {} waiting",
                 r.new_triangles, r.instances, r.waiting
+            );
+        }
+        // Read before the pixels, whose read-back needs a device. The loss may only show a frame
+        // after the one that hung, whose wait can pass.
+        let waited = engine.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let why = lost
+            .get()
+            .cloned()
+            .or_else(|| waited.err().map(|e| e.to_string()));
+        if let Some(why) = why {
+            let before = step.checked_sub(1).map_or_else(String::new, |p| {
+                format!(" (frame {p} may be the one that hung)")
+            });
+            return Err(format!(
+                "the graphics device was found lost at frame {step}{before}, {:.0} ms after it was begun: {}",
+                started.elapsed().as_secs_f64() * 1e3,
+                lost_report(&engine.gpu, &why)
+            ));
+        }
+        if std::env::var_os("ENGINE_VIEW_TRACE").is_some() {
+            println!(
+                "frame {step}: {:.1} ms to finish",
+                started.elapsed().as_secs_f64() * 1e3
             );
         }
         pixels = pyreal_engine::read_texture(&engine.gpu, &target, 4);
@@ -2754,7 +2899,9 @@ fn write_png(path: &std::path::Path, (w, h): (u32, u32), rgba: &[u8]) -> Result<
 mod window {
     //! The window: a surface the engine draws to each frame, and a free camera.
 
-    use super::{bodies, load, report, view, Arc, Args, Body, Instant};
+    use super::{
+        bodies, load, lost_report, report, view, watch_lost, Arc, Args, Body, Instant, Lost,
+    };
     use pyreal_engine::{Engine, Gpu, PoolSizes};
     use winit::application::ApplicationHandler;
     use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
@@ -2767,6 +2914,7 @@ mod window {
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
         engine: Engine,
+        lost: Lost,
         loader: super::AssetLoader,
         view: super::View,
         bodies: Vec<Body>,
@@ -2809,6 +2957,7 @@ mod window {
                 .create_surface(window.clone())
                 .map_err(|e| e.to_string())?;
             let gpu = Gpu::new(instance, Some(&surface)).map_err(|e| e.to_string())?;
+            let lost = watch_lost(&gpu);
             let caps = surface.get_capabilities(&gpu.adapter);
             let format = caps
                 .formats
@@ -2847,6 +2996,7 @@ mod window {
                 surface,
                 config,
                 engine,
+                lost,
                 loader,
                 view: v,
                 bodies,
@@ -3012,7 +3162,18 @@ mod window {
                     r.cursor = (position.x, position.y);
                 }
                 WindowEvent::RedrawRequested => {
-                    r.frame();
+                    // Before the frame too: a lost device's surface can't be set up again.
+                    if r.lost.get().is_none() {
+                        r.frame();
+                    }
+                    if let Some(why) = r.lost.get() {
+                        self.error = Some(format!(
+                            "the graphics device was lost: {}",
+                            lost_report(&r.engine.gpu, why)
+                        ));
+                        el.exit();
+                        return;
+                    }
                     r.window.request_redraw();
                 }
                 _ => {}
@@ -3062,6 +3223,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Direct3D's record of where a hang stopped, off unless asked for: it slows every pass.
+    if std::env::var_os("PYREAL_DX12_REMOVAL_RECORD").is_some_and(|v| v == "1") {
+        pyreal_engine::gpu::keep_removal_record();
+    }
     pyreal_engine::asset::texture::set_high_res_textures(!args.no_high_res);
     pyreal_engine::ground_tint::set_coloring(if args.tod_ground {
         pyreal_engine::ground_tint::GroundColoring::ThroneOfDestiny

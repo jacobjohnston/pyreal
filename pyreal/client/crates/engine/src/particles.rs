@@ -403,6 +403,8 @@ pub struct Particles {
     /// Whether waterfalls are drawn as falling sheets of water ([`crate::falls`]); off, as
     /// retail's cards.
     pub falls: bool,
+    /// How many times their own reach the falls are drawn ([`crate::falls::reach_scale`]).
+    pub fall_scale: f32,
     /// Whether fountains' jets are drawn as streams of water ([`crate::fountains`]); off, as
     /// retail's bubbles.
     pub fountains: bool,
@@ -481,6 +483,8 @@ pub struct Particles {
     /// to ([`prepare_box`]); `None` for one that will not read.
     // ORDER-OK: looked up by graphics object, never iterated.
     pub part_boxes: HashMap<u32, Option<(Vec3, Vec3)>>,
+    /// Suits already fitted, by body size.
+    pub fitted: crate::spell_armor::Fitted,
     /// A spell's own dressing fades out as its piece ends ([`crate::appear::calming`]) and
     /// a ghost's particles fade at its end; off, they go at once as retail's do.
     pub fade_out: bool,
@@ -548,6 +552,7 @@ impl Default for Particles {
             beacons: true,
             beams: true,
             falls: true,
+            fall_scale: 1.0,
             fountains: false,
             air: crate::gates::Air::default(),
             portal_colours: HashMap::new(),
@@ -582,6 +587,7 @@ impl Default for Particles {
             armour: true,
             suits: HashMap::new(),
             part_boxes: HashMap::new(),
+            fitted: crate::spell_armor::Fitted::default(),
             fade_out: true,
             glow_lamps: Vec::new(),
             tints: HashMap::new(),
@@ -2268,7 +2274,9 @@ impl Particles {
             } else {
                 Vec::new()
             };
-            let n = (end - k + lines.len()).min(BLOB_RUN);
+            // No more than the list has room for: the word's count is what the shaders read.
+            let room = MAX_PARTICLES - self.instances.len();
+            let n = (end - k + lines.len()).min(BLOB_RUN).min(room);
             let count = u32::try_from(n).unwrap_or(0);
             let kind = match self.drawn[k].look {
                 Look::Blob(b) | Look::Puff(b) => u32::from(b),
@@ -2284,12 +2292,7 @@ impl Particles {
             runs.push((start, count, distance));
             k = end;
         }
-        self.instances.truncate(MAX_PARTICLES);
         let last = u32::try_from(self.instances.len()).unwrap_or(0);
-        runs.retain_mut(|r| {
-            r.1 = r.1.min(last.saturating_sub(r.0));
-            r.1 > 0
-        });
         ((first, last - first), runs)
     }
 
@@ -2306,12 +2309,14 @@ impl Particles {
             };
             let (a, b) = (anchor + s.chord.0, anchor + s.chord.1);
             let c = s.colour * flash;
+            // Flag 1, then how many lines there are up to this one (`puff_count` in `bolts.wgsl`).
+            let nth = u32::try_from(out.len() + 1).unwrap_or(0);
             out.push(self.drawn.len() + self.records.len());
             self.records.push((
                 [a.x, a.y, a.z, 0.0, b.x, b.y, b.z, 0.0, c.x, c.y, c.z, 0.0],
                 flash,
                 cell,
-                1,
+                1 | nth << 1,
             ));
         }
         out
@@ -3060,7 +3065,9 @@ impl Particles {
                 .setup
                 .as_ref()
                 .map_or((0.0, 0.0), |s| (s.height, s.radius));
-            let shell = sa::shell(&boxes, height, radius, driver.part_array.scale.z);
+            let shell = self
+                .fitted
+                .shell(&boxes, height, radius, driver.part_array.scale.z);
             #[allow(clippy::cast_possible_truncation)] // a seed from the clock's bits
             let seed = body ^ (began.to_bits() as u32).wrapping_mul(0x9E37_79B9);
             // Its level, from the intensity its script was played at.
@@ -3910,7 +3917,9 @@ impl Particles {
                 p.seed
             };
             // The seed's 17 bits, then whether it is a glow and its shape; fire sets bits 0 and 1.
-            let mut flags = u32::from(p.light || p.look == Look::Fire)
+            // A volume's ball never has bit 0, which marks its run's strike lines.
+            let ball = matches!(p.look, Look::Puff(_));
+            let mut flags = u32::from((p.light && !ball) || p.look == Look::Fire)
                 | u32::from(p.look == Look::Smoke || p.look == Look::Fire) << 1
                 | age << 2
                 | u32::from(p.look == Look::Mist) << 12
@@ -3928,10 +3937,9 @@ impl Particles {
             if let Look::Haze { kind } = p.look {
                 flags = u32::from(kind);
             }
-            // An armour spell's panel: light's bit and mist's without smoke's, its shape and seed.
+            // An armour spell's panel: light's bit and mist's without smoke's, and its shape.
             if let Look::Shard { shape, .. } = p.look {
-                flags =
-                    SHARD_FLAGS | age << 2 | u32::from(shape & 3) << 13 | (p.seed & 0x7FFF) << 15;
+                flags = SHARD_FLAGS | age << 2 | u32::from(shape & 3) << 13;
             }
             // A beam: smoke's bit and mist's at once without the light's, its age and seed.
             if p.look == Look::Beam {
