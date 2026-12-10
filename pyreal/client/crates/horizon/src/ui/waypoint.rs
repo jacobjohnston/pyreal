@@ -61,26 +61,29 @@ pub const GLOW_KEY: &str = "waypoint.glow";
 /// The arrow's picture's side, in its pixels.
 const ARROW_SIDE: u32 = 64;
 
-/// Where the arrows the Waypoints setting shows are drawn.
+/// Where the navigation arrows are drawn besides the Navigation card: Navigation on Radar and
+/// Navigation on Character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WaypointStyle {
     Radar,
     OnCharacter,
     #[default]
     Both,
+    Neither,
 }
 
 impl WaypointStyle {
-    /// Every style, in the order Settings lists them.
-    pub const ALL: [Self; 3] = [Self::Radar, Self::OnCharacter, Self::Both];
+    /// Every style.
+    pub const ALL: [Self; 4] = [Self::Radar, Self::OnCharacter, Self::Both, Self::Neither];
 
-    /// Its name in Settings.
+    /// The style with the radar's arrow and the ring round the character as given.
     #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Radar => "Radar",
-            Self::OnCharacter => "On Character",
-            Self::Both => "Both",
+    pub const fn of(radar: bool, character: bool) -> Self {
+        match (radar, character) {
+            (true, true) => Self::Both,
+            (true, false) => Self::Radar,
+            (false, true) => Self::OnCharacter,
+            (false, false) => Self::Neither,
         }
     }
 
@@ -91,6 +94,7 @@ impl WaypointStyle {
             Self::Radar => "radar",
             Self::OnCharacter => "character",
             Self::Both => "both",
+            Self::Neither => "none",
         }
     }
 
@@ -111,6 +115,22 @@ impl WaypointStyle {
     pub const fn on_character(self) -> bool {
         matches!(self, Self::OnCharacter | Self::Both)
     }
+}
+
+/// Where the navigation arrows point, the Navigation card's compass, the radar's arrow and the ring
+/// round the character alike: the step of a route automation walks, else the waypoint. Its way from where the character stands, radians clockwise from north, and how
+/// far, metres.
+#[must_use]
+pub fn target(
+    route: Option<&crate::nav_marks::NavCard>,
+    state: &crate::ui::game::GameState,
+    waypoint: Option<&Waypoint>,
+) -> Option<(f32, f64)> {
+    if let Some((bearing, metres)) = route.and_then(|c| c.bearing.zip(c.metres)) {
+        return Some((bearing, f64::from(metres)));
+    }
+    let here = state.here?;
+    waypoint.map(|w| w.way_from(here))
 }
 
 /// A place to follow: north and east in the game's coordinates (south and west negative), and
@@ -143,13 +163,81 @@ impl Waypoint {
     }
 }
 
-/// `metres` as a distance is read: metres to a kilometre, then kilometres to a tenth.
+/// How distances are told: metres and kilometres, or feet and miles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Units {
+    #[default]
+    Metric,
+    Imperial,
+}
+
+impl Units {
+    pub const ALL: [Self; 2] = [Self::Metric, Self::Imperial];
+
+    /// Its name in Settings.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Metric => "Metric",
+            Self::Imperial => "Imperial",
+        }
+    }
+
+    /// Its word in the settings file.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Metric => "metric",
+            Self::Imperial => "imperial",
+        }
+    }
+
+    /// The units a settings file's word names.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|u| u.word() == word.trim())
+    }
+}
+
+/// The settings file's key for the units.
+pub const UNITS_KEY: &str = "distance-units";
+
+thread_local! {
+    static UNITS: std::cell::Cell<Units> = const { std::cell::Cell::new(Units::Metric) };
+}
+
+/// Tell distances on this thread in `units` from now: the interface's setting, each frame.
+pub fn use_units(units: Units) {
+    UNITS.with(|u| u.set(units));
+}
+
+/// The units distances are told in on this thread.
+#[must_use]
+pub fn units() -> Units {
+    UNITS.with(std::cell::Cell::get)
+}
+
+/// `metres` as a distance is read in the interface's units ([`use_units`]).
 #[must_use]
 pub fn distance_text(metres: f64) -> String {
-    if metres < 1000.0 {
-        format!("{metres:.0} m")
-    } else {
-        format!("{:.1} km", metres / 1000.0)
+    distance_in(metres, units())
+}
+
+/// `metres` as a distance is read in `units`: metres to a kilometre, then kilometres to a tenth; or
+/// feet to a thousand, then miles to a tenth.
+#[must_use]
+pub fn distance_in(metres: f64, units: Units) -> String {
+    match units {
+        Units::Metric if metres < 1000.0 => format!("{metres:.0} m"),
+        Units::Metric => format!("{:.1} km", metres / 1000.0),
+        Units::Imperial => {
+            let feet = metres / 0.3048;
+            if feet < 1000.0 {
+                format!("{feet:.0} ft")
+            } else {
+                format!("{:.1} mi", metres / 1609.344)
+            }
+        }
     }
 }
 
@@ -261,7 +349,7 @@ impl Waypoints {
                 self.set(w);
                 answer
             }
-            // The Travel window's, answered by `Windows::travel_command`.
+            // Navigate's, answered by `Windows::travel_command`.
             WaypointCommand::Travel(_) => String::new(),
             WaypointCommand::Clear => {
                 let was = self.active.is_some();
@@ -318,7 +406,7 @@ pub fn set_text(w: &Waypoint) -> String {
     }
 }
 
-/// The waypoint as Share Waypoint puts it on the chat line: plain text any client reads, its
+/// The waypoint or a place as Share Location puts it on the chat line: plain text any client reads, its
 /// place written as the game writes one so it is a link in this one.
 #[must_use]
 pub fn share_text(w: &Waypoint) -> String {
@@ -488,6 +576,11 @@ mod tests {
         assert!((south_west + 3.0 * std::f32::consts::FRAC_PI_4).abs() < 1e-6);
         assert_eq!(distance_text(437.4), "437 m");
         assert_eq!(distance_text(1260.0), "1.3 km");
+        assert_eq!(distance_in(18.0, Units::Imperial), "59 ft");
+        assert_eq!(distance_in(2414.0, Units::Imperial), "1.5 mi");
+        use_units(Units::Imperial);
+        assert_eq!(distance_text(9.144), "30 ft");
+        use_units(Units::Metric);
         assert_eq!(compass_word(south_west), "south-west");
         assert_eq!(compass_word(3.1), "south");
         assert_eq!(compass_word(-0.2), "north");

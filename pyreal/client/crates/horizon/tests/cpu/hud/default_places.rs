@@ -1,11 +1,10 @@
 //! No two HUD elements' default places overlap, at the common screen sizes and every interface
 //! scale each offers: with the HUD Layout editor open (every element shows, a sample where it has
-//! nothing to show), and in play with a waypoint and a trip.
+//! nothing to show), and in play with a waypoint.
 
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::panels::WindowId;
-use pyreal_horizon::ui::travel::{Step, StepKind};
 use pyreal_horizon::ui::waypoint::Waypoint;
 
 use crate::Harness;
@@ -18,26 +17,11 @@ const SCREENS: [(f32, f32); 4] = [
     (3840.0, 2160.0),
 ];
 
-/// The sample player, with a waypoint far to the north-east and a trip under way.
+/// The sample player, in the world.
 fn busy() -> GameState {
     let mut state = GameState::preview();
     state.host = "localhost".into();
     state.in_world = true;
-    state.travel.going = true;
-    state.travel.steps = vec![
-        Step {
-            kind: StepKind::Walk,
-            text: "Walk to the portal.".into(),
-            detail: None,
-        },
-        Step {
-            kind: StepKind::Portal,
-            text: "Use the Shoushi portal.".into(),
-            detail: None,
-        },
-    ];
-    state.travel.step = 1;
-    state.travel.seconds = 300.0;
     state
 }
 
@@ -68,13 +52,11 @@ fn names(h: &Harness) -> Vec<String> {
         .collect()
 }
 
-/// The interface on `screen` at interface scale `step`, its waypoint set and Travel offered.
+/// The interface on `screen` at interface scale `step`, with RynthSuite's Navigate offered.
 fn on(screen: (f32, f32), step: f32, state: &GameState) -> Harness {
     let mut h = Harness::with_built_in_art();
     h.ui.options.scale = Some(step);
     h.screen = screen;
-    h.ui.windows.travel.enabled = true;
-    h.ui.hud.walk_to.enabled = true;
     h.frame(state);
     h
 }
@@ -85,10 +67,7 @@ fn no_two_hud_elements_default_places_overlap_at_common_sizes_and_scales() {
     for screen in SCREENS {
         for step in pyreal_horizon::scale::ladder(screen) {
             // Laid out: every element shows.
-            let state = GameState {
-                travel: Default::default(),
-                ..busy()
-            };
+            let state = busy();
             let mut h = on(screen, step, &state);
             h.ui.windows.open(WindowId::Layout, 0.0);
             h.frame(&state);

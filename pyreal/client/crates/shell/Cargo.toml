@@ -58,6 +58,8 @@ tracing.workspace = true
 pyreal-client-shell = { path = ".", default-features = false, features = ["test-support"] }
 # `pyreal_dat::testing`: where the tests find the retail dats.
 pyreal-dat = { workspace = true, features = ["test-support"] }
+# The hunt run on its sample world, for the view the maps read.
+pyreal-automation = { workspace = true, features = ["test-support"] }
 # The device's counters.
 # The engine of the plugins the tests load into a plugin host.
 pyreal-plugin-lua.workspace = true

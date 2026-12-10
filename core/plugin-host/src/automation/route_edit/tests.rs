@@ -40,9 +40,10 @@ fn steps_are_added_where_asked_and_keep_their_numbers_through_moves_and_deletes(
     );
     assert!(r.dirty);
 
+    // RynthAi's Move goes one place, whatever the count asked.
     r.move_by(&[d], -2);
-    assert_eq!(r.ids(), &[a, d, b, c]);
-    r.move_by(&[a, d], -1); // already at the top: nothing moves
+    assert_eq!(r.ids(), &[a, b, d, c]);
+    r.move_by(&[a, d], -1); // a is at the top and stays; d goes up
     assert_eq!(r.ids(), &[a, d, b, c]);
     r.move_by(&[a, d], 1);
     assert_eq!(r.ids(), &[b, a, d, c]);
@@ -151,8 +152,10 @@ fn recording_takes_a_point_each_spacing_and_a_portal_step_for_a_portal_gone_thro
     )
     .unwrap();
     r.frame(&at(north(18.0), 33.0), now, false, None);
-    assert_eq!(r.points().len(), 4);
-    r.frame(&at(north(19.0), 33.0), now + 2.0, false, None);
+    r.frame(&at(north(18.5), 33.0), now + 0.6, false, None);
+    assert_eq!(r.points().len(), 4, "held for 1.2 seconds at least");
+    // Landed: the height has held still half a second, and the landing spot is taken at once.
+    r.frame(&at(north(19.0), 33.0), now + 1.3, false, None);
     assert_eq!(r.points().len(), 5);
     now += 3.0;
 
@@ -170,15 +173,23 @@ fn recording_takes_a_point_each_spacing_and_a_portal_step_for_a_portal_gone_thro
     assert_eq!(&k[k.len() - 3..], [Kind::Portal, Kind::Pause, Kind::Point]);
     let portal = &r.points()[k.len() - 3];
     assert_eq!(portal.get("name").as_str(), Some("Portal to Yaraq"));
+    // RynthAi keeps the portal's own place, where the route uses it from.
     let exit = portal.get("exit");
-    assert!((exit.get("ns").as_f64().unwrap() + 21.0).abs() < 1e-6);
+    assert!((exit.get("ns").as_f64().unwrap() - north(20.0)).abs() < 1e-6);
+    assert_eq!(
+        r.points()[k.len() - 2].get("ms").as_i64(),
+        Some(i64::from(super::PORTAL_PAUSE_MS))
+    );
+    assert!(r.told.iter().any(|l| l.contains("Portal to Yaraq")));
 
-    // A recall with no portal near leaves just the point.
+    // A recall with no portal selected leaves just the point, and a hint in chat.
     let before = r.points().len();
     r.frame(&at(10.0, 10.0), now + 10.0, false, None);
     assert_eq!(r.points().len(), before + 1);
+    assert!(r.told.last().unwrap().contains("teleport"));
     r.record(false);
     assert!(r.recording().is_none());
+    assert!(r.told.last().unwrap().starts_with("Recording stopped"));
 }
 
 #[test]
@@ -196,7 +207,7 @@ fn tidy_takes_out_points_on_a_straight_line_and_keeps_corners_and_other_steps() 
         At::End,
     )
     .unwrap();
-    r.tidy(1.0);
+    r.simplify(1.0, None);
     assert_eq!(
         kinds(&r),
         [Kind::Point, Kind::Point, Kind::Pause, Kind::Point],
@@ -204,11 +215,91 @@ fn tidy_takes_out_points_on_a_straight_line_and_keeps_corners_and_other_steps() 
     );
     r.undo();
     assert_eq!(r.points().len(), 6);
+    assert_eq!(r.said.as_deref(), Some("2 steps are back."));
+    // The step walked to next stays.
+    let second = r.ids()[1];
+    r.simplify(1.0, Some(second));
+    assert_eq!(r.points().len(), 5);
+    assert!(r.index_of(second).is_some());
+}
+
+#[test]
+fn simplify_keeps_a_bend_wider_than_its_tolerance_and_its_tolerance_is_clamped() {
+    // RynthAi's NavMapEditTests: a 3 metre bend survives 1 metre and goes at 5.
+    let mut r = RouteEdit::default();
+    for (n, e) in [(0.0, 0.0), (10.0, 3.0), (20.0, 0.0)] {
+        r.add(
+            &Step::Point,
+            &at(north(n), 33.0 + e / places::UNIT),
+            At::End,
+        )
+        .unwrap();
+    }
+    r.simplify(1.0, None);
+    assert_eq!(r.points().len(), 3);
+    r.simplify(5.0, None);
+    assert_eq!(r.points().len(), 2);
+    r.undo();
+    r.simplify(100.0, None);
+    assert_eq!(
+        r.said.as_deref(),
+        Some("Simplify at 10 metres took out 1 point.")
+    );
+}
+
+#[test]
+fn snap_to_path_puts_the_spot_on_the_nearest_leg_and_refuses_one_on_a_waypoint() {
+    // RynthAi's TrySnapInsert: the spot itself is on the line, between the leg's ends.
+    let mut r = RouteEdit::default();
+    r.add(&Step::Point, &at(north(0.0), 33.0), At::End).unwrap();
+    r.add(&Step::Point, &at(north(10.0), 33.0), At::End)
+        .unwrap();
+    let id = r.fit(&at(north(4.0), 33.0 + 2.0 / places::UNIT)).unwrap();
+    assert_eq!(r.index_of(id), Some(1));
+    let (ns, ew) = super::coords_of(&r.points()[1]).unwrap();
+    assert!((ns - north(4.0)).abs() < 1e-9 && (ew - 33.0).abs() < 1e-9);
+    let why = r
+        .fit(&at(north(10.2), 33.0 + 3.0 / places::UNIT))
+        .unwrap_err();
+    assert!(why.contains("step 3"), "{why}");
+    let mut lone = RouteEdit::default();
+    lone.add(&Step::Point, &at(north(0.0), 33.0), At::End)
+        .unwrap();
+    assert!(lone.fit(&at(north(1.0), 33.0)).is_err());
+}
+
+#[test]
+fn duplicate_puts_each_copy_after_its_own_step() {
+    let mut r = RouteEdit::default();
+    let a = r.add(&Step::Point, &at(north(0.0), 33.0), At::End).unwrap();
+    let b = r
+        .add(&Step::Pause(1000), &at(north(0.0), 33.0), At::End)
+        .unwrap();
+    let c = r.add(&Step::Point, &at(north(5.0), 33.0), At::End).unwrap();
+    r.duplicate(&[a, c]);
+    assert_eq!(
+        kinds(&r),
+        [
+            Kind::Point,
+            Kind::Point,
+            Kind::Pause,
+            Kind::Point,
+            Kind::Point
+        ]
+    );
+    assert_eq!(r.ids()[0], a);
+    assert_eq!(r.ids()[2], b);
+    assert_eq!(r.ids()[3], c);
 }
 
 #[test]
 fn the_breadcrumb_trail_since_the_last_teleport_becomes_a_route_either_way() {
     let mut r = RouteEdit::default();
+    assert!(!r.crumbs_on, "the trail starts off");
+    r.frame(&at(10.0, 10.0), 0.0, false, None);
+    r.frame(&at(north(5.0), 33.0), 1.0, false, None);
+    assert!(r.crumbs().is_empty(), "nothing is laid while it is off");
+    r.set_crumbs(true);
     r.frame(&at(10.0, 10.0), 0.0, false, None);
     for m in 0..=20 {
         r.frame(&at(north(f64::from(m)), 33.0), f64::from(m), false, None);
@@ -222,10 +313,14 @@ fn the_breadcrumb_trail_since_the_last_teleport_becomes_a_route_either_way() {
         "starts after the teleport"
     );
     assert_eq!(back.first(), there.last());
-    r.replace_with(&back, End::Once, "Made the way back");
+    r.new_route_of(&back, End::Once);
     assert_eq!(r.points().len(), back.len());
     assert_eq!(r.end(), End::Once);
+    assert!(r.file.is_none() && r.dirty, "a new route, not saved");
+    // Off, the trail stays as it is; Clear empties it.
     r.set_crumbs(false);
+    assert!(!r.crumbs().is_empty());
+    r.clear_crumbs();
     assert!(r.crumbs().is_empty());
 }
 
@@ -325,8 +420,8 @@ fn a_route_made_in_the_window_is_saved_followed_and_its_edits_reach_the_hunt() {
         "the edit reached the hunt"
     );
     assert_eq!(n.hunt.next_point(), Some(1), "still the same step");
-    assert!(n.route_edit.dirty);
-    n.nav_ask(NavAsk::Save);
+    // An edit to a saved route writes its file, as RynthAi's TryAutoSaveNav does.
+    assert!(!n.route_edit.dirty);
     let text = std::fs::read_to_string(&file).expect("the file");
     assert_eq!(
         crate::navfile::parse(&text)
@@ -382,4 +477,250 @@ fn a_step_that_needs_an_object_says_what_to_select() {
         n.route_edit.said.as_deref(),
         Some("There is no RynthSuite folder to keep routes in.")
     );
+}
+
+#[test]
+fn a_chat_step_is_added_with_no_line_and_given_one_after() {
+    use super::{NavAsk, NewStep};
+    let mut n = crate::automation::Native::open(None, "Thistledown", "Mira");
+    stand(&mut n, &at(42.0, 33.0));
+    n.nav_ask(NavAsk::Add(NewStep::Chat(String::new()), At::End));
+    assert_eq!(kinds(&n.route_edit), [Kind::Chat]);
+    let id = n.route_edit.ids()[0];
+    n.nav_ask(NavAsk::Chat(id, "/say hello".into()));
+    assert_eq!(
+        n.route_edit.points()[0].get("text").as_str(),
+        Some("/say hello")
+    );
+}
+
+#[test]
+fn a_waypoint_picked_on_the_map_is_added_and_moved_there_and_can_be_undone() {
+    let mut r = RouteEdit::default();
+    let a = r.add(&Step::Point, &at(north(0.0), 33.0), At::End).unwrap();
+    let w = r
+        .add(&Step::Pause(3000), &at(north(10.0), 33.0), At::End)
+        .unwrap();
+    let b = r.add_on_map(&at(north(5.0), 33.0), At::After(a)).unwrap();
+    assert_eq!(r.ids(), &[a, b, w]);
+    assert_eq!(kinds(&r), [Kind::Point, Kind::Point, Kind::Pause]);
+    r.undo();
+    assert_eq!(r.ids(), &[a, w]);
+
+    // A step moved keeps everything else it holds.
+    let before = r.points()[1].clone();
+    r.move_on_map(w, &at(north(30.0), 33.0));
+    assert_eq!(r.said.as_deref(), Some("Step 2 moved."));
+    assert_eq!(r.points()[1].get("ms"), before.get("ms"));
+    assert_ne!(r.points()[1].get("position"), before.get("position"));
+    r.undo();
+    assert_eq!(r.points()[1], before);
+
+    // Undo goes by the edit: a step added after the one on the map stays when that is undone.
+    let m = r.add_on_map(&at(north(5.0), 33.0), At::End).unwrap();
+    let later = r
+        .add(&Step::Point, &at(north(40.0), 33.0), At::End)
+        .unwrap();
+    assert!(r.can_undo());
+    r.undo();
+    assert_eq!(r.points().len(), 3);
+    assert!(r.index_of(m).is_none() && r.index_of(later).is_some());
+    assert!(!r.can_undo());
+}
+
+#[test]
+fn save_as_leaves_another_route_alone_until_replace_is_chosen() {
+    use super::{NavAsk, NewStep};
+    let s = Scratch::new("over");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    stand(&mut n, &at(north(0.0), 33.0));
+    n.nav_ask(NavAsk::Add(NewStep::Point, At::End));
+    n.nav_ask(NavAsk::SaveAs("Keep me".into()));
+    let file = routes(&s).join("Keep me.nav");
+    let kept = std::fs::read_to_string(&file).expect("the first route");
+
+    n.nav_ask(NavAsk::New);
+    for m in [10.0, 20.0] {
+        let (east, north, up) = places::global(&at(north(m), 33.0));
+        n.nav_ask(NavAsk::AddOnMap(super::Spot { east, north, up }, At::End));
+    }
+    assert_eq!(n.route_edit.points().len(), 2);
+    n.nav_ask(NavAsk::SaveAs("keep ME".into()));
+    assert_eq!(
+        n.route_edit.said.as_deref(),
+        Some("There is already a route Keep me. Choose Replace to write over it.")
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+    assert!(n.route_edit.file.is_none() && n.route_edit.dirty);
+
+    n.nav_ask(NavAsk::SaveOver("keep ME".into()));
+    assert_eq!(n.route_edit.file.as_deref(), Some("Keep me.nav"));
+    assert_ne!(std::fs::read_to_string(&file).unwrap(), kept);
+    let old: Vec<_> = std::fs::read_dir(routes(&s).join("Deleted"))
+        .expect("the Deleted folder")
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(old, [kept]);
+
+    // Its own name again is a plain save.
+    n.nav_ask(NavAsk::SaveAs("Keep me".into()));
+    assert_eq!(
+        n.route_edit.said.as_deref(),
+        Some("Saved 2 waypoints to Keep me.nav.")
+    );
+}
+
+/// Navigate's plan becomes a new route walked once and not saved: its points, a portal with its
+/// name and exit, a recall with its spell, in order; the route that was open keeps its file.
+#[test]
+fn a_planned_route_opens_unsaved_with_each_step_in_order() {
+    use super::{NavAsk, NewStep, PlannedStep, Spot};
+    let s = Scratch::new("planned");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    stand(&mut n, &at(north(0.0), 33.0));
+    n.nav_ask(NavAsk::Add(NewStep::Point, At::End));
+    n.nav_ask(NavAsk::SaveAs("Mine".into()));
+    let kept = std::fs::read_to_string(routes(&s).join("Mine.nav")).expect("the saved route");
+
+    let spot = |ns: f64, ew: f64| {
+        let (east, north, up) = places::global(&at(ns, ew));
+        Spot { east, north, up }
+    };
+    let steps = vec![
+        (PlannedStep::Recall(1635), spot(north(0.0), 33.0)),
+        (PlannedStep::Point, spot(north(30.0), 33.0)),
+        (
+            PlannedStep::Portal {
+                name: "Portal to Yaraq".into(),
+                exit: spot(-21.5, 1.8),
+            },
+            spot(north(30.0), 33.0),
+        ),
+        (PlannedStep::Point, spot(-21.0, 2.0)),
+    ];
+    n.nav_ask(NavAsk::NewRoute {
+        steps,
+        said: "Route to Yaraq: 4 steps, not saved.".into(),
+        to_waypoint: false,
+    });
+    let r = &n.route_edit;
+    assert_eq!(
+        r.said.as_deref(),
+        Some("Route to Yaraq: 4 steps, not saved.")
+    );
+    assert!(r.file.is_none() && r.dirty, "a new route, not saved");
+    assert_eq!(End::of(r.value()), End::Once);
+    assert_eq!(
+        kinds(r),
+        [Kind::Recall, Kind::Point, Kind::Portal, Kind::Point]
+    );
+    assert_eq!(r.points()[0].get("spell").as_i64(), Some(1635));
+    assert_eq!(r.points()[2].get("name").as_str(), Some("Portal to Yaraq"));
+    assert_eq!(
+        r.points()[2].get("class").as_i64(),
+        Some(i64::from(PORTAL_CLASS))
+    );
+    let exit = r.points()[2].get("exit");
+    assert!((exit.get("ns").as_f64().unwrap() + 21.5).abs() < 1e-3);
+    assert_eq!(
+        std::fs::read_to_string(routes(&s).join("Mine.nav")).unwrap(),
+        kept
+    );
+
+    // A plan with nothing in it leaves the route open alone.
+    n.nav_ask(NavAsk::NewRoute {
+        steps: Vec::new(),
+        said: String::new(),
+        to_waypoint: false,
+    });
+    assert_eq!(n.route_edit.points().len(), 4);
+    assert_eq!(
+        n.route_edit.said.as_deref(),
+        Some("The route has no steps.")
+    );
+}
+
+/// The route to the waypoint is followed by Hunting a route with no file, in place of Where to
+/// Hunt's route, and has nothing to save; saved under a name it becomes that file's route.
+#[test]
+fn the_route_to_the_waypoint_is_followed_unsaved_until_saved() {
+    use super::{NavAsk, NewStep, PlannedStep, Spot, TO_WAYPOINT};
+    let s = Scratch::new("to-waypoint");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    stand(&mut n, &at(north(0.0), 33.0));
+    n.nav_ask(NavAsk::Add(NewStep::Point, At::End));
+    n.nav_ask(NavAsk::SaveAs("Mine".into()));
+    assert_eq!(n.where_to_hunt.route.as_deref(), Some("Mine.nav"));
+
+    let spot = |ns: f64, ew: f64| {
+        let (east, north, up) = places::global(&at(ns, ew));
+        Spot { east, north, up }
+    };
+    n.nav_ask(NavAsk::NewRoute {
+        steps: vec![
+            (PlannedStep::Point, spot(north(20.0), 33.0)),
+            (PlannedStep::Point, spot(north(40.0), 33.0)),
+        ],
+        said: "To Waypoint: 2 steps.".into(),
+        to_waypoint: true,
+    });
+    let r = &n.route_edit;
+    assert_eq!(r.name(), TO_WAYPOINT);
+    assert!(r.file.is_none() && !r.dirty, "nothing to save");
+    assert_eq!(
+        n.where_to_hunt.route, None,
+        "in place of Where to Hunt's route"
+    );
+    assert!(n.nav_is_hunts());
+    let followed = n.hunt.route().expect("Hunting a route follows it");
+    assert_eq!(followed.points.len(), 2);
+
+    // An edit reaches the hunt at once and writes no file.
+    n.nav_ask(NavAsk::AddOnMap(spot(north(60.0), 33.0), At::End));
+    assert_eq!(n.hunt.route().expect("still followed").points.len(), 3);
+    assert!(!routes(&s).join("To Waypoint.nav").exists());
+
+    // Saved under a name, it is that file's route.
+    n.nav_ask(NavAsk::SaveAs("Up north".into()));
+    assert!(!n.route_edit.to_waypoint);
+    assert_eq!(n.route_edit.name(), "Up north");
+    assert_eq!(n.where_to_hunt.route.as_deref(), Some("Up north.nav"));
+    assert!(n.nav_is_hunts());
+}
+
+/// End Navigation sets the route list to none, which drops To Waypoint from the hunt.
+#[test]
+fn no_route_chosen_drops_the_route_to_the_waypoint() {
+    use super::{NavAsk, PlannedStep, Spot};
+    let s = Scratch::new("drop-to-waypoint");
+    let mut n = crate::automation::Native::open(Some(&s.0), "Thistledown", "Mira");
+    stand(&mut n, &at(north(0.0), 33.0));
+    let spot = |ns: f64, ew: f64| {
+        let (east, north, up) = places::global(&at(ns, ew));
+        Spot { east, north, up }
+    };
+    let to_waypoint = |n: &mut crate::automation::Native| {
+        n.nav_ask(NavAsk::NewRoute {
+            steps: vec![(PlannedStep::Point, spot(north(20.0), 33.0))],
+            said: "To Waypoint: 1 step.".into(),
+            to_waypoint: true,
+        });
+    };
+    to_waypoint(&mut n);
+    assert!(n.hunt.route().is_some());
+    n.drop_to_waypoint();
+    assert!(n.hunt.route().is_none(), "nothing followed");
+    assert!(!n.nav_is_hunts());
+    assert!(
+        n.route_edit.points().is_empty(),
+        "the window's route emptied"
+    );
+
+    // Changed, it stays open as a new route to save.
+    to_waypoint(&mut n);
+    n.nav_ask(NavAsk::AddOnMap(spot(north(40.0), 33.0), At::End));
+    n.drop_to_waypoint();
+    assert!(n.hunt.route().is_none());
+    assert_eq!(n.route_edit.name(), "New route");
+    assert!(n.route_edit.dirty);
 }

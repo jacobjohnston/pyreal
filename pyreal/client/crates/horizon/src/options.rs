@@ -77,6 +77,8 @@ pub struct HorizonOptions {
     pub quest_notices_all: bool,
     /// Item details show what is worn in the same place without Shift held.
     pub compare_worn: bool,
+    /// A skill's tooltip shows how attributes make its base.
+    pub skill_formulas: bool,
     /// Item Counts shows on the HUD.
     pub item_counts: bool,
     /// New loot goes into the packs its rules name.
@@ -97,6 +99,8 @@ pub struct HorizonOptions {
     pub status_style: crate::ui::hud::StatusStyle,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// Whether distances are told in metres or in feet.
+    pub distance_units: crate::ui::waypoint::Units,
     /// Whether a route's points are marked on the ground, and how far from the character.
     pub nav_marks: crate::nav_marks::Settings,
     /// RynthSuite's Theme and the player's own colours.
@@ -156,6 +160,7 @@ impl Default for HorizonOptions {
             experience_tracker_hidden: String::new(),
             quest_notices_all: false,
             compare_worn: false,
+            skill_formulas: false,
             item_counts: false,
             sort_loot: false,
             effects_ending: crate::ui::hud::effects_ending::EndingSoon::OneMinute,
@@ -166,6 +171,7 @@ impl Default for HorizonOptions {
             spell_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
+            distance_units: crate::ui::waypoint::Units::default(),
             nav_marks: crate::nav_marks::Settings::default(),
             rynth_colours: crate::rynth_colours::Settings::default(),
             land_view: crate::land_view::Settings::default(),
@@ -334,6 +340,7 @@ impl HorizonOptions {
                     o.quest_notices_all = parse_switch(value);
                 }
                 "compare-worn" => o.compare_worn = parse_switch(value),
+                SKILL_FORMULAS_KEY => o.skill_formulas = parse_switch(value),
                 "item-counts" => o.item_counts = parse_switch(value),
                 "sort-loot" => o.sort_loot = parse_switch(value),
                 "effects-ending" => {
@@ -367,6 +374,11 @@ impl HorizonOptions {
                 "waypoints" => {
                     if let Some(s) = crate::ui::waypoint::WaypointStyle::from_word(value) {
                         o.waypoint_style = s;
+                    }
+                }
+                crate::ui::waypoint::UNITS_KEY => {
+                    if let Some(u) = crate::ui::waypoint::Units::from_word(value) {
+                        o.distance_units = u;
                     }
                 }
                 "chat-input" => {
@@ -451,6 +463,7 @@ experience-tracker={}
 experience-tracker-hidden={}
 quest-notices-all={}
 compare-worn={}
+{SKILL_FORMULAS_KEY}={}
 item-counts={}
 sort-loot={}
 effects-ending={}
@@ -493,6 +506,7 @@ key-layout={}
             self.experience_tracker_hidden,
             self.quest_notices_all,
             self.compare_worn,
+            self.skill_formulas,
             self.item_counts,
             self.sort_loot,
             self.effects_ending.word(),
@@ -508,6 +522,11 @@ key-layout={}
             self.key_layout.map_or(KeyLayout::ASK, KeyLayout::word),
             self.inverted_camera_keys,
         );
+        text.push_str(&format!(
+            "{}={}\n",
+            crate::ui::waypoint::UNITS_KEY,
+            self.distance_units.word()
+        ));
         text.push_str(&self.combat_numbers.to_text());
         text.push_str(&self.awareness.to_text());
         text.push_str(&self.nav_marks.to_text());
@@ -614,6 +633,9 @@ pub const CURSOR_SIZES: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 /// The Allow Window Pop-Outs switch's key.
 pub const POPOUTS_KEY: &str = "window-pop-outs";
 
+/// The Show Skill Formulas switch's key.
+pub const SKILL_FORMULAS_KEY: &str = "skill-formulas";
+
 /// The Enable RynthSuite switch's key.
 pub const RYNTHSUITE_KEY: &str = "rynthsuite";
 
@@ -629,6 +651,7 @@ pub const INTERFACE_KEYS: [&str; 21] = [
     crate::ui::panels::xp_tracker::ON_KEY,
     crate::ui::panels::xp_tracker::HIDDEN_KEY,
     "compare-worn",
+    SKILL_FORMULAS_KEY,
     "item-counts",
     "sort-loot",
     "effects-ending",
@@ -639,8 +662,7 @@ pub const INTERFACE_KEYS: [&str; 21] = [
     RYNTHSUITE_KEY,
     "status-bar-style",
     "waypoints",
-    crate::nav_marks::ON_KEY,
-    crate::nav_marks::REACH_KEY,
+    crate::ui::waypoint::UNITS_KEY,
 ];
 
 /// A spell bar row count from the settings, held to the rows the spell bar offers.
@@ -1124,5 +1146,18 @@ noise
         let odd = HorizonOptions::parse("gamepad-dead-zone=0.9\ngamepad-camera-speed=fast");
         assert!((odd.pad.dead_zone - crate::pad::DEAD_ZONE_RANGE.1).abs() < 1e-6);
         assert!((odd.pad.camera_speed - d.camera_speed).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_distance_units_are_read_and_written() {
+        use crate::ui::waypoint::Units;
+        assert_eq!(HorizonOptions::default().distance_units, Units::Metric);
+        let o = HorizonOptions::parse("distance-units=imperial\n");
+        assert_eq!(o.distance_units, Units::Imperial);
+        assert_eq!(
+            HorizonOptions::parse(&o.to_text()).distance_units,
+            Units::Imperial
+        );
+        assert!(o.to_text().contains("distance-units=imperial"));
     }
 }

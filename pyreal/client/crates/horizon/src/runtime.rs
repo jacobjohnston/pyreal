@@ -510,7 +510,7 @@ impl HorizonFrontEnd {
     ) -> String {
         use pyreal_client_model::cmd::waypoint::WaypointCommand;
         match command {
-            WaypointCommand::Travel(to) => self.ui.windows.travel_command(&to, self.ui.time),
+            WaypointCommand::Travel(to) => self.ui.windows.travel_command(&to),
             other => self.ui.windows.waypoints.command(other),
         }
     }
@@ -996,6 +996,8 @@ impl HorizonFrontEnd {
         let in_game = self.in_gameplay();
         let chat = hold_early_chat(&mut self.early_chat, in_game, entering, chat);
         let combat = cx.hud_mut().take_combat_lines();
+        let damage_hits = cx.take_damage_hits();
+        let proc_scripts = cx.take_proc_scripts();
         let own_deaths = cx.hud_mut().take_own_deaths();
         let mut state = crate::state::snapshot(cx, chat);
         if in_game {
@@ -1003,6 +1005,21 @@ impl HorizonFrontEnd {
                 .into_iter()
                 .map(crate::ui::game::ChatLine::from_message)
                 .collect();
+            let world = cx.model();
+            state.own_pets = damage_hits
+                .iter()
+                .flat_map(|h| [h.attacker, h.target])
+                .map(pyreal_primitives::ObjectId)
+                .filter(|id| {
+                    world.player.is_some()
+                        && world
+                            .weenie(*id)
+                            .is_some_and(|w| w.pwd.pet_owner == world.player)
+                })
+                .collect();
+            state.damage_hits = damage_hits;
+            state.proc_scripts = proc_scripts;
+            state.damage_feed = world.damage_feed.sent;
             state.own_deaths = own_deaths;
         }
         if self.ui.windows.admin_wants_weenies() {
@@ -1069,6 +1086,17 @@ impl HorizonFrontEnd {
         {
             let view = cx.hud().view(cx.objects());
             state.assessed = crate::state::assessed(&view, &state);
+            let healths = &cx.model().healths;
+            state.health_feed = healths.sent();
+            if state.health_feed {
+                state.healths = state
+                    .nameplates
+                    .iter()
+                    .map(|n| n.id)
+                    .chain(state.target.as_ref().map(|t| t.id))
+                    .filter_map(|id| Some((id, healths.share(id)?)))
+                    .collect();
+            }
             state.cast_at = cx
                 .model()
                 .magic
@@ -1215,6 +1243,7 @@ impl HorizonFrontEnd {
         state.key_bindings.clone_from(&self.keys);
         if let Some(keys) = state.key_bindings.as_mut() {
             crate::ui::panels::admin::offer_admin_key(keys, state.is_admin);
+            crate::ui::hud::offer_rynthsuite_keys(keys, self.ui.options.rynthsuite);
         }
         state.spell_tab_keys = spell_tab_keys(self.keys.as_ref());
         // A disconnection's notice, in the game's words: a token of the disconnect table, or the
@@ -1772,6 +1801,7 @@ impl HorizonFrontEnd {
                     options.quest_notices_all = value == "true";
                 }
                 "compare-worn" => options.compare_worn = value == "true",
+                crate::options::SKILL_FORMULAS_KEY => options.skill_formulas = value == "true",
                 crate::options::POPOUTS_KEY => options.allow_popouts = value == "true",
                 "item-counts" => options.item_counts = value == "true",
                 "sort-loot" => options.sort_loot = value == "true",
@@ -1821,6 +1851,11 @@ impl HorizonFrontEnd {
                 "waypoints" => {
                     if let Some(s) = crate::ui::waypoint::WaypointStyle::from_word(value) {
                         options.waypoint_style = s;
+                    }
+                }
+                crate::ui::waypoint::UNITS_KEY => {
+                    if let Some(u) = crate::ui::waypoint::Units::from_word(value) {
+                        options.distance_units = u;
                     }
                 }
                 "mouse-turn" | "key-turn" | "tilt-min" | "tilt-max" | "camera-height"
@@ -1919,13 +1954,10 @@ impl HorizonFrontEnd {
         let target = self.ring_target.filter(|_| self.in_gameplay() && shown);
         if target.is_some() && !self.ring_uploaded {
             self.ring_uploaded = true;
-            let inner = crate::ring::inner_picture(&self.ui.art);
+            let (ring, inner) = crate::ring::pictures(&self.ui.art);
             self.ring_inner = inner.is_some();
-            let pictures = std::iter::once((
-                crate::ring::RING_TEXTURE,
-                crate::ring::picture(&self.ui.art),
-            ))
-            .chain(inner.map(|p| (crate::ring::RING_INNER_TEXTURE, p)));
+            let pictures = std::iter::once((crate::ring::RING_TEXTURE, ring))
+                .chain(inner.map(|p| (crate::ring::RING_INNER_TEXTURE, p)));
             for (texture, picture) in pictures {
                 if let Err(e) = cx.present_mut().overlay_upload(texture, &picture) {
                     self.ring_uploaded = false;
@@ -2286,12 +2318,12 @@ impl HorizonFrontEnd {
         self.ui.windows.set_monster_weakness(name, words);
     }
 
-    /// How the navigation marks are drawn this frame: the player's settings while they are on, on
-    /// the game screen with the interface shown (as the selection's ring is); `None` otherwise.
+    /// How the navigation marks are drawn this frame: the player's settings on the game screen with
+    /// the interface shown (as the selection's ring is), and `None` otherwise.
     #[must_use]
     pub fn nav_marks_shown(&self) -> Option<crate::nav_marks::Settings> {
         let s = self.ui.options.nav_marks;
-        (s.on && self.in_gameplay() && self.ui.hidden.is_none()).then_some(s)
+        (self.in_gameplay() && self.ui.hidden.is_none()).then_some(s)
     }
 
     /// What of the land a character can't cross RynthSuite colours on the ground: none while
@@ -2309,10 +2341,9 @@ impl HorizonFrontEnd {
         self.ui.hud.nav_labels = labels;
     }
 
-    /// Turn the navigation marks on or off, kept with the interface's settings: what a switch for
-    /// them outside the Settings window (a dashboard's) calls.
-    pub fn set_nav_markers(&mut self, on: bool) {
-        self.apply_settings(&[crate::nav_marks::setting(on)]);
+    /// The Navigation card's route lines this frame. `None` leaves the card to the waypoint.
+    pub fn set_nav_card(&mut self, card: Option<crate::nav_marks::NavCard>) {
+        self.ui.hud.nav_card = card;
     }
 
     /// What the run controller says for the automation windows this frame.
@@ -2467,12 +2498,13 @@ impl HorizonFrontEnd {
         self.ui.windows.monster_rules.set_facts(facts);
     }
 
-    /// Whether the Navigation window is open, and so wants the route open in it.
+    /// Whether the Navigation window or the Dungeon Map is open, and so wants the route open in
+    /// them.
     #[must_use]
     pub fn navigation_shown(&self) -> bool {
-        self.ui
-            .windows
-            .is_open(crate::ui::panels::WindowId::Navigation)
+        use crate::ui::panels::WindowId;
+        let windows = &self.ui.windows;
+        windows.is_open(WindowId::Navigation) || windows.is_open(WindowId::DungeonMap)
     }
 
     /// The route open in the Navigation window, as the client holds it.

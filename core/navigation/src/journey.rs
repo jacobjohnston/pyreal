@@ -5,9 +5,11 @@
 //! destination. The edges are:
 //!
 //! * **walking**, between any two nodes in the same realm (the outdoors, or one part of a
-//!   dungeon), costed by distance at the character's pace, a little longer than the straight line;
+//!   dungeon), costed by distance at the character's pace: outdoors a little longer than the
+//!   straight line, in a dungeon the way through its cells, or far longer than the straight line
+//!   where that is not known;
 //! * **portals**, from where a portal stands to where it sends, costed by the trip through portal
-//!   space, more for knowledge less trusted;
+//!   space, more for knowledge less trusted, and far more for one past a locked door;
 //! * **teleports from anywhere**: the character's recall spells and recall items whose destination
 //!   it has learned, or that the world's places say send to a fixed place, costed by the cast and
 //!   the trip, and only when it can cast them now;
@@ -323,6 +325,9 @@ pub struct JourneyConfig {
     pub speed: f32,
     /// How much longer a walk is than the straight line.
     pub detour: f32,
+    /// How much longer a walk in a dungeon is than the straight line where its way through the
+    /// cells is not known: corridors wind, and a straight line may cross the whole dungeon.
+    pub dungeon_detour: f32,
     /// Seconds a portal's trip takes, portal space included.
     pub portal_seconds: f32,
     /// Seconds a cast takes before the trip.
@@ -330,6 +335,9 @@ pub struct JourneyConfig {
     /// Extra seconds for a portal known only from a hint or the server's table, scaled by how
     /// untrusted it is: an untried portal is taken only when it is clearly better.
     pub doubt_seconds: f32,
+    /// Extra seconds for a portal that stands past a locked door from where its dungeon is
+    /// entered: taken only where nothing else comes near.
+    pub locked_seconds: f32,
     /// Seconds a hand-back takes: the question to the player, the token taken and given back,
     /// and the trip. Dear, as there is no coming back by it.
     pub hand_back_seconds: f32,
@@ -360,9 +368,11 @@ impl Default for JourneyConfig {
         Self {
             speed: 5.0,
             detour: 1.3,
+            dungeon_detour: 3.0,
             portal_seconds: 8.0,
             cast_seconds: 4.0,
             doubt_seconds: 30.0,
+            locked_seconds: 600.0,
             hand_back_seconds: 60.0,
             falls: None,
         }
@@ -491,6 +501,34 @@ enum Link<'a> {
 /// the landing.
 const DROP_SECONDS: f32 = 3.0;
 
+/// How far a walk between two places of one dungeon is, metres, when its way is known.
+pub type WalkLength<'a> = &'a dyn Fn(&Position, &Position) -> Option<f32>;
+
+/// Seconds a walk from `a` to `b` in `realm` takes: outdoors the straight line made `detour`
+/// longer; in a dungeon the way `length` measures, or the straight line made `dungeon_detour`
+/// longer where it does not. Never less than the outdoors' estimate, which the search prunes by.
+fn walk_seconds(
+    a: &Position,
+    b: &Position,
+    realm: Realm,
+    length: WalkLength<'_>,
+    config: &JourneyConfig,
+) -> f32 {
+    let straight = global_distance(a, b);
+    let metres = if realm == Realm::Outdoors {
+        straight * config.detour
+    } else {
+        length(a, b).unwrap_or(straight * config.dungeon_detour)
+    };
+    metres.max(straight * config.detour) / config.speed
+}
+
+/// A [`WalkLength`] that knows no dungeon's ways.
+#[must_use]
+pub fn unmeasured(_: &Position, _: &Position) -> Option<f32> {
+    None
+}
+
 impl Link<'_> {
     fn from(&self) -> Position {
         match self {
@@ -512,7 +550,14 @@ impl Link<'_> {
     fn seconds(&self, config: &JourneyConfig) -> f32 {
         match self {
             Self::Portal(p) => {
-                config.portal_seconds + (1.0 - p.source.confidence()) * config.doubt_seconds
+                let locked = if p.past_lock() {
+                    config.locked_seconds
+                } else {
+                    0.0
+                };
+                config.portal_seconds
+                    + (1.0 - p.source.confidence()) * config.doubt_seconds
+                    + locked
             }
             Self::HandBack(_) => config.hand_back_seconds,
             Self::Drop(_) => DROP_SECONDS,
@@ -550,7 +595,17 @@ pub fn plan_journey_with(
     realm: &dyn Fn(&Position) -> Option<Realm>,
     config: &JourneyConfig,
 ) -> Option<Journey> {
-    plan_journey_with_drops(from, to, portals, teleports, hand_backs, &[], realm, config)
+    plan_journey_with_drops(
+        from,
+        to,
+        portals,
+        teleports,
+        hand_backs,
+        &[],
+        realm,
+        &unmeasured,
+        config,
+    )
 }
 
 /// [`plan_journey_with`], and only where that finds none, with the `drops` off ledges besides: a
@@ -566,22 +621,26 @@ pub fn plan_journey_or_drop(
     hand_backs: &[HandBack],
     drops: impl FnOnce() -> Vec<DropLink>,
     realm: &dyn Fn(&Position) -> Option<Realm>,
+    length: WalkLength<'_>,
     config: &JourneyConfig,
 ) -> Option<Journey> {
-    plan_journey_with(from, to, portals, teleports, hand_backs, realm, config).or_else(|| {
+    let plan = |drops: &[DropLink]| {
+        plan_journey_with_drops(
+            from, to, portals, teleports, hand_backs, drops, realm, length, config,
+        )
+    };
+    plan(&[]).or_else(|| {
         let drops = drops();
         if drops.is_empty() {
             return None;
         }
-        plan_journey_with_drops(
-            from, to, portals, teleports, hand_backs, &drops, realm, config,
-        )
+        plan(&drops)
     })
 }
 
 /// [`plan_journey_with`], with the `drops` off ledges besides: each is taken one way, from where
 /// the body stands at the ledge, as a portal is. A caller offers them only where no journey
-/// without them reaches the goal.
+/// without them reaches the goal. `length` measures a walk in a dungeon ([`WalkLength`]).
 #[must_use]
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub fn plan_journey_with_drops(
@@ -592,6 +651,7 @@ pub fn plan_journey_with_drops(
     hand_backs: &[HandBack],
     drops: &[DropLink],
     realm: &dyn Fn(&Position) -> Option<Realm>,
+    length: WalkLength<'_>,
     config: &JourneyConfig,
 ) -> Option<Journey> {
     let (start_realm, goal_realm) = (realm(from)?, realm(to)?);
@@ -748,14 +808,14 @@ pub fn plan_journey_with_drops(
         }
         // A walk: to the goal, and to the portals near enough to beat it.
         if r == goal_realm {
-            let d = global_distance(&here, to);
-            relax(1, d * per_metre, 0.0, Leg::Walk { to: *to }, &mut open);
+            let step = walk_seconds(&here, to, r, length, config);
+            relax(1, step, 0.0, Leg::Walk { to: *to }, &mut open);
         }
         let Some(grid) = grids.get(&r) else { continue };
         let mut walk = |v: usize, open: &mut std::collections::BinaryHeap<Open>| {
             if v != u {
-                let d = global_distance(&here, &nodes[v].1);
-                relax(v, d * per_metre, 0.0, Leg::Walk { to: nodes[v].1 }, open);
+                let step = walk_seconds(&here, &nodes[v].1, r, length, config);
+                relax(v, step, 0.0, Leg::Walk { to: nodes[v].1 }, open);
             }
         };
         // Few targets, or nothing yet to beat: every one. Otherwise ring by ring outward, until a
@@ -847,6 +907,12 @@ mod tests {
         }))
     }
 
+    /// Every walk the straight line, a dungeon's too: the costs these tests were written for.
+    #[allow(clippy::unnecessary_wraps)]
+    fn straight_line(a: &Position, b: &Position) -> Option<f32> {
+        Some(global_distance(a, b))
+    }
+
     fn portal_to_dungeon(source: EdgeSource) -> PortalEdge {
         PortalEdge {
             source,
@@ -916,6 +982,7 @@ mod tests {
             &[],
             drops,
             &mine::realm,
+            &straight_line,
             &config,
         )
         .expect("the drop");
@@ -939,6 +1006,7 @@ mod tests {
             &[],
             drops,
             &mine::realm,
+            &straight_line,
             &config,
         )
         .expect("a walk");
@@ -958,6 +1026,7 @@ mod tests {
             &[],
             drops,
             &mine::realm,
+            &straight_line,
             &config,
         )
         .expect("by the portals");
@@ -976,6 +1045,7 @@ mod tests {
             &[],
             drops,
             &mine::realm,
+            &straight_line,
             &config
         )
         .is_none());
@@ -1039,7 +1109,17 @@ mod tests {
         let each = fall_damage(6.2, 6.0);
         assert!(each < 2.0 && 2.0 * each > 2.0, "premise: {each}");
         let plan = |config: &JourneyConfig| {
-            plan_journey_with_drops(&top, &bottom, &[], &[], &[], &drops, &floors, config)
+            plan_journey_with_drops(
+                &top,
+                &bottom,
+                &[],
+                &[],
+                &[],
+                &drops,
+                &floors,
+                &straight_line,
+                config,
+            )
         };
         assert!(plan(&spending(2.0)).is_none());
         let j = plan(&spending(3.0)).expect("both drops within 3 points");
@@ -1065,8 +1145,18 @@ mod tests {
             ]
         };
         let plan = |drops: &[DropLink], config: &JourneyConfig| {
-            plan_journey_with_drops(&top, &bottom, &[], &[], &[], drops, &floors, config)
-                .expect("a journey")
+            plan_journey_with_drops(
+                &top,
+                &bottom,
+                &[],
+                &[],
+                &[],
+                drops,
+                &floors,
+                &straight_line,
+                config,
+            )
+            .expect("a journey")
         };
         let near = [straight.clone(), two(0.0)[0].clone(), two(0.0)[1].clone()];
         let j = plan(&near, &spending(10.0));
@@ -1198,8 +1288,8 @@ mod tests {
             done[u] = true;
             for v in 0..n {
                 let mut step = f32::INFINITY;
-                if realm(&nodes[u].0).is_some() && realm(&nodes[u].0) == realm(&nodes[v].0) {
-                    step = global_distance(&nodes[u].0, &nodes[v].0) * config.detour / config.speed;
+                if let Some(r) = realm(&nodes[u].0).filter(|r| realm(&nodes[v].0) == Some(*r)) {
+                    step = walk_seconds(&nodes[u].0, &nodes[v].0, r, &unmeasured, config);
                 }
                 if let (Some(i), Some(j)) = (nodes[u].1, nodes[v].2) {
                     if i == j {
@@ -1461,6 +1551,51 @@ mod tests {
             9,
         );
         assert!(store.routable(None).is_empty());
+    }
+
+    /// Four landblocks' walk, or a portal down into dungeon `0x0106`, 150 m across it as the crow
+    /// flies, and a portal up beside the goal: the dungeon is taken while its way through the cells
+    /// is short, not once that way is long, and never for a portal out that stands past a lock.
+    #[test]
+    fn a_dungeon_is_a_shortcut_only_by_its_way_through_the_cells_and_never_past_a_lock() {
+        let (start, goal) = (at(0xA9B4_0011, 50.0, 50.0), at(0xADB4_0011, 50.0, 50.0));
+        let mut down = portal_to_dungeon(EdgeSource::Learned);
+        (down.from, down.to) = (at(0xA9B4_0011, 52.0, 50.0), Some(at(0x0106_0104, 0.0, 0.0)));
+        let mut up = portal_to_dungeon(EdgeSource::Learned);
+        (up.from, up.to) = (
+            at(0x0106_0105, 150.0, 0.0),
+            Some(at(0xADB4_0011, 48.0, 50.0)),
+        );
+        let config = JourneyConfig::default();
+        let plan = |up: &PortalEdge, metres: f32| {
+            let length = |_: &Position, _: &Position| Some(metres);
+            plan_journey_with_drops(
+                &start,
+                &goal,
+                &[&down, up],
+                &[],
+                &[],
+                &[],
+                &realm,
+                &length,
+                &config,
+            )
+            .expect("a journey")
+        };
+        let through = plan(&up, 160.0);
+        assert_eq!(through.legs.len(), 5, "{:?}", through.legs);
+        let inside = 160.0 / config.speed;
+        assert!(through.seconds > inside + 2.0 * config.portal_seconds);
+        assert!(plan(&up, 1000.0)
+            .legs
+            .iter()
+            .all(|l| matches!(l, Leg::Walk { .. })));
+        let mut locked = up.clone();
+        locked.requires.push(crate::Requirement::PastLock);
+        assert!(plan(&locked, 160.0)
+            .legs
+            .iter()
+            .all(|l| matches!(l, Leg::Walk { .. })));
     }
 
     /// Two parts of one dungeon (`0x8602`), told apart by their cells as the Training Academy's

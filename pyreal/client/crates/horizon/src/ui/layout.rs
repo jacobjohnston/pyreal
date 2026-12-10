@@ -569,7 +569,7 @@ pub fn element_title(name: &str) -> String {
         "ownbars" => "Player Vitality Bars",
         "xp-tracker" => crate::ui::panels::xp_tracker::TITLE,
         "counts" => crate::ui::panels::item_counts::TITLE,
-        "waypoint" => "Waypoint Card",
+        "waypoint" => crate::ui::hud::waypoint_card::TITLE,
         "split" => "Split Stack",
         "jump" => "Jump Bar",
         "popouts" => "Popped-Out Windows",

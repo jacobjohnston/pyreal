@@ -60,6 +60,7 @@ fn journey_within(
         &[],
         drops,
         &realm,
+        &|a: &Position, b: &Position| d.nav.dungeon_walk(a, b),
         &JourneyConfig::default(),
     );
     (j.map(|j| j.legs), asked.get())

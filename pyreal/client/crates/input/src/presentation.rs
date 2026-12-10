@@ -52,8 +52,6 @@ pub mod why {
 /// without (holding a sidestep, switching the chat line, making a shortcut, ending the session).
 /// The alternate camera's own map and the character options are left out whole.
 pub const HIDDEN: &[&str] = &[
-    // Held back with Travel (`TRAVEL_ENABLED` in Horizon's `ui/travel.rs`).
-    "ToggleTravel",
     "MovementHoldSidestep",
     "CameraActivateAlternateMode",
     "ToggleFellowshipPanel",
@@ -607,7 +605,8 @@ pub const ROWS: &[Row] = &[
     row(M::OWN, "ToggleCommandButtons", G::Panels, "Command Buttons"),
     row(M::OWN, "StopAllAutomation", G::Other, "Stop All Automation"),
     row(M::OWN, "AutomationPanic", G::Other, "Panic: Stop All and Go to Peace"),
-    row(M::OWN, "ToggleTravel", G::Panels, "Travel"),
+    row(M::OWN, "ToggleTravel", G::Panels, "Navigate"),
+    row(M::OWN, "ToggleRynthSuite", G::Panels, "RynthSuite"),
     row(M::UI, "ToggleHelp", G::Other, "Help"),
     row(M::UI, "TogglePluginManager", G::Other, "Display Plugin Manager"),
     row(M::UI, "LOGOUT", G::Other, "End Character Session"),
@@ -804,7 +803,7 @@ mod tests {
             );
             assert!(!r.label.is_empty(), "{}", r.action_name);
         }
-        assert_eq!(ROWS.len(), 372);
+        assert_eq!(ROWS.len(), 373);
     }
 
     #[test]

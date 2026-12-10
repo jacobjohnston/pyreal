@@ -118,7 +118,8 @@ fn a_death_marks_the_place_on_the_radar_s_rim_and_set_waypoint_to_corpse_leads_b
     // The arrow points there now; the stone stands aside for it.
     assert_eq!(h.ui.hud.corpse_stone, None);
     // The waypoint card's Clear clears the waypoint, and the corpse stays marked.
-    let clear = crate::hud::waypoint::card_button(&h, "Clear").expect("the card's Clear");
+    let clear =
+        crate::hud::waypoint::card_button(&h, "Clear Waypoint").expect("the card's Clear Waypoint");
     click(
         &mut h,
         &risen,
@@ -137,6 +138,35 @@ fn a_death_marks_the_place_on_the_radar_s_rim_and_set_waypoint_to_corpse_leads_b
         h.ui.windows.waypoints.active.map(|w| w.label()),
         Some("Corpse of Tester".to_owned())
     );
+}
+
+/// Unticking Your Corpse under Marker Visibility takes its stones off the radar and the map and
+/// keeps the corpse marked; ticking it brings them back.
+#[test]
+fn unticking_your_corpse_hides_its_stones_on_the_radar_and_the_map() {
+    use pyreal_horizon::ui::panels::WindowId;
+    let (mut h, risen) = died();
+    let show = |h: &mut Harness, on: &str| {
+        h.ui.options.awareness.set("radar-show-your-corpse", on);
+        h.ui.hud.awareness = h.ui.options.awareness;
+        h.ui.windows.options_page.awareness = h.ui.options.awareness;
+        h.frame(&risen);
+    };
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.frame(&risen);
+    h.ui.windows.map_view.zoom = 12.0;
+    h.ui.windows.map_view.centre = pyreal_horizon::ui::panels::map::map_pixel(40.4, 34.5);
+    h.frame(&risen);
+    assert!(h.ui.hud.corpse_stone.is_some() && h.ui.windows.map_view.corpse_mark.is_some());
+    show(&mut h, "false");
+    assert_eq!(h.ui.hud.corpse_stone, None);
+    assert_eq!(h.ui.windows.map_view.corpse_mark, None);
+    assert!(
+        h.ui.windows.waypoints.corpse.active.is_some(),
+        "still marked"
+    );
+    show(&mut h, "true");
+    assert!(h.ui.hud.corpse_stone.is_some() && h.ui.windows.map_view.corpse_mark.is_some());
 }
 
 #[test]

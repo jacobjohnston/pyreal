@@ -45,7 +45,7 @@ pub const CARD_HEAD: f32 = 34.0;
 const FOOT: f32 = 9.0;
 
 /// The bronze of the heading's rule and the lines between rows.
-const RULE: u32 = 0xC0A0_7C48;
+pub(crate) const RULE: u32 = 0xC0A0_7C48;
 
 /// The ground a waiting timer's ring is hollowed with.
 const HOLLOW: u32 = 0xFF12_161C;
@@ -631,7 +631,7 @@ pub(crate) fn card_title(
 }
 
 /// A line a pixel or more thick across `w` from `(x, y)` in `colour`, fading out at both ends.
-fn fading_rule(p: &mut Painter<'_>, x: f32, y: f32, w: f32, colour: u32) {
+pub(crate) fn fading_rule(p: &mut Painter<'_>, x: f32, y: f32, w: f32, colour: u32) {
     const STEPS: u8 = 8;
     let line = p.scale.max(1.0).floor();
     let end = (w / 5.0).min(40.0 * p.scale);

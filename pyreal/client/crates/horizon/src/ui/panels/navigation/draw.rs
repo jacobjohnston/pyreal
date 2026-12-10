@@ -1,15 +1,16 @@
-//! The Navigation window's parts: the status card, the file bar, the step list and the map, the
-//! selected step's editor, the route tools and the add bar.
+//! The Navigation window's bands: the status with Start, the route bar, the step list and its
+//! map, the selected step's bar, the add bar and the status line; and the menus their keys open.
 
-use pyreal_rynthai_panel::theme::Theme;
+use pyreal_rynthai_panel::flat::{self, Look, RowMark};
+use pyreal_rynthai_panel::glyphs::Glyph;
+use pyreal_rynthai_panel::icons::{accent, mix};
+use pyreal_rynthai_panel::ui::Face;
 
-use super::pen::{Item, Look, Pen, RED, SMALL, TEXT};
-use super::{
-    Insert, Naming, NavAt, NavEnd, NavKind, NavNewStep, NavRequest, Pop, REACH, SPACING, TIDY,
-};
+use super::pen::{Item, Pen, CONTROL, ROW};
+use super::{Naming, NavAt, NavEnd, NavKind, NavNewStep, NavRequest, Pop, NEW_WAIT_MS, TIDY};
 use crate::draw::Rect;
-use crate::ui::kit;
 use crate::ui::paint::Align;
+use crate::ui::panels::dungeon_window::would_replace;
 
 /// RynthAi's recall spells, by id, in its order: what a recall step can cast.
 pub const RECALLS: [u32; 33] = [
@@ -19,16 +20,21 @@ pub const RECALLS: [u32; 33] = [
 ];
 
 /// What a follow route's step controls say.
-const FOLLOW: &str = "A follow route has no steps: it follows a player, which Follow does.";
+const FOLLOW: &str =
+    "A follow route has no steps to edit. Hunting a route follows the player it names.";
 /// What Go Here Next and the like say for a route Hunting a route does not follow.
 const NOT_HUNTED: &str = "Save the route first: Hunting a route follows the saved route open here.";
 const META: &str = "The meta chooses the route now: turn the meta off to steer it here.";
-/// The list's line when nothing is said.
+/// The route list's first line: the route from where the character stands to the waypoint.
+pub const TO_WAYPOINT: &str = "To Waypoint";
+const TO_WAYPOINT_KEY: &str = ":to-waypoint";
+const TO_WAYPOINT_SAYS: &str =
+    "Works out the way from where you stand to your waypoint. Start walks it, with no need to save it.";
+const NO_WAYPOINT: &str = "Set a waypoint first, on the Map or from a place in chat.";
+/// The status line when nothing is said.
 const HINT: &str =
     "Click a step to select it (Ctrl or Shift for more), double-click to walk to it next, right-click for more.";
-
-/// A row of the step list, in layout units.
-const ROW: f32 = 26.0;
+const NO_PLACE: &str = "Your character's place is not known.";
 
 /// The whole of `v` tenths as words: "5", "2.5".
 #[must_use]
@@ -70,50 +76,25 @@ pub fn whole_typed(text: &str, range: (u32, u32)) -> Option<u32> {
     Some(v.clamp(range.0, range.1))
 }
 
-impl Pen<'_, '_, '_> {
-    /// A greyed button saying `why`.
-    fn off(&mut self, name: &str, r: Rect, label: &str, why: &str) {
-        let (over, _) = self.hit(name, r, false);
-        let inner = Rect::new(r.x + self.u(4.0), r.y, r.w - self.u(8.0), r.h);
-        self.fill(r, self.t.inset);
-        self.rim(r, self.t.line);
-        self.text(inner, TEXT, self.t.faint, Align::Centre, label);
-        if over {
-            self.tip(label, &[why]);
-        }
+/// A step's kind in a word, for the step bar's head.
+const fn kind_word(kind: NavKind) -> &'static str {
+    match kind {
+        NavKind::Point => "Waypoint",
+        NavKind::Checkpoint => "Checkpoint",
+        NavKind::Portal => "Portal",
+        NavKind::Recall => "Recall",
+        NavKind::Pause => "Wait",
+        NavKind::Chat => "Chat line",
+        NavKind::Vendor => "Vendor",
+        NavKind::Npc => "Person",
+        NavKind::Jump => "Jump",
+        NavKind::Other => "Step",
     }
+}
 
-    /// A button, greyed with `why` when there is one.
-    fn press(&mut self, name: &str, r: Rect, label: &str, look: Look, why: Option<&str>) -> bool {
-        match why {
-            Some(w) => {
-                self.off(name, r, label, w);
-                false
-            }
-            None => self.button(name, r, label, look),
-        }
-    }
-
-    fn label(&mut self, r: Rect, text: &str) {
-        self.text(r, TEXT, self.t.dim, Align::Right, text);
-    }
-
-    /// Rects `widths` wide, left to right from `x` along `row`, `gap` apart.
-    fn lay(&self, row: Rect, widths: &[f32]) -> Vec<Rect> {
-        let gap = self.u(6.0);
-        let mut x = row.x;
-        widths
-            .iter()
-            .map(|w| {
-                let r = Rect::new(x, row.y, self.u(*w), row.h);
-                x += self.u(*w) + gap;
-                r
-            })
-            .collect()
-    }
-
+impl Pen<'_, '_, '_, '_> {
     /// Why a step control can't be used: a follow route has no steps.
-    fn steps_why(&self) -> Option<&'static str> {
+    pub(super) fn steps_why(&self) -> Option<&'static str> {
         (self.s.view.end == NavEnd::Follow).then_some(FOLLOW)
     }
 
@@ -128,116 +109,10 @@ impl Pen<'_, '_, '_> {
         }
     }
 
-    pub(super) fn body(&mut self, body: Rect) {
-        let (pad, gap, row) = (self.u(8.0), self.u(6.0), self.u(28.0));
-        let x0 = body.x + pad;
-        let w = body.w - 2.0 * pad;
-        let mut y = body.y + pad;
-        self.status(Rect::new(x0, y, w, self.u(48.0)));
-        y += self.u(48.0) + gap;
-        self.file_bar(Rect::new(x0, y, w, row));
-        y += row + gap;
-        let bottom = body.bottom() - pad;
-        let hint = Rect::new(x0, bottom - self.u(22.0), w, self.u(22.0));
-        let add_h = row * 3.0 + gap * 2.0;
-        let add = Rect::new(x0, hint.y - gap - add_h, w, add_h);
-        let tools_h = row * 2.0 + gap;
-        let tools = Rect::new(x0, add.y - gap - tools_h, w, tools_h);
-        let main_h = (tools.y - gap - y).max(row * 3.0);
-        let list_h = main_h - row - gap;
-        let map_w = list_h.min(w * 0.36);
-        let list = Rect::new(x0, y, w - map_w - gap, list_h);
-        let map = Rect::new(list.right() + gap, y, map_w, map_w);
-        self.list(list);
-        self.map(map);
-        self.selection(Rect::new(x0, list.bottom() + gap, w, row));
-        self.tools(tools);
-        self.add_bar(add);
-        self.hint(hint);
-    }
-
-    /// RynthAi's status card: whether the route runs, what it is doing, and Start or Stop.
-    fn status(&mut self, r: Rect) {
-        let t = self.t;
-        self.fill(r, t.inset);
-        self.rim(r, t.line);
-        let v = self.s.view.clone();
-        let (chip, colour) = if v.recording.is_some() {
-            ("RECORDING", RED)
-        } else if v.running && v.hunts {
-            ("RUNNING", self.t.accent)
-        } else if v.running {
-            ("HUNTING", self.t.accent)
-        } else {
-            ("STOPPED", t.dim)
-        };
-        let c = Rect::new(
-            r.x + self.u(8.0),
-            r.y + self.u(9.0),
-            self.u(104.0),
-            r.h - self.u(18.0),
-        );
-        self.fill(c, Theme::a(colour, 0.22));
-        self.rim(c, colour);
-        self.text(c, SMALL, colour, Align::Centre, chip);
-        let total = v.points.len();
-        let title = if let Some(n) = v.recording {
-            match n {
-                1 => "Recording: 1 step taken. Walk the route.".to_owned(),
-                n => format!("Recording: {n} steps taken. Walk the route."),
-            }
-        } else if v.running && v.hunts {
-            match v.next {
-                Some(i) if !v.progress.is_empty() => {
-                    format!("Walking to step {} of {total}. {}", i + 1, v.progress)
-                }
-                Some(i) => format!("Walking to step {} of {total}.", i + 1),
-                None if !v.progress.is_empty() => v.progress.clone(),
-                None => "Hunting a route: choosing the step to walk to.".to_owned(),
-            }
-        } else if v.running {
-            v.meta_says
-                .clone()
-                .unwrap_or_else(|| "Hunting a route follows another route.".to_owned())
-        } else {
-            "Stopped.".to_owned()
-        };
-        let button_w = self.u(120.0);
-        let words_x = c.right() + self.u(10.0);
-        let words_w = r.right() - button_w - self.u(16.0) - words_x;
-        let top = Rect::new(words_x, r.y + self.u(4.0), words_w, self.u(22.0));
-        self.text(top, TEXT, t.text, Align::Left, &title);
-        let end = match v.end {
-            NavEnd::Once => "run once",
-            NavEnd::Loop => "a loop",
-            NavEnd::BackAndForth => "there and back",
-            NavEnd::Follow => "a follow route",
-        };
-        let mut sub = format!(
-            "{}{}: {} steps, {end}.",
-            v.name,
-            if v.dirty { " (not saved)" } else { "" },
-            total
-        );
-        if let Some(m) = &v.meta_says {
-            sub.push(' ');
-            sub.push_str(m);
-        }
-        let under = Rect::new(words_x, r.y + self.u(24.0), words_w, self.u(20.0));
-        self.text(under, SMALL, t.dim, Align::Left, &sub);
-        let b = Rect::new(
-            r.right() - button_w - self.u(8.0),
-            r.y + self.u(8.0),
-            button_w,
-            r.h - self.u(16.0),
-        );
-        if v.running {
-            if self.button("stop", b, "Stop", Look::Danger) {
-                self.run = Some(false);
-            }
-            return;
-        }
-        let why = v.run_refused.clone().or_else(|| {
+    /// Why Start can't be pressed.
+    fn start_why(&self) -> Option<String> {
+        let v = &self.s.view;
+        v.run_refused.clone().or_else(|| {
             if v.meta_says.is_some() {
                 Some(META.to_owned())
             } else if v.end == NavEnd::Follow {
@@ -249,179 +124,448 @@ impl Pen<'_, '_, '_> {
             } else {
                 None
             }
-        });
-        if self.press("start", b, "Start", Look::Lit, why.as_deref()) {
-            self.run = Some(true);
+        })
+    }
+
+    /// Why a step can't be added where the character stands.
+    fn add_why(&self) -> Option<&'static str> {
+        self.steps_why()
+            .or_else(|| self.s.view.here.is_none().then_some(NO_PLACE))
+    }
+
+    /// Whether the list `pop` is the one open.
+    fn showing(&self, pop: Pop) -> bool {
+        self.s.popup.is_some_and(|(p, _)| p == pop)
+    }
+
+    pub(super) fn body(&mut self, body: Rect) {
+        let gap = self.u(6.0);
+        let (x0, w) = (body.x, body.w);
+        let ctl = self.u(CONTROL);
+        let mut y = body.y;
+        let status_h = self.u(26.0);
+        self.status(Rect::new(x0, y, w, status_h));
+        y += status_h + gap;
+        self.route_bar(Rect::new(x0, y, w, ctl));
+        y += ctl + gap;
+        let foot_h = self.u(16.0);
+        let foot = Rect::new(x0, body.bottom() - foot_h, w, foot_h);
+        let add = Rect::new(x0, foot.y - self.u(6.0) - ctl, w, ctl);
+        let rule = (add.y - self.u(8.0)).round();
+        let step_h = self.u(20.0) + ctl;
+        let step = Rect::new(x0, rule - self.u(8.0) - step_h, w, step_h);
+        let main_h = (step.y - gap - y).max(self.u(ROW) * 4.0);
+        let map_w = (w * 0.34).min(main_h - self.u(18.0)).max(0.0).round();
+        let list = Rect::new(x0, y, w - map_w - gap, main_h);
+        self.list(list);
+        self.map(Rect::new(list.right() + gap, y, map_w, main_h));
+        self.step_bar(step);
+        let line = self.ui.t.line;
+        flat::hairline(&mut self.ui, x0, rule, w, line);
+        self.add_bar(add);
+        self.foot(foot);
+    }
+
+    /// The status band: the run light and what the route is doing, and Start or Stop with the
+    /// menu of where to start or go on from.
+    fn status(&mut self, r: Rect) {
+        let v = self.s.view.clone();
+        let t = self.ui.t;
+        let key_w = self.u(108.0);
+        let band = Rect::new(r.x, r.y, r.w - key_w - self.u(6.0), r.h);
+        flat::readout(&mut self.ui, band);
+        let total = v.points.len();
+        let (word, colour, lit) = if v.recording.is_some() {
+            ("Recording", accent::RED_LIGHT, true)
+        } else if v.running && v.hunts {
+            ("Running", t.accent, true)
+        } else if v.running {
+            ("Hunting", t.accent, true)
+        } else {
+            ("Stopped", t.dim, false)
+        };
+        let d = self.u(8.0).round();
+        let light = Rect::new(
+            (band.x + self.u(10.0)).round(),
+            (band.y + (band.h - d) / 2.0).round(),
+            d,
+            d,
+        );
+        let off = mix(t.line, t.dim, 0.4);
+        flat::fill(&mut self.ui, light, 4.0, if lit { colour } else { off });
+        let mut x = light.right() + self.u(8.0);
+        x += self.caps(
+            Rect::new(x, band.y, self.u(90.0), band.h),
+            word,
+            colour,
+            Align::Left,
+        ) + self.u(12.0);
+        if let (true, true, Some(i)) = (v.running, v.hunts, v.next) {
+            let figures = format!("STEP {} / {total}", i + 1);
+            let text = t.text;
+            let style = self.ui.style(Face::Dash10, text, 0.0);
+            let fw = self.ui.measure(&style, &figures);
+            self.text(
+                Rect::new(x, band.y, fw + 1.0, band.h),
+                Face::Dash10,
+                text,
+                Align::Left,
+                &figures,
+            );
+            x += fw + self.u(12.0);
+        }
+        let doing = if let Some(n) = v.recording {
+            match n {
+                1 => "1 step taken. Walk the route.".to_owned(),
+                n => format!("{n} steps taken. Walk the route."),
+            }
+        } else if v.running && v.hunts {
+            let next = v.next.and_then(|i| v.points.get(i));
+            if !v.progress.is_empty() {
+                v.progress.clone()
+            } else if let Some(p) = next {
+                format!("Walking to {}", p.detail)
+            } else {
+                "Choosing the step to walk to.".to_owned()
+            }
+        } else if v.running {
+            v.meta_says.clone().unwrap_or_else(|| {
+                if v.no_route {
+                    "Hunting a route has no route to walk. Save this one, then Start walks it."
+                } else {
+                    "Hunting a route follows another route."
+                }
+                .to_owned()
+            })
+        } else {
+            let end = match v.end {
+                NavEnd::Once => "walked once",
+                NavEnd::Loop => "a loop",
+                NavEnd::BackAndForth => "there and back",
+                NavEnd::Follow => "a follow route",
+            };
+            let mut s = match total {
+                1 => format!("1 step, {end}."),
+                n => format!("{n} steps, {end}."),
+            };
+            if let Some(m) = &v.meta_says {
+                s.push(' ');
+                s.push_str(m);
+            }
+            s
+        };
+        let name = if v.dirty {
+            format!("{} (not saved)", v.name)
+        } else {
+            v.name.clone()
+        };
+        let style = self.ui.style(Face::NarrowBold11, t.dim, 0.18);
+        let nw = self
+            .ui
+            .measure(&style, &name.to_uppercase())
+            .min(band.w * 0.4);
+        let right = band.right() - self.u(10.0);
+        let dim = t.dim;
+        self.text(
+            Rect::new(x, band.y, (right - nw - self.u(12.0) - x).max(0.0), band.h),
+            Face::Narrow11,
+            dim,
+            Align::Left,
+            &doing,
+        );
+        self.caps(
+            Rect::new(right - nw, band.y, nw, band.h),
+            &name,
+            dim,
+            Align::Right,
+        );
+        // Start, or Stop; and its menu.
+        let kr = Rect::new(r.right() - key_w, r.y, key_w, r.h);
+        let start_why = self.start_why();
+        let steer = self.steer_why();
+        let (name, label, look, menu) = if v.running {
+            (
+                "stop",
+                "Stop",
+                Look::Lit,
+                steer.map_or(Look::Plain, Look::Off),
+            )
+        } else {
+            let look = start_why.as_deref().map_or(Look::Lit, Look::Off);
+            ("start", "Start", look, look)
+        };
+        let menu = if look == Look::Lit && !v.running {
+            Look::Plain
+        } else {
+            menu
+        };
+        let held = self.showing(Pop::Start);
+        self.s.texts.push(label.to_owned());
+        let (main, caret) =
+            flat::split_key(&mut self.ui, name, kr, None, label, [look, menu], held);
+        if main {
+            self.run = Some(!v.running);
+        }
+        if caret {
+            self.open(Pop::Start, kr);
         }
     }
 
-    /// The route file's controls, or the name being typed, or the question before a delete.
-    fn file_bar(&mut self, r: Rect) {
+    /// The route bar: the route open and its file, the Route menu, how it ends and Undo; or the
+    /// name being typed, or a question before a change that can't be taken back.
+    fn route_bar(&mut self, r: Rect) {
+        if self.s.naming.is_some()
+            || self.s.confirm_replace.is_some()
+            || self.s.confirm_delete
+            || self.s.confirm_clear
+        {
+            self.route_question(r);
+            return;
+        }
         let v = self.s.view.clone();
-        if let Some(naming) = self.s.naming {
-            let cells = self.lay(r, &[90.0, 300.0, 90.0, 320.0]);
-            let (what, shown) = match naming {
-                Naming::SaveAs => ("Save as", String::new()),
-                Naming::Rename => ("Rename to", v.name.clone()),
-            };
-            self.label(cells[0], &format!("{what}:"));
-            if let Some(text) = self.typed(
-                "route name",
-                "route name",
-                cells[1],
-                &shown,
-                self.t.accent,
-                Align::Left,
-                None,
-            ) {
-                if !text.trim().is_empty() {
-                    self.ask(match naming {
-                        Naming::SaveAs => NavRequest::SaveAs(text.trim().to_owned()),
-                        Naming::Rename => NavRequest::Rename(text.trim().to_owned()),
-                    });
-                    self.s.naming = None;
-                }
-            }
-            if self.button("cancel name", cells[2], "Cancel", Look::Plain) {
-                self.s.naming = None;
-            }
-            self.text(
-                cells[3],
-                SMALL,
-                self.t.dim,
-                Align::Left,
-                "Click the box, type the name and press Enter.",
-            );
-            return;
-        }
-        if self.s.confirm_delete {
-            let cells = self.lay(r, &[430.0, 120.0, 100.0]);
-            let file = v.file.clone().unwrap_or_default();
-            self.text(
-                cells[0],
-                TEXT,
-                RED,
-                Align::Left,
-                &format!("Delete the route file {}? It can't be undone.", v.name),
-            );
-            if self.button("delete yes", cells[1], "Delete it", Look::Danger) {
-                self.ask(NavRequest::Delete(file));
-                self.s.confirm_delete = false;
-            }
-            if self.button("delete no", cells[2], "Keep it", Look::Plain) {
-                self.s.confirm_delete = false;
-            }
-            return;
-        }
-        let cells = self.lay(r, &[50.0, 260.0, 64.0, 64.0, 84.0, 84.0, 74.0]);
-        self.label(cells[0], "Route");
+        let t = self.ui.t;
+        let gap = self.u(6.0);
+        let mut x = r.x;
+        x += self.caps(
+            Rect::new(x, r.y, self.u(60.0), r.h),
+            "Route",
+            t.dim,
+            Align::Left,
+        ) + gap;
+        let routes = Rect::new(x, r.y, self.u(132.0), r.h);
         let shown = if v.dirty {
             format!("{} *", v.name)
         } else {
             v.name.clone()
         };
-        if self.choice("routes", cells[1], &shown, self.t.accent, true) {
-            self.open(Pop::Routes, cells[1]);
+        let look = if self.showing(Pop::Routes) {
+            Look::Lit
+        } else {
+            Look::Plain
+        };
+        if self.choice("routes", routes, &shown, look) {
+            self.open(Pop::Routes, routes);
         }
-        if self.ctx.over_quiet(&cells[1]) && v.dirty {
+        if self.ui.ctx.over_quiet(&routes) && v.dirty {
             self.tip(
                 "Routes",
                 &["Opening another route drops the changes not saved here."],
             );
         }
-        if self.button_tip(
-            "new",
-            cells[2],
-            "New",
-            Look::Plain,
-            "A new, empty route. Save it under a name for Hunting a route to follow it.",
-        ) {
-            self.ask(NavRequest::New);
-        }
         let no_file = v
             .file
             .is_none()
-            .then_some("A new route has no file yet: use Save as.");
-        if self.press("save", cells[3], "Save", Look::Plain, no_file) {
+            .then_some("A new route has no file yet: use Save as in the Route menu.");
+        let save = Rect::new(routes.right() + gap, r.y, self.u(50.0), r.h);
+        if self.press("save", save, "Save", Look::Plain, no_file) {
             self.ask(NavRequest::Save);
         }
-        if self.button("save as", cells[4], "Save as", Look::Plain) {
-            self.s.naming = Some(Naming::SaveAs);
+        let menu = Rect::new(save.right() + gap, r.y, self.u(72.0), r.h);
+        let held = self.showing(Pop::Route);
+        self.s.texts.push("Route".to_owned());
+        if flat::menu_key(
+            &mut self.ui,
+            "route",
+            menu,
+            None,
+            "Route",
+            Look::Plain,
+            true,
+            held,
+        ) {
+            self.open(Pop::Route, menu);
         }
-        if self.press("rename", cells[5], "Rename", Look::Plain, no_file) {
-            self.s.naming = Some(Naming::Rename);
+        let undo = Rect::new(r.right() - self.u(24.0), r.y, self.u(24.0), r.h);
+        let look = if v.can_undo {
+            Look::Plain
+        } else {
+            Look::Off("There is nothing to undo.")
+        };
+        if flat::icon_key(
+            &mut self.ui,
+            "undo",
+            undo,
+            Glyph::Undo,
+            look,
+            None,
+            "Undo\nPuts back the last delete, clear, simplify or map edit.",
+        ) {
+            self.ask(NavRequest::Undo);
         }
-        if self.press("delete", cells[6], "Delete", Look::Danger, no_file) {
-            self.s.confirm_delete = true;
+        let ends = Rect::new(
+            undo.x - self.u(10.0) - self.u(276.0),
+            r.y,
+            self.u(276.0),
+            r.h,
+        );
+        self.caps(
+            Rect::new(menu.right(), r.y, ends.x - gap - menu.right(), r.h),
+            "At the end",
+            t.dim,
+            Align::Right,
+        );
+        let chosen = match v.end {
+            NavEnd::Once => Some(0),
+            NavEnd::Loop => Some(1),
+            NavEnd::BackAndForth => Some(2),
+            NavEnd::Follow => None,
+        };
+        let labels = ["Once", "Loop", "There and back"];
+        self.s.texts.extend(labels.iter().map(|l| (*l).to_owned()));
+        let why = self.steps_why();
+        if let Some(i) = flat::segments(&mut self.ui, "end", ends, &labels, chosen, why) {
+            let end = [NavEnd::Once, NavEnd::Loop, NavEnd::BackAndForth][i];
+            self.ask(NavRequest::End(end));
         }
     }
 
-    /// The steps, with the one walked to next and the ones selected.
-    #[allow(clippy::too_many_lines)]
-    fn list(&mut self, area: Rect) {
-        let t = self.t;
-        self.fill(area, t.inset | 0xFF00_0000);
-        self.rim(area, t.line);
+    /// The name typed for Save as or Rename, or the question before a replace, a delete or a
+    /// clear.
+    fn route_question(&mut self, r: Rect) {
         let v = self.s.view.clone();
-        if v.end == NavEnd::Follow {
-            let who = v.follow_target.as_deref().unwrap_or("a player");
-            let r = Rect::new(area.x, area.y + self.u(20.0), area.w, self.u(24.0));
-            self.text(
-                r,
-                TEXT,
+        let t = self.ui.t;
+        let gap = self.u(6.0);
+        let ask = |pen: &Self, words: &str| -> (Rect, Rect, Rect) {
+            let style = pen.ui.style(Face::Narrow11, t.text, 0.0);
+            let w = pen.ui.measure(&style, words).min(r.w - pen.u(220.0));
+            let at = Rect::new(r.x, r.y, w + pen.u(2.0), r.h);
+            let yes = Rect::new(at.right() + pen.u(12.0), r.y, pen.u(96.0), r.h);
+            let no = Rect::new(yes.right() + gap, r.y, pen.u(80.0), r.h);
+            (at, yes, no)
+        };
+        if let Some(naming) = self.s.naming {
+            let (what, shown) = match naming {
+                Naming::SaveAs => ("Save as", String::new()),
+                Naming::Rename => ("Rename to", v.name.clone()),
+            };
+            let mut x = r.x;
+            x += self.caps(
+                Rect::new(x, r.y, self.u(90.0), r.h),
+                what,
                 t.dim,
-                Align::Centre,
-                &format!("A follow route: it follows {who}. Follow walks it; Hunting a route has no steps here."),
+                Align::Left,
+            ) + gap;
+            let field = Rect::new(x, r.y, self.u(220.0), r.h);
+            if let Some(text) = self.typed("route name", field, &shown, false) {
+                if !text.trim().is_empty() {
+                    match naming {
+                        // Another route is written over only after a yes.
+                        Naming::SaveAs => match would_replace(&v, text.trim()) {
+                            Some(other) => self.s.confirm_replace = Some(other),
+                            None => self.ask(NavRequest::SaveAs(text.trim().to_owned())),
+                        },
+                        Naming::Rename => self.ask(NavRequest::Rename(text.trim().to_owned())),
+                    }
+                    self.s.naming = None;
+                }
+            }
+            let cancel = Rect::new(field.right() + gap, r.y, self.u(72.0), r.h);
+            if self.key("cancel name", cancel, "Cancel", Look::Plain) {
+                self.s.naming = None;
+            }
+            let dim = t.dim;
+            self.text(
+                Rect::new(
+                    cancel.right() + self.u(10.0),
+                    r.y,
+                    r.right() - cancel.right(),
+                    r.h,
+                ),
+                Face::Narrow11,
+                dim,
+                Align::Left,
+                "Click the box, type the name and press Enter.",
             );
             return;
         }
-        let head = Rect::new(area.x, area.y, area.w, self.u(22.0));
-        self.fill(head, Theme::a(t.text, 0.05));
-        let num_w = self.u(52.0);
-        let buttons_w = self.u(3.0 * 22.0 + 2.0 * 3.0);
-        let label_w = (area.w - num_w - buttons_w - self.u(28.0)) * 0.42;
-        let pad = self.u(6.0);
-        self.text(
-            Rect::new(area.x + pad, head.y, num_w - pad, head.h),
-            SMALL,
-            t.dim,
-            Align::Left,
-            "#",
-        );
-        self.text(
-            Rect::new(area.x + num_w, head.y, label_w, head.h),
-            SMALL,
-            t.dim,
-            Align::Left,
-            "Step",
-        );
-        self.text(
-            Rect::new(
-                area.x + num_w + label_w,
-                head.y,
-                area.w - num_w - label_w,
-                head.h,
-            ),
-            SMALL,
-            t.dim,
-            Align::Left,
-            "Where, or what it does",
-        );
+        let text = t.text;
+        if let Some(other) = self.s.confirm_replace.clone() {
+            let name = other.rsplit_once('.').map_or(other.as_str(), |(n, _)| n);
+            let words = format!("Replace the route {name}? Its old copy is kept.");
+            let (at, yes, no) = ask(self, &words);
+            self.text(at, Face::Narrow11, text, Align::Left, &words);
+            if self.key("replace yes", yes, "Replace", Look::Danger) {
+                self.ask(NavRequest::SaveOver(other.clone()));
+                self.s.confirm_replace = None;
+            }
+            if self.key("replace no", no, "Cancel", Look::Plain) {
+                self.s.confirm_replace = None;
+            }
+            return;
+        }
+        if self.s.confirm_delete {
+            let words = format!("Delete the route file {}? It can't be undone.", v.name);
+            let (at, yes, no) = ask(self, &words);
+            self.text(at, Face::Narrow11, text, Align::Left, &words);
+            if self.key("delete yes", yes, "Delete it", Look::Danger) {
+                self.ask(NavRequest::Delete(v.file.clone().unwrap_or_default()));
+                self.s.confirm_delete = false;
+            }
+            if self.key("delete no", no, "Keep it", Look::Plain) {
+                self.s.confirm_delete = false;
+            }
+            return;
+        }
+        let words = format!("Clear every step of {}? Undo puts them back.", v.name);
+        let (at, yes, no) = ask(self, &words);
+        self.text(at, Face::Narrow11, text, Align::Left, &words);
+        if self.key("clear yes", yes, "Clear all", Look::Danger) {
+            self.ask(NavRequest::Clear);
+            self.s.confirm_clear = false;
+            self.s.selected.clear();
+        }
+        if self.key("clear no", no, "Cancel", Look::Plain) {
+            self.s.confirm_clear = false;
+        }
+    }
+
+    /// The steps as a table, with the one walked to next and the ones selected; the selected
+    /// row carries its own Move up, Move down and Delete keys.
+    #[allow(clippy::too_many_lines)]
+    fn list(&mut self, area: Rect) {
+        self.s.list_area = Some(area);
+        let t = self.ui.t;
+        flat::fill(&mut self.ui, area, flat::RADIUS, t.inset);
+        flat::edge(&mut self.ui, area, flat::RADIUS, t.line);
+        let v = self.s.view.clone();
+        let dim = t.dim;
+        if v.end == NavEnd::Follow {
+            let who = v.follow_target.as_deref().unwrap_or("a player");
+            let r = Rect::new(area.x, area.y + self.u(20.0), area.w, self.u(ROW));
+            let words = format!("A follow route. Hunting a route keeps up with {who}.");
+            self.text(r, Face::Narrow11, dim, Align::Centre, &words);
+            return;
+        }
         let row = self.u(ROW);
+        let inner = Rect::new(area.x + 1.0, area.y + 1.0, area.w - 2.0, area.h - 2.0);
+        let head = Rect::new(inner.x, inner.y, inner.w, row);
+        let num_x = inner.x + self.u(8.0);
+        let kind_x = inner.x + self.u(34.0);
+        let kind_w = (inner.w * 0.28).clamp(self.u(80.0), self.u(140.0));
+        let where_x = kind_x + kind_w;
+        let columns = [
+            ("#", num_x),
+            ("Step", kind_x),
+            ("Where or what it does", where_x),
+        ];
+        self.s
+            .texts
+            .extend(columns.iter().map(|(n, _)| (*n).to_owned()));
+        flat::table_head(&mut self.ui, head, &columns);
         let top = head.bottom();
-        let fit = ((area.bottom() - top) / row).floor().max(1.0);
-        let list = Rect::new(area.x, top, area.w, fit * row);
         if v.points.is_empty() {
-            let r = Rect::new(area.x, top + self.u(16.0), area.w, row);
+            let r = Rect::new(inner.x, top + self.u(16.0), inner.w, row);
             self.text(
                 r,
-                TEXT,
-                t.dim,
+                Face::Narrow11,
+                dim,
                 Align::Centre,
                 "No steps yet: add a waypoint where you stand, or press Record and walk.",
             );
             return;
         }
+        let rows = Rect::new(inner.x, top, inner.w, inner.bottom() - top);
+        let fit = (rows.h / row).floor().max(1.0);
         #[allow(clippy::cast_precision_loss)]
         // LINT-OK: a route's steps.
         let content = v.points.len() as f32 * row;
@@ -432,136 +576,152 @@ impl Pen<'_, '_, '_> {
                 #[allow(clippy::cast_precision_loss)]
                 // LINT-OK: a route's steps.
                 let at = i as f32 * row;
-                if at < self.s.list_scroll || at + row > self.s.list_scroll + list.h {
+                if at < self.s.list_scroll || at + row > self.s.list_scroll + rows.h {
                     self.s.list_scroll = (at - row).max(0.0);
                 }
             }
         }
         let mut offset = self.s.list_scroll;
-        kit::scroll(self.p, self.ctx, list, content, &mut offset);
+        let room = flat::scroll(&mut self.ui, "steps scroll", rows, content, &mut offset);
         self.s.list_scroll = offset;
         let first =
             usize::try_from(pyreal_primitives::num::to_i32((offset / row).floor())).unwrap_or(0);
         let count = usize::try_from(pyreal_primitives::num::to_i32(fit)).unwrap_or(1);
         let ids: Vec<u64> = v.points.iter().map(|p| p.id).collect();
-        let scroll_room = self.u(14.0);
+        let current = self.s.current();
+        let chosen = self.s.selected.clone();
+        let last = v.points.len().saturating_sub(1);
         for (n, pt) in v.points.iter().enumerate().skip(first).take(count) {
             #[allow(clippy::cast_precision_loss)]
             // LINT-OK: the rows on screen.
             let ry = top + row * (n - first) as f32;
-            let r = Rect::new(area.x, ry, area.w - scroll_room, row);
-            let selected = self.s.selected.contains(&pt.id);
+            let r = Rect::new(rows.x, ry, rows.w - room, row);
+            let selected = chosen.contains(&pt.id);
             let next = v.next == Some(n) && v.hunts;
-            if selected {
-                self.fill(r, Theme::a(t.accent, 0.22));
-            } else if next {
-                self.fill(r, Theme::a(self.t.accent, 0.14));
-            } else if n % 2 == 1 {
-                self.fill(r, Theme::a(t.text, 0.04));
+            flat::table_row(
+                &mut self.ui,
+                r,
+                n,
+                RowMark {
+                    selected,
+                    active: next,
+                },
+            );
+            // The selected row's own keys take their press before the row does.
+            let mut end = r.right() - self.u(4.0);
+            if current == Some(pt.id) && self.steps_why().is_none() {
+                let side = self.u(18.0);
+                let kh = row - self.u(4.0);
+                let keys = [
+                    (
+                        "row delete",
+                        Glyph::Trash,
+                        "Delete\nDelete the selected steps. Undo puts them back.",
+                        None,
+                        0,
+                    ),
+                    (
+                        "row down",
+                        Glyph::CaretDown,
+                        "Move down",
+                        (n == last).then_some("It is the last step."),
+                        1,
+                    ),
+                    (
+                        "row up",
+                        Glyph::CaretUp,
+                        "Move up",
+                        (n == 0).then_some("It is the first step."),
+                        -1,
+                    ),
+                ];
+                for (name, g, tip, off, by) in keys {
+                    let kr = Rect::new(end - side, r.y + self.u(2.0), side, kh);
+                    end = kr.x - self.u(2.0);
+                    let look = match (off, by) {
+                        (Some(why), _) => Look::Off(why),
+                        (None, 0) => Look::Danger,
+                        _ => Look::Plain,
+                    };
+                    if flat::icon_key(&mut self.ui, name, kr, g, look, None, tip) {
+                        if by == 0 {
+                            self.ask(NavRequest::Remove(chosen.clone()));
+                            self.s.selected.clear();
+                        } else {
+                            self.ask(NavRequest::Move(chosen.clone(), by));
+                        }
+                    }
+                }
             }
-            // The row's own buttons take their press before the row does.
-            let bw = self.u(22.0);
-            let bx = r.right() - buttons_w;
-            let up = Rect::new(bx, r.y + self.u(3.0), bw, r.h - self.u(6.0));
-            let down = Rect::new(up.right() + self.u(3.0), up.y, bw, up.h);
-            let cross = Rect::new(down.right() + self.u(3.0), up.y, bw, up.h);
-            if self.arrow(&format!("up {}", n + 1), up, true, n > 0) {
-                self.ask(NavRequest::Move(vec![pt.id], -1));
-            }
-            if self.arrow(
-                &format!("down {}", n + 1),
-                down,
-                false,
-                n + 1 < v.points.len(),
-            ) {
-                self.ask(NavRequest::Move(vec![pt.id], 1));
-            }
-            let (over, click) = self.hit(&format!("remove {}", n + 1), cross, true);
-            self.fill(cross, Theme::a(RED, if over { 0.3 } else { 0.12 }));
-            self.text(cross, SMALL, RED, Align::Centre, "X");
-            if over {
-                self.tip("Delete", &["Delete this step. Undo puts it back."]);
-            }
-            if click {
-                self.ask(NavRequest::Remove(vec![pt.id]));
-            }
-            let body = Rect::new(r.x, r.y, bx - r.x - self.u(4.0), r.h);
+            let body = Rect::new(r.x, r.y, end - r.x, r.h);
             let name = format!("step {}", n + 1);
             self.note(&name, body);
-            let over = self.ctx.over(&body);
-            if over && self.ctx.input.double_clicked(&body) {
+            let over = self.ui.ctx.over(&body);
+            if over && self.ui.ctx.input.double_clicked(&body) {
                 self.s.selected = vec![pt.id];
                 match self.steer_why() {
                     Some(why) => self.tip("Go here next", &[why]),
                     None => self.ask(NavRequest::GoTo(pt.id)),
                 }
-            } else if over && self.ctx.input.clicked(&body) {
+            } else if over && self.ui.ctx.input.clicked(&body) {
                 self.select(pt.id, &ids);
-            } else if over && self.ctx.input.right_clicked(&body) {
+            } else if over && self.ui.ctx.input.right_clicked(&body) {
                 if !self.s.selected.contains(&pt.id) {
                     self.s.selected = vec![pt.id];
                 }
-                let anchor = Rect::new(self.ctx.input.mouse.0, body.y, self.u(1.0), body.h);
+                let anchor = Rect::new(self.ui.ctx.input.mouse.0, body.y, self.u(1.0), body.h);
                 self.open(Pop::Step(pt.id), anchor);
             }
-            let num = Rect::new(r.x + pad, r.y, num_w - pad, r.h);
-            if next {
-                self.text(
-                    num,
-                    SMALL,
-                    self.t.accent,
-                    Align::Left,
-                    &format!("{} NEXT", n + 1),
-                );
-            } else {
-                self.text(num, TEXT, t.dim, Align::Left, &format!("{}", n + 1));
+            let num_colour = if next { t.hi } else { dim };
+            self.text(
+                Rect::new(num_x, r.y, kind_x - num_x - self.u(4.0), r.h),
+                Face::Dash10,
+                num_colour,
+                Align::Left,
+                &format!("{}", n + 1),
+            );
+            if next && self.ui.ctx.over_quiet(&body) {
+                self.tip("Walked to next", &[]);
             }
             let kind_colour = match pt.kind {
                 NavKind::Point | NavKind::Checkpoint => t.text,
                 NavKind::Other => t.faint,
-                _ => self.t.accent,
+                _ => t.accent,
             };
-            let lr = Rect::new(r.x + num_w, r.y, label_w, r.h);
-            self.text(lr, TEXT, kind_colour, Align::Left, &pt.label);
-            let dr = Rect::new(lr.right(), r.y, body.right() - lr.right(), r.h);
+            self.text(
+                Rect::new(kind_x, r.y, kind_w - self.u(6.0), r.h),
+                Face::Narrow11,
+                kind_colour,
+                Align::Left,
+                &pt.label,
+            );
+            let dr = Rect::new(where_x, r.y, (body.right() - where_x).max(0.0), r.h);
+            let figures = pt.detail.starts_with(|c: char| c.is_ascii_digit())
+                && matches!(
+                    pt.kind,
+                    NavKind::Point | NavKind::Checkpoint | NavKind::Portal
+                );
+            let face = if figures {
+                Face::Dash10
+            } else {
+                Face::Narrow11
+            };
             let (detail, colour) = match &pt.warn {
-                Some(_) => (format!("{} (!)", pt.detail), RED),
-                None => (pt.detail.clone(), t.dim),
+                Some(_) => (format!("{} (!)", pt.detail), accent::RED_LIGHT),
+                None => (pt.detail.clone(), if next { t.hi } else { dim }),
             };
-            self.text(dr, TEXT, colour, Align::Left, &detail);
-            if let (Some(w), true) = (&pt.warn, self.ctx.over_quiet(&dr)) {
+            self.text(dr, face, colour, Align::Left, &detail);
+            if let (Some(w), true) = (&pt.warn, self.ui.ctx.over_quiet(&dr)) {
                 let w = w.clone();
                 self.tip(&pt.label, &[&w]);
             }
         }
     }
 
-    /// An up or down arrow button.
-    fn arrow(&mut self, name: &str, r: Rect, up: bool, usable: bool) -> bool {
-        let (over, click) = self.hit(name, r, usable);
-        let ground = if over {
-            Theme::a(self.t.text, 0.16)
-        } else {
-            Theme::a(self.t.text, 0.06)
-        };
-        self.fill(r, ground);
-        let mark = self.middle(r, 10.0, 6.0);
-        let colour = if usable { self.t.text } else { self.t.faint };
-        if up {
-            kit::up_arrow(self.p, mark, colour);
-        } else {
-            kit::down_arrow(self.p, mark, colour);
-        }
-        if over && usable {
-            self.tip(if up { "Move up" } else { "Move down" }, &[]);
-        }
-        click
-    }
-
     /// A click on the step `id`: it alone, or with Ctrl added or taken out, or with Shift the
     /// steps from the last chosen to it.
-    fn select(&mut self, id: u64, ids: &[u64]) {
-        let input = &*self.ctx.input;
+    pub(super) fn select(&mut self, id: u64, ids: &[u64]) {
+        let input = &*self.ui.ctx.input;
         if input.ctrl {
             if let Some(i) = self.s.selected.iter().position(|s| *s == id) {
                 self.s.selected.remove(i);
@@ -591,318 +751,261 @@ impl Pen<'_, '_, '_> {
         }
     }
 
-    /// The map of the route: its steps and the lines between them, the breadcrumbs, and where
-    /// the character stands.
-    #[allow(clippy::too_many_lines)]
-    fn map(&mut self, r: Rect) {
-        let t = self.t;
-        self.fill(r, t.inset | 0xFF00_0000);
-        self.rim(r, t.line);
+    /// The map beside the list: the land or the dungeon under the route, its steps and the legs
+    /// between them, the breadcrumbs and where the character stands, on the inset ground, with a
+    /// short legend under it.
+    fn map(&mut self, column: Rect) {
+        let t = self.ui.t;
+        let legend_h = self.u(72.0);
+        let side = column.w.min(column.h - legend_h - self.u(2.0)).max(0.0);
+        // Square, as the world map is.
+        let r = Rect::new(column.x, column.y, side, side);
+        flat::fill(&mut self.ui, r, flat::RADIUS, t.inset);
         self.note("map", r);
-        let v = self.s.view.clone();
-        let mut all: Vec<(f32, f32)> = v.points.iter().filter_map(|p| p.at).collect();
-        if v.crumbs_on {
-            all.extend(v.crumbs.iter().map(|c| (c.0, c.1)));
-        }
-        all.extend(v.here);
-        if all.is_empty() {
-            let m = Rect::new(r.x, r.y + r.h / 2.0 - self.u(12.0), r.w, self.u(24.0));
-            self.text(m, SMALL, t.dim, Align::Centre, "The route shows here.");
-            return;
-        }
-        let (mut ns0, mut ns1, mut ew0, mut ew1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        for (ns, ew) in &all {
-            ns0 = ns0.min(*ns);
-            ns1 = ns1.max(*ns);
-            ew0 = ew0.min(*ew);
-            ew1 = ew1.max(*ew);
-        }
-        // At least about forty metres across, square, with room round it.
-        let span = (ns1 - ns0).max(ew1 - ew0).max(0.17) * 1.12;
-        let (cns, cew) = ((ns0 + ns1) / 2.0, (ew0 + ew1) / 2.0);
-        let inner = r.w.min(r.h) - self.u(16.0);
-        let k = inner / span;
-        let (mx, my) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        let at = |ns: f32, ew: f32| (mx + (ew - cew) * k, my - (ns - cns) * k);
-        let dot = |pen: &mut Self, (x, y): (f32, f32), size: f32, colour: u32| {
-            let s = pen.u(size);
-            pen.fill(Rect::new(x - s / 2.0, y - s / 2.0, s, s), colour);
-        };
-        if v.crumbs_on {
-            let step = (v.crumbs.len() / 600).max(1);
-            for c in v.crumbs.iter().step_by(step) {
-                dot(self, at(c.0, c.1), 2.0, Theme::a(t.text, 0.35));
-            }
-        }
-        // The lines between the steps, as dots a few pixels apart.
-        let placed: Vec<(usize, (f32, f32))> = v
-            .points
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| p.at.map(|(ns, ew)| (i, at(ns, ew))))
-            .collect();
-        type Leg = ((f32, f32), (f32, f32), bool);
-        let mut pairs: Vec<Leg> = placed.windows(2).map(|w| (w[0].1, w[1].1, false)).collect();
-        if v.end == NavEnd::Loop && placed.len() > 2 {
-            if let (Some(a), Some(b)) = (placed.last(), placed.first()) {
-                pairs.push((a.1, b.1, true));
-            }
-        }
-        for (a, b, closing) in pairs {
-            let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-            let every = self.u(if closing { 7.0 } else { 4.0 });
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let n = ((len / every) as usize).min(400);
-            for s in 1..n {
-                #[allow(clippy::cast_precision_loss)]
-                let f = s as f32 / n as f32;
-                let colour = Theme::a(t.accent, if closing { 0.35 } else { 0.7 });
-                dot(
-                    self,
-                    (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f),
-                    1.5,
-                    colour,
-                );
-            }
-        }
-        let ids: Vec<u64> = v.points.iter().map(|p| p.id).collect();
-        let mut picked = None;
-        for (i, xy) in &placed {
-            let p = &v.points[*i];
-            let selected = self.s.selected.contains(&p.id);
-            let next = v.next == Some(*i) && v.hunts;
-            let (size, colour) = if next {
-                (9.0, t.hi)
-            } else if matches!(p.kind, NavKind::Point | NavKind::Checkpoint) {
-                (6.0, t.accent)
-            } else {
-                (7.0, self.t.accent)
-            };
-            if selected {
-                dot(self, *xy, size + 4.0, t.text);
-            }
-            dot(self, *xy, size, colour);
-            let s = self.u(10.0);
-            let hit = Rect::new(xy.0 - s / 2.0, xy.1 - s / 2.0, s, s);
-            if self.ctx.over_quiet(&hit) {
-                let words = format!("{}: {}", i + 1, p.label);
-                self.tip(&words, &[&p.detail]);
-                if self.ctx.input.clicked(&hit) {
-                    picked = Some(p.id);
-                }
-            }
-        }
-        if let Some(id) = picked {
-            self.select(id, &ids);
-        }
-        if let Some((ns, ew)) = v.here {
-            let xy = at(ns, ew);
-            dot(self, xy, 11.0, 0xFF00_0000);
-            dot(self, xy, 8.0, t.text);
-        }
-        let metres = span / 1.12 * 240.0;
-        let legend = Rect::new(
-            r.x + self.u(6.0),
-            r.bottom() - self.u(20.0),
-            r.w - self.u(12.0),
-            self.u(18.0),
-        );
-        self.text(
-            legend,
-            SMALL,
-            t.dim,
-            Align::Left,
-            &format!("{metres:.0} metres across. You: ringed. Next: largest."),
-        );
-    }
-
-    /// The editor of the step selected: its own setting, and what can be done with it.
-    #[allow(clippy::too_many_lines)]
-    fn selection(&mut self, r: Rect) {
-        let v = self.s.view.clone();
-        let chosen: Vec<u64> = self.s.selected.clone();
-        if chosen.is_empty() || v.end == NavEnd::Follow {
+        let drawn = self.ground(r.inset(1.0));
+        flat::edge(&mut self.ui, r, flat::RADIUS, t.line);
+        let Some(drawn) = drawn else {
             self.text(
                 r,
-                SMALL,
-                self.t.dim,
+                Face::Narrow10,
+                t.dim,
+                Align::Centre,
+                "The route shows here.",
+            );
+            return;
+        };
+        let legend = Rect::new(column.x, r.bottom() + self.u(2.0), side, legend_h);
+        self.legend(legend, &drawn);
+    }
+
+    /// The bar of the step selected: its kind, its own setting, and what can be done with it.
+    #[allow(clippy::too_many_lines)]
+    fn step_bar(&mut self, r: Rect) {
+        let v = self.s.view.clone();
+        let t = self.ui.t;
+        let chosen: Vec<u64> = self.s.selected.clone();
+        let current = self.s.current();
+        let found = current.and_then(|c| {
+            v.points
+                .iter()
+                .enumerate()
+                .find(|(_, p)| p.id == c)
+                .map(|(i, p)| (i, p.clone()))
+        });
+        let head = match (&found, chosen.len()) {
+            (_, n) if n > 1 => format!("{n} steps selected"),
+            (Some((i, p)), _) => format!("Step {} \u{b7} {}", i + 1, kind_word(p.kind)),
+            _ => "Step".to_owned(),
+        };
+        self.s.texts.push(head.clone());
+        flat::section(&mut self.ui, r.x, r.y, r.w, &head);
+        let ctl = self.u(CONTROL);
+        let row = Rect::new(r.x, r.bottom() - ctl, r.w, ctl);
+        let dim = t.dim;
+        let Some((_, p)) = found.filter(|_| v.end != NavEnd::Follow) else {
+            self.text(
+                row,
+                Face::Narrow11,
+                dim,
                 Align::Left,
                 "Select a step to change it, move it, copy it or delete it.",
             );
             return;
-        }
-        let right = self.lay(
-            Rect::new(
-                r.right() - self.u(110.0 + 100.0 + 90.0 + 90.0 + 70.0 + 24.0),
-                r.y,
-                0.0,
-                r.h,
-            ),
-            &[110.0, 100.0, 90.0, 90.0, 70.0],
-        );
-        let current = self.s.current().unwrap_or(chosen[0]);
-        let steer = self.steer_why();
+        };
         let many = chosen.len() > 1;
+        // From the right: Delete, Duplicate, Move down, Move up and Go here next.
+        let side = self.u(24.0);
+        let mut x = row.right();
+        let keys: [(&str, Glyph, &str, Look<'_>); 4] = [
+            (
+                "delete selected",
+                Glyph::Trash,
+                "Delete\nDelete the selected steps. Undo puts them back.",
+                Look::Danger,
+            ),
+            (
+                "duplicate",
+                Glyph::Copy,
+                "Duplicate\nCopy the selected steps.",
+                Look::Plain,
+            ),
+            ("move down", Glyph::CaretDown, "Move down", Look::Plain),
+            ("move up", Glyph::CaretUp, "Move up", Look::Plain),
+        ];
+        for (name, g, tip, look) in keys {
+            let kr = Rect::new(x - side, row.y, side, row.h);
+            x = kr.x - self.u(3.0);
+            if flat::icon_key(&mut self.ui, name, kr, g, look, None, tip) {
+                match name {
+                    "delete selected" => {
+                        self.ask(NavRequest::Remove(chosen.clone()));
+                        self.s.selected.clear();
+                    }
+                    "duplicate" => self.ask(NavRequest::Duplicate(chosen.clone())),
+                    "move down" => self.ask(NavRequest::Move(chosen.clone(), 1)),
+                    _ => self.ask(NavRequest::Move(chosen.clone(), -1)),
+                }
+            }
+        }
+        let go = Rect::new(x - self.u(5.0) - self.u(104.0), row.y, self.u(104.0), row.h);
         let go_why = if many {
             Some("Choose one step to walk to next.")
         } else {
-            steer
+            self.steer_why()
         };
-        if self.press(
-            "go here next",
-            right[0],
-            "Go here next",
-            Look::Plain,
-            go_why,
-        ) {
-            self.ask(NavRequest::GoTo(current));
+        if self.press("go here next", go, "Go here next", Look::Plain, go_why) {
+            self.ask(NavRequest::GoTo(p.id));
         }
-        let me_why = if many {
-            Some("Choose one step to move to where you stand.")
-        } else if v.here.is_none() {
-            Some("Your character's place is not known.")
-        } else {
-            None
-        };
-        if self.press("move to me", right[1], "Move to me", Look::Plain, me_why) {
-            self.ask(NavRequest::MoveToMe(current));
-        }
-        if self.button("move up", right[2], "Move up", Look::Plain) {
-            self.ask(NavRequest::Move(chosen.clone(), -1));
-        }
-        if self.button("duplicate", right[3], "Duplicate", Look::Plain) {
-            self.ask(NavRequest::Duplicate(chosen.clone()));
-        }
-        if self.button("delete selected", right[4], "Delete", Look::Danger) {
-            self.ask(NavRequest::Remove(chosen.clone()));
-            self.s.selected.clear();
-        }
-        let left = Rect::new(r.x, r.y, right[0].x - r.x - self.u(10.0), r.h);
         if many {
-            self.text(
-                left,
-                TEXT,
-                self.t.text,
-                Align::Left,
-                &format!("{} steps selected.", chosen.len()),
-            );
             return;
         }
-        let Some((i, p)) = v
-            .points
-            .iter()
-            .enumerate()
-            .find(|(_, p)| p.id == current)
-            .map(|(i, p)| (i, p.clone()))
-        else {
-            return;
-        };
-        let head = format!("Step {}:", i + 1);
+        let gap = self.u(6.0);
+        let room = go.x - self.u(12.0);
+        let mut x = row.x;
         match p.kind {
             NavKind::Pause => {
-                let cells = self.lay(left, &[70.0, 50.0, 70.0, 70.0]);
-                self.label(cells[0], &head);
-                self.text(cells[1], TEXT, self.t.dim, Align::Right, "Wait");
-                let shown = tenths_words(p.ms / 100);
-                if let Some(text) = self.typed(
-                    "wait seconds",
-                    "wait",
-                    cells[2],
-                    &shown,
-                    self.t.accent,
-                    Align::Right,
-                    None,
-                ) {
+                x += self.caps(
+                    Rect::new(x, row.y, self.u(60.0), row.h),
+                    "Wait",
+                    dim,
+                    Align::Left,
+                ) + gap;
+                let field = Rect::new(x, row.y, self.u(56.0), row.h);
+                if let Some(text) =
+                    self.typed("wait seconds", field, &tenths_words(p.ms / 100), true)
+                {
                     if let Some(t) = tenths_typed(&text, (0, 6000)) {
                         self.ask(NavRequest::Pause(p.id, t * 100));
                     }
                 }
-                self.text(cells[3], TEXT, self.t.dim, Align::Left, "seconds");
+                self.text(
+                    Rect::new(field.right() + self.u(4.0), row.y, self.u(60.0), row.h),
+                    Face::Narrow11,
+                    dim,
+                    Align::Left,
+                    "seconds",
+                );
             }
             NavKind::Chat => {
-                let w = (left.w / self.p.scale - 76.0 - 6.0).max(80.0);
-                let cells = self.lay(left, &[70.0, w]);
-                self.label(cells[0], &head);
-                if let Some(text) = self.typed(
-                    "chat line",
-                    "chat",
-                    cells[1],
-                    &p.text,
-                    self.t.accent,
+                x += self.caps(
+                    Rect::new(x, row.y, self.u(80.0), row.h),
+                    "Chat line",
+                    dim,
                     Align::Left,
-                    None,
-                ) {
+                ) + gap;
+                let field = Rect::new(x, row.y, (room - x).max(self.u(80.0)), row.h);
+                if let Some(text) = self.typed("chat line", field, &p.text, false) {
                     self.ask(NavRequest::Chat(p.id, text));
                 }
             }
             NavKind::Jump => {
-                let cells = self.lay(left, &[70.0, 50.0, 56.0, 50.0, 56.0, 70.0]);
-                self.label(cells[0], &head);
-                self.label(cells[1], "Facing");
                 let jump = |heading: u32, power: u32, shift: bool| NavRequest::Jump {
                     id: p.id,
                     heading,
                     power,
                     shift,
                 };
-                if let Some(text) = self.typed(
-                    "jump facing",
-                    "facing",
-                    cells[2],
-                    &format!("{}", p.heading),
-                    self.t.accent,
-                    Align::Right,
-                    None,
-                ) {
+                x += self.caps(
+                    Rect::new(x, row.y, self.u(60.0), row.h),
+                    "Facing",
+                    dim,
+                    Align::Left,
+                ) + self.u(4.0);
+                let facing = Rect::new(x, row.y, self.u(44.0), row.h);
+                if let Some(text) =
+                    self.typed("jump facing", facing, &format!("{}", p.heading), true)
+                {
                     if let Some(h) = whole_typed(&text, (0, 359)) {
                         self.ask(jump(h, p.power, p.shift));
                     }
                 }
-                self.label(cells[3], "Power");
-                if let Some(text) = self.typed(
-                    "jump power",
-                    "power",
-                    cells[4],
-                    &format!("{}", p.power),
-                    self.t.accent,
-                    Align::Right,
-                    None,
-                ) {
+                if self.ui.ctx.over_quiet(&facing) {
+                    self.tip("Facing", &["Degrees clockwise from north, 0 to 359."]);
+                }
+                x = facing.right() + self.u(10.0);
+                x += self.caps(
+                    Rect::new(x, row.y, self.u(60.0), row.h),
+                    "Power",
+                    dim,
+                    Align::Left,
+                ) + self.u(4.0);
+                let power = Rect::new(x, row.y, self.u(44.0), row.h);
+                if let Some(text) = self.typed("jump power", power, &format!("{}", p.power), true) {
                     if let Some(pw) = whole_typed(&text, (0, 100)) {
                         self.ask(jump(p.heading, pw, p.shift));
                     }
                 }
-                if self.ctx.over_quiet(&cells[2]) {
-                    self.tip("Facing", &["Degrees clockwise from north, 0 to 359."]);
-                }
-                if self.ctx.over_quiet(&cells[4]) {
+                if self.ui.ctx.over_quiet(&power) {
                     self.tip(
                         "Power",
                         &["How hard the jump is charged, in percent: 0 to 100."],
                     );
                 }
-                let look = if p.shift { Look::Lit } else { Look::Plain };
-                if self.button_tip(
+                x = power.right() + self.u(10.0);
+                let walk = Rect::new(x, row.y, self.u(74.0), row.h);
+                self.s.texts.push("Walking".to_owned());
+                if let Some(on) = flat::check(
+                    &mut self.ui,
                     "jump walk",
-                    cells[5],
-                    "Walk",
-                    look,
-                    "Jump walking, Shift held.",
+                    walk,
+                    "Walking",
+                    p.shift,
+                    Look::Plain,
                 ) {
-                    self.ask(jump(p.heading, p.power, !p.shift));
+                    self.ask(jump(p.heading, p.power, on));
+                }
+                if self.ui.ctx.over_quiet(&walk) {
+                    self.tip("Walking", &["Jump walking, Shift held."]);
+                }
+                let mine = Rect::new(walk.right() + gap, row.y, self.u(96.0), row.h);
+                if self.key_tip(
+                    "jump mine",
+                    mine,
+                    "Face my way",
+                    Look::Plain,
+                    "Face the jump the way your character faces now.",
+                ) {
+                    self.ask(NavRequest::JumpMine(p.id));
+                }
+                let try_it = Rect::new(mine.right() + gap, row.y, self.u(60.0), row.h);
+                if self.key_tip(
+                    "jump try",
+                    try_it,
+                    "Try it",
+                    Look::Plain,
+                    "Jump here now, the way this step jumps, to see where it lands.",
+                ) {
+                    self.ask(NavRequest::TryJump(p.id));
                 }
             }
             NavKind::Recall => {
-                let cells = self.lay(left, &[70.0, 260.0]);
-                self.label(cells[0], &head);
+                x += self.caps(
+                    Rect::new(x, row.y, self.u(60.0), row.h),
+                    "Recall",
+                    dim,
+                    Align::Left,
+                ) + gap;
+                let field = Rect::new(x, row.y, self.u(220.0).min(room - x), row.h);
                 let name = self.recall_name(p.spell);
-                if self.choice("recall spell", cells[1], &name, self.t.accent, true) {
-                    self.open(Pop::Recall(Some(p.id)), cells[1]);
+                let look = if self.showing(Pop::Recall(p.id)) {
+                    Look::Lit
+                } else {
+                    Look::Plain
+                };
+                if self.choice("recall spell", field, &name, look) {
+                    self.open(Pop::Recall(p.id), field);
                 }
             }
             _ => {
-                let words = format!("{head} {}. {}", p.label, p.detail);
-                self.text(left, TEXT, self.t.text, Align::Left, &words);
+                let words = format!("{}. {}", p.label, p.detail);
+                let text = t.text;
+                self.text(
+                    Rect::new(x, row.y, room - x, row.h),
+                    Face::Narrow11,
+                    text,
+                    Align::Left,
+                    &words,
+                );
             }
         }
     }
@@ -917,99 +1020,123 @@ impl Pen<'_, '_, '_> {
             .map_or_else(|| format!("Recall spell {spell}"), |(_, n)| n.clone())
     }
 
-    /// The route's end, the hunt's steering, the route's own tools and the breadcrumbs.
-    #[allow(clippy::too_many_lines)]
-    fn tools(&mut self, r: Rect) {
-        let row = (r.h - self.u(6.0)) / 2.0;
+    /// The add bar: a waypoint where the character stands, the other kinds of step, recording,
+    /// and where new steps go.
+    fn add_bar(&mut self, r: Rect) {
         let v = self.s.view.clone();
-        let one = Rect::new(r.x, r.y, r.w, row);
-        let cells = self.lay(
-            one,
-            &[80.0, 84.0, 60.0, 116.0, 80.0, 80.0, 80.0, 110.0, 64.0, 64.0],
-        );
-        self.label(cells[0], "At the end");
-        let steps = self.steps_why();
-        for (cell, end, label) in [
-            (cells[1], NavEnd::Once, "Run once"),
-            (cells[2], NavEnd::Loop, "Loop"),
-            (cells[3], NavEnd::BackAndForth, "There and back"),
-        ] {
-            let look = if v.end == end { Look::Lit } else { Look::Plain };
-            if self.press(&format!("end {label}"), cell, label, look, steps) && v.end != end {
-                self.ask(NavRequest::End(end));
-            }
-        }
-        let steer = self.steer_why();
-        if self.press("nearest", cells[4], "Nearest", Look::Plain, steer) {
-            self.ask(NavRequest::Nearest);
-        }
-        if steer.is_none() && self.ctx.over_quiet(&cells[4]) {
-            self.tip("Nearest", &["Go on from the step nearest you."]);
-        }
-        if self.press("restart", cells[5], "Restart", Look::Plain, steer) {
-            self.ask(NavRequest::Restart);
-        }
-        if steer.is_none() && self.ctx.over_quiet(&cells[5]) {
-            self.tip("Restart", &["Start over at step 1."]);
-        }
-        let few = steps.or_else(|| {
-            (v.points.len() < 2).then_some("There is nothing to turn round: fewer than two steps.")
-        });
-        if self.press("reverse", cells[6], "Reverse", Look::Plain, few) {
-            self.ask(NavRequest::Reverse);
-        }
-        let tidy_why =
-            steps.or_else(|| (v.points.len() < 3).then_some("Tidy up needs three steps or more."));
-        if tidy_why.is_none() {
-            if self.choice("tidy", cells[7], "Tidy up", self.t.text, true) {
-                self.open(Pop::Tidy, cells[7]);
-            }
-            if self.ctx.over_quiet(&cells[7]) {
-                self.tip(
-                    "Tidy up",
-                    &["Take out waypoints that lie on a straight line between their neighbours. Other steps stay."],
-                );
-            }
-        } else if let Some(why) = tidy_why {
-            self.off("tidy", cells[7], "Tidy up", why);
-        }
-        if self.s.confirm_clear {
-            if self.button("clear yes", cells[8], "Clear!", Look::Danger) {
-                self.ask(NavRequest::Clear);
-                self.s.confirm_clear = false;
-                self.s.selected.clear();
-            }
-            if self.ctx.over_quiet(&cells[8]) {
-                self.tip(
-                    "Clear",
-                    &["Press again to take out every step. Undo puts them back."],
-                );
-            }
-        } else {
-            let empty = steps.or_else(|| v.points.is_empty().then_some("There are no steps."));
-            if self.press("clear", cells[8], "Clear", Look::Danger, empty) {
-                self.s.confirm_clear = true;
-            }
-        }
-        let undo = (!v.can_undo).then_some(
-            "Nothing to undo: Undo puts back the last delete, clear, tidy or route made.",
-        );
-        if self.press("undo", cells[9], "Undo", Look::Plain, undo) {
-            self.ask(NavRequest::Undo);
-        }
-
-        let two = Rect::new(r.x, r.y + row + self.u(6.0), r.w, row);
-        let cells = self.lay(two, &[120.0, 96.0, 120.0, 100.0, 130.0, 50.0, 64.0, 150.0]);
-        let look = if v.crumbs_on { Look::Lit } else { Look::Plain };
-        if self.button_tip(
-            "breadcrumbs",
-            cells[0],
-            "Breadcrumbs",
+        let gap = self.u(6.0);
+        let add_why = self.add_why();
+        let here = Rect::new(r.x, r.y, self.u(132.0), r.h);
+        self.s.texts.push("Waypoint here".to_owned());
+        let look = add_why.map_or(Look::Lit, Look::Off);
+        if flat::menu_key(
+            &mut self.ui,
+            "add waypoint",
+            here,
+            Some(Glyph::Plus),
+            "Waypoint here",
             look,
-            "Keep a trail of where you walk, shown on the map, to make a route of.",
+            false,
+            false,
         ) {
-            self.ask(NavRequest::Crumbs(!v.crumbs_on));
+            self.add(NavNewStep::Point, false);
         }
+        if add_why.is_none() && self.ui.ctx.over_quiet(&here) {
+            self.tip("Waypoint here", &["Add a waypoint where you stand."]);
+        }
+        let kinds = Rect::new(here.right() + gap, r.y, self.u(96.0), r.h);
+        let held = self.showing(Pop::Add);
+        self.s.texts.push("Add step".to_owned());
+        let look = self.steps_why().map_or(Look::Plain, Look::Off);
+        if flat::menu_key(
+            &mut self.ui,
+            "add step",
+            kinds,
+            None,
+            "Add step",
+            look,
+            true,
+            held,
+        ) {
+            self.open(Pop::Add, kinds);
+        }
+        let recording = v.recording.is_some();
+        let (label, look, w) = if recording {
+            ("Stop recording", Look::Lit, 128.0)
+        } else {
+            ("Record", Look::Plain, 84.0)
+        };
+        let rec = Rect::new(kinds.right() + gap, r.y, self.u(w), r.h);
+        let steps = self.steps_why();
+        if self.press("record", rec, label, look, steps) {
+            self.ask(NavRequest::Record(!recording));
+        }
+        if steps.is_none() && !recording && self.ui.ctx.over_quiet(&rec) {
+            self.tip(
+                "Record",
+                &["Walk the route: a waypoint is added at the end every Record Spacing metres, and a portal step for each portal you go through. Record Spacing is on the Navigation tab of the RynthSuite Settings window."],
+            );
+        }
+        let where_to = match self
+            .s
+            .current()
+            .and_then(|c| v.points.iter().position(|p| p.id == c))
+        {
+            Some(i) => format!("New steps go after step {}.", i + 1),
+            None => "New steps go at the end.".to_owned(),
+        };
+        let dim = self.ui.t.dim;
+        let x = rec.right() + self.u(12.0);
+        self.text(
+            Rect::new(x, r.y, (r.right() - x).max(0.0), r.h),
+            Face::Narrow11,
+            dim,
+            Align::Left,
+            &where_to,
+        );
+    }
+
+    /// The line of what was last done, or how the list is used.
+    fn foot(&mut self, r: Rect) {
+        let t = self.ui.t;
+        let (text, colour) = self
+            .s
+            .note
+            .clone()
+            .or_else(|| self.s.view.said.clone())
+            .map_or((HINT.to_owned(), t.dim), |s| (s, t.text));
+        self.text(r, Face::Narrow10, colour, Align::Left, &text);
+    }
+
+    /// The items of the Start menu: where the route starts, or goes on from while it runs.
+    fn start_items(&self) -> Vec<Item> {
+        let v = &self.s.view;
+        let why = if v.running {
+            self.steer_why().map(str::to_owned)
+        } else {
+            self.start_why()
+        };
+        let one = match self.s.selected.len() {
+            0 => Some("Select a step first."),
+            1 => None,
+            _ => Some("Choose one step to walk to next."),
+        };
+        let verb = if v.running { "Go to" } else { "Start from" };
+        vec![
+            Item::new("first", &format!("{verb} step 1")).not(why.as_deref()),
+            Item::new("nearest", &format!("{verb} the nearest step")).not(why.as_deref()),
+            Item::new("selected", &format!("{verb} the selected step")).not(why.as_deref().or(one)),
+        ]
+    }
+
+    /// The items of the Route menu: what is done to the whole route.
+    fn route_items(&self) -> Vec<Item> {
+        let v = &self.s.view;
+        let steps = self.steps_why();
+        let no_file = v
+            .file
+            .is_none()
+            .then_some("A new route has no file yet: use Save as.");
         let no_trail = if !v.crumbs_on {
             Some("Breadcrumbs are off.")
         } else if v.crumbs.len() < 2 {
@@ -1017,323 +1144,106 @@ impl Pen<'_, '_, '_> {
         } else {
             None
         };
-        if self.press(
-            "clear trail",
-            cells[1],
-            "Clear trail",
-            Look::Plain,
-            no_trail,
-        ) {
-            self.ask(NavRequest::ClearCrumbs);
-        }
         let trail_why = steps.or(no_trail);
-        if self.press(
-            "trail to route",
-            cells[2],
-            "Trail to route",
-            Look::Plain,
-            trail_why,
-        ) {
-            self.ask(NavRequest::TrailToRoute { back: false });
-        }
-        if trail_why.is_none() && self.ctx.over_quiet(&cells[2]) {
-            self.tip(
-                "Trail to route",
-                &["The steps become your trail since your last portal or recall. Undo puts them back."],
-            );
-        }
-        if self.press("trail back", cells[3], "Trail back", Look::Plain, trail_why) {
-            self.ask(NavRequest::TrailToRoute { back: true });
-        }
-        if trail_why.is_none() && self.ctx.over_quiet(&cells[3]) {
-            self.tip(
-                "Trail back",
-                &["The steps become your trail the other way round, run once: the way back to where you came in."],
-            );
-        }
-        let dungeon_why = steps.or({
-            if v.rooms_waited {
-                Some("Finding this dungeon's rooms...")
-            } else if !v.in_dungeon {
-                Some("Go into a dungeon to make a route of its rooms.")
-            } else {
-                None
-            }
+        let dungeon_why = steps.or(if v.rooms_waited {
+            Some("Laying this dungeon's patrol...")
+        } else if !v.in_dungeon {
+            Some("Go into a dungeon to make a route of its patrol.")
+        } else {
+            None
         });
-        if self.press(
-            "dungeon route",
-            cells[4],
-            "Dungeon route",
-            Look::Plain,
-            dungeon_why,
-        ) {
-            self.ask(NavRequest::DungeonRoute);
-        }
-        if dungeon_why.is_none() && self.ctx.over_quiet(&cells[4]) {
-            self.tip(
-                "Dungeon route",
-                &["A loop round every room of this dungeon, from the room you stand in. Undo puts the steps back."],
-            );
-        }
-        self.label(cells[5], "Reach");
-        if let Some(text) = self.typed(
-            "reach",
-            "reach",
-            cells[6],
-            &tenths_words(v.reach_tenths),
-            self.t.accent,
-            Align::Right,
-            None,
-        ) {
-            if let Some(t) = tenths_typed(&text, REACH) {
-                self.reach = Some(t);
-            }
-        }
-        if self.ctx.over_quiet(&cells[6]) {
-            self.tip(
-                "Reach",
-                &["How near a step counts as reached, metres (0.5 to 20). The RynthAi panel's Nav reach is the same."],
-            );
-        }
-        self.off(
-            "route in the world",
-            cells[7],
-            "Route in the world",
-            "Pyreal draws no route in the world yet: the map here shows it.",
-        );
+        let few = steps.or_else(|| {
+            (v.points.len() < 2).then_some("There is nothing to turn round: fewer than two steps.")
+        });
+        let tidy_why =
+            steps.or_else(|| (v.points.len() < 3).then_some("Simplify needs three steps or more."));
+        let empty = steps.or_else(|| v.points.is_empty().then_some("There are no steps."));
+        vec![
+            Item::new("new", "New route").says("A new, empty route. Save it under a name for Hunting a route to follow it."),
+            Item::new("trail", "New from my trail").not(trail_why).says("A new route from your trail since your last portal or recall, walked once and not saved. The route open is left as it was."),
+            Item::new("back", "New from my trail, the way back").not(trail_why).says("A new route from your trail the other way round, walked once and not saved. It is the way back to where you came in."),
+            Item::new("dungeon", "New from the dungeon patrol").not(dungeon_why).says("The lap the Dungeon Patrol walks from where you stand, as a new loop that is not saved. The route open is left as it was. Its doorway points are kept when you save it."),
+            Item::new("save as", "Save as\u{2026}").ruled().says("Save the route under a new name. Hunting a route follows it."),
+            Item::new("rename", "Rename\u{2026}").not(no_file),
+            Item::new("reverse", "Reverse").not(few).says("Turn the route round."),
+            Item::new("tidy", "Simplify\u{2026}").not(tidy_why).says("Take out waypoints that lie close to the line between the waypoints kept. Other steps stay, and so does the step walked to next. Undo puts them back."),
+            Item::new("clear", "Clear all steps\u{2026}").not(empty),
+            Item::new("clear trail", "Clear my trail").not(no_trail).ruled(),
+            Item::new("delete", "Delete route file\u{2026}").not(no_file).ruled(),
+        ]
     }
 
-    /// Adding steps: where the character stands, by recording, and of each kind.
-    #[allow(clippy::too_many_lines)]
-    fn add_bar(&mut self, r: Rect) {
-        let row = (r.h - self.u(12.0)) / 3.0;
-        let v = self.s.view.clone();
+    /// The items of the Add Step menu, each greyed with why it can't be added now.
+    fn add_items(&self) -> Vec<Item> {
+        let v = &self.s.view;
         let steps = self.steps_why();
-        let no_place = v
-            .here
-            .is_none()
-            .then_some("Your character's place is not known.");
-        let add_why = steps.or(no_place);
-        let at = self.at();
-
-        let one = Rect::new(r.x, r.y, r.w, row);
-        let cells = self.lay(
-            one,
-            &[150.0, 150.0, 60.0, 64.0, 14.0, 100.0, 120.0, 124.0, 96.0],
-        );
-        if self.press(
-            "add waypoint",
-            cells[0],
-            "Add waypoint here",
-            Look::Plain,
-            add_why,
-        ) {
-            self.ask(NavRequest::Add(NavNewStep::Point, at));
-        }
-        let recording = v.recording.is_some();
-        let (label, look) = if recording {
-            ("Stop recording", Look::Danger)
-        } else {
-            ("Record", Look::Plain)
-        };
-        if self.press("record", cells[1], label, look, steps) {
-            self.ask(NavRequest::Record(!recording));
-        }
-        if steps.is_none() && !recording && self.ctx.over_quiet(&cells[1]) {
-            self.tip(
-                "Record",
-                &["Walk the route: a waypoint is added at the end every spacing metres, and a portal step for each portal you go through."],
-            );
-        }
-        self.label(cells[2], "Spacing");
-        if let Some(text) = self.typed(
-            "spacing",
-            "spacing",
-            cells[3],
-            &tenths_words(v.spacing_tenths),
-            self.t.accent,
-            Align::Right,
-            None,
-        ) {
-            if let Some(t) = tenths_typed(&text, SPACING) {
-                self.ask(NavRequest::Spacing(t));
-            }
-        }
-        if self.ctx.over_quiet(&cells[3]) {
-            self.tip("Spacing", &["Metres between recorded waypoints, 1 to 50."]);
-        }
-        self.text(cells[4], TEXT, self.t.dim, Align::Left, "m");
-        self.label(cells[5], "New steps go");
-        let none = self.s.current().is_none();
-        for (cell, ins, label) in [
-            (cells[6], Insert::After, "After selected"),
-            (cells[7], Insert::Before, "Before selected"),
-            (cells[8], Insert::End, "At the end"),
-        ] {
-            let chosen = self.s.insert == ins;
-            let look = if chosen { Look::Lit } else { Look::Plain };
-            if self.button(&format!("insert {label}"), cell, label, look) {
-                self.s.insert = ins;
-            }
-            if chosen && none && ins != Insert::End && self.ctx.over_quiet(&cell) {
-                self.tip(label, &["With no step selected, new steps go at the end."]);
-            }
-        }
-
-        let two = Rect::new(r.x, r.y + row + self.u(6.0), r.w, row);
-        let cells = self.lay(two, &[100.0, 130.0, 150.0, 110.0, 110.0, 100.0, 90.0]);
-        if self.press(
-            "add checkpoint",
-            cells[0],
-            "Checkpoint",
-            Look::Plain,
-            add_why,
-        ) {
-            self.ask(NavRequest::Add(NavNewStep::Checkpoint, at));
-        }
-        let fit_why = add_why.or_else(|| {
-            (v.points.len() < 2).then_some("Fitting a waypoint in needs two steps to go between.")
-        });
-        if self.press(
-            "add fitted",
-            cells[1],
-            "Fit in waypoint",
-            Look::Plain,
-            fit_why,
-        ) {
-            self.ask(NavRequest::Add(NavNewStep::Fitted, NavAt::End));
-        }
-        if fit_why.is_none() && self.ctx.over_quiet(&cells[1]) {
-            self.tip(
-                "Fit in waypoint",
-                &["A waypoint where you stand, put between the two steps whose line you are nearest."],
-            );
-        }
+        let add_why = self.add_why();
         let picked = v.picked.clone();
         let target_why = steps.or(match &picked {
             Some(p) if p.placed => None,
             Some(_) => Some("The selected object's place is not known."),
             None => Some("Select something in the game first."),
         });
-        if self.press(
-            "add at target",
-            cells[2],
-            "Waypoint at target",
-            Look::Plain,
-            target_why,
-        ) {
-            self.ask(NavRequest::Add(NavNewStep::AtTarget, at));
-        }
+        let fit_why = add_why.or_else(|| {
+            (v.points.len() < 2).then_some("Fitting a waypoint in needs two steps to go between.")
+        });
         let pick_why = |ok: bool, what: &'static str| -> Option<&'static str> {
-            steps.or(no_place).or_else(|| (!ok).then_some(what))
+            add_why.or_else(|| (!ok).then_some(what))
         };
         let portal = pick_why(
             picked.as_ref().is_some_and(|p| p.portal),
             "Select the portal in the game first.",
         );
-        if self.press("add portal", cells[3], "Portal", Look::Plain, portal) {
-            self.ask(NavRequest::Add(NavNewStep::Portal, at));
-        }
         let vendor = pick_why(
             picked.as_ref().is_some_and(|p| p.vendor),
             "Select the vendor in the game first.",
         );
-        if self.press("add vendor", cells[4], "Vendor", Look::Plain, vendor) {
-            self.ask(NavRequest::Add(NavNewStep::Vendor, at));
-        }
         let npc = pick_why(
             picked.as_ref().is_some_and(|p| p.person),
             "Select the person in the game first.",
         );
-        if self.press("add npc", cells[5], "NPC", Look::Plain, npc) {
-            self.ask(NavRequest::Add(NavNewStep::Npc, at));
-        }
-        if self.press("add jump", cells[6], "Jump", Look::Plain, add_why) {
-            self.ask(NavRequest::Add(NavNewStep::Jump, at));
-        }
-        if add_why.is_none() && self.ctx.over_quiet(&cells[6]) {
-            self.tip(
-                "Jump",
-                &["A jump where you stand, facing where you face, at 30 percent power."],
-            );
-        }
+        vec![
+            Item::new("target", "Waypoint at my target").not(target_why).says("A waypoint where the object selected in the game stands."),
+            Item::new("fitted", "Waypoint between the nearest steps").not(fit_why).says("A waypoint where you stand, put between the two steps whose line you are nearest."),
+            Item::new("checkpoint", "Checkpoint here").not(add_why).says("A checkpoint where you stand: walked as a waypoint is."),
+            Item::new("portal", "Use the selected portal").not(portal).ruled(),
+            Item::new("vendor", "Visit the selected vendor").not(vendor),
+            Item::new("npc", "Talk to the selected person").not(npc),
+            Item::new("jump", "Jump here").not(add_why).ruled().says("A jump where you stand, facing where you face, at 30 percent power."),
+            Item::new("wait", "Wait").not(add_why).says("A wait of 3 seconds. Set its length in the step bar."),
+            Item::new("chat", "Chat line").not(add_why).says("A step that types a line. Type the line in the step bar."),
+            Item::new("recall", "Recall").not(add_why).says("A step that casts Lifestone Recall. Choose the recall in the step bar."),
+        ]
+    }
 
-        let three = Rect::new(r.x, r.y + (row + self.u(6.0)) * 2.0, r.w, row);
-        let cells = self.lay(
-            three,
-            &[40.0, 56.0, 12.0, 84.0, 44.0, 250.0, 84.0, 210.0, 92.0],
-        );
-        self.label(cells[0], "Wait");
-        let seconds = if self.s.wait_seconds == 0 {
-            3
+    /// The items of a step's right-click menu.
+    fn step_items(&self) -> Vec<Item> {
+        let v = &self.s.view;
+        let many = self.s.selected.len() > 1;
+        let go = if many {
+            Some("Choose one step to walk to next.")
         } else {
-            self.s.wait_seconds
+            self.steer_why()
         };
-        if let Some(text) = self.typed(
-            "new wait",
-            "new wait",
-            cells[1],
-            &format!("{seconds}"),
-            self.t.accent,
-            Align::Right,
-            None,
-        ) {
-            if let Some(s) = whole_typed(&text, (1, 600)) {
-                self.s.wait_seconds = s;
-            }
-        }
-        self.text(cells[2], TEXT, self.t.dim, Align::Left, "s");
-        if self.press("add wait", cells[3], "Add wait", Look::Plain, add_why) {
-            self.ask(NavRequest::Add(NavNewStep::Pause(seconds * 1000), at));
-        }
-        self.label(cells[4], "Chat");
-        let line = self.s.chat_line.clone();
-        let shown = if line.is_empty() { "" } else { line.as_str() };
-        if let Some(text) = self.typed(
-            "new chat",
-            "new chat",
-            cells[5],
-            shown,
-            self.t.accent,
-            Align::Left,
-            None,
-        ) {
-            self.s.chat_line = text;
-        }
-        let chat_why = add_why.or_else(|| {
-            self.s
-                .chat_line
-                .trim()
-                .is_empty()
-                .then_some("Type the line in the box first.")
-        });
-        if self.press("add chat", cells[6], "Add chat", Look::Plain, chat_why) {
-            let text = self.s.chat_line.trim().to_owned();
-            self.ask(NavRequest::Add(NavNewStep::Chat(text), at));
-        }
-        let spell = self.s.recall.unwrap_or(RECALLS[0]);
-        let name = self.recall_name(spell);
-        if self.choice(
-            "new recall",
-            cells[7],
-            &name,
-            self.t.accent,
-            steps.is_none(),
-        ) {
-            self.open(Pop::Recall(None), cells[7]);
-        }
-        if self.press("add recall", cells[8], "Add recall", Look::Plain, add_why) {
-            self.ask(NavRequest::Add(NavNewStep::Recall(spell), at));
-        }
+        let me = if many {
+            Some("Choose one step to move to where you stand.")
+        } else if v.here.is_none() {
+            Some(NO_PLACE)
+        } else {
+            None
+        };
+        vec![
+            Item::new("go", "Go here next").not(go),
+            Item::new("me", "Move to me").not(me),
+            Item::new("up", "Move up"),
+            Item::new("down", "Move down"),
+            Item::new("copy", "Duplicate"),
+            Item::new("delete", "Delete"),
+        ]
     }
 
-    fn hint(&mut self, r: Rect) {
-        let said = self.s.view.said.clone();
-        let (text, colour) = said.map_or((HINT.to_owned(), self.t.dim), |s| (s, self.t.text));
-        self.text(r, SMALL, colour, Align::Left, &text);
-    }
-
-    /// The list open, over everything else.
+    /// The list or menu open, over everything else.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn popups(&mut self, body: Rect) {
         let Some((pop, anchor)) = self.s.popup else {
             self.s.popup_rect = None;
@@ -1341,74 +1251,65 @@ impl Pen<'_, '_, '_> {
         };
         let v = self.s.view.clone();
         let items: Vec<Item> = match pop {
-            Pop::Routes => v
-                .routes
-                .iter()
-                .map(|f| Item {
-                    key: f.clone(),
-                    label: f
-                        .strip_suffix(".nav")
-                        .or_else(|| f.strip_suffix(".NAV"))
-                        .unwrap_or(f)
-                        .to_owned(),
-                    on: v.file.as_deref() == Some(f.as_str()),
-                })
-                .collect(),
+            Pop::Routes => {
+                let to = Item {
+                    on: v.to_waypoint,
+                    ..Item::new(TO_WAYPOINT_KEY, TO_WAYPOINT)
+                }
+                .not((!self.waypoint).then_some(NO_WAYPOINT))
+                .says(TO_WAYPOINT_SAYS);
+                let files = v.routes.iter().enumerate().map(|(i, f)| {
+                    let item = Item {
+                        on: v.file.as_deref() == Some(f.as_str()),
+                        ..Item::new(
+                            f,
+                            f.strip_suffix(".nav")
+                                .or_else(|| f.strip_suffix(".NAV"))
+                                .unwrap_or(f),
+                        )
+                    };
+                    if i == 0 {
+                        item.ruled()
+                    } else {
+                        item
+                    }
+                });
+                std::iter::once(to).chain(files).collect()
+            }
             Pop::Recall(id) => {
-                let now = id
-                    .and_then(|id| v.points.iter().find(|p| p.id == id).map(|p| p.spell))
-                    .or(self.s.recall);
+                let now = v.points.iter().find(|p| p.id == id).map(|p| p.spell);
                 RECALLS
                     .iter()
                     .map(|s| Item {
-                        key: s.to_string(),
-                        label: self.recall_name(*s),
                         on: now == Some(*s),
+                        ..Item::new(&s.to_string(), &self.recall_name(*s))
                     })
                     .collect()
             }
             Pop::Tidy => TIDY
                 .iter()
-                .map(|t| Item {
-                    key: t.to_string(),
-                    label: format!("Within {} metres of a straight line", tenths_words(*t)),
-                    on: false,
+                .map(|t| {
+                    Item::new(
+                        &t.to_string(),
+                        &format!("Within {} metres of the line", tenths_words(*t)),
+                    )
                 })
                 .collect(),
-            Pop::Step(_) => {
-                let mut items = Vec::new();
-                let mut add = |key: &str, label: &str| {
-                    items.push(Item {
-                        key: key.into(),
-                        label: label.into(),
-                        on: false,
-                    });
-                };
-                if self.steer_why().is_none() {
-                    add("go", "Go here next");
-                }
-                if v.here.is_some() {
-                    add("me", "Move to me");
-                }
-                add("up", "Move up");
-                add("down", "Move down");
-                add("copy", "Duplicate");
-                add("delete", "Delete");
-                items
-            }
+            Pop::Step(_) => self.step_items(),
+            Pop::Start => self.start_items(),
+            Pop::Route => self.route_items(),
+            Pop::Add => self.add_items(),
         };
-        let Some(key) = self.list_popup(body, anchor, &items) else {
+        let Some((key, line)) = self.list_popup(body, anchor, &items) else {
             return;
         };
         self.s.popup = None;
         match pop {
+            Pop::Routes if key == TO_WAYPOINT_KEY => self.to_waypoint = true,
             Pop::Routes => self.ask(NavRequest::Open(key)),
             Pop::Recall(id) => {
                 if let Ok(spell) = key.parse::<u32>() {
-                    match id {
-                        Some(id) => self.ask(NavRequest::Recall(id, spell)),
-                        None => self.s.recall = Some(spell),
-                    }
+                    self.ask(NavRequest::Recall(id, spell));
                 }
             }
             Pop::Tidy => {
@@ -1435,6 +1336,51 @@ impl Pen<'_, '_, '_> {
                     _ => {}
                 }
             }
+            Pop::Start => {
+                match key.as_str() {
+                    "first" => self.ask(NavRequest::Restart),
+                    "nearest" => self.ask(NavRequest::Nearest),
+                    _ => {
+                        if let Some(id) = self.s.current() {
+                            self.ask(NavRequest::GoTo(id));
+                        }
+                    }
+                }
+                if !v.running {
+                    self.run = Some(true);
+                }
+            }
+            Pop::Route => match key.as_str() {
+                "new" => self.ask(NavRequest::New),
+                "trail" => self.ask(NavRequest::TrailToRoute { back: false }),
+                "back" => self.ask(NavRequest::TrailToRoute { back: true }),
+                "dungeon" => self.ask(NavRequest::DungeonRoute),
+                "save as" => self.s.naming = Some(Naming::SaveAs),
+                "rename" => self.s.naming = Some(Naming::Rename),
+                "reverse" => self.ask(NavRequest::Reverse),
+                // Simplify's choices hang beside its line.
+                "tidy" => {
+                    let at = Rect::new(line.right() + self.u(2.0), line.y - self.u(6.0), 1.0, 0.0);
+                    self.open(Pop::Tidy, at);
+                }
+                "clear" => self.s.confirm_clear = true,
+                "clear trail" => self.ask(NavRequest::ClearCrumbs),
+                "delete" => self.s.confirm_delete = true,
+                _ => {}
+            },
+            Pop::Add => match key.as_str() {
+                "target" => self.add(NavNewStep::AtTarget, false),
+                "fitted" => self.ask(NavRequest::Add(NavNewStep::Fitted, NavAt::End)),
+                "checkpoint" => self.add(NavNewStep::Checkpoint, false),
+                "portal" => self.add(NavNewStep::Portal, false),
+                "vendor" => self.add(NavNewStep::Vendor, false),
+                "npc" => self.add(NavNewStep::Npc, false),
+                "jump" => self.add(NavNewStep::Jump, true),
+                "wait" => self.add(NavNewStep::Pause(NEW_WAIT_MS), true),
+                "chat" => self.add(NavNewStep::Chat(String::new()), true),
+                "recall" => self.add(NavNewStep::Recall(RECALLS[0]), true),
+                _ => {}
+            },
         }
     }
 }

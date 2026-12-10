@@ -14,6 +14,7 @@
 //! | `account-age` | admits a character two weeks old, or of an account that old |
 //! | `account <n>` | admits a character whose account's subscription is at least `<n>` |
 //! | `advocate` | admits an Advocate |
+//! | `past-lock` | stands past a locked door from where its dungeon is entered |
 //! | `event <name> on` or `off` | stands while the event `<name>` runs; `on` when it runs unless switched off |
 //! | `night`, `day` | stands at night, or by day, in the world's time |
 //! | `temporary` | stands for a while after something makes it, then goes |
@@ -48,6 +49,9 @@ pub enum Requirement {
     Account(u32),
     /// The character must be an Advocate.
     Advocate,
+    /// It stands past a locked door from where its dungeon is entered: a key or a lockpick to
+    /// reach.
+    PastLock,
     /// It stands only while the named event runs; whether the event runs unless switched off.
     Event { name: String, on: bool },
     /// It stands only at night.
@@ -86,6 +90,7 @@ impl Requirement {
             ("account-age", "") => Self::AccountAge,
             ("account", n) if n.parse::<u32>().is_ok() => Self::Account(n.parse().unwrap_or(0)),
             ("advocate", "") => Self::Advocate,
+            ("past-lock", "") => Self::PastLock,
             ("event", rest) => match rest.rsplit_once(' ') {
                 Some((name, "on")) if !name.is_empty() => Self::Event {
                     name: unescape(name),
@@ -119,6 +124,7 @@ impl fmt::Display for Requirement {
             Self::AccountAge => f.write_str("account-age"),
             Self::Account(n) => write!(f, "account {n}"),
             Self::Advocate => f.write_str("advocate"),
+            Self::PastLock => f.write_str("past-lock"),
             Self::Event { name, on } => {
                 write!(
                     f,
@@ -219,6 +225,7 @@ mod tests {
             Requirement::AccountAge,
             Requirement::Account(3),
             Requirement::Advocate,
+            Requirement::PastLock,
             Requirement::Event {
                 name: "Snowreap on Ice".into(),
                 on: false,

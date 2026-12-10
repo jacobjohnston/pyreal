@@ -291,8 +291,11 @@ pub mod pyreal {
     pub const USE_SPELL_SLOT_13: super::ActionId = super::ActionId(0x2000_0040);
     /// How many spell slot actions follow from [`USE_SPELL_SLOT_13`].
     pub const SPELL_SLOT_ACTIONS: u32 = 48;
-    /// Open the Travel window, or shut it. The first id past the spell slots.
-    pub const TOGGLE_TRAVEL: super::ActionId = super::ActionId(0x2000_0070);
+    /// Navigate to the waypoint: RynthSuite's Navigation window opens on a route there. The first
+    /// id past the spell slots; saved as `ToggleTravel`, the Travel window's key it was.
+    pub const NAVIGATE: super::ActionId = super::ActionId(0x2000_0070);
+    /// Open RynthSuite's dashboard (the RynthAi window), or shut it, while RynthSuite is enabled.
+    pub const TOGGLE_RYNTHSUITE: super::ActionId = super::ActionId(0x2000_0071);
 }
 
 /// The action names: the enum table the client writes an action out with (field `0x19` of a
@@ -978,7 +981,8 @@ pub mod names {
         (super::pyreal::USE_SPELL_SLOT_13.0 + 45, "UseSpellSlot_58"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 46, "UseSpellSlot_59"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 47, "UseSpellSlot_60"),
-        (super::pyreal::TOGGLE_TRAVEL.0, "ToggleTravel"),
+        (super::pyreal::NAVIGATE.0, "ToggleTravel"),
+        (super::pyreal::TOGGLE_RYNTHSUITE.0, "ToggleRynthSuite"),
     ];
 
     /// Every named action: the retail table, then this client's own.

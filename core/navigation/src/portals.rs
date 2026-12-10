@@ -137,6 +137,12 @@ impl PortalEdge {
             .iter()
             .any(|r| matches!(r, Requirement::Closed | Requirement::Temporary))
     }
+
+    /// Whether it stands past a locked door from where its dungeon is entered.
+    #[must_use]
+    pub fn past_lock(&self) -> bool {
+        self.requires.contains(&Requirement::PastLock)
+    }
 }
 
 /// A recall: a spell (cast, or cast by an item), or one every character has by command.

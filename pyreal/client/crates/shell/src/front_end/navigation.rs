@@ -2,13 +2,16 @@
 //! the window shows it, and the window's asks carried to it.
 
 use pyreal_horizon::ui::panels::navigation::{
-    NavAt, NavEnd, NavKind, NavNewStep, NavPicked, NavPointView, NavRequest, NavView,
+    MapSpot, NavAt, NavEnd, NavHuntArea, NavKind, NavNewStep, NavPicked, NavPlanned, NavPointView,
+    NavRequest, NavView,
 };
 use pyreal_plugin_api::BotFeature;
 use pyreal_plugin_host::automation::route_edit::{
-    self as edit, At, End, Kind, NavAsk, NewStep, NPC_CLASS, PORTAL_CLASS, VENDOR_CLASS,
+    self as edit, At, End, Kind, NavAsk, NewStep, PlannedStep, Spot, NPC_CLASS, PORTAL_CLASS,
+    VENDOR_CLASS,
 };
 use pyreal_plugin_host::automation::Native;
+use pyreal_plugin_host::places;
 
 /// The commands of other bots a chat step may hold, which Hunting a route does not send.
 const BOT_COMMANDS: [&str; 4] = ["/vt", "/ra", "/mt", "/ub"];
@@ -59,6 +62,11 @@ fn point_view(id: u64, p: &pyreal_plugin_api::Value) -> NavPointView {
         label,
         detail,
         at: edit::coords_of(p).map(|(ns, ew)| (narrow(ns), narrow(ew))),
+        spot: edit::coords_of(p).map(|(ns, ew)| {
+            let metres = |units: f64| (units + places::ORIGIN) * places::UNIT;
+            let up = p.get("position").get("z").as_f64().unwrap_or(0.0);
+            MapSpot::of(metres(ew), metres(ns), up)
+        }),
         ms: whole(ms_f),
         text,
         heading: whole(p.get("heading").as_f64().unwrap_or(0.0)) % 360,
@@ -67,6 +75,19 @@ fn point_view(id: u64, p: &pyreal_plugin_api::Value) -> NavPointView {
         spell: u32::try_from(p.get("spell").as_i64().unwrap_or(0)).unwrap_or(0),
         warn,
     }
+}
+
+/// The area Hunting an area keeps to, as the maps draw it.
+fn hunt_area(hunt: &pyreal_automation::HuntHandle) -> Option<NavHuntArea> {
+    let (c, radius) = hunt.hunt_area()?;
+    let (east, north, up) = c.global();
+    let (east, north) = (f64::from(east), f64::from(north));
+    let coords = |m: f64| narrow(m / places::UNIT - places::ORIGIN);
+    Some(NavHuntArea {
+        at: (coords(north), coords(east)),
+        spot: MapSpot::of(east, north, f64::from(up)),
+        radius_metres: radius,
+    })
 }
 
 /// The route open in `n`'s route editor, as the Navigation window shows it.
@@ -96,7 +117,7 @@ pub(crate) fn nav_view(n: &Native) -> NavView {
         e.said.clone()
     };
     let at = |p: &pyreal_primitives::Position| {
-        pyreal_plugin_host::places::coords(p).map(|(ns, ew)| (narrow(ns), narrow(ew)))
+        places::coords(p).map(|(ns, ew)| (narrow(ns), narrow(ew)))
     };
     let here = n.nav_here().and_then(|p| at(&p));
     let picked = n.nav_picked().map(|p| NavPicked {
@@ -110,6 +131,7 @@ pub(crate) fn nav_view(n: &Native) -> NavView {
         in_world: n.nav_here().is_some(),
         file: e.file.clone(),
         name: e.name(),
+        to_waypoint: e.to_waypoint,
         dirty: e.dirty,
         routes: n.route_names(),
         end: match e.end() {
@@ -123,6 +145,7 @@ pub(crate) fn nav_view(n: &Native) -> NavView {
         next: if hunts { n.hunt.next_point() } else { None },
         hunts,
         running: n.engine.is_on(BotFeature::CombatRoute),
+        no_route: n.hunt.route().is_none(),
         meta_says: n.engine.meta().map(|m| match &m.route {
             Some(r) => format!("The meta chooses the route: now {r}."),
             None => "The meta chooses the route: now none.".to_owned(),
@@ -145,7 +168,18 @@ pub(crate) fn nav_view(n: &Native) -> NavView {
         reach_tenths: whole(f64::from(n.nav_reach()) * 10.0),
         recalls: n.nav_recalls.clone(),
         run_refused: None,
+        hunt_area: if n.nav_here().is_some() && n.engine.is_on(BotFeature::CombatRoam) {
+            hunt_area(&n.hunt)
+        } else {
+            None
+        },
     }
+}
+
+/// A spot picked on a map, in metres.
+fn spot(s: MapSpot) -> Spot {
+    let (east, north, up) = s.metres();
+    Spot { east, north, up }
 }
 
 /// The window's ask as the route editor's.
@@ -162,6 +196,9 @@ pub(crate) fn ask_of(r: NavRequest) -> NavAsk {
         NavRequest::Open(f) => NavAsk::Open(f),
         NavRequest::Save => NavAsk::Save,
         NavRequest::SaveAs(n) => NavAsk::SaveAs(n),
+        NavRequest::SaveOver(n) => NavAsk::SaveOver(n),
+        NavRequest::AddOnMap(s, a) => NavAsk::AddOnMap(spot(s), at(a)),
+        NavRequest::MoveOnMap(id, s) => NavAsk::MoveOnMap(id, spot(s)),
         NavRequest::Rename(n) => NavAsk::Rename(n),
         NavRequest::Delete(f) => NavAsk::Delete(f),
         NavRequest::End(e) => NavAsk::End(match e {
@@ -198,6 +235,8 @@ pub(crate) fn ask_of(r: NavRequest) -> NavAsk {
             power,
             shift,
         } => NavAsk::Jump(id, f64::from(heading), power.min(100) * 10, shift),
+        NavRequest::JumpMine(id) => NavAsk::JumpMine(id),
+        NavRequest::TryJump(id) => NavAsk::TryJump(id),
         NavRequest::Recall(id, s) => NavAsk::Recall(id, s),
         NavRequest::Reverse => NavAsk::Reverse,
         NavRequest::Tidy(t) => NavAsk::Tidy(tenths(t)),
@@ -212,12 +251,38 @@ pub(crate) fn ask_of(r: NavRequest) -> NavAsk {
         NavRequest::ClearCrumbs => NavAsk::ClearCrumbs,
         NavRequest::TrailToRoute { back } => NavAsk::TrailToRoute { back },
         NavRequest::DungeonRoute => NavAsk::DungeonRoute,
+        NavRequest::NewRoute {
+            steps,
+            said,
+            to_waypoint,
+        } => NavAsk::NewRoute {
+            steps: steps
+                .into_iter()
+                .map(|(step, at)| {
+                    let step = match step {
+                        NavPlanned::Point => PlannedStep::Point,
+                        NavPlanned::Portal { name, exit } => PlannedStep::Portal {
+                            name,
+                            exit: spot(exit),
+                        },
+                        NavPlanned::Recall(s) => PlannedStep::Recall(s),
+                        NavPlanned::Chat(t) => PlannedStep::Chat(t),
+                        NavPlanned::Pause(ms) => PlannedStep::Pause(ms),
+                    };
+                    (step, spot(at))
+                })
+                .collect(),
+            said,
+            to_waypoint,
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use pyreal_horizon::ui::panels::navigation::{NavAt, NavEnd, NavKind, NavNewStep, NavRequest};
+    use pyreal_horizon::ui::panels::navigation::{
+        MapSpot, NavAt, NavEnd, NavKind, NavNewStep, NavRequest,
+    };
     use pyreal_plugin_host::automation::route_edit::{At, End, NavAsk, NewStep};
     use pyreal_plugin_host::automation::Native;
 
@@ -260,5 +325,56 @@ mod tests {
         assert!(v.points[1].warn.as_deref().unwrap_or("").contains("/vt"));
         assert!(!v.hunts, "no settings folder: nothing is followed");
         assert!(!v.in_world);
+    }
+
+    #[test]
+    fn a_spot_picked_on_the_map_comes_back_to_the_window_where_it_was_picked() {
+        let mut n = Native::open(None, "Thistledown", "Mira");
+        // A room of a dungeon whose floor runs south of its landblock's corner.
+        let picked = MapSpot::of(192.0 + 50.0, 246.0 * 192.0 - 100.0, -12.0);
+        n.nav_ask(super::ask_of(NavRequest::AddOnMap(picked, NavAt::End)));
+        let v = super::nav_view(&n);
+        let shown = v.points[0].spot.expect("a place");
+        assert!((shown.east - picked.east).abs() <= 25, "{shown:?}");
+        assert!((shown.north - picked.north).abs() <= 25, "{shown:?}");
+        assert_eq!(shown.up, picked.up);
+    }
+
+    /// The hunt's own state reaches the view the maps read: the middle where Hunting an area
+    /// started, in map coordinates and as a spot, and its radius in metres; none once it stops,
+    /// and the new middle when it starts again elsewhere.
+    #[test]
+    fn the_maps_get_the_area_hunting_an_area_keeps_to() {
+        use pyreal_automation::sample_hunt::Beat;
+        use pyreal_plugin_api::BotFeature;
+        let n = Native::open(None, "Thistledown", "Mira");
+        assert_eq!(super::nav_view(&n).hunt_area, None, "not in the world");
+        let mut b = Beat::new(vec![]);
+        b.switch(BotFeature::Combat, true).expect("allowed");
+        b.switch(BotFeature::CombatRoam, true).expect("allowed");
+        b.run_for(2.0);
+        let a = super::hunt_area(&b.hunt).expect("hunting an area");
+        // Block A9B4 at 60, 60 metres in.
+        assert!(
+            (a.at.0 - 42.3).abs() < 1e-3 && (a.at.1 - 33.5).abs() < 1e-3,
+            "{a:?}"
+        );
+        assert_eq!(
+            a.spot,
+            MapSpot::of(169.0 * 192.0 + 60.0, 180.0 * 192.0 + 60.0, 0.0)
+        );
+        assert!((a.radius_metres - 60.0).abs() < f32::EPSILON);
+        b.switch(BotFeature::CombatRoam, false).expect("allowed");
+        b.run_for(1.0);
+        assert_eq!(super::hunt_area(&b.hunt), None, "stopped");
+        b.stand(Beat::off(240.0, 0.0));
+        b.switch(BotFeature::CombatRoam, true).expect("allowed");
+        b.run_for(1.0);
+        let moved = super::hunt_area(&b.hunt).expect("hunting again");
+        assert!(
+            (moved.at.1 - 34.5).abs() < 0.01,
+            "a map unit east: {moved:?}"
+        );
+        assert!((moved.at.0 - 42.3).abs() < 0.01, "{moved:?}");
     }
 }

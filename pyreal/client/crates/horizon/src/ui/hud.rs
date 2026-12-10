@@ -34,7 +34,6 @@ pub mod pad;
 mod rounded_tab;
 pub mod sense_marks;
 pub mod spell_slots;
-mod trip;
 pub mod waypoint_card;
 
 /// The chat type of the game's own feedback to the player: refusals and warnings.
@@ -44,6 +43,22 @@ const FEEDBACK_CHAT_TYPE: u8 = 0x1A;
 /// units: the spell bar's tab keys, or in gamepad mode the left cross hotbar held up. The log
 /// window docked at the bottom left stops short of it.
 pub const FOOT_REACH: f32 = 380.0;
+
+/// The radar's reach where the world names none, in metres, and how many reaches it may zoom out
+/// to while it draws the land.
+const RADAR_REACH: f32 = 75.0;
+const RADAR_LAND_MOST: f32 = 4.0;
+
+/// The most metres across the radar shows: zoomed all the way out over the land.
+#[must_use]
+pub fn radar_widest(state: &GameState) -> f32 {
+    let reach = if state.radar_range > 0.0 {
+        state.radar_range
+    } else {
+        RADAR_REACH
+    };
+    2.0 * reach * RADAR_LAND_MOST
+}
 
 /// The hotbars' slots across the screen, the same for every row: their left edge and width,
 /// centred on the middle. The parameter bar and the EXP bar share them.
@@ -215,8 +230,12 @@ pub struct Hud {
     pub sign_in_ask: crate::ui::quiet::SignInAsk,
     /// The damage and healing numbers over bodies in the world.
     pub combat_numbers: crate::ui::combat_numbers::CombatNumbers,
+    /// What attacks set off, and the player's Dirty Fighting effects still up.
+    pub procs: crate::ui::procs::Procs,
     /// The text over a route's points near the character, with where each falls on screen.
     pub nav_labels: Vec<(f32, f32, String)>,
+    /// The Navigation card's route lines, while a route is walked or recorded.
+    pub nav_card: Option<crate::nav_marks::NavCard>,
     /// The main menu entry whose sub-menu is open.
     menu_open: Option<usize>,
     /// The open sub-menu's rows as drawn this frame: each entry's name and its key.
@@ -308,12 +327,10 @@ pub struct Hud {
     /// keeps while that still serves.
     pub above_ask: Option<pyreal_client_contract::overlay::AboveAsk>,
     above_last: Option<pyreal_client_contract::overlay::AboveAsk>,
-    /// The trip's way as the radar drew it this frame, piece by piece.
-    pub trip_on_radar: Vec<[(f32, f32); 2]>,
-    /// Whether the waypoint card offers Walk There at all.
-    pub walk_to: crate::ui::travel::WalkTo,
     /// What the health bars over creatures remember.
     pub plates: crate::ui::plates::Plates,
+    /// The game was last told the health bars are off; it takes them as on until told.
+    health_bars_off_told: bool,
     /// The corpses of the player's kills, for the radar.
     pub kills: crate::ui::awareness::Kills,
     /// How far the radar may zoom out, in its reaches: 1, or 4 while it draws the land.
@@ -532,10 +549,11 @@ pub fn window_for_action(action: u32) -> Option<WindowId> {
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0 => {
             WindowId::BugReport
         }
-        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_TRAVEL.0 => WindowId::Travel,
-        // Command Buttons is a tab of the Settings window.
+        // Navigate's key, offered with RynthSuite's Navigation window.
+        a if a == pyreal_client_contract::actions::pyreal::NAVIGATE.0 => WindowId::Navigation,
+        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0 => WindowId::RynthAi,
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS.0 => {
-            WindowId::Options
+            WindowId::CommandButtons
         }
         // The death recap's and Sense's keys, for the Journal's Deaths and Sense tabs.
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_DEATH_RECAP.0 => {
@@ -544,6 +562,14 @@ pub fn window_for_action(action: u32) -> Option<WindowId> {
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_SENSE.0 => WindowId::Journal,
         _ => return None,
     })
+}
+
+/// The key page's rows, without the keys of RynthSuite's windows while it is off.
+pub fn offer_rynthsuite_keys(keys: &mut crate::ui::game::KeyBindingsView, rynthsuite: bool) {
+    if !rynthsuite {
+        keys.rows
+            .retain(|r| !window_for_action(r.action).is_some_and(WindowId::is_rynthsuite));
+    }
 }
 
 /// The system a window key belongs to, where its window holds more than that system.
@@ -644,10 +670,15 @@ impl Hud {
                     windows.toggle_deaths(ctx.time);
                 } else if action == pyreal_client_contract::actions::pyreal::TOGGLE_SENSE.0 {
                     windows.toggle_sense(ctx.time);
-                } else if action
-                    == pyreal_client_contract::actions::pyreal::TOGGLE_COMMAND_BUTTONS.0
-                {
-                    windows.toggle_command_buttons(ctx.time);
+                } else if action == pyreal_client_contract::actions::pyreal::NAVIGATE.0 {
+                    if let Some(w) = windows.waypoints.active.clone() {
+                        let to = crate::ui::travel::Destination {
+                            name: w.label(),
+                            ns: w.ns,
+                            ew: w.ew,
+                        };
+                        windows.navigate(to, state, ctx.time, out);
+                    }
                 } else if (id != WindowId::Admin || state.is_admin)
                     && !key_surface(action).is_some_and(|s| windows.refuses(s))
                 {
@@ -818,6 +849,7 @@ impl Hud {
         self.level_banner_at = None;
         self.low_health = crate::ui::low_health::LowHealth::default();
         self.plates.left_world();
+        self.procs.left_world();
     }
 
     /// Whether the log-out question is up.
@@ -1057,13 +1089,23 @@ impl Hud {
         self.layout.editing = editing;
         self.layout.outlines.clear();
         // The names in the world first, under everything of the HUD.
+        // A world that sends every creature's health stops while the bars are off.
+        let bars = state.allows_feature(crate::ui::awareness::PLATES_FEATURE)
+            && self.awareness.health_bars != crate::ui::awareness::HealthBars::Off;
+        if self.health_bars_off_told == bars {
+            self.health_bars_off_told = !bars;
+            out.requests.push(UiRequest::HealthBars(bars));
+        }
+        self.procs.take(state, ctx.time);
         self.plates.follow(state, ctx.time, p.art);
+        self.plates.landed(&self.procs.landed, ctx.time, p.art);
         self.kills.follow(state, ctx.time);
         if !state.teleporting {
             self.nameplates(p, ctx, state);
             self.nav_labels(p);
         }
         self.combat_numbers.take(state, ctx.time);
+        self.combat_numbers.procs(&self.procs.landed, ctx.time);
         self.combat_numbers.draw(p, state, ctx.time);
         // An element a plugin hides is not drawn at all, and takes no pointer.
         macro_rules! element {
@@ -1319,7 +1361,7 @@ impl Hud {
         }
     }
 
-    /// What a row of the RynthAi Settings window asked of the HUD's layout.
+    /// What a row of the RynthSuite Settings window asked of the HUD's layout.
     pub(crate) fn rynth_ask(
         &mut self,
         ask: crate::ui::panels::rynth_settings::HudAsk,
@@ -1677,6 +1719,16 @@ impl Hud {
                     out.requests
                         .push(UiRequest::CombatSetAttackHeight { height: *h });
                 }
+                self.dirty_strip(p, state, *h, b, ctx.time);
+                if ctx.over(&b) {
+                    let missile = state.combat_mode == pyreal_client_contract::combat_mode::MISSILE;
+                    #[allow(clippy::cast_possible_truncation)] // LINT-OK: 1 to 3.
+                    let (title, lands) = height_tip(missile, *h as usize - 1);
+                    let mut lines = vec![lands.to_owned()];
+                    lines.extend(self.dirty_tip(state, *h, ctx.time));
+                    lines.push("Click to attack at this height.".into());
+                    self.tip(title, lines);
+                }
             }
             if dual_wield_melee(state) {
                 // Left of the window, level with the heights: two buttons 1.5 times as wide.
@@ -1844,14 +1896,71 @@ impl Hud {
                 let right = Rect::new(b.right(), ay, arrow, arrow);
                 glyphs::draw(p, glyphs::LEFT_ARROW, right, LIT_GOLD, GLYPH_EDGE);
             }
+            self.dirty_strip(p, state, height, b, ctx.time);
             if ctx.over(&b) {
                 let (title, lands) = height_tip(missile, band);
-                self.tip(
-                    title,
-                    vec![lands.into(), "Click to attack at this height.".into()],
-                );
+                let mut lines = vec![lands.to_owned()];
+                lines.extend(self.dirty_tip(state, height, ctx.time));
+                lines.push("Click to attack at this height.".into());
+                self.tip(title, lines);
             }
         }
+    }
+
+    /// The time the player's Dirty Fighting effects of attack `height` have left on the
+    /// selection, as a strip along the bottom of the height's button `b` that shortens as it runs
+    /// out.
+    fn dirty_strip(&self, p: &mut Painter<'_>, state: &GameState, height: u32, b: Rect, now: f64) {
+        use crate::ui::procs::{DIRTY_COLOUR, DIRTY_SECONDS};
+        if !self.combat_numbers.switches.shows_procs() {
+            return;
+        }
+        let Some(t) = &state.target else {
+            return;
+        };
+        let Some((_, left)) = self.procs.up(t.id, height, now) else {
+            return;
+        };
+        let k = p.scale;
+        #[allow(clippy::cast_possible_truncation)] // LINT-OK: a share.
+        let share = (left / DIRTY_SECONDS).clamp(0.0, 1.0) as f32;
+        let h = 3.0 * k;
+        let strip = Rect::new(b.x + 4.0 * k, b.bottom() - h - 2.0 * k, b.w - 8.0 * k, h);
+        p.fill(strip, 0xA000_0000);
+        p.fill(
+            Rect::new(strip.x, strip.y, strip.w * share, h),
+            DIRTY_COLOUR,
+        );
+    }
+
+    /// The attack heights' tip lines for Dirty Fighting: what it does at `height` when the player
+    /// has trained it, and how long the player's effects of that height have left on the
+    /// selection.
+    fn dirty_tip(&self, state: &GameState, height: u32, now: f64) -> Vec<String> {
+        use crate::ui::procs::{at_height, trained, Dirty};
+        if !trained(state) {
+            return Vec::new();
+        }
+        let does: Vec<&str> = at_height(height).into_iter().map(Dirty::does).collect();
+        let mut lines = vec![format!(
+            "Dirty Fighting at this height {}.",
+            does.join(" and ")
+        )];
+        let up = state
+            .target
+            .as_ref()
+            .and_then(|t| self.procs.up(t.id, height, now));
+        if let Some((spells, left)) = up {
+            let verb = if spells.len() == 1 { "is" } else { "are" };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // LINT-OK: seconds.
+            let secs = left.ceil().max(1.0) as u32;
+            let unit = if secs == 1 { "second" } else { "seconds" };
+            lines.push(format!(
+                "{} {verb} on your target for {secs} more {unit}.",
+                spells.join(" and ")
+            ));
+        }
+        lines
     }
 
     /// The aimed power on the gauge `bar` whose fill runs over `span`: the marks it settles on,
@@ -2874,11 +2983,11 @@ impl Hud {
         // The land under the markers, where the player chose it and the world allows it; the
         // radar zooms out further over it.
         let land = self.awareness.land(state);
-        self.radar_most = if land { 4.0 } else { 1.0 };
+        self.radar_most = if land { RADAR_LAND_MOST } else { 1.0 };
         let range = if state.radar_range > 0.0 {
             state.radar_range
         } else {
-            75.0
+            RADAR_REACH
         } * self.zoom();
         let radius = d / 2.0 - 16.0 * k;
         let at = state
@@ -3164,7 +3273,6 @@ impl Hud {
         }
         self.minimap_corpse(p, ctx, state, waypoints, (r, heading, range));
         self.minimap_waypoint(p, ctx, state, waypoints, (r, heading, range));
-        self.minimap_trip(p, state, (r, heading, range));
         // Zoom in (+) and back out (-), from the radar's full reach to a quarter of it.
         let mut zoom_button = None;
         for i in [0, 1] {
@@ -3223,9 +3331,9 @@ impl Hud {
         }
     }
 
-    /// The waypoint on the minimap `r` turned to `heading` with `range` metres to its rim: an
-    /// arrow on the rim the way to it with how far it is inside, and a mark where it stands while
-    /// it is in reach. Its buttons are the waypoint card's.
+    /// Where navigation points ([`crate::ui::waypoint::target`]) on the minimap `r` turned to
+    /// `heading` with `range` metres to its rim: an arrow on the rim the way to it with how far it
+    /// is inside, and a mark where it stands while it is in reach.
     fn minimap_waypoint(
         &mut self,
         p: &mut Painter<'_>,
@@ -3235,11 +3343,8 @@ impl Hud {
         (r, heading, range): (Rect, f32, f32),
     ) {
         use crate::ui::waypoint as wp;
-        let Some(w) = waypoints.active.clone() else {
-            return;
-        };
         let k = p.scale;
-        let way = state.here.map(|here| w.way_from(here));
+        let way = wp::target(self.nav_card.as_ref(), state, waypoints.active.as_ref());
         if let (Some((bearing, metres)), true) =
             (way, self.waypoint_style.on_radar() && !state.in_dungeon)
         {
@@ -4563,7 +4668,7 @@ pub fn window_key_action(id: WindowId) -> Option<u32> {
         WindowId::House => 0x1000_0018,
         WindowId::Admin => pyreal_client_contract::actions::pyreal::TOGGLE_ADMIN_WINDOW.0,
         WindowId::BugReport => pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0,
-        WindowId::Travel => pyreal_client_contract::actions::pyreal::TOGGLE_TRAVEL.0,
+        WindowId::RynthAi => pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE.0,
         _ => return None,
     })
 }

@@ -562,3 +562,53 @@ fn a_route_recorded_and_edited_in_the_navigation_window_is_followed_as_edited() 
     }
     dir.cleanup().expect("cleaned up");
 }
+
+/// A route walked once and finished walks again from its first point when Hunting a route is
+/// turned off and on, as a Start pressed again does.
+#[test]
+fn a_route_walked_once_walks_again_when_turned_on_again() {
+    let line = vec![(HERE.0, HERE.1 + STEP), (HERE.0, HERE.1 + 2.0 * STEP)];
+    let (mut run, mut dir) = rig(
+        "hunt-once-again",
+        &[("Line.nav", nav(4, &line))],
+        Vec::new(),
+    );
+    choose(
+        &mut run,
+        WhereToHunt {
+            route: Some("Line.nav".into()),
+            ..WhereToHunt::default()
+        },
+    );
+    let starts = |run: &mut PluginRun| {
+        log(run)
+            .iter()
+            .filter(|l| l.contains("walking to point 1 of 2"))
+            .count()
+    };
+    switch(&mut run, BotFeature::CombatRoute, true);
+    hunt_for(&mut run, 60, &mut Vec::new());
+    assert!(
+        has(&mut run, "Came to the end of Line."),
+        "{:#?}",
+        log(&mut run)
+    );
+    assert_eq!(starts(&mut run), 1);
+    switch(&mut run, BotFeature::CombatRoute, false);
+    run.place_player(HERE.0, HERE.1);
+    run.advance(0.5);
+    switch(&mut run, BotFeature::CombatRoute, true);
+    let (trail, _) = hunt_for(&mut run, 60, &mut Vec::new());
+    assert!(
+        trail.iter().any(|t| metres(*t, line[0]) <= 4.0),
+        "the first point again: {:#?}",
+        log(&mut run)
+    );
+    assert!(
+        trail.iter().any(|t| metres(*t, line[1]) <= 4.0),
+        "and the last: {:#?}",
+        log(&mut run)
+    );
+    assert_eq!(starts(&mut run), 2, "{:#?}", log(&mut run));
+    dir.cleanup().expect("cleaned up");
+}

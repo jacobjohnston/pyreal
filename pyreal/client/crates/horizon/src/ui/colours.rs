@@ -43,6 +43,14 @@ pub mod nav {
     pub const PAUSE: Argb = 0xFFF2_EEE6;
     /// A point of the route being recorded.
     pub const RECORDED: Argb = 0xFFFF_3D9A;
+    /// Show Line of Sight's line to the combat target: clear, and blocked.
+    pub const LOS_CLEAR: Argb = 0xFF20_E040;
+    pub const LOS_BLOCKED: Argb = 0xFFFF_3030;
+    /// The lines to the other monsters tested, softer: clear, and blocked.
+    pub const LOS_OTHER_CLEAR: Argb = 0xFF7F_C48A;
+    pub const LOS_OTHER_BLOCKED: Argb = 0xFFC9_8080;
+    /// The breadcrumb trail of where the character walked.
+    pub const BREADCRUMB: Argb = 0xFFD8_B070;
 }
 
 /// The log window's colour for one of the game's chat types, after the defaults players of other

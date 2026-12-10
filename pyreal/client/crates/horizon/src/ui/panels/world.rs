@@ -170,7 +170,6 @@ impl Windows {
     pub fn offers(&self, id: WindowId) -> bool {
         match id {
             WindowId::Admin => self.admin.allowed,
-            WindowId::Travel if !self.travel.enabled => false,
             id if id.is_rynthsuite() && !self.rynthsuite => false,
             _ => self.world.features.is_none_or(|f| id.offered(&f)),
         }

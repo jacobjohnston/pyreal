@@ -1,5 +1,5 @@
-//! The waypoint on the HUD: the radar's arrow and distance, and the waypoint card's Clear and
-//! Walk There under the radar while one is followed.
+//! The waypoint on the HUD: the radar's arrow and distance, and the waypoint card's End
+//! Navigation under the radar while one is followed.
 
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
@@ -20,7 +20,7 @@ fn standing() -> GameState {
 /// The waypoint card's button `label` as last drawn.
 pub(crate) fn card_button(h: &Harness, label: &str) -> Option<Rect> {
     h.ui.windows
-        .travel
+        .navigate
         .controls
         .iter()
         .find(|(n, _)| n == label)
@@ -63,26 +63,23 @@ fn clear_on_the_waypoint_card_clears_the_waypoint_and_the_ring_goes_with_it() {
     h.frame(&below);
     assert_eq!(h.ui.waypoint_ring, None);
     assert!(h.ui.windows.waypoints.active.is_some());
-    let at = middle(card_button(&h, "Clear").expect("Clear on the card"));
+    let at = middle(card_button(&h, "Clear Waypoint").expect("Clear on the card"));
     click(&mut h, &state, at);
     assert_eq!(h.ui.windows.waypoints.active, None, "cleared");
     assert_eq!(h.ui.waypoint_ring, None);
-    assert!(card_button(&h, "Clear").is_none(), "the card goes with it");
+    assert!(
+        card_button(&h, "Clear Waypoint").is_none(),
+        "the card goes with it"
+    );
 }
 
-/// With walking to a place held back, the card has no Walk There: Clear stands where it would,
-/// a click there asks for no walk, and the waypoint stays until Clear.
+/// The card has no Walk There: beside End Navigation a click walks nowhere, and the waypoint
+/// stays until End Navigation.
 #[test]
-fn the_card_has_no_walk_there_while_walking_is_held_back() {
+fn the_card_has_no_walk_there() {
     use pyreal_client_contract::UiRequest;
     let state = standing();
     let mut h = Harness::with_built_in_art();
-    assert_eq!(
-        h.ui.hud.walk_to.enabled,
-        pyreal_horizon::ui::travel::WALK_TO_ENABLED
-    );
-    h.ui.hud.walk_to.enabled = false;
-    h.ui.windows.travel.enabled = false;
     h.frame(&state);
     h.ui.windows.waypoints.set(Waypoint {
         ns: 40.9,
@@ -91,8 +88,7 @@ fn the_card_has_no_walk_there_while_walking_is_held_back() {
     });
     h.frame(&state);
     assert!(card_button(&h, "Walk There").is_none());
-    assert!(card_button(&h, "Travel").is_none());
-    let clear = card_button(&h, "Clear").expect("Clear");
+    let clear = card_button(&h, "Clear Waypoint").expect("Clear");
     let card =
         h.ui.hud
             .layout
@@ -101,8 +97,7 @@ fn the_card_has_no_walk_there_while_walking_is_held_back() {
             .find(|(n, _)| n == "waypoint")
             .map(|(_, r)| *r);
     let card = card.expect("the card is drawn");
-    // Where Walk There would be, beside Clear, a click walks nowhere.
-    let at = (clear.right() + 40.0, clear.y + clear.h / 2.0);
+    let at = (clear.right() + 20.0, clear.y + clear.h / 2.0);
     assert!(card.contains(at.0, at.1));
     h.move_to(at.0, at.1);
     h.frame(&state);
@@ -113,66 +108,13 @@ fn the_card_has_no_walk_there_while_walking_is_held_back() {
     assert!(!out
         .requests
         .iter()
-        .any(|q| matches!(q, UiRequest::TravelGo { .. })));
+        .any(|q| matches!(q, UiRequest::TravelGo { .. } | UiRequest::TravelPlan { .. })));
     assert!(
         h.ui.windows.waypoints.active.is_some(),
         "the waypoint stays"
     );
     click(&mut h, &state, middle(clear));
     assert_eq!(h.ui.windows.waypoints.active, None, "Clear stays");
-}
-
-/// Walk There on the card walks to the waypoint with no portal or recall, and keeps the
-/// waypoint; a world that denies walking to a place greys it, and a click on it walks nowhere.
-#[test]
-fn walk_there_on_the_card_walks_to_the_waypoint() {
-    use pyreal_client_contract::UiRequest;
-    use pyreal_plugin_api::{FeatureRule, WorldPolicy};
-    for allowed in [true, false] {
-        let mut state = standing();
-        if !allowed {
-            let mut policy = WorldPolicy::published(std::collections::BTreeMap::new());
-            policy.features.insert("walk_to".into(), FeatureRule::Deny);
-            state.world_policy = std::sync::Arc::new(policy);
-        }
-        let mut h = Harness::with_built_in_art();
-        h.ui.hud.walk_to.enabled = true;
-        h.frame(&state);
-        h.ui.windows.waypoints.set(Waypoint {
-            ns: 40.9,
-            ew: 34.9,
-            name: None,
-        });
-        h.frame(&state);
-        let at = middle(card_button(&h, "Walk There").expect("Walk There, greyed or not"));
-        h.move_to(at.0, at.1);
-        h.frame(&state);
-        h.press();
-        let mut out = h.frame(&state);
-        h.release();
-        out.requests.extend(h.frame(&state).requests);
-        let asked = out.requests.iter().find_map(|q| match q {
-            UiRequest::TravelGo {
-                target,
-                portals,
-                recalls,
-                ..
-            } => Some((*target, *portals, *recalls)),
-            _ => None,
-        });
-        if allowed {
-            let (target, portals, recalls) = asked.expect("a walk");
-            assert!(!portals && !recalls);
-            let (ns, ew) = pyreal_horizon::ui::panels::map::spot(&target);
-            assert!((ns - 40.9).abs() < 1e-6 && (ew - 34.9).abs() < 1e-6);
-            assert!(
-                h.ui.windows.waypoints.active.is_some(),
-                "the waypoint is kept"
-            );
-        } else {
-            assert_eq!(asked, None);
-        }
-    }
 }
 
 /// The radar shows how far the waypoint is beside its arrow on the rim, counting down as the
@@ -340,16 +282,26 @@ fn share_waypoint_on_the_map_puts_its_name_and_place_on_the_chat_line_as_plain_t
     h.ui.windows
         .open(pyreal_horizon::ui::panels::WindowId::Map, 0.0);
     h.frame(&state);
-    let share = |h: &Harness| {
+    // Share Location on the menu of the waypoint's marker, the map zoomed in on it.
+    h.ui.windows.map_view.zoom = 8.0;
+    h.ui.windows.map_view.centre = pyreal_horizon::ui::panels::map::map_pixel(40.9, -34.9);
+    h.frame(&state);
+    let share = |h: &mut Harness, state: &GameState| {
+        let mark = h.ui.windows.map_view.waypoint_mark.expect("the marker");
+        h.move_to(middle(mark).0, middle(mark).1);
+        h.frame(state);
+        h.input.pressed[1] = true;
+        h.frame(state);
+        h.frame(state);
         h.ui.windows
             .map_view
-            .bar
+            .menu_rows
             .iter()
-            .find(|(n, _)| *n == "Share Waypoint")
-            .map(|(_, r)| (r.x + r.w / 2.0, r.y + r.h / 2.0))
-            .expect("Share Waypoint")
+            .find(|(n, ..)| *n == "Share Location")
+            .map(|(_, r, _)| middle(*r))
+            .expect("Share Location")
     };
-    let at = share(&h);
+    let at = share(&mut h, &state);
     let mut out = click_out(&mut h, &state, at);
     out.extend(h.frame(&state).requests);
     const SHARED: &str = "Holtburg road at 40.9N, 34.9W";
@@ -369,7 +321,7 @@ fn share_waypoint_on_the_map_puts_its_name_and_place_on_the_chat_line_as_plain_t
         chat_draft: SHARED.into(),
         ..state
     };
-    let at = share(&h);
+    let at = share(&mut h, &state);
     let mut out = click_out(&mut h, &state, at);
     out.extend(h.frame(&state).requests);
     assert_eq!(
@@ -386,4 +338,43 @@ fn share_waypoint_on_the_map_puts_its_name_and_place_on_the_chat_line_as_plain_t
         pyreal_horizon::ui::waypoint::share_text(&bare),
         "40.9N, 34.9W"
     );
+}
+
+/// The ring round the character and the radar's arrow point where the Navigation card's compass
+/// does: a route's step ahead of the waypoint, and the waypoint again once no route is walked.
+#[test]
+fn the_ring_and_the_radar_point_to_a_routes_step_ahead_of_the_waypoint() {
+    let state = standing();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.options.waypoint_style = pyreal_horizon::ui::waypoint::WaypointStyle::Both;
+    h.ui.windows.waypoints.set(Waypoint {
+        ns: 40.9,
+        ew: 34.9,
+        name: Some("Holtburg road".into()),
+    });
+    h.frame(&state);
+    let to_waypoint = h.ui.waypoint_ring.expect("the ring").bearing;
+    h.ui.hud.nav_card = Some(pyreal_horizon::nav_marks::NavCard {
+        route: "Holtburg Loop".into(),
+        step: "Waypoint 2 of 10".into(),
+        place: None,
+        next: None,
+        left: None,
+        bearing: Some(3.0),
+        metres: Some(18.0),
+    });
+    h.frame(&state);
+    let ring = h.ui.waypoint_ring.expect("the ring");
+    assert!((ring.bearing - 3.0).abs() < 1e-6, "{}", ring.bearing);
+    let radar = h.ui.hud.waypoint_distance.as_ref().map(|(t, _)| t.as_str());
+    assert_eq!(
+        radar,
+        Some("18 m"),
+        "the radar's arrow tells the step's distance"
+    );
+    h.ui.hud.nav_card = None;
+    h.frame(&state);
+    let ring = h.ui.waypoint_ring.expect("the ring");
+    assert!((ring.bearing - to_waypoint).abs() < 1e-6);
 }

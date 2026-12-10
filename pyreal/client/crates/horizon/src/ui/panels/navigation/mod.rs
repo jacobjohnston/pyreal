@@ -6,25 +6,33 @@
 //! route is saved, saved under a name, renamed, deleted; the hunt is started, stopped and sent to
 //! a step. Beside the list a map shows the route, the breadcrumb trail and the character.
 //!
+//! It is drawn in RynthSuite's flat look at the dashboard's Size, in five bands: the status with
+//! Start and its menu, the route bar with the Route menu, the step list and its map, the selected
+//! step's bar, and the add bar with the Add Step menu.
+//!
 //! The window only draws and asks: its changes go out as the Automation window's
 //! [`CombatRequest::Nav`] (and a [`AutomationRequest::Switch`] for Start and Stop), and what the
-//! client holds comes in as a [`NavView`]. Where Pyreal has nothing behind one of RynthAi's
-//! controls it is drawn greyed and says why.
+//! client holds comes in as a [`NavView`]. What can't be done now is greyed and says why.
 
 mod draw;
+mod ground;
 mod pen;
+pub mod underground;
 
 use pyreal_plugin_api::BotFeature;
 use pyreal_rynthai_panel::theme::Theme;
+use pyreal_rynthai_panel::ui::{Face, Ui};
 
-use super::automation::{AutomationRequest, CombatRequest, ReachAsk};
+use super::automation::{AutomationRequest, CombatRequest};
 use super::Windows;
 use crate::draw::Rect;
 use crate::ui::game::GameState;
 use crate::ui::input::vk;
 use crate::ui::kit::Ctx;
-use crate::ui::paint::Painter;
+use crate::ui::paint::{Align, Painter};
 
+pub use draw::TO_WAYPOINT;
+pub use ground::metres as map_metres;
 use pen::{Pen, Typing};
 
 /// How a route ends.
@@ -58,6 +66,35 @@ pub enum NavKind {
     Other,
 }
 
+/// A place in the world to a centimetre: metres times a hundred east and north of the world's
+/// south-west corner, and up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MapSpot {
+    pub east: i32,
+    pub north: i32,
+    pub up: i32,
+}
+
+impl MapSpot {
+    /// The spot `east`, `north` and `up` metres.
+    #[must_use]
+    pub fn of(east: f64, north: f64, up: f64) -> Self {
+        let cm = |m: f64| pyreal_primitives::num::to_i32_f64((m * 100.0).round());
+        Self {
+            east: cm(east),
+            north: cm(north),
+            up: cm(up),
+        }
+    }
+
+    /// Metres east, north and up.
+    #[must_use]
+    pub fn metres(self) -> (f64, f64, f64) {
+        let m = |cm: i32| f64::from(cm) / 100.0;
+        (m(self.east), m(self.north), m(self.up))
+    }
+}
+
 /// One step as the window lists it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NavPointView {
@@ -70,6 +107,8 @@ pub struct NavPointView {
     pub detail: String,
     /// Its map coordinates, north-south and east-west.
     pub at: Option<(f32, f32)>,
+    /// Its place and height, for the Dungeon Map.
+    pub spot: Option<MapSpot>,
     /// A wait's length, milliseconds.
     pub ms: u32,
     /// A chat step's line.
@@ -96,6 +135,18 @@ pub struct NavPicked {
     pub placed: bool,
 }
 
+/// The area Hunting an area keeps to: where it started and how far from there it may roam.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NavHuntArea {
+    /// The middle's map coordinates, north-south and east-west.
+    pub at: (f32, f32),
+    /// The middle's place and height.
+    pub spot: MapSpot,
+    /// How far from the middle it may roam, metres (RynthAi's Hunt Radius, whose yards are
+    /// metres).
+    pub radius_metres: f32,
+}
+
 /// What the client holds for the window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavView {
@@ -104,6 +155,8 @@ pub struct NavView {
     pub file: Option<String>,
     /// Its name as shown.
     pub name: String,
+    /// It is the route to the waypoint, walked with no file.
+    pub to_waypoint: bool,
     /// Changed since it was opened or saved.
     pub dirty: bool,
     /// The route files in the routes folder.
@@ -118,6 +171,8 @@ pub struct NavView {
     pub hunts: bool,
     /// Hunting a route is on.
     pub running: bool,
+    /// Hunting a route has no route chosen to walk.
+    pub no_route: bool,
     /// While a meta is on, what it chose.
     pub meta_says: Option<String>,
     /// How far the hunt has got, in a sentence.
@@ -139,7 +194,7 @@ pub struct NavView {
     pub picked: Option<NavPicked>,
     /// The character stands indoors, where a route can be made of the rooms.
     pub in_dungeon: bool,
-    /// A route of the dungeon's rooms is waited for.
+    /// A route of the dungeon's patrol lap is waited for.
     pub rooms_waited: bool,
     /// How near a step counts as reached, in tenths of a metre.
     pub reach_tenths: u32,
@@ -147,6 +202,8 @@ pub struct NavView {
     pub recalls: Vec<(u32, String)>,
     /// Why Hunting a route can't be switched on, by the world or a plugin holding it.
     pub run_refused: Option<String>,
+    /// While Hunting an area is on with a Hunt Radius, the area it keeps to.
+    pub hunt_area: Option<NavHuntArea>,
 }
 
 impl Default for NavView {
@@ -155,6 +212,7 @@ impl Default for NavView {
             in_world: false,
             file: None,
             name: "New route".into(),
+            to_waypoint: false,
             dirty: false,
             routes: Vec::new(),
             end: NavEnd::Loop,
@@ -163,6 +221,7 @@ impl Default for NavView {
             next: None,
             hunts: false,
             running: false,
+            no_route: false,
             meta_says: None,
             progress: String::new(),
             said: None,
@@ -178,6 +237,7 @@ impl Default for NavView {
             reach_tenths: 20,
             recalls: Vec::new(),
             run_refused: None,
+            hunt_area: None,
         }
     }
 }
@@ -221,8 +281,10 @@ pub enum NavRequest {
     /// The route file of this name opened, and followed by Hunting a route.
     Open(String),
     Save,
-    /// Saved under this name, and followed.
+    /// Saved under this name, and followed. Refused when another route has the name.
     SaveAs(String),
+    /// Saved under this name over the route that has it, whose old copy is kept.
+    SaveOver(String),
     Rename(String),
     /// The route file of this name deleted.
     Delete(String),
@@ -234,6 +296,10 @@ pub enum NavRequest {
     Duplicate(Vec<u64>),
     /// The step moved to where the character stands.
     MoveToMe(u64),
+    /// A waypoint at a spot picked on the Dungeon Map.
+    AddOnMap(MapSpot, NavAt),
+    /// The step moved to a spot picked on the Dungeon Map.
+    MoveOnMap(u64, MapSpot),
     Chat(u64, String),
     /// A wait's length, milliseconds.
     Pause(u64, u32),
@@ -244,9 +310,14 @@ pub enum NavRequest {
         power: u32,
         shift: bool,
     },
+    /// The jump step faced the way the character faces (RynthAi's Mine).
+    JumpMine(u64),
+    /// The jump step tried where the character stands.
+    TryJump(u64),
     Recall(u64, u32),
     Reverse,
-    /// Points on a straight line within this many tenths of a metre taken out.
+    /// RynthAi's Simplify: waypoints within this many tenths of a metre of the line kept taken
+    /// out.
     Tidy(u32),
     Clear,
     Undo,
@@ -267,31 +338,48 @@ pub enum NavRequest {
     },
     /// The route made from the rooms of the dungeon the character is in.
     DungeonRoute,
+    /// A new route of these steps, each at its spot, walked once and not saved (Navigate's
+    /// plan), with the window's line.
+    NewRoute {
+        steps: Vec<(NavPlanned, MapSpot)>,
+        said: String,
+        /// The route to the waypoint, which Hunting a route follows with no file.
+        to_waypoint: bool,
+    },
 }
 
-/// Where new steps go, as the window's choice says.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Insert {
-    /// After the step selected (RynthAi's Below).
-    #[default]
-    After,
-    /// Before it (Above).
-    Before,
-    /// At the end.
-    End,
+/// A step of a route made whole at once (Navigate's plan).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavPlanned {
+    Point,
+    /// Use the portal of this name; it lets out at `exit`.
+    Portal {
+        name: String,
+        exit: MapSpot,
+    },
+    Recall(u32),
+    Chat(String),
+    /// A wait, milliseconds.
+    Pause(u32),
 }
 
-/// A list a box of the window opened.
+/// A list or menu a control of the window opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pop {
     /// The route files.
     Routes,
-    /// The recall spells, for the step of this number, or a new one.
-    Recall(Option<u64>),
-    /// Tidy Up's tolerances.
+    /// The recall spells, for the step of this number.
+    Recall(u64),
+    /// Simplify's tolerances.
     Tidy,
     /// What can be done with the step of this number (its right-click menu).
     Step(u64),
+    /// Start's menu: where the route starts or goes on from.
+    Start,
+    /// What is done to the whole route.
+    Route,
+    /// The steps added by kind.
+    Add,
 }
 
 /// A name being typed for Save As or Rename.
@@ -301,41 +389,81 @@ pub enum Naming {
     Rename,
 }
 
-/// RynthAi's Wait tiles, seconds.
-pub const WAITS: [u32; 7] = [1, 3, 5, 10, 15, 30, 60];
-/// Tidy Up's tolerances, tenths of a metre (RynthAi's 0.5 to 5 metres).
-pub const TIDY: [u32; 5] = [5, 10, 20, 30, 50];
+/// The wait a Wait step is added with, milliseconds.
+pub const NEW_WAIT_MS: u32 = 3000;
+/// Simplify's tolerances, tenths of a metre (RynthAi's 0.2 to 10 metres).
+pub const TIDY: [u32; 6] = [2, 5, 10, 20, 50, 100];
 /// A recorded point's spacing, tenths of a metre (RynthAi's 1 to 50 metres).
 pub const SPACING: (u32, u32) = (10, 500);
-/// A step's reach, tenths of a metre.
-pub const REACH: (u32, u32) = (5, 200);
+
+/// How the map beside the step list is zoomed and moved from its fit.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MapZoom {
+    /// Notches of zoom from the fit: in above 0, out below.
+    pub notches: i32,
+    /// Metres east and north the middle is moved from the fit's.
+    pub pan: (f32, f32),
+    /// Where the pointer was in a drag under way.
+    drag: Option<(f32, f32)>,
+    /// Whether it was zoomed over a dungeon, to start again over the world and back.
+    indoors: Option<bool>,
+    /// The most notches out it may go now: outdoors, as far as the world map reaches.
+    pub least: i32,
+}
+
+impl MapZoom {
+    /// Times the fit's pixels a metre.
+    #[must_use]
+    pub fn times(&self) -> f32 {
+        ground::NOTCH.powi(self.notches)
+    }
+
+    /// Zoomed `by` notches; back at the fit, the map fits the route again.
+    pub fn notch(&mut self, by: i32) {
+        self.notches = (self.notches + by).clamp(self.least.min(0), ground::NOTCHES.1);
+        if self.notches == 0 {
+            self.pan = (0.0, 0.0);
+        }
+    }
+}
 
 /// The window's state between frames.
 #[derive(Debug, Default)]
 pub struct NavigationPanel {
     /// What the client last said.
     pub view: NavView,
+    /// A line the interface says in the window's foot, over the client's, until the client says
+    /// another (Navigate finding no way).
+    pub note: Option<String>,
     /// The steps selected, by number, in the order chosen.
     pub selected: Vec<u64>,
-    /// Where new steps go.
-    pub insert: Insert,
     /// Save As or Rename waits for a name.
     pub naming: Option<Naming>,
     /// Delete waits for a yes; Clear waits for a yes.
     pub confirm_delete: bool,
     pub confirm_clear: bool,
-    /// The wait a Wait step is added with, seconds, and the line a Chat step is added with.
-    pub wait_seconds: u32,
-    pub chat_line: String,
-    /// The recall a Recall step is added with.
-    pub recall: Option<u32>,
+    /// Save As waits for a yes to write over the route of this name.
+    pub confirm_replace: Option<String>,
+    /// A step was added whose value is set in the step bar: it is selected when it comes.
+    select_added: Option<Vec<u64>>,
     popup: Option<(Pop, Rect)>,
     popup_rect: Option<Rect>,
     popup_scroll: f32,
     list_scroll: f32,
+    /// The step list has the keyboard's Delete and Ctrl+Z: it was pressed in last.
+    list_focus: bool,
+    /// Where the step list was drawn last.
+    list_area: Option<Rect>,
     typing: Vec<Typing>,
     /// The list scrolls to show the step walked to next when it changes.
     followed_next: Option<usize>,
+    /// How the map is zoomed and moved.
+    pub map_zoom: MapZoom,
+    /// Where the map stood and the steps it drew this frame, by number and where, for tests.
+    pub map_view: Option<crate::ui::dungeon_view::View>,
+    pub map_steps: Vec<(u64, (f32, f32))>,
+    /// The dungeon rooms of the landblocks the route's steps stand in.
+    pub underground: underground::Underground,
     /// The window's controls this frame by name, for tests.
     pub controls: Vec<(String, Rect)>,
     /// Every line of text the window showed this frame, for tests.
@@ -357,16 +485,21 @@ impl NavigationPanel {
             || self.naming.is_some()
             || self.confirm_delete
             || self.confirm_clear
+            || self.confirm_replace.is_some()
     }
 
     /// The window is closed: what was open in it is let go.
     pub fn closed(&mut self) {
+        self.list_focus = false;
+        self.list_area = None;
         self.typing.clear();
         self.popup = None;
         self.popup_rect = None;
         self.naming = None;
         self.confirm_delete = false;
         self.confirm_clear = false;
+        self.confirm_replace = None;
+        self.map_zoom = MapZoom::default();
     }
 
     /// What the client holds now.
@@ -374,6 +507,16 @@ impl NavigationPanel {
         // A selection of steps gone is let go.
         self.selected
             .retain(|id| view.points.iter().any(|p| p.id == *id));
+        // The step just added for its value to be set is selected.
+        if let Some(before) = &self.select_added {
+            if let Some(p) = view.points.iter().find(|p| !before.contains(&p.id)) {
+                self.selected = vec![p.id];
+                self.select_added = None;
+            }
+        }
+        if view.said != self.view.said {
+            self.note = None;
+        }
         self.view = view;
     }
 
@@ -412,7 +555,12 @@ impl Windows {
             })
         };
         let running = a.features.get(&route).is_some_and(|v| v.on);
+        let places = self.world_places(p.art, state);
         let panel = &mut self.navigation;
+        let steps: Vec<(f32, f32)> = panel.view.points.iter().filter_map(|p| p.at).collect();
+        panel
+            .underground
+            .follow(crate::art::AcArt::ac_data(p.art), &steps);
         panel.view.running = running;
         panel.view.run_refused = refused;
         if !state.in_world {
@@ -420,19 +568,45 @@ impl Windows {
         }
         panel.controls.clear();
         panel.texts.clear();
+        panel.map_steps.clear();
+        panel.map_view = None;
         let theme = Theme::of(ctx, self.options_page.rynth_colours.custom());
+        // At the dashboard's size, as every RynthSuite view.
+        let size = self.rynthai.state.prefs.size;
+        let time = ctx.time;
         let mut pen = Pen {
-            p,
-            ctx,
-            t: theme,
+            ui: Ui::with_theme(p, ctx, size, theme),
             s: panel,
+            g: ground::Ground {
+                state,
+                map: &mut self.map_view,
+                dungeon: &mut self.dungeon,
+                discovery: &mut self.discovery,
+                places,
+                time,
+                awareness: self.options_page.awareness,
+            },
             asks: Vec::new(),
             run: None,
-            reach: None,
-            tip: None,
+            waypoint: self.waypoints.active.is_some(),
+            to_waypoint: false,
         };
         pen.frame(body);
-        let (asks, run, reach, tip) = (pen.asks, pen.run, pen.reach, pen.tip);
+        pen.ui.flush_text();
+        let Pen {
+            ui,
+            asks,
+            run,
+            to_waypoint,
+            ..
+        } = pen;
+        // To Waypoint is planned afresh from where the character stands.
+        if to_waypoint {
+            self.navigate.typed = Some(String::new());
+        }
+        let (controls, texts, tip) = ui.finish();
+        self.navigation.controls = controls;
+        self.navigation.texts.extend(texts);
         if self.tip.is_none() {
             self.tip = tip;
         }
@@ -440,36 +614,29 @@ impl Windows {
             self.automation
                 .request(AutomationRequest::Switch { feature: route, on });
         }
-        if let Some(tenths) = reach {
-            self.automation
-                .combat_request(CombatRequest::Reach(ReachAsk::Nav(tenths)));
-        }
         for ask in asks {
             self.automation.combat_request(CombatRequest::Nav(ask));
         }
     }
 }
 
-impl Pen<'_, '_, '_> {
+impl Pen<'_, '_, '_, '_> {
     fn frame(&mut self, body: Rect) {
         if !self.s.view.in_world {
             self.s.popup = None;
-            let r = Rect::new(
-                body.x,
-                body.y + body.h / 2.0 - self.u(12.0),
-                body.w,
-                self.u(24.0),
-            );
+            let dim = self.ui.t.dim;
             self.text(
-                r,
-                pen::TEXT,
-                self.t.dim,
-                crate::ui::paint::Align::Centre,
+                body,
+                Face::Narrow11,
+                dim,
+                Align::Centre,
                 "No character in the world.",
             );
             return;
         }
         self.escape();
+        self.list_focus();
+        self.list_keys();
         let covered = self.cover();
         self.body(body);
         self.uncover(covered);
@@ -478,20 +645,58 @@ impl Pen<'_, '_, '_> {
 
     /// Escape outside a box closes the list or the question open.
     fn escape(&mut self) {
-        if self.s.typing() || !self.ctx.input.keys.contains(&vk::ESCAPE) {
+        if self.s.typing() || !self.ui.ctx.input.keys.contains(&vk::ESCAPE) {
             return;
         }
         if self.s.popup.is_some() {
             self.s.popup = None;
         } else if self.s.naming.is_some() {
             self.s.naming = None;
-        } else if self.s.confirm_delete || self.s.confirm_clear {
+        } else if self.s.confirm_delete || self.s.confirm_clear || self.s.confirm_replace.is_some()
+        {
             self.s.confirm_delete = false;
             self.s.confirm_clear = false;
+            self.s.confirm_replace = None;
         } else {
             return;
         }
-        self.ctx.input.take_key(vk::ESCAPE);
+        self.ui.ctx.input.take_key(vk::ESCAPE);
+    }
+
+    /// A press in the step list gives it Delete and Ctrl+Z; one anywhere else takes them away.
+    /// Taken before any control of the window takes the press.
+    fn list_focus(&mut self) {
+        let input = &*self.ui.ctx.input;
+        if input.pressed[0] || input.pressed[1] {
+            let area = self.s.list_area.take();
+            self.s.list_focus = area.is_some_and(|a| input.hover(&a));
+        }
+    }
+
+    /// Delete removes the selected steps and Ctrl+Z undoes, while the step list has the focus
+    /// and no box has the keyboard.
+    fn list_keys(&mut self) {
+        /// The Z key.
+        const Z: usize = 0x5A;
+        if !self.s.list_focus || self.s.typing() || self.s.naming.is_some() {
+            return;
+        }
+        let input = &mut *self.ui.ctx.input;
+        if input.text_focus || input.edit.held() {
+            return;
+        }
+        if input.ctrl && input.keys.contains(&Z) {
+            input.take_key(Z);
+            if self.s.view.can_undo {
+                self.ask(NavRequest::Undo);
+            }
+            return;
+        }
+        let delete = input.take_key(vk::DELETE) | input.take_key(vk::BACK);
+        if delete && !self.s.selected.is_empty() && self.steps_why().is_none() {
+            let chosen = std::mem::take(&mut self.s.selected);
+            self.ask(NavRequest::Remove(chosen));
+        }
     }
 
     /// Opens the list `pop` under `anchor`.
@@ -500,13 +705,18 @@ impl Pen<'_, '_, '_> {
         self.s.popup_scroll = 0.0;
     }
 
-    /// Where a new step goes, by the choice and the selection.
+    /// Where a new step goes: after the step selected, else at the end.
     fn at(&self) -> NavAt {
-        match (self.s.insert, self.s.current()) {
-            (Insert::After, Some(id)) => NavAt::After(id),
-            (Insert::Before, Some(id)) => NavAt::Before(id),
-            _ => NavAt::End,
+        self.s.current().map_or(NavAt::End, NavAt::After)
+    }
+
+    /// Adds a step of `kind`; one whose value is set in the step bar is selected when it comes.
+    fn add(&mut self, kind: NavNewStep, select: bool) {
+        let at = self.at();
+        if select {
+            self.s.select_added = Some(self.s.view.points.iter().map(|p| p.id).collect());
         }
+        self.ask(NavRequest::Add(kind, at));
     }
 
     /// Asks for `r`.

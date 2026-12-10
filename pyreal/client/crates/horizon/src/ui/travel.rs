@@ -1,32 +1,32 @@
-//! Travel: a trip to a place by walking, the world's portals and the character's recalls, planned
-//! and carried out by the client's journey planner, the one plugins' journeys use. The window
-//! finds the place (a town, a place on the map, or coordinates), shows the plan's steps and walks
-//! it on Go. Walking moves the character, so a world must allow the `nav` domain on a click as
-//! well as the feature itself ([`FEATURE`], and [`WALK_FEATURE`] for walking to a spot).
+//! Navigate: the way to a place by walking, the world's portals and the character's recalls,
+//! worked out by the client's journey planner (the one plugins' journeys use) and handed to
+//! RynthSuite's Navigation window as a new route to look at, edit, save and start. It is offered
+//! only while the Navigation window is ([`crate::ui::panels::Windows::offers`]), and a world can
+//! turn it off with the feature [`FEATURE`].
 
 use crate::ui::panels::map::{Place, PlaceKind};
+use crate::ui::panels::navigation::{MapSpot, NavPlanned};
+use pyreal_client_runtime::travel::TravelLeg;
+use pyreal_primitives::Position;
 
-/// The world policy's keys for the Travel window and for walking to a spot on the map.
+/// The world policy's key for Navigate.
 pub const FEATURE: &str = "travel";
-pub const WALK_FEATURE: &str = "walk_to";
-/// Whether the Map offers the Travel window; off while Travel is held back.
-pub const TRAVEL_ENABLED: bool = false;
-/// Whether the radar offers Walk to Waypoint; off while walking to a place is held back.
-pub const WALK_TO_ENABLED: bool = false;
+/// What the Map's menu, the Navigation card and the key binding call it.
+pub const NAVIGATE: &str = "Navigate";
 /// The most places the search lists.
 pub const MOST_FOUND: usize = 6;
-/// The tooltip of a Travel or Walk There button a world turns off.
+/// The tooltip of a Navigate a world turns off.
 pub const REFUSED: &str = "This server does not allow this feature.";
-/// What a walk-only trip turns off for its length: fighting, looting and buffing.
-pub const WALK_ONLY_OFF: [pyreal_plugin_api::BotFeature; 3] = [
-    pyreal_plugin_api::BotFeature::Combat,
-    pyreal_plugin_api::BotFeature::Loot,
-    pyreal_plugin_api::BotFeature::SelfBuff,
-];
-/// Seconds a trip asked for may take to start before the switches it turned off are put back.
-pub const START_WAIT: f64 = 30.0;
+/// Seconds a plan asked for may take before Navigate gives up on it.
+pub const PLAN_WAIT: f64 = 30.0;
+/// How long a route waits after `/lifestone` or `/marketplace`, milliseconds: the recall's
+/// animation and the teleport.
+pub const COMMAND_RECALL_MS: u32 = 20_000;
+/// How near, in metres, the plan's last step must end to the place for it to stand as the last
+/// step.
+const DESTINATION_REACH: f64 = 5.0;
 
-/// A place to travel to.
+/// A place to go to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Destination {
     pub name: String,
@@ -34,110 +34,25 @@ pub struct Destination {
     pub ew: f64,
 }
 
-/// The Travel window's state across frames.
-#[derive(Debug)]
-pub struct Travel {
-    /// Whether the window is offered: [`TRAVEL_ENABLED`], or on for a test.
-    pub enabled: bool,
-    pub typing: String,
-    pub focus: u32,
-    pub chosen: Option<Destination>,
-    pub portals: bool,
-    pub recalls: bool,
-    /// Walk only: no fighting, looting or buffing on the way.
-    pub walk_only: bool,
-    /// The trip the player last asked for, until it ends.
-    pub trip: Option<Trip>,
-    /// The way to [`Self::chosen`] is to be asked for when the window next draws.
-    pub plan_wanted: bool,
-    /// The first place [`Self::typing`] finds is to be picked when the window next draws.
-    pub pick_first: bool,
-    /// The window's, the card's and the strip's controls this frame by name, and the lines they
-    /// showed, for tests.
+/// Navigate waiting for the planner: where to, how many plans had been answered when it asked,
+/// and when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pending {
+    pub to: Destination,
+    pub answers: u32,
+    pub asked_at: f64,
+}
+
+/// Navigate's state across frames.
+#[derive(Debug, Default)]
+pub struct Navigate {
+    /// The plan asked for and not yet made into a route.
+    pub pending: Option<Pending>,
+    /// What `@travel` named, to look up when the interface next draws.
+    pub typed: Option<String>,
+    /// Navigate's controls this frame by name, and the lines they showed, for tests.
     pub controls: Vec<(String, crate::draw::Rect)>,
     pub texts: Vec<String>,
-}
-
-impl Default for Travel {
-    fn default() -> Self {
-        Self {
-            enabled: TRAVEL_ENABLED,
-            typing: String::new(),
-            focus: 0,
-            chosen: None,
-            portals: true,
-            recalls: true,
-            walk_only: true,
-            trip: None,
-            plan_wanted: false,
-            pick_first: false,
-            controls: Vec::new(),
-            texts: Vec::new(),
-        }
-    }
-}
-
-/// A trip the player asked for: where to, and the switches it turned off.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Trip {
-    /// Where it goes, as the strip names it.
-    pub to: String,
-    /// When it was asked for, and how many trips had ended then.
-    pub asked_at: f64,
-    pub finished_before: u32,
-    /// The trip has been seen under way.
-    pub seen_going: bool,
-    /// The features a walk-only trip turned off, to turn back on when it ends.
-    pub held: Vec<pyreal_plugin_api::BotFeature>,
-}
-
-impl Trip {
-    /// Whether the trip is over: it ran and stopped, it ended before it started, or it never
-    /// started in [`START_WAIT`] seconds.
-    #[must_use]
-    pub fn over(&self, t: &TravelState, now: f64) -> bool {
-        if self.seen_going {
-            return !t.going;
-        }
-        !t.going && (t.finished != self.finished_before || now - self.asked_at > START_WAIT)
-    }
-}
-
-/// The strip's line for a trip to `to` under way: the step it is on, and about how long is left
-/// once `elapsed` seconds have gone.
-#[must_use]
-pub fn trip_line(to: &str, t: &TravelState, elapsed: f64) -> String {
-    let mut line = format!("Travelling to {to}");
-    if let Some(s) = t.steps.get(t.step) {
-        let kind = match s.kind {
-            StepKind::Walk => "walk",
-            StepKind::Portal => "portal",
-            StepKind::Recall => "recall",
-            StepKind::Door | StepKind::HandBack => "step",
-        };
-        line.push_str(&format!(": {kind} {} of {}", t.step + 1, t.steps.len()));
-        let left = f64::from(t.seconds) - elapsed;
-        if left >= 90.0 {
-            line.push_str(&format!(", about {:.0} minutes left", left / 60.0));
-        } else if left > 0.0 {
-            line.push_str(", about a minute left");
-        }
-    }
-    line
-}
-
-/// Whether the HUD offers walking to a place: [`WALK_TO_ENABLED`], or on for a test.
-#[derive(Debug, Clone, Copy)]
-pub struct WalkTo {
-    pub enabled: bool,
-}
-
-impl Default for WalkTo {
-    fn default() -> Self {
-        Self {
-            enabled: WALK_TO_ENABLED,
-        }
-    }
 }
 
 /// How early a kind of place comes in the search: towns first.
@@ -191,111 +106,30 @@ pub fn find(places: &[Place], typed: &str) -> Vec<Destination> {
     out
 }
 
-/// One step of a trip, as the window lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Step {
-    pub kind: StepKind,
-    /// What to do, and a line under it.
-    pub text: String,
-    pub detail: Option<String>,
-}
-
-/// What a step is, for its colour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepKind {
-    Walk,
-    Door,
-    Portal,
-    Recall,
-    HandBack,
-}
-
-/// The trip the interface asked for, as the travel last told it.
+/// The interface's plans, as the travel last told them.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TravelState {
-    /// The plan's steps, and the seconds it is expected to take.
-    pub steps: Vec<Step>,
-    pub seconds: f32,
-    /// A plan has been asked for and not answered.
-    pub planning: bool,
-    /// The trip is being walked, and which step it is on.
-    pub going: bool,
-    pub step: usize,
-    /// How the last plan or trip ended: why there was no way, or that it arrived.
-    pub ended: Option<String>,
-    /// The way still to go, as map coordinates: the walk under way, then each later step's end.
-    pub route: Vec<(f64, f64)>,
-    /// Where the first step goes, for the waypoint.
-    pub first: Option<(f64, f64)>,
-    /// How many of the interface's trips have arrived or stopped.
-    pub finished: u32,
+    /// The last plan answered: its legs, or why there was no way.
+    pub plan: Option<Result<Vec<TravelLeg>, String>>,
+    /// How many of the interface's plans have been answered.
+    pub answers: u32,
 }
 
 impl TravelState {
-    /// Keep up with what the travel told this frame: only of the journeys the interface asked
-    /// for ([`NATIVE_TRIP`]).
+    /// Keep up with what the travel told this frame: only the answers to the plans the
+    /// interface asked for ([`NATIVE_TRIP`]).
     pub fn follow(&mut self, status: &pyreal_client_runtime::travel::TravelStatus) {
         use pyreal_client_runtime::travel::TravelEvent as E;
         for e in &status.events {
-            let id = match e {
-                E::Planned { id, .. }
-                | E::Answer { id, .. }
-                | E::Route { id, .. }
-                | E::Leg { id, .. }
-                | E::Learned { id, .. }
-                | E::Arrived { id, .. }
-                | E::Failed { id, .. }
-                | E::Rooms { id, .. } => *id,
-            };
+            let E::Answer { id, plan } = e else { continue };
             if id & NATIVE_TRIP == 0 {
                 continue;
             }
-            match e {
-                E::Planned { plan, .. } | E::Answer { plan: Ok(plan), .. } => {
-                    self.planning = false;
-                    self.ended = None;
-                    self.steps = plan.legs.iter().map(step_of).collect();
-                    self.seconds = plan.seconds;
-                    self.first = plan
-                        .legs
-                        .iter()
-                        .find_map(|l| l.end())
-                        .and_then(|p| map_spot(&p));
-                }
-                E::Answer { plan: Err(why), .. } => {
-                    self.planning = false;
-                    self.steps.clear();
-                    self.seconds = 0.0;
-                    self.first = None;
-                    self.ended = Some(no_way(why));
-                }
-                E::Leg { index, .. } => {
-                    self.going = true;
-                    self.step = *index;
-                }
-                E::Arrived { .. } => {
-                    self.going = false;
-                    self.finished += 1;
-                    self.ended = Some("You have arrived.".to_owned());
-                }
-                E::Failed { reason, .. } => {
-                    self.going = false;
-                    self.finished += 1;
-                    self.ended = Some(no_way(reason));
-                }
-                E::Route { .. } | E::Learned { .. } | E::Rooms { .. } => {}
-            }
-        }
-        match status.trip.as_ref().filter(|t| t.id & NATIVE_TRIP != 0) {
-            Some(t) => {
-                self.going = true;
-                self.step = t.leg;
-                self.route = t.route.iter().filter_map(map_spot).collect();
-            }
-            None => {
-                self.going = false;
-                self.route.clear();
-            }
+            self.answers += 1;
+            self.plan = Some(match plan {
+                Ok(plan) => Ok(plan.legs.clone()),
+                Err(why) => Err(no_way(why)),
+            });
         }
     }
 }
@@ -303,116 +137,193 @@ impl TravelState {
 /// The bit the travel marks the interface's journeys with.
 pub const NATIVE_TRIP: u64 = pyreal_client_runtime::travel::NATIVE_TRIP;
 
-/// Where `p` is on the map, when it is outdoors.
-fn map_spot(p: &pyreal_primitives::Position) -> Option<(f64, f64)> {
-    (p.cell.0 & 0xFFFF < 0x0100).then(|| crate::ui::panels::map::spot(p))
-}
-
-/// A place as a step says it: its coordinates outdoors, or "a dungeon" indoors.
-fn place_words(p: &pyreal_primitives::Position) -> String {
-    map_spot(p).map_or_else(
-        || "inside".to_owned(),
-        |(ns, ew)| pyreal_client_model::cmd::waypoint::place_text(ns, ew),
-    )
-}
-
-/// A leg of the travel's plan as a step of the window's.
-fn step_of(leg: &pyreal_client_runtime::travel::TravelLeg) -> Step {
-    use pyreal_client_runtime::travel::TravelLeg as L;
-    match leg {
-        L::Walk { to, .. } => Step {
-            kind: StepKind::Walk,
-            text: match map_spot(to) {
-                Some((ns, ew)) => format!(
-                    "Walk to {}.",
-                    pyreal_client_model::cmd::waypoint::place_text(ns, ew)
-                ),
-                None => "Walk on inside.".to_owned(),
-            },
-            detail: None,
-        },
-        L::Door { .. } => Step {
-            kind: StepKind::Door,
-            text: "Open the door.".to_owned(),
-            detail: None,
-        },
-        L::Portal { name, to, .. } => Step {
-            kind: StepKind::Portal,
-            text: format!("Use the {name}."),
-            detail: to
-                .as_ref()
-                .map(|t| format!("It leads to {}.", place_words(t))),
-        },
-        L::Recall { name, to, .. } => Step {
-            kind: StepKind::Recall,
-            text: format!("Recall with {name}."),
-            detail: Some(format!("It lands at {}.", place_words(to))),
-        },
-        L::HandBack { name, .. } => Step {
-            kind: StepKind::HandBack,
-            text: format!("Hand the token back to {name}."),
-            detail: Some("You cannot come back to the Academy.".to_owned()),
-        },
-        L::Drop { .. } => Step {
-            kind: StepKind::Walk,
-            text: "Drop off the ledge.".to_owned(),
-            detail: Some("You land on the floor below.".to_owned()),
-        },
-    }
-}
-
-/// Why a trip found no way or stopped, in a sentence.
+/// Why a plan found no way, in a sentence.
 fn no_way(reason: &str) -> String {
     match reason.split(':').next().unwrap_or(reason) {
         "no_path" => "No known way reaches that place.".to_owned(),
         "no_route" => "No walk reaches that place.".to_owned(),
-        "interrupted" => "You moved, so the trip stopped.".to_owned(),
-        "stopped" | "replaced" => "The trip stopped.".to_owned(),
-        "dead" => "The trip stopped when you died.".to_owned(),
-        "stuck" => "The trip stopped. Something is in the way.".to_owned(),
-        "door_shut" => "A door on the way would not open.".to_owned(),
-        "declined" => "You chose to stay in the Academy.".to_owned(),
         "only_by_drop" => "Only a fall that would hurt you reaches that place.".to_owned(),
-        "drop_blocked" | "drop_failed" => "The trip stopped at a ledge.".to_owned(),
-        "no_position" | "no_world" => "The trip cannot start yet.".to_owned(),
-        _ => format!("The trip stopped ({}).", reason.replace('_', " ")),
+        "no_position" | "no_world" => "Your place is not known yet.".to_owned(),
+        _ => format!("No way was found ({}).", reason.replace('_', " ")),
     }
 }
 
-/// Whether the world lets the interface walk the character to a spot on a click.
+/// Whether the world lets Navigate plan a way; and whether the plan may cast recall spells.
 #[must_use]
-pub fn walk_allowed(state: &crate::ui::game::GameState) -> bool {
-    state.allows_feature(WALK_FEATURE)
-        && state
-            .world_policy
-            .allows(pyreal_plugin_api::AutoDomain::Nav, true)
-}
-
-/// Whether the world lets the Travel window walk the character on a click; and whether a trip may
-/// cast recall spells.
-#[must_use]
-pub fn travel_allowed(state: &crate::ui::game::GameState) -> (bool, bool) {
-    let policy = &state.world_policy;
+pub fn navigate_allowed(state: &crate::ui::game::GameState) -> (bool, bool) {
     (
-        state.allows_feature(FEATURE) && policy.allows(pyreal_plugin_api::AutoDomain::Nav, true),
-        policy.allows(pyreal_plugin_api::AutoDomain::Buff, true),
+        state.allows_feature(FEATURE),
+        state
+            .world_policy
+            .allows(pyreal_plugin_api::AutoDomain::Buff, true),
     )
 }
 
-/// The request that walks to `(ns, ew)` on a click: no portal and no recall.
+/// The planner's request for the way to `to`: portals and recalls, and recall spells when
+/// `spells`.
 #[must_use]
-pub fn walk_to(ns: f64, ew: f64) -> Option<pyreal_client_contract::UiRequest> {
-    Some(pyreal_client_contract::UiRequest::TravelGo {
-        target: crate::ui::panels::map::position_at(ns, ew)?,
-        portals: false,
-        recalls: false,
-        spells: false,
+pub fn plan_request(to: &Destination, spells: bool) -> Option<pyreal_client_contract::UiRequest> {
+    Some(pyreal_client_contract::UiRequest::TravelPlan {
+        target: crate::ui::panels::map::position_at(to.ns, to.ew)?,
+        portals: true,
+        recalls: true,
+        spells,
     })
+}
+
+/// Where `p` is as a route keeps it, with `ground` giving the height of the land outdoors.
+#[must_use]
+pub fn spot_of(p: &Position, ground: &dyn Fn(&Position) -> Option<f32>) -> MapSpot {
+    let (cell, local) = (p.cell.0, p.frame.origin);
+    let outdoors = cell & 0xFFFF < 0x0100;
+    let up = outdoors.then(|| ground(p)).flatten().unwrap_or(local.z);
+    let block = |b: u32, m: f32| f64::from(b) * 192.0 + f64::from(m);
+    MapSpot::of(
+        block(cell >> 24, local.x),
+        block((cell >> 16) & 0xFF, local.y),
+        f64::from(up),
+    )
+}
+
+/// How near a walk's end to the portal after it is onto it, and how far short the walk stops,
+/// metres: a portal walked into takes the character before the route's portal step uses it.
+const ONTO_PORTAL: f64 = 3.0;
+const SHORT_OF_PORTAL: f64 = 6.0;
+
+/// The walk ending last in `steps`, from `from`, stopped short of the portal at `portal` when it
+/// ends on it; left out when it is no longer than that.
+fn stop_short(steps: &mut Vec<(NavPlanned, MapSpot)>, from: MapSpot, portal: MapSpot) {
+    let Some((NavPlanned::Point, end)) = steps.last() else {
+        return;
+    };
+    let across = |a: MapSpot, b: MapSpot| {
+        let ((ae, an, _), (be, bn, _)) = (a.metres(), b.metres());
+        (be - ae, bn - an)
+    };
+    let (de, dn) = across(portal, *end);
+    if pyreal_primitives::num::math::hypot(de, dn) > ONTO_PORTAL {
+        return;
+    }
+    let (we, wn) = across(from, portal);
+    let walk = pyreal_primitives::num::math::hypot(we, wn);
+    if walk <= SHORT_OF_PORTAL + 1.0 {
+        steps.pop();
+        return;
+    }
+    let (pe, pn, _) = portal.metres();
+    let (_, _, up) = end.metres();
+    let back = SHORT_OF_PORTAL / walk;
+    let short = MapSpot::of(pe - we * back, pn - wn * back, up);
+    if let Some(last) = steps.last_mut() {
+        last.1 = short;
+    }
+}
+
+/// A plan made into a route's steps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlannedRoute {
+    pub steps: Vec<(NavPlanned, MapSpot)>,
+    /// What the route does differently from the plan, in sentences.
+    pub notes: Vec<String>,
+}
+
+/// The plan's `legs` to `to` as a route's steps, from `here` where the character stands: each walk
+/// a waypoint where it ends, each portal used where it stands, each recall cast where the
+/// character is then, and the place itself last. A door is left to the walk, which opens doors on
+/// its way; the Academy's token is handed back by the player.
+#[must_use]
+pub fn route_of(
+    legs: &[TravelLeg],
+    here: Option<MapSpot>,
+    to: MapSpot,
+    ground: &dyn Fn(&Position) -> Option<f32>,
+) -> PlannedRoute {
+    let spot = |p: &Position| spot_of(p, ground);
+    let mut out = PlannedRoute::default();
+    let mut at = here.unwrap_or(to);
+    // Where the last walk set out from.
+    let mut walked_from = at;
+    for leg in legs {
+        match leg {
+            TravelLeg::Walk { to, .. } | TravelLeg::Drop { to, .. } => {
+                walked_from = at;
+                at = spot(to);
+                out.steps.push((NavPlanned::Point, at));
+            }
+            TravelLeg::Door { .. } => {}
+            TravelLeg::Portal { name, from, to, .. } => {
+                at = spot(from);
+                stop_short(&mut out.steps, walked_from, at);
+                let exit = to.as_ref().map_or(at, spot);
+                out.steps.push((
+                    NavPlanned::Portal {
+                        name: name.clone(),
+                        exit,
+                    },
+                    at,
+                ));
+                at = exit;
+            }
+            TravelLeg::Recall {
+                name,
+                recall,
+                item,
+                to,
+            } => {
+                use pyreal_navigation::Recall as R;
+                match recall {
+                    R::Spell(spell) => {
+                        out.steps.push((NavPlanned::Recall(*spell), at));
+                        if item.is_some() {
+                            out.notes.push(format!(
+                                "Step {} casts {name} where the plan used an item, so your character must know the spell.",
+                                out.steps.len()
+                            ));
+                        }
+                    }
+                    R::Lifestone | R::Marketplace => {
+                        let line = if *recall == R::Lifestone {
+                            "/lifestone"
+                        } else {
+                            "/marketplace"
+                        };
+                        out.steps.push((NavPlanned::Chat(line.to_owned()), at));
+                        out.steps.push((NavPlanned::Pause(COMMAND_RECALL_MS), at));
+                    }
+                }
+                at = spot(to);
+            }
+            TravelLeg::HandBack { name, at: by, .. } => {
+                out.steps.push((NavPlanned::Point, spot(by)));
+                out.notes.push(format!(
+                    "The route ends at {name}. Hand the token back yourself, then press Navigate again."
+                ));
+                // What comes after the Academy is planned again from outside it.
+                return out;
+            }
+        }
+    }
+    let near = out
+        .steps
+        .iter()
+        .rev()
+        .find_map(|(s, at)| matches!(s, NavPlanned::Point).then_some(*at));
+    let ends_there = near.is_some_and(|at| {
+        let (e, n, _) = at.metres();
+        let (te, tn, _) = to.metres();
+        pyreal_primitives::num::math::hypot(e - te, n - tn) <= DESTINATION_REACH
+    }) && matches!(out.steps.last(), Some((NavPlanned::Point, _)));
+    if !ends_there {
+        out.steps.push((NavPlanned::Point, to));
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pyreal_client_runtime::travel::{TravelEvent, TravelPlan, TravelStatus};
+    use pyreal_navigation::EdgeSource;
 
     fn place(kind: PlaceKind, name: &str) -> Place {
         Place {
@@ -425,33 +336,25 @@ mod tests {
         }
     }
 
+    fn at(ns: f64, ew: f64) -> Position {
+        crate::ui::panels::map::position_at(ns, ew).expect("on the map")
+    }
+
+    /// No land under the test's places: heights are as the plan gives them.
+    fn flat(_: &Position) -> Option<f32> {
+        None
+    }
+
     #[test]
-    fn a_trip_shows_its_plan_its_step_and_its_end_and_a_plugin_s_is_left_alone() {
-        use pyreal_client_runtime::travel::{
-            TravelEvent, TravelLeg, TravelPlan, TravelStatus, TripStats,
-        };
-        let at =
-            |ns: f64, ew: f64| crate::ui::panels::map::position_at(ns, ew).expect("on the map");
+    fn only_the_interface_s_plans_are_kept_and_a_plan_with_no_way_says_why() {
         let plan = TravelPlan {
-            legs: vec![
-                TravelLeg::Recall {
-                    name: "Lifestone Recall".into(),
-                    recall: pyreal_navigation::Recall::Lifestone,
-                    item: None,
-                    to: at(42.3, 33.3),
-                },
-                TravelLeg::Walk {
-                    to: at(31.8, 27.4),
-                    path: Vec::new(),
-                },
-            ],
-            seconds: 130.0,
+            legs: vec![TravelLeg::Walk {
+                to: at(31.8, 27.4),
+                path: Vec::new(),
+            }],
+            seconds: 30.0,
         };
-        let mut t = TravelState {
-            planning: true,
-            ..TravelState::default()
-        };
-        // A plugin's journey tells nothing to the window.
+        let mut t = TravelState::default();
         t.follow(&TravelStatus {
             events: vec![TravelEvent::Answer {
                 id: 3,
@@ -459,40 +362,181 @@ mod tests {
             }],
             trip: None,
         });
-        assert!(t.planning && t.steps.is_empty());
-        let me = NATIVE_TRIP | 1;
+        assert_eq!((t.answers, t.plan.is_none()), (0, true), "a plugin's plan");
         t.follow(&TravelStatus {
             events: vec![TravelEvent::Answer {
-                id: me,
+                id: NATIVE_TRIP | 1,
                 plan: Ok(plan),
             }],
             trip: None,
         });
-        assert!(!t.planning);
-        assert_eq!(t.steps[0].text, "Recall with Lifestone Recall.");
-        assert_eq!(t.steps[1].text, "Walk to 31.8N 27.4E.");
-        assert_eq!(t.seconds, 130.0);
-        let first = t.first.expect("the first step's place");
-        assert!((first.0 - 42.3).abs() < 0.01 && (first.1 - 33.3).abs() < 0.01);
-        // A place with no way there leaves no first step of the last plan behind.
+        assert_eq!(t.answers, 1);
+        assert!(matches!(&t.plan, Some(Ok(legs)) if legs.len() == 1));
         t.follow(&TravelStatus {
             events: vec![TravelEvent::Answer {
-                id: me,
+                id: NATIVE_TRIP | 2,
                 plan: Err("no_path".into()),
             }],
             trip: None,
         });
-        assert!(t.steps.is_empty() && t.first.is_none());
-        t.follow(&TravelStatus {
-            events: vec![TravelEvent::Failed {
-                id: me,
-                reason: "interrupted".into(),
-                stats: TripStats::default(),
-            }],
-            trip: None,
-        });
-        assert_eq!(t.ended.as_deref(), Some("You moved, so the trip stopped."));
-        assert!(!t.going);
+        assert_eq!(t.answers, 2);
+        assert_eq!(
+            t.plan,
+            Some(Err("No known way reaches that place.".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_plan_becomes_waypoints_a_portal_by_name_and_recalls_with_the_place_last() {
+        let here = spot_of(&at(42.0, 33.0), &flat);
+        let target = spot_of(&at(-21.0, 2.0), &flat);
+        let legs = vec![
+            TravelLeg::Recall {
+                name: "Portal Recall".into(),
+                recall: pyreal_navigation::Recall::Spell(2645),
+                item: None,
+                to: at(40.0, 30.0),
+            },
+            TravelLeg::Walk {
+                to: at(40.1, 30.1),
+                path: Vec::new(),
+            },
+            TravelLeg::Door {
+                object: pyreal_primitives::ObjectId(9),
+                at: at(40.1, 30.1),
+            },
+            TravelLeg::Portal {
+                name: "Portal to Yaraq".into(),
+                wcid: None,
+                from: at(40.1, 30.2),
+                to: Some(at(-21.5, 1.8)),
+                source: EdgeSource::Learned,
+            },
+            TravelLeg::Recall {
+                name: "Lifestone".into(),
+                recall: pyreal_navigation::Recall::Lifestone,
+                item: None,
+                to: at(-21.6, 1.9),
+            },
+            TravelLeg::Walk {
+                to: at(-21.0, 2.0),
+                path: Vec::new(),
+            },
+        ];
+        let r = route_of(&legs, Some(here), target, &flat);
+        let kinds: Vec<&NavPlanned> = r.steps.iter().map(|(s, _)| s).collect();
+        assert_eq!(
+            kinds,
+            [
+                &NavPlanned::Recall(2645),
+                &NavPlanned::Point,
+                &NavPlanned::Portal {
+                    name: "Portal to Yaraq".into(),
+                    exit: spot_of(&at(-21.5, 1.8), &flat),
+                },
+                &NavPlanned::Chat("/lifestone".into()),
+                &NavPlanned::Pause(COMMAND_RECALL_MS),
+                &NavPlanned::Point,
+            ]
+        );
+        // The first recall is cast where the character stands; the portal used where it stands;
+        // the command recall after the portal where it lets out; the place itself last.
+        assert_eq!(r.steps[0].1, here);
+        assert_eq!(r.steps[2].1, spot_of(&at(40.1, 30.2), &flat));
+        assert_eq!(r.steps[3].1, spot_of(&at(-21.5, 1.8), &flat));
+        assert_eq!(r.steps[5].1, target);
+        assert!(r.notes.is_empty());
+    }
+
+    #[test]
+    fn a_walk_onto_a_portal_stops_short_of_it_and_a_walk_no_longer_than_that_is_left_out() {
+        let here = spot_of(&at(29.0, 26.0), &flat);
+        let target = spot_of(&at(10.0, 10.0), &flat);
+        let portal = |name: &str, from: Position, to: Position| TravelLeg::Portal {
+            name: name.into(),
+            wcid: None,
+            from,
+            to: Some(to),
+            source: EdgeSource::Learned,
+        };
+        let walk = |to: Position| TravelLeg::Walk {
+            to,
+            path: Vec::new(),
+        };
+        let exit = at(0.0, 0.0);
+        let legs = vec![
+            walk(at(29.94, 26.36)),
+            portal("Glenden Wood Dungeon", at(29.94, 26.36), exit),
+            walk(exit),
+            portal("Portal to Yaraq", exit, at(10.0, 10.0)),
+        ];
+        let r = route_of(&legs, Some(here), target, &flat);
+        let kinds: Vec<&NavPlanned> = r.steps.iter().map(|(s, _)| s).collect();
+        assert!(matches!(
+            kinds[..],
+            [
+                NavPlanned::Point,
+                NavPlanned::Portal { .. },
+                NavPlanned::Portal { .. },
+                NavPlanned::Point
+            ]
+        ));
+        let metres = |s: MapSpot| {
+            let (e, n, _) = s.metres();
+            (e, n)
+        };
+        let (pe, pn) = metres(r.steps[1].1);
+        let (we, wn) = metres(r.steps[0].1);
+        let (he, hn) = metres(here);
+        let short = pyreal_primitives::num::math::hypot(pe - we, pn - wn);
+        assert!((short - SHORT_OF_PORTAL).abs() < 0.05, "{short} m short");
+        // On the way from where the character stood.
+        let gone = pyreal_primitives::num::math::hypot(we - he, wn - hn);
+        let whole = pyreal_primitives::num::math::hypot(pe - he, pn - hn);
+        assert!((gone + short - whole).abs() < 0.05);
+    }
+
+    #[test]
+    fn the_place_is_added_when_the_plan_stops_short_and_an_item_recall_is_noted() {
+        let target = spot_of(&at(10.0, 10.0), &flat);
+        let legs = vec![TravelLeg::Recall {
+            name: "Lifestone Recall".into(),
+            recall: pyreal_navigation::Recall::Spell(1635),
+            item: Some(pyreal_primitives::ObjectId(77)),
+            to: at(12.0, 12.0),
+        }];
+        let r = route_of(&legs, None, target, &flat);
+        assert_eq!(r.steps.len(), 2);
+        assert_eq!(r.steps[1], (NavPlanned::Point, target));
+        assert_eq!(
+            r.notes,
+            ["Step 1 casts Lifestone Recall where the plan used an item, so your character must know the spell."]
+        );
+        // The Academy's token ends the route at the person to hand it to.
+        let legs = vec![
+            TravelLeg::HandBack {
+                name: "Academy Guide".into(),
+                token: "Token".into(),
+                at: at(1.0, 1.0),
+                to: at(5.0, 5.0),
+            },
+            TravelLeg::Walk {
+                to: at(10.0, 10.0),
+                path: Vec::new(),
+            },
+        ];
+        let r = route_of(&legs, None, target, &flat);
+        assert_eq!(
+            r.steps,
+            [(NavPlanned::Point, spot_of(&at(1.0, 1.0), &flat))]
+        );
+        assert!(r.notes[0].starts_with("The route ends at Academy Guide."));
+    }
+
+    #[test]
+    fn outdoor_steps_stand_on_the_land() {
+        let s = spot_of(&at(42.0, 33.0), &|_| Some(55.5));
+        assert_eq!(s.up, 5550);
     }
 
     #[test]

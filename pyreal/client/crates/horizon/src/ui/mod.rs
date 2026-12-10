@@ -19,6 +19,7 @@ pub mod creation;
 pub mod death_recap;
 pub mod discovery;
 pub mod dungeon;
+pub mod dungeon_view;
 pub mod edit;
 pub mod explore;
 pub mod game;
@@ -37,6 +38,7 @@ pub mod paste_item;
 pub mod plates;
 pub mod plugins;
 pub mod pregame;
+pub mod procs;
 pub mod quiet;
 pub mod scheme;
 pub mod sense;
@@ -152,7 +154,7 @@ pub struct Outcome {
     pub identify_spell: Option<u32>,
     /// Open the chat line with this already typed (a tell to a friend).
     pub chat_prefill: Option<String>,
-    /// Put this on the chat line after what is typed (Share Waypoint).
+    /// Put this on the chat line after what is typed (Share Location).
     pub chat_paste: Option<String>,
     /// Put this item's line on the chat line at the caret (Paste to Chat).
     pub chat_item: Option<paste_item::Line>,
@@ -290,6 +292,7 @@ impl HorizonUi {
             None => String::new(),
         };
         self.windows.options_page.waypoint_style = self.options.waypoint_style;
+        self.windows.options_page.distance_units = self.options.distance_units;
         self.windows.options_page.nav_marks = self.options.nav_marks;
         self.windows.options_page.rynth_colours = self.options.rynth_colours;
         self.windows.options_page.land_view = self.options.land_view;
@@ -300,6 +303,9 @@ impl HorizonUi {
             &who,
             self.time,
         );
+        self.windows
+            .dungeon_window
+            .load(self.hud.settings_dir.as_deref());
         self.follow_discovery(state, &who, out);
         self.windows.sense.load(self.hud.settings_dir.as_deref());
         for text in self.windows.sense.follow(state, self.time) {
@@ -355,17 +361,12 @@ impl HorizonUi {
                 });
             }
         }
-        // A trip under way points the ring at where it walks next.
-        let next = state
-            .travel
-            .going
-            .then(|| state.travel.route.first().copied())
-            .flatten()
-            .map(|(ns, ew)| waypoint::Waypoint { ns, ew, name: None });
-        let Some(w) = next.as_ref().or(waypoints.active.as_ref()) else {
+        // The ring points where the radar's arrow and the Navigation card's compass do.
+        let Some((bearing, _)) =
+            waypoint::target(self.hud.nav_card.as_ref(), state, waypoints.active.as_ref())
+        else {
             return;
         };
-        let (bearing, _) = w.way_from(here);
         self.waypoint_ring = (!state.in_dungeon && self.options.waypoint_style.on_character())
             .then_some(pyreal_client_contract::overlay::WaypointRing {
                 bearing,
@@ -465,6 +466,7 @@ impl HorizonUi {
     ) -> Outcome {
         self.time += dt;
         list.clear();
+        crate::ui::waypoint::use_units(self.options.distance_units);
         // With no server to reach, a start on the game screen shows the HUD over a sample player.
         let preview;
         let world = state;
@@ -502,10 +504,10 @@ impl HorizonUi {
                 .death_came(self.options.death_recap_opens, self.time);
         }
         self.follow_waypoint(state, &mut out);
-        self.windows.travel.controls.clear();
-        self.windows.travel.texts.clear();
+        self.windows.navigate.controls.clear();
+        self.windows.navigate.texts.clear();
         self.windows
-            .follow_trip(&state.travel, state.in_world, self.time);
+            .follow_navigate(p.art, state, self.time, &mut out);
         if state.in_world {
             let dir = self.hud.settings_dir.as_deref();
             self.windows
@@ -963,6 +965,8 @@ impl HorizonUi {
                 self.hud.main_hand = self.options.dual_wield_main_hand;
                 self.windows.options_page.combat_ammo = self.options.combat_ammo;
                 self.windows.options_page.compare_worn = self.options.compare_worn;
+                self.windows.skill_formulas = self.options.skill_formulas;
+                self.windows.options_page.skill_formulas = self.options.skill_formulas;
                 self.windows.show_item_counts = self.options.item_counts;
                 self.windows.sort_loot = self.options.sort_loot;
                 self.windows.options_page.sort_loot = self.options.sort_loot;
@@ -981,6 +985,7 @@ impl HorizonUi {
                 self.windows.options_page.colour_scheme = self.options.colour_scheme;
                 self.windows.options_page.allow_popouts = self.options.allow_popouts;
                 self.windows.options_page.waypoint_style = self.options.waypoint_style;
+                self.windows.options_page.distance_units = self.options.distance_units;
                 self.windows.options_page.nav_marks = self.options.nav_marks;
                 self.windows.options_page.rynth_colours = self.options.rynth_colours;
                 self.windows.options_page.land_view = self.options.land_view;

@@ -1,7 +1,9 @@
-//! The Navigation window, RynthAi's Navigation tab: it opens by name, lists the route open with
-//! the step walked to next, asks for every edit in the route editor's terms, takes typed numbers
-//! and names, greys what can't be done now with a reason, and follows the text rules. An
-//! instrument draws it into a PNG file for a person to look at.
+//! The Navigation window, RynthAi's Navigation tab in RynthSuite's flat look: it opens by name,
+//! follows the dashboard's Size, has the approved controls and no others, lists the route open
+//! with the step walked to next, asks for every edit in the route editor's terms through its keys
+//! and its Start, Route, Add Step and right-click menus, takes typed numbers and names, greys what
+//! can't be done now with a reason, and follows the text rules. An instrument draws it into PNG
+//! files for a person to look at.
 
 use std::sync::Arc;
 
@@ -10,9 +12,9 @@ use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::{vk, InputFrame};
-use pyreal_horizon::ui::panels::automation::{AutomationRequest, CombatRequest, ReachAsk};
+use pyreal_horizon::ui::panels::automation::{AutomationRequest, CombatRequest, FeatureView};
 use pyreal_horizon::ui::panels::navigation::{
-    NavAt, NavEnd, NavKind, NavNewStep, NavPicked, NavPointView, NavRequest, NavView,
+    map_metres, NavAt, NavEnd, NavKind, NavNewStep, NavPicked, NavPointView, NavRequest, NavView,
 };
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::scheme::ColourScheme;
@@ -78,7 +80,10 @@ fn route() -> NavView {
 }
 
 fn harness_and_art() -> (Harness, Arc<Art>) {
-    let scheme = ColourScheme::Horizon;
+    harness_in(ColourScheme::Horizon)
+}
+
+fn harness_in(scheme: ColourScheme) -> (Harness, Arc<Art>) {
     let pieces = pyreal_horizon::pieces::Pieces::built_in();
     let art = Arc::new(Art::new(Arc::new(pieces)).with_scheme(scheme.scheme()));
     let options = HorizonOptions {
@@ -159,6 +164,41 @@ fn shows(h: &Harness, text: &str) -> bool {
     h.ui.windows.navigation.texts.iter().any(|t| t == text)
 }
 
+/// Opens the menu `key` and clicks its line `item`.
+fn pick(h: &mut Harness, state: &GameState, key: &str, item: &str) {
+    click(h, state, key);
+    click(h, state, &format!("item {item}"));
+}
+
+/// The route switched on or off since the last call.
+fn switched(h: &mut Harness) -> Vec<bool> {
+    h.ui.windows
+        .automation
+        .take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            AutomationRequest::Switch {
+                feature: BotFeature::CombatRoute,
+                on,
+            } => Some(on),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The route running.
+fn running(h: &mut Harness, state: &GameState) {
+    h.ui.windows.automation.view.features.insert(
+        BotFeature::CombatRoute,
+        FeatureView {
+            on: true,
+            ..Default::default()
+        },
+    );
+    h.frame(state);
+    h.frame(state);
+}
+
 /// Clicks the box `name`, types `words` and presses Enter.
 fn type_into(h: &mut Harness, state: &GameState, name: &str, words: &str) {
     click(h, state, name);
@@ -189,29 +229,148 @@ fn it_opens_by_name_and_says_so_without_a_character() {
 }
 
 #[test]
+fn it_follows_the_dashboards_size() {
+    let (mut h, state) = opened(route());
+    let size = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Navigation)
+            .map(|(_, r)| (r.w, r.h))
+            .expect("open")
+    };
+    let (w, ht) = size(&h);
+    let key = control(&h, "save");
+    h.ui.windows.rynthai.state.prefs.size = 150;
+    h.frame(&state);
+    h.frame(&state);
+    let (w2, h2) = size(&h);
+    assert!(
+        (w2 - w * 1.5).abs() < 1.0 && (h2 - ht * 1.5).abs() < 1.0,
+        "{w}x{ht} to {w2}x{h2}"
+    );
+    let key2 = control(&h, "save");
+    assert!((key2.w - key.w * 1.5).abs() < 1.0, "{key:?} to {key2:?}");
+}
+
+#[test]
+fn the_window_has_the_approved_controls_and_no_others() {
+    let (mut h, state) = opened(route());
+    let names = |h: &Harness| -> Vec<String> {
+        let mut n: Vec<String> =
+            h.ui.windows
+                .navigation
+                .controls
+                .iter()
+                .map(|(n, _)| n.clone())
+                .filter(|n| !["close", "pop out"].contains(&n.as_str()))
+                .collect();
+        n.sort();
+        n.dedup();
+        n
+    };
+    let mut want: Vec<String> = [
+        "start",
+        "start menu",
+        "routes",
+        "save",
+        "route",
+        "end Once",
+        "end Loop",
+        "end There and back",
+        "undo",
+        "map",
+        "zoom in",
+        "zoom out",
+        "add waypoint",
+        "add step",
+        "record",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .chain((1..=5).map(|n| format!("step {n}")))
+    .collect();
+    want.sort();
+    assert_eq!(names(&h), want);
+    // A jump selected: its row's keys, its fields and the step bar's keys.
+    click(&mut h, &state, "step 5");
+    let mut more: Vec<String> = [
+        "row up",
+        "row down",
+        "row delete",
+        "jump facing",
+        "jump power",
+        "jump walk",
+        "jump mine",
+        "jump try",
+        "go here next",
+        "move up",
+        "move down",
+        "duplicate",
+        "delete selected",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    more.extend(want);
+    more.sort();
+    assert_eq!(names(&h), more);
+    // Gone, or moved to the RynthAi Settings window.
+    for gone in [
+        "nearest",
+        "restart",
+        "new",
+        "save as",
+        "rename",
+        "delete",
+        "reverse",
+        "tidy",
+        "clear",
+        "breadcrumbs",
+        "clear trail",
+        "trail to route",
+        "trail back",
+        "dungeon route",
+        "reach",
+        "spacing",
+        "route in the world",
+        "insert After selected",
+        "add checkpoint",
+        "new wait",
+        "new chat",
+        "new recall",
+    ] {
+        assert!(find(&h, gone).is_none(), "{gone}");
+    }
+}
+
+#[test]
 fn the_route_open_is_listed_with_the_step_walked_to_next() {
-    let (h, _) = opened(route());
-    assert!(shows(&h, "2 NEXT"), "{:?}", h.ui.windows.navigation.texts);
-    assert!(shows(&h, "Mayoi loop: 5 steps, a loop."));
-    assert!(shows(&h, "Stopped."));
+    let (mut h, state) = opened(route());
+    assert!(
+        shows(&h, "5 steps, a loop."),
+        "{:?}",
+        h.ui.windows.navigation.texts
+    );
+    assert!(shows(&h, "Stopped"));
+    assert!(shows(&h, "Mayoi loop"));
     for n in 1..=5 {
         assert!(find(&h, &format!("step {n}")).is_some(), "step {n}");
     }
     // The chat step the hunt passes over says so.
     assert!(shows(&h, "/vt nav load x (!)"));
+    // Running, it says which step it walks to, in figures, and where that is.
+    running(&mut h, &state);
+    assert!(shows(&h, "Running"));
+    assert!(shows(&h, "STEP 2 / 5"));
+    assert!(shows(&h, "Walking to 42.14N, 33.62E"));
 }
 
 #[test]
 fn start_runs_the_route_and_is_greyed_with_a_reason_until_it_is_saved() {
     let (mut h, state) = opened(route());
     click(&mut h, &state, "start");
-    assert_eq!(
-        h.ui.windows.automation.take_requests(),
-        vec![AutomationRequest::Switch {
-            feature: BotFeature::CombatRoute,
-            on: true
-        }]
-    );
+    assert_eq!(switched(&mut h), [true]);
     let unsaved = NavView {
         file: None,
         name: "New route".into(),
@@ -221,19 +380,24 @@ fn start_runs_the_route_and_is_greyed_with_a_reason_until_it_is_saved() {
     };
     let (mut h, state) = opened(unsaved);
     click(&mut h, &state, "start");
-    assert!(h.ui.windows.automation.take_requests().is_empty());
+    assert!(switched(&mut h).is_empty());
     // Saving, renaming and deleting need a file; Save as names one.
     click(&mut h, &state, "save");
-    click(&mut h, &state, "delete");
+    pick(&mut h, &state, "route", "Rename\u{2026}");
+    click(&mut h, &state, "item Delete route file\u{2026}");
     assert!(asked(&mut h).is_empty());
-    click(&mut h, &state, "save as");
-    type_into(&mut h, &state, "route name", "Mayoi loop");
-    assert_eq!(asked(&mut h), vec![NavRequest::SaveAs("Mayoi loop".into())]);
+    assert!(find(&h, "route name").is_none());
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    pick(&mut h, &state, "route", "Save as\u{2026}");
+    type_into(&mut h, &state, "route name", "Mayoi hill");
+    assert_eq!(asked(&mut h), vec![NavRequest::SaveAs("Mayoi hill".into())]);
 }
 
 #[test]
-fn new_steps_go_after_the_step_selected_or_before_it_or_at_the_end() {
+fn new_steps_go_after_the_step_selected_or_at_the_end() {
     let (mut h, state) = opened(route());
+    assert!(shows(&h, "New steps go at the end."));
     click(&mut h, &state, "add waypoint");
     assert_eq!(
         asked(&mut h),
@@ -241,45 +405,54 @@ fn new_steps_go_after_the_step_selected_or_before_it_or_at_the_end() {
     );
     click(&mut h, &state, "step 2");
     assert_eq!(h.ui.windows.navigation.selected, vec![12]);
+    assert!(shows(&h, "New steps go after step 2."));
     click(&mut h, &state, "add waypoint");
-    click(&mut h, &state, "insert Before selected");
-    click(&mut h, &state, "add jump");
-    click(&mut h, &state, "insert At the end");
-    click(&mut h, &state, "add checkpoint");
+    pick(&mut h, &state, "add step", "Jump here");
+    pick(&mut h, &state, "add step", "Checkpoint here");
     assert_eq!(
         asked(&mut h),
         vec![
             NavRequest::Add(NavNewStep::Point, NavAt::After(12)),
-            NavRequest::Add(NavNewStep::Jump, NavAt::Before(12)),
-            NavRequest::Add(NavNewStep::Checkpoint, NavAt::End),
+            NavRequest::Add(NavNewStep::Jump, NavAt::After(12)),
+            NavRequest::Add(NavNewStep::Checkpoint, NavAt::After(12)),
         ]
     );
-    // A wait of the seconds typed, and a chat line typed.
-    type_into(&mut h, &state, "new wait", "10");
-    click(&mut h, &state, "add wait");
-    click(&mut h, &state, "add chat");
+    // Clicked again, the step is let go and new steps go at the end.
+    click(&mut h, &state, "step 2");
+    assert!(h.ui.windows.navigation.selected.is_empty());
+    // A wait, a chat line and a recall are added with a default, set after in the step bar.
+    pick(&mut h, &state, "add step", "Wait");
+    pick(&mut h, &state, "add step", "Chat line");
+    pick(&mut h, &state, "add step", "Recall");
     assert_eq!(
         asked(&mut h),
-        vec![NavRequest::Add(NavNewStep::Pause(10_000), NavAt::End)],
-        "no chat step without a line"
+        vec![
+            NavRequest::Add(NavNewStep::Pause(3000), NavAt::End),
+            NavRequest::Add(NavNewStep::Chat(String::new()), NavAt::End),
+            NavRequest::Add(NavNewStep::Recall(48), NavAt::End),
+        ]
     );
-    type_into(&mut h, &state, "new chat", "/say hello");
-    click(&mut h, &state, "add chat");
-    assert_eq!(
-        asked(&mut h),
-        vec![NavRequest::Add(
-            NavNewStep::Chat("/say hello".into()),
-            NavAt::End
-        )]
-    );
+    // The step added comes selected, for its value to be set.
+    let mut view = route();
+    view.points.push(NavPointView {
+        ms: 3000,
+        detail: "3 seconds".into(),
+        ..point(40, NavKind::Pause, "Wait", 42.14, 33.62)
+    });
+    h.ui.windows.navigation.set_view(view);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.navigation.selected, vec![40]);
+    assert!(shows(&h, "Step 6 \u{b7} Wait"));
+    type_into(&mut h, &state, "wait seconds", "10");
+    assert_eq!(asked(&mut h), vec![NavRequest::Pause(40, 10_000)]);
 }
 
 #[test]
 fn a_portal_vendor_or_npc_step_needs_that_selected_in_the_game() {
     let (mut h, state) = opened(route());
-    click(&mut h, &state, "add portal");
-    click(&mut h, &state, "add vendor");
-    click(&mut h, &state, "add at target");
+    pick(&mut h, &state, "add step", "Use the selected portal");
+    click(&mut h, &state, "item Visit the selected vendor");
+    click(&mut h, &state, "item Waypoint at my target");
     assert!(asked(&mut h).is_empty());
     let with_portal = NavView {
         picked: Some(NavPicked {
@@ -291,9 +464,9 @@ fn a_portal_vendor_or_npc_step_needs_that_selected_in_the_game() {
         ..route()
     };
     let (mut h, state) = opened(with_portal);
-    click(&mut h, &state, "add portal");
-    click(&mut h, &state, "add vendor");
-    click(&mut h, &state, "add at target");
+    pick(&mut h, &state, "add step", "Use the selected portal");
+    pick(&mut h, &state, "add step", "Visit the selected vendor");
+    click(&mut h, &state, "item Waypoint at my target");
     assert_eq!(
         asked(&mut h),
         vec![
@@ -306,26 +479,40 @@ fn a_portal_vendor_or_npc_step_needs_that_selected_in_the_game() {
 #[test]
 fn a_step_is_moved_copied_deleted_and_its_own_setting_typed() {
     let (mut h, state) = opened(route());
-    click(&mut h, &state, "up 3");
-    click(&mut h, &state, "down 1");
-    click(&mut h, &state, "remove 4");
+    // The selected row's own keys.
+    click(&mut h, &state, "step 3");
+    click(&mut h, &state, "row up");
+    click(&mut h, &state, "row down");
+    click(&mut h, &state, "row delete");
     assert_eq!(
         asked(&mut h),
         vec![
             NavRequest::Move(vec![13], -1),
-            NavRequest::Move(vec![11], 1),
-            NavRequest::Remove(vec![14]),
+            NavRequest::Move(vec![13], 1),
+            NavRequest::Remove(vec![13]),
         ]
     );
+    assert!(h.ui.windows.navigation.selected.is_empty());
+    // The first step goes no higher.
+    click(&mut h, &state, "step 1");
+    click(&mut h, &state, "row up");
+    assert!(asked(&mut h).is_empty());
     // The wait selected: its seconds typed.
     click(&mut h, &state, "step 3");
     type_into(&mut h, &state, "wait seconds", "7.5");
     assert_eq!(asked(&mut h), vec![NavRequest::Pause(13, 7500)]);
-    // The jump: its facing and power typed, its walk pressed.
+    // The chat line typed.
+    click(&mut h, &state, "step 4");
+    type_into(&mut h, &state, "chat line", "/say hi");
+    assert_eq!(asked(&mut h), vec![NavRequest::Chat(14, "/say hi".into())]);
+    // The jump: its facing and power typed, its walk ticked.
     click(&mut h, &state, "step 5");
+    assert!(shows(&h, "Step 5 \u{b7} Jump"));
     type_into(&mut h, &state, "jump facing", "180");
     type_into(&mut h, &state, "jump power", "250");
     click(&mut h, &state, "jump walk");
+    click(&mut h, &state, "jump mine");
+    click(&mut h, &state, "jump try");
     assert_eq!(
         asked(&mut h),
         vec![
@@ -347,19 +534,24 @@ fn a_step_is_moved_copied_deleted_and_its_own_setting_typed() {
                 power: 30,
                 shift: true
             },
+            NavRequest::JumpMine(15),
+            NavRequest::TryJump(15),
         ]
     );
-    // Two steps chosen with Ctrl, copied and deleted together.
+    // Two steps chosen with Ctrl, moved, copied and deleted together from the step bar.
     click(&mut h, &state, "step 1");
     h.input.ctrl = true;
     click(&mut h, &state, "step 2");
     h.input.ctrl = false;
     assert_eq!(h.ui.windows.navigation.selected, vec![11, 12]);
+    assert!(shows(&h, "2 steps selected"));
+    click(&mut h, &state, "move down");
     click(&mut h, &state, "duplicate");
     click(&mut h, &state, "delete selected");
     assert_eq!(
         asked(&mut h),
         vec![
+            NavRequest::Move(vec![11, 12], 1),
             NavRequest::Duplicate(vec![11, 12]),
             NavRequest::Remove(vec![11, 12]),
         ]
@@ -368,20 +560,75 @@ fn a_step_is_moved_copied_deleted_and_its_own_setting_typed() {
 }
 
 #[test]
-fn the_hunt_is_sent_to_a_step_from_the_list_and_its_menu() {
+fn delete_and_ctrl_z_act_on_the_step_list_only_while_it_has_the_focus() {
+    const Z: usize = 0x5A;
+    let mut view = route();
+    view.can_undo = true;
+    let (mut h, state) = opened(view);
+    // Pressed in the list: Delete removes the selected steps, Ctrl+Z undoes.
+    click(&mut h, &state, "step 2");
+    h.input.keys.push(vk::DELETE);
+    h.frame(&state);
+    assert_eq!(asked(&mut h), vec![NavRequest::Remove(vec![12])]);
+    assert!(h.ui.windows.navigation.selected.is_empty());
+    h.input.ctrl = true;
+    h.input.keys.push(Z);
+    h.frame(&state);
+    h.input.ctrl = false;
+    assert_eq!(asked(&mut h), vec![NavRequest::Undo]);
+    // A box with the keyboard keeps Delete for itself.
+    click(&mut h, &state, "step 3");
+    click(&mut h, &state, "wait seconds");
+    assert!(h.ui.windows.navigation.typing());
+    h.input.keys.push(vk::DELETE);
+    h.frame(&state);
+    h.frame(&state);
+    assert!(asked(&mut h).is_empty());
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    h.frame(&state);
+    // A press outside the list takes them away from it.
+    click(&mut h, &state, "step 1");
+    click_rect(&mut h, &state, Rect::new(2.0, 2.0, 4.0, 4.0));
+    h.input.keys.push(vk::DELETE);
+    h.frame(&state);
+    h.input.ctrl = true;
+    h.input.keys.push(Z);
+    h.frame(&state);
+    h.input.ctrl = false;
+    assert!(asked(&mut h).is_empty());
+}
+
+#[test]
+fn the_hunt_is_started_or_sent_to_a_step_from_start_the_list_and_its_menu() {
     let (mut h, state) = opened(route());
+    // Start's menu starts the route from where it says.
+    pick(&mut h, &state, "start menu", "Start from step 1");
+    assert_eq!(asked(&mut h), vec![NavRequest::Restart]);
+    assert_eq!(switched(&mut h), [true]);
+    pick(&mut h, &state, "start menu", "Start from the nearest step");
+    assert_eq!(asked(&mut h), vec![NavRequest::Nearest]);
+    assert_eq!(switched(&mut h), [true]);
+    // The selected step needs one selected.
+    pick(&mut h, &state, "start menu", "Start from the selected step");
+    assert!(asked(&mut h).is_empty() && switched(&mut h).is_empty());
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
     click(&mut h, &state, "step 4");
+    pick(&mut h, &state, "start menu", "Start from the selected step");
+    assert_eq!(asked(&mut h), vec![NavRequest::GoTo(14)]);
+    assert_eq!(switched(&mut h), [true]);
+    // Running, the menu goes to a step and the key stops it.
+    running(&mut h, &state);
+    pick(&mut h, &state, "stop menu", "Go to step 1");
     click(&mut h, &state, "go here next");
-    click(&mut h, &state, "nearest");
-    click(&mut h, &state, "restart");
     assert_eq!(
         asked(&mut h),
-        vec![
-            NavRequest::GoTo(14),
-            NavRequest::Nearest,
-            NavRequest::Restart
-        ]
+        vec![NavRequest::Restart, NavRequest::GoTo(14)]
     );
+    assert!(switched(&mut h).is_empty());
+    click(&mut h, &state, "stop");
+    assert_eq!(switched(&mut h), [false]);
     // The right-click menu.
     let r = control(&h, "step 5");
     h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -398,23 +645,30 @@ fn the_hunt_is_sent_to_a_step_from_the_list_and_its_menu() {
     });
     click(&mut h, &state, "step 4");
     click(&mut h, &state, "go here next");
-    click(&mut h, &state, "nearest");
-    assert!(asked(&mut h).is_empty());
+    // Start and its menu are greyed with the reason.
+    click(&mut h, &state, "start menu");
+    assert!(find(&h, "item Start from the nearest step").is_none());
+    assert!(asked(&mut h).is_empty() && switched(&mut h).is_empty());
 }
 
 #[test]
-fn the_routes_end_the_tools_and_the_numbers_are_asked_for() {
+fn the_routes_end_and_the_route_menu_are_asked_for() {
     let (mut h, state) = opened(route());
-    click(&mut h, &state, "end Run once");
+    click(&mut h, &state, "end Once");
     click(&mut h, &state, "end Loop");
-    click(&mut h, &state, "reverse");
-    click(&mut h, &state, "tidy");
-    click(&mut h, &state, "item Within 2 metres of a straight line");
-    click(&mut h, &state, "clear");
+    pick(&mut h, &state, "route", "Reverse");
+    pick(&mut h, &state, "route", "Simplify\u{2026}");
+    click(&mut h, &state, "item Within 2 metres of the line");
+    pick(&mut h, &state, "route", "Clear all steps\u{2026}");
+    assert!(shows(
+        &h,
+        "Clear every step of Mayoi loop? Undo puts them back."
+    ));
     click(&mut h, &state, "clear yes");
-    click(&mut h, &state, "trail back");
+    pick(&mut h, &state, "route", "New from my trail, the way back");
+    pick(&mut h, &state, "route", "Clear my trail");
+    pick(&mut h, &state, "route", "New route");
     click(&mut h, &state, "record");
-    type_into(&mut h, &state, "spacing", "8");
     assert_eq!(
         asked(&mut h),
         vec![
@@ -423,33 +677,70 @@ fn the_routes_end_the_tools_and_the_numbers_are_asked_for() {
             NavRequest::Tidy(20),
             NavRequest::Clear,
             NavRequest::TrailToRoute { back: true },
+            NavRequest::ClearCrumbs,
+            NavRequest::New,
             NavRequest::Record(true),
-            NavRequest::Spacing(80),
         ],
         "the loop it already is asks nothing"
     );
-    type_into(&mut h, &state, "reach", "3.5");
-    assert!(h
-        .ui
-        .windows
-        .automation
-        .take_combat_requests()
-        .contains(&CombatRequest::Reach(ReachAsk::Nav(35))));
     // Undo and the dungeon's route wait for something to undo and a dungeon.
     click(&mut h, &state, "undo");
-    click(&mut h, &state, "dungeon route");
+    pick(&mut h, &state, "route", "New from the dungeon patrol");
     assert!(asked(&mut h).is_empty());
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
     // A route chosen from the list is opened.
-    click(&mut h, &state, "routes");
-    click(&mut h, &state, "item Yaraq");
+    pick(&mut h, &state, "routes", "Yaraq");
     assert_eq!(asked(&mut h), vec![NavRequest::Open("Yaraq.nav".into())]);
+}
+
+#[test]
+fn save_as_over_another_route_and_delete_ask_before_they_write() {
+    let (mut h, state) = opened(route());
+    pick(&mut h, &state, "route", "Save as\u{2026}");
+    type_into(&mut h, &state, "route name", "Yaraq");
+    assert!(asked(&mut h).is_empty());
+    assert!(shows(&h, "Replace the route Yaraq? Its old copy is kept."));
+    click(&mut h, &state, "replace no");
+    assert!(asked(&mut h).is_empty());
+    pick(&mut h, &state, "route", "Save as\u{2026}");
+    type_into(&mut h, &state, "route name", "Yaraq");
+    click(&mut h, &state, "replace yes");
+    assert_eq!(
+        asked(&mut h),
+        vec![NavRequest::SaveOver("Yaraq.nav".into())]
+    );
+    pick(&mut h, &state, "route", "Delete route file\u{2026}");
+    click(&mut h, &state, "delete no");
+    assert!(asked(&mut h).is_empty());
+    pick(&mut h, &state, "route", "Delete route file\u{2026}");
+    click(&mut h, &state, "delete yes");
+    assert_eq!(
+        asked(&mut h),
+        vec![NavRequest::Delete("Mayoi loop.nav".into())]
+    );
+    pick(&mut h, &state, "route", "Rename\u{2026}");
+    type_into(&mut h, &state, "route name", "Mayoi ridge");
+    assert_eq!(
+        asked(&mut h),
+        vec![NavRequest::Rename("Mayoi ridge".into())]
+    );
 }
 
 #[test]
 fn every_line_the_window_shows_follows_the_text_rules() {
     let (mut h, state) = opened(route());
-    click(&mut h, &state, "step 5");
-    let mut all = h.ui.windows.navigation.texts.clone();
+    let mut all = Vec::new();
+    for menu in ["start menu", "route", "add step"] {
+        click(&mut h, &state, menu);
+        all.extend(h.ui.windows.navigation.texts.clone());
+        h.input.keys.push(vk::ESCAPE);
+        h.frame(&state);
+    }
+    for step in 3..=5 {
+        click(&mut h, &state, &format!("step {step}"));
+        all.extend(h.ui.windows.navigation.texts.clone());
+    }
     let (h2, _) = opened(NavView {
         file: None,
         hunts: false,
@@ -458,6 +749,7 @@ fn every_line_the_window_shows_follows_the_text_rules() {
         ..route()
     });
     all.extend(h2.ui.windows.navigation.texts.clone());
+    assert!(all.len() > 60, "{} lines", all.len());
     for t in &all {
         assert!(
             breaks_text_rules(t).is_none(),
@@ -467,7 +759,615 @@ fn every_line_the_window_shows_follows_the_text_rules() {
     }
 }
 
-/// An instrument, not a check: draws the window into `<PYREAL_UI_SHOTS>/navigation.png`.
+/// Where the map drew map coordinates `at` last frame.
+fn on_map(h: &Harness, at: (f32, f32)) -> (f32, f32) {
+    h.ui.windows
+        .navigation
+        .map_view
+        .expect("the map is drawn")
+        .on(map_metres(at))
+}
+
+/// The steps the map drew last frame, by number.
+fn map_steps(h: &Harness) -> Vec<u64> {
+    let mut ids: Vec<u64> =
+        h.ui.windows
+            .navigation
+            .map_steps
+            .iter()
+            .map(|s| s.0)
+            .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The metres across the map's legend says it shows.
+fn across(h: &Harness) -> f32 {
+    h.ui.windows
+        .navigation
+        .texts
+        .iter()
+        .find_map(|t| {
+            t.split_once(" metres across.")
+                .and_then(|(n, _)| n.parse().ok())
+        })
+        .expect("the map's legend")
+}
+
+/// How many small quads of `colour` stand about `reach` pixels from `at`, as a ring's do.
+fn ring_about(h: &Harness, colour: u32, at: (f32, f32), reach: (f32, f32)) -> usize {
+    h.list
+        .quads
+        .iter()
+        .filter(|q| q.colour == colour && q.tex.is_none() && q.dst.w <= 4.0)
+        .filter(|q| {
+            let d = ((q.dst.x + q.dst.w / 2.0 - at.0).powi(2)
+                + (q.dst.y + q.dst.h / 2.0 - at.1).powi(2))
+            .sqrt();
+            d >= reach.0 && d <= reach.1
+        })
+        .count()
+}
+
+/// The route of [`route`] spread `by` times as wide about its middle.
+fn spread(mut view: NavView, by: f32) -> NavView {
+    let middle = (42.15, 33.53);
+    let far = |(ns, ew): (f32, f32)| {
+        (
+            middle.0 + (ns - middle.0) * by,
+            middle.1 + (ew - middle.1) * by,
+        )
+    };
+    for p in &mut view.points {
+        p.at = p.at.map(far);
+    }
+    for c in &mut view.crumbs {
+        (c.0, c.1) = far((c.0, c.1));
+    }
+    view
+}
+
+#[test]
+fn outdoors_the_map_fits_the_route_but_shows_no_less_than_the_radar_zoomed_out() {
+    // A small loop shows as much as the radar does zoomed all the way out over the land.
+    let (h, _) = opened(route());
+    assert!(shows(&h, "600 metres across."));
+    assert!(shows(&h, "The next step is ringed in yellow."));
+    assert_eq!(map_steps(&h), vec![11, 12, 13, 14, 15]);
+    let map = control(&h, "map");
+    for (_, (x, y)) in &h.ui.windows.navigation.map_steps {
+        assert!(map.contains(*x, *y));
+    }
+    // The world's own radar reach widens it.
+    let state = GameState {
+        radar_range: 100.0,
+        ..in_world()
+    };
+    let (h, _) = opened_with(&state, route());
+    assert!((across(&h) - 800.0).abs() < 1.0, "{}", across(&h));
+    // A wider route is fitted, every step on the map.
+    let (h, _) = opened(spread(route(), 40.0));
+    assert!(across(&h) > 700.0, "{}", across(&h));
+    let map = control(&h, "map");
+    assert_eq!(map_steps(&h), vec![11, 12, 13, 14, 15]);
+    for (_, (x, y)) in &h.ui.windows.navigation.map_steps {
+        assert!(map.contains(*x, *y), "a step off the map");
+    }
+}
+
+#[test]
+fn a_step_on_the_map_is_named_on_hover_and_selected_by_a_click_the_next_one_ringed() {
+    use pyreal_horizon::draw::WHITE;
+    use pyreal_horizon::ui::dungeon_view::NEXT;
+    let view = spread(route(), 40.0);
+    let next = view.points[1].at.expect("step 2's place");
+    let other = view.points[4].at.expect("step 5's place");
+    let (mut h, state) = opened(view);
+    let at = on_map(&h, next);
+    // The step walked to next is ringed in its colour, the largest mark on the map.
+    assert!(ring_about(&h, NEXT, at, (6.0, 16.0)) > 20);
+    assert_eq!(ring_about(&h, NEXT, on_map(&h, other), (6.0, 16.0)), 0);
+    h.move_to(at.0, at.1);
+    h.frame(&state);
+    let tip = h.ui.windows.tip().cloned().expect("the step named");
+    assert_eq!(tip.0, "Step 2, Waypoint");
+    assert!(tip.1.iter().any(|l| l == "Walking here next."));
+    // A click selects it, as in the list, and rings it in white.
+    let to = on_map(&h, other);
+    assert_eq!(ring_about(&h, WHITE, to, (10.0, 16.0)), 0);
+    click_rect(&mut h, &state, Rect::new(to.0 - 1.0, to.1 - 1.0, 2.0, 2.0));
+    assert_eq!(h.ui.windows.navigation.selected, vec![15]);
+    h.move_to(0.0, 0.0);
+    h.frame(&state);
+    assert!(ring_about(&h, WHITE, to, (10.0, 16.0)) > 20);
+    // Clicked again, it is let go.
+    click_rect(&mut h, &state, Rect::new(to.0 - 1.0, to.1 - 1.0, 2.0, 2.0));
+    assert!(h.ui.windows.navigation.selected.is_empty());
+}
+
+#[test]
+fn the_trail_shows_on_the_map_while_breadcrumbs_are_on() {
+    let mut view = spread(route(), 40.0);
+    // Away from the route's legs.
+    view.crumbs = (0..8)
+        .map(|i| (41.40 + i as f32 * 0.02, 32.70, false))
+        .collect();
+    let crumb = |h: &Harness| {
+        let at = on_map(h, (41.46, 32.70));
+        h.list.quads.iter().any(|q| {
+            q.tex.is_none()
+                && q.dst.w <= 4.0
+                && (q.dst.x + q.dst.w / 2.0 - at.0).abs() <= 1.5
+                && (q.dst.y + q.dst.h / 2.0 - at.1).abs() <= 1.5
+        })
+    };
+    let (h, _) = opened(view.clone());
+    assert!(crumb(&h));
+    view.crumbs_on = false;
+    let (h, _) = opened(view);
+    assert!(!crumb(&h));
+}
+
+#[test]
+fn the_hunt_area_is_drawn_outdoors_and_the_map_fits_it() {
+    use pyreal_horizon::ui::panels::navigation::{MapSpot, NavHuntArea};
+    let mut view = route();
+    view.hunt_area = Some(NavHuntArea {
+        at: (42.12, 33.58),
+        spot: MapSpot::default(),
+        radius_metres: 500.0,
+    });
+    let (h, _) = opened(view);
+    assert!(across(&h) >= 1000.0, "{}", across(&h));
+    assert!(h
+        .ui
+        .windows
+        .navigation
+        .texts
+        .iter()
+        .any(|t| t.ends_with("The shaded circle is the hunt area.")));
+}
+
+#[test]
+fn the_map_zooms_with_its_keys_and_the_wheel_and_a_drag_moves_it_while_zoomed() {
+    let view = spread(route(), 10.0);
+    let step = view.points[0].at.expect("step 1's place");
+    let (mut h, state) = opened(view);
+    let fit = across(&h);
+    // Each key zooms a notch about the map's middle; back at the start, it fits again.
+    click(&mut h, &state, "zoom in");
+    h.frame(&state);
+    assert!(
+        (across(&h) - fit / 1.25).abs() < 1.0,
+        "{} from {fit}",
+        across(&h)
+    );
+    click(&mut h, &state, "zoom out");
+    click(&mut h, &state, "zoom out");
+    h.frame(&state);
+    assert!(
+        (across(&h) - fit * 1.25).abs() < 1.0,
+        "{} from {fit}",
+        across(&h)
+    );
+    click(&mut h, &state, "zoom in");
+    h.frame(&state);
+    assert!((across(&h) - fit).abs() < 0.5);
+    // At the fit a drag doesn't move it.
+    let at = on_map(&h, step);
+    let map = control(&h, "map");
+    let middle = (map.x + map.w / 2.0, map.y + map.h / 2.0);
+    let drag = |h: &mut Harness, by: f32| {
+        h.move_to(middle.0, middle.1);
+        h.press();
+        h.frame(&state);
+        h.move_to(middle.0 + by, middle.1);
+        h.frame(&state);
+        h.release();
+        h.frame(&state);
+    };
+    drag(&mut h, 20.0);
+    let now = on_map(&h, step);
+    assert!((now.0 - at.0).abs() < 0.5 && (now.1 - at.1).abs() < 0.5);
+    // The wheel zooms about the pointer: the step under it stays put.
+    h.move_to(at.0, at.1);
+    h.input.wheel = 1.0;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(across(&h) < fit);
+    let now = on_map(&h, step);
+    assert!(
+        (now.0 - at.0).abs() < 0.5 && (now.1 - at.1).abs() < 0.5,
+        "{now:?} {at:?}"
+    );
+    // Zoomed, a drag moves the map with the pointer.
+    drag(&mut h, 20.0);
+    let moved = on_map(&h, step);
+    assert!(
+        (moved.0 - at.0 - 20.0).abs() < 0.5 && (moved.1 - at.1).abs() < 0.5,
+        "{moved:?}"
+    );
+    // The keys say when they can go no further.
+    for _ in 0..12 {
+        click(&mut h, &state, "zoom in");
+    }
+    h.frame(&state);
+    assert_eq!(h.ui.windows.navigation.map_zoom.notches, 9);
+    // Closed and opened again, it fits the route.
+    h.ui.windows.navigation.closed();
+    h.frame(&state);
+    assert!((across(&h) - fit).abs() < 0.5);
+}
+
+#[test]
+fn outdoors_the_map_zooms_out_to_the_whole_world_map_and_stays_on_it() {
+    /// Metres along a side of the world map's landscape.
+    const WORLD: f32 = 255.0 * 192.0;
+    let on_world = |h: &Harness| {
+        let map = control(h, "map").inset(1.0);
+        let view = h.ui.windows.navigation.map_view.expect("the map is drawn");
+        for corner in [(map.x, map.y), (map.right(), map.bottom())] {
+            let (e, n) = view.under(corner);
+            assert!(
+                (-1.0..=WORLD + 1.0).contains(&e) && (-1.0..=WORLD + 1.0).contains(&n),
+                "{corner:?} shows {e}, {n}"
+            );
+        }
+    };
+    // Zoom Out stops at the world map whole, on a map as square as it is.
+    let (mut h, state) = opened(route());
+    let map = control(&h, "map");
+    assert!((map.w - map.h).abs() < 0.5, "{map:?}");
+    for _ in 0..40 {
+        click(&mut h, &state, "zoom out");
+    }
+    h.frame(&state);
+    let zoom = h.ui.windows.navigation.map_zoom;
+    assert_eq!(zoom.notches, zoom.least);
+    assert!((across(&h) - WORLD).abs() < 1.0, "{}", across(&h));
+    on_world(&h);
+    // The wheel stops there too.
+    let map = control(&h, "map");
+    h.move_to(map.x + 10.0, map.y + 10.0);
+    h.input.wheel = -1.0;
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.navigation.map_zoom.notches, zoom.least);
+    on_world(&h);
+    // A route at the world's south-west corner: the map holds to the edges, and a drag past them
+    // comes straight back.
+    let mut corner = route();
+    for p in &mut corner.points {
+        p.at = p.at.map(|(ns, ew)| (ns - 143.9, ew - 135.4));
+    }
+    corner.crumbs.clear();
+    corner.here = None;
+    let (mut h, state) = opened(corner);
+    on_world(&h);
+    click(&mut h, &state, "zoom out");
+    h.frame(&state);
+    let map = control(&h, "map");
+    let middle = (map.x + map.w / 2.0, map.y + map.h / 2.0);
+    h.move_to(middle.0, middle.1);
+    h.press();
+    h.frame(&state);
+    h.move_to(middle.0 + 80.0, middle.1 - 80.0);
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    on_world(&h);
+}
+
+/// Holtburg Dungeon's landblock, for the map in a dungeon.
+const DUNGEON: u16 = 0x01F6;
+
+/// A hall and a passage on the bottom level, a room over the hall's north end, and a room on a
+/// third level off to the north east.
+fn floors() -> pyreal_horizon::ui::dungeon::Floors {
+    pyreal_horizon::ui::dungeon::Floors::of_rooms(
+        DUNGEON,
+        &[
+            (0x0100, (30.0, -120.0, 70.0, -80.0), -12.0),
+            (0x0101, (70.0, -104.0, 110.0, -96.0), -12.0),
+            (0x0102, (40.0, -92.0, 66.0, -68.0), 0.0),
+            (0x0103, (74.0, -70.0, 104.0, -50.0), 12.0),
+        ],
+    )
+}
+
+/// A step at `(x, y, z)` landblock metres in the dungeon.
+fn dungeon_step(id: u64, kind: NavKind, label: &str, (x, y, z): (f32, f32, f32)) -> NavPointView {
+    use pyreal_horizon::ui::panels::navigation::MapSpot;
+    NavPointView {
+        id,
+        kind,
+        label: label.into(),
+        detail: "97.80N, 99.60W".into(),
+        spot: Some(MapSpot::of(
+            192.0 + f64::from(x),
+            246.0 * 192.0 + f64::from(y),
+            f64::from(z),
+        )),
+        ..NavPointView::default()
+    }
+}
+
+#[test]
+fn in_a_dungeon_the_map_draws_the_player_s_level_under_the_route_the_others_fainter() {
+    use pyreal_horizon::ui::panels::navigation::{MapSpot, NavHuntArea};
+    let state = GameState {
+        in_dungeon: true,
+        cell: Some(u32::from(DUNGEON) << 16 | 0x0100),
+        local: Some((50.0, -100.0, -12.0)),
+        ..in_world()
+    };
+    let view = NavView {
+        in_world: true,
+        name: "Holtburg".into(),
+        points: vec![
+            dungeon_step(11, NavKind::Point, "Waypoint", (40.0, -110.0, -12.0)),
+            dungeon_step(12, NavKind::Point, "Waypoint", (62.0, -100.0, -12.0)),
+            dungeon_step(13, NavKind::Pause, "Wait", (52.0, -88.0, 0.0)),
+        ],
+        // An area hunted from outdoors is not the dungeon's.
+        hunt_area: Some(NavHuntArea {
+            at: (42.12, 33.58),
+            spot: MapSpot::default(),
+            radius_metres: 50.0,
+        }),
+        ..NavView::default()
+    };
+    let (mut h, _) = harness_and_art();
+    h.ui.windows.dungeon.floors = Some(Arc::new(floors()));
+    h.frame(&state);
+    let pictures = h.ui.windows.dungeon.pictures();
+    h.ui.windows.navigation.set_view(view);
+    h.ui.windows.open_by_name("navigation");
+    for _ in 0..3 {
+        h.frame(&state);
+    }
+    // The dungeon's picture is drawn, fitted to the steps on the player's level.
+    assert!(h.ui.windows.dungeon.pictures() > pictures);
+    assert!(across(&h) >= 40.0 && across(&h) < 80.0, "{}", across(&h));
+    assert!(!h
+        .ui
+        .windows
+        .navigation
+        .texts
+        .iter()
+        .any(|t| t.contains("hunt area")));
+    // The wait on the level above is drawn too, fainter.
+    assert_eq!(map_steps(&h), vec![11, 12, 13]);
+    let view = h.ui.windows.navigation.map_view.expect("the map is drawn");
+    let at = view.on((40.0, -110.0));
+    let drawn =
+        h.ui.windows
+            .navigation
+            .map_steps
+            .iter()
+            .find(|s| s.0 == 11)
+            .map(|s| s.1)
+            .expect("step 1");
+    assert!((drawn.0 - at.0).abs() < 0.5 && (drawn.1 - at.1).abs() < 0.5);
+    // Nothing of the wait is drawn whole.
+    let wait = view.on((52.0, -88.0));
+    let near = |q: &&pyreal_horizon::draw::Quad| {
+        q.tex.is_none()
+            && q.dst.w < 30.0
+            && (q.dst.x + q.dst.w / 2.0 - wait.0).abs() < 6.0
+            && (q.dst.y + q.dst.h / 2.0 - wait.1).abs() < 6.0
+    };
+    assert!(h.list.quads.iter().filter(near).count() > 0);
+    assert!(h
+        .list
+        .quads
+        .iter()
+        .filter(near)
+        .all(|q| q.colour >> 24 < 0xC0));
+    h.move_to(at.0, at.1);
+    h.frame(&state);
+    let tip = h.ui.windows.tip().cloned().expect("the step named");
+    assert_eq!(tip.0, "Step 1, Waypoint");
+    assert!(tip.1.iter().any(|l| l.starts_with("Level ")));
+    click_rect(&mut h, &state, Rect::new(at.0 - 1.0, at.1 - 1.0, 2.0, 2.0));
+    assert_eq!(h.ui.windows.navigation.selected, vec![11]);
+    // It zooms as the map outdoors does.
+    let fit = across(&h);
+    click(&mut h, &state, "zoom in");
+    h.frame(&state);
+    assert!(
+        (across(&h) - fit / 1.25).abs() < 0.5,
+        "{} from {fit}",
+        across(&h)
+    );
+}
+
+#[test]
+fn in_a_dungeon_a_route_outdoors_is_drawn_on_the_world() {
+    let state = GameState {
+        in_dungeon: true,
+        cell: Some(u32::from(DUNGEON) << 16 | 0x0100),
+        local: Some((50.0, -100.0, -12.0)),
+        ..in_world()
+    };
+    let (mut h, _) = harness_and_art();
+    h.ui.windows.dungeon.floors = Some(Arc::new(floors()));
+    h.frame(&state);
+    let pictures = h.ui.windows.dungeon.pictures();
+    h.ui.windows.navigation.set_view(route());
+    h.ui.windows.open_by_name("navigation");
+    for _ in 0..3 {
+        h.frame(&state);
+    }
+    assert_eq!(h.ui.windows.dungeon.pictures(), pictures);
+    assert_eq!(map_steps(&h), vec![11, 12, 13, 14, 15]);
+    assert!((across(&h) - 600.0).abs() < 1.0);
+}
+
+/// [`dungeon_step`] with the map coordinates a route keeps for it: its landblock's out at sea.
+fn kept(mut step: NavPointView) -> NavPointView {
+    let spot = step.spot.expect("a dungeon step's place");
+    #[allow(clippy::cast_precision_loss)]
+    let units = |cm: i32| cm as f32 / 100.0 / 240.0 - 101.95;
+    step.at = Some((units(spot.north), units(spot.east)));
+    step
+}
+
+#[test]
+fn outdoors_a_route_s_steps_in_a_dungeon_are_left_off_the_world_and_the_way_down_ringed() {
+    let mut view = route();
+    view.end = NavEnd::Once;
+    view.points = vec![
+        point(11, NavKind::Point, "Waypoint", 42.00, 33.40),
+        point(
+            12,
+            NavKind::Portal,
+            "Portal: Holtburg Dungeon",
+            42.30,
+            33.70,
+        ),
+        kept(dungeon_step(
+            13,
+            NavKind::Point,
+            "Waypoint",
+            (40.0, -110.0, -12.0),
+        )),
+        kept(dungeon_step(
+            14,
+            NavKind::Portal,
+            "Portal: Surface",
+            (90.0, -100.0, -12.0),
+        )),
+        point(15, NavKind::Point, "Waypoint", 42.10, 33.80),
+    ];
+    let (mut h, state) = opened(view.clone());
+    // Until the dungeon's rooms are read its steps are where the route keeps them, out at sea.
+    assert_eq!(map_steps(&h), vec![11, 12, 13, 14, 15]);
+    assert!(across(&h) > 20_000.0);
+    h.ui.windows.navigation.underground.set(
+        DUNGEON,
+        vec![
+            [30.0, -120.0, -12.0, 70.0, -80.0, -6.0],
+            [70.0, -104.0, -12.0, 110.0, -96.0, -6.0],
+        ],
+    );
+    h.frame(&state);
+    assert_eq!(map_steps(&h), vec![11, 12, 15]);
+    assert!((across(&h) - 600.0).abs() < 1.0);
+    assert!(shows(&h, "Steps 3 and 4 are underground."));
+    assert!(shows(&h, "The orange ring is the way down."));
+    let down = on_map(&h, view.points[1].at.expect("the portal's place"));
+    assert!(ring_about(&h, 0xFFE0_8830, down, (8.0, 12.0)) > 20);
+    assert_eq!(
+        ring_about(&h, 0xFFE0_8830, on_map(&h, (42.00, 33.40)), (8.0, 12.0)),
+        0
+    );
+    h.move_to(down.0, down.1);
+    h.frame(&state);
+    let tip = h.ui.windows.tip().cloned().expect("the portal named");
+    assert_eq!(tip.0, "Step 2, Portal: Holtburg Dungeon");
+    assert!(tip
+        .1
+        .iter()
+        .any(|l| l == "It leads underground to steps 3 and 4."));
+    // A step on the ground over a room is not in it.
+    view.points.push(kept(dungeon_step(
+        16,
+        NavKind::Point,
+        "Waypoint",
+        (40.0, -110.0, 4.0),
+    )));
+    h.ui.windows.navigation.set_view(view);
+    h.frame(&state);
+    assert_eq!(map_steps(&h), vec![11, 12, 15, 16]);
+}
+
+#[test]
+#[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+fn a_step_in_a_room_of_glenden_wood_dungeon_is_underground_and_the_town_s_steps_are_not() {
+    use pyreal_horizon::ui::panels::navigation::underground::{rooms, Underground};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    // Glenden Wood Dungeon's landblock; a step on the floor in the middle of each of its rooms.
+    let block = 0x01E3_u16;
+    let found = rooms(&store, block);
+    assert!(found.len() > 100, "{} rooms", found.len());
+    let corner = (
+        f32::from(block >> 8) * 192.0,
+        f32::from(block & 0xFF) * 192.0,
+    );
+    let steps: Vec<((f32, f32), f32)> = found
+        .iter()
+        .step_by(37)
+        .map(|r| {
+            let (e, n) = (
+                corner.0 + (r[0] + r[3]) / 2.0,
+                corner.1 + (r[1] + r[4]) / 2.0,
+            );
+            ((n / 240.0 - 101.95, e / 240.0 - 101.95), r[2] + 0.5)
+        })
+        .collect();
+    let town = [((29.94, 26.36), 60.0), ((32.02, 22.92), 60.0)];
+    let mut u = Underground::default();
+    let all: Vec<(f32, f32)> = steps.iter().chain(&town).map(|(at, _)| *at).collect();
+    let start = std::time::Instant::now();
+    while !all.iter().all(|at| u.read(*at)) && start.elapsed().as_secs() < 60 {
+        u.follow(Some(Arc::clone(&store)), &all);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for (at, z) in &steps {
+        assert!(u.holds(*at, *z), "{at:?} at {z}");
+    }
+    for (at, z) in &town {
+        assert!(!u.holds(*at, *z), "{at:?}");
+    }
+}
+
+#[test]
+#[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+fn the_world_s_picture_is_drawn_under_the_route_and_kept_while_the_map_is_closed() {
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::panels::map::{map_pixel, tile_key, OVERVIEW_KEY};
+    let (mut h, art) = harness_and_art();
+    art.set_ac_store(Arc::new(pyreal_dat::testing::open_store_or_fail()));
+    let state = GameState {
+        cell: Some(0xA9B4_0017),
+        local: Some((84.0, 7.0, 94.0)),
+        ..in_world()
+    };
+    h.frame(&state);
+    h.ui.windows.navigation.set_view(route());
+    h.ui.windows.open_by_name("navigation");
+    let start = std::time::Instant::now();
+    while art.lookup(OVERVIEW_KEY).is_none() && start.elapsed().as_secs() < 90 {
+        h.frame(&state);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..12 {
+        h.frame(&state);
+    }
+    assert!(!h.ui.windows.is_open(WindowId::Map));
+    // The tile under Holtburg is drawn, and the map under the route draws from it.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let tile = {
+        let (x, y) = map_pixel(42.12, 33.56);
+        tile_key((x / 1024.0) as u32, (y / 1024.0) as u32)
+    };
+    let sprite = art.lookup(&tile).flatten().expect("Holtburg's tile drawn");
+    let map = control(&h, "map");
+    assert!(h
+        .list
+        .quads
+        .iter()
+        .any(|q| q.tex == Some(sprite.tex) && map.contains(q.dst.x + 1.0, q.dst.y + 1.0)));
+}
+
+/// An instrument, not a check: draws the window into `<PYREAL_UI_SHOTS>/navigation-*.png` in
+/// Pyreal's two schemes and in Custom colours, running with a step selected, and with its Start,
+/// Route and Add Step menus open. With `PYREAL_MAP_DATS` naming the data files' folder it also
+/// draws the route over Holtburg (`-outdoors`), with a hunt area (`-hunt`), ten times as wide
+/// (`-outdoors-wide`) and a route in Holtburg Dungeon (`-dungeon`); and zoomed in and out
+/// (`-outdoors-zoom-in`, `-outdoors-zoom-out`, `-outdoors-zoom-most-out`, `-dungeon-zoom-in`);
+/// and Navigate's way through Glenden Wood Dungeon (`-glenden`, `-glenden-before`).
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
 fn draw_the_navigation_window_for_a_person_to_look_at() {
@@ -510,6 +1410,7 @@ fn draw_the_navigation_window_for_a_person_to_look_at() {
         })
         .collect();
     view.next = Some(5);
+    view.can_undo = true;
     view.picked = Some(NavPicked {
         name: "Portal to Yaraq".into(),
         portal: true,
@@ -517,17 +1418,345 @@ fn draw_the_navigation_window_for_a_person_to_look_at() {
         ..NavPicked::default()
     });
     view.said = Some("Added step 7: Waypoint.".into());
-    let (mut h, art) = opened_with(&state, view);
-    h.ui.windows.automation.view.features.insert(
-        BotFeature::CombatRoute,
-        pyreal_horizon::ui::panels::automation::FeatureView {
-            on: true,
-            ..Default::default()
-        },
-    );
+    for (scheme, name) in [
+        (ColourScheme::Horizon, "horizon"),
+        (ColourScheme::ThroneOfDestiny, "throne"),
+        (ColourScheme::Horizon, "custom"),
+    ] {
+        let (mut h, art) = harness_in(scheme);
+        if name == "custom" {
+            use pyreal_horizon::rynth_colours::{COLOUR_KEYS, THEME_KEY};
+            h.ui.options.rynth_colours.set(THEME_KEY, "custom");
+            for (key, colour) in COLOUR_KEYS.iter().zip([
+                "#5BD6C8", "#F0E070", "#141C24", "#0E141A", "#222E3A", "#3A4A5A", "#E6EEF4",
+                "#8A9AA8",
+            ]) {
+                h.ui.options.rynth_colours.set(key, colour);
+            }
+        }
+        h.frame(&state);
+        h.ui.windows.navigation.set_view(view.clone());
+        h.ui.windows.open_by_name("navigation");
+        for _ in 0..3 {
+            h.frame(&state);
+        }
+        running(&mut h, &state);
+        click(&mut h, &state, "step 5");
+        let shot = |h: &mut Harness, file: &str| {
+            h.move_to(0.0, 0.0);
+            h.frame(&state);
+            h.frame(&state);
+            crate::ui_shots::write(&dir.join(format!("navigation-{name}{file}.png")), h, &art);
+        };
+        shot(&mut h, "");
+        for (menu, file) in [
+            ("stop menu", "-start"),
+            ("route", "-route"),
+            ("add step", "-add"),
+        ] {
+            click(&mut h, &state, menu);
+            h.move_to(0.0, 0.0);
+            h.frame(&state);
+            crate::ui_shots::write(&dir.join(format!("navigation-{name}{file}.png")), &h, &art);
+            h.input.keys.push(vk::ESCAPE);
+            h.frame(&state);
+        }
+    }
+    if let Some(dats) = std::env::var_os("PYREAL_MAP_DATS") {
+        drawn_over_the_data(&dir, &std::path::PathBuf::from(dats), &view);
+    }
+}
+
+/// The window over the world's own data, for the instrument: the route over Holtburg, with a hunt
+/// area, and a route about the player in Holtburg Dungeon.
+#[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
+fn drawn_over_the_data(dir: &std::path::Path, dats: &std::path::Path, view: &NavView) {
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::panels::map::{spot_in, OVERVIEW_KEY};
+    use pyreal_horizon::ui::panels::navigation::{MapSpot, NavHuntArea};
+    let store = if dats.join("portal.dat").exists() {
+        pyreal_dat::RetailDatStore::open_classic_dir(dats)
+    } else {
+        pyreal_dat::RetailDatStore::open_dir(dats)
+    }
+    .expect("the data files open");
+    let (mut h, art) = harness_and_art();
+    art.set_ac_store(Arc::new(store));
+    let mut state = GameState {
+        cell: Some(0xA9B4_0017),
+        local: Some((84.0, 7.0, 94.0)),
+        coords: Some((42.11, 33.61)),
+        heading: 300.0,
+        ..in_world()
+    };
+    let wait = |h: &mut Harness, state: &GameState, ready: &dyn Fn(&Harness) -> bool| {
+        let start = std::time::Instant::now();
+        while !ready(h) && start.elapsed().as_secs() < 90 {
+            h.frame(state);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // The tiles come one a frame.
+        for _ in 0..60 {
+            h.frame(state);
+        }
+    };
+    h.frame(&state);
+    h.ui.windows.navigation.set_view(view.clone());
+    h.ui.windows.open_by_name("navigation");
+    wait(&mut h, &state, &|_| art.lookup(OVERVIEW_KEY).is_some());
+    running(&mut h, &state);
     click(&mut h, &state, "step 5");
-    h.move_to(0.0, 0.0);
+    let shot = |h: &mut Harness, state: &GameState, file: &str| {
+        h.move_to(0.0, 0.0);
+        h.frame(state);
+        h.frame(state);
+        crate::ui_shots::write(&dir.join(format!("navigation-{file}.png")), h, &art);
+    };
+    shot(&mut h, &state, "outdoors");
+    let zoom = |h: &mut Harness, key: &str, times: usize| {
+        for _ in 0..times {
+            click(h, &state, key);
+        }
+    };
+    zoom(&mut h, "zoom in", 4);
+    shot(&mut h, &state, "outdoors-zoom-in");
+    zoom(&mut h, "zoom out", 8);
+    shot(&mut h, &state, "outdoors-zoom-out");
+    zoom(&mut h, "zoom out", 40);
+    shot(&mut h, &state, "outdoors-zoom-most-out");
+    h.ui.windows.navigation.map_zoom = Default::default();
+    let mut hunting = view.clone();
+    hunting.hunt_area = Some(NavHuntArea {
+        at: (42.13, 33.53),
+        spot: MapSpot::default(),
+        radius_metres: 90.0,
+    });
+    h.ui.windows.navigation.set_view(hunting);
+    shot(&mut h, &state, "hunt");
+    // The same loop ten times as wide, round Holtburg.
+    let mut wide = view.clone();
+    let middle = (42.15, 33.53);
+    for p in &mut wide.points {
+        p.at = p.at.map(|(ns, ew)| {
+            (
+                middle.0 + (ns - middle.0) * 10.0,
+                middle.1 + (ew - middle.1) * 10.0,
+            )
+        });
+    }
+    for c in &mut wide.crumbs {
+        (c.0, c.1) = (
+            middle.0 + (c.0 - middle.0) * 10.0,
+            middle.1 + (c.1 - middle.1) * 10.0,
+        );
+    }
+    h.ui.windows.navigation.set_view(wide);
+    shot(&mut h, &state, "outdoors-wide");
+
+    // Navigate's way from Glenden Wood through Glenden Wood Dungeon and North Glenden Prison,
+    // their steps underground (`-glenden`); and as drawn before steps underground were told
+    // (`-glenden-before`).
+    let step = |id: u64, kind: NavKind, label: &str, ns: f32, ew: f32, up: f64| NavPointView {
+        spot: Some(MapSpot::of(
+            f64::from((ew + 101.95) * 240.0),
+            f64::from((ns + 101.95) * 240.0),
+            up,
+        )),
+        ..point(id, kind, label, ns, ew)
+    };
+    let mut glenden = NavView {
+        in_world: true,
+        name: "To Waypoint".into(),
+        end: NavEnd::Once,
+        points: vec![
+            NavPointView {
+                spell: 3865,
+                detail: "spell 3865".into(),
+                ..NavPointView {
+                    id: 21,
+                    kind: NavKind::Recall,
+                    label: "Recall".into(),
+                    ..NavPointView::default()
+                }
+            },
+            step(22, NavKind::Point, "Waypoint", 29.94, 26.36, 60.0),
+            step(
+                23,
+                NavKind::Portal,
+                "Portal: Glenden Wood Dungeon",
+                29.94,
+                26.36,
+                60.0,
+            ),
+            step(24, NavKind::Point, "Waypoint", 79.50, -100.81, 0.0),
+            step(
+                25,
+                NavKind::Portal,
+                "Portal: North Glenden Prison",
+                79.50,
+                -100.81,
+                0.0,
+            ),
+            step(26, NavKind::Point, "Waypoint", 80.42, -100.94, 6.0),
+            step(27, NavKind::Portal, "Portal: Surface", 80.42, -100.94, 6.0),
+            step(28, NavKind::Point, "Waypoint", 32.02, 22.92, 60.0),
+        ],
+        here: Some((29.90, 26.30)),
+        ..NavView::default()
+    };
+    let at_glenden = GameState {
+        cell: Some(0xA0A4_0017),
+        local: Some((70.0, 150.0, 60.0)),
+        coords: Some((29.90, 26.30)),
+        ..state.clone()
+    };
+    let before = NavView {
+        points: glenden
+            .points
+            .iter()
+            .map(|p| NavPointView {
+                spot: p.spot.map(|s| MapSpot { up: 50_000, ..s }),
+                ..p.clone()
+            })
+            .collect(),
+        ..glenden.clone()
+    };
+    h.ui.windows.navigation.set_view(before);
+    wait(&mut h, &at_glenden, &|_| true);
+    shot(&mut h, &at_glenden, "glenden-before");
+    glenden.next = None;
+    h.ui.windows.navigation.set_view(glenden.clone());
+    let steps: Vec<(f32, f32)> = glenden.points.iter().filter_map(|p| p.at).collect();
+    wait(&mut h, &at_glenden, &|h| {
+        steps
+            .iter()
+            .all(|at| h.ui.windows.navigation.underground.read(*at))
+    });
+    shot(&mut h, &at_glenden, "glenden");
+
+    // Holtburg Dungeon, the player in its first room and a loop of the rooms about them on
+    // their level.
+    const BLOCK: u16 = 0x01F6;
+    state.in_dungeon = true;
+    state.cell = Some(u32::from(BLOCK) << 16 | 0x0100);
+    state.local = Some((50.0, -100.0, -12.0));
+    state.coords = None;
+    wait(&mut h, &state, &|h| h.ui.windows.dungeon.floors.is_some());
+    let floors =
+        h.ui.windows
+            .dungeon
+            .floors
+            .clone()
+            .expect("Holtburg Dungeon's floors");
+    let you = floors.spot_in(0x0100).expect("the first room's floor");
+    state.local = Some(you);
+    let level = floors.level_of(0x0100, you.2);
+    let mut rooms: Vec<(f32, f32, f32)> = (0x0101..0x0200u16)
+        .filter_map(|c| floors.spot_in(c))
+        .filter(|r| floors.level_at((r.0, r.1), r.2) == level)
+        .collect();
+    let far = |r: &(f32, f32, f32)| (r.0 - you.0).powi(2) + (r.1 - you.1).powi(2);
+    rooms.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    rooms.truncate(14);
+    let turn = |r: &(f32, f32, f32)| pyreal_primitives::num::math::atan2f(r.1 - you.1, r.0 - you.0);
+    rooms.sort_by(|a, b| turn(a).total_cmp(&turn(b)));
+    let ground: Vec<(f32, f32, f32)> = rooms.into_iter().step_by(2).collect();
+    let spot = |(x, y, z): (f32, f32, f32)| {
+        MapSpot::of(
+            f64::from(BLOCK >> 8) * 192.0 + f64::from(x),
+            f64::from(BLOCK & 0xFF) * 192.0 + f64::from(y),
+            f64::from(z),
+        )
+    };
+    let mut dungeon = view.clone();
+    dungeon.name = "Holtburg Dungeon".into();
+    dungeon.file = Some("Holtburg Dungeon.nav".into());
+    dungeon.in_dungeon = true;
+    dungeon.points = ground
+        .iter()
+        .zip(40..)
+        .map(|(&at, i)| {
+            let (ns, ew) = spot_in(state.cell.unwrap_or(0), at.0, at.1);
+            NavPointView {
+                spot: Some(spot(at)),
+                ..point(i, NavKind::Point, "Waypoint", ns as f32, ew as f32)
+            }
+        })
+        .collect();
+    // One step on the level above, drawn fainter.
+    let above = (0x0101..0x0200u16)
+        .filter_map(|c| floors.spot_in(c))
+        .find(|r| floors.level_at((r.0, r.1), r.2) == level + 1);
+    if let Some(above) = above {
+        let (ns, ew) = spot_in(state.cell.unwrap_or(0), above.0, above.1);
+        dungeon.points.push(NavPointView {
+            spot: Some(spot(above)),
+            ..point(50, NavKind::Pause, "Wait", ns as f32, ew as f32)
+        });
+    }
+    let crumbs: Vec<(f32, f32, bool)> = dungeon.points[..dungeon.points.len().min(4)]
+        .windows(2)
+        .flat_map(|w| {
+            let (a, b) = (w[0].at.unwrap_or_default(), w[1].at.unwrap_or_default());
+            (0..12).map(move |i| {
+                let f = i as f32 / 12.0;
+                (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, false)
+            })
+        })
+        .collect();
+    dungeon.crumbs = crumbs;
+    let here = spot_in(state.cell.unwrap_or(0), you.0, you.1);
+    dungeon.here = Some((here.0 as f32, here.1 as f32));
+    dungeon.next = Some(2);
+    h.ui.windows.navigation.set_view(dungeon);
     h.frame(&state);
+    click(&mut h, &state, "step 5");
+    shot(&mut h, &state, "dungeon");
+    for _ in 0..3 {
+        click(&mut h, &state, "zoom in");
+    }
+    shot(&mut h, &state, "dungeon-zoom-in");
+}
+
+/// The route list starts with To Waypoint, over the route files: greyed with no waypoint, and with
+/// one it plans the way there from where the character stands.
+#[test]
+fn the_route_list_starts_with_to_waypoint() {
+    let (mut h, state) = opened(route());
+    click(&mut h, &state, "routes");
+    let to = control(&h, "item To Waypoint");
+    assert!(to.y < control(&h, "item Mayoi loop").y, "first");
+    click_rect(&mut h, &state, to);
     h.frame(&state);
-    crate::ui_shots::write(&dir.join("navigation.png"), &h, &art);
+    assert!(h.ui.windows.navigate.pending.is_none(), "no waypoint");
+    if find(&h, "item To Waypoint").is_some() {
+        h.input.keys.push(vk::ESCAPE);
+        h.frame(&state);
+    }
+    h.ui.windows
+        .waypoints
+        .set(pyreal_horizon::ui::waypoint::Waypoint {
+            ns: 42.2,
+            ew: 33.7,
+            name: Some("The well".into()),
+        });
+    h.frame(&state);
+    pick(&mut h, &state, "routes", "To Waypoint");
+    h.frame(&state);
+    let pending =
+        h.ui.windows
+            .navigate
+            .pending
+            .clone()
+            .expect("the way asked for");
+    assert_eq!(pending.to.name, "The well");
+    // The route open is To Waypoint: the list marks it.
+    h.ui.windows.navigation.set_view(NavView {
+        file: None,
+        name: pyreal_horizon::ui::panels::navigation::TO_WAYPOINT.into(),
+        to_waypoint: true,
+        ..route()
+    });
+    h.frame(&state);
+    assert!(shows(&h, "To Waypoint"));
 }

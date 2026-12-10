@@ -175,6 +175,9 @@ pub enum MarkField {
     Line,
     Labels,
     Guide,
+    /// Show Line of Sight, and the lines to the other monsters tested.
+    Los,
+    LosOthers,
 }
 
 /// Which of RynthSuite's views of the land a character can't cross a row sets
@@ -206,8 +209,10 @@ pub enum Client {
     HudSize(&'static str),
     /// Low-Power Mode in the background.
     LowPower,
-    /// The navigation marks in the world.
-    NavMarkers,
+    /// The breadcrumb trail kept and drawn.
+    Crumbs,
+    /// The metres between the waypoints a recording lays.
+    RecordSpacing,
     /// How those marks are drawn.
     Mark(MarkField),
     /// The land a character can't cross, coloured on the ground.
@@ -231,6 +236,8 @@ pub enum Press {
     Word(&'static [&'static str]),
     /// Open the Level VIII Scrolls window.
     Scrolls,
+    /// Auto-Buff says in chat which buffs it leaves out.
+    BuffsLeftOut,
 }
 
 /// Where a ported row's value lives.
@@ -262,6 +269,7 @@ pub fn gate_of(key: &str) -> Option<BotFeature> {
         "buff" => Some(BotFeature::SelfBuff),
         "loot" | "rynth" => Some(BotFeature::Loot),
         "vendor" => Some(BotFeature::VendorTrip),
+        "fellow" => Some(BotFeature::Macros),
         _ => None,
     }
 }
@@ -280,6 +288,8 @@ fn owner(key: &str) -> &'static str {
         "hunt" => "Where to Hunt",
         "vendor" => "AutoVendor",
         "trade" => "AutoTrade",
+        "fellow" => "Fellowship management",
+        "routes" => "Route recording",
         _ => "The engine",
     }
 }
@@ -314,12 +324,15 @@ impl Bind {
                     crate::ui::layout::element_title(name)
                 ),
                 Client::LowPower => "the Low-Power Mode switch".to_owned(),
-                Client::NavMarkers => "Pyreal Options: Navigation Markers".to_owned(),
+                Client::Crumbs => "the breadcrumb trail switch".to_owned(),
+                Client::RecordSpacing => "the route recorder's spacing".to_owned(),
                 Client::Mark(f) => match f {
                     MarkField::Ring => "the navigation marks' ring thickness",
                     MarkField::Line => "the navigation marks' line thickness",
                     MarkField::Labels => "the navigation marks' labels",
                     MarkField::Guide => "the navigation marks' guide line",
+                    MarkField::Los => "the line of sight drawn to the combat target",
+                    MarkField::LosOthers => "the lines of sight drawn to the other monsters",
                 }
                 .to_owned(),
                 Client::Land(f) => match f {
@@ -342,6 +355,7 @@ impl Bind {
                 Press::LootTimers => "sets the Rynth looter's loot timers to their defaults",
                 Press::UnboxNow => "the Rynth looter unboxes Aetheria",
                 Press::Word(_) => "sends the Rynth looter a command",
+                Press::BuffsLeftOut => "lists the left out buffs in chat",
                 Press::Scrolls => "opens the Level VIII Scrolls window",
             }
             .to_owned(),
@@ -476,7 +490,16 @@ fn read_client(w: &Windows, state: &GameState, port: &Port, c: Client) -> Read {
                 .in_world
                 .then(|| Val::Pick(usize::from(w.automation.low_power_switch)));
         }
-        Client::NavMarkers => read.value = Some(Val::Bool(w.options_page.nav_marks.on)),
+        Client::Crumbs => {
+            read.value = state
+                .in_world
+                .then_some(Val::Bool(w.navigation.view.crumbs_on));
+        }
+        Client::RecordSpacing => {
+            read.value = state
+                .in_world
+                .then(|| Val::Num(f64::from(w.navigation.view.spacing_tenths) / 10.0));
+        }
         Client::Land(f) => {
             let l = w.options_page.land_view;
             read.value = Some(match f {
@@ -495,6 +518,8 @@ fn read_client(w: &Windows, state: &GameState, port: &Port, c: Client) -> Read {
                 MarkField::Line => Val::Num(f64::from(m.line)),
                 MarkField::Labels => Val::Pick(usize::from(m.labels)),
                 MarkField::Guide => Val::Bool(m.guide),
+                MarkField::Los => Val::Bool(m.los),
+                MarkField::LosOthers => Val::Bool(m.los_others),
             });
         }
     }
@@ -522,7 +547,11 @@ fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
         Press::MarkCorpse => corpse_of(w, state).is_none().then(|| NO_CORPSE.to_owned()),
         Press::TidyNow => state.feature_refusal(tidy::FEATURE),
         Press::ItemCounts => state.feature_refusal(item_counts::FEATURE),
-        Press::LootTimers | Press::UnboxNow | Press::Word(_) | Press::Scrolls => None,
+        Press::LootTimers
+        | Press::UnboxNow
+        | Press::Word(_)
+        | Press::Scrolls
+        | Press::BuffsLeftOut => None,
         Press::LogFolder => w
             .options_page
             .settings_dir
@@ -865,9 +894,23 @@ impl Windows {
                 }
             }
             Client::LowPower => self.automation.set_low_power_switch(pick == 1),
-            Client::NavMarkers => {
-                self.options_page.nav_marks.on = on;
-                out.settings.push(crate::nav_marks::setting(on));
+            Client::Crumbs => {
+                use crate::ui::panels::navigation::NavRequest;
+                self.navigation.view.crumbs_on = on;
+                self.automation
+                    .combat_request(CombatRequest::Nav(NavRequest::Crumbs(on)));
+            }
+            Client::RecordSpacing => {
+                use crate::ui::panels::navigation::{NavRequest, SPACING};
+                let n = number(val);
+                if n.is_finite() {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    // LINT-OK: clamped to the spacing's tenths.
+                    let tenths = ((n * 10.0).round().max(0.0) as u32).clamp(SPACING.0, SPACING.1);
+                    self.navigation.view.spacing_tenths = tenths;
+                    self.automation
+                        .combat_request(CombatRequest::Nav(NavRequest::Spacing(tenths)));
+                }
             }
             Client::Land(field) => {
                 use crate::land_view::{
@@ -886,13 +929,17 @@ impl Windows {
                 out.settings.push((key.to_owned(), value));
             }
             Client::Mark(field) => {
-                use crate::nav_marks::{GUIDE_KEY, LABELS_KEY, LINE_KEY, RING_KEY};
+                use crate::nav_marks::{
+                    GUIDE_KEY, LABELS_KEY, LINE_KEY, LOS_KEY, LOS_OTHERS_KEY, RING_KEY,
+                };
                 let n = number(val);
                 let (key, value) = match field {
                     MarkField::Ring => (RING_KEY, draw::shown(n, false)),
                     MarkField::Line => (LINE_KEY, draw::shown(n, false)),
                     MarkField::Labels => (LABELS_KEY, pick.to_string()),
                     MarkField::Guide => (GUIDE_KEY, on.to_string()),
+                    MarkField::Los => (LOS_KEY, on.to_string()),
+                    MarkField::LosOthers => (LOS_OTHERS_KEY, on.to_string()),
                 };
                 self.options_page.nav_marks.set(key, &value);
                 out.settings.push((key.to_owned(), value));
@@ -949,6 +996,7 @@ impl Windows {
             }
             Press::UnboxNow => self.automation_word(&["aetheria", "unbox"]),
             Press::Word(words) => self.automation_word(words),
+            Press::BuffsLeftOut => self.automation_word(&["buff", "skipped"]),
             Press::Scrolls => self.open(WindowId::Scribe, now),
             Press::LogFolder => {
                 if let Some(dir) = &self.options_page.settings_dir {

@@ -234,6 +234,30 @@ fn reaches_window(cell: u32, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> bool {
 /// The drops off a region's ledges: the places a body lands on, by the place it stands at.
 type LedgeDrops = HashMap<u32, Vec<u32>>;
 
+/// A cell waiting in [`NavWorld::dungeon_walk`]'s search: how far, its id and its origin;
+/// nearest first.
+struct Near(f32, u32, Vec3);
+
+impl PartialEq for Near {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+
+impl Eq for Near {}
+
+impl PartialOrd for Near {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Near {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        o.0.total_cmp(&self.0).then_with(|| o.1.cmp(&self.1))
+    }
+}
+
 /// The planner over one source.
 #[derive(Debug)]
 pub struct NavWorld<S> {
@@ -259,6 +283,9 @@ pub struct NavWorld<S> {
     /// The drops off the ledges of each dungeon region asked about, by its serial: the places
     /// each ledge place lands on ([`Region::ledge_drops`]).
     ledges: std::cell::RefCell<HashMap<u64, Arc<LedgeDrops>>>,
+    /// How far each cell of a dungeon is walked to from a cell asked about, by that cell
+    /// ([`Self::dungeon_walk`]).
+    walks: std::cell::RefCell<HashMap<u32, Arc<HashMap<u32, f32>>>>,
 }
 
 impl<S: NavSource> NavWorld<S> {
@@ -276,6 +303,7 @@ impl<S: NavSource> NavWorld<S> {
             serial: 0,
             sets: std::cell::RefCell::new(HashMap::new()),
             ledges: std::cell::RefCell::new(HashMap::new()),
+            walks: std::cell::RefCell::new(HashMap::new()),
         }
     }
 
@@ -442,6 +470,65 @@ impl<S: NavSource> NavWorld<S> {
         let place = region.nearest_place(p, 2.0)?;
         let set = *self.sets_of(region).get(&place)?;
         Some(crate::journey::Realm::Set { part, set })
+    }
+
+    /// How far a body walks from `from` to `to` in one dungeon, metres: the shortest way through
+    /// its cells' portals, cell origin to cell origin. `None` for a place outdoors, two landblocks,
+    /// or cells no portals join.
+    #[must_use]
+    pub fn dungeon_walk(&self, from: &Position, to: &Position) -> Option<f32> {
+        let inside = |p: &Position| p.cell.0 & 0xFFFF >= 0x0100;
+        if !inside(from) || !inside(to) || from.cell.0 >> 16 != to.cell.0 >> 16 {
+            return None;
+        }
+        let between = *self.cell_walks(from.cell)?.get(&to.cell.0)?;
+        let origin = |c: CellId| self.source.env_cell(c).map(|g| g.frame.origin);
+        Some(
+            dist(from.frame.origin, origin(from.cell)?)
+                + between
+                + dist(origin(to.cell)?, to.frame.origin),
+        )
+    }
+
+    /// How far each cell of `cell`'s landblock its portals join it to is from it, origin to
+    /// origin, worked out once per cell.
+    fn cell_walks(&self, cell: CellId) -> Option<Arc<HashMap<u32, f32>>> {
+        if let Some(w) = self.walks.borrow().get(&cell.0) {
+            return Some(Arc::clone(w));
+        }
+        let start = self.source.env_cell(cell)?.frame.origin;
+        let mut far: HashMap<u32, f32> = HashMap::from([(cell.0, 0.0)]);
+        let mut open = std::collections::BinaryHeap::from([Near(0.0, cell.0, start)]);
+        while let Some(Near(d, id, at)) = open.pop() {
+            if far.get(&id).is_some_and(|&k| k < d) {
+                continue;
+            }
+            let Some(g) = self.source.env_cell(CellId(id)) else {
+                continue;
+            };
+            for p in &g.portals {
+                let next = p.other_cell_id;
+                if next == OUTDOORS || next & 0xFFFF_0000 != id & 0xFFFF_0000 {
+                    continue;
+                }
+                let Some(n) = self.source.env_cell(CellId(next)) else {
+                    continue;
+                };
+                let nd = d + dist(at, n.frame.origin);
+                if far.get(&next).is_none_or(|&k| nd < k) {
+                    far.insert(next, nd);
+                    open.push(Near(nd, next, n.frame.origin));
+                }
+            }
+        }
+        let far = Arc::new(far);
+        let mut walks = self.walks.borrow_mut();
+        // A few dozen starts at most are asked about in a plan; past that, start afresh.
+        if walks.len() >= 256 {
+            walks.clear();
+        }
+        walks.insert(cell.0, Arc::clone(&far));
+        Some(far)
     }
 
     /// The drops off the ledges of the dungeon region built round `p`, falls of at most

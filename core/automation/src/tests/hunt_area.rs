@@ -364,3 +364,56 @@ fn a_new_radius_keeps_the_middle_the_hunt_took() {
     b.run_for(2.0);
     assert_eq!(b.hunt.area().centre, Some(took));
 }
+
+/// The area the maps draw: none until Hunting an area goes on, where it started while it is on,
+/// none with a radius of anywhere or once it is off, and the new start when it goes on elsewhere.
+#[test]
+fn the_hunt_area_is_where_hunting_started_while_it_is_on() {
+    let mut b = Beat::new(vec![]);
+    b.run_for(1.0);
+    assert_eq!(b.hunt.hunt_area(), None, "not hunting yet");
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(2.0);
+    assert_eq!(b.hunt.hunt_area(), Some((HERE, 60.0)));
+    // Anywhere has no edge to draw; a radius again draws round the same start.
+    b.hunt.set_area(Area {
+        centre: None,
+        radius: 0.0,
+    });
+    b.run_for(1.0);
+    assert_eq!(b.hunt.hunt_area(), None, "anywhere");
+    b.hunt.set_area(Area {
+        centre: None,
+        radius: 80.0,
+    });
+    b.run_for(1.0);
+    assert_eq!(b.hunt.hunt_area(), Some((HERE, 80.0)));
+    b.switch(BotFeature::CombatRoam, false).expect("allowed");
+    b.run_for(1.0);
+    assert_eq!(b.hunt.hunt_area(), None, "stopped");
+    let there = Beat::off(150.0, 0.0);
+    b.stand(there);
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(1.0);
+    let (centre, radius) = b.hunt.hunt_area().expect("hunting again");
+    assert!(centre.across(&there) < 0.1, "{centre:?}");
+    assert!((radius - 80.0).abs() < f32::EPSILON);
+}
+
+/// A dungeon patrol keeps to the rooms, so it has no area to draw.
+#[test]
+fn a_dungeon_patrol_has_no_hunt_area() {
+    let mut b = Beat::with(
+        CombatSettings::default(),
+        HuntSettings {
+            patrol: true,
+            ..HuntSettings::default()
+        },
+        vec![],
+    );
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(2.0);
+    assert_eq!(b.hunt.hunt_area(), None);
+}

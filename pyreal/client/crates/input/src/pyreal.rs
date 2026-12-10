@@ -2,9 +2,9 @@
 //! their map, toggle types, classes and names.
 //!
 //! The shipped action map has no row for these actions, so the manager registers them beside
-//! the shipped rows in [`INPUT_MAP`]. Only the performance panel and Hide Interface have default
-//! keys ([`DEFAULT_KEYS`]). The map is live for the whole run at the lowest priority, and a focused
-//! text box's barrier still stops its bindings.
+//! the shipped rows in [`INPUT_MAP`]. Only the performance panel, Hide Interface, Report a Bug and
+//! RynthSuite have default keys ([`DEFAULT_KEYS`]). The map is live for the whole run at the
+//! lowest priority, and a focused text box's barrier still stops its bindings.
 
 use crate::actionmap::{ActionMap, ActionMapValue, ToggleType};
 use crate::keymap::MasterInputMap;
@@ -134,7 +134,8 @@ pub const ACTIONS: &[DerethAction] = {
             "Stop All Automation",
         ),
         one_shot(a::AUTOMATION_PANIC, class::INTERFACE, "Panic"),
-        one_shot(a::TOGGLE_TRAVEL, class::INTERFACE, "Travel"),
+        one_shot(a::NAVIGATE, class::INTERFACE, "Navigate"),
+        one_shot(a::TOGGLE_RYNTHSUITE, class::INTERFACE, "RynthSuite"),
         one_shot(a::USE_SPELL_SLOT_13, class::INTERFACE, "Spell Slot 13"),
         one_shot(
             ActionId(a::USE_SPELL_SLOT_13.0 + 1),
@@ -380,10 +381,13 @@ const CTRL_SHIFT: u32 = 0xC000_0000;
 const ALT: u32 = 0x2000_0000;
 /// Shift, as a key's modifier mask: the key map's first meta key.
 const SHIFT: u32 = 0x8000_0000;
+/// Ctrl, as a key's modifier mask: the key map's second meta key.
+const CTRL: u32 = 0x4000_0000;
 
 /// The default keys of this client's actions, each a key's scan code, its modifiers and the
 /// action: Ctrl+Shift+P shows or hides the performance panel (Command+Shift+P on a Mac), Alt+Z
-/// hides the interface, and Shift+F12 opens Report a Bug. No shipped key map binds them.
+/// hides the interface, Shift+F12 opens Report a Bug, and Ctrl+R (Command+R on a Mac) opens
+/// RynthSuite. No shipped key map binds them.
 pub const DEFAULT_KEYS: &[(u16, u32, ActionId)] = &[
     (
         0x19,
@@ -399,6 +403,11 @@ pub const DEFAULT_KEYS: &[(u16, u32, ActionId)] = &[
         0x58,
         SHIFT,
         pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT,
+    ),
+    (
+        0x13,
+        CTRL,
+        pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE,
     ),
 ];
 
@@ -485,5 +494,22 @@ mod tests {
         for a in ACTIONS {
             assert!(m.is_user_bindable(INPUT_MAP, a.action), "{}", a.name);
         }
+    }
+
+    #[test]
+    fn rynthsuite_defaults_to_ctrl_r_which_a_mac_hands_the_client_as_command_r() {
+        let rynthsuite = pyreal_client_contract::actions::pyreal::TOGGLE_RYNTHSUITE;
+        assert_eq!(name(rynthsuite), Some("RynthSuite"));
+        let keys: Vec<_> = DEFAULT_KEYS.iter().filter(|k| k.2 == rynthsuite).collect();
+        assert_eq!(keys, [&(0x13, CTRL, rynthsuite)], "Ctrl+R");
+        assert!(!crate::labels::KEPT_WITH_COMMAND.contains(&0x13));
+        let mut chords: Vec<_> = DEFAULT_KEYS.iter().map(|k| (k.0, k.1)).collect();
+        chords.sort_unstable();
+        chords.dedup();
+        assert_eq!(
+            chords.len(),
+            DEFAULT_KEYS.len(),
+            "no two defaults share a chord"
+        );
     }
 }
