@@ -217,6 +217,13 @@ pub enum Look {
     },
     /// A veil of mist ([`is_veil`]): its pictures, added at retail's strength.
     Veil,
+    /// A vital or weapon aura spell's spark ([`crate::spell_sigil`]): a shape of light in its
+    /// colour (12 bits).
+    Sigil {
+        tint: u16,
+        shape: u8,
+        aura: bool,
+    },
 }
 
 /// A spell's heat in `colour` at `strength` (0 to 1) ([`Look::Heat`]).
@@ -820,6 +827,14 @@ fn shape(
         | Look::Haze { .. }
         | Look::Beam
         | Look::Shard { .. } => (affine(&p.frame, p.scale), t, Vec3::ZERO),
+        Look::Sigil { aura, .. } => {
+            let k = if aura {
+                crate::spell_sigil::AURA_SCALE
+            } else {
+                crate::spell_sigil::SCALE
+            };
+            (affine(&p.frame, p.scale * k), t, Vec3::ZERO)
+        }
         Look::Smoke => {
             let (drift, scale, age) = smoke_of(p, wind);
             let mut a = affine(&p.frame, scale);
@@ -1527,8 +1542,17 @@ impl Particles {
             if self.skip_light_sprites && light {
                 continue;
             }
+            // A vital or weapon aura spell's spark is a sigil of light ([`crate::spell_sigil`]).
+            let sigil = (self.spells && self.smoke && !portal)
+                .then(|| crate::spell_sigil::sigil(id, &e.info))
+                .flatten();
             let look = match role {
                 _ if !self.smoke || portal => Look::Picture,
+                _ if sigil.is_some() => sigil.map_or(Look::Picture, |g| Look::Sigil {
+                    tint: crate::sparks::pack(g.colour),
+                    shape: g.shape as u8,
+                    aura: g.aura,
+                }),
                 Role::Blob(b) => Look::Blob(b),
                 Role::Volume(k) => Look::Puff(k),
                 Role::Glow(g) if !eyes => Look::Glow(g),
@@ -1546,7 +1570,9 @@ impl Particles {
                 Look::Glow(_) if !snowy => {
                     sprite.glow.filter(|g| !g.glint()).map(|g| (0, g.colour))
                 }
-                Look::Spark { tint, .. } => Some((0, crate::sparks::unpack(tint))),
+                Look::Spark { tint, .. } | Look::Sigil { tint, .. } => {
+                    Some((0, crate::sparks::unpack(tint)))
+                }
                 Look::Puff(crate::puffs::ACID) => Some((1, sprite.colour)),
                 _ => None,
             };
@@ -1572,6 +1598,11 @@ impl Particles {
                 }
                 let seed = seed_of(p);
                 if smoke && !seed.is_multiple_of(stride) {
+                    continue;
+                }
+                if matches!(look, Look::Sigil { aura: true, .. })
+                    && !seed.is_multiple_of(crate::spell_sigil::AURA_KEEP)
+                {
                     continue;
                 }
                 let o = p.frame.origin;
@@ -1626,6 +1657,12 @@ impl Particles {
                 }
                 if look == Look::Veil {
                     alpha = (alpha * veil_rise(age)).min(1.0);
+                }
+                // A vital spell's sigil grows solid as it comes in, or thins as it bursts out.
+                if let Look::Sigil { aura: false, .. } = look {
+                    #[allow(clippy::cast_possible_truncation)] // a share of its life
+                    let t = (p.lifetime / p.lifespan.max(1e-6)) as f32;
+                    alpha = glow * crate::spell_sigil::shows(e.info.particle_type, t);
                 }
                 // A scaled body's liquid grows with it, so its balls still meet; a spell's acid keeps
                 // its bubbles' size whatever its glob is grown to, as retail's bubbles do.
@@ -2181,6 +2218,7 @@ impl Particles {
             let heat = matches!(self.drawn[k].look, Look::Heat { .. } | Look::Beam);
             // An armour spell's panel lies as it is placed, never turned to the eye.
             let shard = matches!(self.drawn[k].look, Look::Shard { .. });
+            let sigil = matches!(self.drawn[k].look, Look::Sigil { .. });
             // Dust draws no picture: a run of motes is one draw, whatever their pictures.
             let dust = self.drawn[k].look == Look::Mote;
             let mut end = k + 1;
@@ -2189,6 +2227,7 @@ impl Particles {
                 && laid(self.drawn[end].look) == mist
                 && matches!(self.drawn[end].look, Look::Heat { .. } | Look::Beam) == heat
                 && matches!(self.drawn[end].look, Look::Shard { .. }) == shard
+                && matches!(self.drawn[end].look, Look::Sigil { .. }) == sigil
             {
                 end += 1;
             }
@@ -2209,8 +2248,9 @@ impl Particles {
                     if heat {
                         draw.pipeline = PipelineKind::Additive;
                     }
-                    // An armour spell's panel is laid over what is behind it, as solid as its level.
-                    if shard {
+                    // An armour spell's panel is laid over what is behind it, as solid as its level;
+                    // a sigil's body so its colour holds over a light ground.
+                    if shard || sigil {
                         draw.pipeline = PipelineKind::Translucent;
                     }
                     self.batches.push(Batch {
@@ -3926,9 +3966,15 @@ impl Particles {
                 | (seed & 0x1_FFFF) << 13
                 | match p.look {
                     Look::Glow(kind) | Look::Flake(kind) => 1 << 30 | u32::from(kind) << 31,
+                    Look::Sigil { .. } => 3 << 30,
                     Look::Spark { .. } | Look::Heat { .. } => 1 << 30,
                     _ => 0,
                 };
+            // A sigil's mark: light's, a star's and mist's bits, never a lamp's; its shape in its
+            // seed's top three bits.
+            if let Look::Sigil { shape, .. } = p.look {
+                flags = (flags & !(1 | 7 << 27)) | 4096 | u32::from(shape & 7) << 27;
+            }
             // A veil's mark in its seed's top bit.
             if p.look == Look::Veil {
                 flags = (flags & !VEIL_FLAG) | VEIL_FLAG;
@@ -3970,6 +4016,9 @@ impl Particles {
             let alpha = match (p.look, self.sprites.get(&p.sprite)) {
                 (Look::Mote, _) => p.seed,
                 (Look::Glow(_), Some(Some(Sprite { glow: Some(g), .. }))) => g.word(p.alpha),
+                (Look::Sigil { tint, .. }, _) => {
+                    crate::spell_sigil::light(crate::sparks::unpack(tint)).word(p.alpha)
+                }
                 (Look::Spark { tint, mote }, s) => {
                     let own = s.and_then(|s| s.as_ref()).and_then(|s| s.glow);
                     crate::sparks::light(tint, mote, own).word(p.alpha)

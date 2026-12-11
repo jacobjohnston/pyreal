@@ -946,6 +946,35 @@ fn every_kill_line_reads_the_name_and_no_other_line_does() {
 }
 
 #[test]
+fn every_nearby_death_line_reads_as_one_and_the_player_s_own_death_does_not() {
+    use combat_numbers::{nearby_death, NEARBY_DEATH_LINES};
+    for template in NEARBY_DEATH_LINES {
+        let text = template
+            .replace("{0}", "Kael")
+            .replace("{1}", "Drudge Skulker");
+        assert!(nearby_death(0, &format!("14:02:31 {text}")), "{text}");
+        assert!(!nearby_death(2, &text), "speech is not one: {text}");
+        let text = template
+            .replace("{0}", "you")
+            .replace("{1}", "Drudge Skulker");
+        assert!(!nearby_death(0, &text), "{text}");
+    }
+    for (template, ..) in pyreal_horizon::ui::death_recap::DEATH_LINES {
+        let text = template
+            .replace("{1}", "Drudge Skulker")
+            .replace("{0}", "Tester");
+        assert!(!nearby_death(0, &text), "{text}");
+    }
+    for text in [
+        "Borin is logged in.",
+        "You slash Drudge Skulker for 20 points of slashing damage!",
+        " died!",
+    ] {
+        assert!(!nearby_death(0, text), "{text}");
+    }
+}
+
+#[test]
 fn a_kill_with_no_damage_line_shows_killed_over_the_body_last_struck() {
     let mut n = CombatNumbers::default();
     let mut state = fight();

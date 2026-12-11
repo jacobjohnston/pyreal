@@ -1117,4 +1117,29 @@ mod in_the_doorway {
 
         app.shutdown();
     }
+
+    /// A door the server marks ethereal while it rests shut (held open, or sent mid-close) is made
+    /// solid again, as it is drawn: retail left it walk-through until its next closing hook.
+    #[test]
+    fn a_door_marked_ethereal_while_it_rests_shut_is_solid_again() {
+        let (mut app, rows, _) = academy();
+        for (idx, when) in [(148usize, 46.0), (149usize, 46.1)] {
+            feed(&mut app, rows.iter().find(|r| r.idx == idx).unwrap(), when);
+        }
+        frames(&mut app, SWING);
+        assert!(door_is_ethereal(&app), "the open door is ethereal");
+        send_motion(&mut app, rows, MotionCommand::OFF, 2, 60.0);
+        send_state(&mut app, 0x0001_0018, 60.1);
+        frames(&mut app, SWING);
+        assert!(!door_is_ethereal(&app), "its closing hook made it solid");
+
+        send_state(&mut app, 0x0001_001c, 70.0);
+        frames(&mut app, 2);
+        assert!(
+            !door_is_ethereal(&app),
+            "a door resting shut is solid whatever ethereal word the server sent with it"
+        );
+
+        app.shutdown();
+    }
 }

@@ -193,6 +193,12 @@ impl Weenie {
         self.pwd.obj_type
     }
 
+    /// Whether this is a door (object-description bit [`bitfield::DOOR`]).
+    #[must_use]
+    pub fn is_door(&self) -> bool {
+        self.pwd.bitfield & bitfield::DOOR != 0
+    }
+
     /// Whether this is a creature.
     #[must_use]
     pub fn is_creature(&self) -> bool {

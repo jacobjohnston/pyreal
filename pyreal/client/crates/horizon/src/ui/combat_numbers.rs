@@ -760,6 +760,79 @@ pub fn killed(chat_type: u8, text: &str) -> Option<Kill> {
     })
 }
 
+/// The lines the game sends the players near someone who died: `{0}` is who died, `{1}` the
+/// killer.
+pub const NEARBY_DEATH_LINES: [&str; 38] = [
+    "{1} splits {0} apart!",
+    "{1} cleaves {0} in twain!",
+    "{0} is torn to ribbons by {1}'s assault!",
+    "{1}'s killing blow nearly turns {0} inside-out!",
+    "{1} runs {0} through!",
+    "{0} is fatally punctured by {1}!",
+    "{0}'s perforated corpse falls before {1}!",
+    "{0}'s death is preceded by a sharp, stabbing pain, courtesy of {1}!",
+    "{1} beats {0} to a lifeless pulp!",
+    "{0}'s body is shattered by {1}'s attack!",
+    "The force of {1}'s assault flattens {0}!",
+    "The thunder of {1} crushing {0} is followed by the deafening silence of death!",
+    "{1} brings {0} to a fiery end!",
+    "{1} reduced {0} to cinders!",
+    "{0} is incinerated by {1}'s assault!",
+    "{0}'s seared corpse smolders before {1}!",
+    "{1}'s attack stops {0} cold!",
+    "{1}'s assault sends {0} to an icy death!",
+    "{0} suffers a frozen fate at the hands of {1}!",
+    "{0} is liquified by {1}'s attack!",
+    "{0}'s last strength dissolves before {1}!",
+    "{1} reduces {0} to a sizzling, oozing mass!",
+    "Blistered by {1}'s lightning, {0} dies!",
+    "Electricity from {1}'s attack tears {0} apart!",
+    "{1}'s lightning coruscates over {0}'s mortal remains!",
+    "{0} is dessicated by {1}'s attack!",
+    "{0}'s last strength withers before {1}!",
+    "{1} reduces {0} to a drained, twisted corpse!",
+    "{1} obliterates {0}!",
+    "{1} smites {0} mightily!",
+    "{1} knocks {0} into next Morningthaw!",
+    "{0} is utterly destroyed by {1}'s attack!",
+    "{0} catches {1}'s attack, with dire consequences!",
+    "{1} slays {0} viciously enough to impart death several times over!",
+    "The deadly force of {1}'s attack is so strong that {0}'s ancestors feel it!",
+    "{1} sends {0} to death so violently that even the lifestone flinches!",
+    "{0} was killed by {1}!",
+    "{0} died!",
+];
+
+/// Whether a chat line of `chat_type` is the game telling the player that someone near them died.
+/// A line about the player themself (`you`) is not one.
+#[must_use]
+pub fn nearby_death(chat_type: u8, text: &str) -> bool {
+    use pyreal_client_model::chat::text_type;
+    let ty = u32::from(chat_type);
+    if ty != text_type::DEFAULT && ty != text_type::COMBAT {
+        return false;
+    }
+    let text = without_timestamp(text.trim());
+    let named = |name: &str| !name.is_empty() && !name.eq_ignore_ascii_case("you");
+    NEARBY_DEATH_LINES.iter().any(|template| {
+        let mut parts = template.split(['{', '}']);
+        let (Some(before), Some(_), Some(middle)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        let Some(rest) = text.strip_prefix(before) else {
+            return false;
+        };
+        match (parts.next(), parts.next()) {
+            (Some(_), Some(after)) => rest.strip_suffix(after).is_some_and(|rest| {
+                rest.match_indices(middle)
+                    .any(|(at, _)| named(&rest[..at]) && named(&rest[at + middle.len()..]))
+            }),
+            _ => rest.strip_suffix(middle).is_some_and(named),
+        }
+    })
+}
+
 /// A number in the air: what it shows, over whom, and when it came.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Number {

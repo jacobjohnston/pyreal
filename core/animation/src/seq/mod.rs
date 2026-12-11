@@ -356,6 +356,12 @@ impl Sequence {
         self.first_cyclic = self.first_cyclic.map(|f| f.saturating_sub(k));
     }
 
+    /// Whether the sequence is playing its cycle, every link animation before it played out.
+    #[must_use]
+    pub fn playing_its_cycle(&self) -> bool {
+        matches!((self.curr, self.first_cyclic), (Some(c), Some(f)) if c >= f)
+    }
+
     /// Whether the sequence holds any animation.
     #[must_use]
     pub fn has_anims(&self) -> bool {

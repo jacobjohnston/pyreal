@@ -410,10 +410,20 @@ struct View {
 
 impl View {
     fn shows(&self, line: &ChatLine) -> bool {
-        pyreal_client_contract::chat::interface::type_is_active(
-            self.channels,
-            u32::from(line.chat_type),
-        ) || (self.addressed && line.window != 0)
+        pyreal_client_contract::chat::interface::type_is_active(self.channels, channel_type(line))
+            || (self.addressed && line.window != 0)
+    }
+}
+
+/// The chat type whose channel shows `line`: Combat for a kill or a death near the player, which
+/// the game sends as its own messages, else the line's own type.
+#[must_use]
+pub fn channel_type(line: &ChatLine) -> u32 {
+    use crate::ui::combat_numbers::{killed, nearby_death};
+    if killed(line.chat_type, &line.text).is_some() || nearby_death(line.chat_type, &line.text) {
+        pyreal_client_model::chat::text_type::COMBAT
+    } else {
+        u32::from(line.chat_type)
     }
 }
 
@@ -438,12 +448,7 @@ fn count_word(n: usize) -> String {
 /// Whether `line` shows in `window`.
 #[must_use]
 pub fn shows_in(window: &ChatWindow, line: &ChatLine) -> bool {
-    route(
-        window.id,
-        window.filter,
-        u32::from(line.chat_type),
-        line.window,
-    ) == Routed::Accepted
+    route(window.id, window.filter, channel_type(line), line.window) == Routed::Accepted
 }
 
 /// The mask of the filter group the pages caption `caption`.

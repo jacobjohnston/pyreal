@@ -63,6 +63,42 @@ fn main() {
         }
         return;
     }
+    if args[2] == "scripts" {
+        // Each script named after it: every emitter it starts, its part, picture, type, counts,
+        // scales and life.
+        let store = std::sync::Arc::new(store);
+        let a = pyreal_world_data::anim_assets::DatAnimAssets::new(std::sync::Arc::clone(&store));
+        use pyreal_animation::data::AnimAssets;
+        for k in &args[3..] {
+            let id = DataId(u32::from_str_radix(k.trim_start_matches("0x"), 16).expect("hex"));
+            let Some(s) = a.script(id) else {
+                println!("{k}: none");
+                continue;
+            };
+            println!("{k}:");
+            for step in &s.steps {
+                if let pyreal_animation::hooks::HookKind::CreateParticle(c) = &step.hook.kind {
+                    let Some(e) = a.emitter_info(c.emitter_info_id) else {
+                        continue;
+                    };
+                    let spr = pyreal_engine::particles::sprite_of(&e).0;
+                    println!(
+                        "  at {:.2} info {:#010X} part {} sprite {spr:#010X} {:?} total {} max {} scale {:.2}->{:.2} life {:.2}",
+                        step.start_time,
+                        c.emitter_info_id.0,
+                        c.part_index,
+                        e.particle_type,
+                        e.total_particles,
+                        e.max_particles,
+                        e.start_scale,
+                        e.final_scale,
+                        e.lifespan,
+                    );
+                }
+            }
+        }
+        return;
+    }
     if args[2] == "sprites" {
         // Every script that starts an emitter drawing one of the pictures named after it.
         let ids: Vec<u32> = args[3..]
@@ -82,14 +118,16 @@ fn main() {
                     let spr = pyreal_engine::particles::sprite_of(&e).0;
                     if ids.contains(&spr) {
                         println!(
-                            "script {:#010X} info {:#010X} sprite {spr:#010X} part {} {:?} scale {:.2}->{:.2} total {}",
+                            "script {:#010X} info {:#010X} sprite {spr:#010X} part {} {:?} scale {:.2}->{:.2} total {} life {:.2} rate {:.3}",
                             id.0,
                             c.emitter_info_id.0,
                             c.part_index,
                             e.particle_type,
                             e.start_scale,
                             e.final_scale,
-                            e.total_particles
+                            e.total_particles,
+                            e.lifespan,
+                            e.birthrate
                         );
                     }
                 }

@@ -19,7 +19,8 @@ struct Particle {
     cell: u32,
     // 1: one sprite standing for a lamp's light; 2: smoke; 3: fire; bits 2-11 its age (of
     // 1023); 4096: mist; bits 13-29 its seed; bit 30 a creature's light, bit 31 its being a star
-    // (alone, a lighthouse beacon's part, in its seed's low two bits: `beacons.wgsl`).
+    // (alone, a lighthouse beacon's part, in its seed's low two bits: `beacons.wgsl`; with both
+    // and mist, a spell's sigil, its shape in bits 27-29).
     // Smoke and mist at once: a mote of dust drawn into a portal.
     flags: u32,
 }
@@ -194,7 +195,7 @@ fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
         let long = grown + length(streak) * 0.5;
         thinned = min(MOTE_STRENGTH * r * r / (grown * sqrt(grown * long)), 1.0);
         world = mote_card(center, grown, streak, v.uv);
-    } else if ((p.flags & 4096u) != 0u && !is_shard(p.flags)) {
+    } else if ((p.flags & 4096u) != 0u && !is_shard(p.flags) && !is_sigil(p.flags)) {
         world = mist_card(center, length(p.m0.xyz), v.uv);
     } else if ((p.flags >> 30u) == 2u) {
         world = beacon_card(p, world, v.uv);
@@ -582,6 +583,150 @@ fn shard_seen(in: PartOut) -> Seen {
     return out;
 }
 
+// A vital or weapon aura spell's spark (`spell_sigil.rs`): a creature's light's bit, a star's and
+// mist's at once (never smoke's), its shape in its seed's top three bits.
+const SIGIL: u32 = 0xC0001000u;
+// How far its shape reaches over its card's half width; its rim's width and its halo's falloff,
+// in its shape's units; how bright its body, rim and halo are; how far its rim whitens; how much of
+// what is behind its body and its halo it covers, so its colour holds over a light ground.
+const SIGIL_SIZE: f32 = 0.6;
+const SIGIL_RIM: f32 = 0.14;
+const SIGIL_FALL: f32 = 4.5;
+const SIGIL_BODY: f32 = 1.2;
+const SIGIL_EDGE: f32 = 1.8;
+const SIGIL_HALO: f32 = 0.6;
+const SIGIL_WHITE: f32 = 0.2;
+const SIGIL_COVER: vec2<f32> = vec2<f32>(0.8, 0.3);
+const SIGIL_PI: f32 = 3.14159265;
+
+fn is_sigil(flags: u32) -> bool {
+    return (flags & 0xC0001002u) == SIGIL;
+}
+
+fn sigil_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+}
+
+fn sigil_box(p: vec2<f32>, b: vec2<f32>) -> f32 {
+    let d = abs(p) - b;
+    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0);
+}
+
+// Each sigil's signed distance (negative inside) at `q`, its shape spanning about -1 to 1.
+fn sigil_distance(q: vec2<f32>, shape: u32) -> f32 {
+    switch shape {
+        // A heart, its lobes up, a little smaller than the other signs.
+        case 0u: {
+            let k = 0.8;
+            var p = q * k + vec2<f32>(0.0, 0.5);
+            p.x = abs(p.x);
+            if (p.y + p.x > 1.0) {
+                return (length(p - vec2<f32>(0.25, 0.75)) - 0.35355) / k;
+            }
+            let a = p - vec2<f32>(0.0, 1.0);
+            let b = p - 0.5 * max(p.x + p.y, 0.0);
+            return sqrt(min(dot(a, a), dot(b, b))) * sign(p.x - p.y) / k;
+        }
+        // A drop, round below and pointed above.
+        case 1u: {
+            let p = vec2<f32>(abs(q.x), q.y + 0.4);
+            let r1 = 0.55;
+            let r2 = 0.03;
+            let h = 1.3;
+            let b = (r1 - r2) / h;
+            let a = sqrt(1.0 - b * b);
+            let k = dot(p, vec2<f32>(-b, a));
+            if (k < 0.0) {
+                return length(p) - r1;
+            }
+            if (k > a * h) {
+                return length(p - vec2<f32>(0.0, h)) - r2;
+            }
+            return dot(p, vec2<f32>(a, b)) - r1;
+        }
+        // A shield, flat above and pointed below.
+        case 2u: {
+            let top = sigil_box(q - vec2<f32>(0.0, 0.05), vec2<f32>(0.75, 0.75));
+            let sides = max(length(q - vec2<f32>(-0.85, 0.6)), length(q - vec2<f32>(0.85, 0.6))) - 1.5;
+            return max(top, sides);
+        }
+        // Two chevrons pointing up.
+        case 3u: {
+            let p = vec2<f32>(abs(q.x), q.y);
+            let a = sigil_segment(p - vec2<f32>(0.0, 0.35), vec2<f32>(0.0, 0.3), vec2<f32>(0.7, -0.3));
+            let b = sigil_segment(p - vec2<f32>(0.0, -0.35), vec2<f32>(0.0, 0.3), vec2<f32>(0.7, -0.3));
+            return min(a, b) - 0.13;
+        }
+        // A star of eight sharp points.
+        case 4u: {
+            let n = 8.0;
+            let an = SIGIL_PI / n;
+            let en = SIGIL_PI / 3.0;
+            let acs = vec2<f32>(cos(an), sin(an));
+            let ecs = vec2<f32>(cos(en), sin(en));
+            let t = atan2(q.x, q.y);
+            let bn = t - 2.0 * an * floor(t / (2.0 * an)) - an;
+            var p = length(q) * vec2<f32>(cos(bn), abs(sin(bn)));
+            p -= 0.95 * acs;
+            p += ecs * clamp(-dot(p, ecs), 0.0, 0.95 * acs.y / ecs.y);
+            return length(p) * sign(p.x);
+        }
+        // A snowflake: six arms, each with two branches.
+        case 5u: {
+            let w = SIGIL_PI / 3.0;
+            let t = atan2(q.y, q.x) + 0.5 * w;
+            let a = t - w * floor(t / w) - 0.5 * w;
+            let p = length(q) * vec2<f32>(cos(a), abs(sin(a)));
+            let arm = sigil_segment(p, vec2<f32>(0.0), vec2<f32>(0.95, 0.0));
+            let branch = sigil_segment(p, vec2<f32>(0.5, 0.0), vec2<f32>(0.74, 0.24));
+            return min(arm, branch) - 0.08;
+        }
+        // A circle.
+        case 6u: {
+            return length(q) - 0.75;
+        }
+        // A diamond, taller than wide.
+        default: {
+            let b = vec2<f32>(0.7, 1.0);
+            let p = abs(q);
+            let e = b - 2.0 * p;
+            let h = clamp((e.x * b.x - e.y * b.y) / dot(b, b), -1.0, 1.0);
+            let d = length(p - 0.5 * b * vec2<f32>(1.0 - h, 1.0 + h));
+            return d * sign(p.x * b.y + p.y * b.x - b.x * b.y);
+        }
+    }
+}
+
+// A spell's spark as a sigil of light: its shape glowing in its colour, its rim whitening, in a
+// halo fading to nothing at its card's edge. As bright as its light's word says; laid over what
+// is behind it, covering it as much as its body and halo are.
+fn sigil_seen(in: PartOut, soft: f32) -> Seen {
+    let c = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let r = length(c);
+    if (r >= 1.0) {
+        discard;
+    }
+    let d = sigil_distance(c / SIGIL_SIZE, (in.flags >> 27u) & 7u);
+    let aa = max(fwidth(d), 1e-4);
+    let inside = 1.0 - smoothstep(-aa, aa, d);
+    let rim = inside * (1.0 - smoothstep(0.0, SIGIL_RIM, -d));
+    let halo = exp(-max(d, 0.0) * SIGIL_FALL) * (1.0 - smoothstep(0.6, 1.0, r));
+    let tint = in.glow.rgb;
+    let strength = floor(in.glow.a) / 254.0;
+    let age = f32((in.flags >> 2u) & 1023u) / 1023.0;
+    let hot = mix(tint, vec3<f32>(1.0), SIGIL_WHITE);
+    let light = (tint * (inside * SIGIL_BODY + halo * SIGIL_HALO) + hot * rim * SIGIL_EDGE)
+        * strength * (1.0 - GLOW_AGE_DIM * age);
+    let cover = clamp(inside * SIGIL_COVER.x + halo * (1.0 - inside) * SIGIL_COVER.y, 0.0, 1.0);
+    var out: Seen;
+    out.additive = false;
+    out.colour = vec4<f32>(additive_light(light / max(cover, 1e-3), 0.0, in.world),
+                           cover * clamp(in.alpha, 0.0, 1.0) * soft);
+    return out;
+}
+
 fn particle_seen(in: PartOut, front: bool) -> Seen {
     if (is_beam(in.flags)) {
         return beam_seen(in, front);
@@ -590,7 +735,7 @@ fn particle_seen(in: PartOut, front: bool) -> Seen {
         return shard_seen(in);
     }
     let mote = (in.flags & MOTE) == MOTE;
-    if ((in.flags & 4096u) != 0u && !mote) {
+    if ((in.flags & 4096u) != 0u && !mote && !is_sigil(in.flags)) {
         return mist_seen(in);
     }
     let smoke = (in.flags & 2u) != 0u;
@@ -627,6 +772,9 @@ fn particle_seen(in: PartOut, front: bool) -> Seen {
     }
     if (smoke) {
         return smoke_seen(in, soft);
+    }
+    if (is_sigil(in.flags)) {
+        return sigil_seen(in, soft);
     }
     if (((in.flags >> 30u) & 1u) != 0u) {
         return glow_seen(in, soft);

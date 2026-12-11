@@ -1346,12 +1346,19 @@ fn a_line_is_drawn_after_the_selected_target_s_death_and_after_no_other() {
     options.chat_look.target_death_line = true;
     let (mut h, state) = fighting(options.clone(), Some("Drudge Prowler"), &combat);
     assert_eq!(ruled(&h), ["You split Drudge Prowler apart!"]);
-    assert!(h.ui.hud.log.control(TARGET_DEATH_RULE).is_some());
-    // The rule is not a line: copying the log gives the lines alone, and the say line after it.
+    // The kill lines show with combat, so the rule is drawn there and not left in Main.
+    assert!(h.ui.hud.log.control(TARGET_DEATH_RULE).is_none());
     assert_eq!(
         copy_all(&mut h, &state),
-        "Kael has been slain by a Drudge Prowler.\nYou killed Mosswart!\n\
-         You split Drudge Prowler apart!\nBorin says, \"hello\""
+        "Kael has been slain by a Drudge Prowler.\nBorin says, \"hello\""
+    );
+    click_chat_control(&mut h, &state, "Combat");
+    h.frame(&state);
+    assert!(h.ui.hud.log.control(TARGET_DEATH_RULE).is_some());
+    // The rule is not a line: copying the log gives the lines alone.
+    assert_eq!(
+        copy_all(&mut h, &state),
+        "You killed Mosswart!\nYou split Drudge Prowler apart!"
     );
     // A kill with nothing selected is the player's fight too.
     let (h, _) = fighting(options.clone(), None, &["You killed Mosswart!"]);
@@ -1376,6 +1383,68 @@ fn a_line_is_drawn_after_the_selected_target_s_death_and_after_no_other() {
     state.new_chat.clear();
     h.frame(&state);
     assert_eq!(ruled(&h), ["You beat the Mosswart to a lifeless pulp!"]);
+}
+
+/// The lines of the game's deaths, and others it sends as the same chat type, as they arrive.
+const DEATHS: [&str; 7] = [
+    "You split Drudge Prowler apart!",
+    "Drudge Prowler splits Kael apart!",
+    "Kael was killed by Drudge Prowler!",
+    "Drudge Prowler splits you apart!",
+    "You died!",
+    "Borin is logged in.",
+    "Kael died!",
+];
+
+/// The lines the tab captioned `tab` shows, as copying them all gives them.
+fn tab_lines(h: &mut Harness, state: &GameState, tab: &str) -> String {
+    click_chat_control(h, state, tab);
+    h.frame(state);
+    copy_all(h, state)
+}
+
+#[test]
+fn kill_and_death_lines_show_in_the_combat_tab_and_not_in_main_by_default() {
+    let lines: Vec<(u8, &str)> = DEATHS.iter().map(|t| (0, *t)).collect();
+    let (mut h, state) = with_lines(&lines);
+    // The player's own death and the game's other messages stay in Main.
+    assert_eq!(
+        tab_lines(&mut h, &state, "Main"),
+        "Drudge Prowler splits you apart!\nYou died!\nBorin is logged in."
+    );
+    assert_eq!(
+        tab_lines(&mut h, &state, "Combat"),
+        "You split Drudge Prowler apart!\nDrudge Prowler splits Kael apart!\n\
+         Kael was killed by Drudge Prowler!\nKael died!"
+    );
+}
+
+#[test]
+fn a_main_window_the_player_gave_combat_keeps_the_kill_and_death_lines() {
+    use pyreal_client_contract::options::sheet::MAIN_WINDOW_DEFAULT_FILTER;
+    use pyreal_horizon::ui::game::ChatLine;
+    let mut state = in_world();
+    state.chat_draft.clear();
+    // Main as the player set it: the game's starting filter, combat among it, less experience.
+    state.chat_filters = vec![(MAIN, MAIN_WINDOW_DEFAULT_FILTER & !(1 << 13))];
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    state.new_chat = DEATHS[..3]
+        .iter()
+        .map(|text| ChatLine {
+            chat_type: 0,
+            text: (*text).into(),
+            window: 0,
+        })
+        .collect();
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    assert_eq!(
+        tab_lines(&mut h, &state, "Main"),
+        "You split Drudge Prowler apart!\nDrudge Prowler splits Kael apart!\n\
+         Kael was killed by Drudge Prowler!"
+    );
 }
 
 /// In the world with `options`, a salvage line and a say line taken.

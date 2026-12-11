@@ -77,6 +77,8 @@ pub mod bitfield {
     /// bitfield to decide whether a dropped item is being **sold**. The retail enum names public
     /// object-description bit 512 as the vendor flag.
     pub const VENDOR: u32 = 0x0000_0200;
+    /// Bit 12, ACE's `Door`: retail never reads it; Pyreal does, to keep a door drawn shut solid.
+    pub const DOOR: u32 = 0x0000_1000;
     pub const CORPSE: u32 = 0x0000_2000;
     /// The server's food flag (`0x8000`), set on things that are food whatever their item type.
     pub const FOOD: u32 = 0x0000_8000;

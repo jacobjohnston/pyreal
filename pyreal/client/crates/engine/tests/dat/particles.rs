@@ -2059,3 +2059,81 @@ fn a_shadow_heritages_head_smoke_is_a_crown() {
     assert!(top > foot, "it spreads as it rises: {foot} to {top}");
     assert!(born.abs() < 1e-6 && (kept - 1.0).abs() < 1e-6);
 }
+
+/// Every vital spell's and vital transfer's sparks are its vitals' signs, every weapon aura's (and the banes
+/// and lures sharing its scripts) its aura's sign, in all three eras' player and creature tables;
+/// no other script's sparks are sigils.
+#[test]
+fn every_vital_and_aura_spark_is_a_sigil_and_no_other_is() {
+    use pyreal_animation::hooks::HookKind;
+    use pyreal_engine::spell_sigil::{sigil, Shape};
+    use pyreal_world_data::effect_numbering::script_from_files;
+    // The auras' Up and Down, from 0x39: red, orange, yellow, green, blue, purple.
+    let auras = [
+        Shape::Drop,
+        Shape::Heart,
+        Shape::Shield,
+        Shape::Chevrons,
+        Shape::Snowflake,
+        Shape::Star,
+    ];
+    for (era, store) in [
+        ("end of retail", pyreal_dat::testing::open_store_or_fail()),
+        ("2005", pyreal_dat::testing::open_classic_store_or_fail()),
+        ("launch", pyreal_dat::testing::open_launch_store_or_fail()),
+    ] {
+        let store = Arc::new(store);
+        let files = store.era();
+        let assets = DatAnimAssets::new(Arc::clone(&store));
+        for table_id in [0x3400_0004, 0x3400_0016] {
+            let table = assets
+                .script_table(DataId(table_id))
+                .expect("a script table");
+            for (&k, rows) in &table.scripts {
+                let later = script_from_files(files, k);
+                let at = format!("{era} {table_id:#X} {later:#X}");
+                for row in rows {
+                    let s = assets.script(row.script_id).expect("its script");
+                    let mut sigils: Vec<(Shape, bool)> = s
+                        .steps
+                        .iter()
+                        .filter_map(|step| match &step.hook.kind {
+                            HookKind::CreateParticle(c) => assets.emitter_info(c.emitter_info_id),
+                            _ => None,
+                        })
+                        .filter_map(|e| sigil(pyreal_engine::particles::sprite_of(&e).0, &e))
+                        .map(|g| (g.shape, g.aura))
+                        .collect();
+                    sigils.dedup();
+                    match later {
+                        // Health, Stamina and Mana up and down, and what else drains Health: the
+                        // void's Destructive Curse and Dirty Fighting's bleed.
+                        0x1F..=0x24 | 0xA7 | 0xAD => {
+                            let shape = match later {
+                                0x21 | 0x22 => Shape::Circle,
+                                0x23 | 0x24 => Shape::Diamond,
+                                _ => Shape::Heart,
+                            };
+                            assert_eq!(sigils, vec![(shape, false)], "{at}");
+                        }
+                        // The six transfers, each its two vitals' signs.
+                        0x49..=0x4E => {
+                            let signs = [Shape::Heart, Shape::Diamond, Shape::Circle];
+                            assert!(!sigils.is_empty(), "{at}");
+                            assert!(
+                                sigils.iter().all(|&(g, aura)| !aura && signs.contains(&g)),
+                                "{at}: {sigils:?}"
+                            );
+                        }
+                        0x39..=0x44 => {
+                            #[allow(clippy::cast_possible_truncation)]
+                            let shape = auras[((later - 0x39) / 2) as usize];
+                            assert_eq!(sigils, vec![(shape, true)], "{at}");
+                        }
+                        _ => assert!(sigils.is_empty(), "{at}: {sigils:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
