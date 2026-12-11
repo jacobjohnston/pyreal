@@ -10,9 +10,8 @@
 //! and looted again once it has reset.
 //!
 //! A container out of reach is walked to as Auto-Combat walks to a monster (the client's straight
-//! body-tested walk, or a planned journey round walls, with the portals kept clear), round the
-//! spots a floor hurt the character, and opened once there. A walk that fails sets the container
-//! aside, as an open that fails does.
+//! body-tested walk, or a planned journey round walls, with the portals kept clear) and opened
+//! once there. A walk that fails sets the container aside, as an open that fails does.
 //!
 //! Nothing is looted while anything is attacking the character: a blow, a miss or a spell at it
 //! in the last few seconds, or a reachable monster that attacked it lately and still stands,
@@ -34,7 +33,8 @@
 //! only, a quest's, or refused by the server) is left with a line and never tried again; one the
 //! server was too busy to move is tried again. A container that does not open is tried again
 //! after 30 seconds, three times in all. A rare is always taken, whatever the profile says, and
-//! may fill the slots kept free for weapon swaps.
+//! may fill the slots kept free for weapon swaps. Loot Mode's rares takes nothing else, but from
+//! the character's own corpse, and opens no chest.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -43,7 +43,9 @@ use std::time::Duration;
 use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind};
-use crate::activity::{Activity, After, Answer, Priority, Report, Step, View, Want, LET_GO};
+use crate::activity::{
+    Activity, After, Answer, Priority, Report, Step, View, Want, INTERRUPTED, LET_GO,
+};
 use crate::clock::Budget;
 use crate::command::Command;
 use crate::inventory::{Container, Inventory, Mark, NeverSell, Room, Source, Thing, Verdict};
@@ -157,39 +159,18 @@ pub(crate) fn in_hurt(hurt: &[Place], c: &Container) -> bool {
 pub(crate) struct WalkLeg {
     pub(crate) to: Place,
     pub(crate) within: f32,
-    /// First round a floor that hurt.
-    pub(crate) round: bool,
 }
 
 /// The walk toward `c`, ending `near` metres of it (nearer when its use radius is less): `None`
-/// once it is in reach, its place is unknown or it lies where a floor hurt.
-pub(crate) fn walk_leg(
-    c: &Container,
-    near: f32,
-    hurt: &[Place],
-    view: &View<'_>,
-) -> Option<WalkLeg> {
+/// once it is in reach, its place is unknown or it lies where a floor hurt. A floor that hurt on
+/// the way is not walked round, as RynthAi's looter walks straight to the corpse.
+pub(crate) fn walk_leg(c: &Container, near: f32, hurt: &[Place]) -> Option<WalkLeg> {
     let place = c.place?;
     let within = c.use_radius.map_or(near, |r| r.min(near)).max(0.5);
     if c.distance <= within + REACH_SLACK || in_hurt(hurt, c) {
         return None;
     }
-    let round = view
-        .world
-        .position
-        .and_then(|here| crate::hunt::round_hazards(&here, &place, hurt));
-    Some(match round {
-        Some(step) => WalkLeg {
-            to: step,
-            within: 0.5,
-            round: true,
-        },
-        None => WalkLeg {
-            to: place,
-            within,
-            round: false,
-        },
-    })
+    Some(WalkLeg { to: place, within })
 }
 
 /// Auto-Loot's settings.
@@ -216,6 +197,8 @@ pub struct LootSettings {
     pub learn_spells: bool,
     /// Boost Loot: corpses come before a monster near or fought, while there is loot work.
     pub boost: bool,
+    /// Loot Mode's rares: only rares are taken, and no chest is looted.
+    pub rares_only: bool,
     /// A looted chest is left this long to reset before it is looted again.
     pub chest_reset: Duration,
     /// How long a container is waited for to show its contents once it is used.
@@ -257,6 +240,7 @@ impl Default for LootSettings {
             reserve: 2,
             learn_spells: true,
             boost: false,
+            rares_only: false,
             chest_reset: CHEST_RESET,
             open_wait: OPEN_WAIT,
             appraisal_wait: APPRAISAL_WAIT,
@@ -417,7 +401,7 @@ pub struct AutoLoot {
     next_number: u32,
     /// Walks sent toward each container this try.
     walks: BTreeMap<u32, u32>,
-    /// The spots a floor hurt the character at this session, walked round.
+    /// The spots a floor hurt the character at this session: a corpse lying on one is left.
     hurt: Vec<Place>,
     /// The blows at the character.
     attacks: Attacks,
@@ -637,17 +621,26 @@ impl AutoLoot {
             })
     }
 
-    /// A corpse to appraise for its killer (guessed, not asked about yet) or a chest for its lock,
-    /// in range.
+    /// A chest in range to appraise for its lock, a turn of its own.
     fn to_describe<'a>(&self, inv: &'a Inventory, now: Duration) -> Option<&'a Container> {
         inv.containers.iter().find(|c| {
-            let corpse = self.guessed(c) && !self.describing.contains_key(&c.id);
-            let chest = self.settings.chests && self.lock_unread(c) && self.chest_due(c, now);
-            (corpse || chest)
-                && c.distance <= self.settings.range
-                && !self.done.contains(&c.id)
-                && !self.resting(c.id, now)
+            self.settings.chests
+                && self.lock_unread(c)
+                && self.chest_due(c, now)
+                && self.describable(c, now)
         })
+    }
+
+    /// A corpse in range to appraise for its killer, beside the turn: its owner only guessed,
+    /// and not asked about yet.
+    fn corpse_to_describe<'a>(&self, inv: &'a Inventory, now: Duration) -> Option<&'a Container> {
+        inv.containers.iter().find(|c| {
+            self.guessed(c) && !self.describing.contains_key(&c.id) && self.describable(c, now)
+        })
+    }
+
+    fn describable(&self, c: &Container, now: Duration) -> bool {
+        c.distance <= self.settings.range && !self.done.contains(&c.id) && !self.resting(c.id, now)
     }
 
     /// Whether the chest `c` has reset since it was last looted.
@@ -690,7 +683,7 @@ impl AutoLoot {
             Source::Own => true,
             Source::Fellow => self.settings.fellows || self.settings.all_corpses,
             Source::Other => self.settings.all_corpses,
-            Source::Chest => self.settings.chests,
+            Source::Chest => self.settings.chests && !self.settings.rares_only,
             Source::Mine => self.settings.own_corpse,
         };
         // A guessed corpse waits for its description, a while; a chest for its lock and reset.
@@ -728,11 +721,11 @@ impl AutoLoot {
         in_hurt(&self.hurt, c)
     }
 
-    /// A walk toward `c` when it is out of reach: to it, or first round a spot that hurt. `None`
-    /// once it is in reach, its place unknown, it lies where a floor hurt, or the walks are used
-    /// up (the server's own walk then finishes the way).
-    fn walk_to<C: From<Command>>(&mut self, c: &Container, view: &View<'_>) -> Option<Step<C>> {
-        let leg = walk_leg(c, self.settings.walk_within, &self.hurt, view)?;
+    /// A walk toward `c` when it is out of reach. `None` once it is in reach, its place unknown,
+    /// it lies where a floor hurt, or the walks are used up (the server's own walk then finishes
+    /// the way).
+    fn walk_to<C: From<Command>>(&mut self, c: &Container) -> Option<Step<C>> {
+        let leg = walk_leg(c, self.settings.walk_within, &self.hurt)?;
         let walks = self.walks.entry(c.id).or_insert(0);
         if *walks >= MOST_WALKS {
             return None;
@@ -740,11 +733,7 @@ impl AutoLoot {
         *walks += 1;
         let at = self.placed(c);
         let (to, within) = (leg.to, leg.within);
-        let what = if leg.round {
-            format!("going round the floor that hurt, to the {at}")
-        } else {
-            format!("walking to the {at}")
-        };
+        let what = format!("walking to the {at}");
         Some(self.act(
             Sent::Walk,
             ActionKind::Move,
@@ -848,7 +837,7 @@ impl AutoLoot {
                 .is_none_or(|t| now.saturating_sub(t) >= TIDY_GAP)
     }
 
-    /// The next job, in order: a corpse to appraise, a container, salvage, a bag to combine, a
+    /// The next job, in order: a chest to appraise, a container, salvage, a bag to combine, a
     /// tidy.
     fn pick(
         &mut self,
@@ -927,6 +916,9 @@ impl AutoLoot {
         }
         if t.never_sell == Some(NeverSell::Rare) {
             return Some(Decision::Take);
+        }
+        if self.settings.rares_only {
+            return Some(Decision::Leave);
         }
         // A scroll to learn from, one a spell: none carried, none taken from here yet.
         if let Some(spell) = t.learn.filter(|_| self.settings.learn_spells) {
@@ -1044,7 +1036,7 @@ impl AutoLoot {
                     None if open(container).is_none() => Step::Working,
                     None if !self.may_open(view) => Step::Working,
                     None => {
-                        if let Some(walk) = open(container).and_then(|c| self.walk_to(c, view)) {
+                        if let Some(walk) = open(container).and_then(|c| self.walk_to(c)) {
                             self.job = Some(Job::Open {
                                 container,
                                 name,
@@ -1364,13 +1356,8 @@ impl AutoLoot {
                 let Some(c) = open(container) else {
                     return Step::Working;
                 };
-                let chest = c.source == Source::Chest;
                 let at = self.placed(c);
-                let what = if chest {
-                    format!("appraising the {at} to see whether it is locked")
-                } else {
-                    format!("appraising the {at} to see whose kill it was")
-                };
+                let what = format!("appraising the {at} to see whether it is locked");
                 self.describing.insert(container, now);
                 self.job = Some(Job::Describe { container, name });
                 self.act(
@@ -1595,7 +1582,7 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
         Some(BotFeature::Loot)
     }
 
-    /// Every tick, whoever has the turn: the spots a floor hurts at, for the walks to go round,
+    /// Every tick, whoever has the turn: the spots a floor hurts at, where a corpse is left,
     /// and the blows at the character.
     fn see(&mut self, view: &View<'_>) {
         if !view.world.hazard_hits.is_empty() {
@@ -1606,6 +1593,29 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
             }
         }
         self.note_attacks(view);
+    }
+
+    // A corpse whose killer is only guessed is appraised beside the turn, as RynthAi asks for
+    // a corpse's ID as it scans: a corpse lying about is not a stop on the way. Nothing goes in
+    // the host's queue beside a fight's attacks.
+    fn aside(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        if Self::fighting(view) {
+            return None;
+        }
+        let inv = Arc::clone(Self::inventory(view)?);
+        let now = view.now;
+        let c = self.corpse_to_describe(&inv, now)?;
+        let (id, at) = (c.id, self.placed(c));
+        self.describing.insert(id, now);
+        Some(
+            Action::command(
+                ActionKind::Use,
+                Some(AutoDomain::Loot),
+                C::from(Command::Appraise(id)),
+                format!("appraising the {at} to see whose kill it was"),
+            )
+            .routine(),
+        )
     }
 
     fn want(&mut self, view: &View<'_>) -> Option<Want> {
@@ -1664,11 +1674,10 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
             return None;
         }
         if let Some(c) = self.to_describe(&inv, now) {
-            return Some(Want::looting(if c.source == Source::Chest {
-                format!("Whether the {} is locked is not known.", c.name)
-            } else {
-                format!("Whose kill the {} was is not known.", c.name)
-            }));
+            return Some(Want::looting(format!(
+                "Whether the {} is locked is not known.",
+                c.name
+            )));
         }
         if let Some(c) = self.next_container(&inv, now) {
             if c.open || self.may_open(view) {
@@ -1774,6 +1783,14 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
                 }),
             ) => match failed {
                 None => {
+                    self.job = Some(Job::Open {
+                        container,
+                        name,
+                        until,
+                    });
+                }
+                // A walk the server or the player cut short goes again.
+                Some(why) if why == INTERRUPTED => {
                     self.job = Some(Job::Open {
                         container,
                         name,
@@ -1922,6 +1939,7 @@ impl<C: From<Command>> Activity<C> for AutoLoot {
             "own_corpse" => self.settings.own_corpse = flag()?,
             "learn_spells" => self.settings.learn_spells = flag()?,
             "boost" => self.settings.boost = flag()?,
+            "rares_only" => self.settings.rares_only = flag()?,
             "chest_reset_seconds" => {
                 self.settings.chest_reset =
                     Duration::from_secs(u64::from(whole(key, value)?.clamp(5, 600)));

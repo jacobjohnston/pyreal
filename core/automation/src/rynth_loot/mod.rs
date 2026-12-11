@@ -34,7 +34,9 @@ use pyreal_plugin_api::combat::CombatEvent;
 use pyreal_plugin_api::{AutoDomain, BotFeature};
 
 use crate::action::{Action, ActionKind};
-use crate::activity::{Activity, After, Answer, Priority, Report, Step, View, Want, LET_GO};
+use crate::activity::{
+    Activity, After, Answer, Priority, Report, Step, View, Want, INTERRUPTED, LET_GO,
+};
 use crate::character::Stance;
 use crate::clock::Budget;
 use crate::command::Command;
@@ -59,6 +61,8 @@ use salvage::{Batch, Salvager};
 use scrolls::Scrolls;
 pub use settings::{LootFrom, RynthSettings, KEYS};
 
+/// How many cut-short walks to one corpse are sent again before it counts as a blocked way.
+const CUT_SHORT_MAX: u32 = 5;
 /// How long after a kill its corpse is waited for, and with Boost Loot.
 const GRACE: Duration = Duration::from_secs(2);
 const BOOST_GRACE: Duration = Duration::from_secs(4);
@@ -87,10 +91,6 @@ enum Extra {
     Unbox(u32),
     /// An appraisal before salvage by command.
     Look(u32),
-    Pack {
-        key: (u32, u32),
-        stacks: (u32, u32),
-    },
 }
 
 /// One send of one of those jobs.
@@ -150,6 +150,8 @@ struct Claim {
     spent: Duration,
     last_turn: Option<Duration>,
     walks: u32,
+    /// Walks to it cut short, each sent again.
+    cut_short: u32,
     peace_at: Option<Duration>,
     used_at: Option<Duration>,
     refusals: u32,
@@ -179,6 +181,7 @@ impl Claim {
             spent: Duration::ZERO,
             last_turn: None,
             walks: 0,
+            cut_short: 0,
             peace_at: None,
             used_at: None,
             refusals: 0,
@@ -203,7 +206,6 @@ enum Sent {
     Walk,
     Peace,
     Open,
-    Describe,
     Appraise,
     Take,
     Salvage(Batch),
@@ -338,6 +340,8 @@ pub struct RynthLoot {
     report: Report,
     /// Looting only to take, for Pickup with macro off: nothing is salvaged.
     take_only: bool,
+    /// The container the looter last opened or took over open.
+    opened_last: Option<u32>,
 }
 
 impl RynthLoot {
@@ -455,7 +459,6 @@ impl RynthLoot {
         self.look_job(inv, view.now)
             .or_else(|| self.drain_job(inv, view.now))
             .or_else(|| self.unbox_job(inv, view.now))
-            .or_else(|| self.packs_job(inv, view.now))
     }
 
     fn send_job<C: From<Command>>(&mut self, job: Job, now: Duration) -> Step<C> {
@@ -465,7 +468,6 @@ impl RynthLoot {
             Extra::Drain { stone, item } => self.drain_sent(*stone, *item, now),
             Extra::Unbox(target) => self.unbox_sent(*target, now),
             Extra::Look(id) => self.look_sent(*id, now),
-            Extra::Pack { key, stacks } => self.pack_sent(*key, *stacks, now),
             Extra::GroundLook | Extra::GroundTake => {}
         }
         let key = matches!(job.extra, Extra::Chest(KeyStep::Key));
@@ -492,11 +494,7 @@ impl RynthLoot {
             }
             Extra::Unbox(_) => self.aetheria.answered(failed, now),
             // Seen to land, or not, by what the world shows.
-            Extra::Named(_)
-            | Extra::GroundLook
-            | Extra::Drain { .. }
-            | Extra::Look(_)
-            | Extra::Pack { .. } => {}
+            Extra::Named(_) | Extra::GroundLook | Extra::Drain { .. } | Extra::Look(_) => {}
         }
     }
 
@@ -533,11 +531,32 @@ impl RynthLoot {
     }
 
     /// Whether a corpse may be opened now: no fight, or a fight with no reachable monster close,
-    /// or Boost Loot with no fight engaged.
+    /// or Boost Loot with no fight engaged. Never while the player casts by hand.
     fn may_open(&self, view: &View<'_>) -> bool {
+        if Self::player_casting(view) {
+            return false;
+        }
         !view.world.fight.on()
             || (view.world.threat.clear() && !self.attacks.attacked(view))
             || (self.settings.boost && (!view.world.threat.engaged() || self.first_now(view)))
+    }
+
+    /// The player cast a spell lately: a stance change or an open would fail the next.
+    fn player_casting(view: &View<'_>) -> bool {
+        view.world.character.as_ref().is_some_and(|c| c.cast_lately)
+    }
+
+    /// The client is finishing an action: a stance change now would fail a cast.
+    fn char_busy(view: &View<'_>) -> bool {
+        view.world.character.as_ref().is_some_and(|c| c.busy)
+    }
+
+    /// A container is open that the looter neither claimed nor opened: the player's. Opening
+    /// another would shut it.
+    fn players_open(&self, inv: &Inventory) -> bool {
+        inv.open.is_some_and(|o| {
+            self.opened_last != Some(o) && self.claim.as_ref().is_none_or(|c| c.id != o)
+        })
     }
 
     /// An open chest is to be looted: the one claimed, or the next to claim (OpenChestWaiting).
@@ -671,9 +690,10 @@ impl RynthLoot {
             return Step::Working;
         }
         if c.open {
+            self.opened_last = Some(id);
             return self.loot_open(inv, c, now);
         }
-        let may_open = self.may_open(view);
+        let may_open = self.may_open(view) && !self.players_open(inv);
         let Some(claim) = self.claim.as_mut() else {
             return Step::Working;
         };
@@ -687,13 +707,9 @@ impl RynthLoot {
         }
         let at = format!("{} ({:.0} m)", claim.name, c.distance.max(0.0));
         if claim.walks < MOST_WALKS {
-            if let Some(leg) = walk_leg(c, self.settings.range_min(), &self.hurt, view) {
+            if let Some(leg) = walk_leg(c, self.settings.range_min(), &self.hurt) {
                 claim.walks += 1;
-                let what = if leg.round {
-                    format!("going round the floor that hurt, to the {at}")
-                } else {
-                    format!("walking to the {at}")
-                };
+                let what = format!("walking to the {at}");
                 return self.act(
                     Sent::Walk,
                     ActionKind::Move,
@@ -722,6 +738,7 @@ impl RynthLoot {
             .is_some_and(|ch| ch.stance != Stance::Peace);
         if self.settings.peace_before_open && in_stance && !view.world.threat.engaged() {
             match claim.peace_at {
+                None if Self::char_busy(view) => return Step::Working,
                 None => {
                     claim.peace_at = Some(now);
                     return self.act(
@@ -742,6 +759,7 @@ impl RynthLoot {
         {
             return Step::Working;
         }
+        self.opened_last = Some(id);
         self.act(
             Sent::Open,
             ActionKind::Use,
@@ -873,6 +891,33 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         Some(BotFeature::Loot)
     }
 
+    // Each corpse near is appraised beside the turn, as RynthAi asks for a corpse's ID as it
+    // scans, then the best one claimed: a corpse lying about is not a stop on the way. Nothing
+    // goes in the host's queue beside a fight's attacks. Auto Cram and Auto Stack go beside the
+    // turn too, as RynthAi's heartbeat moves things while the route goes on.
+    fn aside(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        let inv = Arc::clone(Self::inventory(view)?);
+        let now = view.now;
+        let described = (!view.world.fight.on() && now >= self.halt_until)
+            .then(|| self.to_describe(&inv, now))
+            .flatten()
+            .map(|c| (c.id, c.name.clone()));
+        let Some((id, name)) = described else {
+            return self.packs_aside(&inv, view);
+        };
+        let asked = self.descriptions.get(&id).map_or(0, |(n, _)| *n);
+        self.descriptions.insert(id, (asked + 1, now));
+        Some(
+            Action::command(
+                ActionKind::Use,
+                Some(AutoDomain::Loot),
+                C::from(Command::Appraise(id)),
+                format!("appraising the {name} to see whose kill it was"),
+            )
+            .routine(),
+        )
+    }
+
     fn see(&mut self, view: &View<'_>) {
         if !view.world.hazard_hits.is_empty() {
             if let Some(here) = view.world.position {
@@ -897,9 +942,14 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         let Some(inv) = Self::inventory(view) else {
             return;
         };
+        if inv.open.is_none() {
+            self.opened_last = None;
+        }
+        for line in &view.world.loot_lines {
+            self.mana.line(inv, line, view.now);
+        }
         self.mana.tick(inv, view.now, &mut self.notes);
         self.aetheria.tick(inv, view.now, &mut self.notes);
-        self.packs.tick(inv, view.now);
         self.by_name.tick(inv, view.now);
         self.ground_tick(inv, view.now);
         self.chest_tick(inv, view);
@@ -936,8 +986,9 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         let boost = self.settings.boost && (!view.world.threat.engaged() || self.first);
         if let Some(claim) = &self.claim {
             let shut = inv.containers.iter().any(|c| c.id == claim.id && !c.open);
-            // An open not made yet waits, wanting nothing, while a fight holds it.
-            if shut && self.sent.is_none() && !self.may_open(view) {
+            // An open not made yet waits, wanting nothing, while a fight or the player's own open
+            // container holds it.
+            if shut && self.sent.is_none() && (!self.may_open(view) || self.players_open(&inv)) {
                 return None;
             }
             self.boosting = boost;
@@ -954,19 +1005,10 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         }
         if now >= self.halt_until {
             if let Some(c) = self.claimable(&inv, now) {
-                if c.open || self.may_open(view) {
+                if c.open || (self.may_open(view) && !self.players_open(&inv)) {
                     self.boosting = boost;
                     return Some(Want::looting(format!("The {} is near.", c.name)));
                 }
-            }
-            if let Some(c) = self.to_describe(&inv, now) {
-                return Some(Want::looting(format!(
-                    "Whose kill the {} was is not known.",
-                    c.name
-                )));
-            }
-            if self.awaiting_description(&inv, now) {
-                return Some(Want::looting("A corpse's description is on its way."));
             }
         }
         if self.grace(&inv, now) {
@@ -997,7 +1039,6 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             return Step::Working;
         };
         let now = view.now;
-        self.tick_claim(now);
         // The engine asks for a step only with nothing of ours in flight or held, so an action
         // still unanswered was dropped (held when a pause came, say): it goes again.
         if let Some(sent) = self.sent.take() {
@@ -1005,26 +1046,26 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         }
         self.check_claim(&inv, now);
         self.claim_run_chest(&inv);
+        // A drain goes before the next item or corpse, and the corpse's time stands still for it.
+        if let Some(job) = self.drain_holds(&inv, view.world.threat.fight_is_on(), now) {
+            if let Some(claim) = self.claim.as_mut() {
+                claim.last_turn = Some(now);
+            }
+            let step = match job {
+                Some(job) if !inv.busy => self.send_job(job, now),
+                _ => Step::Working,
+            };
+            self.update_report(Some(&inv));
+            return step;
+        }
+        self.tick_claim(now);
         if self.claim.is_none() && !inv.busy {
             if let Some(job) = self.chest_job(&inv, view) {
                 return self.send_job(job, now);
             }
         }
         if self.claim.is_none() && now >= self.halt_until && !inv.busy {
-            // Each corpse near is appraised once, then the best one claimed.
-            if let Some(c) = self.to_describe(&inv, now) {
-                let (id, name) = (c.id, c.name.clone());
-                let asked = self.descriptions.get(&id).map_or(0, |(n, _)| *n);
-                self.descriptions.insert(id, (asked + 1, now));
-                return self.act(
-                    Sent::Describe,
-                    ActionKind::Use,
-                    AutoDomain::Loot,
-                    Command::Appraise(id),
-                    format!("appraising the {name} to see whose kill it was"),
-                );
-            }
-            let may_open = self.may_open(view);
+            let may_open = self.may_open(view) && !self.players_open(&inv);
             if let Some(c) = self.claimable(&inv, now).filter(|c| c.open || may_open) {
                 self.claim(c);
                 self.tick_claim(now);
@@ -1060,7 +1101,9 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                 .character
                 .as_ref()
                 .is_some_and(|ch| ch.stance != Stance::Peace);
-            if !inv.ready {
+            // A stance change waits for the player's cast, or it fails.
+            let casting = Self::char_busy(view) || Self::player_casting(view);
+            if !inv.ready || (in_stance && casting) {
                 Step::Working
             } else if in_stance
                 && self.settings.peace_before_open
@@ -1102,19 +1145,27 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         let Some(sent) = self.sent.take() else {
             return After::More;
         };
-        let stopped = answer.gave_way() || matches!(answer, Answer::Failed(w) if w == LET_GO);
+        // A walk the server or the player cut short is no blocked way: it goes again, up to
+        // CUT_SHORT_MAX times for a corpse.
+        let cut_short =
+            matches!((&sent, answer), (Sent::Walk, Answer::Failed(w)) if w == INTERRUPTED);
+        let cut_again = cut_short
+            && self.claim.as_mut().is_some_and(|c| {
+                c.cut_short += 1;
+                c.cut_short <= CUT_SHORT_MAX
+            });
+        let stopped =
+            answer.gave_way() || matches!(answer, Answer::Failed(w) if w == LET_GO) || cut_again;
         // A world that will not change the stance does not stop the looting.
         if matches!((&sent, answer), (Sent::Peace, Answer::Refused(_))) {
             return After::More;
         }
         if let Answer::Refused(why) = answer {
-            // Salvage, mana, Aetheria and pack work refused say nothing about corpses or chests.
+            // Salvage, mana and Aetheria work refused say nothing about corpses or chests.
             if matches!(
                 sent,
                 Sent::Salvage(_)
-                    | Sent::Extra(
-                        Extra::Drain { .. } | Extra::Unbox(_) | Extra::Look(_) | Extra::Pack { .. }
-                    )
+                    | Sent::Extra(Extra::Drain { .. } | Extra::Unbox(_) | Extra::Look(_))
             ) {
                 self.side_hold = Some(now + REFUSED_HOLD);
                 self.put_back(&sent, now);
@@ -1185,7 +1236,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                 }
             }
             Sent::Extra(extra) => self.extra_answered(&extra, failed, now),
-            Sent::Peace | Sent::Describe | Sent::Appraise => {}
+            Sent::Peace | Sent::Appraise => {}
         }
         self.update_report(Some(&inv));
         After::More

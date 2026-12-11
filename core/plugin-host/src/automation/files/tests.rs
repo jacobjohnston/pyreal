@@ -265,6 +265,64 @@ fn a_file_from_a_newer_pyreal_is_refused_with_a_line_and_never_written_over() {
     assert!(layout::read_doc("format = 1\n").is_ok());
 }
 
+/// Two Play Several clients share the default lists: one adds a monster rule, the other changes
+/// a setting and a buff key, and neither writes over what the other changed.
+#[test]
+fn a_shared_list_keeps_another_clients_edits() {
+    let s = Scratch::new("shared");
+    let mira = Files::new(&s.0, "Thistledown", "Mira");
+    let tess = Files::new(&s.0, "Thistledown", "Tess");
+    let mut seed = mira.load();
+    seed.set_feature_text(
+        "auto-buff.toml",
+        "extra = [\"Focus Self\"]\nskip = [\"Armor Self\"]\n",
+    )
+    .expect("reads");
+    seed.save(&mira).expect("written");
+    let monsters = mira.list_path("monsters", "default");
+    let buffs = mira.list_path("buff-profiles", "default");
+
+    let mut a = mira.load();
+    let mut b = tess.load();
+    a.set_feature_text("auto-combat.toml", "[[monster]]\nname = \"Drudge\"\n")
+        .expect("reads");
+    let mut t = a.section("auto_buff");
+    t.insert("extra".into(), vec![toml::Value::from("Heal Self")].into());
+    a.set_section("auto_buff", t);
+    a.save(&mira).expect("written");
+
+    let mut t = b.section("auto_combat");
+    t.insert("range".into(), 25.0.into());
+    b.set_section("auto_combat", t);
+    let written = b.save(&tess).expect("written");
+    assert!(
+        !written.contains(&monsters),
+        "a list this client did not change is not written"
+    );
+    let mut t = b.section("auto_buff");
+    t.insert("skip".into(), toml::Value::Array(Vec::new()));
+    b.set_section("auto_buff", t);
+    let written = b.save(&tess).expect("written");
+    assert!(written.contains(&buffs));
+
+    let back = tess.load();
+    let combat = back.section("auto_combat");
+    assert_eq!(combat.get("range"), Some(&25.0.into()));
+    let rules = combat.get("monster").and_then(toml::Value::as_array);
+    assert_eq!(
+        rules.map(Vec::len),
+        Some(1),
+        "the other client's rule is kept"
+    );
+    let buff = back.section("auto_buff");
+    assert_eq!(
+        buff.get("extra"),
+        Some(&vec![toml::Value::from("Heal Self")].into()),
+        "the other client's key in the same list is kept"
+    );
+    assert_eq!(buff.get("skip"), Some(&toml::Value::Array(Vec::new())));
+}
+
 #[test]
 fn a_character_with_no_file_starts_from_the_defaults_and_its_own_file_wins() {
     let s = Scratch::new("defaults");
@@ -988,7 +1046,10 @@ fn rynthai_attack_and_shapes_come_from_the_shape_flags_as_rynthai_picks_them() {
         r#"{{"RingRange": 5, "BlastRange": 0, "WallRange": 0, "MonsterRules": {SHAPED_RULES}}}"#
     ));
     assert_eq!(casts(&s, "Streaker"), (true, vec!["streak"]));
-    assert_eq!(casts(&s, "Mute"), (false, vec![]));
+    // No shape on: nothing is cast at it, though a melee or missile weapon still swings.
+    assert_eq!(casts(&s, "Mute"), (true, vec![]));
+    assert!(!s.rules.rule_for("Mute").spells);
+    assert!(s.rules.rule_for("Plain").spells);
     assert_eq!(casts(&s, "Plain"), (true, vec!["bolt"]));
     assert_eq!(casts(&s, "Arcer"), (true, vec!["arc"]));
     assert_eq!(casts(&s, "Ringer"), (true, vec!["bolt", "ring"]));
@@ -996,10 +1057,7 @@ fn rynthai_attack_and_shapes_come_from_the_shape_flags_as_rynthai_picks_them() {
     assert_eq!(casts(&s, "Blaster"), (true, vec!["blast", "bolt"]));
     assert_eq!(casts(&s, "Both"), (true, vec!["blast", "bolt"]));
     assert_eq!(casts(&s, "Waller"), (true, vec!["bolt"]), "walls are off");
-    assert!(
-        left.iter().any(|l| l == "No spell shape on 1 monster rule"),
-        "{left:?}"
-    );
+    assert!(left.iter().all(|l| !l.contains("spell shape")), "{left:?}");
     // Rings off, a blast only for a crowd, walls on.
     let (s, _) = rynth_combat(&format!(
         r#"{{"RingRange": 0, "BlastRange": 12, "WallRange": 10, "MonsterRules": {SHAPED_RULES}}}"#
@@ -1205,13 +1263,14 @@ fn rynthai_target_lock_and_targeting_come_in() {
         b.sections["auto_combat"]["target_lock"].as_bool(),
         Some(true)
     );
-    // Farthest and least turning have no equal here.
-    for n in [2, 3] {
-        let (kind, v) = rynth::read(&format!("{{\"TargetSelection\": {n}}}")).expect("reads");
-        let b = rynth::bundle(kind, &v, &dereth());
-        assert!(b.sections.is_empty(), "{n}: {:?}", b.sections);
-        assert!(b.left_out.iter().any(|l| l.name == "TargetSelection"));
+    for (n, ranking) in [(2, Ranking::Farthest), (3, Ranking::LeastTurning)] {
+        let (s, left) = rynth_combat(&format!("{{\"TargetSelection\": {n}}}"));
+        assert_eq!(s.ranking, ranking);
+        assert!(left.is_empty(), "{left:?}");
     }
+    let (kind, v) = rynth::read(r#"{"TargetSelection": 4}"#).expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.iter().any(|l| l.name == "TargetSelection"));
 }
 
 #[test]
@@ -1394,10 +1453,11 @@ fn rynthai_priority_zero_or_less_becomes_minus_one() {
             ("Mattekar", 12)
         ]
     );
+    assert_eq!(rules[3]["attack"].as_bool(), Some(true));
     assert_eq!(
-        rules[3]["attack"].as_bool(),
+        rules[3]["spells"].as_bool(),
         Some(false),
-        "no shape on is no attack"
+        "no shape on casts no attack spell"
     );
     // Its pull-away comes in as the rule's kite.
     assert_eq!(rules[3]["kite"].as_str(), Some("pull"));
@@ -1508,6 +1568,55 @@ fn rynthai_buff_lists_and_switches_come_in_by_their_meaning() {
 }
 
 #[test]
+fn rynthai_sight_debuff_swap_and_blacklist_settings_come_in() {
+    let (kind, v) = rynth::read(
+        r#"{"EnableRaycasting": false, "UseArcs": false, "BowArcVelocity": 30,
+            "CrossbowArcVelocity": 90, "AtlatlArcVelocity": 20, "MagicArcVelocity": 25,
+            "MissileArcClearance": 1.2, "MeleeThroughWalls": false,
+            "DebuffAllBeforeAttacking": true, "WeaponSwapMinGainPct": 35,
+            "BlacklistAttempts": 4, "BlacklistCastSettleMs": 2000, "BlacklistTimeoutSec": 45,
+            "PetElement": "Electric", "SlayerMatchesElement": true,
+            "WieldUnlistedWandWhenNoneListed": false}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    let combat = &b.sections["auto_combat"];
+    let sight = combat["sight"].as_table().expect("a sight table");
+    assert_eq!(sight["check"].as_bool(), Some(false));
+    assert_eq!(sight["missile_arcs"].as_bool(), Some(false));
+    assert_eq!(sight["melee_through_walls"].as_bool(), Some(false));
+    assert_eq!(sight["bow"].as_float(), Some(30.0));
+    assert_eq!(
+        sight["crossbow"].as_float(),
+        Some(80.0),
+        "kept within reach"
+    );
+    assert_eq!(sight["thrown"].as_float(), Some(20.0));
+    assert_eq!(
+        sight["arc_spell"].as_float(),
+        Some(40.0),
+        "the old default moved on"
+    );
+    assert_eq!(sight["arrow_height"].as_float(), Some(1.2));
+    assert_eq!(combat["debuff_all"].as_bool(), Some(true));
+    assert_eq!(combat["swap_gain_percent"].as_integer(), Some(35));
+    assert_eq!(combat["tries"].as_integer(), Some(4));
+    assert_eq!(combat["attack_settle_ms"].as_integer(), Some(2000));
+    assert_eq!(combat["unreached_seconds"].as_integer(), Some(45));
+    assert_eq!(combat["summons"]["element"].as_str(), Some("lightning"));
+    assert_eq!(combat["slayer_element"].as_bool(), Some(true));
+    assert_eq!(combat["unlisted_casters"].as_bool(), Some(false));
+    // And Auto-Combat reads them back.
+    let text = toml::to_string(&toml::Value::Table(combat.clone())).expect("written");
+    let (s, problem) = crate::automation::combat::combat_settings(&text);
+    assert!(problem.is_none(), "{problem:?}");
+    assert!(!s.sight.on && !s.sight.melee_through_walls && s.debuff_all);
+    assert!(s.slayer_element && !s.unlisted_casters);
+    assert_eq!(s.tries, 4);
+}
+
+#[test]
 fn rynthai_height_target_lock_and_timeouts_come_in_by_their_meaning() {
     let read = |json: &str| {
         let (kind, v) = rynth::read(json).expect("reads");
@@ -1533,8 +1642,7 @@ fn rynthai_height_target_lock_and_timeouts_come_in_by_their_meaning() {
     );
     assert_eq!(combat["give_up_seconds"].as_integer(), Some(120));
     assert_eq!(combat["target_lock"].as_bool(), Some(true));
-    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
-    assert!(left.contains(&"BlacklistTimeoutSec"), "{left:?}");
+    assert_eq!(combat["unreached_seconds"].as_integer(), Some(30));
     // RynthAi's 0 turns the no-progress timeout off, which isn't carried as ten seconds.
     let b = read(r#"{"TargetNoProgressTimeoutSec": 0}"#);
     assert!(!b

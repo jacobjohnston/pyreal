@@ -5,8 +5,9 @@
 //! it debuffs with and the shield it puts on, the first of each kind first. A shield's No buff is
 //! Auto-Buff's. Its Consumable Items are the character's item list: kits and potions go to
 //! Auto-Heal first, mana stones and charges to Recharge Items, and pet essences to Auto-Combat's
-//! summons. Its Mana section is Recharge Items; RynthAi's stone tapping has nothing behind it
-//! here and is drawn greyed, saying why. The marks stay in the Inventory, which it opens.
+//! summons. Its Mana section is Recharge Items, and its stone tapping is the Rynth looter's Mana
+//! Tap, the same settings as the Settings window's Looting rows. The marks stay in the
+//! Inventory, which it opens.
 //!
 //! The panel only draws and asks: its changes go out as
 //! [`AutomationRequest::Items`], and the lists come in as [`ItemsView`].
@@ -174,6 +175,8 @@ impl ItemRulesPanel {
 /// What a frame is drawn from.
 pub(super) struct Data {
     pub view: ItemsView,
+    /// The Rynth looter's Mana Tap settings.
+    pub tapping: Tapping,
     /// The names of everything in the packs and worn.
     pub pack: Vec<String>,
     /// The object selected, by id and name.
@@ -197,6 +200,7 @@ impl Windows {
             .map(|i| i.name.clone())
             .collect();
         let data = Data {
+            tapping: self.tapping(state),
             view: self.item_rules.view.clone(),
             pack,
             selected: state.target.as_ref().map(|t| (t.id.0, t.name.clone())),
@@ -237,7 +241,53 @@ impl Windows {
                     self.automation.request(AutomationRequest::Items(a));
                 }
                 Ask::Open(id) => self.open(id, now),
+                Ask::Knob(key, word) => {
+                    self.automation.view.knobs.insert(key, word.clone());
+                    self.automation.request(AutomationRequest::Knob(key, word));
+                }
             }
         }
     }
+
+    /// The Rynth looter's Mana Tap settings as the client last told them.
+    fn tapping(&self, state: &GameState) -> Tapping {
+        let a = &self.automation.view;
+        let knob = |key: &str| a.knobs.get(key).filter(|_| state.in_world);
+        let whole = |key: &str, or: u32| {
+            knob(key)
+                .and_then(|w| w.trim().parse::<u32>().ok())
+                .unwrap_or(or)
+        };
+        let held = if knob("rynth.mana_tapping").is_none() {
+            Some(TAPPING_IN_WORLD)
+        } else if a.loot.as_ref().is_some_and(|l| !l.rynth) {
+            Some(TAPPING_RYNTH)
+        } else {
+            None
+        };
+        Tapping {
+            on: knob("rynth.mana_tapping").is_some_and(|w| w == "yes"),
+            keep: whole("rynth.mana_stones_keep", 5),
+            least: whole("rynth.mana_tap_min", 2500),
+            held,
+        }
+    }
+}
+
+/// Why the tapping settings can't be set.
+const TAPPING_IN_WORLD: &str =
+    "These are the character's own settings, set once you are in the world.";
+const TAPPING_RYNTH: &str =
+    "Mana stone tapping is the Rynth looter's. Pick it under Looting to use it.";
+
+/// The Rynth looter's Mana Tap settings, for the Mana section.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Tapping {
+    pub on: bool,
+    /// Mana stones looted up to.
+    pub keep: u32,
+    /// The least mana an item must hold to be taken and drained.
+    pub least: u32,
+    /// Why they can't be set now.
+    pub held: Option<&'static str>,
 }

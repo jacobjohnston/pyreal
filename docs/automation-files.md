@@ -18,6 +18,7 @@ C:\Games\Pyreal\RynthSuite\                the suite folder (see below)
   AutoTrade/                    AutoTrade's profiles and auto-accept list for every server
   <ServerName>/                 the server's name; its folders are all made at login
     Character/<character>.toml  one character's settings, the lists it uses, what it keeps
+    Character/<character> damage.txt  what its attack spells did to each monster, for the kill shot
     Character/Profiles/         named settings profiles, shared between characters
     Character/Lists/<kind>/     lists shared between characters (monsters, heal)
     Meta/                       *.met, *.af: metas, as VTank and RynthAi write them
@@ -110,6 +111,8 @@ range = 30.0                 # level_skills, give_up_seconds, [auto_combat.stay_
                              # dirty_fighting (off), dirty_fighting_order ("HML") and
                              # dirty_fighting_then (none: the attack height);
                              # keep_weapon_under_percent (25; 0 swaps at any health);
+                             # switch_wait_ms (750: a swap after a switch from a live monster
+                             # waits this long; 0 never waits);
                              # spell_delay_ms (1500: the least time between two spells in a
                              # fight, 300 at most for a new target's first) and
                              # peace_when_idle (on)
@@ -127,10 +130,13 @@ profile = "Fight"            # level_skills, max_level, items, cast_over_item_bu
 name = "Iron Sword"          # item a profile named that this character doesn't hold
 families = ["Blood Drinker", "Defender"]
 
-[auto_heal]                  # health_below, stamina_below, mana_below, min_chance
+[auto_heal]                  # health_below, stamina_below, mana_below, min_chance,
+                             # stamina_kit_min_chance (70), kits_in_magic (on: kits are used in
+                             # the magic stance too)
                              # health_others_below, stamina_others_below, mana_others_below
                              # (Heal, Re-stam, Infuse Others; 0 off), recovery_retry_ms (1000)
-[auto_loot]                  # profile (a file in Loot/), fellows, chests, range, salvage, ...
+[auto_loot]                  # profile (a file in Loot/), fellows, chests, range, salvage,
+                             # rares_only (off; on, only rares are taken and no chest is opened), ...
 [auto_sell]                  # read no more: Auto-Sell keeps its defaults (below)
 [follow]                     # leader, lead, range, reach, assist, the vitals' lines, buffs
 [keep_hunting]               # Staying Safe: after_death (go_back, leave_corpse, stop),
@@ -226,10 +232,15 @@ named ones, only those are used for it; where it holds none, any that fits serve
 The Items window (RynthAi's Items panel) edits these lists in place, each change in force at once:
 
 - Its Weapons list is `[auto_combat].weapons`, in order. A rule set to Auto picks from the weapons
-  it names that are carried; a list naming none carried (only casters, shields or items gone) leaves
-  every weapon carried to pick. The first caster listed is the one Auto-Combat debuffs with where
-  `caster` names none, and with `off_hand = "shield"` the first shield listed is put on first. A
-  shield's No buff is an `[[auto_buff.item]]` row with `never = true`.
+  it names that are carried; a list naming none carried (only shields or items gone) leaves every
+  weapon carried to pick. A list that starts with a caster makes the character a mage, who picks
+  among the listed casters by the monster's weakness. The first caster listed is the one
+  Auto-Combat debuffs with where `caster` names none, and with `off_hand = "shield"` the first
+  shield listed is put on first. A shield's No buff is an `[[auto_buff.item]]` row with
+  `never = true`.
+- A caster to hold for buffs and heals comes from the list first, in its order. A caster not on
+  the list is held only when the list names none and `unlisted_casters` is on (the default), the
+  ones with no wield requirement first.
 - Its Consumable Items are `[items].assist`, and its pet essences `[auto_combat.summons].essences`.
   Rows of kind `stone` and `charge` are what Recharge Items refills worn items from; with none, it
   uses `[auto_buff.recharge].sources`. `lockpick` and `general` rows are kept and used by nothing
@@ -328,6 +339,11 @@ Keep #.
 is still learning spells: rares, scrolls to read and to keep, its spell components, consumables
 and money with Keep # caps, salvage of the tinkering materials a levelling character uses, and
 weapons, armor and jewelry worth selling at that level. Its rule names say what each does.
+`docs/examples/loot/Level 65 Mage.utl` is one for a level 65 mage: rares, scrolls of unknown spells
+read when they can be learned and kept when they can't yet, level VIII components, scarabs for
+levels IV to VIII, Prismatic Tapers and cheap components, mana potions first among the
+consumables, casters with 8% or more elemental damage to try, Steel, Opal and Green Garnet
+salvage, and the dearer weapons, casters, armor and jewelry to sell.
 
 ### The Loot Editor
 
@@ -466,7 +482,7 @@ a line saying the line where it stopped making sense; it can be picked again aft
 | File | In Pyreal | Left out |
 |---|---|---|
 | `.usd`, a VTank settings profile (from VTank or the Tank's export) | `MyMonsters` to monster rules (VTank's -1 kept; `<DEFAULT>` is the rule for any other monster; the debuff columns by name; the damage type numbers 0 nether, 1 slash, 2 pierce, 3 bludgeon, 4 acid, 5 fire, 6 cold, 7 lightning, any other auto; the Tank's `Dereth…` columns win); `BuffedItems` to `[[auto_buff.item]]` (items by object id, named where the character holds them; spells by their families where the world knows them, else kept as `spell <id>`); `ExtraBuffSpells` and `AntiExtraBuffSpells` to `extra` and `skip`; `GemFoodItems` to Auto-Heal's items; `AssistItems` (0 kit, 1 health, 2 mana, 3 stamina, 6 charge, 8 stone) and `ItemUseSpecifiers` to `[items]`; `Settings` by VTank name (below) | Every option with nothing behind it, by name; a rule's Ring, Streak, pet, offhand and second vulnerability, counted; any other table |
-| `settings.json` or a profile's `.json`, RynthAi's settings | `MonsterRules` (priority 0 or less becomes -1 and the most is 999; `PreferredDamage` becomes `style`; `Default` is the rule for any other monster, and a named rule that leaves its weapon, off hand or style unsaid is fought with that rule's; each other rule covers every monster whose name holds its own, the first in the list deciding, and one with no name and no `MatchExpression` is left out. The shape boxes say whether and how it is attacked, as RynthAi picks: arc, else streak, else bolt, with blast, ring and wall beside them; a rule with none on is not attacked. `WeaponId` becomes the weapon's name from `ItemRules` or the pack, the Default row's being Auto-Combat's `weapon`; the Default row's `OffhandId` and else `OffhandDefault` set `off_hand`; a rule's `AttackPower` becomes `power_mode`, its `ExVuln` `second_vulnerability`, its `OffhandId` 1 to 4 its own `off_hand` and any other `OffhandId` the item's name as `off_hand_item`, its `MatchExpression` `expression`, its `Kite` (`PullAway`, `Off`) `kite`, its `PetDamage` (`PAuto` none, `Electric` lightning) `pet_damage` and its `CustomDebuffs` (comma separated) `custom_debuffs`); `SummonPets`, `CustomPetRange`, `PetMinMonsters` and `PetAutoRefill` to `[auto_combat.summons]`, and `ConsumableRules` of type `Pet` to its `essences`; `KitePullMeters` and `KiteTagFirst` to `[auto_combat.kite]`; `DisabledBuffs` to `skip` ("Bludgeoning Bane" as "Bludgeon Bane"); `ItemRules` in order, weapons and shields alike, to Auto-Combat's `weapons` list, and a shield marked No buff to an item never buffed; `ConsumableRules` to `[items].assist` (`HealthKit`, `StaminaKit` and `ManaKit` as `kit`, `HealthPotion` as `health`, `StaminaPotion` and `Stamina` as `stamina`, `ManaPotion` as `mana`, `ManaStone` as `stone`, `Lockpick` as `lockpick`, any other as `general`); options by RynthAi name (below) | Every RynthAi-only option, by name; rules with no shape box, or with neither a name nor an expression, weapons and off-hand items the file and the pack don't name, a rule's own ammunition, rings and walls whose range is 0 and an `ExVuln` that names no vulnerability (Nether has none), counted. The Trade Shop's table is never read |
+| `settings.json` or a profile's `.json`, RynthAi's settings | `MonsterRules` (priority 0 or less becomes -1 and the most is 999; `PreferredDamage` becomes `style`; `Default` is the rule for any other monster, and a named rule that leaves its weapon, off hand or style unsaid is fought with that rule's; each other rule covers every monster whose name holds its own, the first in the list deciding, and one with no name and no `MatchExpression` is left out. The shape boxes say whether and how it is attacked, as RynthAi picks: arc, else streak, else bolt, with blast, ring and wall beside them; a rule with none on becomes `spells = false`, so nothing is cast at it while a melee or missile weapon still swings. `WeaponId` becomes the weapon's name from `ItemRules` or the pack, the Default row's being Auto-Combat's `weapon`; the Default row's `OffhandId` and else `OffhandDefault` set `off_hand`; a rule's `AttackPower` becomes `power_mode`, its `ExVuln` `second_vulnerability`, its `OffhandId` 1 to 4 its own `off_hand` and any other `OffhandId` the item's name as `off_hand_item`, its `MatchExpression` `expression`, its `Kite` (`PullAway`, `Off`) `kite`, its `PetDamage` (`PAuto` none, `Electric` lightning) `pet_damage` and its `CustomDebuffs` (comma separated) `custom_debuffs`); `SummonPets`, `CustomPetRange`, `PetMinMonsters` and `PetAutoRefill` to `[auto_combat.summons]`, and `ConsumableRules` of type `Pet` to its `essences`; `KitePullMeters` and `KiteTagFirst` to `[auto_combat.kite]`; `DisabledBuffs` to `skip` ("Bludgeoning Bane" as "Bludgeon Bane"); `ItemRules` in order, weapons and shields alike, to Auto-Combat's `weapons` list, and a shield marked No buff to an item never buffed; `ConsumableRules` to `[items].assist` (`HealthKit`, `StaminaKit` and `ManaKit` as `kit`, `HealthPotion` as `health`, `StaminaPotion` and `Stamina` as `stamina`, `ManaPotion` as `mana`, `ManaStone` as `stone`, `Lockpick` as `lockpick`, any other as `general`); options by RynthAi name (below) | Every RynthAi-only option, by name; rules with neither a name nor an expression, weapons and off-hand items the file and the pack don't name, a rule's own ammunition, rings and walls whose range is 0 and an `ExVuln` that names no vulnerability (Nether has none), counted. The Trade Shop's table is never read |
 | `monsters.json`, RynthAi's monster list | Monster rules, as above | As above |
 | Pyreal settings (`.toml`) | Each feature's table | Keys that are a character's own (`on`, `kept`, `lists`, `friends`, `ignore`) and any naming a key, token, password, ledger, buyer, tell or chat |
 | `.utl`, a loot profile | Copied to `Loot/` and named Auto-Loot's profile | Nothing; each rule naming a colour, a palette or a value computed from buffs is named, as it never matches here |
@@ -499,7 +515,8 @@ corpse and door ranges are yards.
 
 RynthAi's: `HealAt`, `RestamAt`, `GetManaAt`, `KitMinSuccessPct`, `TopOffHP`, `TopOffStam`,
 `TopOffMana`, `EmergencyHealAt`, `StaminaToHealthAt`, `StaminaToHealthMinStamina` and `RestamTo` to
-Auto-Heal's lines and chance; `HealOthersAt`, `RestamOthersAt` and `InfuseOthersAt` (which RynthAi
+Auto-Heal's lines and chance; `StaminaKitMinSuccessPct` to `stamina_kit_min_chance` and
+`UseKitsInMagicMode` to `kits_in_magic`; `HealOthersAt`, `RestamOthersAt` and `InfuseOthersAt` (which RynthAi
 saves and never acts on) to `health_others_below`, `stamina_others_below` and `mana_others_below`;
 `RecoveryRetryMs` to `recovery_retry_ms` (under 1000 is 1000: Pyreal casts at most once a second); `RebuffSecondsRemaining` to `auto_buff.rebuff_minutes`,
 `RebuffTopOffSecondsRemaining` to `refresh_minutes`, `RebuffWhenIdle` (with
@@ -507,12 +524,17 @@ saves and never acts on) to `health_others_below`, `stamina_others_below` and `m
 `cast_over_item_buffs`;
 `MonsterRange`, `MonsterDisengageRange`, `RingRange`, `MinRingTargets`, `BlastRange`, `WallRange`
 (all metres), `MinBlastTargets` and `MinWallTargets` (each only with its range set, as RynthAi reads
-them), `TargetLock`, `TargetSelection` (0 weakest, 1 nearest; others left out), `OffhandDefault`,
+them), `TargetLock`, `TargetSelection` (0 weakest, 1 nearest, 2 farthest, 3 least_turning), `OffhandDefault`,
 `FightSelectedTarget`, `MeleeAttackHeight` and `MissileAttackHeight` (0 low, 1 medium, 2 high),
 `MeleeAttackPower` and `MissileAttackPower` (less than 0 is `auto`), `WeaponSwapMinHealthPct`,
 `UseRecklessness`,
 `VariablePowerMin`, `VariablePowerMax`, `DfHeightRotation`, `DfHeightOrder`, `DfDefaultHeight`,
-`TargetNoProgressTimeoutSec` (its 0, off, is left out) to Auto-Combat; `RebuffSecondsRemaining` to Auto-Buff; `LootOwnership` (Loot From:
+`TargetNoProgressTimeoutSec` (its 0, off, is left out), `DebuffAllBeforeAttacking` to `debuff_all`,
+`WeaponSwapMinGainPct` to `swap_gain_percent`, `WeaponSwapSettleMs` to `switch_wait_ms`, `SlayerMatchesElement` to `slayer_element`, `WieldUnlistedWandWhenNoneListed` to `unlisted_casters`, `BlacklistAttempts` to `tries`, `BlacklistCastSettleMs`
+to `attack_settle_ms`, `BlacklistTimeoutSec` to `unreached_seconds`, `PetElement` to
+`[auto_combat.summons].element` (empty is the monster's own choice), and `EnableRaycasting`,
+`UseArcs`, `MeleeThroughWalls`, `BowArcVelocity`, `CrossbowArcVelocity`, `AtlatlArcVelocity`,
+`MagicArcVelocity` (its old default 25 is 40) and `MissileArcClearance` to `[auto_combat.sight]` to Auto-Combat; `RebuffSecondsRemaining` to Auto-Buff; `LootOwnership` (Loot From:
 0 my kills, 1 fellowship, 2 all corpses, as `fellows` and `all_corpses`), `CorpseApproachRangeMax`
 (yards, made metres), `EnableCombineSalvage` to Auto-Loot; `FollowNavMin` (metres) to Follow and
 Assist's `range` and Where to Hunt's `arrive`; `StopMacroOnDeath`, `DeathRecallMode` (1 a spell, 2 an

@@ -1354,6 +1354,50 @@ fn a_corpse_whose_killer_is_not_known_is_appraised_first_and_looted_once_it_name
 }
 
 #[test]
+fn strangers_corpses_are_asked_about_beside_the_turn_and_are_no_stop_on_the_way() {
+    use crate::activity::{Activity, View};
+    let mut inv = inventory(20);
+    for (n, id) in [CORPSE, SECOND, THIRD].into_iter().enumerate() {
+        let ring = 0x8000_0001 + u32::try_from(n).expect("few");
+        with_ring(&mut inv, corpse_of(id, Source::Other, None, 3.0), ring);
+    }
+    // On 2026-12-09 Drakkon's route gave way to Auto-Loot for each one in turn, over 500 in 45
+    // minutes in a busy olthoi lair.
+    let obs = crate::Observation {
+        inventory: Some(std::sync::Arc::new(inv.clone())),
+        ..crate::Observation::default()
+    };
+    let view = View {
+        now: std::time::Duration::from_secs(100),
+        world: &obs,
+    };
+    let mut loot = crate::AutoLoot::new(LootSettings::default());
+    assert!(Activity::<Command>::want(&mut loot, &view).is_none());
+    let asked = Activity::<Command>::aside(&mut loot, &view).expect("asked about");
+    assert!(
+        matches!(
+            asked.body,
+            crate::action::Body::Command(Command::Appraise(CORPSE))
+        ),
+        "{asked:?}"
+    );
+    assert!(Activity::<Command>::want(&mut loot, &view).is_none());
+    // Each is asked about as soon as the last is answered, not at the pace of uses.
+    let mut e = errands(inv);
+    e.run(5);
+    assert_eq!(
+        e.commands(),
+        [
+            Command::Appraise(CORPSE),
+            Command::Appraise(SECOND),
+            Command::Appraise(THIRD)
+        ]
+    );
+    e.run(60);
+    assert!(taken(&e).is_empty(), "{:?}", e.commands());
+}
+
+#[test]
 fn a_fellows_guessed_kill_waits_for_its_description_and_goes_by_the_guess_when_none_comes() {
     let mut inv = inventory(20);
     with_ring(
@@ -1868,6 +1912,26 @@ fn a_corpse_out_of_reach_is_walked_to_as_combat_walks_and_then_opened() {
 }
 
 #[test]
+fn a_walk_cut_short_goes_again_and_the_corpse_is_not_set_aside() {
+    let (inv, _) = far_corpse(12.0);
+    let mut e = errands(inv);
+    e.walks_cut = 1;
+    e.run(40);
+    let walks = e
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, Command::Walk { .. }))
+        .count();
+    assert_eq!(walks, 2, "{:?}", e.commands());
+    assert_eq!(taken(&e), [0x8000_0001]);
+    assert!(
+        !notes(&e).iter().any(|n| n.contains("blocked")),
+        "{:#?}",
+        notes(&e)
+    );
+}
+
+#[test]
 fn a_walk_that_fails_sets_the_corpse_aside_and_it_is_tried_again() {
     let (inv, _) = far_corpse(12.0);
     let mut e = errands(inv);
@@ -1894,10 +1958,11 @@ fn a_walk_that_fails_sets_the_corpse_aside_and_it_is_tried_again() {
 }
 
 #[test]
-fn the_walk_to_a_corpse_goes_round_a_floor_that_hurt_and_a_corpse_lying_in_one_is_left() {
+fn the_walk_to_a_corpse_goes_straight_past_a_floor_that_hurt_and_a_corpse_lying_in_one_is_left() {
     let (inv, place) = far_corpse(12.0);
     let mut e = errands(inv);
-    // Hurt a third of the way there.
+    // Hurt a third of the way there: the walk still goes straight to the corpse, as RynthAi's
+    // looter walks.
     e.world.obs.position = Some(crate::Place { x: 64.0, ..place });
     e.world.obs.hazard_hits = vec![crate::hazard::HazardHit {
         amount: 12,
@@ -1913,8 +1978,8 @@ fn the_walk_to_a_corpse_goes_round_a_floor_that_hurt_and_a_corpse_lying_in_one_i
         .find(|c| matches!(c, Command::Walk { .. }))
         .expect("a walk");
     assert!(
-        matches!(first, Command::Walk { to, .. } if to != place),
-        "round the spot first: {first:?}"
+        matches!(first, Command::Walk { to, .. } if to == place),
+        "straight to the corpse: {first:?}"
     );
     // A corpse lying where a floor hurt is left.
     let (inv, place) = far_corpse(12.0);
@@ -2083,4 +2148,60 @@ fn neither_boost_loot_nor_the_waiting_turn_loots_while_something_attacks_under_h
         e.run(19);
     }
     assert!(!e.commands().contains(&Command::Use(CORPSE)));
+}
+
+#[test]
+fn loot_mode_rares_takes_only_rares_and_what_is_on_the_characters_own_corpse() {
+    let mut inv = inventory(20);
+    let mut rare = thing(0x8000_0001, "Pearl of Spell Purging", CORPSE);
+    rare.never_sell = Some(crate::NeverSell::Rare);
+    let mut marked = thing(0x8000_0002, "Silver Ring", CORPSE);
+    marked.mark = Some(Mark::Keep);
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge Skulker", 3.0),
+        vec![
+            rare,
+            marked,
+            judged(
+                thing(0x8000_0003, "Gold Helm", CORPSE),
+                Verdict::Keep,
+                "All",
+            ),
+        ],
+    );
+    let mut chest = corpse(SECOND, "Chest", 4.0);
+    chest.source = Source::Chest;
+    add_corpse(
+        &mut inv,
+        chest,
+        vec![judged(
+            thing(0x8000_0004, "Silver Ring", SECOND),
+            Verdict::Keep,
+            "All",
+        )],
+    );
+    let mut own = corpse(THIRD, "Corpse of Mira", 5.0);
+    own.source = Source::Mine;
+    add_corpse(&mut inv, own, vec![thing(0x8000_0005, "Torn Cloak", THIRD)]);
+    let rares = LootSettings {
+        rares_only: true,
+        chests: true,
+        ..LootSettings::default()
+    };
+    let mut e = with(rares, inv.clone());
+    e.run(60);
+    let mut got = taken(&e);
+    got.sort_unstable();
+    assert_eq!(got, [0x8000_0001, 0x8000_0005], "{:?}", e.commands());
+    // The loot profile's mode takes the rest too.
+    let profile = LootSettings {
+        chests: true,
+        ..LootSettings::default()
+    };
+    let mut e = with(profile, inv);
+    e.run(80);
+    let mut got = taken(&e);
+    got.sort_unstable();
+    assert_eq!(got, (0x8000_0001..=0x8000_0005).collect::<Vec<_>>());
 }

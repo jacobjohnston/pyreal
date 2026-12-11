@@ -59,6 +59,201 @@ fn only_monsters_in_sight_are_fought_while_any_are() {
     assert!(walks(&g) > 0);
 }
 
+/// A floor (acid) hurts the character at `spot`, then it is back where it stood.
+fn acid_at(f: &mut Fight, spot: Place) {
+    f.world.obs.position = Some(spot);
+    f.world.obs.hazard_hits = vec![crate::hazard::HazardHit {
+        amount: 46,
+        what: "acid".into(),
+    }];
+    f.after(0.1);
+    f.world.obs.hazard_hits.clear();
+    f.world.obs.position = Some(HERE);
+}
+
+fn struck_from(f: &Fight, from: usize) -> Vec<u32> {
+    f.commands()[from..]
+        .iter()
+        .filter_map(|c| match c {
+            Command::Attack { target, .. } => Some(*target),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_monster_standing_in_acid_is_not_fought_in_melee_however_near_unless_set_to() {
+    for off_hazards in [true, false] {
+        // It stands 2 m off, in the acid, and hits the character; another is clear 12 m off.
+        let spot = Place {
+            x: HERE.x + 2.0,
+            ..HERE
+        };
+        let mut wet = monster(1, "Olthoi Slayer", 2.0);
+        wet.place = Some(spot);
+        let mut clear = monster(2, "Olthoi Slasher", 12.0);
+        clear.place = Some(Place {
+            y: HERE.y + 12.0,
+            ..HERE
+        });
+        let mut f = Fight::new(
+            CombatSettings {
+                melee_off_hazards: off_hazards,
+                ..rules(vec![])
+            },
+            vec![wet, clear],
+        );
+        f.tough(1, 100_000);
+        f.tough(2, 100_000);
+        on(&mut f);
+        acid_at(&mut f, spot);
+        let from = f.commands().len();
+        for tick in 0..30 {
+            if tick % 5 == 0 {
+                f.hit_by(1);
+            }
+            f.run(1);
+        }
+        let struck = struck_from(&f, from);
+        if off_hazards {
+            assert!(
+                !struck.is_empty() && struck.iter().all(|id| *id == 2),
+                "{:?}",
+                f.commands()
+            );
+        } else {
+            assert!(struck.contains(&1), "{:?}", f.commands());
+        }
+    }
+}
+
+#[test]
+fn a_monster_in_a_dungeon_cell_whose_floor_hurts_is_not_walked_to_in_melee() {
+    let mut lava = monster(1, "Olthoi Slayer", 6.0);
+    lava.place = Some(Place {
+        cell: HERE.cell + 1,
+        x: HERE.x + 6.0,
+        ..HERE
+    });
+    let mut clear = monster(2, "Olthoi Slasher", 12.0);
+    clear.place = Some(Place {
+        y: HERE.y + 12.0,
+        ..HERE
+    });
+    let mut f = Fight::new(rules(vec![]), vec![lava, clear]);
+    f.tough(1, 100_000);
+    f.tough(2, 100_000);
+    f.field.hazard_cells.insert(HERE.cell + 1);
+    f.set();
+    on(&mut f);
+    f.run(20);
+    let struck = struck_from(&f, 0);
+    assert!(
+        !struck.is_empty() && struck.iter().all(|id| *id == 2),
+        "{:?}",
+        f.commands()
+    );
+    // In the character's own cell only the spots that hurt count: a whole room may be marked for
+    // one pool.
+    let mut g = Fight::new(rules(vec![]), vec![monster(1, "Olthoi Slayer", 3.0)]);
+    g.tough(1, 100_000);
+    g.field.hazard_cells.insert(HERE.cell);
+    g.set();
+    on(&mut g);
+    g.run(20);
+    assert!(struck_from(&g, 0).contains(&1), "{:?}", g.commands());
+}
+
+#[test]
+fn escape_hazards_stops_an_attack_under_way_and_goes_at_once() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Olthoi Slayer", 3.0)]);
+    f.tough(1, 100_000);
+    let (escape, _) = crate::hazard::escape_hazards();
+    f.engine.add(Box::new(escape));
+    on(&mut f);
+    let attacks = |f: &Fight| {
+        f.commands()
+            .iter()
+            .filter(|c| matches!(c, Command::Attack { .. }))
+            .count()
+    };
+    while attacks(&f) == 0 {
+        f.run(1);
+    }
+    // The next attack hangs in the air, and the floor burns.
+    f.serving = false;
+    while attacks(&f) < 2 {
+        f.run(1);
+    }
+    f.world.obs.hazard_hits = vec![crate::hazard::HazardHit {
+        amount: 48,
+        what: "acid".into(),
+    }];
+    f.run(1);
+    f.world.obs.hazard_hits.clear();
+    f.run(2);
+    let log: Vec<String> = f.engine.log().lines().map(|l| l.text.clone()).collect();
+    assert!(
+        log.iter()
+            .any(|l| l.contains("Auto-Combat gave way to Escape Hazards")),
+        "{log:#?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.contains("Escape Hazards waits until")),
+        "{log:#?}"
+    );
+}
+
+#[test]
+fn a_melee_fight_does_not_walk_onto_a_floor_that_hurt_the_character() {
+    // On 2026-12-09 every one of Drakkon's nine burns came from walking or swinging at an olthoi
+    // across a pool of acid.
+    let past = monster(1, "Olthoi Slayer", 8.0);
+    let mut clear = monster(2, "Olthoi Slasher", 12.0);
+    clear.place = Some(Place {
+        y: HERE.y + 12.0,
+        ..HERE
+    });
+    let mut f = Fight::new(rules(vec![]), vec![past, clear]);
+    f.tough(1, 100_000);
+    f.tough(2, 100_000);
+    on(&mut f);
+    acid_at(
+        &mut f,
+        Place {
+            x: HERE.x + 4.0,
+            ..HERE
+        },
+    );
+    let from = f.commands().len();
+    f.run(20);
+    let struck = |f: &Fight, from: usize| -> Vec<u32> {
+        f.commands()[from..]
+            .iter()
+            .filter_map(|c| match c {
+                Command::Attack { target, .. } => Some(*target),
+                _ => None,
+            })
+            .collect()
+    };
+    let after = struck(&f, from);
+    assert!(
+        !after.is_empty() && after.iter().all(|id| *id == 2),
+        "{:?}",
+        f.commands()
+    );
+    // Come out to the character, it is struck where it stands.
+    f.field.monsters[0].distance = 2.0;
+    f.field.monsters[0].place = Some(Place {
+        x: HERE.x + 2.0,
+        ..HERE
+    });
+    f.field.monsters.truncate(1);
+    let from = f.commands().len();
+    f.run(20);
+    assert!(struck(&f, from).contains(&1), "{:?}", f.commands());
+}
+
 #[test]
 fn a_monster_on_another_floor_is_passed_over() {
     let above = |id: u32, metres: f32| {
@@ -166,10 +361,32 @@ fn monsters_rank_by_distance_by_health_left_or_by_who_is_hitting() {
     hit.hit_by(2);
     hit.run(20);
     assert_eq!(hit.struck().last(), Some(&2), "{:?}", hit.commands());
-    // Ranking by distance, the one fought stays though another comes nearer.
-    near.field.monsters.push(monster(3, "Drudge Skulker", 1.0));
+    // Ranking by distance, the one fought stays for one a metre nearer, and gives way to one
+    // 1.5 metres nearer.
+    near.field.monsters.push(monster(3, "Drudge Skulker", 2.0));
+    near.tough(3, 100_000);
     near.run(10);
-    assert!(near.struck().iter().all(|id| *id == 1));
+    assert_eq!(near.handle.target(), Some(1));
+    near.field.monsters.push(monster(4, "Drudge Skulker", 1.0));
+    near.tough(4, 100_000);
+    near.run(10);
+    assert_eq!(near.handle.target(), Some(4), "{:?}", near.commands());
+    // The farthest first.
+    let mut far = fight(Ranking::Farthest);
+    on(&mut far);
+    far.run(5);
+    assert_eq!(far.handle.target(), Some(2));
+    // The one the character turns least to face first: it faces north, and the farther one
+    // stands there.
+    let mut turn = fight(Ranking::LeastTurning);
+    turn.world.obs.heading = Some(0.0);
+    turn.field.monsters[1].place = Some(Place {
+        y: HERE.y + 8.0,
+        ..HERE
+    });
+    on(&mut turn);
+    turn.run(5);
+    assert_eq!(turn.handle.target(), Some(2), "{:?}", turn.commands());
 }
 
 #[test]
@@ -189,13 +406,30 @@ fn the_target_lock_keeps_the_monster_over_a_higher_priority_unless_one_is_on_you
     f.tough(2, 100_000);
     f.run(20);
     assert!(f.struck().iter().all(|id| *id == 1), "{:?}", f.struck());
-    // The locked one draws off past 6.5 metres while another hits from close by.
+    // The locked one draws off past 6.5 metres while another of the top priority stands on the
+    // character: ranking the nearest first, that one takes its place, hitting or not.
     f.field.monsters[0].distance = 8.0;
-    f.field.monsters.push(monster(3, "Drudge Skulker", 4.0));
+    f.field.monsters.push(monster(3, "Mattekar", 4.0));
     f.tough(3, 100_000);
-    f.hit_by(3);
     f.run(20);
     assert_eq!(f.struck().last(), Some(&3), "{:?}", f.struck());
+    // Ranking the weakest first, the lock holds.
+    let mut w = Fight::new(
+        CombatSettings {
+            target_lock: true,
+            ranking: Ranking::Weakest,
+            ..rules(vec![])
+        },
+        vec![monster(1, "Drudge Skulker", 3.0)],
+    );
+    w.tough(1, 100_000);
+    on(&mut w);
+    w.run(5);
+    w.field.monsters[0].distance = 8.0;
+    w.field.monsters.push(monster(3, "Drudge Skulker", 4.0));
+    w.tough(3, 100_000);
+    w.run(20);
+    assert_eq!(w.handle.target(), Some(1));
     // Off, the higher priority takes over.
     let mut g = Fight::new(
         CombatSettings {
@@ -257,7 +491,8 @@ fn the_target_is_kept_a_moment_out_of_view_and_a_little_past_range() {
 
 #[test]
 fn the_one_fought_is_kept_out_to_the_disengage_range() {
-    // Whom the fight is on after the first monster draws off to `drawn` metres.
+    // Whom the fight is on after the first monster draws off to `drawn` metres alone, and then
+    // once another comes inside the range.
     let after = |disengage: f32, drawn: f32| {
         let mut f = Fight::new(
             CombatSettings {
@@ -271,16 +506,23 @@ fn the_one_fought_is_kept_out_to_the_disengage_range() {
         on(&mut f);
         f.run(5);
         f.field.monsters[0].distance = drawn;
-        f.field.monsters.push(monster(2, "Drudge Skulker", 15.0));
         f.run(20);
-        f.struck().last().copied()
+        let alone = f.handle.target();
+        f.field.monsters.push(monster(2, "Drudge Skulker", 15.0));
+        f.tough(2, 100_000);
+        f.run(20);
+        (alone, f.handle.target())
     };
-    assert_eq!(after(40.0, 35.0), Some(1));
-    assert_eq!(after(40.0, 45.0), Some(2));
-    assert_eq!(after(21.0, 22.0), Some(2), "kept only a metre past 20");
+    // Alone it is kept out to the disengage range; past the fight's range it gives way to one
+    // inside it, as RynthAi's.
+    assert_eq!(after(40.0, 35.0), (Some(1), Some(2)));
+    assert_eq!(after(40.0, 45.0).0, None);
+    assert_eq!(after(21.0, 22.0).0, None, "kept only a metre past 20");
     // Not past the range: 3 metres past it, as with none set.
-    assert_eq!(after(10.0, 22.0), Some(1));
-    assert_eq!(after(0.0, 24.0), Some(2));
+    assert_eq!(after(10.0, 22.0).0, Some(1));
+    assert_eq!(after(0.0, 24.0).0, None);
+    // Inside the range it stays.
+    assert_eq!(after(40.0, 18.0), (Some(1), Some(1)));
 }
 
 #[test]
@@ -799,4 +1041,140 @@ fn a_dead_one_of_the_attackers_name_never_stands_in_for_it_and_the_log_says_so()
         &f,
         "Tusker Slave is hitting you but can't be seen, so automation stands still."
     ));
+}
+
+#[test]
+fn a_monster_behind_a_closed_door_is_passed_over_until_it_opens() {
+    use crate::combat::{Fixture, FixtureKind};
+    let mut behind = monster(1, "Drudge Skulker", 10.0);
+    behind.place = Some(Place {
+        x: HERE.x + 10.0,
+        ..HERE
+    });
+    let mut clear = monster(2, "Drudge Skulker", 14.0);
+    clear.place = Some(Place {
+        y: HERE.y + 14.0,
+        ..HERE
+    });
+    let gate = |open: bool| Fixture {
+        id: 0x7000_0001,
+        name: "Gate".into(),
+        kind: FixtureKind::Door { open },
+        place: Place {
+            x: HERE.x + 5.0,
+            y: HERE.y + 0.8,
+            ..HERE
+        },
+        distance: 5.0,
+        lever_only: None,
+    };
+    let fight = |open: bool| {
+        let mut f = Fight::new(rules(vec![]), vec![behind.clone(), clear.clone()]);
+        f.field.fixtures.push(gate(open));
+        f.tough(1, 100_000);
+        f.tough(2, 100_000);
+        on(&mut f);
+        f.run(20);
+        f
+    };
+    let shut = fight(false);
+    let struck = shut.struck();
+    assert!(
+        !struck.is_empty() && struck.iter().all(|id| *id == 2),
+        "{:?}",
+        shut.commands()
+    );
+    // Open, the nearer one is fought.
+    let open = fight(true);
+    assert_eq!(open.struck().first(), Some(&1), "{:?}", open.commands());
+}
+
+#[test]
+fn a_swap_after_a_switch_from_a_live_monster_waits_and_one_after_a_kill_does_not() {
+    use crate::combat::WeaponChoice;
+    use crate::sample_combat::AXE;
+    use std::time::Duration;
+
+    let mut mattekar = rule("Mattekar", 5);
+    mattekar.weapon = WeaponChoice::Named("Fire Axe".into());
+    // Ticks from the Mattekar's coming to the axe taken up, the Drudge alive all along.
+    let swapped_after = |wait: u64| {
+        let mut f = Fight::new(
+            CombatSettings {
+                target_lock: false,
+                switch_wait: Duration::from_millis(wait),
+                ..rules(vec![mattekar.clone()])
+            },
+            vec![monster(1, "Drudge Skulker", 3.0)],
+        );
+        f.tough(1, 100_000);
+        on(&mut f);
+        f.run(5);
+        assert!(f.struck().contains(&1));
+        f.field.monsters.push(monster(2, "Mattekar", 4.0));
+        f.tough(2, 100_000);
+        let from = f.commands().len();
+        for tick in 0..60 {
+            f.run(1);
+            let since = &f.commands()[from..];
+            if let Some(at) = since.iter().position(|c| *c == Command::Wield(AXE)) {
+                let early = since[..at]
+                    .iter()
+                    .any(|c| matches!(c, Command::Attack { target: 2, .. }));
+                assert!(!early, "the attack waits with the swap: {since:?}");
+                return tick;
+            }
+        }
+        panic!("the axe was never taken up: {:?}", f.commands());
+    };
+    let at_once = swapped_after(0);
+    let waited = swapped_after(2500);
+    assert!(waited >= at_once + 10, "{at_once} then {waited}");
+    // After a kill the next monster's weapon is taken up at once, whatever the wait.
+    let mut f = Fight::new(
+        CombatSettings {
+            target_lock: false,
+            switch_wait: Duration::from_millis(3000),
+            ..rules(vec![rule("Drudge Skulker", 9), mattekar])
+        },
+        vec![
+            monster(1, "Drudge Skulker", 3.0),
+            monster(2, "Mattekar", 4.0),
+        ],
+    );
+    f.tough(2, 100_000);
+    on(&mut f);
+    let mut died = None;
+    for tick in 0..80 {
+        f.run(1);
+        if died.is_none() && f.hp(1) <= 0 {
+            died = Some(tick);
+        }
+        if f.commands().contains(&Command::Wield(AXE)) {
+            let died = died.expect("the Drudge died first");
+            assert!(tick - died < 25, "died at {died}, the axe at {tick}");
+            return;
+        }
+    }
+    panic!("the axe was never taken up: {:?}", f.commands());
+}
+
+#[test]
+fn a_walk_round_refused_for_the_player_s_trip_leaves_no_monster_alone() {
+    for (why, left) in [(crate::TRAVELLING, false), ("stuck", true)] {
+        let mut m = monster(1, "Drudge Skulker", 15.0);
+        m.in_sight = Some(false);
+        let mut f = Fight::new(rules(vec![]), vec![m]);
+        f.serving = false;
+        on(&mut f);
+        for _ in 0..6 {
+            f.run(3);
+            for id in f.world.outstanding().to_vec() {
+                f.world.answer(id, Err(why.to_owned()));
+            }
+        }
+        f.run(3);
+        assert_eq!(logged(&f, "is left alone"), left, "{why}");
+        assert_eq!(walks(&f) > 3, !left, "{why}: {:?}", f.commands());
+    }
 }

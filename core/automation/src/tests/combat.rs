@@ -143,7 +143,7 @@ fn ties_of_priority_and_distance_go_to_the_lower_id_and_the_selection_comes_firs
     on(&mut g);
     g.run(5);
     assert_eq!(g.struck().first(), Some(&5), "a tie goes to the lower id");
-    // A selection of lower priority waits for the higher one.
+    // A selection of lower priority still comes first, as RynthAi's Fight the monster I select.
     let mut h = Fight::new(
         rules(vec![rule("Drudge Skulker", 3)]),
         vec![
@@ -154,7 +154,11 @@ fn ties_of_priority_and_distance_go_to_the_lower_id_and_the_selection_comes_firs
     h.field.selected = Some(7);
     on(&mut h);
     h.run(5);
-    assert_eq!(h.struck().first(), Some(&8));
+    assert_eq!(h.struck().first(), Some(&7));
+    // Deselected, the higher priority is fought.
+    h.field.selected = None;
+    h.run(10);
+    assert_eq!(h.handle.target(), Some(8));
     // With the selection setting off, the selection counts for nothing.
     let mut i = Fight::new(
         CombatSettings {
@@ -1363,6 +1367,54 @@ fn attack_casts_at_one_monster_are_the_spell_delay_apart() {
     let (none, long) = (casts(0), casts(5000));
     assert!((1..=2).contains(&long), "{long}");
     assert!(none > long + 3, "{none} {long}");
+}
+
+/// A looter with a corpse to open that waits on the server's walk to it.
+struct Looting;
+
+impl crate::Activity<Command> for Looting {
+    fn id(&self) -> &str {
+        "looting"
+    }
+
+    fn name(&self) -> &str {
+        "Looting"
+    }
+
+    fn priority(&self) -> crate::Priority {
+        crate::Priority::Loot
+    }
+
+    fn feature(&self) -> Option<BotFeature> {
+        Some(BotFeature::Loot)
+    }
+
+    fn want(&mut self, _: &crate::View<'_>) -> Option<crate::Want> {
+        Some(crate::Want {
+            looting: true,
+            ..crate::Want::because("a corpse is near")
+        })
+    }
+
+    fn next(&mut self, _: &crate::View<'_>, _: &mut crate::Budget<'_>) -> crate::Step<Command> {
+        crate::Step::Working
+    }
+
+    fn answered(&mut self, _: &crate::Answer, _: &crate::View<'_>) -> crate::After {
+        crate::After::More
+    }
+}
+
+#[test]
+fn peace_mode_when_idle_waits_while_a_corpse_is_being_looted() {
+    let mut f = Fight::new(CombatSettings::default(), Vec::new());
+    f.character.stance = crate::Stance::Melee;
+    f.set();
+    f.engine.add(Box::new(Looting));
+    on(&mut f);
+    f.switch(BotFeature::Loot, true).expect("allowed");
+    f.run(190);
+    assert!(f.commands().is_empty(), "{:?}", f.commands());
 }
 
 #[test]

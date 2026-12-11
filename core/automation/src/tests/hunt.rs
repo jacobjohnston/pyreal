@@ -2449,33 +2449,46 @@ fn rooms_passed_over_behind_a_shut_door_are_walked_to_once_it_stands_open() {
     );
 }
 
+/// Drakkon on 2026-12-09: acid hurt him in a fight beside a dungeon route, and the route then
+/// went round that spot for 12 minutes, pressed into the corridor's wall. RynthAi's route walks
+/// on past a spot that hurt and leaves the getting out to the escape.
 #[test]
-fn a_route_past_lava_that_hurt_goes_round_it_and_is_not_hurt_again() {
+fn a_route_past_a_floor_that_hurt_walks_on_by_it_as_rynthai_does() {
     let end = Beat::off(40.0, 0.0);
     let route = Arc::new(Route {
-        name: "Lava".into(),
+        name: "Acid".into(),
         kind: RouteKind::Once,
         points: vec![Waypoint::Walk(Beat::off(5.0, 0.0)), Waypoint::Walk(end)],
     });
-    let pool = Beat::off(20.0, 0.0);
+    let pool = Beat::off(20.0, 3.0);
     let mut b = Beat::new(vec![]);
-    b.lava.push((pool, 4.0));
+    b.lava.push((pool, 1.5));
+    b.stand(pool);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    assert!(
+        b.run_until(60.0, |b| b
+            .log()
+            .iter()
+            .any(|l| l.contains("Out of the lava"))),
+        "{:?}",
+        b.log()
+    );
     route_on(&mut b, route);
     assert!(
         b.run_until(120.0, |b| b.here().across(&end) <= 3.0),
         "{:?}",
         b.log()
     );
-    let hurt = b
-        .log()
-        .iter()
-        .filter(|l| l.contains("Hurt by the lava"))
-        .count();
-    assert_eq!(hurt, 1, "{:?}", b.log());
-    assert!(b
-        .log()
-        .iter()
-        .any(|l| l.contains("going round the floor that hurt")));
+    assert!(
+        b.log().iter().any(|l| l.contains("Hurt by the lava")),
+        "{:?}",
+        b.log()
+    );
+    assert!(
+        !b.log().iter().any(|l| l.contains("going round")),
+        "{:?}",
+        b.log()
+    );
 }
 
 #[test]

@@ -137,7 +137,8 @@ impl RynthLoot {
             let Some(t) = inv.items.get(&id) else {
                 continue;
             };
-            match self.decide(inv, t, false, now) {
+            // Something on the ground may be anyone's: it is never taken to drain.
+            match self.decide(inv, t, false, false, now) {
                 Decision::Take(kind) => {
                     if let Some(job) = self.ground_take(inv, id, kind, 0, now) {
                         return Some(job);

@@ -1,7 +1,8 @@
-//! Auto-Combat's choice of attack: one scorer for bolts, streaks, rings, blasts, walls, drains and
-//! Harm, by damage a cast and the monster's health left; rule styles and shapes, the wand's own
-//! element, casts to kill learned, the mana reserve, and debuffs renewed early and cast on every
-//! monster first.
+//! Auto-Combat's choice of attack: RynthAi's ladder of rings, walls, blasts and the rule's shape
+//! for War and Void, and for a rule fought with Life Magic one scorer for bolts, streaks, rings,
+//! blasts, walls, drains and Harm, by damage a cast and the monster's health left; rule styles and
+//! shapes, the wand's own element, casts to kill learned, the mana reserve, and debuffs renewed
+//! early and cast on every monster first.
 
 use pyreal_plugin_api::combat::{DamageType, Height};
 use pyreal_plugin_api::BotFeature;
@@ -29,6 +30,15 @@ fn wand(rules: Vec<MonsterRule>) -> CombatSettings {
         rules: MonsterRules::new(rules),
         ..CombatSettings::default()
     }
+}
+
+/// With a wand, every monster fought with Life Magic beside War.
+fn life(mut rules: Vec<MonsterRule>) -> CombatSettings {
+    rules.push(MonsterRule {
+        style: Style::Drain,
+        ..MonsterRule::anything_else()
+    });
+    wand(rules)
 }
 
 fn rule(name: &str) -> MonsterRule {
@@ -75,7 +85,7 @@ fn drainer(f: &mut Fight) {
 
 #[test]
 fn a_drain_opens_on_a_monster_with_much_health_and_bolts_finish_it() {
-    let mut f = Fight::new(wand(vec![]), vec![monster(1, "Drudge Skulker", 12.0)]);
+    let mut f = Fight::new(life(vec![]), vec![monster(1, "Drudge Skulker", 12.0)]);
     drainer(&mut f);
     f.tough(1, 1000);
     f.field.monsters[0].max_health = Some(1000);
@@ -240,10 +250,13 @@ fn a_blasts_and_a_walls_reach_and_count_are_the_settings() {
         f.run(10);
         casts_of(&f, SHAPED) > 0
     };
+    // With no range set a blast is the rule's shape whatever stands about, and a wall is never
+    // cast, as RynthAi's.
+    assert!(goes(Shape::Blast, 0.0, 4));
+    assert!(!goes(Shape::Wall, 0.0, 1));
     for shape in [Shape::Blast, Shape::Wall] {
-        assert!(goes(shape, 0.0, 2), "{shape:?} as set");
-        assert!(goes(shape, 0.0, 3), "{shape:?}: three stand in its path");
-        assert!(!goes(shape, 0.0, 4), "{shape:?}: four are wanted");
+        assert!(goes(shape, 20.0, 3), "{shape:?}: three stand in its path");
+        assert!(!goes(shape, 20.0, 4), "{shape:?}: four are wanted");
         assert!(goes(shape, 11.0, 2), "{shape:?}: two within 11 metres");
         assert!(!goes(shape, 11.0, 3), "{shape:?}: the third is past 11");
         // The one fought stands past the reach: it counts nobody.
@@ -337,15 +350,23 @@ fn a_rules_style_and_shapes_decide_how_a_monster_is_fought() {
         .commands()
         .iter()
         .any(|c| matches!(c, Command::Attack { target: 1, .. })));
-    // Drain: only drains and Harm, though bolts would do more.
-    let mut drain = rule("Drudge Skulker");
-    drain.style = Style::Drain;
-    let mut h = Fight::new(wand(vec![drain]), vec![monster(1, "Drudge Skulker", 12.0)]);
-    drainer(&mut h);
-    on(&mut h);
-    h.run(10);
-    assert!(casts_of(&h, DRAIN) > 0);
-    assert_eq!(casts_of(&h, FLAME_BOLT), 0);
+    // Life beside War: a drain opens on a monster with much health. Any other style never
+    // drains, as RynthAi's.
+    let fought = |style: Style| {
+        let mut drain = rule("Drudge Skulker");
+        drain.style = style;
+        let mut h = Fight::new(wand(vec![drain]), vec![monster(1, "Drudge Skulker", 12.0)]);
+        drainer(&mut h);
+        h.tough(1, 1000);
+        h.field.monsters[0].max_health = Some(1000);
+        h.character.mana = (100_000, 100_000);
+        on(&mut h);
+        h.run(10);
+        casts(&h).first().map(|(s, _)| *s)
+    };
+    assert_eq!(fought(Style::Drain), Some(DRAIN));
+    assert_eq!(fought(Style::Auto), Some(FLAME_BOLT));
+    assert_eq!(fought(Style::War), Some(FLAME_BOLT));
     // A rule's shapes: streaks only.
     let mut streaks = rule("Drudge Skulker");
     streaks.shapes = vec![Shape::Streak];
@@ -585,7 +606,13 @@ fn a_blast_or_a_wall_goes_when_several_monsters_stand_in_its_path() {
         f.character.mana = (100_000, 100_000);
     };
     // Three in a row: the wall's five balls reach all three, the blast's three bolts too.
-    let mut f = Fight::new(wand(vec![]), line(3));
+    let mut f = Fight::new(
+        CombatSettings {
+            wall_range: 20.0,
+            ..wand(vec![])
+        },
+        line(3),
+    );
     shaped(&mut f);
     on(&mut f);
     f.run(10);
@@ -610,7 +637,7 @@ fn a_blast_or_a_wall_goes_when_several_monsters_stand_in_its_path() {
 /// A mage as the developer's: Life Magic specialized at 400, War Magic trained at 330, knowing
 /// End of Retail's Vitality Siphon and Incantation of Drain Health Other beside its bolts.
 fn mender(monster_health: i32) -> Fight {
-    mender_with(wand(vec![]), monster_health)
+    mender_with(life(vec![]), monster_health)
 }
 
 /// The same with `settings`.
@@ -717,7 +744,7 @@ fn a_drain_counts_the_health_it_gives_back_under_the_drain_line_whatever_the_res
             CombatSettings {
                 drain_under,
                 resume_at: 0.5,
-                ..wand(vec![])
+                ..life(vec![])
             },
             100,
         );
@@ -742,7 +769,7 @@ fn drain_id(level: u32) -> u32 {
 /// A mage knowing Drain Health Other at `levels`, beside the sample's bolts, against a monster
 /// with `health`.
 fn drain_levels(levels: &[u32], health: i32) -> Fight {
-    let mut f = Fight::new(wand(vec![]), vec![monster(1, "Drudge Skulker", 12.0)]);
+    let mut f = Fight::new(life(vec![]), vec![monster(1, "Drudge Skulker", 12.0)]);
     for &level in levels {
         let roman = ["I", "II", "III", "IV", "V", "VI"][level as usize - 1];
         f.field.spells.push(spell(
@@ -1010,7 +1037,7 @@ const WALL: u32 = 0x1015;
 /// A wand with a wall of flame and three monsters in a line to the east.
 fn waller(heading: f32) -> Fight {
     let mut settings = wand(vec![]);
-    settings.wall_targets = 2;
+    (settings.wall_range, settings.wall_targets) = (20.0, 2);
     let line = (1..=3_u8)
         .map(|i| monster(u32::from(i), "Drudge Skulker", 6.0 + f32::from(i) * 2.0))
         .collect();
@@ -1158,4 +1185,205 @@ fn a_rules_second_vulnerability_is_cast_after_the_first() {
         "{:?}",
         h.commands()
     );
+}
+
+#[test]
+fn rynthais_ladder_casts_a_ring_then_a_wall_then_a_blast_then_the_rules_shape() {
+    const BLAST: u32 = 0x1014;
+    // Three in a row east at 4, 5 and 6 metres, with every shape known.
+    let first = |ring_range: f32, wall_range: f32, blast_range: f32, arc_walled: bool| {
+        let mut all = rule("Drudge Skulker");
+        all.shapes = vec![
+            Shape::Arc,
+            Shape::Streak,
+            Shape::Bolt,
+            Shape::Ring,
+            Shape::Blast,
+            Shape::Wall,
+        ];
+        let settings = CombatSettings {
+            ring_range,
+            ring_targets: 3,
+            wall_range,
+            wall_targets: 3,
+            blast_range,
+            blast_targets: 3,
+            ..wand(vec![all])
+        };
+        let line = (1..=3_u8)
+            .map(|i| monster(u32::from(i), "Drudge Skulker", 3.0 + f32::from(i)))
+            .collect();
+        let mut f = Fight::new(settings, line);
+        for (id, name, shape) in [
+            (RING, "Ring of Fire", Shape::Ring),
+            (WALL, "Wall of Fire", Shape::Wall),
+            (BLAST, "Flame Blast V", Shape::Blast),
+            (STREAK, "Flame Streak V", Shape::Streak),
+            (0x1016, "Flame Arc V", Shape::Arc),
+        ] {
+            f.field.spells.push(spell(
+                id,
+                name,
+                SpellKind::Attack(shape, DamageType::Fire),
+                5,
+            ));
+        }
+        if arc_walled {
+            f.field.monsters[0].lob = Some(false);
+        }
+        for i in 1..=3 {
+            f.tough(i, 1_000_000);
+        }
+        f.character.mana = (100_000, 100_000);
+        f.world.obs.heading = Some(90.0);
+        on(&mut f);
+        f.run(10);
+        casts(&f).first().map(|(s, _)| *s)
+    };
+    assert_eq!(first(10.0, 10.0, 10.0, false), Some(RING));
+    assert_eq!(first(0.0, 10.0, 10.0, false), Some(WALL));
+    assert_eq!(first(0.0, 0.0, 10.0, false), Some(BLAST));
+    assert_eq!(
+        first(0.0, 0.0, 0.0, false),
+        Some(0x1016),
+        "the arc, first of its shapes"
+    );
+    assert_eq!(
+        first(0.0, 0.0, 0.0, true),
+        Some(STREAK),
+        "a walled arc gives way"
+    );
+    // Two within ring range are too few for three wanted.
+    assert_eq!(first(5.5, 0.0, 0.0, false), Some(0x1016));
+}
+
+#[test]
+fn a_rule_with_no_attack_spells_is_debuffed_by_a_caster_and_swung_at_with_a_sword() {
+    let mut mute = rule("Drudge Skulker");
+    mute.spells = false;
+    let mut f = Fight::new(
+        wand(vec![mute.clone()]),
+        vec![monster(1, "Drudge Skulker", 12.0)],
+    );
+    on(&mut f);
+    f.run(10);
+    assert!(casts(&f).is_empty(), "{:?}", f.commands());
+    assert!(logged(&f, "its rule casts no attack spell at it"));
+    mute.style = Style::Melee;
+    let mut g = Fight::new(wand(vec![mute]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    on(&mut g);
+    g.run(10);
+    assert!(g
+        .commands()
+        .iter()
+        .any(|c| matches!(c, Command::Attack { target: 1, .. })));
+}
+
+#[test]
+fn a_cast_that_should_kill_turns_the_fight_to_the_next_monster_and_back_if_it_lived() {
+    use crate::combat::kill_shot::DamageBook;
+    // Two casts kill a Drudge Skulker, as three kills taught, each about 150.
+    let book = |f: &Fight| {
+        let rows: String = f
+            .field
+            .spells
+            .iter()
+            .filter(|s| matches!(s.kind, SpellKind::Attack(..)))
+            .map(|s| {
+                format!(
+                    "D|{WAND}|drudge skulker|Drudge Skulker|{}|150|3|2|3\n",
+                    s.id
+                )
+            })
+            .collect();
+        DamageBook::read(&rows)
+    };
+    let mut f = Fight::new(
+        wand(vec![]),
+        vec![
+            monster(1, "Drudge Skulker", 10.0),
+            monster(2, "Drudge Skulker", 12.0),
+        ],
+    );
+    f.handle.set_damage_book(book(&f));
+    // The first bolt at the nearer one is still in the air: nothing is heard of it.
+    f.ghosts.push(1);
+    f.tough(1, 80);
+    f.tough(2, 400);
+    on(&mut f);
+    f.run(40);
+    let at: Vec<u32> = casts(&f).iter().filter_map(|(_, t)| *t).collect();
+    assert_eq!(at.first(), Some(&1), "{at:?}");
+    assert_eq!(at.get(1), Some(&2), "turned to the next at once: {at:?}");
+    assert!(logged(&f, "should die of Flame Bolt V in the air"));
+    // It is still about once its moment is past: back to it, and not predicted again.
+    let back = at.iter().skip(2).position(|t| *t == 1);
+    assert!(back.is_some(), "{at:?}");
+    assert!(
+        logged(&f, "no kill is predicted on it again"),
+        "{:?}",
+        f.commands()
+    );
+}
+
+#[test]
+fn no_kill_is_predicted_against_the_health_known_and_the_book_learns_from_spell_hits() {
+    use crate::combat::kill_shot::DamageBook;
+    use pyreal_plugin_api::combat::{CombatEvent, Side};
+    // The count says the second cast kills, but the monster is known to have far more health
+    // left than one cast does (RynthAi's Curator of Torment).
+    let mut f = Fight::new(
+        wand(vec![]),
+        vec![
+            monster(1, "Drudge Skulker", 10.0),
+            monster(2, "Drudge Skulker", 12.0),
+        ],
+    );
+    let rows: String = f
+        .field
+        .spells
+        .iter()
+        .filter(|s| matches!(s.kind, SpellKind::Attack(..)))
+        .map(|s| format!("D|{WAND}|drudge skulker|Drudge Skulker|{}|40|3|1|3\n", s.id))
+        .collect();
+    f.handle.set_damage_book(DamageBook::read(&rows));
+    f.tough(1, 2000);
+    f.tough(2, 2000);
+    on(&mut f);
+    f.run(60);
+    let at: Vec<u32> = casts(&f).iter().filter_map(|(_, t)| *t).collect();
+    assert!(at.len() > 2 && at.iter().all(|t| *t == 1), "{at:?}");
+    assert!(!logged(&f, "in the air"));
+    // A spell's hit and the kill are learned, and kept.
+    let mut g = Fight::new(wand(vec![]), vec![monster(3, "Mosswart Worshipper", 10.0)]);
+    g.ghosts.push(3);
+    g.tough(3, 100);
+    on(&mut g);
+    g.run(10);
+    let bolt = casts(&g).first().map(|(sp, _)| *sp).expect("a cast");
+    g.event(CombatEvent::Damage {
+        side: Side::Dealt,
+        other: Some(3),
+        name: "Mosswart Worshipper".into(),
+        amount: 120,
+        damage_type: DamageType::Fire,
+        critical: false,
+        share: None,
+        location: None,
+        spell: Some("Flame Bolt V".into()),
+    });
+    g.event(CombatEvent::Kill {
+        id: 3,
+        name: "Mosswart Worshipper".into(),
+        own: true,
+    });
+    g.run(2);
+    let kept = g.handle.damage_book_to_keep().expect("learned");
+    assert!(
+        kept.contains(&format!(
+            "D|{WAND}|mosswart worshipper|Mosswart Worshipper|{bolt}|120.0|1|"
+        )),
+        "{kept}"
+    );
+    assert!(g.handle.damage_book_to_keep().is_none(), "kept once");
 }

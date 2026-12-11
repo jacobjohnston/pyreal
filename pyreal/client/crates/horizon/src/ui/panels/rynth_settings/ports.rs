@@ -198,10 +198,6 @@ const RANKINGS: &[&str] = &[
     "Least turning",
     "Whatever is hitting me",
 ];
-const RANKINGS_OUT: &[(usize, &str)] = &[
-    (2, "Pyreal never picks a monster for being the farthest."),
-    (3, "Pyreal never picks a monster by how far it must turn."),
-];
 
 const COVERAGES: &[&str] = &[
     "Whole dungeon",
@@ -266,7 +262,9 @@ pub static PORTS: &[Port] = &[
     pinned("recharge/kits-potions/stamina-to-health-at", Setting::StaminaToHealthAt, ""),
     pinned("recharge/kits-potions/stamina-to-health-min-stamina", Setting::StaminaToHealthStamina, ""),
     port("recharge/kits-potions/use-potions", Bind::Engine("heal.use_potions", Code::Flag), "Off, Auto-Heal drinks no potion for any vital."),
-    port("recharge/kits-potions/kit-min-success", Bind::Engine("heal.min_chance", Code::Num), "Pyreal has one number for every way of healing: a way surer than this later in the order is used before one under it, and the surest when none reaches it. Pyreal starts at 50."),
+    port("recharge/kits-potions/kit-min-success", Bind::Engine("heal.min_chance", Code::Num), "Pyreal's number is for every way of healing but stamina kits: a way surer than this later in the order is used before one under it, and the surest when none reaches it. Pyreal starts at 50."),
+    port("recharge/kits-potions/use-kits-in-magic-mode", Bind::Engine("heal.kits_in_magic", Code::Flag), ""),
+    port("recharge/kits-potions/stamina-kit-min-success", Bind::Engine("heal.stamina_kit_min_chance", Code::Num), "A stamina kit under this gives way to a surer way later in the order, and the surest is used when none reaches it."),
     // Combat.
     port("combat/attack-power-height/use-recklessness", Bind::Engine("combat.recklessness", Code::Flag), ""),
     port("combat/attack-power-height/melee-auto-power", Bind::Engine("combat.melee_auto", Code::Flag), ""),
@@ -280,9 +278,9 @@ pub static PORTS: &[Port] = &[
     port("combat/attack-power-height/then-attack", Bind::Engine("combat.dirty_then", Code::Words(&["setting", "low", "medium", "high"])), ""),
     port("combat/variable-power-monster-rules/variable-min", Bind::Engine("combat.varied_min", Code::Num), ""),
     port("combat/variable-power-monster-rules/variable-max", Bind::Engine("combat.varied_max", Code::Num), ""),
-    port("combat/targeting/targeting", Bind::Engine("combat.ranking", Code::Words(&["weakest", "nearest", "", "", "attacker"])), "Pyreal's ways of choosing among monsters of one priority; the last is its own.").items(RANKINGS).greyed(RANKINGS_OUT),
+    port("combat/targeting/targeting", Bind::Engine("combat.ranking", Code::Words(&["weakest", "nearest", "farthest", "least_turning", "attacker"])), "The ways of choosing among monsters of one priority. The last is Pyreal's own.").items(RANKINGS),
     port("combat/targeting/target-lock", Bind::Engine("combat.target_lock", Code::Flag), ""),
-    port("combat/targeting/fight-the-monster-i-select", Bind::Engine("combat.selected_first", Code::Flag), "A monster of higher priority still comes first."),
+    port("combat/targeting/fight-the-monster-i-select", Bind::Engine("combat.selected_first", Code::Flag), "It is fought ahead of every priority, out to the disengage range."),
     port("combat/targeting/debuff-every-monster-in-range-before-attacking", Bind::Engine("combat.debuff_all", Code::Flag), ""),
     port("combat/targeting/attempts-before-blacklist", Bind::Engine("combat.tries", Code::Num), "Attacks that do nothing before the monster is left alone for the time below."),
     port("combat/targeting/blacklist-timeout-sec", Bind::Engine("combat.unreached_seconds", Code::Num), ""),
@@ -290,8 +288,10 @@ pub static PORTS: &[Port] = &[
     port("combat/targeting/cast-settle-ms", Bind::Engine("combat.attack_settle_ms", Code::Num), "How long an attack is given to show its effect before it counts as doing nothing."),
     port("combat/weapon-swaps/weakness-swap-min-gain", Bind::Engine("combat.swap_gain_percent", Code::Num), ""),
     port("combat/weapon-swaps/no-swap-under-target-health", Bind::Engine("combat.keep_weapon_under_percent", Code::Num), ""),
+    port("combat/weapon-swaps/wait-after-target-switch-ms", Bind::Engine("combat.switch_wait_ms", Code::Num), "The attack waits with the swap."),
     port("combat/weapon-swaps/off-hand-default", Bind::Engine("combat.off_hand", Code::Words(&["auto", "shield", "weapon", "none"])), ""),
     port("combat/targeting/melee-through-walls", Bind::Engine("combat.melee_through_walls", Code::Flag), ""),
+    port("combat/targeting/no-melee-in-lava-or-acid", Bind::Engine("combat.melee_off_hazards", Code::Flag), "Pyreal's own."),
     port("combat/line-of-sight/enable-raycasting", Bind::Engine("combat.sight", Code::Flag), "Pyreal looks for anything between you and a monster. Off, every monster counts as in sight."),
     port("combat/line-of-sight/lines-to-other-monsters", Bind::Client(Client::Mark(MarkField::LosOthers)), ""),
     port("combat/line-of-sight/show-line-of-sight", Bind::Client(Client::Mark(MarkField::Los)), "Pyreal paints a line to the combat target on the ground, green when clear and red when blocked. Lines to Other Monsters draws the others'."),
@@ -482,7 +482,7 @@ pub static PORTS: &[Port] = &[
     port(
         "navigation/nav-marker-display/guide-line",
         Bind::Client(Client::Mark(MarkField::Guide)),
-        "Off at first. Pyreal draws it as a trail like the one between the route's points.",
+        "Off at first. Pyreal draws it as a trail like the one between the route's points, to the next point however far it is when both ends are outdoors, laid on the land there.",
     ),
     port(
         "navigation/nav-marker-display/show-terrain-passability",
@@ -580,7 +580,7 @@ pub static PORTS: &[Port] = &[
     // Pyreal's own looter section.
     port("looting/looter/looter", Bind::Loot(LootField::Looter), "Pyreal's is the usual one."),
     rynth("looting/looter/peace-before-opening", "rynth.peace_before_open", Code::Flag, ""),
-    rynth("looting/looter/drain-into-mana-stones", "rynth.mana_tapping", Code::Flag, ""),
+    rynth("looting/looter/drain-into-mana-stones", "rynth.mana_tapping", Code::Flag, "As in RynthAi, while it is on every corpse item waits for its appraisal, which carries its mana. Pyreal takes an item to drain only from a corpse you or a fellow killed, or a chest, and never anything you have worn or wielded."),
     rynth("looting/looter/drain-mana-at-least", "rynth.mana_tap_min", Code::Num, ""),
     rynth("looting/looter/mana-stones-to-keep", "rynth.mana_stones_keep", Code::Num, ""),
     rynth_press("looting/looter/why-not-looted", Press::Word(&["loot", "why"]), ""),
@@ -596,7 +596,7 @@ pub static PORTS: &[Port] = &[
     port("looting/top/leave-the-chest-open", Bind::Engine("rynth.pickup_leave_open", Code::Flag), ""),
     port("looting/top/enable-looting", Bind::Feature(BotFeature::Loot), "Auto-Loot's switch, for whichever looter is picked under Looter."),
     port("looting/top/boost-loot-priority", Bind::Engine("loot.boost", Code::Flag), "").rynth("rynth.boost", Code::Flag, ""),
-    rynth("looting/top/loot-mode", "rynth.loot_mode", Code::Words(&["profile", "rares"]), ""),
+    port("looting/top/loot-mode", Bind::Engine("loot.mode", Code::Words(&["profile", "rares"])), "Pyreal's looter takes only rares, and no mana stones. It opens no chest in that mode.").rynth("rynth.loot_mode", Code::Words(&["profile", "rares"]), ""),
     rynth("looting/top/loot-only-rare-corpses", "rynth.only_rare_corpses", Code::Flag, ""),
     port("looting/top/learn-unknown-spells", Bind::Engine("loot.learn_spells", Code::Flag), "").rynth("rynth.read_unknown_scrolls", Code::Flag, ""),
     port("looting/top/loot-nearby-chests", Bind::Loot(LootField::Chests), "Auto-Loot's Open and loot chests too.").pyreal_only("The Rynth looter loots a chest you open yourself. It doesn't go and open nearby ones."),
@@ -609,6 +609,8 @@ pub static PORTS: &[Port] = &[
     port("looting/corpse-ownership/recover-my-corpse", Bind::Engine("loot.own_corpse", Code::Flag), "").rynth("rynth.own_corpse", Code::Flag, ""),
     port("looting/corpse-ownership/travel-back-to-my-corpse", Bind::Engine("safe.travel_back", Code::Flag), "On, Keep Hunting goes back for the corpse after a death. Off, it still goes back to hunt and leaves the corpse."),
     port("looting/corpse-ownership/where-is-my-corpse", Bind::Press(Press::MarkCorpse), "Sets the map's waypoint on your last corpse and opens the map.").caption("Mark on map"),
+    port("looting/corpse-ownership/go-to-my-corpse", Bind::Press(Press::GoToCorpse), "Only a corpse outdoors. Navigate plans the way there and walks it once."),
+    port("looting/corpse-ownership/stop-going-to-my-corpse", Bind::Press(Press::StopCorpse), ""),
     rynth_press("looting/loot-timers-ms/optimized-defaults", Press::LootTimers, "Sets the six loot timers the Rynth looter reads to RynthAi's defaults."),
     rynth("looting/loot-timers-ms/content-settle", "rynth.content_settle_ms", Code::Num, "").range((50.0, 5000.0, 25.0)),
     port("looting/loot-timers-ms/empty-corpse-wait", Bind::Engine("loot.empty_wait_ms", Code::Num), "How long Auto-Loot waits for an opened corpse to show what it holds.").range((500.0, 10000.0, 100.0)).rynth_number("rynth.empty_corpse_ms", (200.0, 10000.0, 25.0), ""),
@@ -872,26 +874,11 @@ pub static GAPS: &[Gap] = &[
         "Pyreal makes no field rations.",
     ),
     gap(
-        "recharge/kits-potions/use-kits-in-magic-mode",
-        "Kit modes",
-        "Auto-Heal has no switch for using kits in magic mode.",
-    ),
-    gap(
         "recharge/kits-potions/peace-mode-for-kits",
         "Kit modes",
         "Auto-Heal has no switch to go to peace mode for a kit.",
     ),
-    gap(
-        "recharge/kits-potions/stamina-kit-min-success",
-        "Stamina kit success",
-        "Pyreal has one success number for every way of healing, set by the kit success row, with none of its own for stamina kits.",
-    ),
     // Combat.
-    gap(
-        "combat/weapon-swaps/wait-after-target-switch-ms",
-        "Weapon swap options",
-        "Pyreal has no wait to set after it switches target.",
-    ),
     gap(
         "combat/weapon-swaps/",
         "Weapon swap options",
@@ -956,11 +943,6 @@ pub static GAPS: &[Gap] = &[
         "looting/top/jump",
         "Jump when looting",
         "Neither looter jumps when looting. The walk to a corpse takes its place.",
-    ),
-    gap(
-        "looting/corpse-ownership/",
-        "Walking to your corpse on demand",
-        "Pyreal's Travel, which walks to a place, is held back in this version, so there is no walk to start or stop by hand. Where Is My Corpse marks it on the map, and Keep Hunting goes back for it after a death.",
     ),
     gap(
         "looting/loot-timers-ms/",

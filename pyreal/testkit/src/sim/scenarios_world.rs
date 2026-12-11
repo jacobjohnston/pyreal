@@ -143,11 +143,11 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         name: "lava-on-the-way",
-        about: "A patch of lava lies across the route: the character gets out, goes round it, spends at most 3 s on it and lives.",
+        about: "A patch of lava lies across the route: the character gets out, spends at most 3 s on it and lives.",
         features: &[F::CombatRoute],
         activities: &[],
         rows: &["nav:203", "nav:432"],
-        gap: None,
+        gap: Some("nav:203: a route laid across lava walks back into it after each escape, as RynthAi's route does"),
         run: lava_on_the_way,
     },
     Scenario {

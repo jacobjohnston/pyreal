@@ -138,6 +138,15 @@ impl RynthLoot {
     /// The corpse to claim next: an open chest, the character's own corpse, a rare corpse, then
     /// the nearest.
     pub(super) fn claimable<'a>(&self, inv: &'a Inventory, now: Duration) -> Option<&'a Container> {
+        // The character's own corpse goes first: nothing else is claimed while its description,
+        // asked for beside the turn, is on its way.
+        if inv
+            .containers
+            .iter()
+            .any(|c| self.own_death_pending(c, now))
+        {
+            return None;
+        }
         let wanted = || {
             inv.containers.iter().filter(move |c| {
                 !self.set_aside(c.id, now)
@@ -151,6 +160,18 @@ impl RynthLoot {
             .or_else(|| wanted().find(|c| self.own_death(c)))
             .or_else(|| wanted().find(|c| c.rare))
             .or_else(|| wanted().next())
+    }
+
+    /// Whether `c` may be the character's own corpse, its description still to come.
+    fn own_death_pending(&self, c: &Container, now: Duration) -> bool {
+        self.settings.own_corpse
+            && c.source == Source::Mine
+            && !c.described
+            && self.range_ok(c)
+            && !self.set_aside(c.id, now)
+            && self.descriptions.get(&c.id).is_none_or(|(n, asked)| {
+                *n < DESCRIBE_TRIES || now.saturating_sub(*asked) < DESCRIBE_WAIT
+            })
     }
 
     /// A corpse near whose description is to be asked for: each once, and again while whose it is

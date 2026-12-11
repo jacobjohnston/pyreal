@@ -306,6 +306,46 @@ fn three_silent_bolts_leave_a_monster_for_half_a_minute() {
 }
 
 #[test]
+fn an_attack_the_server_never_answers_is_cancelled_and_sent_again_after_six_seconds() {
+    let mut f = Fight::new(rules(vec![]), vec![monster(1, "Drudge Skulker", 3.0)]);
+    on(&mut f);
+    let attacks = |f: &Fight| {
+        f.commands()
+            .iter()
+            .filter(|c| matches!(c, Command::Attack { .. }))
+            .count()
+    };
+    let mut ticks = 0;
+    while attacks(&f) == 0 {
+        f.run(1);
+        ticks += 1;
+        assert!(ticks < 100, "an attack went out: {:?}", f.commands());
+    }
+    // From here the server answers nothing and the monster keeps hitting.
+    f.serving = false;
+    let sent = f.commands().len();
+    let mut cancelled = None;
+    for tick in 0..120 {
+        if tick % 5 == 0 {
+            f.hit_by(1);
+        }
+        f.run(1);
+        if f.commands()[sent..].contains(&Command::CancelAttack) {
+            cancelled = Some(tick);
+            break;
+        }
+    }
+    let at = cancelled.unwrap_or_else(|| panic!("{:?}", f.commands()));
+    assert!((55..=75).contains(&at), "cancelled after {at} ticks");
+    // One attack went out unanswered, and the cancel came six seconds on, not 21.
+    let unanswered = f.commands()[sent..]
+        .iter()
+        .filter(|c| matches!(c, Command::Attack { .. }))
+        .count();
+    assert_eq!(unanswered, 1, "{:?}", f.commands());
+}
+
+#[test]
 fn the_stall_ladder_sends_again_chooses_again_goes_to_peace_and_takes_the_weapon_up_again_then_rests(
 ) {
     // It hurts the character, so it is never left; nothing the character sends lands.
@@ -1076,4 +1116,120 @@ fn the_items_lists_caster_and_shield_are_taken_first_and_leave_the_weapons_to_pi
         k.commands()
     );
     assert!(!k.commands().contains(&Command::Wield(BUCKLER)));
+}
+
+#[test]
+fn a_mages_listed_wands_are_chosen_by_weakness_and_a_slayer_wand_comes_first() {
+    use crate::combat::{Shape, SpellKind};
+    use crate::sample_combat::spell;
+    const FROST: u32 = 0x5000_2101;
+    const NETHER: u32 = 0x5000_2102;
+    const FROST_BOLT: u32 = 0x1201;
+    const KIND: u32 = 7;
+    // A mage listing a fire wand, held, then a frost wand and a nether one, without Void Magic.
+    let mage = |slayer_element: bool| {
+        let mut auto = rule("Drudge Skulker", 1);
+        auto.weapon = WeaponChoice::Auto;
+        let mut f = Fight::new(
+            CombatSettings {
+                weapons: vec![
+                    "Ivory Wand".into(),
+                    "Frost Wand".into(),
+                    "Nether Wand".into(),
+                ],
+                slayer_element,
+                ..rules(vec![auto])
+            },
+            vec![monster(1, "Drudge Skulker", 12.0)],
+        );
+        for w in &mut f.field.weapons {
+            w.held = w.id == WAND;
+            if w.id == WAND {
+                w.damage = DamageType::Fire.mask();
+            }
+        }
+        f.field.weapons.push(weapon(
+            FROST,
+            "Frost Wand",
+            Arm::Caster,
+            DamageType::Cold,
+            false,
+        ));
+        f.field.weapons.push(weapon(
+            NETHER,
+            "Nether Wand",
+            Arm::Caster,
+            DamageType::Nether,
+            false,
+        ));
+        f.field.spells.push(spell(
+            FROST_BOLT,
+            "Frost Bolt V",
+            SpellKind::Attack(Shape::Bolt, DamageType::Cold),
+            5,
+        ));
+        // Weakest to Nether, then Cold.
+        let shares = Shares::default();
+        shares.set(&[
+            (DamageType::Fire, 1.0),
+            (DamageType::Cold, 2.0),
+            (DamageType::Nether, 3.0),
+        ]);
+        f.handle.set_weaknesses(Box::new(shares));
+        f.tough(1, 100_000);
+        f.character.mana = (100_000, 100_000);
+        f
+    };
+    let frost_bolts = |f: &Fight| {
+        f.commands()
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    Command::Cast {
+                        spell: FROST_BOLT,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    // The frost wand comes out and frost bolts go: the nether wand needs Void Magic.
+    let mut f = mage(false);
+    on(&mut f);
+    f.run(20);
+    let cmds = f.commands();
+    assert!(cmds.contains(&Command::Wield(FROST)), "{cmds:?}");
+    assert!(!cmds.contains(&Command::Wield(NETHER)), "{cmds:?}");
+    assert!(frost_bolts(&f) > 0, "{cmds:?}");
+    // The fire wand slays its kind: it is kept, weakness or not.
+    let slays = |f: &mut Fight| {
+        f.field.monsters[0].species = Some(KIND);
+        f.field
+            .weapons
+            .iter_mut()
+            .find(|w| w.id == WAND)
+            .expect("wand")
+            .slayer = Some((KIND, Some(1.5)));
+    };
+    let mut g = mage(false);
+    slays(&mut g);
+    on(&mut g);
+    g.run(20);
+    assert!(
+        !g.commands().contains(&Command::Wield(FROST)),
+        "{:?}",
+        g.commands()
+    );
+    assert_eq!(frost_bolts(&g), 0);
+    // Slayer Must Match Element: the element wanted is Cold, which the frost wand has.
+    let mut h = mage(true);
+    slays(&mut h);
+    on(&mut h);
+    h.run(20);
+    assert!(
+        h.commands().contains(&Command::Wield(FROST)),
+        "{:?}",
+        h.commands()
+    );
 }

@@ -192,6 +192,15 @@ pub struct Errands {
     pub keys_unusable: bool,
     /// A walk gets stuck and fails.
     pub walks_fail: bool,
+    /// The next this many walks are cut short, as the server's own moving of the character
+    /// does.
+    pub walks_cut: u32,
+    /// Items whose mana shows only once they are appraised, as the game's do.
+    pub hidden_mana: Vec<(u32, u32)>,
+    /// Stones that read empty but are charged: the server says the item is already full of mana.
+    pub full_stones: Vec<u32>,
+    /// What the server says, given to the next tick as chat.
+    pub said: Vec<String>,
 }
 
 impl Errands {
@@ -238,6 +247,10 @@ impl Errands {
             fits: Vec::new(),
             keys_unusable: false,
             walks_fail: false,
+            walks_cut: 0,
+            hidden_mana: Vec::new(),
+            full_stones: Vec::new(),
+            said: Vec::new(),
         };
         s.set();
         s
@@ -262,6 +275,7 @@ impl Errands {
     pub fn after(&mut self, secs: f64) {
         self.clock.advance(Duration::from_secs_f64(secs));
         self.set();
+        self.world.obs.loot_lines = std::mem::take(&mut self.said);
         self.engine.tick(&mut self.world);
     }
 
@@ -337,6 +351,7 @@ impl Errands {
                 if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id && !c.locked) {
                     c.open = !(c.open && c.source == Source::Chest);
                     c.distance = 1.0;
+                    inv.open = c.open.then_some(c.id);
                 }
             }
             Command::Take { item, container }
@@ -425,8 +440,19 @@ impl Errands {
                 if self.silent.contains(target) {
                     return Some(Ok(()));
                 }
+                let name = inv.items.get(target)?.name.clone();
+                if self.full_stones.contains(item) {
+                    self.said
+                        .push(format!("The {name} is already full of mana."));
+                    return Some(Ok(()));
+                }
+                let mana = inv.items.get(target)?.extra.mana;
                 take_out(inv, *target)?;
                 inv.items.get_mut(item)?.extra.magic = true;
+                self.said.push(format!(
+                    "The Mana Stone drains {mana} points of mana from the {name}.
+The {name} is destroyed."
+                ));
             }
             Command::UseOn { item, target } => {
                 let a = take_out(inv, *item)?;
@@ -463,6 +489,9 @@ impl Errands {
                 }
                 if let Some(t) = inv.items.get_mut(id) {
                     t.appraised = true;
+                    if let Some((_, mana)) = self.hidden_mana.iter().find(|(i, _)| i == id) {
+                        t.extra.mana = *mana;
+                    }
                 }
                 if let Some(c) = inv.containers.iter_mut().find(|c| c.id == *id) {
                     c.described = true;
@@ -480,6 +509,10 @@ impl Errands {
             Command::Walk { to, within } => {
                 if self.walks_fail {
                     return Some(Err("the walk got stuck".into()));
+                }
+                if self.walks_cut > 0 {
+                    self.walks_cut -= 1;
+                    return Some(Err(crate::activity::INTERRUPTED.into()));
                 }
                 self.world.obs.position = Some(*to);
                 for c in &mut inv.containers {

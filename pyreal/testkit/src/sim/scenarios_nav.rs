@@ -1,6 +1,6 @@
-//! The nav lane's scenarios: a straight walk that gets itself unstuck, portals kept off, lava
-//! walked back out of and round, a round of Glenden Wood's rooms, the outdoor hunt led by
-//! monsters, a route's points carried out and a door opened by a key.
+//! The nav lane's scenarios: a straight walk that gets itself unstuck, portals kept off, a round
+//! of Glenden Wood's rooms, the outdoor hunt led by monsters, a route's points carried out and a
+//! door opened by a key.
 //!
 //! The Glenden Wood round opens the retail dats, so it runs where the data folders are set.
 
@@ -25,15 +25,6 @@ const HERE: (f64, f64) = (42.10, 33.60);
 
 /// The nav lane's scenarios. The retail round is listed in [`RETAIL`].
 pub const ALL: &[Scenario] = &[
-    Scenario {
-        name: "lava-walked-out-of-and-round",
-        about: "A patch of lava lies across the route: hurt on it once, the character walks back out, goes round it, reaches the route's end and never dies.",
-        features: &[F::CombatRoute],
-        activities: &[],
-        rows: &["nav:432", "nav:433"],
-        gap: None,
-        run: lava_walked_out_of_and_round,
-    },
     Scenario {
         name: "lever-pulled-before-the-door",
         about: "A locked door that opens by its lever lies across the route: the lever is pulled before the walk reaches the door, and the route goes through without a failed walk at it.",
@@ -81,41 +72,6 @@ fn said(sim: &Sim, text: &str) -> usize {
         .iter()
         .filter(|l| l.text.contains(text))
         .count()
-}
-
-fn lava_walked_out_of_and_round(pace: &Pace) -> Report {
-    let end = (HERE.0, HERE.1 + 40.0 * UNIT);
-    let mut spec = fighter("lava-walked-out-of-and-round");
-    spec.files = vec![("routes/Lava.nav".into(), nav(4, &[HERE, end]))];
-    let mut sim = Sim::new(pace, spec);
-    sim.world
-        .add_hazard("lava", (HERE.0, HERE.1 + 20.0 * UNIT), 4.0, (20, 40));
-    sim.run.host().set_where_to_hunt(WhereToHunt {
-        route: Some("Lava.nav".into()),
-        ..WhereToHunt::default()
-    });
-    sim.run_for(0.5);
-    sim.switch(F::CombatRoute, true);
-    let arrived = sim.run_until(120.0, |s| {
-        s.run.player_place().is_some_and(|(ns, ew, _)| {
-            ((ns - end.0).powi(2) + (ew - end.1).powi(2)).sqrt() / UNIT <= 4.0
-        })
-    });
-    sim.check("it reaches the route's end", arrived, sim.log_tail(6));
-    let on = sim.world.on_hazard;
-    sim.check(
-        "it stands on the lava no more than the moments before it is hurt and walks out",
-        on <= 3.0,
-        format!("{on:.0} s on the lava"),
-    );
-    let hurt = said(&sim, "Hurt by the lava");
-    sim.check(
-        "it is hurt there once, not again on the way round",
-        hurt == 1,
-        format!("{hurt} times"),
-    );
-    sim.check("it never dies", sim.metrics.deaths == 0, sim.log_tail(6));
-    sim.finish()
 }
 
 fn outdoor_hunt_goes_to_monsters(pace: &Pace) -> Report {

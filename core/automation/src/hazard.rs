@@ -7,8 +7,9 @@
 //! and clear of the spots that hurt it. Hurt again there, it goes further back. It ends once it
 //! has got there and nothing has hurt it for 4 s, after 20 s with nothing hurting it, after 40 s
 //! whatever happens, or when the character is somewhere else (dead, or through a portal). The
-//! spots that hurt are kept for the session ([`HazardHandle::hurt`]), and the hunts' walks go
-//! round them.
+//! spots that hurt are kept for the session for choosing where to walk
+//! back to. As in RynthAi, the route and the hunts' walks do not go round them: on 2026-12-09
+//! walking round a spot pressed Drakkon into a dungeon wall for 12 minutes at a time.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -104,12 +105,6 @@ pub struct HazardHandle {
 }
 
 impl HazardHandle {
-    /// The spots a hazard hurt the character at this session.
-    #[must_use]
-    pub fn hurt(&self) -> Vec<Place> {
-        self.s.borrow().hurt.clone()
-    }
-
     /// Whether an escape is under way.
     #[must_use]
     pub fn escaping(&self) -> bool {
@@ -301,7 +296,8 @@ impl<C: From<Command>> Activity<C> for HazardEscape {
             s.notes.push(format!("Out of the {what}."));
             return None;
         }
-        Some(Want::because(format!("Getting out of the {}.", e.what)))
+        // Urgent, as a heal under its line: an attack or walk under way stops for it at once.
+        Some(Want::urgent(format!("Getting out of the {}.", e.what)))
     }
 
     fn next(&mut self, view: &View<'_>, _budget: &mut Budget<'_>) -> Step<C> {

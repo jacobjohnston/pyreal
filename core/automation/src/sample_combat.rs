@@ -314,6 +314,7 @@ impl Fight {
             pets: Vec::new(),
             spirits: Vec::new(),
             pets_out: Vec::new(),
+            hazard_cells: std::collections::BTreeSet::new(),
         };
         let mut f = Self {
             clock,

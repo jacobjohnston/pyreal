@@ -29,8 +29,8 @@ use crate::activity::{
     Activity, After, Answer, BuffRun, Priority, Report, Signal, Step, View, Want,
 };
 use crate::character::{
-    same_buff, Aim, Arms, Character, Effect, FamilyKey, Hands, Spell, Stance, PUT_BACK_TRIES,
-    PUT_BACK_WAIT,
+    same_buff, Aim, Arms, Character, Effect, FamilyKey, Hands, Skill, Spell, Stance,
+    PUT_BACK_TRIES, PUT_BACK_WAIT,
 };
 use crate::clock::Budget;
 use crate::command::Command;
@@ -257,7 +257,10 @@ pub fn left_out(c: &Character, s: &BuffSettings) -> Vec<String> {
             .into_iter()
             .find(|n| !cat.family_named(n).is_empty())
         {
-            add("for skills you haven't trained", &n);
+            // The defenses are cast trained or not.
+            if !CREATURE.iter().any(|d| d.eq_ignore_ascii_case(&n)) {
+                add("for skills you haven't trained", &n);
+            }
         }
     }
     if let (true, true, Some(arms)) = (s.skip_unusable, s.items, c.arms) {
@@ -311,55 +314,115 @@ impl BuffSettings {
     }
 }
 
-/// Cast first, in this order: the buffs that raise the casting skills, so the buffs after them
-/// are cast at the levels the raised skills reach.
-pub const PYRAMID: [&str; 6] = [
+/// Cast first, in this order: the buffs that raise the casting skills and then the one that
+/// makes every cast after it cheaper, so the buffs after them are cast at the levels the raised
+/// skills reach. Mana Conversion's comes after Focus and Willpower, which raise its skill too.
+/// RynthAi's built-in list starts the same way.
+pub const PYRAMID: [&str; 5] = [
     "Creature Enchantment Mastery Self",
     "Focus Self",
     "Willpower Self",
-    "Item Enchantment Mastery Self",
     "Life Magic Mastery Self",
     "Mana Conversion Mastery Self",
 ];
 
-/// The buffs every character wants: its attributes, its protections and its regeneration.
-pub const ALWAYS: [&str; 17] = [
+/// The attributes after the pyramid's two, and the three defenses every character casts whether
+/// or not it trained them, as RynthAi's.
+pub const CREATURE: [&str; 7] = [
     "Strength Self",
     "Endurance Self",
     "Coordination Self",
     "Quickness Self",
-    "Focus Self",
-    "Willpower Self",
-    "Armor Self",
-    "Blade Protection Self",
-    "Piercing Protection Self",
-    "Bludgeoning Protection Self",
-    "Fire Protection Self",
-    "Cold Protection Self",
-    "Acid Protection Self",
-    "Lightning Protection Self",
+    "Magic Resistance Self",
+    "Invulnerability Self",
+    "Impregnability Self",
+];
+
+/// The regeneration and protections, after the skills' buffs.
+pub const LIFE: [&str; 11] = [
     "Regeneration Self",
     "Rejuvenation Self",
     "Mana Renewal Self",
+    "Armor Self",
+    "Acid Protection Self",
+    "Fire Protection Self",
+    "Cold Protection Self",
+    "Lightning Protection Self",
+    "Blade Protection Self",
+    "Piercing Protection Self",
+    "Bludgeoning Protection Self",
 ];
 
-/// The buffs for worn items: a weapon's, a caster's and armour's. In the last era the weapon's
-/// are auras cast on oneself, under the same names with "Aura of".
+/// The buffs for worn items, last: a weapon's and a caster's, then armour's. In the last era the
+/// weapon's are auras cast on oneself, under the same names with "Aura of".
 pub const ITEM_BUFFS: [&str; 14] = [
     "Blood Drinker",
-    "Swift Killer",
-    "Heart Seeker",
-    "Defender",
     "Hermetic Link",
+    "Heart Seeker",
     "Spirit Drinker",
+    "Swift Killer",
+    "Defender",
     "Impenetrability",
+    "Acid Bane",
     "Blade Bane",
-    "Piercing Bane",
     "Bludgeon Bane",
     "Flame Bane",
     "Frost Bane",
-    "Acid Bane",
     "Lightning Bane",
+    "Piercing Bane",
+];
+
+/// The order the trained skills' buffs are cast in, as RynthAi's table: weapons, then the other
+/// skills, the magic schools last. An older era's names stand beside the newer ones, and a
+/// skill not here comes after these.
+const SKILL_ORDER: [&str; 47] = [
+    "Axe",
+    "Mace",
+    "Spear",
+    "Staff",
+    "Sword",
+    "Heavy Weapons",
+    "Light Weapons",
+    "Dagger",
+    "Unarmed Combat",
+    "Finesse Weapons",
+    "Bow",
+    "Crossbow",
+    "Thrown Weapons",
+    "Missile Weapons",
+    "Two Handed Combat",
+    "Shield",
+    "Dual Wield",
+    "Recklessness",
+    "Sneak Attack",
+    "Dirty Fighting",
+    "Assess Creature",
+    "Assess Person",
+    "Arcane Lore",
+    "Appraise Armor",
+    "Armor Tinkering",
+    "Appraise Item",
+    "Item Tinkering",
+    "Appraise Magic Item",
+    "Magic Item Tinkering",
+    "Appraise Weapon",
+    "Weapon Tinkering",
+    "Salvaging",
+    "Run",
+    "Jump",
+    "Loyalty",
+    "Leadership",
+    "Deception",
+    "Healing",
+    "Lockpick",
+    "Cooking",
+    "Fletching",
+    "Alchemy",
+    "Item Enchantment",
+    "War Magic",
+    "Void Magic",
+    "Summoning",
+    "Creature Enchantment",
 ];
 
 /// The item types an item buff lands on, by its name; `None` for one this table doesn't know
@@ -416,22 +479,40 @@ pub(crate) fn skill_buff_names(skill: &str) -> Vec<String> {
     v
 }
 
-/// The [`STANDARD`] profile's families for `c`: the attributes, protections and regeneration,
-/// a buff for each trained skill, and the item buffs.
+/// The [`STANDARD`] profile's families for `c`, in RynthAi's built-in order: the
+/// [`PYRAMID`] (its masteries for skills trained), the other attributes and the three defenses,
+/// a buff for each other trained skill, the regeneration and protections, and the item buffs.
 #[must_use]
 pub fn standard_families(c: &Character, items: bool) -> Vec<String> {
     let cat = &c.book.catalogue;
-    let mut out: Vec<String> = ALWAYS.iter().map(|s| (*s).to_owned()).collect();
-    for s in c.skills.values().filter(|s| s.trained) {
-        if let Some(n) = skill_buff_names(&s.name)
-            .into_iter()
-            .find(|n| !cat.family_named(n).is_empty())
-        {
-            if !out.iter().any(|o| o.eq_ignore_ascii_case(&n)) {
-                out.push(n);
-            }
+    let mut trained: Vec<&Skill> = c.skills.values().filter(|s| s.trained).collect();
+    // A stable sort keeps the skills not in the table in the order they are kept.
+    trained.sort_by_key(|s| {
+        SKILL_ORDER
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(&s.name))
+            .unwrap_or(SKILL_ORDER.len())
+    });
+    let skills: Vec<String> = trained
+        .iter()
+        .filter_map(|s| {
+            skill_buff_names(&s.name)
+                .into_iter()
+                .find(|n| !cat.family_named(n).is_empty())
+        })
+        .collect();
+    let has = |v: &[String], n: &str| v.iter().any(|o| o.eq_ignore_ascii_case(n));
+    let mut out: Vec<String> = PYRAMID
+        .iter()
+        .filter(|p| !p.ends_with(" Mastery Self") || has(&skills, p))
+        .map(|s| (*s).to_owned())
+        .collect();
+    for n in CREATURE.iter().map(|s| (*s).to_owned()).chain(skills) {
+        if !has(&out, &n) {
+            out.push(n);
         }
     }
+    out.extend(LIFE.iter().map(|s| (*s).to_owned()));
     if items {
         out.extend(ITEM_BUFFS.iter().map(|s| (*s).to_owned()));
     }

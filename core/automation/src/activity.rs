@@ -107,6 +107,12 @@ pub const GAVE_WAY: &str = "gave way";
 /// The failure a walk its own activity let go of is answered with.
 pub const LET_GO: &str = "let go";
 
+/// The host's failure for a movement the player or the server cut short.
+pub const INTERRUPTED: &str = "interrupted";
+
+/// The host's failure for a movement refused or cut short by the player's own trip from Travel.
+pub const TRAVELLING: &str = "travelling";
+
 /// The failure an action is answered with when the player takes the controls while it is under
 /// way: it goes again once the hold ends, and counts as no failure of its own.
 pub const PLAYER_TOOK_OVER: &str = "interrupted by the player";
@@ -116,8 +122,8 @@ pub const PLAYER_TOOK_OVER: &str = "interrupted by the player";
 pub struct Want {
     /// One line for the log and the status ("Strength Self runs out in a minute").
     pub why: String,
-    /// A vital is under its line: an action in flight of an activity that gives way to heals
-    /// stops for it.
+    /// A vital is under its line, or the floor is hurting the character: an action in flight of
+    /// an activity that gives way to heals stops for it.
     pub urgent: bool,
     /// A corpse or chest near is to be looted: what [waits for loot](Self::waits_for_loot) goes
     /// after it.
@@ -206,10 +212,11 @@ pub const TOO_BUSY: u32 = 0x001D;
 pub const NO_COMPONENTS: u32 = 0x0400;
 
 impl Answer {
-    /// Whether it gave way to an activity before it or to the player, rather than failing.
+    /// Whether it gave way to an activity before it, to the player or to the player's trip,
+    /// rather than failing.
     #[must_use]
     pub fn gave_way(&self) -> bool {
-        matches!(self, Self::Failed(w) if w == GAVE_WAY || w == PLAYER_TOOK_OVER)
+        matches!(self, Self::Failed(w) if w == GAVE_WAY || w == PLAYER_TOOK_OVER || w == TRAVELLING)
     }
 
     /// The game's refusal code a failure carries ("failed (0x0402)").
@@ -430,6 +437,13 @@ pub trait Activity<C> {
     }
     /// The answer to its work beside the turn.
     fn background_answered(&mut self, _answer: &Answer, _view: &View<'_>) {}
+    /// A request beside the turn that needs no movement and whose answer nothing waits on (a
+    /// corpse's description, which RynthAi asks for as it scans): sent at once, one out at a
+    /// time across the activities, never held for the pacing of uses and never in the way of
+    /// the turn.
+    fn aside(&mut self, _view: &View<'_>) -> Option<Action<C>> {
+        None
+    }
     /// Whether the server said `m` is out of reach of its attacks: no fight for the others.
     fn out_of_reach(&self, _m: &crate::combat::Monster) -> bool {
         false

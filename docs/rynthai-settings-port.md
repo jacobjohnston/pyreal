@@ -2,7 +2,7 @@
 
 Written by the `rynth_settings` window's audit from the tables the window draws from, so it matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal setting that the window reads and writes live. Every other row is drawn greyed with Not ported yet, and the sentence below says what Pyreal is missing.
 
-256 of 386 settings are ported; 130 are not.
+262 of 387 settings are ported; 125 are not.
 
 | Tab | Ported | Settings |
 | --- | --- | --- |
@@ -10,13 +10,13 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Game Client | 1 | 12 |
 | Hotkeys | 0 | 2 |
 | General | 16 | 22 |
-| Recharge | 12 | 16 |
-| Combat | 41 | 53 |
+| Recharge | 14 | 16 |
+| Combat | 43 | 54 |
 | Spell Combat | 21 | 24 |
 | Ranges | 5 | 6 |
 | Navigation | 39 | 48 |
 | Buffing | 37 | 37 |
-| Looting | 38 | 44 |
+| Looting | 40 | 44 |
 | Inventory | 13 | 25 |
 | Vendoring | 15 | 15 |
 | Diagnostics | 1 | 8 |
@@ -151,7 +151,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Fellowship: Open fellowship on create | On/off, default on | yes | Fellowship management (fellow.open_on_create). A fellowship a meta creates is opened once you lead it. |
 | Server Features: Vaulted Dungeons | On/off, default off | no | Pyreal has no vaulted dungeon feature. |
 
-## Recharge (12 of 16 ported)
+## Recharge (14 of 16 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -164,15 +164,15 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Idle Top-Off with No Targets in Range: Top Mana | Whole number 0 to 100, default 95 | yes | the dashboard's top-mana |
 | Kits & Potions: Use Potions | On/off, default on | yes | Auto-Heal (heal.use_potions). Off, Auto-Heal drinks no potion for any vital. |
 | Kits & Potions: Make Field Rations Below | Whole number 0 to 100, default 5 | no | Pyreal makes no field rations. |
-| Kits & Potions: Use Kits In Magic Mode | On/off, default on | no | Auto-Heal has no switch for using kits in magic mode. |
+| Kits & Potions: Use Kits In Magic Mode | On/off, default on | yes | Auto-Heal (heal.kits_in_magic) |
 | Kits & Potions: Peace Mode For Kits | On/off, default off | no | Auto-Heal has no switch to go to peace mode for a kit. |
 | Kits & Potions: Emergency Heal At | Whole number 0 to 100, default 30 | yes | the dashboard's emergency-heal-at |
 | Kits & Potions: Stamina To Health At | Whole number 0 to 100, default 30 | yes | the dashboard's stamina-to-health-at |
 | Kits & Potions: Stamina To Health Min Stamina | Whole number 0 to 100, default 20 | yes | the dashboard's stamina-to-health-min-stamina |
-| Kits & Potions: Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.min_chance). Pyreal has one number for every way of healing: a way surer than this later in the order is used before one under it, and the surest when none reaches it. Pyreal starts at 50. |
-| Kits & Potions: Stamina Kit Min Success % | Whole number 0 to 100, default 70 | no | Pyreal has one success number for every way of healing, set by the kit success row, with none of its own for stamina kits. |
+| Kits & Potions: Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.min_chance). Pyreal's number is for every way of healing but stamina kits: a way surer than this later in the order is used before one under it, and the surest when none reaches it. Pyreal starts at 50. |
+| Kits & Potions: Stamina Kit Min Success % | Whole number 0 to 100, default 70 | yes | Auto-Heal (heal.stamina_kit_min_chance). A stamina kit under this gives way to a surer way later in the order, and the surest is used when none reaches it. |
 
-## Combat (41 of 53 ported)
+## Combat (43 of 54 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
@@ -188,10 +188,11 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Attack Power & Height: Then attack | Choice of Attack Height setting, Low, Medium, High, default Attack Height setting | yes | Auto-Combat (combat.dirty_then) |
 | Variable Power (monster rules): Variable Min % | Whole number 0 to 100, default 50 | yes | Auto-Combat (combat.varied_min) |
 | Variable Power (monster rules): Variable Max % | Whole number 0 to 100, default 100 | yes | Auto-Combat (combat.varied_max) |
-| Targeting: Targeting | Choice of Lowest health, Closest, Farthest, Least turning, default Lowest health | yes | Auto-Combat (combat.ranking). Pyreal's ways of choosing among monsters of one priority; the last is its own. Greyed choice Farthest: Pyreal never picks a monster for being the farthest. Greyed choice Least turning: Pyreal never picks a monster by how far it must turn. |
+| Targeting: Targeting | Choice of Lowest health, Closest, Farthest, Least turning, default Lowest health | yes | Auto-Combat (combat.ranking). The ways of choosing among monsters of one priority. The last is Pyreal's own. |
 | Targeting: Target Lock | On/off, default on | yes | Auto-Combat (combat.target_lock) |
-| Targeting: Fight the monster I select | On/off, default off | yes | Auto-Combat (combat.selected_first). A monster of higher priority still comes first. |
+| Targeting: Fight the monster I select | On/off, default off | yes | Auto-Combat (combat.selected_first). It is fought ahead of every priority, out to the disengage range. |
 | Targeting: Melee through walls | On/off, default on | yes | Auto-Combat (combat.melee_through_walls) |
+| Targeting: No melee on monsters in lava or acid | On/off, default on | yes | Auto-Combat (combat.melee_off_hazards). Pyreal's own. |
 | Targeting: Debuff every monster in range before attacking | On/off, default off | yes | Auto-Combat (combat.debuff_all) |
 | Targeting: Attempts Before Blacklist | Whole number 1 to 20, default 3 | yes | Auto-Combat (combat.tries). Attacks that do nothing before the monster is left alone for the time below. |
 | Targeting: Blacklist Timeout (sec) | Whole number 5 to 120, default 30 | yes | Auto-Combat (combat.unreached_seconds) |
@@ -199,7 +200,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Targeting: Cast Settle (ms) | Whole number 500 to 5000, default 1500 | yes | Auto-Combat (combat.attack_settle_ms). How long an attack is given to show its effect before it counts as doing nothing. |
 | Weapon Swaps: Weakness Swap Min Gain % | Whole number 0 to 200, default 20 | yes | Auto-Combat (combat.swap_gain_percent) |
 | Weapon Swaps: No Swap Under Target Health % | Whole number 0 to 100, default 25 | yes | Auto-Combat (combat.keep_weapon_under_percent) |
-| Weapon Swaps: Wait After Target Switch (ms) | Whole number 0 to 3000, default 750 | no | Pyreal has no wait to set after it switches target. |
+| Weapon Swaps: Wait After Target Switch (ms) | Whole number 0 to 3000, default 750 | yes | Auto-Combat (combat.switch_wait_ms). The attack waits with the swap. |
 | Weapon Swaps: Prefer Dual Wield | On/off, default off | no | Pyreal has no preference for dual wielding; Off-hand Default says what the other hand holds. |
 | Weapon Swaps: Off-hand Default | Choice of Auto, Shield, Weapon, None, default Auto | yes | Auto-Combat (combat.off_hand) |
 | Line Of Sight: Enable Raycasting | On/off, default on | yes | Auto-Combat (combat.sight). Pyreal looks for anything between you and a monster. Off, every monster counts as in sight. |
@@ -284,7 +285,7 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Nav Marker Display: Slope Sink | Number 0 to 8, default 1.5 | no | Pyreal paints its marks onto the ground itself, so a slope needs no correction. |
 | Nav Marker Display: Show Terrain Passability | On/off, default on | yes | the land colored where it can't be crossed. Steep ground in red and water that stops a character in blue, judged on the original land as the server judges it. It starts off in Pyreal. |
 | Nav Marker Display: Waypoint Labels | Choice of Off, Numbers, Numbers and names, default Numbers | yes | the navigation marks' labels. Numbers at first. Names give the kind of thing done at a point, such as portal or jump. |
-| Nav Marker Display: Guide Line | On/off, default off | yes | the navigation marks' guide line. Off at first. Pyreal draws it as a trail like the one between the route's points. |
+| Nav Marker Display: Guide Line | On/off, default off | yes | the navigation marks' guide line. Off at first. Pyreal draws it as a trail like the one between the route's points, to the next point however far it is when both ends are outdoors, laid on the land there. |
 | Route Recording: Record Portals | On/off, default on | yes | Route recording (routes.record_portals) |
 | Route Recording: Wait After A Portal Step | Whole number 0 to 30000, default 1500 | yes | Route recording (routes.portal_pause_ms) |
 | Route Recording: Record Spacing | Number 1 to 50, default 5 | yes | the route recorder's spacing. RynthAi's Record Spacing, from its Nav panel. |
@@ -365,14 +366,14 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Buff Difficulty (Min Buffed Skill): Level 7 | Whole number 1 to 500, default 335 | yes | Auto-Buff (buff.level_7) |
 | Buff Difficulty (Min Buffed Skill): Level 8 | Whole number 1 to 500, default 435 | yes | Auto-Buff (buff.level_8) |
 
-## Looting (38 of 44 ported)
+## Looting (40 of 44 ported)
 
 | Row | RynthAi type and default | Ported | Pyreal setting, or what is missing |
 | --- | --- | --- | --- |
 | Loot Profile | Choice of (the loot profiles), default (the loot profiles) | yes | Auto-Loot: profile. The first choice is Pyreal's Keep marks only, with no profile. Both looters use it. |
 | Enable Looting | On/off, default off | yes | the Auto-Loot switch. Auto-Loot's switch, for whichever looter is picked under Looter. |
 | Boost Loot Priority | On/off, default off | yes | Auto-Loot (loot.boost). With the Rynth looter: rynth.boost. |
-| Loot Mode | Choice of Profile, Rares and needed mana stones only, default Profile | yes | The Rynth looter (rynth.loot_mode). The Rynth looter only. |
+| Loot Mode | Choice of Profile, Rares and needed mana stones only, default Profile | yes | Auto-Loot (loot.mode). Pyreal's looter takes only rares, and no mana stones. It opens no chest in that mode. With the Rynth looter: rynth.loot_mode. |
 | Loot Only Rare Corpses | On/off, default off | yes | The Rynth looter (rynth.only_rare_corpses). The Rynth looter only. |
 | Learn Unknown Spells | On/off, default on | yes | Auto-Loot (loot.learn_spells). With the Rynth looter: rynth.read_unknown_scrolls. |
 | Pickup with macro off | On/off, default on | yes | The Rynth looter (rynth.pickup_chests). Off until turned on. It only takes, by the Rynth looter's rules and with either looter picked, from a chest you open while Looting is off. |
@@ -385,9 +386,9 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Loot Items On Ground | On/off, default off | yes | The Rynth looter (rynth.ground_loot). The Rynth looter only. |
 | Looter: Looter | Choice of Pyreal's, RynthAi's, default Pyreal's | yes | Auto-Loot: which looter. Pyreal's is the usual one. |
 | Looter: Peace Before Opening | On/off, default on | yes | The Rynth looter (rynth.peace_before_open). The Rynth looter only. |
-| Looter: Drain Into Mana Stones | On/off, default on | yes | The Rynth looter (rynth.mana_tapping). The Rynth looter only. |
+| Looter: Drain Into Mana Stones | On/off, default on | yes | The Rynth looter (rynth.mana_tapping). As in RynthAi, while it is on every corpse item waits for its appraisal, which carries its mana. Pyreal takes an item to drain only from a corpse you or a fellow killed, or a chest, and never anything you have worn or wielded. The Rynth looter only. |
 | Looter: Drain Mana At Least | Whole number 0 to 1000000, default 2500 | yes | The Rynth looter (rynth.mana_tap_min). The Rynth looter only. |
-| Looter: Mana Stones To Keep | Whole number 0 to 100, default 5 | yes | The Rynth looter (rynth.mana_stones_keep). The Rynth looter only. |
+| Looter: Mana Stones To Keep | Whole number 0 to 999, default 5 | yes | The Rynth looter (rynth.mana_stones_keep). The Rynth looter only. |
 | Looter: Why Not Looted | Button "Why Not Looted?" | yes | sends the Rynth looter a command. The Rynth looter only. |
 | Looter: Stack Now | Button "Stack Now" | yes | sends the Rynth looter a command. The Rynth looter only. |
 | Looter: Cram Now | Button "Cram Now" | yes | sends the Rynth looter a command. The Rynth looter only. |
@@ -402,8 +403,8 @@ Written by the `rynth_settings` window's audit from the tables the window draws 
 | Corpse Ownership: Recover My Corpse | On/off, default on | yes | Auto-Loot (loot.own_corpse). With the Rynth looter: rynth.own_corpse. |
 | Corpse Ownership: Travel Back To My Corpse | On/off, default off | yes | Staying Safe (safe.travel_back). On, Keep Hunting goes back for the corpse after a death. Off, it still goes back to hunt and leaves the corpse. |
 | Corpse Ownership: Where Is My Corpse | Button "Say in chat" | yes | sets the map's waypoint on your corpse. Sets the map's waypoint on your last corpse and opens the map. |
-| Corpse Ownership: Go To My Corpse | Button "Go" | no | Pyreal's Travel, which walks to a place, is held back in this version, so there is no walk to start or stop by hand. Where Is My Corpse marks it on the map, and Keep Hunting goes back for it after a death. |
-| Corpse Ownership: Stop Going To My Corpse | Button "Stop" | no | Pyreal's Travel, which walks to a place, is held back in this version, so there is no walk to start or stop by hand. Where Is My Corpse marks it on the map, and Keep Hunting goes back for it after a death. |
+| Corpse Ownership: Go To My Corpse | Button "Go" | yes | walks to your corpse. Only a corpse outdoors. Navigate plans the way there and walks it once. |
+| Corpse Ownership: Stop Going To My Corpse | Button "Stop" | yes | stops the walk to your corpse |
 | Loot Timers (ms): Optimized defaults | Button "Use optimized defaults" | yes | sets the Rynth looter's loot timers to their defaults. Sets the six loot timers the Rynth looter reads to RynthAi's defaults. The Rynth looter only. |
 | Loot Timers (ms): Inter-Item Delay | Whole number 0 to 5000, default 50 | no | Neither looter has this delay. Each pickup waits for the server's answer. |
 | Loot Timers (ms): Content Settle | Whole number 0 to 5000, default 100 | yes | The Rynth looter (rynth.content_settle_ms). The Rynth looter only. |
@@ -601,12 +602,6 @@ Neither looter jumps when looting. The walk to a corpse takes its place.
 
 Rows: Looting: Jump When Looting; Looting: Jump Height.
 
-### Kit modes (2 rows)
-
-Auto-Heal has no switch for using kits in magic mode. Auto-Heal has no switch to go to peace mode for a kit.
-
-Rows: Recharge: Use Kits In Magic Mode; Recharge: Peace Mode For Kits.
-
 ### Login behaviour (2 rows)
 
 Pyreal turns back on the features that were on when the character left; it has no switch to start them at every login. Pyreal always brings a meta's switch back as it was; there is no setting to stop that.
@@ -630,18 +625,6 @@ Rows: Interface: Rynth loot window; Interface: Hide AC's loot window.
 Pyreal keeps one set of colors of your own, under Custom. It has no saved schemes to name or delete.
 
 Rows: Interface: Save colors as; Interface: Saved scheme.
-
-### Walking to your corpse on demand (2 rows)
-
-Pyreal's Travel, which walks to a place, is held back in this version, so there is no walk to start or stop by hand. Where Is My Corpse marks it on the map, and Keep Hunting goes back for it after a death.
-
-Rows: Looting: Go To My Corpse; Looting: Stop Going To My Corpse.
-
-### Weapon swap options (2 rows)
-
-Pyreal has no wait to set after it switches target. Pyreal has no preference for dual wielding; Off-hand Default says what the other hand holds.
-
-Rows: Combat: Wait After Target Switch (ms); Combat: Prefer Dual Wield.
 
 ### Approach range (1 rows)
 
@@ -703,6 +686,12 @@ Pyreal has no Insert toggle that passes clicks through its windows.
 
 Rows: Hotkeys: Insert Key Releases the UI.
 
+### Kit modes (1 rows)
+
+Auto-Heal has no switch to go to peace mode for a kit.
+
+Rows: Recharge: Peace Mode For Kits.
+
 ### Line of sight log (1 rows)
 
 Pyreal writes no log of its lines of sight.
@@ -757,12 +746,6 @@ Pyreal's spells are on its own HUD; it has no second spell bar window to turn on
 
 Rows: Interface: Spell bar.
 
-### Stamina kit success (1 rows)
-
-Pyreal has one success number for every way of healing, set by the kit success row, with none of its own for stamina kits.
-
-Rows: Recharge: Stamina Kit Min Success %.
-
 ### Target stamina and mana (1 rows)
 
 Pyreal's Target Info shows a target's health, with no stamina or mana bars to turn on.
@@ -786,6 +769,12 @@ Rows: General: Yield to VTank.
 Pyreal has no vaulted dungeon feature.
 
 Rows: General: Vaulted Dungeons.
+
+### Weapon swap options (1 rows)
+
+Pyreal has no preference for dual wielding; Off-hand Default says what the other hand holds.
+
+Rows: Combat: Prefer Dual Wield.
 
 ### Weapons after heals (1 rows)
 

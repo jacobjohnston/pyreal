@@ -140,7 +140,6 @@ mod more {
     }
 
     more_scenarios! {
-        lava_walked_out_of_and_round => "lava-walked-out-of-and-round",
         outdoor_hunt_goes_to_monsters => "outdoor-hunt-goes-to-monsters",
         lever_pulled_before_the_door => "lever-pulled-before-the-door",
         dungeon_rooms_found_under_attack => "dungeon-rooms-found-under-attack",

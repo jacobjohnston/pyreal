@@ -284,7 +284,6 @@ fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&
             extras.entry(what).or_insert((0, why)).0 += 1;
         };
     let mut nameless = 0;
-    let mut shapeless = 0;
     let mut default_off = None;
     for r in list.iter().take(MAX_ENTRIES).filter_map(Json::as_object) {
         let name = field(r, "Name")
@@ -318,7 +317,7 @@ fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&
         let mut row = table([
             ("name", name.clone().into()),
             ("priority", priority.into()),
-            ("attack", shapes.is_some().into()),
+            ("attack", true.into()),
         ]);
         if !default {
             row.insert("match".into(), "part".into());
@@ -327,11 +326,15 @@ fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&
                 row.insert("expression".into(), expression.into());
             }
         }
+        // With no shape box on RynthAi casts nothing at it, and a melee or missile weapon
+        // still swings.
         match shapes {
             Some(s) => {
                 row.insert("shapes".into(), s.into());
             }
-            None => shapeless += 1,
+            None => {
+                row.insert("spells".into(), false.into());
+            }
         }
         let on = |k: &str| field(r, k).and_then(boolean) == Some(true);
         if on("UseRing") && !around.reach.rings() {
@@ -478,13 +481,6 @@ fn monster_rules(b: &mut Bundle, list: &[Json], around: &Around<'_>) -> Option<&
     for (f, (n, why)) in extras {
         b.leave_out(format!("{f} on {n} monster {}", rules(n)), why);
     }
-    if shapeless > 0 {
-        b.leave_out(
-            format!("No spell shape on {shapeless} monster {}", rules(shapeless)),
-            "It isn't attacked with any weapon here; RynthAi cast nothing at it but still swung a \
-             melee or missile weapon",
-        );
-    }
     if nameless > 0 {
         b.leave_out(
             format!("{nameless} monster {} with no name", rules(nameless)),
@@ -538,7 +534,7 @@ enum Conv {
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 81] = [
+const OPTIONS: [(&str, &str, &str, Conv); 91] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -656,6 +652,18 @@ const OPTIONS: [(&str, &str, &str, Conv); 81] = [
     ),
     ("RestamTo", "auto_heal", "restam_to", Conv::Percent),
     ("KitMinSuccessPct", "auto_heal", "min_chance", Conv::Percent),
+    (
+        "StaminaKitMinSuccessPct",
+        "auto_heal",
+        "stamina_kit_min_chance",
+        Conv::Percent,
+    ),
+    (
+        "UseKitsInMagicMode",
+        "auto_heal",
+        "kits_in_magic",
+        Conv::Bool,
+    ),
     (
         "HealOthersAt",
         "auto_heal",
@@ -781,6 +789,54 @@ const OPTIONS: [(&str, &str, &str, Conv); 81] = [
         Conv::SecondsOn(10, 600),
     ),
     (
+        "DebuffAllBeforeAttacking",
+        "auto_combat",
+        "debuff_all",
+        Conv::Bool,
+    ),
+    (
+        "WeaponSwapMinGainPct",
+        "auto_combat",
+        "swap_gain_percent",
+        Conv::Whole(0, 200),
+    ),
+    (
+        "WeaponSwapSettleMs",
+        "auto_combat",
+        "switch_wait_ms",
+        Conv::Whole(0, 3000),
+    ),
+    (
+        "BlacklistAttempts",
+        "auto_combat",
+        "tries",
+        Conv::Whole(1, 20),
+    ),
+    (
+        "SlayerMatchesElement",
+        "auto_combat",
+        "slayer_element",
+        Conv::Bool,
+    ),
+    (
+        "WieldUnlistedWandWhenNoneListed",
+        "auto_combat",
+        "unlisted_casters",
+        Conv::Bool,
+    ),
+    (
+        "BlacklistCastSettleMs",
+        "auto_combat",
+        "attack_settle_ms",
+        Conv::Whole(500, 5000),
+    ),
+    (
+        "BlacklistTimeoutSec",
+        "auto_combat",
+        "unreached_seconds",
+        Conv::Whole(5, 600),
+    ),
+    (
         "RebuffSecondsRemaining",
         "auto_buff",
         "rebuff_minutes",
@@ -883,7 +939,15 @@ const SWITCHES: [&str; 5] = [
 ];
 
 /// RynthAi's lists that come in, besides the monster rules, and the settings read with others.
-const LISTS: [&str; 13] = [
+const LISTS: [&str; 22] = [
+    "EnableRaycasting",
+    "UseArcs",
+    "BowArcVelocity",
+    "CrossbowArcVelocity",
+    "AtlatlArcVelocity",
+    "MagicArcVelocity",
+    "MissileArcClearance",
+    "MeleeThroughWalls",
     "MonsterRules",
     "SummonPets",
     "CustomPetRange",
@@ -897,7 +961,55 @@ const LISTS: [&str; 13] = [
     "ItemRules",
     "RebuffWhenIdle",
     "RebuffIdleMarginMinutes",
+    "PetElement",
 ];
+
+/// RynthAi's line of sight settings, as Auto-Combat's `[sight]` table: the name, the key, and
+/// the least and most a speed or height may be.
+const SIGHT: [(&str, &str, f64, f64); 8] = [
+    ("EnableRaycasting", "check", 0.0, 0.0),
+    ("UseArcs", "missile_arcs", 0.0, 0.0),
+    ("MeleeThroughWalls", "melee_through_walls", 0.0, 0.0),
+    ("BowArcVelocity", "bow", 10.0, 80.0),
+    ("CrossbowArcVelocity", "crossbow", 10.0, 80.0),
+    ("AtlatlArcVelocity", "thrown", 10.0, 80.0),
+    ("MagicArcVelocity", "arc_spell", 10.0, 80.0),
+    ("MissileArcClearance", "arrow_height", 0.0, 3.0),
+];
+
+/// The `[sight]` table. A Magic Arc of 25, the default before RynthAi's arcs flew at ACE's own
+/// speed, is that speed, 40, as RynthAi's MigrateMagicArcVelocity makes it.
+fn sight(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
+    for (name, key, lo, hi) in SIGHT {
+        let Some(v) = field(o, name) else {
+            continue;
+        };
+        let value = if hi == 0.0 {
+            boolean(v).map(toml::Value::from)
+        } else {
+            num(v).filter(|n| n.is_finite()).map(|n| {
+                let n = if name == "MagicArcVelocity" && (n <= 0.0 || n == 25.0) {
+                    40.0
+                } else {
+                    n
+                };
+                hundredths(n.clamp(lo, hi)).into()
+            })
+        };
+        let Some(value) = value else {
+            b.leave_out(name, "Its value isn't one Pyreal can use");
+            continue;
+        };
+        let t = b.sections.entry("auto_combat".to_owned()).or_default();
+        if let toml::Value::Table(inner) = t
+            .entry("sight".to_owned())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        {
+            inner.insert(key.to_owned(), value);
+        }
+        b.options.push(name.to_owned());
+    }
+}
 
 /// RynthAi's Rebuff When Idle as Auto-Buff's idle line: off, none earlier than the rebuff line;
 /// on, the rebuff line and the idle margin on it.
@@ -1017,6 +1129,17 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
         "KiteTagFirst",
         get("KiteTagFirst").and_then(boolean).map(toml::Value::from),
     );
+    // Any ("") is the monster's own choice, which is Pyreal's too.
+    let element = get("PetElement")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|e| !e.is_empty());
+    if let Some(e) = element {
+        match pet_damage(e) {
+            Some(d) => sub("summons", "element", "PetElement", Some(d.into())),
+            None => b.leave_out("PetElement", "Its value isn't one Pyreal can use"),
+        }
+    }
 }
 
 /// Switches that use or take items unasked: a file may turn one off, never on.
@@ -1126,6 +1249,8 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
         Conv::Ranking => match int(v)? {
             0 => "weakest",
             1 => "nearest",
+            2 => "farthest",
+            3 => "least_turning",
             _ => return None,
         }
         .into(),
@@ -1370,6 +1495,7 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
             idle_rebuff(&mut b, o);
             spell_difficulty(&mut b, o);
             pets_and_kite(&mut b, o);
+            sight(&mut b, o);
             // RynthAi's one nav reach is its follow distance and its route points' both.
             if let Some(reach) = b.sections.get("follow").and_then(|t| t.get("range")) {
                 let reach = reach.clone();

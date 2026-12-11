@@ -536,6 +536,9 @@ pub static KNOBS: &[Knob] = &[
     flags!("combat.target_lock", Combat, combat.target_lock),
     flags!("combat.selected_first", Combat, combat.selected_first),
     flags!("combat.debuff_all", Combat, combat.debuff_all),
+    flags!("combat.slayer_element", Combat, combat.slayer_element),
+    flags!("combat.unlisted_casters", Combat, combat.unlisted_casters),
+    flags!("combat.melee_off_hazards", Combat, combat.melee_off_hazards),
     flags!("combat.peace_when_idle", Combat, combat.peace_when_idle),
     times!(
         "combat.spell_delay_ms",
@@ -583,6 +586,15 @@ pub static KNOBS: &[Knob] = &[
         combat.swap_gain_percent,
         0,
         200
+    ),
+    times!(
+        "combat.switch_wait_ms",
+        Combat,
+        combat.switch_wait,
+        millis,
+        from_millis,
+        0,
+        3000
     ),
     knob(
         "combat.keep_weapon_under_percent",
@@ -687,7 +699,15 @@ pub static KNOBS: &[Knob] = &[
     shapes!("shape.wall", Wall),
     // Auto-Heal: the keys after "heal." are its own.
     flags!("heal.use_potions", Heal, heal.use_potions),
+    flags!("heal.kits_in_magic", Heal, heal.kits_in_magic),
     wholes!("heal.min_chance", Heal, heal.min_chance, 0, 100),
+    wholes!(
+        "heal.stamina_kit_min_chance",
+        Heal,
+        heal.stamina_kit_min_chance,
+        0,
+        100
+    ),
     // Staying Safe.
     knob(
         "safe.leave_on_death",
@@ -929,6 +949,26 @@ pub static KNOBS: &[Knob] = &[
         },
     ),
     flags!("loot.boost", Loot, loot.boost),
+    knob(
+        "loot.mode",
+        Group::Loot,
+        |s| {
+            if s.loot.rares_only {
+                "rares"
+            } else {
+                "profile"
+            }
+            .to_owned()
+        },
+        |s, v| {
+            s.loot.rares_only = match v.trim() {
+                "profile" => false,
+                "rares" => true,
+                _ => return Err(format!("{v:?} is no loot mode.")),
+            };
+            Ok(())
+        },
+    ),
     flags!("loot.learn_spells", Loot, loot.learn_spells),
     flags!("loot.own_corpse", Loot, loot.own_corpse),
     flags!("loot.tidy", Loot, loot.tidy),
@@ -1309,6 +1349,7 @@ impl Native {
         flagged("fellows", was.fellows, now.fellows);
         flagged("all_corpses", was.all_corpses, now.all_corpses);
         flagged("boost", was.boost, now.boost);
+        flagged("rares_only", was.rares_only, now.rares_only);
         flagged("learn_spells", was.learn_spells, now.learn_spells);
         flagged("own_corpse", was.own_corpse, now.own_corpse);
         flagged("tidy", was.tidy, now.tidy);

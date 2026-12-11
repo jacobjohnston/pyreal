@@ -777,7 +777,11 @@ impl Fighting {
         let started = std::time::Instant::now();
         let world = frame.world;
         let mut field = Field {
-            selected: world.selected.map(|s| s.0),
+            // Only the player's own selection is fought first.
+            selected: world
+                .selected
+                .filter(|_| !world.selection_automatic)
+                .map(|s| s.0),
             ..Field::default()
         };
         let Some(me) = world.player else {
@@ -869,7 +873,7 @@ impl Fighting {
                     lob: None,
                 });
             }
-            field.fixtures = fixtures(frame, &here);
+            field.fixtures = fixtures(frame, &here, self.reach);
         }
         if far_due {
             self.far = far;
@@ -1143,9 +1147,10 @@ const MAX_DISENGAGE: f32 = 250.0;
 /// `height`, `power`, `weapon`, `weapons`, `caster`, `selected_first`, `off_hand`, `debuff_all`,
 /// `ranking`, `target_lock`, `spell_margin`, `drain_under_percent`, `keep_weapon_under_percent`,
 /// `give_up_seconds` (0 never), `tries`, `unreached_seconds`, `attack_settle_ms`,
-/// `swap_gain_percent`, `spell_delay_ms`, `peace_when_idle`, the `[sight]` table, the
+/// `swap_gain_percent`, `switch_wait_ms`, `slayer_element`, `melee_off_hazards`, `spell_delay_ms`,
+/// `peace_when_idle`, the `[sight]`,
 /// `[stay_alive]`, `[kite]` and `[summons]` tables, and
-/// the `[[monster]]` rules (each with its `style` and `shapes`, `expression`, `kite`,
+/// the `[[monster]]` rules (each with its `style`, `shapes` and `spells`, `expression`, `kite`,
 /// `pet_damage`, `custom_debuffs` and `off_hand_item`).
 #[must_use]
 pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
@@ -1234,6 +1239,9 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
         .and_then(Height::from_key);
     s.weapon = text_of(&doc, "weapon").filter(|w| !w.trim().is_empty());
     s.weapons = strings(doc.get("weapons"));
+    if let Some(b) = doc.get("unlisted_casters").and_then(toml::Value::as_bool) {
+        s.unlisted_casters = b;
+    }
     s.caster = text_of(&doc, "caster").filter(|w| !w.trim().is_empty());
     if let Some(b) = doc.get("selected_first").and_then(toml::Value::as_bool) {
         s.selected_first = b;
@@ -1258,7 +1266,7 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
         Some(r) => match Ranking::from_key(&r) {
             Some(r) => s.ranking = r,
             None => problems.push(format!(
-                "The ranking {r} is not nearest, weakest or attacker."
+                "The ranking {r} is not nearest, weakest, farthest, least_turning or attacker."
             )),
         },
     }
@@ -1306,6 +1314,15 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
     }
     if let Some(n) = whole("swap_gain_percent", 0, 200) {
         s.swap_gain_percent = n;
+    }
+    if let Some(n) = whole("switch_wait_ms", 0, 3000) {
+        s.switch_wait = std::time::Duration::from_millis(n.into());
+    }
+    if let Some(b) = doc.get("melee_off_hazards").and_then(toml::Value::as_bool) {
+        s.melee_off_hazards = b;
+    }
+    if let Some(b) = doc.get("slayer_element").and_then(toml::Value::as_bool) {
+        s.slayer_element = b;
     }
     if let Some(n) = whole("spell_delay_ms", 0, 5000) {
         s.spell_delay = std::time::Duration::from_millis(n.into());
@@ -1443,6 +1460,9 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
         }
         if let Some(a) = t.get("attack").and_then(toml::Value::as_bool) {
             r.attack = a;
+        }
+        if let Some(a) = t.get("spells").and_then(toml::Value::as_bool) {
+            r.spells = a;
         }
         match text_of(t, "damage").as_deref() {
             None | Some("auto" | "") => {}
@@ -1593,6 +1613,7 @@ pub fn combat_toml(s: &CombatSettings) -> String {
     if !s.weapons.is_empty() {
         doc.insert("weapons".into(), s.weapons.clone().into());
     }
+    doc.insert("unlisted_casters".into(), s.unlisted_casters.into());
     if let Some(c) = &s.caster {
         doc.insert("caster".into(), c.as_str().into());
     }
@@ -1641,6 +1662,14 @@ pub fn combat_toml(s: &CombatSettings) -> String {
         "swap_gain_percent".into(),
         i64::from(s.swap_gain_percent).into(),
     );
+    doc.insert(
+        "switch_wait_ms".into(),
+        i64::try_from(s.switch_wait.as_millis())
+            .unwrap_or(750)
+            .into(),
+    );
+    doc.insert("slayer_element".into(), s.slayer_element.into());
+    doc.insert("melee_off_hazards".into(), s.melee_off_hazards.into());
     doc.insert(
         "spell_delay_ms".into(),
         i64::try_from(s.spell_delay.as_millis())
@@ -1738,6 +1767,9 @@ pub fn combat_toml(s: &CombatSettings) -> String {
             if !r.shapes.is_empty() {
                 let sh: Vec<toml::Value> = r.shapes.iter().map(|s| s.key().into()).collect();
                 t.insert("shapes".into(), sh.into());
+            }
+            if !r.spells {
+                t.insert("spells".into(), false.into());
             }
             if let Some(h) = r.height {
                 t.insert("height".into(), h.key().into());
@@ -1860,8 +1892,9 @@ fn held(container: Option<pyreal_primitives::ObjectId>, placed: bool) -> bool {
     !placed && container.is_some_and(|c| c.0 != 0)
 }
 
-/// The doors, levers and portals within [`FIXTURE_RANGE`] of `here`, nearest first.
-fn fixtures(frame: &HookFrame<'_>, here: &pyreal_primitives::Position) -> Vec<Fixture> {
+/// The doors, levers and portals within [`FIXTURE_RANGE`] of `here`, nearest first, and the
+/// doors out to `reach` past that, so a monster behind a closed one can be passed over.
+fn fixtures(frame: &HookFrame<'_>, here: &pyreal_primitives::Position, reach: f32) -> Vec<Fixture> {
     let world = frame.world;
     let mut out = Vec::new();
     for (id, w) in world.tables.weenies.iter() {
@@ -1880,7 +1913,11 @@ fn fixtures(frame: &HookFrame<'_>, here: &pyreal_primitives::Position) -> Vec<Fi
             continue;
         };
         let distance = pyreal_primitives::position::distance(here, &at);
-        if distance > FIXTURE_RANGE {
+        let range = match kind {
+            FixtureKind::Door { .. } => FIXTURE_RANGE.max(reach + 1.6),
+            _ => FIXTURE_RANGE,
+        };
+        if distance > range {
             continue;
         }
         out.push(Fixture {
@@ -1901,6 +1938,23 @@ fn fixtures(frame: &HookFrame<'_>, here: &pyreal_primitives::Position) -> Vec<Fi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the player's own selection reaches the fight as "the monster I select": Auto
+    /// Target's and a plugin's or automation's do not.
+    #[test]
+    fn an_automatic_selection_is_not_the_player_s() {
+        #[derive(Debug)]
+        struct NoView;
+        impl pyreal_client_contract::GameView for NoView {}
+        let table = pyreal_client_model::cmd::CommandInterp::new();
+        let mut world = pyreal_client_model::World::new();
+        world.selected = Some(pyreal_primitives::ObjectId(7));
+        for (automatic, fought) in [(false, Some(7)), (true, None)] {
+            world.selection_automatic = automatic;
+            let frame = HookFrame::new(&NoView, &world, &table, 0.0, 0.0, &[], &[]);
+            assert_eq!(Fighting::default().build(&frame).selected, fought);
+        }
+    }
 
     #[test]
     fn a_creature_with_a_place_in_the_world_is_not_in_a_container() {

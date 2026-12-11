@@ -257,7 +257,7 @@ impl RynthSettings {
             "rynth_chest_relock_seconds" => self.chest_relock_seconds = whole(1.0, 600.0)?,
             "rynth_mana_tapping" => self.mana_tapping = flag()?,
             "rynth_mana_tap_min" => self.mana_tap_min = whole(0.0, 1_000_000.0)?,
-            "rynth_mana_stones_keep" => self.mana_stones_keep = whole(0.0, 100.0)?,
+            "rynth_mana_stones_keep" => self.mana_stones_keep = whole(0.0, 999.0)?,
             "rynth_unbox_aetheria" => self.unbox_aetheria = flag()?,
             "rynth_auto_cram" => self.auto_cram = flag()?,
             "rynth_auto_stack" => self.auto_stack = flag()?,

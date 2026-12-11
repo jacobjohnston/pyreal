@@ -1081,6 +1081,75 @@ fn the_standard_profile_takes_the_attributes_and_the_trained_skills_buffs() {
 }
 
 #[test]
+fn the_standard_profile_keeps_rynthais_order_and_casts_the_defenses_untrained() {
+    let cat = catalogue(1800);
+    let mut spells: Vec<Spell> = cat.spells.values().cloned().collect();
+    for (n, name) in [
+        "Life Magic Mastery Self",
+        "Heavy Weapons Mastery Self",
+        "Alchemy Mastery Self",
+        "Invulnerability Self",
+        "Impregnability Self",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let base = 82 + u32::try_from(n).expect("few");
+        family(
+            &mut spells,
+            base,
+            name,
+            17,
+            School::Creature,
+            Aim::Caster,
+            1800,
+        );
+    }
+    let mut c = caster(Catalogue::new(spells, cat.components.clone()), 400);
+    for (id, name, trained) in [
+        (0x2, "Melee Defense", false),
+        (0x3, "Alchemy", true),
+        (0x4, "Heavy Weapons", true),
+        (0x5, "Life Magic", true),
+    ] {
+        c.skills.insert(
+            id,
+            Skill {
+                name: name.into(),
+                current: 200,
+                trained,
+            },
+        );
+    }
+    let names = buff::standard_families(&c, true);
+    let at = |n: &str| {
+        names
+            .iter()
+            .position(|o| o == n)
+            .unwrap_or_else(|| panic!("{n} is on the list: {names:?}"))
+    };
+    assert_eq!(
+        &names[..4],
+        [
+            "Creature Enchantment Mastery Self",
+            "Focus Self",
+            "Willpower Self",
+            "Life Magic Mastery Self"
+        ]
+    );
+    assert!(at("Strength Self") < at("Invulnerability Self"));
+    assert!(at("Impregnability Self") < at("Heavy Weapons Mastery Self"));
+    assert!(at("Heavy Weapons Mastery Self") < at("Alchemy Mastery Self"));
+    assert!(at("Alchemy Mastery Self") < at("Regeneration Self"));
+    assert!(at("Bludgeoning Protection Self") < at("Blood Drinker"));
+    assert_eq!(names.last().map(String::as_str), Some("Piercing Bane"));
+    assert!(!names.iter().any(|n| n == "Mana Conversion Mastery Self"));
+    assert!(buff::left_out(&c, &BuffSettings::default())
+        .iter()
+        .all(|l| !l.contains("Invulnerability")));
+}
+
+#[test]
 fn families_added_and_left_out_change_the_buffs_cast_and_a_name_not_in_this_world_is_said() {
     let c = caster(catalogue(1800), 400);
     let mut s = settings(&["Strength Self", "Armor Self"]);

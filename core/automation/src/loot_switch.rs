@@ -129,6 +129,10 @@ impl<C: From<Command>> Activity<C> for LootSwitch {
         picked!(mut self, C, background_answered(answer, view));
     }
 
+    fn aside(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        picked!(mut self, C, aside(view))
+    }
+
     fn out_of_reach(&self, m: &crate::combat::Monster) -> bool {
         picked!(self, C, out_of_reach(m))
     }

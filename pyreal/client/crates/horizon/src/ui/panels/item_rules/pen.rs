@@ -22,6 +22,8 @@ const NUMBER: flat::Entry<'static> = flat::Entry {
 pub(super) enum Ask {
     Lists(ItemsAsk),
     Open(WindowId),
+    /// An engine setting, by its knob, with its new word.
+    Knob(&'static str, String),
 }
 
 /// A number being typed into a box.
@@ -282,5 +284,10 @@ impl Pen<'_, '_, '_, '_> {
 
     pub fn ask(&mut self, a: ItemsAsk) {
         self.asks.push(Ask::Lists(a));
+    }
+
+    /// Sets an engine setting by its knob.
+    pub fn ask_knob(&mut self, key: &'static str, word: String) {
+        self.asks.push(Ask::Knob(key, word));
     }
 }

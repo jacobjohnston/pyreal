@@ -10,7 +10,7 @@ use super::{Kind, RynthLoot, Sent, Taking, Waiting};
 use crate::action::ActionKind;
 use crate::activity::Step;
 use crate::command::Command;
-use crate::inventory::{Container, Inventory, Mark, NeverSell, Room, Thing, Verdict};
+use crate::inventory::{Container, Inventory, Mark, NeverSell, Room, Source, Thing, Verdict};
 use crate::loot::{code_of, too_busy, BUSY_TRIES};
 
 /// How long past the assess window an item may stay unknown.
@@ -40,6 +40,19 @@ pub(super) enum Decision {
     NotJudged,
 }
 
+/// Whether an item in `c` may be taken to drain, Pyreal's own guard beside RynthAi's rules: a drain
+/// destroys the item, so only the corpse of a creature the character or a fellow killed, or a
+/// chest, gives one. Never the character's own corpse, another player's, or a corpse whose killer
+/// is not known.
+fn tap_from(c: &Container) -> bool {
+    match c.source {
+        Source::Chest => true,
+        // A killer guessed before the description came is not known.
+        Source::Own | Source::Fellow => c.described && c.killer.is_some(),
+        Source::Other | Source::Mine => false,
+    }
+}
+
 impl RynthLoot {
     /// How many units are carried towards the Keep # rule `rule`: whole stacks of the items one
     /// unit of which meets it, and those just taken that are not judged yet.
@@ -56,12 +69,14 @@ impl RynthLoot {
     }
 
     /// A rare, then the player's marks, then a scroll to learn from, then a mana stone, then the
-    /// profile, then an item to drain. In rares mode only rares, mana stones and marks.
+    /// profile, then an item to drain. In rares mode only rares, mana stones and marks. An item is
+    /// taken to drain only where `tap_from` says it may be.
     pub(super) fn decide(
         &mut self,
         inv: &Inventory,
         t: &Thing,
         own: bool,
+        tap_from: bool,
         now: Duration,
     ) -> Decision {
         if own {
@@ -69,6 +84,9 @@ impl RynthLoot {
         }
         if is_rare(t) {
             return Decision::Take(Kind::Keep);
+        }
+        if tap_from && !self.settings.rares_mode && self.tap_needs_id(inv, t) {
+            return Decision::NeedsId;
         }
         match t.mark {
             Some(Mark::Keep) => return Decision::Take(Kind::Keep),
@@ -128,8 +146,9 @@ impl RynthLoot {
                     Decision::Leave
                 }
             }
-            Verdict::Leave => self
-                .tap_wanted(inv, t, now)
+            Verdict::Leave => (tap_from && !own)
+                .then(|| self.tap_wanted(inv, t, now))
+                .flatten()
                 .map_or(Decision::Leave, Decision::Take),
         }
     }
@@ -221,7 +240,7 @@ impl RynthLoot {
                         keep_waiting = true;
                     }
                 }
-                Some(t) => match self.decide(inv, t, own, now) {
+                Some(t) => match self.decide(inv, t, own, tap_from(c), now) {
                     Decision::Leave => self.processed(id),
                     Decision::NotJudged => keep_waiting = true,
                     Decision::NeedsId => match waiting.asked {
@@ -383,6 +402,10 @@ impl RynthLoot {
         let spell = t.learn;
         if kind == Kind::Salvage && pack.is_some() {
             self.salvager.noted(id, &t.name, now);
+        }
+        // Noted as it goes, so it holds the stone's place even if its arrival is never seen.
+        if kind == Kind::Tap {
+            self.mana.sent(id, now);
         }
         if let Some(claim) = self.claim.as_mut() {
             claim.taking = Some(Taking {

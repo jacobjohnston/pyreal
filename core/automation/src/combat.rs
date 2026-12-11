@@ -8,6 +8,7 @@
 //! its damage type asks [`Weaknesses`]; with nothing known it takes a fixed order.
 
 pub mod expression;
+pub mod kill_shot;
 pub mod kite;
 pub mod pets;
 pub mod power;
@@ -153,26 +154,39 @@ impl OffHand {
     }
 }
 
-/// How monsters of one priority are ranked.
+/// How monsters of one priority are ranked, as RynthAi's Targeting setting ranks them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Ranking {
     /// The nearest first.
     #[default]
     Nearest,
-    /// The one with the least health left first.
+    /// The one with the least health left first, a monster whose health isn't known counted as
+    /// whole.
     Weakest,
-    /// One hitting the character first, then the nearest.
+    /// The farthest first.
+    Farthest,
+    /// The one the character turns least to face first.
+    LeastTurning,
+    /// One hitting the character first, then the nearest. RynthAi has no such ranking.
     Attacker,
 }
 
 impl Ranking {
-    pub const ALL: [Self; 3] = [Self::Nearest, Self::Weakest, Self::Attacker];
+    pub const ALL: [Self; 5] = [
+        Self::Nearest,
+        Self::Weakest,
+        Self::Farthest,
+        Self::LeastTurning,
+        Self::Attacker,
+    ];
 
     #[must_use]
     pub fn key(self) -> &'static str {
         match self {
             Self::Nearest => "nearest",
             Self::Weakest => "weakest",
+            Self::Farthest => "farthest",
+            Self::LeastTurning => "least_turning",
             Self::Attacker => "attacker",
         }
     }
@@ -349,6 +363,9 @@ pub struct Field {
     pub spirits: Vec<u32>,
     /// The character's own pets out (`<name>'s ...` creatures, corpses aside), by id.
     pub pets_out: Vec<u32>,
+    /// The dungeon cells whose floor is lava, acid or the like: a listed floor picture, a pool
+    /// seen, a hurt there or the player's mark, as Dungeon Patrol keeps out of them.
+    pub hazard_cells: BTreeSet<u32>,
 }
 
 /// A creature the client holds that the field leaves out of its monsters.
@@ -533,11 +550,12 @@ pub struct CombatSettings {
     /// many metres; 0 casts no ring.
     pub ring_range: f32,
     pub ring_targets: u32,
-    /// A blast counts the monsters in its fan out to this many metres, the target among them, and
-    /// goes with `blast_targets` of them; 0 sets no limit of its own: the fight's range counts.
+    /// With a blast range set, a rule's blast goes only when `blast_targets` monsters, the target
+    /// among them, stand in its fan within this many metres, else its other shape; 0 makes the
+    /// blast a shape like the others (RynthAi's BlastRange).
     pub blast_range: f32,
     pub blast_targets: u32,
-    /// The same for the monsters in a wall's path.
+    /// The same for the monsters in a wall's path, though 0 casts no wall.
     pub wall_range: f32,
     pub wall_targets: u32,
     pub height: Height,
@@ -565,6 +583,9 @@ pub struct CombatSettings {
     /// none): the Items window's list, as RynthAi's. A caster on it is the caster taken where
     /// `caster` names none, and a shield on it the shield the Shield off hand puts on first.
     pub weapons: Vec<String>,
+    /// With no caster on [`Self::weapons`], a caster from the pack may be held to buff and cast,
+    /// as RynthAi's Wield Unlisted Wand When None Listed. A caster on the list turns it off.
+    pub unlisted_casters: bool,
     /// The caster taken up to debuff a monster fought with a weapon (the first carried when
     /// none is named).
     pub caster: Option<String>,
@@ -627,6 +648,16 @@ pub struct CombatSettings {
     /// A weapon is swapped for another picked by weakness only when that one gets this many
     /// percent more through.
     pub swap_gain_percent: u32,
+    /// After a switch from one live monster to another, a weapon swap waits this long first.
+    pub switch_wait: Duration,
+    /// A slayer of the monster is taken only when it is of the element wanted, the rule's or
+    /// else the weakest a listed weapon has, unless no listed weapon has that element (RynthAi's
+    /// Slayer Must Match Element).
+    pub slayer_element: bool,
+    /// A monster standing on a spot where lava, acid or the like hurt the character is not fought
+    /// in melee, however near or whoever it is hitting, so the fight never steps back onto it.
+    /// Pyreal's own; on by default.
+    pub melee_off_hazards: bool,
     /// The least time between two spells cast in a fight, debuffs among them. The first spell
     /// at a new target waits at most 300 ms. Buffing has its own.
     pub spell_delay: Duration,
@@ -659,6 +690,7 @@ impl Default for CombatSettings {
             dirty_fighting_then: None,
             weapon: None,
             weapons: Vec::new(),
+            unlisted_casters: true,
             caster: None,
             selected_first: true,
             off_hand: OffHand::Auto,
@@ -687,6 +719,9 @@ impl Default for CombatSettings {
             leave_unreached: LEAVE_UNREACHED_FOR,
             attack_settle: ATTACK_SETTLE,
             swap_gain_percent: SWAP_GAIN_PERCENT,
+            switch_wait: SWITCH_WAIT,
+            slayer_element: false,
+            melee_off_hazards: true,
             spell_delay: SPELL_DELAY,
             peace_when_idle: true,
             sight: SightRules::default(),
@@ -789,6 +824,11 @@ const APPROACH: f32 = 2.0;
 const RECOVER_FOR: Duration = Duration::from_secs(30);
 /// Attacking this long with no hit, miss or kill starts the stall ladder.
 const STALL_AFTER: Duration = Duration::from_secs(6);
+/// An attack waits this long for its answer before it is let go, so the stall ladder has its
+/// turn: RynthAi's watchdog runs [`STALL_AFTER`] after the last swing whatever is in flight. On
+/// ACE the server can answer a melee attack with a walk to the monster that stops short and then
+/// drop every attack after it; Drakkon stood two minutes so on 2026-12-10.
+const ATTACK_WAIT: Duration = STALL_AFTER;
 /// Each step of the stall ladder waits this long for a blow before the next.
 const STALL_STEP: Duration = Duration::from_secs(3);
 /// After the ladder's last step the fight carries on this long before another.
@@ -824,6 +864,10 @@ const GHOST_QUIET: Duration = Duration::from_secs(8);
 const GHOST_AFTER: Duration = Duration::from_millis(1500);
 /// A monster out of reach is passed over until it comes this many metres nearer...
 const REACH_NEARER: f32 = 3.0;
+/// How near a spot a floor hurt the character counts as on it, metres.
+const FLOOR_HURT_NEAR: f32 = 2.0;
+/// A monster this near is struck without a walk, whatever lies about, metres.
+const FLOOR_HURT_REACH: f32 = 3.0;
 /// ...or this long passes.
 const REACH_FOR: Duration = Duration::from_secs(60);
 /// The game's refusal of an attack at a target out of range.
@@ -834,6 +878,8 @@ const NOT_ACQUIRED: u32 = 0x042C;
 const SWAP_GAIN_PERCENT: u32 = 20;
 /// A weapon swapped away from is not taken up again within this long on the same monster.
 const SWAP_DWELL: Duration = Duration::from_secs(20);
+/// RynthAi's Wait After Target Switch.
+pub const SWITCH_WAIT: Duration = Duration::from_millis(750);
 /// A launcher's ammunition is changed for one that gets through better at most once in this
 /// long, as RynthAi does, so a monster of two near weaknesses can't flip it back and forth.
 const AMMO_SWAP_REST: Duration = Duration::from_secs(15);
@@ -892,12 +938,23 @@ const DISENGAGE: f32 = 3.0;
 const GRACE: Duration = Duration::from_millis(1500);
 /// A monster that hit the character this recently is hitting it.
 const HITTING: Duration = Duration::from_secs(3);
-/// A monster hitting the character this near takes a locked target's place...
+/// With the target lock and the nearest first, a monster this near takes a locked target's
+/// place (RynthAi's CloseAttackYards)...
 const ON_YOU: f32 = 5.0;
-/// ...when the locked target is farther than this.
-const LOCKED_FAR: f32 = 6.5;
-/// Ranking by health, another must have this much less health's share to be switched to.
+/// ...when the locked target is farther than this (LockYieldFarM).
+const LOCKED_FAR: f32 = ON_YOU + NEARER_BY;
+/// Without the target lock, another must be clearly better than the one fought to be switched
+/// to, so near ties don't flap: by this much less health's share (MoreWoundedMargin)...
 const WEAKER_BY: f32 = 0.05;
+/// ...this many metres nearer, or farther ranking the farthest (CloserFartherMarginM)...
+const NEARER_BY: f32 = 1.5;
+/// ...or this many degrees less to turn (LessTurningMarginDeg).
+const TURNS_LESS_BY: f32 = 20.0;
+/// No switch is made while an attack at the one fought is on its way, unless nothing has landed
+/// on it for this long (RynthAi's UndamagedCommitmentMaxMs).
+const COMMITTED: Duration = Duration::from_secs(15);
+/// An attack sent this long ago is no longer on its way (RynthAi's CastCommitmentWindowMs).
+const IN_FLIGHT: Duration = Duration::from_secs(4);
 /// The death wait (RynthAiPlugin.DeathWait.cs): after a kill with Auto-Loot on, nothing moves on
 /// for the monster's death animation, learned per monster this session, or this long while it is
 /// not learned (DeathWaitDefaultMs),
@@ -930,6 +987,14 @@ enum Bar {
     Reach,
     Floor,
     Bounds,
+    /// The walk to it goes on a floor that hurt the character.
+    Hurt,
+    /// It stands on a floor that hurt the character, and a melee fight would step onto it.
+    InHurt,
+    /// A closed door stands between.
+    Door,
+    /// The cast in the air should kill it.
+    Predicted,
     /// Out of sight while others are in sight.
     Hidden,
     /// Its rule leaves it alone.
@@ -939,7 +1004,10 @@ enum Bar {
 impl Bar {
     /// It gives way for a monster hitting the character close by.
     fn gives_way(self) -> bool {
-        matches!(self, Self::Left | Self::Reach | Self::Floor | Self::Bounds)
+        matches!(
+            self,
+            Self::Left | Self::Reach | Self::Floor | Self::Bounds | Self::Hurt
+        )
     }
 
     fn key(self) -> &'static str {
@@ -951,6 +1019,10 @@ impl Bar {
             Self::Reach => "reach",
             Self::Floor => "floor",
             Self::Bounds => "bounds",
+            Self::Hurt => "hurt",
+            Self::Door => "door",
+            Self::InHurt => "in_hurt",
+            Self::Predicted => "predicted",
             Self::Hidden => "hidden",
             Self::Ignored => "ignored",
         }
@@ -1007,6 +1079,27 @@ pub struct AttackPlan {
     /// It would spend the mana kept for Stamina to Mana.
     pub reserve: bool,
 }
+
+/// The monsters a ring, a blast's fan and a wall's path would each reach.
+#[derive(Debug, Clone, Copy)]
+struct Reaches {
+    ring: usize,
+    fan: usize,
+    corridor: usize,
+}
+
+/// The elements tried in turn when none of the one chosen can be cast (RynthAi's
+/// WeaponPlanner.FallbackOrder).
+const FALLBACK_ORDER: [DamageType; 8] = [
+    DamageType::Slash,
+    DamageType::Fire,
+    DamageType::Cold,
+    DamageType::Lightning,
+    DamageType::Acid,
+    DamageType::Pierce,
+    DamageType::Bludgeon,
+    DamageType::Nether,
+];
 
 /// Leaves Drain Health Other I, else II, as the only Drain Health in `plans` when either can be
 /// cast with the components carried: the higher levels take little more and cast slower.
@@ -1290,8 +1383,29 @@ struct State {
     sized: BTreeSet<u32>,
     /// Debuffs landed once on each monster, for the pass that debuffs every monster first.
     passed: BTreeSet<(u32, Debuff)>,
-    /// Where the character stands.
+    /// Where the character stands, and its heading.
     here: Option<Place>,
+    heading: Option<f32>,
+    /// Whether the character has War Magic and Void Magic trained, where that is known.
+    schools: Option<(bool, bool)>,
+    /// The spots a floor (lava, acid) hurt the character at this session.
+    floor_hurt: Vec<Place>,
+    /// The closed doors about the character this tick.
+    shut_doors: Vec<Place>,
+    /// The dungeon cells whose floor hurts, this tick.
+    hazard_cells: BTreeSet<u32>,
+    /// What the character's attack spells do to each monster, kept across sessions.
+    book: kill_shot::DamageBook,
+    /// The caster, monster and spell of the last bolt at each monster, and its name, for the book.
+    bolted: BTreeMap<u32, (kill_shot::Key, String)>,
+    /// Monsters turned from as killed by the cast in the air, and when: passed over a moment.
+    predicted: BTreeMap<u32, Duration>,
+    /// Monsters turned from so, until their death is heard of; one fought again after it lived,
+    /// and is not predicted again for a while.
+    turned_from: BTreeMap<u32, Duration>,
+    lived: BTreeMap<u32, Duration>,
+    /// The monster last turned from, when, and whether it is known to be alive.
+    reclaim: Option<(u32, Duration, bool)>,
     /// After a kill: the name, the corpses of its own kills already about, and until when to
     /// wait for its corpse.
     corpse_wait: Option<(String, BTreeSet<u32>, Duration)>,
@@ -1323,6 +1437,8 @@ struct Target {
     id: u32,
     name: String,
     since: Duration,
+    /// It took the place of a monster still alive.
+    switched: bool,
     /// Its health and when it last changed.
     health: Option<f32>,
     health_at: Duration,
@@ -1337,8 +1453,9 @@ struct Target {
     place: Option<Place>,
     /// When attacks at it were answered since it was last heard of.
     answered: Vec<Duration>,
-    /// When the first attack since it was last heard of went out.
+    /// When the first attack since it was last heard of went out, and the last.
     attacking: Option<Duration>,
+    last_attack: Option<Duration>,
     /// Since when it has been out of sight, and out of the field.
     unseen: Option<Duration>,
     missing: Option<Duration>,
@@ -1421,6 +1538,17 @@ pub fn auto_combat<C: From<Command> + 'static>(
         sized: BTreeSet::new(),
         passed: BTreeSet::new(),
         here: None,
+        heading: None,
+        schools: None,
+        floor_hurt: Vec::new(),
+        shut_doors: Vec::new(),
+        hazard_cells: BTreeSet::new(),
+        book: kill_shot::DamageBook::default(),
+        bolted: BTreeMap::new(),
+        predicted: BTreeMap::new(),
+        turned_from: BTreeMap::new(),
+        lived: BTreeMap::new(),
+        reclaim: None,
         corpse_wait: None,
         deaths: DeathWait::default(),
         bounds: None,
@@ -1470,6 +1598,21 @@ impl CombatHandle {
 
     pub fn set_settings(&self, settings: CombatSettings) {
         self.s.borrow_mut().settings = settings;
+    }
+
+    /// What the character's attack spells were learned to do, as kept from earlier sessions.
+    pub fn set_damage_book(&self, book: kill_shot::DamageBook) {
+        self.s.borrow_mut().book = book;
+    }
+
+    /// The damage book as lines to keep, when it learned anything since it was last kept.
+    #[must_use]
+    pub fn damage_book_to_keep(&self) -> Option<String> {
+        let mut s = self.s.borrow_mut();
+        s.book.changed().then(|| {
+            s.book.saved();
+            s.book.write()
+        })
     }
 
     /// Where a rule set to pick its damage type looks.
@@ -1708,6 +1851,30 @@ impl State {
     fn read(&mut self, w: &Observation, now: Duration) {
         self.now = now;
         self.here = w.position;
+        self.heading = w.heading;
+        self.shut_doors = w.field.as_deref().map_or_else(Vec::new, |f| {
+            f.fixtures
+                .iter()
+                .filter(|x| x.kind == FixtureKind::Door { open: false })
+                .map(|x| x.place)
+                .collect()
+        });
+        self.hazard_cells = w
+            .field
+            .as_deref()
+            .map(|f| f.hazard_cells.clone())
+            .unwrap_or_default();
+        self.schools = w.character.as_deref().map(|c| {
+            (
+                c.skill(School::War.skill()).trained,
+                c.skill(School::Void.skill()).trained,
+            )
+        });
+        if let Some(p) = w.position.filter(|_| !w.hazard_hits.is_empty()) {
+            if !self.floor_hurt.iter().any(|h| h.distance(&p) < 1.0) {
+                self.floor_hurt.push(p);
+            }
+        }
         self.no_components.retain(|_, until| now < *until);
         self.resting.retain(|_, until| now < *until);
         self.reach.retain(|_, (_, until)| now < *until);
@@ -1734,12 +1901,56 @@ impl State {
                 }
             }
         }
+        // A monster turned from as killed that is hit, resists or evades after is alive: a target
+        // again at once (a killing blow sends no damage line).
+        for e in &w.combat {
+            let (CombatEvent::Damage {
+                side: Side::Dealt,
+                other: Some(id),
+                ..
+            }
+            | CombatEvent::Evaded {
+                side: Side::Dealt,
+                other: Some(id),
+                ..
+            }
+            | CombatEvent::Resisted {
+                side: Side::Dealt,
+                other: Some(id),
+                ..
+            }) = e
+            else {
+                continue;
+            };
+            if self.predicted.remove(id).is_some() {
+                let name = w
+                    .field
+                    .as_deref()
+                    .and_then(|f| f.monster(*id))
+                    .map_or_else(|| "the monster".to_owned(), |m| m.name.clone());
+                self.details.push(format!(
+                    "{name} was to die of the cast in the air, but it is still alive: a target again."
+                ));
+                self.alive_after_swap(*id, now);
+            }
+        }
         for e in &w.combat {
             match e {
                 CombatEvent::Kill { id, name, own } => {
                     self.afflicted.forget(*id);
                     self.dead.insert(*id);
                     self.debuffed.remove(id);
+                    self.predicted.remove(id);
+                    self.turned_from.remove(id);
+                    if self.reclaim.is_some_and(|(r, ..)| r == *id) {
+                        self.reclaim = None;
+                    }
+                    let bolted = self.bolted.remove(id);
+                    if let (Some((key, _)), Some((_, casts)), true) =
+                        (bolted, self.dealt.get(id), *own)
+                    {
+                        self.book.kill(key, name, *casts);
+                    }
                     if let Some((damage, casts)) = self.dealt.remove(id).filter(|_| *own) {
                         if damage > 0.0 {
                             let l = self.learned.entry(name.clone()).or_default();
@@ -1815,12 +2026,17 @@ impl State {
                     side: Side::Dealt,
                     other: Some(id),
                     amount,
+                    spell,
                     ..
                 } => {
                     #[allow(clippy::cast_precision_loss)]
                     let a = *amount as f32;
                     self.dealt.entry(*id).or_default().0 += a;
                     self.kite_tagged(*id);
+                    if let (Some(_), Some((key, name))) = (spell, self.bolted.get(id)) {
+                        let (key, name) = (key.clone(), name.clone());
+                        self.book.hit(key, &name, a);
+                    }
                 }
                 CombatEvent::Health { id, fraction } => {
                     self.health_now.insert(*id, *fraction);
@@ -1859,6 +2075,25 @@ impl State {
             self.reach.retain(|id, _| seen.contains(id));
             self.dealt
                 .retain(|id, _| seen.contains(id) || self.dead.contains(id));
+            self.bolted
+                .retain(|id, _| seen.contains(id) || self.dead.contains(id));
+            // Past its moment a monster turned from as killed that is still about lived.
+            let over: Vec<u32> = self
+                .predicted
+                .iter()
+                .filter(|(_, at)| now.saturating_sub(**at) >= PREDICTED_PASS)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in over {
+                self.predicted.remove(&id);
+                if seen.contains(&id) && !self.dead.contains(&id) {
+                    self.alive_after_swap(id, now);
+                }
+            }
+            self.turned_from
+                .retain(|_, at| now.saturating_sub(*at) < PREDICTION_MEMORY);
+            self.lived
+                .retain(|_, at| now.saturating_sub(*at) < PREDICTION_MEMORY);
             self.passed.retain(|(id, _)| seen.contains(id));
             self.health_now.retain(|id, _| seen.contains(id));
             self.sized.retain(|id| seen.contains(id));
@@ -1891,7 +2126,7 @@ impl State {
             };
             let c = w.character.as_deref();
             self.drain_ready = f.held().is_some_and(|h| h.arm == Arm::Caster)
-                && self.main_kind(f).is_none()
+                && matches!(self.main_kind(f), None | Some(Arm::Caster))
                 && f.spells.iter().any(|sp| self.drain_castable(sp, c));
             let rules = &self.settings.rules;
             self.engaged = self.target.is_some()
@@ -2097,6 +2332,13 @@ impl State {
         if self.dead.contains(&m.id) || m.health.is_some_and(|h| h <= 0.0) {
             return Some(Bar::Dead);
         }
+        if self
+            .predicted
+            .get(&m.id)
+            .is_some_and(|at| self.now.saturating_sub(*at) < PREDICTED_PASS)
+        {
+            return Some(Bar::Predicted);
+        }
         if m.distance > self.settings.range + past {
             return Some(Bar::Far);
         }
@@ -2123,7 +2365,92 @@ impl State {
         {
             return Some(Bar::Bounds);
         }
+        if self.stands_in_hurt(m) {
+            return Some(Bar::InHurt);
+        }
+        if self.by_floor_hurt(m) {
+            return Some(Bar::Hurt);
+        }
+        if self.door_between(m) {
+            return Some(Bar::Door);
+        }
         None
+    }
+
+    /// Whether a closed door stands near the straight line to `m`, strictly between the two and
+    /// at about their height, as RynthAi's ClosedDoorBetween: the sight check sees only the
+    /// dungeon's walls, where a doorway is an opening, so bolts went into a shut gate. Melee
+    /// within [`SightRules::MELEE_THROUGH`] with Melee through walls on is let be.
+    fn door_between(&self, m: &Monster) -> bool {
+        if self.shut_doors.is_empty() {
+            return false;
+        }
+        let (Some(h), Some(p)) = (self.here, m.place) else {
+            return false;
+        };
+        if self.settings.sight.melee_through_walls
+            && m.distance <= SightRules::MELEE_THROUGH
+            && self.melee_for(m)
+        {
+            return false;
+        }
+        let (ax, ay, az) = h.global();
+        let (bx, by, bz) = p.global();
+        let (dx, dy) = (bx - ax, by - ay);
+        let len2 = dx * dx + dy * dy;
+        if len2 < 1e-6 {
+            return false;
+        }
+        let len = len2.sqrt();
+        self.shut_doors.iter().any(|d| {
+            let (sx, sy, sz) = d.global();
+            let t = ((sx - ax) * dx + (sy - ay) * dy) / len2;
+            let along = t * len;
+            let (ex, ey) = (ax + dx * t - sx, ay + dy * t - sy);
+            along > DOOR_END_CLEAR
+                && along < len - DOOR_END_CLEAR
+                && ex * ex + ey * ey <= DOOR_ACROSS * DOOR_ACROSS
+                && (sz - (az + (bz - az) * t)).abs() <= DOOR_HEIGHT
+        })
+    }
+
+    /// Whether `m` stands in lava, acid or the like, to be fought in melee, with
+    /// [`CombatSettings::melee_off_hazards`]: in a dungeon cell whose floor hurts that the
+    /// character is not in, or on a spot where the floor hurt the character. Near or far,
+    /// hitting the character or not, as the swing would step into it. A cell may be marked for
+    /// one pool in a room, so in the character's own cell only the spots count. A caster or an
+    /// archer reaches it from where it stands.
+    fn stands_in_hurt(&self, m: &Monster) -> bool {
+        self.settings.melee_off_hazards
+            && self.melee_for(m)
+            && m.place.is_some_and(|p| {
+                (self.hazard_cells.contains(&p.cell) && self.here.is_none_or(|h| h.cell != p.cell))
+                    || self
+                        .floor_hurt
+                        .iter()
+                        .any(|s| (s.z - p.z).abs() < 3.0 && p.across(s) < FLOOR_HURT_NEAR)
+            })
+    }
+
+    /// Whether reaching `m` would walk the character onto a floor that hurt it (lava, acid): a
+    /// melee fight, or a walk round to it out of sight, when it stands on such a spot or the
+    /// straight way to it crosses one. One within [`FLOOR_HURT_REACH`] is struck without a walk,
+    /// and a spot the character stands on is Escape Hazards' to get it off.
+    fn by_floor_hurt(&self, m: &Monster) -> bool {
+        if self.floor_hurt.is_empty() || m.distance <= FLOOR_HURT_REACH {
+            return false;
+        }
+        let (Some(h), Some(p)) = (self.here, m.place) else {
+            return false;
+        };
+        if !self.melee_for(m) && m.in_sight != Some(false) {
+            return false;
+        }
+        self.floor_hurt.iter().any(|s| {
+            (s.z - h.z).abs() < 3.0
+                && h.across(s) > FLOOR_HURT_NEAR
+                && off_way(&h, &p, s) <= FLOOR_HURT_NEAR
+        })
     }
 
     /// What passes `m` over, in words.
@@ -2139,6 +2466,10 @@ impl State {
             Bar::Reach => "the server said it is out of reach".into(),
             Bar::Floor => "it is on another floor".into(),
             Bar::Bounds => "it is outside the area hunted".into(),
+            Bar::Hurt => "the way to it goes on a floor that hurt you".into(),
+            Bar::Door => "a closed door stands between".into(),
+            Bar::InHurt => "it stands on a floor that hurt you".into(),
+            Bar::Predicted => "it should be dead of the cast in the air".into(),
             Bar::Hidden => "it is out of sight while others are in sight".into(),
             Bar::Ignored => "its rule says to leave it alone".into(),
         }
@@ -2160,12 +2491,17 @@ impl State {
     /// character and steeply, or indoors in another cell by a floor's height. A caster or an
     /// archer reaches it.
     fn elsewhere(&self, m: &Monster) -> bool {
-        let melee = match self.settings.rules.fought_of(m, &self.matching).style {
+        self.melee_for(m) && self.apart(m)
+    }
+
+    /// Whether `m` is fought in melee: its rule's style, or the weapon in hand for one set to
+    /// either.
+    fn melee_for(&self, m: &Monster) -> bool {
+        match self.settings.rules.fought_of(m, &self.matching).style {
             Style::Melee => true,
             Style::Auto => self.melee,
             _ => false,
-        };
-        melee && self.apart(m)
+        }
     }
 
     /// Whether `m` is on another floor or a ledge from the character, whatever the weapon: the
@@ -2184,27 +2520,153 @@ impl State {
             .is_some_and(|t| self.now.saturating_sub(*t) < HITTING)
     }
 
-    /// How a monster ranks among those of its priority, the least first.
+    /// How a monster ranks among those of its priority, the least first, and ties go to the
+    /// nearer (RynthAi's SchemeKey and BetterCandidate).
     fn rank(&self, m: &Monster) -> (f32, f32) {
         match self.settings.ranking {
-            Ranking::Nearest => (0.0, m.distance),
+            Ranking::Nearest => (m.distance, m.distance),
             Ranking::Weakest => (m.health.unwrap_or(1.0), m.distance),
+            Ranking::Farthest => (-m.distance, m.distance),
+            Ranking::LeastTurning => (self.turn_to(m), m.distance),
             Ranking::Attacker => (if self.hitting(m) { 0.0 } else { 1.0 }, m.distance),
         }
     }
 
-    /// The monster to fight within range and the area hunted, on the character's floor: of
-    /// those in sight while any is, the highest priority, then by the ranking. The one fought now
-    /// stays, out to a little past the range, unless one of higher priority comes or one ranks
-    /// clearly better (for the weakest, a twentieth of its health less; for one hitting the
-    /// character, when the one fought isn't). A target out of sight is kept a moment. With the
-    /// target lock it stays whatever comes, unless one hitting the character stands close while
-    /// it is farther off. The player's selection comes first.
+    /// How far the character turns to face `m`, degrees; all the way round where that isn't
+    /// known.
+    fn turn_to(&self, m: &Monster) -> f32 {
+        match (self.here, self.heading, m.place) {
+            (Some(here), Some(heading), Some(there)) => off_by(bearing(here, there), heading),
+            _ => 180.0,
+        }
+    }
+
+    /// Whether `b` ranks clearly better than `cur`, the one fought, by the ranking's margin.
+    fn clearly_better(&self, b: &Monster, cur: &Monster) -> bool {
+        let by = |margin: f32| self.rank(cur).0 - self.rank(b).0 >= margin;
+        match self.settings.ranking {
+            Ranking::Nearest | Ranking::Farthest => by(NEARER_BY),
+            Ranking::Weakest => by(WEAKER_BY),
+            Ranking::LeastTurning => by(TURNS_LESS_BY),
+            Ranking::Attacker => self.hitting(b) && !self.hitting(cur),
+        }
+    }
+
+    /// A monster turned from as killed is alive: the fight may go back to it for a while.
+    fn alive_after_swap(&mut self, id: u32, now: Duration) {
+        match self.reclaim {
+            Some((r, at, _)) if r == id && now.saturating_sub(at) <= RECLAIM_WINDOW => {
+                self.reclaim = Some((r, at, true));
+            }
+            Some((r, ..)) if r == id => self.reclaim = None,
+            _ => {}
+        }
+    }
+
+    /// Whether the cast of `spell` the server just took at `id` should kill it, as RynthAi's
+    /// EvaluateKillShot: the casts it has had are as many as kill one of its kind on average,
+    /// or the health it has left is within one cast, and nothing it is known to have left says
+    /// otherwise. Only with another monster to turn to, and not for one that lived a predicted
+    /// kill. The line to tell of it.
+    fn kill_shot(&mut self, id: u32, spell: u32, field: &Field, now: Duration) -> Option<String> {
+        let m = field.monster(id)?;
+        if self.lived.contains_key(&id) {
+            return None;
+        }
+        // Fought again after it was turned from: it lived, and is not predicted again.
+        if self.turned_from.remove(&id).is_some() {
+            self.lived.insert(id, now);
+            self.details.push(format!(
+                "{} was to die of a cast but is fought again: no kill is predicted on it again.",
+                m.name
+            ));
+            return None;
+        }
+        self.target.as_ref().filter(|t| t.id == id)?;
+        let rules = &self.settings.rules;
+        let other = field.monsters.iter().any(|o| {
+            o.id != id
+                && o.seen()
+                && !self.predicted.contains_key(&o.id)
+                && self.free(o)
+                && rules.rule_of(o, &self.matching).priority >= 0
+        });
+        if !other {
+            return None;
+        }
+        let (key, _) = self.bolted.get(&id)?;
+        let row = self.book.row(key);
+        let (dealt, casts) = self.dealt.get(&id).copied().unwrap_or_default();
+        let learned = row
+            .filter(|r| r.hits >= KILL_MIN_SAMPLES && r.damage > 0.0)
+            .map(|r| r.damage);
+        #[allow(clippy::cast_precision_loss)]
+        let per_cast = learned
+            .or_else(|| (casts > 1 && dealt > 0.0).then(|| dealt / (casts - 1) as f32))
+            .unwrap_or(0.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let by_count = row
+            .filter(|r| r.kills >= KILL_MIN_SAMPLES && r.casts > 0.0)
+            .is_some_and(|r| casts >= r.casts.round() as u32);
+        let most = self.max_health(m);
+        let by_damage =
+            matches!((most, learned), (Some(h), Some(e)) if h - dealt <= e * KILL_CONFIDENCE);
+        if !(by_count || by_damage) || per_cast <= 0.0 {
+            return None;
+        }
+        // What it is known to have left must be within half a cast past this one.
+        let reach = per_cast * KILL_VETO_REACH;
+        let share = m.health.or_else(|| self.health_now.get(&id).copied());
+        let left = share.and_then(|f| match most {
+            Some(h) => Some(f * h),
+            None => (dealt > 0.0 && f < 1.0).then(|| dealt * f / (1.0 - f)),
+        });
+        if left.is_some_and(|l| l > reach) || most.is_some_and(|h| dealt > 0.0 && h - dealt > reach)
+        {
+            return None;
+        }
+        let name = field
+            .spells
+            .iter()
+            .find(|sp| sp.id == spell)
+            .map_or("the cast", |sp| sp.name.as_str());
+        Some(format!(
+            "{} should die of {name} in the air (cast {casts}, about {} damage dealt): on to the next.",
+            m.name,
+            dealt.round()
+        ))
+    }
+
+    /// Whether an attack at the one fought is still on its way: one went out in the last
+    /// [`IN_FLIGHT`] and nothing has been heard of it since, while something landed on the
+    /// monster in the last [`COMMITTED`] (RynthAi's AttackInFlightAtLocked).
+    fn in_flight(&self, t: &Target) -> bool {
+        t.attacking.is_some()
+            && t.last_attack
+                .is_some_and(|at| self.now.saturating_sub(at) <= IN_FLIGHT)
+            && self.now.saturating_sub(t.health_at.max(t.since)) <= COMMITTED
+    }
+
+    /// The monster to fight within range and the area hunted, on the character's floor, as
+    /// RynthAi's HandleCombatTrigger picks it: of those in sight while any is, the highest
+    /// priority, then by the ranking. The player's selection comes before all of them, out to the
+    /// disengage range (Fight the monster I select). The one fought now stays while it is the
+    /// only one, out to a little past the range, and gives way to one inside the range once it is
+    /// past it. With the target lock it stays whatever comes, unless the nearest come first and
+    /// one stands on the character while it is farther off. Without the lock one of higher
+    /// priority takes over at once, and one of its own priority when it ranks clearly better by
+    /// the ranking's margin, though never while an attack at the one fought is on its way or it is
+    /// out of view. A target out of sight is kept a moment.
     fn choose(&self, field: &Field) -> Option<(Monster, i32)> {
         let rules = &self.settings.rules;
         let now = self.now;
         let candidate =
             |m: &&Monster| self.free(m) && rules.rule_of(m, &self.matching).priority >= 0;
+        let fought_now = |m: &Monster| {
+            self.target.as_ref().is_some_and(|t| {
+                t.id == m.id && t.unseen.is_none_or(|u| now.saturating_sub(u) < GRACE)
+            })
+        };
         let any_seen = field.monsters.iter().filter(candidate).any(|m| m.seen());
         let mut best: Option<(&Monster, i32)> = None;
         for m in field
@@ -2226,15 +2688,12 @@ impl State {
             }
         }
         if self.settings.selected_first {
-            if let Some(sel) = field
-                .selected
-                .and_then(|id| field.monster(id))
-                .filter(|m| candidate(m) && (m.seen() || !any_seen))
-            {
-                let p = rules.rule_of(sel, &self.matching).priority;
-                if best.is_none_or(|(_, bp)| p >= bp) {
-                    return Some((sel.clone(), p));
-                }
+            if let Some(sel) = field.selected.and_then(|id| field.monster(id)).filter(|m| {
+                self.keeps(m)
+                    && rules.rule_of(m, &self.matching).priority >= 0
+                    && (m.seen() || !any_seen || self.attacking_you(m) || fought_now(m))
+            }) {
+                return Some((sel.clone(), rules.rule_of(sel, &self.matching).priority));
             }
         }
         let cur = self.target.as_ref().and_then(|t| {
@@ -2246,28 +2705,69 @@ impl State {
                 || t.unseen.is_none_or(|u| now.saturating_sub(u) < GRACE);
             (p >= 0 && self.keeps(m) && in_view).then_some((m, p))
         });
+        // The monster turned from as killed lived: it takes the fight back from the one taken up
+        // after it, as RynthAi's ReclaimSurvivor, unless an attack is on its way.
+        if let (Some((back, at, true)), Some((c, p)), Some(t)) =
+            (self.reclaim, cur, self.target.as_ref())
+        {
+            if c.id != back
+                && now.saturating_sub(at) <= RECLAIM_WINDOW
+                && t.since >= at
+                && !self.in_flight(t)
+            {
+                if let Some(m) = field.monster(back).filter(|m| self.free(m)) {
+                    let bp = rules.rule_of(m, &self.matching).priority;
+                    if bp >= p {
+                        return Some((m.clone(), bp));
+                    }
+                }
+            }
+        }
         let Some((b, bp)) = best else {
             return cur.map(|(m, p)| (m.clone(), p));
         };
         if let Some((cur, p)) = cur {
+            if b.id == cur.id {
+                return Some((cur.clone(), p));
+            }
+            // Past the range it is kept only while nothing inside the range is to be fought: the
+            // reach past it keeps a lone monster at the edge, not one that holds off those the
+            // range takes in.
+            if !self.free(cur) {
+                return Some((b.clone(), bp));
+            }
+            let Some(t) = self.target.as_ref() else {
+                return Some((cur.clone(), p));
+            };
+            let fresh = t.unseen.is_none() && t.missing.is_none();
             if self.settings.target_lock {
-                let on_you = field
-                    .monsters
-                    .iter()
-                    .filter(candidate)
-                    .filter(|m| m.id != cur.id && m.distance <= ON_YOU && self.hitting(m))
-                    .min_by(|a, b| a.distance.total_cmp(&b.distance));
-                if let Some(o) = on_you.filter(|_| cur.distance > LOCKED_FAR) {
-                    return Some((o.clone(), rules.rule_of(o, &self.matching).priority));
+                match self.settings.ranking {
+                    // RynthAi's LockGivesWayToMonsterOnYou.
+                    Ranking::Nearest
+                        if fresh && b.distance <= ON_YOU && cur.distance > LOCKED_FAR =>
+                    {
+                        return Some((b.clone(), bp));
+                    }
+                    // Pyreal's own: one hitting the character close by.
+                    Ranking::Attacker => {
+                        let on_you = field
+                            .monsters
+                            .iter()
+                            .filter(candidate)
+                            .filter(|m| m.id != cur.id && m.distance <= ON_YOU && self.hitting(m))
+                            .min_by(|a, b| a.distance.total_cmp(&b.distance));
+                        if let Some(o) = on_you.filter(|_| cur.distance > LOCKED_FAR) {
+                            return Some((o.clone(), rules.rule_of(o, &self.matching).priority));
+                        }
+                    }
+                    _ => {}
                 }
                 return Some((cur.clone(), p));
             }
-            let clearly = match self.settings.ranking {
-                Ranking::Nearest => false,
-                Ranking::Weakest => self.rank(b).0 < self.rank(cur).0 - WEAKER_BY,
-                Ranking::Attacker => self.hitting(b) && !self.hitting(cur),
-            };
-            if p > bp || (p == bp && !clearly) {
+            if bp > p {
+                return Some((b.clone(), bp));
+            }
+            if p > bp || !fresh || self.in_flight(t) || !self.clearly_better(b, cur) {
                 return Some((cur.clone(), p));
             }
         }
@@ -2477,14 +2977,34 @@ impl State {
         }
     }
 
+    /// Whether the character can cast caster `w`'s element, as RynthAi's canCast: Void Magic for
+    /// a Nether one, War Magic for another element, either for one with none.
+    fn casts_with(&self, w: &Weapon) -> bool {
+        let Some((war, void)) = self.schools else {
+            return true;
+        };
+        let nether = w.damage & DamageType::Nether.mask() != 0;
+        let other = DamageType::ELEMENTS
+            .iter()
+            .any(|t| *t != DamageType::Nether && w.damage & t.mask() != 0);
+        match (nether, other) {
+            (true, false) => void,
+            (false, true) => war,
+            _ => war || void,
+        }
+    }
+
     /// The weapons a rule set to pick its weapon chooses from: the listed ones, or every one
     /// carried when none is listed; of those, the ones that can be fought with now, of the
-    /// fighter's main kind (thrown weapons go with any).
+    /// fighter's main kind (thrown weapons go with a melee weapon or a launcher). A caster counts
+    /// for a mage when the character can cast its element.
     fn listed<'f>(&self, field: &'f Field) -> impl Iterator<Item = &'f Weapon> + use<'f, '_> {
         let kind = self.main_kind(field);
         let any = !self.weapons_listed(field);
+        let mage = kind == Some(Arm::Caster);
         field.weapons.iter().filter(move |w| {
-            w.arm != Arm::Caster
+            (w.arm != Arm::Caster || (mage && self.casts_with(w)))
+                && (w.arm != Arm::Thrown || !mage)
                 && !w.off_hand
                 && (any
                     || self
@@ -2497,8 +3017,9 @@ impl State {
         })
     }
 
-    /// The weapon a rule's style fights with, when it has one: a caster for a school of magic,
-    /// else the best of the listed weapons of its kind by the table's row, the one held first.
+    /// The weapon a rule's style fights with, when it has one: the best of the listed weapons of
+    /// its kind by the table's row, the one held first, a caster of its school for War or Void
+    /// and the caster debuffs are cast with for Life.
     fn styled<'f>(
         &self,
         monster: &Monster,
@@ -2513,15 +3034,22 @@ impl State {
         }
         let kind = match rule.style {
             Style::Auto => return None,
-            s if s.casts() => return Some(self.caster(field).or_else(|| self.in_hand(field))),
+            Style::War | Style::Void => Arm::Caster,
+            Style::Drain => return Some(self.caster(field).or_else(|| self.in_hand(field))),
             Style::Missile => Arm::Missile,
-            _ => Arm::Melee,
+            Style::Melee => Arm::Melee,
+        };
+        // War never casts Nether and Void nothing else, as RynthAi's styles.
+        let void = rule.style == Style::Void;
+        let school = move |w: &Weapon| {
+            w.arm != Arm::Caster
+                || (self.casts_with(w) && (w.damage & DamageType::Nether.mask() != 0) == void)
         };
         let any = !self.weapons_listed(field);
-        let pool = || {
+        let pool = move || {
             field.weapons.iter().filter(move |w| {
-                w.arm != Arm::Caster
-                    && w.arm.kind() == kind
+                w.arm.kind() == kind
+                    && school(w)
                     && !w.off_hand
                     && (any
                         || self
@@ -2533,8 +3061,12 @@ impl State {
             })
         };
         let share = |t| self.table.share(monster, t);
-        // With no weapon of that kind carried, the weapon is chosen as if no style were asked.
-        pool().next()?;
+        // With no weapon of that kind carried, the weapon is chosen as if no style were asked,
+        // and a school of magic takes the caster debuffs are cast with.
+        if pool().next().is_none() {
+            return (kind == Arm::Caster)
+                .then(|| self.caster(field).or_else(|| self.in_hand(field)));
+        }
         let best = choose::best_weapon(pool(), &share).map(|(w, ..)| w);
         let held = pool().find(|w| w.held);
         Some(match (best, held) {
@@ -2591,12 +3123,12 @@ impl State {
         match &rule.weapon {
             WeaponChoice::Named(n) => named(n).or_else(|| self.in_hand(field)),
             WeaponChoice::Auto => self
-                .slayer(monster, field)
+                .slayer(monster, rule, field)
                 .or_else(|| self.caster_kept(field))
-                .or_else(|| self.best_listed(monster, field))
+                .or_else(|| self.best_listed(monster, rule, field))
                 .or_else(|| self.in_hand(field)),
             WeaponChoice::Default => self
-                .slayer(monster, field)
+                .slayer(monster, rule, field)
                 .or_else(|| any.and_then(named))
                 .or_else(|| self.settings.weapon.as_deref().and_then(named))
                 .or_else(|| self.in_hand(field)),
@@ -2617,7 +3149,7 @@ impl State {
             return w;
         }
         if rule.weapon == WeaponChoice::Auto {
-            if let Some(w) = self.slayer(monster, field) {
+            if let Some(w) = self.slayer(monster, rule, field) {
                 return Some(w);
             }
             if let Some(w) = self.caster_kept(field) {
@@ -2632,7 +3164,7 @@ impl State {
                     .or_else(|| self.in_hand(field));
             }
             if rule.damage.is_none() {
-                if let Some(w) = self.best_listed(monster, field) {
+                if let Some(w) = self.best_listed(monster, rule, field) {
                     return Some(w);
                 }
             }
@@ -2691,7 +3223,147 @@ impl State {
             })
     }
 
-    /// The attack spell to cast at `monster`, scored by the damage it is expected to do a cast
+    /// The War or Void spell to cast, as RynthAi's FindBestShapedSpell picks it: the element
+    /// is the rule's, else the held caster's own, else `damage`, and the school is Void for
+    /// Nether and War for the rest (War's Fire for Nether without Void). A ring goes first when
+    /// enough monsters stand within Ring Range, then a wall when enough stand in its path, then a
+    /// blast when Blast Range is set and enough stand in its fan, else the rule's shape: an arc,
+    /// a streak, a blast or a bolt, the first of them it has on. An arc that would meet a ceiling
+    /// gives way to the rule's streak, else its blast, else a bolt. The highest level the spell
+    /// levels allow is cast; with no blast known, or no streak in a blocked arc's place, a bolt.
+    /// With no spell of that element another is cast, in RynthAi's order. A rule with no shape
+    /// chosen casts bolts, and rings, walls and blasts where their ranges are set.
+    #[allow(clippy::too_many_arguments)]
+    fn ladder(
+        &self,
+        rule: &MonsterRule,
+        field: &Field,
+        c: Option<&Character>,
+        near: Reaches,
+        walled: bool,
+        wand: Option<DamageType>,
+        damage: Option<DamageType>,
+    ) -> Option<AttackPlan> {
+        if !rule.spells {
+            return None;
+        }
+        let set = &self.settings;
+        let enough = |n: usize, wanted: u32| n >= wanted.max(1) as usize;
+        let any = rule.shapes.is_empty();
+        let on = |sh: Shape| rule.shapes.contains(&sh);
+        let (arc, streak) = (on(Shape::Arc), on(Shape::Streak));
+        let bolt = any || on(Shape::Bolt);
+        let blast = on(Shape::Blast) || (any && set.blast_range > 0.0);
+        let (ring, wall) = (any || on(Shape::Ring), any || on(Shape::Wall));
+        let trained = |school: School| c.is_none_or(|c| c.skill(school.skill()).trained);
+        let (war, void) = (trained(School::War), trained(School::Void));
+        if !(war || void) {
+            return None;
+        }
+        // Blast Range set makes the blast wait for its fan, as the ring waits for its count.
+        let blast_waits = blast && set.blast_range > 0.0;
+        let other = if arc {
+            Shape::Arc
+        } else if streak {
+            Shape::Streak
+        } else {
+            Shape::Bolt
+        };
+        let base = if blast_waits {
+            if enough(near.fan, set.blast_targets) {
+                Shape::Blast
+            } else {
+                other
+            }
+        } else if !arc && !streak && blast {
+            Shape::Blast
+        } else {
+            other
+        };
+        let ring_due = ring && set.ring_range > 0.0 && enough(near.ring, set.ring_targets);
+        let wall_due = wall && set.wall_range > 0.0 && enough(near.corridor, set.wall_targets);
+        let (shape, gave_way) = if base == Shape::Arc && walled {
+            let instead = if streak {
+                Shape::Streak
+            } else if blast && !blast_waits {
+                Shape::Blast
+            } else {
+                Shape::Bolt
+            };
+            (instead, true)
+        } else {
+            (base, false)
+        };
+        let usable = |sp: &&CombatSpell| {
+            !self.no_components.contains_key(&sp.id) && self.leveled(sp, c) && trained(sp.school)
+        };
+        let pick = |t: DamageType| -> Option<(CombatSpell, usize)> {
+            let use_void = match rule.style {
+                Style::Void => true,
+                Style::War => false,
+                _ => t == DamageType::Nether,
+            };
+            let (school, t) = match (use_void && void) || !war {
+                true => (School::Void, DamageType::Nether),
+                false if t == DamageType::Nether => (School::War, DamageType::Fire),
+                false => (School::War, t),
+            };
+            let best = |sh: Shape| {
+                field
+                    .spells
+                    .iter()
+                    .filter(usable)
+                    .filter(|sp| sp.school == school && sp.kind == SpellKind::Attack(sh, t))
+                    .max_by(|a, b| {
+                        // A lower level that keeps the mana kept for Stamina to Mana first.
+                        let keeps = |sp: &CombatSpell| c.is_none_or(|c| !c.spends_reserve(sp.mana));
+                        keeps(a)
+                            .cmp(&keeps(b))
+                            .then(a.level.cmp(&b.level))
+                            .then(b.mana.cmp(&a.mana))
+                            .then(b.id.cmp(&a.id))
+                    })
+            };
+            if ring_due {
+                if let Some(sp) = best(Shape::Ring) {
+                    return Some((sp.clone(), near.ring));
+                }
+            }
+            if wall_due {
+                if let Some(sp) = best(Shape::Wall) {
+                    return Some((sp.clone(), near.corridor.min(5)));
+                }
+            }
+            let bolt_instead = shape == Shape::Blast || (gave_way && shape == Shape::Streak);
+            let sp = best(shape).or_else(|| best(Shape::Bolt).filter(|_| bolt_instead))?;
+            let hits = match sp.kind {
+                SpellKind::Attack(Shape::Blast, _) => near.fan.clamp(1, 3),
+                _ => 1,
+            };
+            Some((sp.clone(), hits))
+        };
+        if !(arc || streak || blast || bolt || ring || wall) {
+            return None;
+        }
+        let first = rule
+            .damage
+            .or_else(|| wand.filter(|w| pick(*w).is_some()))
+            .or(damage);
+        let (sp, hits) = first
+            .into_iter()
+            .chain(FALLBACK_ORDER.into_iter().filter(|t| Some(*t) != first))
+            .find_map(pick)?;
+        Some(AttackPlan {
+            reserve: c.is_some_and(|c| c.spends_reserve(sp.mana)),
+            spell: sp,
+            score: 1.0,
+            hits: u32::try_from(hits).unwrap_or(1),
+        })
+    }
+
+    /// The attack spell to cast at `monster`: by RynthAi's ladder ([`Self::ladder`]) for any
+    /// rule but one fought with Life Magic. A Life rule, and a mage with no War or Void spell to
+    /// cast, take the spell scored by the damage it is expected to do a cast
     /// (a point of mana a cast when mana is low): its chance of being cast, the share of its
     /// element that gets through, the monsters its shape reaches, and for a drain the monster's
     /// health left, so a drain opens on a monster with much health and a bolt finishes it. A drain also counts
@@ -2717,14 +3389,6 @@ impl State {
                     0.0
                 }
             })
-        };
-        // A school the character hasn't trained is no style to keep to: any is cast then.
-        let schooled = |school: School| c.is_none_or(|c| c.skill(school.skill()).trained);
-        let style_ok = |sp: &CombatSpell| match rule.style {
-            Style::War => sp.school == School::War || !schooled(School::War),
-            Style::Void => sp.school == School::Void || !schooled(School::Void),
-            Style::Drain => matches!(sp.kind, SpellKind::Drain(Vital::Health) | SpellKind::Harm),
-            _ => true,
         };
         // An arc that would meet a ceiling on its way is not cast; where a rule asks for arcs a
         // bolt goes in its place, as RynthAi casts.
@@ -2811,9 +3475,24 @@ impl State {
         let in_fan = in_path(set.blast_range, &|along, off| off <= along * BLAST_FAN);
         let in_corridor = in_path(set.wall_range, &|_, off| off <= WALL_HALF_WIDTH);
         let enough = |n: usize, wanted: u32| n >= wanted.max(1) as usize;
+        if !rule.spells {
+            return None;
+        }
+        // Any rule but Life's casts War and Void as RynthAi does. Where none of either can be
+        // cast, a Life mage drains.
+        if rule.style != Style::Drain {
+            let near = Reaches {
+                ring,
+                fan: in_fan,
+                corridor: in_corridor,
+            };
+            if let Some(plan) = self.ladder(rule, field, c, near, walled, wand, damage) {
+                return Some(plan);
+            }
+        }
         let mut plans: Vec<AttackPlan> = Vec::new();
         for sp in &field.spells {
-            if self.no_components.contains_key(&sp.id) || !style_ok(sp) || !self.leveled(sp, c) {
+            if self.no_components.contains_key(&sp.id) || !self.leveled(sp, c) {
                 continue;
             }
             let p = chance(sp);
@@ -2947,16 +3626,16 @@ impl State {
             .or_else(|| casters().next())
     }
 
-    /// Whether the weapons list names a weapon a rule may pick: a weapon carried that is no
-    /// caster. A list of only casters, shields and items no longer carried leaves every weapon
-    /// carried to pick.
+    /// Whether the weapons list names a weapon a rule may pick: a weapon carried, or a caster
+    /// carried for a character whose list starts with one. A list of only shields and items no
+    /// longer carried leaves every weapon carried to pick.
     fn weapons_listed(&self, field: &Field) -> bool {
+        let mage = self.main_kind(field) == Some(Arm::Caster);
         self.settings.weapons.iter().any(|n| {
             let n = n.trim();
-            field
-                .weapons
-                .iter()
-                .any(|w| w.arm != Arm::Caster && w.name.eq_ignore_ascii_case(n))
+            field.weapons.iter().any(|w| {
+                (w.arm != Arm::Caster || (mage && !w.off_hand)) && w.name.eq_ignore_ascii_case(n)
+            })
         })
     }
 
@@ -3181,11 +3860,18 @@ impl State {
     /// An attack or a walk to `id` failed for a reason of its own: after a few in a row it is
     /// left alone, unless it hurt the character just now.
     fn missed(&mut self, id: u32, now: Duration, why: &str) {
+        self.missed_named(id, None, now, why);
+    }
+
+    /// As [`Self::missed`], with the monster's name where it is known apart from the target.
+    fn missed_named(&mut self, id: u32, seen: Option<String>, now: Duration, why: &str) {
         let name = self
             .target
             .as_ref()
+            .filter(|t| t.id == id)
             .map(|t| t.name.clone())
-            .unwrap_or_default();
+            .or(seen)
+            .unwrap_or_else(|| "A monster".to_owned());
         let tries = self.settings.tries.max(1);
         let failed = self
             .target
@@ -3441,10 +4127,13 @@ impl State {
         Aimed::Turn(wanted)
     }
 
-    /// The kind of fighter the character is: that of the first listed weapon carried, else of the
-    /// melee weapon or launcher held or put away to debuff. `None` when nothing says.
+    /// The kind of fighter the character is: that of the first listed weapon carried, a caster
+    /// among them as RynthAi's main kind, else of the melee weapon or launcher held or put away
+    /// to debuff. `None` when nothing says.
     fn main_kind(&self, field: &Field) -> Option<Arm> {
         let fighting = |w: &&Weapon| matches!(w.arm, Arm::Melee | Arm::Missile);
+        // A caster makes a mage only of a character with War or Void Magic to attack with.
+        let mage = self.schools.is_none_or(|(war, void)| war || void);
         self.settings
             .weapons
             .iter()
@@ -3452,7 +4141,7 @@ impl State {
                 field
                     .weapons
                     .iter()
-                    .filter(fighting)
+                    .filter(|w| fighting(w) || (mage && w.arm == Arm::Caster && !w.off_hand))
                     .find(|w| w.name.eq_ignore_ascii_case(n.trim()))
             })
             .or_else(|| field.held().filter(fighting))
@@ -3472,10 +4161,26 @@ impl State {
             .or_else(|| self.listed(field).next())
     }
 
-    /// The slayer of `monster`'s kind among the listed weapons, the biggest bonus first.
-    fn slayer<'f>(&self, monster: &Monster, field: &'f Field) -> Option<&'f Weapon> {
+    /// The slayer of `monster`'s kind among the listed weapons, the biggest bonus first. With
+    /// [`CombatSettings::slayer_element`], only one of the element wanted where a listed weapon
+    /// has it.
+    fn slayer<'f>(
+        &self,
+        monster: &Monster,
+        rule: &MonsterRule,
+        field: &'f Field,
+    ) -> Option<&'f Weapon> {
         let kind = monster.species?;
+        let wanted = if self.settings.slayer_element {
+            let share = |t| self.table.share(monster, t);
+            rule.damage
+                .or_else(|| choose::best_weapon(self.listed(field), &share).map(|(_, t, _)| t))
+                .filter(|t| self.listed(field).any(|w| w.damage & t.mask() != 0))
+        } else {
+            None
+        };
         self.listed(field)
+            .filter(|w| wanted.is_none_or(|t| w.damage & t.mask() != 0))
             .filter_map(|w| {
                 let (k, bonus) = w.slayer?;
                 let bonus = bonus.unwrap_or(SLAYER_UNKNOWN);
@@ -3492,8 +4197,13 @@ impl State {
     /// The best listed weapon against `monster` by the table's row: a slayer of its kind first,
     /// and the weapon held kept unless the best gets [`CombatSettings::swap_gain_percent`] more
     /// through.
-    fn best_listed<'f>(&self, monster: &Monster, field: &'f Field) -> Option<&'f Weapon> {
-        if let Some(w) = self.slayer(monster, field) {
+    fn best_listed<'f>(
+        &self,
+        monster: &Monster,
+        rule: &MonsterRule,
+        field: &'f Field,
+    ) -> Option<&'f Weapon> {
+        if let Some(w) = self.slayer(monster, rule, field) {
             return Some(w);
         }
         let share = |t| self.table.share(monster, t);
@@ -4097,8 +4807,13 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         s.watch_idle(view.world, view.now);
     }
 
-    // Peace Mode When Idle goes beside the turn, so a walk or a pick up under way goes on.
+    // Peace Mode When Idle goes beside the turn, so a walk or a pick up under way goes on. It
+    // waits while looting has work, as RynthAi's HoldIdlePeace: on ACE a stance change cancels
+    // the server's walk or turn to a corpse being opened.
     fn background(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        if view.world.looting {
+            return None;
+        }
         let now = view.now;
         let mut s = self.s.borrow_mut();
         s.peace_due(now).then(|| s.idle_peace(now))
@@ -4255,10 +4970,15 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             s.reach.remove(&m.id);
         }
         if s.target.as_ref().is_none_or(|t| t.id != m.id) {
+            let switched = s
+                .target
+                .as_ref()
+                .is_some_and(|t| !s.dead.contains(&t.id) && field.monster(t.id).is_some());
             s.target = Some(Target {
                 id: m.id,
                 name: m.name.clone(),
                 since: now,
+                switched,
                 health: m.health,
                 health_at: now,
                 stepped: now,
@@ -4269,6 +4989,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 place: m.place,
                 answered: Vec::new(),
                 attacking: None,
+                last_attack: None,
                 unseen: None,
                 missing: None,
             });
@@ -4447,7 +5168,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         // A monster a drain could open on is appraised once for its most health, so the drain
         // can be weighed against a bolt.
         let casting = field.held().is_some_and(|w| w.arm == Arm::Caster) || rule.style.casts();
-        if casting && rule.attack && s.wants_size(&m, &field, c) {
+        if casting && rule.attack && rule.spells && s.wants_size(&m, &field, c) {
             s.sized.insert(m.id);
             s.sent = Some(Sent::Appraise(m.id));
             return Step::Act(
@@ -4641,6 +5362,13 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             if c.is_some_and(|c| !c.items_ready) {
                 return Step::Working;
             }
+            // A monster switched to may change again: the swap waits a moment first.
+            let settling = s.target.as_ref().is_some_and(|t| {
+                t.switched && now.saturating_sub(t.since) < s.settings.switch_wait
+            });
+            if settling && held.is_some() && s.put_back != Some(w.id) {
+                return Step::Working;
+            }
             if let Some(step) = s.clear_off_hand(w, &field, c) {
                 return step;
             }
@@ -4727,6 +5455,20 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         }
         if held.as_ref().is_some_and(|w| w.arm == Arm::Caster) {
             let here = view.world.position;
+            // A rule with no shape box on casts nothing at it, as RynthAi's.
+            if !rule.spells {
+                if s.retrying(m.id, &rule) {
+                    s.say(format!("Waiting to debuff {} again.", m.name), false);
+                    return Step::Working;
+                }
+                s.leave(
+                    m.id,
+                    &m.name,
+                    now,
+                    "its rule casts no attack spell at it, and it is debuffed.",
+                );
+                return Step::Done("debuffed".into());
+            }
             let Some(plan) = s.choose_attack(&m, &rule, &field, c, here, damage) else {
                 s.leave(
                     m.id,
@@ -4761,6 +5503,14 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             }
             s.last_spell = Some((now, m.id));
             s.say(format!("Casting {} at {}.", sp.name, m.name), false);
+            let caster = field.held().map_or(0, |w| w.id);
+            s.bolted.insert(
+                m.id,
+                (
+                    kill_shot::Key::new(caster, m.wcid, &m.name, sp.id),
+                    m.name.clone(),
+                ),
+            );
             s.sent = Some(Sent::Bolt {
                 target: m.id,
                 spell: sp.id,
@@ -4769,6 +5519,7 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             s.last_debuff = None;
             if let Some(tt) = s.target.as_mut() {
                 tt.attacking.get_or_insert(now);
+                tt.last_attack = Some(now);
             }
             return Step::Act(act(
                 ActionKind::Cast,
@@ -4823,17 +5574,21 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         s.last_debuff = None;
         if let Some(tt) = s.target.as_mut() {
             tt.attacking.get_or_insert(now);
+            tt.last_attack = Some(now);
         }
-        Step::Act(act(
-            ActionKind::Attack,
-            AutoDomain::Combat,
-            Command::Attack {
-                target: m.id,
-                height,
-                power: f32::from(power) / 100.0,
-            },
-            &format!("attacking {} {} at {power} percent", m.name, height.key()),
-        ))
+        Step::Act(
+            act(
+                ActionKind::Attack,
+                AutoDomain::Combat,
+                Command::Attack {
+                    target: m.id,
+                    height,
+                    power: f32::from(power) / 100.0,
+                },
+                &format!("attacking {} {} at {power} percent", m.name, height.key()),
+            )
+            .with_timeout(ATTACK_WAIT),
+        )
     }
 
     fn answered(&mut self, answer: &Answer, view: &View<'_>) -> After {
@@ -4861,6 +5616,14 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     s.stall.filter(|(_, _, st)| *st <= at && !flight.is_zero())
                 {
                     s.stall = Some((id, n, step_at + flight));
+                }
+            }
+            // Waiting on its own attack's answer is time in the fight, not a pause that starts
+            // the stall clock again: else an attack the server never answers never reaches the
+            // ladder.
+            if matches!(sent, Some(Sent::Attack(_) | Sent::Bolt { .. })) {
+                if let Some(t) = s.target.as_mut() {
+                    t.stepped = now;
                 }
             }
         }
@@ -4939,6 +5702,20 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                     t.failed = 0;
                     t.answered.push(now);
                 }
+                if let Sent::Bolt { spell, .. } = sent {
+                    let ring = field.spells.iter().any(|sp| {
+                        sp.id == spell && matches!(sp.kind, SpellKind::Attack(Shape::Ring, _))
+                    });
+                    if !ring {
+                        if let Some(line) = s.kill_shot(id, spell, &field, now) {
+                            s.predicted.insert(id, now);
+                            s.turned_from.insert(id, now);
+                            s.reclaim = Some((id, now, false));
+                            s.target = None;
+                            s.details.push(line);
+                        }
+                    }
+                }
                 After::More
             }
             // The server says the monster is out of reach: passed over until it comes nearer.
@@ -4985,8 +5762,15 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
                 }
                 After::More
             }
+            // A swing at a monster that died meanwhile is refused: that says nothing of it.
+            (Some(Sent::Attack(id) | Sent::Bolt { target: id, .. }), Answer::Failed(_))
+                if s.dead.contains(&id) =>
+            {
+                After::More
+            }
             (Some(Sent::Attack(id) | Sent::Bolt { target: id, .. }), Answer::Failed(why)) => {
-                s.missed(id, now, &format!("attacks keep failing ({why})."));
+                let name = field.monster(id).map(|m| m.name.clone());
+                s.missed_named(id, name, now, &format!("attacks keep failing ({why})."));
                 After::More
             }
             (Some(sent @ (Sent::Summon(_) | Sent::Refill(_))), _)
@@ -5050,6 +5834,38 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
             ..Report::default()
         }
     }
+}
+
+/// A cast is taken as the kill when the health left is within this share of one cast's damage.
+const KILL_CONFIDENCE: f32 = 0.8;
+/// The casts a learned average needs before it is trusted.
+const KILL_MIN_SAMPLES: u32 = 3;
+/// No kill is predicted while the monster is known to have more than this many casts' health.
+const KILL_VETO_REACH: f32 = 1.5;
+/// How long a monster turned from as killed is passed over.
+const PREDICTED_PASS: Duration = Duration::from_secs(2);
+/// How long a monster turned from, or one that lived a predicted kill, is remembered.
+const PREDICTION_MEMORY: Duration = Duration::from_secs(600);
+/// How long after the swap the fight goes back to a monster that lived it.
+const RECLAIM_WINDOW: Duration = Duration::from_secs(10);
+
+/// A closed door this near the line to a monster, sideways, is in the way: half a 3.3 metre
+/// dungeon doorway.
+const DOOR_ACROSS: f32 = 1.6;
+/// A door this near either end, the character standing in the doorway, is not between.
+const DOOR_END_CLEAR: f32 = 0.25;
+/// A door more than this above or below the line where it passes is on another floor.
+const DOOR_HEIGHT: f32 = 3.0;
+
+/// How far `s` lies across the ground from the straight way from `a` to `b`, metres.
+fn off_way(a: &Place, b: &Place, s: &Place) -> f32 {
+    let (ax, ay, _) = a.global();
+    let (bx, by, _) = b.global();
+    let (sx, sy, _) = s.global();
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = (dx * dx + dy * dy).max(1e-6);
+    let t = (((sx - ax) * dx + (sy - ay) * dy) / len2).clamp(0.0, 1.0);
+    ((ax + dx * t - sx).powi(2) + (ay + dy * t - sy).powi(2)).sqrt()
 }
 
 fn share((cur, most): (u32, u32)) -> f32 {

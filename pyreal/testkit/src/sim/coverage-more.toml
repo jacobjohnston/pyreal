@@ -10,7 +10,7 @@ follow = []
 macros = []
 multi_client = []
 combat = ["stance-before-the-first-swing", "potions-on-cooldown", "unmet-weapon-never-wielded", "shield-off-for-the-two-hander", "strangers-hunt-the-camp", "top-off-between-fights", "life-mage-drinks-no-potions", "combat-gets-the-turn-when-heals-fail", "unhurtable-left-for-the-other", "quiver-runs-out", "a-pack-of-four-gets-a-ring", "a-drain-opens-on-a-hardy-monster", "corpse-that-never-opens", "two-slots-kept-free", "known-scroll-left", "meta-command-words", "recall-on-death-by-spell", "recall-on-death-by-item", "outdoor-hunt-goes-to-monsters", "dungeon-rooms-found-under-attack", "glenden-wood-hunt-eor", "glenden-wood-kills-looted-eor", "holtburg-hunt-eor", "metas-follow-the-pause", "combat-keeps-heal-and-buff-on", "meta-rests-combat-while-selling", "combat-refused-where-heal-is-not-allowed", "metas-load-from-the-folder", "vt-meta-load", "loot-run-keeps-the-controls", "left-monster-fought-when-it-hits", "attacker-behind-a-wall-not-chased", "unplaced-attacker-is-fought", "drain-heals-in-a-fight", "fight-outranks-a-begun-corpse", "struck-mid-walk-fights", "unseen-monster-behind-a-wall-is-no-fight", "loot-starves-after-8-seconds"]
-combat_route = ["lever-door-takes-a-moment", "lava-on-the-way", "straight-walk-into-a-short-wall", "route-recall-point", "route-portal-point", "portal-walk-holds", "lava-walked-out-of-and-round", "lever-pulled-before-the-door"]
+combat_route = ["lever-door-takes-a-moment", "lava-on-the-way", "straight-walk-into-a-short-wall", "route-recall-point", "route-portal-point", "portal-walk-holds", "lever-pulled-before-the-door"]
 combat_roam = ["outdoor-hunt-goes-to-monsters", "dungeon-rooms-found-under-attack", "glenden-wood-patrol-eor", "glenden-wood-patrol-2005", "glenden-wood-patrol-1999", "glenden-wood-hunt-eor", "glenden-wood-kills-looted-eor", "magma-tubes-patrol-1999", "virindi-fort-levers-2005", "crater-caves-patrol-eor", "holtburg-hunt-eor", "glenden-wood-patrol-round-eor", "loot-run-keeps-the-controls", "unplaced-attacker-is-fought"]
 combat_unattended = ["recall-on-death-by-spell", "recall-on-death-by-item"]
 
@@ -26,6 +26,7 @@ combat_unattended = ["recall-on-death-by-spell", "recall-on-death-by-item"]
 "Metas" = ["meta-command-words", "meta-reads-rynthai-conditions", "metas-follow-the-pause", "meta-rests-combat-while-selling", "combat-refused-where-heal-is-not-allowed", "metas-load-from-the-folder", "vt-meta-load"]
 
 [gaps]
+"lava-on-the-way" = "nav:203: a route laid across lava walks back into it after each escape, as RynthAi's route does"
 
 # High-impact rows: status in the review, then the scenarios that cover them.
 [rows]
@@ -141,8 +142,8 @@ combat_unattended = ["recall-on-death-by-spell", "recall-on-death-by-item"]
 "nav:375" = { status = "Missing", scenarios = [] }
 "nav:390" = { status = "Missing", scenarios = [] }
 "nav:429" = { status = "Partial", scenarios = [] }
-"nav:432" = { status = "Planned", scenarios = ["lava-on-the-way", "lava-walked-out-of-and-round"] }
-"nav:433" = { status = "Planned", scenarios = ["lava-walked-out-of-and-round"] }
+"nav:432" = { status = "Planned", scenarios = ["lava-on-the-way"] }
+"nav:433" = { status = "Planned", scenarios = [] }
 "nav:485" = { status = "Planned", scenarios = [] }
 "nav:499" = { status = "Partial", scenarios = ["glenden-wood-patrol-eor", "glenden-wood-patrol-2005", "glenden-wood-patrol-1999", "magma-tubes-patrol-1999", "crater-caves-patrol-eor"] }
 "nav:511" = { status = "Have", scenarios = ["glenden-wood-hunt-eor"] }

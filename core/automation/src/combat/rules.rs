@@ -153,7 +153,8 @@ pub enum Style {
     War,
     /// Void Magic's nether spells.
     Void,
-    /// Life Magic's Drain Health and Harm.
+    /// Life Magic's Drain Health and Harm, weighed against the rule's War and Void shapes by
+    /// the damage each does a cast and the health a drain gives back.
     Drain,
 }
 
@@ -219,8 +220,12 @@ pub struct MonsterRule {
     pub power_mode: PowerMode,
     /// How it is fought.
     pub style: Style,
-    /// The spell shapes it may be fought with; empty for any.
+    /// The spell shapes it may be fought with; empty casts bolts, and rings, walls and blasts
+    /// where their ranges are set.
     pub shapes: Vec<super::Shape>,
+    /// Attack spells are cast at it. Off, a caster only debuffs it, while a melee or missile
+    /// weapon still swings, as with a RynthAi rule that has no shape box on.
+    pub spells: bool,
     /// A vulnerability of this type is cast too, after the one of the damage it is fought with.
     pub second_vulnerability: Option<DamageType>,
     /// The off hand while fighting it, where it differs from the fight's.
@@ -258,6 +263,7 @@ impl Default for MonsterRule {
             power_mode: PowerMode::Set,
             style: Style::Auto,
             shapes: Vec::new(),
+            spells: true,
             second_vulnerability: None,
             off_hand: None,
             off_hand_item: None,
@@ -350,6 +356,9 @@ impl MonsterRule {
             WeaponChoice::Default => {}
         }
         s.push('.');
+        if self.attack && !self.spells {
+            s.push_str(" A caster only debuffs it. A melee or missile weapon still attacks it.");
+        }
         match self.power_mode {
             PowerMode::Set => {}
             PowerMode::High => s.push_str(" Attack it at full power."),
