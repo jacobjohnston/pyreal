@@ -114,6 +114,7 @@ pub mod shore;
 pub mod skin;
 pub mod sky;
 pub mod snow;
+pub mod snowed;
 pub mod sparks;
 pub mod spell_acid;
 pub mod spell_armor;
@@ -124,11 +125,13 @@ pub mod spell_frost;
 pub mod spell_haze;
 pub mod spell_lightning;
 pub mod spell_ring;
+pub mod spell_sigil;
 pub mod stream;
 pub mod temporal;
 pub mod terrain;
 pub mod vendor_scale;
 pub mod water;
+pub mod wear_patterns;
 pub mod weather;
 pub mod webs;
 pub mod wind;
@@ -193,8 +196,9 @@ pub struct Engine {
     pub clearings: Vec<glam::Vec3>,
     /// The loaded area's land field, when an area is loaded.
     pub land: Option<land::LandField>,
-    /// Where the snowy land's share was last worked out, and what it was.
-    snow_share_at: Option<(glam::Vec3, u32, f32)>,
+    /// Where the snowy land's share was last worked out, what it was, and whether the land held
+    /// any snow.
+    snow_share_at: Option<(glam::Vec3, u32, f32, bool)>,
     /// The scripted objects and their particles.
     pub particles: particles::Particles,
     /// The flames drawn where objects burn.
@@ -312,6 +316,7 @@ impl Engine {
         self.particles.hosts.clear();
         self.particles.external.clear();
         self.snow_share_at = None;
+        self.renderer.shelter_kept = None;
         self.renderer.water.sim = water::Sim::default();
         self.renderer.water.area = None;
         self.renderer.temporal.reset();
@@ -339,6 +344,7 @@ impl Engine {
             p.at += delta;
         }
         self.snow_share_at = None;
+        self.renderer.shelter_kept = None;
         let by = pyreal_primitives::Vec3::new(delta.x, delta.y, delta.z);
         for h in &mut self.particles.hosts {
             h.frame.origin = pyreal_primitives::Vec3::new(
@@ -848,11 +854,11 @@ impl Engine {
         }
         // The snowy land round the eye, worked out again as the eye moves; the bodies' prints.
         let w = &mut self.renderer.weather;
-        w.snow_share = match self.land.as_ref() {
+        (w.snow_share, w.snowy_land) = match self.land.as_ref() {
             Some(l) if w.snowy_types != 0 => {
                 weather::share_near(l, camera.position, w.snowy_types, &mut self.snow_share_at)
             }
-            _ => 0.0,
+            _ => (0.0, false),
         };
         let snowfall = w.snowfall;
         let clock = self.renderer.clock;

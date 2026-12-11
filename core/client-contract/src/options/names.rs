@@ -134,6 +134,8 @@ pub mod fidelity {
     pub const NO_FLAME_FLICKER: &str = "Fidelity.NoFlameFlicker";
     /// `Fidelity.NoSilkCobwebs`: the dungeons' cobwebs are the dats' cards, not fine silk.
     pub const NO_SILK_COBWEBS: &str = "Fidelity.NoSilkCobwebs";
+    /// `Fidelity.NoWearPatterns`: dungeons and buildings are drawn clean, without the worn stains.
+    pub const NO_WEAR_PATTERNS: &str = "Fidelity.NoWearPatterns";
     /// `Fidelity.NoVolumetricSmoke`: smoke, steam, mist and creatures' vapour are the dats' pictures.
     pub const NO_VOLUMETRIC_SMOKE: &str = "Fidelity.NoVolumetricSmoke";
     /// `Fidelity.NoFlowingWaterfalls`: waterfalls are the dats' cards, not sheets of water.
@@ -221,6 +223,7 @@ pub mod fidelity {
         GROUND_COVER_DRAW_DISTANCE,
         NO_FLAME_FLICKER,
         NO_SILK_COBWEBS,
+        NO_WEAR_PATTERNS,
         NO_VOLUMETRIC_SMOKE,
         NO_FLOWING_WATERFALLS,
         NO_FLOWING_FOUNTAINS,

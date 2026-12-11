@@ -274,6 +274,8 @@ pub enum FidelityFeature {
     NoEnhancedAssets,
     /// `Fidelity.NoHighResTextures`.
     NoHighResTextures,
+    /// `Fidelity.NoWearPatterns`.
+    NoWearPatterns,
     /// `Fidelity.LightDrawDistance`.
     LightDrawDistance,
     /// `Fidelity.ShadowDistance`.
@@ -300,7 +302,7 @@ pub enum FidelityFeature {
 
 impl FidelityFeature {
     /// Every option, in the order the names list them.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Shadows,
         Self::GlobalIllumination,
         Self::AmbientOcclusion,
@@ -324,6 +326,7 @@ impl FidelityFeature {
         Self::NoEnhancedLighting,
         Self::NoEnhancedAssets,
         Self::NoHighResTextures,
+        Self::NoWearPatterns,
         Self::LightDrawDistance,
         Self::ShadowDistance,
         Self::FogDensity,
@@ -364,6 +367,7 @@ impl FidelityFeature {
             Self::NoEnhancedLighting => fidelity::NO_ENHANCED_LIGHTING,
             Self::NoEnhancedAssets => fidelity::NO_ENHANCED_ASSETS,
             Self::NoHighResTextures => fidelity::NO_HIGH_RES_TEXTURES,
+            Self::NoWearPatterns => fidelity::NO_WEAR_PATTERNS,
             Self::LightDrawDistance => fidelity::LIGHT_DRAW_DISTANCE,
             Self::ShadowDistance => fidelity::SHADOW_DISTANCE,
             Self::FogDensity => fidelity::FOG_DENSITY,
@@ -402,6 +406,7 @@ impl FidelityFeature {
             | Self::Hdr
             | Self::NoFlameFlicker
             | Self::NoSilkCobwebs
+            | Self::NoWearPatterns
             | Self::NoVolumetricSmoke
             | Self::NoFlowingWaterfalls
             | Self::NoFlowingFountains

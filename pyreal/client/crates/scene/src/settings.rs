@@ -21,6 +21,7 @@
 //! | Cloud Detail | the cloud deck's detail: Off the retail deck, Low to High more octaves of it |
 //! | Flame Flicker (off) | the lamps' light held steady |
 //! | Silk Cobwebs (off) | the cobwebs drawn as the dats' cards, not silk ([`pyreal_engine::webs`]) |
+//! | Wear Patterns (off) | dungeons and buildings drawn clean, without the worn stains ([`pyreal_engine::wear_patterns`]) |
 //! | Volumetric Smoke (off) | smoke, steam, mist and creatures' vapour drawn as their pictures ([`pyreal_engine::particles::Particles::smoke`]) |
 //! | Flowing Waterfalls (off) | waterfalls drawn as their emitters' cards ([`pyreal_engine::falls`]) |
 //! | Flowing Fountains (off) | fountains' jets drawn as their bubbles ([`pyreal_engine::fountains`]) |
@@ -83,6 +84,8 @@ pub struct Settings {
     pub flicker: bool,
     /// Silk Cobwebs: the cobweb cards drawn as silk.
     pub webs: bool,
+    /// Wear Patterns: dungeons and buildings stained with faint wear.
+    pub wear_patterns: bool,
     /// Volumetric Smoke: smoke, steam and mist drawn as marched clouds.
     pub smoke: bool,
     /// Flowing Waterfalls: waterfalls drawn as sheets of water.
@@ -194,6 +197,7 @@ impl Settings {
             flicker: !on(F::NoFlameFlicker),
             wind: !on(F::NoWind),
             webs: !on(F::NoSilkCobwebs),
+            wear_patterns: !on(F::NoWearPatterns),
             smoke: !on(F::NoVolumetricSmoke),
             falls: !on(F::NoFlowingWaterfalls),
             fountains: !on(F::NoFlowingFountains),
@@ -284,6 +288,7 @@ impl Settings {
                 }
             }
         }
+        pyreal_engine::wear_patterns::set(engine, self.wear_patterns);
     }
 }
 

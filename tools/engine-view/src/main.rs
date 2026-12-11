@@ -11,7 +11,7 @@
 //! **Must never** be depended on by the client: it is a development viewer.
 //!
 //! ```text
-//! engine-view --dat-dir <dir> [--later-dat-dir <dir>] [--overlay <dir>] [--block 0xA9B4 --at X,Y[,Z] --heading DEG --pitch DEG]
+//! engine-view --dat-dir <dir> [--later-dat-dir <dir>] [--overlay <dir>] [--snow-region all|TYPE,...] [--block 0xA9B4 --at X,Y[,Z] --heading DEG --pitch DEG]
 //!             [--report "<report line>" | --library <file> --name <place>]
 //!             [--objects SETUP,BLOCK,X,Y[,Z];...] [--statics]
 //!             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
@@ -21,14 +21,14 @@
 //!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3] [--land-shade terrain|mesh]
 //!             [--day-group N] [--clock SECONDS] [--frames 8] [--fps 60] [--warm SECONDS] [--out place.png] [--window]
 //!             [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
-//!             [--landmarks off|landmarks|buildings]
+//!             [--landmarks off|landmarks|buildings] [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
 //!             [--object SETUP[/MOTION_TABLE][*SCALE][@X,Y[,Z]][;KEY=VALUE]...] [--character male|female[@X,Y[,Z]][;KEY=VALUE]...]
 //!             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
 //!             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
 //!             [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
 //!             [--turn DEG] [--orbit DEG] [--eyes] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
@@ -116,6 +116,9 @@ struct Args {
     later_dat_dir: Option<PathBuf>,
     /// A world's overlay folder laid over the dats.
     overlay: Option<PathBuf>,
+    /// Terrain types laid with Snow's ground (rock with Ice's) as a winter region does; `all`
+    /// for every land type.
+    snow_region: Option<String>,
     block: u16,
     at: (f32, f32, Option<f32>),
     heading_deg: f32,
@@ -144,6 +147,13 @@ struct Args {
     /// Rain or snow by the land under it, and the same in a storm (a blizzard).
     snow: bool,
     blizzard: bool,
+    /// Light snow by the land under it, as a cloudy day's flurries.
+    flurries: bool,
+    /// The day group drawn renamed, so it is drawn as that weather ("Blizzard").
+    day_name: Option<String>,
+    /// The day group's fog drawn no farther than `(near, far)` metres, and its daytime fog this
+    /// colour (`0xRRGGBB`): a snowy day's white, as a server's Region may give it.
+    day_fog: Option<(f32, f32, u32)>,
     no_shadows: bool,
     /// How far the sun's shadows reach, metres; the renderer's own when `None`.
     shadow_distance: Option<f32>,
@@ -239,6 +249,8 @@ struct Args {
     no_flames: bool,
     /// Cobwebs drawn as the dats' cards, not silk.
     no_webs: bool,
+    /// Dungeons and buildings drawn clean, without Wear Patterns' stains (as `--retail` draws them).
+    no_wear: bool,
     /// A file of ambiences drawn ahead of the pack's.
     ambience: Option<PathBuf>,
     /// Smoke, mist and creatures' liquid, vapour, glow, frost and lightning drawn as their
@@ -363,6 +375,7 @@ impl Default for Args {
             dat_dir: PathBuf::new(),
             later_dat_dir: None,
             overlay: None,
+            snow_region: None,
             block: 0xA9B4,
             at: (96.0, 96.0, None),
             heading_deg: 0.0,
@@ -423,6 +436,9 @@ impl Default for Args {
             cards_from: None,
             far: 24,
             fog_end: None,
+            flurries: false,
+            day_name: None,
+            day_fog: None,
             bodies: Vec::new(),
             stance: None,
             motion: None,
@@ -437,6 +453,7 @@ impl Default for Args {
             no_particles: false,
             no_flames: false,
             no_webs: false,
+            no_wear: false,
             ambience: None,
             no_volumes: false,
             retail_portals: false,
@@ -606,9 +623,10 @@ const USAGE: &str =
             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail] [--no-macro]
             [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
             [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
+            [--flurries] [--day-name NAME] [--day-fog NEAR,FAR,RRGGBB]
             [--no-aa] [--upscaler metalfx|dlss|fsr|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
             [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--nav AHEAD,RIGHT;...] [--nav-guide AHEAD,RIGHT] [--nav-crumbs AHEAD,RIGHT;...] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
-            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
+            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-wear] [--ambience FILE] [--no-volumes] [--diagnose DIR] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-armor] [--body-intensity I] [--body-mark N] [--no-wind] [--stride VX,VY]
             [--turn DEG] [--orbit DEG] [--save-every N] [--exposure-trace] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
             [--faces-async] [--evict-at FRAME]
   --diagnose DIR                  reads the switches in DIR/diagnose.txt, for finding what hangs a card
@@ -628,6 +646,7 @@ fn parse() -> Result<Args, String> {
             "--dat-dir" => a.dat_dir = PathBuf::from(val()?),
             "--later-dat-dir" => a.later_dat_dir = Some(PathBuf::from(val()?)),
             "--overlay" => a.overlay = Some(PathBuf::from(val()?)),
+            "--snow-region" => a.snow_region = Some(val()?),
             "--block" => a.block = hex_u16(&val()?)?,
             "--at" => {
                 let v = val()?;
@@ -754,6 +773,18 @@ fn parse() -> Result<Args, String> {
                 });
             }
             "--fog-end" => a.fog_end = Some(num(&val()?)?),
+            "--flurries" => a.flurries = true,
+            "--day-name" => a.day_name = Some(val()?),
+            "--day-fog" => {
+                let v = val()?;
+                let parts: Vec<&str> = v.split(',').collect();
+                let [near, far, colour] = parts[..] else {
+                    return Err(format!("--day-fog {v}: NEAR,FAR,RRGGBB"));
+                };
+                let colour = u32::from_str_radix(colour.trim().trim_start_matches("0x"), 16)
+                    .map_err(|e| format!("--day-fog {v}: {e}"))?;
+                a.day_fog = Some((num(near)?, num(far)?, colour));
+            }
             "--report" => apply_report(&mut a, &val()?)?,
             "--library" => library = Some(PathBuf::from(val()?)),
             "--name" => name = Some(val()?),
@@ -775,6 +806,7 @@ fn parse() -> Result<Args, String> {
             "--no-particles" => a.no_particles = true,
             "--no-flames" => a.no_flames = true,
             "--no-webs" => a.no_webs = true,
+            "--no-wear" => a.no_wear = true,
             "--ambience" => a.ambience = Some(PathBuf::from(val()?)),
             "--no-volumes" => a.no_volumes = true,
             "--diagnose" => {
@@ -974,7 +1006,26 @@ fn view(a: &Args) -> Result<View, String> {
             .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let store = Arc::new(store);
-    let region = pyreal_world_data::landblock::load_region(&store).map_err(|e| e.to_string())?;
+    let mut region =
+        pyreal_world_data::landblock::load_region(&store).map_err(|e| e.to_string())?;
+    if let Some(spec) = &a.snow_region {
+        let types = if spec == "all" {
+            pyreal_engine::snowed::land_types(&region)
+        } else {
+            spec.split(',')
+                .map(|t| {
+                    t.trim()
+                        .parse::<u32>()
+                        .map_err(|e| format!("--snow-region {t}: {e}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        pyreal_engine::snowed::lay_snow(&mut region, &types);
+        println!(
+            "snow region: types {types:?} laid with snow's ground, {:#010X} snowed",
+            pyreal_engine::snowed::snowed_types(&region)
+        );
+    }
     let (x, y, z) = a.at;
     let z = match z {
         Some(z) => z,
@@ -997,6 +1048,25 @@ fn view(a: &Args) -> Result<View, String> {
         }
         None => (a.time, a.group_given.unwrap_or(0)),
     };
+    if let Some(g) = region
+        .sky_info
+        .as_mut()
+        .and_then(|sky| sky.day_groups.get_mut(group))
+    {
+        if let Some(name) = &a.day_name {
+            g.day_name.clone_from(name);
+        }
+        if let Some((near, far, colour)) = a.day_fog {
+            for t in &mut g.sky_time {
+                t.min_world_fog = t.min_world_fog.min(near);
+                t.max_world_fog = t.max_world_fog.min(far);
+                // The full day's times, as a server whitening its snowy days' fog picks them.
+                if t.dir_bright >= 0.7 {
+                    t.world_fog_color = 0xFF00_0000 | colour;
+                }
+            }
+        }
+    }
     let mut light = SkyLight::at(&region, group, time);
     if let Some(end) = a.fog_end {
         light.fog_end = end;
@@ -1550,6 +1620,7 @@ fn lay_nav(engine: &mut Engine, v: &View, a: &Args) {
             heading: 0.0,
             next,
             joined,
+            draped: false,
             ring_weight: 1.0,
             trail_weight: trail,
         };
@@ -1563,7 +1634,11 @@ fn lay_nav(engine: &mut Engine, v: &View, a: &Args) {
     }
     if let (Some(from), Some(&to)) = (a.nav_guide, a.nav.first()) {
         laid.push(mark(at(from), 0.0, NEXT, false, false, 1.0));
-        laid.push(mark(at(to), 0.0, NEXT, false, true, 1.0));
+        // Outdoors the client lays the guide on the land.
+        laid.push(NavMarkDraw {
+            draped: true,
+            ..mark(at(to), 0.0, NEXT, false, true, 1.0)
+        });
     }
     engine.renderer.nav.clear();
     for m in laid {
@@ -1588,15 +1663,16 @@ fn report(engine: &mut Engine, timings: &[(String, Vec<f64>)], spans: &[f64]) {
     let c = engine.scene.counts();
     let cull = engine.renderer.read_cull_stats(&engine.gpu);
     let w = &engine.renderer.weather;
-    if w.falling() || w.cover > 0.0 || !engine.renderer.trails.prints.is_empty() {
+    if w.falling() || w.cover > 0.0 || w.lie > 0.0 || !engine.renderer.trails.prints.is_empty() {
         println!(
-            "weather: {:?}, falling {:.2} (rain {:.2}, snow {:.2}), snowy land {:.2}, fresh snow {:.2}; {} prints, {} in the trail map",
+            "weather: {:?}, falling {:.2} (rain {:.2}, snow {:.2}), snowy land {:.2}, fresh snow {:.2}, lying snow {:.2}; {} prints, {} in the trail map",
             w.wanted,
             w.precip,
             w.rain,
             w.snow,
             w.snow_share,
             w.cover,
+            w.lie,
             engine.renderer.trails.prints.len(),
             engine.renderer.trails.drawn_count(),
         );
@@ -1810,6 +1886,13 @@ fn headless(a: &Args) -> Result<(), String> {
     }
     engine.renderer.caster_cull = !a.no_caster_cull;
     engine.renderer.particles_lit_once = !a.particles_every_pixel;
+    pyreal_engine::wear_patterns::set(&mut engine, !a.retail && !a.no_wear);
+    if let Ok(spec) = std::env::var("PYREAL_WEATHERING") {
+        engine.renderer.weathering[0] = load_weathering(&mut engine, &spec)?;
+    }
+    if let Ok(spec) = std::env::var("PYREAL_WEAR") {
+        wear_strengths(&mut engine, &spec)?;
+    }
     let (mut loader, mut bodies, poses) = load(&mut engine, &v, a);
     let statics = engine.lamps.len();
     lay_nav(&mut engine, &v, a);
@@ -2614,6 +2697,66 @@ fn load_grounds(path: &std::path::Path) -> Result<Vec<pyreal_engine::frost::Back
         .collect()
 }
 
+/// The dungeons' stain from `PYREAL_WEATHERING` (`picture.png,strength,metres[,upright][,show]`):
+/// the picture's red as the stain's darkness, with its mips, and the renderer's setting; `show`
+/// paints it red for review.
+fn load_weathering(engine: &mut Engine, spec: &str) -> Result<(u32, f32, f32, u32), String> {
+    let parts: Vec<&str> = spec.split(',').collect();
+    let [path, strength, metres, flags @ ..] = parts.as_slice() else {
+        return Err(format!(
+            "PYREAL_WEATHERING {spec}: picture,strength,metres[,upright][,show]"
+        ));
+    };
+    let mut bits = 0;
+    for f in flags {
+        bits |= match *f {
+            "upright" => 1,
+            "show" => 2,
+            _ => {
+                return Err(format!(
+                    "PYREAL_WEATHERING {spec}: {f} is not upright or show"
+                ))
+            }
+        };
+    }
+    let number = |t: &str| t.trim().parse::<f32>().map_err(|e| format!("{t}: {e}"));
+    let (rgba, (w, h)) = read_rgba(std::path::Path::new(path))?;
+    let pixels = pyreal_engine::wear_patterns::pixels(w, h, rgba);
+    let slot = engine
+        .materials
+        .add_texture(&engine.gpu, &pixels)
+        .map_err(|e| e.to_string())?;
+    engine.materials.pin_texture(slot);
+    Ok((slot, number(strength)?, number(metres)?, bits))
+}
+
+/// Wear Patterns' stains as `PYREAL_WEAR` sets them, for review: `kind=strength[/metres]` for
+/// any of `dungeon`, `inside`, `outside` and `roofs`, comma-separated, and `show` to paint every
+/// stain red as deep as it would darken.
+fn wear_strengths(engine: &mut Engine, spec: &str) -> Result<(), String> {
+    const KINDS: [&str; 4] = ["dungeon", "inside", "outside", "roofs"];
+    for item in spec.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        if item == "show" {
+            for row in &mut engine.renderer.weathering {
+                row.3 |= 2;
+            }
+            continue;
+        }
+        let err = || format!("PYREAL_WEAR {item}: kind=strength[/metres], kind one of {KINDS:?}");
+        let (kind, value) = item.split_once('=').ok_or_else(err)?;
+        let k = KINDS.iter().position(|n| *n == kind).ok_or_else(err)?;
+        let (strength, metres) = value
+            .split_once('/')
+            .map_or((value, None), |(s, m)| (s, Some(m)));
+        let row = &mut engine.renderer.weathering[k];
+        row.1 = strength.parse().map_err(|_| err())?;
+        if let Some(m) = metres {
+            row.2 = m.parse().map_err(|_| err())?;
+        }
+    }
+    Ok(())
+}
+
 /// A PNG's straight RGBA pixels and its size.
 fn read_rgba(path: &std::path::Path) -> Result<(Vec<u8>, (u32, u32)), String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -2812,6 +2955,12 @@ fn apply_light(engine: &mut Engine, a: &Args) {
         r.weather
             .falls(pyreal_engine::weather::Fall::ByLand, a.blizzard);
     }
+    if a.flurries {
+        r.weather.sends(pyreal_engine::weather::Downfall {
+            amount: pyreal_engine::weather::FLURRIES,
+            ..pyreal_engine::weather::Downfall::of(pyreal_engine::weather::Fall::ByLand, false)
+        });
+    }
     if a.no_weather {
         r.weather.on = false;
     }
@@ -2862,19 +3011,23 @@ fn settle_weather(engine: &mut Engine, a: &Args) {
     }
     let end = engine.renderer.clock;
     let w = &mut engine.renderer.weather;
-    let wanted = w.wanted;
-    let storm = w.storm;
+    let sent = pyreal_engine::weather::Downfall {
+        fall: w.wanted,
+        storm: w.storm,
+        amount: w.amount,
+        lightning: w.lightning,
+    };
     let mut t = end - a.rained.max(0.0) - a.dried.max(0.0);
     w.falls(pyreal_engine::weather::Fall::Nothing, false);
     w.step(t, glam::Vec3::ZERO);
     for (seconds, fall) in [
-        (a.rained, wanted),
+        (a.rained, sent.fall),
         (a.dried, pyreal_engine::weather::Fall::Nothing),
     ] {
         if seconds <= 0.0 {
             continue;
         }
-        w.falls(fall, storm);
+        w.sends(pyreal_engine::weather::Downfall { fall, ..sent });
         let until = t + seconds;
         while t < until {
             t = (t + 1.0).min(until);

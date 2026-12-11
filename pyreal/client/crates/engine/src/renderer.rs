@@ -814,7 +814,7 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 4592;
+pub const FRAME_SIZE: u64 = 4656;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
 /// Where the navigation marks lie in the frame uniform: after the pictures' mip bias.
@@ -1090,6 +1090,8 @@ pub struct NavMarkDraw {
     pub next: bool,
     /// A trail runs on the ground from the mark before it in [`NavMarks::marks`] to it.
     pub joined: bool,
+    /// That trail lies on the drawn land under it rather than along the line between its ends.
+    pub draped: bool,
     /// How thick its ring's lines and the trail to it are, as a share of the usual; 0 for the
     /// usual.
     pub ring_weight: f32,
@@ -1159,7 +1161,10 @@ impl NavMarks {
             places[i] = m.at.extend(radius).to_array();
             styles[i] = [
                 m.colour,
-                (m.glyph & 0xFF) | (u32::from(m.next) << 8) | (u32::from(m.joined) << 9),
+                (m.glyph & 0xFF)
+                    | (u32::from(m.next) << 8)
+                    | (u32::from(m.joined) << 9)
+                    | (u32::from(m.draped) << 10),
                 m.heading.to_bits(),
                 nav_weight(m.ring_weight) | nav_weight(m.trail_weight) << 16,
             ];
@@ -1416,6 +1421,9 @@ pub struct Renderer {
     shadow_cmp: wgpu::Sampler,
     /// Where the weather's shelter map stands this frame, when it is drawn.
     pub shelter: Option<crate::weather::Shelter>,
+    /// The map kept for the lying snow alone, and the frames since it was drawn: none to keep
+    /// once render space moves.
+    pub shelter_kept: Option<(crate::weather::Shelter, u32)>,
     shelter_pipeline: wgpu::RenderPipeline,
     light_layout: wgpu::BindGroupLayout,
     /// The world's ray-tracing structures, on a device with ray queries.
@@ -1625,6 +1633,13 @@ pub struct Renderer {
     /// metre (also
     /// [`crate::world::set_bed_picture`]'s).
     pub cliff_rock: Option<(u32, f32)>,
+    /// Wear Patterns' stains laid faintly over dungeons' rooms, buildings' rooms, their outside
+    /// walls and their roofs ([`crate::wear_patterns`]): each its picture's slot, how much it
+    /// darkens at its darkest (0 to 1, as a layer's opacity over sRGB; 0 for none), the metres
+    /// between its stamps and its flags (`WEATHER_*` in gbuffer.wgsl).
+    pub weathering: [(u32, f32, f32, u32); 4],
+    /// Wear Patterns' pictures' slots once uploaded, in [`Self::weathering`]'s order.
+    pub wear_slots: Option<[u32; 4]>,
     /// Translucent surfaces and particles drawn order-independently (weighted, blended) rather
     /// than sorted.
     pub oit: bool,
@@ -4029,6 +4044,7 @@ impl Renderer {
             shadow_pipelines,
             shadow_cmp,
             shelter: None,
+            shelter_kept: None,
             shelter_pipeline: shelter_pipeline.wait(),
             light_layout,
             rays: crate::rt::RayScene::default(),
@@ -4158,6 +4174,8 @@ impl Renderer {
             land_shade: LandShade::default(),
             bed: None,
             cliff_rock: None,
+            weathering: [(0, 0.0, 1.0, 0); 4],
+            wear_slots: None,
             oit: false,
             pick_from: 0,
             statics_only: false,
@@ -4910,7 +4928,9 @@ impl Renderer {
         let p = camera.position;
         #[allow(clippy::cast_precision_loss)]
         let size = [width as f32, height as f32];
-        let (fog_start, fog_end) = if self.atmosphere.fog_density > 0.0 {
+        let (fog_start, fog_end) = if light.weather.holds_fog() {
+            crate::atmosphere::haze_range(light, camera.far, self.atmosphere.fog_density)
+        } else if self.atmosphere.fog_density > 0.0 {
             let end = crate::atmosphere::fog_end_for(light.fog_end, camera.far).min(camera.far);
             let start = light.fog_start.min(end * 0.6);
             (
@@ -4996,6 +5016,23 @@ impl Renderer {
         // What stands over the ground round the eye, while anything falls or the ground is wet.
         let shelter = (view.outside && self.weather.sheltering())
             .then(|| crate::weather::Shelter::around(camera.position));
+        // For the lying snow alone the map changes only with where the eye stands: the last one
+        // is kept while the eye stays well inside it, drawn again each second for what streams in.
+        let (shelter, draw_shelter) = match (shelter, self.shelter_kept) {
+            (Some(s), Some((kept, frames)))
+                if self.weather.sheltering_lie_alone()
+                    && frames < 60
+                    && kept.centre.distance(s.centre) < 16.0
+                    && (kept.top - s.top).abs() < 16.0 =>
+            {
+                self.shelter_kept = Some((kept, frames + 1));
+                (Some(kept), false)
+            }
+            (s, _) => {
+                self.shelter_kept = s.map(|s| (s, 0));
+                (s, s.is_some())
+            }
+        };
         self.shelter = shelter;
         let puddles_on = shelter.is_some() && self.weather.puddles > 0.001;
         let near_water = self.water.layout.is_some() && self.land[2] > 0.0;
@@ -5348,12 +5385,16 @@ impl Renderer {
         f32s(
             &mut frame,
             &[
-                // None while no snowy land is near: the lighting asks nothing of the land then.
-                f32::from_bits(if self.weather.on && self.weather.snow_share > 0.0 {
-                    self.weather.snowy_types
-                } else {
-                    0
-                }),
+                // None while no snowy land is near or loaded: the lighting asks nothing of the land
+                // then.
+                f32::from_bits(
+                    if self.weather.on && (self.weather.snow_share > 0.0 || self.weather.lie > 0.0)
+                    {
+                        self.weather.snowy_types
+                    } else {
+                        0
+                    },
+                ),
                 self.weather.cover,
                 self.weather.snow,
                 f32::from_bits(scene.dynamic_base()),
@@ -5416,10 +5457,15 @@ impl Renderer {
         }
         let fog = self.ambience.map_or([0.0; 4], |a| a.fog_row(light));
         f32s(&mut frame, &fog);
-        // The hard ground the rain wets most.
+        // The hard ground the rain wets most, and the snow lying on what stands on snowy land.
         f32s(
             &mut frame,
-            &[f32::from_bits(self.weather.hard_types), 0.0, 0.0, 0.0],
+            &[
+                f32::from_bits(self.weather.hard_types),
+                self.weather.lie,
+                0.0,
+                0.0,
+            ],
         );
         // How the rooms are lit.
         for row in crate::ambience::room_words(self.rooms) {
@@ -5446,6 +5492,18 @@ impl Renderer {
         f32s(&mut frame, &place);
         for word in colours.iter().chain(cells.iter().flatten()) {
             frame.extend_from_slice(&word.to_le_bytes());
+        }
+        // Wear Patterns' stains: each its picture's slot, strength, metres between stamps, flags.
+        for (slot, strength, metres, flags) in self.weathering {
+            f32s(
+                &mut frame,
+                &[
+                    f32::from_bits(slot),
+                    strength,
+                    metres,
+                    f32::from_bits(flags),
+                ],
+            );
         }
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);
@@ -5580,7 +5638,7 @@ impl Renderer {
         }
         // The shelter map's: straight down over its square, the world's statics alone (what walks
         // about shelters nothing), the rooms too, each at the eye's degrade.
-        if let Some(s) = shelter {
+        if let (Some(s), true) = (shelter, draw_shelter) {
             let view_proj = s.view_proj();
             let mut p = Vec::with_capacity(224);
             for plane in crate::shadows::planes(&view_proj) {
@@ -5864,7 +5922,7 @@ impl Renderer {
                 0,
                 buckets.len() as u64 * ARGS_SIZE,
             );
-            if self.cascades.is_some() || shelter.is_some() {
+            if self.cascades.is_some() || draw_shelter {
                 enc.copy_buffer_to_buffer(
                     &scene.shadow_args_template,
                     0,
@@ -6037,7 +6095,7 @@ impl Renderer {
         }
         {
             let mut pass = rec.compute("shadow-cull");
-            if self.cascades.is_some() || shelter.is_some() {
+            if self.cascades.is_some() || draw_shelter {
                 pass.set_pipeline(&self.cull_pipeline);
                 pass.set_bind_group(1, &t.cull_hiz_group, &[]);
                 let (suns, last) = self.shadow_cull_groups.split_at(crate::shadows::CASCADES);
@@ -6047,7 +6105,7 @@ impl Renderer {
                         pass.dispatch_workgroups(range.total().div_ceil(64), 1, 1);
                     }
                 }
-                if let (Some(group), true) = (last.first(), shelter.is_some()) {
+                if let (Some(group), true) = (last.first(), draw_shelter) {
                     pass.set_bind_group(0, group, &[]);
                     pass.dispatch_workgroups(range.static_count.div_ceil(64), 1, 1);
                 }
@@ -6099,16 +6157,17 @@ impl Renderer {
             }
         }
         {
-            // The shelter map; on a frame without it, a texel stood in its place.
+            // The shelter map; on a frame without it, or keeping the last, a texel stood in its
+            // place.
             let (_, map, none) = self.weather.shelter_map();
             let mut pass = rec.render(
                 "shelter",
                 &[],
                 Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: if shelter.is_some() { map } else { none },
+                    view: if draw_shelter { map } else { none },
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: if shelter.is_some() {
+                        store: if draw_shelter {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -6117,7 +6176,7 @@ impl Renderer {
                     stencil_ops: None,
                 }),
             );
-            if shelter.is_some() {
+            if draw_shelter {
                 pass.set_pipeline(&self.shelter_pipeline);
                 pass.set_bind_group(0, &self.frame_group, &[]);
                 pass.set_bind_group(1, &self.scene_group, &[]);

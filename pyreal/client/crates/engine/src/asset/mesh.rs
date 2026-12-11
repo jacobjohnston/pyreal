@@ -546,6 +546,26 @@ pub fn cell_mesh(cs: &CellStruct, surfaces: &[DataId]) -> MeshData {
     build(&vertices, polygons.iter().map(|p| &**p), surfaces)
 }
 
+/// The two bits of a vertex's second word that say which of Wear Patterns' stains lies over it
+/// (`WEAR_SHIFT` in `gbuffer.wgsl`): none, a dungeon room's, a building's rooms' or its outside's.
+pub const WEAR_SHIFT: u32 = 19;
+/// A dungeon room's own polygon.
+pub const WEAR_DUNGEON: u32 = 1 << WEAR_SHIFT;
+/// A building's room: a cell seen from outside.
+pub const WEAR_INSIDE: u32 = 2 << WEAR_SHIFT;
+/// A building's shell: its outside walls and its roofs, told apart by which way a face looks.
+pub const WEAR_OUTSIDE: u32 = 3 << WEAR_SHIFT;
+
+/// Marks every vertex of `mesh` with `wear` (one of the `WEAR_` words, or 0 for none).
+pub fn wear(mesh: &mut MeshData, wear: u32) {
+    if wear == 0 {
+        return;
+    }
+    for v in &mut mesh.vertices {
+        v.extra[1] = (v.extra[1] & !(3 << WEAR_SHIFT)) | wear;
+    }
+}
+
 /// How far a one-sided pictured portal facing out of its room is set back into it, metres: the
 /// room it opens onto may lay its own floor on the same plane (0x5A450166's top under the walkway
 /// floor of 0x5A450219), and that one then wins the depth test instead of flickering with it.

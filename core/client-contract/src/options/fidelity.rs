@@ -78,7 +78,7 @@ pub struct FidelityOption {
 }
 
 /// The eleven boxes.
-pub const OPTIONS: [FidelityOption; 19] = [
+pub const OPTIONS: [FidelityOption; 20] = [
     FidelityOption {
         name: fidelity::SHADOWS,
         caption: "Sun Shadows",
@@ -248,6 +248,16 @@ pub const OPTIONS: [FidelityOption; 19] = [
         inverted: true,
         on_by_default: false,
     },
+    FidelityOption {
+        name: fidelity::NO_WEAR_PATTERNS,
+        caption: "Wear Patterns",
+        note:
+            "Lays faint stains of damp, soot, grime and lichen over dungeons and buildings, inside \
+               and out, so their repeating textures look unevenly worn.",
+        needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
 ];
 
 /// The menus among the effects' rows, each with what it needs. A menu's own module registers it
@@ -380,6 +390,7 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
     ),
     (fidelity::NO_WIND, [ON, ON, ON, OFF, OFF, OFF]),
     (fidelity::NO_SILK_COBWEBS, [ON, ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_WEAR_PATTERNS, [ON, ON, OFF, OFF, OFF, OFF]),
     (fidelity::NO_HIGH_RES_TEXTURES, [ON, ON, OFF, OFF, OFF, OFF]),
     (fidelity::NO_VOLUMETRIC_SMOKE, [ON, ON, OFF, OFF, OFF, OFF]),
     (
@@ -885,6 +896,7 @@ mod tests {
                     | fidelity::HDR
                     | fidelity::NO_FLAME_FLICKER
                     | fidelity::NO_SILK_COBWEBS
+                    | fidelity::NO_WEAR_PATTERNS
                     | fidelity::NO_VOLUMETRIC_SMOKE
                     | fidelity::NO_FLOWING_WATERFALLS
                     | fidelity::NO_FLOWING_FOUNTAINS
@@ -1152,6 +1164,10 @@ mod tests {
             ),
             (
                 fidelity::NO_ENHANCED_ASSETS,
+                [f.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_WEAR_PATTERNS,
                 [f.clone(), f.clone(), f.clone(), f.clone()],
             ),
             // Their Medium was the default, left out of the profile, so it reads as today's High.
@@ -1545,7 +1561,8 @@ mod tests {
                 "Light Beams",
                 "Enhanced Spell Effects",
                 "Enhanced Lighting",
-                "Enhanced Assets"
+                "Enhanced Assets",
+                "Wear Patterns"
             ]
         );
     }

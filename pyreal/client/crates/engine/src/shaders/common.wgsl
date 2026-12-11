@@ -116,7 +116,8 @@ struct Frame {
     ambience_clouds: vec4<f32>,
     // Its fog: rgb its colour in scene units, w how thick it is per metre (0: none).
     ambience_fog: vec4<f32>,
-    // x: the hard terrain types the rain wets most (u32 bits, one a type).
+    // x: the hard terrain types the rain wets most (u32 bits, one a type); y: how much snow lies on
+    // the tops of what stands on snowy land, snowing or not, 0 to 1.
     rain_ground: vec4<f32>,
     // How rooms are lit (ambience.rs's `room_words`): x a sealed room's flat light, retail's scale;
     // y the share of its lamps' light kept between them; z the metres a lamp lights at its whole
@@ -142,6 +143,10 @@ struct Frame {
     passing_colours: array<vec4<u32>, 2>,
     // Each cell's word (renderer.rs's `land_cell`), four to a row, east then north.
     passing_cells: array<vec4<u32>, 64>,
+    // Wear Patterns' stains over dungeons' rooms, buildings' rooms, their outside walls and their
+    // roofs: x its picture's slot (u32 bits), y how much it darkens at its darkest (0: none), z the
+    // metres between its stamps, w its flags (u32 bits, gbuffer.wgsl `WEATHER_*`).
+    weathering: array<vec4<f32>, 4>,
 }
 
 const F_PHYSICAL: u32 = 1u;

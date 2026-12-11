@@ -254,6 +254,9 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
     out.material = e.y & 0xFFFFu;
     // A posed body's word is where it stood; any other's, the ground's cell or a polygon's hold.
     out.extra = select(v.extra, 0u, posed);
+    if (!posed) {
+        out.extra |= ((v.extra2 >> WEAR_SHIFT) & 3u) << WEAR_HELD;
+    }
     // A scrolling picture repeats, never held to its edge.
     if (any(scroll != vec2<f32>(0.0))) {
         out.extra &= ~3u;
@@ -275,7 +278,113 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
         let flip = (v.extra2 & BLEND_FLIP) != 0u;
         out.shade = select(2.0, 4.0, flip) + f32((v.extra2 >> 8u) & 255u) / 255.0;
     }
+    // An overlay's share of its surface (`overlay_kept`) rides in `shade` from 6.
+    if (!posed && (v.extra2 & COVERAGE) != 0u) {
+        out.shade = 6.0 + f32((v.extra2 >> 8u) & 255u) / 255.0;
+    }
     return out;
+}
+
+// An overlay's vertex (pack.rs `COVERAGE`), its share of the surface in the byte above.
+const COVERAGE: u32 = 262144u;
+// Which of Wear Patterns' stains lies over a polygon (mesh.rs `WEAR_SHIFT`: 0 none, 1 a dungeon
+// room's, 2 a building's rooms', 3 its outside's), carried on in `extra` from `WEAR_HELD`.
+const WEAR_SHIFT: u32 = 19u;
+const WEAR_HELD: u32 = 29u;
+// The face of a building's outside that looks at least this far up is its roof's.
+const WEAR_ROOF_UP: f32 = 0.5;
+
+// How much a stain (`w`, a row of `frame.weathering`) darkens `p` (render space) on a face of
+// normal `n`, 0 to 1: one stamp of its picture to each square of `w.z` metres along the face's
+// nearest world plane, each placed, turned, sized and mirrored by a hash of its square, so a place
+// always looks the same and no two rooms match. A stamp fades out toward its inscribed circle, so
+// any picture, tiling or not, lies as a round patch. An upright stain (`WEATHER_UPRIGHT`) keeps its
+// picture's top up on a wall, mirrored at most, for streaks and soot. Its two pictures (`w.x`, the
+// second's slot from bit 16) hold up to eight stains, one a channel (`WEATHER_CHANNELS`); each stamp
+// takes one by another hash. With `WEATHER_FOOT` the last two lie only at a wall's foot, fading
+// out up to `WEAR_FOOT_TOP` metres above its model's floor (`foot`).
+const WEATHER_UPRIGHT: u32 = 1u;
+// Shown in red as deep as it would darken, for review (`WEATHER_SHOW`).
+const WEATHER_SHOW: u32 = 2u;
+const WEATHER_FOOT: u32 = 8u;
+// The stains in its pictures' channels less one, three bits from here.
+const WEATHER_CHANNELS: u32 = 4u;
+const WEAR_FOOT_TOP: f32 = 2.5;
+fn weathering(w: vec4<f32>, p: vec3<f32>, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, foot: f32) -> f32 {
+    let size = w.z;
+    let flags = bitcast<u32>(w.w);
+    let upright = (flags & WEATHER_UPRIGHT) != 0u;
+    let channels = f32(((flags >> WEATHER_CHANNELS) & 7u) + 1u);
+    let slots = bitcast<u32>(w.x);
+    // The foot's stains, none above it.
+    let low = select(1.0, 1.0 - smoothstep(1.0, WEAR_FOOT_TOP, foot), (flags & WEATHER_FOOT) != 0u);
+    let a = abs(n);
+    var q = p.xy;
+    var gx = wdx.xy;
+    var gy = wdy.xy;
+    // The plane, and which slab of it along its normal: facing walls and storeys differ.
+    var shift = vec2<f32>(origin_block()) * (192.0 / size);
+    let o = origin_cells(size);
+    var plane = 2 + 8 * i32(floor(p.z / size));
+    if (a.x >= a.y && a.x >= a.z) {
+        q = p.yz; gx = wdx.yz; gy = wdy.yz; shift = vec2<f32>(shift.y, 0.0);
+        plane = 8 * (i32(floor(p.x / size + o.z)) + i32(o.x));
+    } else if (a.y >= a.z) {
+        q = p.xz; gx = wdx.xz; gy = wdy.xz; shift = vec2<f32>(shift.x, 0.0);
+        plane = 1 + 8 * (i32(floor(p.y / size + o.w)) + i32(o.y));
+    }
+    let whole = floor(shift);
+    let t = q / size + (shift - whole) - 0.5;
+    let base = floor(t);
+    var clean = 1.0;
+    for (var k = 0; k < 4; k++) {
+        let c = base + vec2<f32>(f32(k & 1), f32(k >> 1u));
+        let cell = vec2<i32>(c) + vec2<i32>(whole);
+        let h0 = land_hash(cell + vec2<i32>(plane * 7919, 0));
+        let h1 = land_hash(cell + vec2<i32>(31, plane * 104729 + 17));
+        let h2 = land_hash(cell + vec2<i32>(-53, 211 + plane));
+        let h3 = land_hash(cell + vec2<i32>(977, -401 - plane));
+        // Its middle within 0.3 of its square's, its picture 0.9 to 1.3 squares across.
+        let mid = c + 0.5 + (vec2<f32>(h0, h1) - 0.5) * 0.6;
+        let span = 0.9 + 0.4 * h2;
+        let ang = h3 * 6.2831853;
+        let flip = select(1.0, -1.0, fract(h3 * 61.0) > 0.5);
+        var rot = mat2x2<f32>(cos(ang) * flip, sin(ang), -sin(ang) * flip, cos(ang));
+        // On a wall the second axis runs up, the picture's down.
+        if (upright && a.z < 0.7) {
+            rot = mat2x2<f32>(flip, 0.0, 0.0, -1.0);
+        }
+        let uv = rot * ((t + 0.5 - mid) / span) + 0.5;
+        let r = length(uv - 0.5);
+        if (r < 0.5) {
+            let g = mip_scale() / (size * span);
+            let k = u32(min(floor(fract(h2 * 7.31 + h0 * 3.17) * channels), channels - 1.0));
+            let slot = select(slots & 0xFFFFu, slots >> 16u, k >= 4u);
+            let t4 = textureSampleGrad(textures[slot], samp_repeat, uv, rot * gx * g, rot * gy * g);
+            let c = k & 3u;
+            var d = dot(t4, vec4<f32>(f32(c == 0u), f32(c == 1u), f32(c == 2u), f32(c == 3u)));
+            if (k >= 6u) {
+                d *= low;
+            }
+            clean *= 1.0 - d * smoothstep(0.5, 0.38, r);
+        }
+    }
+    return 1.0 - clean;
+}
+
+// Whether an overlay covering `share` of its surface is kept at `uv`: where its height stands
+// above the share left bare, its highest first, so its edge breaks up along its own picture; a
+// dithered fringe the temporal resolve softens.
+fn overlay_kept(m: Material, share: f32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, hold: u32,
+           p: vec2<f32>) -> bool {
+    if (share >= 1.0) {
+        return true;
+    }
+    var h = 0.5;
+    if ((m.flags & M_HAS_HEIGHT) != 0u) {
+        h = pic_grad(m.tex_height, uv, dx, dy, hold).r;
+    }
+    return h * 0.85 + door(p) * 0.15 > 1.0 - share;
 }
 
 // `ground_blend`'s copy and the way its noise runs, in a vertex's second word.
@@ -288,7 +397,7 @@ const BLEND_RAGGED: f32 = 0.45;
 // `vs_main` gives it): where its share and a ragged noise outweigh the ground under it, so the
 // border wanders as the land's does. Anything else is kept.
 fn blend_kept(shade: f32, world: vec2<f32>) -> bool {
-    if (shade < 2.0) {
+    if (shade < 2.0 || shade >= 6.0) {
         return true;
     }
     let flip = shade >= 4.0;
@@ -555,7 +664,8 @@ fn fs_object(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 override HAS_FACE: bool = true;
 override HAS_PROJECTED: bool = true;
 
-// `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`).
+// `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`), and the
+// wear over it from `WEAR_HELD`.
 fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (screened(in.clip.xy, in.fade) || dissolved(in.local, in.cell >> 24u, in.clip.xy)
         || !blend_kept(in.shade, in.world.xy)) {
@@ -578,6 +688,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if (!front) {
         n = -n;
     }
+    let face_n = n;
     // Every picture is read where the view meets the height (the surface's own place without one).
     // A card's picture is its view's tile. Both are read at the one place below: with a place each, a
     // Radeon RX 6800 faulted on the cover's plants, under Direct3D 12 and Vulkan alike.
@@ -618,6 +729,9 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         c = face.c;
     }
     if ((m.flags & M_CUTOUT) != 0u && c.a < m.alpha_cutoff) {
+        discard;
+    }
+    if (in.shade >= 6.0 && !overlay_kept(m, in.shade - 6.0, uv, dx, dy, hold, in.clip.xy)) {
         discard;
     }
     if ((m.flags & M_HAS_NORMAL) != 0u) {
@@ -671,6 +785,23 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     }
     // A map's occlusion darkens the colour itself: the G-buffer has no channel for it.
     c = vec4<f32>(c.rgb * mix(occlusion, 1.0, heat.x), c.a);
+    // Wear Patterns' stain over a dungeon's or a building's surfaces, darkening as a black layer
+    // at its strength would over the picture's sRGB: the rooms' own, or the outside's, whose faces
+    // looking up are its roofs.
+    // Read from `hold`: the cover passes none, its `extra` being its tint.
+    let wear = (hold >> WEAR_HELD) & 3u;
+    if (wear != 0u) {
+        let row = select(wear - 1u, 3u, wear == 3u && face_n.z > WEAR_ROOF_UP);
+        let w = frame.weathering[row];
+        if (w.y > 0.0) {
+            let d = weathering(w, in.world, face_n, wdx, wdy, in.local.z);
+            if ((bitcast<u32>(w.w) & WEATHER_SHOW) != 0u) {
+                c = vec4<f32>(mix(c.rgb, vec3<f32>(0.9, 0.02, 0.02), min(d * 1.5, 1.0)), c.a);
+            } else {
+                c = vec4<f32>(c.rgb * pow(1.0 - w.y * d, 2.2), c.a);
+            }
+        }
+    }
     var bits = 0u;
     if ((m.flags & M_WATER) != 0u) {
         bits |= G_WATER;
