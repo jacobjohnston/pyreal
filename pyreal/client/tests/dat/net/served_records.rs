@@ -349,6 +349,7 @@ fn a_served_record_replaces_a_retail_one_a_new_one_is_added_and_the_pack_still_l
         laid_palettes: Vec::new(),
         draws_on: Default::default(),
         solid: None,
+        blocks: Vec::new(),
         credit: Default::default(),
     };
     let pack = PackOverrides(Arc::new(pyreal_art_pack::ArtPack {

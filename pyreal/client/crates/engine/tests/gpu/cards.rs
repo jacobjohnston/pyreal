@@ -156,6 +156,8 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
         brew: None,
         pool: false,
         retail: None,
+        height_image: None,
+        coverage: false,
     };
     let card = bake_parts(
         &[Part {
@@ -190,6 +192,7 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
             id: tree,
             foliage: true,
             wind: 0.0,
+            trunk: true,
             lods: vec![shape, card_lod],
             bounds: ([0.0, 0.0, 5.0], 5.2),
             fingerprint: None,

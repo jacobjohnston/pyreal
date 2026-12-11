@@ -52,6 +52,8 @@ fn block(lo: Vec3, hi: Vec3) -> PackPrimitive {
             brew: None,
             pool: false,
             retail: None,
+            height_image: None,
+            coverage: false,
         },
     }
 }
@@ -65,6 +67,7 @@ fn vault_pack() -> ArtPack {
             id: model,
             foliage: false,
             wind: 0.0,
+            trunk: true,
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![
@@ -92,6 +95,7 @@ fn vault_pack() -> ArtPack {
             shape: 0,
             hide: vec![DataId(0x0500_2EAC)],
             model,
+            statics: Vec::new(),
         }],
         ..Default::default()
     }

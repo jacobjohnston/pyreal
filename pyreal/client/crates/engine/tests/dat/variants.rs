@@ -26,6 +26,7 @@ fn model_drawn(pack: &ArtPack, m: &PackModel) -> (PackModel, Vec<Option<Image>>)
             &mut t.normal_image,
             &mut t.metal_rough_image,
             &mut t.occlusion_image,
+            &mut t.height_image,
         ] {
             pictures.push(i.take().and_then(|i| pack.images.get(i as usize)));
         }

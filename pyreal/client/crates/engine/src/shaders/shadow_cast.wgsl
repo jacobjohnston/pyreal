@@ -12,6 +12,8 @@ struct ShadowOut {
     // The share left out while it appears or vanishes ([`dissolved`]), and where on its model.
     @location(4) @interpolate(flat) appear: u32,
     @location(5) local: vec3<f32>,
+    // An overlay's share of its surface (`overlay_kept`); 2 for anything else.
+    @location(6) cover: f32,
 }
 
 // The sun's bearing round an upright model's axis: a picture turned to it casts the model's
@@ -53,6 +55,10 @@ fn vs_shadow(v: VsIn, @builtin(instance_index) entry: u32) -> ShadowOut {
     out.fade = fade_word(0u, (e.y >> 16u) & 0xFFu, e.x);
     out.appear = appear_share(inst.sway);
     out.local = v.position;
+    out.cover = 2.0;
+    if ((inst.sway & SKINNED) == 0u && (v.extra2 & COVERAGE) != 0u) {
+        out.cover = f32((v.extra2 >> 8u) & 255u) / 255.0;
+    }
     return out;
 }
 
@@ -92,6 +98,16 @@ fn fs_shadow(in: ShadowOut) {
     } else if ((m.flags & M_CUTOUT) != 0u && (m.flags & M_HAS_BASE) != 0u) {
         let a = textureSampleLevel(textures[m.tex_base], samp_repeat, in.uv, 1.0).a * m.base_color.a;
         if (a < m.alpha_cutoff) {
+            discard;
+        }
+    }
+    // An overlay casts only where it covers, as it is drawn.
+    if (in.cover < 1.0) {
+        var h = 0.5;
+        if ((m.flags & M_HAS_HEIGHT) != 0u) {
+            h = textureSampleLevel(textures[m.tex_height], samp_repeat, in.uv, 1.0).r;
+        }
+        if (h * 0.85 + 0.075 <= 1.0 - in.cover) {
             discard;
         }
     }

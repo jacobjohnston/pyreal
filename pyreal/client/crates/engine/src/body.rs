@@ -59,6 +59,8 @@ pub struct Body {
     pub wcid: u32,
     /// How far it is faded out of the view, its shadow kept ([`crate::scene::fade_more`]).
     pub fade: f32,
+    /// The landblock it stands in, where the pack's local stand-ins for its parts are drawn.
+    pub block: Option<u16>,
 }
 
 impl std::fmt::Debug for Body {
@@ -200,6 +202,7 @@ impl Body {
             show: crate::appear::Show::Whole,
             wcid: 0,
             fade: 0.0,
+            block: None,
         })
     }
 
@@ -300,7 +303,8 @@ impl Body {
             }
             let own = setup.as_ref().and_then(|s| s.parts.get(k)).copied();
             // A part the pack has a model for is drawn as it, as the client draws a server object's part.
-            let packed = loader.pack_object(engine, store, *gfxobj, self.object, None);
+            let packed = loader.pack_object(engine, store, *gfxobj, self.object, self.block);
+            let packed = packed.map(|m| loader.pack_dressed(engine, store, m, dress));
             let mesh = packed.map(|m| (None, m)).or_else(|| {
                 near_mesh(store, *gfxobj)
                     .and_then(|g| Some((Some(g), loader.mesh_worn(engine, store, g, own, dress)?)))

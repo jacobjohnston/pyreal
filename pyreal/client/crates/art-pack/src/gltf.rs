@@ -68,6 +68,12 @@ pub struct Material {
     pub brew: Option<Brew>,
     /// Still water, drawn as a fountain's basin is (`extras.pool`).
     pub pool: bool,
+    /// The height picture its relief is drawn from, height in red (`extras.height`, a texture
+    /// reference as glTF's own).
+    pub height_image: Option<String>,
+    /// Laid over a surface where its vertices' colour alpha says, its highest first
+    /// (`extras.coverage`).
+    pub coverage: bool,
 }
 
 /// A liquid that moves (a material's `extras.brew`): how fast its picture swirls, how hard it
@@ -97,11 +103,13 @@ fn brew_of(extras: Option<&Value>) -> Option<Brew> {
 
 /// A body's primitive drawn with its setup's own retail surface, so it keeps the object's colour
 /// or picture: the surface at `surface` on the part at `part` (`extras.retail_surface`,
-/// `extras.retail_part`), made of what [`Self::matter`] says.
+/// `extras.retail_part`), or any retail surface by its id (`extras.retail_surface_id`, "0x08..."),
+/// made of what [`Self::matter`] says.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RetailSurface {
     pub part: u16,
     pub surface: u16,
+    pub id: Option<u32>,
     pub matter: SkinMatter,
 }
 
@@ -150,7 +158,18 @@ fn retail_of(extras: Option<&Value>) -> Option<RetailSurface> {
             .and_then(Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
     };
-    let surface = index("retail_surface")?;
+    let id = e
+        .get("retail_surface_id")
+        .and_then(Value::as_str)
+        .and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+        .filter(|v| v >> 24 == 0x08);
+    let surface = match index("retail_surface") {
+        Some(s) => s,
+        None => {
+            id?;
+            0
+        }
+    };
     let share = |key: &str| {
         e.get(key)
             .and_then(Value::as_f64)
@@ -164,6 +183,7 @@ fn retail_of(extras: Option<&Value>) -> Option<RetailSurface> {
     Some(RetailSurface {
         part: index("retail_part").unwrap_or(0),
         surface,
+        id,
         matter: SkinMatter::of(
             share,
             e.get("solid").and_then(Value::as_bool).unwrap_or(false),
@@ -207,6 +227,8 @@ impl Default for Material {
             retail: None,
             brew: None,
             pool: false,
+            height_image: None,
+            coverage: false,
         }
     }
 }
@@ -574,6 +596,12 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
         pool: m
             .get("extras")
             .and_then(|e| e.get("pool"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        height_image: picture(doc, at, m.get("extras").and_then(|e| e.get("height")))?,
+        coverage: m
+            .get("extras")
+            .and_then(|e| e.get("coverage"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
     })
@@ -1460,6 +1488,42 @@ mod tests {
         ]});
         let pool = |i| material(&doc, "m.gltf", Some(i)).expect("reads").pool;
         assert_eq!((pool(0), pool(1), pool(2)), (true, false, false));
+    }
+
+    /// A material's `extras.coverage` lays it over a surface by its vertices' alpha, and its
+    /// `extras.height` names its height picture as a texture reference does.
+    #[test]
+    fn a_material_may_be_an_overlay_with_a_height_picture() {
+        let doc = serde_json::json!({
+            "materials": [{"extras": {"coverage": true, "height": {"index": 0}}}, {}],
+            "textures": [{"source": 0}],
+            "images": [{"uri": "moss_height.png"}]
+        });
+        let overlay = material(&doc, "cells/m.gltf", Some(0)).expect("reads");
+        assert!(overlay.coverage);
+        assert!(overlay
+            .height_image
+            .is_some_and(|p| p.ends_with("moss_height.png")));
+        let plain = material(&doc, "cells/m.gltf", Some(1)).expect("reads");
+        assert!(!plain.coverage && plain.height_image.is_none());
+    }
+
+    #[test]
+    fn a_material_may_name_any_retail_surface_by_its_id() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"retail_surface_id": "0x080003F9"}},
+            {"extras": {"retail_surface_id": "0x05002737"}}
+        ]});
+        let hive = material(&doc, "m.gltf", Some(0))
+            .expect("reads")
+            .retail
+            .expect("retail");
+        assert_eq!(hive.id, Some(0x0800_03F9));
+        assert_eq!(
+            material(&doc, "m.gltf", Some(1)).expect("reads").retail,
+            None,
+            "a picture is no surface"
+        );
     }
 
     #[test]

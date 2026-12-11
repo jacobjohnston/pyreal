@@ -103,6 +103,10 @@ pub struct PackMaterial {
     pub pool: bool,
     /// One of the retail object's own surfaces, drawn in place of the pictures above.
     pub retail: Option<gltf::RetailSurface>,
+    /// The height picture its relief is drawn from ([`gltf::Material::height_image`]).
+    pub height_image: Option<u32>,
+    /// Laid over a surface where its vertices' colour alpha says ([`gltf::Material::coverage`]).
+    pub coverage: bool,
 }
 
 /// One part of a level of detail: triangles of one material.
@@ -140,6 +144,8 @@ pub struct PackModel {
     pub foliage: bool,
     /// How much the wind moves it: 0 not at all, 1 as much as growth of its height moves.
     pub wind: f32,
+    /// Whether a client collides with its drawn trunk too (`trunk`); false for a walkway.
+    pub trunk: bool,
     /// Its levels of detail, nearest first.
     pub lods: Vec<PackLod>,
     /// A sphere holding every level, model space: centre and radius.
@@ -1424,6 +1430,8 @@ impl ArtPack {
                             brew: m.brew,
                             pool: m.pool,
                             retail: m.retail,
+                            height_image: picture(&m.height_image, false, None, views)?,
+                            coverage: m.coverage,
                         })
                     })();
                     match material {
@@ -1456,6 +1464,7 @@ impl ArtPack {
                 id: entry.id,
                 foliage: entry.foliage,
                 wind: entry.wind,
+                trunk: entry.trunk,
                 bounds: bounds(&built),
                 lods: built,
                 fingerprint: entry.fingerprint,
@@ -1515,6 +1524,8 @@ impl ArtPack {
                         brew: m.brew,
                         pool: m.pool,
                         retail: m.retail,
+                        height_image: q(&m.height_image, false, None)?,
+                        coverage: m.coverage,
                     })
                 })();
                 match made {
@@ -1606,6 +1617,7 @@ impl ArtPack {
                         m.normal_image,
                         m.metal_rough_image,
                         m.occlusion_image,
+                        m.height_image,
                     ]
                 })
                 .flatten()
@@ -1626,6 +1638,7 @@ impl ArtPack {
                         m.normal_image,
                         m.metal_rough_image,
                         m.occlusion_image,
+                        m.height_image,
                     ]
                 })
                 .flatten()
@@ -2120,6 +2133,7 @@ impl ArtPack {
                     &mut mat.normal_image,
                     &mut mat.metal_rough_image,
                     &mut mat.occlusion_image,
+                    &mut mat.height_image,
                 ] {
                     *i = i.and_then(|at| {
                         if let Some(&to) = moved.get(&at) {
@@ -2152,6 +2166,7 @@ impl ArtPack {
                     &mut mat.normal_image,
                     &mut mat.metal_rough_image,
                     &mut mat.occlusion_image,
+                    &mut mat.height_image,
                 ] {
                     *i = i.and_then(|at| {
                         if let Some(&to) = moved.get(&at) {
@@ -2176,17 +2191,22 @@ impl ArtPack {
                 .map(|k| {
                     m.fingerprint(k).or_else(|| {
                         let t = m.textures[k];
-                        base.materials.iter().find_map(|b| {
-                            let at = b.textures.iter().position(|&u| u == t)?;
-                            Some(b.fingerprint(at))
-                        })?
+                        base.materials
+                            .iter()
+                            .filter(|b| b.blocks.is_empty())
+                            .find_map(|b| {
+                                let at = b.textures.iter().position(|&u| u == t)?;
+                                Some(b.fingerprint(at))
+                            })?
                     })
                 })
                 .collect();
             m.fingerprints = prints;
         }
+        // Local materials cover nothing; the base's follow the top's, which win.
         let covered: HashSet<(DataId, Option<Fingerprint>)> = materials
             .iter()
+            .filter(|m| m.blocks.is_empty())
             .flat_map(|m| (0..m.textures.len()).map(|k| (m.textures[k], m.fingerprint(k))))
             .collect();
         // A top solid replaces the base's for the same surface and colour.
@@ -2219,7 +2239,10 @@ impl ArtPack {
             let kept: Vec<(DataId, Option<Fingerprint>)> = (0..m.textures.len())
                 .map(|k| (m.textures[k], m.fingerprint(k)))
                 .filter(|t| {
-                    !m.palettes.is_empty() || !m.laid_palettes.is_empty() || !covered.contains(t)
+                    !m.blocks.is_empty()
+                        || !m.palettes.is_empty()
+                        || !m.laid_palettes.is_empty()
+                        || !covered.contains(t)
                 })
                 .collect();
             if kept.is_empty() {
@@ -2460,12 +2483,13 @@ impl ArtPack {
         pictures.get(at).cloned()
     }
 
-    /// The index of the pack's first material for the retail picture `texture`, if it has one.
+    /// The index of the pack's first material for the retail picture `texture`, if it has one,
+    /// local materials aside.
     #[must_use]
     pub fn material_of(&self, texture: DataId) -> Option<usize> {
         self.materials
             .iter()
-            .position(|m| m.textures.contains(&texture))
+            .position(|m| m.blocks.is_empty() && m.textures.contains(&texture))
     }
 
     /// The material laid on the untextured surface `surface` of solid colour `colour` (ARGB),
@@ -2482,8 +2506,8 @@ impl ArtPack {
     /// `palettes`, which an object's look lays over it where `laid` (else they are the picture's
     /// own), whose fingerprint `record` gives when asked (`docs/ERAS.md`): of those drawn on the
     /// record, the first whose laid palettes the look lays, else the first that names one of the
-    /// palettes, else the first that names none. `record` is asked at most once, and only when a
-    /// material for `texture` names a fingerprint.
+    /// palettes, else the first that names none; never a local material. `record` is asked at most
+    /// once, and only when a material for `texture` names a fingerprint.
     #[must_use]
     pub fn material_for(
         &self,
@@ -2507,6 +2531,9 @@ impl ArtPack {
         };
         let (mut first_named, mut first_plain) = (None, None);
         for (i, m) in self.materials.iter().enumerate() {
+            if !m.blocks.is_empty() {
+                continue;
+            }
             let by_look = laid && m.laid_palettes.iter().any(|p| palettes.contains(p));
             let named = m.palettes.iter().any(|p| palettes.contains(p));
             let plain = m.palettes.is_empty() && m.laid_palettes.is_empty();
@@ -2523,6 +2550,34 @@ impl ArtPack {
             }
         }
         first_named.or(first_plain)
+    }
+
+    /// The index of the pack's local material drawn on the retail picture `texture` in the rooms
+    /// of landblock `block`, whose fingerprint `record` gives when asked, as
+    /// [`Self::material_for`] asks: the first drawn on the record.
+    #[must_use]
+    pub fn local_material_for(
+        &self,
+        texture: DataId,
+        block: u16,
+        record: impl FnOnce() -> Option<Fingerprint>,
+    ) -> Option<usize> {
+        let mut record = Some(record);
+        let mut known: Option<Option<Fingerprint>> = None;
+        self.materials.iter().position(|m| {
+            if !m.blocks.contains(&block) {
+                return false;
+            }
+            let Some(k) = m.textures.iter().position(|&t| t == texture) else {
+                return false;
+            };
+            let made_from = m.fingerprint(k);
+            if made_from.is_some() && known.is_none() {
+                known = Some(record.take().and_then(|f| f()));
+            }
+            m.draws_on
+                .draws(made_from.as_ref(), known.flatten().as_ref())
+        })
     }
 
     /// The index of the pack's model drawn in place of the retail object `id`, whose fingerprint
@@ -2697,6 +2752,7 @@ mod tests {
             id: DataId(id),
             foliage: false,
             wind: 0.0,
+            trunk: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -2735,6 +2791,7 @@ mod tests {
             id: DataId(id),
             foliage: false,
             wind: 0.0,
+            trunk: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -2789,6 +2846,7 @@ mod tests {
             id: DataId(0x0200_12FB),
             foliage: false,
             wind: 0.0,
+            trunk: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -2860,6 +2918,7 @@ mod tests {
             id: DataId(0x0200_0183),
             foliage: false,
             wind: 0.0,
+            trunk: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -2912,6 +2971,7 @@ mod tests {
             id: DataId(0x0200_0BC9),
             foliage: false,
             wind: 0.0,
+            trunk: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint: None,
@@ -2951,6 +3011,7 @@ mod tests {
             id: DataId(0x0200_0BC9),
             foliage: false,
             wind: 0.0,
+            trunk: true,
             lods: Vec::new(),
             bounds: ([0.0; 3], 0.0),
             fingerprint,
@@ -3017,6 +3078,7 @@ mod tests {
             id: DataId(id),
             foliage: false,
             wind: 0.0,
+            trunk: true,
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![PackPrimitive {
@@ -3038,6 +3100,8 @@ mod tests {
                         brew: None,
                         pool: false,
                         retail: None,
+                        height_image: None,
+                        coverage: false,
                     },
                 }],
                 views: None,
@@ -3078,6 +3142,7 @@ mod tests {
             laid_palettes: Vec::new(),
             draws_on: Default::default(),
             solid: None,
+            blocks: Vec::new(),
             credit: Credit::default(),
         };
         let cover = |grounds| PackGroundCover {
@@ -3148,6 +3213,111 @@ mod tests {
         assert_eq!(grounds, [0b010, 0b001]);
     }
 
+    /// A local material is drawn only by `local_material_for`, in its landblocks and on its
+    /// record; a pack over another keeps both packs' local ones, its own first, and they cover
+    /// none of the base's materials.
+    #[test]
+    fn a_local_material_draws_in_its_landblocks_alone() {
+        let flat = Image {
+            width: 4,
+            height: 4,
+            srgb: false,
+            levels: Vec::new(),
+            format: None,
+        };
+        let (eor, older) = (
+            Fingerprint::Picture {
+                width: 64,
+                height: 64,
+                hash: 0,
+            },
+            Fingerprint::Picture {
+                width: 64,
+                height: 64,
+                hash: u64::MAX,
+            },
+        );
+        let material = |blocks: &[u16], print: Option<Fingerprint>| TextureMaterial {
+            textures: vec![DataId(0x0500_26F9)],
+            albedo: None,
+            normal: flat.clone(),
+            surface: flat.clone(),
+            grit: None,
+            metal: None,
+            clear: None,
+            grit_repeat: [1.0; 2],
+            damp_floors: false,
+            slime: false,
+            ice: false,
+            sheen: 0.0,
+            matter: Default::default(),
+            fingerprints: vec![print],
+            palettes: Vec::new(),
+            laid_palettes: Vec::new(),
+            draws_on: DrawsOn::Matching,
+            solid: None,
+            blocks: blocks.to_vec(),
+            credit: Credit::default(),
+        };
+        let wall = DataId(0x0500_26F9);
+        let base = ArtPack {
+            hash: "b".into(),
+            materials: vec![
+                material(&[], None),
+                material(&[0x8A02], Some(older)),
+                material(&[0x8A02, 0x0007], None),
+            ],
+            ..ArtPack::default()
+        };
+        assert_eq!(base.material_for(wall, &[], false, || None), Some(0));
+        assert_eq!(base.material_of(wall), Some(0));
+        assert_eq!(
+            base.local_material_for(wall, 0x8A02, || Some(older)),
+            Some(1)
+        );
+        assert_eq!(
+            base.local_material_for(wall, 0x8A02, || Some(eor)),
+            Some(2),
+            "another record takes the one naming none"
+        );
+        assert_eq!(base.local_material_for(wall, 0x0007, || None), Some(2));
+        assert_eq!(base.local_material_for(wall, 0x8A03, || None), None);
+        assert_eq!(
+            base.local_material_for(DataId(0x0500_0001), 0x8A02, || None),
+            None
+        );
+        let only_local = ArtPack {
+            materials: vec![material(&[0x8A02], None)],
+            ..ArtPack::default()
+        };
+        assert_eq!(only_local.material_for(wall, &[], false, || None), None);
+        assert_eq!(only_local.material_of(wall), None);
+
+        let top = ArtPack {
+            name: "Top".into(),
+            hash: "t".into(),
+            materials: vec![material(&[0x0007], None)],
+            ..ArtPack::default()
+        };
+        let both = top.over(&base);
+        let blocks: Vec<Vec<u16>> = both.materials.iter().map(|m| m.blocks.clone()).collect();
+        assert_eq!(
+            blocks,
+            [vec![0x0007], vec![], vec![0x8A02], vec![0x8A02, 0x0007]],
+            "the top's local material covers none of the base's"
+        );
+        assert_eq!(both.material_for(wall, &[], false, || None), Some(1));
+        assert_eq!(
+            both.local_material_for(wall, 0x0007, || None),
+            Some(0),
+            "the top's"
+        );
+        assert_eq!(
+            both.local_material_for(wall, 0x8A02, || Some(older)),
+            Some(2)
+        );
+    }
+
     #[test]
     fn each_era_draws_the_entry_made_from_its_own_record() {
         let flat = Image {
@@ -3182,6 +3352,7 @@ mod tests {
             laid_palettes: Vec::new(),
             draws_on,
             solid: None,
+            blocks: Vec::new(),
             credit: Credit::default(),
         };
         let pick = |pack: &ArtPack, record: Fingerprint| {
@@ -3268,6 +3439,7 @@ mod tests {
             palettes: palettes.iter().map(|&p| DataId(p)).collect(),
             laid_palettes: laid.iter().map(|&p| DataId(p)).collect(),
             solid: None,
+            blocks: Vec::new(),
             credit: Credit::default(),
         };
         let pack = ArtPack {

@@ -623,6 +623,8 @@ fn quad(half: f32, foot: f32, top: f32, roughness: f32) -> PackPrimitive {
             brew: None,
             pool: false,
             retail: None,
+            height_image: None,
+            coverage: false,
         },
     }
 }
@@ -684,6 +686,7 @@ mod tests {
             id: DataId(0x0200_0001),
             foliage: false,
             wind: 0.0,
+            trunk: true,
             lods: vec![PackLod {
                 distance,
                 primitives: vec![PackPrimitive {

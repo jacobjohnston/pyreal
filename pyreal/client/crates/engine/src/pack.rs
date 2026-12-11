@@ -486,6 +486,30 @@ pub fn material_kind(pack: &ArtPack, material: usize) -> Option<SurfaceKind> {
     }
 }
 
+/// The maps of `pack`'s material `i` for a retail picture, each only where the material has it.
+#[must_use]
+pub fn maps_of(pack: &ArtPack, i: usize) -> PackMaps {
+    let Some(m) = pack.materials.get(i) else {
+        return PackMaps::default();
+    };
+    let key = |part: &str| Some(TextureKey::Pack(format!("material:{i}:{part}")));
+    let surface = real(&m.surface).then(|| key("surface")).flatten();
+    PackMaps {
+        base: m.albedo.as_ref().and_then(|_| key("albedo")),
+        normal: real(&m.normal).then(|| key("normal")).flatten(),
+        height: surface.clone(),
+        roughness_metal: surface.clone(),
+        occlusion: surface.clone(),
+        metal: m.metal.as_ref().and_then(|_| key("metal")),
+        clear: m.clear.as_ref().and_then(|_| key("clear")),
+        kind: material_kind(pack, i),
+        packed_surface: surface.is_some(),
+        ice: m.ice,
+        matter: m.matter,
+        projected: None,
+    }
+}
+
 /// The art pack's maps for retail surfaces: a surface whose picture a pack material stands for
 /// takes that material's base colour, normal and surface maps, each only where the pack has it.
 #[derive(Debug, Clone)]
@@ -504,27 +528,9 @@ impl MaterialOverrides for PackOverrides {
         laid: bool,
         record: &dyn Fn(DataId) -> Option<Fingerprint>,
     ) -> PackMaps {
-        let Some(i) = texture.and_then(|t| self.0.material_for(t, palettes, laid, || record(t)))
-        else {
-            return PackMaps::default();
-        };
-        let m = &self.0.materials[i];
-        let key = |part: &str| Some(TextureKey::Pack(format!("material:{i}:{part}")));
-        let surface = real(&m.surface).then(|| key("surface")).flatten();
-        PackMaps {
-            base: m.albedo.as_ref().and_then(|_| key("albedo")),
-            normal: real(&m.normal).then(|| key("normal")).flatten(),
-            height: surface.clone(),
-            roughness_metal: surface.clone(),
-            occlusion: surface.clone(),
-            metal: m.metal.as_ref().and_then(|_| key("metal")),
-            clear: m.clear.as_ref().and_then(|_| key("clear")),
-            kind: material_kind(&self.0, i),
-            packed_surface: surface.is_some(),
-            ice: m.ice,
-            matter: m.matter,
-            projected: None,
-        }
+        texture
+            .and_then(|t| self.0.material_for(t, palettes, laid, || record(t)))
+            .map_or_else(PackMaps::default, |i| maps_of(&self.0, i))
     }
 
     fn solid_maps(&self, surface: DataId, colour: u32) -> PackMaps {
@@ -554,10 +560,12 @@ impl MaterialOverrides for PackOverrides {
 
 /// The trunk each tree of `pack` drawn on any world stands on, by retail object id, for collision
 /// with what is drawn ([`pyreal_world_data::env_cells::set_drawn_trunks`]): in each of
-/// [`pyreal_world_data::env_cells::TRUNK_BANDS`], the middle and median radius of its nearest
-/// level's solid parts where a plane through the middle of the band cuts them, so a leaning or
-/// tapering trunk is followed. A band the plane finds nothing in takes the band under it; a model
-/// with nothing solid in its lowest band (a bush, a flower) has none and keeps retail's collision.
+/// [`pyreal_world_data::env_cells::TRUNK_BANDS`], the middle and median radius of the trunk
+/// nearest its middle where a plane through the middle of the band cuts its nearest level's solid
+/// parts, so a leaning or tapering trunk is followed and a grove's other trees are left out. A band
+/// the plane finds nothing in takes the band under it; a model with nothing solid and thicker than
+/// a stalk in its lowest band (a bush, a tuft of grass), or one the pack says has no trunk (a
+/// walkway), has none and keeps retail's collision.
 /// Measured once, when the pack is put in use; four short cylinders a tree, so collision stays cheap.
 #[must_use]
 pub fn drawn_trunks(
@@ -566,7 +574,7 @@ pub fn drawn_trunks(
     use pyreal_world_data::env_cells::{DrawnTrunk, TRUNK_BANDS};
     let mut out = std::collections::BTreeMap::new();
     for model in &pack.models {
-        if model.draws_on != DrawsOn::Any {
+        if model.draws_on != DrawsOn::Any || !model.trunk {
             continue;
         }
         let Some(lod) = model
@@ -594,7 +602,8 @@ pub fn drawn_trunks(
 
 /// The solid pieces each model of `pack` drawn on any world is made of, one a primitive of its
 /// nearest level, by retail object id, for the camera's caps
-/// ([`pyreal_world_data::camera_caps::set_drawn_pieces`]); none for a model that has no cap.
+/// ([`pyreal_world_data::camera_caps::set_drawn_pieces`]); none for a model that has no cap, nor
+/// for one that stands for no retail object (a remade cell, a kind of ground cover).
 #[must_use]
 pub fn drawn_pieces(
     pack: &ArtPack,
@@ -602,7 +611,9 @@ pub fn drawn_pieces(
     use pyreal_world_data::camera_caps::may_have_cap;
     let mut out = std::collections::BTreeMap::new();
     for model in &pack.models {
-        if model.draws_on == DrawsOn::Nothing {
+        if model.draws_on == DrawsOn::Nothing
+            || model.id.0 >= pyreal_assets::art_pack::GROUND_COVER_IDS
+        {
             continue;
         }
         let Some(lod) = model
@@ -652,40 +663,112 @@ fn pieces(solid: &[&pyreal_art_pack::PackPrimitive]) -> pyreal_world_data::camer
         .collect()
 }
 
-/// Where a plane at height `h` cuts `solid`'s triangles: the cut's middle and median radius, or
-/// `None` for a cut too small to be a trunk.
+/// A cut loop thinner than this is a blade or a stalk, not a trunk.
+const TRUNK_LEAST: f32 = 0.1;
+/// Loops this close at their edges are one trunk (a banyan's pillars); farther, another tree's.
+const TRUNK_GAP: f32 = 0.5;
+
+/// Where a plane at height `h` cuts `solid`'s triangles: the middle and median radius of the trunk
+/// nearest the model's middle (the cut's loops within [`TRUNK_GAP`] of that one, leaving out ones
+/// thinner than [`TRUNK_LEAST`]), or `None` where nothing that thick is cut.
 fn trunk_ring(solid: &[&pyreal_art_pack::PackPrimitive], h: f32) -> Option<(f32, f32, f32)> {
     use pyreal_art_pack::VERTEX_FLOATS;
-    let mut cut = Vec::new();
+    use pyreal_primitives::num::{math::hypotf, to_i32};
+    let mut segs: Vec<[(f32, f32); 2]> = Vec::new();
     for p in solid {
         let v = p.vertices.as_chunks::<VERTEX_FLOATS>().0;
         for t in p.indices.as_chunks::<3>().0 {
+            let mut ends = [(0.0, 0.0); 2];
+            let mut n = 0;
             for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
                 let (Some(a), Some(b)) = (v.get(a as usize), v.get(b as usize)) else {
                     continue;
                 };
-                if (a[2] - h) * (b[2] - h) >= 0.0 {
+                if (a[2] - h) * (b[2] - h) >= 0.0 || n == 2 {
                     continue;
                 }
+                // The same edge cut from either triangle gives the same point.
+                let (a, b) = if (b[0], b[1], b[2]) < (a[0], a[1], a[2]) {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
                 let f = (h - a[2]) / (b[2] - a[2]);
-                cut.push((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f));
+                ends[n] = (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f);
+                n += 1;
+            }
+            if n == 2 {
+                segs.push(ends);
             }
         }
     }
-    if cut.len() < 3 {
-        return None;
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
     }
-    #[allow(clippy::cast_precision_loss)]
-    let n = cut.len() as f32;
-    let x = cut.iter().map(|c| c.0).sum::<f32>() / n;
-    let y = cut.iter().map(|c| c.1).sum::<f32>() / n;
-    let mut d: Vec<f32> = cut
-        .iter()
-        .map(|c| pyreal_primitives::num::math::hypotf(c.0 - x, c.1 - y))
+    // Pieces meeting within a millimetre are one loop.
+    let mut up: Vec<usize> = (0..segs.len()).collect();
+    let mut at = HashMap::new();
+    for (i, s) in segs.iter().enumerate() {
+        for &(x, y) in s {
+            let k = (to_i32((x * 1000.0).round()), to_i32((y * 1000.0).round()));
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    if let Some(&j) = at.get(&(k.0.saturating_add(dx), k.1.saturating_add(dy))) {
+                        let (ri, rj) = (root(&mut up, i), root(&mut up, j));
+                        up[ri] = rj;
+                    }
+                }
+            }
+            at.insert(k, i);
+        }
+    }
+    let mut loops: std::collections::BTreeMap<usize, Vec<(f32, f32)>> =
+        std::collections::BTreeMap::new();
+    for (i, s) in segs.iter().enumerate() {
+        loops
+            .entry(root(&mut up, i))
+            .or_default()
+            .extend_from_slice(s);
+    }
+    let ring = |cut: &[(f32, f32)]| {
+        #[allow(clippy::cast_precision_loss)]
+        let n = cut.len() as f32;
+        let x = cut.iter().map(|c| c.0).sum::<f32>() / n;
+        let y = cut.iter().map(|c| c.1).sum::<f32>() / n;
+        let mut d: Vec<f32> = cut.iter().map(|c| hypotf(c.0 - x, c.1 - y)).collect();
+        d.sort_by(f32::total_cmp);
+        (x, y, d[d.len() / 2])
+    };
+    let loops: Vec<_> = loops
+        .into_values()
+        .filter(|c| c.len() >= 6)
+        .map(|c| (ring(&c), c))
+        .filter(|(r, _)| r.2 >= TRUNK_LEAST)
         .collect();
-    d.sort_by(f32::total_cmp);
-    let radius = d[d.len() / 2];
-    (radius > 0.02).then_some((x, y, radius))
+    let near = (0..loops.len()).min_by(|&i, &j| {
+        let d = |k: usize| hypotf(loops[k].0 .0, loops[k].0 .1);
+        d(i).total_cmp(&d(j))
+    })?;
+    let mut group: Vec<usize> = (0..loops.len()).collect();
+    for i in 0..loops.len() {
+        for j in 0..i {
+            let ((xi, yi, ri), (xj, yj, rj)) = (loops[i].0, loops[j].0);
+            if hypotf(xi - xj, yi - yj) <= ri + rj + TRUNK_GAP {
+                let (gi, gj) = (root(&mut group, i), root(&mut group, j));
+                group[gi] = gj;
+            }
+        }
+    }
+    let trunk = root(&mut group, near);
+    let cut: Vec<(f32, f32)> = (0..loops.len())
+        .filter(|&i| root(&mut group, i) == trunk)
+        .flat_map(|i| loops[i].1.iter().copied())
+        .collect();
+    Some(ring(&cut))
 }
 
 /// One level of a pack model as an engine mesh: its primitives' triangles, one sub-mesh each in
@@ -697,11 +780,18 @@ pub fn lod_mesh(lod: &PackLod) -> MeshData {
     for (k, p) in lod.primitives.iter().enumerate() {
         let base = u32::try_from(mesh.vertices.len()).unwrap_or(0);
         for v in p.vertices.as_chunks::<VERTEX_FLOATS>().0 {
+            // An overlay's share of its surface, from the vertex colour's alpha.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let cover = if p.material.coverage {
+                COVERAGE | (((v[15].clamp(0.0, 1.0) * 255.0).round() as u32) << 8)
+            } else {
+                0
+            };
             mesh.vertices.push(Vertex {
                 position: [v[0], v[1], v[2]],
                 normal: [v[3], v[4], v[5]],
                 uv: [v[10], v[11]],
-                extra: [0, 0],
+                extra: [0, cover],
             });
         }
         let first = u32::try_from(mesh.indices.len()).unwrap_or(0);
@@ -722,10 +812,15 @@ pub fn lod_mesh(lod: &PackLod) -> MeshData {
     mesh
 }
 
+/// The bit of a vertex's second word that marks an overlay's vertex, its share of the surface
+/// (0 to 255) in the byte above (`vs_main` in `gbuffer.wgsl`).
+pub const COVERAGE: u32 = 1 << 18;
+
 /// What a pack model's material asks of the engine's material record: the flags and the keys of
-/// its pictures. `foliage` marks a cut-out material of growth.
+/// its pictures (colour, normal, metal-roughness, occlusion, height). `foliage` marks a cut-out
+/// material of growth.
 #[must_use]
-pub fn model_material(m: &PackMaterial, foliage: bool) -> (u32, [Option<TextureKey>; 4]) {
+pub fn model_material(m: &PackMaterial, foliage: bool) -> (u32, [Option<TextureKey>; 5]) {
     let image = |i: Option<u32>, colour: bool| {
         i.map(|i| {
             TextureKey::Pack(format!(
@@ -740,18 +835,21 @@ pub fn model_material(m: &PackMaterial, foliage: bool) -> (u32, [Option<TextureK
         image(m.normal_image, false),
         image(m.metal_rough_image, false),
         image(m.occlusion_image, false),
+        image(m.height_image, false),
     ];
     for (k, bit) in keys.iter().zip([
         flags::HAS_BASE,
         flags::HAS_NORMAL,
         flags::HAS_ROUGH_METAL,
         flags::HAS_OCCLUSION,
+        flags::HAS_HEIGHT,
     ]) {
         if k.is_some() {
             f |= bit;
         }
     }
-    if m.alpha_cutoff.is_some() {
+    // An overlay is cut where it does not cover, so it is drawn as a cut-out is, and no ray meets it.
+    if m.alpha_cutoff.is_some() || m.coverage {
         f |= flags::CUTOUT;
         if foliage {
             f |= flags::FOLIAGE;
@@ -998,6 +1096,7 @@ pub(crate) mod tests {
             id: DataId(0x0200_071F),
             foliage: true,
             wind: 0.0,
+            trunk: true,
             lods: vec![PackLod {
                 distance: f32::INFINITY,
                 primitives: vec![PackPrimitive {
@@ -1019,6 +1118,8 @@ pub(crate) mod tests {
                         brew: None,
                         pool: false,
                         retail: None,
+                        height_image: None,
+                        coverage: false,
                     },
                 }],
                 views: None,
@@ -1038,6 +1139,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// A model the pack says has no trunk (a walkway) gets none, beside one that does.
+    #[test]
+    fn a_model_marked_without_a_trunk_gets_no_drawn_trunk() {
+        let tree = leaning_trunk(0.0, 0.5);
+        let mut walkway = leaning_trunk(0.0, 0.5);
+        walkway.id = DataId(0x0200_0E58);
+        walkway.trunk = false;
+        let trunks = drawn_trunks(&ArtPack {
+            models: vec![tree.clone(), walkway],
+            ..ArtPack::default()
+        });
+        assert!(trunks.contains_key(&tree.id.0));
+        assert!(!trunks.contains_key(&0x0200_0E58));
+    }
+
+    /// A remade cell's model is never asked for caps, so its pieces are not made.
+    #[test]
+    fn a_remade_cell_gets_no_drawn_pieces() {
+        let tree = leaning_trunk(0.0, 0.5);
+        let mut cell = leaning_trunk(0.0, 0.5);
+        cell.id = DataId(pyreal_assets::art_pack::CELL_MODEL_IDS);
+        let pieces = drawn_pieces(&ArtPack {
+            models: vec![tree.clone(), cell],
+            ..ArtPack::default()
+        });
+        assert!(pieces.contains_key(&tree.id.0));
+        assert!(!pieces.contains_key(&pyreal_assets::art_pack::CELL_MODEL_IDS));
+    }
+
     #[test]
     fn a_leaning_trunk_is_measured_in_bands_that_follow_it() {
         let solid: Vec<&PackPrimitive> = Vec::new();
@@ -1053,6 +1183,51 @@ pub(crate) mod tests {
         assert!(
             (low.2 - 0.5).abs() < 0.05 && (high.2 - 0.5).abs() < 0.05,
             "{low:?} {high:?}"
+        );
+    }
+
+    /// `leaning_trunk`'s mesh, upright with radius `r`, standing at (`x`, `y`).
+    fn trunk_at(x: f32, y: f32, r: f32) -> PackPrimitive {
+        let mut p = leaning_trunk(0.0, r).lods[0].primitives[0].clone();
+        let mut v = p.vertices.to_vec();
+        for v in v.as_chunks_mut::<VERTEX_FLOATS>().0 {
+            v[0] += x;
+            v[1] += y;
+        }
+        p.vertices = std::sync::Arc::new(v);
+        p
+    }
+
+    /// A grove's trunk is its middle tree's alone, not one round all three.
+    #[test]
+    fn a_grove_is_measured_by_its_middle_tree() {
+        let grove = [
+            trunk_at(0.0, 0.0, 0.7),
+            trunk_at(-3.0, 9.0, 0.6),
+            trunk_at(2.0, -9.0, 0.6),
+        ];
+        let prims: Vec<&PackPrimitive> = grove.iter().collect();
+        let (x, y, r) = trunk_ring(&prims, 0.3).expect("the middle tree");
+        assert!(
+            x.abs() < 0.05 && y.abs() < 0.05 && (r - 0.7).abs() < 0.05,
+            "{x} {y} {r}"
+        );
+    }
+
+    /// Pillars close together are one trunk; a stalk, a blade or a root tip far off are none.
+    #[test]
+    fn close_pillars_are_one_trunk_and_stalks_are_none() {
+        let stalk = [trunk_at(0.0, 0.0, 0.05)];
+        assert!(trunk_ring(&stalk.iter().collect::<Vec<_>>(), 0.3).is_none());
+        let banyan = [
+            trunk_at(-0.4, 0.0, 0.3),
+            trunk_at(0.4, 0.0, 0.3),
+            trunk_at(4.0, 0.0, 0.04),
+        ];
+        let (x, y, r) = trunk_ring(&banyan.iter().collect::<Vec<_>>(), 0.3).expect("the pillars");
+        assert!(
+            x.abs() < 0.05 && y.abs() < 0.05 && r > 0.4 && r < 0.8,
+            "{x} {y} {r}"
         );
     }
 }

@@ -57,6 +57,9 @@ pub struct TextureMaterial {
     pub laid_palettes: Vec<DataId>,
     /// For a `[[solid]]` entry, the untextured surfaces it is laid on, in place of [`Self::textures`].
     pub solid: Option<Solid>,
+    /// The landblocks whose rooms it is drawn in alone (`[[variant.local_material]]`); none for
+    /// everywhere.
+    pub blocks: Vec<u16>,
     /// Who made it, with what, and under which license.
     pub credit: Credit,
 }
@@ -142,6 +145,7 @@ pub(super) fn with_pictures(
         palettes: entry.palettes.clone(),
         laid_palettes: entry.laid_palettes.clone(),
         solid: entry.solid.clone(),
+        blocks: entry.blocks.clone(),
         credit: entry.credit.clone(),
     }
 }

@@ -17,6 +17,7 @@
 //! id = "0x02000258"          # a setup (0x02...) or a graphics object (0x01...)
 //! foliage = true             # its cut-out materials are growth: two-sided, lit through
 //! wind = 1.0                 # how much the wind moves it, 0 to 2; 1 for growth, otherwise 0
+//! trunk = false              # no collision with what is drawn: something walked on; true unless named
 //! fingerprint = "model 0123456789abcdef"  # the retail object it was made for (see below)
 //! draws_on = "matching"      # matching, any or none: which records it is drawn on
 //! author = "..."
@@ -395,7 +396,9 @@
 //! so another era's cell of the same id is drawn as its files hold it. With `hide = []` the model
 //! is added to the room, hiding nothing, wherever the environment and shape match. The model is
 //! for the eye alone: the cell's own walls still stop the player, and its lamps light the model
-//! wherever it rises above them. Its levels are a `[[model]]`'s, in the cell's own frame.
+//! wherever it rises above them. Its levels are a `[[model]]`'s, in the cell's own frame. Its
+//! `statics` are retail objects the room holds besides its own, placed as its statics are (a
+//! torch with its flame and light), each at a place in the cell's frame and a turn in degrees.
 //!
 //! ```toml
 //! [[variant.cell]]
@@ -403,6 +406,7 @@
 //! environment = "0x0D0000CA"
 //! shape = 0
 //! hide = ["0x05002EAC"]
+//! statics = [{ id = "0x020001E5", at = [2.0, -1.42, 1.5], turn = 180 }]
 //! author = "..."
 //! tool = "..."
 //! license = "CC0-1.0"
@@ -477,6 +481,20 @@
 //! blocks = ["0x0007"]       # the Town Network's bookcases alone
 //! ```
 //!
+//! **Local materials.** A `[[variant.local_material]]`, written as a `[[material]]` is, is drawn
+//! on its pictures in the rooms (dungeon and building cells) of its `blocks`, as `0xXXYY`, in
+//! place of their `[[material]]`; elsewhere, and on objects, the pictures are drawn as they would
+//! be. It names no palettes, and may share a picture with a `[[material]]`, but not with another
+//! local material for one of its landblocks. A reader that knows none (Dereth, and Pyreal before
+//! them) draws the pictures as usual everywhere.
+//!
+//! ```toml
+//! [[variant.local_material]]
+//! texture = "0x050026F9"
+//! blocks = ["0x8A02"]       # the Facility Hub's walls alone
+//! base_color = "local/hub_wall.png"
+//! ```
+//!
 //! **Least scale.** A `[[model]]` or look may name `least_scale`: a server's object it draws is
 //! drawn at that scale where the server gives it a smaller one (a treasure pile the server sets
 //! at 0.4, drawn at 0.8). Its own levels, distances and shape stay as they are.
@@ -497,8 +515,8 @@
 //!
 //! A pack laid over another (the player's pack over the base) is read first: its model for an id
 //! and record replaces the other's, and its body for a setup, record and weenies the other's for
-//! the same. Its dated and local stand-ins and bare-land looks go ahead of the other's,
-//! which stay.
+//! the same. Its dated and local stand-ins, bare-land looks and local materials go ahead of the
+//! other's, which stay.
 //!
 //! This module reads the manifest only. The models and their pictures are read by whatever
 //! draws them.
@@ -690,6 +708,19 @@ pub struct ManifestCell {
     pub hide: Vec<DataId>,
     /// The id its model is known by among the pack's models (from [`CELL_MODEL_IDS`]).
     pub model: DataId,
+    /// Retail objects the room holds besides its own, placed as its statics are (`statics`).
+    pub statics: Vec<CellStatic>,
+}
+
+/// A retail object a remade cell holds besides its own statics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellStatic {
+    /// The setup or graphics object.
+    pub id: DataId,
+    /// Where it stands in the cell's frame, metres (`at`).
+    pub at: [f32; 3],
+    /// Its turn about the upright, radians (`turn`, degrees in the manifest).
+    pub turn: f32,
 }
 
 /// A stretch of land a pack gives a look of its own (`[[variant.ambience]]`).
@@ -943,6 +974,9 @@ pub struct ManifestMaterial {
     pub laid_palettes: Vec<DataId>,
     /// For a `[[solid]]` entry: the untextured surfaces it is laid on, in place of [`Self::textures`].
     pub solid: Option<Solid>,
+    /// The landblocks whose rooms it is drawn in alone, as `0xXXYY`
+    /// (`[[variant.local_material]]`); none for everywhere.
+    pub blocks: Vec<u16>,
     /// Who made it, with what, and under which license.
     pub credit: Credit,
 }
@@ -1082,6 +1116,9 @@ pub struct ManifestModel {
     pub foliage: bool,
     /// How much the wind moves it: 0 not at all, 1 as much as growth of its height moves.
     pub wind: f32,
+    /// Whether a client may collide with its drawn trunk as well as the object's own collision
+    /// (`trunk`): false for something walked on, such as a walkway, whose posts are no trunk.
+    pub trunk: bool,
     /// The fingerprint of the retail object it was made for, where it names one.
     pub fingerprint: Option<Fingerprint>,
     /// Which records it is drawn on.
@@ -1474,6 +1511,41 @@ impl ArtPackManifest {
             }
             materials.push(material);
         }
+        // Local materials, each for its pictures in some landblocks' rooms; after the solids, so
+        // every other material keeps its place.
+        let listed = match table.get("variant").and_then(|v| v.get("local_material")) {
+            None => &empty,
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => {
+                return fail(
+                    "`variant.local_material` is not a list of [[variant.local_material]] tables",
+                );
+            }
+        };
+        let first_local = materials.len();
+        for (i, m) in listed.iter().enumerate() {
+            let at = format!("variant local material {}", i + 1);
+            let Some(m) = m.as_table() else {
+                return fail(format!("{at} is not a table"));
+            };
+            let mut material = material(m).map_err(|e| ManifestError(format!("{at}: {}", e.0)))?;
+            material.blocks = landblocks(m).map_err(|e| ManifestError(format!("{at}: {}", e.0)))?;
+            if !material.palettes.is_empty() || !material.laid_palettes.is_empty() {
+                return fail(format!("{at}: names palettes; rooms lay none"));
+            }
+            for (t, print) in material.textures.iter().zip(&material.fingerprints) {
+                if materials[first_local..].iter().any(|o| {
+                    o.blocks.iter().any(|b| material.blocks.contains(b))
+                        && o.textures
+                            .iter()
+                            .zip(&o.fingerprints)
+                            .any(|(u, p)| u == t && (p.is_none() || p == print))
+                }) {
+                    return fail(format!("{at}: {:#010X} has a local material already", t.0));
+                }
+            }
+            materials.push(material);
+        }
         let listed = match table.get("ground_cover") {
             None => &empty,
             Some(toml::Value::Array(a)) => a,
@@ -1740,7 +1812,7 @@ impl ArtPackManifest {
     pub fn material(&self, texture: DataId) -> Option<&ManifestMaterial> {
         self.materials
             .iter()
-            .find(|m| m.textures.contains(&texture))
+            .find(|m| m.blocks.is_empty() && m.textures.contains(&texture))
     }
 
     /// The material drawn for `ground`, if the pack has one.
@@ -2177,6 +2249,7 @@ fn material_with(
         palettes,
         laid_palettes,
         solid,
+        blocks: Vec::new(),
         credit: Credit {
             author: text(t, "author")?.to_owned(),
             tool: text(t, "tool")?.to_owned(),
@@ -2503,12 +2576,48 @@ fn cell(t: &toml::Table, model: DataId) -> Result<ManifestCell, ManifestError> {
             .collect::<Result<Vec<DataId>, ManifestError>>()?,
         _ => return fail("hide is not a list of pictures"),
     };
+    let statics = match t.get("statics") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                let bad = || ManifestError(format!("{v} is not an object placed in the cell"));
+                let o = v.as_table().ok_or_else(bad)?;
+                let id = o
+                    .get("id")
+                    .and_then(toml::Value::as_str)
+                    .and_then(|e| u32::from_str_radix(e.trim_start_matches("0x"), 16).ok())
+                    .filter(|e| matches!(e >> 24, 0x01 | 0x02))
+                    .ok_or_else(bad)?;
+                // A small number from a manifest, well inside both types' range.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+                let num = |v: &toml::Value| match v {
+                    toml::Value::Float(f) => Some(*f as f32),
+                    toml::Value::Integer(i) => Some(*i as f32),
+                    _ => None,
+                };
+                let at: Vec<f32> = match o.get("at") {
+                    Some(toml::Value::Array(p)) => p.iter().filter_map(num).collect(),
+                    _ => Vec::new(),
+                };
+                let at: [f32; 3] = at.try_into().map_err(|_| bad())?;
+                let turn = o.get("turn").map_or(Some(0.0), num).ok_or_else(bad)?;
+                Ok(CellStatic {
+                    id: DataId(id),
+                    at,
+                    turn: turn.to_radians(),
+                })
+            })
+            .collect::<Result<Vec<CellStatic>, ManifestError>>()?,
+        Some(_) => return fail("statics is not a list of objects"),
+    };
     Ok(ManifestCell {
         cell: DataId(cell),
         environment: DataId(environment),
         shape,
         hide,
         model,
+        statics,
     })
 }
 
@@ -2969,6 +3078,7 @@ fn model_known_as(
         lods,
         foliage,
         wind,
+        trunk: flag(t, "trunk", true)?,
         fingerprint: fingerprints_of(t.get("fingerprint"), 1)?.remove(0),
         draws_on: draws_on(t)?,
         alike: false,
@@ -3210,6 +3320,20 @@ distance = 40.0
         );
         let wild = COVER.replacen("id = \"0x02000258\"", "id = \"0x02000258\"\nwind = 3", 1);
         assert!(ArtPackManifest::parse(&wild).is_err());
+    }
+
+    #[test]
+    fn a_model_has_a_drawn_trunk_unless_it_says_it_has_none() {
+        let m = ArtPackManifest::parse(COVER).expect("reads");
+        assert!(m.models[0].trunk);
+        let walkway = COVER.replacen(
+            "id = \"0x02000258\"",
+            "id = \"0x02000258\"\ntrunk = false",
+            1,
+        );
+        assert!(!ArtPackManifest::parse(&walkway).expect("reads").models[0].trunk);
+        let bad = COVER.replacen("id = \"0x02000258\"", "id = \"0x02000258\"\ntrunk = 0", 1);
+        assert!(ArtPackManifest::parse(&bad).is_err());
     }
 
     #[test]
@@ -3845,6 +3969,74 @@ license = \"CC0-1.0\"
         assert!(local("").is_err());
         assert!(local("blocks = []\n").is_err());
         assert!(local("blocks = [\"Town\"]\n").is_err());
+    }
+
+    /// A local material names its landblocks, follows every other material, may share a picture
+    /// with a global one, and is refused beside another for its picture in one of its landblocks.
+    #[test]
+    fn a_local_material_is_read_with_its_landblocks() {
+        let table = |kind: &str, extra: &str| {
+            format!(
+                "[[{kind}]]\ntexture = \"0x050026F9\"\n{extra}base_color = \"m.png\"\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+            )
+        };
+        let local = |extra: &str| table("variant.local_material", extra);
+        let hub = "blocks = [\"0x8A02\"]\n";
+        let text = "[pack]\nformat = 1\n".to_owned()
+            + &local(hub)
+            + &table("material", "")
+            + &local("blocks = [\"0x0007\", \"0x8A04\"]\n");
+        let m = ArtPackManifest::parse(&text).expect("a global material and two local ones");
+        assert_eq!(
+            m.materials
+                .iter()
+                .map(|m| m.blocks.clone())
+                .collect::<Vec<_>>(),
+            [vec![], vec![0x8A02], vec![0x0007, 0x8A04]]
+        );
+        assert!(m
+            .material(DataId(0x0500_26F9))
+            .is_some_and(|m| m.blocks.is_empty()));
+        let only = ArtPackManifest::parse(&("[pack]\nformat = 1\n".to_owned() + &local(hub)))
+            .expect("a local material alone");
+        assert!(only.material(DataId(0x0500_26F9)).is_none());
+        for (text, why) in [
+            (local(""), "blocks"),
+            (local("blocks = []\n"), "blocks"),
+            (local("blocks = [\"Hub\"]\n"), "landblock"),
+            (
+                local(&format!("{hub}palettes = \"0x04000BA3\"\n")),
+                "palettes",
+            ),
+            (
+                local(hub) + &local("blocks = [\"0x0007\", \"0x8A02\"]\n"),
+                "local material already",
+            ),
+            (
+                local(hub)
+                    + &local(&format!(
+                        "{hub}fingerprint = \"picture 64x64 ffffffff00000000\"\n"
+                    )),
+                "local material already",
+            ),
+        ] {
+            let e = ArtPackManifest::parse(&("[pack]\nformat = 1\n".to_owned() + &text))
+                .expect_err(&text);
+            assert!(e.0.contains(why), "{}", e.0);
+        }
+        let eras = "[pack]\nformat = 1\n".to_owned()
+            + &local(&format!(
+                "{hub}fingerprint = \"picture 64x64 ffffffff00000000\"\n"
+            ))
+            + &local(&format!(
+                "{hub}fingerprint = \"picture 128x128 00000000ffffffff\"\n"
+            ))
+            + &local("blocks = [\"0x0007\"]\n");
+        assert!(
+            ArtPackManifest::parse(&eras).is_ok(),
+            "one for each era, and elsewhere"
+        );
     }
 
     /// A dated stand-in names its block, its place, how near and its days, and needs no other
@@ -4591,6 +4783,17 @@ license = "CC0-1.0"
         let added = ArtPackManifest::parse(&format!("{PILOT}{}", cell("0x00070144", "")))
             .expect("an empty hide reads");
         assert!(added.cells[0].hide.is_empty());
+        assert!(added.cells[0].statics.is_empty());
+        let torch = cell("0x00070145", "").replace(
+            "hide = []\n",
+            "hide = []\nstatics = [{ id = \"0x020001E5\", at = [2.0, -1.5, 1], turn = 180 }]\n",
+        );
+        let lit = ArtPackManifest::parse(&format!("{PILOT}{torch}")).expect("statics read");
+        let s = &lit.cells[0].statics[0];
+        assert_eq!((s.id, s.at), (DataId(0x0200_01E5), [2.0, -1.5, 1.0]));
+        assert!((s.turn - std::f32::consts::PI).abs() < 1e-5);
+        let wrong = torch.replace("0x020001E5", "0x0500001E");
+        assert!(ArtPackManifest::parse(&format!("{PILOT}{wrong}")).is_err());
         for bad in [
             format!(
                 "{PILOT}{}{}",

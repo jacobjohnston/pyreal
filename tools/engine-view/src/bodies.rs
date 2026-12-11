@@ -792,6 +792,7 @@ pub fn place_all(
         let o = b.frame.origin;
         let cell = cell_at(engine, glam::Vec3::new(o.x, o.y, o.z + 0.5), block);
         b.cell = cell;
+        b.block = Some(block);
         let mut n = b.place(engine, loader, store);
         b.draw_skin(engine, loader);
         let pick = ids.get(k).copied().flatten().unwrap_or(b.object);
