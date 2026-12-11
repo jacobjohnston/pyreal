@@ -123,12 +123,31 @@ impl<T> Served<T> {
     fn drawing(&self) -> bool {
         self.drawn.is_some()
     }
+
+    /// Whether the world's pack, standing at `now`, is still to be drawn: asked for, or ready and
+    /// not yet drawn. One that would not open is not waited for.
+    fn waiting(&self, now: &WorldPack) -> bool {
+        match &now.state {
+            PackState::Asking => true,
+            PackState::Ready { sha256, .. } => {
+                let this = Some((now.world.clone(), sha256.clone()));
+                self.drawn != this && self.failed != this
+            }
+            PackState::None | PackState::Refused(_) => false,
+        }
+    }
 }
+
+/// How long character select waits for a world's status and pack before it is shown without
+/// them: the pack is drawn when it comes.
+const ASK_MOST: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The desktop's side of served packs.
 #[derive(Default)]
 pub struct ServedPacks {
     served: Served<EnginePack>,
+    /// The world whose status and pack are being asked for, and since when.
+    asking: Option<(String, std::time::Instant)>,
 }
 
 impl std::fmt::Debug for ServedPacks {
@@ -141,7 +160,10 @@ impl std::fmt::Debug for ServedPacks {
 
 impl ServedPacks {
     /// One frame's part. `other` is a pack forced or chosen, drawn in a served pack's place.
+    /// The world's pack opens once the base pack has, off the frame, and character select waits
+    /// ([`pyreal_client_runtime::app::HostState::loading`]) while the packs are made ready.
     pub fn step(&mut self, app: &mut crate::app::App, other: bool) {
+        let base_opening = app.renderer_mut().packs_opening();
         let now = if other {
             WorldPack::default()
         } else {
@@ -166,6 +188,8 @@ impl ServedPacks {
                 );
                 app.renderer_mut().use_art_pack(Some(Arc::new(pack)));
             }
+            // Opened over the base pack once it has opened, so the frame never waits for it.
+            Some(Step::Open(_)) if base_opening => {}
             Some(Step::Open(path)) => {
                 let base = app.renderer_mut().base_pack();
                 let (tx, rx) = mpsc::channel();
@@ -180,6 +204,26 @@ impl ServedPacks {
                 }
             }
         }
+        let loading = app.in_session() && self.loading(&now, base_opening, other);
+        app.set_loading(loading);
+    }
+
+    /// Whether the packs the session's world is drawn with are still being made ready: the base
+    /// pack opening, or the world's own pack asked for (for at most [`ASK_MOST`]), checked or
+    /// opening.
+    fn loading(&mut self, now: &WorldPack, base_opening: bool, other: bool) -> bool {
+        let asked_long = match (&now.state, &self.asking) {
+            (PackState::Asking, Some((w, since))) if *w == now.world => since.elapsed() > ASK_MOST,
+            (PackState::Asking, _) => {
+                self.asking = Some((now.world.clone(), std::time::Instant::now()));
+                false
+            }
+            _ => {
+                self.asking = None;
+                false
+            }
+        };
+        base_opening || (!other && !asked_long && self.served.waiting(now))
     }
 
     /// Whether a served pack is drawn.
@@ -267,6 +311,49 @@ mod tests {
         assert_eq!(s.step(&b), None);
         assert_eq!(s.step(&b), None, "not opened again");
         assert!(!s.drawing());
+    }
+
+    /// Character select waits while the world's pack is asked for, checked and opening, and no
+    /// longer once it is drawn, would not open, or the world serves none.
+    #[test]
+    fn character_select_waits_for_the_worlds_pack_until_it_is_drawn_or_fails() {
+        let mut s = Served::<u32>::default();
+        assert!(s.waiting(&world("a:1", PackState::Asking)));
+        assert!(!s.waiting(&world("a:1", PackState::None)));
+        assert!(!s.waiting(&world("a:1", PackState::Refused("too large".into()))));
+        let a = world("a:1", ready("aaaa"));
+        assert!(s.waiting(&a));
+        open_and_draw(&mut s, &a, 1);
+        assert!(!s.waiting(&a), "drawn");
+        let b = world("a:1", ready("bbbb"));
+        assert!(s.waiting(&b), "a new pack for the same world");
+        assert_eq!(s.step(&b), Some(Step::Drop));
+        assert!(matches!(s.step(&b), Some(Step::Open(_))));
+        let (tx, rx) = mpsc::channel();
+        s.started(&b, rx);
+        tx.send(Err("broken".into())).unwrap();
+        assert_eq!(s.step(&b), None);
+        assert!(!s.waiting(&b), "would not open");
+    }
+
+    /// The base pack opening holds character select whatever the world serves; a pack forced or
+    /// chosen leaves the world's own out of it.
+    #[test]
+    fn character_select_waits_for_the_base_pack_and_not_for_a_pack_drawn_in_the_worlds_place() {
+        let mut p = ServedPacks::default();
+        let none = world("a:1", PackState::None);
+        assert!(p.loading(&none, true, false));
+        assert!(!p.loading(&none, false, false));
+        let asking = world("a:1", PackState::Asking);
+        assert!(p.loading(&asking, false, false));
+        assert!(
+            !p.loading(&asking, false, true),
+            "a pack drawn in its place"
+        );
+        assert!(
+            p.loading(&asking, true, true),
+            "the base pack still opening"
+        );
     }
 
     fn folder(name: &str, manifest: &str, files: &[(&str, &[u8])]) -> PathBuf {

@@ -268,11 +268,49 @@ impl MaterialTable {
     /// # Errors
     /// The binding array is full.
     pub fn add_texture(&mut self, gpu: &Gpu, pixels: &TexturePixels) -> Result<u32, EngineError> {
+        let slot = self.reserve_texture()?;
+        self.fill_texture(gpu, slot, pixels);
+        Ok(slot)
+    }
+
+    /// A slot for a picture still being made: it samples white until [`Self::fill_texture`], and
+    /// nothing frees it meanwhile.
+    ///
+    /// # Errors
+    /// The binding array is full.
+    pub fn reserve_texture(&mut self) -> Result<u32, EngineError> {
         let reused = self.free_textures.pop();
         let slot = reused.unwrap_or_else(|| u32::try_from(self.views.len()).unwrap_or(u32::MAX));
         if slot >= MAX_TEXTURES {
+            if let Some(s) = reused {
+                self.free_textures.push(s);
+            }
             return Err(EngineError::PoolFull("texture", 1));
         }
+        // The first slot is white itself, filled at once.
+        let Some(white) = self.views.first().cloned() else {
+            return Ok(slot);
+        };
+        let none = [NO_TEXTURE, NO_TEXTURE, NO_TEXTURE, 0, 0, 0, 0, 0];
+        if reused.is_some() {
+            let i = slot as usize;
+            self.views[i] = white;
+            self.textures[i] = None;
+            self.sizes[i] = 0;
+            self.companions[i] = none;
+        } else {
+            self.views.push(white);
+            self.textures.push(None);
+            self.sizes.push(0);
+            self.companions.push(none);
+        }
+        self.companions_dirty = true;
+        self.group = None;
+        Ok(slot)
+    }
+
+    /// Uploads `pixels` into `slot`, reserved by [`Self::reserve_texture`].
+    pub fn fill_texture(&mut self, gpu: &Gpu, slot: u32, pixels: &TexturePixels) {
         let format = pixels.layout.wgpu_format();
         let levels = u32::try_from(pixels.levels.len()).unwrap_or(1);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -323,22 +361,20 @@ impl MaterialTable {
             w.texture_bytes += bytes;
         });
         let view = texture.create_view(&Default::default());
-        let none = [NO_TEXTURE, NO_TEXTURE, NO_TEXTURE, 0, 0, 0, 0, 0];
-        if reused.is_some() {
-            let i = slot as usize;
-            self.views[i] = view;
-            self.textures[i] = Some(texture);
-            self.sizes[i] = bytes;
-            self.companions[i] = none;
-        } else {
+        let i = slot as usize;
+        if i == self.views.len() {
             self.views.push(view);
             self.textures.push(Some(texture));
             self.sizes.push(bytes);
-            self.companions.push(none);
+            self.companions
+                .push([NO_TEXTURE, NO_TEXTURE, NO_TEXTURE, 0, 0, 0, 0, 0]);
+            self.companions_dirty = true;
+        } else if i < self.views.len() {
+            self.views[i] = view;
+            self.textures[i] = Some(texture);
+            self.sizes[i] = bytes;
         }
-        self.companions_dirty = true;
         self.group = None;
-        Ok(slot)
     }
 
     /// The maps that go with picture `slot` wherever a cell lays it: `[normal, surface, steep

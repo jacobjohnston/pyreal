@@ -246,6 +246,7 @@ pub fn nav_mark_draw(
         heading: mark.heading,
         next: mark.next,
         joined: mark.joined,
+        draped: mark.draped,
         ring_weight: mark.ring_weight,
         trail_weight: mark.trail_weight,
     }
@@ -686,6 +687,9 @@ pub struct SceneRenderer {
     /// `PYREAL_FLY=vx,vy,lift`: the eye carried at a steady speed (metres a second of the
     /// engine's clock) and lifted, for a run's traversal measured offline.
     fly: Option<glam::Vec3>,
+    /// `PYREAL_UNSETTLED=1`: with no window, each frame streams and dresses as the windowed
+    /// client's do, for a played run measured offline.
+    unsettled: bool,
     /// The ray-tracing builders' warm-up ([`pyreal_engine::rt::warm_up`]), run on a thread of its
     /// own from the start: when it began, and whether it is done.
     warm_up: Option<(std::time::Instant, Arc<std::sync::atomic::AtomicBool>)>,
@@ -1224,6 +1228,7 @@ impl SceneRenderer {
                 let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 (p.len() == 3).then(|| glam::Vec3::new(p[0], p[1], p[2]))
             }),
+            unsettled: std::env::var_os("PYREAL_UNSETTLED").is_some_and(|v| v == "1"),
             warm_up,
         };
         r.configure();
@@ -1536,6 +1541,12 @@ impl SceneRenderer {
             base: open_pack("base art pack", &path, None, false),
             chosen: None,
         });
+    }
+
+    /// Whether the start-up packs are still opening on their thread.
+    #[must_use]
+    pub fn packs_opening(&self) -> bool {
+        self.opening.as_ref().is_some_and(|h| !h.is_finished())
     }
 
     /// The base pack built into the client, which a pack chosen is drawn over.
@@ -1853,7 +1864,7 @@ impl SceneRenderer {
         bridge.sync(&mut self.engine, &mut self.loader, ws, camera.position);
         self.work.sync_ms += pyreal_engine::frame_work::ms_since(t);
         let light = crate::bridge::light(&bridge.region, ws);
-        let (fall, storm) = crate::bridge::fall(ws);
+        let downfall = crate::bridge::fall(ws);
         hear_weather(
             &self.engine.renderer.weather,
             self.engine.renderer.clock,
@@ -1886,7 +1897,7 @@ impl SceneRenderer {
             &self.look,
         );
         let weather = &mut self.engine.renderer.weather;
-        weather.falls(fall, storm);
+        weather.sends(downfall);
         weather.snowy_types = pyreal_engine::weather::snowy_types(&bridge.region);
         self.loader.snowy_types = Some(weather.snowy_types);
         weather.soft_types = pyreal_engine::weather::soft_types(&bridge.region);
@@ -2230,6 +2241,10 @@ impl SceneRenderer {
     }
 
     fn draw_preview(&mut self, space: PreviewId, rect: Viewport) {
+        // Drawn once the start-up packs have opened: the frame does not wait for them.
+        if self.packs_opening() {
+            return;
+        }
         self.finish_opening();
         let Some(store) = self.store.clone() else {
             return;
@@ -2953,8 +2968,9 @@ impl SceneRenderer {
             pyreal_client_contract::options::landscape_smoothing::DEFAULT_STRENGTH,
             |s| s.smoothing,
         );
-        // With no window (a capture), each frame waits for its land; a measured flight does not.
-        bridge.settle = self.surface.is_none() && self.fly.is_none();
+        // With no window (a capture), each frame waits for its land; a measured flight or played
+        // run does not.
+        bridge.settle = self.surface.is_none() && self.fly.is_none() && !self.unsettled;
         // The first land placed takes the bare-land looks too, before a frame's weather sets them.
         self.loader.snowy_types = Some(pyreal_engine::weather::snowy_types(&bridge.region));
         self.bridge = Some(bridge);
@@ -3862,6 +3878,7 @@ mod tests {
             heading: 0.5,
             next: true,
             joined: true,
+            draped: true,
             ring_weight: 1.5,
             trail_weight: 0.5,
         };
@@ -3870,7 +3887,7 @@ mod tests {
         assert_eq!(d.at, at);
         assert_eq!(d.colour, 0xFF33_2211);
         assert_eq!(d.glyph, nav_glyph::JUMP);
-        assert!(d.next && d.joined && (d.radius - 1.1).abs() < 1e-6);
+        assert!(d.next && d.joined && d.draped && (d.radius - 1.1).abs() < 1e-6);
         assert_eq!(super::packed_rgba(0x8040_2010), 0x8010_2040);
         for (g, code) in [
             (NavGlyph::Point, nav_glyph::POINT),

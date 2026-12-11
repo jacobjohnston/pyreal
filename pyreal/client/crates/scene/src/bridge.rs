@@ -41,6 +41,12 @@ pub const SERVER_NUMBERS: u32 = 0x8000_0000;
 /// next frame. A dungeon's next rooms bring dozens of dressed people at once.
 pub const DRESS_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
+/// The time a frame gives to uploading the pictures decoded off the frame for new objects
+/// ([`AssetLoader::defer_pictures`]), and the longest a new object waits unseen for its pictures
+/// before the rest are made at once.
+pub const PICTURE_UPLOAD: std::time::Duration = std::time::Duration::from_millis(4);
+pub const PICTURE_WAIT_MOST: f32 = 1.0;
+
 /// How far the loaded world reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reach {
@@ -87,6 +93,9 @@ struct Drawn {
     flying: bool,
     /// Hidden by an impact with no effect of its own ([`pyreal_engine::appear::has_impact`]).
     quiet: bool,
+    /// The picture slots it waits for, unseen, and for how long it has waited, seconds.
+    waiting: Vec<u32>,
+    waited: f32,
     /// A creature, drawn with the built-in pack's models alone.
     creature: bool,
     /// Its setup and that setup's one part at rest, for a whole model that follows the part.
@@ -96,6 +105,9 @@ struct Drawn {
     /// How far it is faded out of the view, its shadow kept: the player's body and what they hold
     /// while the camera is at their eyes.
     fade: f32,
+    /// The landblock it stands in, where the pack's local stand-ins for its parts are drawn; none
+    /// for a player or a held thing.
+    block: Option<u16>,
 }
 
 impl Drawn {
@@ -112,10 +124,13 @@ impl Drawn {
             missile: None,
             flying: false,
             quiet: false,
+            waiting: Vec::new(),
+            waited: 0.0,
             creature: false,
             rest: None,
             last: (Frame::default(), Vec3::ZERO, OUTSIDE),
             fade: 0.0,
+            block: None,
         }
     }
 
@@ -567,6 +582,9 @@ impl Bridge {
         let budget = self
             .dress_budget
             .filter(|_| !self.settle && !self.arrivals.quiet());
+        // The pictures decoded off the frame for new objects: those ready uploaded within their
+        // time; all of them when what comes is drawn at once.
+        loader.pump_pictures(engine, budget.map(|_| PICTURE_UPLOAD));
         let mut order: Vec<ObjectId> = ws
             .objects
             .iter()
@@ -660,6 +678,14 @@ impl Bridge {
                     });
                 }
             }
+            // A new object coming into view while playing has its pictures decoded off the frame,
+            // and waits unseen for them.
+            let defer = budget.is_some()
+                && (first || !drawn.waiting.is_empty())
+                && matches!(drawn.show, Show::Coming { age, .. } if age == 0.0);
+            if defer {
+                loader.defer_pictures(Some(Arc::clone(&self.store)));
+            }
             let smoke = pyreal_engine::body::shadow_parts(engine, loader, &self.store, &driver);
             let kept = loader.keeps(o.wcid, self.held_launchers.contains(&id));
             let setup = self.setups.get(&id).copied();
@@ -677,6 +703,7 @@ impl Bridge {
             // pack's alone. In a landblock where the pack has a local stand-in for it, that.
             drawn.creature = o.is_creature;
             let block = o.sim.position.as_ref().map(|p| p.cell.landblock().0);
+            drawn.block = block.filter(|_| !o.is_player && o.sim.parent.is_none());
             let whole = setup
                 .filter(|_| drawn.skinned.is_none() && !o.is_player && o.sim.parent.is_none())
                 .and_then(|s| {
@@ -742,8 +769,9 @@ impl Bridge {
             Self::draw_skin(
                 engine, loader, &mut drawn, &driver, &o.frame, offset, cell, dt,
             );
-            // Retail's own fade (a spawn's Create script) takes over from the easing in.
-            if pyreal_engine::appear::own_fade(&driver) {
+            // Retail's own fade (a spawn's Create script) takes over from the easing in, once
+            // nothing is waited for.
+            if !defer && pyreal_engine::appear::own_fade(&driver) {
                 drawn.show = Show::Whole;
             }
             drawn.show_in(engine);
@@ -774,6 +802,19 @@ impl Bridge {
             engine.particles.colour = None;
             engine.particles.own_lights = false;
             engine.particles.unseen = false;
+            if defer {
+                loader.defer_pictures(None);
+                drawn.waiting.extend(loader.take_ticket());
+            }
+            drawn.waiting.retain(|&s| loader.picture_waiting(s));
+            if !drawn.waiting.is_empty() {
+                drawn.waited += dt;
+                if drawn.waited > PICTURE_WAIT_MOST {
+                    loader.finish_pictures(engine, &drawn.waiting);
+                    drawn.waiting.clear();
+                }
+            }
+            let waiting = !drawn.waiting.is_empty();
             if at.distance(eye) < 40.0 {
                 engine.bodies.push(at);
             }
@@ -814,7 +855,9 @@ impl Bridge {
                 }));
             }
             drop(driver);
-            drawn.show.step(dt);
+            if !waiting {
+                drawn.show.step(dt);
+            }
             self.objects.insert(id, drawn);
             if let Some(t) = began {
                 dressing += t.elapsed();
@@ -1191,6 +1234,7 @@ impl Bridge {
             .get(&drawn.number)
             .map_or(drawn.number, |o| o.0);
         let creature = drawn.creature;
+        let block = drawn.block;
         for (k, p) in parts.parts.iter().enumerate() {
             let hidden =
                 pyreal_engine::body::part_hidden(p) || skip.get(k).copied().unwrap_or(false);
@@ -1236,7 +1280,16 @@ impl Bridge {
                     let mesh = head
                         .map(|h| h.0)
                         .or_else(|| {
-                            loader.pack_object_for(engine, &self.store, *gfx, pick, None, creature)
+                            // Worn in the object's own palette and pictures, as its retail part.
+                            let m = loader.pack_object_for(
+                                engine,
+                                &self.store,
+                                *gfx,
+                                pick,
+                                block,
+                                creature,
+                            )?;
+                            Some(loader.pack_dressed(engine, &self.store, m, dress))
                         })
                         .or_else(|| {
                             let setup = drawn.later?;
@@ -1400,24 +1453,35 @@ pub fn camera(frame: &Frame, offset: Vec3, fov_y: f32, far: f32, cell: Option<Ce
     }
 }
 
-/// What falls from the sky for the world's weather: on the day's own rain (a rainy day of the
-/// calendar) rain over most land and snow over snowy land, drop by drop; rain or a storm asked
-/// for with `@weather`, rain everywhere; snow asked for, snow everywhere. With it, whether it
-/// storms.
+/// What falls from the sky for the world's weather: on the day's own rain or snow (a rainy or
+/// snowy day of the calendar, or flurries while its sky has them) rain over most land and snow
+/// over snowy land, drop by drop, flurries lightly and a blizzard as a storm with no lightning;
+/// rain or a storm asked for with `@weather`, rain everywhere; snow asked for, snow everywhere.
 #[must_use]
-pub fn fall(ws: &WorldState) -> (pyreal_engine::weather::Fall, bool) {
-    use pyreal_client_runtime::weather::{days_own, storms, Weather};
-    use pyreal_engine::weather::Fall;
+pub fn fall(ws: &WorldState) -> pyreal_engine::weather::Downfall {
+    use pyreal_client_runtime::weather::{days_fall, storms, DaysFall, Snowfall, Weather};
+    use pyreal_engine::weather::{Downfall, Fall, FLURRIES};
     let form = match ws.weather {
-        Weather::Auto if matches!(days_own(ws), "rain" | "storm") => Fall::ByLand,
-        Weather::Auto | Weather::Clear => Fall::Nothing,
+        Weather::Auto => match days_fall(ws) {
+            DaysFall::Rain | DaysFall::Storm | DaysFall::Snow(_) => Fall::ByLand,
+            DaysFall::Clear | DaysFall::Cloudy => Fall::Nothing,
+        },
+        Weather::Clear => Fall::Nothing,
         Weather::Rain | Weather::Storm => Fall::Rain,
         Weather::Snow => Fall::Snow,
     };
     if form == Fall::Nothing {
-        return (form, false);
+        return Downfall::of(form, false);
     }
-    (form, storms(ws))
+    let mut downfall = Downfall::of(form, storms(ws));
+    if ws.weather == Weather::Auto {
+        match days_fall(ws) {
+            DaysFall::Snow(Snowfall::Flurries) => downfall.amount = FLURRIES,
+            DaysFall::Snow(Snowfall::Blizzard) => downfall.lightning = false,
+            _ => {}
+        }
+    }
+    downfall
 }
 
 /// The sky's light for the world's clock: the day's group (or the weather asked for) and the
@@ -1429,12 +1493,14 @@ pub fn light(region: &pyreal_engine::world::Region, ws: &WorldState) -> SkyLight
     } else {
         ws.clock.present_time_of_day
     };
+    use pyreal_client_runtime::weather::{Snowfall, Weather};
+    use pyreal_world_render::sky::DayKind;
     let asked = match ws.weather {
-        pyreal_client_runtime::weather::Weather::Auto => None,
-        pyreal_client_runtime::weather::Weather::Clear => {
-            Some(pyreal_world_render::sky::DayKind::Clear)
-        }
-        _ => Some(pyreal_world_render::sky::DayKind::Rainy),
+        Weather::Auto => None,
+        Weather::Clear => Some(DayKind::Clear),
+        // Snow asked for draws a snowy day where the region has one.
+        Weather::Snow if has_day(region, DayKind::Snowy) => Some(DayKind::Snowy),
+        _ => Some(DayKind::Rainy),
     };
     let group = region
         .sky_info
@@ -1449,7 +1515,25 @@ pub fn light(region: &pyreal_engine::world::Region, ws: &WorldState) -> SkyLight
             sky.day_groups.iter().position(|g| std::ptr::eq(g, present))
         })
         .unwrap_or(0);
-    SkyLight::at(region, group, time)
+    let mut light = SkyLight::at(region, group, time);
+    // A day its sky makes snowy whatever its name: a blizzard's haze and held fog, a snowy
+    // day's grey.
+    match ws.clock.day_snow(group).map(|s| s.fall) {
+        Some(Snowfall::Blizzard) => light.weather = pyreal_engine::sky::Weather::Blizzard,
+        Some(Snowfall::Snow) if light.weather != pyreal_engine::sky::Weather::Blizzard => {
+            light.weather = pyreal_engine::sky::Weather::Rainy;
+        }
+        _ => {}
+    }
+    light
+}
+
+/// Whether `region` has a day group of `kind`.
+fn has_day(region: &pyreal_engine::world::Region, kind: pyreal_world_render::sky::DayKind) -> bool {
+    region
+        .sky_info
+        .as_ref()
+        .is_some_and(|sky| sky.day_groups.iter().any(|g| kind.is(g)))
 }
 
 /// The light of a clear noon on the present day, for the radar's view from above.
@@ -1547,5 +1631,267 @@ mod cloud_tests {
         assert_eq!(k.light, own.light, "what is not asked for stays the knob's");
         asked.obey(C::Reset);
         assert_eq!(super::cloud_knobs(&asked), own);
+    }
+}
+
+#[cfg(test)]
+mod snow_day_tests {
+    use pyreal_assets::region::{DaySnow, SkyDayPreset, SkyInfo, SkyObject, SkyTime, Snowfall};
+    use pyreal_client_runtime::weather::Weather;
+    use pyreal_engine::sky::Weather as Sky;
+    use pyreal_engine::weather::{Fall, FLURRIES};
+    use pyreal_primitives::DataId;
+
+    fn sky_object(gfx: u32, begin: f32, end: f32) -> SkyObject {
+        SkyObject {
+            begin_time: begin,
+            end_time: end,
+            begin_angle: 0.0,
+            end_angle: 0.0,
+            tex_velocity: (0.0, 0.0),
+            default_gfx_object: DataId(gfx),
+            default_pes_object: DataId(0),
+            properties: 1,
+        }
+    }
+
+    /// A region of `days` (name and sky objects), each lit by one white noon, a hundred
+    /// seconds long.
+    fn region_of(days: Vec<(&str, Vec<SkyObject>)>) -> pyreal_assets::Region {
+        let mut region = pyreal_audio::testing::test_region();
+        region.game_time.day_length = 100.0;
+        region.game_time.days_per_year = 360;
+        region.game_time.times_of_day = vec![pyreal_assets::region::TimeOfDay {
+            begin: 0.0,
+            is_night: 0,
+            name: "Darktide".into(),
+        }];
+        let noon = SkyTime {
+            begin: 0.0,
+            dir_bright: 1.0,
+            dir_heading: 0.0,
+            dir_pitch: 60.0,
+            dir_color: 0x00FF_FFFF,
+            amb_bright: 0.5,
+            amb_color: 0x00FF_FFFF,
+            min_world_fog: 10.0,
+            max_world_fog: 150.0,
+            world_fog_color: 0x00DC_DFE6,
+            world_fog: 1,
+            sky_obj_replace: Vec::new(),
+        };
+        region.sky_info = Some(SkyInfo {
+            tick_size: 1.0,
+            light_tick_size: 1.0,
+            day_groups: days
+                .into_iter()
+                .map(|(name, sky_objects)| SkyDayPreset {
+                    chance_of_occur: 1.0,
+                    day_name: name.into(),
+                    sky_objects,
+                    sky_time: vec![noon.clone()],
+                })
+                .collect(),
+        });
+        region
+    }
+
+    /// AC1999's Sudden Season sky, the snowfall setups read as its sky reader reads them. The
+    /// last day's name says nothing; its sky says blizzard.
+    fn sudden_season() -> (
+        pyreal_assets::Region,
+        pyreal_client_runtime::world_state::WorldState,
+    ) {
+        let region = region_of(vec![
+            ("Sunny", Vec::new()),
+            ("Cloudy", vec![sky_object(0x0200_FE02, 0.3, 0.6)]),
+            ("Snowy", vec![sky_object(0x0200_FE01, 0.0, 0.0)]),
+            ("Blizzard", vec![sky_object(0x0200_FE03, 0.0, 0.0)]),
+            ("Whiteout", vec![sky_object(0x0200_FE03, 0.0, 0.0)]),
+        ]);
+        let mut ws = pyreal_client_runtime::world_state::WorldState::new(
+            &region,
+            &pyreal_client_runtime::scene::SceneConfig::default(),
+        );
+        let sky = |id: DataId| match id.0 {
+            0x0200_FE01 => Some(Snowfall::Snow),
+            0x0200_FE02 => Some(Snowfall::Flurries),
+            0x0200_FE03 => Some(Snowfall::Blizzard),
+            _ => None,
+        };
+        ws.clock.see_sky_snow(
+            region
+                .sky_info
+                .as_ref()
+                .unwrap()
+                .day_groups
+                .iter()
+                .map(|g| DaySnow::of(g, sky))
+                .collect(),
+        );
+        (region, ws)
+    }
+
+    /// The world's clock set to the first day named `name`, at `time` of it, on a calendar of
+    /// hundred-second days.
+    fn on_day(ws: &mut pyreal_client_runtime::world_state::WorldState, name: &str, time: f64) {
+        on_day_of(ws, name, time, 100.0);
+    }
+
+    /// [`on_day`] on a calendar of `day`-second days.
+    fn on_day_of(
+        ws: &mut pyreal_client_runtime::world_state::WorldState,
+        name: &str,
+        time: f64,
+        day: f64,
+    ) {
+        for d in 0..360 {
+            ws.clock.use_time(1_000_000.0 + (f64::from(d) + time) * day);
+            if ws.clock.present_day_name() == Some(name) {
+                return;
+            }
+        }
+        panic!("no {name} day in a year");
+    }
+
+    #[test]
+    fn a_snowy_day_snows_by_land_and_a_blizzard_storms_without_lightning() {
+        let (region, mut ws) = sudden_season();
+        on_day(&mut ws, "Snowy", 0.5);
+        let snowy = super::fall(&ws);
+        assert_eq!(
+            (snowy.fall, snowy.storm, snowy.amount),
+            (Fall::ByLand, false, 1.0)
+        );
+        assert_eq!(super::light(&region, &ws).weather, Sky::Rainy);
+        for blizzard in ["Blizzard", "Whiteout"] {
+            on_day(&mut ws, blizzard, 0.5);
+            let d = super::fall(&ws);
+            assert_eq!(
+                (d.fall, d.storm, d.lightning),
+                (Fall::ByLand, true, false),
+                "{blizzard}"
+            );
+            let light = super::light(&region, &ws);
+            assert_eq!(light.weather, Sky::Blizzard, "{blizzard}");
+            assert_eq!((light.fog_start, light.fog_end), (10.0, 150.0));
+        }
+        on_day(&mut ws, "Sunny", 0.5);
+        assert_eq!(super::fall(&ws).fall, Fall::Nothing);
+    }
+
+    #[test]
+    fn a_cloudy_day_has_light_flurries_only_in_its_skys_window() {
+        let (region, mut ws) = sudden_season();
+        on_day(&mut ws, "Cloudy", 0.45);
+        let flurries = super::fall(&ws);
+        assert_eq!(
+            (flurries.fall, flurries.storm, flurries.amount),
+            (Fall::ByLand, false, FLURRIES)
+        );
+        assert_eq!(super::light(&region, &ws).weather, Sky::Cloudy);
+        for outside in [0.1, 0.8] {
+            on_day(&mut ws, "Cloudy", outside);
+            assert_eq!(super::fall(&ws).fall, Fall::Nothing, "{outside}");
+        }
+    }
+
+    #[test]
+    fn snow_asked_for_draws_a_snowy_day_where_the_region_has_one() {
+        let (region, mut ws) = sudden_season();
+        on_day(&mut ws, "Sunny", 0.5);
+        ws.weather = Weather::Snow;
+        let light = super::light(&region, &ws);
+        let groups = &region.sky_info.as_ref().unwrap().day_groups;
+        assert_eq!(groups[light.group].day_name, "Snowy");
+        assert_eq!(super::fall(&ws).fall, Fall::Snow);
+    }
+
+    #[test]
+    fn the_shipped_days_fall_and_light_as_before() {
+        let region = region_of(vec![
+            ("Sunny", Vec::new()),
+            ("Clear", Vec::new()),
+            ("Cloudy", Vec::new()),
+            ("Rainy", Vec::new()),
+        ]);
+        let mut ws = pyreal_client_runtime::world_state::WorldState::new(
+            &region,
+            &pyreal_client_runtime::scene::SceneConfig::default(),
+        );
+        for (name, falls) in [
+            ("Sunny", Fall::Nothing),
+            ("Clear", Fall::Nothing),
+            ("Cloudy", Fall::Nothing),
+            ("Rainy", Fall::ByLand),
+        ] {
+            on_day(&mut ws, name, 0.5);
+            let d = super::fall(&ws);
+            assert_eq!(
+                (d.fall, d.amount, d.lightning),
+                (falls, 1.0, true),
+                "{name}"
+            );
+            assert_eq!(super::light(&region, &ws).weather, Sky::of(name), "{name}");
+        }
+        // Snow asked for on a region with no snowy day draws its rainy one, as before.
+        ws.weather = Weather::Snow;
+        let light = super::light(&region, &ws);
+        assert_eq!(
+            region.sky_info.as_ref().unwrap().day_groups[light.group].day_name,
+            "Rainy"
+        );
+    }
+
+    // Oracle: each era's own Region, with a server's winter laid over it: every land type on
+    // snow's ground (as winter-from-region reads it) and the rainy days renamed snow days.
+    #[test]
+    #[cfg_attr(
+        not(feature = "retail-dats"),
+        ignore = "reads the retail dats: --features retail-dats"
+    )]
+    fn a_winter_regions_snow_days_fall_as_snow_over_its_land() {
+        use pyreal_engine::weather::{snowy_types, Downfall};
+        type Open = fn() -> pyreal_dat::RetailDatStore;
+        let eras: [(&str, Open); 3] = [
+            ("End of Retail", pyreal_dat::testing::open_store_or_fail),
+            ("2005", pyreal_dat::testing::open_classic_store_or_fail),
+            ("1999", pyreal_dat::testing::open_launch_store_or_fail),
+        ];
+        for (set, open) in eras {
+            let mut region =
+                pyreal_world_data::landblock::load_region(&open()).expect("the region");
+            let land = pyreal_engine::snowed::land_types(&region);
+            pyreal_engine::snowed::lay_snow(&mut region, &land);
+            let groups = &mut region.sky_info.as_mut().expect("a sky").day_groups;
+            let rainy: Vec<usize> = (0..groups.len())
+                .filter(|&i| groups[i].day_name.contains("Rain"))
+                .collect();
+            for (k, &i) in rainy.iter().enumerate() {
+                let blizzard = k + 1 == rainy.len();
+                groups[i].day_name = if blizzard { "Blizzard" } else { "Snowy" }.into();
+            }
+            let mask = snowy_types(&region);
+            for t in &land {
+                assert!(mask & (1 << t) != 0, "{set}: land type {t} is snowy");
+            }
+            let mut ws = pyreal_client_runtime::world_state::WorldState::new(
+                &region,
+                &pyreal_client_runtime::scene::SceneConfig::default(),
+            );
+            let length = f64::from(region.game_time.day_length);
+            for (day, storm) in [("Snowy", false), ("Blizzard", true)] {
+                on_day_of(&mut ws, day, 0.5, length);
+                let d = super::fall(&ws);
+                assert_eq!(
+                    (d.fall, d.storm, d.lightning),
+                    (Fall::ByLand, storm, !storm),
+                    "{set}: {day}"
+                );
+                // Over the snowed land the share round the eye is whole: all of it snow.
+                assert_eq!(d.target(true, 1.0), (1.0, 1.0), "{set}: {day}");
+                assert_ne!(d, Downfall::of(Fall::Nothing, false), "{set}: {day}");
+            }
+        }
     }
 }

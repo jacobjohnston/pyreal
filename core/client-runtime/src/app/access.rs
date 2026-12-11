@@ -64,6 +64,11 @@ impl<S: Shell> App<S> {
         &self.host_state
     }
 
+    /// Whether the host is still making the world's art packs ready ([`HostState::loading`]).
+    pub fn set_loading(&mut self, on: bool) {
+        self.host_state.loading = on;
+    }
+
     /// The object tables and the render facts, for the tests and the log lines.
     #[must_use]
     pub fn objects(&self) -> &crate::objects::ObjectStream {

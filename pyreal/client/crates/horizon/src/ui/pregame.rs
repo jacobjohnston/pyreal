@@ -997,6 +997,7 @@ fn connect_status(p: &mut Painter<'_>, ctx: &Ctx<'_>, state: &GameState) {
     let word = match state.connect_phase {
         ConnectPhase::Connecting => "Connecting...",
         ConnectPhase::Updating => "Updating...",
+        ConnectPhase::Loading => "Loading...",
         ConnectPhase::Ready => return,
     };
     let breath = 0.55 + 0.45 * crate::ui::wave(ctx.time, std::f64::consts::TAU / 1.6);

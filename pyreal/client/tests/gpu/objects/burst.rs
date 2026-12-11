@@ -1,7 +1,7 @@
 //! A burst of dressed people the server sends at once (a dungeon's next rooms coming into the
 //! server's view: its Wardens, shopkeepers and players) is dressed over several frames, nearest
-//! first, so no frame stalls on it. Fixture: the retail dats, a graphics device and the recorded
-//! sessions' object creates.
+//! first, so no frame stalls on it, their pictures decoded off the frame while they wait unseen.
+//! Fixture: the retail dats, a graphics device and the recorded sessions' object creates.
 
 use std::time::{Duration, Instant};
 
@@ -9,6 +9,7 @@ use pyreal_client::app::App;
 use pyreal_client_net::client_session::SessionEvent;
 use pyreal_client_runtime::config::Config;
 use pyreal_client_runtime::scene::SceneConfig;
+use pyreal_engine::appear::Show;
 use pyreal_primitives::{LocalTime, ObjectId, Quat, Vec3};
 use pyreal_protocol::objects::{ItemCreateObject, ObjectCreatePayload};
 use pyreal_protocol::Message;
@@ -214,6 +215,66 @@ fn a_burst_with_the_land_is_dressed_at_once() {
         assert!(
             showing(&app, 0x7100_0000 + k),
             "body {k} came with the land"
+        );
+    }
+}
+
+/// New people coming while playing have their pictures decoded off the frame: the frame they come
+/// in makes none of them, they wait unseen until their pictures are uploaded over the frames after,
+/// and then come into view.
+#[test]
+fn a_burst_while_playing_waits_unseen_for_pictures_made_off_the_frame() {
+    let _gpu = gpu_lock();
+    let bodies: Vec<_> = dressed_bodies().into_iter().take(6).collect();
+    let mut app = app();
+    app.renderer_mut()
+        .bridge
+        .as_mut()
+        .expect("a bridge")
+        .dress_budget = Some(Duration::from_secs(1));
+    play_past_arrival(&mut app);
+    create_all(&mut app, &bodies, 0x7100_0000, 10.0);
+    let first = step(&mut app);
+    assert_eq!(
+        first.pictures, 0,
+        "no picture is made in the frame they come"
+    );
+    assert!(
+        app.renderer().loader.pictures_waiting() > 0,
+        "their pictures are being made off the frame"
+    );
+    let unseen = |app: &App, k: u32| {
+        matches!(
+            app.renderer()
+                .bridge
+                .as_ref()
+                .and_then(|b| b.showing(ObjectId(0x7100_0000 + k))),
+            Some(Show::Coming { age, .. }) if age == 0.0
+        )
+    };
+    for k in 0..6 {
+        assert!(unseen(&app, k), "body {k} waits unseen");
+    }
+    let start = Instant::now();
+    let mut uploaded = 0;
+    while app.renderer().loader.pictures_waiting() > 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the pictures come"
+        );
+        uploaded += step(&mut app).pictures;
+    }
+    assert!(
+        uploaded > 0,
+        "their pictures are uploaded over the frames after"
+    );
+    for _ in 0..3 {
+        assert!(app.frame());
+    }
+    for k in 0..6 {
+        assert!(
+            !unseen(&app, k),
+            "body {k} comes into view once its pictures are in"
         );
     }
 }

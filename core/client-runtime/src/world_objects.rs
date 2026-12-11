@@ -288,6 +288,7 @@ pub fn prepare_object_dispatch<H: ObjectAppearance>(
         // is the only body there is.
         let is_player = stream.player() == Some(id);
         let is_creature = stream.world.weenie(id).is_some_and(|w| w.is_creature());
+        let is_door = stream.world.weenie(id).is_some_and(|w| w.is_door());
         let wcid = stream.world.weenie(id).map_or(0, |w| w.pwd.wcid);
         // Combat use 2 is a missile weapon; the ammunition it fires makes it a launcher.
         let launcher = stream.world.weenie(id).is_some_and(|w| {
@@ -323,6 +324,7 @@ pub fn prepare_object_dispatch<H: ObjectAppearance>(
                 },
                 is_player,
                 is_creature,
+                is_door,
                 wcid,
                 launcher,
                 wire_state: PhysicsState::DEFAULT.0,

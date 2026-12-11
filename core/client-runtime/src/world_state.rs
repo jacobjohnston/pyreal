@@ -51,6 +51,8 @@ pub struct WorldObject {
     pub is_player: bool,
     /// Whether the object is a creature (its item type's `Creature` bit when it was made).
     pub is_creature: bool,
+    /// Whether the object is a door (its weenie's door bit when it was made).
+    pub is_door: bool,
     /// Its weenie class id, when it was made (0 unknown): what an art pack keeps by.
     pub wcid: u32,
     /// Whether it is a launcher (a missile weapon that fires ammunition): a bow, crossbow, sling

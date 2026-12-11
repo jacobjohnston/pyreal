@@ -1113,3 +1113,59 @@ fn a_sign_in_after_the_worlds_folder_changed_opens_the_files_a_fresh_run_would()
     );
     assert_eq!(answered_iterations(&app), (2112, 1593));
 }
+
+/// The first sign-in from the front door waits for the server's data check before character
+/// select, as every later one does: the screens before any world had none of their own.
+#[test]
+#[cfg_attr(
+    not(feature = "retail-dats"),
+    ignore = "reads the retail dats: --features retail-dats"
+)]
+fn the_first_sign_in_from_the_front_door_waits_for_the_data_check() {
+    let store = retail_store();
+    let scratch = pyreal_dat::testing::ScratchDir::new("first-sign-in").expect("scratch");
+    keep_cache_in(&scratch.path().join("cache"));
+    let settings = scratch.path().join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let mut app = bring_up(
+        Config {
+            connect: false,
+            front_door: true,
+            ..connecting(&settings)
+        },
+        &store,
+    );
+    app.build_host_state();
+    assert!(app.host_state().patch_finished, "no session, no check");
+
+    let start = SessionStart {
+        host: "127.0.0.1".into(),
+        port: 9000,
+        account: "builder".into(),
+        password: "password".into(),
+        dat_dir: pyreal_dat::testing::dat_dir(),
+        classic_dat_dir: None,
+        world: Vec::new(),
+        plugin_policy: None,
+        plugin_policy_source: None,
+    };
+    let net = crate::net::ClientNetwork::new("127.0.0.1", 9000, "builder", "password", 1)
+        .expect("an endpoint");
+    app.begin_session_on(&mut NullShell, &start, net)
+        .expect("the session");
+    app.build_host_state();
+    assert!(
+        !app.host_state().patch_finished,
+        "the server's check is still to come"
+    );
+
+    let mut shell = NullShell;
+    app.process_logon_event_queue(
+        &mut shell,
+        vec![
+            SessionEvent::Ddd(DddEvent::Interrogation(DddInterrogation::default())),
+            SessionEvent::Ddd(DddEvent::End),
+        ],
+    );
+    assert!(app.host_state().patch_finished);
+}

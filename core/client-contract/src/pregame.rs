@@ -108,6 +108,9 @@ pub struct PregameView {
     pub newer_pyreal_needed: bool,
     /// `DDD_PatchtimeEnd`: there is nothing to patch.
     pub patch_finished: bool,
+    /// The client is still making the world's art packs ready (the base pack opening, the
+    /// world's own pack fetched, checked or opened): character select waits for it.
+    pub loading: bool,
     /// Data-patch notifications, in arrival order, since the last frame.
     ///
     /// The client's route is a plugin registered by the data-patch screen; the cache walks the

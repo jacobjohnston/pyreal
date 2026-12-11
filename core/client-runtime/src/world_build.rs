@@ -1172,6 +1172,11 @@ pub fn load(
 ) -> Result<(WorldState, BlockResidency), pyreal_world_data::landblock::WorldError> {
     let region = pyreal_world_data::landblock::load_region(store)?;
     let mut ws = WorldState::new(&region, cfg);
+    ws.clock
+        .see_sky_snow(pyreal_world_data::sky_fall::day_snows(
+            &pyreal_world_data::anim_assets::DatAnimAssets::new(std::sync::Arc::clone(store)),
+            &region,
+        ));
     let mut residency = BlockResidency::new(region);
     // Every slot comes back `Fetched` because the window did not exist: the full-reload path.
     let actions = ws

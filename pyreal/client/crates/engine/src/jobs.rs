@@ -61,6 +61,12 @@ impl Jobs {
     /// A pool of `threads` threads (none, and every job run where it is asked for, when 0 or 1).
     #[must_use]
     pub fn with_threads(threads: usize) -> Self {
+        Self::named(threads, "pipelines")
+    }
+
+    /// [`Self::with_threads`], its threads named `name` and their number.
+    #[must_use]
+    pub fn named(threads: usize, name: &str) -> Self {
         if threads <= 1 {
             return Self::serial();
         }
@@ -70,7 +76,7 @@ impl Jobs {
             .filter_map(|k| {
                 let rx = Arc::clone(&rx);
                 std::thread::Builder::new()
-                    .name(format!("pipelines {k}"))
+                    .name(format!("{name} {k}"))
                     .spawn(move || loop {
                         // The lock is held only to take the next job, never while it runs.
                         let job = match rx.lock() {
@@ -146,6 +152,28 @@ pub enum Pending<T> {
 }
 
 impl<T> Pending<T> {
+    /// The result when it is made, without waiting; the job still being made otherwise. A job
+    /// that panicked panics here.
+    ///
+    /// # Errors
+    /// The job, still being made.
+    ///
+    /// # Panics
+    /// When the job panicked, or its thread was lost before it ran.
+    pub fn try_take(self) -> Result<T, Self> {
+        match self {
+            Self::Ready(t) => Ok(t),
+            Self::Waiting(rx) => match rx.try_recv() {
+                Ok(Ok(t)) => Ok(t),
+                Ok(Err(panic)) => std::panic::resume_unwind(panic),
+                Err(mpsc::TryRecvError::Empty) => Err(Self::Waiting(rx)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    panic!("a job's thread was lost before it ran")
+                }
+            },
+        }
+    }
+
     /// The result, waiting for it when it is still being made. A job that panicked panics here,
     /// on the thread that wanted its result, as it would have had it run here.
     ///
@@ -181,6 +209,28 @@ mod tests {
             .collect();
         let got: Vec<u64> = pending.into_iter().map(Pending::wait).collect();
         assert_eq!(got, (0..32).map(|k| k * 2).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_job_still_running_is_given_back_and_taken_once_done() {
+        let jobs = Jobs::named(2, "test");
+        let (go, wait) = mpsc::channel::<()>();
+        let mut p = jobs.run(move || {
+            let _ = wait.recv();
+            7
+        });
+        p = p.try_take().expect_err("still running");
+        go.send(()).expect("the job waits");
+        let start = std::time::Instant::now();
+        let got = loop {
+            match p.try_take() {
+                Ok(v) => break v,
+                Err(again) => p = again,
+            }
+            assert!(start.elapsed().as_secs() < 10, "the job finishes");
+            std::thread::yield_now();
+        };
+        assert_eq!(got, 7);
     }
 
     #[test]

@@ -176,6 +176,7 @@ pub mod object_step;
 /// predicates.
 pub mod allegiance_log;
 pub mod allegiance_view;
+pub mod character_backup;
 pub mod cursor;
 /// The questions the game asks the player, whatever UI shows them.
 pub mod dialogs;
