@@ -15,6 +15,7 @@ mod later_models;
 mod later_rooms;
 mod particles;
 mod scroll;
+mod snowed;
 mod variants;
 mod wet;
 

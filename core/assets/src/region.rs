@@ -148,11 +148,14 @@ pub fn calc_present_day_group(year: u32, days_per_year: u32, day: u32, count: us
 /// A kind of day the sky can be drawn as, in place of the one the calendar gives (CD-043).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DayKind {
-    /// A clear day: its name says neither rain nor cloud ("Sunny" and "Clear" in the shipped
-    /// region).
+    /// A clear day: its name says neither rain, cloud nor snow ("Sunny" and "Clear" in the
+    /// shipped region).
     Clear,
     /// A rainy day: its name says rain ("Rainy").
     Rainy,
+    /// A snowy day: its name says snow ([`Snowfall::named`]: "Snowy", "Blizzard"), as no shipped
+    /// region's does.
+    Snowy,
 }
 
 impl DayKind {
@@ -167,10 +170,90 @@ impl DayKind {
     pub fn names(self, day_name: &str) -> bool {
         let name = day_name.to_ascii_lowercase();
         let rainy = name.contains("rain");
+        let snowy = !rainy && Snowfall::named(&name).is_some();
         match self {
             Self::Rainy => rainy,
-            Self::Clear => !rainy && !name.contains("cloud"),
+            Self::Snowy => snowy,
+            Self::Clear => !rainy && !snowy && !name.contains("cloud"),
         }
+    }
+}
+
+/// How hard a day's snow falls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Snowfall {
+    /// A few flakes now and then.
+    Flurries,
+    /// Steady snow.
+    Snow,
+    /// Dense snow driven by a gale.
+    Blizzard,
+}
+
+impl Snowfall {
+    /// The snow a day group's name says falls ("blizzard", "snow" or "flurr" in it); none for a
+    /// name that says rain, or any of the shipped regions' names.
+    #[must_use]
+    pub fn named(day_name: &str) -> Option<Self> {
+        let name = day_name.to_ascii_lowercase();
+        if name.contains("rain") {
+            None
+        } else if name.contains("blizzard") {
+            Some(Self::Blizzard)
+        } else if name.contains("flurr") {
+            Some(Self::Flurries)
+        } else if name.contains("snow") {
+            Some(Self::Snow)
+        } else {
+            None
+        }
+    }
+}
+
+/// The snow a day group sends: how hard, and the part of the day it falls in (0 to 1, after its
+/// start and before its end), all day when `None`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DaySnow {
+    pub fall: Snowfall,
+    pub window: Option<(f32, f32)>,
+}
+
+impl DaySnow {
+    /// The snow of `group`. Its sky decides first: the heaviest of its objects whose graphics
+    /// or particle script `snowfall` says drop snow, falling while that object is up (a server's
+    /// winter sky, such as AC1999's Sudden Season). Else its name ([`Snowfall::named`]), all
+    /// day. A group named for rain never snows.
+    #[must_use]
+    pub fn of(group: &SkyDayPreset, snowfall: impl Fn(DataId) -> Option<Snowfall>) -> Option<Self> {
+        if DayKind::Rainy.is(group) {
+            return None;
+        }
+        let mut sky: Option<Self> = None;
+        for o in &group.sky_objects {
+            let Some(fall) = [o.default_gfx_object, o.default_pes_object]
+                .into_iter()
+                .filter(|id| id.0 != 0)
+                .filter_map(&snowfall)
+                .max()
+            else {
+                continue;
+            };
+            if sky.is_some_and(|s| s.fall >= fall) {
+                continue;
+            }
+            // An object whose start is its end is up all day, as the sky draws it.
+            #[allow(clippy::float_cmp)]
+            let window = (o.begin_time != o.end_time).then_some((o.begin_time, o.end_time));
+            sky = Some(Self { fall, window });
+        }
+        sky.or_else(|| Snowfall::named(&group.day_name).map(|fall| Self { fall, window: None }))
+    }
+
+    /// Whether it snows at `time` of the day (0 to 1).
+    #[must_use]
+    pub fn falls_at(&self, time: f32) -> bool {
+        self.window
+            .is_none_or(|(begin, end)| begin < time && time < end)
     }
 }
 

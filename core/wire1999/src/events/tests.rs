@@ -189,6 +189,47 @@ fn system_text_status_and_errors_reach_chat() {
 }
 
 #[test]
+fn out_of_range_status_then_error_shows_once() {
+    let mut s = state();
+    let status = |text: &str| {
+        let mut w = Writer::new();
+        w.u32(0x0016);
+        w.pstring(text).unwrap();
+        w.into_inner()
+    };
+    let error = |code: u32| msg(0x001C, |w| w.u32(code));
+
+    // The status text, then the error the server pairs with it: the error is dropped.
+    assert_eq!(s.translate(&status("Out of Range!")).unwrap().len(), 2);
+    assert!(s.translate(&error(0x0550)).unwrap().is_empty());
+    // A lone error still gives its line.
+    let e: CommunicationWeenieError = later(&one(&mut s, &error(0x0550)));
+    assert_eq!(e.error_type, 0x0550);
+    // The pairing ends with the next message.
+    s.translate(&status("Out of Range!")).unwrap();
+    one(&mut s, &error(0x1D));
+    let e: CommunicationWeenieError = later(&one(&mut s, &error(0x0550)));
+    assert_eq!(e.error_type, 0x0550);
+}
+
+#[test]
+fn other_errors_and_status_texts_are_unchanged() {
+    let mut s = state();
+    let mut w = Writer::new();
+    w.u32(0x0016);
+    w.pstring("You are too busy!").unwrap();
+    assert_eq!(s.translate(&w.into_inner()).unwrap().len(), 2);
+    let e: CommunicationWeenieError = later(&one(&mut s, &msg(0x001C, |w| w.u32(0x0550))));
+    assert_eq!(e.error_type, 0x0550);
+    let mut w = Writer::new();
+    w.u32(0x0016);
+    w.pstring("Out of Range!").unwrap();
+    s.translate(&w.into_inner()).unwrap();
+    let e: CommunicationWeenieError = later(&one(&mut s, &msg(0x001C, |w| w.u32(0x1D))));
+    assert_eq!(e.error_type, 0x1D);
+}
+
+#[test]
 fn squelches_build_the_whole_database_and_note_the_ids_for_the_upload() {
     let mut s = state();
     assert!(s.shared.squelched.is_empty());

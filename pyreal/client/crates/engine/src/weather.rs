@@ -29,6 +29,9 @@
 //! - the water's ripples take the drops;
 //! - on a stormy day lightning flashes now and then, lighting the sky and the land for a moment.
 //!
+//! Snowing or not, snow lies on the roofs and the tops of what stands on snowy land
+//! ([`Weather::lie`]), held on a pitched roof and shed from a steep one, never under a roof.
+//!
 //! Indoors with no view out, nothing is drawn. Weather Effects off, none of it.
 
 use crate::gpu::Gpu;
@@ -78,6 +81,8 @@ pub const BLIZZARD_PUSH: f32 = 8.0;
 /// seconds.
 pub const COVER_SECONDS: f32 = 240.0;
 pub const MELT_SECONDS: f32 = 900.0;
+/// How long the lying snow takes to show once snowy land is loaded, seconds.
+pub const LIE_SECONDS: f32 = 5.0;
 /// The uniform's bytes.
 const PARAMS_SIZE: u64 = 64 + 32 + 16 * 16 + 16;
 /// The most planes of the eye's room the drops are kept out of.
@@ -101,16 +106,56 @@ pub enum Fall {
     ByLand,
 }
 
-/// The terrain types (bits 0 to 31) whose ground is snow or ice, by their names.
+/// How light snow falls on a day of flurries, against a snowy day's.
+pub const FLURRIES: f32 = 0.3;
+
+/// What the day sends down: what falls, whether it storms, how hard it falls (0 to 1) and
+/// whether a storm's rain flashes with lightning.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Downfall {
+    pub fall: Fall,
+    pub storm: bool,
+    pub amount: f32,
+    pub lightning: bool,
+}
+
+impl Downfall {
+    /// `fall` at full strength, a storm with lightning when `storm`.
+    #[must_use]
+    pub fn of(fall: Fall, storm: bool) -> Self {
+        Self {
+            fall,
+            storm,
+            amount: 1.0,
+            lightning: true,
+        }
+    }
+
+    /// How much falls, 0 to 1, and the share of it that is snow, with Weather Effects `on` and
+    /// `share` of the land round the eye snowy.
+    #[must_use]
+    pub fn target(self, on: bool, share: f32) -> (f32, f32) {
+        let amount = self.amount.clamp(0.0, 1.0);
+        match (on, self.fall) {
+            (true, Fall::Rain) => (amount, 0.0),
+            (true, Fall::Snow) => (amount, 1.0),
+            (true, Fall::ByLand) => (amount, share.clamp(0.0, 1.0)),
+            _ => (0.0, 0.0),
+        }
+    }
+}
+
+/// The terrain types (bits 0 to 31) whose ground is snow or ice, by their names or by the
+/// snowy picture the region lays them with ([`crate::snowed`]).
 #[must_use]
 pub fn snowy_types(region: &crate::world::Region) -> u32 {
-    types_named(region, &["snow", "ice"])
+    types_named(region, &["snow", "ice"]) | crate::snowed::types_wearing(region, &["snow", "ice"])
 }
 
 /// The terrain types whose ground is snow a foot sinks into (not ice).
 #[must_use]
 pub fn soft_types(region: &crate::world::Region) -> u32 {
-    types_named(region, &["snow"])
+    types_named(region, &["snow"]) | crate::snowed::types_wearing(region, &["snow"])
 }
 
 /// The terrain types whose ground is hard (rock, obsidian, lava rock and the road's), which the
@@ -172,6 +217,9 @@ pub struct Weather {
     pub wanted: Fall,
     /// A stormy day: lightning, and heavier rain.
     pub storm: bool,
+    /// How hard it falls, 0 to 1, and whether a storm's rain flashes ([`Downfall`]).
+    pub amount: f32,
+    pub lightning: bool,
     /// How much rain and snow fall now round the eye, 0 to 1, and how wet the ground is.
     pub rain: f32,
     pub snow: f32,
@@ -187,6 +235,10 @@ pub struct Weather {
     pub snow_share: f32,
     /// How much fresh snow covers the open snowy ground, 0 to 1.
     pub cover: f32,
+    /// Whether the loaded land holds any snowy ground, which the client works out.
+    pub snowy_land: bool,
+    /// How much snow lies on the tops of what stands on snowy land, snowing or not, 0 to 1.
+    pub lie: f32,
     /// Seconds of snowfall since the start, each second weighed by how hard it snowed: how far
     /// fresh snow has filled what was trodden.
     pub snowfall: f64,
@@ -450,6 +502,8 @@ impl Weather {
             on: true,
             wanted: Fall::Nothing,
             storm: false,
+            amount: 1.0,
+            lightning: true,
             rain: 0.0,
             snow: 0.0,
             wet: 0.0,
@@ -459,6 +513,8 @@ impl Weather {
             hard_types: 0,
             snow_share: 0.0,
             cover: 0.0,
+            snowy_land: false,
+            lie: 0.0,
             snowfall: 0.0,
             puddles: 0.0,
             flash: 0.0,
@@ -512,13 +568,31 @@ impl Weather {
             && (self.falling()
                 || self.wet > 0.001
                 || self.puddles > 0.001
-                || (self.cover > 0.001 && self.snow_share > 0.001))
+                || (self.cover.max(self.lie) > 0.001 && self.snow_share > 0.001))
+    }
+
+    /// Whether the shelter map is wanted for the lying snow alone, which nothing moves from frame
+    /// to frame.
+    #[must_use]
+    pub fn sheltering_lie_alone(&self) -> bool {
+        self.sheltering()
+            && !self.falling()
+            && self.wet <= 0.001
+            && self.puddles <= 0.001
+            && self.cover <= 0.001
     }
 
     /// The day asks for `fall`, in a storm or not.
     pub fn falls(&mut self, fall: Fall, storm: bool) {
-        self.wanted = fall;
-        self.storm = storm;
+        self.sends(Downfall::of(fall, storm));
+    }
+
+    /// The day sends `downfall`.
+    pub fn sends(&mut self, downfall: Downfall) {
+        self.wanted = downfall.fall;
+        self.storm = downfall.storm;
+        self.amount = downfall.amount;
+        self.lightning = downfall.lightning;
     }
 
     /// Eases rain, snow and the ground's wetness toward what the day asks, by the engine's
@@ -538,13 +612,13 @@ impl Weather {
                 (v - step).max(target)
             }
         };
-        let share = self.snow_share.clamp(0.0, 1.0);
-        let (precip, snow_part) = match (on, self.wanted) {
-            (true, Fall::Rain) => (1.0, 0.0),
-            (true, Fall::Snow) => (1.0, 1.0),
-            (true, Fall::ByLand) => (1.0, share),
-            _ => (0.0, 0.0),
+        let downfall = Downfall {
+            fall: self.wanted,
+            storm: self.storm,
+            amount: self.amount,
+            lightning: self.lightning,
         };
+        let (precip, snow_part) = downfall.target(on, self.snow_share);
         // A world entered while it falls has it falling from the first frame.
         self.precip = if first {
             precip
@@ -576,12 +650,20 @@ impl Weather {
         if snows {
             self.snowfall += f64::from(self.precip * dt);
         }
+        // Snow lies on what stands on snowy land whatever the day; a world entered on it has it.
+        let lies = if on && self.snowy_land { 1.0 } else { 0.0 };
+        self.lie = if first {
+            lies
+        } else {
+            toward(self.lie, lies, LIE_SECONDS)
+        };
         if !on {
             self.wet = 0.0;
             self.puddles = 0.0;
             self.cover = 0.0;
+            self.lie = 0.0;
         }
-        self.flash = if on && self.storm && self.rain > 0.5 {
+        self.flash = if on && self.storm && self.lightning && self.rain > 0.5 {
             lightning(clock) * self.rain
         } else {
             0.0
@@ -794,23 +876,34 @@ pub fn snow_share(land: &crate::land::LandField, eye: glam::Vec3, mask: u32) -> 
     }
 }
 
-/// [`snow_share`], worked out again once the eye has moved eight metres from where `at` last
-/// had it, or a second's frames on (the land streams in round a still eye).
+/// Whether any of `land`'s vertices is of the snowy types `mask`.
+#[must_use]
+pub fn holds_snow(land: &crate::land::LandField, mask: u32) -> bool {
+    mask != 0
+        && land
+            .word
+            .iter()
+            .any(|w| (mask >> (w & crate::land::bits::TYPE)) & 1 != 0)
+}
+
+/// [`snow_share`] and [`holds_snow`], worked out again once the eye has moved eight metres from
+/// where `at` last had them, or a second's frames on (the land streams in round a still eye).
 pub fn share_near(
     land: &crate::land::LandField,
     eye: glam::Vec3,
     mask: u32,
-    at: &mut Option<(glam::Vec3, u32, f32)>,
-) -> f32 {
+    at: &mut Option<(glam::Vec3, u32, f32, bool)>,
+) -> (f32, bool) {
     match at {
-        Some((p, frames, share)) if p.distance(eye) < 8.0 && *frames < 60 => {
+        Some((p, frames, share, holds)) if p.distance(eye) < 8.0 && *frames < 60 => {
             *frames += 1;
-            *share
+            (*share, *holds)
         }
         _ => {
             let share = snow_share(land, eye, mask);
-            *at = Some((eye, 0, share));
-            share
+            let holds = holds_snow(land, mask);
+            *at = Some((eye, 0, share, holds));
+            (share, holds)
         }
     }
 }

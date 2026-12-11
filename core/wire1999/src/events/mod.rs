@@ -210,6 +210,7 @@ impl EventState {
         message: &[u8],
         shared: &mut Shared,
     ) -> Option<Result<Handled, MessageError>> {
+        let previous_status = shared.last_status.take();
         let player = Some(shared.stamps.player()).filter(|&p| p != 0);
         let stamps = &mut shared.stamps;
         if opcode == PLAYER_DESCRIPTION {
@@ -246,7 +247,9 @@ impl EventState {
             return Some(Ok(Handled::Drop));
         }
         magic::translate(opcode, message)
-            .or_else(|| chat::translate(&mut self.squelch, shared, opcode, message))
+            .or_else(|| {
+                chat::translate(&mut self.squelch, shared, previous_status, opcode, message)
+            })
             .or_else(|| combat::translate(opcode, message))
             .or_else(|| items::translate(opcode, message, self.description))
             .or_else(|| social::translate(opcode, message))

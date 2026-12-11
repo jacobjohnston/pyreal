@@ -470,9 +470,10 @@ pub struct Cover {
     /// across.
     scatter: [f32; 4],
     scatter_tiles: u32,
-    /// The terrain types a pack keeps the pebbles off, a bit each, and whether it keeps them off
-    /// the road's edges ([`Self::keep_pebbles_off`]).
-    bare: [u32; 2],
+    /// The terrain types a pack keeps the pebbles off, a bit each, whether it keeps them off
+    /// the road's edges ([`Self::keep_pebbles_off`]), and the types the region made snowy
+    /// ([`Self::set_snowed`]).
+    bare: [u32; 3],
     /// The stones' picture's slot and its repeats a metre (as bits) ([`Self::set_stone_picture`]).
     stone: [u32; 2],
 }
@@ -936,7 +937,7 @@ impl Cover {
             blade_tiles,
             scatter,
             scatter_tiles,
-            bare: [0, 0],
+            bare: [0, 0, 0],
             stone: [crate::asset::material::NO_TEXTURE, 0],
         }
     }
@@ -944,7 +945,13 @@ impl Cover {
     /// Keeps the pebbles and stones off the terrain types in `types` (a bit each), and off the
     /// road's edges where `road`.
     pub fn keep_pebbles_off(&mut self, types: u32, road: bool) {
-        self.bare = [types, u32::from(road)];
+        self.bare[..2].copy_from_slice(&[types, u32::from(road)]);
+    }
+
+    /// Thins the grass, flowers, stones and plants on the terrain types in `types` (a bit each),
+    /// which the region lays with snow's or ice's ground ([`crate::snowed`]).
+    pub fn set_snowed(&mut self, types: u32) {
+        self.bare[2] = types;
     }
 
     /// The picture the stones are drawn with: texture `slot`, repeated `per_m` times a metre.
@@ -1097,7 +1104,7 @@ impl Cover {
             STONE_ROOM,
             self.scatter_tiles,
         ]));
-        p.extend(words(&[self.bare[0], self.bare[1], 0, 0]));
+        p.extend(words(&[self.bare[0], self.bare[1], self.bare[2], 0]));
         gpu.queue.write_buffer(&self.params, 0, &p);
         let n = bodies.len().min(MOST_PUSHERS);
         let mut b = words(&[

@@ -44,6 +44,85 @@ fn weather_is_read_from_the_day_groups_name() {
     assert_eq!(Weather::of("Clear Day"), Weather::Clear);
     assert_eq!(Weather::of("Default"), Weather::Sunny);
     assert!(Weather::Rainy.haze().0 > Weather::Clear.haze().0);
+    // The shipped names never hold the fog.
+    for name in ["Sunny", "Clear", "Cloudy", "Rainy", "Default"] {
+        assert!(!Weather::of(name).holds_fog(), "{name}");
+    }
+}
+
+/// AC1999's Sudden Season names: a snowy day and a blizzard take the rainy day's haze, and only
+/// the blizzard holds its fog.
+#[test]
+fn snowy_days_and_blizzards_are_hazy_and_a_blizzard_holds_its_fog() {
+    assert_eq!(Weather::of("Snowy"), Weather::Rainy);
+    assert_eq!(Weather::of("Blizzard"), Weather::Blizzard);
+    assert_eq!(Weather::Blizzard.haze(), Weather::Rainy.haze());
+    assert!(Weather::Blizzard.holds_fog());
+    assert!(!Weather::of("Snowy").holds_fog());
+}
+
+/// A blizzard's fog, 10 to 150 metres, is drawn there whatever the draw distance and Fog
+/// Density; another day's is stretched by both, and none is drawn at no density.
+#[test]
+fn a_blizzards_near_fog_holds_where_the_region_puts_it() {
+    use pyreal_engine::atmosphere::{haze_range, DEFAULT_FOG, HAZE_REACH};
+    let blizzard = SkyLight {
+        fog_start: 10.0,
+        fog_end: 150.0,
+        weather: Weather::Blizzard,
+        ..SkyLight::default()
+    };
+    for far in [1000.0, HAZE_REACH, HAZE_REACH * 4.0] {
+        for density in [DEFAULT_FOG, 1.0, 2.0] {
+            assert_eq!(
+                haze_range(&blizzard, far, density),
+                (10.0, 150.0),
+                "{far} {density}"
+            );
+        }
+    }
+    assert_eq!(
+        haze_range(&blizzard, 100.0, 1.0),
+        (10.0, 100.0),
+        "not past the land"
+    );
+    assert!(
+        haze_range(&blizzard, 1000.0, 0.0).0 > 1.0e8,
+        "Fog Density none draws none"
+    );
+    let rainy = SkyLight {
+        weather: Weather::Rainy,
+        ..blizzard
+    };
+    let (start, end) = haze_range(&rainy, HAZE_REACH, DEFAULT_FOG);
+    assert_eq!(start, 10.0);
+    assert!(end > 300.0, "a rainy day's is thinned: {end}");
+}
+
+/// What the day sends: snow over snowy land at the day's strength, flurries lighter; none with
+/// Weather Effects off.
+#[test]
+fn a_downfall_falls_as_hard_as_the_day_sends_it() {
+    use pyreal_engine::weather::{Downfall, Fall, FLURRIES};
+    let snowy = Downfall::of(Fall::ByLand, false);
+    assert_eq!(snowy.target(true, 1.0), (1.0, 1.0));
+    assert_eq!(snowy.target(true, 0.25), (1.0, 0.25));
+    assert_eq!(snowy.target(false, 1.0), (0.0, 0.0));
+    let flurries = Downfall {
+        amount: FLURRIES,
+        ..snowy
+    };
+    assert_eq!(flurries.target(true, 1.0), (FLURRIES, 1.0));
+    const { assert!(FLURRIES > 0.0 && FLURRIES < 0.5) };
+    assert_eq!(Downfall::of(Fall::Rain, true).target(true, 1.0), (1.0, 0.0));
+    assert_eq!(
+        Downfall::of(Fall::Nothing, false).target(true, 1.0),
+        (0.0, 0.0)
+    );
+    assert!(
+        Downfall::of(Fall::Rain, true).lightning,
+        "a storm flashes unless told"
+    );
 }
 
 /// A two-triangle quad is a card, its steps across the picture found from its corners; a

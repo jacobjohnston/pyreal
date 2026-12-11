@@ -97,7 +97,7 @@ fn blades(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lo
         // On a model's ground (a floating isle's meadow), as on land of its terrain type.
         let model = model_here(p);
         if (model.found) {
-            let g = BLADE_GROWS[model.ty];
+            let g = BLADE_GROWS[model.ty] * vec3<f32>(snowed(model.ty), 1.0, 1.0);
             grows = vec3<f32>(g.x, g.x * g.yz);
             let gc = blade_grounds[model.ty];
             colour = vec4<f32>(gc.rgb, 1.0) * gc.w;
@@ -124,7 +124,7 @@ fn blades(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lo
             let wt = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
             let types = vec4<u32>(a.word, b.word, d.word, e.word) & vec4<u32>(LW_TYPE);
             for (var j = 0u; j < 4u; j++) {
-                let g = BLADE_GROWS[types[j]];
+                let g = BLADE_GROWS[types[j]] * vec3<f32>(snowed(types[j]), 1.0, 1.0);
                 grows += vec3<f32>(g.x, g.x * g.yz) * wt[j];
                 let gc = blade_grounds[types[j]];
                 colour += vec4<f32>(gc.rgb, 1.0) * gc.w * wt[j];

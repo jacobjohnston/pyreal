@@ -40,7 +40,7 @@ struct CoverParams {
     // tiles across.
     scatter_rooms: vec4<u32>,
     // x: the terrain types a pack keeps the pebbles off, a bit each; y: 1 where it keeps them off
-    // the road's edges.
+    // the road's edges; z: the types the region lays with snow's or ice's ground (snowed.rs).
     bare: vec4<u32>,
 }
 
@@ -222,9 +222,17 @@ fn cover_hash(p: vec2<i32>, seed: u32, what: u32) -> f32 {
 // mostly bare.
 const SAND_SHARE: f32 = 0.05;
 
+// Of the grass, flowers, stones and plants, the share left standing on land the region has
+// snowed over (`cp.bare.z`).
+const SNOWED_SHARE: f32 = 0.1;
+
+fn snowed(t: u32) -> f32 {
+    return select(1.0, SNOWED_SHARE, ((cp.bare.z >> t) & 1u) != 0u);
+}
+
 fn grows_on(k: CoverKind, word: u32) -> f32 {
     let t = word & LW_TYPE;
-    let on = f32((k.grounds >> t) & 1u);
+    let on = f32((k.grounds >> t) & 1u) * snowed(t);
     return select(on, on * SAND_SHARE, t >= 10u && t <= 12u);
 }
 

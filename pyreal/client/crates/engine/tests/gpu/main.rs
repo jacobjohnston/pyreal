@@ -18,6 +18,7 @@ mod resolve;
 mod rings;
 mod selection_seen;
 mod settings;
+mod snowed;
 mod stacked_blur;
 mod stream;
 mod surfaces;

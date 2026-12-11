@@ -67,6 +67,10 @@ const PRINT_DEPTH: f32 = 0.04;
 const PRINT_HEAP: f32 = 0.018;
 // The fresh snow's colour, linear.
 const FRESH_SNOW: vec3<f32> = vec3<f32>(0.80, 0.83, 0.88);
+// The slope (the face's up) lying snow slides off below and holds whole above, and how much of a
+// top it covers.
+const LIE_SHED: vec2<f32> = vec2<f32>(0.42, 0.62);
+const LIE_MOST: f32 = 0.9;
 
 // Where render-space `p` falls on the trail map, 0..1 across (north up), and how far toward its
 // edge (0 the middle, 1 the edge).
@@ -379,23 +383,28 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
         }
     }
     // Fresh snow over the open snowy ground and the flatter tops of what stands still on it,
-    // and the prints trodden into the ground.
+    // the snow lying on those tops snowing or not, and the prints trodden into the ground.
     if (snowy > 0.0 && (bits & (G_WATER | G_MOVES)) == 0u) {
         let cover = frame.snow.y * snowy;
-        if (cover > 0.0) {
+        var lie = 0.0;
+        if ((bits & G_TERRAIN) == 0u) {
+            lie = frame.rain_ground.y * snowy;
+        }
+        if (cover > 0.0 || lie > 0.0) {
             var sky_open = 1.0;
             if (frame.rain.x > 0.0) {
                 sky_open = 1.0 - shelter_share(world + vec3<f32>(n.xy * 0.35, 0.0), 0.4);
             }
             var lay: f32;
             if ((bits & G_TERRAIN) != 0u) {
-                lay = smoothstep(0.45, 0.8, n.z) * 0.65;
+                lay = cover * smoothstep(0.45, 0.8, n.z) * 0.65;
             } else {
                 // Its edge on a slope wanders.
                 let wobble = land_noise(world.xy + world.zz * 0.7, 0.45) - 0.5;
-                lay = smoothstep(0.6 + 0.2 * wobble, 0.85 + 0.1 * wobble, n.z) * 0.9;
+                lay = cover * smoothstep(0.6 + 0.2 * wobble, 0.85 + 0.1 * wobble, n.z) * 0.9;
+                lay = max(lay, lie * smoothstep(LIE_SHED.x + 0.12 * wobble, LIE_SHED.y + 0.08 * wobble, n.z) * LIE_MOST);
             }
-            let k = cover * lay * sky_open;
+            let k = lay * sky_open;
             let fresh = FRESH_SNOW * (0.94 + 0.06 * land_noise(world.xy, 0.37));
             albedo = mix(albedo, fresh, k);
             m.r = mix(m.r, 0.6, k);

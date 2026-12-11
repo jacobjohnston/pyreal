@@ -39,5 +39,8 @@ pub mod landblock;
 /// Part-array initialization's answer for a setup id: whether it succeeds, and the holding locations.
 pub mod physics_setup;
 
+/// What a day group's sky drops: snow from a sky object whose setup spawns falling particles.
+pub mod sky_fall;
+
 /// A setup record's collision half: spheres and heights, and the parts with their BSPs and bounds.
 pub mod setup;

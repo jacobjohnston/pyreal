@@ -52,6 +52,8 @@ pub enum Weather {
     Sunny,
     Cloudy,
     Rainy,
+    /// A blizzard: a rainy day's haze, and the region's near fog held as it gives it.
+    Blizzard,
 }
 
 impl Weather {
@@ -59,7 +61,10 @@ impl Weather {
     #[must_use]
     pub fn of(day_group: &str) -> Self {
         let name = day_group.trim().to_ascii_lowercase();
-        if name.starts_with("rain") || name.starts_with("storm") || name.starts_with("snow") {
+        if name.starts_with("blizzard") {
+            Self::Blizzard
+        } else if name.starts_with("rain") || name.starts_with("storm") || name.starts_with("snow")
+        {
             Self::Rainy
         } else if name.starts_with("cloud") || name.starts_with("overcast") {
             Self::Cloudy
@@ -77,8 +82,15 @@ impl Weather {
             Self::Clear => (0.6, 0.0),
             Self::Sunny => (1.0, 0.0),
             Self::Cloudy => (5.0, 0.45),
-            Self::Rainy => (9.0, 0.7),
+            Self::Rainy | Self::Blizzard => (9.0, 0.7),
         }
+    }
+
+    /// Whether the world fog is drawn where the day group puts it, not stretched by the draw
+    /// distance or thinned by Fog Density: a blizzard's whiteout.
+    #[must_use]
+    pub fn holds_fog(self) -> bool {
+        self == Self::Blizzard
     }
 }
 

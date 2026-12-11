@@ -137,7 +137,7 @@ impl<S: Shell> App<S> {
                 clock: self.timer.cur_time + ws.clock.time_zero_start_delta,
             });
             // A day's own storm is this session's roll: the report names it, so it replays.
-            r.weather = if crate::weather::storms(ws) {
+            r.weather = if crate::weather::rolled_storm(ws) {
                 crate::weather::Weather::Storm.word().to_owned()
             } else {
                 ws.weather.word().to_owned()

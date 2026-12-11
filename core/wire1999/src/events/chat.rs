@@ -40,6 +40,10 @@ pub const UNSQUELCHED: u32 = 0x005B;
 /// `0x0274` a question, in the later form.
 pub const QUESTION: u32 = 0x0274;
 
+/// `0x001C` error code of a missile shot out of range, which the server pairs with its text.
+const MISSILE_OUT_OF_RANGE: u32 = 0x0550;
+/// The status text the 1999 server sends just before [`MISSILE_OUT_OF_RANGE`].
+const OUT_OF_RANGE_TEXT: &str = "Out of Range!";
 /// The chat type the later client gives local speech.
 const SPEECH_TYPE: u32 = 2;
 /// The chat type of a tell.
@@ -54,6 +58,7 @@ const PASSED: [u32; 2] = [0x028B, 0x02EB];
 pub(super) fn translate(
     squelch: &mut Squelches,
     shared: &mut Shared,
+    previous_status: Option<String>,
     opcode: u32,
     message: &[u8],
 ) -> Option<Result<Handled, MessageError>> {
@@ -128,12 +133,21 @@ pub(super) fn translate(
                     text: text.clone(),
                     text_type: STATUS_CHAT_TYPE,
                 })?;
-                let strip = Later::of(&CommunicationTransientString { text })?;
+                let strip = Later::of(&CommunicationTransientString { text: text.clone() })?;
+                shared.last_status = Some(text);
                 Ok(Handled::Out(vec![strip, chat]))
             }))
         }
-        ERROR => read(message, |r| r.u32())
-            .and_then(|error_type| Later::of(&CommunicationWeenieError { error_type })),
+        ERROR => {
+            return Some(read(message, |r| r.u32()).and_then(|error_type| {
+                // The status text just before already showed this refusal's line.
+                let shown = previous_status.as_deref() == Some(OUT_OF_RANGE_TEXT);
+                if error_type == MISSILE_OUT_OF_RANGE && shown {
+                    return Ok(Handled::Drop);
+                }
+                Later::of(&CommunicationWeenieError { error_type }).map(Handled::from)
+            }));
+        }
         SQUELCHED | UNSQUELCHED => read(message, |r| {
             let name = read_string(r)?;
             let id = r.u32()?;

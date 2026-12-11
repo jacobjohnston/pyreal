@@ -56,6 +56,9 @@ pub struct GameClock {
     /// The sky's day groups' names, in order: the day's weather ("Sunny", "Cloudy", "Rainy" in the
     /// shipped region), one of which the date picks for each day.
     day_names: Vec<String>,
+    /// Each day group's snow, in the same order: by name until [`Self::see_sky_snow`] gives what
+    /// the sky's records say.
+    day_snows: Vec<Option<pyreal_assets::region::DaySnow>>,
     /// `current_season`, the index `calc_day_begin` leaves behind.
     pub current_season: usize,
     /// `present_time_of_day`, a float in `[0, 1)`: 0 = midnight, 0.5 = noon.
@@ -100,6 +103,16 @@ impl GameClock {
                 .sky_info
                 .as_ref()
                 .map(|sky| sky.day_groups.iter().map(|d| d.day_name.clone()).collect())
+                .unwrap_or_default(),
+            day_snows: region
+                .sky_info
+                .as_ref()
+                .map(|sky| {
+                    sky.day_groups
+                        .iter()
+                        .map(|g| pyreal_assets::region::DaySnow::of(g, |_| None))
+                        .collect()
+                })
                 .unwrap_or_default(),
             current_season: 0,
             present_time_of_day: 0.0,
@@ -216,6 +229,31 @@ impl GameClock {
             self.day_names.len(),
         );
         self.day_names.get(k).map(String::as_str)
+    }
+
+    /// The snow of the day group the current date picks; `None` on a day that doesn't snow.
+    #[must_use]
+    pub fn present_day_snow(&self) -> Option<pyreal_assets::region::DaySnow> {
+        self.day_snow(pyreal_assets::region::calc_present_day_group(
+            self.current_year,
+            self.days_per_year,
+            self.current_day,
+            self.day_names.len(),
+        ))
+    }
+
+    /// The snow of day group `group`.
+    #[must_use]
+    pub fn day_snow(&self, group: usize) -> Option<pyreal_assets::region::DaySnow> {
+        self.day_snows.get(group).copied().flatten()
+    }
+
+    /// Take each day group's snow as its sky's records give it
+    /// (`pyreal_world_data::sky_fall::day_snows`); a list of another length is left unread.
+    pub fn see_sky_snow(&mut self, snows: Vec<Option<pyreal_assets::region::DaySnow>>) {
+        if snows.len() == self.day_names.len() {
+            self.day_snows = snows;
+        }
     }
 
     /// Advance the game clock from the current client time; the frame loop calls this every frame.
@@ -370,6 +408,7 @@ mod tests {
             season_names: (0..12).map(|m| format!("M{m}")).collect(),
             year_spec: "P.Y.".into(),
             day_names: Vec::new(),
+            day_snows: Vec::new(),
             current_season: 0,
             present_time_of_day: 0.0,
             time_of_day_begin: -1.0,

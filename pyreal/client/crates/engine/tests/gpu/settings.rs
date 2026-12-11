@@ -1,6 +1,7 @@
 //! Each of the settings the client's options page has for the engine changes the frame: the
-//! weather (rain, snow, wet ground, fresh snow kept to snowy land far off), the air's light (God Rays), the clouds' detail, the
-//! lamps' reach (Light Draw Distance) and their flicker.
+//! weather (rain, snow, wet ground, fresh snow kept to snowy land far off, snow lying on roofs over
+//! snowy land), the air's light (God Rays), the clouds' detail, the lamps' reach (Light Draw
+//! Distance) and their flicker.
 
 use glam::Vec3;
 use pyreal_engine::weather::Fall;
@@ -571,5 +572,141 @@ fn fresh_snow_past_the_loaded_land_keeps_to_snowy_ground() {
     assert!(
         share < 0.05,
         "fresh snow whitened {share:.3} of the far ground"
+    );
+}
+
+/// What the snow lying on the land's buildings does to the frame of `block` from `camera`, with
+/// nothing falling: how many raised upward pixels (roofs) and raised upright ones (walls) it shows,
+/// and the share of each it whitens against Weather Effects off.
+fn lying_snow_on(block: u16, camera: &Camera) -> ((u32, f64), (u32, f64)) {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = super::engine();
+    let mut loader = AssetLoader::default();
+    load_area(
+        &mut engine,
+        &mut loader,
+        &store,
+        &region,
+        Area {
+            center: block,
+            radius: 1,
+        },
+    );
+    engine.renderer.exposure = pyreal_engine::renderer::Exposure::Manual(0.5);
+    engine.renderer.bloom = 0.0;
+    let w = &mut engine.renderer.weather;
+    w.snowy_types = pyreal_engine::weather::snowy_types(&region);
+    w.soft_types = pyreal_engine::weather::soft_types(&region);
+    w.falls(Fall::Nothing, false);
+    // The first frame finds the land; a world entered on snowy land has the snow lying at once.
+    let lying = frames(&mut engine, &region, camera, 0.5, 3);
+    let lie = engine.renderer.weather.lie;
+    let depth = super::words(&engine, engine.renderer.depth_texture());
+    engine.renderer.weather.on = false;
+    let bare = frames(&mut engine, &region, camera, 0.5, 3);
+    keep(&format!("lying-snow-{block:04X}"), &lying);
+    keep(&format!("lying-snow-{block:04X}-off"), &bare);
+    eprintln!("{block:04X}: lying snow {lie:.2}");
+    let (w, h) = (256usize, 144usize);
+    #[allow(clippy::cast_precision_loss)]
+    let inverse = camera.view_projection(w as f32 / h as f32).inverse();
+    let point = |x: usize, y: usize| {
+        let d = f32::from_bits(depth[y * w + x]);
+        #[allow(clippy::cast_precision_loss)]
+        let ndc = glam::Vec2::new(
+            (x as f32 + 0.5) / w as f32 * 2.0 - 1.0,
+            1.0 - (y as f32 + 0.5) / h as f32 * 2.0,
+        );
+        (d > 0.0).then(|| inverse.project_point3(ndc.extend(d)))
+    };
+    // The ground under a render-space point, across the loaded blocks.
+    let ground = |p: Vec3| {
+        let (dx, dy) = ((p.x / 192.0).floor(), (p.y / 192.0).floor());
+        #[allow(clippy::cast_possible_truncation)]
+        let (bx, by) = (
+            i32::from(block >> 8) + dx as i32,
+            i32::from(block & 0xFF) + dy as i32,
+        );
+        let b = u16::try_from((bx << 8) | by).ok()?;
+        ground_height(&store, &region, b, p.x - dx * 192.0, p.y - dy * 192.0)
+    };
+    let luma = |f: &[u8], i: usize| {
+        let c = &f[i * 4..];
+        0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2])
+    };
+    let (mut roofs, mut walls) = ((0u32, 0u32), (0u32, 0u32));
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let (Some(p), Some(e), Some(s)) = (point(x, y), point(x + 1, y), point(x, y - 1))
+            else {
+                continue;
+            };
+            // Neighbours on the same face, by depth: an edge has no face to read.
+            if p.distance(e) > 0.6 || p.distance(s) > 0.6 || p.distance(camera.position) > 120.0 {
+                continue;
+            }
+            let n = (e - p).cross(s - p).normalize_or_zero();
+            let Some(g) = ground(p) else { continue };
+            if p.z - g < 2.0 {
+                continue;
+            }
+            let i = y * w + x;
+            let whiter = u32::from(luma(&lying, i) > luma(&bare, i) + 25.0);
+            if n.z.abs() > 0.8 {
+                roofs = (roofs.0 + 1, roofs.1 + whiter);
+            } else if n.z.abs() < 0.15 {
+                walls = (walls.0 + 1, walls.1 + whiter);
+            }
+        }
+    }
+    let share = |(n, k): (u32, u32)| (n, f64::from(k) / f64::from(n.max(1)));
+    (share(roofs), share(walls))
+}
+
+/// Snow lies on the roofs over snowy land with nothing falling, and only there: the house on the
+/// snowfield at 0x81E9 takes it on its roof and not on its walls, and Holtburg's roofs on green
+/// land stay as they were.
+#[test]
+fn snow_lies_on_roofs_over_snowy_land_only() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let at = |block: u16, x: f32, y: f32, lift: f32, yaw: f32, pitch: f32| Camera {
+        position: Vec3::new(
+            x,
+            y,
+            ground_height(&store, &region, block, x, y).expect("ground") + lift,
+        ),
+        yaw,
+        pitch,
+        far: 900.0,
+        ..Camera::default()
+    };
+    let (roofs, walls) = lying_snow_on(0x81E9, &at(0x81E9, 60.0, 22.0, 15.0, 0.0, -0.5));
+    eprintln!(
+        "snowy land: {} roof pixels, {:.3} whitened; {} wall pixels, {:.3}",
+        roofs.0, roofs.1, walls.0, walls.1
+    );
+    assert!(roofs.0 > 300, "the roof fills the view: {} pixels", roofs.0);
+    assert!(roofs.1 > 0.6, "snow lies on {:.3} of the roof", roofs.1);
+    assert!(
+        walls.1 < 0.1,
+        "the walls stay bare: {:.3} whitened",
+        walls.1
+    );
+    let (roofs, _) = lying_snow_on(0xA9B4, &at(0xA9B4, 150.0, 10.0, 22.0, -0.2, -0.65));
+    eprintln!(
+        "green land: {} roof pixels, {:.3} whitened",
+        roofs.0, roofs.1
+    );
+    assert!(
+        roofs.0 > 300,
+        "Holtburg's roofs fill the view: {} pixels",
+        roofs.0
+    );
+    assert!(
+        roofs.1 < 0.01,
+        "Holtburg's roofs stay bare: {:.3} whitened",
+        roofs.1
     );
 }

@@ -114,14 +114,16 @@ fn scatter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) l
         let types = vec4<u32>(a.word, b.word, d.word, e.word) & vec4<u32>(LW_TYPE);
         var grows = vec2<f32>(0.0);
         var strewn = 0.0;
+        var snow_keep = 0.0;
         var bare = 0.0;
         var colour = vec4<f32>(0.0);
         var patchy = 0.0;
         var most = 0u;
         for (var j = 0u; j < 4u; j++) {
-            let g = FLOWER_GROWS[types[j]];
+            let g = FLOWER_GROWS[types[j]] * vec2<f32>(snowed(types[j]), 1.0);
             grows += vec2<f32>(g.x, g.x * g.y) * wt[j];
             strewn += STONE_GROWS[types[j]] * wt[j];
+            snow_keep += snowed(types[j]) * wt[j];
             bare += f32((cp.bare.x >> types[j]) & 1u) * wt[j];
             let gc = blade_grounds[types[j]];
             colour += vec4<f32>(gc.rgb, 1.0) * gc.w * wt[j];
@@ -147,6 +149,8 @@ fn scatter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) l
             // A pack keeps them off its grounds that ask, the road's edges aside.
             share = max((strewn + 0.3 * (1.0 - kept)) * (1.0 - bare), 0.9 * verge) + on_road;
             share *= mix(0.5, 1.2, world_noise(w + vec2<f32>(47.0, 3.0), 4.0));
+            // Few show through snow the region laid.
+            share *= snow_keep;
         } else {
             if (grows.x <= 0.0) {
                 continue;

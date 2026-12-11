@@ -64,13 +64,18 @@ pub fn fog_end_for(fog_end: f32, far: f32) -> f32 {
 /// Where the haze begins and where it reaches its full depth, metres: the world fog's range (to
 /// `far`, the loaded land's edge, and stretched with it past [`HAZE_REACH`]) stretched by one
 /// over `density`, so a thinner haze reaches as deep only farther off; none at all at nought.
+/// A blizzard's fog ([`crate::sky::Weather::holds_fog`]) is the day group's own, to `far`.
 #[must_use]
 pub fn haze_range(light: &SkyLight, far: f32, density: f32) -> (f32, f32) {
-    let end = fog_end_for(light.fog_end, far).min(far).max(50.0);
-    let start = light.fog_start.min(end * 0.6);
     if density <= 0.0 {
         return (1.0e9, 2.0e9);
     }
+    if light.weather.holds_fog() {
+        let end = light.fog_end.min(far).max(1.0);
+        return (light.fog_start.min(end * 0.6), end);
+    }
+    let end = fog_end_for(light.fog_end, far).min(far).max(50.0);
+    let start = light.fog_start.min(end * 0.6);
     (start, start + (end - start) / density)
 }
 
@@ -338,8 +343,13 @@ impl Atmosphere {
             ],
         );
         let (fog_start, fog_end) = haze_range(light, camera.far, self.fog_density);
-        // Falling snow hides the distance far sooner than rain.
-        let thick = 1.0 + 1.6 * self.snowfall.max(0.0);
+        // Falling snow hides the distance far sooner than rain; a blizzard's held fog already
+        // reaches only as far as its region says.
+        let thick = if light.weather.holds_fog() {
+            1.0
+        } else {
+            1.0 + 1.6 * self.snowfall.max(0.0)
+        };
         let (fog_start, fog_end) = (fog_start / thick, fog_end / thick);
         let depth = if self.fog_density > 0.0 {
             HAZE_DEPTH.1 + (HAZE_DEPTH.0 - HAZE_DEPTH.1) * day
