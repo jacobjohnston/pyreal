@@ -122,7 +122,7 @@ impl Windows {
             ui,
             "rotate",
             turn,
-            Glyph::ArrowsClockwise,
+            Glyph::ArrowClockwise,
             look,
             Some(shows.rotate),
             tip,

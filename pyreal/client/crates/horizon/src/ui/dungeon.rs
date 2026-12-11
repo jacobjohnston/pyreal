@@ -46,6 +46,8 @@ pub type Room = (u16, (f32, f32, f32, f32), f32);
 #[derive(Debug)]
 pub struct Floors {
     pub block: u16,
+    /// The cells read: a portal can lead to cells of the landblock these don't reach.
+    cells: BTreeSet<u16>,
     /// Each level's lowest floor height, lowest first.
     pub levels: Vec<f32>,
     tris: Vec<Tri>,
@@ -70,6 +72,18 @@ pub struct Stair {
 }
 
 impl Floors {
+    /// Whether the cell `cell` (its low 16 bits) is one of those read.
+    #[must_use]
+    pub fn has(&self, cell: u16) -> bool {
+        self.cells.contains(&cell)
+    }
+
+    /// The part of the landblock read: its lowest cell, the same from whichever cell it is read.
+    #[must_use]
+    pub fn part(&self) -> (u16, u16) {
+        (self.block, self.cells.first().copied().unwrap_or(0))
+    }
+
     /// The level of the cell `cell` (its low 16 bits), or of the height `z` where the cell has
     /// no floor of its own.
     #[must_use]
@@ -138,6 +152,7 @@ impl Floors {
         }
         Self {
             block,
+            cells: rooms.iter().map(|r| r.0).collect(),
             levels,
             tris,
             bounds,
@@ -470,21 +485,25 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
         .iter()
         .map(|d| (u16::try_from(d.id.0 & 0xFFFF).unwrap_or(0), d))
         .collect();
-    // The cells the start reaches through doorways that stay indoors.
-    let mut reached = BTreeSet::new();
-    let mut queue = VecDeque::from([start]);
-    while let Some(id) = queue.pop_front() {
-        let Some(d) = by_id.get(&id) else { continue };
-        if !reached.insert(id) {
-            continue;
-        }
+    // The cells the start reaches through doorways that stay indoors, either way through each.
+    let mut links: HashMap<u16, Vec<u16>> = HashMap::new();
+    for (id, d) in &by_id {
         for p in &d.cell.portals {
             if p.other_cell_id != u32::MAX {
                 if let Ok(next) = u16::try_from(p.other_cell_id & 0xFFFF) {
-                    queue.push_back(next);
+                    links.entry(*id).or_default().push(next);
+                    links.entry(next).or_default().push(*id);
                 }
             }
         }
+    }
+    let mut reached = BTreeSet::new();
+    let mut queue = VecDeque::from([start]);
+    while let Some(id) = queue.pop_front() {
+        if !by_id.contains_key(&id) || !reached.insert(id) {
+            continue;
+        }
+        queue.extend(links.get(&id).into_iter().flatten().copied());
     }
     if reached.is_empty() {
         return None;
@@ -575,6 +594,7 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
     }
     Some(Floors {
         block,
+        cells: reached,
         levels,
         tris,
         bounds,
@@ -762,8 +782,9 @@ pub struct DungeonMap {
     /// number and where, for tests.
     pub controls: Vec<(&'static str, crate::draw::Rect)>,
     pub steps: Vec<(u64, (f32, f32))>,
-    /// The pictures drawn, of which landblock and how, newest last: the maps' and the radar's.
-    drawn: Vec<(String, u16, Look, usize)>,
+    /// The pictures drawn, of which part of which landblock and how, newest last: the maps' and
+    /// the radar's.
+    drawn: Vec<(String, (u16, u16), Look, usize)>,
     serial: u64,
 }
 
@@ -805,8 +826,16 @@ impl DungeonMap {
             self.sight.level = None;
             self.sight.centre = None;
         }
-        // A portal from one dungeon to another: the level and view chosen were the last one's.
-        if self.was_block != Some(block) {
+        // A portal to another dungeon, or to a part of this one its doorways don't reach: the
+        // level and view chosen were the last part's, and its floors are read anew.
+        let elsewhere = self
+            .floors
+            .as_ref()
+            .is_some_and(|f| f.block == block && !f.has(room));
+        if elsewhere {
+            self.floors = None;
+        }
+        if self.was_block != Some(block) || elsewhere {
             self.sight.level = None;
             self.sight.centre = None;
             self.drag = None;
@@ -820,12 +849,17 @@ impl DungeonMap {
             self.save();
             self.saved_at = time;
         }
-        let have = self.floors.as_ref().is_some_and(|f| f.block == block);
+        let have = self
+            .floors
+            .as_ref()
+            .is_some_and(|f| f.block == block && f.has(room));
         if let Some((b, job)) = &self.job {
             if job.is_finished() {
                 let b = *b;
                 if let Some((_, job)) = self.job.take() {
                     match job.join().ok().flatten() {
+                        // Read for a part the player has portaled out of.
+                        Some(f) if f.block == block && !f.has(room) => {}
                         Some(f) => self.floors = Some(Arc::new(f)),
                         None => self.failed = Some(b),
                     }
@@ -879,7 +913,7 @@ impl DungeonMap {
     ) -> Option<crate::art::Sprite> {
         let floors = Arc::clone(self.floors.as_ref()?);
         let walked = self.walked.get(&floors.block).cloned().unwrap_or_default();
-        let wanted = (floors.block, look, walked.len());
+        let wanted = (floors.part(), look, walked.len());
         let at = match self
             .drawn
             .iter()
@@ -895,7 +929,7 @@ impl DungeonMap {
                 let key = format!("dungeon.picture.{}", self.serial);
                 let image = picture(&floors, look, &walked);
                 art.cached(&key, || Some(image));
-                self.drawn.push((key, floors.block, look, walked.len()));
+                self.drawn.push((key, floors.part(), look, walked.len()));
                 self.drawn.len() - 1
             }
         };
@@ -1015,6 +1049,7 @@ mod tests {
             .collect();
         let floors = Floors {
             block: 1,
+            cells: BTreeSet::from([0x100, 0x101]),
             levels: vec![0.0, 6.0],
             tris,
             bounds: (0.0, 0.0, 10.0, 10.0),
@@ -1064,6 +1099,7 @@ mod tests {
         .concat();
         Floors {
             block: 1,
+            cells: BTreeSet::from([0x100, 0x101, 0x102, 0x103]),
             levels: vec![0.0, 6.0, 12.0],
             tris,
             bounds: (0.0, 0.0, 20.0, 10.0),
@@ -1128,6 +1164,51 @@ mod tests {
         state.cell = Some(2 << 16 | 0x0100);
         map.follow(&state, &art, None, "", 0.0);
         assert_eq!((map.sight.level, map.sight.centre), (None, None));
+    }
+
+    #[test]
+    fn a_portal_to_a_part_of_the_dungeon_its_doorways_do_not_reach_reads_that_part_anew() {
+        let art = crate::art::Art::new(Arc::new(crate::pieces::Pieces::built_in()));
+        let look = Look {
+            level: 0,
+            all_levels: false,
+            all_lit: true,
+        };
+        let mut map = DungeonMap {
+            floors: Some(Arc::new(stacked())),
+            ..DungeonMap::default()
+        };
+        let mut state = crate::ui::game::GameState {
+            in_world: true,
+            in_dungeon: true,
+            cell: Some(1 << 16 | 0x0101),
+            ..Default::default()
+        };
+        map.follow(&state, &art, None, "", 0.0);
+        map.sight.level = Some(2);
+        map.sight.centre = Some((1.0, 1.0));
+        // A room of the part read keeps its floors and the view chosen.
+        state.cell = Some(1 << 16 | 0x0103);
+        map.follow(&state, &art, None, "", 0.0);
+        assert!(map.floors.is_some());
+        assert_eq!(map.sight.level, Some(2));
+        // A room of the same landblock outside it lets them go and follows the player again.
+        state.cell = Some(1 << 16 | 0x01F6);
+        map.follow(&state, &art, None, "", 0.0);
+        assert!(map.floors.is_none());
+        assert_eq!((map.sight.level, map.sight.centre), (None, None));
+        // The other part's picture is drawn anew, though the landblock, look and rooms walked
+        // are the same.
+        map.floors = Some(Arc::new(stacked()));
+        map.picture_sprite(&art, look);
+        map.floors = Some(Arc::new(Floors::of_rooms(
+            1,
+            &[(0x01F6, (0.0, 0.0, 10.0, 10.0), 0.0)],
+        )));
+        map.picture_sprite(&art, look);
+        assert_eq!(map.pictures(), 2);
+        map.follow(&state, &art, None, "", 0.0);
+        assert!(map.floors.as_ref().is_some_and(|f| f.has(0x01F6)));
     }
 
     #[test]

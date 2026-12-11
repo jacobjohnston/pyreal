@@ -2084,19 +2084,44 @@ pub fn track_slider(p: &mut Painter<'_>, ctx: &mut Ctx<'_>, r: Rect, t: f32) -> 
         Rect::new(track.x, track.y, track.w * t, track.h),
         pal.track_fill,
     );
-    let knob = Rect::new(
-        track.x + track.w * t - 7.0 * k,
-        r.y + r.h / 2.0 - 8.0 * k,
-        14.0 * k,
-        16.0 * k,
+    knob(
+        p,
+        (track.x + track.w * t, r.y + r.h / 2.0),
+        (KNOB * k).round(),
     );
-    p.fill(knob, pal.knob);
     let hit = Rect::new(track.x - 8.0 * k, r.y, track.w + 16.0 * k, r.h);
     note_slider(ctx, hit, track.x, track.right(), t);
     if hold(ctx, hit) {
         return Some(((ctx.input.mouse.0 - track.x) / track.w).clamp(0.0, 1.0));
     }
     None
+}
+
+/// A slider knob's most width and height, in points.
+const KNOB: f32 = 16.0;
+
+/// A slider's round knob `side` pixels across, centred at `at`: the art's own, else a disc.
+fn knob(p: &mut Painter<'_>, at: (f32, f32), side: f32) {
+    let r = Rect::new(
+        (at.0 - side / 2.0).round(),
+        (at.1 - side / 2.0).round(),
+        side,
+        side,
+    );
+    if let Some(piece) = p.piece("control.knob") {
+        p.sprite(&piece, r, WHITE);
+        return;
+    }
+    let colour = p.art.palette().knob;
+    let disc = p.art.cached("kit.knob.disc", || {
+        let mut c = crate::vector::Canvas::new();
+        c.add_circle_filled((32.0, 32.0), 32.0, WHITE, 64);
+        Some(crate::vector::rasterise(&c.ops, (0.0, 0.0), 64, 64))
+    });
+    match disc {
+        Some(s) => p.sprite(&s, r, colour),
+        None => p.fill(r, colour),
+    }
 }
 
 /// Note a slider for the pad's focus: left and right move its knob along `x0` to `x1`.
@@ -2205,11 +2230,14 @@ pub fn step_slider(
     let t = t.clamp(0.0, 1.0);
     let (field, tuck) = step_ground(p, ctx, r, usable);
     let pal = *p.art.palette();
-    // The track along the field's middle, filled to the knob, the knob standing on it.
+    // The track along the field's middle, filled to the knob, the round knob standing on it.
     let inner = field.inset(tuck + 6.0 * k);
     let groove_h = (4.0 * k).round().max(2.0);
-    let knob_w = (8.0 * k).round().max(4.0);
-    let (x0, x1) = (inner.x + knob_w / 2.0, inner.right() - knob_w / 2.0);
+    let side = (field.h - 2.0 * tuck - 6.0 * k)
+        .min(KNOB * k)
+        .max(groove_h * 2.0)
+        .round();
+    let (x0, x1) = (inner.x + side / 2.0, inner.right() - side / 2.0);
     let groove = Rect::new(
         x0,
         (field.y + (field.h - groove_h) / 2.0).round(),
@@ -2221,18 +2249,8 @@ pub fn step_slider(
         Rect::new(groove.x, groove.y, groove.w * t, groove.h),
         pal.track_fill,
     );
-    let kx = (x0 + (x1 - x0) * t).round();
-    let knob_h = (field.h - 2.0 * tuck - 6.0 * k).max(groove_h * 2.0).round();
-    let knob = Rect::new(
-        kx - knob_w / 2.0,
-        (field.y + (field.h - knob_h) / 2.0).round(),
-        knob_w,
-        knob_h,
-    );
-    match p.piece("control.knob") {
-        Some(piece) => p.sprite(&piece, knob, WHITE),
-        None => p.fill(knob, pal.knob),
-    }
+    let kx = x0 + (x1 - x0) * t;
+    knob(p, (kx, field.y + field.h / 2.0), side);
     let step = step_boxes(p, ctx, r, usable, true).map(StepSlide::Step);
     let hit = Rect::new(field.x, r.y, field.w, r.h);
     note_slider(ctx, hit, x0, x1, t);
@@ -3925,6 +3943,60 @@ mod tests {
         slider_frame(&mut input, 0.0);
         input.mouse = (150.0, 112.0);
         assert_eq!(slider_frame(&mut input, 0.0), None);
+    }
+
+    /// A stepped slider's knob is a disc as wide as it is tall, the same size however long its
+    /// track, at every scale.
+    #[test]
+    fn a_step_slider_s_knob_is_round_and_keeps_its_size_as_the_track_stretches() {
+        let art = Art::empty();
+        let colours = crate::colours::Colours::default();
+        let knob_of = |scale: f32, w: f32| {
+            let mut list = DrawList::default();
+            let mut input = InputFrame::default();
+            let mut p = Painter {
+                list: &mut list,
+                art: &art,
+                scale,
+                screen: (1600.0, 900.0),
+                fade: 1.0,
+            };
+            let mut ctx = Ctx {
+                time: 0.0,
+                dt: 1.0 / 60.0,
+                input: &mut input,
+                colours: &colours,
+                hot: false,
+            };
+            let r = Rect::new(40.0, 40.0, w * scale, 26.0 * scale);
+            step_slider(&mut p, &mut ctx, r, 0.4, (true, true));
+            let knob = art.palette().knob;
+            let found: Vec<Rect> = list
+                .quads
+                .iter()
+                .filter(|q| q.tex.is_some() && q.colour == knob)
+                .map(|q| q.dst)
+                .collect();
+            assert_eq!(found.len(), 1, "one knob: {found:?}");
+            found[0]
+        };
+        for scale in [1.0, 1.25, 1.8, 2.0] {
+            let short = knob_of(scale, 120.0);
+            let long = knob_of(scale, 400.0);
+            assert!(
+                (short.w - short.h).abs() < f32::EPSILON,
+                "{scale}: {short:?}"
+            );
+            assert!(
+                (short.w - (KNOB * scale).round()).abs() < f32::EPSILON,
+                "{short:?}"
+            );
+            assert_eq!((short.w, short.h), (long.w, long.h), "{scale}");
+            assert!(
+                short.x.fract() == 0.0 && short.y.fract() == 0.0,
+                "whole pixels"
+            );
+        }
     }
 
     /// The selection's glow breathes once in about 1.8 seconds and holds still when asked.

@@ -227,6 +227,8 @@ pub struct NavMark {
     pub next: bool,
     /// A trail runs on the ground to it from the mark before it.
     pub joined: bool,
+    /// That trail lies on the land under it, however the land rises between its ends.
+    pub draped: bool,
     /// How thick its ring's lines and the trail to it are drawn, as a share of the usual.
     pub ring_weight: f32,
     pub trail_weight: f32,

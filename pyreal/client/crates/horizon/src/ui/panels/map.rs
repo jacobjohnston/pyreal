@@ -1439,6 +1439,8 @@ const CONTROL_H: f32 = 26.0;
 const CONTROL_GAP: f32 = 6.0;
 const LENS: f32 = 16.0;
 const ZOOM_W: f32 = 260.0;
+/// The Dungeon tab's zoom control's least and most width, in points.
+const DUNGEON_ZOOM_W: (f32, f32) = (110.0, 160.0);
 /// How much a press of the zoom control's minus or plus zooms.
 const BUTTON_STEP: f32 = 1.5;
 /// The panel of controls under the map: its height and the room at its ends, in points.
@@ -2384,13 +2386,7 @@ impl Windows {
             self.dungeon.shows.rotate = !shows.rotate;
             self.dungeon.turned.let_go(p.art);
         }
-        let pal = *p.art.palette();
-        let sign = if shows.rotate {
-            pal.label_lit
-        } else {
-            pal.label
-        };
-        dv::turn_sign(p, turn.inset(3.0 * k), sign);
+        kit::glyph_label(p, ctx, turn, glyphs::TURN, "", true, shows.rotate);
         if ctx.input.hover(&turn) {
             let tip = if shows.rotate {
                 "Turned to the way you face. Click for north up."
@@ -2455,26 +2451,45 @@ impl Windows {
             shows.all_levels = now;
         }
         let second = row + 34.0 * k;
-        let slider = Rect::new(area.x, second, 96.0 * k, 22.0 * k);
-        self.dungeon.controls.push(("zoom", slider));
-        if let Some(t) = kit::track_slider(p, ctx, slider, self.dungeon.sight.along()) {
-            self.dungeon.sight.set_along(t);
+        // Ticked shows which rooms you have walked; unticked lights every room.
+        let mut switches = vec![(
+            "Explored",
+            "Lights the rooms you have walked through. Off, every room is lit.",
+        )];
+        if self.rynthsuite {
+            switches.push(("Route", "Shows the route open in the Navigation window."));
         }
-        if ctx.input.hover(&slider) {
+        // The World tab's zoom control, as wide as the switches and Markers leave room for:
+        // minus and plus a wheel notch, the track evenly.
+        let taken: f32 = switches
+            .iter()
+            .map(|(caption, _)| p.measure(&small, caption) + 44.0 * k)
+            .sum::<f32>()
+            + kit::button_label_width(p, MARKERS)
+            + 34.0 * k;
+        let w = (area.w - taken).clamp(DUNGEON_ZOOM_W.0 * k, DUNGEON_ZOOM_W.1 * k);
+        let slider = Rect::new(area.x, second - 2.0 * k, w, CONTROL_H * k);
+        self.dungeon.controls.push(("zoom", slider));
+        let sight = &mut self.dungeon.sight;
+        let (least, most) = crate::ui::dungeon_view::ZOOM;
+        let usable = (sight.zoom > least, sight.zoom < most);
+        match kit::step_slider(p, ctx, slider, sight.along(), usable) {
+            Some(kit::StepSlide::Step(step)) => sight.wheel(step as f32),
+            Some(kit::StepSlide::To(t)) => sight.set_along(t),
+            None => {}
+        }
+        let (minus, plus) = kit::step_box_rects(slider);
+        if ctx.input.hover(&minus) {
+            self.tip = Some((ZOOM_OUT.to_owned(), Vec::new()));
+        } else if ctx.input.hover(&plus) {
+            self.tip = Some((ZOOM_IN.to_owned(), Vec::new()));
+        } else if ctx.input.hover(&slider) {
             self.tip = Some((
                 "Zoom".to_owned(),
                 vec!["From the whole dungeon up to eight times nearer.".to_owned()],
             ));
         }
         let mut left = slider.right() + 16.0 * k;
-        // Ticked shows which rooms you have walked; unticked lights every room.
-        let mut switches = vec![(
-            "Explored Status",
-            "Lights the rooms you have walked through. Off, every room is lit.",
-        )];
-        if self.rynthsuite {
-            switches.push(("Route", "Shows the route open in the Navigation window."));
-        }
         for (caption, tip) in switches {
             let r = Rect::new(
                 left,

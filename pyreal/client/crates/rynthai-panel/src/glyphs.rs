@@ -17,6 +17,8 @@ pub enum Glyph {
     ArrowsIn,
     ArrowsOut,
     ArrowsClockwise,
+    /// One arrow turning clockwise, its head at the top clear of a key's corner light: Rotate.
+    ArrowClockwise,
     FileCode,
     Skull,
     Gear,
@@ -139,6 +141,11 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             poly(c, &[(10.5, 2.2), (13.3, 4.9), (13.6, 1.5)], false);
             arc(c, 8.0, 8.0, 5.5, PI * 0.05, PI * 0.9);
             poly(c, &[(5.5, 13.8), (2.7, 11.1), (2.4, 14.5)], false);
+        }
+        Glyph::ArrowClockwise => {
+            c.path_arc_to(at(8.0, 8.6), 5.0 * s, -0.52, 4.10, 24);
+            c.path_stroke(colour, false, w);
+            fill(c, &[(3.3, 1.9), (8.6, 2.1), (7.0, 7.1)]);
         }
         Glyph::FileCode => {
             poly(
@@ -517,6 +524,7 @@ mod tests {
             Glyph::Trash,
             Glyph::Desktop,
             Glyph::Undo,
+            Glyph::ArrowClockwise,
         ] {
             let mut c = Canvas::new();
             glyph(&mut c, g, (0.0, 0.0), (16.0, 16.0), 16.0, 0xFFFF_FFFF);

@@ -232,6 +232,9 @@ fn waypoint_ring(px: vec2<i32>, p: vec2<f32>) -> vec3<f32> {
 const NAV_MARKS: u32 = 64u;
 const NAV_NEXT: u32 = 0x100u;
 const NAV_JOINED: u32 = 0x200u;
+// The trail lies on the land under it (a long guide line outdoors), not along the line between
+// its ends.
+const NAV_DRAPED: u32 = 0x400u;
 // How far past its rim a mark is looked for, in its radii, and how wide its trail runs, metres.
 const NAV_REACH: f32 = 1.6;
 const NAV_TRAIL: f32 = 0.07;
@@ -383,6 +386,16 @@ fn nav_weight(bits: u32) -> f32 {
     return f32(bits) / 64.0;
 }
 
+// The land's height under render-space `p` on retail's triangles, or `fallback` off the land
+// field.
+fn nav_land(p: vec2<f32>, fallback: f32) -> f32 {
+    let q = (p - frame.land.xy) / LAND_CELL;
+    if (!has_land() || any(q < vec2<f32>(0.0)) || any(q > frame.land.zw - 1.0)) {
+        return fallback;
+    }
+    return land_height(p).x;
+}
+
 // What of the navigation marks pixel `px` takes: rgb its light (x line, y glow, z shade, as
 // `hl_ring` gives) and the colour it is drawn in, packed in w; none (zero light) off them.
 struct NavLit {
@@ -404,6 +417,7 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
     // Over grass and low plants each mark is looked for on its own ground behind them, so it
     // shows through them; walls, trunks and the land itself still hide it.
     let grown = growth(px);
+    let terrain = (u32(textureLoad(t_surface, px, 0).a * 255.0 + 0.5) & G_TERRAIN) != 0u;
     let dir = normalize(w - frame.camera.xyz);
     // The nearest mark within its reach, in its radii, and the nearest trail, in metres; the
     // heights checked loosely here, and by the ground under them below. Each with the point it
@@ -443,6 +457,7 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
         }
         if (i > 0u && (frame.nav_style[i].y & NAV_JOINED) != 0u) {
             let a = frame.nav[i - 1u];
+            let draped = (frame.nav_style[i].y & NAV_DRAPED) != 0u;
             let ab = m.xy - a.xy;
             let len = length(ab);
             var on = vec4<f32>(w, 1.0);
@@ -455,11 +470,22 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
                         rise = land_rise(w.xy);
                         risen = true;
                     }
-                    on = under_growth(w, dir, mix(a.xyz, m.xyz, u), trail_up(a.xyz, m.xyz, rise));
+                    if (draped) {
+                        let ground = vec3<f32>(by, nav_land(by, mix(a.z, m.z, u)));
+                        on = under_growth(w, dir, ground, ring_up(rise));
+                    } else {
+                        on = under_growth(w, dir, mix(a.xyz, m.xyz, u), trail_up(a.xyz, m.xyz, rise));
+                    }
                 }
             }
             let t = clamp(dot(on.xy - a.xy, ab) / max(len * len, 1e-6), 0.0, 1.0);
-            let c = mix(a.xyz, m.xyz, t);
+            var c = mix(a.xyz, m.xyz, t);
+            // A draped trail lies on the drawn ground itself, and over growth on the land.
+            if (draped && terrain && !grown) {
+                c.z = on.z;
+            } else if (draped) {
+                c.z = nav_land(c.xy, c.z);
+            }
             let off = length(on.xy - c.xy);
             if (on.w > 0.0 && off < trail_d && abs(on.z - c.z) < 3.0) {
                 trail_d = off;
@@ -511,7 +537,10 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
         let a = frame.nav[trail - 1];
         let g = trail_w.xyz;
         if (grown) {
-            let up = trail_up(a.xyz, b.xyz, rise);
+            var up = trail_up(a.xyz, b.xyz, rise);
+            if ((frame.nav_style[trail].y & NAV_DRAPED) != 0u) {
+                up = ring_up(rise);
+            }
             sx = plane_step(p, d, g, trail_c, up, vec2<f32>(1.0, 0.0));
             sy = plane_step(p, d, g, trail_c, up, vec2<f32>(0.0, 1.0));
         }
@@ -521,7 +550,10 @@ fn nav_marks(px: vec2<i32>, p: vec2<f32>) -> NavLit {
         let share = ground_share(g, trail_c, 0.6, sx, sy) * smoothstep(1.1, 1.4, clear)
             * trail_w.w;
         if (share > 0.0) {
-            let px_m = clamp(max(length(sx.xy), length(sy.xy)), 0.001, 2.0);
+            // One pixel's reach across the line, so ground seen at a slant far off doesn't widen it.
+            let ab = b.xy - a.xy;
+            let across = vec2<f32>(-ab.y, ab.x) / max(length(ab), 1e-6);
+            let px_m = clamp(length(vec2<f32>(dot(across, sx.xy), dot(across, sy.xy))), 0.001, 2.0);
             let half = max(NAV_TRAIL, 0.75 * px_m) * nav_weight(frame.nav_style[trail].w >> 16u);
             let core = 1.0 - smoothstep(half, half + px_m, trail_d);
             let phase = fract((trail_s - clock * NAV_FLOW) / NAV_DASH);

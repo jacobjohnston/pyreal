@@ -122,8 +122,8 @@ pub struct DungeonWindow {
     /// Where the map looks: its level, zoom and middle; following the player while its middle
     /// is `None`.
     pub sight: Sight,
-    /// The dungeon the map was last drawn for.
-    block: Option<u16>,
+    /// The part of a dungeon the map was last drawn for.
+    block: Option<(u16, u16)>,
     /// Edit Route.
     pub editing: bool,
     /// Where the map looked before Edit Route held it, to go back to.
@@ -191,7 +191,7 @@ impl DungeonWindow {
         self.sight.centre.is_none()
     }
 
-    /// Escape is the window's own: it leaves a drag, a list, a question or a selection.
+    /// Escape is the window's own: it leaves a drag, a list or a question.
     #[must_use]
     pub fn takes_escape(&self) -> bool {
         self.drag.is_some()
@@ -199,7 +199,11 @@ impl DungeonWindow {
             || self.routes_open
             || self.naming.is_some()
             || self.confirm.is_some()
-            || (self.editing && self.selected.is_some())
+    }
+
+    /// Escape with a step selected in Edit Route lets it go. Whether it did.
+    pub fn leave_page(&mut self) -> bool {
+        self.editing && self.selected.take().is_some()
     }
 
     /// The window is closed: Edit Route is turned off and what was open in it is let go.
@@ -240,17 +244,18 @@ impl DungeonWindow {
         self.said = Some((words.to_owned(), now));
     }
 
-    /// The map is on the dungeon of landblock `block`: in another, it looks afresh.
-    fn on_block(&mut self, block: u16, now: f64) {
-        if self.block == Some(block) {
+    /// The map is on `part` of a dungeon (its landblock and lowest cell): in another, it looks
+    /// afresh.
+    fn on_part(&mut self, part: (u16, u16), now: f64) {
+        if self.block == Some(part) {
             return;
         }
-        if self.block.is_some() && self.editing {
+        if self.block.is_some_and(|(b, _)| b != part.0) && self.editing {
             self.set_editing(false, None);
             self.say("Edit Route turned off. You went to another dungeon.", now);
         }
         self.held_from = None;
-        self.block = Some(block);
+        self.block = Some(part);
         let zoom = self.sight.zoom;
         self.sight = Sight {
             zoom,
@@ -427,7 +432,7 @@ impl Windows {
         };
         match floors.filter(|_| why.is_none()) {
             Some(floors) => {
-                self.dungeon_window.on_block(floors.block, ui.time());
+                self.dungeon_window.on_part(floors.part(), ui.time());
                 let (x, y_at, z) = state.local.unwrap_or((0.0, 0.0, 0.0));
                 let player = self.dungeon.level_of_player(state.cell, z);
                 let level = self.dungeon_window.sight.level_shown(&floors, player);
@@ -487,7 +492,7 @@ impl Windows {
         }
     }
 
-    /// Escape leaves a drag, a list, a question or the selection, in that order.
+    /// Escape leaves a drag, a list or a question, in that order; the windows let the selection go.
     fn dungeon_escape(&mut self, ui: &mut Ui<'_, '_, '_>) {
         let w = &mut self.dungeon_window;
         if !w.takes_escape() || !ui.ctx.input.take_key(vk::ESCAPE) {
@@ -498,9 +503,7 @@ impl Windows {
         }
         if w.routes_open {
             w.routes_open = false;
-        } else if w.confirm.take().is_none() && w.naming.take().is_none() {
-            w.selected = None;
-        } else {
+        } else if w.confirm.take().is_some() || w.naming.take().is_some() {
             self.typing_field = 0;
         }
     }
@@ -672,7 +675,7 @@ impl Windows {
         if let Some(on) = Self::dungeon_check(
             ui,
             ("explored", &mut x, row),
-            "Explored Status",
+            "Explored",
             (shows.explored, Look::Plain),
             "Lights the rooms you have walked through. Off, every room is lit.",
         ) {

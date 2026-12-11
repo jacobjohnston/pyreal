@@ -178,6 +178,7 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
         heading: 1.5,
         next: true,
         joined: false,
+        draped: false,
         ring_weight: 0.0,
         trail_weight: 0.0,
     };
@@ -188,20 +189,29 @@ fn the_navigation_marks_fill_the_frame_rows_the_tone_map_reads() {
         glyph: nav_glyph::PORTAL,
         ..jump
     }));
+    assert!(marks.push(NavMarkDraw {
+        joined: true,
+        draped: true,
+        next: false,
+        glyph: nav_glyph::POINT,
+        ..jump
+    }));
     let (count, places, styles) = marks.frame_rows(glam::Vec3::new(3.0, 0.0, 5.0), fov, 1080);
-    assert_eq!(count[0], 2);
+    assert_eq!(count[0], 3);
     assert_eq!(places[0], [3.0, 4.0, 5.0, 1.0]);
     assert_eq!(
         styles[0],
         [0xFF00_FF00, nav_glyph::JUMP | 0x100, 1.5f32.to_bits(), 0]
     );
     assert_eq!(styles[1][1], nav_glyph::PORTAL | 0x200);
-    assert_eq!(places[2], [0.0; 4], "nothing past those laid");
+    assert_eq!(styles[2][1], nav_glyph::POINT | 0x200 | 0x400);
+    assert_eq!(places[3], [0.0; 4], "nothing past those laid");
     while marks.push(jump) {}
     assert_eq!(marks.laid().len(), NAV_MARKS);
     marks.clear();
     assert!(marks.laid().is_empty());
     assert!(source::tonemap().contains(&format!("const NAV_MARKS: u32 = {NAV_MARKS}u;")));
+    assert!(source::tonemap().contains("const NAV_DRAPED: u32 = 0x400u;"));
     assert!(source::gbuffer().contains(&format!("nav: array<vec4<f32>, {NAV_MARKS}>")));
     assert!(source::gbuffer().contains(&format!("nav_style: array<vec4<u32>, {NAV_MARKS}>")));
 }

@@ -108,6 +108,7 @@ pub(crate) fn nav_route(route: &Route, recalls: &[(u32, String)]) -> NavRoute {
             RouteKind::Once | RouteKind::Follow => Shape::Once,
         },
         active: None,
+        to_waypoint: false,
     }
 }
 
@@ -122,6 +123,7 @@ pub(crate) fn patrol_route(rooms: &[pyreal_automation::Place]) -> NavRoute {
             .collect(),
         shape: Shape::Once,
         active: (!rooms.is_empty()).then_some(0),
+        to_waypoint: false,
     }
 }
 
@@ -155,6 +157,7 @@ impl<H: Host> ClientShell<H> {
                         }
                         if let Some(r) = surface.route.as_mut() {
                             r.active = n.hunt.progress().point.and_then(|(i, _)| i.checked_sub(1));
+                            r.to_waypoint = n.route_edit.to_waypoint && n.nav_is_hunts();
                         }
                     } else {
                         surface.key = None;

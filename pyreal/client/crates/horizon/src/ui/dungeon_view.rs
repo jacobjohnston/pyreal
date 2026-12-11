@@ -798,38 +798,6 @@ pub fn rotate_rect(area: Rect, side: f32, gap: f32) -> Rect {
     Rect::new(area.right() - side - gap, area.y + gap, side, side)
 }
 
-/// A turning arrow in `r`: most of a circle with its head at the top right, for a kit with no
-/// such sign of its own.
-pub fn turn_sign(p: &mut Painter<'_>, r: Rect, colour: Argb) {
-    let k = p.scale;
-    let c = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-    let rad = r.w.min(r.h) * 0.3;
-    let width = 1.6 * k;
-    let point = |deg: f32| {
-        let a = deg.to_radians();
-        (c.0 + rad * sinf(a), c.1 - rad * cosf(a))
-    };
-    let mut from = point(40.0);
-    let mut deg: f32 = 40.0;
-    while deg < 350.0 {
-        deg += 15.0;
-        let to = point(deg.min(350.0));
-        aw::stroke(p, from, to, width, colour);
-        from = to;
-    }
-    // The head, at the arc's start, pointing on round clockwise.
-    let tip = point(40.0);
-    let along = (cosf(40f32.to_radians()), sinf(40f32.to_radians()));
-    let head = rad * 0.55;
-    for side in [-1.0, 1.0] {
-        let back = (
-            tip.0 - along.0 * head - along.1 * head * side * 0.8,
-            tip.1 - along.1 * head + along.0 * head * side * 0.8,
-        );
-        aw::stroke(p, back, tip, width, colour);
-    }
-}
-
 /// The part of the line from `a` to `b` inside `r`.
 fn inside(r: Rect, a: (f32, f32), b: (f32, f32)) -> Option<((f32, f32), (f32, f32))> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);

@@ -560,6 +560,92 @@ fn the_map_s_dungeon_tab_draws_the_same_route_and_switches_it_off_on_its_own() {
     assert!(asked(&mut h).is_empty());
 }
 
+/// The Map's World and Dungeon tabs zoom with one control: the same round knob, as many points
+/// across at every scale, and the Dungeon tab's minus and plus step a wheel notch.
+#[test]
+fn the_map_s_world_and_dungeon_tabs_draw_the_same_round_zoom_knob() {
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    let knob = |h: &Harness, within: Rect| {
+        let piece = art
+            .piece("control.knob", h.ui.layout_scale(h.screen))
+            .expect("the knob's art");
+        let found: Vec<Rect> = h
+            .list
+            .quads
+            .iter()
+            .filter(|q| q.tex == Some(piece.tex) && q.src == piece.src)
+            .map(|q| q.dst)
+            .filter(|d| within.contains(d.x + d.w / 2.0, d.y + d.h / 2.0))
+            .collect();
+        assert_eq!(found.len(), 1, "one knob in {within:?}: {found:?}");
+        found[0]
+    };
+    for scale in [1.0, 1.75] {
+        let mut h = Harness {
+            ui: HorizonUi::new(
+                Arc::clone(&art),
+                HorizonOptions {
+                    scale: Some(scale),
+                    ..HorizonOptions::default()
+                },
+            ),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: (1920.0, 1080.0),
+        };
+        h.ui.windows.dungeon.floors = Some(Arc::new(floors()));
+        let mut state = in_the_dungeon();
+        h.frame(&state);
+        h.ui.windows.open(WindowId::Map, 0.0);
+        h.frame(&state);
+        h.frame(&state);
+        let control = |h: &Harness| {
+            h.ui.windows
+                .dungeon
+                .controls
+                .iter()
+                .find(|c| c.0 == "zoom")
+                .map(|c| c.1)
+                .expect("the Dungeon tab's zoom")
+        };
+        let zoom = control(&h);
+        let dungeon = knob(&h, zoom);
+        // Plus and minus step a notch of the wheel.
+        let (minus, plus) = pyreal_horizon::ui::kit::step_box_rects(zoom);
+        click_rect(&mut h, &state, plus);
+        assert!((h.ui.windows.dungeon.sight.zoom - 1.25).abs() < 1e-4);
+        click_rect(&mut h, &state, minus);
+        assert!((h.ui.windows.dungeon.sight.zoom - 1.0).abs() < 1e-4);
+        state.in_dungeon = false;
+        state.cell = Some(0xA9B4_0003);
+        h.frame(&state);
+        h.frame(&state);
+        let world_zoom =
+            h.ui.windows
+                .map_view
+                .bar
+                .iter()
+                .find(|c| c.0 == "Zoom")
+                .map(|c| c.1)
+                .expect("the World tab's zoom");
+        let world = knob(&h, world_zoom);
+        let k = h.ui.layout_scale(h.screen);
+        for d in [dungeon, world] {
+            assert!((d.w - d.h).abs() < f32::EPSILON, "round: {d:?}");
+            assert!(
+                (d.w - (16.0 * k).round()).abs() < f32::EPSILON,
+                "{scale}: {d:?}"
+            );
+        }
+        assert!(
+            zoom.w < world_zoom.w,
+            "the shorter track keeps the knob's size"
+        );
+    }
+}
+
 /// An instrument, not a check: draws the window into `<PYREAL_UI_SHOTS>/dungeon-map*.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
@@ -615,4 +701,113 @@ fn draw_the_dungeon_map_for_a_person_to_look_at() {
     h.move_to(0.0, 0.0);
     h.frame(&state);
     crate::ui_shots::write(&dir.join("dungeon-map-all.png"), &h, &art);
+}
+
+/// An instrument, not a check: the rotate key on the Dungeon Map and on the Map's Dungeon tab, north
+/// up and turned, in every colour scheme and the player's Custom colours, at 100, 150 and 200%,
+/// into `<PYREAL_UI_SHOTS>/rotate-<map|rynth>-<scheme>-<scale>-<north|turned>.png`, and each
+/// window's Up key beside it into `up-<map|rynth>-<scheme>-<scale>.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_rotate_keys_for_a_person_to_look_at() {
+    use pyreal_rynthai_panel::theme::Custom;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_the_dungeon();
+    let custom = Custom::from_all([
+        0xFF5B_D6C8,
+        0xFFF0_E070,
+        0xFF14_1C24,
+        0xFF0E_141A,
+        0xFF22_2E3A,
+        0xFF3A_4A5A,
+        0xFFE6_EEF4,
+        0xFF8A_9AA8,
+    ]);
+    let looks = ColourScheme::ALL
+        .into_iter()
+        .map(|s| (s, None, s.word()))
+        .chain([(ColourScheme::Horizon, Some(custom), "custom")]);
+    for (scheme, colours, word) in looks {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let art = Arc::new(
+                Art::new(Arc::new(pyreal_horizon::pieces::Pieces::built_in()))
+                    .with_scheme(scheme.scheme()),
+            );
+            let options = HorizonOptions {
+                colour_scheme: scheme,
+                rynthsuite: true,
+                scale: Some(scale),
+                rynth_colours: pyreal_horizon::rynth_colours::Settings {
+                    custom: colours.is_some(),
+                    colours,
+                },
+                ..HorizonOptions::default()
+            };
+            let mut h = Harness {
+                ui: HorizonUi::new(Arc::clone(&art), options),
+                list: DrawList::default(),
+                input: InputFrame::default(),
+                screen: (1920.0 * scale, 1080.0 * scale),
+            };
+            h.ui.windows.dungeon.floors = Some(Arc::new(floors()));
+            h.frame(&state);
+            h.ui.windows.navigation.set_view(route());
+            let pct = (scale * 100.0).round();
+            for (map, on) in [
+                ("rynth", false),
+                ("rynth", true),
+                ("map", false),
+                ("map", true),
+            ] {
+                if map == "rynth" {
+                    h.ui.windows.close(WindowId::Map);
+                    h.ui.windows.open_by_name("dungeon-map");
+                    h.ui.windows.dungeon_window.settings.shows.rotate = on;
+                } else {
+                    h.ui.windows.close(WindowId::DungeonMap);
+                    h.ui.windows.open(WindowId::Map, 0.0);
+                    h.ui.windows.dungeon.shows.rotate = on;
+                }
+                h.move_to(0.0, 0.0);
+                for _ in 0..4 {
+                    h.frame(&state);
+                }
+                let control = |h: &Harness, name: &str| {
+                    if map == "rynth" {
+                        find(h, name)
+                    } else {
+                        h.ui.windows
+                            .dungeon
+                            .controls
+                            .iter()
+                            .find(|c| c.0 == name)
+                            .map(|c| c.1)
+                    }
+                    .expect("the key")
+                };
+                let pad = 8.0 * scale;
+                let around =
+                    |r: Rect| Rect::new(r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad);
+                let turn = if on { "turned" } else { "north" };
+                crate::ui_shots::write_part(
+                    &dir.join(format!("rotate-{map}-{word}-{pct}-{turn}.png")),
+                    &h,
+                    &art,
+                    Some(around(control(&h, "rotate"))),
+                );
+                if !on {
+                    crate::ui_shots::write_part(
+                        &dir.join(format!("up-{map}-{word}-{pct}.png")),
+                        &h,
+                        &art,
+                        Some(around(control(&h, "up"))),
+                    );
+                }
+            }
+        }
+    }
 }

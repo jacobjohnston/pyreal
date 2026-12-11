@@ -5,8 +5,9 @@
 //! (and the dove for passive); the Keep mark's check and the Junk mark's trash can; loot
 //! sorting's arrow into a tray and an up arrow; Tidy Pack's broom and stop square and the
 //! filter's funnel; the Journal's information ring and treasure chest; the Journal tabs' quill,
-//! page, hourglass, gravestone and eye; a contract's person and map pin; and the map's zoom
-//! magnifier and teleport portal and a Mac's modifier signs, drawn as strokes.
+//! page, hourglass, gravestone and eye; a contract's person and map pin; the dungeon map's turning
+//! arrow; and the map's zoom magnifier and teleport portal and a Mac's modifier signs, drawn as
+//! strokes.
 
 use crate::draw::{Argb, Rect};
 use crate::ui::paint::Painter;
@@ -1054,6 +1055,57 @@ pub const PIN: Glyph = &[
             (0.58, 0.29),
         ],
         Tone::Dark,
+    ),
+];
+
+/// Rotate: one arrow turning clockwise round most of a ring, its head at the top pointing on round.
+pub const TURN: Glyph = &[
+    (
+        &[
+            (0.846, 0.340),
+            (0.886, 0.436),
+            (0.900, 0.540),
+            (0.886, 0.644),
+            (0.846, 0.740),
+            (0.783, 0.823),
+            (0.700, 0.886),
+            (0.604, 0.926),
+            (0.500, 0.940),
+            (0.396, 0.926),
+            (0.300, 0.886),
+            (0.217, 0.823),
+            (0.154, 0.740),
+            (0.114, 0.644),
+            (0.100, 0.540),
+            (0.114, 0.436),
+            (0.154, 0.340),
+            (0.217, 0.257),
+            (0.271, 0.212),
+            (0.351, 0.327),
+            (0.316, 0.356),
+            (0.275, 0.410),
+            (0.249, 0.473),
+            (0.240, 0.540),
+            (0.249, 0.607),
+            (0.275, 0.670),
+            (0.316, 0.724),
+            (0.370, 0.765),
+            (0.433, 0.791),
+            (0.500, 0.800),
+            (0.567, 0.791),
+            (0.630, 0.765),
+            (0.684, 0.724),
+            (0.725, 0.670),
+            (0.751, 0.607),
+            (0.760, 0.540),
+            (0.751, 0.473),
+            (0.725, 0.410),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[(0.162, 0.057), (0.573, 0.086), (0.460, 0.483)],
+        Tone::Light,
     ),
 ];
 

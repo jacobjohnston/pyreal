@@ -250,3 +250,92 @@ fn stairs_in_holtburg_dungeon_are_named_up_from_their_foot_and_down_from_their_t
     assert_eq!(tip(level).as_deref(), Some("Stairs up"));
     assert_eq!(tip(level + 1).as_deref(), Some("Stairs down"));
 }
+
+#[test]
+#[ignore = "reads the End of Retail data: PYREAL_TEST_DAT_DIR"]
+fn a_portal_to_the_central_courtyard_of_the_starter_dungeon_shows_that_part_on_both_maps() {
+    use pyreal_horizon::art::{AcArt as _, Art};
+    const BLOCK: u16 = 0x8603;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    // The entrance's part doesn't reach the courtyard by doorways: only a portal does.
+    let entrance = read_floors(&store, BLOCK, 0x0100).expect("the entrance's rooms");
+    let courtyard = read_floors(&store, BLOCK, 0x01F6).expect("the courtyard's rooms");
+    assert!(!entrance.has(0x01F6) && courtyard.has(0x01E0));
+    assert_ne!(entrance.part(), courtyard.part());
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    art.set_ac_store(Arc::clone(&store));
+    let options = pyreal_horizon::options::HorizonOptions {
+        rynthsuite: true,
+        ..Default::default()
+    };
+    let mut h = Harness {
+        ui: pyreal_horizon::ui::HorizonUi::new(art, options),
+        list: pyreal_horizon::draw::DrawList::default(),
+        input: pyreal_horizon::ui::input::InputFrame::default(),
+        screen: (1920.0, 1080.0),
+    };
+    let mut state = in_the_dungeon();
+    state.cell = Some(u32::from(BLOCK) << 16 | 0x0100);
+    state.local = entrance.spot_in(0x0100).or(Some((150.0, -200.0, 0.0)));
+    let read = |h: &mut Harness, state: &GameState, cell: u16| {
+        let start = std::time::Instant::now();
+        while !h
+            .ui
+            .windows
+            .dungeon
+            .floors
+            .as_ref()
+            .is_some_and(|f| f.has(cell))
+            && start.elapsed().as_secs() < 60
+        {
+            h.frame(state);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    read(&mut h, &state, 0x0100);
+    h.ui.windows.open(WindowId::Map, 0.0);
+    h.ui.windows.open_by_name("dungeon-map");
+    h.frame(&state);
+    h.frame(&state);
+    // A level and a middle chosen on each map in the entrance's part.
+    h.ui.windows.dungeon.sight.level = Some(1);
+    h.ui.windows.dungeon.sight.centre = Some((150.0, -200.0));
+    h.ui.windows.dungeon_window.sight.centre = Some((150.0, -200.0));
+    h.frame(&state);
+    let drawn = h.ui.windows.dungeon.pictures();
+
+    // The developer's report line: loc 0x860301F6 [39.989140 -89.205536 0.005000].
+    state.cell = Some(0x8603_01F6);
+    state.local = Some((39.989_14, -89.205_536, 0.005));
+    read(&mut h, &state, 0x01F6);
+    h.frame(&state);
+    let floors =
+        h.ui.windows
+            .dungeon
+            .floors
+            .clone()
+            .expect("the courtyard's floors");
+    assert_eq!(floors.part(), courtyard.part());
+    let (w, s, e, n) = floors.bounds;
+    assert!(
+        (w..=e).contains(&40.0) && (s..=n).contains(&-89.2),
+        "{:?}",
+        floors.bounds
+    );
+    assert_eq!(h.ui.windows.dungeon.sight.level, None);
+    assert_eq!(h.ui.windows.dungeon.sight.centre, None);
+    assert_eq!(h.ui.windows.dungeon_window.sight.centre, None);
+    assert!(
+        h.ui.windows.dungeon.pictures() > drawn,
+        "no picture of the courtyard drawn"
+    );
+    assert!(!h
+        .ui
+        .windows
+        .dungeon_window
+        .texts
+        .iter()
+        .any(|t| t.contains("Reading")));
+}

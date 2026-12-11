@@ -8,7 +8,7 @@
 //! A long route is not drawn whole: the next few points always are, and the others within
 //! [`REACH`] of where the character stands, a few of those passed among them, at most [`MOST`] in
 //! all. The guide line, the breadcrumb trail and the lines of sight are drawn as the route's trail
-//! is.
+//! is, the guide outdoors laid on the land however far its point is.
 
 use pyreal_client_contract::overlay::{NavGlyph, NavMark};
 use pyreal_client_model::cmd::waypoint::place_text;
@@ -251,6 +251,9 @@ pub struct NavRoute {
     pub shape: Shape,
     /// The point navigation heads for (RynthAi's `ActiveNavIndex`), once the route has begun.
     pub active: Option<usize>,
+    /// Navigate's To Waypoint, worked out from where the character stands: its first step is
+    /// walked to next before Start too.
+    pub to_waypoint: bool,
 }
 
 impl NavRoute {
@@ -258,6 +261,11 @@ impl NavRoute {
     #[must_use]
     pub fn active(&self) -> usize {
         self.active.unwrap_or(0)
+    }
+
+    /// The point walked to next, if any: the active one, or To Waypoint's first.
+    fn heading_to(&self) -> Option<usize> {
+        self.active.or(self.to_waypoint.then_some(0))
     }
 
     fn circular(&self) -> bool {
@@ -436,7 +444,8 @@ fn look(route: &NavRoute, i: usize) -> (NavGlyph, f32, bool) {
 /// walked to next and the [`ALWAYS_NEXT`] from it however far they are (within [`ALWAYS_WITHIN`]),
 /// the other points ahead within [`REACH`], then up to [`PASSED_MOST`] passed within it, at most
 /// [`MOST`], the points ahead first. A route not walked is shown from the point nearest the
-/// character. Each line takes two marks, its ends, with no rings of their own.
+/// character. Each line takes two marks, its ends, with no rings of their own. The guide reaches a
+/// point past [`ALWAYS_WITHIN`] when both ends are outdoors, and outdoors lies on the land.
 pub fn marks(
     route: Option<&NavRoute>,
     here: &Position,
@@ -458,22 +467,25 @@ pub fn marks(
         heading: 0.0,
         next: false,
         joined,
+        draped: false,
         ring_weight: weights.0,
         trail_weight: weights.1 * weight,
     };
     crumb_marks(&frame.crumbs, here, |at, joined| {
         out.push(end(at, colour::BREADCRUMB, joined, 0.8));
     });
-    let walking = route.is_some_and(|r| r.active.is_some()) && !frame.recording;
-    if let Some(route) = route.filter(|r| !r.points.is_empty()) {
-        route_marks(route, here, frame.recording, weights, out);
-    }
-    let to = out.iter().find(|m| m.next).map(|m| m.at);
-    if let Some(to) =
-        to.filter(|to| settings.guide && walking && distance(here, to) <= ALWAYS_WITHIN)
-    {
+    let to = route
+        .filter(|r| !r.points.is_empty())
+        .and_then(|route| route_marks(route, here, frame.recording, weights, out));
+    let outdoors = |p: &Position| p.cell.is_outdoor();
+    if let Some(to) = to.filter(|to| {
+        settings.guide && (distance(here, to) <= ALWAYS_WITHIN || outdoors(here) && outdoors(to))
+    }) {
         out.push(end(*here, colour::NEXT, false, 1.0));
-        out.push(end(to, colour::NEXT, true, 1.0));
+        out.push(NavMark {
+            draped: outdoors(here) && outdoors(&to),
+            ..end(to, colour::NEXT, true, 1.0)
+        });
     }
     if let Some(s) = frame.target.filter(|_| settings.los) {
         let c = if s.clear == Some(false) {
@@ -517,29 +529,33 @@ fn crumb_marks(crumbs: &[(Position, bool)], here: &Position, mut lay: impl FnMut
     }
 }
 
-/// The route's rings, at most [`MOST`].
+/// The route's rings, at most [`MOST`]; where the point walked to next lies, however far, while
+/// the route is walked.
 fn route_marks(
     route: &NavRoute,
     here: &Position,
     recording: bool,
     weights: (f32, f32),
     out: &mut Vec<NavMark>,
-) {
+) -> Option<Position> {
     let most = MOST;
     let n = route.points.len();
     let placed = |i: usize| route.points[i].at;
-    let walking = route.active.is_some() && !recording;
+    let walking = route.heading_to().is_some() && !recording;
     // A route not walked is shown about the point nearest the character; one recorded about its
     // newest.
-    let next = route.active.filter(|_| !recording).unwrap_or_else(|| {
-        if recording {
-            return n - 1;
-        }
-        (0..n)
-            .filter_map(|i| placed(i).map(|at| (i, distance(here, &at))))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map_or(0, |(i, _)| i)
-    });
+    let next = route
+        .heading_to()
+        .filter(|_| !recording)
+        .unwrap_or_else(|| {
+            if recording {
+                return n - 1;
+            }
+            (0..n)
+                .filter_map(|i| placed(i).map(|at| (i, distance(here, &at))))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(0, |(i, _)| i)
+        });
     let travel = Travel::new(route, next);
     let start = travel.ahead_from();
     // The steps chosen, the points behind first (nearest the next first), then those ahead.
@@ -607,11 +623,13 @@ fn route_marks(
             heading,
             next: role == Role::Next,
             joined,
+            draped: false,
             ring_weight: weights.0,
             trail_weight: weights.1,
         });
         last = Some((k, at, breaks));
     }
+    first.filter(|_| walking).and_then(|k| placed(travel.at(k)))
 }
 
 /// The text over the route's points, with where each stands, into `out` (emptied first): over the
@@ -628,7 +646,7 @@ pub fn labels(
     out.clear();
     let n = route.points.len();
     let mut ahead = Vec::new();
-    if let Some(active) = route.active.filter(|_| n > 0) {
+    if let Some(active) = route.heading_to().filter(|_| n > 0) {
         let mut i = active.min(n - 1);
         for _ in 0..n {
             if let Some(at) = route.points[i].at {
@@ -850,6 +868,7 @@ mod tests {
             points: xs.iter().map(|x| NavPoint::walk(at(*x))).collect(),
             shape,
             active,
+            to_waypoint: false,
         }
     }
 
@@ -937,6 +956,59 @@ mod tests {
     }
 
     #[test]
+    fn the_guide_line_reaches_a_far_point_outdoors_laid_on_the_land() {
+        // The developer's desert walk: the one step 1.1 km off.
+        let route = east(&[1100.0], Some(0), Shape::Once);
+        let guided = Settings {
+            guide: true,
+            ..Settings::default()
+        };
+        let out = laid(&route, 0.0, guided);
+        assert_eq!(xs(&out), [0.0, 1100.0], "the guide's two ends alone");
+        assert!(out[1].joined && out[1].draped && !out[0].draped);
+        // Near, outdoors, it is laid on the land too.
+        let near = laid(&east(&[0.0, 30.0], Some(1), Shape::Once), 0.0, guided);
+        assert!(near.last().is_some_and(|m| m.joined && m.draped));
+        // Indoors a far point stays unguided, and a near one keeps its straight line.
+        let inside = |mut r: NavRoute| {
+            for p in &mut r.points {
+                p.at.as_mut().expect("a place").cell = CellId(0x01D9_0105);
+            }
+            r
+        };
+        let mut here = at(0.0);
+        here.cell = CellId(0x01D9_0105);
+        let mut out = Vec::new();
+        let far = inside(east(&[1100.0], Some(0), Shape::Once));
+        marks(Some(&far), &here, &Frame::default(), guided, &mut out);
+        assert!(out.is_empty());
+        let near = inside(east(&[30.0], Some(0), Shape::Once));
+        marks(Some(&near), &here, &Frame::default(), guided, &mut out);
+        assert!(out.last().is_some_and(|m| m.joined && !m.draped));
+    }
+
+    #[test]
+    fn to_waypoint_is_marked_from_its_first_step_before_start() {
+        let mut route = east(&[200.0, 1100.0], None, Shape::Once);
+        let guided = Settings {
+            guide: true,
+            ..Settings::default()
+        };
+        // Another route not walked shows only what is near.
+        assert!(laid(&route, 0.0, guided).is_empty());
+        route.to_waypoint = true;
+        let out = laid(&route, 0.0, guided);
+        // Its first step is the next, ringed and guided to; the far one past it is not ringed.
+        assert_eq!(xs(&out), [200.0, 0.0, 200.0]);
+        assert!(out[0].next && out[0].colour == colour::NEXT);
+        assert!(out[2].draped);
+        let mut said = Vec::new();
+        labels(&route, &at(0.0), guided, &mut said);
+        let words: Vec<&str> = said.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(words, ["#1 200 m", "#2 1.1 km"]);
+    }
+
+    #[test]
     fn a_long_route_draws_at_most_its_rings_the_points_ahead_first() {
         let xs_all: Vec<f32> = (0..100).map(|i| i as f32).collect();
         let route = east(&xs_all, Some(50), Shape::Once);
@@ -993,6 +1065,7 @@ mod tests {
             ],
             shape: Shape::Once,
             active: Some(0),
+            to_waypoint: false,
         };
         let out = laid(&route, 0.0, Settings::default());
         let looks: Vec<(NavGlyph, u32)> = out.iter().map(|m| (m.glyph, m.colour)).collect();
