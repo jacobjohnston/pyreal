@@ -78,7 +78,7 @@ pub const PREFER: [(&str, &str); 6] = [
     ("missile", "Missile"),
     ("war", "War Magic"),
     ("void", "Void Magic"),
-    ("drain", "Drain and Harm"),
+    ("drain", "Life beside War"),
 ];
 
 /// A rule's off hand, by key and name; the first leaves it to the Default row.
@@ -359,7 +359,8 @@ pub fn flip_debuff(rule: &mut RuleView, key: &str) {
     rule.debuffs.insert(at, key.to_owned());
 }
 
-/// Turns the spell shape `key` on or off. With none on, any shape is cast.
+/// Turns the spell shape `key` on or off. With none on, bolts are cast, and rings, walls and
+/// blasts where their ranges are set.
 pub fn flip_shape(rule: &mut RuleView, key: &str) {
     if rule.shapes.iter().any(|s| s == key) {
         rule.shapes.retain(|s| s != key);
@@ -374,8 +375,12 @@ pub fn casts_line(rule: &RuleView) -> String {
     if !rule.attack {
         return "Only debuffed: it is not attacked.".to_owned();
     }
+    if rule.shapes.is_empty() && !rule.spells {
+        return "No shape chosen: a caster only debuffs it, and a weapon still attacks it."
+            .to_owned();
+    }
     if rule.shapes.is_empty() {
-        return "No shape chosen: any is cast.".to_owned();
+        return "With no shape chosen, bolts go, and rings, walls and blasts where their ranges are set.".to_owned();
     }
     let on = |k: &str| rule.shapes.iter().any(|s| s == k);
     let names = |keys: &[&str]| -> Vec<&'static str> {

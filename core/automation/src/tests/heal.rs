@@ -727,6 +727,28 @@ fn a_fizzle_is_cast_again_and_too_little_mana_waits() {
 }
 
 #[test]
+fn the_magic_stance_is_never_asked_for_with_no_caster_in_hand() {
+    let mut c = healer(300, 0);
+    c.restoratives.clear();
+    c.stance = Stance::Peace;
+    c.health = (100, 400);
+    let mut r = rig(&c);
+    r.after(0.5);
+    assert_eq!(commands(&r), [String::from(Command::Fight(true))]);
+    // The stance did not come and the caster left the hand, with none in the pack.
+    r.world.answer_last(Ok(()));
+    c.caster = None;
+    c.pack_casters.clear();
+    set(&mut r, &c);
+    r.run(5.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [String::from(Command::Fight(true))],
+        "no second try with empty hands"
+    );
+}
+
+#[test]
 fn a_cast_from_peace_goes_into_the_magic_stance_and_back() {
     let mut c = healer(300, 0);
     c.restoratives.clear();
@@ -2996,4 +3018,81 @@ fn with_too_little_mana_for_any_heal_one_goes_on_mana_conversions_roll_after_the
     c.mana = (5, 400);
     c.health = (300, 400);
     assert!(plan(&c, Vital::Health).usable.is_empty());
+}
+
+#[test]
+fn with_use_kits_in_magic_mode_off_kits_wait_in_the_magic_stance() {
+    let mut c = with_kits();
+    c.health = HURT;
+    c.stance = Stance::Magic;
+    // On, as RynthAi starts: the kit goes first in any stance.
+    assert_eq!(plan(&c, Vital::Health).usable[0].method, Method::Kits);
+    let s = HealSettings {
+        kits_in_magic: false,
+        ..HealSettings::default()
+    };
+    let health = |c: &Character| {
+        plans(c, &s, &none())
+            .into_iter()
+            .find(|p| p.vital == Vital::Health)
+            .expect("a plan")
+    };
+    let p = health(&c);
+    assert!(p.unusable.contains(&(Method::Kits, Unusable::MagicStance)));
+    assert_eq!(p.choice(50).expect("a choice").method, Method::Spells);
+    assert_eq!(p.nothing(), None);
+    let mut r = rig_with(&c, s.clone());
+    r.after(0.5);
+    assert!(
+        !commands(&r).contains(&kit(GIFTED_KIT)),
+        "{:?}",
+        commands(&r)
+    );
+    // Out of the magic stance the kit is used again.
+    c.stance = Stance::Peace;
+    assert_eq!(health(&c).usable[0].method, Method::Kits);
+}
+
+#[test]
+fn stamina_kits_have_their_own_least_chance() {
+    let mut c = with_kits();
+    let kit_chance = |c: &Character| {
+        plan(c, Vital::Stamina)
+            .usable
+            .iter()
+            .find(|ch| ch.method == Method::Kits)
+            .map(heal::Choice::percent)
+    };
+    // About four chances in five, in the magic stance the sample stands in.
+    c.stamina = (20, 200);
+    let p = plan(&c, Vital::Stamina);
+    let pct = kit_chance(&c).expect("a stamina kit");
+    assert!(pct > 0 && pct < 100, "{pct}");
+    let mut s = HealSettings {
+        min_chance: 0,
+        stamina_kit_min_chance: pct + 1,
+        ..HealSettings::default()
+    };
+    let chosen = |s: &HealSettings| {
+        p.choice_by(|m| s.least_chance(Vital::Stamina, m))
+            .expect("a choice")
+            .method
+    };
+    assert_ne!(chosen(&s), Method::Kits);
+    s.stamina_kit_min_chance = pct;
+    assert_eq!(chosen(&s), Method::Kits);
+    // Only stamina kits: health's kits and stamina's other ways keep the kit success number.
+    assert_eq!(s.least_chance(Vital::Health, Method::Kits), 0);
+    assert_eq!(s.least_chance(Vital::Stamina, Method::Spells), 0);
+    assert_eq!(HealSettings::default().stamina_kit_min_chance, 70);
+    // Auto-Heal goes by it.
+    s.stamina_kit_min_chance = 100;
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    assert!(!commands(&r).is_empty());
+    assert!(
+        !commands(&r).contains(&kit(STAMINA_KIT)),
+        "{:?}",
+        commands(&r)
+    );
 }

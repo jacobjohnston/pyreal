@@ -64,6 +64,13 @@ fn scheme_colours(w: &Windows) -> Custom {
 /// What it says of Where Is My Corpse with no corpse to go by.
 pub const NO_CORPSE: &str = "There is no corpse of yours outdoors on record.";
 
+/// What it says of Go To My Corpse while the route open has unsaved changes.
+pub const ROUTE_UNSAVED: &str =
+    "The route open in the Navigation window has unsaved changes. Save or close it first.";
+
+/// What it says of Stop Going To My Corpse with no walk to stop.
+pub const NO_CORPSE_WALK: &str = "Nothing is walking to your corpse.";
+
 /// What it says of Bring Windows Back with nothing popped out.
 pub const NOTHING_POPPED: &str = "No panel is popped out.";
 
@@ -225,6 +232,9 @@ pub enum Press {
     ResetColours,
     DockAll,
     MarkCorpse,
+    /// Walk to the corpse now, and stop that walk.
+    GoToCorpse,
+    StopCorpse,
     TidyNow,
     ItemCounts,
     LogFolder,
@@ -349,6 +359,8 @@ impl Bind {
                 Press::ResetColours => "sets the Custom colors to the color scheme's",
                 Press::DockAll => "docks every popped-out panel",
                 Press::MarkCorpse => "sets the map's waypoint on your corpse",
+                Press::GoToCorpse => "walks to your corpse",
+                Press::StopCorpse => "stops the walk to your corpse",
                 Press::TidyNow => "tidies the main pack",
                 Press::ItemCounts => "turns on Item Counts and opens the inventory",
                 Press::LogFolder => "opens the automation log's folder",
@@ -545,6 +557,16 @@ fn read_press(w: &Windows, state: &GameState, p: Press) -> Read {
             .is_empty()
             .then(|| NOTHING_POPPED.to_owned()),
         Press::MarkCorpse => corpse_of(w, state).is_none().then(|| NO_CORPSE.to_owned()),
+        Press::GoToCorpse => {
+            if corpse_of(w, state).is_none() {
+                Some(NO_CORPSE.to_owned())
+            } else if !w.offers_navigate() || !crate::ui::travel::navigate_allowed(state).0 {
+                Some(crate::ui::travel::REFUSED.to_owned())
+            } else {
+                w.navigation.view.dirty.then(|| ROUTE_UNSAVED.to_owned())
+            }
+        }
+        Press::StopCorpse => (!w.navigate_walking()).then(|| NO_CORPSE_WALK.to_owned()),
         Press::TidyNow => state.feature_refusal(tidy::FEATURE),
         Press::ItemCounts => state.feature_refusal(item_counts::FEATURE),
         Press::LootTimers
@@ -977,6 +999,17 @@ impl Windows {
                     self.open(WindowId::Map, now);
                 }
             }
+            Press::GoToCorpse => {
+                if let Some(w) = corpse_of(self, state) {
+                    let to = crate::ui::travel::Destination {
+                        name: w.label(),
+                        ns: w.ns,
+                        ew: w.ew,
+                    };
+                    self.navigate_with(to, state, now, out, true);
+                }
+            }
+            Press::StopCorpse => self.stop_navigate_walk(),
             Press::TidyNow => {
                 self.inventory_bag = 0;
                 self.tidy_key(state, now, out);

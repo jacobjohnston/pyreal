@@ -405,8 +405,12 @@ fn with_drain_and_heal(run: PluginRun) -> PluginRun {
 fn drain_heals_in_a_fight(pace: &Pace) -> Report {
     let mut spec = mage("drain-heals-in-a-fight", 300.0);
     spec.prepare = Some(with_drain_and_heal);
-    // Out past where a monster makes a fight of itself: only Auto-Combat says it is one.
-    spec.files = vec![("auto-combat.toml".into(), "range = 30\n".into())];
+    // Out past where a monster makes a fight of itself: only Auto-Combat says it is one. Only a
+    // rule fought with Life Magic beside War drains.
+    spec.files = vec![(
+        "auto-combat.toml".into(),
+        "range = 30\n\n[[monster]]\nstyle = \"drain\"\n".into(),
+    )];
     spec.me.regen = [0.0, 2.0, 2.0];
     spec.me.vitals[0].cur = 300.0;
     let mut sim = Sim::new(pace, spec);

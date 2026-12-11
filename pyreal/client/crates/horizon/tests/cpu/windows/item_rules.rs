@@ -11,6 +11,7 @@ use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
 use pyreal_horizon::ui::game::{GameState, Item, Target};
 use pyreal_horizon::ui::input::{vk, InputFrame};
+use pyreal_horizon::ui::panels::automation::loot::LootView;
 use pyreal_horizon::ui::panels::automation::AutomationRequest;
 use pyreal_horizon::ui::panels::item_rules::{model, Carried, CarriedKind, ItemsAsk, ItemsView};
 use pyreal_horizon::ui::panels::WindowId;
@@ -362,29 +363,102 @@ fn recharge_items_and_its_line_take_presses_and_typed_numbers() {
     assert!(r.w >= 60.0 && r.h >= 20.0, "{r:?}");
 }
 
+/// The engine settings the window set since the last call.
+fn knobs_set(h: &mut Harness) -> Vec<(&'static str, String)> {
+    h.ui.windows
+        .automation
+        .take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            AutomationRequest::Knob(k, w) => Some((k, w)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tapping_told(h: &mut Harness, on: bool, rynth: bool) {
+    let v = &mut h.ui.windows.automation.view;
+    v.knobs
+        .insert("rynth.mana_tapping", if on { "yes" } else { "no" }.into());
+    v.knobs.insert("rynth.mana_stones_keep", "5".into());
+    v.knobs.insert("rynth.mana_tap_min", "2500".into());
+    v.loot = Some(LootView {
+        rynth,
+        ..LootView::default()
+    });
+}
+
 #[test]
-fn stone_tapping_is_greyed_with_its_reason_and_asks_nothing() {
+fn stone_tapping_sets_the_rynth_looters_mana_tap() {
     let state = world();
     let mut h = opened(&state);
-    for name in [
-        "enable tapping",
-        "keep count",
-        "with macro off",
-        "least max mana",
-    ] {
-        click(&mut h, &state, name);
-        assert!(asked(&mut h).is_empty(), "{name}");
-        let r = control(&h, name);
-        h.move_to(r.x + 4.0, r.y + 4.0);
-        for _ in 0..40 {
-            h.frame(&state);
-        }
-        assert!(
-            shows(&h, "Pyreal doesn't drain items into mana stones yet."),
-            "{name}: {:?}",
-            h.ui.windows.item_rules.texts
-        );
+    tapping_told(&mut h, false, true);
+    h.frame(&state);
+    // Off: the least mana is not shown.
+    assert!(find(&h, "least mana").is_none());
+    click(&mut h, &state, "enable tapping");
+    assert_eq!(
+        knobs_set(&mut h),
+        [("rynth.mana_tapping", "yes".to_owned())]
+    );
+    h.frame(&state);
+    click(&mut h, &state, "keep count up");
+    assert_eq!(
+        knobs_set(&mut h),
+        [("rynth.mana_stones_keep", "6".to_owned())]
+    );
+    click(&mut h, &state, "least mana down");
+    assert_eq!(
+        knobs_set(&mut h),
+        [("rynth.mana_tap_min", "2499".to_owned())]
+    );
+    // With macro off is greyed, saying why.
+    click(&mut h, &state, "with macro off");
+    assert!(knobs_set(&mut h).is_empty());
+    let r = control(&h, "with macro off");
+    h.move_to(r.x + 4.0, r.y + 4.0);
+    for _ in 0..40 {
+        h.frame(&state);
     }
+    assert!(
+        h.ui.windows
+            .item_rules
+            .texts
+            .iter()
+            .any(|t| t.starts_with("Pyreal stops draining while Auto-Loot is off.")),
+        "{:?}",
+        h.ui.windows.item_rules.texts
+    );
+}
+
+#[test]
+fn stone_tapping_is_greyed_while_pyreals_own_looter_is_picked() {
+    let state = world();
+    let mut h = opened(&state);
+    tapping_told(&mut h, true, false);
+    h.frame(&state);
+    click(&mut h, &state, "enable tapping");
+    assert!(knobs_set(&mut h).is_empty());
+    assert!(find(&h, "keep count up").is_none());
+    let r = control(&h, "enable tapping");
+    h.move_to(r.x + 4.0, r.y + 4.0);
+    for _ in 0..40 {
+        h.frame(&state);
+    }
+    assert!(
+        shows(
+            &h,
+            "Mana stone tapping is the Rynth looter's. Pick it under Looting to use it."
+        ),
+        "{:?}",
+        h.ui.windows.item_rules.texts
+    );
+}
+
+#[test]
+fn the_weapon_element_is_shown_greyed() {
+    let state = world();
+    let mut h = opened(&state);
     // The element is read from the weapon: shown, greyed, saying so.
     click(&mut h, &state, "weapon Fire Axe element");
     assert!(asked(&mut h).is_empty());
@@ -527,6 +601,27 @@ fn draw_the_items_window_for_a_person_to_look_at() {
         h.move_to(0.0, 0.0);
         h.frame(&state);
         crate::ui_shots::write(&dir.join(format!("items-{name}.png")), &h, &art);
+        // The Mana section, with Mana Tap on and then held by Pyreal's own looter.
+        let top = control(&h, "Remove Missing");
+        for (rynth, shot) in [(true, "tapping"), (false, "tapping-held")] {
+            tapping_told(&mut h, true, rynth);
+            h.move_to(top.x + top.w / 2.0, top.bottom() + 120.0);
+            for _ in 0..40 {
+                h.input.wheel = -1.0;
+                h.frame(&state);
+            }
+            h.input.wheel = 0.0;
+            h.move_to(0.0, 0.0);
+            h.frame(&state);
+            crate::ui_shots::write(&dir.join(format!("items-{name}-{shot}.png")), &h, &art);
+        }
+        h.move_to(top.x + top.w / 2.0, top.bottom() + 120.0);
+        for _ in 0..40 {
+            h.input.wheel = 1.0;
+            h.frame(&state);
+        }
+        h.input.wheel = 0.0;
+        h.frame(&state);
         click(&mut h, &state, "consumable Pumpkin Pie type");
         h.move_to(0.0, 0.0);
         h.frame(&state);

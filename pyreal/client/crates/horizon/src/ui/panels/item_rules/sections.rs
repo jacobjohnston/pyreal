@@ -22,8 +22,9 @@ const ELEMENT_W: f32 = 84.0;
 /// The type column's width.
 const TYPE_W: f32 = 124.0;
 
-/// Why RynthAi's stone tapping is greyed.
-pub(super) const NO_TAPPING: &str = "Pyreal doesn't drain items into mana stones yet.";
+/// Why RynthAi's With macro off is greyed.
+pub(super) const NO_MACRO_OFF: &str =
+    "Pyreal stops draining while Auto-Loot is off. Recharge Items above refills worn gear either way.";
 /// Why a weapon's element can't be picked.
 const ELEMENT_READ: &str =
     "Pyreal reads a weapon's element from the weapon itself, so there is nothing to pick.";
@@ -561,47 +562,100 @@ impl Pen<'_, '_, '_, '_> {
             "percent of an item's mana",
         );
         *y += h + self.u(10.0);
-        // RynthAi's stone tapping: nothing behind it here.
-        let lh = self.u(HEAD);
-        let w = flat::label(&mut self.ui, r.x, *y, lh, "Mana stone tapping", t.faint);
-        self.words(
-            Rect::new(r.x + w + self.u(8.0), *y, r.w - w, lh),
-            Face::Narrow10,
-            t.faint,
-            "as RynthAi does it",
-        );
-        *y += lh + self.u(4.0);
-        let col = (r.w / 2.0).min(self.u(260.0));
-        let fw = self.u(70.0);
-        for (n, (name, label, value)) in [
-            ("enable tapping", "Enable tapping", "Off"),
-            ("keep count", "Keep count", "5"),
-            ("with macro off", "With macro off", "Off"),
-            ("least max mana", "Least max mana", "100"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: four boxes.
-            let x = r.x + col * (n % 2) as f32;
-            self.words(
-                Rect::new(x, *y, col - fw - self.u(12.0), h),
-                Face::Narrow11,
-                t.faint,
-                label,
-            );
-            let g = Rect::new(x + col - fw - self.u(12.0), *y, fw, h);
-            let hit = self.ui.hit(name, g, false);
-            let numeric = value.parse::<u32>().is_ok();
-            flat::field(&mut self.ui, g, value, numeric, numeric, false, false);
-            if hit.over {
-                self.ui.tip(label, &[NO_TAPPING]);
-            }
-            if n % 2 == 1 {
-                *y += h + self.u(4.0);
-            }
-        }
+        self.tapping(r, y);
         *y += self.u(SECTION_GAP);
+    }
+
+    /// RynthAi's Mana Stone Tapping, the Rynth looter's settings (the Settings window's Looting
+    /// rows set the same ones).
+    fn tapping(&mut self, r: Rect, y: &mut f32) {
+        let tap = self.data.tapping;
+        let t = self.ui.t;
+        let lh = self.u(HEAD);
+        flat::label(&mut self.ui, r.x, *y, lh, "Mana stone tapping", t.dim);
+        *y += lh + self.u(4.0);
+        let ink = if tap.held.is_some() { t.faint } else { t.dim };
+        let h = self.u(CONTROL_H);
+        let look = tap.held.map_or(Look::Plain, Look::Off);
+        let b = Rect::new(r.x, *y, self.u(150.0), h);
+        if tap.held.is_none() && self.ui.ctx.over_quiet(&b) {
+            self.ui.tip_text("Enable tapping\nWhile you carry an empty mana stone, the Rynth looter takes an item no rule wants\nthat holds enough mana, and drains it into the stone. Draining destroys the item.\nOnly an item taken from a corpse you or a fellow killed, or a chest, is ever drained,\nand never anything you have worn or wielded.");
+        }
+        if let Some(on) = flat::check(
+            &mut self.ui,
+            "enable tapping",
+            b,
+            "Enable tapping",
+            tap.on,
+            look,
+        ) {
+            self.ask_knob(
+                "rynth.mana_tapping",
+                if on { "yes" } else { "no" }.to_owned(),
+            );
+        }
+        let lw = self.u(90.0);
+        let x = b.right() + self.u(12.0);
+        self.words(Rect::new(x, *y, lw, h), Face::Narrow11, ink, "Keep count");
+        let nb = Rect::new(x + lw, *y, self.u(110.0), h);
+        if tap.held.is_none() {
+            if let Some(n) = self.number("keep count", "Keep count", nb, tap.keep, (0, 999)) {
+                self.ask_knob("rynth.mana_stones_keep", n.to_string());
+            }
+        } else {
+            self.held_number(nb, tap.keep);
+        }
+        *y += h + self.u(4.0);
+        let b = Rect::new(r.x, *y, self.u(150.0), h);
+        flat::check(
+            &mut self.ui,
+            "with macro off",
+            b,
+            "With macro off",
+            false,
+            Look::Off(NO_MACRO_OFF),
+        );
+        *y += h + self.u(4.0);
+        if !tap.on {
+            return;
+        }
+        let lw = self.u(150.0);
+        self.words(
+            Rect::new(r.x, *y, lw, h),
+            Face::Narrow11,
+            ink,
+            "Least mana to drain",
+        );
+        let nb = Rect::new(r.x + lw, *y, self.u(110.0), h);
+        if tap.held.is_none() {
+            if let Some(n) = self.number(
+                "least mana",
+                "Least mana to drain",
+                nb,
+                tap.least,
+                (0, 1_000_000),
+            ) {
+                self.ask_knob("rynth.mana_tap_min", n.to_string());
+            }
+        } else {
+            self.held_number(nb, tap.least);
+        }
+        *y += h + self.u(4.0);
+    }
+
+    /// A number that can't be set now, where [`Pen::number`] would draw its box.
+    fn held_number(&mut self, r: Rect, value: u32) {
+        let gap = self.u(2.0);
+        let f = Rect::new(r.x + r.h + gap, r.y, r.w - 2.0 * (r.h + gap), r.h);
+        flat::field(
+            &mut self.ui,
+            f,
+            &value.to_string(),
+            true,
+            true,
+            false,
+            false,
+        );
     }
 
     fn elsewhere(&mut self, r: Rect, y: &mut f32) {

@@ -274,7 +274,7 @@ fn the_standard_profile_names_each_eras_own_skill_buffs_in_pyramid_order() {
     ] {
         assert!(names.contains(&want), "{want} in {names:?}");
     }
-    let pyramid: Vec<&str> = names.iter().copied().take(6).collect();
+    let pyramid: Vec<&str> = names.iter().copied().take(buff::PYRAMID.len()).collect();
     assert_eq!(pyramid, buff::PYRAMID);
     // A profile naming a spell the era lacks says so.
     let launch = knowing_all(catalogue(Era::Launch), 400, &[]);

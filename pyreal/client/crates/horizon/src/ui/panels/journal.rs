@@ -352,6 +352,12 @@ impl Windows {
         }
     }
 
+    /// The Journal's tab up now.
+    #[must_use]
+    pub fn journal_tab_shown(&self) -> Option<JournalTab> {
+        self.journal_tabs().get(self.journal_tab).copied()
+    }
+
     /// The Journal: the contracts, the notebook, the timers, the deaths and Sense, a tab each.
     pub(super) fn journal(
         &mut self,

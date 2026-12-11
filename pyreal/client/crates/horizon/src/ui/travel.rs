@@ -35,12 +35,13 @@ pub struct Destination {
 }
 
 /// Navigate waiting for the planner: where to, how many plans had been answered when it asked,
-/// and when.
+/// and when, and whether the route is walked once planned.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pending {
     pub to: Destination,
     pub answers: u32,
     pub asked_at: f64,
+    pub start: bool,
 }
 
 /// Navigate's state across frames.
@@ -50,6 +51,8 @@ pub struct Navigate {
     pub pending: Option<Pending>,
     /// What `@travel` named, to look up when the interface next draws.
     pub typed: Option<String>,
+    /// The last plan was walked once made, without a press of Start (Go To My Corpse).
+    pub walks: bool,
     /// Navigate's controls this frame by name, and the lines they showed, for tests.
     pub controls: Vec<(String, crate::draw::Rect)>,
     pub texts: Vec<String>,

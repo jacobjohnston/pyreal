@@ -518,6 +518,11 @@ fn a_pack_of_four_gets_a_ring(pace: &Pace) -> Report {
 
 fn a_drain_opens_on_a_hardy_monster(pace: &Pace) -> Report {
     let mut spec = mage("a-drain-opens-on-a-hardy-monster", 300.0);
+    // Only a rule fought with Life Magic beside War drains.
+    spec.files = vec![(
+        "auto-combat.toml".into(),
+        "[[monster]]\nstyle = \"drain\"\n".into(),
+    )];
     // Drain Health Other VI, of Life Magic, filed with the drains and cast at its target.
     spec.prepare = Some(|r| {
         r.with_spells(&[(DRAIN_HEALTH, "Drain Health Other VI", 2)], true)

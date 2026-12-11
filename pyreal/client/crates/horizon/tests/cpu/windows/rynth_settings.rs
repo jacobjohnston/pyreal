@@ -324,8 +324,9 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
         .sum();
     // RynthAi's 362, the 13 of Pyreal's own looter section, the 5 for salvaging what you
     // carry, the 4 of route recording that RynthAi keeps out of its window, Record Spacing from
-    // its Nav panel, and Lines to Other Monsters, which RynthAi draws with Show Line of Sight.
-    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1);
+    // its Nav panel, Lines to Other Monsters, which RynthAi draws with Show Line of Sight, and
+    // Pyreal's own No melee on monsters in lava or acid.
+    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1 + 1);
     let sections: usize = tabs
         .iter()
         .map(|t| {
@@ -696,11 +697,18 @@ fn switches_and_lists_write_through_and_a_choice_pyreal_cant_do_is_greyed() {
         asked(&mut h),
         [AutomationRequest::Knob("loot.from", "all".into())]
     );
-    // Targeting: the choices Pyreal can't do are greyed in the list.
+    // Targeting: RynthAi's four rankings and Pyreal's own.
     tab(&mut h, &state, "Combat");
     click(&mut h, &state, "combat/targeting/targeting");
-    press(&mut h, &state, "combat/targeting/targeting item 2");
-    assert!(asked(&mut h).is_empty(), "Pyreal never picks the farthest");
+    press(&mut h, &state, "combat/targeting/targeting item 3");
+    assert_eq!(
+        asked(&mut h),
+        [AutomationRequest::Knob(
+            "combat.ranking",
+            "least_turning".into()
+        )]
+    );
+    click(&mut h, &state, "combat/targeting/targeting");
     press(&mut h, &state, "combat/targeting/targeting item 4");
     assert_eq!(
         asked(&mut h),
@@ -713,6 +721,18 @@ fn switches_and_lists_write_through_and_a_choice_pyreal_cant_do_is_greyed() {
     assert!(
         matches!(&asks[..], [CombatRequest::StaySafe(c)] if c.after_death == 2),
         "{asks:?}"
+    );
+    // A choice Pyreal can't do is greyed in the list.
+    click(&mut h, &state, "general/safety-stops/leave-game-on-death");
+    press(
+        &mut h,
+        &state,
+        "general/safety-stops/leave-game-on-death item 2",
+    );
+    assert!(asked(&mut h).is_empty(), "Pyreal never exits the game");
+    assert!(
+        combat_asked(&mut h).is_empty(),
+        "Pyreal never exits the game"
     );
 }
 
@@ -1340,6 +1360,92 @@ fn the_buttons_do_what_they_say_and_wait_while_there_is_nothing_to_do() {
         [("item-counts".to_owned(), "true".to_owned())]
     );
     assert!(h.ui.windows.is_open(WindowId::Inventory));
+}
+
+/// Go To My Corpse asks the way to the corpse and walks it once planned, with no press of Start;
+/// Stop drops the plan or turns the walk off. Both wait while there is nothing to do.
+#[test]
+fn go_to_my_corpse_walks_the_way_planned_and_stop_ends_the_walk() {
+    use pyreal_client_contract::UiRequest;
+    use pyreal_client_runtime::travel::TravelLeg;
+    use pyreal_horizon::ui::panels::navigation::NavRequest;
+
+    let (mut h, mut state) = opened();
+    let go = bound(Bind::Press(Press::GoToCorpse));
+    let stop = bound(Bind::Press(Press::StopCorpse));
+    let yes = Val::Bool(true);
+    let plan_of = |out: &Outcome| {
+        out.requests.iter().find_map(|q| match q {
+            UiRequest::TravelPlan { target, .. } => Some(*target),
+            _ => None,
+        })
+    };
+    let route = |on: bool| AutomationRequest::Switch {
+        feature: BotFeature::CombatRoute,
+        on,
+    };
+
+    // No corpse on record, and no walk to stop: nothing is asked.
+    let out = set_row(&mut h, &state, go, &yes);
+    assert!(plan_of(&out).is_none());
+    set_row(&mut h, &state, stop, &yes);
+    assert!(asked(&mut h).is_empty());
+
+    h.ui.windows.waypoints.corpse.active = Some(Corpse {
+        ns: 40.4,
+        ew: 34.5,
+        in_dungeon: false,
+        cell: None,
+    });
+    // A route with unsaved changes in the Navigation window is not dropped for it.
+    h.ui.windows.navigation.view.dirty = true;
+    assert!(plan_of(&set_row(&mut h, &state, go, &yes)).is_none());
+    h.ui.windows.navigation.view.dirty = false;
+
+    // Stop while the way is asked drops it.
+    assert!(plan_of(&set_row(&mut h, &state, go, &yes)).is_some());
+    set_row(&mut h, &state, stop, &yes);
+    assert!(h.ui.windows.navigate.pending.is_none());
+    assert_eq!(asked(&mut h), [route(false)]);
+
+    let target = plan_of(&set_row(&mut h, &state, go, &yes)).expect("the way asked for");
+    state.travel.answers += 1;
+    state.travel.plan = Some(Ok(vec![TravelLeg::Walk {
+        to: target,
+        path: Vec::new(),
+    }]));
+    h.frame(&state);
+    let asks = combat_asked(&mut h);
+    let said = asks
+        .iter()
+        .find_map(|a| match a {
+            CombatRequest::Nav(NavRequest::NewRoute {
+                said,
+                to_waypoint: true,
+                ..
+            }) => Some(said.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{asks:?}"));
+    assert!(
+        said.ends_with("1 step from where you stand. Walking it now."),
+        "{said}"
+    );
+    assert!(asked(&mut h).contains(&route(true)));
+
+    // Walking it, Stop turns Hunting a route off.
+    h.ui.windows.automation.view.features.insert(
+        BotFeature::CombatRoute,
+        FeatureView {
+            on: true,
+            ..FeatureView::default()
+        },
+    );
+    set_row(&mut h, &state, stop, &yes);
+    assert_eq!(asked(&mut h), [route(false)]);
+    // A route walked by Start is no walk of its own.
+    set_row(&mut h, &state, stop, &yes);
+    assert!(asked(&mut h).is_empty());
 }
 
 /// An instrument: the window on several of its tabs and with a list open, in Pyreal's two schemes

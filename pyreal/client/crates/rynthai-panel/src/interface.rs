@@ -123,7 +123,12 @@ pub enum Window {
     ReportProblem,
     CommandButtons,
     TradeShop,
-    Automation,
+    /// Pyreal's Experience Tracker on the HUD: open while it shows.
+    ExperienceTracker,
+    /// The Journal on its Timers tab.
+    QuestTimers,
+    /// The Settings window on its Combat tab, where the Dirty Fighting rows are.
+    DirtyFighting,
 }
 
 /// A setting a drawer has a row for, by what it is.
@@ -159,6 +164,10 @@ pub enum Setting {
     InfuseOthers,
     RecoveryRetry,
     FailsafeRecall,
+    /// The Options menu's Fight the monster I select: 1 on, 0 off. Not in a drawer.
+    FightSelected,
+    /// The Options menu's Debuff every monster first: 1 on, 0 off. Not in a drawer.
+    DebuffAll,
 }
 
 /// The Loaded files drawer's rows.
@@ -353,6 +362,8 @@ pub struct View {
     pub run_since: Option<f64>,
     pub client_since: f64,
     pub files: Vec<(FileKind, FileRow)>,
+    /// Loot Mode's rares, the star by the loot profile; `None` where the host has none.
+    pub loot_rares: Option<Switch>,
     /// Each setting the host has, and its value; the rows of the others are greyed.
     pub settings: Vec<(Setting, f32)>,
     pub remote: Remote,
@@ -394,6 +405,8 @@ pub enum Request {
     Switch(Key, bool),
     /// Open or close a window.
     Toggle(Window),
+    /// Open a window, or bring it up on the tab asked for when it is open.
+    Open(Window),
     /// Say why the bot is doing what it does.
     Why,
     /// Choose a file of a Loaded files row, by its place in the row's list.
@@ -412,6 +425,10 @@ pub enum Request {
     ResetRates,
     /// A setting of the Outdoor Hunt window changed.
     Hunt(HuntSet),
+    /// Loot only rares (`true`), or what the loot profile keeps.
+    LootRares(bool),
+    /// Mark (`true`) or unmark the cell the character stands in as a hazard.
+    Hazard(bool),
 }
 
 /// A side of the panel: where a drawer's tab stands.
@@ -512,6 +529,7 @@ impl Default for Prefs {
 }
 
 impl Setting {
+    /// The drawers' settings, which My settings can pin.
     pub const ALL: [Self; 30] = [
         Self::MonsterRange,
         Self::NavReach,
@@ -579,6 +597,8 @@ impl Setting {
             Self::InfuseOthers => "infuse-others",
             Self::RecoveryRetry => "recovery-retry",
             Self::FailsafeRecall => "hp-failsafe-recall",
+            Self::FightSelected => "fight-selected",
+            Self::DebuffAll => "debuff-all",
         }
     }
 }

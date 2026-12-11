@@ -1,10 +1,13 @@
 //! Navigate: the place made the waypoint, the way there asked of the journey planner, and the plan
 //! opened in RynthSuite's Navigation window as its To Waypoint route, which Hunting a route walks
 //! with no file. It is asked from the Map, the Navigation card, its key, `@travel` and To Waypoint
-//! in the Navigation window's route list.
+//! in the Navigation window's route list, and by Go To My Corpse, whose route is walked at once.
 
+use pyreal_plugin_api::BotFeature;
+
+use super::automation::{AutomationRequest, CombatRequest};
 use super::navigation::NavRequest;
-use super::{automation::CombatRequest, WindowId, Windows};
+use super::{WindowId, Windows};
 use crate::art::Art;
 use crate::ui::game::GameState;
 use crate::ui::travel::{
@@ -23,6 +26,18 @@ impl Windows {
     /// it answers the Navigation window opens on To Waypoint. Nothing while Navigate isn't
     /// offered or the world turns it off.
     pub fn navigate(&mut self, to: Destination, state: &GameState, now: f64, out: &mut Outcome) {
+        self.navigate_with(to, state, now, out, false);
+    }
+
+    /// [`Self::navigate`], and the route walked once made when `start`.
+    pub fn navigate_with(
+        &mut self,
+        to: Destination,
+        state: &GameState,
+        now: f64,
+        out: &mut Outcome,
+        start: bool,
+    ) {
         let (allowed, spells) = navigate_allowed(state);
         if !self.offers_navigate() || !allowed {
             return;
@@ -43,10 +58,37 @@ impl Windows {
             return;
         };
         out.requests.push(ask);
+        self.navigate.walks = start;
         self.navigate.pending = Some(Pending {
             to,
             answers: state.travel.answers,
             asked_at: now,
+            start,
+        });
+    }
+
+    /// Whether a walk Navigate started by itself is planned or under way: Hunting a route on with
+    /// no route file or patrol of its own.
+    #[must_use]
+    pub fn navigate_walking(&self) -> bool {
+        if self.navigate.pending.as_ref().is_some_and(|p| p.start) {
+            return true;
+        }
+        let a = &self.automation.view;
+        let on = a
+            .features
+            .get(&BotFeature::CombatRoute)
+            .is_some_and(|v| v.on);
+        self.navigate.walks && on && a.combat.hunt.route.is_none() && !a.combat.hunt.patrol
+    }
+
+    /// Navigate's walk stopped: the plan waited for dropped and Hunting a route turned off.
+    pub fn stop_navigate_walk(&mut self) {
+        self.navigate.pending = None;
+        self.navigate.walks = false;
+        self.automation.request(AutomationRequest::Switch {
+            feature: BotFeature::CombatRoute,
+            on: false,
         });
     }
 
@@ -119,8 +161,13 @@ impl Windows {
         let route = route_of(legs, here, to, &ground);
         let n = route.steps.len();
         let mut said = format!(
-            "To {name}: {n} step{} from where you stand. Start walks it.",
-            if n == 1 { "" } else { "s" }
+            "To {name}: {n} step{} from where you stand. {}",
+            if n == 1 { "" } else { "s" },
+            if pending.start {
+                "Walking it now."
+            } else {
+                "Start walks it."
+            }
         );
         for note in &route.notes {
             said.push(' ');
@@ -134,6 +181,12 @@ impl Windows {
                 said,
                 to_waypoint: true,
             }));
+        if pending.start {
+            self.automation.request(AutomationRequest::Switch {
+                feature: BotFeature::CombatRoute,
+                on: true,
+            });
+        }
     }
 
     /// The Navigation window opened with `line` in its foot.

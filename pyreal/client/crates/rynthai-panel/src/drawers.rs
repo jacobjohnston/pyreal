@@ -305,6 +305,8 @@ fn body_height(ui: &Ui<'_, '_, '_>, view: &View, state: &State, d: Drawer) -> f3
                 + settings(&PATROL)
                 + 2.0 * ui.px(SECTION)
                 + 2.0 * row
+                // The hazard cell keys.
+                + ui.px(26.0)
                 + ui.px(SECTION)
                 + n * ui.px(20.0)
         }
@@ -676,6 +678,16 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
             "Under Emergency Heal At with no heal landing, after the jump that breaks a stuck \
              cast, cast Lifestone Recall too.",
         ),
+        Setting::FightSelected => (
+            "Fight the monster I select",
+            Kind::Check,
+            "Combat fights the monster you select ahead of every other, out to the disengage range.",
+        ),
+        Setting::DebuffAll => (
+            "Debuff every monster first",
+            Kind::Check,
+            "Combat debuffs every monster in range before it attacks any of them.",
+        ),
         Setting::WalkIntoRooms => (
             "Walk into rooms from",
             Kind::Range {
@@ -789,6 +801,12 @@ const TYPING_KEPT: f64 = 0.5;
 
 thread_local! {
     static TYPING: RefCell<Vec<Typing>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether one of the drawers' number boxes drawn at `now` has the keyboard.
+#[must_use]
+pub fn typing(now: f64) -> bool {
+    TYPING.with(|all| all.borrow().iter().any(|t| t.at >= now))
 }
 
 /// A box showing `shown` that a number can be typed into. A click gives it the keyboard with the
@@ -1123,12 +1141,27 @@ fn files(
         }
         let mut bx = fx + fw + gap;
         if kind == FileKind::Loot {
-            // The loot mode's star: Pyreal has no rares-only mode, so greyed.
+            // The loot mode's star: lit while only rares are looted.
             let at = Rect::new(bx, y, h, h);
-            let tip = format!(
-                "Loot Mode: the loot profile.\nClick: loot only rares and needed mana stones.\n{NOT_YET}"
-            );
-            small_key(ui, "loot mode", at, Glyph::Star, false, false, &tip);
+            let mode = view.loot_rares.as_ref();
+            let on = mode.is_some_and(|m| m.on);
+            let usable = mode.is_some_and(|m| m.not.is_none());
+            let says = if on {
+                "Loot Mode: rares only.\nClick: loot what the loot profile keeps."
+            } else {
+                "Loot Mode: the loot profile.\nClick: loot only rares."
+            };
+            let why = match mode {
+                Some(m) => m.not.clone(),
+                None => Some(NOT_YET.to_owned()),
+            };
+            let tip = match why {
+                Some(w) => format!("{says}\n{w}"),
+                None => says.to_owned(),
+            };
+            if small_key(ui, "loot mode", at, Glyph::Star, on, usable, &tip) && usable {
+                out.requests.push(Request::LootRares(!on));
+            }
             bx += h + gap;
             let at = Rect::new(bx, y, h, h);
             let has = view.has(Window::LootRules);
@@ -1284,14 +1317,44 @@ fn patrol(
     ui.text(lf, x0, y, ui.px(ROW), &line);
     y += ui.px(ROW);
     let hf = ui.style(Face::Narrow11, t.faint, 0.0);
-    ui.text(hf, x0, y, ui.px(ROW), "Hazard cells: not in Pyreal yet");
-    let hit = ui.hit("hazard cells", Rect::new(x0, y, w, ui.px(ROW)), false);
-    if hit.over {
-        ui.tip(
-            "This dungeon's hazard cells",
-            &["Mark or unmark the cells the patrol keeps off.", NOT_YET],
-        );
+    // Mark and Unmark the cell the character stands in.
+    let inside = view.patrol.dungeon.is_some();
+    let look = if inside { Look::Plain } else { Look::Off("") };
+    let gap = ui.px(4.0);
+    let half = (w - gap) / 2.0;
+    let mark = Rect::new(x0, y, half, bh);
+    let unmark = Rect::new(x0 + half + gap, y, half, bh);
+    for (name, label, r, on) in [
+        ("hazard mark", "Mark cell", mark, true),
+        ("hazard unmark", "Unmark cell", unmark, false),
+    ] {
+        if flat::key(ui, name, r, label, look) && inside {
+            out.requests.push(Request::Hazard(on));
+        }
+        if ui.ctx.over_quiet(&r) {
+            let says = if on {
+                "Marks the cell you stand in as a hazard. The patrol keeps out of it."
+            } else {
+                "Unmarks the cell you stand in."
+            };
+            if inside {
+                ui.tip("This dungeon's hazard cells", &[says]);
+            } else {
+                ui.tip(
+                    "This dungeon's hazard cells",
+                    &[says, "You're not in a dungeon."],
+                );
+            }
+        }
     }
+    y += ui.px(26.0);
+    ui.text(
+        hf,
+        x0,
+        y,
+        ui.px(ROW),
+        "Stand on the lava or acid and press Mark cell.",
+    );
     y += ui.px(ROW);
     y = section(ui, "RECORDED HAZARDS (0)", x0, y, w);
     y = section(
@@ -1463,12 +1526,19 @@ fn remote(
         ui.tip_text("Start the session's numbers again.");
     }
     let report = Rect::new(x0 + half + ui.px(4.0), y, half, bh);
-    let has = view.has(Window::Automation);
-    if flat::key(ui, "rates", report, "Rates", off(has)) {
-        out.requests.push(Request::Toggle(Window::Automation));
+    let tracker = Window::ExperienceTracker;
+    let look = match (view.has(tracker), view.is_open(tracker)) {
+        (false, _) => Look::Off(""),
+        (true, true) => Look::Lit,
+        (true, false) => Look::Plain,
+    };
+    if flat::key(ui, "rates", report, "Rates", look) {
+        out.requests.push(Request::Toggle(tracker));
     }
     if ui.ctx.over_quiet(&report) {
-        ui.tip_text("The XP tracker: the session's numbers in full.");
+        ui.tip_text(
+            "Shows or hides the Experience Tracker on the screen, with the session's numbers in full.",
+        );
     }
     y += bh + ui.px(6.0);
 

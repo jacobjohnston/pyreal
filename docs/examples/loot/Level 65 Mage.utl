@@ -1,0 +1,195 @@
+UTL
+1
+28
+Rares, always
+
+0;1;12
+18
+23308
+218103850
+Scrolls of spells you can learn now, to read
+
+0;4;7001
+3
+1
+Scrolls of spells you can't learn yet, kept for later
+
+0;1;7000
+3
+1
+Level VIII quills, inks and glyphs your unknown spells need
+
+0;10;7002
+3
+3
+1
+Mana Scarabs for level VIII spells
+
+0;10;1
+10
+18
+^Mana Scarab$
+1
+Platinum Scarabs for level VII spells
+
+0;10;1
+25
+22
+^Platinum Scarab$
+1
+Pyreal Scarabs for level VI spells
+
+0;10;1
+75
+20
+^Pyreal Scarab$
+1
+Gold and Silver Scarabs for levels IV and V
+
+0;10;1
+25
+27
+^(Gold|Silver) Scarab$
+1
+Prismatic Tapers
+
+0;10;1
+300
+22
+^Prismatic Taper$
+1
+Other cheap spell components
+
+0;10;7;2
+100
+4
+12
+9
+200
+19
+Mana potions, elixirs and draughts
+
+0;10;1
+30
+41
+^Mana (Potion|Elixir|Draught|Tonic)$
+1
+Health and stamina potions
+
+0;10;1
+15
+53
+^(Health|Stamina) (Potion|Elixir|Draught|Tonic)$
+1
+Healing kits
+
+0;10;7
+10
+4
+29
+Food
+
+0;10;7
+20
+3
+6
+Mana stones and mana charges
+
+0;10;7
+10
+4
+16
+Pyreals
+
+0;1;7
+3
+7
+Trade notes
+
+0;1;7
+4
+15
+Keys
+
+0;10;7
+10
+4
+13
+Wands, staffs and orbs with 8% or more elemental damage, to try
+
+0;1;7;5
+4
+31
+11
+1.08
+152
+Salvage Steel of workmanship 6 or better
+
+0;2;12;3
+9
+64
+131
+8
+6
+105
+Salvage Opal of workmanship 6 or better
+
+0;2;12;3
+9
+33
+131
+8
+6
+105
+Salvage Green Garnet of workmanship 6 or better
+
+0;2;12;3
+9
+23
+131
+8
+6
+105
+Sell wands, staffs and orbs worth 2,000 or more
+
+0;3;7;3
+4
+31
+10
+2000
+19
+Sell melee weapons worth 2,500 or more
+
+0;3;7;3
+3
+1
+10
+2500
+19
+Sell missile weapons worth 2,500 or more
+
+0;3;7;3
+3
+9
+10
+2500
+19
+Sell armor worth 3,000 or more
+
+0;3;7;3
+3
+2
+10
+3000
+19
+Sell jewelry worth 1,500 or more
+
+0;3;7;3
+3
+4
+10
+1500
+19
+Leave the rest
+
+0;0

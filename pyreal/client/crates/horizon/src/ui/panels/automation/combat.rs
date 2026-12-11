@@ -42,6 +42,8 @@ pub struct RuleView {
     pub off_hand: Option<String>,
     /// The spell shapes it may be fought with, by key; empty for any.
     pub shapes: Vec<String>,
+    /// Attack spells are cast at it; off, a caster only debuffs it.
+    pub spells: bool,
     /// The item it holds in the off hand, by name, over `off_hand`; `None` names none.
     pub off_hand_item: Option<String>,
     /// A match expression (VTank's, as RynthAi reads it) the monster must also meet; empty
@@ -73,6 +75,7 @@ impl Default for RuleView {
             second_vulnerability: None,
             off_hand: None,
             shapes: Vec::new(),
+            spells: true,
             off_hand_item: None,
             expression: String::new(),
             kite: None,

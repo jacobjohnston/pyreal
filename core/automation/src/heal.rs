@@ -379,6 +379,8 @@ pub struct HealSettings {
     pub swap_to_caster: bool,
     /// Drink potions; off, no potion is used for any vital.
     pub use_potions: bool,
+    /// Use kits in the magic stance; off, kits wait while in it.
+    pub kits_in_magic: bool,
     /// Under the emergency line with no heal landing, jump to break a stuck cast.
     pub failsafe: bool,
     /// With the failsafe, cast Lifestone Recall too.
@@ -388,6 +390,8 @@ pub struct HealSettings {
     pub order: Option<Vec<Method>>,
     /// A method under this chance in percent gives way to a surer one later in the order.
     pub min_chance: u32,
+    /// [`Self::min_chance`] for stamina kits.
+    pub stamina_kit_min_chance: u32,
     /// The margin older settings files name: [`Self::levels`] is what picks the spell.
     pub skill_margin: u32,
     /// The skill each spell level asks for: Auto-Buff's numbers.
@@ -424,10 +428,12 @@ impl Default for HealSettings {
             restam_to: 0,
             swap_to_caster: true,
             use_potions: true,
+            kits_in_magic: true,
             failsafe: true,
             failsafe_recall: false,
             order: None,
             min_chance: 50,
+            stamina_kit_min_chance: 70,
             skill_margin: 20,
             levels: SpellLevels::default(),
             items: Vec::new(),
@@ -535,6 +541,15 @@ impl HealSettings {
         self.health_others_below > 0 || self.stamina_others_below > 0 || self.mana_others_below > 0
     }
 
+    /// The least chance in percent method `m` needs for `v` before a surer one later goes first.
+    #[must_use]
+    pub const fn least_chance(&self, v: Vital, m: Method) -> u32 {
+        match (v, m) {
+            (Vital::Stamina, Method::Kits) => self.stamina_kit_min_chance,
+            _ => self.min_chance,
+        }
+    }
+
     /// The emergency line of `v`.
     #[must_use]
     pub const fn emergency_line(&self, v: Vital) -> u32 {
@@ -579,6 +594,7 @@ impl HealSettings {
             "stamina_to_health_stamina" => &mut self.stamina_to_health_stamina,
             "restam_to" => &mut self.restam_to,
             "min_chance" => &mut self.min_chance,
+            "stamina_kit_min_chance" => &mut self.stamina_kit_min_chance,
             "health_others_below" => &mut self.health_others_below,
             "stamina_others_below" => &mut self.stamina_others_below,
             "mana_others_below" => &mut self.mana_others_below,
@@ -601,6 +617,10 @@ impl HealSettings {
             }
             "use_potions" => {
                 self.use_potions = yes()?;
+                return Ok(());
+            }
+            "kits_in_magic" => {
+                self.kits_in_magic = yes()?;
                 return Ok(());
             }
             "failsafe" => {
@@ -790,6 +810,8 @@ pub enum Unusable {
     },
     NoPotion(Vital),
     NoFood(Vital),
+    /// Kits wait in the magic stance: Use Kits In Magic Mode is off.
+    MagicStance,
 }
 
 impl Unusable {
@@ -836,6 +858,7 @@ impl Unusable {
             }
             Self::NoPotion(v) => format!("No potion that restores {} is in the pack.", v.name()),
             Self::NoFood(v) => format!("No food that restores {} is in the pack.", v.name()),
+            Self::MagicStance => "Kits wait while the character is in the magic stance.".to_owned(),
         }
     }
 
@@ -881,9 +904,15 @@ impl VitalPlan {
     /// The method used now: the first in order at least `min_chance` sure, else the surest.
     #[must_use]
     pub fn choice(&self, min_chance: u32) -> Option<&Choice> {
+        self.choice_by(|_| min_chance)
+    }
+
+    /// [`Self::choice`] with each method's own least chance.
+    #[must_use]
+    pub fn choice_by(&self, least: impl Fn(Method) -> u32) -> Option<&Choice> {
         self.usable
             .iter()
-            .find(|c| c.percent() >= min_chance)
+            .find(|c| c.percent() >= least(c.method))
             .or_else(|| {
                 self.usable
                     .iter()
@@ -895,7 +924,9 @@ impl VitalPlan {
     /// Healing, no stamina spells, no potions or food."
     #[must_use]
     pub fn nothing(&self) -> Option<String> {
-        let waits = |(_, u): &(Method, Unusable)| matches!(u, Unusable::KeepsMana { .. });
+        let waits = |(_, u): &(Method, Unusable)| {
+            matches!(u, Unusable::KeepsMana { .. } | Unusable::MagicStance)
+        };
         if self.line.is_none() || !self.usable.is_empty() || self.unusable.iter().any(waits) {
             return None;
         }
@@ -1440,7 +1471,11 @@ fn plans_holding(
                 }
                 let got: Result<Choice, Unusable> = match m {
                     Method::Kits => {
-                        if c.skill(HEALING).trained {
+                        if !c.skill(HEALING).trained {
+                            Err(Unusable::NoHealing)
+                        } else if !s.kits_in_magic && c.stance == Stance::Magic {
+                            Err(Unusable::MagicStance)
+                        } else {
                             items
                                 .iter()
                                 .filter(|r| r.kind == RestorativeKind::Kit && r.vital == Some(v))
@@ -1456,8 +1491,6 @@ fn plans_holding(
                                     mana: 0,
                                 })
                                 .ok_or(Unusable::NoKit(v))
-                        } else {
-                            Err(Unusable::NoHealing)
                         }
                     }
                     Method::Spells => spell_for(c, s, v, &lines, limits, hold)
@@ -1934,8 +1967,8 @@ impl AutoHeal {
                 continue;
             }
             for (_, u) in &p.unusable {
-                // A top-off waiting for mana is no news.
-                if matches!(u, Unusable::KeepsMana { .. }) {
+                // A top-off waiting for mana, or kits waiting out the magic stance, is no news.
+                if matches!(u, Unusable::KeepsMana { .. } | Unusable::MagicStance) {
                     continue;
                 }
                 // A pack with none of a kind is only worth a line when nothing else works.
@@ -1975,7 +2008,7 @@ impl AutoHeal {
                     due(p) || (p.vital == Vital::Health && !p.held && falling && others_due)
                 })
                 .find_map(|p| {
-                    p.choice(self.settings.min_chance)
+                    p.choice_by(|m| self.settings.least_chance(p.vital, m))
                         .cloned()
                         .map(|choice| Job::Restore {
                             vital: p.vital,
@@ -2937,6 +2970,12 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                         .yielding(),
                     );
                 }
+                // Never the magic stance with nothing in hand: the job is chosen again.
+                if c.caster.is_none() {
+                    self.job = None;
+                    self.last_look = None;
+                    return Step::Working;
+                }
                 if c.stance != Stance::Magic {
                     if c.stance == Stance::Peace {
                         self.from_peace = true;
@@ -3050,6 +3089,12 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                                 )
                                 .yielding(),
                             );
+                        }
+                        // Never the magic stance with nothing in hand: the job is chosen again.
+                        if c.caster.is_none() {
+                            self.job = None;
+                            self.last_look = None;
+                            return Step::Working;
                         }
                         if c.stance != Stance::Magic {
                             if c.stance == Stance::Peace {

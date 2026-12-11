@@ -652,6 +652,87 @@ fn the_level_45_learner_profile_reads_whole_and_decides_its_sample_items() {
     );
 }
 
+/// The shipped example profile for a level 65 mage.
+const LEVEL_65_MAGE: &str = include_str!("../../../../docs/examples/loot/Level 65 Mage.utl");
+
+#[test]
+fn the_level_65_mage_profile_reads_whole_and_decides_its_sample_items() {
+    let p = Profile::read(LEVEL_65_MAGE).expect("the profile reads");
+    assert_eq!(p.rules.len(), 28);
+    for r in &p.rules {
+        for q in &r.reqs {
+            assert!(
+                !matches!(q, Req::Unsupported | Req::DamagePercent),
+                "{}: a requirement this client can't match",
+                r.name
+            );
+        }
+    }
+    let u = crate::automation::files::utl::read(LEVEL_65_MAGE).expect("reads as lines");
+    assert_eq!(crate::automation::files::utl::write(&u), LEVEL_65_MAGE);
+    let mut w = World::new();
+    let ch = Character::default();
+    let decided = |w: &World, ch: &Character, id| {
+        assert!(!p.needs_appraisal(w, ch, id), "{id:?} decided unseen");
+        p.classify(w, ch, id).map(|r| (r.name.clone(), r.action))
+    };
+    // A scroll of a spell the character doesn't know: read when it can be learned, else kept.
+    let scroll = item(
+        &mut w,
+        1,
+        "Scroll of Flame Bolt VII",
+        item_type::WRITABLE,
+        5000,
+    );
+    let learnable = Character {
+        item_spell_unknown: true,
+        item_learnable: true,
+        ..Character::default()
+    };
+    assert_eq!(
+        decided(&w, &learnable, scroll),
+        Some((
+            "Scrolls of spells you can learn now, to read".into(),
+            LootAction::Read
+        ))
+    );
+    let unknown = Character {
+        item_spell_unknown: true,
+        ..Character::default()
+    };
+    assert_eq!(
+        decided(&w, &unknown, scroll),
+        Some((
+            "Scrolls of spells you can't learn yet, kept for later".into(),
+            LootAction::Keep
+        ))
+    );
+    // A scroll of a spell already known is left.
+    assert_eq!(
+        decided(&w, &ch, scroll),
+        Some(("Leave the rest".into(), LootAction::NoLoot))
+    );
+    let scarab = item(
+        &mut w,
+        2,
+        "Pyreal Scarab",
+        item_type::SPELL_COMPONENTS,
+        1000,
+    );
+    assert_eq!(
+        decided(&w, &ch, scarab),
+        Some((
+            "Pyreal Scarabs for level VI spells".into(),
+            LootAction::KeepUpTo(75)
+        ))
+    );
+    let rag = item(&mut w, 3, "Torn Cloak", item_type::CLOTHING, 5);
+    assert_eq!(
+        decided(&w, &ch, rag),
+        Some(("Leave the rest".into(), LootAction::NoLoot))
+    );
+}
+
 #[test]
 fn the_editors_test_says_the_rule_that_decides_and_how_each_requirement_fares() {
     use super::Decided;

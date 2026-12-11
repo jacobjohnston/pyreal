@@ -20,6 +20,7 @@ use super::automation::{
     AutomationRequest, CombatRequest, HuntAsk, LootAsk, MetaRequest, NamedAct, NamedKind, ReachAsk,
     RechargeAsk, RunState, RECHARGE_VITALS,
 };
+use super::rynth_settings::{Code, Val};
 
 /// A Loaded files row as the automation requests name it.
 #[must_use]
@@ -73,8 +74,8 @@ pub fn file_verbs(k: FileKind, in_use: bool) -> Vec<(FileVerb, Option<String>)> 
                     "Record a route in the Navigation window to make a new one.",
                 ),
                 FileKind::Loot => (
-                    "Pyreal has no loot editor yet: a loot profile is saved by the tool that made it.",
-                    "Pyreal has no loot editor yet: make a loot profile in VTClassic or RynthAi and put it in the Loot folder.",
+                    "A loot profile is edited and saved in the Loot Editor.",
+                    "A new loot profile is made with New in the Loot Editor.",
                 ),
                 _ => (
                     "Pyreal doesn't edit metas: a meta is saved by the tool that made it.",
@@ -151,6 +152,15 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
         WindowId::CommandButtons => Glyph::SquaresFour,
         _ => return None,
     })
+}
+
+/// The setting of the looter's Loot Mode: the Rynth looter's, or Pyreal's.
+const fn loot_mode_key(rynth: bool) -> &'static str {
+    if rynth {
+        "rynth.loot_mode"
+    } else {
+        "loot.mode"
+    }
 }
 
 /// Whether window `id` is drawn at the dashboard's Size, its frame and its size with it.
@@ -241,21 +251,23 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::Items => WindowId::Items,
         Window::Character | Window::Skills => WindowId::Character,
         Window::Spells => WindowId::Actions,
-        Window::Quests => WindowId::Journal,
+        Window::Quests | Window::QuestTimers => WindowId::Journal,
+        Window::DirtyFighting => WindowId::RynthSettings,
         Window::Fellowship => WindowId::Social,
         Window::ReportProblem => WindowId::BugReport,
-        // Buffing, Meta, Trade shop and Rates opened the Automation window, which is gone.
+        // Buffing, Meta and Trade shop opened the Automation window, which is gone. Item Counts
+        // and the Experience Tracker are on the HUD (`rynthai_has`).
         Window::Buffing
         | Window::Meta
         | Window::TradeShop
-        | Window::Automation
+        | Window::ExperienceTracker
         | Window::Plugins
         | Window::ItemCounts
         | Window::Characters => return None,
     })
 }
 
-const ALL_WINDOWS: [Window; 23] = [
+const ALL_WINDOWS: [Window; 25] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
@@ -278,7 +290,9 @@ const ALL_WINDOWS: [Window; 23] = [
     Window::ReportProblem,
     Window::CommandButtons,
     Window::TradeShop,
-    Window::Automation,
+    Window::ExperienceTracker,
+    Window::QuestTimers,
+    Window::DirtyFighting,
 ];
 
 /// The feature behind each of the panel's keys that has one.
@@ -325,6 +339,15 @@ const PATROL_ROW: &str = "Dungeon patrol";
 
 /// What it shows while a dungeon explore, which the Patrol key starts with Explore chosen, runs.
 const EXPLORE_ROW: &str = "Dungeon explore";
+
+/// The Patrol drawer's and the Options menu's settings that are engine settings, as the Settings
+/// window binds them: each one's key and how its value is written.
+const KNOB_SETTINGS: [(Setting, &str, Code); 4] = [
+    (Setting::AvoidHazards, "hunt.avoid_floors", Code::Flag),
+    (Setting::DistanceFromWalls, "hunt.wall_metres", Code::Num),
+    (Setting::FightSelected, "combat.selected_first", Code::Flag),
+    (Setting::DebuffAll, "combat.debuff_all", Code::Flag),
+];
 
 /// The Patrol drawer's settings that Where to Hunt has.
 const PATROL_TUNES: [(Setting, Tune); 4] = [
@@ -494,11 +517,14 @@ impl Windows {
         };
         let has: Vec<Window> = ALL_WINDOWS
             .into_iter()
-            .filter(|w| place(*w).is_some_and(|id| self.offers(id)))
+            .filter(|w| self.rynthai_has(state, *w))
             .collect();
         let open: Vec<Window> = ALL_WINDOWS
             .into_iter()
-            .filter(|w| place(*w).is_some_and(|id| self.is_open(id)))
+            .filter(|w| match w {
+                Window::ExperienceTracker => self.xp_tracker.on,
+                _ => place(*w).is_some_and(|id| self.is_open(id)),
+            })
             .collect();
         let mut files = Vec::new();
         for (kind, named) in [
@@ -619,6 +645,14 @@ impl Windows {
             pet: None,
         };
         let sort_refused = super::sort::refusal(state);
+        // The picked looter's Loot Mode, for the star by the loot profile.
+        let loot_rares = a.loot.as_ref().map(|l| Switch {
+            on: a
+                .knobs
+                .get(loot_mode_key(l.rynth))
+                .is_some_and(|v| v == "rares"),
+            not: switch(BotFeature::Loot).not,
+        });
         View {
             colours: self.options_page.rynth_colours.custom().copied(),
             in_world: state.in_world,
@@ -677,6 +711,7 @@ impl Windows {
             run_since: self.rynthai.run_since,
             client_since: started,
             files,
+            loot_rares,
             settings,
             remote,
             patrol: panel::Patrol {
@@ -685,6 +720,19 @@ impl Windows {
             },
             selected: state.target.as_ref().map(|t| t.name.clone()),
             hunt_window: self.hunt_window(state),
+        }
+    }
+
+    /// Whether the panel's window `w` has something behind it now.
+    fn rynthai_has(&self, state: &GameState, w: Window) -> bool {
+        match w {
+            Window::ItemCounts => {
+                state.in_world && state.allows_feature(super::item_counts::FEATURE)
+            }
+            Window::ExperienceTracker => {
+                state.in_world && state.allows_feature(crate::ui::session_rates::FEATURE)
+            }
+            _ => place(w).is_some_and(|id| self.offers(id)),
         }
     }
 
@@ -735,6 +783,16 @@ impl Windows {
             #[allow(clippy::cast_precision_loss)]
             // LINT-OK: hundredths of a setting in the hundreds at most.
             settings.push((s, v as f32 / 100.0));
+        }
+        for (s, key, code) in KNOB_SETTINGS {
+            #[allow(clippy::cast_possible_truncation)]
+            // LINT-OK: a setting well within f32.
+            let v = match a.knobs.get(key).and_then(|w| code.read(w)) {
+                Some(Val::Bool(on)) => f32::from(u8::from(on)),
+                Some(Val::Num(n)) => n as f32,
+                _ => continue,
+            };
+            settings.push((s, v));
         }
         settings
     }
@@ -874,6 +932,16 @@ impl Windows {
         self.automation.combat_request(CombatRequest::Reach(ask));
     }
 
+    /// Loot Mode's star: the picked looter's mode, shown at once and asked of the client.
+    fn rynthai_loot_rares(&mut self, on: bool) {
+        let rynth = self.automation.view.loot.as_ref().is_some_and(|l| l.rynth);
+        let key = loot_mode_key(rynth);
+        let value = if on { "rares" } else { "profile" };
+        self.automation.view.knobs.insert(key, value.to_owned());
+        self.automation
+            .request(AutomationRequest::Knob(key, value.to_owned()));
+    }
+
     /// A change in the Outdoor Hunt window: shown at once, and asked of the client.
     pub(super) fn rynthai_hunt(&mut self, set: panel::HuntSet) {
         let metres = |v: f32| u32::try_from(pyreal_primitives::num::to_i32(v.round())).unwrap_or(0);
@@ -1004,6 +1072,18 @@ impl Windows {
         }
     }
 
+    /// A setting of [`KNOB_SETTINGS`] changed: shown at once, and asked of the client.
+    fn rynthai_knob(&mut self, s: Setting, v: f32) {
+        let Some((_, key, code)) = KNOB_SETTINGS.into_iter().find(|(k, _, _)| *k == s) else {
+            return;
+        };
+        let Some(word) = code.write(&Val::Num(f64::from(v))) else {
+            return;
+        };
+        self.automation.view.knobs.insert(key, word.clone());
+        self.automation.request(AutomationRequest::Knob(key, word));
+    }
+
     /// A Recharge drawer setting changed: shown at once, and asked of the client.
     pub(super) fn rynthai_recharge(&mut self, s: Setting, v: f32) {
         let on = v > 0.5;
@@ -1075,9 +1155,34 @@ impl Windows {
                         .request(AutomationRequest::Switch { feature: f, on });
                 }
             }
+            Request::Toggle(Window::ExperienceTracker) => {
+                let on = !self.xp_tracker.on;
+                self.xp_tracker.on = on;
+                out.settings
+                    .push((super::xp_tracker::ON_KEY.into(), on.to_string()));
+            }
             Request::Toggle(w) => {
                 if let Some(id) = place(w) {
                     self.toggle(id, now);
+                }
+            }
+            // As the Settings window's Item Counts button does.
+            Request::Open(Window::ItemCounts) => {
+                if !self.show_item_counts {
+                    out.settings.push(("item-counts".into(), "true".into()));
+                }
+                self.open(WindowId::Inventory, now);
+            }
+            Request::Open(w) => {
+                match w {
+                    Window::QuestTimers => self.show_journal_tab(super::JournalTab::Timers),
+                    Window::DirtyFighting => {
+                        self.rynth_settings.show_tab("Combat");
+                    }
+                    _ => {}
+                }
+                if let Some(id) = place(w) {
+                    self.open(id, now);
                 }
             }
             Request::Why => {
@@ -1137,6 +1242,9 @@ impl Windows {
                 | Setting::Blast),
                 v,
             ) => self.rynthai_reach(s, v),
+            Request::Set(s, v) if KNOB_SETTINGS.iter().any(|(k, _, _)| *k == s) => {
+                self.rynthai_knob(s, v);
+            }
             Request::Set(s, v) => match PATROL_TUNES.into_iter().find(|(k, _)| *k == s) {
                 Some((_, tune)) => {
                     let n = pyreal_primitives::num::to_i32((v * 100.0).round());
@@ -1169,6 +1277,11 @@ impl Windows {
             }
             Request::ResetRates => self.xp_tracker.rates.reset(now),
             Request::Hunt(set) => self.rynthai_hunt(set),
+            Request::LootRares(on) => self.rynthai_loot_rares(on),
+            // The cell is read from the next frame's game, as a typed command reads it.
+            Request::Hazard(mark) => {
+                self.automation_word(&["hazard", if mark { "add" } else { "del" }]);
+            }
             Request::Choose(k @ (FileKind::Profile | FileKind::Layout), i) => {
                 let name = self
                     .rynthai
