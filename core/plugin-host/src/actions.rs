@@ -142,6 +142,13 @@ impl Kind {
         }
     }
 
+    /// Whether it waits while the player has the controls, as automation's own do: a cast, an
+    /// attack or a stance change.
+    #[must_use]
+    pub const fn yields_to_player(&self) -> bool {
+        matches!(self, Self::Cast(_) | Self::Attack(_) | Self::CombatMode(_))
+    }
+
     /// Whether the client's item lock must be free before it is sent, and whether it takes the
     /// lock itself.
     fn uses_item_lock(&self) -> bool {
@@ -1360,6 +1367,14 @@ impl ActionQueue {
     /// its target is no longer the selection. Asking clears it.
     pub fn take_abort_swing(&mut self) -> bool {
         std::mem::take(&mut self.abort_swing)
+    }
+
+    /// Whether the action in flight is a cast of `plugin`'s.
+    #[must_use]
+    pub fn casting(&self, plugin: &str) -> bool {
+        self.sent
+            .as_ref()
+            .is_some_and(|s| s.q.plugin == plugin && matches!(s.q.plan.kind, Kind::Cast(_)))
     }
 
     /// Whether anything is queued or in flight.

@@ -41,10 +41,10 @@ domains = ["example.org"]         # the hosts its HTTPS requests may reach, and 
   permissions. A misspelt one must not be silently dropped. A repeated key is an error of the TOML
   itself.
 - `id`: labels of lowercase letters, digits and `-`, each starting with a letter, separated by
-  single dots, at least two labels, at most 128 bytes. An id whose first label is `dereth` is
-  kept for the client itself (its plugin panel, its stores and its import folder are kept under
-  `dereth.plugins`) and is refused, by the host, the launcher and every tool that reads a
-  manifest.
+  single dots, at least two labels, at most 128 bytes. An id whose first label is `dereth` or
+  `pyreal` is kept for the client itself (its plugin panel, its stores and its import folder are
+  kept under `dereth.plugins`, and its meta runner is `pyreal.metas`) and is refused, by the host,
+  the launcher and every tool that reads a manifest.
 - `version`: `MAJOR.MINOR.PATCH` with no leading zeros, optionally followed by `-pre` and `+build`.
 - `api`: `MAJOR.MINOR`. A host runs a plugin when the majors are equal and the host's minor is at
   least the plugin's.

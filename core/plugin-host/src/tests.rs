@@ -585,6 +585,27 @@ fn a_second_claim_on_a_verb_or_a_claim_on_the_hosts_own_is_refused() {
 }
 
 #[test]
+fn the_bots_command_words_are_kept_for_the_clients_automation() {
+    let main = r#"
+        for _, verb in ipairs({ "vt", "RA", "mt", "ub" }) do
+            local ok, err = pcall(commands.add, verb, "", function() end)
+            print(verb, ok, string.find(tostring(err), "kept for the client's automation", 1, true) ~= nil)
+        end
+        "#;
+    let mut h = Harness::new(vec![package("test.claimer", main, "")]);
+    h.frame();
+    assert_eq!(
+        h.console("test.claimer"),
+        [
+            "vt\tfalse\ttrue",
+            "RA\tfalse\ttrue",
+            "mt\tfalse\ttrue",
+            "ub\tfalse\ttrue"
+        ]
+    );
+}
+
+#[test]
 fn timers_fire_on_the_frame_clock_and_repeat_without_bursting() {
     let mut h = Harness::new(vec![package(
         "test.timer",
@@ -1875,9 +1896,11 @@ fn a_package_in_the_clients_own_namespace_is_refused_and_reaches_none_of_the_hos
         print("read", files.data("import/profile.utl"))
         print("write", pcall(files.save_data, "import/planted.met", "planted"))
         "#;
+    // The meta runner's id is the host's too: a plugin can't stand in for it.
     let mut h = Harness::new(vec![
         package(super::HOST_ID, main, ""),
         package("dereth.other", main, ""),
+        package(crate::automation::metas::RUNNER, main, ""),
     ]);
     h.host = std::mem::replace(
         &mut h.host,
@@ -1892,9 +1915,9 @@ fn a_package_in_the_clients_own_namespace_is_refused_and_reaches_none_of_the_hos
     )
     .with_files(Box::new(files));
     h.frame();
-    assert!(h.host.plugins().is_empty(), "neither loads");
+    assert!(h.host.plugins().is_empty(), "none loads");
     let told = h.printed_text();
-    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told.len(), 3, "{told:?}");
     assert!(
         told.iter()
             .all(|t| t.contains("was not loaded") && t.contains("kept for the client itself")),

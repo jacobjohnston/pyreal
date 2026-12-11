@@ -119,6 +119,8 @@ pub struct LowPower {
     /// On while the window isn't the active one, whatever runs.
     background: bool,
     tick_ms: Option<u32>,
+    /// Something runs ([`Running::any`]).
+    running: bool,
     showing: bool,
     /// When the card was last drawn, on the frame clock.
     card_at: Option<f64>,
@@ -164,6 +166,14 @@ impl LowPower {
     pub fn set_automatic(&mut self, on: bool, running: Running) {
         self.automatic = on;
         self.tick_ms = Some(running.tick_ms());
+        self.running = running.any();
+    }
+
+    /// The rate of what runs, while something does: a frame slowed in the background is never
+    /// slower.
+    #[must_use]
+    pub fn running_tick_ms(&self) -> Option<u32> {
+        self.tick_ms.filter(|_| self.running)
     }
 
     /// The milliseconds between frames while it shows.
@@ -283,6 +293,16 @@ mod tests {
             moves: true,
         };
         assert_eq!(both.tick_ms(), 100);
+        let mut lp = LowPower::default();
+        assert_eq!(lp.running_tick_ms(), None);
+        lp.set_automatic(false, fight);
+        assert_eq!(
+            lp.running_tick_ms(),
+            Some(100),
+            "what runs paces the background"
+        );
+        lp.set_automatic(false, Running::default());
+        assert_eq!(lp.running_tick_ms(), None, "nothing runs");
     }
 
     /// The switch turns it on only while the window isn't the active one and something unattended

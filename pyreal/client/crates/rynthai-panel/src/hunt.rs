@@ -625,6 +625,12 @@ thread_local! {
     static TYPING: RefCell<Vec<Typing>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Whether one of the Outdoor Hunt window's number boxes drawn at `now` has the keyboard.
+#[must_use]
+pub fn typing(now: f64) -> bool {
+    TYPING.with(|all| all.borrow().iter().any(|t| t.at >= now))
+}
+
 /// A box showing `shown` and its unit that a number can be typed into. A click gives it the keyboard with the
 /// number selected, so typing replaces it; Enter or a press anywhere else enters it and Escape
 /// leaves it as it was. The text to enter, on the frame it is entered.

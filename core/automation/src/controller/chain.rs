@@ -229,10 +229,11 @@ impl<W: World> Automation<W> {
     /// A meta's option line (`EnableCombat`, `EnableBuffing`, `EnableLooting`, `EnableNav`) while
     /// the meta is on: off rests a feature that is on, on wakes it. A free feature that is off is
     /// switched on, and goes off with the meta. Auto-Heal never rests while Auto-Combat is on.
-    /// `EnableNav` rests the meta's route when it walks one.
+    /// `EnableNav` rests the meta's route when it walks one. A feature a plugin holds is left to
+    /// it.
     ///
     /// # Errors
-    /// No meta is on, or Auto-Heal asked to rest.
+    /// No meta is on, a plugin holds the feature, or Auto-Heal asked to rest.
     pub fn meta_option(&mut self, world: &mut W, f: BotFeature, on: bool) -> Result<(), String> {
         if self.meta.is_none() {
             return Err("No meta is on.".to_owned());
@@ -246,6 +247,7 @@ impl<W: World> Automation<W> {
             f
         };
         let by = self.meta_words();
+        self.meta_leased(f, on, &by)?;
         if on {
             if self.resting.remove(&f).is_some() {
                 self.line(
@@ -296,6 +298,7 @@ impl<W: World> Automation<W> {
                 }
             }
             Some(name) => {
+                self.meta_leased(r, true, &by)?;
                 if self.resting.remove(&r).is_some() {
                     self.line(
                         LineKind::Note,
@@ -314,6 +317,21 @@ impl<W: World> Automation<W> {
             }
         }
         Ok(())
+    }
+
+    /// The meta's switch of `f` refused while a plugin runs it, or turned it on and the meta
+    /// would rest it.
+    fn meta_leased(&mut self, f: BotFeature, on: bool, by: &str) -> Result<(), String> {
+        let Some(l) = self.leases.get(&f).filter(|l| l.runs || !on) else {
+            return Ok(());
+        };
+        let why = Self::held_by(f, l);
+        let asked = if on { "on" } else { "off" };
+        self.line(
+            LineKind::Refusal,
+            &format!("{by} asked to turn {} {asked}. {why}", f.name()),
+        );
+        Err(why)
     }
 
     /// `f` rests: its switch stays on, its activities stop until it wakes.

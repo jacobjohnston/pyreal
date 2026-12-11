@@ -208,6 +208,46 @@ fn ruby_to_the_sack() -> UiRequest {
 }
 
 #[test]
+fn new_loot_auto_cram_put_in_another_side_pack_still_goes_to_its_rules_pack() {
+    const BAG: ObjectId = ObjectId(0x8000_0208);
+    let mut state = carrying();
+    state
+        .side_packs
+        .push((item(BAG, "Bag", item_type::CONTAINER, 1), Vec::new()));
+    let mut h = settled(&state);
+    state.pack.push(item(RUBY, "Ruby", item_type::GEM, 1));
+    after(&mut h, &state, 0.5);
+    // Auto Cram sends it to the bag; the move lands a moment later.
+    h.ui.windows.sorter.note_moved(&[RUBY.0], h.ui.time);
+    assert!(
+        sort_runs(&after(&mut h, &state, 4.0)).is_empty(),
+        "the cram is waited for"
+    );
+    let ruby = state.pack.pop().unwrap();
+    state.side_packs[1].1.push(ruby);
+    let out = after(&mut h, &state, 0.5);
+    assert_eq!(sort_runs(&out), [&ruby_to_the_sack()]);
+    assert!(h.ui.windows.sorter.new_loot.is_empty());
+}
+
+#[test]
+fn new_loot_the_player_moves_to_a_side_pack_by_hand_stays_there() {
+    const BAG: ObjectId = ObjectId(0x8000_0208);
+    let mut state = carrying();
+    state
+        .side_packs
+        .push((item(BAG, "Bag", item_type::CONTAINER, 1), Vec::new()));
+    let mut h = settled(&state);
+    state.pack.push(item(RUBY, "Ruby", item_type::GEM, 1));
+    after(&mut h, &state, 0.5);
+    let ruby = state.pack.pop().unwrap();
+    state.side_packs[1].1.push(ruby);
+    after(&mut h, &state, 0.5);
+    assert!(h.ui.windows.sorter.new_loot.is_empty());
+    assert!(sort_runs(&after(&mut h, &state, 5.0)).is_empty());
+}
+
+#[test]
 fn an_item_a_combine_makes_moves_as_soon_as_the_use_is_over() {
     let mut state = carrying();
     let mut h = settled(&state);

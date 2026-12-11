@@ -38,6 +38,9 @@ applied what settled it, after that frame's state events.
 | `refused by the client` | the client's own checks stopped it: nothing was sent (a use while busy, an item already moving, a spell the character cannot cast) |
 | `target_gone` | an attack's target stopped being the selection before the attack was answered: its swing was dropped, or cancelled if it had gone out, and never lands on what is selected now ([automation](automation.md)) |
 | `denied_by_world` | the world does not allow the action's automation domain without a gesture |
+| `automation_running` | the client's own automation works in the action's domain, or moves the character, and the action had no gesture behind it ([automation](automation.md#the-control-lease-automation)) |
+| `automation_paused` | the plugin holds an activity in the action's domain and the client's automation is paused; no gesture was behind it |
+| `player_moving` | the plugin holds an activity in the action's domain, the player has the controls, and the action is a cast, attack or stance change with no gesture behind it (a movement: [navigation](nav.md)) |
 | `unavailable` | the host has no way to carry it out, so nothing was sent. `unavailable (why)` is one the host cannot carry out just now |
 
 **Which refusal is an action's.** A server refusal names no request: `Communication_WeenieError`

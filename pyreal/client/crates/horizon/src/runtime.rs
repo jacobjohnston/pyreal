@@ -739,11 +739,13 @@ impl HorizonFrontEnd {
             }
         }
         // A key typed in a popped-out window is that window's while a text box of it has the
-        // keyboard, and Escape is always its own; the key bindings page takes any key.
+        // keyboard, its step list's own keys while the list has it, and Escape is always its own;
+        // the key bindings page takes any key.
         let mut pane = match event {
-            HostEvent::KeyboardInput { key, .. } if !laying_out && !self.capturing_key() => {
-                self.ui.panes.takes_key(key.virtual_key)
-            }
+            HostEvent::KeyboardInput { key, .. } if !laying_out && !self.capturing_key() => self
+                .ui
+                .panes
+                .takes_key(key.virtual_key, self.frame_input.ctrl),
             _ => None,
         };
         let f = &mut self.frame_input;
@@ -815,9 +817,11 @@ impl HorizonFrontEnd {
                 if matches!(key.virtual_key, 0x11 | 0xA2 | 0xA3) {
                     f.ctrl = *pressed;
                 }
-                // Keys go to the text box that has the keyboard, and never on to the world; a
-                // release is still forwarded so no action stays held.
-                if (self.ui.text_focus || laying_out || pane.is_some()) && *pressed && !switch {
+                // Keys go to the text box that has the keyboard, and the step list's own keys to
+                // it, and never on to the world; a release is still forwarded so no action stays
+                // held.
+                let kept = self.ui.text_focus || self.ui.windows.keeps_key(key.virtual_key, f.ctrl);
+                if (kept || laying_out || pane.is_some()) && *pressed && !switch {
                     forward = false;
                 }
                 // Control-C or Control-Insert copying the log's selection is the interface's: the
@@ -962,8 +966,9 @@ impl HorizonFrontEnd {
         // A right-click on something in the world other than a creature opens what can be done
         // with it.
         cx.set_right_click_menu(true);
-        // The shortcut slots holding command buttons are not empty to the runtime.
-        cx.set_held_shortcut_slots(self.ui.windows.command_buttons.held_slots());
+        // The shortcut slots holding command buttons are not empty to the runtime, while
+        // RynthSuite is on.
+        cx.set_held_shortcut_slots(self.ui.windows.bar_button_slots());
         if let Some(id) = cx.take_world_menu() {
             self.ui.windows.ask_world_menu(id);
         }
@@ -1788,6 +1793,9 @@ impl HorizonFrontEnd {
                 "minimap-rotates" => options.minimap_rotates = value == "true",
                 "assess-on-hover" => options.assess_on_hover = value == "true",
                 "assess-looted" => options.assess_looted = value == "true",
+                crate::options::CHARACTER_BACKUP_KEY => {
+                    options.character_backup = value == "true";
+                }
                 "spell-dimming" => options.spell_dimming = value == "true",
                 "combat-ammo" => options.combat_ammo = value == "true",
                 "dual-wield-main-hand" => options.dual_wield_main_hand = value == "true",
@@ -2368,8 +2376,8 @@ impl HorizonFrontEnd {
         self.ui.windows.take_player_shop_requests()
     }
 
-    /// The Keep and Junk marks of the items carried while Auto-Loot or Auto-Sell is on, by item
-    /// id, and a count that moves whenever they change.
+    /// The Keep and Junk marks of the items carried, by item id, and a count that moves whenever
+    /// they change.
     #[must_use]
     pub fn automation_marks(
         &self,
@@ -2379,6 +2387,12 @@ impl HorizonFrontEnd {
     ) {
         let (n, m) = &self.ui.windows.automation_marks;
         (*n, m)
+    }
+
+    /// Items automation sent out of the main pack: the Sort Into rules still apply to them.
+    pub fn note_automation_moved(&mut self, items: &[u32]) {
+        let now = self.ui.time;
+        self.ui.windows.sorter.note_moved(items, now);
     }
 
     /// Tidy the main pack as its Tidy button does, for Auto-Loot.

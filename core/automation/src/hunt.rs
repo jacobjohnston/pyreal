@@ -33,7 +33,7 @@ use pyreal_plugin_api::{AutoDomain, BotFeature};
 use crate::action::{Action, ActionKind};
 use crate::activity::{
     Activity, After, Answer, Priority, Report, Signal, Step, View, Want, GAVE_WAY, LET_GO,
-    PLAYER_TOOK_OVER,
+    PLAYER_TOOK_OVER, TRAVELLING,
 };
 use crate::clock::Budget;
 use crate::combat::{CombatHandle, FixtureKind};
@@ -73,6 +73,8 @@ const KEY_TRIES: usize = 4;
 /// How near its jump point a route walks before it jumps, metres: a jump a few metres short of a
 /// ledge or a stepping stone falls short.
 const JUMP_REACH: f32 = 1.0;
+/// How long after a death a move counts as the death's, not one that pauses Hunting an area.
+const AFTER_DEATH: Duration = Duration::from_secs(60);
 /// A room's middle may be inside its furniture, so it is reached from at least this far, metres.
 const ROOM_REACH: f32 = 3.0;
 
@@ -1095,6 +1097,16 @@ struct State {
     /// between, it starts afresh where the character stands, as RynthAi's hunt does.
     area_was_on: bool,
     area_on_now: bool,
+    /// Where the character stood at Hunting an area's last tick and when, whether it has been in
+    /// portal space since, whether the player's trip was under way, and when it last died: for a
+    /// move the hunt didn't make.
+    area_seen: Option<(Place, Duration)>,
+    area_in_space: bool,
+    area_travelling: bool,
+    area_deaths: Option<u32>,
+    area_died_at: Option<Duration>,
+    /// Hunting an area paused, after a move it didn't make left the character outside the area.
+    area_paused: bool,
     // Both.
     /// Where the walk in flight goes and how near: one that ends farther off stopped short.
     walk_goal: Option<(Place, f32)>,
@@ -1581,19 +1593,16 @@ fn walk<C: From<Command>>(to: Place, within: f32, metres: f32, what: &str) -> St
     )
 }
 
-/// How far a walk keeps from a spot where lava or acid hurt the character, metres: the floor
-/// that hurts reaches beyond where it was first felt.
-const HAZARD_KEEP: f32 = 6.0;
 /// How far a dungeon's walks keep from a portal, metres.
 const PORTAL_KEEP: f32 = 2.5;
 
-/// How far round a spot that hurt a walk steps at a time: the cosine of 45 degrees.
-const HAZARD_ARC_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// How far round a portal a walk steps at a time: the cosine of 45 degrees.
+const ROUND_ARC_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 impl State {
-    /// The walk to `to` from `here`, round the spots where lava or acid hurt the character: a
-    /// way that passes within [`HAZARD_KEEP`] of one walks first to its edge and round it, a
-    /// step at a time, toward the side `to` lies on. A target that is itself in one is walked to.
+    /// The walk to `to` from `here`, round a portal an area hunt keeps off ([`Self::detour`]): a
+    /// way that passes within [`PORTAL_KEEP`] of one walks first to its edge and round it, a step
+    /// at a time, toward the side `to` lies on.
     fn walk_round<C: From<Command>>(
         &mut self,
         here: Option<Place>,
@@ -1615,8 +1624,8 @@ impl State {
     }
 
     /// The walk of a route's leg to `to`: steered as RynthAi walks a route, and run on from to
-    /// `next` when there is one, its corner rounded when it is a plain point. Round a floor that
-    /// hurt, it is walked as [`Self::walk_round`] walks any place.
+    /// `next` when there is one, its corner rounded when it is a plain point. Round a portal, it
+    /// is walked as [`Self::walk_round`] walks any place.
     #[allow(clippy::too_many_arguments)]
     fn walk_leg<C: From<Command>>(
         &mut self,
@@ -1730,6 +1739,75 @@ impl State {
         }
     }
 
+    /// A teleport Hunting an area didn't make, or the player's trip from Travel, that leaves the
+    /// character outside the area pauses it rather than walking back. A death's is the hunt's own
+    /// way back. It goes on once the character is inside the area again.
+    fn watch_area_move(&mut self, w: &Observation, now: Duration) {
+        let dead = w.character.as_ref().is_some_and(|c| c.dead());
+        if dead || self.area_deaths.is_some_and(|d| w.deaths > d) {
+            self.area_died_at = Some(now);
+        }
+        self.area_deaths = Some(w.deaths);
+        if w.portal_space || w.recalling {
+            self.area_in_space = true;
+            self.area_seen = None;
+            return;
+        }
+        let here = w.position;
+        let jumped = match (self.area_seen, here) {
+            (Some((was, at)), Some(h)) => {
+                now.saturating_sub(at) <= following::TELEPORT_TICK
+                    && h.across(&was) > following::TELEPORT_JUMP
+            }
+            _ => false,
+        };
+        self.area_seen = here.map(|h| (h, now));
+        let trip_over = std::mem::replace(&mut self.area_travelling, w.travelling) && !w.travelling;
+        if w.travelling {
+            // The trip is judged where it ends.
+            return;
+        }
+        let moved = std::mem::take(&mut self.area_in_space) || jumped;
+        let (Some(h), Some(c)) = (here, self.centre) else {
+            return;
+        };
+        let outside = !self.in_dungeon(&h) && h.across(&c) > self.roam_radius();
+        if self.area_paused {
+            if !outside && !self.in_dungeon(&h) {
+                self.area_paused = false;
+                self.note("The character is back in the area, so it goes on.");
+            }
+            return;
+        }
+        // A landing soon after a death, its recall included, is the death's.
+        let death = self
+            .area_died_at
+            .is_some_and(|t| now.saturating_sub(t) < AFTER_DEATH);
+        if !(moved || trip_over) || !outside || death {
+            return;
+        }
+        self.area_paused = true;
+        self.roam = None;
+        self.walks = None;
+        self.hunting = None;
+        self.hunt_walk = None;
+        self.until = None;
+        let how = if trip_over {
+            "Your trip from Travel"
+        } else {
+            "A teleport it didn't make"
+        };
+        let line = format!(
+            "{how} left the character {} metres from the area's middle, so it paused. It goes on when the character is back in the area, or when you turn it off and on again.",
+            h.across(&c).round()
+        );
+        self.note(line);
+        self.say(
+            "Paused after the character was moved out of the area.",
+            true,
+        );
+    }
+
     /// Whether a roaming place near `p` was stopped short of lately.
     fn roam_skipped(&self, p: &Place, now: Duration) -> bool {
         self.roam_skips
@@ -1755,22 +1833,19 @@ impl State {
         self.until = None;
         self.fails = 0;
         self.said_outside = false;
+        self.area_paused = false;
         // A patrol started again is laid out from where the character stands.
         if self.settings.patrol {
             self.patrol = Patrol::default();
         }
     }
 
-    /// The next place round what lies between `here` and `to`: a floor that hurt, and for an
-    /// area hunt a portal seen in the dungeon, which would carry the character out of it.
+    /// The next place round what lies between `here` and `to`: for an area hunt a portal seen in
+    /// the dungeon, which would carry the character out of it. A floor that hurt is not walked
+    /// round, as RynthAi's route walks on past it and leaves the getting out to the escape.
     fn detour(&self, here: &Place, to: &Place) -> Option<(Place, &'static str)> {
-        let hurt = self.hazards.as_ref().map(crate::hazard::HazardHandle::hurt);
-        hurt.and_then(|hurt| round_hazards(here, to, &hurt))
-            .map(|p| (p, "going round the floor that hurt"))
-            .or_else(|| {
-                let portals = self.area_on_now.then_some(&self.patrol.portals)?;
-                round_spots(here, to, portals, PORTAL_KEEP).map(|p| (p, "going round a portal"))
-            })
+        let portals = self.area_on_now.then_some(&self.patrol.portals)?;
+        round_spots(here, to, portals, PORTAL_KEEP).map(|p| (p, "going round a portal"))
     }
 
     /// Leave monster `id` alone for [`HUNT_SKIP`], saying why.
@@ -2051,7 +2126,7 @@ impl State {
     /// A walk failed for `why`: a door to open, or one more failure toward passing it over.
     /// Answers whether the point or room is to be passed over.
     fn walk_failed(&mut self, why: &str, w: &Observation) -> bool {
-        if why == GAVE_WAY || why == PLAYER_TOOK_OVER || why == LET_GO {
+        if why == GAVE_WAY || why == PLAYER_TOOK_OVER || why == LET_GO || why == TRAVELLING {
             return false;
         }
         self.see_levers(w);
@@ -2637,13 +2712,8 @@ fn at_portal(portals: &[Place], p: &Place) -> bool {
         .any(|x| (x.global().2 - p.global().2).abs() < 3.0 && x.across(p) <= PORTAL_KEEP)
 }
 
-/// The next place on the way from `here` to `to` round the spots in `hurt` (see
-/// [`State::walk_round`]); `None` when the way passes none.
-pub(crate) fn round_hazards(here: &Place, to: &Place, hurt: &[Place]) -> Option<Place> {
-    round_spots(here, to, hurt, HAZARD_KEEP)
-}
-
-/// [`round_hazards`] keeping `room` metres from each of `spots`.
+/// The next place on the way from `here` to `to` round `spots`, keeping `room` metres from each
+/// (see [`State::walk_round`]); `None` when the way passes none.
 fn round_spots(here: &Place, to: &Place, spots: &[Place], room: f32) -> Option<Place> {
     let (hx, hy, hz) = here.global();
     let (tx, ty, _) = to.global();
@@ -2689,7 +2759,7 @@ fn round_spots(here: &Place, to: &Place, spots: &[Place], room: f32) -> Option<P
         turn((keep / d).clamp(-1.0, 1.0))
     } else {
         // At its edge: a step round.
-        turn(HAZARD_ARC_COS)
+        turn(ROUND_ARC_COS)
     };
     let mut p = spot.offset(east, north);
     p.z = here.z;
@@ -4177,6 +4247,7 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
                 s.note(line);
             }
         }
+        s.watch_area_move(view.world, view.now);
         // The area leashes the hunt's own walks and picks, not Auto-Combat: as RynthAi's Hunt
         // Radius, a monster in combat's range is fought wherever it stands (on 2026-12-05 ones
         // 2 metres off were passed over as outside the area until they struck). A script's fence
@@ -4191,7 +4262,7 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
         let s = self.s.borrow();
         let here = view.world.position?;
         // Struck lately: the fight has the turn, and the walk waits.
-        if view.world.threat.struck() {
+        if view.world.threat.struck() || s.area_paused {
             return None;
         }
         if !s.in_dungeon(&here) {
@@ -4245,7 +4316,7 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
         if s.sent != Some(Sent::Walk) {
             return false;
         }
-        if view.world.threat.struck() || std::mem::take(&mut s.new_portal) {
+        if view.world.threat.struck() || s.area_paused || std::mem::take(&mut s.new_portal) {
             return true;
         }
         // The monster walked to moved on from where the walk goes, a second or more into it: the
@@ -4273,7 +4344,11 @@ impl<C: From<Command>> Activity<C> for AreaHunt {
         let stuck = match answer {
             Answer::TimedOut => true,
             Answer::Failed(why) => {
-                why != LET_GO && why != GAVE_WAY && why != PLAYER_TOOK_OVER && !why.contains("door")
+                why != LET_GO
+                    && why != GAVE_WAY
+                    && why != PLAYER_TOOK_OVER
+                    && why != TRAVELLING
+                    && !why.contains("door")
             }
             _ => false,
         };

@@ -636,7 +636,7 @@ impl Hud {
                     ShortcutAction::Use { slot, primary } => {
                         let Some(s) = state.shortcuts.iter().find(|s| s.index == slot) else {
                             // A command button there sends its one line.
-                            let button = windows.command_buttons.on_bar(slot);
+                            let button = windows.bar_button(slot);
                             if let Some(b) = button.filter(|_| primary) {
                                 let line = b.line.trim();
                                 if state.in_world && state.connected && !line.is_empty() {
@@ -2333,7 +2333,7 @@ impl Hud {
                 // being dragged off it has left it.
                 let slot_no = u32::try_from(i).unwrap_or(0);
                 let button = (bar == 1 && !state.shortcuts.iter().any(|s| s.index as usize == i))
-                    .then(|| windows.command_buttons.on_bar(slot_no))
+                    .then(|| windows.bar_button(slot_no))
                     .flatten()
                     .filter(|_| {
                         !ctx.drag.as_ref().is_some_and(|d| {

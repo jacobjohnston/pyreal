@@ -897,3 +897,21 @@ fn a_mark_key_marks_the_selected_item_after_the_pack_shifts_under_the_pointer() 
         "not the helm now under the pointer"
     );
 }
+
+#[test]
+fn the_marks_reach_automation_with_auto_loot_and_auto_sell_off() {
+    let state = carrying();
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions::default());
+    h.frame(&state);
+    h.ui.windows
+        .marks
+        .set(&held(&state, SWORD), Some(Mark::Keep));
+    h.ui.windows.marks.set(&held(&state, BAG), Some(Mark::Junk));
+    h.frame(&state);
+    let (serial, marks) = &h.ui.windows.automation_marks;
+    assert!(*serial > 0);
+    assert_eq!(
+        marks.iter().map(|(id, m)| (*id, *m)).collect::<Vec<_>>(),
+        [(SWORD.0, Mark::Keep), (BAG.0, Mark::Junk)]
+    );
+}

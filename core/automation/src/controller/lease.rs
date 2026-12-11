@@ -5,7 +5,11 @@
 //! refuses it, or the player stops everything; the native feature can't be turned on meanwhile. A
 //! plugin that switches a native feature on drives it: another plugin can't take it, the player
 //! can still turn it off or take it over, and it goes off when the plugin goes. The plugin's own
-//! actions in the activity's domains pass the feature's gate as well as their domain's.
+//! actions in the activity's domains pass the feature's gate as well as their domain's, and wait
+//! while the run is paused or the player has the controls.
+//!
+//! A plugin's automated action waits too in a domain a feature of the client's own works in
+//! while that feature is on and not the plugin's ([`Automation::plugin_wait`]).
 
 use pyreal_plugin_api::{AutoDomain, BotFeature, Gate};
 
@@ -41,7 +45,7 @@ impl<W: World> Automation<W> {
         self.leases.get(&f)
     }
 
-    fn held_by(f: BotFeature, l: &Lease) -> String {
+    pub(super) fn held_by(f: BotFeature, l: &Lease) -> String {
         if l.runs {
             format!("{} is run by {} now.", f.name(), l.name)
         } else {
@@ -221,6 +225,56 @@ impl<W: World> Automation<W> {
             .find_map(|(f, _)| self.lease_refusal(world, *f, Some(domain)))
     }
 
+    /// Why plugin `plugin`'s automated action in `domain` can't go now, as its failure:
+    /// `automation_running` while a feature of the client's own that works in the domain is on
+    /// and not the plugin's; for a plugin holding an activity in the domain, `automation_paused`
+    /// while the run is paused, and `player_moving` while the player has the controls and the
+    /// action `yields` to them (a movement, cast, attack or stance change).
+    #[must_use]
+    pub fn plugin_wait(
+        &self,
+        plugin: &str,
+        domain: AutoDomain,
+        yields: bool,
+    ) -> Option<&'static str> {
+        let mine = |f: &BotFeature| self.leases.get(f).is_some_and(|l| l.plugin == plugin);
+        if self
+            .on
+            .iter()
+            .any(|f| !mine(f) && !self.resting.contains_key(f) && works_in(*f).contains(&domain))
+        {
+            return Some("automation_running");
+        }
+        let holds = self
+            .leases
+            .iter()
+            .any(|(f, l)| l.plugin == plugin && f.domains().contains(&domain));
+        if !holds {
+            None
+        } else if self.paused.is_some() {
+            Some("automation_paused")
+        } else if yields && self.controls_at.is_some() {
+            Some("player_moving")
+        } else {
+            None
+        }
+    }
+
+    /// Plugins holding an activity whose actions stopped since the last call: the run was paused
+    /// or stopped.
+    pub fn take_lease_stops(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.lease_stops)
+    }
+
+    /// Every plugin holding an activity is stopped with the run.
+    pub(super) fn stop_lease_holders(&mut self) {
+        for l in self.leases.values() {
+            if !self.lease_stops.contains(&l.plugin) {
+                self.lease_stops.push(l.plugin.clone());
+            }
+        }
+    }
+
     /// Leases that ended since the last call without their plugin letting go.
     pub fn take_lease_news(&mut self) -> Vec<LeaseNews> {
         std::mem::take(&mut self.lease_news)
@@ -263,5 +317,19 @@ impl<W: World> Automation<W> {
         !world_attended
             && self.leases.get(&f).is_some_and(|l| l.runs)
             && matches!(self.gates.get(&f), Some(Gate::AtTheKeyboard { .. }))
+    }
+}
+
+/// The domains `f` does its own work in, where a plugin's automated action waits while it is on.
+const fn works_in(f: BotFeature) -> &'static [AutoDomain] {
+    use AutoDomain::{Buff, Combat, Heal, Loot, Nav, Vendor};
+    match f {
+        BotFeature::SelfBuff => &[Buff],
+        BotFeature::Vitals => &[Heal],
+        BotFeature::Loot => &[Loot],
+        BotFeature::VendorTrip => &[Vendor],
+        BotFeature::Follow | BotFeature::CombatRoute | BotFeature::CombatRoam => &[Nav],
+        BotFeature::Combat => &[Combat],
+        BotFeature::Macros | BotFeature::MultiClient | BotFeature::CombatUnattended => &[],
     }
 }

@@ -452,8 +452,8 @@ impl<H: Host> ClientShell<H> {
             let words = host.weakness_words(&name);
             ui.set_monster_weakness(&name, words);
         }
-        // The marks of the items carried go to Auto-Loot and Auto-Sell, and a tidy Auto-Loot
-        // asks for comes back to the inventory's own.
+        // The marks of the items carried go to automation, and a tidy Auto-Loot asks for comes
+        // back to the inventory's own.
         let character = host.automation().map(|n| n.character.clone());
         if let Some(character) = character {
             let (serial, marks) = ui.automation_marks();
@@ -467,6 +467,10 @@ impl<H: Host> ClientShell<H> {
         }
         if host.take_automation_tidy() {
             ui.ask_tidy();
+        }
+        let moved = host.take_automation_moved_out();
+        if !moved.is_empty() {
+            ui.note_automation_moved(&moved);
         }
         match host.automation() {
             Some(n) => {

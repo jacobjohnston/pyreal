@@ -451,6 +451,18 @@ impl Looting {
             }
         }
         self.verdicts.retain(|id, _| inv.items.contains_key(&id.0));
+        // What the player has on the sell list, in a trade or splitting stays where it is.
+        inv.open = open.map(|c| c.0);
+        inv.trading = world.trade.open;
+        inv.held = inv
+            .items
+            .keys()
+            .copied()
+            .filter(|id| world.trade_offered(ObjectId(*id)))
+            .chain(world.shop.sell_list.iter().map(|(id, _)| id.0))
+            .chain(world.shop.pending_sell_split.map(|p| p.placeholder.0))
+            .chain(world.trade.pending_split.map(|p| p.source.0))
+            .collect();
         self.backlog = backlog;
         self.judged = judged;
         self.look_around(frame, &mut inv, open, now);
@@ -1224,7 +1236,7 @@ pub fn position_of(p: &pyreal_automation::Place) -> Position {
 
 /// Auto-Loot's settings and its profile's file name, from `auto-loot.toml`: `profile`,
 /// `fellows`, `all_corpses`, `own_corpse`, `chests`, `range`, `combine_bags`, `tidy`, `reserve`,
-/// `learn_spells`, `boost` and `loot_from` (my kills, fellowship or all corpses).
+/// `learn_spells`, `boost`, `rares_only` and `loot_from` (my kills, fellowship or all corpses).
 #[must_use]
 pub fn loot_settings(text: &str) -> (LootSettings, Option<String>, Option<String>) {
     let mut s = LootSettings::default();
@@ -1244,6 +1256,7 @@ pub fn loot_settings(text: &str) -> (LootSettings, Option<String>, Option<String
     s.own_corpse = flag("own_corpse", s.own_corpse);
     s.learn_spells = flag("learn_spells", s.learn_spells);
     s.boost = flag("boost", s.boost);
+    s.rares_only = flag("rares_only", s.rares_only);
     // Loot From, by name, over the two switches.
     if let Some(v) = doc.get("loot_from").and_then(toml::Value::as_str) {
         s.set_loot_from(v);

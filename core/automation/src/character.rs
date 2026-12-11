@@ -420,6 +420,8 @@ pub struct Character {
     pub fighting: bool,
     /// The client is still finishing an action (a cast, a use).
     pub busy: bool,
+    /// The player, not automation, cast a spell in the last few seconds.
+    pub cast_lately: bool,
     /// The client is ready for an item to be used or moved: no attack swing and no other item
     /// request under way. The stance does not matter.
     pub items_ready: bool,

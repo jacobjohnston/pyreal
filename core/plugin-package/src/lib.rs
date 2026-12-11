@@ -113,6 +113,19 @@ impl Package {
     /// [`PackageError`]: a missing or invalid manifest, a file a package may not hold, too many
     /// files or bytes, or a missing entry file.
     pub fn manifest(&self) -> Result<Manifest, PackageError> {
+        self.read_manifest(false)
+    }
+
+    /// [`Self::manifest`] of a package the host builds itself (the meta runner), whose id may be
+    /// one kept for the host.
+    ///
+    /// # Errors
+    /// As [`Self::manifest`].
+    pub fn host_manifest(&self) -> Result<Manifest, PackageError> {
+        self.read_manifest(true)
+    }
+
+    fn read_manifest(&self, host: bool) -> Result<Manifest, PackageError> {
         if self.files.len() > MAX_FILES
             || self.files.values().map(Vec::len).sum::<usize>() > MAX_BYTES
         {
@@ -138,8 +151,13 @@ impl Package {
             std::str::from_utf8(bytes).map_err(|e| PackageError::ManifestSyntax(e.to_string()))?;
         let table: toml::Table =
             toml::from_str(text).map_err(|e| PackageError::ManifestSyntax(e.to_string()))?;
-        let m = Manifest::from_value(&toml_to_value(&toml::Value::Table(table)))
-            .map_err(PackageError::Manifest)?;
+        let doc = toml_to_value(&toml::Value::Table(table));
+        let m = if host {
+            Manifest::from_host_value(&doc)
+        } else {
+            Manifest::from_value(&doc)
+        }
+        .map_err(PackageError::Manifest)?;
         if !self.files.contains_key(&m.entry) {
             return Err(PackageError::NoEntry(m.entry));
         }

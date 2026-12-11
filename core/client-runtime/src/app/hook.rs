@@ -68,6 +68,7 @@ impl<S: Shell> App<S> {
         let session = self.hook_session_facts();
         let player_moving = self.player_moving();
         let player_control = self.player_control();
+        let server_control = self.server_control();
         let output = {
             let view = self.hud.view(&self.objects);
             let player = self
@@ -116,7 +117,8 @@ impl<S: Shell> App<S> {
                 self.movement.lists.control_losses != self.hook_control_losses,
             )
             .with_player_moving(player_moving)
-            .with_player_control(player_control);
+            .with_player_control(player_control)
+            .with_server_control(server_control);
             hook.step(&mut frame);
             frame.into_output()
         };
@@ -321,6 +323,19 @@ impl<S: Shell> App<S> {
             .or_else(|| self.player_run_lock.then_some(PlayerControl::RunLock))
             .or(took)
             .or_else(|| looking.then_some(PlayerControl::Camera(CameraMove::Turned)))
+    }
+
+    /// Whether the server has control of the character's movement now: its move-to under way,
+    /// or the motions of a stance change it took control for.
+    fn server_control(&self) -> bool {
+        let controlled = self.movement.lists.controlled_by_server;
+        self.world
+            .as_ref()
+            .and_then(|w| w.character.as_ref())
+            .is_some_and(|c| {
+                let d = c.driver();
+                d.movement.is_moving_to() || (controlled && d.movement.motions_pending())
+            })
     }
 
     /// Whether a camera key that turns or tilts the view is held.

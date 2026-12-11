@@ -1168,22 +1168,29 @@ impl World {
         now: LocalTime,
         out: &mut dyn crate::NoticeSink,
     ) {
+        let (before, was_automatic) = (self.selected, self.selection_automatic);
         let attacker = self.last_attacker();
         let fresh = now.0 - self.combat.last_attacked_time < 15.0;
         let alive = self.weenie(attacker).is_some_and(|w| !w.being_removed);
         if attacker.0 != 0 && fresh && alive {
             self.set_selected_object(Some(attacker), false, out);
-            return;
+        } else {
+            self.select_next(
+                true,
+                true,
+                crate::selection::SelectionType::CompassItem,
+                false,
+                phys,
+                radar_radius,
+                out,
+            );
         }
-        self.select_next(
-            true,
-            true,
-            crate::selection::SelectionType::CompassItem,
-            false,
-            phys,
-            radar_radius,
-            out,
-        );
+        // A pick of its own is Auto Target's, never the player's selection.
+        self.selection_automatic = if self.selected == before {
+            was_automatic
+        } else {
+            self.selected.is_some()
+        };
     }
 
     /// **The tail both defender-notification handlers share, and the only writer of

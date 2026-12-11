@@ -33,8 +33,8 @@
 //! **The player and the server come first.** A movement fails `interrupted` the frame the player
 //! moves the character themselves (a movement key, the run lock, a jump), and the frame the server
 //! starts moving it (the approach to something used or attacked); after the player's own
-//! movement, a movement no gesture asked for is refused for [`PLAYER_YIELD_SECS`]. No turn is
-//! asked for while the server moves the character. While the player's own trip from the
+//! movement, a movement no gesture asked for is refused for [`PLAYER_YIELD_SECS`]. While the
+//! server has control a movement started since waits, pressing nothing and asking no turn. While the player's own trip from the
 //! interface's Travel is under way, a movement running fails `travelling` and every movement is
 //! refused `travelling`, gesture or not, until it ends.
 //!
@@ -371,6 +371,9 @@ pub struct Nav {
     player_moved: Option<f64>,
     /// The player's own trip from the interface was under way at the last step.
     trip_under_way: bool,
+    /// Since when the server has had control of the character's movement: the movement running
+    /// waits, its clock stopped.
+    server_parked: Option<f64>,
     /// The movement controls the host holds for the movement running.
     held: Vec<NavKey>,
     /// The doors the server has answered a use of as locked, until one is seen open: a move along
@@ -404,6 +407,19 @@ pub struct Nav {
     /// A straight walk gone on as a journey on foot: the journey's travel id, and the walk to
     /// take up again when it ends without arriving.
     parked: Option<(u64, Box<Running>)>,
+}
+
+impl Running {
+    /// Goes on after `waited` seconds parked: the wait counts toward no time-out, and the turn is
+    /// asked again.
+    fn resume(&mut self, waited: f64) {
+        self.started += waited;
+        self.seen += waited;
+        if let Some(best) = self.best.as_mut() {
+            best.1 += waited;
+        }
+        self.turned = None;
+    }
 }
 
 fn settled(r: &Running, result: Result<Value, String>) -> Settled {
@@ -1156,6 +1172,22 @@ impl Nav {
                 .running
                 .take()
                 .map(|r| settled(&r, Err("interrupted".into())));
+        }
+        if frame.server_control && !at_door {
+            // The server walks the character to something used: nothing of the host's moves or
+            // turns it until the server lets go.
+            self.chain = None;
+            if let Some(p) = self.run_owner.clone() {
+                self.run(frame, &p, false);
+            }
+            Self::let_go_of(frame, &mut self.held);
+            self.server_parked.get_or_insert(now);
+            return None;
+        }
+        if let Some(since) = self.server_parked.take() {
+            if let Some(r) = self.running.as_mut() {
+                r.resume(now - since);
+            }
         }
         self.watch_parked(frame, now);
         let mut r = self.running.take()?;

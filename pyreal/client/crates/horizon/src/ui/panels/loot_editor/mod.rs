@@ -266,14 +266,17 @@ impl LootEditorPanel {
         self.focus != 0 || !self.typing.is_empty()
     }
 
-    /// Escape is the window's own while it has a list, a question, a name box or a rule open.
+    /// Escape is the window's own while it has a list, a question or a name box open.
     #[must_use]
     pub fn takes_escape(&self) -> bool {
-        self.typing()
-            || self.popup.is_some()
-            || self.confirm.is_some()
-            || self.naming.is_some()
-            || self.page != Page::Rules
+        self.typing() || self.popup.is_some() || self.confirm.is_some() || self.naming.is_some()
+    }
+
+    /// Escape on a page other than the rules goes back to them. Whether it did.
+    pub fn leave_page(&mut self) -> bool {
+        let on = self.page != Page::Rules;
+        self.page = Page::Rules;
+        on
     }
 
     /// The window is closed: what was open in it is let go; the edits stay.
@@ -486,8 +489,8 @@ impl Pen<'_, '_, '_> {
         self.popup(body, covered, data);
     }
 
-    /// Escape outside a box closes the list, the question or the name box open, else leaves a
-    /// page for the rules.
+    /// Escape outside a box closes the list, the question or the name box open; the windows
+    /// leave the page.
     fn escape(&mut self) {
         use crate::ui::input::vk;
         if !self.ui.ctx.input.keys.contains(&vk::ESCAPE) {
@@ -508,8 +511,6 @@ impl Pen<'_, '_, '_> {
             return;
         } else if self.s.confirm.is_some() {
             self.s.confirm = None;
-        } else if self.s.page != Page::Rules {
-            self.s.page = Page::Rules;
         } else {
             return;
         }

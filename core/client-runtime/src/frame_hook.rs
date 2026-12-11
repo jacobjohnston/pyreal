@@ -137,6 +137,9 @@ pub struct HookFrame<'a> {
     /// walk it to something used or attacked, or through a stance change or a teleport): a hook's
     /// movement gives way to it.
     pub server_moving: bool,
+    /// Whether the server has control of the character's movement now (walking it to something
+    /// used or attacked, or through a stance change): a hook neither moves nor turns it meanwhile.
+    pub server_control: bool,
     /// The objects whose use the server answered as locked (a locked door, a locked chest) since
     /// the hook last ran.
     pub locked: &'a [pyreal_primitives::ObjectId],
@@ -640,6 +643,7 @@ impl<'a> HookFrame<'a> {
             player_moving: false,
             player_control: None,
             server_moving: false,
+            server_control: false,
             locked: &[],
             messages: &[],
             travel: &NO_TRAVEL,
@@ -691,6 +695,13 @@ impl<'a> HookFrame<'a> {
     pub fn with_control(mut self, player_input: bool, server_moving: bool) -> Self {
         self.player_input = player_input;
         self.server_moving = server_moving;
+        self
+    }
+
+    /// The same frame, saying whether the server has control of the character's movement now.
+    #[must_use]
+    pub const fn with_server_control(mut self, on: bool) -> Self {
+        self.server_control = on;
         self
     }
 

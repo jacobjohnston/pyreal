@@ -167,6 +167,9 @@ const STALE: Duration = Duration::from_secs(1);
 /// The least time between two pieces of work beside the turn, across the activities.
 pub const BACKGROUND_EVERY: Duration = Duration::from_secs(5);
 
+/// The longest a request beside the turn holds the next one back.
+pub const ASIDE_WAIT: Duration = Duration::from_secs(2);
+
 /// Where a want ranks, the least first. Equal priorities go by a stated rule: one put after
 /// another (a heal after combat, buffs after the loot run) last; then an urgent want first; then
 /// an activity in its own class before one raised into it (Auto-Buff before Boost Loot); then,
@@ -282,6 +285,8 @@ pub struct Automation<W: World> {
     /// The activities plugins hold, one holder each.
     leases: BTreeMap<BotFeature, Lease>,
     lease_news: Vec<LeaseNews>,
+    /// Plugins holding an activity whose actions stop, the run paused or stopped.
+    lease_stops: Vec<String>,
     /// How long the policy's `attended` lasts, as of the last tick.
     attended_for: Duration,
     /// Since when a feature has gone on while the player is away, carried by one that runs
@@ -290,6 +295,8 @@ pub struct Automation<W: World> {
     fight: holds::FightSense,
     /// The hold from a death until a few seconds after the character is back.
     down: holds::Downtime,
+    /// The hold while the player's own trip from Travel is under way, and a moment after.
+    trip: holds::TripHold,
     heal_hold: holds::HealHold,
     /// Combat has the turn this tick because no heal is landing.
     heals_yield: bool,
@@ -300,6 +307,8 @@ pub struct Automation<W: World> {
     /// Work beside the turn under way, and when the last was sent.
     background: Option<Background>,
     background_at: Option<Duration>,
+    /// The request beside the turn out now, and when it is given up on.
+    aside: Option<(ActionId, Duration)>,
     /// The activity given a turn for starving and not yet taken: said once, not given again.
     granted: Option<usize>,
     /// The activity that took a turn for starving: it carries on through what it began.
@@ -367,16 +376,19 @@ impl<W: World> Automation<W> {
             sent: 0,
             leases: BTreeMap::new(),
             lease_news: Vec::new(),
+            lease_stops: Vec::new(),
             attended_for: pyreal_plugin_api::BotPolicy::unpublished().attended_for(),
             carried_since: None,
             fight: holds::FightSense::default(),
             down: holds::Downtime::default(),
+            trip: holds::TripHold::default(),
             heal_hold: holds::HealHold::default(),
             heals_yield: false,
             starving: BTreeMap::new(),
             fought_at: None,
             background: None,
             background_at: None,
+            aside: None,
             granted: None,
             carried: None,
             looting: false,
@@ -716,6 +728,7 @@ impl<W: World> Automation<W> {
         self.pending = None;
         world.halt();
         self.drop_walk();
+        self.stop_lease_holders();
         self.line(LineKind::Stop, why);
     }
 
@@ -730,6 +743,7 @@ impl<W: World> Automation<W> {
         self.pending = None;
         world.halt();
         self.drop_walk();
+        self.stop_lease_holders();
         let text = match until {
             None => format!("Paused by {who}."),
             Some(t) => format!(
@@ -953,6 +967,7 @@ impl<W: World> Automation<W> {
         obs.fight = fight;
         obs.threat = threat;
         let down = self.down.see(&obs, now);
+        let trip = self.trip.see(&obs, now);
         self.max_session_hours = world.policy().bots.max_session_hours;
         self.attended_for = world.policy().bots.attended_for();
         self.player_killer = obs.player_killer;
@@ -1042,6 +1057,10 @@ impl<W: World> Automation<W> {
         if self.down.holding().is_some() {
             return;
         }
+        self.went_down(world, trip);
+        if self.trip.holding() {
+            return;
+        }
         self.heal_turn(&mut obs, now);
         if took_controls {
             self.yield_to_player(world, &obs, now);
@@ -1053,20 +1072,25 @@ impl<W: World> Automation<W> {
             self.decide(world, &obs, now);
         }
         self.send_background(world, &obs, now);
+        self.send_aside(world, &obs, now);
     }
 
     /// The character died, or is back: from a death nothing goes on until a few seconds after it
     /// is alive and out of portal space. Portal space by itself holds nothing (RynthAi has no
-    /// portal hold).
+    /// portal hold). The player's own trip from Travel holds the same way.
     fn went_down(&mut self, world: &mut W, change: holds::Change) {
         use holds::{Change, Down};
         match change {
             Change::None => {}
             Change::Started(down) => {
-                if down == Down::Dead {
+                if down != Down::Recall {
                     self.line(
                         LineKind::Note,
-                        "Automation waits while the character is dead, until 5 seconds after it is back.",
+                        if down == Down::Dead {
+                            "Automation waits while the character is dead, until 5 seconds after it is back."
+                        } else {
+                            "Automation waits while your trip from Travel is under way, until 5 seconds after it ends."
+                        },
                     );
                     world.halt();
                     if let Some(fl) = self.in_flight.take() {
@@ -1097,6 +1121,12 @@ impl<W: World> Automation<W> {
                 LineKind::Decision,
                 "The recall after the death is done, so automation goes on.",
             ),
+            Change::Ended(Down::Trip) => {
+                self.line(
+                    LineKind::Note,
+                    "Your trip from Travel is over, so automation goes on.",
+                );
+            }
         }
     }
 
@@ -1128,6 +1158,7 @@ impl<W: World> Automation<W> {
         }
         self.heals_yield = self.heal_hold.released(now);
         obs.heal_hold = self.heals_yield;
+        obs.looting = self.looting;
         self.kit_turn = !self.last_sent_vitals
             && self
                 .last_vitals_at
@@ -1784,6 +1815,48 @@ impl<W: World> Automation<W> {
         }
     }
 
+    /// A request beside the turn (a corpse's description): the next goes once the last is
+    /// answered or [`ASIDE_WAIT`] has gone by.
+    fn send_aside(&mut self, world: &mut W, obs: &Observation, now: Duration) {
+        if let Some((id, until)) = self.aside {
+            if now < until && !obs.answers.iter().any(|(a, _)| *a == id) {
+                return;
+            }
+            self.aside = None;
+        }
+        let view = View { now, world: obs };
+        for i in 0..self.slots.len() {
+            if !self.enabled(i) {
+                continue;
+            }
+            let Some(action) = self.slots[i].activity.aside(&view) else {
+                continue;
+            };
+            let name = self.slots[i].activity.name().to_owned();
+            let refused = action.domain.and_then(|d| {
+                let f = self.slots[i].activity.feature()?;
+                let g = self.gate_now(world, f, Some(d), obs.player_killer);
+                g.is_refused().then(|| g.sentence().unwrap_or_default())
+            });
+            let sent = match refused {
+                Some(why) => Err(why),
+                None => world.send(&action),
+            };
+            match sent {
+                Ok(id) => {
+                    self.sent += 1;
+                    self.detail(LineKind::Decision, &format!("{name}: {}.", action.what));
+                    self.aside = Some((id, now + ASIDE_WAIT));
+                }
+                Err(why) => self.detail(
+                    LineKind::Refusal,
+                    &format!("{name}: {} was not sent: {why}", action.what),
+                ),
+            }
+            return;
+        }
+    }
+
     fn apply(&mut self, i: usize, after: After) {
         let name = self.slots[i].activity.name().to_owned();
         match after {
@@ -2155,7 +2228,10 @@ impl<W: World> Automation<W> {
         let running = self
             .current
             .filter(|_| {
-                self.paused.is_none() && self.hold.is_none() && self.down.holding().is_none()
+                self.paused.is_none()
+                    && self.hold.is_none()
+                    && self.down.holding().is_none()
+                    && !self.trip.holding()
             })
             .and_then(|i| {
                 let a = &self.slots[i].activity;
@@ -2287,6 +2363,7 @@ impl<W: World> Automation<W> {
         if !matches!(ending, Ending::Player { .. } | Ending::Disabled) {
             world.peace();
         }
+        self.stop_lease_holders();
         let held: Vec<BotFeature> = self.leases.keys().copied().collect();
         for f in held {
             self.revoke(f, &sentence);
@@ -2436,6 +2513,7 @@ impl<W: World> Automation<W> {
                 .controls_at
                 .filter(|_| phase == Phase::Running)
                 .map(|t| player_yield().saturating_sub(self.clock.now().saturating_sub(t))),
+            log_out_at: self.log_out_at,
             phase,
             features,
             activities,
@@ -2505,12 +2583,16 @@ impl<W: World> Automation<W> {
                 names(&self.away)
             );
         }
-        match self.down.holding() {
+        let trip = self.trip.holding().then_some(holds::Down::Trip);
+        match self.down.holding().or(trip) {
             Some(holds::Down::Dead) => {
                 return "Waiting while the character is dead.".to_owned();
             }
             Some(holds::Down::Recall) => {
                 return "Waiting while the character recalls after its death.".to_owned();
+            }
+            Some(holds::Down::Trip) => {
+                return "Waiting while your trip from Travel is under way.".to_owned();
             }
             None => {}
         }
@@ -2553,10 +2635,13 @@ fn failure_words<W: World>(world: &W, why: &str) -> String {
     match why {
         "busy" => "The character was busy.".to_owned(),
         "stuck" => "The character got stuck.".to_owned(),
-        "interrupted" => "You moved the character.".to_owned(),
+        // The host says so when the player moves the character and when the server does.
+        crate::activity::INTERRUPTED => {
+            "The move was cut short, by you or by the server.".to_owned()
+        }
         "refused by the client" => "The game client did not send it.".to_owned(),
         "target_gone" => "The target is gone.".to_owned(),
-        "travelling" => "A trip was under way.".to_owned(),
+        crate::activity::TRAVELLING => "A trip was under way.".to_owned(),
         _ => sentence(why),
     }
 }

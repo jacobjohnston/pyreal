@@ -2253,6 +2253,36 @@ fn a_use_of_the_world_made_before_the_arrival_waits_for_it_and_the_players_own_d
     assert_eq!(inter.held_uses(), 0);
 }
 
+/// A plugin's or automation's selection is marked as not the player's; the player's own selection,
+/// even of the same object, clears the mark.
+#[test]
+fn a_selection_made_on_the_player_s_behalf_is_marked_as_automatic() {
+    let (bat, rat) = (ObjectId(0x5000_0001), ObjectId(0x5000_0002));
+    let mut game = pyreal_client_model::World::new();
+    for id in [bat, rat] {
+        game.tables
+            .weenies
+            .insert(id, pyreal_client_model::Weenie::new(id));
+    }
+    let mut inter = Interaction::new();
+    inter.queue(vec![], vec![UiRequest::Select(bat)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert!(!game.selection_automatic);
+    inter.queue_on_behalf(vec![UiRequest::Select(bat)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    assert!(
+        !game.selection_automatic,
+        "a plugin selecting what the player had stays the player's"
+    );
+    inter.queue_on_behalf(vec![UiRequest::Select(rat)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(3.0));
+    assert_eq!(game.selected, Some(rat));
+    assert!(game.selection_automatic);
+    inter.queue(vec![], vec![UiRequest::Select(rat)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(4.0));
+    assert!(!game.selection_automatic, "the player picked it again");
+}
+
 /// The player selecting an item has it assessed again on the next tick; a plugin or automation
 /// selecting it (an item buff naming its target) does not.
 #[test]

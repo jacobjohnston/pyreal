@@ -3,12 +3,12 @@
 //! by (each by its object id), the vendors in sight and the open shop. The client reads it once a
 //! tick, with each item's mark and its loot profile's verdict.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::world::Place;
 
 /// A mark the player put on an item (or on one of its class and name).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Mark {
     Keep,
     Junk,
@@ -321,6 +321,12 @@ pub struct Inventory {
     pub busy: bool,
     /// What lies in the world near by, nearest first. Only for the Rynth looter.
     pub ground: Vec<GroundObject>,
+    /// The container open on the ground now, whatever it is: a corpse, a chest, a pack.
+    pub open: Option<u32>,
+    /// A trade window is open.
+    pub trading: bool,
+    /// Items on the shop's sell list, offered in a trade or waiting on a split: never moved.
+    pub held: BTreeSet<u32>,
 }
 
 /// The most the server lets a character carry, as a multiple of its capacity.

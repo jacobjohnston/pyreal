@@ -360,6 +360,24 @@ domain the feature acts in, declared in the manifest. While a plugin runs an act
 actions in that activity's domains passes the feature's rule as well as its domain's (refused
 `denied_by_world`, or while the player is away from an attended one).
 
+**The client's own features come first.** An action no gesture asked for, by a plugin that holds
+no lease on the feature, fails at once while one of the client's own features that does that work
+is on: `automation_running`. Each feature does its own work in one domain: Auto-Buff in `buff`,
+Auto-Heal in `heal`, Auto-Loot in `loot`, Auto-Sell in `vendor`, Auto-Combat in `combat`, and
+Follow and Assist, Hunting a route and Hunting an area in `nav`. A feature a meta has resting does
+no work. Any movement no gesture asked for (`nav.move_to`, `nav.follow`, `nav.path_to` and the
+rest) also fails `automation_running` while the client's automation moves the character for any
+feature. A feature the plugin turned on itself is its own, and an action the player asked for with
+a gesture is never refused this way. The client's own meta runner is part of its automation.
+
+**Pause, the player and Stop All.** A plugin holding an activity (one it runs, or a feature it
+turned on) is paused and stopped with the client's automation. On Pause and on Stop All its
+actions queued and under way fail `stopped` and its movement ends. While automation is paused, an
+action of its in the activity's domains that no gesture asked for fails `automation_paused`; while
+the player has the controls, such a movement, cast, attack or stance change fails
+`player_moving`. A meta's option line or route never switches or rests a feature a plugin runs, or
+rests one a plugin turned on: the line fails, and the log says which plugin holds it.
+
 A plugin's hold ends when it lets go, unloads, stops or is suspended, when the world's rules stop
 allowing the feature, when the player turns a feature it turned on off or takes it over, and on
 Stop All; each end it did not ask for reaches it as `automation.lease_lost` (`activity`, `reason`).

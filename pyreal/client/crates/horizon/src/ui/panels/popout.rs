@@ -343,20 +343,14 @@ impl Windows {
             self.item_menu = None;
             self.sort_menu = None;
         }
-        // Escape in this window is its own: what is open on the panel closes first, then the
-        // panel, unless a list or a text box in it takes the key itself.
-        let capturing = typing
-            || state
-                .key_bindings
-                .as_ref()
-                .is_some_and(|b| b.capture.is_some())
-            || self.options_page.menu.is_some()
-            || self.filter_list.is_some()
-            || self.buttons_list_open();
+        // Escape in this window is its own: what is open on the panel closes first, then the page
+        // it rests on, then the panel, unless a list, menu, question or text box in it takes the
+        // key itself, as in the game's window.
+        let capturing = typing || self.escape_held(state) || self.keeps_escape(id);
         if !capturing && ctx.input.take_key(vk::ESCAPE) {
             if self.menu_open() {
                 self.close_menus();
-            } else {
+            } else if !self.leave_page(id) {
                 self.close(id);
             }
         }
@@ -530,6 +524,8 @@ pub struct Pane {
     pub focused: bool,
     /// Whether one of its text boxes had the keyboard when it was last drawn.
     pub typing: bool,
+    /// Whether its Navigation step list had the keyboard when it was last drawn.
+    pub step_list: bool,
     /// Its text box is to let the keyboard go, the window having stopped being the active one.
     blur: bool,
     /// What is in hand in this window.
@@ -558,6 +554,7 @@ impl Default for Pane {
             host: None,
             focused: false,
             typing: false,
+            step_list: false,
             blur: false,
             drag: None,
             moving: false,
@@ -673,14 +670,15 @@ pub struct Panes {
 }
 
 impl Panes {
-    /// The popped-out window the key going down, a virtual key, is for: the active one while one
-    /// of its text boxes has the keyboard, and the active one for Escape. Any other key is the
-    /// game's, wherever it is typed.
-    pub fn takes_key(&mut self, virtual_key: usize) -> Option<&mut Pane> {
+    /// The popped-out window the key going down, a virtual key with Ctrl held or not, is for:
+    /// the active one while one of its text boxes has the keyboard, for its step list's own keys
+    /// while the list has it, and for Escape. Any other key is the game's, wherever it is typed.
+    pub fn takes_key(&mut self, virtual_key: usize, ctrl: bool) -> Option<&mut Pane> {
+        let step_key = super::navigation::step_list_key(virtual_key, ctrl);
         self.by_id
             .values_mut()
             .find(|p| p.focused)
-            .filter(|p| p.typing || virtual_key == vk::ESCAPE)
+            .filter(|p| p.typing || (p.step_list && step_key) || virtual_key == vk::ESCAPE)
     }
 
     /// The active popped-out window, while one of its text boxes has the keyboard.
@@ -929,6 +927,7 @@ pub fn draw(
         std::mem::swap(&mut windows.doll, &mut doll);
         pane.doll = doll;
         pane.typing = pane.input.text_focus;
+        pane.step_list = id == WindowId::Navigation && windows.navigation.has_keys();
         pane.input.next_frame();
     }
 }

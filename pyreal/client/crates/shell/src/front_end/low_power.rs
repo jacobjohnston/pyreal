@@ -33,10 +33,18 @@ pub const fn runs_unwatched(f: BotFeature) -> bool {
 }
 
 /// What runs, from the engine's status, and whether something that runs unwatched is among it;
-/// Auto-Buff kept on for Auto-Combat is watched with it. Nothing runs once the engine has stopped.
+/// Auto-Buff kept on for Auto-Combat is watched with it. Nothing runs once the engine has stopped,
+/// except a log-out the stop set, which waits unwatched.
 #[must_use]
 pub fn running(status: &Status) -> (Running, bool) {
     if !matches!(status.phase, Phase::Running | Phase::Paused { .. }) {
+        if status.log_out_at.is_some() {
+            let waits = Running {
+                moves: false,
+                waits: true,
+            };
+            return (waits, true);
+        }
         return (Running::default(), false);
     }
     let on: Vec<BotFeature> = status
@@ -97,6 +105,7 @@ mod tests {
             held: None,
             controls_since: None,
             hold_left: None,
+            log_out_at: None,
             phase,
             features: on
                 .iter()
@@ -149,6 +158,19 @@ mod tests {
         }
         let loot = running(&status(Phase::Running, &[BotFeature::Loot]));
         assert!(!loot.1, "Auto-Loot alone does not run unwatched");
+    }
+
+    /// A watchdog stop that logs out later keeps the keep-awake hold and the Low-Power rate until
+    /// the log-out goes.
+    #[test]
+    fn a_pending_log_out_keeps_the_computer_awake() {
+        let mut stopped = status(Phase::Stopped("Stopped after a death.".into()), &[]);
+        stopped.log_out_at = Some(std::time::Duration::from_secs(600));
+        let (r, unwatched) = running(&stopped);
+        assert!(r.any() && unwatched);
+        assert_eq!(r.tick_ms(), 500);
+        stopped.log_out_at = None;
+        assert!(!running(&stopped).0.any());
     }
 
     /// Keep Hunting While I Am Away, turned on in the client's engine, turns Low-Power on in the

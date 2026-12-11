@@ -286,7 +286,7 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
         Item::new(
             Glyph::Magnifier,
             "Find a feature",
-            "/ra find",
+            "",
             "Find a feature: search every setting and window by name.",
             Act::None,
         ),
@@ -307,31 +307,19 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
         Item::new(
             Glyph::Info,
             "Why is it doing that?",
-            "/ra why",
+            "",
             "Says in chat what the bot is doing and why.",
             Act::Ask(Request::Why),
         ),
-        Item::new(
-            Glyph::Crosshair,
-            "Fight the monster I select",
-            "OFF",
-            "Combat fights the monster you select first.",
-            Act::None,
-        ),
-        Item::new(
-            Glyph::Flask,
-            "Debuff every monster first",
-            "OFF",
-            "Combat debuffs each monster before attacking it.",
-            Act::None,
-        ),
+        switch_item(view, Glyph::Crosshair, Setting::FightSelected),
+        switch_item(view, Glyph::Flask, Setting::DebuffAll),
         no_recharge_item(view),
         Item::new(
             Glyph::Knife,
             "Active gear",
             "",
-            "The weapons and wands Combat uses.",
-            Act::None,
+            "Opens the Items window, which lists the weapons, wands and consumables Combat uses.",
+            open_or_none(Window::Items),
         ),
         Item::new(
             Glyph::MapTrifold,
@@ -365,8 +353,12 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Glyph::Sword,
             "Dirty Fighting heights",
             "",
-            "The attack heights Dirty Fighting uses.",
-            Act::None,
+            "Opens the Settings window on its Combat tab, where the Dirty Fighting rows set the attack heights.",
+            if has(Window::DirtyFighting) {
+                Act::Ask(Request::Open(Window::DirtyFighting))
+            } else {
+                Act::None
+            },
         ),
         Item::new(
             Glyph::X,
@@ -408,6 +400,26 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
         ),
     ];
     (main, shows)
+}
+
+/// A setting of the Settings window as an ON or OFF row: greyed while the host hasn't it.
+fn switch_item(view: &View, icon: Glyph, s: Setting) -> Item {
+    let (label, _, tip) = drawers::spec(s);
+    let on = view.setting(s).map(|v| v > 0.5);
+    Item::new(
+        icon,
+        label,
+        match on {
+            Some(true) => "ON",
+            Some(false) => "OFF",
+            None => "",
+        },
+        &format!("{tip}\nThe same switch is in the Settings window."),
+        on.map_or_else(
+            || Act::Not("It is set once a character is in the world.".to_owned()),
+            |on| Act::Ask(Request::Set(s, if on { 0.0 } else { 1.0 })),
+        ),
+    )
 }
 
 /// No recharge for now: health, stamina and mana held together, as RynthAi's menu does. SOME
@@ -614,8 +626,12 @@ fn char_items(view: &View) -> Vec<Item> {
             Glyph::Hourglass,
             "Quest Timers",
             "",
-            "When each quest can be done again.",
-            Act::None,
+            "Opens the Journal on its Timers tab, which says when each quest can be done again.",
+            if view.has(Window::QuestTimers) {
+                Act::Ask(Request::Open(Window::QuestTimers))
+            } else {
+                Act::None
+            },
         ),
         Item::new(
             Glyph::Heart,
@@ -634,7 +650,17 @@ fn char_items(view: &View) -> Vec<Item> {
         win(Glyph::User, "Fellowship", Window::Fellowship),
         win(Glyph::Star, "Skills", Window::Skills),
         win(Glyph::Backpack, "Inventory", Window::Inventory),
-        win(Glyph::SortAscending, "Item Count", Window::ItemCounts),
+        Item::new(
+            Glyph::SortAscending,
+            "Item Count",
+            "",
+            "Turns on Item Counts and opens the Inventory. Right-click an item there and choose to count it on the screen.",
+            if view.has(Window::ItemCounts) {
+                Act::Ask(Request::Open(Window::ItemCounts))
+            } else {
+                Act::None
+            },
+        ),
         Item::new(
             Glyph::Globe,
             "Global Inventory",

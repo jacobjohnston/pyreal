@@ -158,6 +158,9 @@ pub struct Observation {
     pub portal_space: bool,
     /// The client is recalling the character after a death: nothing new starts until it lands.
     pub recalling: bool,
+    /// The player's own trip from the interface's Travel is under way: automation waits until a
+    /// moment after it ends.
+    pub travelling: bool,
     /// Whether the character is in a fight, filled by the controller each tick.
     pub fight: Fight,
     /// Auto-Buff's round of buffs under way, filled by the controller each tick.
@@ -168,6 +171,9 @@ pub struct Observation {
     /// Combat has the turn because no heal has landed for a while: a heal changes no stance or
     /// wield meanwhile. Filled by the controller each tick.
     pub heal_hold: bool,
+    /// A corpse or chest near is to be looted, as an activity said last tick: a stance change
+    /// now would cancel the server's walk or turn to it. Filled by the controller each tick.
+    pub looting: bool,
     /// Auto-Heal's Heal At, in percent of health, filled by the controller each tick from the
     /// activity that heals (RynthAi's HealAt): buffs and Boost Loot weigh health against it. None
     /// where nothing heals, and nothing counts as under it then.
@@ -206,10 +212,12 @@ impl Default for Observation {
             rooms: None,
             portal_space: false,
             recalling: false,
+            travelling: false,
             fight: Fight::None,
             buff_run: None,
             threat: crate::fight::Threat::default(),
             heal_hold: false,
+            looting: false,
             heal_at: None,
             wall: None,
         }

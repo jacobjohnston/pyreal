@@ -159,6 +159,8 @@ pub struct SlotState {
     /// The windows the player had open when it was last reloaded: each opens again as it is
     /// declared again.
     pub reopen: BTreeSet<String>,
+    /// Whether it is the host's own package (the meta runner), loaded by the host itself.
+    pub builtin: bool,
 }
 
 impl SlotState {
@@ -197,6 +199,7 @@ impl SlotState {
             services: BTreeMap::new(),
             service_calls: VecDeque::new(),
             reopen: BTreeSet::new(),
+            builtin: false,
         }
     }
 
@@ -227,6 +230,12 @@ impl SlotState {
             };
             self.console_bytes -= old.len();
         }
+    }
+
+    /// Whether it is the client's own meta runner: the host loaded it, under the runner's id.
+    #[must_use]
+    pub fn is_runner(&self) -> bool {
+        self.builtin && self.manifest.id.as_str() == crate::automation::metas::RUNNER
     }
 
     /// Whether the plugin may do what `p` covers: everything, but HTTPS only when its manifest

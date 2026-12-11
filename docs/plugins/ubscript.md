@@ -133,7 +133,7 @@ it runs.
 | `timeout` | `TimedOut` (tried again) |
 | `busy`, or the server's too-busy refusal | `TooBusy` (tried again) |
 | `refused (0x…)`, `failed (0x…)` | `ServerError`, the reason's name in `ErrorDetails` |
-| `refused by the client`, `denied_by_world` | `PreconditionFailed` |
+| `refused by the client`, `denied_by_world`, `automation_running`, `automation_paused`, `player_moving` | `PreconditionFailed` |
 | `stopped`, `replaced`, `interrupted` | `Cancelled` |
 | `target_gone` | `InvalidTargetObject` |
 | `not_in_magic_mode` | `InvalidCombatMode` |

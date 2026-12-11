@@ -970,3 +970,37 @@ fn auto_loot_snapshot_timings_over_a_big_corpse() {
     );
     dir.cleanup().expect("cleaned up");
 }
+
+#[test]
+fn auto_stack_leaves_a_stack_on_the_sell_list_alone_through_the_client() {
+    const FULLER: u32 = 0x5000_0701;
+    const LISTED: u32 = 0x5000_0702;
+    let pea = |id: u32, stack: u16| ScriptedObject {
+        stack: Some(stack),
+        max_stack: Some(100),
+        class: 77,
+        ..item(id, "Lead Pea", SCRIPTED_PLAYER, 1, item_type::MISC)
+    };
+    let (mut run, mut dir) = rig(
+        "auto-stack-sell-list",
+        &[("auto-loot.toml", "looter = \"rynth\"\n")],
+        vec![pea(FULLER, 90), pea(LISTED, 30)],
+    );
+    run.world_mut()
+        .shop
+        .sell_list
+        .push((pyreal_primitives::ObjectId(LISTED), 1));
+    switch(&mut run, BotFeature::Loot);
+    run.advance(6.0);
+    let merges = |run: &PluginRun| {
+        run.sent()
+            .into_iter()
+            .filter(|s| s.starts_with("Stackable"))
+            .count()
+    };
+    assert_eq!(merges(&run), 0, "{:#?}", run.sent());
+    run.world_mut().shop.sell_list.clear();
+    run.advance(6.0);
+    assert_eq!(merges(&run), 1, "{:#?}", run.sent());
+    dir.cleanup().expect("cleaned up");
+}

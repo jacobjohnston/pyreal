@@ -116,6 +116,8 @@ return function(U)
 			return "PreconditionFailed", r, false
 		elseif string.find(r, "^denied_by_world") then
 			return "PreconditionFailed", r, false
+		elseif r == "automation_running" or r == "automation_paused" or r == "player_moving" then
+			return "PreconditionFailed", r, false
 		end
 		local code = string.match(r, "^%a+ %((0x%x+)%)")
 		if code ~= nil then

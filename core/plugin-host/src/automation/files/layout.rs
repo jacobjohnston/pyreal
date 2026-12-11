@@ -222,6 +222,13 @@ impl Files {
             .join(format!("{}.toml", safe_name(&self.character)))
     }
 
+    /// What the character's attack spells were learned to do to each monster, for the kill shot.
+    #[must_use]
+    pub fn damage_book_path(&self) -> PathBuf {
+        self.character_dir()
+            .join(format!("{} damage.txt", safe_name(&self.character)))
+    }
+
     #[must_use]
     pub fn defaults_path(&self) -> PathBuf {
         self.root.join("defaults.toml")
@@ -358,7 +365,12 @@ impl Files {
         for kind in LIST_KINDS {
             let name = doc.list_name(kind);
             let path = self.list_path(kind, &name);
-            if let Some(t) = doc.read(&path) {
+            let read = doc.read(&path);
+            if !doc.refused.iter().any(|(r, _)| *r == path) {
+                let seen = read.clone().unwrap_or_default();
+                doc.seen.insert(kind.to_owned(), (path, seen));
+            }
+            if let Some(t) = read {
                 doc.lists.insert(kind.to_owned(), t);
             }
         }
@@ -375,6 +387,8 @@ pub struct Doc {
     pub lists: BTreeMap<String, toml::Table>,
     /// The files refused, with why.
     pub refused: Vec<(PathBuf, String)>,
+    /// Each list as this client last read or wrote it, with its file: what it changed since.
+    seen: BTreeMap<String, (PathBuf, toml::Table)>,
 }
 
 impl Doc {
@@ -509,17 +523,31 @@ impl Doc {
         }
     }
 
-    /// Write the character's file and the lists it uses: each file written, or why none was.
+    /// Write the character's file and the lists it uses that this client changed: each file
+    /// written, or why none was. A changed list is read again first and only the keys this client
+    /// changed are written over, so another client's edits to the same list are kept.
     ///
     /// # Errors
     /// A file refused when it was read (written by a newer Pyreal, say) is not written over; or
     /// a file could not be written.
-    pub fn save(&self, f: &Files) -> Result<Vec<PathBuf>, String> {
+    pub fn save(&mut self, f: &Files) -> Result<Vec<PathBuf>, String> {
         let mut out = vec![(f.character_path(), write_doc(&self.character))];
+        let mut seen = Vec::new();
         for kind in LIST_KINDS {
-            if let Some(l) = self.lists.get(kind) {
-                out.push((f.list_path(kind, &self.list_name(kind)), write_doc(l)));
+            let Some(l) = self.lists.get(kind) else {
+                continue;
+            };
+            let p = f.list_path(kind, &self.list_name(kind));
+            let base = self.seen.get(kind).filter(|(at, _)| *at == p).map(|s| &s.1);
+            if base == Some(l) {
+                continue;
             }
+            let table = match base {
+                Some(base) => merge_list(&p, base, l)?,
+                None => l.clone(),
+            };
+            out.push((p.clone(), write_doc(&table)));
+            seen.push((kind.to_owned(), (p, l.clone())));
         }
         for (p, _) in &out {
             if let Some((_, why)) = self.refused.iter().find(|(r, _)| r == p) {
@@ -534,8 +562,33 @@ impl Doc {
             write_file(&p, text.as_bytes())?;
             written.push(p);
         }
+        self.seen.extend(seen);
         Ok(written)
     }
+}
+
+/// The list at `path` as it is now, with the keys `ours` changed from `base` put in.
+///
+/// # Errors
+/// The file is there and is refused (another client's newer Pyreal wrote it, say).
+fn merge_list(path: &Path, base: &toml::Table, ours: &toml::Table) -> Result<toml::Table, String> {
+    let mut scratch = Doc::default();
+    let mut now = scratch.read(path).unwrap_or_default();
+    if let Some((_, why)) = scratch.refused.first() {
+        return Err(format!(
+            "{} was not written over: {why}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    for k in base.keys().chain(ours.keys()) {
+        if base.get(k) != ours.get(k) {
+            match ours.get(k) {
+                Some(v) => now.insert(k.clone(), v.clone()),
+                None => now.remove(k),
+            };
+        }
+    }
+    Ok(now)
 }
 
 /// Write `bytes` to `path`, making its folder first.

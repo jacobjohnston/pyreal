@@ -417,3 +417,63 @@ fn a_dungeon_patrol_has_no_hunt_area() {
     b.run_for(2.0);
     assert_eq!(b.hunt.hunt_area(), None);
 }
+
+/// The developer's call: a teleport the hunt didn't make (a portal storm, a lifestone recall, an
+/// admin's) that lands outside the area pauses Hunting an area, saying why, rather than walking
+/// back. It goes on once the character is back in the area.
+#[test]
+fn a_teleport_the_hunt_did_not_make_out_of_the_area_pauses_it_until_the_character_is_back() {
+    let mut b = Beat::new(vec![]);
+    area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(10.0);
+    b.fight.world.obs.portal_space = true;
+    b.run_for(2.0);
+    let away = Beat::off(1000.0, 0.0);
+    b.fight.world.obs.portal_space = false;
+    b.stand(away);
+    let before = b.walks().len();
+    b.run_for(30.0);
+    assert_eq!(b.walks().len(), before, "no walk back: {:?}", b.log());
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("A teleport it didn't make left the character 1000 metres")),
+        "{:?}",
+        b.log()
+    );
+    // The player walks back themselves.
+    b.stand(HERE);
+    b.run_for(30.0);
+    assert!(b.walks().len() > before, "it roams again: {:?}", b.log());
+    assert!(b
+        .log()
+        .iter()
+        .any(|l| l.ends_with("The character is back in the area, so it goes on.")));
+}
+
+/// The player's own trip from Travel that ends outside the area pauses it the same way.
+#[test]
+fn the_player_s_trip_from_travel_ending_out_of_the_area_pauses_it() {
+    let mut b = Beat::new(vec![]);
+    area_here(&b, 60.0);
+    b.switch(BotFeature::Combat, true).expect("allowed");
+    b.switch(BotFeature::CombatRoam, true).expect("allowed");
+    b.run_for(10.0);
+    b.fight.world.obs.travelling = true;
+    b.run_for(5.0);
+    b.stand(Beat::off(300.0, 0.0));
+    b.run_for(5.0);
+    b.fight.world.obs.travelling = false;
+    let before = b.walks().len();
+    b.run_for(30.0);
+    assert_eq!(b.walks().len(), before, "no walk back: {:?}", b.log());
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.contains("Your trip from Travel left the character 300 metres")),
+        "{:?}",
+        b.log()
+    );
+}

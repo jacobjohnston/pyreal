@@ -28,7 +28,7 @@ data is bytes hands its handler a buffer.
 
 | function | what it does |
 |---|---|
-| `commands.add(name, help, fn)` | claims `/name` (and `@name`): when the player types it, `fn(args, words)` runs, `args` being the rest of the line and `words` it split on spaces and tabs. A name is letters, digits, `_` and `-`, compared without case. A command the client already has, `plugin`, or one another plugin claimed cannot be claimed |
+| `commands.add(name, help, fn)` | claims `/name` (and `@name`): when the player types it, `fn(args, words)` runs, `args` being the rest of the line and `words` it split on spaces and tabs. A name is letters, digits, `_` and `-`, compared without case. A command the client already has, `plugin`, the bots' command words `vt`, `ra`, `mt` and `ub` (kept for the client's automation), or one another plugin claimed cannot be claimed |
 | `commands.remove(name)` | gives it up |
 
 The host's own command is `/plugin`: on its own (or `/plugin show`) it opens the plugin panel,

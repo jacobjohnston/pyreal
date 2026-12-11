@@ -1103,6 +1103,25 @@ pub fn button_in_hand(
 }
 
 impl Windows {
+    /// The command button in shortcut bar slot `slot`. None while RynthSuite is off: its buttons
+    /// leave the bar until it is on again.
+    #[must_use]
+    pub fn bar_button(&self, slot: u32) -> Option<&CommandButton> {
+        self.command_buttons
+            .on_bar(slot)
+            .filter(|_| self.rynthsuite)
+    }
+
+    /// The bar slots holding a command button, as a mask; none while RynthSuite is off.
+    #[must_use]
+    pub fn bar_button_slots(&self) -> u32 {
+        if self.rynthsuite {
+            self.command_buttons.held_slots()
+        } else {
+            0
+        }
+    }
+
     /// A command button dropped by a drag: on bar slot `to`, taking off the item shortcut there,
     /// or off the bar when it came from slot `from` and landed on none.
     pub fn place_command_button(

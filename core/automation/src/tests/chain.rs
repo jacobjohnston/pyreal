@@ -285,3 +285,30 @@ fn the_metas_chain_shows_its_strictest_gate() {
     assert_eq!(r.auto.status().meta_gate, GateKind::AtTheKeyboard);
     assert_eq!(r.auto.chain_gate(B), GateKind::Allowed);
 }
+
+#[test]
+fn a_metas_option_leaves_a_feature_a_plugin_holds_to_it() {
+    let mut r = rig();
+    r.auto
+        .take(&r.world, "network.dereth.looter", "Looter", L)
+        .expect("taken");
+    r.auto.set_meta(&mut r.world, "Hunt", true).unwrap();
+    assert_eq!(
+        r.auto.meta_option(&mut r.world, L, true).unwrap_err(),
+        "Auto-Loot is run by Looter now."
+    );
+    assert!(!r.auto.is_on(L), "the plugin goes on looting alone");
+    assert!(r.lines(LineKind::Refusal).contains(
+        &"the meta asked to turn Auto-Loot on. Auto-Loot is run by Looter now.".to_owned()
+    ));
+    // One a plugin turned on stays on: the meta's line can't rest it.
+    r.auto
+        .switch_by(&mut r.world, "network.dereth.buffer", "Buffer", B, true)
+        .expect("on");
+    r.auto.meta_option(&mut r.world, B, true).unwrap();
+    assert_eq!(
+        r.auto.meta_option(&mut r.world, B, false).unwrap_err(),
+        "Auto-Buff was turned on by Buffer."
+    );
+    assert!(r.auto.is_on(B));
+}

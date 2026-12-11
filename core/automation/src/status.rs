@@ -96,6 +96,8 @@ pub struct Status {
     pub controls_since: Option<Duration>,
     /// How much of that hold is left, on the engine's clock.
     pub hold_left: Option<Duration>,
+    /// When a watchdog stop logs the character out, on the engine's clock, while that is pending.
+    pub log_out_at: Option<Duration>,
     /// Every feature, in the policy document's order.
     pub features: Vec<FeatureStatus>,
     pub activities: Vec<ActivityStatus>,

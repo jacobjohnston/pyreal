@@ -185,10 +185,17 @@ impl MonsterRulesPanel {
         self.focus != 0 || !self.typing.is_empty()
     }
 
-    /// Escape is the window's own: it leaves a box, a list, a question or the detail page.
+    /// Escape is the window's own: it leaves a box, a list or a question.
     #[must_use]
     pub fn takes_escape(&self) -> bool {
-        self.typing() || self.popup.is_some() || self.confirm || self.page != Page::List
+        self.typing() || self.popup.is_some() || self.confirm
+    }
+
+    /// Escape on the detail page goes back to the list. Whether it did.
+    pub fn leave_page(&mut self) -> bool {
+        let on = self.page != Page::List;
+        self.page = Page::List;
+        on
     }
 
     /// The window is closed: what was open in it is let go.
@@ -356,7 +363,7 @@ impl Pen<'_, '_, '_, '_> {
         self.popup(body, covered);
     }
 
-    /// Escape outside a box closes the list or the question open, else leaves the detail page.
+    /// Escape outside a box closes the list or the question open; the windows leave the page.
     fn escape(&mut self) {
         if self.s.typing() || !self.ui.ctx.input.keys.contains(&vk::ESCAPE) {
             return;
@@ -365,8 +372,6 @@ impl Pen<'_, '_, '_, '_> {
             self.s.popup = None;
         } else if self.s.confirm {
             self.s.confirm = false;
-        } else if self.s.page != Page::List {
-            self.s.page = Page::List;
         } else {
             return;
         }

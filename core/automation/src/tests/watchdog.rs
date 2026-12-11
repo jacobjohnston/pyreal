@@ -470,8 +470,13 @@ fn a_hard_stop_logs_out_after_the_set_time_unless_the_player_comes_back() {
         assert!(matches!(r.auto.phase(), Phase::Stopped(_)));
         r.world.obs.components_out = false;
         r.run(500.0, 10.0);
+        assert!(
+            r.auto.status().log_out_at.is_some(),
+            "the pending log-out is in the status, which keeps the computer awake"
+        );
         if player_back {
             r.auto.note_input(InputKind::Other);
+            assert_eq!(r.auto.status().log_out_at, None);
         }
         r.run(110.0, 10.0);
         assert_eq!(
@@ -479,6 +484,7 @@ fn a_hard_stop_logs_out_after_the_set_time_unless_the_player_comes_back() {
             usize::from(!player_back),
             "{player_back}"
         );
+        assert_eq!(r.auto.status().log_out_at, None, "nothing left pending");
     }
 }
 

@@ -291,15 +291,11 @@ pub fn tip_lines() -> Vec<String> {
 }
 
 impl Windows {
-    /// While Auto-Loot or Auto-Sell is on: the marks of the items carried, for the engine, and a
-    /// tidy of the main pack when Auto-Loot asks for one (with the inventory shut or open).
+    /// The marks of the items carried, for the engine, always: AutoVendor and AutoTrade read them
+    /// too. While Auto-Loot or Auto-Sell is on, a tidy of the main pack when Auto-Loot asks for
+    /// one (with the inventory shut or open).
     pub(super) fn follow_auto_loot(&mut self, state: &GameState, out: &mut Outcome) {
         use pyreal_plugin_api::BotFeature;
-        let on = |f| self.automation.view.features.get(&f).is_some_and(|v| v.on);
-        if !on(BotFeature::Loot) && !on(BotFeature::VendorTrip) {
-            self.auto_tidy = false;
-            return;
-        }
         let marks: std::collections::BTreeMap<u32, super::marks::Mark> =
             super::marks::carried(state)
                 .filter_map(|it| self.marks.get(it).map(|m| (it.id.0, m)))
@@ -307,6 +303,11 @@ impl Windows {
         if marks != self.automation_marks.1 {
             self.automation_marks.0 += 1;
             self.automation_marks.1 = marks;
+        }
+        let on = |f| self.automation.view.features.get(&f).is_some_and(|v| v.on);
+        if !on(BotFeature::Loot) && !on(BotFeature::VendorTrip) {
+            self.auto_tidy = false;
+            return;
         }
         if self.auto_tidy && !tidying(state) && state.item_run.is_none() && !state.looting_all {
             self.auto_tidy = false;

@@ -50,6 +50,8 @@ pub struct World {
     pub prev_selected: Option<ObjectId>,
     /// The previous valid selection — the last *non-zero* selection.
     pub prev_selected_valid: Option<ObjectId>,
+    /// The selection was made by Auto Target or on the player's behalf, not by the player.
+    pub selection_automatic: bool,
     /// The single, global, un-timed inventory request lock.
     pub request_lock: RequestLock,
     /// blocks every inventory request.
@@ -322,6 +324,7 @@ impl World {
             selected: None,
             prev_selected: None,
             prev_selected_valid: None,
+            selection_automatic: false,
             request_lock: RequestLock::default(),
             attack_in_progress: false,
             open_container: None,
@@ -1612,6 +1615,7 @@ impl World {
             }
         }
         self.selected = id;
+        self.selection_automatic = false;
         self.refresh_stack_split();
         if let Some(n) = id {
             if let Some(w) = self.tables.weenies.get_mut(n) {

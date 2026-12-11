@@ -114,9 +114,7 @@ impl<S: Shell> App<S> {
         } else {
             None
         };
-        if low {
-            self.rearm_packet_watch();
-        }
+        self.rearm_packet_watch();
         // **Retail has only one such clock-setting call.** The time-sync handler reads
         // the `double` payload at offset `0x18` in the time-sync header, copies it to a
         // local, and passes that value by const reference
@@ -555,6 +553,7 @@ impl<S: Shell> App<S> {
                 (self.window_has_no_extent || self.present.window_hidden())
                     && !self.present.draws_popouts(),
                 arriving,
+                self.low_power.running_tick_ms(),
             );
         }
         self.perf_steps = spans.times();

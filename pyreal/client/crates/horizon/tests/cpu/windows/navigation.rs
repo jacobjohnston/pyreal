@@ -599,6 +599,70 @@ fn delete_and_ctrl_z_act_on_the_step_list_only_while_it_has_the_focus() {
     assert!(asked(&mut h).is_empty());
 }
 
+/// Whether `key` going down is forwarded on to the game by the runtime over `h`'s interface.
+fn forwarded(h: &mut Harness, key: usize) -> bool {
+    use pyreal_input::host::HostEvent;
+    use pyreal_input::keys::Key;
+    let mut front = pyreal_horizon::runtime::HorizonFrontEnd::new(
+        Arc::new(Art::empty()),
+        HorizonOptions::default(),
+        None,
+    );
+    std::mem::swap(&mut front.ui, &mut h.ui);
+    let down = HostEvent::KeyboardInput {
+        key: Key::new(key, 0),
+        pressed: true,
+        text: None,
+    };
+    let forward = front.host_event(&down, 0).forward;
+    std::mem::swap(&mut front.ui, &mut h.ui);
+    forward
+}
+
+#[test]
+fn the_step_list_with_the_keyboard_keeps_its_own_keys_and_the_rest_reach_the_game() {
+    const W: usize = 0x57;
+    let (mut h, state) = opened(route());
+    assert!(forwarded(&mut h, vk::DELETE) && forwarded(&mut h, W));
+    click(&mut h, &state, "step 2");
+    assert!(h.ui.windows.navigation.has_keys());
+    assert!(
+        !forwarded(&mut h, vk::DELETE),
+        "Delete is the list's, not the spell bar's"
+    );
+    assert!(!forwarded(&mut h, vk::BACK));
+    assert!(forwarded(&mut h, W), "W still walks");
+    assert!(forwarded(&mut h, vk::ENTER), "Enter still opens the chat");
+    assert!(!h.ui.hud.other_text_focus, "the HUD's keys still answer");
+    // A press outside the list gives Delete back to the game.
+    click_rect(&mut h, &state, Rect::new(2.0, 2.0, 4.0, 4.0));
+    assert!(forwarded(&mut h, vk::DELETE));
+}
+
+#[test]
+fn a_popped_out_step_list_with_the_keyboard_takes_delete_typed_there() {
+    use super::popout::{hosted_frame, pane, pane_events, pane_press, popped};
+    use pyreal_client_contract::window::PopoutEvent;
+    let id = WindowId::Navigation;
+    let (mut h, state) = opened(route());
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    popped(&mut h, &state, id);
+    pane_events(&mut h, &state, id, &[PopoutEvent::Focused]);
+    assert!(
+        h.ui.panes.takes_key(vk::DELETE, false).is_none(),
+        "the game's until the list is pressed"
+    );
+    let step = control(&h, "step 2");
+    pane_press(&mut h, &state, id, step);
+    assert!(pane(&mut h, id).step_list);
+    assert!(h.ui.panes.takes_key(0x57, false).is_none(), "W walks");
+    let to = h.ui.panes.takes_key(vk::DELETE, false).expect("the list's");
+    to.input.keys.push(vk::DELETE);
+    hosted_frame(&mut h, &state);
+    assert_eq!(asked(&mut h), vec![NavRequest::Remove(vec![12])]);
+}
+
 #[test]
 fn the_hunt_is_started_or_sent_to_a_step_from_start_the_list_and_its_menu() {
     let (mut h, state) = opened(route());

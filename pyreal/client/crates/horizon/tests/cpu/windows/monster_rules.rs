@@ -471,6 +471,34 @@ fn the_detail_page_takes_a_typed_power_and_shapes_and_goes_back() {
     assert!(h.ui.windows.is_open(WindowId::Monsters));
 }
 
+/// Escape pressed for a frame, and the frame after it.
+fn escape(h: &mut Harness, state: &GameState) {
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(state);
+    h.frame(state);
+}
+
+#[test]
+fn escape_leaves_the_detail_page_only_while_monsters_is_the_window_on_top() {
+    let state = world();
+    let mut h = opened(&state);
+    click(&mut h, &state, "monster Drudge Skulker");
+    let detail = |h: &Harness| matches!(h.ui.windows.monster_rules.page, Page::Detail(_));
+    assert!(detail(&h));
+    // A window opened over it closes first, and the page stays.
+    h.ui.windows.open(WindowId::Character, h.ui.time - 1.0);
+    h.frame(&state);
+    escape(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::Character));
+    assert!(detail(&h), "the page stayed");
+    // On top again, Escape leaves the page, then closes the window.
+    escape(&mut h, &state);
+    assert_eq!(h.ui.windows.monster_rules.page, Page::List);
+    assert!(h.ui.windows.is_open(WindowId::Monsters));
+    escape(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::Monsters));
+}
+
 #[test]
 fn a_name_rule_is_renamed_and_deleted_from_its_page() {
     let state = world();
@@ -991,4 +1019,14 @@ fn draw_the_monsters_window_for_a_person_to_look_at() {
         h.frame(&state);
         crate::ui_shots::write(&dir.join(format!("monsters-{name}-default.png")), &h, &art);
     }
+}
+
+#[test]
+fn a_rule_that_casts_no_spells_says_a_caster_only_debuffs_it() {
+    let mut r = rule("Olthoi", true, 5);
+    assert!(model::casts_line(&r).starts_with("With no shape chosen, bolts go"));
+    r.spells = false;
+    let line = model::casts_line(&r);
+    assert!(line.contains("only debuffs"), "{line}");
+    assert_eq!(breaks_text_rules(&line), None, "{line}");
 }

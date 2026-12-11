@@ -470,11 +470,32 @@ pub struct NavigationPanel {
     pub texts: Vec<String>,
 }
 
+/// The Z key.
+const Z: usize = 0x5A;
+
+/// The keys the step list acts on while it has the keyboard: Delete, Backspace and Ctrl+Z.
+#[must_use]
+pub fn step_list_key(key: usize, ctrl: bool) -> bool {
+    key == vk::DELETE || key == vk::BACK || (ctrl && key == Z)
+}
+
 impl NavigationPanel {
     /// A box of the window has the keyboard.
     #[must_use]
     pub fn typing(&self) -> bool {
         !self.typing.is_empty()
+    }
+
+    /// The step list has the keyboard: Delete, Backspace and Ctrl+Z are its own.
+    #[must_use]
+    pub fn has_keys(&self) -> bool {
+        self.list_focus
+    }
+
+    /// Whether `key` going down, with Ctrl held or not, is the step list's and not the game's.
+    #[must_use]
+    pub fn takes_key(&self, key: usize, ctrl: bool) -> bool {
+        self.list_focus && step_list_key(key, ctrl)
     }
 
     /// Escape is the window's own: it leaves a box, a list or a question.
@@ -676,8 +697,6 @@ impl Pen<'_, '_, '_, '_> {
     /// Delete removes the selected steps and Ctrl+Z undoes, while the step list has the focus
     /// and no box has the keyboard.
     fn list_keys(&mut self) {
-        /// The Z key.
-        const Z: usize = 0x5A;
         if !self.s.list_focus || self.s.typing() || self.s.naming.is_some() {
             return;
         }

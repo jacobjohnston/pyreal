@@ -868,8 +868,9 @@ pub fn follow_settings(text: &str) -> (FollowSettings, Option<String>) {
 /// Auto-Heal's settings for the character, from its `[auto_heal]` table: `health_below`,
 /// `stamina_below` and `mana_below` in percent (the fight lines), the `_idle_below` and
 /// `_emergency_below` lines of each, `stamina_to_health_below`, `stamina_to_health_stamina` and
-/// `restam_to` in percent, `swap_to_caster`, `failsafe`, `failsafe_recall`, `methods` (an order of "kits", "spells", "potions"
-/// and "food"), `min_chance` in percent, `skill_margin`, `[[item]]` rows naming the kits,
+/// `restam_to` in percent, `swap_to_caster`, `kits_in_magic`, `failsafe`, `failsafe_recall`,
+/// `methods` (an order of "kits", "spells", "potions" and "food"), `min_chance` and
+/// `stamina_kit_min_chance` in percent, `skill_margin`, `[[item]]` rows naming the kits,
 /// potions and food to use first, `health_others_below`, `stamina_others_below` and
 /// `mana_others_below` in percent (Heal, Re-stam and Infuse Others; 0 off) and
 /// `recovery_retry_ms` (1000 to 5000). A file without the newer keys keeps their defaults.
@@ -925,6 +926,7 @@ pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
     for (key, on) in [
         ("swap_to_caster", &mut s.swap_to_caster),
         ("use_potions", &mut s.use_potions),
+        ("kits_in_magic", &mut s.kits_in_magic),
         ("failsafe", &mut s.failsafe),
         ("failsafe_recall", &mut s.failsafe_recall),
     ] {
@@ -934,6 +936,9 @@ pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
     }
     if let Some(p) = percent("min_chance") {
         s.min_chance = p;
+    }
+    if let Some(p) = percent("stamina_kit_min_chance") {
+        s.stamina_kit_min_chance = p;
     }
     if let Some(m) = doc.get("skill_margin").and_then(toml::Value::as_integer) {
         s.skill_margin = u32::try_from(m.clamp(0, 200)).unwrap_or(20);
@@ -1030,6 +1035,10 @@ pub struct Native {
     /// The character's deaths since it logged in.
     deaths: deaths::DeathCount,
     hurt_at: Option<f64>,
+    /// When a cast none of automation's was last seen under way: the player's.
+    player_cast_at: Option<f64>,
+    /// Items automation sent out of the main pack since the shell last asked.
+    moved_out: Vec<u32>,
     /// Requests asked since the last tick, each carried out once.
     asks: Vec<Ask>,
     /// The frame clock the engine reads, set each frame; none when it was given another.
@@ -1154,6 +1163,9 @@ impl std::fmt::Debug for Native {
 
 /// How often the character's facts are read again, in seconds of the frame clock.
 const REBUILD: f64 = 0.25;
+
+/// How long after the player's own cast the character counts as casting, in seconds.
+const PLAYER_CAST_SECS: f64 = 4.0;
 
 /// Seconds a search for a dungeon's rooms may take before it counts as failed.
 const ROOMS_TOO_LONG: f64 = 120.0;
@@ -1311,6 +1323,14 @@ impl Native {
         let tables = weakness::Tables::new(files.as_ref().map(|f| f.root.as_path()));
         combat_handle.set_weaknesses(tables.handle());
         combat_handle.set_patterns(combat::match_patterns());
+        if let Some(text) = files
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f.damage_book_path()).ok())
+        {
+            combat_handle.set_damage_book(pyreal_automation::combat::kill_shot::DamageBook::read(
+                &text,
+            ));
+        }
         for a in fights {
             engine.add(a);
         }
@@ -1419,6 +1439,8 @@ impl Native {
             last_health: None,
             deaths: deaths::DeathCount::default(),
             hurt_at: None,
+            player_cast_at: None,
+            moved_out: Vec::new(),
             asks,
             frames: None,
             looting,
@@ -1879,6 +1901,12 @@ impl Native {
         use pyreal_plugin_api::combat::{CombatEvent as E, Side};
         self.fighting.note(events, frame.local_time);
         self.weakness.note(events, frame, frame.local_time);
+        if events
+            .iter()
+            .any(|e| matches!(e, E::Kill { own: true, .. }))
+        {
+            self.keep_damage_book();
+        }
         self.looting.note_kills(events, frame);
         if events.iter().any(|e| {
             matches!(
@@ -1893,6 +1921,33 @@ impl Native {
         }
         self.world.obs.combat.extend(events.iter().cloned());
         self.fielded = None;
+    }
+
+    /// What was learned from the fights, the weakness rows and the damage book, written at logout
+    /// and shutdown.
+    pub fn flush_learned(&mut self) {
+        self.weakness.flush();
+        self.keep_damage_book();
+    }
+
+    /// The damage book written to the character's folder when it learned anything.
+    fn keep_damage_book(&mut self) {
+        let Some(path) = self
+            .files
+            .as_ref()
+            .map(files::layout::Files::damage_book_path)
+        else {
+            return;
+        };
+        let Some(text) = self.combat.damage_book_to_keep() else {
+            return;
+        };
+        if let Some(d) = path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Err(e) = pyreal_client_runtime::platform::files::write(&path, text.as_bytes()) {
+            tracing::warn!("the damage book was not kept: {e}");
+        }
     }
 
     /// The player changed Auto-Combat's rules: in force at once, and kept in the character's
@@ -2293,7 +2348,7 @@ impl Native {
     }
 
     /// Write the character's settings, when it has a settings folder.
-    fn save(&self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), String> {
         match &self.files {
             Some(f) => self.doc.save(f).map(|_| ()),
             None => Ok(()),
@@ -2340,6 +2395,11 @@ impl Native {
     /// Whether Auto-Loot asked for the main pack to be tidied since the last call.
     pub fn take_tidy(&mut self) -> bool {
         std::mem::take(&mut self.tidy_asked)
+    }
+
+    /// The items automation sent out of the main pack since the last call.
+    pub fn take_moved_out(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.moved_out)
     }
 
     /// Who Follow and Assist saw about at its last look.
@@ -2674,6 +2734,9 @@ impl Native {
         // A switch turned reads the character afresh, so its first look is of now.
         if !self.asks.is_empty() {
             self.built = None;
+        }
+        if frame.world.magic.casting && !actions.casting(NATIVE) {
+            self.player_cast_at = Some(frame.local_time);
         }
         self.observe(frame);
         self.say_left_out();
@@ -3095,10 +3158,12 @@ impl Native {
                 continue;
             }
             // A turn to face a monster: at once, as the host steers; a trip of the player's keeps
-            // its own heading.
+            // its own heading, and the server's walk to something used its own.
             if let Command::Face(heading) = cmd {
                 let answer = if nav.trip_under_way() {
                     Err("travelling".to_owned())
+                } else if frame.server_control {
+                    Err(pyreal_automation::GAVE_WAY.to_owned())
                 } else {
                     frame.nav(pyreal_client_runtime::frame_hook::NavRequest::Heading(
                         heading,
@@ -3286,6 +3351,17 @@ impl Native {
                 self.world.obs.answers.push((id, Ok(())));
                 continue;
             }
+            // An item sent out of the main pack stays new loot for the Sort Into rules.
+            if let Command::Take { item, container } = &cmd {
+                let main = frame.world.player;
+                let w = frame.world.weenie(ObjectId(*item));
+                if main.is_some()
+                    && w.is_some_and(|w| w.pwd.container_id == main)
+                    && main != Some(ObjectId(*container))
+                {
+                    self.moved_out.push(*item);
+                }
+            }
             let planned = plan_of(cmd, frame).map(|mut p| {
                 // The engine has gated it in its domain already.
                 p.domain = action.domain;
@@ -3355,6 +3431,11 @@ impl Native {
             u32::try_from(percent).unwrap_or(0)
         });
         obs.portal_space = frame.session.portal_space;
+        obs.travelling = frame
+            .travel
+            .trip
+            .as_ref()
+            .is_some_and(|t| t.id & pyreal_client_runtime::travel::NATIVE_TRIP != 0);
         obs.lagging_for = frame
             .session
             .link_quiet_ms
@@ -3447,7 +3528,9 @@ impl Native {
             };
             self.fighting.set_reach(look, self.combat.kept_range());
             self.fighting.set_sight_rules(self.combat.sight_rules());
-            self.world.obs.field = Some(Arc::new(self.fighting.build(frame)));
+            let mut field = self.fighting.build(frame);
+            field.hazard_cells = self.dun_patrol.hazards.get_hazard_cells();
+            self.world.obs.field = Some(Arc::new(field));
             self.fielded = Some(frame.local_time);
         } else if !fighting && self.world.obs.field.is_some() {
             self.world.obs.field = None;
@@ -3669,7 +3752,15 @@ impl Native {
         let mut mana_sources = Vec::new();
         let mut restoratives = Vec::new();
         let mut buff_items = Vec::new();
-        let listed = self.combat.settings().weapons;
+        let combat_settings = self.combat.settings();
+        let listed = combat_settings.weapons.clone();
+        // Where a caster stands on the weapons list, for the order casters are held in.
+        let listed_at = |name: &str| {
+            listed
+                .iter()
+                .position(|n| n.trim().eq_ignore_ascii_case(name))
+        };
+        let mut caster_listed = false;
         // A weapon in hand, or one carried that is listed to fight with (any, with no list).
         let mut carried_weapon = false;
         let in_pack = |w: &pyreal_client_model::weenie::Weenie| {
@@ -3693,6 +3784,7 @@ impl Native {
                 let at = w.pwd.location.unwrap_or(0);
                 if t & item_type::CASTER != 0 {
                     caster = Some(id.0);
+                    caster_listed |= listed_at(&w.pwd.name).is_some();
                 } else if at & loc::SHIELD != 0 {
                     off_hand = Some(id.0);
                 } else if t & item_type::WEAPON != 0 && at & loc::MISSILE_AMMO == 0 {
@@ -3701,10 +3793,20 @@ impl Native {
                 }
             } else if in_pack(w) {
                 if t & item_type::CASTER != 0 {
-                    match may_wield(view.appraisal(id).as_ref()) {
-                        Some(true) => pack_casters.push(id.0),
+                    let at = listed_at(&w.pwd.name);
+                    // A caster with no wield requirement is the surest, as RynthAi's BuffWandRank.
+                    let plain =
+                        crate::reads::int(world, id, WIELD_REQUIREMENT).is_none_or(|r| r == 0);
+                    let rank = (at.unwrap_or(usize::MAX), !plain, id.0);
+                    // A listed caster the character can't wield leaves the others to be held.
+                    let wields = may_wield(view.appraisal(id).as_ref());
+                    match wields {
+                        Some(true) => pack_casters.push((rank, at.is_some())),
                         Some(false) => {}
-                        None => unread_casters.push(id.0),
+                        None => unread_casters.push((rank, at.is_some())),
+                    }
+                    if wields != Some(false) {
+                        caster_listed |= at.is_some();
                     }
                 } else if t & item_type::WEAPON != 0 || w.pwd.combat_use == Some(4) {
                     stowed.push(Item {
@@ -3740,7 +3842,12 @@ impl Native {
                 }
             }
         }
-        pack_casters.extend(unread_casters);
+        let pack_casters = caster_order(
+            pack_casters,
+            unread_casters,
+            caster_listed,
+            combat_settings.unlisted_casters,
+        );
         let arms = pyreal_automation::Arms {
             physical: weapon.is_some() || carried_weapon,
             caster: caster.is_some() || !pack_casters.is_empty(),
@@ -3790,6 +3897,9 @@ impl Native {
             stance,
             fighting,
             busy: world.magic.busy_count > 0,
+            cast_lately: self
+                .player_cast_at
+                .is_some_and(|t| frame.local_time - t < PLAYER_CAST_SECS),
             items_ready: world.ready_for_inventory_request().is_ok(),
             arms,
             buff_items,
@@ -3797,6 +3907,32 @@ impl Native {
         })
     }
 }
+
+/// A caster in the pack: where it stands on the weapons list (`usize::MAX` off it), whether it has
+/// a wield requirement, and its id; and whether it is on the list.
+type PackCaster = ((usize, bool, u32), bool);
+
+/// The pack's casters in the order they are held to cast, as RynthAi's FindWand: the listed ones
+/// in the list's order, then the plain before those with a requirement, the read before the
+/// unread. Casters not on the list only when the list names none (`listed`, a caster on it
+/// carried) and `unlisted` lets them.
+fn caster_order(
+    mut read: Vec<PackCaster>,
+    mut unread: Vec<PackCaster>,
+    listed: bool,
+    unlisted: bool,
+) -> Vec<u32> {
+    read.sort_unstable();
+    unread.sort_unstable();
+    read.into_iter()
+        .chain(unread)
+        .filter(|(_, on_list)| *on_list || (!listed && unlisted))
+        .map(|((_, _, id), _)| id)
+        .collect()
+}
+
+/// Int property 158, the first of an item's wield requirements; none or 0 for an item anyone wields.
+const WIELD_REQUIREMENT: u32 = 158;
 
 /// Whether the character meets an item's wield requirements; `None` before its appraisal.
 fn may_wield(p: Option<&pyreal_client_contract::AppraisalView>) -> Option<bool> {
@@ -4352,5 +4488,28 @@ mod tests {
         assert!(!super::bot_line("/vtank"));
         assert!(!super::bot_line("Hello there"));
         assert!(!super::bot_line("vt nav load Mine"));
+    }
+
+    #[test]
+    fn listed_casters_are_held_in_the_lists_order_and_unlisted_ones_only_with_none_listed() {
+        let off = usize::MAX;
+        // Two unlisted casters, one with a wield requirement, and one read late.
+        let read = vec![((off, true, 3), false), ((off, false, 4), false)];
+        let unread = vec![((off, false, 2), false)];
+        assert_eq!(
+            super::caster_order(read.clone(), unread.clone(), false, true),
+            [4, 3, 2]
+        );
+        assert!(super::caster_order(read.clone(), unread.clone(), false, false).is_empty());
+        // A caster on the list: it alone, the second listed before the third.
+        let mut with = read.clone();
+        with.push(((2, true, 9), true));
+        with.push(((1, true, 8), true));
+        assert_eq!(
+            super::caster_order(with, unread.clone(), true, true),
+            [8, 9]
+        );
+        // One listed in hand turns the unlisted ones off too.
+        assert!(super::caster_order(read, unread, true, true).is_empty());
     }
 }

@@ -211,6 +211,29 @@ fn a_run_buys_and_sells_but_never_what_auto_sell_keeps() {
 }
 
 #[test]
+fn the_marks_outlive_the_settings_read_again() {
+    let (mut run, mut dir) = rig("auto-vendor-reload");
+    run.host().reload_automation();
+    run.advance(0.2);
+    typed(&mut run, "/ub opt set AutoVendor.Enabled true", 0.2);
+    typed(&mut run, "/ub opt set AutoVendor.TestMode false", 0.2);
+    typed(&mut run, "/ub vendor open Thomas the Shopkeeper", 30.0);
+    let sent = run.sent();
+    let sold: Vec<&String> = sent
+        .iter()
+        .filter(|s| s.starts_with("vendor_sell"))
+        .collect();
+    assert_eq!(
+        sold,
+        [&format!("vendor_sell {VENDOR:#x} {SOLD:#x}")],
+        "{sent:#?}\n{:#?}",
+        run.printed()
+    );
+    assert!(run.held_items().iter().any(|(i, _, _)| *i == KEPT));
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
 fn auto_sells_own_trip_is_left_to_auto_sell() {
     // The main pack holds 102, so these leave the two free slots that call for Auto-Sell.
     let mut full = objects();

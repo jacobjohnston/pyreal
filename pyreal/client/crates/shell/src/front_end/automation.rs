@@ -360,6 +360,7 @@ pub(crate) fn rule_view(r: &pyreal_automation::MonsterRule) -> RuleView {
         second_vulnerability: r.second_vulnerability.map(|d| d.key().to_owned()),
         off_hand: r.off_hand.map(|o| o.key().to_owned()),
         shapes: r.shapes.iter().map(|s| s.key().to_owned()).collect(),
+        spells: r.spells,
         off_hand_item: r.off_hand_item.clone(),
         expression: r.expression.clone(),
         kite: r.kite,
@@ -425,11 +426,16 @@ pub(crate) fn rule_of(
         .off_hand
         .as_deref()
         .and_then(pyreal_automation::OffHand::from_key);
-    r.shapes = v
+    let shapes: Vec<pyreal_automation::Shape> = v
         .shapes
         .iter()
         .filter_map(|s| pyreal_automation::Shape::from_key(s))
         .collect();
+    // A shape turned on in the window casts spells again.
+    if shapes != r.shapes && !shapes.is_empty() {
+        r.spells = true;
+    }
+    r.shapes = shapes;
     r.off_hand_item = v
         .off_hand_item
         .as_deref()
@@ -1157,6 +1163,68 @@ mod tests {
             }
         }
         assert!(rows > 80, "{rows}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Every command a RynthSuite Settings row, its note or its gap names is one Pyreal answers:
+    /// a bot word the automation reads (one a meta's lines answer counts), or the game's own.
+    #[test]
+    fn the_settings_windows_tooltips_name_only_commands_pyreal_answers() {
+        use pyreal_horizon::ui::panels::rynth_settings::{ports, tabs};
+        use pyreal_plugin_host::botwords::{read, BOT_VERBS, META_ONLY};
+
+        /// The game's own commands a tooltip may name.
+        const GAME: [&str; 2] = ["tell", "fellowship"];
+        let mut texts: Vec<&str> = tabs()
+            .iter()
+            .flat_map(|t| t.rows.iter().flat_map(|r| [r.label, r.tip]))
+            .collect();
+        texts.extend(ports::PORTS.iter().map(|p| p.note));
+        texts.extend(ports::GAPS.iter().map(|g| g.missing));
+        let mut named = 0;
+        let mut wrong = Vec::new();
+        for text in texts {
+            for (at, _) in text.match_indices('/') {
+                let before = text[..at].chars().next_back();
+                let after = &text[at + 1..];
+                if before.is_some_and(|c| !matches!(c, ' ' | '(' | '\n'))
+                    || !after.starts_with(|c: char| c.is_ascii_lowercase())
+                {
+                    continue;
+                }
+                // The verb and up to three words after it, a choice's first and a slot filled.
+                let mut words = after.split_whitespace().take(4).map(|w| {
+                    let w = w
+                        .trim_start_matches('[')
+                        .split('|')
+                        .next()
+                        .unwrap_or_default();
+                    let w = w.trim_end_matches(|c: char| ".,;:)]".contains(c));
+                    if w.starts_with('<') { "1" } else { w }.to_owned()
+                });
+                let verb = words.next().unwrap_or_default();
+                let words: Vec<String> = words.collect();
+                let first = words.first().map(String::as_str).unwrap_or_default();
+                named += 1;
+                // A word answered with its usage counts; one the automation doesn't know doesn't.
+                let answered = if BOT_VERBS.contains(&verb.as_str()) {
+                    META_ONLY.contains(&(verb.as_str(), first))
+                        || read(&verb, &words).map_or_else(
+                            |e| {
+                                !e.starts_with("The client's automation doesn't answer")
+                                    && !e.contains("is not available here")
+                            },
+                            |_| true,
+                        )
+                } else {
+                    GAME.contains(&verb.as_str())
+                };
+                if !answered {
+                    wrong.push(format!("/{verb} {}", words.join(" ")));
+                }
+            }
+        }
+        assert!(named > 20, "{named}");
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 

@@ -30,9 +30,9 @@ const RESUME_MOVED: f32 = 10.0;
 /// (`ResumeTeleportYards`).
 const RESUME_TELEPORT: f32 = 400.0;
 /// A move farther than this from one tick to the next is a teleport, metres.
-const TELEPORT_JUMP: f32 = 50.0;
+pub(super) const TELEPORT_JUMP: f32 = 50.0;
 /// A position older than this says nothing of a jump: the route was not walking in between.
-const TELEPORT_TICK: Duration = Duration::from_secs(1);
+pub(super) const TELEPORT_TICK: Duration = Duration::from_secs(1);
 /// How near a portal point the character went into portal space for the walk to have taken it
 /// in, metres.
 const WALKED_INTO: f32 = 10.0;

@@ -677,3 +677,46 @@ fn a_walk_that_opens_doors_uses_one_in_range_and_leaves_a_locked_one() {
     // Out of range of the whole way.
     assert_eq!(walk_by_a_door((8.0, 10.0), any, false), (0, true));
 }
+
+/// While the server has control (it walks the character to something the player used), a walk
+/// presses nothing and asks no turn, and goes on afterwards as if the wait had not been.
+#[test]
+fn a_walk_waits_while_the_server_has_control_and_goes_on_after() {
+    let mut scene = Scene::new(Vec::new());
+    scene.me = place(0.0, 0.0, 90.0);
+    let mut nav = Nav::default();
+    let (view, world, table) = (NoView, World::new(), CommandInterp::new());
+    let dt = 1.0 / 30.0;
+    let mut now = 0.0;
+    assert!(nav
+        .start_walk(PLUGIN, 1, place(0.0, 20.0, 0.0), 1.0, Vec::new(), now)
+        .is_none());
+    let status = TravelStatus::default();
+    let mut ended = None;
+    while now < 60.0 && ended.is_none() {
+        now += dt;
+        scene.carry(dt);
+        let server = now < 20.0;
+        let mut frame = HookFrame::new(&view, &world, &table, now, now, &[], &[])
+            .with_places(&scene)
+            .with_travel(&status, None)
+            .with_server_control(server);
+        ended = nav.step(&mut frame);
+        let out = frame.into_output();
+        if server {
+            assert!(
+                out.nav
+                    .iter()
+                    .all(|r| matches!(r, NavRequest::Hold(_, false) | NavRequest::Autorun(false))),
+                "at {now:.1} s: {:?}",
+                out.nav
+            );
+            assert!(ended.is_none() && nav.works_on(PLUGIN, 1));
+            assert!(xy(&scene.me).1.abs() < 0.01, "the body stood");
+        }
+        scene.apply(&out.nav);
+    }
+    let ended = ended.expect("it ends");
+    assert_eq!(ended.result.map(|_| ()), Ok(()), "it arrives");
+    assert!(now < 35.0, "{now:.1} s");
+}

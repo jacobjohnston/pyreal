@@ -352,6 +352,7 @@ impl Pending {
     /// The plugin it is for.
     fn id(&self) -> Option<String> {
         match self {
+            Self::Load(p, Why::Builtin) => p.host_manifest().ok().map(|m| m.id.to_string()),
             Self::Load(p, _) => p.manifest().ok().map(|m| m.id.to_string()),
             Self::Unload(id, _) | Self::Reload(id, _) => Some(id.clone()),
         }
@@ -562,6 +563,8 @@ pub struct PluginHost {
     automation_wall: Option<u64>,
     /// For a simulation: the engine reads the frame time alone, with no real time added.
     automation_steady: bool,
+    /// The player's Keep and Junk marks, for each engine made this session.
+    automation_marks: std::collections::BTreeMap<u32, pyreal_automation::Mark>,
     /// The interface's Automations switch, for the engines opened after.
     automations_allowed: bool,
     /// Leases the automation engine ended, for their plugins at the next frame.
@@ -663,6 +666,7 @@ impl PluginHost {
             suite_dir: None,
             automation_wall: None,
             automation_steady: false,
+            automation_marks: std::collections::BTreeMap::new(),
             automations_allowed: true,
             lease_events: Vec::new(),
             weakness_url: None,
@@ -782,7 +786,7 @@ impl PluginHost {
         let character = old.character.clone();
         let told = old.server_status.clone();
         let mut old = old;
-        old.weakness.flush();
+        old.flush_learned();
         drop(old);
         let mut n = automation::Native::open_in(
             self.automation_dir.as_deref(),
@@ -799,6 +803,7 @@ impl PluginHost {
             self.weakness_url.as_deref(),
         );
         n.server_status = told;
+        n.set_marks(self.automation_marks.clone());
         for f in on {
             n.ask(automation::Ask::Switch(f, true));
         }
@@ -849,14 +854,25 @@ impl PluginHost {
         }
     }
 
-    /// The player's Keep and Junk marks on the items carried, for Auto-Loot and Auto-Sell.
+    /// The player's Keep and Junk marks on the items carried, for automation; kept for an
+    /// engine made later in the session.
     pub fn set_automation_marks(
         &mut self,
         marks: std::collections::BTreeMap<u32, pyreal_automation::Mark>,
     ) {
         if let Some(n) = self.shared.automation.as_mut() {
-            n.set_marks(marks);
+            n.set_marks(marks.clone());
         }
+        self.automation_marks = marks;
+    }
+
+    /// The items automation sent out of the main pack since the last call.
+    pub fn take_automation_moved_out(&mut self) -> Vec<u32> {
+        self.shared
+            .automation
+            .as_mut()
+            .map(automation::Native::take_moved_out)
+            .unwrap_or_default()
     }
 
     /// Whether Auto-Loot asked for the main pack to be tidied since the last call.
@@ -1674,8 +1690,8 @@ impl PluginHost {
             .plugins
             .iter()
             .filter(|s| s.state.status == Status::Running)
+            .filter(|s| !s.state.builtin)
             .map(|s| s.state.manifest.id.to_string())
-            .filter(|id| id != automation::metas::RUNNER)
             .collect();
         for id in running {
             self.pending.push_back(Pending::Reload(id, Why::Reload));
@@ -1749,7 +1765,7 @@ impl PluginHost {
     pub fn plugins(&self) -> Vec<PluginInfo> {
         self.plugins
             .iter()
-            .filter(|s| s.state.manifest.id.as_str() != automation::metas::RUNNER)
+            .filter(|s| !s.state.builtin)
             .map(|s| {
                 let st = &s.state;
                 PluginInfo {
@@ -2384,7 +2400,7 @@ impl PluginHost {
     pub fn audit_entries(&self) -> Vec<AuditEntry> {
         self.plugins
             .iter()
-            .filter(|s| s.state.manifest.id.as_str() != automation::metas::RUNNER)
+            .filter(|s| !s.state.builtin)
             .map(|s| {
                 let m = &s.state.manifest;
                 AuditEntry {
@@ -2409,7 +2425,7 @@ impl PluginHost {
         }
         self.save_layout();
         if let Some(n) = self.shared.automation.as_mut() {
-            n.weakness.flush();
+            n.flush_learned();
         }
     }
 
@@ -2708,7 +2724,7 @@ impl PluginHost {
             match op {
                 Pending::Load(p, why) => {
                     if let Some(name) = self
-                        .load(p, Some(frame), None)
+                        .load_as(p, Some(frame), None, why == Why::Builtin)
                         .filter(|_| why != Why::Builtin)
                     {
                         let done = if why == Why::Enable {
@@ -2879,6 +2895,7 @@ impl PluginHost {
                         Some(self.weakness_era),
                         self.weakness_url.as_deref(),
                     );
+                    n.set_marks(self.automation_marks.clone());
                     self.shared.automation = Some(n);
                     // The meta runner, the host's own package, comes with the first character.
                     if self.index(automation::metas::RUNNER).is_none()
@@ -2895,9 +2912,10 @@ impl PluginHost {
                 }
                 "session.logout" => {
                     if let Some(n) = self.shared.automation.as_mut() {
-                        n.weakness.flush();
+                        n.flush_learned();
                     }
                     self.shared.automation = None;
+                    self.automation_marks.clear();
                     self.selected_weakness = None;
                     self.flush();
                     self.close_windows();
@@ -2938,12 +2956,7 @@ impl PluginHost {
                 self.shop_command(c.args.trim(), frame);
                 continue;
             }
-            if botwords::BOT_VERBS.contains(&c.verb.as_str())
-                && !self
-                    .plugins
-                    .iter()
-                    .any(|s| s.state.commands.contains_key(&c.verb))
-            {
+            if botwords::BOT_VERBS.contains(&c.verb.as_str()) {
                 self.bot_command(&c.verb, &c.words, frame);
                 continue;
             }
@@ -3428,12 +3441,18 @@ impl PluginHost {
     }
 
     /// The leases the automation engine ended without their plugin letting go, each told to its
-    /// plugin as `automation.lease_lost`.
+    /// plugin as `automation.lease_lost`; a plugin holding one when the run was paused or stopped
+    /// has its actions and movement stopped.
     fn lease_news(&mut self) {
         let Some(n) = self.shared.automation.as_mut() else {
             return;
         };
-        for news in n.engine.take_lease_news() {
+        let stops = n.engine.take_lease_stops();
+        let news = n.engine.take_lease_news();
+        for id in stops {
+            self.stop_character(&id);
+        }
+        for news in news {
             self.lease_events.push((
                 news.plugin.clone(),
                 Event::new(
@@ -4018,8 +4037,24 @@ impl PluginHost {
         frame: Option<&HookFrame<'_>>,
         state: Option<Value>,
     ) -> Option<String> {
+        self.load_as(package, frame, state, false)
+    }
+
+    /// [`Self::load`], `builtin` for the host's own package, whose id is one kept for the host.
+    fn load_as(
+        &mut self,
+        package: Package,
+        frame: Option<&HookFrame<'_>>,
+        state: Option<Value>,
+        builtin: bool,
+    ) -> Option<String> {
         let origin = package.origin.clone();
-        let m = match package.manifest() {
+        let read = if builtin {
+            package.host_manifest()
+        } else {
+            package.manifest()
+        };
+        let m = match read {
             Ok(m) => m,
             Err(e) => return self.refuse(&origin, &e.to_string()),
         };
@@ -4063,7 +4098,7 @@ impl PluginHost {
         if self.index(m.id.as_str()).is_some() {
             return self.refuse(&what, "a plugin with that id is already loaded");
         }
-        self.load_checked(package, frame, state)
+        self.load_checked(package, frame, state, builtin)
     }
 
     /// Load a package that passed the checks; answers as [`Self::load`].
@@ -4072,9 +4107,15 @@ impl PluginHost {
         package: Package,
         frame: Option<&HookFrame<'_>>,
         state: Option<Value>,
+        builtin: bool,
     ) -> Option<String> {
         let origin = package.origin.clone();
-        let m = match package.manifest() {
+        let read = if builtin {
+            package.host_manifest()
+        } else {
+            package.manifest()
+        };
+        let m = match read {
             Ok(m) => m,
             Err(e) => return self.refuse(&origin, &e.to_string()),
         };
@@ -4096,6 +4137,7 @@ impl PluginHost {
             package.files.get(&entry).cloned().unwrap_or_default()
         };
         let mut state_slot = SlotState::new(m, package, self.now);
+        state_slot.builtin = builtin;
         state_slot.reopen = self.carried_open.remove(&what).unwrap_or_default();
         // Its package's pictures, each looked at once: kept within their bounds, hashed now.
         let pngs: Vec<(String, Vec<u8>)> = state_slot
@@ -4329,6 +4371,7 @@ impl PluginHost {
             return;
         };
         let old_package = self.plugins[i].state.package.clone();
+        let builtin = self.plugins[i].state.builtin;
         // The windows the player had open open again as the new instance declares them.
         let open: BTreeSet<String> = self.plugins[i]
             .state
@@ -4338,9 +4381,13 @@ impl PluginHost {
             .map(|(k, _)| k.clone())
             .collect();
         let state = self.unload(i, frame);
-        let package = self.fetch_any(id).unwrap_or(old_package);
+        let package = if builtin {
+            old_package
+        } else {
+            self.fetch_any(id).unwrap_or(old_package)
+        };
         self.carried_open.insert(id.to_owned(), open);
-        let loaded = self.load(package, frame, state);
+        let loaded = self.load_as(package, frame, state, builtin);
         self.carried_open.remove(id);
         if let Some(name) = loaded {
             self.tell_life(&name, done);

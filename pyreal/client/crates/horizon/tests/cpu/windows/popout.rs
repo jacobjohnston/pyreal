@@ -113,14 +113,19 @@ const fn left(pressed: bool) -> PopoutEvent {
     PopoutEvent::Button { button: 0, pressed }
 }
 
-fn pane_events(h: &mut Harness, state: &GameState, id: WindowId, events: &[PopoutEvent]) {
+pub(crate) fn pane_events(
+    h: &mut Harness,
+    state: &GameState,
+    id: WindowId,
+    events: &[PopoutEvent],
+) {
     for event in events {
         assert!(!pane(h, id).event(*event, 1000));
         hosted_frame(h, state);
     }
 }
 
-fn pane_press(h: &mut Harness, state: &GameState, id: WindowId, r: Rect) {
+pub(crate) fn pane_press(h: &mut Harness, state: &GameState, id: WindowId, r: Rect) {
     let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
     pane_events(h, state, id, &[moved(x, y), left(true), left(false)]);
 }
@@ -511,13 +516,70 @@ fn escape_in_a_popped_out_window_closes_its_panel_and_other_keys_stay_the_game_s
     let id = WindowId::Options;
     let mut h = settings_open(true);
     popped(&mut h, &state, id);
-    assert!(h.ui.panes.takes_key(vk::ESCAPE).is_none(), "not active");
+    assert!(
+        h.ui.panes.takes_key(vk::ESCAPE, false).is_none(),
+        "not active"
+    );
     pane_events(&mut h, &state, id, &[PopoutEvent::Focused]);
-    assert!(h.ui.panes.takes_key(0x57).is_none(), "W walks");
-    let to = h.ui.panes.takes_key(vk::ESCAPE).expect("its own");
+    assert!(h.ui.panes.takes_key(0x57, false).is_none(), "W walks");
+    let to = h.ui.panes.takes_key(vk::ESCAPE, false).expect("its own");
     to.input.keys.push(vk::ESCAPE);
     hosted_frame(&mut h, &state);
     assert!(!h.ui.windows.is_open(id));
+}
+
+/// Escape typed in popped-out panel `id`'s window, which is the active one.
+fn pane_escape(h: &mut Harness, state: &GameState, id: WindowId) {
+    pane_events(h, state, id, &[PopoutEvent::Focused]);
+    let to = h.ui.panes.takes_key(vk::ESCAPE, false).expect("its own");
+    to.input.keys.push(vk::ESCAPE);
+    hosted_frame(h, state);
+}
+
+#[test]
+fn escape_in_a_popped_out_window_leaves_its_page_or_question_before_it_closes() {
+    use pyreal_horizon::ui::panels::monster_rules::{Page, Who};
+    let state = in_world();
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    let id = WindowId::Monsters;
+    popped(&mut h, &state, id);
+    h.ui.windows.monster_rules.page = Page::Detail(Who::Anything);
+    pane_escape(&mut h, &state, id);
+    assert_eq!(h.ui.windows.monster_rules.page, Page::List);
+    assert!(h.ui.windows.is_open(id), "the page went first");
+    pane_escape(&mut h, &state, id);
+    assert!(!h.ui.windows.is_open(id));
+    // The Map's Create Route question closes before the Map.
+    let id = WindowId::Map;
+    popped(&mut h, &state, id);
+    h.ui.windows.map_view.route_ask = Some(((40.0, 30.0), (200.0, 200.0)));
+    hosted_frame(&mut h, &state);
+    pane_escape(&mut h, &state, id);
+    assert!(h.ui.windows.map_view.route_ask.is_none(), "Escape cancels");
+    assert!(h.ui.windows.is_open(id), "and leaves the map open");
+}
+
+#[test]
+fn a_popped_out_window_s_page_leaves_escape_in_the_game_s_window_to_the_window_on_top() {
+    use pyreal_horizon::ui::panels::monster_rules::{Page, Who};
+    let state = in_world();
+    let mut h = Harness::with_built_in_art();
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    popped(&mut h, &state, WindowId::Monsters);
+    h.ui.windows.monster_rules.page = Page::Detail(Who::Anything);
+    h.ui.windows.open(WindowId::Character, h.ui.time - 1.0);
+    hosted_frame(&mut h, &state);
+    h.input.keys.push(vk::ESCAPE);
+    hosted_frame(&mut h, &state);
+    assert!(!h.ui.windows.is_open(WindowId::Character));
+    assert_eq!(
+        h.ui.windows.monster_rules.page,
+        Page::Detail(Who::Anything),
+        "the popped-out page stays"
+    );
 }
 
 #[test]
@@ -541,7 +603,7 @@ fn a_text_box_in_a_popped_out_window_takes_what_is_typed_there_until_the_window_
     pane_press(&mut h, &state, id, search);
     assert!(pane(&mut h, id).typing && h.ui.typing());
     assert!(!h.ui.text_focus, "not the game window's box");
-    let to = h.ui.panes.takes_key(0x48).expect("typing there");
+    let to = h.ui.panes.takes_key(0x48, false).expect("typing there");
     to.input.chars.extend("helm".chars());
     hosted_frame(&mut h, &state);
     assert_eq!(h.ui.windows.pack_search, "helm");

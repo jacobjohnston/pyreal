@@ -335,6 +335,36 @@ fn nothing_acts_while_the_character_is_dead_and_until_5_seconds_after_it_is_back
 }
 
 #[test]
+fn nothing_acts_during_the_player_s_trip_from_travel_and_until_5_seconds_after_it_lands() {
+    let (mut r, f) = fighting();
+    r.world.obs.travelling = true;
+    r.after(0.1);
+    assert_eq!(r.world.count("halt"), 1, "the attack in flight stops");
+    assert_eq!(f.borrow().resets, 1);
+    r.run(20.0, 0.5);
+    assert_eq!(r.world.whats(), ["attacking"]);
+    assert_eq!(
+        r.auto.status().line,
+        "Waiting while your trip from Travel is under way."
+    );
+    // The trip ends with its recall: the wait counts from the landing.
+    r.world.obs.travelling = false;
+    r.world.obs.portal_space = true;
+    r.run(10.0, 0.5);
+    r.world.obs.portal_space = false;
+    r.run(4.5, 0.5);
+    assert_eq!(r.world.whats(), ["attacking"], "not until 5 seconds after");
+    r.run(1.0, 0.5);
+    assert_eq!(r.world.whats(), ["attacking", "attacking"]);
+    let notes = r.lines(LineKind::Note);
+    assert!(notes.contains(
+        &"Automation waits while your trip from Travel is under way, until 5 seconds after it ends."
+            .to_owned()
+    ));
+    assert!(notes.contains(&"Your trip from Travel is over, so automation goes on.".to_owned()));
+}
+
+#[test]
 fn a_death_counts_even_before_the_health_shows_it_and_the_lifestone_portal_holds_on() {
     let (mut r, _) = fighting();
     r.world.obs.deaths = 1;

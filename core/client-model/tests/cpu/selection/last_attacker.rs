@@ -8,7 +8,7 @@ use pyreal_client_model::qualities::{Qualities, StatKey, StatType, StatValue};
 use pyreal_client_model::range::{RADAR_RADIUS_INDOORS, RADAR_RADIUS_OUTDOORS};
 use pyreal_client_model::selection::LAST_ATTACKER_IID;
 use pyreal_client_model::{RecordingSink, World};
-use pyreal_primitives::{CellId, ObjectId, ServerTime};
+use pyreal_primitives::{CellId, LocalTime, ObjectId, ServerTime};
 
 const PLAYER: ObjectId = ObjectId(0x5000_0001);
 const ATTACKER: ObjectId = ObjectId(0x5000_0002);
@@ -437,4 +437,34 @@ impl Distances {
     fn at(&mut self, id: ObjectId, d: f32) {
         self.0.insert(id.0, d);
     }
+}
+
+/// Auto Target's pick is marked as its own, so automation does not take it for the player's; the
+/// player's own selection of the same monster clears the mark.
+#[test]
+fn auto_target_s_pick_is_marked_as_its_own_and_the_player_s_is_not() {
+    let mut w = world();
+    make_visible(&mut w, ATTACKER);
+    set_last_attacker(&mut w, ATTACKER);
+    let mut out = RecordingSink::default();
+    w.auto_target(&|_| None, RADAR_RADIUS_OUTDOORS, LocalTime(1.0), &mut out);
+    assert_eq!(w.selected, Some(ATTACKER));
+    assert!(w.selection_automatic, "Auto Target's pick is its own");
+    w.auto_target(&|_| None, RADAR_RADIUS_OUTDOORS, LocalTime(2.0), &mut out);
+    assert!(
+        w.selection_automatic,
+        "an unchanged pick stays Auto Target's"
+    );
+
+    w.set_selected_object(None, false, &mut out);
+    w.set_selected_object(Some(ATTACKER), false, &mut out);
+    assert!(
+        !w.selection_automatic,
+        "the player's selection is the player's"
+    );
+    w.auto_target(&|_| None, RADAR_RADIUS_OUTDOORS, LocalTime(3.0), &mut out);
+    assert!(
+        !w.selection_automatic,
+        "re-picking what the player selected leaves it the player's"
+    );
 }

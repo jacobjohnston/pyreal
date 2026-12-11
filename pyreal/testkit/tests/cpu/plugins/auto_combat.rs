@@ -329,6 +329,56 @@ fn a_vital_falling_fast_steps_back_through_the_client() {
 }
 
 #[test]
+fn a_plugin_without_a_lease_waits_while_auto_combat_fights_and_moves() {
+    let (mut run, mut dir) = rig(
+        "auto-combat-plugin-waits",
+        &[],
+        vec![monster(0x8000_0545, "Drudge Skulker", (0.0, 0.01), 100_000)],
+        ScriptedFights::new(1),
+    );
+    let manifest = "id = \"test.tank\"\nname = \"Tank\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\
+                    [permissions]\n\"auto.nav\" = \"moves\"\n\"auto.combat\" = \"fights\"\n";
+    let main = r#"
+local moved, peace = false, false
+task.every(100, function()
+	if not peace and automation.state("combat").on then
+		peace = true
+		task.spawn(function() print("peace", pawait(combat.set_mode("peace"))) end)
+	end
+	if not moved and nav.owner() == "native automation" then
+		moved = true
+		task.spawn(function() print("move", pawait(nav.move_to({ ns = 42.3, ew = 33.6 }, 2))) end)
+	end
+end)
+"#;
+    run.load(pyreal_plugin_host::Package {
+        origin: "test.tank".into(),
+        files: [
+            ("plugin.toml".to_owned(), manifest.as_bytes().to_vec()),
+            ("main.lua".to_owned(), main.as_bytes().to_vec()),
+        ]
+        .into(),
+    });
+    switch(&mut run, BotFeature::Combat);
+    run.advance(3.0);
+    assert_eq!(
+        run.console("test.tank"),
+        ["peace\tfalse\tautomation_running"]
+    );
+    // Stepping back, Auto-Combat moves the character: the plugin's movement waits too.
+    run.set_vitals((150, 400), (400, 400), (400, 400));
+    run.advance(4.0);
+    assert_eq!(
+        run.console("test.tank"),
+        [
+            "peace\tfalse\tautomation_running",
+            "move\tfalse\tautomation_running"
+        ]
+    );
+    dir.cleanup().expect("cleaned up");
+}
+
+#[test]
 fn a_world_that_refuses_auto_combat_leaves_it_off_and_says_why() {
     let (mut run, mut dir) = rig(
         "auto-combat-refused",

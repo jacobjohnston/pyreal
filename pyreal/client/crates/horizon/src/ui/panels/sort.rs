@@ -2,6 +2,7 @@
 //! the player is done looting and trading, in any stance. A rule is made from an item's menu (Sort
 //! Into), names the item's kind or its name, and is kept per world and character in a small text
 //! file. Nothing moves until a rule is made, and an item the player moves by hand is left alone.
+//! An item automation (Auto Cram) puts in a side pack still goes on to the pack its rule names.
 //! What the player makes by using one item on another moves as soon as the use is over.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +38,9 @@ pub const MADE_SETTLE: f64 = 0.5;
 
 /// How long after a combine is sent a new item counts as made by it, in seconds.
 pub const MADE_WINDOW: f64 = 5.0;
+
+/// How long new loot that automation is moving out of the main pack is waited for, in seconds.
+pub const MOVE_WAIT: f64 = 10.0;
 
 /// The colour of the mark on a pack with rules.
 pub const RULED_MARK: u32 = 0xFF8C_D878;
@@ -507,6 +511,17 @@ pub struct Sorter {
     combined_at: Option<f64>,
     /// New items a combine made, which do not wait to settle.
     pub made: BTreeSet<ObjectId>,
+    /// Items automation sent out of the main pack, and when: still new loot in a side pack.
+    pub moved: BTreeMap<ObjectId, f64>,
+}
+
+impl Sorter {
+    /// Items automation sent out of the main pack at `now`.
+    pub fn note_moved(&mut self, items: &[u32], now: f64) {
+        for id in items {
+            self.moved.insert(ObjectId(*id), now);
+        }
+    }
 }
 
 /// Every item the character has, and its side packs.
@@ -584,12 +599,21 @@ impl Windows {
         self.sorter.watching = settled;
         self.sorter.carried = now_carried;
         self.sorter.totals = now_totals;
-        // An item that left the main pack, by hand or otherwise, is no longer new.
-        self.sorter
-            .new_loot
-            .retain(|id, _| state.pack.iter().any(|i| i.id == *id));
+        // An item that left the main pack is no longer new, unless automation moved it to a
+        // side pack.
+        let in_side = |id: &ObjectId| {
+            state
+                .side_packs
+                .iter()
+                .any(|(_, items)| items.iter().any(|i| i.id == *id))
+        };
+        let moved = &self.sorter.moved;
+        self.sorter.new_loot.retain(|id, _| {
+            state.pack.iter().any(|i| i.id == *id) || (moved.contains_key(id) && in_side(id))
+        });
         let new_loot = &self.sorter.new_loot;
         self.sorter.made.retain(|id| new_loot.contains_key(id));
+        self.sorter.moved.retain(|id, _| new_loot.contains_key(id));
         if busy(state, dragging) {
             self.sorter.busy_at = now;
         }
@@ -619,16 +643,38 @@ impl Windows {
             {
                 continue;
             }
+            // Automation's move out of the main pack is waited for, so the rule's comes last.
+            let in_main = state.pack.iter().any(|i| i.id == *id);
+            if in_main
+                && self
+                    .sorter
+                    .moved
+                    .get(id)
+                    .is_some_and(|at| now - at < MOVE_WAIT)
+            {
+                continue;
+            }
             done.push(*id);
             // Packs go only in the main pack.
-            let Some(it) = state.pack.iter().find(|i| i.id == *id && !i.container) else {
-                continue;
+            let side = state
+                .side_packs
+                .iter()
+                .find_map(|(p, items)| Some((p.id, items.iter().find(|i| i.id == *id)?)));
+            let (it, from) = match state.pack.iter().find(|i| i.id == *id) {
+                Some(it) => (it, None),
+                None => match side {
+                    Some((p, it)) => (it, Some(p)),
+                    None => continue,
+                },
             };
+            if it.container {
+                continue;
+            }
             let mark = self.marks.get(it);
             if let Some(pack) = self
                 .sort_rules
                 .pack_for(it, mark)
-                .filter(|p| packs.contains(p))
+                .filter(|p| packs.contains(p) && from != Some(*p))
             {
                 steps.push(ItemStep::Move {
                     item: *id,
@@ -640,6 +686,7 @@ impl Windows {
         for id in done {
             self.sorter.new_loot.remove(&id);
             self.sorter.made.remove(&id);
+            self.sorter.moved.remove(&id);
         }
         if !steps.is_empty() {
             out.requests.push(UiRequest::ItemRun {

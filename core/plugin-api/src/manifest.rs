@@ -39,17 +39,21 @@ impl PluginId {
         &self.0
     }
 
-    /// Whether the id is in the namespace kept for the host itself ([`RESERVED_NAMESPACE`]): the
-    /// host's own windows, stores and folders are kept under such an id, and no plugin may take
-    /// one.
+    /// Whether the id is in a namespace kept for the host itself ([`RESERVED_NAMESPACES`]): the
+    /// host's own windows, stores, folders and packages are kept under such an id, and no plugin
+    /// may take one.
     #[must_use]
     pub fn is_reserved(&self) -> bool {
-        self.0.split('.').next() == Some(RESERVED_NAMESPACE)
+        self.0
+            .split('.')
+            .next()
+            .is_some_and(|first| RESERVED_NAMESPACES.contains(&first))
     }
 }
 
-/// The first label of the ids kept for the host itself: no plugin's id starts `dereth.`.
-pub const RESERVED_NAMESPACE: &str = "dereth";
+/// The first labels of the ids kept for the host itself: no plugin's id starts `dereth.` or
+/// `pyreal.`.
+pub const RESERVED_NAMESPACES: [&str; 2] = ["dereth", "pyreal"];
 
 impl fmt::Display for PluginId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -280,7 +284,7 @@ pub enum ManifestError {
         expected: &'static str,
     },
     BadId(String),
-    /// The id is in the namespace kept for the host ([`PluginId::is_reserved`]).
+    /// The id is in a namespace kept for the host ([`PluginId::is_reserved`]).
     ReservedId(String),
     BadVersion(String),
     BadApi(String),
@@ -307,7 +311,8 @@ impl fmt::Display for ManifestError {
             ),
             Self::ReservedId(s) => write!(
                 f,
-                "{s:?} is in the {RESERVED_NAMESPACE}. namespace, which is kept for the client itself"
+                "{s:?} is in a namespace kept for the client itself ({})",
+                RESERVED_NAMESPACES.map(|n| format!("{n}.")).join(" and ")
             ),
             Self::BadVersion(s) => write!(f, "{s:?} is not a SemVer version"),
             Self::BadApi(s) => write!(f, "{s:?} is not an API version (MAJOR.MINOR)"),
@@ -465,13 +470,26 @@ impl Manifest {
     /// # Errors
     /// The first rule the document breaks.
     pub fn from_value(doc: &Value) -> Result<Self, ManifestError> {
+        Self::read(doc, false)
+    }
+
+    /// [`Self::from_value`] for a package the host builds itself, whose id may be one kept for
+    /// the host.
+    ///
+    /// # Errors
+    /// The first rule the document breaks.
+    pub fn from_host_value(doc: &Value) -> Result<Self, ManifestError> {
+        Self::read(doc, true)
+    }
+
+    fn read(doc: &Value, host: bool) -> Result<Self, ManifestError> {
         let map = doc.as_map().ok_or(ManifestError::NotATable)?;
         if let Some(k) = map.keys().find(|k| !TOP_KEYS.contains(&k.as_str())) {
             return Err(ManifestError::UnknownKey(k.clone()));
         }
         let id_text = string(doc, "id", true)?.unwrap_or_default();
         let id = PluginId::parse(&id_text).ok_or(ManifestError::BadId(id_text))?;
-        if id.is_reserved() {
+        if id.is_reserved() && !host {
             return Err(ManifestError::ReservedId(id.to_string()));
         }
         let name = string(doc, "name", true)?.unwrap_or_default();
@@ -703,6 +721,20 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn an_id_in_pyreals_namespace_is_kept_for_the_hosts_own_packages() {
+        for id in ["pyreal.metas", "pyreal.tank"] {
+            let doc = minimal().with("id", id);
+            assert_eq!(
+                Manifest::from_value(&doc),
+                Err(ManifestError::ReservedId(id.to_owned())),
+                "{id}"
+            );
+            assert!(Manifest::from_host_value(&doc).is_ok(), "{id}");
+        }
+        assert!(Manifest::from_value(&minimal().with("id", "example.pyreal")).is_ok());
     }
 
     #[test]

@@ -87,7 +87,7 @@ it has until a release that client runs is listed.
 format. `format` changes only when an old host would read the new list wrongly.
 
 **Reading leniently.** An entry that does not read (a field missing or of the wrong kind, an id
-that is not one, an id in the `dereth.` namespace, a second entry for one id) is set aside with
+that is not one, an id in the `dereth.` or `pyreal.` namespace, a second entry for one id) is set aside with
 the reason, and the others are read. The launcher shows how many were set aside.
 
 ## Checking a release

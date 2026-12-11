@@ -123,11 +123,16 @@ feedback,channel: 0x1A, text},
                     // an `Option`, so the `ulong` 0 is `None` here.
                     let behalf = self.behalf_selects.iter().position(|b| *b == id);
                     let id = (id != ObjectId(0)).then_some(id);
+                    let before = game.selected;
                     game.set_selected_object(id, false, &mut out);
-                    // A plugin's selection is not the player looking at the item.
+                    // A plugin's selection is not the player looking at the item, nor the
+                    // player's pick of a monster.
                     if let Some(i) = behalf {
                         self.behalf_selects.swap_remove(i);
                         game.appraisal.look_pending = None;
+                        game.selection_automatic |= game.selected != before && id.is_some();
+                    } else {
+                        game.selection_automatic = false;
                     }
                     self.stats.selections += 1;
                 }

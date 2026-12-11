@@ -601,6 +601,36 @@ fn an_item_dropped_on_a_button_s_slot_takes_the_slot() {
 }
 
 #[test]
+fn with_rynthsuite_off_the_bar_s_buttons_leave_it_until_it_is_on_again() {
+    let state = in_world();
+    let mut h = opened(&state);
+    h.ui.windows.command_buttons.add(
+        Scope::Character,
+        CommandButton::new("Home", "@home").with_colour(0xFF2E_4A9E),
+    );
+    let id = h.ui.windows.command_buttons.list(Scope::Character)[0].id;
+    h.ui.windows.command_buttons.put_on_bar(4, id, None, None);
+    h.frame(&state);
+    assert!(drawn_in(&h, slot_rect(&h, 4), 0xFF2E_4A9E));
+    assert_eq!(h.ui.windows.bar_button_slots(), 1 << 4);
+    // Off: not drawn, its key sends nothing, and the slot is empty to the game.
+    h.ui.options.rynthsuite = false;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(!drawn_in(&h, slot_rect(&h, 4), 0xFF2E_4A9E));
+    assert!(key(&mut h, &state, SLOT_KEY + 4).is_empty());
+    assert!(h.ui.windows.bar_button(4).is_none());
+    assert_eq!(h.ui.windows.bar_button_slots(), 0);
+    // On again: the button is back in its slot and sends its line.
+    h.ui.options.rynthsuite = true;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(drawn_in(&h, slot_rect(&h, 4), 0xFF2E_4A9E));
+    assert_eq!(key(&mut h, &state, SLOT_KEY + 4), ["@home"]);
+    assert_eq!(h.ui.windows.command_buttons.all().len(), 1);
+}
+
+#[test]
 fn a_button_on_the_bar_comes_back_with_the_character() {
     let dir =
         std::env::temp_dir().join(format!("pyreal-command-button-bar-{}", std::process::id()));

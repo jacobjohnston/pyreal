@@ -661,7 +661,7 @@ impl super::super::Native {
                 saved = format!(" Profile {left} was saved first.");
             }
         }
-        let new = apply(&self.doc, &table, name);
+        let mut new = apply(&self.doc, &table, name);
         doc_writable(&new, f)?;
         new.save(f)?;
         self.doc = new;

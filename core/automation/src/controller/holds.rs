@@ -57,6 +57,8 @@ pub(super) enum Down {
     Dead,
     /// The client recalls the character after a death.
     Recall,
+    /// The player's own trip from Travel.
+    Trip,
 }
 
 /// What changed this tick.
@@ -119,6 +121,45 @@ impl Downtime {
     /// Why it holds now.
     pub(super) fn holding(&self) -> Option<Down> {
         self.hold.map(|(d, _)| d)
+    }
+}
+
+/// How long automation waits after the player's own trip from Travel ends, out of portal space.
+pub const AFTER_TRIP: Duration = Duration::from_secs(5);
+
+/// The hold while the player's own trip from Travel is under way, until [`AFTER_TRIP`] after it
+/// ends.
+#[derive(Debug, Default)]
+pub(super) struct TripHold {
+    /// Holding, and since when the trip has been over.
+    hold: Option<Option<Duration>>,
+}
+
+impl TripHold {
+    pub(super) fn see(&mut self, obs: &Observation, now: Duration) -> Change {
+        if obs.travelling {
+            return if self.hold.replace(None).is_some() {
+                Change::None
+            } else {
+                Change::Started(Down::Trip)
+            };
+        }
+        let Some(over) = &mut self.hold else {
+            return Change::None;
+        };
+        if obs.portal_space {
+            *over = None;
+            return Change::None;
+        }
+        if now.saturating_sub(*over.get_or_insert(now)) >= AFTER_TRIP {
+            self.hold = None;
+            return Change::Ended(Down::Trip);
+        }
+        Change::None
+    }
+
+    pub(super) fn holding(&self) -> bool {
+        self.hold.is_some()
     }
 }
 

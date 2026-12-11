@@ -255,14 +255,21 @@ fn the_players_own_trip_from_travel_comes_before_following() {
         .lines()
         .map(|l| l.text.clone())
         .collect();
+    // The trip holds all of automation, so Follow waits rather than trying and failing.
     assert!(
         lines.contains(
-            &"Follow and Assist: following Leader did not work. A trip was under way.".to_owned()
+            &"Automation waits while your trip from Travel is under way, until 5 seconds after it ends."
+                .to_owned()
         ),
         "{lines:#?}"
     );
+    assert!(
+        !lines.iter().any(|l| l.contains("did not work")),
+        "{lines:#?}"
+    );
     follower.player_stops_trip();
-    together(&mut leader, &mut [&mut follower], 15.0, true, LEADER);
+    // Five seconds of the hold after the trip, then the walk up.
+    together(&mut leader, &mut [&mut follower], 20.0, true, LEADER);
     assert!(apart(&leader, &follower) <= 5.0, "and follows once it ends");
 }
 
@@ -652,6 +659,14 @@ commands.add("lease", "test", function(args, words)
 		end)
 	elseif w == "nopermission" then
 		print("loot", pcall(automation.take, "loot"))
+	elseif w == "later" then
+		-- The same movement with no gesture behind it, once the command's has run out.
+		task.after(31000, function()
+			task.spawn(function()
+				local ok, why = pawait(nav.move_to({ ns = 42.3, ew = 33.8 }, 2))
+				print("later", tostring(ok), tostring(why))
+			end)
+		end)
 	end
 end)
 on("automation.lease_lost", function(e)
@@ -839,6 +854,71 @@ fn a_plugins_own_movement_is_gated_by_the_activity_it_holds() {
         run.console(LEASER)[before..].is_empty(),
         "under way: {:?}",
         run.console(LEASER)
+    );
+}
+
+fn engine_on(run: &mut PluginRun, f: BotFeature) -> bool {
+    run.host().automation().expect("engine").engine.is_on(f)
+}
+
+#[test]
+fn a_plugins_automated_movement_waits_while_follow_and_assist_runs() {
+    let mut run = lease_run();
+    run.host()
+        .ask_automation(Ask::Switch(BotFeature::Follow, true));
+    run.advance(0.2);
+    run.type_line("/lease later");
+    run.advance(31.5);
+    assert!(engine_on(&mut run, BotFeature::Follow));
+    assert!(
+        run.console(LEASER)
+            .contains(&"later\tfalse\tautomation_running".to_owned()),
+        "{:?}",
+        run.console(LEASER)
+    );
+    // One the player asked for goes.
+    let before = run.console(LEASER).len();
+    run.type_line("/lease move");
+    run.advance(0.5);
+    assert!(
+        run.console(LEASER)[before..].is_empty(),
+        "under way: {:?}",
+        run.console(LEASER)
+    );
+}
+
+#[test]
+fn pause_and_stop_all_reach_a_plugin_that_holds_an_activity() {
+    let mut run = lease_run();
+    assert_eq!(said(&mut run, "/lease take"), ["take\tok"]);
+    run.type_line("/lease move");
+    run.advance(0.3);
+    run.host().ask_automation(Ask::Pause);
+    run.advance(0.3);
+    assert_eq!(
+        run.console(LEASER).last().map(String::as_str),
+        Some("move\tfalse\tstopped"),
+        "its movement stopped with the pause"
+    );
+    run.type_line("/lease later");
+    run.advance(31.5);
+    assert_eq!(
+        run.console(LEASER).last().map(String::as_str),
+        Some("later\tfalse\tautomation_paused")
+    );
+    run.host().ask_automation(Ask::Resume);
+    run.advance(0.2);
+    let before = run.console(LEASER).len();
+    run.type_line("/lease move");
+    run.advance(0.3);
+    assert!(run.console(LEASER)[before..].is_empty(), "under way again");
+    run.host().ask_automation(Ask::StopAll);
+    run.advance(0.3);
+    let out = run.console(LEASER)[before..].to_vec();
+    assert!(out.contains(&"move\tfalse\tstopped".to_owned()), "{out:?}");
+    assert!(
+        out.contains(&"lost\tfollow\tStopped by you.".to_owned()),
+        "{out:?}"
     );
 }
 
