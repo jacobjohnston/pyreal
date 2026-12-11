@@ -6042,7 +6042,7 @@ fn draw_two_namesakes_with_one_debuffed_for_a_person_to_look_at() {
 /// Not a claim: Holtburg Dungeon on the Map's Dungeon tab and under the radar, from the data files
 /// `PYREAL_MAP_DATS` names, into `<PYREAL_UI_SHOTS>/dungeon-map.png` (half the rooms of its third
 /// level walked through, drudges on it and the levels beside it, one above selected), the same
-/// zoomed in, `dungeon-map-near.png`, and `dungeon-map-all.png` (Explored Status off and Show All Levels on), and the
+/// zoomed in, `dungeon-map-near.png`, and `dungeon-map-all.png` (Explored off and Show All Levels on), and the
 /// radar with Mini Map set to Outdoors and in Dungeons, `dungeon-radar.png`.
 #[test]
 #[ignore = "an instrument: set PYREAL_UI_SHOTS and PYREAL_MAP_DATS"]
@@ -10804,5 +10804,166 @@ fn draw_the_quest_tracker_for_a_person_to_look_at() {
             &ui_art,
             Some(wide),
         );
+    }
+}
+
+/// Not a claim: the administrator's commands in the examine window, on a locked chest and on a
+/// wand, with a button's tooltip and with the box asking before a delete, into
+/// `<PYREAL_UI_SHOTS>/examine-admin-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_admin_commands_in_the_examine_window_for_a_person_to_look_at() {
+    use pyreal_client_model::cmd::admin::{Examinee, ItemFacts};
+    use pyreal_horizon::ui::game::{ExaminePane, Examined};
+    use pyreal_primitives::ObjectId;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    let id = ObjectId(0x8000_0042);
+    let chest = ItemFacts {
+        locked: true,
+        ..ItemFacts::default()
+    };
+    let rows = |pairs: &[(&str, &str)]| -> Vec<(String, String, u8)> {
+        pairs
+            .iter()
+            .map(|(l, v)| ((*l).to_owned(), (*v).to_owned(), 0))
+            .collect()
+    };
+    let monster = rows(&[
+        ("Strength", "120"),
+        ("Endurance", "110"),
+        ("Health", "180/180"),
+    ]);
+    let person = rows(&[
+        ("Strength", "200"),
+        ("Endurance", "190"),
+        ("Health", "250/250"),
+    ]);
+    let item = |f: ItemFacts| (ExaminePane::Item, Examinee::Item(f), Vec::new());
+    let wand = ItemFacts {
+        carried: true,
+        mana: true,
+        spells: true,
+        levels: true,
+        ..ItemFacts::default()
+    };
+    let chest = item(chest);
+    let wand = item(wand);
+    let drudge = (
+        ExaminePane::Creature,
+        Examinee::Creature { attackable: true },
+        monster,
+    );
+    let alba = (
+        ExaminePane::Character,
+        Examinee::Player {
+            name: Some("+Sir Alba".into()),
+        },
+        person,
+    );
+    for (name, title, (pane, examinee, stats), run, tip, click) in [
+        (
+            "examine-admin-chest.png",
+            "Locked Chest",
+            chest,
+            "Value: 0\nBurden: 3000\n\nLocked\nThe lock looks very hard to pick (Resistance 400).",
+            None,
+            None,
+        ),
+        (
+            "examine-admin-wand.png",
+            "Frost Wand",
+            wand.clone(),
+            "Value: 5,000\nBurden: 50\n\nSpells: Frost Bolt VI\n\nMana: 800 / 800.",
+            Some("@givemana"),
+            None,
+        ),
+        (
+            "examine-admin-delete.png",
+            "Frost Wand",
+            wand.clone(),
+            "Value: 5,000\nBurden: 50\n\nSpells: Frost Bolt VI\n\nMana: 800 / 800.",
+            None,
+            Some("@delete"),
+        ),
+        (
+            "examine-admin-monster.png",
+            "Drudge Skulker",
+            drudge,
+            "",
+            Some("@smite"),
+            None,
+        ),
+        (
+            "examine-admin-player.png",
+            "+Sir Alba",
+            alba,
+            "",
+            Some("@teleto +Sir Alba"),
+            None,
+        ),
+    ] {
+        let mut state = GameState {
+            in_world: true,
+            name: "Tester".into(),
+            is_admin: true,
+            examine_opened: true,
+            examined: Some(Examined {
+                id,
+                pane,
+                title: title.into(),
+                runs: vec![(run.into(), false, 0)],
+                rows: stats,
+                examinee,
+                ..Examined::default()
+            }),
+            ..GameState::default()
+        };
+        let mut h = Harness {
+            ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+            list: DrawList::default(),
+            input: InputFrame::default(),
+            screen: (W as f32, H as f32),
+        };
+        h.frame(&state);
+        state.examine_opened = false;
+        let mut examine = h.ui.windows.state(WindowId::Examine);
+        examine.pos = Some((260.0, 160.0));
+        h.ui.windows.set_state(WindowId::Examine, examine);
+        settle(&mut h, &state);
+        if let Some(line) = click {
+            let r =
+                h.ui.windows
+                    .examine_commands()
+                    .iter()
+                    .find(|(l, _)| l == line)
+                    .map(|(_, r)| *r)
+                    .expect("the button");
+            h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            h.press();
+            h.frame(&state);
+            h.release();
+            h.move_to(0.0, 0.0);
+            settle(&mut h, &state);
+        }
+        if let Some(line) = tip {
+            let r =
+                h.ui.windows
+                    .examine_commands()
+                    .iter()
+                    .find(|(l, _)| l == line)
+                    .map(|(_, r)| *r)
+                    .expect("the button");
+            h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            settle(&mut h, &state);
+        }
+        write(&dir.join(name), &h, &art);
     }
 }

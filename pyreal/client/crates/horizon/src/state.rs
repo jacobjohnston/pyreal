@@ -160,15 +160,16 @@ fn chat_entry_state<S: Shell>(cx: &crate::runtime::Cx<'_, S>, g: &mut GameState)
     g.reply_targets = cx.model().chat.reply_targets();
 }
 
-/// A game phase in the words the interface shows.
-/// Where getting into the world stands, from the game's phase: connecting, updating the data
-/// files, or ready once character select is up (and from then on).
+/// Where getting into the world stands, from the game's phase and whether the client is still
+/// `loading` the world's art packs: connecting, updating the data files, loading, or ready once
+/// character select is up (and from then on).
 #[must_use]
-pub fn connect_phase(phase: &GamePhase) -> crate::ui::game::ConnectPhase {
+pub fn connect_phase(phase: &GamePhase, loading: bool) -> crate::ui::game::ConnectPhase {
     use crate::ui::game::ConnectPhase as P;
     match phase {
         GamePhase::Connecting | GamePhase::Disconnected(_) => P::Connecting,
         GamePhase::Patching => P::Updating,
+        GamePhase::CharacterSelect if loading => P::Loading,
         _ => P::Ready,
     }
 }
@@ -209,6 +210,7 @@ impl PatchProgress {
     }
 }
 
+/// A game phase in the words the interface shows.
 fn phase_words(phase: &GamePhase) -> String {
     match phase {
         GamePhase::Connecting => "Connecting".into(),
@@ -269,7 +271,7 @@ pub fn snapshot<S: Shell>(
         connected: pregame.connected || pregame.has_packet_controller,
         session: phase_words(&pregame.phase),
         entering: pregame.phase == GamePhase::EnteringWorld,
-        connect_phase: connect_phase(&pregame.phase),
+        connect_phase: connect_phase(&pregame.phase, pregame.loading),
         in_world: pregame.in_world,
         ..GameState::default()
     };
@@ -923,6 +925,7 @@ pub fn examined(
     id: pyreal_primitives::ObjectId,
 ) -> Option<crate::ui::game::Examined> {
     use crate::ui::game::{ExaminePane, Examined};
+    use pyreal_client_model::cmd::admin::{Examinee, ItemFacts};
     use pyreal_presentation::appraisal as ex;
     let p = view.appraisal(id)?;
     let name = view.name(id)?.to_owned();
@@ -961,6 +964,7 @@ pub fn examined(
             .is_some_and(|f| f.is_player)
             .then(|| name.clone())
             .filter(|_| view.player() != Some(id)),
+        examinee: pyreal_client_model::cmd::admin::Examinee::default(),
         // A known spell in red, so a scroll not worth buying stands out; likewise an item the
         // character cannot equip or activate.
         notes: {
@@ -999,6 +1003,14 @@ pub fn examined(
                 &e.scribe,
                 view.character_name().unwrap_or_default(),
             );
+            e.examinee = Examinee::Item(ItemFacts {
+                locked: p.locked == Some(true),
+                door: p.locked.is_some() && p.items_capacity <= 0,
+                carried: p.owned_by_player,
+                mana: p.magic.max_mana.is_some_and(|m| m > 0),
+                spells: p.magic.spells.as_ref().is_some_and(|s| !s.is_empty()),
+                levels: p.item_level.is_some_and(|l| l.base_xp != 0),
+            });
             e.runs = ex::item_description_runs(&p)
                 .into_iter()
                 .map(|r| (r.text, r.same_line, r.color))
@@ -1020,6 +1032,16 @@ pub fn examined(
             });
         }
         ExaminePane::Creature | ExaminePane::Character => {
+            let facts = view.selection_query_facts(id);
+            e.examinee = if facts.is_some_and(|f| f.is_player) {
+                Examinee::Player {
+                    name: e.tell.clone(),
+                }
+            } else {
+                Examinee::Creature {
+                    attackable: facts.is_some_and(|f| f.attackable),
+                }
+            };
             let colours = ex::creature_row_colors(&p);
             e.rows = ex::creature_rows(&p)
                 .into_iter()
@@ -1474,9 +1496,15 @@ mod tests {
     fn character_select_is_ready_only_after_the_data_update_and_its_progress_is_followed() {
         use crate::ui::game::ConnectPhase as P;
         use pyreal_client_contract::pregame::DddEvent as E;
-        assert_eq!(connect_phase(&GamePhase::Connecting), P::Connecting);
-        assert_eq!(connect_phase(&GamePhase::Patching), P::Updating);
-        assert_eq!(connect_phase(&GamePhase::CharacterSelect), P::Ready);
+        assert_eq!(connect_phase(&GamePhase::Connecting, false), P::Connecting);
+        assert_eq!(connect_phase(&GamePhase::Patching, true), P::Updating);
+        assert_eq!(connect_phase(&GamePhase::CharacterSelect, true), P::Loading);
+        assert_eq!(connect_phase(&GamePhase::CharacterSelect, false), P::Ready);
+        assert_eq!(
+            connect_phase(&GamePhase::InWorld, true),
+            P::Ready,
+            "only before the world"
+        );
         let mut p = PatchProgress::default();
         p.follow(&[E::PatchtimeInterrogation]);
         assert_eq!(p.shown(), None, "nothing said yet");

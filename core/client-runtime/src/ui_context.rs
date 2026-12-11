@@ -167,6 +167,12 @@ impl<'a, S: Shell> UiContext<'a, S> {
         self.app.service_kept_appraisals(false);
     }
 
+    /// The character's backups: kept when `on`, the log-in record once the character has
+    /// settled in the world. The log-out record is made as the world is cleared.
+    pub fn service_character_backup(&mut self, on: bool) {
+        self.app.service_character_backup(on);
+    }
+
     /// The hits a world with the damage dealt extension sent since the last call, oldest first.
     pub fn take_damage_hits(&mut self) -> Vec<pyreal_protocol::extensions::DamageHit> {
         self.app.objects.world.damage_feed.take()

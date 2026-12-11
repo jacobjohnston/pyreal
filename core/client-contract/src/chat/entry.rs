@@ -36,6 +36,10 @@ pub enum EntryAction {
     StartTell {
         name: String,
     },
+    /// Open the line on `text`, for the player to finish.
+    Start {
+        text: String,
+    },
     /// Tab in a tell's name: fill the next matching name, or the previous one when `back`.
     Complete {
         names: NameSources,

@@ -96,6 +96,10 @@ impl ChatEntry {
                 self.text = format!("@tell {name}, ");
                 focus = true;
             }
+            EntryAction::Start { text } => {
+                self.text = text;
+                focus = true;
+            }
             EntryAction::ExpandAlias => {
                 let (value, at) = expand_alias(&self.text, targets)?;
                 self.text = value;
@@ -550,6 +554,25 @@ mod tests {
         assert!(update.focus);
         assert_eq!(update.cursor, update.text.chars().count());
         assert!(e.history().is_empty());
+    }
+
+    #[test]
+    fn a_started_line_replaces_the_draft_and_takes_the_keyboard() {
+        let mut e = ChatEntry::default();
+        let update = e
+            .apply(
+                8,
+                "old".into(),
+                EntryAction::Start {
+                    text: "@givemana ".into(),
+                },
+                &targets(),
+            )
+            .unwrap();
+        assert_eq!(update.text, "@givemana ");
+        assert!(update.focus);
+        assert_eq!(update.cursor, update.text.chars().count());
+        assert!(e.history().is_empty(), "nothing is sent");
     }
 
     #[test]

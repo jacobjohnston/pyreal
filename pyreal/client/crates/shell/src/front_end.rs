@@ -618,6 +618,12 @@ impl<H: Host> Shell for ClientShell<H> {
     ) {
         service_journal(cx);
         cx.service_kept_appraisals();
+        let backup = self
+            .horizon
+            .ui
+            .as_ref()
+            .is_none_or(|h| h.ui.options.character_backup);
+        cx.service_character_backup(backup);
         self.bring_up(cx);
         self.reread_files_when_patched(cx);
         self.start_input_on_new_files(cx);

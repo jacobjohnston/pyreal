@@ -333,7 +333,7 @@ fn the_tell_button_starts_a_tell_to_the_examined_player_without_sending_it() {
 }
 
 #[test]
-fn only_another_player_is_examined_with_a_tell() {
+fn only_another_player_is_examined_with_a_tell_and_by_name() {
     use pyreal_client_contract::snapshot::{GameSnapshot, ObjectSnapshot};
     use pyreal_client_contract::view::{AppraisalView, SelectionQueryFacts};
     let (me, other, golem, sword) = (
@@ -379,4 +379,341 @@ fn only_another_player_is_examined_with_a_tell() {
     assert_eq!(tell(golem), None, "a creature");
     assert_eq!(tell(sword), None, "an item");
     assert_eq!(tell(me), None, "oneself");
+    use pyreal_client_model::cmd::admin::Examinee;
+    let examinee = |id| {
+        pyreal_horizon::state::examined(&view, id)
+            .expect("an appraisal")
+            .examinee
+    };
+    assert_eq!(
+        examinee(other),
+        Examinee::Player {
+            name: Some("+Sir Alba".into())
+        }
+    );
+    assert_eq!(examinee(me), Examinee::Player { name: None });
+    assert_eq!(
+        examinee(golem),
+        Examinee::Creature { attackable: false },
+        "the golem's facts don't say it can be attacked"
+    );
+}
+
+/// An item examined with the window open, by an administrator or not.
+fn examining_an_item(admin: bool, facts: pyreal_client_model::cmd::admin::ItemFacts) -> GameState {
+    use pyreal_horizon::ui::game::{ExaminePane, Examined};
+    let mut state = selecting(0x8000_0042);
+    state.is_admin = admin;
+    state.examine_opened = true;
+    state.examined = Some(Examined {
+        id: ObjectId(0x8000_0042),
+        pane: ExaminePane::Item,
+        title: "Chest".into(),
+        examinee: pyreal_client_model::cmd::admin::Examinee::Item(facts),
+        ..Examined::default()
+    });
+    state
+}
+
+/// The lines of the command buttons the window drew, after two frames.
+fn command_lines(h: &mut Harness, state: &GameState) -> Vec<String> {
+    h.frame(state);
+    h.frame(state);
+    h.ui.windows
+        .examine_commands()
+        .iter()
+        .map(|(l, _)| l.clone())
+        .collect()
+}
+
+/// What a click on the button for `line` asks for.
+fn click_command(h: &mut Harness, state: &GameState, line: &str) -> Vec<UiRequest> {
+    let r =
+        h.ui.windows
+            .examine_commands()
+            .iter()
+            .find(|(l, _)| l == line)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("no button for {line}"));
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.press();
+    let sent = h.frame(state).requests;
+    h.release();
+    h.frame(state);
+    sent
+}
+
+fn sent_line(text: &str) -> UiRequest {
+    UiRequest::ChatLineOnBehalf {
+        text: text.into(),
+        window: 0,
+    }
+}
+
+#[test]
+fn an_administrator_examining_a_locked_chest_cracks_it_with_a_click() {
+    use pyreal_client_model::cmd::admin::ItemFacts;
+    let mut h = Harness::new(Default::default());
+    let state = examining_an_item(
+        true,
+        ItemFacts {
+            locked: true,
+            ..ItemFacts::default()
+        },
+    );
+    let lines = command_lines(&mut h, &state);
+    for line in [
+        "@getinfo",
+        "@propertydump",
+        "@crack",
+        "@movetome",
+        "@delete",
+    ] {
+        assert!(lines.iter().any(|l| l == line), "{line} in {lines:?}");
+    }
+    assert!(
+        !lines.iter().any(|l| l == "@givemana"),
+        "a chest holds no mana: {lines:?}"
+    );
+    let sent = click_command(&mut h, &state, "@crack");
+    let id = ObjectId(0x8000_0042);
+    let at = sent
+        .iter()
+        .position(|r| *r == UiRequest::Appraise(id))
+        .expect("the chest is appraised first");
+    assert_eq!(
+        sent[at.saturating_sub(1)..=at + 1],
+        [
+            UiRequest::CancelAppraisal,
+            UiRequest::Appraise(id),
+            sent_line("@crack")
+        ],
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn only_an_administrator_has_commands() {
+    use pyreal_client_model::cmd::admin::ItemFacts;
+    let mut h = Harness::new(Default::default());
+    let player = examining_an_item(
+        false,
+        ItemFacts {
+            locked: true,
+            ..ItemFacts::default()
+        },
+    );
+    assert!(command_lines(&mut h, &player).is_empty());
+    let mut h = Harness::new(Default::default());
+    let mut other = examining_a_player("+Sir Alba");
+    other.examined.as_mut().expect("examined").examinee =
+        pyreal_client_model::cmd::admin::Examinee::Player {
+            name: Some("+Sir Alba".into()),
+        };
+    assert!(command_lines(&mut h, &other).is_empty());
+}
+
+/// A creature or a player examined by an administrator.
+fn admin_examining(
+    pane: pyreal_horizon::ui::game::ExaminePane,
+    examinee: pyreal_client_model::cmd::admin::Examinee,
+) -> GameState {
+    use pyreal_horizon::ui::game::Examined;
+    let mut state = selecting(0x8000_0077);
+    state.is_admin = true;
+    state.examine_opened = true;
+    state.examined = Some(Examined {
+        id: ObjectId(0x8000_0077),
+        pane,
+        title: "Drudge Skulker".into(),
+        examinee,
+        ..Examined::default()
+    });
+    state
+}
+
+#[test]
+fn an_administrator_examining_a_monster_heals_it_and_is_asked_before_smiting_it() {
+    use pyreal_client_model::cmd::admin::Examinee;
+    use pyreal_horizon::ui::game::ExaminePane;
+    use pyreal_horizon::ui::input::vk;
+    let mut h = Harness::new(Default::default());
+    let state = admin_examining(
+        ExaminePane::Creature,
+        Examinee::Creature { attackable: true },
+    );
+    let lines = command_lines(&mut h, &state);
+    for line in ["@getinfo", "@heal", "@deathxp", "@smite", "@delete"] {
+        assert!(lines.iter().any(|l| l == line), "{line} in {lines:?}");
+    }
+    let id = ObjectId(0x8000_0077);
+    let healed = click_command(&mut h, &state, "@heal");
+    let at = healed
+        .iter()
+        .position(|r| *r == UiRequest::Appraise(id))
+        .expect("the monster is appraised first");
+    assert_eq!(healed[at + 1], sent_line("@heal"), "{healed:?}");
+    let asked = click_command(&mut h, &state, "@smite");
+    assert!(!asked.contains(&sent_line("@smite")), "{asked:?}");
+    assert!(h.ui.windows.questions_open());
+    h.input.keys.push(vk::ENTER);
+    let sent = h.frame(&state).requests;
+    assert!(sent.contains(&sent_line("@smite")), "{sent:?}");
+}
+
+#[test]
+fn an_npc_is_offered_no_smite() {
+    use pyreal_client_model::cmd::admin::Examinee;
+    use pyreal_horizon::ui::game::ExaminePane;
+    let mut h = Harness::new(Default::default());
+    let state = admin_examining(
+        ExaminePane::Creature,
+        Examinee::Creature { attackable: false },
+    );
+    let lines = command_lines(&mut h, &state);
+    assert!(lines.iter().any(|l| l == "@vendordump"), "{lines:?}");
+    assert!(!lines.iter().any(|l| l == "@smite"), "{lines:?}");
+}
+
+#[test]
+fn an_administrator_examining_a_player_teleports_to_them_by_name() {
+    use pyreal_client_model::cmd::admin::Examinee;
+    use pyreal_horizon::ui::game::ExaminePane;
+    let mut h = Harness::new(Default::default());
+    let state = admin_examining(
+        ExaminePane::Character,
+        Examinee::Player {
+            name: Some("+Sir Alba".into()),
+        },
+    );
+    let lines = command_lines(&mut h, &state);
+    for line in ["@teletome +Sir Alba", "@gag +Sir Alba", "@remove-vitae"] {
+        assert!(lines.iter().any(|l| l == line), "{line} in {lines:?}");
+    }
+    let sent = click_command(&mut h, &state, "@teleto +Sir Alba");
+    assert_eq!(
+        sent.iter()
+            .filter(|r| !matches!(r, UiRequest::Examine(_)))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [sent_line("@teleto +Sir Alba")],
+        "the name says who, so nothing is appraised"
+    );
+    let mut h = Harness::new(Default::default());
+    let me = admin_examining(ExaminePane::Character, Examinee::Player { name: None });
+    let mine = command_lines(&mut h, &me);
+    assert!(mine.iter().any(|l| l == "@heal"), "{mine:?}");
+    assert!(!mine.iter().any(|l| l.starts_with("@tele")), "{mine:?}");
+}
+
+#[test]
+fn a_command_that_needs_words_starts_the_line_without_sending_it() {
+    use pyreal_client_contract::chat::entry::EntryAction;
+    use pyreal_client_model::cmd::admin::ItemFacts;
+    let mut h = Harness::new(Default::default());
+    let state = examining_an_item(
+        true,
+        ItemFacts {
+            carried: true,
+            mana: true,
+            spells: true,
+            ..ItemFacts::default()
+        },
+    );
+    let lines = command_lines(&mut h, &state);
+    assert!(!lines.iter().any(|l| l == "@movetome"), "{lines:?}");
+    let sent = click_command(&mut h, &state, "@givemana");
+    assert!(
+        sent.contains(&UiRequest::ChatEntry {
+            window: pyreal_client_contract::chat::interface::window::MAIN,
+            text: String::new(),
+            action: EntryAction::Start {
+                text: "@givemana ".into()
+            },
+        }),
+        "{sent:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|r| matches!(r, UiRequest::ChatLineOnBehalf { .. })),
+        "nothing is sent until the administrator finishes the line: {sent:?}"
+    );
+}
+
+#[test]
+fn delete_asks_in_a_box_first_and_cancel_sends_nothing() {
+    use pyreal_client_model::cmd::admin::ItemFacts;
+    use pyreal_horizon::ui::input::vk;
+    let mut h = Harness::new(Default::default());
+    let state = examining_an_item(
+        true,
+        ItemFacts {
+            carried: true,
+            ..ItemFacts::default()
+        },
+    );
+    command_lines(&mut h, &state);
+    let asked = click_command(&mut h, &state, "@delete");
+    assert!(!asked.contains(&sent_line("@delete")), "{asked:?}");
+    assert!(h.ui.windows.questions_open(), "the question is up");
+    assert!(
+        command_lines(&mut h, &state).iter().any(|l| l == "@delete"),
+        "the window keeps its buttons under the box"
+    );
+    h.input.keys.push(vk::ESCAPE);
+    let cancelled = h.frame(&state).requests;
+    assert!(!cancelled.contains(&sent_line("@delete")), "{cancelled:?}");
+    assert!(!h.ui.windows.questions_open());
+    click_command(&mut h, &state, "@delete");
+    assert!(h.ui.windows.questions_open());
+    h.input.keys.push(vk::ENTER);
+    let sent = h.frame(&state).requests;
+    assert!(sent.contains(&sent_line("@delete")), "{sent:?}");
+    assert!(!h.ui.windows.questions_open());
+}
+
+#[test]
+fn an_items_appraisal_tells_the_commands_what_it_is() {
+    use pyreal_client_contract::snapshot::{GameSnapshot, ObjectSnapshot};
+    use pyreal_client_contract::view::{AppraisalView, MagicInfoView};
+    let (door, wand) = (ObjectId(0x8000_0101), ObjectId(0x8000_0102));
+    let mut view = GameSnapshot::default();
+    view.objects.insert(
+        door,
+        ObjectSnapshot {
+            name: Some("Door".into()),
+            appraisal: Some(AppraisalView {
+                locked: Some(true),
+                ..AppraisalView::default()
+            }),
+            ..ObjectSnapshot::default()
+        },
+    );
+    view.objects.insert(
+        wand,
+        ObjectSnapshot {
+            name: Some("Wand".into()),
+            appraisal: Some(AppraisalView {
+                owned_by_player: true,
+                magic: MagicInfoView {
+                    max_mana: Some(800),
+                    ..MagicInfoView::default()
+                },
+                ..AppraisalView::default()
+            }),
+            ..ObjectSnapshot::default()
+        },
+    );
+    let facts = |id| match pyreal_horizon::state::examined(&view, id)
+        .expect("an appraisal")
+        .examinee
+    {
+        pyreal_client_model::cmd::admin::Examinee::Item(f) => f,
+        other => panic!("{other:?}"),
+    };
+    let d = facts(door);
+    assert!(d.locked && d.door && !d.mana);
+    let w = facts(wand);
+    assert!(w.carried && w.mana && !w.locked && !w.door && !w.spells);
 }

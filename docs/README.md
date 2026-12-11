@@ -15,6 +15,7 @@ and what the Asheron's Call client does, written down so the code can be checked
 | [UNDOCKED_WINDOWS.md](UNDOCKED_WINDOWS.md) | Panels popped out into windows of their own: how it works, what is missing, and the other platforms |
 | [MAP_PLACES.md](MAP_PLACES.md) | Where the map's places come from, and their document |
 | [automation-files.md](automation-files.md) | The automation's own settings files, and how other tools' files are read |
+| [character-backup.md](character-backup.md) | The record of a character and what it carries, written at each log in and log out |
 | [screenshots/README.md](screenshots/README.md) | Retail beside Pyreal at eight places |
 | [../tools/README.md](../tools/README.md) | The workspace's programs: xtask, the art tool, the engine's viewer and the rest |
 

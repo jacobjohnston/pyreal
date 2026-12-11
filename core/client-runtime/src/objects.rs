@@ -701,6 +701,8 @@ pub struct ObjectStream {
     /// The numbering the server's motion commands arrive in: the world files', as the client of
     /// their day numbered its messages. The final numbering without a store.
     command_numbering: pyreal_world_data::command_numbering::CommandNumbering,
+    /// The character's backup, recorded here as it leaves, before the world is cleared.
+    pub backup: crate::character_backup::Writer,
 }
 
 /// Calls accepted for the local body. This is a Rust ownership seam, not a new wire message.
@@ -773,6 +775,7 @@ impl ObjectStream {
             physics: crate::object_physics::ObjectPhysics::new(),
             ghosts: ghosts::Watch::default(),
             command_numbering: pyreal_world_data::command_numbering::CommandNumbering::Final,
+            backup: crate::character_backup::Writer::default(),
         }
     }
 
@@ -1781,6 +1784,16 @@ impl ObjectStream {
                 SessionState::CharacterSelect | SessionState::Disconnected(_),
             )
             | SessionEvent::LoggedOff => {
+                use crate::character_backup::Left;
+                let left = match e {
+                    SessionEvent::WorldReset => Left::NextCharacter,
+                    SessionEvent::LoggedOff => Left::LoggedOff,
+                    SessionEvent::StateChanged(SessionState::CharacterSelect) => {
+                        Left::CharacterSelect
+                    }
+                    _ => Left::Disconnected,
+                };
+                self.backup.leave(&self.world, left);
                 self.reset();
             }
             _ => {}
@@ -3096,6 +3109,8 @@ impl ObjectStream {
     /// The whole session's end, with no link left: everything [`Self::reset`] clears, whether or
     /// not the tables hold anything, so nothing written between two characters outlives them.
     pub fn end_session(&mut self) {
+        self.backup
+            .leave(&self.world, crate::character_backup::Left::SessionEnded);
         self.pending_requests.clear();
         self.clear_session();
     }

@@ -753,6 +753,15 @@ pub struct Windows {
     inscription_scroll: f32,
     inscription_for: Option<pyreal_primitives::ObjectId>,
     inscription_was_focused: bool,
+    /// The examine window's command that cannot be undone, waiting for the administrator to
+    /// confirm it: the command, and the object it is for and its name.
+    examine_confirm: Option<(
+        pyreal_client_model::cmd::admin::Offer,
+        pyreal_primitives::ObjectId,
+        String,
+    )>,
+    /// The examine window's command buttons this frame: each one's line, and where it is.
+    examine_commands: Vec<(String, Rect)>,
     /// The inscription last committed: its object, its words and its scribe, shown without
     /// waiting for the server.
     inscribed: Option<examine::Inscribed>,
@@ -789,6 +798,8 @@ pub struct Windows {
     pub automation: automation::Automation,
     /// The Enable RynthSuite switch: off, RynthSuite's windows stay shut and leave the menu.
     pub rynthsuite: bool,
+    /// A number box of the RynthAi dashboard had the keyboard when it was last drawn.
+    dash_typing: bool,
     /// What the While You Were Away window drew this frame, for tests.
     pub away_drawn: away_report::AwayDrawn,
     /// The RynthAi window: its panel's state and size.
@@ -1128,6 +1139,13 @@ impl Windows {
         self.states.insert(id, state);
     }
 
+    /// The administrator's command buttons the examine window drew this frame: each one's line,
+    /// and where it is.
+    #[must_use]
+    pub fn examine_commands(&self) -> &[(String, Rect)] {
+        &self.examine_commands
+    }
+
     /// The tooltip the windows showed this frame: its title and lines.
     #[must_use]
     pub fn tip(&self) -> Option<&(String, Vec<String>)> {
@@ -1167,6 +1185,57 @@ impl Windows {
             || (self.is_open(WindowId::Items) && self.item_rules.typing())
             || (self.is_open(WindowId::LootEditor) && self.loot_editor.typing())
             || (self.is_open(WindowId::RynthSettings) && self.rynth_settings.typing())
+            || (self.is_open(WindowId::RynthAi) && self.dash_typing)
+    }
+
+    /// Escape taken by what stands over every window: a key the key bindings page is waiting
+    /// for, a dropdown list open in the settings, Filter Items' list or Command Buttons' list.
+    fn escape_held(&self, state: &GameState) -> bool {
+        state
+            .key_bindings
+            .as_ref()
+            .is_some_and(|k| k.capture.is_some())
+            || self.options_page.menu.is_some()
+            || self.filter_list.is_some()
+            || self.buttons_list_open()
+    }
+
+    /// Whether window `id` takes Escape itself, for a list, menu, question or box open in it,
+    /// docked or popped out.
+    #[must_use]
+    pub fn keeps_escape(&self, id: WindowId) -> bool {
+        match id {
+            WindowId::RynthAi => self.rynthai.state.popup.is_some() || self.dash_typing,
+            WindowId::Monsters => self.monster_rules.takes_escape(),
+            WindowId::Navigation => self.navigation.takes_escape(),
+            WindowId::DungeonMap => self.dungeon_window.takes_escape(),
+            WindowId::Items => self.item_rules.takes_escape(),
+            WindowId::LootEditor => self.loot_editor.takes_escape(),
+            WindowId::RynthSettings => self.rynth_settings.takes_escape(),
+            WindowId::Map => self.map_view.menu.is_some() || self.map_view.route_ask.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Escape for window `id`, on top or popped out, leaves the page or selection it rests on.
+    /// Whether it did.
+    fn leave_page(&mut self, id: WindowId) -> bool {
+        match id {
+            WindowId::Monsters => self.monster_rules.leave_page(),
+            WindowId::LootEditor => self.loot_editor.leave_page(),
+            WindowId::DungeonMap => self.dungeon_window.leave_page(),
+            _ => false,
+        }
+    }
+
+    /// Whether `key` going down, with Ctrl held or not, is the windows' own and not the game's:
+    /// every key while a text box has the keyboard, and the step list's own keys while it does.
+    #[must_use]
+    pub fn keeps_key(&self, key: usize, ctrl: bool) -> bool {
+        self.has_text_focus()
+            || (self.is_open(WindowId::Navigation)
+                && !self.is_popped(WindowId::Navigation)
+                && self.navigation.takes_key(key, ctrl))
     }
 
     /// Which of the windows' text boxes has the keyboard, taken before the windows are drawn.
@@ -1353,26 +1422,15 @@ impl Windows {
             self.item_menu = None;
             self.sort_menu = None;
         }
-        // Escape closes the window on top, but for a key the key bindings page is waiting for, a
-        // dropdown list open in the settings, Filter Items, Command Buttons, the RynthAi panel or
-        // the Map's menu, and a text box with the keyboard, which take it themselves.
-        let capturing = state
-            .key_bindings
-            .as_ref()
-            .is_some_and(|k| k.capture.is_some())
-            || self.options_page.menu.is_some()
-            || self.filter_list.is_some()
-            || self.buttons_list_open()
-            || (self.is_open(WindowId::RynthAi) && self.rynthai.state.popup.is_some())
-            || (self.is_open(WindowId::Monsters) && self.monster_rules.takes_escape())
-            || (self.is_open(WindowId::Navigation) && self.navigation.takes_escape())
-            || (self.is_open(WindowId::DungeonMap) && self.dungeon_window.takes_escape())
-            || (self.is_open(WindowId::Items) && self.item_rules.takes_escape())
-            || (self.is_open(WindowId::LootEditor) && self.loot_editor.takes_escape())
-            || (self.is_open(WindowId::RynthSettings) && self.rynth_settings.takes_escape())
-            || (self.is_open(WindowId::Map)
-                && (self.map_view.menu.is_some() || self.map_view.route_ask.is_some()))
-            || self.has_text_focus();
+        // Escape closes the window on top, or leaves the page it rests on, but for what takes it
+        // itself: a list, menu, question or text box open in a window here, or what
+        // `escape_held` names.
+        let capturing = self.escape_held(state)
+            || self.has_text_focus()
+            || self
+                .order
+                .iter()
+                .any(|w| self.is_open(*w) && !self.is_popped(*w) && self.keeps_escape(*w));
         if !capturing && self.menu_open() && ctx.input.take_key(vk::ESCAPE) {
             // An item menu, its Sort Into list and the split box close before any window.
             self.close_menus();
@@ -1383,7 +1441,7 @@ impl Windows {
                 .rev()
                 .find(|w| self.is_open(**w) && !self.is_popped(**w))
                 .copied();
-            if let Some(top) = top {
+            if let Some(top) = top.filter(|w| !self.leave_page(*w)) {
                 match top {
                     // A plugin's window is closed by its plugin, which hears the player's close.
                     WindowId::Plugin(n) => {
@@ -1435,6 +1493,9 @@ impl Windows {
         }
         if !self.is_open(WindowId::RynthSettings) {
             self.rynth_settings.closed();
+        }
+        if !self.is_open(WindowId::RynthAi) {
+            self.dash_typing = false;
         }
         self.map_picture = None;
         if !self.is_open(WindowId::Map) {
@@ -1624,7 +1685,11 @@ impl Windows {
             WindowId::Enlightenment => self.enlightenment_window(p, ctx, state, body),
             WindowId::AwayReport => self.away_report_window(p, ctx, body),
             WindowId::PlayerShop => self.player_shop_window(p, ctx, body),
-            WindowId::RynthAi => self.rynthai_window(p, ctx, state, body, out),
+            WindowId::RynthAi => {
+                self.rynthai_window(p, ctx, state, body, out);
+                self.dash_typing = pyreal_rynthai_panel::drawers::typing(ctx.time)
+                    || pyreal_rynthai_panel::hunt::typing(ctx.time);
+            }
             WindowId::Monsters => self.monster_rules_window(p, ctx, state, body),
             WindowId::Navigation => self.navigation_window(p, ctx, state, body),
             WindowId::DungeonMap => self.dungeon_map_window(p, ctx, state, body),

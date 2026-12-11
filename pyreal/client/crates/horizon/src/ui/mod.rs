@@ -958,6 +958,7 @@ impl HorizonUi {
                 self.windows.tracker.notify_all = self.options.quest_notices_all;
                 self.windows.options_page.assess_on_hover = self.options.assess_on_hover;
                 self.windows.options_page.assess_looted = self.options.assess_looted;
+                self.windows.options_page.character_backup = self.options.character_backup;
                 self.windows.compare_worn = self.options.compare_worn;
                 self.hud.keep_spells_lit = !self.options.spell_dimming;
                 self.windows.options_page.spell_dimming = self.options.spell_dimming;
@@ -1157,7 +1158,9 @@ impl HorizonUi {
                     self.windows
                         .place_command_button(state, id, from, to, &mut out.requests);
                 }
-                if let Some((to, from)) = out.item_on_bar.take() {
+                // A command button kept off the bar while RynthSuite is off stays where it was.
+                if let Some((to, from)) = out.item_on_bar.take().filter(|_| self.windows.rynthsuite)
+                {
                     self.windows.command_buttons.item_dropped_on_bar(to, from);
                 }
                 if let Some((spell, from, to)) = out.spell_place.take() {

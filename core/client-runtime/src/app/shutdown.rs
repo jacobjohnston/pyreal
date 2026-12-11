@@ -31,6 +31,11 @@ impl<S: Shell> App<S> {
         let mut log = crate::shutdown::CleanupLog::default();
         // The kept assessments owed a write are written before the session goes.
         self.service_kept_appraisals(true);
+        // So is the character's last backup, and every backup still being written is waited for.
+        self.objects
+            .backup
+            .leave(&self.objects.world, crate::character_backup::Left::Exit);
+        self.objects.backup.finish();
 
         // What the position reporter produced this session, with its denominator.
         // A driven run has to be able to say how many position reports actually left the client,

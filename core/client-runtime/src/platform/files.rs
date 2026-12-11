@@ -182,7 +182,9 @@ fn disk_cache_dir() -> Option<PathBuf> {
     }
 }
 
-fn host() -> FileHost {
+/// This thread's store, for a thread of the client's own to [`install`] too.
+#[must_use]
+pub fn host() -> FileHost {
     HOST.with(Cell::get).unwrap_or(DISK)
 }
 

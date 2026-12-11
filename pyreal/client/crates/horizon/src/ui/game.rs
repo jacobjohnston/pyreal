@@ -90,6 +90,8 @@ pub enum ConnectPhase {
     Connecting,
     /// The server is checking or updating the data files.
     Updating,
+    /// The client is making the world's art packs ready.
+    Loading,
     /// Character select can be used: log in, create, delete.
     Ready,
 }
@@ -205,6 +207,8 @@ pub struct Examined {
     /// The first lines under the rule, and their colours: a spell scroll's known spell and its
     /// untrained school.
     pub notes: Vec<(String, u8)>,
+    /// What is examined, for the administrator's commands on it.
+    pub examinee: pyreal_client_model::cmd::admin::Examinee,
 }
 
 /// A chat line, as the log window shows it.

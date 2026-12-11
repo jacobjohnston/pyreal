@@ -3,6 +3,9 @@
 
 use crate::art::AcArt as _;
 use pyreal_client_contract::UiRequest;
+use pyreal_client_model::cmd::admin::{examined_commands, needs_words, Offer};
+use pyreal_client_model::cmd::admin_1999::{admin_on_1999, lines_on_1999, On1999};
+use pyreal_primitives::ObjectId;
 
 use super::{WindowId, Windows};
 use crate::art::Family;
@@ -63,6 +66,7 @@ impl Windows {
         let target = state.target.as_ref().map(|t| t.id);
         if target != self.examine_last_target {
             self.examine_last_target = target;
+            self.examine_confirm = None;
             if self.is_open(WindowId::Examine) {
                 match target {
                     Some(id) if state.examined.as_ref().is_none_or(|e| e.id != id) => {
@@ -171,12 +175,34 @@ impl Windows {
         } else {
             self.leave_inscription(out);
         }
+        // An administrator keeps the commands that act on the item over the foot.
+        self.examine_commands.clear();
+        let commands = admin_commands(state, e);
+        let strip = if commands.is_empty() {
+            0.0
+        } else {
+            let left = body.x + 10.0 * k;
+            let width = body.w - 20.0 * k;
+            let (rects, h) = command_layout(p, &commands, left, width);
+            let top = body.bottom() + sink - band - h - 6.0 * k;
+            self.admin_strip(
+                p,
+                ctx,
+                e,
+                &commands,
+                &rects,
+                (top, width),
+                state.wire_1999,
+                out,
+            );
+            h + 6.0 * k
+        };
         // The rest scrolls.
         let area = Rect::new(
             body.x + 10.0 * k,
             rule_y + 8.0 * k,
             body.w - 20.0 * k,
-            body.bottom() - rule_y - 12.0 * k - (band - sink),
+            body.bottom() - rule_y - 12.0 * k - (band - sink) - strip,
         );
         let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let lh = p.line_height(&text);
@@ -474,6 +500,195 @@ pub(super) struct Inscribed {
     scribe: String,
     was_value: String,
     was_scribe: String,
+}
+
+impl Windows {
+    /// The administrator's commands on what is examined, one button each, named by the command:
+    /// a press sends it, with a fresh appraisal first where the server acts on its last one, so
+    /// it acts on this and not on something appraised since. One that needs words starts the
+    /// chat line for them instead, and one that cannot be undone asks first.
+    #[allow(clippy::too_many_arguments)]
+    fn admin_strip(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        e: &crate::ui::game::Examined,
+        commands: &[Offer],
+        rects: &[Rect],
+        (top, width): (f32, f32),
+        wire_1999: bool,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let x = rects.first().map_or(0.0, |r| r.x);
+        p.fill(Rect::new(x, top, width, 1.0 * k), 0x60C8_B27A);
+        let caption =
+            TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        p.text(&caption, x, top + 4.0 * k, ADMIN_CAPTION);
+        let below = top + ADMIN_CAPTION_H * k;
+        for (o, r) in commands.iter().zip(rects) {
+            let r = Rect::new(r.x, below + r.y, r.w, r.h);
+            self.examine_commands.push((o.line.clone(), r));
+            let label = label(o);
+            let pressed = if o.command.danger {
+                kit::button_danger(p, ctx, r, &label, true)
+            } else {
+                kit::button(p, ctx, r, &label, true)
+            };
+            if ctx.input.hover(&r) {
+                self.tip = Some((command_tip_title(o), command_tip(o)));
+            }
+            if !pressed {
+                continue;
+            }
+            if o.command.danger && !starts_line(o) {
+                self.examine_confirm = Some((o.clone(), e.id, e.title.clone()));
+                continue;
+            }
+            out.requests.extend(command_requests(o, e.id, wire_1999));
+        }
+    }
+
+    /// The question asked before an administrator's command that cannot be undone is sent,
+    /// over everything else as the windows' other questions are.
+    pub(super) fn examine_question(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) {
+        let Some((o, id, title)) = self.examine_confirm.clone() else {
+            return;
+        };
+        let (heading, text, yes) = confirm_words(&o, &title);
+        if let Some(b) =
+            crate::ui::pregame::dialog_box(p, ctx, heading, &text, &[yes, "Cancel"], true, 0)
+        {
+            self.examine_confirm = None;
+            if b == 0 {
+                out.requests
+                    .extend(command_requests(&o, id, state.wire_1999));
+            }
+        }
+    }
+}
+
+/// The caption over the administrator's commands, and the room it takes, in layout units.
+const ADMIN_CAPTION: &str = "Admin Commands";
+const ADMIN_CAPTION_H: f32 = 22.0;
+/// How tall a command's button is, and the room between buttons, in layout units.
+const COMMAND_H: f32 = 24.0;
+const COMMAND_GAP: f32 = 5.0;
+
+/// The question's title, its words and its confirming button, before `o` is sent for what is
+/// named `title`.
+fn confirm_words(o: &Offer, title: &str) -> (&'static str, String, &'static str) {
+    match o.command.verb {
+        "delete" => (
+            "Delete",
+            format!("Delete {title}? This can't be undone."),
+            "Delete",
+        ),
+        "smite" => ("Smite", format!("Kill {title}?"), "Smite"),
+        "forcelogout" => ("Log Off", format!("Log {title} off the game?"), "Log Off"),
+        _ => ("Admin Command", format!("Send {}?", o.line), "Send"),
+    }
+}
+
+/// A button's label: the command, without the name it carries.
+fn label(o: &Offer) -> String {
+    format!("@{}", o.command.verb)
+}
+
+/// Whether a press of `o` starts the line in chat for the administrator to finish.
+fn starts_line(o: &Offer) -> bool {
+    o.line == label(o) && needs_words(o.command)
+}
+
+/// The administrator's commands on `e`: none for anyone else, or where this world's server has
+/// nothing for them.
+fn admin_commands(state: &GameState, e: &crate::ui::game::Examined) -> Vec<Offer> {
+    if !state.is_admin {
+        return Vec::new();
+    }
+    examined_commands(&e.examinee)
+        .into_iter()
+        .filter(|o| !state.wire_1999 || admin_on_1999(&o.line) != On1999::Missing)
+        .collect()
+}
+
+/// Where each command's button goes, in rows across `width` from `left`, each `y` from the top
+/// of the buttons; and the height of the strip, its caption included.
+fn command_layout(p: &Painter<'_>, commands: &[Offer], left: f32, width: f32) -> (Vec<Rect>, f32) {
+    let k = p.scale;
+    let h = kit::button_height(p, COMMAND_H * k);
+    let gap = COMMAND_GAP * k;
+    let fit = |label: &str| kit::button_label_width(p, label) + 18.0 * k;
+    let (mut x, mut y) = (left, 0.0);
+    let mut rects = Vec::with_capacity(commands.len());
+    for o in commands {
+        let w = fit(&label(o));
+        if x > left && x + w > left + width {
+            x = left;
+            y += h + gap;
+        }
+        rects.push(Rect::new(x, y, w, h));
+        x += w + gap;
+    }
+    (rects, ADMIN_CAPTION_H * k + y + h)
+}
+
+/// A command's tip: the line it sends, or its words when the administrator adds them.
+fn command_tip_title(o: &Offer) -> String {
+    if starts_line(o) {
+        format!("{} {}", o.line, o.command.usage)
+    } else {
+        o.line.clone()
+    }
+}
+
+/// What a command does, and what a press of its button does.
+fn command_tip(o: &Offer) -> Vec<String> {
+    let press = if starts_line(o) {
+        "Click to start the line in chat, then type the rest and press Enter."
+    } else if o.command.danger {
+        "Click to be asked before it is sent."
+    } else {
+        "Click to send it."
+    };
+    vec![format!("{}.", o.command.about), press.to_owned()]
+}
+
+/// What a press of `o`'s button asks for, on `id`: a fresh appraisal when the server acts on its
+/// last one, then the line sent, or started in chat when it needs words.
+fn command_requests(o: &Offer, id: ObjectId, wire_1999: bool) -> Vec<UiRequest> {
+    let mut out = if o.appraise {
+        vec![UiRequest::CancelAppraisal, UiRequest::Appraise(id)]
+    } else {
+        Vec::new()
+    };
+    if starts_line(o) {
+        out.push(UiRequest::ChatEntry {
+            window: pyreal_client_contract::chat::interface::window::MAIN,
+            text: String::new(),
+            action: pyreal_client_contract::chat::entry::EntryAction::Start {
+                text: format!("{} ", o.line),
+            },
+        });
+        return out;
+    }
+    let lines = if wire_1999 {
+        lines_on_1999(&o.line)
+    } else {
+        vec![o.line.clone()]
+    };
+    out.extend(
+        lines
+            .into_iter()
+            .map(|text| UiRequest::ChatLineOnBehalf { text, window: 0 }),
+    );
+    out
 }
 
 /// The Tell button's request: the chat line opened on `@tell <name>, `, nothing sent.

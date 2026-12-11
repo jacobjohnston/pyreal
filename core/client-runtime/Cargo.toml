@@ -64,6 +64,8 @@ pyreal-client-contract.workspace = true
 pyreal-audio.workspace = true
 # published.rs -- the world's status document names what its server publishes.
 serde_json.workspace = true
+# character_backup/zip.rs -- the character's record, zipped.
+flate2.workspace = true
 # served_pack.rs -- a world's art pack is checked against the SHA-256 its status names.
 sha2.workspace = true
 thiserror.workspace = true

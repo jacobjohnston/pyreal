@@ -162,6 +162,157 @@ pub fn admin_uses_selection(verb: &str) -> bool {
     admin_needs_selection(verb) || verb.eq_ignore_ascii_case("heal")
 }
 
+/// What an item's appraisal tells of it, for the commands the examine window offers on it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ItemFacts {
+    /// It is locked: a locked door or chest.
+    pub locked: bool,
+    /// It has a lock and no room inside: a door.
+    pub door: bool,
+    /// It is the player's own, in their pack or worn.
+    pub carried: bool,
+    /// It holds mana.
+    pub mana: bool,
+    /// It casts spells of its own.
+    pub spells: bool,
+    /// It gains levels from item XP.
+    pub levels: bool,
+}
+
+/// The commands that act on an examined item and are worth offering on it, in the order the
+/// examine window shows them.
+#[must_use]
+pub fn item_commands(f: ItemFacts) -> Vec<&'static AdminCommand> {
+    let magic = f.mana || f.spells;
+    [
+        ("getinfo", true),
+        ("propertydump", true),
+        ("getenchantments", !f.locked && !f.door),
+        ("crack", f.locked),
+        ("movetome", !f.carried && !f.door),
+        ("givemana", f.mana),
+        ("grantitemxp", f.levels),
+        ("additemspell", magic),
+        ("removeitemspell", f.spells),
+        ("delete", true),
+    ]
+    .into_iter()
+    .filter(|(_, applies)| *applies)
+    .filter_map(|(verb, _)| admin_command(verb))
+    .collect()
+}
+
+/// What the examine window shows, for the commands it offers on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Examinee {
+    Item(ItemFacts),
+    /// A monster, or an NPC that cannot be attacked.
+    Creature {
+        attackable: bool,
+    },
+    /// A player, by name; `None` for the player's own character.
+    Player {
+        name: Option<String>,
+    },
+}
+
+impl Default for Examinee {
+    fn default() -> Self {
+        Self::Item(ItemFacts::default())
+    }
+}
+
+/// A command offered on what is examined, and the line it sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub command: &'static AdminCommand,
+    /// The line: the command alone, or with the examined player's name.
+    pub line: String,
+    /// The server acts on its last appraisal, so the line goes after a fresh one.
+    pub appraise: bool,
+}
+
+/// The commands worth offering on what is examined, in the order the examine window shows them.
+#[must_use]
+pub fn examined_commands(e: &Examinee) -> Vec<Offer> {
+    let on_it = |verb: &str| {
+        admin_command(verb).map(|command| Offer {
+            command,
+            line: format!("@{}", command.verb),
+            appraise: admin_uses_selection(command.verb),
+        })
+    };
+    match e {
+        Examinee::Item(f) => item_commands(*f)
+            .into_iter()
+            .filter_map(|c| on_it(c.verb))
+            .collect(),
+        Examinee::Creature { attackable } => {
+            let monster: &[&str] = &[
+                "getinfo",
+                "propertydump",
+                "showstats",
+                "resist-info",
+                "deathxp",
+                "trophies",
+                "heal",
+                "turnto",
+                "movetome",
+                "smite",
+                "delete",
+            ];
+            let npc: &[&str] = &[
+                "getinfo",
+                "propertydump",
+                "showstats",
+                "vendordump",
+                "heal",
+                "turnto",
+                "movetome",
+                "delete",
+            ];
+            let verbs = if *attackable { monster } else { npc };
+            verbs.iter().filter_map(|v| on_it(v)).collect()
+        }
+        Examinee::Player { name: None } => ["getinfo", "propertydump", "heal", "remove-vitae"]
+            .iter()
+            .filter_map(|v| on_it(v))
+            .collect(),
+        Examinee::Player { name: Some(name) } => {
+            let named = |verb: &str| {
+                admin_command(verb).map(|command| Offer {
+                    command,
+                    line: format!("@{} {name}", command.verb),
+                    appraise: false,
+                })
+            };
+            [
+                on_it("getinfo"),
+                on_it("propertydump"),
+                on_it("heal"),
+                named("teleto"),
+                named("teletome"),
+                named("telereturn"),
+                on_it("remove-vitae"),
+                named("gag"),
+                named("ungag"),
+                on_it("showsession"),
+                named("forcelogout"),
+                named("smite"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        }
+    }
+}
+
+/// Whether `c` needs words after it, so the line is started for the administrator to finish.
+#[must_use]
+pub fn needs_words(c: &AdminCommand) -> bool {
+    c.usage.starts_with('<')
+}
+
 /// The commands, by group.
 pub const ADMIN_COMMANDS: &[AdminCommand] = {
     use AdminGroup::{
@@ -1338,6 +1489,127 @@ mod tests {
         }
         assert!(!admin_needs_selection("heal"), "alone it heals the player");
         assert!(!admin_uses_selection("teleto"));
+    }
+
+    #[test]
+    fn an_item_is_offered_only_the_commands_that_act_on_it() {
+        let verbs = |f| {
+            item_commands(f)
+                .into_iter()
+                .map(|c| c.verb)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            verbs(ItemFacts {
+                carried: true,
+                ..ItemFacts::default()
+            }),
+            ["getinfo", "propertydump", "getenchantments", "delete"],
+            "a plain item in the pack"
+        );
+        let chest = verbs(ItemFacts {
+            locked: true,
+            ..ItemFacts::default()
+        });
+        assert!(chest.contains(&"crack") && chest.contains(&"movetome"));
+        let door = verbs(ItemFacts {
+            locked: true,
+            door: true,
+            ..ItemFacts::default()
+        });
+        assert!(door.contains(&"crack"));
+        assert!(!door.contains(&"movetome"), "a door stays where it is");
+        let wand = verbs(ItemFacts {
+            carried: true,
+            mana: true,
+            spells: true,
+            levels: true,
+            ..ItemFacts::default()
+        });
+        for verb in ["givemana", "grantitemxp", "additemspell", "removeitemspell"] {
+            assert!(wand.contains(&verb), "{verb}");
+        }
+        assert!(!verbs(ItemFacts::default()).contains(&"crack"));
+    }
+
+    #[test]
+    fn every_item_command_acts_on_what_was_examined() {
+        let chest = ItemFacts {
+            locked: true,
+            ..ItemFacts::default()
+        };
+        let wand = ItemFacts {
+            mana: true,
+            spells: true,
+            levels: true,
+            ..ItemFacts::default()
+        };
+        let mut offered = item_commands(chest);
+        offered.extend(item_commands(wand));
+        offered.sort_by_key(|c| c.verb);
+        offered.dedup_by_key(|c| c.verb);
+        assert_eq!(offered.len(), 10, "none of the item commands is missing");
+        for c in offered {
+            assert!(admin_needs_selection(c.verb), "{}", c.verb);
+        }
+        let words = |verb| admin_command(verb).is_some_and(needs_words);
+        assert!(words("givemana") && words("additemspell"));
+        assert!(!words("crack") && !words("delete"));
+    }
+
+    #[test]
+    fn a_monster_an_npc_and_a_player_are_each_offered_their_own_commands() {
+        let lines = |e: Examinee| {
+            examined_commands(&e)
+                .into_iter()
+                .map(|o| o.line)
+                .collect::<Vec<_>>()
+        };
+        let monster = lines(Examinee::Creature { attackable: true });
+        for line in ["@getinfo", "@heal", "@smite", "@deathxp", "@delete"] {
+            assert!(monster.iter().any(|l| l == line), "{line}");
+        }
+        let npc = lines(Examinee::Creature { attackable: false });
+        assert!(npc.iter().any(|l| l == "@vendordump"));
+        assert!(
+            !npc.iter().any(|l| l == "@smite"),
+            "an NPC cannot be killed"
+        );
+        let other = lines(Examinee::Player {
+            name: Some("+Sir Alba".into()),
+        });
+        for line in [
+            "@teleto +Sir Alba",
+            "@teletome +Sir Alba",
+            "@gag +Sir Alba",
+            "@smite +Sir Alba",
+            "@remove-vitae",
+        ] {
+            assert!(other.iter().any(|l| l == line), "{line} in {other:?}");
+        }
+        let me = lines(Examinee::Player { name: None });
+        assert!(me.iter().any(|l| l == "@heal"));
+        assert!(
+            !me.iter()
+                .any(|l| l.starts_with("@smite") || l.starts_with("@tele")),
+            "{me:?}"
+        );
+    }
+
+    #[test]
+    fn a_line_naming_its_player_goes_without_an_appraisal() {
+        let offers = examined_commands(&Examinee::Player {
+            name: Some("Lark".into()),
+        });
+        for o in &offers {
+            let named = o.line.ends_with(" Lark");
+            assert_eq!(o.appraise, !named, "{}", o.line);
+            assert!(
+                named || admin_uses_selection(o.command.verb),
+                "{} acts on nothing",
+                o.line
+            );
+        }
     }
 
     #[test]

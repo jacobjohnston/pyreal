@@ -861,8 +861,11 @@ pub struct App<S: Shell> {
     window_has_no_extent: bool,
     /// Low-Power Mode: whether it shows, its rate and its counts ([`crate::low_power`]).
     pub low_power: crate::low_power::LowPower,
-    /// The watch that wakes a Low-Power frame when a datagram arrives, while it shows.
+    /// The watch that wakes a Low-Power frame when a datagram arrives, while it shows, or a
+    /// background frame slowed while automation runs.
     packet_watch: Option<pyreal_client_net::watch::PacketWatch>,
+    /// A background frame is slowed while automation runs, and the watch was asked for.
+    slowed_watch: bool,
     /// The Client Monitor's samples ([`crate::monitor`]).
     pub monitor: crate::monitor::Monitor,
     /// The hold on sleep while automation runs.
@@ -900,6 +903,8 @@ pub struct App<S: Shell> {
     pub audio: Option<crate::audio::Audio>,
     /// What the screens read out of globals, rebuilt each frame from the session.
     pub host_state: HostState,
+    /// Whether the character's backups are kept, and when it came into the world.
+    pub backup: crate::character_backup::Backup,
     /// DDD events seen since the last `build_host_state`, waiting for the screen.
     pub pending_ddd: Vec<pyreal_client_contract::pregame::DddEvent>,
     /// The patch stream being read, when the server offered one (CD-044).

@@ -656,7 +656,7 @@ impl Windows {
     }
 
     /// Whether a window's question is up (forgetting a spell, abandoning a contract, training a
-    /// skill): it takes every press and key until it is answered, as the game's own questions do.
+    /// skill, an admin command): it takes every press and key until it is answered, as the game's own questions do.
     #[must_use]
     pub fn questions_open(&self) -> bool {
         self.forget_asked.is_some()
@@ -666,6 +666,7 @@ impl Windows {
             || self.train_asked.is_some()
             || !self.keep_asked.is_empty()
             || !self.marks.junk_asked.is_empty()
+            || self.examine_confirm.is_some()
     }
 
     /// The windows' questions, asked over everything else once the keys held back for them are
@@ -681,6 +682,7 @@ impl Windows {
         self.abandon_question(p, ctx, out);
         self.delete_question(p, ctx, out);
         self.train_question(p, ctx, out);
+        self.examine_question(p, ctx, state, out);
     }
 
     /// The question before a spell is forgotten.

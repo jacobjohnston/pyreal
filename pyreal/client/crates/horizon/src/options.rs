@@ -63,6 +63,8 @@ pub struct HorizonOptions {
     pub assess_on_hover: bool,
     /// Items that reach the packs, and an opened corpse's contents, are assessed one by one.
     pub assess_looted: bool,
+    /// A record of the character and what it carries is written at each log in and log out.
+    pub character_backup: bool,
     /// A spell bar slot dims when its spell lacks a component or its target is out of range.
     pub spell_dimming: bool,
     /// The ammunition slot shows over the stance button in the missile stance.
@@ -153,6 +155,7 @@ impl Default for HorizonOptions {
             minimap_rotates: false,
             assess_on_hover: true,
             assess_looted: true,
+            character_backup: true,
             spell_dimming: true,
             combat_ammo: true,
             dual_wield_main_hand: false,
@@ -329,6 +332,7 @@ impl HorizonOptions {
                 "minimap-rotates" => o.minimap_rotates = parse_switch(value),
                 "assess-on-hover" => o.assess_on_hover = parse_switch(value),
                 "assess-looted" => o.assess_looted = parse_switch(value),
+                CHARACTER_BACKUP_KEY => o.character_backup = parse_switch(value),
                 "spell-dimming" => o.spell_dimming = parse_switch(value),
                 "combat-ammo" => o.combat_ammo = parse_switch(value),
                 "dual-wield-main-hand" => o.dual_wield_main_hand = parse_switch(value),
@@ -456,6 +460,7 @@ camera-recentre={}
 minimap-rotates={}
 assess-on-hover={}
 assess-looted={}
+{CHARACTER_BACKUP_KEY}={}
 spell-dimming={}
 combat-ammo={}
 dual-wield-main-hand={}
@@ -499,6 +504,7 @@ key-layout={}
             self.minimap_rotates,
             self.assess_on_hover,
             self.assess_looted,
+            self.character_backup,
             self.spell_dimming,
             self.combat_ammo,
             self.dual_wield_main_hand,
@@ -636,18 +642,22 @@ pub const POPOUTS_KEY: &str = "window-pop-outs";
 /// The Show Skill Formulas switch's key.
 pub const SKILL_FORMULAS_KEY: &str = "skill-formulas";
 
+/// The Character Backup switch's key.
+pub const CHARACTER_BACKUP_KEY: &str = "character-backup";
+
 /// The Enable RynthSuite switch's key.
 pub const RYNTHSUITE_KEY: &str = "rynthsuite";
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 21] = [
+pub const INTERFACE_KEYS: [&str; 22] = [
     "scale",
     CURSOR_SIZE_KEY,
     "colour-scheme",
     POPOUTS_KEY,
     "assess-on-hover",
     "assess-looted",
+    CHARACTER_BACKUP_KEY,
     crate::ui::panels::xp_tracker::ON_KEY,
     crate::ui::panels::xp_tracker::HIDDEN_KEY,
     "compare-worn",

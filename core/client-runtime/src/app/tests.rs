@@ -537,6 +537,7 @@ fn a_scripted_entry_with_no_interface_does_not_take_a_longer_name_for_the_one_na
 }
 
 mod bulk_patch;
+mod character_backup;
 mod explore;
 mod kept_appraisals;
 mod patch_rebuild;

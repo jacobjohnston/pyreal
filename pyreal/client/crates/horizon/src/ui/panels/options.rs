@@ -135,6 +135,11 @@ const ASSESS_LOOTED_CAPTION: &str = "Assess Looted Items";
 const ASSESS_LOOTED_NOTE: &str =
     "Assesses each item that reaches your packs, and everything in a corpse when you open it. Items you have already assessed are not asked about again.";
 
+/// The caption of the character backup row, under assess looted items, and what it does.
+const CHARACTER_BACKUP_CAPTION: &str = "Character Backup";
+const CHARACTER_BACKUP_NOTE: &str =
+    "Writes a record of your character and everything it carries each time you log in and log out, over the last one. Each character's record is a zip file in the Character Backups folder beside your settings, in a folder for its world. Items you have assessed are recorded with all their details, and the rest by name.";
+
 /// The caption of the Experience Tracker's row, under the HUD heading, and what it does.
 const XP_TRACKER_CAPTION: &str = "Experience Tracker";
 const XP_TRACKER_NOTE: &str =
@@ -264,6 +269,8 @@ pub struct OptionsState {
     pub assess_on_hover: bool,
     /// Whether looted items and an opened corpse's contents are assessed.
     pub assess_looted: bool,
+    /// Whether a record of the character is written at each log in and log out.
+    pub character_backup: bool,
     /// Whether the Experience Tracker shows on the HUD.
     pub experience_tracker: bool,
     /// Whether item details show what is worn in the same place without Shift held.
@@ -2423,6 +2430,29 @@ Press Escape to leave it as it is.",
                             out.settings.push(("assess-looted".into(), on.to_string()));
                         }
                     }
+                    Line::CharacterBackup => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            CHARACTER_BACKUP_CAPTION,
+                            Some(CHARACTER_BACKUP_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(CHARACTER_BACKUP_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.character_backup)
+                        {
+                            out.settings.push((
+                                crate::options::CHARACTER_BACKUP_KEY.into(),
+                                on.to_string(),
+                            ));
+                        }
+                    }
                     Line::ExperienceTracker => {
                         self.caption(
                             p,
@@ -3393,6 +3423,8 @@ enum Line {
     AssessOnHover,
     /// Whether looted items are assessed.
     AssessLooted,
+    /// Whether the character is backed up at each log in and log out.
+    CharacterBackup,
     /// Whether item details compare with what is worn without Shift held.
     CompareWorn,
     /// Whether a skill's tooltip shows its formula.
@@ -3765,6 +3797,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
             for line in [
                 Line::AssessOnHover,
                 Line::AssessLooted,
+                Line::CharacterBackup,
                 Line::CompareWorn,
                 Line::SkillFormulas,
                 Line::DeathRecap,
