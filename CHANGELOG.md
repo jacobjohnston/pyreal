@@ -7,6 +7,87 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.5.0-preview.7] - 2026-12-11
+
+### Added
+
+- A Level 65 Mage loot profile is among the examples in `docs/examples/loot`, beside Level 45 Learner. It reads scrolls of spells you can learn, keeps scrolls of spells you can't learn yet, and keeps a mage's scarabs, tapers and mana potions.
+- Mana Tap works with RynthAi's looter. With Enable tapping on, an item no loot rule wants that holds enough mana is drained into an empty mana stone you carry. Draining destroys the item, so only items from the corpse of a creature you or a fellow killed, or from a chest, are drained, and never anything you have worn or wielded. The Mana section of the Items window sets it, as do the Looting rows of the RynthSuite Settings window.
+- Auto-Combat learns how many casts of each attack spell each kind of monster takes to die, and keeps it for each character. When a cast should kill the monster, the fight turns to the next one while the spell is on its way.
+- No melee on monsters in lava or acid, a new combat setting, is on by default. A monster standing on a floor that hurts is left to casters and archers.
+- Farthest and Least turning join the Targeting choices, and Slayer Must Match Element and Wield Unlisted Wand When None Listed come in from RynthAi profiles.
+- A RynthAi profile now also brings Debuff All Before Attacking, the weapon swap gain, the blacklist attempts, the cast settle and timeout, the pet element and the line of sight settings into Auto-Combat. A Magic Arc of 25 comes in as 40, as RynthAi now sets it.
+- An administrator who examines something sees the admin commands that work on it at the foot of the Examine window. An item offers commands such as @crack on a locked chest or door and @givemana on an item that holds mana. A monster offers @heal, @deathxp and @smite, an NPC offers @vendordump, and another player offers @teleto and @gag with their name filled in. Click one to send it. A command that needs a number starts the line in chat for you to finish, and @delete, @smite and @forcelogout ask in a box before anything is sent. Other players see nothing new.
+- Character Backup keeps a record of your character each time you log in and log out: attributes, vitals, skills, experience, spells, spell bars, active spells, options, titles, friends, allegiance and fellowship, and every item you carry, worn and in every pack. Items you have assessed are recorded with all their details, and the rest by name. Each character's newest record is kept as a zip file in the Character Backups folder beside your settings, in a folder for its world. It can be kept as a backup or brought to another server. It is on by default, and the Settings window's Interface page has the switch.
+- Art packs can give the walls, floors and ceilings of one area's rooms a look of their own, such as the Facility Hub's. The same pictures in other dungeons and buildings stay as they were.
+- Art packs can draw any of the game's own surfaces on their models, such as the Olthoi hive's walls spreading down the Facility Hub's west hall.
+- An art pack's look for one area now reaches objects the server places there too, such as the Facility Hub's door.
+- Art packs can add objects such as wall torches to a room they remake, lit and burning as the room's own. The Facility Hub's halls gain torches this way.
+- A world whose server gives it snowy days, such as the AC1999 server's Sudden Season, snows on them in every era. Snowy days snow over snowy land, a Blizzard falls as dense snow driven by the wind in a close white fog, and Cloudy days with snow in their sky have light flurries for part of the day.
+- Six more RynthAi settings work in RynthSuite. Use Kits In Magic Mode can keep healing kits out of the magic stance, and Stamina Kit Min Success % sets how sure a stamina kit must be. Wait After Target Switch holds a weapon swap a moment after the fight turns from one living monster to another. Loot Mode can loot only rares, from the Looting tab or the star beside the dashboard's loot profile. Go To My Corpse walks to your corpse at once and stops there, and Stop Going To My Corpse ends the walk. The Patrol drawer's Mark cell and Unmark cell buttons mark the cell you stand in as a hazard the patrol keeps out of.
+- Snow lies on the roofs and the tops of buildings, fences and rocks that stand on snowy land, whether or not it is snowing. Pitched roofs hold it and steep faces shed it. Walls, the undersides of eaves and anything under a roof stay bare. This comes with Weather Effects.
+- Art packs can lay growth over a room's walls as thin layers with their own depth. Each layer covers the stone as far as the pack says, its edge breaking up along its own picture, so the Facility Hub's overgrown halls draw quickly.
+- Wear Patterns, a new graphics option, lays faint stains over dungeons and buildings, so their repeating textures look unevenly worn. Dungeon rooms take damp. The rooms of buildings take damp, wear, mildew, grime and scuffs. Their outside walls take streaks, soot, grime and drips, with splashes and rising damp near the ground, and their roofs take lichen, grime, mildew and damp. Each stain's place, turn, size and kind come from where it lies, so the same place always looks the same and no two rooms match. It is on in every quality preset above Very Low and costs little.
+- When a server covers its world in snow by changing the ground of the land, as AC1999's Sudden Season does, Pyreal draws that land as snow and ice. Fresh snow settles on it, it takes footprints, snowfall lands on it as snow, and the grass, flowers and plants mostly disappear under it.
+
+### Changed
+
+- The base art pack is Enhanced Environment 0.5.9. It rebuilds the Facility Hub: the entrance room has casks, a table and chairs, recruitment posters, papers and level plates in rising metals under ivy and hanging moss, the west hall grows into the Olthoi hive with its purple and green light and mist, and the east hall grows into jungle with hanging lianas and broad-leaved plants, lit by wall torches. The treehouse is a round deck of lashed logs on a tree grown from its measured trunk, and Oolutanga's rope walkways are lashed logs you can walk onto. Fifteen caster orbs are drawn round, the wooden double door has wood grain with iron hinges and a ring pull that shine, and armour and clothing take less space.
+- Auto-Combat chooses its target, spells and wands as RynthAi does. Rings, walls and blasts are cast by how many monsters stand in reach, a mage picks among its listed wands by the monster's weakness, and a monster behind a closed door is passed over. A weapons list that starts with a wand or staff makes a character with War or Void Magic a mage.
+- Auto-Combat casts Life Magic drains only for a monster rule set to Life beside War. Other rules cast War or Void Magic when the character has a spell for it.
+- Fight the Monster I Select fights the monster you select yourself ahead of every priority, out to the disengage range. Auto Target's pick after a kill and a monster a plugin or RynthSuite selected take their place by the priorities.
+- The Standard buff list casts in RynthAi's order and always includes Magic Resistance, Invulnerability and Impregnability. Buffs and heals hold the first caster on the weapons list that the character can wield.
+- Auto Cram and Auto Stack move items while a route goes on.
+- Routes and walks to a corpse keep their way past a floor that hurt you, and Escape Hazards walks you out at once, even in the middle of an attack.
+- The looters read strangers' corpses while the route goes on.
+- Your killing blows and the deaths of other players near you show in the Combat chat tab with the rest of the fight, and they have left the Main tab. Draw a Line After My Target's Death draws its line in the Combat tab. Your own death still shows in Main. A Main tab you gave the Combat channel keeps showing them.
+- After you log in, the character screen says Loading... while the art packs the world is drawn with open, and Enter waits for them.
+- Heal, Harm, Revitalize, Mana Boost and the other vital spells, and the vital transfers, now send each vital's glowing sign: a red heart for Health, a yellow diamond for Stamina and a blue circle for Mana. Signs drawn into a body grow more solid as they arrive, and signs bursting from a body fade as they fly away. The weapon auras glow with their own signs: a drop of blood for Blood Drinker, a heart for Heart Seeker, a shield for Defender, chevrons for Swift Killer and a star for Hermetic Link.
+- Command Buttons on the shortcut bar leave it while RynthSuite is off. Their slots are free for your items, and the buttons come back to their slots when RynthSuite is on again.
+
+### Fixed
+
+- With the Enhanced Environment pack, see-through glass on both sides of a remade model is drawn as the game draws it, so the swirl inside an element orb shows through its glass.
+- With the Enhanced Environment pack, a remade item keeps its own colors. An orb drawn rounder by the pack is still yellow, purple or whatever color the item is.
+- The first log in after starting Pyreal shows Updating... until the world's data update is done, and the character screen comes up after it.
+- A door drawn shut stops you when the server had left it passable, such as a door someone held open or one that was still closing when you arrived.
+- Slow Down in the Background no longer slows running automation. A fight, a route or Follow in a window in the background keeps its own pace, and a message from the server wakes it at once.
+- Characters playing together that share a monster, buff or heal list keep each other's changes to it. Each client writes only the parts of a list it changed.
+- The computer stays awake after a stop until "Log out N minutes later" has logged the character out.
+- A trip from Travel holds all of RynthSuite, its fights, buffs and looting included, until 5 seconds after you arrive. A monster it was walking to when the trip began is not left alone because of the trip.
+- RynthSuite's walks and turns wait while the server walks you to something you used, such as a vendor, an NPC or a portal you double-clicked, and go on once you are there.
+- Hunting an area pauses when a teleport it didn't make, such as a portal storm or a lifestone recall, or a trip from Travel leaves you outside the area. The log says why. It goes on once you are back in the area, or when you turn it off and on again.
+- Plugins wait while RynthSuite does the same work. A plugin's own fighting, buffing, healing, looting, selling or walking waits while the RynthSuite feature for it is on, and its walking waits while RynthSuite moves you. What you ask a plugin for yourself still goes.
+- Pause and Stop All reach a plugin that has taken over a RynthSuite feature, and its actions stop with the rest. While you move your character, its casts and attacks wait.
+- A meta no longer switches a RynthSuite feature that a plugin has taken over.
+- No plugin can take the place of RynthSuite's meta runner or claim the /vt, /ra, /mt and /ub commands.
+- Escape closes the window on top while a RynthSuite window behind it shows a page, such as a monster's page in Monsters or a page of the Loot Editor. With that window on top, Escape takes it back to its list first.
+- Escape in a popped-out RynthSuite window closes its list, question or page first, and then the window. The Map's menu and its Create Route question close the same way when the Map is popped out.
+- Escape in a number box of the RynthAi dashboard leaves the box and keeps the window open, and T and F1 to F9 wait while you type there.
+- Delete in the Navigation window's step list removes the selected steps and leaves the spell bar alone. The other keys still reach the game while the step list has the keyboard.
+- The RynthSuite Settings tooltips and the RynthAi dashboard's Options menu name only commands Pyreal answers, and the dashboard's Loot menu points to the Loot Editor for saving and making loot profiles.
+- A missile shot at a target out of range shows "Out of Range!" once on a 1999 server.
+- Seven controls of the RynthSuite dashboard that did nothing now work. In the Options menu, Active gear opens the Items window, Dirty Fighting heights opens the Settings window on its Combat tab, and Fight the Monster I Select and Debuff Every Monster First show their settings and switch them. In the Char menu, Quest Timers opens the Journal on its Timers tab, and Item Count turns on Item Counts and opens the Inventory. The Patrol drawer sets Avoid lava/acid floors and Distance from walls, and the Mini Remote's Rates shows or hides the Experience Tracker.
+- Logging in with an art pack that remakes many rooms, such as the Enhanced Environment pack's Facility Hub, no longer pauses before character select. The camera's checks no longer measure remade rooms, which it never asks about.
+- Walking into rooms full of people, such as through the doors of the Facility Hub, no longer stutters. The people and things that come into view load their pictures in the background and fade in once they are ready.
+- You can run onto the rope walkways of Oolutanga's Refuge again with the Enhanced Environment pack. An art pack can now say that a model has no trunk to bump into, and the walkways do.
+- With the Enhanced Environment pack, you can walk between the trees of a grove of three pines again, and you meet a banyan's trunk where its pillars stand. Grass tufts and thin sprigs no longer stop you.
+- An attack the server never answers is sent again after six seconds. A character could stand still for minutes before.
+- Peace Mode When Idle waits while a corpse or chest is to be looted, so it no longer cuts short the walk to it.
+- Auto-Heal passes over a heal spell when there is no caster to hold, and goes on to kits and potions.
+- The Monsters window says a caster only debuffs a monster whose rule has no spell shape from a RynthAi profile.
+- The Guide Line reaches the next step of a route however far away it is, and outdoors it lies along the ground over hills and dunes. A To Waypoint route to a distant place showed no line on the ground before.
+- Before you press Start, To Waypoint marks its first step as the next one, with its ring, its distance and the Guide Line.
+- The Guide Line and the dashes between a route's points narrow as they run into the distance, as the ground does. They grew wider toward the horizon before.
+- The button that turns a dungeon map to the way you face shows a bold turning arrow on the Map's Dungeon tab and RynthSuite's Dungeon Map. On the Map it has a dark edge like the Up and Down buttons, so it stays clear in every color scheme, and on the Dungeon Map its corner light no longer covers the arrow.
+- The zoom slider on the Map's World tab has a round knob. The Dungeon tab uses the same slider, with Zoom Out and Zoom In buttons at its ends.
+- The Explored Status check box on the Map's Dungeon tab and on the Dungeon Map is called Explored.
+- A portal to another part of the same dungeon, such as the Central Courtyard of the starter dungeon, shows the part you arrive in on the Map's Dungeon tab and on the Dungeon Map. Both maps kept showing the part you left before.
+- RynthAi's looter waits for a spell you are casting before it changes your stance or opens a corpse, so your cast no longer fails. It also waits for you to close a corpse or chest you opened yourself.
+- Auto Stack never joins a Keep stack with a Junk one, and leaves alone items on a vendor's sell list or in a trade. Auto Stack and Auto Cram wait while a shop, a trade or a corpse or chest is open.
+- Your Keep and Junk marks reach AutoVendor and AutoTrade with Auto-Loot and Auto-Sell off, so AutoVendor no longer sells an item you marked Keep.
+- Loot Sorting rules still send an item to its pack after Auto Cram puts it in another side pack.
+
 ## [0.5.0-preview.6] - 2026-12-10
 
 ### Added
@@ -1281,7 +1362,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.0-preview.6...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.0-preview.7...HEAD
+[0.5.0-preview.7]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.7
 [0.5.0-preview.6]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.6
 [0.5.0-preview.5]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.5
 [0.5.0-preview.4]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.4
