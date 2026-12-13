@@ -1,7 +1,7 @@
 //! Life Magic's armour and protection spells with the enhanced looks: Armor or an element's
 //! Protection gathers hexagonal plates in its retail colour that fly in and fall into place as a
-//! honeycomb pill round the whole body over [`SECONDS`] ([`assemble`]); Imperil or a Vulnerability
-//! shows that pill whole, then bursts it into shards of magic shrapnel ([`shatter`]). The higher
+//! honeycomb capsule round the whole body over [`SECONDS`] ([`assemble`]); Imperil or a Vulnerability
+//! shows that capsule whole, then bursts it into shards of magic shrapnel ([`shatter`]). The higher
 //! the spell's level, the more solid its armour ([`opacity`]). Retail's own pictures for the cast
 //! are left out while it is drawn ([`dressing`]).
 //!
@@ -9,7 +9,7 @@
 //! retail's four shield panels of its colour round the body ([`SHIELDS`]): grey for Armor, Imperil
 //! and Bludgeoning, red for Fire, orange for Piercing, yellow for Blade, green for Acid, blue for
 //! Cold and purple for Lightning. Item Magic's armour spells (Impenetrability, Brittlemail, the
-//! banes and lures) keep retail's look.
+//! banes and lures) glow with their signs instead ([`crate::spell_sigil`]).
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
 use pyreal_animation::data::{ParticleEmitterInfo, ParticleType};
@@ -176,6 +176,8 @@ const MARGIN: f32 = 1.15;
 const PAD: f32 = 0.03;
 const FLATTEST: f32 = 0.75;
 const FILL: f32 = 0.9;
+/// How much of its lower end the capsule sinks into the ground, so it bows in under the feet.
+const SINK: f32 = 0.3;
 /// How much bigger the pill grows, at most, to hold every corner of the body; how many turns a
 /// row of plates tries.
 const GROW: f32 = 2.0;
@@ -397,7 +399,8 @@ fn shell_of(parts: &[PartBox], height: f32, radius: f32, scale: f32, plate: f32)
     let pill = Pill::standing(&corners, lo, hi, size);
     // A honeycomb: hexagons about [`PLATE`] of the body's size across, a point up and down, each
     // row half a plate round from the last and set so their edges meet. Rows from the ground up,
-    // so the bell's sides are whole and its top takes what fits.
+    // so the capsule's sides are whole and its top takes what fits.
+    let ground = pill.ground(lo.z);
     let (_, round) = even_round(pill.half, 1, 0.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few plates
     let n = (round / (plate * size)).round().max(3.0) as u32;
@@ -424,10 +427,10 @@ fn shell_of(parts: &[PartBox], height: f32, radius: f32, scale: f32, plate: f32)
         (here, into)
     };
     let mut laid = Laid::new(2.0 * tip * FILL);
-    let most = num::floor_to_i32(0.5 * length / step);
+    let most = num::floor_to_i32((length - ground) / step);
     for k in 0..=most {
         #[allow(clippy::cast_precision_loss)]
-        let s = 0.5 * length + k as f32 * step;
+        let s = ground + k as f32 * step;
         let (here, into) = row_of(s);
         // A side row half a plate round from the last; a row of the top turned where it leaves
         // the fewest holes between the rows already laid.
@@ -463,7 +466,7 @@ fn shell_of(parts: &[PartBox], height: f32, radius: f32, scale: f32, plate: f32)
     // biggest plate that fits.
     for k in 0..=4 * most + 3 {
         #[allow(clippy::cast_precision_loss)]
-        let s = (0.5 * length + 0.25 * k as f32 * step).min(length);
+        let s = (ground + 0.25 * k as f32 * step).min(length);
         let (here, _) = row_of(s);
         let (angles, _) = even_round(pill.half, here * FINER, 0.0);
         for th in angles {
@@ -532,7 +535,7 @@ impl Laid {
 
 /// An upright pill round a body, in the body's frame: its middle, the half widths of its round,
 /// how far its straight side runs up and down from the middle and how deep its rounded ends are.
-/// A body's stands on the ground with its lower half under it, a bell.
+/// A body's is a capsule standing on the ground with part of its lower end under it.
 #[derive(Clone, Copy)]
 struct Pill {
     middle: Vec3,
@@ -542,23 +545,39 @@ struct Pill {
 }
 
 impl Pill {
-    /// A bell round a body standing on the ground at the bottom of its box `lo`..`hi`: its round
-    /// the body's footprint, upright from the ground (its lower half under it), its top end
-    /// rounded no deeper than the body is tall, then grown to hold every one of `corners`.
+    /// A capsule round a body standing on the ground at the bottom of its box `lo`..`hi`: its
+    /// round the body's footprint, its ends rounded, its lower one [`SINK`] of its depth under the
+    /// ground, then grown to hold every one of `corners`.
     fn standing(corners: &[Vec3], lo: Vec3, hi: Vec3, size: f32) -> Self {
         let e = hi - lo;
         let half = Vec2::new(e.x, e.y) * 0.5 * MARGIN + Vec2::splat(PAD * size);
         let half = half.max(Vec2::splat(half.max_element() * FLATTEST));
         let top = e.z + PAD * size;
-        let end = half.max_element().min(top);
+        let end = half.max_element().min(top / (2.0 - SINK));
+        let sink = SINK * end;
+        let side = (0.5 * (top + sink) - end).max(0.0);
         let middle = (lo + hi) * 0.5;
         Self {
-            middle: Vec3::new(middle.x, middle.y, lo.z),
+            middle: Vec3::new(middle.x, middle.y, lo.z - sink + end + side),
             half,
-            side: top - end,
+            side,
             end,
         }
         .holding(corners)
+    }
+
+    /// How far along its outline from its bottom it comes up through the ground at height `z`.
+    fn ground(&self, z: f32) -> f32 {
+        let (mut a, mut b) = (0.0, 0.5 * self.length());
+        for _ in 0..24 {
+            let s = 0.5 * (a + b);
+            if self.middle.z + self.at(s).1 < z {
+                a = s;
+            } else {
+                b = s;
+            }
+        }
+        b
     }
 
     /// Grown about its middle, by no more than [`GROW`], until it holds `points`.
@@ -1066,7 +1085,19 @@ mod tests {
                 }
             }
         }
-        // It meets the ground at its widest: its lowest plates stand round the feet.
+        // It meets the ground bowed in under the body, its lowest plates still round the feet.
+        for parts in [man(1.0), beast()] {
+            let s = shell(&parts, 0.0, 0.0, 1.0);
+            let low = s.mounts.iter().fold(f32::MAX, |l, m| l.min(m.at.z));
+            let widest = |near: f32| {
+                s.mounts
+                    .iter()
+                    .filter(|m| (m.at.z - near).abs() < 0.05 * s.size)
+                    .map(|m| (m.at - s.middle).truncate().length())
+                    .fold(0.0, f32::max)
+            };
+            assert!(widest(low) < 0.95 * widest(s.middle.z), "{low}");
+        }
         for parts in [man(1.0), beast()] {
             let s = shell(&parts, 0.0, 0.0, 1.0);
             let low = s.mounts.iter().fold(f32::MAX, |l, m| l.min(m.at.z));
@@ -1121,7 +1152,7 @@ mod tests {
 
     #[test]
     fn the_suit_has_the_creatures_shape() {
-        // A man's bell is tall and narrow, a beast's long and low.
+        // A man's capsule is tall and narrow, a beast's long and low.
         let extent = |s: &Shell| {
             s.mounts.iter().fold(
                 (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
@@ -1176,9 +1207,9 @@ mod tests {
                     assert!(!overlap(a, b), "{a:?} {b:?}");
                 }
             }
-            // Most plates are their full size.
+            // Many plates are their full size (a capsule's rounded ends take smaller ones).
             let whole = s.mounts.iter().filter(|m| m.half == full).count();
-            assert!(2 * whole > s.mounts.len(), "{whole} of {}", s.mounts.len());
+            assert!(3 * whole > s.mounts.len(), "{whole} of {}", s.mounts.len());
             // And little of it bare, counting the gap round each plate as covered.
             let bare = bare(&parts, &s);
             assert!(bare < 0.18, "{bare}");

@@ -124,6 +124,7 @@ pub mod spell_force;
 pub mod spell_frost;
 pub mod spell_haze;
 pub mod spell_lightning;
+pub mod spell_marks;
 pub mod spell_ring;
 pub mod spell_sigil;
 pub mod stream;

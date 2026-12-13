@@ -243,6 +243,76 @@ fn hearths_burn_as_bodies_of_fire_and_other_beds_as_puffs() {
     }
 }
 
+/// The Holtburg casino's two fireplaces, cold coals in retail, burn the Academy hearth's fire:
+/// each stands in its room, burns nothing of its own, the fire stands over its coals and its light
+/// before them, out of the mouth at -x where 2005's glow stood.
+#[test]
+fn the_casinos_cold_fireplaces_burn_on_their_coals() {
+    use pyreal_assets::{Decode, GfxObj};
+    use pyreal_engine::flames::{self, FlameKind, LIT_HEARTHS};
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let fire = flames::examine(&store, DataId(0x0200_034D))
+        .into_iter()
+        .find(|f| f.kind == FlameKind::Hearth)
+        .expect("the Academy hearth's fire");
+    assert_eq!(LIT_HEARTHS.len(), 2);
+    for h in LIT_HEARTHS {
+        let d = pyreal_world_data::env_cells::EnvCellLoader::new()
+            .load_cell(&store, CellId(h.cell))
+            .unwrap_or_else(|| panic!("room {:#010X} loads", h.cell));
+        assert!(
+            d.cell.static_objects.iter().any(|o| o.id.0 == h.model),
+            "{:#010X} places {:#010X}",
+            h.cell,
+            h.model
+        );
+        assert!(flames::examine(&store, DataId(h.model)).is_empty());
+        assert_eq!(flames::lit_hearth(h.cell, h.model), Some(h));
+        // The coals: the model's luminous faces.
+        let bytes = store
+            .read_typed(DbType::GfxObj, DataId(h.model))
+            .expect("the fireplace");
+        let g = GfxObj::decode_payload_in(store.era_of(DataId(h.model)), DataId(h.model), &bytes)
+            .expect("the fireplace decodes");
+        let coal = g
+            .surfaces
+            .iter()
+            .position(|s| s.0 == 0x0800_01CB)
+            .expect("the coals' surface");
+        let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
+        for p in g
+            .polygons
+            .iter()
+            .filter(|p| usize::from(p.pos_surface) == coal)
+        {
+            for &i in &p.vertex_ids {
+                let v = g.vertex_array.vertices[usize::from(i)].position;
+                let v = glam::Vec3::new(v.x, v.y, v.z);
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        let at = h.frame().transform_point3(fire.offset);
+        assert!(
+            (lo.x..=hi.x).contains(&at.x) && (lo.y..=hi.y).contains(&at.y),
+            "{at} over the coals {lo}..{hi}"
+        );
+        assert!(
+            (hi.z + 0.1..=hi.z + 0.5).contains(&at.z),
+            "{at} just over the coals {lo}..{hi}"
+        );
+        for l in pyreal_engine::lamps::examine(&store, DataId(h.burns_as)) {
+            let lit = h.frame().transform_point3(l.offset);
+            assert!(
+                lit.x < lo.x && lit.y.abs() < 0.5,
+                "{lit} before the coals {lo}..{hi}"
+            );
+        }
+    }
+    assert!(flames::lit_hearth(0xA9B2_0113, 0x0200_034D).is_none());
+    assert!(flames::lit_hearth(0xA9B4_0113, 0x0100_0A2F).is_none());
+}
+
 /// A hearth's fire throws its own warm light from its coals onto its firebox, hearthstones and the
 /// floor before it: a share of its lamp's, reaching a few metres and flickering on its seed.
 #[test]
@@ -2060,12 +2130,13 @@ fn a_shadow_heritages_head_smoke_is_a_crown() {
     assert!(born.abs() < 1e-6 && (kept - 1.0).abs() < 1e-6);
 }
 
-/// Every vital spell's and vital transfer's sparks are its vitals' signs, every weapon aura's (and the banes
-/// and lures sharing its scripts) its aura's sign, in all three eras' player and creature tables;
-/// no other script's sparks are sigils.
+/// Every vital spell's, regeneration spell's and vital transfer's sparks are its vitals' signs,
+/// every weapon aura's (and the banes and lures sharing its scripts) its aura's sign, in all three
+/// eras' player and creature tables; no other script's sparks are sigils.
 #[test]
 fn every_vital_and_aura_spark_is_a_sigil_and_no_other_is() {
     use pyreal_animation::hooks::HookKind;
+    use pyreal_engine::spell_marks::mark;
     use pyreal_engine::spell_sigil::{sigil, Shape};
     use pyreal_world_data::effect_numbering::script_from_files;
     // The auras' Up and Down, from 0x39: red, orange, yellow, green, blue, purple.
@@ -2075,7 +2146,7 @@ fn every_vital_and_aura_spark_is_a_sigil_and_no_other_is() {
         Shape::Shield,
         Shape::Chevrons,
         Shape::Snowflake,
-        Shape::Star,
+        Shape::Circle,
     ];
     for (era, store) in [
         ("end of retail", pyreal_dat::testing::open_store_or_fail()),
@@ -2105,26 +2176,67 @@ fn every_vital_and_aura_spark_is_a_sigil_and_no_other_is() {
                         .map(|g| (g.shape, g.aura))
                         .collect();
                     sigils.dedup();
+                    // Dirty Fighting's healing, attack and defense marks; no other script's.
+                    let marks: Vec<usize> = s
+                        .steps
+                        .iter()
+                        .filter_map(|step| match &step.hook.kind {
+                            HookKind::CreateParticle(c) => assets.emitter_info(c.emitter_info_id),
+                            _ => None,
+                        })
+                        .filter_map(|e| mark(pyreal_engine::particles::sprite_of(&e).0))
+                        .collect();
+                    let want: &[usize] = match later {
+                        0xAA => &[2],
+                        0xAB => &[0],
+                        0xAC => &[1],
+                        _ => &[],
+                    };
+                    assert_eq!(marks, want, "{at}");
                     match later {
-                        // Health, Stamina and Mana up and down, and what else drains Health: the
-                        // void's Destructive Curse and Dirty Fighting's bleed.
-                        0x1F..=0x24 | 0xA7 | 0xAD => {
+                        // The void's curses: its sign with Health's, or alone.
+                        0xA7 | 0xA8 => {
+                            assert_eq!(
+                                sigils,
+                                vec![(Shape::Void, false), (Shape::Drop, false)],
+                                "{at}"
+                            );
+                        }
+                        0xA9 => assert_eq!(sigils, vec![(Shape::Void, false)], "{at}"),
+                        // The black skill drops: some rows play Weakening Curse's dark stars.
+                        0x1E | 0xA0 => assert!(
+                            sigils.is_empty() || sigils == [(Shape::Void, false)],
+                            "{at}"
+                        ),
+                        // Health, Stamina and Mana up and down, and Dirty Fighting's bleed.
+                        0x1F..=0x24 | 0xAD => {
                             let shape = match later {
                                 0x21 | 0x22 => Shape::Circle,
                                 0x23 | 0x24 => Shape::Diamond,
-                                _ => Shape::Heart,
+                                _ => Shape::Drop,
+                            };
+                            assert_eq!(sigils, vec![(shape, false)], "{at}");
+                        }
+                        // Regeneration, Mana Renewal and Rejuvenation, up and down.
+                        0x25..=0x2A => {
+                            let shape = match later {
+                                0x25 | 0x26 => Shape::Drop,
+                                0x27 | 0x28 => Shape::Circle,
+                                _ => Shape::Diamond,
                             };
                             assert_eq!(sigils, vec![(shape, false)], "{at}");
                         }
                         // The six transfers, each its two vitals' signs.
                         0x49..=0x4E => {
-                            let signs = [Shape::Heart, Shape::Diamond, Shape::Circle];
+                            let signs = [Shape::Drop, Shape::Diamond, Shape::Circle];
                             assert!(!sigils.is_empty(), "{at}");
                             assert!(
                                 sigils.iter().all(|&(g, aura)| !aura && signs.contains(&g)),
                                 "{at}: {sigils:?}"
                             );
                         }
+                        // Impenetrability and Brittlemail: the armour plate.
+                        0x8E | 0x8F => assert_eq!(sigils, vec![(Shape::Hexagon, true)], "{at}"),
                         0x39..=0x44 => {
                             #[allow(clippy::cast_possible_truncation)]
                             let shape = auras[((later - 0x39) / 2) as usize];

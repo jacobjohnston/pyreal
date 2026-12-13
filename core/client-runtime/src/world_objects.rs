@@ -642,7 +642,16 @@ pub fn sync_objects<H: ObjectAppearance>(
                 stream.world.proc_scripts.note(id, script_type);
                 // A look shared by several spells, where the client knows which one landed.
                 if let Some(spell) = stream.world.landed_spell(id, script_type) {
-                    if stream.world.spell_is_bludgeoning(spell) {
+                    let aura = stream
+                        .world
+                        .spell_description(spell)
+                        .and_then(pyreal_world_data::effect_numbering::aura_of);
+                    if let Some(aura) = aura {
+                        ws.mark_next_script(
+                            id,
+                            pyreal_world_data::effect_numbering::MARK_AURA + aura,
+                        );
+                    } else if stream.world.spell_is_bludgeoning(spell) {
                         ws.mark_next_script(
                             id,
                             pyreal_world_data::effect_numbering::MARK_BLUDGEONING,

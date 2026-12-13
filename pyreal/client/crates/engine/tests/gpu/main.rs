@@ -6,6 +6,7 @@ mod bodies;
 mod cards;
 mod cover;
 mod frame;
+mod haze;
 mod landmarks;
 mod light;
 mod marks;

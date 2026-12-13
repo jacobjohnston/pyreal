@@ -827,8 +827,12 @@ fn shape(
         | Look::Haze { .. }
         | Look::Beam
         | Look::Shard { .. } => (affine(&p.frame, p.scale), t, Vec3::ZERO),
-        Look::Sigil { aura, .. } => {
-            let k = if aura {
+        Look::Sigil { aura, shape, .. } => {
+            let k = if shape == crate::spell_sigil::Shape::Picture as u8 {
+                crate::spell_marks::GROW
+            } else if shape == crate::spell_sigil::Shape::Void as u8 {
+                crate::spell_sigil::VOID_SCALE
+            } else if aura {
                 crate::spell_sigil::AURA_SCALE
             } else {
                 crate::spell_sigil::SCALE
@@ -1546,8 +1550,36 @@ impl Particles {
             let sigil = (self.spells && self.smoke && !portal)
                 .then(|| crate::spell_sigil::sigil(id, &e.info))
                 .flatten();
+            // An aura's sign, where the client knows which spell played its script: newest first.
+            let sigil = sigil.and_then(|g| {
+                if !g.aura {
+                    return Some(g);
+                }
+                let known = driver
+                    .intensities
+                    .iter()
+                    .rev()
+                    .filter_map(|&(_, _, m)| {
+                        m.checked_sub(pyreal_world_data::effect_numbering::MARK_AURA)
+                    })
+                    .find_map(|a| crate::spell_sigil::aura_shape(a, id));
+                match known {
+                    Some(Some(shape)) => Some(crate::spell_sigil::Sigil { shape, ..g }),
+                    Some(None) => None,
+                    None => Some(g),
+                }
+            });
+            // A Dirty Fighting mark is its picture lit as a sigil ([`crate::spell_marks`]).
+            let dirty = (self.spells && self.smoke && !portal)
+                .then(|| crate::spell_marks::mark(id))
+                .flatten();
             let look = match role {
                 _ if !self.smoke || portal => Look::Picture,
+                _ if dirty.is_some() => Look::Sigil {
+                    tint: crate::sparks::pack(crate::spell_marks::LIGHT),
+                    shape: crate::spell_marks::SHAPE as u8,
+                    aura: false,
+                },
                 _ if sigil.is_some() => sigil.map_or(Look::Picture, |g| Look::Sigil {
                     tint: crate::sparks::pack(g.colour),
                     shape: g.shape as u8,
@@ -1570,6 +1602,8 @@ impl Particles {
                 Look::Glow(_) if !snowy => {
                     sprite.glow.filter(|g| !g.glint()).map(|g| (0, g.colour))
                 }
+                // A void wisp swallows light and sheds none.
+                Look::Sigil { shape, .. } if shape == crate::spell_sigil::Shape::Void as u8 => None,
                 Look::Spark { tint, .. } | Look::Sigil { tint, .. } => {
                     Some((0, crate::sparks::unpack(tint)))
                 }
@@ -1605,6 +1639,11 @@ impl Particles {
                 {
                     continue;
                 }
+                if matches!(look, Look::Sigil { shape, .. } if shape == crate::spell_sigil::Shape::Void as u8)
+                    && !seed.is_multiple_of(crate::spell_sigil::VOID_KEEP)
+                {
+                    continue;
+                }
                 let o = p.frame.origin;
                 let (mut transform, age, drift) = shape(look, p, self.wind);
                 let at = Vec3::new(o.x, o.y, o.z) + offset + drift;
@@ -1619,6 +1658,25 @@ impl Particles {
                     continue;
                 }
                 transform.translation += glam::Vec3A::from(offset);
+                // Dirty Fighting's mark floats above its target, larger ([`crate::spell_marks`]).
+                if let Some(k) = dirty {
+                    let b = driver.particle_parent_frame().origin;
+                    let height = driver.part_array.setup.as_ref().map_or(1.8, |s| s.height)
+                        * driver.part_array.scale.z;
+                    let base = Vec3::new(b.x, b.y, b.z) + offset;
+                    // Side by side with the others showing over the same target.
+                    let mut shown: Vec<usize> = driver
+                        .particles
+                        .iter()
+                        .filter(|o| o.live().next().is_some())
+                        .filter_map(|o| crate::spell_marks::mark(sprite_of(&o.info).0))
+                        .collect();
+                    shown.sort_unstable();
+                    shown.dedup();
+                    let slot = shown.iter().position(|&m| m == k).unwrap_or(0);
+                    transform.translation =
+                        crate::spell_marks::place(slot, shown.len(), base, height, eye).into();
+                }
                 let mut alpha = (1.0 - p.translucency).clamp(0.0, 1.0) * glow;
                 // A beam's strength, and its light along it ([`crate::beams`]).
                 if let (Look::Beam, Some(b)) = (look, sprite.beam) {
@@ -1662,7 +1720,12 @@ impl Particles {
                 if let Look::Sigil { aura: false, .. } = look {
                     #[allow(clippy::cast_possible_truncation)] // a share of its life
                     let t = (p.lifetime / p.lifespan.max(1e-6)) as f32;
-                    alpha = glow * crate::spell_sigil::shows(e.info.particle_type, t);
+                    alpha = glow
+                        * if dirty.is_some() {
+                            crate::spell_marks::shows(t)
+                        } else {
+                            crate::spell_sigil::shows(&e.info, t)
+                        };
                 }
                 // A scaled body's liquid grows with it, so its balls still meet; a spell's acid keeps
                 // its bubbles' size whatever its glob is grown to, as retail's bubbles do.
@@ -3971,9 +4034,9 @@ impl Particles {
                     _ => 0,
                 };
             // A sigil's mark: light's, a star's and mist's bits, never a lamp's; its shape in its
-            // seed's top three bits.
+            // seed's top five bits.
             if let Look::Sigil { shape, .. } = p.look {
-                flags = (flags & !(1 | 7 << 27)) | 4096 | u32::from(shape & 7) << 27;
+                flags = (flags & !(1 | 31 << 25)) | 4096 | u32::from(shape & 31) << 25;
             }
             // A veil's mark in its seed's top bit.
             if p.look == Look::Veil {

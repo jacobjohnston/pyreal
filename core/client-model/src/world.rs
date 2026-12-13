@@ -52,6 +52,9 @@ pub struct World {
     pub prev_selected_valid: Option<ObjectId>,
     /// The selection was made by Auto Target or on the player's behalf, not by the player.
     pub selection_automatic: bool,
+    /// The object last used on the player's behalf (by automation or a plugin), until the player
+    /// uses something: a container it opens was opened for them.
+    pub used_on_behalf: Option<ObjectId>,
     /// The single, global, un-timed inventory request lock.
     pub request_lock: RequestLock,
     /// blocks every inventory request.
@@ -145,6 +148,9 @@ pub struct World {
     pub magic: crate::magic::MagicState,
     /// The current allegiance hierarchy — see [`crate::allegiance`].
     pub allegiance: crate::allegiance::AllegianceHierarchy,
+    /// Branches below the player's vassals from info answers — see
+    /// [`crate::allegiance::AllegianceBranches`].
+    pub allegiance_branches: crate::allegiance::AllegianceBranches,
     /// How many `0x0003 Allegiance_AllegianceUpdateAborted` have arrived.
     ///
     /// This counter preserves the panel's notice edge in a UI that pulls state once per frame. See
@@ -325,6 +331,7 @@ impl World {
             prev_selected: None,
             prev_selected_valid: None,
             selection_automatic: false,
+            used_on_behalf: None,
             request_lock: RequestLock::default(),
             attack_in_progress: false,
             open_container: None,
@@ -358,6 +365,7 @@ impl World {
             plugin_questions: crate::questions::PluginQuestions::default(),
             magic: crate::magic::MagicState::default(),
             allegiance: crate::allegiance::AllegianceHierarchy::default(),
+            allegiance_branches: crate::allegiance::AllegianceBranches::default(),
             allegiance_aborts: 0,
             allegiance_updates: 0,
             allegiance_abort_last_reason: 0,
@@ -2453,6 +2461,13 @@ impl World {
                     .is_some_and(|b| b.target_effect == effect)
         })?;
         Some(self.magic.landing.remove(k).1)
+    }
+
+    /// Spell `spell`'s description, where the spell table is known.
+    #[must_use]
+    pub fn spell_description(&self, spell: u32) -> Option<&str> {
+        let table = self.magic.spell_table.as_ref()?;
+        Some(table.spells.get(&spell)?.description.as_str())
     }
 
     /// Whether spell `spell` is a Bludgeoning one: its description says so, as every Bludgeoning
