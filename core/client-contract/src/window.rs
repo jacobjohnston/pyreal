@@ -36,6 +36,9 @@ pub struct PopoutRequest {
     /// The player took hold of the title bar the interface draws in it, in this frame: the
     /// window system is to move the window with the pointer until the button comes up.
     pub moving: bool,
+    /// How far the window is to move this frame, right and down, in its own pixels: what it
+    /// shows grew or shrank on its left or top, and the rest stays where it stood on the desktop.
+    pub shift: (i32, i32),
 }
 
 /// A window a drawing surface can be made on and then holds: shared, so the window lasts as long

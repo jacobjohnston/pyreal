@@ -1,7 +1,7 @@
 //! Panels popped out into windows of their own: docked until the player pops one out with the pip
-//! on its title bar, where the window host offers such windows; drawn on its own window with Dock
-//! under it, with its own pointer, keys and drags; its ways back and its closing; and what is kept
-//! of it.
+//! on its title bar, where the window host offers such windows; drawn on its own window with a
+//! Dock pip there instead, with its own pointer, keys and drags; its ways back and its closing; and
+//! what is kept of it.
 
 use pyreal_client_contract::view::DropTarget;
 use pyreal_client_contract::window::PopoutEvent;
@@ -83,7 +83,8 @@ pub(crate) fn hosted_frame(h: &mut Harness, state: &GameState) -> Outcome {
 pub(crate) fn popped(h: &mut Harness, state: &GameState, id: WindowId) {
     h.ui.windows.open(id, h.ui.time - 1.0);
     h.ui.windows.pop_out(id);
-    for _ in 0..3 {
+    // One drawn for the first time there takes its own size a frame later.
+    for _ in 0..4 {
         hosted_frame(h, state);
     }
 }
@@ -170,12 +171,11 @@ fn kept_file(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
-fn every_window_with_a_title_bar_but_the_layout_pops_out_under_a_name_of_its_own() {
+fn every_window_but_the_layout_pops_out_under_a_name_of_its_own() {
     let mut names = std::collections::BTreeSet::new();
     for id in WindowId::ALL {
         let name = popout::kept_name(id);
-        // RynthAi's dashboard stands bare: it has no title bar to pop it out from.
-        let stays = matches!(id, WindowId::Layout | WindowId::RynthAi);
+        let stays = id == WindowId::Layout;
         assert_eq!(name.is_none(), stays, "{id:?}");
         if let Some(name) = name {
             assert!(names.insert(name), "{name} twice");
@@ -189,7 +189,7 @@ fn every_window_with_a_title_bar_but_the_layout_pops_out_under_a_name_of_its_own
 }
 
 #[test]
-fn each_panel_draws_on_a_window_of_its_own_with_dock_inside_it() {
+fn each_panel_draws_on_a_window_of_its_own_with_dock_on_its_title_bar() {
     let state = in_world();
     let mut drawn = 0;
     for id in WindowId::ALL {
@@ -206,7 +206,17 @@ fn each_panel_draws_on_a_window_of_its_own_with_dock_inside_it() {
             continue;
         }
         assert!(placed(&h, id).is_none(), "{id:?} is not the game window's");
-        let dock = h.ui.windows.popout_buttons[&id];
+        // The dashboard's is a chip on its header.
+        let dock = if id == WindowId::RynthAi {
+            dash_control(&h, "dock")
+        } else {
+            h.ui.windows.popout_buttons[&id]
+        };
+        let (bar, _) = title_bar(&mut h, id);
+        assert!(
+            dock.bottom() <= bar + 0.5,
+            "{id:?}: Dock {dock:?} under the title bar {bar}"
+        );
         let p = pane(&mut h, id);
         let (w, ht) = p.size;
         assert!(!p.list.quads.is_empty(), "{id:?}");
@@ -374,7 +384,10 @@ fn a_popped_out_panel_takes_its_own_pointer_and_dock_puts_it_back_where_it_stood
     popped(&mut h, &state, id);
     let chat = control(&h, "Chat");
     let dock = h.ui.windows.popout_buttons[&id];
-    assert!(chat.bottom() <= dock.y);
+    assert!(
+        dock.bottom() <= chat.y,
+        "Dock {dock:?} on the title bar, over {chat:?}"
+    );
     // The same place on the game's window is not the panel's.
     press_at(&mut h, &state, chat);
     assert_eq!(h.ui.windows.options_page.tab, 0);
@@ -394,7 +407,7 @@ fn a_popped_out_panel_takes_its_own_pointer_and_dock_puts_it_back_where_it_stood
 }
 
 #[test]
-fn a_rynthsuite_window_popped_out_docks_with_a_flat_key() {
+fn a_rynthsuite_window_popped_out_docks_from_a_chip_on_its_title_bar() {
     let state = in_world();
     let id = WindowId::RynthSettings;
     let mut h = Harness::with_built_in_art();
@@ -402,10 +415,13 @@ fn a_rynthsuite_window_popped_out_docks_with_a_flat_key() {
     h.frame(&state);
     popped(&mut h, &state, id);
     let dock = h.ui.windows.popout_buttons[&id];
-    // The flat key's shape, 64 by a control's height; Pyreal's own Dock button is 110 by 30.
-    let shape = dock.w / dock.h;
-    let flat = 64.0 / pyreal_rynthai_panel::flat::CONTROL_H;
-    assert!((shape - flat).abs() < 0.2, "{dock:?}");
+    // A square chip, where its Pop Out chip stood.
+    assert!((dock.w - dock.h).abs() < 0.5, "{dock:?}");
+    let (bar, _) = title_bar(&mut h, id);
+    assert!(
+        dock.bottom() <= bar + 0.5,
+        "Dock {dock:?} under the title bar {bar}"
+    );
     pane_press(&mut h, &state, id, dock);
     assert!(h.ui.popped_out().is_empty(), "docked");
 }
@@ -842,5 +858,376 @@ fn turning_off_window_pop_outs_brings_them_back_and_turning_it_on_puts_them_out_
     assert!(
         h.ui.windows.is_popped(WindowId::Options),
         "out where it was"
+    );
+}
+
+/// A control of RynthAi's dashboard as it was last drawn, in its window's pixels.
+fn dash_control(h: &Harness, name: &str) -> Rect {
+    h.ui.windows
+        .rynthai
+        .state
+        .controls
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("no dashboard control {name:?}"))
+}
+
+/// RynthAi's dashboard open in the game's window, on a host that offers popped-out windows.
+fn dashboard_open(h: &mut Harness, state: &GameState) {
+    h.ui.popouts_offered = true;
+    h.frame(state);
+    h.ui.windows.open_by_name("rynthai");
+    for _ in 0..30 {
+        hosted_frame(h, state);
+    }
+}
+
+/// The dashboard popped out and drawn on its window a few times.
+fn dashboard_popped(h: &mut Harness, state: &GameState) {
+    dashboard_open(h, state);
+    h.ui.windows.pop_out(WindowId::RynthAi);
+    for _ in 0..3 {
+        hosted_frame(h, state);
+    }
+    assert_eq!(h.ui.popped_out(), [WindowId::RynthAi]);
+}
+
+/// The popped-out window's whole area, in its pixels.
+fn pane_area(h: &mut Harness, id: WindowId) -> Rect {
+    let (w, ht) = pane(h, id).size;
+    #[allow(clippy::cast_precision_loss)]
+    let all = Rect::new(0.0, 0.0, w as f32, ht as f32);
+    all
+}
+
+fn inside(all: Rect, r: Rect) -> bool {
+    r.x >= all.x - 0.5
+        && r.y >= all.y - 0.5
+        && r.right() <= all.right() + 0.5
+        && r.bottom() <= all.bottom() + 0.5
+}
+
+#[test]
+fn the_dashboard_pops_out_and_docks_from_its_header_or_its_menu() {
+    let state = in_world();
+    let id = WindowId::RynthAi;
+    let mut h = Harness::with_built_in_art();
+    dashboard_open(&mut h, &state);
+    let chip = dash_control(&h, "pop out");
+    press_at(&mut h, &state, chip);
+    for _ in 0..3 {
+        hosted_frame(&mut h, &state);
+    }
+    assert_eq!(h.ui.popped_out(), [id]);
+    assert!(placed(&h, id).is_none(), "not the game window's");
+    assert!(
+        h.ui.windows
+            .rynthai
+            .state
+            .controls
+            .iter()
+            .all(|(n, _)| n != "pop out"),
+        "no Pop Out in its own window"
+    );
+    let all = pane_area(&mut h, id);
+    let dock = dash_control(&h, "dock");
+    assert!(inside(all, dock), "Dock {dock:?} in {all:?}");
+    assert!(inside(all, dash_control(&h, "run")));
+    assert!(!pane(&mut h, id).list.quads.is_empty());
+    pane_press(&mut h, &state, id, dock);
+    assert!(h.ui.popped_out().is_empty(), "docked");
+    assert!(placed(&h, id).is_some() && h.ui.windows.is_open(id));
+
+    // The options menu's Pop out, and out, its Dock.
+    let options = dash_control(&h, "options");
+    press_at(&mut h, &state, options);
+    let row = dash_control(&h, "menu Pop out");
+    press_at(&mut h, &state, row);
+    for _ in 0..3 {
+        hosted_frame(&mut h, &state);
+    }
+    assert_eq!(h.ui.popped_out(), [id]);
+    let options = dash_control(&h, "options");
+    pane_press(&mut h, &state, id, options);
+    let row = dash_control(&h, "menu Dock");
+    pane_press(&mut h, &state, id, row);
+    assert!(h.ui.popped_out().is_empty(), "docked from the menu");
+}
+
+#[test]
+fn the_dashboard_s_pop_out_says_why_where_windows_do_not_pop_out() {
+    let state = in_world();
+    let mut h = Harness::with_built_in_art();
+    dashboard_open(&mut h, &state);
+    h.ui.popouts_offered = false;
+    for _ in 0..3 {
+        h.frame(&state);
+    }
+    assert!(
+        h.ui.windows
+            .rynthai
+            .state
+            .controls
+            .iter()
+            .all(|(n, _)| n != "pop out"),
+        "no chip"
+    );
+    let pop = h.ui.windows.rynthai.view.pop_out.clone();
+    assert!(!pop.on && pop.not.is_some(), "{pop:?}");
+}
+
+#[test]
+fn the_popped_out_dashboard_keeps_its_keys_menus_number_boxes_and_escape() {
+    use pyreal_horizon::ui::panels::automation::{
+        AutomationRequest, CombatRequest, ReachAsk, ReachView,
+    };
+    use pyreal_plugin_api::BotFeature;
+    let state = in_world();
+    let id = WindowId::RynthAi;
+    let mut h = Harness::with_built_in_art();
+    h.ui.windows.automation.view.combat.hunt.has_route = true;
+    h.ui.windows.automation.view.combat.reach = Some(ReachView {
+        monster: 20,
+        ring: 5,
+        blast: 0,
+        nav_tenths: 30,
+    });
+    dashboard_popped(&mut h, &state);
+    pane_events(&mut h, &state, id, &[PopoutEvent::Focused]);
+
+    // A key switches its feature.
+    let _ = h.ui.windows.automation.take_requests();
+    let key = dash_control(&h, "key Navigation");
+    pane_press(&mut h, &state, id, key);
+    let asked = h.ui.windows.automation.take_requests();
+    assert!(
+        asked.contains(&AutomationRequest::Switch {
+            feature: BotFeature::CombatRoute,
+            on: true
+        }),
+        "{asked:?}"
+    );
+
+    // The options and Char menus open whole in its window; Escape closes one before the
+    // dashboard.
+    for (opener, button, name) in [("options", 0, "options"), ("launcher Char", 1, "Char")] {
+        let r = dash_control(&h, opener);
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let press = |pressed| PopoutEvent::Button { button, pressed };
+        pane_events(
+            &mut h,
+            &state,
+            id,
+            &[moved(x, y), press(true), press(false)],
+        );
+        hosted_frame(&mut h, &state);
+        hosted_frame(&mut h, &state);
+        let menu = h.ui.windows.rynthai.state.popup_rect.expect(name);
+        let all = pane_area(&mut h, id);
+        assert!(inside(all, menu), "{name}: {menu:?} in {all:?}");
+        pane_escape(&mut h, &state, id);
+        assert!(h.ui.windows.rynthai.state.popup.is_none(), "{name} closed");
+        assert!(h.ui.windows.is_open(id), "{name}: the dashboard stays");
+    }
+
+    // A number box takes what is typed there, Enter enters it and Escape leaves it.
+    let tab = dash_control(&h, "tab ranges");
+    pane_press(&mut h, &state, id, tab);
+    for _ in 0..30 {
+        hosted_frame(&mut h, &state);
+    }
+    let _ = h.ui.windows.automation.take_combat_requests();
+    let field = dash_control(&h, "field Monster range");
+    pane_press(&mut h, &state, id, field);
+    assert!(
+        pane(&mut h, id).typing && h.ui.typing(),
+        "the box has the keyboard"
+    );
+    let to = h.ui.panes.takes_key(0x33, false).expect("typed there");
+    to.input.chars.extend("35".chars());
+    hosted_frame(&mut h, &state);
+    let to = h.ui.panes.takes_key(vk::ENTER, false).expect("typed there");
+    to.input.keys.push(vk::ENTER);
+    hosted_frame(&mut h, &state);
+    hosted_frame(&mut h, &state);
+    let asked = h.ui.windows.automation.take_combat_requests();
+    assert_eq!(asked, [CombatRequest::Reach(ReachAsk::Monster(35))]);
+    let field = dash_control(&h, "field Monster range");
+    pane_press(&mut h, &state, id, field);
+    assert!(pane(&mut h, id).typing);
+    pane_escape(&mut h, &state, id);
+    hosted_frame(&mut h, &state);
+    assert!(h.ui.windows.is_open(id), "the box let go first");
+    assert!(!pane(&mut h, id).typing);
+    pane_escape(&mut h, &state, id);
+    assert!(!h.ui.windows.is_open(id), "then the dashboard closed");
+}
+
+#[test]
+fn the_popped_out_dashboard_moves_by_its_header_and_stays_put_as_a_left_drawer_opens() {
+    let state = in_world();
+    let id = WindowId::RynthAi;
+    let mut h = Harness::with_built_in_art();
+    dashboard_popped(&mut h, &state);
+    let run = dash_control(&h, "run");
+    let width = pane(&mut h, id).size.0;
+    // The Mini Remote opens on the left: the window grows and moves left as much, so the
+    // dashboard stands where it stood on the desktop.
+    let tab = dash_control(&h, "tab remote");
+    let (x, y) = (tab.x + tab.w / 2.0, tab.y + tab.h / 2.0);
+    let mut moved_by = 0;
+    for event in [moved(x, y), left(true), left(false)] {
+        assert!(!pane(&mut h, id).event(event, 1000));
+        hosted_frame(&mut h, &state);
+        moved_by += pane(&mut h, id).shift.0;
+    }
+    for _ in 0..30 {
+        hosted_frame(&mut h, &state);
+        moved_by += pane(&mut h, id).shift.0;
+    }
+    let after = dash_control(&h, "run");
+    assert!(moved_by < -100, "moved {moved_by}");
+    #[allow(clippy::cast_precision_loss)]
+    let on_desktop = after.x + moved_by as f32;
+    assert!(
+        (on_desktop - run.x).abs() < 2.0,
+        "{run:?} then {after:?}, moved {moved_by}"
+    );
+    assert!(pane(&mut h, id).size.0 > width + 100, "wider");
+    assert!(
+        inside(pane_area(&mut h, id), dash_control(&h, "reset xp")),
+        "the Mini Remote in it"
+    );
+
+    // Its header takes hold of the window.
+    let head = dash_control(&h, "header");
+    let (x, y) = (head.x + head.w / 2.0, head.y + head.h / 2.0);
+    pane_events(&mut h, &state, id, &[moved(x, y), left(true)]);
+    assert!(!pane(&mut h, id).moving, "a press alone");
+    pane_events(&mut h, &state, id, &[moved(x + 30.0, y + 10.0)]);
+    assert!(pane(&mut h, id).moving, "pulled");
+    pane_events(&mut h, &state, id, &[left(false)]);
+}
+
+#[test]
+fn the_popped_out_dashboard_comes_back_out_with_the_character() {
+    let dir = scratch("dashboard");
+    let state = in_world();
+    let mut h = session(&dir, true, &state);
+    h.ui.windows.open_by_name("rynthai");
+    hosted_frame(&mut h, &state);
+    h.ui.windows.pop_out(WindowId::RynthAi);
+    h.ui.windows
+        .popout_places
+        .insert(WindowId::RynthAi, (900, 120));
+    for _ in 0..3 {
+        hosted_frame(&mut h, &state);
+    }
+    h.ui.windows.keep_popouts_now();
+
+    let h = session(&dir, true, &state);
+    assert_eq!(h.ui.popped_out(), [WindowId::RynthAi]);
+    assert_eq!(
+        h.ui.windows.popout_places.get(&WindowId::RynthAi),
+        Some(&(900, 120))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Popped-out panel `id`'s window as last drawn, into the PNG `path`.
+fn write_pane(
+    path: &std::path::Path,
+    h: &mut Harness,
+    art: &pyreal_horizon::art::Art,
+    id: WindowId,
+) {
+    #[allow(clippy::cast_precision_loss)]
+    let size = {
+        let (w, ht) = pane(h, id).size;
+        (w as f32, ht as f32)
+    };
+    let list = std::mem::take(&mut pane(h, id).list);
+    let game = std::mem::replace(&mut h.list, list);
+    let screen = std::mem::replace(&mut h.screen, size);
+    crate::ui_shots::write(path, h, art);
+    h.screen = screen;
+    let list = std::mem::replace(&mut h.list, game);
+    pane(h, id).list = list;
+}
+
+/// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws RynthAi's dashboard in the
+/// game's window, then popped out with the Mini Remote open and with its options menu open, into
+/// `<PYREAL_UI_SHOTS>/rynthai-popout-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_dashboard_docked_and_popped_out_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_world();
+    let id = WindowId::RynthAi;
+    let mut h = Harness::with_built_in_art();
+    let art = std::sync::Arc::clone(&h.ui.art);
+    dashboard_open(&mut h, &state);
+    h.move_to(1900.0, 1000.0);
+    hosted_frame(&mut h, &state);
+    crate::ui_shots::write(&dir.join("rynthai-popout-docked.png"), &h, &art);
+    let chip = dash_control(&h, "pop out");
+    press_at(&mut h, &state, chip);
+    for _ in 0..4 {
+        hosted_frame(&mut h, &state);
+    }
+    write_pane(&dir.join("rynthai-popout-out.png"), &mut h, &art, id);
+    crate::ui_shots::write(&dir.join("rynthai-popout-game.png"), &h, &art);
+    let tab = dash_control(&h, "tab remote");
+    pane_press(&mut h, &state, id, tab);
+    pane_events(&mut h, &state, id, &[PopoutEvent::PointerLeft]);
+    for _ in 0..30 {
+        hosted_frame(&mut h, &state);
+    }
+    write_pane(&dir.join("rynthai-popout-remote.png"), &mut h, &art, id);
+    let options = dash_control(&h, "options");
+    pane_press(&mut h, &state, id, options);
+    pane_events(&mut h, &state, id, &[PopoutEvent::PointerLeft]);
+    for _ in 0..4 {
+        hosted_frame(&mut h, &state);
+    }
+    write_pane(&dir.join("rynthai-popout-options.png"), &mut h, &art, id);
+}
+
+/// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the Settings window docked and
+/// popped out, and RynthSuite's Settings popped out, into `<PYREAL_UI_SHOTS>/popout-dock-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_popped_out_windows_with_dock_on_their_title_bars_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_world();
+    let mut h = settings_open(true);
+    let art = std::sync::Arc::clone(&h.ui.art);
+    crate::ui_shots::write(&dir.join("popout-dock-settings-docked.png"), &h, &art);
+    popped(&mut h, &state, WindowId::Options);
+    write_pane(
+        &dir.join("popout-dock-settings-out.png"),
+        &mut h,
+        &art,
+        WindowId::Options,
+    );
+    let mut h = Harness::with_built_in_art();
+    let art = std::sync::Arc::clone(&h.ui.art);
+    h.ui.popouts_offered = true;
+    h.frame(&state);
+    popped(&mut h, &state, WindowId::RynthSettings);
+    write_pane(
+        &dir.join("popout-dock-rynth-settings-out.png"),
+        &mut h,
+        &art,
+        WindowId::RynthSettings,
     );
 }

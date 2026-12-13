@@ -72,6 +72,7 @@ impl HorizonFrontEnd {
                 size: pane.size,
                 at: self.ui.windows.popout_places.get(id).copied(),
                 moving: pane.moving,
+                shift: pane.shift,
             });
             if let Some(window) = hosted(&windows, *id).filter(|_| pane.host.is_some()) {
                 let spaces: Vec<_> = doll
@@ -95,9 +96,11 @@ impl HorizonFrontEnd {
         cx.set_popouts(&wanted, pictures);
     }
 
-    /// Close every popped-out window, as the interface is let go of, keeping where they stood.
+    /// Close every popped-out window, as the interface is let go of, keeping where they and the
+    /// windows in the game's window stood.
     pub fn close_popouts<S: Shell>(&mut self, cx: &mut Cx<'_, S>) {
         self.ui.windows.keep_popouts_now();
+        self.ui.windows.keep_places_now();
         self.ui.panes.by_id.clear();
         if cx.popouts_offered() {
             cx.set_popouts(&[], Vec::new());

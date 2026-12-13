@@ -20,7 +20,7 @@ use std::sync::Arc;
 use pyreal_client_contract::window::{PopoutEvent, PopoutRequest, PopoutWindow};
 use pyreal_input::host::HostEvent;
 use pyreal_input::keys::MouseButton;
-use winit::dpi::{LogicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowButtons};
@@ -244,6 +244,23 @@ impl Open {
         self.moving = Some(((at.x, at.y), pointer));
     }
 
+    /// Move by `shift` of its own pixels, while it follows the pointer too.
+    fn shift(&mut self, shift: (i32, i32)) {
+        if shift == (0, 0) {
+            return;
+        }
+        let scale = self.window.scale_factor();
+        if let Some((at, _)) = &mut self.moving {
+            at.0 += f64::from(shift.0) / scale;
+            at.1 += f64::from(shift.1) / scale;
+            return;
+        }
+        if let Ok(at) = self.window.outer_position() {
+            let to = PhysicalPosition::new(at.x + shift.0, at.y + shift.1);
+            self.window.set_outer_position(to);
+        }
+    }
+
     /// Stand where the pointer has taken it.
     fn follow(&self) {
         let (Some((window, from)), Some(to)) = (self.moving, pointer_on_desktop()) else {
@@ -302,6 +319,7 @@ impl Popouts {
                     tracing::warn!("popped-out window {} would not move: {e}", o.id);
                 }
             }
+            o.shift(want.shift);
             o.follow();
             let scale = o.window.scale_factor();
             let size = pixel_size(

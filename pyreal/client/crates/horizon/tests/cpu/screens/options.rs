@@ -412,39 +412,59 @@ fn the_performance_panel_box_is_on_the_interface_tab() {
     assert_eq!(store::inq_value(name), Some(PrefValue::Bool(true)));
 }
 
-/// Enable RynthSuite is a box under Experimental Features on the Interface tab, unticked by
-/// default. Ticking it asks for the setting on and offers RynthAi's windows; unticking it closes
-/// them.
+/// Enable RynthSuite is a box under Experimental Features on the Interface tab, ticked by
+/// default. Unticking it asks for the setting off and closes RynthAi's windows; a saved off
+/// starts with them shut and ticking it again offers them.
 #[test]
-fn the_rynthsuite_box_is_unticked_by_default_and_ticking_it_saves_it_on() {
+fn the_rynthsuite_box_is_ticked_by_default_and_unticking_it_saves_it_off() {
     use pyreal_horizon::ui::panels::options::RYNTHSUITE_CAPTION;
     use pyreal_horizon::ui::panels::WindowId;
     assert_eq!(RYNTHSUITE_CAPTION, "Enable RynthSuite");
     let state = in_world();
     let mut h = options_on("Interface", &state);
+    assert!(h.ui.windows.options_page.rynthsuite, "on to begin with");
+    assert!(h.ui.windows.offers(WindowId::RynthAi));
+    scroll_to(&mut h, &state, RYNTHSUITE_CAPTION);
+    let r = control(&h, RYNTHSUITE_CAPTION);
+    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
+    assert_eq!(
+        out.settings,
+        [("rynthsuite".to_owned(), "false".to_owned())]
+    );
+    // Off, its windows close and stay shut.
+    h.ui.windows.open(WindowId::Monsters, 0.0);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::Monsters));
+    h.ui.options.rynthsuite = false;
+    h.frame(&state);
+    h.frame(&state);
     assert!(!h.ui.windows.options_page.rynthsuite);
     assert!(!h.ui.windows.offers(WindowId::RynthAi));
+    assert!(!h.ui.windows.is_open(WindowId::Monsters));
     h.ui.windows.open(WindowId::Monsters, 0.0);
     assert!(
         !h.ui.windows.is_open(WindowId::Monsters),
         "kept shut while off"
     );
-    scroll_to(&mut h, &state, RYNTHSUITE_CAPTION);
-    let r = control(&h, RYNTHSUITE_CAPTION);
-    let out = click_at(&mut h, &state, r.x + 10.0, r.y + r.h / 2.0);
-    assert_eq!(out.settings, [("rynthsuite".to_owned(), "true".to_owned())]);
+    // On again, they are offered.
     h.ui.options.rynthsuite = true;
     h.frame(&state);
-    assert!(h.ui.windows.options_page.rynthsuite);
     assert!(h.ui.windows.offers(WindowId::RynthAi));
     h.ui.windows.open(WindowId::Monsters, 0.0);
     h.frame(&state);
     assert!(h.ui.windows.is_open(WindowId::Monsters));
-    // Off again, its windows close.
-    h.ui.options.rynthsuite = false;
+}
+
+/// A saved off starts RynthSuite off, its windows not offered.
+#[test]
+fn a_saved_rynthsuite_off_starts_with_its_windows_not_offered() {
+    use pyreal_horizon::ui::panels::WindowId;
+    let state = in_world();
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions::parse(
+        "rynthsuite=false\n",
+    ));
     h.frame(&state);
-    h.frame(&state);
-    assert!(!h.ui.windows.is_open(WindowId::Monsters));
+    assert!(!h.ui.windows.offers(WindowId::RynthAi));
 }
 
 /// In the world with the window at `size` on a screen whose usable area holds `usable`.
@@ -2142,7 +2162,7 @@ fn the_interface_tab_s_confirmations_set_the_character_s_options() {
 }
 
 /// Allow Window Pop-Outs stands right under Color Scheme where the host offers windows of their
-/// own, is on to begin with and is sent by its key; a host with none to give does not show it.
+/// own, starts on only on Windows and is sent by its key; a host with none to give does not show it.
 #[test]
 fn allow_window_pop_outs_stands_under_the_colour_scheme_where_windows_can_pop_out() {
     store::init();
@@ -2161,12 +2181,16 @@ fn allow_window_pop_outs_stands_under_the_colour_scheme_where_windows_can_pop_ou
         row.y - scheme.y < scheme.h * 2.5,
         "right under it: {scheme:?} {row:?}"
     );
-    assert!(h.ui.windows.options_page.allow_popouts, "on by default");
+    assert_eq!(
+        h.ui.windows.options_page.allow_popouts,
+        cfg!(windows),
+        "on by default on Windows only"
+    );
     // The box stands at the control's left.
     let out = click_at(&mut h, &state, row.x + 10.0, row.y + row.h / 2.0);
     assert_eq!(
         out.settings,
-        [("window-pop-outs".to_owned(), "false".to_owned())]
+        [("window-pop-outs".to_owned(), (!cfg!(windows)).to_string())]
     );
 
     let mut h = options_on("Interface", &state);

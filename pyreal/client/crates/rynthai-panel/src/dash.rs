@@ -399,7 +399,10 @@ fn header(
     let row_h = ui.px(ROW_H);
     let chip = ui.px(CHIP);
     let chip_gap = ui.px(CHIP_GAP);
-    let chips = 4.0;
+    // Pop Out stands first while the dashboard can go out, and Dock while it is out.
+    let pop_chip = view.pop_out.not.is_none();
+    let popped = view.pop_out.on;
+    let chips = if pop_chip { 5.0 } else { 4.0 };
     let chips_w = chips * chip + (chips - 1.0) * chip_gap;
     let t = ui.t;
 
@@ -439,9 +442,20 @@ fn header(
         if run { "RUNNING" } else { "STOPPED" },
     );
 
-    // The buttons: lock, options, minimize, close.
+    // The buttons: pop out or dock, lock, options, minimize, close.
     let mut cx = x0 + w - chips_w;
     let cy = y + (row_h - chip) * 0.5;
+    if pop_chip {
+        let (id, glyph, tip) = if popped {
+            ("dock", Glyph::ArrowSquareIn, "Dock")
+        } else {
+            ("pop out", Glyph::ArrowSquareOut, "Pop Out")
+        };
+        if chip_button(ui, c, id, glyph, (cx, cy), t.text, tip, false) {
+            out.requests.push(Request::PopOut(!popped));
+        }
+        cx += chip + chip_gap;
+    }
     let locked = state.prefs.locked;
     if chip_button(
         ui,
@@ -469,7 +483,11 @@ fn header(
         Glyph::DotsThree,
         (cx, cy),
         t.text,
-        "Options: opacity, size, Find a feature, the Classic look, pop out.",
+        if view.unported {
+            "Options: opacity, size, Find a feature, the Classic look."
+        } else {
+            "Options: opacity, size, the features' shortcuts and what the panel shows."
+        },
         menu_open,
     ) {
         state.popup = if menu_open {
@@ -1236,12 +1254,12 @@ const LAUNCHERS: [Launcher; 9] = [
     Launcher {
         icon: Glyph::Gear,
         label: "Settings",
-        tip: "Settings",
+        tip: "Settings. Click or right-click: the Settings window.",
     },
     Launcher {
         icon: Glyph::MapPin,
         label: "Map",
-        tip: "Dungeon Map (shows while you're in a dungeon).\nRight-click: ACMAPS Maps, your own ACMAPS map of this dungeon.",
+        tip: "Dungeon Map (shows while you're in a dungeon).",
     },
     Launcher {
         icon: Glyph::Globe,
@@ -1343,10 +1361,6 @@ fn launchers(
             if let Some(why) = &why {
                 lines.push(why);
             }
-            if l.label == "Map" {
-                lines.retain(|x| !x.starts_with("Right-click"));
-                lines.push("Right-click: ACMAPS Maps, not in Pyreal yet.");
-            }
             ui.tip(head, &lines);
         }
         if hit.click && usable {
@@ -1368,6 +1382,8 @@ fn launchers(
                 "Char" => state.popup = Some((Popup::Char, ui.ctx.input.mouse)),
                 // RynthAi's Outdoor Hunt window (a second right-click closes it).
                 "Hunt" => state.popup = Some((Popup::Hunt, ui.ctx.input.mouse)),
+                // Settings opens on either button, as the rest of the panel's windows do.
+                "Settings" if usable => out.requests.push(Request::Toggle(Window::Settings)),
                 _ => {}
             }
         }

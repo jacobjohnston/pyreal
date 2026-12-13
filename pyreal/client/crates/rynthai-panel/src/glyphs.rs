@@ -49,6 +49,8 @@ pub enum Glyph {
     Magnifier,
     Scroll,
     ArrowSquareOut,
+    /// The same frame with the arrow coming in: Dock.
+    ArrowSquareIn,
     Info,
     Flask,
     Battery,
@@ -362,6 +364,21 @@ pub fn glyph(c: &mut Canvas, g: Glyph, min: Pt, size: Pt, px: f32, colour: Argb)
             );
             line(c, (7.0, 9.0), (14.5, 1.5));
             poly(c, &[(10.0, 1.5), (14.5, 1.5), (14.5, 6.0)], false);
+        }
+        Glyph::ArrowSquareIn => {
+            poly(
+                c,
+                &[
+                    (9.0, 2.0),
+                    (2.0, 2.0),
+                    (2.0, 14.0),
+                    (14.0, 14.0),
+                    (14.0, 7.0),
+                ],
+                false,
+            );
+            line(c, (7.0, 9.0), (14.5, 1.5));
+            poly(c, &[(7.0, 4.5), (7.0, 9.0), (11.5, 9.0)], false);
         }
         Glyph::Info => {
             ring(c, 8.0, 8.0, 6.5);

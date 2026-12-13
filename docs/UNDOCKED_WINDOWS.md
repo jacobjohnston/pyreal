@@ -9,7 +9,8 @@ has been built for Windows 11 and tried on macOS, and is offered on those two
 
 The button on a window's title bar, a box with an arrow, pops it out. A popped-out window keeps the
 interface's frame and title bar, has none of the system's, and is moved by dragging the title bar.
-The Dock button under its contents puts it back where it stood. While any window is out, an icon with the same
+The Dock button, a box with an arrow coming in, stands on the title bar where that button was and
+puts it back where it stood. While any window is out, an icon with the same
 box and arrow stands at the top of the game's window, left of the server line (the HUD element
 `popouts`, Popped-Out Windows). A click lists every popped-out window under it, over the rest of the
 HUD, closed ones marked as such, each with Bring Back, and Bring All Back under them. Closing it, by the title bar's
@@ -20,12 +21,13 @@ A popped-out window belongs to the game window. It has no button of its own on t
 in Alt+Tab, stands in front of the game window, and is minimized and brought back with it.
 
 Every window of the client's can be popped out but the HUD Layout, which arranges the game's
-window, and RynthAi's dashboard, which stands bare, with no title bar to pop it out from. Plugins'
-windows, and what is part of the HUD (chat, radar, vitals and the like), stay in the game's
+window. RynthAi's dashboard has no title bar: it pops out from the Pop Out chip on its header or
+its Options menu, and out, it is moved by its header and its window grows with its drawers and
+menus. Plugins' windows, and what is part of the HUD (chat, radar, vitals and the like), stay in the game's
 window. A window added to the interface later is poppable: `kept_name` names every
 `WindowId`, so the compiler asks for its name.
 
-Allow Window Pop-Outs, under Colour Scheme on the Interface tab (`window-pop-outs`, on by default,
+Allow Window Pop-Outs, under Colour Scheme on the Interface tab (`window-pop-outs`, on by default on Windows and off on macOS,
 shown only where the host offers popped-out windows), turns it all off. Off, the client behaves as
 on a host that offers none: no title bar button and no icon, the popped-out windows come back, and
 the file below is neither read nor written, so turning it on again puts them back where they were.
@@ -109,8 +111,8 @@ go of held keys; moving to a popped-out window does not slow the game as an inac
 
 ## Size and DPI
 
-A window opens at the size of the docked window, title bar included, with room under its contents
-for the Dock button, at the game window's layout scale, and follows when that size changes. The host
+A window opens at the size of the docked window, title bar included,
+at the game window's layout scale, and follows when that size changes. The host
 reports each window's size in pixels and `pixels_per_unit`: its monitor's
 scale over the game window's, so a panel on a 200% monitor beside a 100% game window is drawn twice
 as many pixels wide and stands the same size to the eye. The player cannot resize them.
