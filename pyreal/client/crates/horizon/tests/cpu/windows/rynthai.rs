@@ -721,7 +721,7 @@ fn the_recharge_boxes_hold_and_resume_and_nothing_in_the_drawer_is_greyed() {
 }
 
 #[test]
-fn no_recharge_for_now_in_the_menu_holds_all_three_and_lets_them_go() {
+fn disable_recharging_in_the_menu_holds_all_three_and_lets_them_go() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     let mut view = recharge_view();
@@ -733,7 +733,7 @@ fn no_recharge_for_now_in_the_menu_holds_all_three_and_lets_them_go() {
     for on in [true, false] {
         let r = control(&h, "options");
         click(&mut h, &state, r);
-        let item = control(&h, "menu No recharge for now");
+        let item = control(&h, "menu Disable recharging");
         click(&mut h, &state, item);
         assert_eq!(
             h.ui.windows.automation.take_requests(),
@@ -1095,6 +1095,50 @@ fn a_right_click_on_the_settings_launcher_opens_the_rynthai_settings_window() {
 }
 
 #[test]
+fn a_right_click_on_the_buffing_key_opens_settings_on_its_buffing_tab() {
+    use pyreal_horizon::ui::panels::rynth_settings;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    h.ui.windows.rynth_settings.show_tab("Combat");
+    let r = control(&h, "key Buffing");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert_eq!(
+        rynth_settings::tabs()[h.ui.windows.rynth_settings.tab].name,
+        "Buffing"
+    );
+}
+
+#[test]
+fn a_right_click_on_the_meta_key_opens_and_shuts_the_loaded_files_drawer() {
+    use pyreal_rynthai_panel::Drawer;
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let files_open = |h: &Harness| {
+        let p = &h.ui.windows.rynthai.state.prefs;
+        p.left == Some(Drawer::Files) || p.right == Some(Drawer::Files)
+    };
+    assert!(!files_open(&h));
+    for opened in [true, false] {
+        let r = control(&h, "key Meta (the macro rules)");
+        h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        h.frame(&state);
+        h.input.pressed[1] = true;
+        h.frame(&state);
+        h.input.pressed[1] = false;
+        h.frame(&state);
+        assert_eq!(files_open(&h), opened);
+    }
+}
+
+#[test]
 fn the_options_menu_opens_and_shuts_the_command_buttons_window() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
@@ -1162,14 +1206,14 @@ fn dirty_fighting_heights_opens_the_settings_window_on_its_combat_tab() {
 }
 
 #[test]
-fn fight_the_monster_i_select_and_debuff_every_monster_first_show_and_set_their_settings() {
+fn fight_selected_monster_first_and_debuff_monsters_first_show_and_set_their_settings() {
     use pyreal_rynthai_panel::Setting;
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     open(&mut h, &state);
     let _ = h.ui.windows.automation.take_requests();
     // With no value from the engine both are greyed and ask nothing.
-    options_row(&mut h, &state, "Fight the monster I select");
+    options_row(&mut h, &state, "Fight selected monster first");
     assert!(h.ui.windows.automation.take_requests().is_empty());
     // A greyed row leaves the menu open.
     h.ui.windows.rynthai.state.popup = None;
@@ -1178,10 +1222,18 @@ fn fight_the_monster_i_select_and_debuff_every_monster_first_show_and_set_their_
     knobs.insert("combat.selected_first", "no".to_owned());
     knobs.insert("combat.debuff_all", "yes".to_owned());
     for (label, key, then) in [
-        ("Fight the monster I select", "combat.selected_first", "yes"),
-        ("Fight the monster I select", "combat.selected_first", "no"),
-        ("Debuff every monster first", "combat.debuff_all", "no"),
-        ("Debuff every monster first", "combat.debuff_all", "yes"),
+        (
+            "Fight selected monster first",
+            "combat.selected_first",
+            "yes",
+        ),
+        (
+            "Fight selected monster first",
+            "combat.selected_first",
+            "no",
+        ),
+        ("Debuff monsters first", "combat.debuff_all", "no"),
+        ("Debuff monsters first", "combat.debuff_all", "yes"),
     ] {
         options_row(&mut h, &state, label);
         assert_eq!(
@@ -1332,7 +1384,7 @@ const UNPORTED_OPTIONS: [&str; 5] = [
     "Trade shop",
     "Clear busy",
 ];
-const UNPORTED_CHAR: [&str; 4] = ["Pets", "Crafting", "Global Inventory", "Characters"];
+const UNPORTED_CHAR: [&str; 3] = ["Crafting", "Global Inventory", "Characters"];
 
 #[test]
 fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {
@@ -1364,7 +1416,7 @@ fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {
         for item in UNPORTED_CHAR {
             assert_eq!(has(&h, &format!("menu {item}")), shown, "{item} {shown}");
         }
-        assert!(has(&h, "menu Character") && has(&h, "menu Inventory"));
+        assert!(has(&h, "menu Character") && has(&h, "menu Inventory") && has(&h, "menu Pets"));
         h.ui.windows.rynthai.state.popup = None;
         h.frame(&state);
         drawer_open(&mut h, &state, "tab remote");
@@ -1378,6 +1430,152 @@ fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {
             assert!((translate.w - rebuff.w).abs() < 1.0);
         } else {
             assert!((rebuff.w - cfb.w).abs() < 1.0 && rebuff.w > room / 2.0 - 4.0);
+        }
+    }
+}
+
+/// The dashboard's menus that have a right-hand column (ON, OFF, OPEN, a command), and the plain
+/// ones beside them.
+fn menus_with_columns() -> Vec<Popup> {
+    use pyreal_rynthai_panel::{Drawer, FileKind};
+    let mut menus = vec![Popup::Options, Popup::Char, Popup::Side(Drawer::Remote)];
+    menus.extend(
+        [
+            FileKind::Profile,
+            FileKind::Nav,
+            FileKind::Loot,
+            FileKind::Meta,
+            FileKind::Buffs,
+            FileKind::Layout,
+        ]
+        .map(Popup::Files),
+    );
+    menus
+}
+
+/// The dashboard with every menu's switches set, so each shows its right-hand column.
+fn menus_set(h: &mut Harness) {
+    running(h);
+    with_profiles(h);
+    h.ui.windows.automation.view.recharge = Some(recharge_view());
+    for (key, word) in [
+        ("combat.selected_first", "yes"),
+        ("combat.debuff_all", "no"),
+    ] {
+        h.ui.windows
+            .automation
+            .view
+            .knobs
+            .insert(key, word.to_owned());
+    }
+}
+
+/// `popup` open at `size` percent, hung from near the screen's top right.
+fn menu_open(h: &mut Harness, state: &GameState, popup: Popup, size: u32) {
+    let rs = &mut h.ui.windows.rynthai.state;
+    rs.prefs.size = size;
+    rs.popup = Some((popup, (h.screen.0 - 40.0, 40.0)));
+    h.move_to(1.0, h.screen.1 - 1.0);
+    h.frame(state);
+    h.frame(state);
+}
+
+#[test]
+fn no_menu_label_runs_into_its_right_hand_column_at_any_size_or_interface_scale() {
+    let state = in_world();
+    // Every interface scale on a screen that offers them all, and 100% on a short screen, which
+    // shrinks the interface.
+    let cases = [
+        ((4320.0, 2592.0), 1.0),
+        ((4320.0, 2592.0), 1.5),
+        ((4320.0, 2592.0), 2.0),
+        ((4320.0, 2592.0), 3.0),
+        ((1366.0, 768.0), 1.0),
+    ];
+    for (screen, step) in cases {
+        let mut h = harness(ColourScheme::Horizon);
+        h.screen = screen;
+        h.ui.options.scale = Some(step);
+        menus_set(&mut h);
+        open(&mut h, &state);
+        let layout = h.ui.layout_scale(screen);
+        for size in (100..=200).step_by(10) {
+            #[allow(clippy::cast_precision_loss)]
+            let k = layout * size as f32 / 100.0;
+            for popup in menus_with_columns() {
+                menu_open(&mut h, &state, popup, size);
+                let rs = &h.ui.windows.rynthai.state;
+                let at = format!("{popup:?} at {size}% on {screen:?} at {step}");
+                let mut rows = 0;
+                for (name, row) in &rs.controls {
+                    let Some(label) = name.strip_prefix("menu ") else {
+                        continue;
+                    };
+                    rows += 1;
+                    let in_row: Vec<&Rect> = rs
+                        .text_spans
+                        .iter()
+                        .filter(|(_, r)| (r.y - row.y).abs() < 0.5 && r.x >= row.x - 0.5)
+                        .filter(|(_, r)| r.x < row.right())
+                        .map(|(_, r)| r)
+                        .collect();
+                    let text = rs
+                        .text_spans
+                        .iter()
+                        .find(|(t, r)| t == label && in_row.contains(&r))
+                        .map(|(_, r)| *r)
+                        .unwrap_or_else(|| panic!("{label}: no label drawn, {at}"));
+                    assert!(
+                        text.right() <= row.right() + 0.5,
+                        "{label} runs past its row, {at}"
+                    );
+                    for hint in in_row.iter().filter(|r| r.x > text.x + 0.5) {
+                        assert!(
+                            hint.x - text.right() >= 8.0 * k,
+                            "{label} runs into its right-hand column ({:.1} px apart), {at}",
+                            hint.x - text.right()
+                        );
+                        assert!(hint.right() <= row.right() + 0.5, "{label}'s column, {at}");
+                    }
+                }
+                assert!(rows > 0, "no rows, {at}");
+            }
+        }
+    }
+}
+
+/// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the options menu at Sizes 100%,
+/// 150% and 200% into `<PYREAL_UI_SHOTS>/rynthai-options-size-*.png`, cut to the menu.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_options_menu_at_its_sizes_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_world();
+    let (mut h, art) = harness_and_art(ColourScheme::Horizon);
+    h.screen = (1920.0, 1400.0);
+    h.ui.windows.rynth_unported = crate::ui_shots::unported();
+    menus_set(&mut h);
+    open(&mut h, &state);
+    for size in [100, 150, 200] {
+        for (popup, name) in [(Popup::Options, "options"), (Popup::Char, "char")] {
+            menu_open(&mut h, &state, popup, size);
+            let r =
+                h.ui.windows
+                    .rynthai
+                    .state
+                    .popup_rect
+                    .expect("the menu open");
+            let part = Rect::new(r.x - 8.0, r.y - 8.0, r.w + 16.0, r.h + 16.0);
+            crate::ui_shots::write_part(
+                &dir.join(format!("rynthai-{name}-size-{size}.png")),
+                &h,
+                &art,
+                Some(part),
+            );
         }
     }
 }
@@ -2363,4 +2561,68 @@ fn the_patrol_drawer_marks_and_unmarks_the_cell_stood_in_only_in_a_dungeon() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn pets_in_the_character_menu_opens_the_items_window_at_its_pets_section() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    char_menu(&mut h, &state);
+    let r = control(&h, "menu Pets");
+    click(&mut h, &state, r);
+    assert!(h.ui.windows.is_open(WindowId::Items));
+}
+
+#[test]
+fn the_mini_remotes_pet_row_shows_the_time_left_and_its_pet_key_switches_summoning() {
+    use pyreal_horizon::ui::panels::automation::{PetOutView, PetRemoteView, PetsAsk};
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    h.ui.windows.automation.view.pet = Some(PetRemoteView {
+        out: Some(PetOutView {
+            name: "Fire Banshee".into(),
+            left: Some(125),
+            lifespan: Some(300),
+            out_for: 175,
+        }),
+        line: Some(("Fire Banshee Essence".into(), "Out".into())),
+        summon: true,
+    });
+    drawer_open(&mut h, &state, "tab remote");
+    let texts = h.ui.windows.rynthai.state.texts.clone();
+    assert!(texts.iter().any(|t| t == "Fire Banshee"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "2:05 left"), "{texts:?}");
+    let r = control(&h, "remote pet");
+    click(&mut h, &state, r);
+    assert_eq!(
+        h.ui.windows.automation.combat_requests(),
+        [CombatRequest::Pets(PetsAsk::Summon(false))]
+    );
+    // Before its appraisal says, how long it has been out; with none out, the next essence.
+    h.ui.windows.automation.view.pet = Some(PetRemoteView {
+        out: Some(PetOutView {
+            name: "Fire Banshee".into(),
+            out_for: 65,
+            ..PetOutView::default()
+        }),
+        ..PetRemoteView::default()
+    });
+    h.frame(&state);
+    assert!(h
+        .ui
+        .windows
+        .rynthai
+        .state
+        .texts
+        .iter()
+        .any(|t| t == "Out 1:05"));
+    h.ui.windows.automation.view.pet = Some(PetRemoteView {
+        line: Some(("Acid Wasp Essence".into(), "Empty".into())),
+        ..PetRemoteView::default()
+    });
+    h.frame(&state);
+    let texts = &h.ui.windows.rynthai.state.texts;
+    assert!(texts.iter().any(|t| t == "Acid Wasp Essence"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Empty"), "{texts:?}");
 }

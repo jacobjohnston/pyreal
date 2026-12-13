@@ -36,8 +36,8 @@ pub mod ui;
 
 pub use interface::{
     Drawer, FileAct, FileKind, FileRow, FileVerb, HuntSet, HuntWindow, Key, Masked, NavKind,
-    Output, Patrol, Popup, Prefs, Remote, Request, Run, Setting, Side, Stance, State, Switch, View,
-    Window,
+    Output, Patrol, PetTone, Popup, Prefs, Remote, Request, Run, Setting, Side, Stance, State,
+    Switch, View, Window,
 };
 
 use pyreal_ui_kit::draw::Rect;
@@ -91,6 +91,7 @@ pub fn frame(
     }
     let mut ui = ui::Ui::new(p, ctx, state.prefs.size, view.colours.as_ref());
     dash::frame(&mut ui, body, view, state, &mut out);
+    state.text_spans = ui.take_spans();
     let (controls, texts, tip) = ui.finish();
     state.controls = controls;
     state.texts = texts;

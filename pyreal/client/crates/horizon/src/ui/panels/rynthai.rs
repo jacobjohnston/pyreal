@@ -249,22 +249,22 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::Routes => WindowId::Navigation,
         Window::LootRules => WindowId::LootEditor,
         Window::CommandButtons => WindowId::CommandButtons,
+        Window::DreamWeave => WindowId::DreamWeave,
         Window::Sorting => WindowId::LootSorting,
         Window::Settings => WindowId::RynthSettings,
         Window::DungeonMap => WindowId::DungeonMap,
         Window::WorldMap => WindowId::Map,
         Window::Inventory => WindowId::Inventory,
-        Window::Items => WindowId::Items,
+        Window::Items | Window::Pets => WindowId::Items,
         Window::Character | Window::Skills => WindowId::Character,
         Window::Spells => WindowId::Actions,
         Window::Quests | Window::QuestTimers => WindowId::Journal,
-        Window::DirtyFighting => WindowId::RynthSettings,
+        Window::DirtyFighting | Window::Buffing => WindowId::RynthSettings,
         Window::Fellowship => WindowId::Social,
         Window::ReportProblem => WindowId::BugReport,
-        // Buffing, Meta and Trade shop opened the Automation window, which is gone. Item Counts,
-        // the Experience Tracker and the plugin panel are answered apart (`rynthai_has`).
-        Window::Buffing
-        | Window::Meta
+        // Meta and Trade shop opened the Automation window, which is gone. Item Counts, the
+        // Experience Tracker and the plugin panel are answered apart (`rynthai_has`).
+        Window::Meta
         | Window::TradeShop
         | Window::ExperienceTracker
         | Window::Plugins
@@ -273,7 +273,7 @@ const fn place(w: Window) -> Option<WindowId> {
     })
 }
 
-const ALL_WINDOWS: [Window; 25] = [
+const ALL_WINDOWS: [Window; 27] = [
     Window::Monsters,
     Window::Buffing,
     Window::Routes,
@@ -299,6 +299,8 @@ const ALL_WINDOWS: [Window; 25] = [
     Window::ExperienceTracker,
     Window::QuestTimers,
     Window::DirtyFighting,
+    Window::Pets,
+    Window::DreamWeave,
 ];
 
 /// The feature behind each of the panel's keys that has one.
@@ -370,7 +372,7 @@ const PATROL_TUNES: [(Setting, Tune); 4] = [
     (Setting::WalkIntoRooms, Tune::LookIn),
 ];
 
-/// The Recharge drawer's No recharge for now boxes, in [`RECHARGE_VITALS`]' order.
+/// The Recharge drawer's Disable recharging boxes, in [`RECHARGE_VITALS`]' order.
 const RECHARGE_HOLDS: [(Setting, &str); 3] = [
     (Setting::NoHealthRecharge, RECHARGE_VITALS[0]),
     (Setting::NoStaminaRecharge, RECHARGE_VITALS[1]),
@@ -655,7 +657,9 @@ impl Windows {
             }),
             can_reset: rates.is_some(),
             target: state.target.as_ref().map(|t| (t.name.clone(), None)),
-            pet: None,
+            pet: pet_name(a.pet.as_ref()),
+            pet_note: pet_note(a.pet.as_ref()),
+            pet_summon: a.pet.as_ref().filter(|_| state.in_world).map(|p| p.summon),
         };
         let sort_refused = super::sort::refusal(state);
         // The looter's Loot Mode, for the star by the loot profile.
@@ -759,6 +763,8 @@ impl Windows {
             }
             // The Lua button opens the plugin panel, which is always there.
             Window::Plugins => true,
+            // Only on DreamWeave.
+            Window::DreamWeave => state.in_world && super::dreamweave::on_dreamweave(state),
             _ => place(w).is_some_and(|id| self.offers(id)),
         }
     }
@@ -1247,6 +1253,21 @@ impl Windows {
                 out.settings
                     .push((super::xp_tracker::ON_KEY.into(), on.to_string()));
             }
+            // The Buffing key's right-click: the Settings window on its Buffing tab, closed again
+            // from there.
+            Request::Toggle(Window::Buffing) => {
+                self.note_from_automation(Window::Buffing);
+                let tabs = super::rynth_settings::tabs();
+                let on_tab = tabs
+                    .get(self.rynth_settings.tab)
+                    .is_some_and(|t| t.name == "Buffing");
+                if self.is_open(WindowId::RynthSettings) && on_tab {
+                    self.toggle(WindowId::RynthSettings, now);
+                } else {
+                    self.rynth_settings.show_tab("Buffing");
+                    self.open(WindowId::RynthSettings, now);
+                }
+            }
             Request::Toggle(w) => {
                 self.note_from_automation(w);
                 if let Some(id) = place(w) {
@@ -1263,6 +1284,7 @@ impl Windows {
             Request::Open(w) => {
                 match w {
                     Window::QuestTimers => self.show_journal_tab(super::JournalTab::Timers),
+                    Window::Pets => self.item_rules.show_pets(),
                     Window::DirtyFighting => {
                         self.rynth_settings.show_tab("Combat");
                     }
@@ -1363,6 +1385,18 @@ impl Windows {
             Request::LootRares(on) => self.rynthai_loot_rares(on),
             Request::PopOut(true) => self.pop_out(WindowId::RynthAi),
             Request::PopOut(false) => self.dock(WindowId::RynthAi),
+            Request::SummonPets(on) => {
+                let a = super::automation::PetsAsk::Summon(on);
+                if let Some(p) = &mut self.automation.view.pet {
+                    p.summon = on;
+                }
+                if let Some(p) = &mut self.item_rules.view.pets {
+                    p.summon = on;
+                }
+                self.monster_rules.note_pets(&a);
+                self.automation
+                    .combat_request(super::automation::CombatRequest::Pets(a));
+            }
             // The cell is read from the next frame's game, as a typed command reads it.
             Request::Hazard(mark) => {
                 self.automation_word(&["hazard", if mark { "add" } else { "del" }]);
@@ -1402,4 +1436,56 @@ impl Windows {
             }
         }
     }
+}
+
+/// The Mini Remote's pet: the one out, else the next combat essence.
+fn pet_name(p: Option<&super::automation::PetRemoteView>) -> Option<String> {
+    let p = p?;
+    p.out
+        .as_ref()
+        .map(|o| o.name.clone())
+        .or_else(|| p.line.as_ref().map(|(n, _)| n.clone()))
+}
+
+/// A time as RynthAi's Mini Remote shows it: `1:05`, or `1:02:05` past an hour.
+fn pet_clock(secs: u32) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Beside the pet's name: the time it has left, or how long it has been out while the server has
+/// not said; how the next essence stands with none out.
+fn pet_note(p: Option<&super::automation::PetRemoteView>) -> Option<(String, panel::PetTone)> {
+    use panel::PetTone;
+    let p = p?;
+    let healing = p.line.as_ref().is_some_and(|(_, s)| s == "Healing");
+    if let Some(o) = &p.out {
+        if healing {
+            return Some(("Healing".to_owned(), PetTone::Busy));
+        }
+        return Some(match o.left {
+            Some(left) => {
+                let tone = if left <= 30 {
+                    PetTone::Low
+                } else if left <= 90 {
+                    PetTone::Busy
+                } else {
+                    PetTone::Good
+                };
+                (format!("{} left", pet_clock(left)), tone)
+            }
+            None => (format!("Out {}", pet_clock(o.out_for)), PetTone::Quiet),
+        });
+    }
+    let (_, state) = p.line.as_ref()?;
+    let tone = match state.as_str() {
+        "Ready" | "Out" => PetTone::Good,
+        "Healing" => PetTone::Busy,
+        _ => PetTone::Low,
+    };
+    Some((state.clone(), tone))
 }

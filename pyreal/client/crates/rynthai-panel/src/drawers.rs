@@ -65,7 +65,7 @@ pub const fn def(d: Drawer) -> (Glyph, &'static str, Option<&'static str>, &'sta
             Glyph::Battery,
             "RECHARGE",
             Some("percent"),
-            "Recharge: the health, stamina and mana lines in and out of fights, and No recharge for now.",
+            "Recharge: the health, stamina and mana lines in and out of fights, and Disable recharging.",
         ),
         Drawer::Pinned => (
             Glyph::Sliders,
@@ -679,12 +679,12 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
              cast, cast Lifestone Recall too.",
         ),
         Setting::FightSelected => (
-            "Fight the monster I select",
+            "Fight selected monster first",
             Kind::Check,
             "Combat fights the monster you select ahead of every other, out to the disengage range.",
         ),
         Setting::DebuffAll => (
-            "Debuff every monster first",
+            "Debuff monsters first",
             Kind::Check,
             "Combat debuffs every monster in range before it attacks any of them.",
         ),
@@ -1493,6 +1493,38 @@ fn remote(
         Rect::new(x0, y, tw, rh),
         Rect::new(x0 + remote_label_w(ui), y, w - remote_label_w(ui), rh),
     );
+    // The pet out with its time left, else the next combat essence and how it stands, and the
+    // Pet switch for summoning, as RynthAi's Mini Remote has them.
+    let mut right = x0 + w;
+    if let Some(on) = view.remote.pet_summon {
+        let kw = ui.px(36.0);
+        let kh = ui.px(18.0);
+        let key = Rect::new(right - kw, y + (rh - kh) / 2.0, kw, kh);
+        let look = if on { Look::Lit } else { Look::Plain };
+        if flat::key(ui, "remote pet", key, "Pet", look) {
+            out.requests.push(Request::SummonPets(!on));
+        }
+        if ui.ctx.over_quiet(&key) {
+            ui.tip(
+                "Pet",
+                &["Summon combat pets when monsters are near, as the Items window's Pets section sets it."],
+            );
+        }
+        right = key.x - ui.px(6.0);
+    }
+    if let Some((note, tone)) = &view.remote.pet_note {
+        let ink = match tone {
+            crate::PetTone::Good => fixed::ST_TEXT,
+            crate::PetTone::Busy => fixed::GOLD,
+            crate::PetTone::Low => fixed::HP_TEXT,
+            crate::PetTone::Quiet => t.dim,
+        };
+        let nf = ui.style(Face::Dash9, ink, 0.0);
+        let nw = ui.measure(&nf, note);
+        right -= nw;
+        ui.text(nf, right, y, rh, note);
+        right -= ui.px(4.0);
+    }
     let pet = view.remote.pet.as_deref().unwrap_or("None");
     let pf = ui.style(
         Face::Narrow11,
@@ -1503,7 +1535,9 @@ fn remote(
         },
         0.0,
     );
-    ui.text(pf, x0 + remote_label_w(ui), y, rh, pet);
+    let px = x0 + remote_label_w(ui);
+    let clip = Rect::new(px, y, (right - px).max(1.0), rh);
+    ui.text_clipped(pf, px, y, rh, pet, clip);
     y += rh + ui.px(6.0);
 
     // Reset the numbers, and the report.
@@ -1649,7 +1683,7 @@ const RECHARGE: [&[(&str, &[Setting])]; 2] = [
             &[Setting::TopHp, Setting::TopStam, Setting::TopMana],
         ),
         (
-            "NO RECHARGE FOR NOW",
+            "DISABLE RECHARGING",
             &[
                 Setting::NoHealthRecharge,
                 Setting::NoStaminaRecharge,

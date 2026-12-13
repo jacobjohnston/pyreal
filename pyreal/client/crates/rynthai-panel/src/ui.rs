@@ -80,6 +80,7 @@ pub struct Ui<'x, 'p, 'a> {
     tip: Option<(String, Vec<String>)>,
     controls: Vec<(String, Rect)>,
     texts: Vec<String>,
+    spans: Vec<(String, Rect)>,
 }
 
 impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
@@ -102,6 +103,7 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
             tip: None,
             controls: Vec::new(),
             texts: Vec::new(),
+            spans: Vec::new(),
         }
     }
 
@@ -119,6 +121,7 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
             tip: None,
             controls: Vec::new(),
             texts: Vec::new(),
+            spans: Vec::new(),
         }
     }
 
@@ -170,7 +173,10 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
             clip: None,
         });
         self.texts.push(text.to_owned());
-        self.p.measure(&style, text)
+        let w = self.p.measure(&style, text);
+        self.spans
+            .push((text.to_owned(), Rect::new(x.round(), y, w, h)));
+        w
     }
 
     /// [`Self::text`] cut to `clip`.
@@ -262,6 +268,11 @@ impl<'x, 'p, 'a> Ui<'x, 'p, 'a> {
         if self.tip.is_none() {
             self.tip = Some((title, rest));
         }
+    }
+
+    /// Each line so far and where it lies: its width along its band, for tests.
+    pub fn take_spans(&mut self) -> Vec<(String, Rect)> {
+        std::mem::take(&mut self.spans)
     }
 
     /// The controls, the lines and the tooltip of the frame.

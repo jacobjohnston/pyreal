@@ -116,6 +116,30 @@ pub struct AutomationView {
     /// The engine's settings the RynthSuite Settings window edits, each by its name and as the
     /// engine words it; empty with no character.
     pub knobs: BTreeMap<&'static str, String>,
+    /// The Mini Remote's pet line, while a character is in the world.
+    pub pet: Option<PetRemoteView>,
+}
+
+/// The Mini Remote's pet line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PetRemoteView {
+    /// The character's pet out.
+    pub out: Option<PetOutView>,
+    /// The next combat essence by name, and "Out", "Healing", "Ready" or "Empty".
+    pub line: Option<(String, String)>,
+    /// Auto-Combat summons combat pets.
+    pub summon: bool,
+}
+
+/// The character's pet out, for the Mini Remote.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PetOutView {
+    pub name: String,
+    /// The seconds it has left and its whole lifespan, once its appraisal told them.
+    pub left: Option<u32>,
+    pub lifespan: Option<u32>,
+    /// The seconds since it was first seen.
+    pub out_for: u32,
 }
 
 /// What the player asked of the run controller.
@@ -208,11 +232,11 @@ pub struct RechargeView {
     pub lines: Vec<(&'static str, u32)>,
     /// With the failsafe, Lifestone Recall is cast too.
     pub failsafe_recall: bool,
-    /// No recharge for now: health, stamina and mana.
+    /// Disable recharging: health, stamina and mana.
     pub held: [bool; 3],
 }
 
-/// The vitals No recharge for now holds, as [`RechargeAsk::Hold`] names them.
+/// The vitals Disable recharging holds, as [`RechargeAsk::Hold`] names them.
 pub const RECHARGE_VITALS: [&str; 3] = ["health", "stamina", "mana"];
 
 /// What the Recharge drawer asks.
@@ -222,7 +246,7 @@ pub enum RechargeAsk {
     /// milliseconds).
     Line(&'static str, u32),
     FailsafeRecall(bool),
-    /// No recharge for now (true) for `health`, `stamina`, `mana` or `all`, or recharge again.
+    /// Disable recharging (true) for `health`, `stamina`, `mana` or `all`, or recharge again.
     Hold(&'static str, bool),
 }
 

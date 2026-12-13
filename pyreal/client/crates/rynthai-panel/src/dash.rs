@@ -72,10 +72,13 @@ const SUBSYSTEMS: [(&str, &str); 5] = [
         "Combat",
         "the Monsters panel (weapons, spells and rules per monster)",
     ),
-    ("Buffing", "the buffing settings"),
+    ("Buffing", "the Settings window on its Buffing tab"),
     ("Navigation", "the Nav panel (routes)"),
     ("Looting", "the Loot Editor on the loot profile in use"),
-    ("Meta (the macro rules)", "the Meta panel"),
+    (
+        "Meta (the macro rules)",
+        "the Loaded files drawer, where the meta is picked",
+    ),
 ];
 
 /// The activities the line and the keys know, by the activity with the turn.
@@ -907,14 +910,17 @@ fn controls(
         }
         if hit.right {
             let window = match key {
-                Key::Combat => Window::Monsters,
-                Key::Buffing => Window::Buffing,
-                Key::Navigation => Window::Routes,
-                Key::Looting => Window::LootRules,
-                _ => Window::Meta,
+                Key::Combat => Some(Window::Monsters),
+                Key::Buffing => Some(Window::Buffing),
+                Key::Navigation => Some(Window::Routes),
+                Key::Looting => Some(Window::LootRules),
+                // The meta is picked in the Loaded files drawer; there is no Meta window.
+                _ => None,
             };
-            if view.has(window) {
-                out.requests.push(Request::Toggle(window));
+            match window {
+                Some(w) if view.has(w) => out.requests.push(Request::Toggle(w)),
+                Some(_) => {}
+                None => crate::drawers::toggle(state, Drawer::Files, out),
             }
         }
         key_face(ui, c, sw.on, hit.over, at);
