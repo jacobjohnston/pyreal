@@ -9,8 +9,9 @@
 //! host and its engines (`pyreal-plugin-api`, `pyreal-plugin-host`, `pyreal-plugin-lua`,
 //! `pyreal-plugin-wasm`), the game data plugins read (`pyreal-dat`) and the player's settings the
 //! plugin host follows (`pyreal-client-contract`), what it knows before it connects
-//! (`pyreal-launch`), the status ping that names a world's era (`pyreal-transport`) and the
-//! screens before the world it fills (`pyreal-horizon`).
+//! (`pyreal-launch`), the status ping that names a world's era (`pyreal-transport`), the
+//! automation log files a bug report reads (`pyreal-automation`) and the screens before the
+//! world it fills (`pyreal-horizon`).
 //! **Used by** nothing but the client's test kit (`pyreal-testkit`).
 //!
 //! **Must never** do another crate's work: if something here starts decoding an asset, transforming

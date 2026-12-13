@@ -7,6 +7,75 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.5.0-preview.8] - 2026-12-12
+
+### Added
+
+- Ray-Traced Reflections, under Lighting & Shadows on the Settings window's Graphics page, lets mirrors and polished metal reflect players and things off screen. Turn it off and they reflect only what is on screen. It works with Global Illumination on.
+- With the Enhanced Environment pack, a model's lights can blink. Its lights can light by turns, as the crystals along the rim of the casinos' Wheel of Fortune do.
+- The Allegiance window shows each member's level beside what they have passed up. Hover over a member to see their heritage, gender, rank, loyalty, leadership, the experience they have passed up and how long ago they swore. When the server lets you see deeper into the allegiance, a plus appears beside each vassal. Click it to list that vassal's own vassals under them, as deep as the allegiance goes. Pyreal asks the server quietly, so nothing appears in chat, and the plus never appears when the server says no.
+- While you drag a spell, resting it on a spell bar's tab for half a second turns the bar to that tab, so you can drop the spell on any of its slots. A spell dropped on the tab itself goes to that bar's first empty slot.
+- Lock Bars, on the Settings window's Interface page, keeps your spell bars and shortcut bar from being changed by accident. While it is on, clicking a spell or shortcut uses it and picks nothing up. Hold Shift and drag to move one along a bar or off it. Spells and items can still be dragged onto the bars, and Add to Bar still works.
+- The vendor window has a search box beside its categories. Type part of an item's name to show only the items that match.
+- Every search and filter box shows a Clear button while it holds text. Click it, or press Escape while typing, to empty the box and show the whole list again. This covers the inventory, spellbook, titles, notebook, monsters, scribe, world list and admin searches, and the Loot Editor, Monster Rules and RynthSuite search boxes.
+- The RynthAi dashboard pops out into a window of its own, as RynthSuite's other windows do. While Allow Window Pop-Outs is on, use the Pop Out button on its header or Pop out in its Options menu, and the Dock button that takes its place or the menu's Dock to bring it back. Its window moves by the header and grows to fit its drawers and menus. Whether it was out, and where, is kept for each character.
+- RynthSuite's Settings window has a Hotkeys tab, ported from RynthCore. A hotkey is a key, with or without Ctrl, Alt and Shift, that runs one of RynthSuite's actions or any chat command. The tab adds, edits, orders, switches off and removes hotkeys, and warns about a key that is bound twice or that Pyreal's own key bindings use. A hotkey fires in the world while no text box has the keyboard, and the F keys, Pause and Scroll Lock fire while you type too. The game never gets a key a hotkey takes. Hotkeys are kept in hotkeys.txt in Pyreal's settings folder for every character on the PC, in RynthCore's own format. `/rc hotkey` lists, adds, removes and switches them in the chat, and `/rc hotkeys` opens the tab. Hotkeys work while Enable RynthSuite is on.
+- Each character's windows open where it left them, and the windows it left open open again when it comes into the world. Windows the game opens, such as the loot window or a shop, go back to their places without opening. Remember Open Windows and Positions, on the Settings window's Interface page or in RynthSuite's Settings under Window Layout, turns it off. It is on by default.
+- Auto-Buff cooks field rations with a Cooking Pot while you carry fewer than Make Field Rations Below, out of a fight. It cooks Elaborate Field Rations when you carry Elaborate Dried Rations, and Simple Field Rations otherwise.
+- Peace Mode For Kits, a new Auto-Heal setting, goes to peace mode before a healing kit, where its chance is best. It is off by default, and the stance stays while combat holds it.
+- With Drain With Macro Off, the looter goes on draining the items it took for Mana Tap after Auto-Loot is turned off. Nothing else in your pack is drained. It waits for a fight to end, for your own casts and for a trip to finish, and it is on by default. The Items window's With macro off and the Looting tab of the Settings window set it.
+- The Lua button on the RynthAi dashboard opens the plugin panel, which lists your Lua plugins and scripts and turns them on and off.
+- The two fireplaces in Monty's Den of Iniquity, the Holtburg casino, now burn with warm flames that light the room. They burn while Enhanced Assets is on.
+- Weapons Back After Heals (Settings, General): after Auto-Heal's own heal, restam or remana spell with nothing to fight, the weapons you last fought with (main hand, then off hand) go back in hand, if you still carry them. Off by default, as in RynthAi. A caster taken from the pack to heal or buff still goes back either way.
+- Cast Dispel Self and Use Dispel Items (Settings, Spell Combat), as VTank has them: while a Vulnerability is on you, Auto-Heal casts Eradicate Life Magic Self on you, or uses a Rune of Dispel, a Gem of Dispelling, a Chocolate Gromnie, a Condensed Dispel Potion or a Gem of Stillness. Both off by default. A meta's CastDispelSelf and UseDispelItems set them.
+- Approach Range (Settings, Ranges, and the dashboard's Ranges drawer): how near Auto-Combat's walk around to a monster out of sight comes. It keeps its old default. A meta's ApproachDistance sets it.
+- Salvage Without The Panel (Settings, Inventory) is on by default, as before: the salvage request goes to the server directly. Off, the looter opens the salvage panel with the salvaging tool and salvages each batch, one material at a time, from it. Plugins can do the same with `items.open_salvage` and `items.salvage{ panel = true }`.
+- When RynthSuite has logs to send, Report a Bug has a Send Automation Logs box. Check it to send RynthSuite's log for your character, the record of its last stop and the plugins' recent lines with the report. It is off when you open Report a Bug from the System menu or the key, and on when you open it from RynthSuite. Show Details shows these logs on their own tab, with the same private details taken out.
+
+### Changed
+
+- Turning on Auto-Buff or Auto-Loot turns on Auto-Heal too, as Auto-Combat and a route already did, and Auto-Heal stays on when they go off. With Auto-Heal on and Auto-Buff off, Recharge Items still refills your worn items from mana charges and mana stones. Run on the RynthAi dashboard starts Auto-Heal alone when nothing else is on.
+- Right-clicking the Settings button on the RynthAi dashboard opens the RynthSuite Settings window, as a left-click does.
+- Enable RynthSuite now starts on for new players. Its windows, hotkeys and Command Buttons are there from the first login, and its automation does nothing until you turn a feature on. A setting you already saved stays as it is, so to turn it on, tick Enable RynthSuite under Experimental Features on the Settings window's Interface page.
+- In preview releases, RynthSuite's Settings window shows how many settings are ported only on the tabs that still miss some, and the settings and menu items Pyreal does not have yet show grayed, each saying what Pyreal is missing. Stable releases leave all of these out, so every row you see works.
+- Allow Window Pop-Outs is now on by default on Windows and off on macOS. Players who already have the setting saved keep it, and the Interface page's Defaults button sets it for the system you are on. Linux does not offer pop-outs yet, so the setting does not show there.
+- The base art pack is Enhanced Environment 0.5.11. The casinos' Wheel of Fortune is cut in stone with glowing ruby and emerald points, a sapphire picker and warm white crystals at its tips, and the crystals along its rim blink in turn. The casino's golden chests are an ornate gold chest with a sun lock plate, jeweled bosses and a lid that opens. Each join of Oolutanga's log walkway is a lashed joint with a header, a sleeper and banded posts, and the hay heaps no longer glow at night. In the Facility Hub, the entrance room's moss stops at the doorway.
+- The armor that Armor and the Protection spells put on is a capsule of hexagonal plates that curves in under the creature's feet.
+- Impenetrability and Brittlemail send glowing steel plates shaped like the armor spells' hexagons. Brittlemail's plates are cracked through.
+- Polished metal in rooms and dungeons reflects the room around it, and any players and creatures nearby, even ones behind the camera when Ray-Traced Reflections is on. Rougher metal keeps the soft sheen it had. Art packs can make a material a mirror in its own color, such as gold, or a plain silver mirror.
+- Health's sign in the vital spells and transfers is now a red drop of blood.
+- Regeneration, Rejuvenation, Mana Renewal, their curses and the void's Festering Curse glow with the same vital signs as the vital spells: a red drop of blood for Health, a yellow diamond for Stamina and a blue circle for Mana. Signs that raise a vital grow more solid as they swirl, and signs that lower one fade.
+- The weapon auras, banes and lures glow with the sign of what each spell changes, when your client knows which spell landed: a drop of blood for damage, a star for elemental damage, a heart for attack, a shield for defense, chevrons for speed and a circle for mana conversion. Banes and lures show a flame, snowflake, lightning bolt, bubbles, arrowhead, blade or hammer for fire, cold, lightning, acid, piercing, slashing or bludgeoning. Lock spells and item dispels keep their stars.
+- The void's Destructive, Festering and Weakening Curses send black wisps of shadow that swallow the light behind them.
+- Dirty Fighting's Blinding, Unbalancing and Traumatic marks float above the target, larger and glowing red: a sword, a broken shield and a cross, each with a falling arrow. Marks that hold together sit side by side.
+- A popped-out window's Dock button is on its title bar, where its Pop Out button was, and the window is the same size as the docked window.
+- Patrol On Login and Hunt On Login are two settings, as in RynthAi. Ticking one clears the other. Patrol On Login starts the dungeon patrol, and Hunt On Login starts an area hunt outdoors.
+- When Auto-Loot opens a corpse, the loot window opens behind the other windows, out of the way of the window you are using. Click it to bring it forward. A corpse or chest you open yourself opens the loot window in front.
+- The Vaulted Dungeons row is gone from RynthSuite's Settings window.
+- With RynthSuite's Video patch set to World when unfocused, Pyreal goes into Low-Power Mode whenever any automation runs and another window is active. Automation keeps its own pace there, and a log out waiting after a stop keeps Low-Power Mode on until the log out. Clicking Pyreal or pressing a key brings the world back. The setting is off by default and kept for each character.
+- On a Mac, Low-Power Mode and Slow Down in the Background use less of the processor while Pyreal is in the background. Each slowed frame checks the window's messages once.
+- Auto-Loot has one looter, RynthAi's. Pyreal's own looter and the Looter choice on the Looting tab are gone, as is `/ra looter`. Your loot profile carries over, and Loot Mode's rares only, the wait for your own casts and the wait while you have a container open work as before. The settings Pyreal's own looter kept in `auto-loot.toml` (such as `fellows`, `range` and `tidy`) are no longer read: set Loot From, Corpse Max and the other Looting rows again if you changed them. The looter reaches corpses within Corpse Max, 10 yards by default as in RynthAi, and stops taking ordinary items once fewer than two pack slots are free. It salvages what it took by a Salvage rule, and `/ub autosalvage` salvages what you carry. A RynthAi or VTank profile and a meta's VTank loot options now set the looter.
+
+### Fixed
+
+- Routes and Auto-Combat keep moving through stance changes and turns toward a target. RynthSuite's walks wait only while the server walks you to something you or automation used, such as a vendor, an NPC, a portal or a corpse.
+- With the Enhanced Environment pack, a pale triangle of hanging moss no longer shows over the left door frame of the Facility Hub's entrance room on some graphics cards.
+- Finely detailed smooth surfaces, such as the casino's engraved gold chests and polished stone, no longer sparkle and flicker under candlelight.
+- With Landscape Smoothing on, the ground stays at its true height where a bridge, ramp or raised walk rests on it. The river had shown through a strip under each end of Rithwic's bridge, and the same gap opened under ramps elsewhere.
+- A spell dropped on a spell bar slot that already holds a spell takes that slot. A spell from the spellbook replaces the one there, which leaves the bar. A spell moved from another slot changes places with it, and one carried over from another bar sends it back to the slot it came from.
+- Escape closes the RynthAi dashboard's Options and Char menus.
+- On a Mac, automation in a window in the background keeps its pace while the screen is locked or the window is covered. A fight had slowed to half its pace, because macOS gathered the client's timers together.
+- Diamond, ice and other crystal golems stay in view when a Shock Wave, Force Bolt or Nether Bolt hits them or flies past them. The shimmer around the spell had drawn the scene behind the golem over it. Crystal shards, water drops and fountain jets keep showing through it too.
+- An item dragged from your pack onto an NPC, a player or a chest goes to the one you see under the pointer, even with a corpse lying behind it. While you carry an item over the world, the object it would reach is outlined. A click on the world picks what you see under the pointer in the same way.
+
+### Removed
+
+- Loot Nearby Chests: the looter no longer walks to chests near you to open and loot them. It still loots a chest you open yourself, and its chest looter opens one you pick.
+- The RynthSuite Settings window no longer shows RynthAi's settings that can never do anything in Pyreal, that RynthAi itself never reads, or that Pyreal does its own way: 100 grayed rows in all, among them the RynthCore toolbar, hiding the game's own pieces, chat minimal mode, the per-panel text sizes, saved color schemes, most of Window Layout, the game window, frame rate, disconnect, reload and server rows, Start Macro On Login, Yield to VTank, Use Native Attack, Prefer Dual Wield, M. Charges When Off, the marker height rows, Route Overlay, Tier 2 Tuning, the salvage panel's timers, Item Info and the UI frame cost rows.
+- The RynthAi dashboard no longer has the Map launcher's ACMAPS right-click and ACMAPS maps in its Options menu, or the Mini Remote's item slots.
+- The Monsters window no longer has the Tier key, the Nether choice under Extra vuln, or the grayed match expression on a monster's own rule. The Items window no longer has the weapon's element column.
+
+
 ## [0.5.0-preview.7] - 2026-12-11
 
 ### Added
@@ -1362,7 +1431,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.0-preview.7...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.5.0-preview.8...HEAD
+[0.5.0-preview.8]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.8
 [0.5.0-preview.7]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.7
 [0.5.0-preview.6]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.6
 [0.5.0-preview.5]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.5.0-preview.5
