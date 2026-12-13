@@ -10,7 +10,7 @@ use pyreal_ui_kit::art::Sprite;
 use pyreal_ui_kit::draw::{Argb, Rect, WHITE};
 use pyreal_ui_kit::paint::{Align, Painter};
 use pyreal_ui_kit::vector::{rasterise, Canvas};
-use pyreal_ui_kit::widgets::{Ctx, WindowOut, WindowState};
+use pyreal_ui_kit::widgets::{self as kit, Ctx, WindowOut, WindowState};
 
 use crate::glyphs::{glyph, Glyph};
 use crate::icons::{accent, mix};
@@ -814,6 +814,9 @@ pub struct Entry<'w> {
     pub max: usize,
     /// Its unit, in `dim` after the number ("yd"); empty for none.
     pub unit: &'w str,
+    /// A filter's box: a Clear button inside its right end while it holds text, and Escape
+    /// empties it.
+    pub clear: bool,
 }
 
 impl Default for Entry<'static> {
@@ -832,6 +835,7 @@ impl Entry<'static> {
             hint: "",
             max: 64,
             unit: "",
+            clear: false,
         }
     }
 
@@ -844,11 +848,25 @@ impl Entry<'static> {
             hint: "",
             max: 64,
             unit: "",
+            clear: false,
         }
     }
 }
 
 impl<'w> Entry<'w> {
+    /// A filter's words, `hint` faint in it while it is empty, with a Clear button.
+    #[must_use]
+    pub const fn filter(hint: &'w str) -> Self {
+        Self {
+            numeric: false,
+            align: Align::Left,
+            hint,
+            max: 64,
+            unit: "",
+            clear: true,
+        }
+    }
+
     /// This with `unit` after its number.
     #[must_use]
     pub const fn with_unit(self, unit: &'w str) -> Self {
@@ -858,7 +876,8 @@ impl<'w> Entry<'w> {
 
 /// A box over `r` that is typed into, in the field's look, focused while `focus` holds its `id`:
 /// a press in it takes the keyboard, a press elsewhere or Escape lets it go, and typing and the
-/// editing keys edit `text`. `true` on the frame Enter is pressed in it.
+/// editing keys edit `text`. A filter's box ([`Entry::filter`]) has the kit's Clear
+/// ([`kit::clear_control`]). `true` on the frame Enter is pressed in it.
 #[allow(clippy::too_many_arguments)]
 pub fn entry(
     ui: &mut Ui<'_, '_, '_>,
@@ -877,6 +896,11 @@ pub fn entry(
             .nav
             .note(r, pyreal_ui_kit::nav::Kind::Text, &input.occluders);
     }
+    let clear = if entry.clear {
+        kit::clear_control(ui.ctx, r, text, focus, id)
+    } else {
+        kit::Clear::default()
+    };
     let mut pressed_in = false;
     if ui.ctx.input.pressed[0] {
         if ui.ctx.input.hover(&r) {
@@ -900,6 +924,15 @@ pub fn entry(
         t.line
     };
     edge(ui, r, 3.0, rim);
+    let trail = clear.at.map_or(0.0, |at| at.w - ui.px(6.0));
+    if let Some(at) = clear.at {
+        ui.note(&format!("{name} clear"), at);
+        let colour = fill_colour(ui, if clear.over { t.text } else { t.dim });
+        kit::clear_mark(ui.p, at, colour);
+        if clear.over {
+            ui.tip(kit::CLEAR_TIP.0, &[kit::CLEAR_TIP.1]);
+        }
+    }
     let face = if entry.numeric {
         Face::Dash10
     } else {
@@ -907,7 +940,12 @@ pub fn entry(
     };
     let pad = ui.px(6.0);
     let (unit_style, unit_w) = unit_room(ui, entry.unit, true);
-    let inner = Rect::new(r.x + pad, r.y, (r.w - 2.0 * pad - unit_w).max(0.0), r.h);
+    let inner = Rect::new(
+        r.x + pad,
+        r.y,
+        (r.w - 2.0 * pad - unit_w - trail).max(0.0),
+        r.h,
+    );
     // Where the words run: the whole box, or a line narrower than it against its end or middle.
     let placed =
         |ui: &Ui<'_, '_, '_>, style: &pyreal_ui_kit::paint::TextStyle, words: &str| -> Rect {
@@ -1563,14 +1601,18 @@ pub fn window(
         )
     });
     let pop_out = pop_out_at.is_some_and(|at| {
-        chip(
-            &mut ui,
-            "pop out",
-            at,
-            Glyph::ArrowSquareOut,
-            "Pop Out",
-            false,
-        )
+        if state.popped {
+            chip(&mut ui, "dock", at, Glyph::ArrowSquareIn, "Dock", false)
+        } else {
+            chip(
+                &mut ui,
+                "pop out",
+                at,
+                Glyph::ArrowSquareOut,
+                "Pop Out",
+                false,
+            )
+        }
     });
     ui.flush_text();
     let _ = ui.finish();

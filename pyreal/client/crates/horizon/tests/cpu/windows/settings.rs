@@ -588,6 +588,7 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
         "low-health",
         "spell-dimming",
         "combat-ammo",
+        "bars-locked",
         "death-recap-opens",
         "rynthsuite",
         "combat-numbers",

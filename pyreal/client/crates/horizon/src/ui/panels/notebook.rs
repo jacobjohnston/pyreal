@@ -281,22 +281,15 @@ impl Windows {
         // The search, as the player types, and a new page beside it.
         let new_w = 92.0 * k;
         let search = Rect::new(area.x, area.y, area.w - new_w - 6.0 * k, 26.0 * k);
-        kit::text_box(
+        kit::filter_box(
             p,
             ctx,
             search,
             &mut self.notebook_search,
             &mut self.typing_field,
             field::SEARCH,
+            "Search titles, tags and notes",
         );
-        if self.notebook_search.is_empty() && self.typing_field != field::SEARCH {
-            p.text_in(
-                &dim,
-                search.offset(8.0 * k, 0.0),
-                Align::Left,
-                "Search titles, tags and notes",
-            );
-        }
         if kit::button(
             p,
             ctx,

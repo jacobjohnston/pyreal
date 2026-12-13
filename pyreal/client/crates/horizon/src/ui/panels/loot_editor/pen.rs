@@ -285,6 +285,7 @@ impl Pen<'_, '_, '_> {
             hint: "",
             max: 256,
             unit: "",
+            clear: false,
         };
         if let Some(t) = self.typed(name, name, mid, &value.to_string(), entry) {
             match t.trim().parse::<i64>() {
@@ -303,4 +304,5 @@ pub(super) const NUMBER: Entry<'static> = Entry {
     hint: "",
     max: 256,
     unit: "",
+    clear: false,
 };

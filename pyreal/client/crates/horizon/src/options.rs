@@ -69,6 +69,8 @@ pub struct HorizonOptions {
     pub spell_dimming: bool,
     /// The ammunition slot shows over the stance button in the missile stance.
     pub combat_ammo: bool,
+    /// Nothing is dragged onto, off or along the spell bars and the shortcut bar.
+    pub bars_locked: bool,
     /// Dual wield attacks swing only the main hand.
     pub dual_wield_main_hand: bool,
     /// The Experience Tracker shows on the HUD, and the rows hidden from it, by key, comma
@@ -93,7 +95,7 @@ pub struct HorizonOptions {
     pub low_health: crate::ui::low_health::LowHealthAt,
     /// The Journal opens at its Deaths tab on a death.
     pub death_recap_opens: bool,
-    /// RynthSuite's automation and its windows are on.
+    /// RynthSuite's automation and its windows are on; a new player starts with it on.
     pub rynthsuite: bool,
     /// How many rows the spell bar shows ([`crate::ui::hud::SPELL_ROWS`]).
     pub spell_rows: usize,
@@ -117,6 +119,8 @@ pub struct HorizonOptions {
     pub colour_scheme: crate::ui::scheme::ColourScheme,
     /// Whether windows can be popped out of the game's window, where the host offers it.
     pub allow_popouts: bool,
+    /// Each character's windows open where it left them, and the ones it left open open again.
+    pub remember_windows: bool,
     /// The keys the interface plays with; `None` until a new player has been asked.
     pub key_layout: Option<KeyLayout>,
     /// The camera keys turn and tilt the camera the opposite ways.
@@ -158,6 +162,7 @@ impl Default for HorizonOptions {
             character_backup: true,
             spell_dimming: true,
             combat_ammo: true,
+            bars_locked: false,
             dual_wield_main_hand: false,
             experience_tracker: false,
             experience_tracker_hidden: String::new(),
@@ -170,7 +175,7 @@ impl Default for HorizonOptions {
             combat_numbers: crate::ui::combat_numbers::Switches::default(),
             low_health: crate::ui::low_health::LowHealthAt::default(),
             death_recap_opens: false,
-            rynthsuite: false,
+            rynthsuite: true,
             spell_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
@@ -181,7 +186,8 @@ impl Default for HorizonOptions {
             awareness: crate::ui::awareness::Settings::default(),
             chat_style: crate::ui::chat::ChatStyle::default(),
             colour_scheme: crate::ui::scheme::ColourScheme::default(),
-            allow_popouts: true,
+            allow_popouts: popouts_default(cfg!(windows)),
+            remember_windows: true,
             key_layout: Some(KeyLayout::Modern),
             inverted_camera_keys: false,
             chat: crate::chat_tabs::ChatTabs::default(),
@@ -335,6 +341,7 @@ impl HorizonOptions {
                 CHARACTER_BACKUP_KEY => o.character_backup = parse_switch(value),
                 "spell-dimming" => o.spell_dimming = parse_switch(value),
                 "combat-ammo" => o.combat_ammo = parse_switch(value),
+                BARS_LOCKED_KEY | SPELL_BARS_LOCKED_KEY => o.bars_locked = parse_switch(value),
                 "dual-wield-main-hand" => o.dual_wield_main_hand = parse_switch(value),
                 crate::ui::panels::xp_tracker::ON_KEY => o.experience_tracker = parse_switch(value),
                 crate::ui::panels::xp_tracker::HIDDEN_KEY => {
@@ -396,6 +403,7 @@ impl HorizonOptions {
                     }
                 }
                 POPOUTS_KEY => o.allow_popouts = parse_switch(value),
+                REMEMBER_WINDOWS_KEY => o.remember_windows = parse_switch(value),
                 "key-layout" => {
                     layout_named = true;
                     o.key_layout = if value == KeyLayout::ASK {
@@ -463,6 +471,7 @@ assess-looted={}
 {CHARACTER_BACKUP_KEY}={}
 spell-dimming={}
 combat-ammo={}
+{BARS_LOCKED_KEY}={}
 dual-wield-main-hand={}
 experience-tracker={}
 experience-tracker-hidden={}
@@ -481,6 +490,7 @@ waypoints={}
 chat-input={}
 colour-scheme={}
 {POPOUTS_KEY}={}
+{REMEMBER_WINDOWS_KEY}={}
 key-layout={}
 {INVERTED_CAMERA_KEYS}={}
 ",
@@ -507,6 +517,7 @@ key-layout={}
             self.character_backup,
             self.spell_dimming,
             self.combat_ammo,
+            self.bars_locked,
             self.dual_wield_main_hand,
             self.experience_tracker,
             self.experience_tracker_hidden,
@@ -525,6 +536,7 @@ key-layout={}
             self.chat_style.word(),
             self.colour_scheme.word(),
             self.allow_popouts,
+            self.remember_windows,
             self.key_layout.map_or(KeyLayout::ASK, KeyLayout::word),
             self.inverted_camera_keys,
         );
@@ -639,22 +651,38 @@ pub const CURSOR_SIZES: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 /// The Allow Window Pop-Outs switch's key.
 pub const POPOUTS_KEY: &str = "window-pop-outs";
 
+/// Whether Allow Window Pop-Outs starts on: on Windows, off elsewhere.
+#[must_use]
+pub const fn popouts_default(windows: bool) -> bool {
+    windows
+}
+
+/// The Remember Open Windows and Positions switch's key.
+pub const REMEMBER_WINDOWS_KEY: &str = "remember-windows";
+
 /// The Show Skill Formulas switch's key.
 pub const SKILL_FORMULAS_KEY: &str = "skill-formulas";
 
 /// The Character Backup switch's key.
 pub const CHARACTER_BACKUP_KEY: &str = "character-backup";
 
+/// The Lock Bars switch's key.
+pub const BARS_LOCKED_KEY: &str = "bars-locked";
+
+/// The key Lock Bars was kept under while it locked the spell bars alone, still read.
+pub const SPELL_BARS_LOCKED_KEY: &str = "spell-bars-locked";
+
 /// The Enable RynthSuite switch's key.
 pub const RYNTHSUITE_KEY: &str = "rynthsuite";
 
 /// The settings file's keys the Interface tab shows, but the combat numbers'
 /// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 22] = [
+pub const INTERFACE_KEYS: [&str; 24] = [
     "scale",
     CURSOR_SIZE_KEY,
     "colour-scheme",
     POPOUTS_KEY,
+    REMEMBER_WINDOWS_KEY,
     "assess-on-hover",
     "assess-looted",
     CHARACTER_BACKUP_KEY,
@@ -668,6 +696,7 @@ pub const INTERFACE_KEYS: [&str; 22] = [
     "low-health",
     "spell-dimming",
     "combat-ammo",
+    BARS_LOCKED_KEY,
     crate::ui::death_recap::OPENS_KEY,
     RYNTHSUITE_KEY,
     "status-bar-style",
@@ -775,11 +804,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rynthsuite_is_off_by_default_and_the_old_automations_key_still_turns_it_on() {
-        assert!(!HorizonOptions::default().rynthsuite);
-        assert!(!HorizonOptions::parse("death-recap-opens=true\n").rynthsuite);
+    fn window_pop_outs_start_on_only_on_windows() {
+        assert!(popouts_default(true));
+        assert!(!popouts_default(false));
+        assert_eq!(HorizonOptions::default().allow_popouts, cfg!(windows));
+        assert_eq!(HorizonOptions::parse("").allow_popouts, cfg!(windows));
+    }
+
+    #[test]
+    fn a_saved_window_pop_outs_choice_wins_over_the_platform_default() {
+        let on = HorizonOptions::parse(&format!("{POPOUTS_KEY}=true\n"));
+        let off = HorizonOptions::parse(&format!("{POPOUTS_KEY}=false\n"));
+        assert!(on.allow_popouts && !off.allow_popouts);
+        let o = HorizonOptions {
+            allow_popouts: !cfg!(windows),
+            ..HorizonOptions::default()
+        };
+        assert_eq!(
+            HorizonOptions::parse(&o.to_text()).allow_popouts,
+            !cfg!(windows)
+        );
+    }
+
+    #[test]
+    fn rynthsuite_is_on_by_default_and_the_old_automations_key_still_turns_it_on() {
+        assert!(HorizonOptions::default().rynthsuite);
+        assert!(HorizonOptions::parse("death-recap-opens=true\n").rynthsuite);
         assert!(HorizonOptions::parse("rynthsuite=true\n").rynthsuite);
-        // A player who turned Automations on stays on, and the old keys go at the next save.
         let old = HorizonOptions::parse("automation-menu=true\nchat-automation-window=3\n");
         assert!(old.rynthsuite);
         let text = old.to_text();
@@ -787,7 +838,30 @@ mod tests {
         assert!(!text.contains("automation-menu") && !text.contains("chat-automation-window"));
         assert!(HorizonOptions::parse(&text).rynthsuite);
         assert!(HorizonOptions::interface_defaults()
-            .contains(&("rynthsuite".to_owned(), "false".to_owned())));
+            .contains(&("rynthsuite".to_owned(), "true".to_owned())));
+    }
+
+    #[test]
+    fn a_saved_rynthsuite_off_wins_over_the_default() {
+        assert!(!HorizonOptions::parse("rynthsuite=false\n").rynthsuite);
+        let off = HorizonOptions {
+            rynthsuite: false,
+            ..HorizonOptions::default()
+        };
+        assert!(!HorizonOptions::parse(&off.to_text()).rynthsuite);
+        // The old key's "off" is a saved choice too.
+        assert!(!HorizonOptions::parse("automation-menu=false\n").rynthsuite);
+    }
+
+    #[test]
+    fn lock_spell_bars_kept_under_its_old_key_stays_on_as_lock_bars() {
+        assert!(!HorizonOptions::default().bars_locked);
+        let old = HorizonOptions::parse("spell-bars-locked=true\n");
+        assert!(old.bars_locked);
+        let text = old.to_text();
+        assert!(text.contains("bars-locked=true\n"));
+        assert!(!text.contains("spell-bars-locked"));
+        assert!(HorizonOptions::parse(&text).bars_locked);
     }
 
     #[test]

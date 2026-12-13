@@ -464,22 +464,15 @@ impl Windows {
             list.w - 12.0 * k,
             24.0 * k,
         );
-        kit::text_box(
+        kit::filter_box(
             p,
             ctx,
             search,
             &mut self.monsters_view.search,
             &mut self.typing_field,
             SEARCH_FIELD,
+            "Search creatures",
         );
-        if self.monsters_view.search.is_empty() && self.typing_field != SEARCH_FIELD {
-            p.text_in(
-                &dim,
-                search.offset(8.0 * k, 0.0),
-                Align::Left,
-                "Search creatures",
-            );
-        }
         let cy = search.bottom() + 6.0 * k;
         let sorts = [
             ("Recent", Sort::Recent),
@@ -972,22 +965,15 @@ impl Windows {
             list.w - 12.0 * k,
             24.0 * k,
         );
-        kit::text_box(
+        kit::filter_box(
             p,
             ctx,
             search,
             &mut self.monsters_view.search,
             &mut self.typing_field,
             SEARCH_FIELD,
+            "Search items",
         );
-        if self.monsters_view.search.is_empty() && self.typing_field != SEARCH_FIELD {
-            p.text_in(
-                &dim,
-                search.offset(8.0 * k, 0.0),
-                Align::Left,
-                "Search items",
-            );
-        }
         let cy = search.bottom() + 6.0 * k;
         let sorts = [("Recent", Sort::Recent), ("Name", Sort::Name)];
         let current = self.monsters_view.sort;

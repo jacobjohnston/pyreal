@@ -281,6 +281,11 @@ pub struct Hud {
     spell_fitted: Option<(usize, usize)>,
     /// A spell is being dragged, so the spell bar is up in any stance to take it.
     spell_drag: bool,
+    /// The tab a drag is held over, and since when, to turn the spell bar to it.
+    tab_held: Option<(usize, f64)>,
+    /// A press on the spell bars or the shortcut bar uses what is there; only a Shift-drag picks
+    /// it up.
+    pub bars_locked: bool,
     /// Where each spell stands on the spell bar, by tab.
     pub spell_slots: spell_slots::SpellSlots,
     /// The shape of the spell bar's tabs.
@@ -1427,8 +1432,10 @@ impl Hud {
     }
 
     /// Carry out a spell dropped by a drag: put it in the slot `to` it was dropped on, or take it
-    /// off the tab `from` it was picked up from when it landed nowhere. The requests bring the
-    /// game's lists to the slots' order.
+    /// off the tab `from` it was picked up from when it landed nowhere. A spell it lands on
+    /// changes places with it when both are on the tab; otherwise it is replaced, and goes back to
+    /// the slot of another tab the dragged spell came from, or off the bar. The requests bring
+    /// the game's lists to the slots' order.
     pub fn place_spell(
         &mut self,
         state: &GameState,
@@ -1438,7 +1445,8 @@ impl Hud {
     ) -> Vec<UiRequest> {
         let mut out = Vec::new();
         let list = |tab: usize| state.spell_tabs.get(tab).cloned().unwrap_or_default();
-        if let Some((tab, _)) = from.filter(|(tab, _)| to.map(|(t, _)| t) != Some(*tab)) {
+        let other_tab = from.filter(|(tab, _)| to.map(|(t, _)| t) != Some(*tab));
+        if let Some((tab, _)) = other_tab {
             self.spell_slots.remove(tab, spell);
             if list(tab).contains(&spell) {
                 out.push(UiRequest::RemoveSpellFavorite {
@@ -1448,12 +1456,22 @@ impl Hud {
             }
         }
         if let Some((tab, slot)) = to {
-            self.spell_slots.place(tab, spell, slot);
+            let replaced = self.spell_slots.place(tab, spell, slot);
             out.extend(spell_slots::order_requests(
                 &list(tab),
                 &self.spell_slots.order(tab),
                 tab,
             ));
+            if let (Some(gone), Some((home, at))) = (replaced, other_tab) {
+                if self.spell_slots.put(home, gone, at) {
+                    let left: Vec<u32> = list(home).into_iter().filter(|s| *s != spell).collect();
+                    out.extend(spell_slots::order_requests(
+                        &left,
+                        &self.spell_slots.order(home),
+                        home,
+                    ));
+                }
+            }
             if tab == self.spell_tab {
                 self.spell_index = slot;
             }
@@ -2138,6 +2156,11 @@ impl Hud {
         // The first tab starts at the plate's left edge and the last ends at its right.
         #[allow(clippy::cast_precision_loss)]
         let pitch = (plate.w + between) / tabs as f32;
+        // A drag held over a tab turns the bar to it, and a spell dropped on a tab takes its slot
+        // there or the tab's first empty one.
+        let dragging = ctx.drag.as_ref().is_some_and(|d| d.active);
+        let carried = ctx.drag.as_ref().filter(|d| d.active).and_then(|d| d.spell);
+        let mut held = None;
         for t in 0..tabs {
             #[allow(clippy::cast_precision_loss)]
             let from = t as f32 * pitch;
@@ -2153,6 +2176,17 @@ impl Hud {
             };
             self.tab_shape.draw(p, tab, (round, k), colours);
             p.text_in(&style, tab, Align::Centre, &(t + 1).to_string());
+            if let Some(spell) = carried {
+                let index = self
+                    .spell_slots
+                    .slot_of(t, spell)
+                    .unwrap_or_else(|| self.spell_slots.first_free(t));
+                ctx.drops
+                    .push((tab, Some(crate::ui::kit::Drop::SpellSlot { tab: t, index })));
+            }
+            if dragging && ctx.input.hover(&tab) {
+                held = Some(t);
+            }
             if ctx.over(&tab) {
                 let (prev, next) = &state.spell_tab_keys;
                 let mut lines = vec![format!("Click to show spell bar {}.", t + 1)];
@@ -2161,11 +2195,20 @@ impl Hud {
                         "{prev} and {next} turn to the bar before and after."
                     ));
                 }
+                if self.bars_locked {
+                    lines.push(LOCKED_LINE.into());
+                }
                 self.tip(format!("Spell Bar {}", t + 1), lines);
                 if ctx.input.clicked(&tab) && !on {
                     self.spell_tab = t;
                     self.spell_index = 0;
                 }
+            }
+        }
+        if let Some(t) = tab_hover_turn(&mut self.tab_held, held, ctx.time) {
+            if t != self.spell_tab {
+                self.spell_tab = t;
+                self.spell_index = 0;
             }
         }
     }
@@ -2515,16 +2558,22 @@ impl Hud {
                         }
                     }
                 }
+                // On locked bars a press without Shift uses what it lands on and picks nothing up.
+                let held_fast = self.bars_locked && !ctx.input.shift;
                 // A command button is picked up by the press, and sends its line on a release
-                // that did not drag it.
+                // that did not drag it; held fast, the press sends it.
                 if let Some(b) = button.as_ref().filter(|_| pressed) {
                     let send = state.in_world && state.connected && !b.line.trim().is_empty();
-                    *ctx.drag = Some(crate::ui::panels::command_buttons::button_in_hand(
-                        b,
-                        Some(slot_no),
-                        send,
-                        ctx.input.mouse,
-                    ));
+                    if !held_fast {
+                        *ctx.drag = Some(crate::ui::panels::command_buttons::button_in_hand(
+                            b,
+                            Some(slot_no),
+                            send,
+                            ctx.input.mouse,
+                        ));
+                    } else if send {
+                        out.chat.push(b.line.clone());
+                    }
                 } else if pressed {
                     // A shortcut is picked up by the press, and selected by a release that did
                     // not drag it; a double-click uses it. A spell is cast at once.
@@ -2544,6 +2593,10 @@ impl Hud {
                                 out.requests.push(use_it);
                             }
                         }
+                        // A shortcut held fast is selected by the press.
+                        (Some((item, _)), _) if held_fast => {
+                            out.requests.push(UiRequest::Select(item));
+                        }
                         (Some((item, icon)), _) => {
                             *ctx.drag = Some(crate::ui::Drag {
                                 item,
@@ -2561,6 +2614,11 @@ impl Hud {
                                 command: None,
                                 button: None,
                             });
+                        }
+                        // A spell held fast is cast by the press.
+                        (None, Some(_)) if held_fast => {
+                            self.spell_index = j;
+                            out.requests.extend(action);
                         }
                         // A spell is picked up by the press, and cast by a release that did not
                         // drag it; dragged, it moves to the slot it is dropped on, or leaves the
@@ -4441,6 +4499,34 @@ fn height_tip(missile: bool, band: usize) -> (&'static str, &'static str) {
     }
 }
 
+/// How long, in seconds, a drag rests on a spell bar's tab before the bar turns to it.
+pub const TAB_HOVER: f64 = 0.5;
+
+/// The tab tooltip's line while the bars are locked.
+const LOCKED_LINE: &str = "Lock Bars is on. Hold Shift and drag a spell to move it.";
+
+/// The tab a drag over tab `over` (none when it is over no tab) turns the spell bar to at time
+/// `now`: the tab it has rested on for [`TAB_HOVER`]. `held` keeps the tab and when the drag came
+/// onto it.
+#[must_use]
+pub fn tab_hover_turn(
+    held: &mut Option<(usize, f64)>,
+    over: Option<usize>,
+    now: f64,
+) -> Option<usize> {
+    match (over, *held) {
+        (None, _) => {
+            *held = None;
+            None
+        }
+        (Some(t), Some((h, since))) if h == t => (now - since >= TAB_HOVER).then_some(t),
+        (Some(t), _) => {
+            *held = Some((t, now));
+            None
+        }
+    }
+}
+
 /// The row the spell bar's first row may be scrolled to at most, for a tab of `len` spells shown
 /// `rows` at a time: the spells fill rows, and one row more stands empty to drop onto.
 fn spell_last_top(len: usize, rows: usize) -> usize {
@@ -4969,6 +5055,38 @@ fn exp_line(state: &GameState) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A drag turns the spell bar to a tab only once it has rested there, and leaving starts over.
+    #[test]
+    fn a_drag_turns_the_spell_bar_to_a_tab_it_rests_on() {
+        use super::{tab_hover_turn, TAB_HOVER};
+        let mut held = None;
+        assert_eq!(tab_hover_turn(&mut held, Some(2), 10.0), None);
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(2), 10.0 + TAB_HOVER / 2.0),
+            None
+        );
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(2), 10.0 + TAB_HOVER),
+            Some(2)
+        );
+        // Another tab starts its own wait.
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(3), 10.0 + TAB_HOVER * 1.5),
+            None
+        );
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(3), 10.0 + TAB_HOVER * 2.0),
+            None
+        );
+        // Off every tab, the wait starts over.
+        assert_eq!(tab_hover_turn(&mut held, None, 20.0), None);
+        assert_eq!(tab_hover_turn(&mut held, Some(3), 20.1), None);
+        assert_eq!(
+            tab_hover_turn(&mut held, Some(3), 20.1 + TAB_HOVER),
+            Some(3)
+        );
+    }
+
     /// A drag settles on the power gauge's sixths within 3 percent of one, and nowhere with Shift.
     #[test]
     fn the_power_aim_settles_on_a_sixth_it_comes_near() {

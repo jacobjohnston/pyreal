@@ -378,6 +378,61 @@ fn while_searching_or_filtering_the_list_narrows_and_moving_is_greyed() {
 }
 
 #[test]
+fn the_search_has_a_clear_button_while_it_holds_words_and_escape_clears_it_too() {
+    let state = in_world();
+    let mut h = opened(&state);
+    assert!(find(&h, "search clear").is_none(), "no button while empty");
+    click(&mut h, &state, "search");
+    h.input.chars = "iron".chars().collect();
+    frames(&mut h, &state, 2);
+    assert!(find(&h, "rule 0").is_none());
+    click(&mut h, &state, "search clear");
+    assert!(h.ui.windows.loot_editor.search.is_empty());
+    assert!(find(&h, "rule 0").is_some(), "the whole list is back");
+    assert!(find(&h, "search clear").is_none());
+    click(&mut h, &state, "search");
+    h.input.chars = "iron".chars().collect();
+    frames(&mut h, &state, 2);
+    h.input.keys.push(vk::ESCAPE);
+    frames(&mut h, &state, 2);
+    assert!(h.ui.windows.loot_editor.search.is_empty());
+    assert!(h.ui.windows.is_open(WindowId::LootEditor));
+}
+
+/// An instrument: the search empty and holding words, into
+/// `<PYREAL_UI_SHOTS>/filter-loot-editor-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_loot_editors_search_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let state = in_world();
+    let (mut h, art) = opened_with(ColourScheme::Horizon, &state);
+    let window = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::LootEditor)
+            .map(|(_, r)| r)
+    };
+    h.move_to(0.0, 0.0);
+    frames(&mut h, &state, 2);
+    let path = dir.join("filter-loot-editor-empty.png");
+    crate::ui_shots::write_part(&path, &h, &art, window(&h));
+    click(&mut h, &state, "search");
+    h.input.chars = "iron".chars().collect();
+    frames(&mut h, &state, 2);
+    h.input.keys.push(vk::ENTER);
+    h.move_to(0.0, 0.0);
+    frames(&mut h, &state, 2);
+    let path = dir.join("filter-loot-editor-iron.png");
+    crate::ui_shots::write_part(&path, &h, &art, window(&h));
+}
+
+#[test]
 fn a_rules_action_comes_from_its_list_and_keep_hash_counts_are_typed_and_stepped() {
     let state = in_world();
     let mut h = opened(&state);

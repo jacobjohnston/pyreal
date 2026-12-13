@@ -1,11 +1,14 @@
 //! The shop and trade windows follow the game: each opens with the game's vendor or trade, and
 //! closing the window closes it in the game. A right-click on a row of the vendor's stock
-//! examines it; on a row of the shopping list or of the items to sell it takes it back off.
+//! examines it; on a row of the shopping list or of the items to sell it takes it back off. The
+//! vendor's search narrows its stock by name, and its Clear button and Escape bring it all back.
 
 use pyreal_client_contract::view::{ShopRow, ShopView, TradeView};
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
+use pyreal_horizon::ui::input::vk;
+use pyreal_horizon::ui::nav::Kind;
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_primitives::ObjectId;
 
@@ -187,6 +190,78 @@ fn a_right_click_on_a_row_of_the_vendors_stock_examines_its_item() {
     assert_eq!(
         right_click(&mut h, &state, rows[1]),
         vec![UiRequest::Select(SWORD), UiRequest::Examine(SWORD)]
+    );
+}
+
+/// The vendor window's search box: the one line to type into in it.
+fn search_box(h: &Harness) -> Rect {
+    let window =
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Vendor)
+            .map(|(_, r)| r)
+            .expect("the vendor window is open");
+    h.input
+        .nav
+        .last
+        .targets
+        .iter()
+        .find(|t| t.kind == Kind::Text && window.contains(t.rect.x + 1.0, t.rect.y + 1.0))
+        .map(|t| t.rect)
+        .expect("the vendor's search box")
+}
+
+fn click(h: &mut Harness, state: &GameState, x: f32, y: f32) {
+    h.move_to(x, y);
+    h.frame(state);
+    h.press();
+    h.frame(state);
+    h.release();
+    h.frame(state);
+}
+
+#[test]
+fn the_vendors_search_narrows_its_stock_and_clear_or_escape_brings_it_back() {
+    let mut state = shopping(false, Vec::new(), Vec::new());
+    if let Some(shop) = state.shop.as_mut() {
+        shop.stock = vec![
+            row(BREAD, "Bread"),
+            row(ARROWS, "Arrows"),
+            row(SWORD, "Iron Sword"),
+        ];
+    }
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(rows(&h).len(), 3);
+    let search = search_box(&h);
+    click(&mut h, &state, search.x + 10.0, search.y + search.h / 2.0);
+    h.input.chars = "SWO".chars().collect();
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(rows(&h).len(), 1, "the search ignores case");
+    // The Clear button at the box's right end.
+    click(
+        &mut h,
+        &state,
+        search.right() - search.h / 2.0,
+        search.y + search.h / 2.0,
+    );
+    h.frame(&state);
+    assert_eq!(rows(&h).len(), 3, "Clear brings the stock back");
+    click(&mut h, &state, search.x + 10.0, search.y + search.h / 2.0);
+    h.input.chars = "bread".chars().collect();
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(rows(&h).len(), 1);
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(rows(&h).len(), 3, "Escape brings the stock back");
+    assert!(
+        h.ui.windows.is_open(WindowId::Vendor),
+        "Escape left the window open"
     );
 }
 

@@ -230,22 +230,15 @@ impl Windows {
             cx -= 4.0 * k;
         }
         let search = Rect::new(x, y, cx - x - 4.0 * k, 24.0 * k);
-        kit::text_box(
+        kit::filter_box(
             p,
             ctx,
             search,
             &mut self.title_search,
             &mut self.typing_field,
             SEARCH_FIELD,
+            "Search titles",
         );
-        if self.title_search.is_empty() && self.typing_field != SEARCH_FIELD {
-            p.text_in(
-                &label,
-                search.offset(8.0 * k, 0.0),
-                Align::Left,
-                "Search titles",
-            );
-        }
         y += 30.0 * k;
         let rows = title_rows(
             &titles.titles,

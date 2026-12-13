@@ -958,7 +958,15 @@ impl Worlds {
         let row_y = r.y + 52.0 * k;
         p.text(&label, x, row_y + 6.0 * k, "Search");
         let search = Rect::new(x + 60.0 * k, row_y, (r.w * 0.4).min(360.0 * k), 28.0 * k);
-        kit::text_box(p, ctx, search, &mut self.search, &mut self.focus, SEARCH);
+        kit::filter_box(
+            p,
+            ctx,
+            search,
+            &mut self.search,
+            &mut self.focus,
+            SEARCH,
+            "",
+        );
         let refresh = Rect::new(r.right() - 136.0 * k, row_y - 2.0 * k, 120.0 * k, 32.0 * k);
         if kit::button(p, ctx, refresh, "Refresh", !d.reading) {
             requests.push(FrontDoorRequest::ReadDirectory { again: true });

@@ -144,6 +144,40 @@ fn what_is_dropped_is_selected() {
     );
 }
 
+/// An item carried over the world keeps the world's pick under the pointer, so what a drop would
+/// reach is lit; over a window it does not, and nothing is carried once it is let go.
+#[test]
+fn an_item_carried_over_the_world_keeps_the_world_hover() {
+    let (mut h, state) = open(&[WindowId::Inventory]);
+    let from = centre(zone(&h, slot(0)));
+    let over_pack = centre(zone(&h, slot(1)));
+    h.move_to(from.0, from.1);
+    h.press();
+    h.frame(&state);
+    h.move_to(over_pack.0, over_pack.1);
+    h.frame(&state);
+    assert!(
+        h.ui.pointer_over_ui && !h.ui.drag_over_world,
+        "over the inventory the interface has the pointer"
+    );
+    h.move_to(300.0, 500.0);
+    h.frame(&state);
+    assert!(
+        h.ui.drag_over_world,
+        "over the world the item in hand lets the world's pick follow the pointer"
+    );
+    h.release();
+    let requests = h.frame(&state).requests;
+    assert!(
+        requests.contains(&UiRequest::DragDrop {
+            item: POTION,
+            target: DropTarget::World
+        }),
+        "{requests:?}"
+    );
+    assert!(!h.ui.drag_over_world, "nothing is carried after the drop");
+}
+
 #[test]
 fn a_drag_onto_the_character_wears_the_item() {
     let (mut h, state) = open(&[WindowId::Character, WindowId::Inventory]);
@@ -276,6 +310,29 @@ fn an_item_dropped_on_the_salvage_window_is_offered_to_it() {
 #[test]
 fn a_drag_onto_the_shortcut_bar_makes_a_shortcut_in_that_slot() {
     let (mut h, state) = open(&[WindowId::Inventory]);
+    let from = centre(zone(&h, slot(0)));
+    let to =
+        h.ui.hud
+            .drop_slots
+            .iter()
+            .find(|(_, s)| *s == 3)
+            .map(|(r, _)| centre(*r))
+            .expect("shortcut slot 3 is on screen");
+    let requests = drag(&mut h, &state, from, to);
+    assert!(
+        requests.contains(&UiRequest::DragDrop {
+            item: POTION,
+            target: DropTarget::ShortcutSlot(3)
+        }),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_drag_onto_a_locked_shortcut_bar_still_makes_a_shortcut() {
+    let (mut h, state) = open(&[WindowId::Inventory]);
+    h.ui.options.bars_locked = true;
+    h.frame(&state);
     let from = centre(zone(&h, slot(0)));
     let to =
         h.ui.hud

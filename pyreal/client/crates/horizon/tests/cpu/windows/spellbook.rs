@@ -296,6 +296,86 @@ fn a_spell_dragged_from_the_spellbook_onto_a_tab_that_holds_it_moves_it_to_that_
 }
 
 #[test]
+fn a_spell_dragged_from_the_spellbook_onto_a_filled_slot_replaces_the_spell_there() {
+    let mut state = caster(MAGIC);
+    state.spell_tabs = vec![vec![8, 9]];
+    let mut h = open_on_flame_bolt(&state);
+    let target =
+        h.ui.drops
+            .iter()
+            .find(|(_, d)| *d == Some(Drop::SpellSlot { tab: 0, index: 0 }))
+            .map(|(r, _)| *r)
+            .expect("the spell bar's first slot");
+    let l = list(&h);
+    h.move_to(l.x + 60.0, l.y + 20.0);
+    h.press();
+    h.frame(&state);
+    let (tx, ty) = centre(target);
+    h.move_to(tx, ty);
+    h.frame(&state);
+    h.release();
+    let dropped = h.frame(&state);
+    // The spell it lands on leaves the bar; the rest stay where they were.
+    assert_eq!(h.ui.hud.spell_slots.order(0), vec![FLAME_BOLT, 9]);
+    assert_eq!(h.ui.hud.spell_slots.get(0, 1), Some(9));
+    assert_eq!(
+        crate::hud::hotbar::applied(&[8, 9], &favourites(dropped.requests)),
+        vec![FLAME_BOLT, 9]
+    );
+}
+
+#[test]
+fn a_spell_dragged_from_the_spellbook_onto_a_locked_bar_still_lands_there() {
+    let mut state = caster(MAGIC);
+    state.spell_tabs = vec![vec![8, 9]];
+    let mut h = open_on_flame_bolt(&state);
+    h.ui.options.bars_locked = true;
+    h.frame(&state);
+    let target =
+        h.ui.drops
+            .iter()
+            .find(|(_, d)| *d == Some(Drop::SpellSlot { tab: 0, index: 0 }))
+            .map(|(r, _)| *r)
+            .expect("the spell bar's first slot");
+    let l = list(&h);
+    h.move_to(l.x + 60.0, l.y + 20.0);
+    h.press();
+    h.frame(&state);
+    let (tx, ty) = centre(target);
+    h.move_to(tx, ty);
+    h.frame(&state);
+    h.release();
+    let dropped = h.frame(&state);
+    assert_eq!(h.ui.hud.spell_slots.get(0, 0), Some(FLAME_BOLT));
+    assert_eq!(
+        crate::hud::hotbar::applied(&[8, 9], &favourites(dropped.requests)),
+        vec![FLAME_BOLT, 9]
+    );
+}
+
+#[test]
+fn add_to_bar_on_locked_bars_still_adds_the_spell() {
+    let mut state = caster(MAGIC);
+    state.spell_tabs = vec![vec![8, 9]];
+    let mut h = open_on_flame_bolt(&state);
+    h.ui.options.bars_locked = true;
+    h.frame(&state);
+    let l = list(&h);
+    let b = body(&h);
+    let pane = Rect::new(l.right() + 12.0, l.y, b.right() - l.right() - 12.0, l.h);
+    let x = pane.x + 10.0;
+    let bw = (pane.w - 20.0 - 8.0) / 2.0;
+    let add = Rect::new(x, pane.bottom() - 36.0, bw, 28.0);
+    assert!(
+        click(&mut h, &state, centre(add)).contains(&UiRequest::AddSpellFavorite {
+            spell_id: FLAME_BOLT,
+            index: 2,
+            tab: 0
+        })
+    );
+}
+
+#[test]
 fn forget_asks_first_and_a_yes_removes_the_spell() {
     let state = caster(MAGIC);
     let mut h = open_on_flame_bolt(&state);

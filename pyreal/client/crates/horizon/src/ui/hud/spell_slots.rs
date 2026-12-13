@@ -93,19 +93,44 @@ impl SpellSlots {
         }
     }
 
-    /// Put `spell` in slot `slot` of tab `tab`, and keep it. A spell already there changes
-    /// places with it, or, when `spell` was not on the tab, takes the first free slot.
-    pub fn place(&mut self, tab: usize, spell: u32, slot: usize) {
+    /// Put `spell` in slot `slot` of tab `tab`, and keep it. A spell the tab already holds leaves
+    /// its old slot, and the spell it lands on takes that slot; a spell new to the tab replaces
+    /// the one it lands on, which is handed back.
+    pub fn place(&mut self, tab: usize, spell: u32, slot: usize) -> Option<u32> {
         let from = self.slot_of(tab, spell);
         let slots = self.tab_mut(tab);
         if let Some(from) = from {
             slots.remove(&from);
         }
-        if let Some(there) = slots.insert(slot, spell).filter(|s| *s != spell) {
-            let to = from.unwrap_or_else(|| (0..).find(|n| !slots.contains_key(n)).unwrap_or(0));
-            slots.insert(to, there);
-        }
+        let there = slots.insert(slot, spell).filter(|s| *s != spell);
+        let replaced = match (there, from) {
+            (Some(there), Some(from)) => {
+                slots.insert(from, there);
+                None
+            }
+            (there, _) => there,
+        };
         self.save();
+        replaced
+    }
+
+    /// Put `spell` in slot `slot` of tab `tab` when the slot is empty and the tab lacks the spell,
+    /// and keep it; `true` when it went in.
+    pub fn put(&mut self, tab: usize, spell: u32, slot: usize) -> bool {
+        if self.get(tab, slot).is_some() || self.slot_of(tab, spell).is_some() {
+            return false;
+        }
+        self.tab_mut(tab).insert(slot, spell);
+        self.save();
+        true
+    }
+
+    /// The first empty slot of tab `tab`.
+    #[must_use]
+    pub fn first_free(&self, tab: usize) -> usize {
+        (0..)
+            .find(|n| self.get(tab, *n).is_none())
+            .unwrap_or_default()
     }
 
     /// Take `spell` off tab `tab`, and keep it.
@@ -289,12 +314,31 @@ mod tests {
     fn a_spell_put_on_another_changes_places_with_it() {
         let mut slots = SpellSlots::default();
         slots.reconcile(&[vec![7, 8]]);
-        slots.place(0, 7, 1);
+        assert_eq!(slots.place(0, 7, 1), None);
         assert_eq!((slots.get(0, 0), slots.get(0, 1)), (Some(8), Some(7)));
-        // A spell new to the tab dropped on one sends it to the first free slot.
-        slots.place(0, 9, 0);
-        assert_eq!(slots.order(0), [9, 7, 8]);
-        assert_eq!(slots.slot_of(0, 8), Some(2));
+    }
+
+    #[test]
+    fn a_spell_new_to_the_tab_replaces_the_one_it_lands_on() {
+        let mut slots = SpellSlots::default();
+        slots.reconcile(&[vec![7, 8, 9]]);
+        assert_eq!(slots.place(0, 5, 1), Some(8));
+        assert_eq!(slots.order(0), [7, 5, 9]);
+        assert_eq!(slots.slot_of(0, 8), None);
+        // An empty slot takes it with nothing handed back.
+        assert_eq!(slots.place(0, 6, 4), None);
+        assert_eq!(slots.filled(0), [0, 1, 2, 4]);
+        assert_eq!(slots.first_free(0), 3);
+    }
+
+    #[test]
+    fn a_spell_is_put_back_only_into_an_empty_slot_of_a_tab_without_it() {
+        let mut slots = SpellSlots::default();
+        slots.reconcile(&[vec![7, 8]]);
+        assert!(!slots.put(0, 9, 1), "the slot is taken");
+        assert!(!slots.put(0, 7, 5), "the tab holds it");
+        assert!(slots.put(0, 9, 5));
+        assert_eq!(slots.get(0, 5), Some(9));
     }
 
     #[test]

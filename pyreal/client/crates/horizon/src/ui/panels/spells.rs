@@ -291,19 +291,15 @@ impl Windows {
         };
         // The search box across the window under the tabs.
         let search = Rect::new(body.x, body.y + 32.0 * k, body.w, SEARCH_H * k);
-        kit::text_box(
+        kit::filter_box(
             p,
             ctx,
             search,
             &mut self.spell_search,
             &mut self.typing_field,
             SEARCH_FIELD,
+            "Search",
         );
-        if self.spell_search.is_empty() && self.typing_field != SEARCH_FIELD {
-            let hint =
-                TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-            p.text_in(&hint, search.offset(6.0 * k, 0.0), Align::Left, "Search");
-        }
         let needle = self.spell_search.clone();
         let mut spells: Vec<_> = state
             .spells

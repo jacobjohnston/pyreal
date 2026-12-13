@@ -259,10 +259,15 @@ impl Windows {
         let fr = Rect::new(left, y, (260.0 * k).min(width), 22.0 * k);
         self.scribe.controls.push(("scribe find".to_owned(), fr));
         let mut find = std::mem::take(&mut self.scribe.find);
-        let _ = kit::text_box(p, ctx, fr, &mut find, &mut self.typing_field, FIND_FIELD);
-        if find.is_empty() && self.typing_field != FIND_FIELD {
-            p.text_in(&small, fr.offset(8.0 * k, 0.0), Align::Left, FIND_HINT);
-        }
+        let _ = kit::filter_box(
+            p,
+            ctx,
+            fr,
+            &mut find,
+            &mut self.typing_field,
+            FIND_FIELD,
+            FIND_HINT,
+        );
         self.scribe.find = find;
         y += 28.0 * k;
         // The two options.

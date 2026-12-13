@@ -70,6 +70,58 @@ fn a_shortcut_keeps_its_cooldown_sweep_until_the_game_ends_the_cooldown() {
 }
 
 #[test]
+fn a_locked_shortcut_bar_selects_on_a_press_and_keeps_its_shortcut_where_it_is() {
+    let state = player_with_a_shortcut_in_slot(2);
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        bars_locked: true,
+        ..Default::default()
+    });
+    h.frame(&state);
+    h.frame(&state);
+    let (x, y) = centre(slot_rect(&h, 2));
+    let (tx, ty) = centre(slot_rect(&h, 5));
+    h.move_to(x, y);
+    h.press();
+    let mut requests = h.frame(&state).requests;
+    h.move_to(tx, ty);
+    requests.extend(h.frame(&state).requests);
+    h.frame(&state);
+    h.release();
+    requests.extend(h.frame(&state).requests);
+    assert_eq!(requests, vec![UiRequest::Select(SWORD)]);
+}
+
+#[test]
+fn a_shift_drag_moves_a_shortcut_along_a_locked_shortcut_bar() {
+    let state = player_with_a_shortcut_in_slot(2);
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        bars_locked: true,
+        ..Default::default()
+    });
+    h.frame(&state);
+    let (x, y) = centre(slot_rect(&h, 2));
+    let (tx, ty) = centre(slot_rect(&h, 7));
+    h.input.shift = true;
+    h.move_to(x, y);
+    h.press();
+    assert!(h.frame(&state).requests.is_empty());
+    h.move_to(x + 20.0, y);
+    let picked = h.frame(&state);
+    assert_eq!(picked.requests, vec![UiRequest::RemoveShortcut(SWORD)]);
+    h.input.shift = false;
+    h.move_to(tx, ty);
+    h.frame(&state);
+    h.release();
+    assert_eq!(
+        h.frame(&state).requests,
+        vec![UiRequest::DragDrop {
+            item: SWORD,
+            target: DropTarget::ShortcutAlias { slot: 7, from: 2 },
+        }]
+    );
+}
+
+#[test]
 fn a_click_on_a_shortcut_selects_the_item_and_a_double_click_uses_it() {
     let state = player_with_a_shortcut_in_slot(2);
     let mut h = Harness::new(Default::default());

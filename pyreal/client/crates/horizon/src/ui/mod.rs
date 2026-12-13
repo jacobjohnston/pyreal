@@ -24,6 +24,7 @@ pub mod edit;
 pub mod explore;
 pub mod game;
 pub mod hide;
+pub mod hotkeys;
 pub mod hud;
 pub mod input;
 pub mod kit;
@@ -95,6 +96,18 @@ pub struct Drag {
     pub command: Option<hud::cross::PluginCommand>,
     /// A command button, picked up from its window or a shortcut bar slot.
     pub button: Option<panels::command_buttons::ButtonDrag>,
+}
+
+impl Drag {
+    /// An item in hand that a drop on the world would give, put in or set down there.
+    fn lands_in_world(&self) -> bool {
+        self.active
+            && self.from_shortcut.is_none()
+            && self.spell.is_none()
+            && self.button.is_none()
+            && self.stance.is_none()
+            && self.command.is_none()
+    }
 }
 
 /// A spell bar slot: its tab and its slot.
@@ -225,6 +238,8 @@ pub struct HorizonUi {
     pub drops: Vec<(crate::draw::Rect, Option<kit::Drop>)>,
     /// Whether the pointer is over something of the interface this frame.
     pub pointer_over_ui: bool,
+    /// Whether an item in hand is over the world, where the world's pick still follows the pointer.
+    pub drag_over_world: bool,
     /// Whether a text box has the keyboard.
     pub text_focus: bool,
     preview_shown: bool,
@@ -417,6 +432,7 @@ impl HorizonUi {
             wants_escape: false,
             drops: Vec::new(),
             pointer_over_ui: false,
+            drag_over_world: false,
             text_focus: false,
             preview_shown: false,
             in_world_since: None,
@@ -554,6 +570,11 @@ impl HorizonUi {
                 self.windows
                     .follow_popouts(dir, &state.address, &state.name, self.time);
             }
+            // After the pop-outs, so a window popped out is theirs to open again.
+            if self.options.remember_windows {
+                self.windows
+                    .follow_places(dir, &state.address, &state.name, self.time);
+            }
             let server: Vec<_> = state
                 .shortcuts
                 .iter()
@@ -566,6 +587,7 @@ impl HorizonUi {
         } else {
             self.windows.marks.left_world();
             self.windows.monsters.left_world();
+            self.windows.keep_places_now();
         }
         // The scripted steps: the first three seconds into the world, then one every two.
         if state.in_world && state.connected {
@@ -965,6 +987,8 @@ impl HorizonUi {
                 self.hud.combat_ammo = self.options.combat_ammo;
                 self.hud.main_hand = self.options.dual_wield_main_hand;
                 self.windows.options_page.combat_ammo = self.options.combat_ammo;
+                self.hud.bars_locked = self.options.bars_locked;
+                self.windows.options_page.bars_locked = self.options.bars_locked;
                 self.windows.options_page.compare_worn = self.options.compare_worn;
                 self.windows.skill_formulas = self.options.skill_formulas;
                 self.windows.options_page.skill_formulas = self.options.skill_formulas;
@@ -985,6 +1009,7 @@ impl HorizonUi {
                 self.windows.options_page.status_style = self.options.status_style;
                 self.windows.options_page.colour_scheme = self.options.colour_scheme;
                 self.windows.options_page.allow_popouts = self.options.allow_popouts;
+                self.windows.options_page.remember_windows = self.options.remember_windows;
                 self.windows.options_page.waypoint_style = self.options.waypoint_style;
                 self.windows.options_page.distance_units = self.options.distance_units;
                 self.windows.options_page.nav_marks = self.options.nav_marks;
@@ -1237,6 +1262,7 @@ impl HorizonUi {
         hud::pad::overlays(&mut p, &mut ctx);
         self.drops = std::mem::take(&mut ctx.drops);
         self.pointer_over_ui = ctx.hot || ctx.input.captured;
+        self.drag_over_world = !ctx.hot && ctx.drag.as_ref().is_some_and(Drag::lands_in_world);
         self.text_focus = ctx.input.text_focus;
         // Escape is the interface's while it has something to close or let go of; otherwise it is
         // the game's (cancel a use, let a power bar go).
@@ -1251,6 +1277,8 @@ impl HorizonUi {
             || self.windows.admin.map_armed
             || (self.screen == Screen::Game
                 && (hud::escape_deselects(state, false) || hud::escape_logs_out(state, false)));
+        // The hotkeys fired since the last frame are carried out, and `/rc hotkey` answered.
+        self.windows.follow_hotkeys(state, self.time, &mut out);
         // Low-Power Mode draws its card alone, in place of the world and the interface.
         if world.low_power_for.is_some() {
             low_power::draw_card(

@@ -516,6 +516,14 @@ impl Form<'_, '_, '_> {
         (text, entered)
     }
 
+    /// A filter's box `w` wide, as [`Self::field`], with the kit's Clear button.
+    fn filter(&mut self, id: u32, hint: &str, w: f32) -> String {
+        let r = self.slot(w);
+        let text = self.a.fields.entry(id).or_default();
+        kit::filter_box(self.p, self.ctx, r, text, self.typing, id, hint);
+        text.trim().to_owned()
+    }
+
     /// [`Self::field`], holding `first` until the player changes it.
     fn field_from(&mut self, id: u32, first: &str, hint: &str, w: f32) -> String {
         self.a.fields.entry(id).or_insert_with(|| first.to_owned());
@@ -1470,7 +1478,7 @@ fn players(f: &mut Form<'_, '_, '_>, state: &GameState, top: f32, foot: f32) {
     let keep = f.width("Refresh") + 5.0;
     let name = {
         let w = f.rest(keep);
-        f.field(field::NAME, "Search, or type a name", w)
+        f.filter(field::NAME, "Search, or type a name", w)
     };
     if f.act("Refresh", Some("@listplayers".to_owned())) {
         f.a.online_coming = Some(Vec::new());
@@ -2135,7 +2143,7 @@ fn all_commands(f: &mut Form<'_, '_, '_>, top: f32, foot: f32) {
     let label = format!("Group: {}", f.a.group.map_or("All", AdminGroup::name));
     let keep = f.width("Group: Properties") + 5.0;
     let w = f.rest(keep);
-    let search = f.field(field::SEARCH, "Search the commands", w);
+    let search = f.filter(field::SEARCH, "Search the commands", w);
     let wide = f.width("Group: Properties");
     let r = f.slot(wide);
     if kit::button(f.p, f.ctx, r, &label, true) {

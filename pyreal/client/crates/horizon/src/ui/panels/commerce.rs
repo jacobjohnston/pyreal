@@ -22,6 +22,15 @@ use crate::ui::kit::{self, Ctx, Drop};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
+/// The vendor's search box's text-box id.
+const SEARCH_FIELD: u32 = 0x0C4A_7B00;
+
+/// Whether a stock row's `name` holds every word of `words` (lowercase), in any order.
+fn name_matches(name: &str, words: &str) -> bool {
+    let name = name.to_lowercase();
+    words.split_whitespace().all(|w| name.contains(w))
+}
+
 /// One row of a list: its object, icon, name and the words at its right.
 struct Row {
     item: ObjectId,
@@ -185,6 +194,7 @@ impl Windows {
         if shop && !self.vendor_shown {
             self.open(WindowId::Vendor, ctx.time);
             self.vendor_shown = true;
+            self.vendor_search.clear();
             self.vendor_tab = usize::from(state.shop.as_ref().is_some_and(|s| s.sell_mode));
         } else if !shop && self.vendor_shown {
             self.close(WindowId::Vendor);
@@ -289,13 +299,41 @@ impl Windows {
             }
             let filter_row = Rect::new(left.x, left.y, left.w, 24.0 * k);
             let filter = self.vendor_filter.min(names.len().saturating_sub(1));
+            // The search beside the categories, or across the row where there are none.
+            let mut search_r = filter_row;
             if names.len() > 2 {
                 // The vendor's categories in a dropdown box: some vendors have a great many.
+                let box_r = Rect::new(
+                    filter_row.x,
+                    filter_row.y,
+                    filter_row.w * 0.45,
+                    filter_row.h,
+                );
+                search_r = Rect::new(
+                    box_r.right() + 6.0 * k,
+                    filter_row.y,
+                    filter_row.right() - box_r.right() - 6.0 * k,
+                    filter_row.h,
+                );
                 let open = self.vendor_filter_menu.is_some();
-                if kit::dropdown_box(p, ctx, filter_row, names[filter], open, true) {
-                    self.vendor_filter_menu = if open { None } else { Some((filter_row, 0)) };
+                if kit::dropdown_box(p, ctx, box_r, names[filter], open, true) {
+                    self.vendor_filter_menu = if open { None } else { Some((box_r, 0)) };
                 }
             }
+            let searched = self.vendor_search.clone();
+            kit::filter_box(
+                p,
+                ctx,
+                search_r,
+                &mut self.vendor_search,
+                &mut self.typing_field,
+                SEARCH_FIELD,
+                "Search",
+            );
+            if self.vendor_search != searched {
+                self.vendor_scroll = 0.0;
+            }
+            let words = self.vendor_search.to_lowercase();
             let mask = (self.vendor_filter > 0)
                 .then(|| {
                     shop.type_filters
@@ -311,6 +349,7 @@ impl Windows {
                 .stock
                 .iter()
                 .filter(|r| mask.is_none_or(|m| r.obj_type & m != 0))
+                .filter(|r| name_matches(&r.name, &words))
                 .filter(|r| {
                     let in_basket: i32 = shop
                         .buy_list
@@ -369,6 +408,14 @@ impl Windows {
                 self.vendor_selected.map(|id| (id, self.select_pulse)),
                 &mut self.vendor_scroll,
             );
+            if rows.is_empty() && !words.trim().is_empty() {
+                p.text(
+                    &dim,
+                    list_area.x + 10.0 * k,
+                    list_area.y + 8.0 * k,
+                    "No items match the search.",
+                );
+            }
             // The stock's details as the pointer rests on a row.
             if let Some(look) =
                 hovered.and_then(|i| state.looks.iter().find(|l| l.id == rows[i].item))
@@ -878,6 +925,14 @@ mod tests {
         };
         assert_eq!(row_cost(&shop, &row, 1), 4);
         assert_eq!(row_cost(&shop, &row, 100), 345);
+    }
+
+    #[test]
+    fn the_vendor_search_finds_every_word_in_any_order() {
+        assert!(name_matches("Pyreal Mote", ""));
+        assert!(name_matches("Pyreal Mote", "mote"));
+        assert!(name_matches("Pyreal Mote", "mote pyr"));
+        assert!(!name_matches("Pyreal Mote", "mote gold"));
     }
 
     #[test]

@@ -453,6 +453,8 @@ pub struct WindowState {
     /// A window with a Pop Out pip on its frame, left of its close button (and of its minimize
     /// pip): it can be put in a window of the desktop's.
     pub pop_out: bool,
+    /// The window is popped out: its Pop Out pip shows an arrow coming in, and docks it.
+    pub popped: bool,
 }
 
 /// What a window's frame reports.
@@ -822,7 +824,11 @@ pub fn window(
     if let Some(at) = pop_out_at {
         let over = ctx.over_quiet(&at);
         let color = if over { pal.pip_lit } else { pal.pip };
-        pop_out_pip(p, at, heading.points * p.scale, color);
+        if state.popped {
+            dock_pip(p, at, heading.points * p.scale, color);
+        } else {
+            pop_out_pip(p, at, heading.points * p.scale, color);
+        }
         pop_out = over && ctx.input.clicked(&at);
     }
     // The pad's cancel closes the window it has the focus in, as its close button does.
@@ -909,6 +915,35 @@ pub fn pop_out_pip(p: &mut Painter<'_>, r: Rect, size: f32, color: Argb) {
         p.fill(Rect::new(x + side - line - at, y + at, line, line), color);
         at += line;
     }
+}
+
+/// Draw a popped-out window's Dock pip in the middle of `r`, as [`pop_out_pip`] draws its frame,
+/// with the arrow coming in and its head at the middle.
+pub fn dock_pip(p: &mut Painter<'_>, r: Rect, size: f32, color: Argb) {
+    let (long, _) = pip_size(size);
+    let side = long.max(7.0);
+    let line = (side / 8.0).round().max(1.0);
+    let x = crate::draw::whole(r.x + (r.w - side) / 2.0);
+    let y = crate::draw::whole(r.y + (r.h - side) / 2.0);
+    let low = (side * 0.25).round();
+    let mid = (side * 0.5).round();
+    p.fill(Rect::new(x, y + low, line, side - low), color);
+    p.fill(Rect::new(x, y + side - line, side - low, line), color);
+    p.fill(Rect::new(x, y + low, mid - low, line), color);
+    p.fill(
+        Rect::new(x + side - low - line, y + mid, line, side - mid),
+        color,
+    );
+    // The shaft from the corner in to the middle, and the head's two sides there.
+    let mut at = 0.0;
+    while at <= mid {
+        p.fill(Rect::new(x + side - line - at, y + at, line, line), color);
+        at += line;
+    }
+    let (hx, hy) = (x + side - line - mid, y + mid);
+    let head = (side * 0.375).round().max(2.0 * line);
+    p.fill(Rect::new(hx, hy, head, line), color);
+    p.fill(Rect::new(hx, hy + line - head, line, head), color);
 }
 
 /// Draw a window's minimize pip in the middle of `r`, bare on the title bar beside a title `size`
@@ -2593,7 +2628,7 @@ pub fn combo_box(
         *focus = id;
         toggle = true;
     }
-    let enter = text_box_shown(p, ctx, r, text, focus, id, Align::Left, 64, false, side);
+    let enter = text_box_shown(p, ctx, r, text, focus, id, Align::Left, 64, false, side, "");
     if !open && *focus == id && ctx.input.take_key(crate::input::vk::DOWN) {
         toggle = true;
     }
@@ -3248,7 +3283,7 @@ pub fn text_box_holding(
     align: Align,
     max: usize,
 ) -> bool {
-    text_box_shown(p, ctx, r, text, focus, id, align, max, false, 0.0)
+    text_box_shown(p, ctx, r, text, focus, id, align, max, false, 0.0, "")
 }
 
 /// [`text_box`] for a password: each character shown as a dot.
@@ -3260,7 +3295,111 @@ pub fn password_box(
     focus: &mut u32,
     id: u32,
 ) -> bool {
-    text_box_shown(p, ctx, r, text, focus, id, Align::Left, 64, true, 0.0)
+    text_box_shown(p, ctx, r, text, focus, id, Align::Left, 64, true, 0.0, "")
+}
+
+/// A filter's box over `r`, as [`text_box`], with `hint` dim in it while it is empty and has not
+/// the keyboard, and a Clear button inside its right end while it holds text ([`clear_control`]).
+/// `true` when Enter is pressed in it.
+pub fn filter_box(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    text: &mut String,
+    focus: &mut u32,
+    id: u32,
+    hint: &str,
+) -> bool {
+    let clear = clear_control(ctx, r, text, focus, id);
+    let trail = clear.at.map_or(0.0, |b| b.w);
+    let entered = text_box_shown(
+        p,
+        ctx,
+        r,
+        text,
+        focus,
+        id,
+        Align::Left,
+        64,
+        false,
+        trail,
+        hint,
+    );
+    if let Some(at) = clear.at.filter(|_| !text.is_empty()) {
+        let colour = if clear.over {
+            ctx.colours.text()
+        } else {
+            ctx.colours.dim()
+        };
+        clear_mark(p, at, colour);
+        if clear.over {
+            tooltip(p, ctx, CLEAR_TIP.0, &[CLEAR_TIP.1.to_owned()]);
+        }
+    }
+    entered
+}
+
+/// The Clear button's tooltip: its name and what it does.
+pub const CLEAR_TIP: (&str, &str) = ("Clear", "Empties the box and shows the whole list again.");
+
+/// What a filter box's Clear did this frame ([`clear_control`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Clear {
+    /// The button's square, while the box holds text.
+    pub at: Option<Rect>,
+    /// The pointer is on the button.
+    pub over: bool,
+    /// The box was emptied.
+    pub cleared: bool,
+}
+
+/// The square a filter box over `r` keeps for its Clear button, at its right end.
+#[must_use]
+pub fn clear_rect(r: Rect) -> Rect {
+    Rect::new(r.right() - r.h, r.y, r.h, r.h)
+}
+
+/// A filter box's Clear, called before its box takes the frame's input: while `text` holds
+/// anything, a press on its button ([`clear_rect`]) empties it; Escape while the box has the
+/// keyboard (`focus` holds `id`) empties it too. Either lets the keyboard go.
+pub fn clear_control(
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    text: &mut String,
+    focus: &mut u32,
+    id: u32,
+) -> Clear {
+    let mut clear = Clear::default();
+    if *focus == id && ctx.input.take_key(crate::input::vk::ESCAPE) {
+        clear.cleared = !text.is_empty();
+        text.clear();
+        *focus = 0;
+    }
+    if text.is_empty() {
+        return clear;
+    }
+    let at = clear_rect(r);
+    clear.at = Some(at);
+    clear.over = ctx.over(&at);
+    if clear.over && ctx.input.pressed[0] {
+        // Taken here, so the box under it does not take the keyboard.
+        ctx.input.pressed[0] = false;
+        ctx.input.captured = true;
+        text.clear();
+        *focus = 0;
+        clear.cleared = true;
+    }
+    clear
+}
+
+/// The Clear button's X in the middle of `r`, in `colour` as given.
+pub fn clear_mark(p: &mut Painter<'_>, r: Rect, colour: Argb) {
+    let k = p.scale;
+    let arm = (r.h * 0.45).min(11.0 * k);
+    let w = (1.5 * k).max(1.0);
+    let bar = Rect::new(r.x + (r.w - arm) / 2.0, r.y + (r.h - w) / 2.0, arm, w);
+    p.fill_turned_as_is(bar, colour, std::f32::consts::FRAC_PI_4);
+    p.fill_turned_as_is(bar, colour, -std::f32::consts::FRAC_PI_4);
 }
 
 /// `text` cut at the end with an ellipsis to fit `w`, so a name keeps its start, and whether it
@@ -3335,8 +3474,8 @@ pub fn middle_ellipsis(p: &Painter<'_>, style: &TextStyle, text: &str, w: f32) -
     format!("{}\u{2026}{end}", chars[..n].iter().collect::<String>())
 }
 
-/// [`text_box_holding`], its characters shown as dots when `masked`, and `trail` kept clear of
-/// text at its right end.
+/// [`text_box_holding`], its characters shown as dots when `masked`, `trail` kept clear of text
+/// at its right end, and `hint` dim in it while it is empty and has not the keyboard.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn text_box_shown(
     p: &mut Painter<'_>,
@@ -3349,6 +3488,7 @@ fn text_box_shown(
     max: usize,
     masked: bool,
     trail: f32,
+    hint: &str,
 ) -> bool {
     use crate::edit;
     let dots = |t: &str| "\u{2022}".repeat(t.chars().count());
@@ -3421,6 +3561,13 @@ fn text_box_shown(
         }
     };
     if !focused {
+        if text.is_empty() && !hint.is_empty() {
+            let dim =
+                TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+            let shown = p.fit(&dim, hint, inner.w);
+            p.text_in(&dim, inner, Align::Left, &shown);
+            return false;
+        }
         let full = if masked { dots(text) } else { text.clone() };
         // Too long for the box: shortened in the middle, the end (a path's folder) kept whole.
         let shown = if masked {
@@ -3740,6 +3887,55 @@ mod tests {
         assert!(!combo.toggle, "Down is left to the open list");
         input.keys = vec![vk::ENTER];
         assert!(combo_frame(&mut input, &mut text, &mut focus, false).enter);
+    }
+
+    /// One frame of a filter box at (10, 10, 200, 24) with no art behind it.
+    fn filter_frame(input: &mut InputFrame, text: &mut String, focus: &mut u32) {
+        let art = Art::empty();
+        let colours = crate::colours::Colours::default();
+        let mut list = DrawList::default();
+        let mut p = Painter {
+            list: &mut list,
+            art: &art,
+            scale: 1.0,
+            screen: (800.0, 600.0),
+            fade: 1.0,
+        };
+        let mut ctx = Ctx {
+            time: 0.0,
+            dt: 1.0 / 60.0,
+            input,
+            colours: &colours,
+            hot: false,
+        };
+        let r = Rect::new(10.0, 10.0, 200.0, 24.0);
+        filter_box(&mut p, &mut ctx, r, text, focus, 7, "Search");
+        input.next_frame();
+    }
+
+    /// A filter box's Clear button empties it without taking the keyboard, and shows only while
+    /// it holds text; Escape in it empties it and lets the keyboard go.
+    #[test]
+    fn a_filter_box_is_emptied_by_its_clear_button_or_escape() {
+        let mut input = InputFrame::default();
+        let (mut text, mut focus) = ("pyreal".to_owned(), 0);
+        input.mouse = (200.0, 20.0);
+        input.pressed[0] = true;
+        filter_frame(&mut input, &mut text, &mut focus);
+        assert!(text.is_empty(), "{text}");
+        assert_eq!(focus, 0, "the button does not take the keyboard");
+        input.pressed[0] = true;
+        filter_frame(&mut input, &mut text, &mut focus);
+        assert_eq!(
+            focus, 7,
+            "an empty box has no button, so the press is the box's"
+        );
+        input.chars = vec!['m', 'o'];
+        filter_frame(&mut input, &mut text, &mut focus);
+        assert_eq!(text, "mo");
+        input.keys = vec![vk::ESCAPE];
+        filter_frame(&mut input, &mut text, &mut focus);
+        assert!(text.is_empty() && focus == 0, "{text:?} {focus}");
     }
 
     /// No text fitted to no room stays none, so a dropdown box with no name shows no ellipsis.

@@ -27,6 +27,7 @@ mod radar_land;
 mod retail_ui;
 mod selection;
 mod sense_marks;
+mod spell_bars;
 mod spell_dimming;
 mod tracker;
 mod warnings;

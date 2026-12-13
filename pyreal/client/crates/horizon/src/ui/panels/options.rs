@@ -112,6 +112,11 @@ const COLOUR_SCHEME_NOTE: &str = "Sets the colors of the windows, the HUD and th
 const POPOUTS_CAPTION: &str = "Allow Window Pop-Outs";
 const POPOUTS_NOTE: &str = "Puts a button on each window's title bar that moves the window into a window of its own on the desktop. Turning this off brings every popped-out window back into the game's window.";
 
+/// The caption of the switch that keeps each character's windows where it left them, and what it
+/// does.
+pub const REMEMBER_WINDOWS_CAPTION: &str = "Remember Open Windows and Positions";
+const REMEMBER_WINDOWS_NOTE: &str = "Each character's windows open where it left them, and the ones it left open open again when it comes into the world. Turned off, nothing is kept or opened again.";
+
 /// The caption of the status bar style's row, first under HUD, and what it does.
 const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
 const STATUS_STYLE_NOTE: &str = "Sets what the health, stamina and mana bars show.";
@@ -174,6 +179,11 @@ const SPELL_DIMMING_NOTE: &str =
 const COMBAT_AMMO_CAPTION: &str = "Show Ammunition in Combat";
 const COMBAT_AMMO_NOTE: &str =
     "Shows the arrows, bolts or darts you have equipped over the stance button when you fight with a missile weapon, and how many are left. A thrown weapon shows how many you hold.";
+
+/// The caption of the bar lock row, under spell dimming, and what it does.
+const BARS_LOCKED_CAPTION: &str = "Lock Bars";
+const BARS_LOCKED_NOTE: &str =
+    "Keeps your spell bars and shortcut bar from being changed by accident. Clicking a spell or shortcut uses it and picks nothing up. Hold Shift and drag to move one along a bar or off it. Spells and items can still be dragged onto the bars.";
 
 /// The caption of the effects ending soon row, under the worn-item comparison, and what it does.
 const EFFECTS_ENDING_CAPTION: &str = "Effects Ending Soon";
@@ -280,10 +290,14 @@ pub struct OptionsState {
     /// Whether windows can be popped out, and whether the host offers it at all.
     pub allow_popouts: bool,
     pub popouts_host: bool,
+    /// Whether each character's windows open where it left them.
+    pub remember_windows: bool,
     /// Whether spell bar slots dim for a missing component or a target out of range.
     pub spell_dimming: bool,
     /// Whether the ammunition slot shows over the stance button in the missile stance.
     pub combat_ammo: bool,
+    /// Whether spells stay where they are on the spell bars.
+    pub bars_locked: bool,
     /// Whether Item Counts shows on the HUD.
     pub item_counts: bool,
     /// Whether new loot goes into the packs its rules name.
@@ -2296,6 +2310,29 @@ Press Escape to leave it as it is.",
                                 .push((crate::options::POPOUTS_KEY.into(), on.to_string()));
                         }
                     }
+                    Line::RememberWindows => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            REMEMBER_WINDOWS_CAPTION,
+                            Some(REMEMBER_WINDOWS_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(REMEMBER_WINDOWS_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.remember_windows)
+                        {
+                            out.settings.push((
+                                crate::options::REMEMBER_WINDOWS_KEY.into(),
+                                on.to_string(),
+                            ));
+                        }
+                    }
                     Line::StatusStyle => {
                         use crate::ui::hud::StatusStyle;
                         self.caption(
@@ -2557,6 +2594,27 @@ Press Escape to leave it as it is.",
                             kit::checkbox(p, ctx, control, self.options_page.spell_dimming)
                         {
                             out.settings.push(("spell-dimming".into(), on.to_string()));
+                        }
+                    }
+                    Line::BarsLocked => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            BARS_LOCKED_CAPTION,
+                            Some(BARS_LOCKED_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(BARS_LOCKED_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.bars_locked)
+                        {
+                            out.settings
+                                .push((crate::options::BARS_LOCKED_KEY.into(), on.to_string()));
                         }
                     }
                     Line::CombatAmmo => {
@@ -3411,6 +3469,8 @@ enum Line {
     ColourScheme,
     /// Whether windows can be popped out, under the colour scheme.
     AllowPopouts,
+    /// Whether each character's windows open where it left them, under the colour scheme.
+    RememberWindows,
     /// What the vitals' bars read.
     StatusStyle,
     /// Whether the ring with the navigation arrow lies round the character.
@@ -3433,6 +3493,8 @@ enum Line {
     SpellDimming,
     /// Whether the ammunition slot shows over the stance button.
     CombatAmmo,
+    /// Whether spells stay where they are on the spell bars.
+    BarsLocked,
     /// Whether the Experience Tracker shows on the HUD.
     ExperienceTracker,
     /// Whether Item Counts shows on the HUD.
@@ -3766,6 +3828,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 push(Line::Scale);
                 push(Line::CursorSize);
                 push(Line::ColourScheme);
+                push(Line::RememberWindows);
             }
             // The window's size, which its own edges set, opens the Graphics tab.
             sheet::SCREEN_HEADING => push(Line::WindowSize),
@@ -3809,6 +3872,7 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
                 Line::ItemCounts,
                 Line::SortLoot,
                 Line::SpellDimming,
+                Line::BarsLocked,
                 Line::CombatAmmo,
             ]
             .into_iter()
@@ -4006,8 +4070,10 @@ mod hidden_tests {
     }
 
     #[test]
-    fn the_rynthsuite_box_starts_off() {
+    fn the_rynthsuite_box_follows_the_options_not_its_own_default() {
+        // The page's copy is set from the options every frame; the options start it on.
         assert!(!OptionsState::default().rynthsuite);
+        assert!(crate::options::HorizonOptions::default().rynthsuite);
     }
 
     #[test]

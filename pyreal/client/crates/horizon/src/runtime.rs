@@ -410,6 +410,14 @@ impl HorizonFrontEnd {
             .options_page
             .settings_dir
             .clone_from(&self.ui.hud.settings_dir);
+        // The hotkeys are the PC's, kept beside the interface's settings.
+        let hotkeys = self
+            .ui
+            .hud
+            .settings_dir
+            .as_ref()
+            .map(|d| d.join(crate::ui::hotkeys::FILE_NAME));
+        self.ui.windows.hotkeys.load(hotkeys);
         self.ui.hud.log_out_text = self.strings.text(
             &store,
             pyreal_ui_logic::panels::logout::STRING_TABLE_ENUM,
@@ -550,6 +558,8 @@ impl HorizonFrontEnd {
     pub fn focus_lost(&mut self) {
         let f = &mut self.frame_input;
         (f.ctrl, f.shift, f.alt) = (false, false, false);
+        // No key-ups come for the keys still down.
+        self.ui.windows.hotkeys.tracker.reset();
     }
 
     /// The clipboard's text, for this frame's paste key.
@@ -728,6 +738,30 @@ impl HorizonFrontEnd {
         // While the HUD is being laid out the pointer, the wheel and the keys are the layout's:
         // nothing goes on to the game but a release, so nothing stays held.
         let laying_out = self.ui.windows.is_open(crate::ui::panels::WindowId::Layout);
+        // A key a hotkey takes, or the hotkeys editor's capture, goes nowhere else: neither to
+        // the game's key map nor to the interface. The key bindings page's capture comes first.
+        // Hotkeys are RynthSuite's, so none fires while Enable RynthSuite is off.
+        if let HostEvent::KeyboardInput { key, pressed, .. } = event {
+            if !self.capturing_key() {
+                let may_fire = !laying_out && self.ui.options.rynthsuite;
+                let f = &self.frame_input;
+                let mods = crate::ui::hotkeys::Mods::held(f.ctrl, f.alt, f.shift);
+                let typing = self.ui.text_focus || self.ui.panes.typing();
+                let in_world = self.in_gameplay();
+                if self.ui.windows.hotkeys.key(
+                    key.virtual_key,
+                    key.scan_code,
+                    *pressed,
+                    mods,
+                    in_world,
+                    typing,
+                    may_fire,
+                ) {
+                    self.player_input.pressed = true;
+                    return Routed { forward: false };
+                }
+            }
+        }
         // A held Enter's repeats neither send the line it opened nor open it again.
         if let HostEvent::KeyboardInput { key, pressed, .. } = event {
             if key.virtual_key == crate::ui::input::vk::ENTER && !self.frame_input.alt {
@@ -940,7 +974,10 @@ impl HorizonFrontEnd {
         }
         let laying_out = self.ui.windows.is_open(crate::ui::panels::WindowId::Layout);
         self.tele_pointer = mouse;
-        if gameplay && !self.ui.pointer_over_ui && !laying_out && !self.ui.windows.admin.map_armed {
+        // An item carried over the world hovers too, so what a drop would reach is lit, as
+        // retail named it while dragging.
+        let over_world = !self.ui.pointer_over_ui || self.ui.drag_over_world;
+        if gameplay && over_world && !laying_out && !self.ui.windows.admin.map_armed {
             cx.hover(mouse, None, true, now);
         }
         rest
@@ -1434,6 +1471,7 @@ impl HorizonFrontEnd {
             }
             if let Some(id) = self.ground {
                 state.loot = crate::state::loot(&view, id);
+                state.loot_on_behalf = view.used_on_behalf() == Some(id);
                 state.loot_packs = crate::state::loot_packs(&view, id);
                 state.loot_look = state
                     .loot
@@ -1798,6 +1836,9 @@ impl HorizonFrontEnd {
                 }
                 "spell-dimming" => options.spell_dimming = value == "true",
                 "combat-ammo" => options.combat_ammo = value == "true",
+                crate::options::BARS_LOCKED_KEY | crate::options::SPELL_BARS_LOCKED_KEY => {
+                    options.bars_locked = value == "true";
+                }
                 "dual-wield-main-hand" => options.dual_wield_main_hand = value == "true",
                 crate::ui::panels::xp_tracker::ON_KEY => {
                     options.experience_tracker = value == "true";
@@ -1811,6 +1852,9 @@ impl HorizonFrontEnd {
                 "compare-worn" => options.compare_worn = value == "true",
                 crate::options::SKILL_FORMULAS_KEY => options.skill_formulas = value == "true",
                 crate::options::POPOUTS_KEY => options.allow_popouts = value == "true",
+                crate::options::REMEMBER_WINDOWS_KEY => {
+                    options.remember_windows = value == "true";
+                }
                 "item-counts" => options.item_counts = value == "true",
                 "sort-loot" => options.sort_loot = value == "true",
                 "effects-ending" => {

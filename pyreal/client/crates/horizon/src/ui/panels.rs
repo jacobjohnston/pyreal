@@ -35,6 +35,7 @@ mod enlighten;
 mod examine;
 pub mod file_exchange;
 pub mod group;
+pub(crate) mod hotkey_actions;
 pub mod info;
 pub mod item_counts;
 pub mod item_rules;
@@ -60,6 +61,7 @@ pub mod pack_filter;
 pub mod pack_names;
 pub mod pack_search;
 pub mod pad_items;
+pub mod places;
 pub mod popout;
 mod reading;
 pub mod recap;
@@ -531,11 +533,14 @@ pub struct Windows {
     pub asked_note: Option<String>,
     /// Whether the player can pop panels out into windows of their own here ([`popout`]), the
     /// panels they have, where their windows last stood and what is kept of both for the
-    /// character; and where each panel's Pop Out pip or Dock button was last drawn, for tests.
+    /// character; and where each panel's Pop Out or Dock pip was last drawn, for tests.
     pub popouts_offered: bool,
     pub popped: std::collections::BTreeSet<WindowId>,
     pub popout_places: std::collections::BTreeMap<WindowId, (i32, i32)>,
     popout_saved: popout::saved::Saved,
+    /// Where each window in the game's window was left and whether it was open, kept for the
+    /// character ([`places`]).
+    places: places::Places,
     pub popout_buttons: std::collections::BTreeMap<WindowId, Rect>,
     /// The windows a plugin hides ([`crate::retail_ui`]): open still, but neither drawn nor
     /// taking the pointer while it does.
@@ -637,12 +642,13 @@ pub struct Windows {
     shown_order: Vec<pyreal_primitives::ObjectId>,
     group_menu: bool,
     pub group_asked: Option<group::GroupAsked>,
-    /// The vendor window: whether it is up for the game's shop, its tab and type filter, the
-    /// stock row chosen and how many of it, the basket row chosen, the lists' scrolls, and the
+    /// The vendor window: whether it is up for the game's shop, its tab, type filter and search,
+    /// the stock row chosen and how many of it, the basket row chosen, the lists' scrolls, and the
     /// stock rows' stack sizes as last sent.
     vendor_shown: bool,
     vendor_tab: usize,
     vendor_filter: usize,
+    vendor_search: String,
     /// The vendor's category list while it is open: the box it hangs from and its first row shown.
     vendor_filter_menu: Option<(Rect, usize)>,
     vendor_selected: Option<pyreal_primitives::ObjectId>,
@@ -679,6 +685,8 @@ pub struct Windows {
     fellow_selected: Option<pyreal_primitives::ObjectId>,
     friend_selected: Option<pyreal_primitives::ObjectId>,
     allegiance_selected: Option<pyreal_primitives::ObjectId>,
+    /// The vassals whose branch the Allegiance window shows opened.
+    allegiance_open: std::collections::BTreeSet<pyreal_primitives::ObjectId>,
     /// How far the fellowship's members, the friends, the squelches and the vassals are scrolled.
     fellows_scroll: f32,
     friends_scroll: f32,
@@ -816,6 +824,10 @@ pub struct Windows {
     pub loot_editor: loot_editor::LootEditorPanel,
     /// The RynthSuite Settings window: RynthAi's Settings with a row for each of its settings.
     pub rynth_settings: rynth_settings::RynthSettingsPanel,
+    /// Whether the RynthSuite windows show what isn't ported yet: the build's `rynth-unported`.
+    pub rynth_unported: pyreal_rynthai_panel::Unported,
+    /// The player's hotkeys, which the Settings window's Hotkeys tab edits.
+    pub hotkeys: crate::ui::hotkeys::Hotkeys,
     /// The Level VIII Scrolls window.
     pub scribe: scribe::ScribePanel,
     /// The buyer's Player Shop window: what the host handed over, what the player asked of it,
@@ -955,6 +967,20 @@ impl Windows {
         }
         self.order.retain(|w| *w != id);
         self.order.push(id);
+    }
+
+    /// Opens window `id` behind every other window, out of the way of the one in use: the loot
+    /// window for a corpse Auto-Loot opens, every few seconds. A click raises it as any other.
+    /// One already open keeps its place.
+    pub fn open_behind(&mut self, id: WindowId, now: f64) {
+        if !self.offers(id) || self.is_open(id) {
+            return;
+        }
+        let s = self.states.entry(id).or_default();
+        s.open = true;
+        s.opened_at = now;
+        self.order.retain(|w| *w != id);
+        self.order.insert(0, id);
     }
 
     /// Where each open window is on screen, bottom first, as last placed.
@@ -2212,20 +2238,18 @@ impl Windows {
         } else {
             keep.x
         };
-        kit::text_box(
+        kit::filter_box(
             p,
             ctx,
             search,
             &mut self.pack_search,
             &mut self.typing_field,
             PACK_SEARCH_FIELD,
+            "Search",
         );
-        if self.pack_search.is_empty() && self.typing_field != PACK_SEARCH_FIELD {
-            let hint =
-                TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-            p.text_in(&hint, search.offset(6.0 * k, 0.0), Align::Left, "Search");
-        }
-        if ctx.input.hover(&search) {
+        // The Clear button's own tooltip shows over it.
+        let on_clear = !self.pack_search.is_empty() && ctx.input.hover(&kit::clear_rect(search));
+        if ctx.input.hover(&search) && !on_clear {
             self.tip = Some((
                 "Search".into(),
                 vec![

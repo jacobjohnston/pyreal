@@ -59,8 +59,6 @@ pub(super) const EXPRESSION_TIP: [&str; 3] = [
     "Type it and press Enter; empty matches by name alone.",
 ];
 const NO_RESET: &str = "This world doesn't let the client keep what you observe.";
-const NO_TIER: &str = "Only a RynthCore server plugin tells a monster's difficulty tier; Pyreal's \
-                       worlds send none, so there is nothing to choose.";
 
 const NAME_RULE_TIP: &str = "A rule covers every monster whose name contains it. The first match \
                              from the top decides; a monster's own rule wins over all of them.";
@@ -219,8 +217,7 @@ impl Pen<'_, '_, '_, '_> {
         let nearby = at(search.right() + gap, 110.0, self);
         let prefer = at(nearby.right() + gap, 150.0, self);
         // Adding and the stats keep to the right.
-        let tier = Rect::new(x + w - self.u(90.0), y, self.u(90.0), h);
-        let reset = Rect::new(tier.x - gap - self.u(100.0), y, self.u(100.0), h);
+        let reset = Rect::new(x + w - self.u(100.0), y, self.u(100.0), h);
         let add = Rect::new(reset.x - gap - self.u(196.0), y, self.u(196.0), h);
 
         let filter = self
@@ -235,13 +232,14 @@ impl Pen<'_, '_, '_, '_> {
         }
         let mut words = std::mem::take(&mut self.s.search);
         let mut focus = self.s.focus;
-        self.entry(
+        flat::entry(
+            &mut self.ui,
             "search",
             search,
             &mut words,
             &mut focus,
             SEARCH_BOX,
-            "Search monster",
+            flat::Entry::filter("Search monster"),
         );
         self.s.focus = focus;
         self.s.search = words;
@@ -283,7 +281,6 @@ impl Pen<'_, '_, '_, '_> {
         if self.key("reset stats", reset, "Reset stats", look) {
             self.open(Popup::new(Pop::ResetStats, reset));
         }
-        self.key("tier", tier, "Tier: none", Look::Off(NO_TIER));
         y + h + self.u(10.0)
     }
 

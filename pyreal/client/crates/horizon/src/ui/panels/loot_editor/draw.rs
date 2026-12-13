@@ -181,10 +181,7 @@ impl Pen<'_, '_, '_> {
         y += h + self.u(6.0);
         // The search and the action filter.
         let sr = Rect::new(x0, y, self.u(230.0), h);
-        let entry = Entry {
-            hint: "Search names and requirements",
-            ..Entry::default()
-        };
+        let entry = Entry::filter("Search names and requirements");
         flat::entry(
             &mut self.ui,
             "search",
@@ -704,6 +701,7 @@ impl Pen<'_, '_, '_> {
             hint: "",
             max: 256,
             unit: "",
+            clear: false,
         };
         if let Some(typed) = self.typed(
             &format!("at {at}"),
@@ -1767,14 +1765,11 @@ impl Pen<'_, '_, '_> {
             if self.s.focus == 0 {
                 self.s.focus = FILTER_BOX;
             }
-            let entry = Entry {
-                hint: if numbers {
-                    "Type to filter, or a number"
-                } else {
-                    "Type to filter"
-                },
-                ..Entry::default()
-            };
+            let entry = Entry::filter(if numbers {
+                "Type to filter, or a number"
+            } else {
+                "Type to filter"
+            });
             let entered = flat::entry(
                 &mut self.ui,
                 "list filter",

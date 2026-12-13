@@ -22,9 +22,6 @@ use crate::ui::{Face, Ui};
 const PAD: f32 = 5.0;
 const ITEM_H: f32 = 24.0;
 
-/// Pop-out's tooltip line: the window opens docked until the client can pop windows out.
-pub const NOT_YET_POP_OUT: &str = "Not in Pyreal yet. The dashboard stays in the game's window.";
-
 /// What a menu row does.
 #[derive(Debug, Clone)]
 enum Act {
@@ -35,6 +32,8 @@ enum Act {
     Open(Popup, String),
     /// Nothing behind it here.
     None,
+    /// Not ported to Pyreal yet: greyed, and left out of builds without the `unported` feature.
+    Unported,
     /// Not usable now, and why (its tooltip).
     Not(String),
 }
@@ -85,7 +84,14 @@ pub fn frame(ui: &mut Ui<'_, '_, '_>, view: &View, state: &mut State, out: &mut 
     ui.clear_tip();
     let rect = match popup {
         Popup::Options => options(ui, view, state, out, at),
-        Popup::Char => list(ui, state, out, at, 200.0, &char_items(view)),
+        Popup::Char => list(
+            ui,
+            state,
+            out,
+            at,
+            200.0,
+            &ported_only(view, char_items(view)),
+        ),
         Popup::Side(d) => {
             let right = drawers::side_of(state, d) == Side::Right;
             let items = [Item::new(
@@ -112,6 +118,13 @@ pub fn frame(ui: &mut Ui<'_, '_, '_>, view: &View, state: &mut State, out: &mut 
         Popup::Pins => pins(ui, state, out, at),
         Popup::Hunt => crate::hunt::window(ui, view, state, out, at),
     };
+    // Escape closes a menu or list that didn't take it itself; the Outdoor Hunt window's number
+    // boxes see it without taking it.
+    if popup != Popup::Hunt && ui.ctx.input.take_key(pyreal_ui_kit::input::vk::ESCAPE) {
+        state.popup = None;
+        state.popup_rect = None;
+        return;
+    }
     ui.ctx.input.popup(rect);
     state.popup_rect = Some(rect);
 }
@@ -153,7 +166,7 @@ fn item_row(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, it: &Item, x: f32, y: f32, 
     let t = ui.t;
     let h = ui.px(ITEM_H);
     let r = Rect::new(x, y, w, h);
-    let usable = !matches!(it.act, Act::None | Act::Not(_));
+    let usable = !matches!(it.act, Act::None | Act::Not(_) | Act::Unported);
     let hit = ui.hit(&format!("menu {}", it.label), r, usable);
     if hit.over {
         if usable {
@@ -227,8 +240,16 @@ fn act(state: &mut State, out: &mut Output, a: Act) {
                 drawers::toggle(state, d, out);
             }
         }
-        Act::None | Act::Not(_) => {}
+        Act::None | Act::Not(_) | Act::Unported => {}
     }
+}
+
+/// `items` without the ones not ported yet, unless the host shows them.
+fn ported_only(view: &View, mut items: Vec<Item>) -> Vec<Item> {
+    if !view.unported {
+        items.retain(|i| !matches!(i.act, Act::Unported));
+    }
+    items
 }
 
 /// A plain menu of `items`, `w` RynthAi pixels wide.
@@ -273,6 +294,34 @@ fn list(
 
 // ── Options ───────────────────────────────────────────────────────────
 
+/// The options menu's Pop out row, or its Dock row while the dashboard is out.
+fn pop_out_item(view: &View) -> Item {
+    let tip = "Pop the dashboard out into a window of its own.";
+    match (&view.pop_out.not, view.pop_out.on) {
+        (Some(why), _) => Item::new(
+            Glyph::ArrowSquareOut,
+            "Pop out",
+            "",
+            tip,
+            Act::Not(why.clone()),
+        ),
+        (None, true) => Item::new(
+            Glyph::ArrowSquareOut,
+            "Dock",
+            "",
+            "Put the dashboard back in the game's window.",
+            Act::Ask(Request::PopOut(false)),
+        ),
+        (None, false) => Item::new(
+            Glyph::ArrowSquareOut,
+            "Pop out",
+            "",
+            tip,
+            Act::Ask(Request::PopOut(true)),
+        ),
+    }
+}
+
 fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
     let has = |w| view.has(w);
     let open_or_none = |w: Window| {
@@ -282,28 +331,29 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             Act::None
         }
     };
+    let open_or_unported = |w: Window| {
+        if has(w) {
+            Act::Ask(Request::Toggle(w))
+        } else {
+            Act::Unported
+        }
+    };
     let main = vec![
         Item::new(
             Glyph::Magnifier,
             "Find a feature",
             "",
             "Find a feature: search every setting and window by name.",
-            Act::None,
+            Act::Unported,
         ),
         Item::new(
             Glyph::Code,
             "Classic look",
             "",
             "The Classic look: RynthAi's tabbed window.",
-            Act::None,
+            Act::Unported,
         ),
-        Item::new(
-            Glyph::ArrowSquareOut,
-            "Pop out",
-            "",
-            &format!("Pop the dashboard out into a window of its own.\n{NOT_YET_POP_OUT}"),
-            Act::None,
-        ),
+        pop_out_item(view),
         Item::new(
             Glyph::Info,
             "Why is it doing that?",
@@ -322,18 +372,11 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             open_or_none(Window::Items),
         ),
         Item::new(
-            Glyph::MapTrifold,
-            "ACMAPS maps",
-            "",
-            "Your own ACMAPS maps of dungeons.",
-            Act::None,
-        ),
-        Item::new(
             Glyph::Hourglass,
             "Timed commands",
             "",
             "Commands said on a timer.",
-            Act::None,
+            Act::Unported,
         ),
         Item::new(
             Glyph::SquaresFour,
@@ -347,7 +390,7 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             "Trade shop",
             "",
             "Sell from a shop of your own.",
-            open_or_none(Window::TradeShop),
+            open_or_unported(Window::TradeShop),
         ),
         Item::new(
             Glyph::Sword,
@@ -365,7 +408,7 @@ fn options_items(view: &View, state: &State) -> (Vec<Item>, Vec<Item>) {
             "Clear busy",
             "",
             "Clear the client's busy state when it sticks.",
-            Act::None,
+            Act::Unported,
         ),
         Item::new(
             Glyph::Warning,
@@ -465,6 +508,7 @@ fn options(
     let w = ui.px(232.0);
     let pad = ui.px(PAD);
     let (main, shows) = options_items(view, state);
+    let main = ported_only(view, main);
     let step_h = ui.px(24.0);
     let n = f32::from(u16::try_from(main.len() + shows.len()).unwrap_or(u16::MAX));
     let h = 2.0 * pad + 2.0 * step_h + 2.0 * ui.px(9.0) + n * ui.px(ITEM_H);
@@ -600,6 +644,8 @@ fn char_items(view: &View) -> Vec<Item> {
     let win = |icon, label: &str, w: Window| {
         let act = if view.has(w) {
             Act::Ask(Request::Toggle(w))
+        } else if w == Window::Characters {
+            Act::Unported
         } else {
             Act::None
         };
@@ -638,14 +684,14 @@ fn char_items(view: &View) -> Vec<Item> {
             "Pets",
             "",
             "Your pets and summons.",
-            Act::None,
+            Act::Unported,
         ),
         Item::new(
             Glyph::Flask,
             "Crafting",
             "",
             "Recipes and what you can make.",
-            Act::None,
+            Act::Unported,
         ),
         win(Glyph::User, "Fellowship", Window::Fellowship),
         win(Glyph::Star, "Skills", Window::Skills),
@@ -666,7 +712,7 @@ fn char_items(view: &View) -> Vec<Item> {
             "Global Inventory",
             "",
             "Every character's items.",
-            Act::None,
+            Act::Unported,
         ),
         win(Glyph::User, "Characters", Window::Characters),
     ]
@@ -1124,12 +1170,8 @@ fn pick(
         &mut state.pick_search,
         &mut state.pick_focus,
         PICK_SEARCH,
-        flat::Entry::words(),
+        flat::Entry::filter("Search"),
     );
-    if state.pick_search.is_empty() && state.pick_focus != PICK_SEARCH {
-        let f = ui.style(Face::Narrow11, t.faint, 0.0);
-        ui.text(f, search.x + ui.px(7.0), search.y, sh, "Search");
-    }
     let rows = pick_rows(&row.items, &state.pick_search);
     let area = Rect::new(
         x + pad,
@@ -1217,7 +1259,7 @@ fn pins(ui: &mut Ui<'_, '_, '_>, state: &mut State, out: &mut Output, at: (f32, 
         &mut state.search,
         &mut state.search_focus,
         0x5259_4e01,
-        flat::Entry::words(),
+        flat::Entry::filter("Search"),
     );
     let mut c = Canvas::new();
     let area = Rect::new(x + pad, y + pad + ui.px(26.0), w - 2.0 * pad, n * ih);

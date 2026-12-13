@@ -6,9 +6,10 @@
 //! Every panel is docked until the player pops it out with the pip on its title bar. A popped-out
 //! panel stays open: it is drawn on its own window instead of the game's, in the frame it has
 //! there, takes the pointer there and none here, and goes back where it stood in the game's window
-//! when its Dock button is pressed. Its close button closes it, and opened again it is in its own
-//! window, where that stood. What it asks of the game goes the way a docked panel's does. Which
-//! panels were out, and where, is kept for each character ([`saved`]).
+//! when the Dock pip that stands there in its Pop Out pip's place is pressed. Its close button
+//! closes it, and opened again it is in its own window, where that stood. What it asks of the game
+//! goes the way a docked panel's does. Which panels were out, and where, is kept for each
+//! character ([`saved`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,9 +28,6 @@ use crate::ui::{colours::Colours, surface, Drag, HorizonUi, Outcome, Screen};
 
 pub mod saved;
 
-/// The room under a popped-out panel's contents its Dock button stands in, in layout units.
-pub const FOOT: f32 = 40.0;
-
 /// Where a pointer that is not over a popped-out window stands.
 const NOWHERE: (f32, f32) = (-1.0e6, -1.0e6);
 
@@ -38,9 +36,8 @@ const NOWHERE: (f32, f32) = (-1.0e6, -1.0e6);
 const HOLD: f32 = 4.0;
 
 /// The name panel `id` is kept by, if it is one that can be popped out. Every window of the
-/// client's own is but the HUD Layout, which arranges the game's window, and RynthAi's dashboard,
-/// which stands bare, with no title bar to pop it out from; a plugin's windows are their
-/// plugin's.
+/// client's own is but the HUD Layout, which arranges the game's window; a plugin's windows are
+/// their plugin's.
 #[must_use]
 pub const fn kept_name(id: WindowId) -> Option<&'static str> {
     Some(match id {
@@ -80,13 +77,14 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::RynthSettings => "rynth-settings",
         WindowId::Scribe => "scribe",
         WindowId::CommandButtons => "command-buttons",
-        WindowId::Layout | WindowId::RynthAi | WindowId::Plugin(_) => return None,
+        WindowId::RynthAi => "rynthai",
+        WindowId::Layout | WindowId::Plugin(_) => return None,
     })
 }
 
 /// Whether a panel left open in its own window is opened again with the character: one the player
 /// opens at any time, not one the game opens on something that will be gone by then.
-const fn reopens(id: WindowId) -> bool {
+pub(super) const fn reopens(id: WindowId) -> bool {
     matches!(
         id,
         WindowId::Character
@@ -109,6 +107,7 @@ const fn reopens(id: WindowId) -> bool {
             | WindowId::RynthSettings
             | WindowId::Scribe
             | WindowId::CommandButtons
+            | WindowId::RynthAi
     )
 }
 
@@ -127,38 +126,6 @@ pub fn host_id(id: WindowId) -> Option<u32> {
 pub fn panel_of(n: u32) -> Option<WindowId> {
     let id = *WindowId::ALL.get(usize::try_from(n).ok()?)?;
     kept_name(id).map(|_| id)
-}
-
-/// `body`'s contents and, under them, the room its Dock button stands in.
-#[must_use]
-pub fn split_foot(body: Rect, k: f32) -> (Rect, Rect) {
-    let foot = (FOOT * k).min(body.h);
-    let content = Rect::new(body.x, body.y, body.w, body.h - foot);
-    (content, Rect::new(body.x, content.bottom(), body.w, foot))
-}
-
-/// The Dock button in the room `foot`.
-#[must_use]
-pub fn foot_button(foot: Rect, k: f32) -> Rect {
-    Rect::new(
-        foot.right() - 120.0 * k,
-        foot.y + 5.0 * k,
-        110.0 * k,
-        30.0 * k,
-    )
-}
-
-/// A RynthSuite window's Dock key in the room `foot`, at `k` screen pixels to its pixel: a flat
-/// key against the right, as tall as the kit's controls.
-#[must_use]
-pub fn flat_foot_key(foot: Rect, k: f32) -> Rect {
-    let (w, h) = (64.0 * k, pyreal_rynthai_panel::flat::CONTROL_H * k);
-    Rect::new(
-        (foot.right() - w).round(),
-        (foot.y + (foot.h - h) / 2.0).round(),
-        w.round(),
-        h.round(),
-    )
 }
 
 /// What one window's pointer keeps to itself: what it rests on, and the boxes opened on its
@@ -292,12 +259,19 @@ impl Windows {
     }
 
     /// The size of popped-out panel `id`'s window, in the pixels `p` draws the game's window in:
-    /// its window as it stands there, title bar and all, and the room for Dock.
+    /// its window as it stands there, title bar and all.
     fn popped_size(&self, p: &Painter<'_>, id: WindowId) -> (u32, u32) {
-        let ((w, h), _) = self.geometry_of(id);
+        let ((mut w, mut h), _) = self.geometry_of(id);
+        // The dashboard's open menu or list, which no window but its own can show, fits in it.
+        if id == WindowId::RynthAi {
+            if let Some((right, bottom)) = self.rynthai.popped_reach {
+                w = w.max(right);
+                h = h.max(bottom);
+            }
+        }
         let k = p.scale;
         let wide = w * k;
-        let tall = (h + FOOT) * k;
+        let tall = h * k;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         // LINT-OK: a panel's size in pixels, positive and small.
         let size = (wide.round().max(1.0) as u32, tall.round().max(1.0) as u32);
@@ -317,8 +291,8 @@ impl Windows {
     }
 
     /// Popped-out panel `id` on its own window, which is the painter's whole screen: the frame it
-    /// has in the game's window, its contents, Dock under them, and over them what a panel opens
-    /// on itself. Its close button closes the panel, which stays popped out. `typing` when one of
+    /// has in the game's window with a Dock pip for its Pop Out pip, its contents, and over them
+    /// what a panel opens on itself. Its close button closes the panel, which stays popped out. `typing` when one of
     /// its text boxes had the keyboard as it was last drawn; `held` where the pointer took hold of
     /// the title bar. Whether the window is now to be moved with the pointer.
     #[allow(clippy::too_many_arguments)]
@@ -367,9 +341,11 @@ impl Windows {
             pos: Some((0.0, 0.0)),
             // Open long since: the desktop's window is not faded in.
             opened_at: ctx.time - 1.0,
+            pop_out: true,
+            popped: true,
             ..kit::WindowState::default()
         };
-        // A RynthSuite window's theme and size, for its frame and its Dock key.
+        // A RynthSuite window's theme and size, for its frame.
         let flat = super::rynthai::flat_glyph(id).map(|glyph| {
             let theme = pyreal_rynthai_panel::theme::Theme::of(
                 ctx,
@@ -382,7 +358,32 @@ impl Windows {
             };
             (glyph, theme, size)
         });
+        let dash = id == WindowId::RynthAi;
         let win = match flat {
+            // The dashboard stands bare, on a ground of its own colour that fills the window:
+            // it is held by its header, docked by its Dock chip and closed by its X
+            // ([`Windows::rynthai_window`]).
+            None if dash => {
+                let theme = pyreal_rynthai_panel::theme::Theme::of(
+                    ctx,
+                    self.options_page.rynth_colours.custom(),
+                );
+                let size = self.rynthai.state.prefs.size;
+                let mut ui = pyreal_rynthai_panel::ui::Ui::with_theme(p, ctx, size, theme);
+                pyreal_rynthai_panel::flat::ground(&mut ui, all, 1.0);
+                let _ = ui.finish();
+                ctx.input
+                    .nav
+                    .layer(all, "RynthAi", pyreal_ui_kit::nav::PanelKind::Window);
+                kit::WindowOut {
+                    body: all,
+                    rect: all,
+                    closed: false,
+                    minimize: false,
+                    pop_out: false,
+                    pop_out_at: None,
+                }
+            }
             Some((glyph, theme, size)) => {
                 let look = pyreal_rynthai_panel::flat::Frame {
                     title: &title,
@@ -410,26 +411,14 @@ impl Windows {
             ),
         };
         ctx.input.nav.rename(id.title());
-        let (content, foot) = split_foot(win.body, k);
-        self.window_body(p, ctx, state, id, content, out);
-        let docked = match flat {
-            Some((_, theme, size)) => {
-                let mut ui = pyreal_rynthai_panel::ui::Ui::with_theme(p, ctx, size, theme);
-                let button = flat_foot_key(foot, ui.k);
-                self.popout_buttons.insert(id, button);
-                let look = pyreal_rynthai_panel::flat::Look::Plain;
-                let docked = pyreal_rynthai_panel::flat::key(&mut ui, "dock", button, "Dock", look);
-                ui.flush_text();
-                let _ = ui.finish();
-                docked
+        self.window_body(p, ctx, state, id, win.body, out);
+        if let Some(pip) = win.pop_out_at {
+            self.popout_buttons.insert(id, pip);
+            if ctx.input.hover(&pip) {
+                self.tip = Some(("Dock".to_owned(), Vec::new()));
             }
-            None => {
-                let button = foot_button(foot, k);
-                self.popout_buttons.insert(id, button);
-                kit::button(p, ctx, button, "Dock", true)
-            }
-        };
-        if docked {
+        }
+        if win.pop_out {
             self.dock(id);
         }
         ctx.input.occluders.clear();
@@ -443,7 +432,15 @@ impl Windows {
         if win.closed {
             self.close(id);
         }
-        if frame.grab.is_some() {
+        if dash {
+            // What its open menu or list reaches to, for the window's size.
+            self.rynthai.popped_reach = self
+                .rynthai
+                .state
+                .popup_rect
+                .map(|r| (r.right() / k, r.bottom() / k));
+        }
+        if frame.grab.is_some() || std::mem::take(&mut self.rynthai.popped_hold) {
             *held = Some(ctx.input.mouse);
         }
         if !ctx.input.down[0] {
@@ -532,6 +529,10 @@ pub struct Pane {
     pub drag: Option<Drag>,
     /// The player took hold of its title bar and pulled, in the frame last drawn.
     pub moving: bool,
+    /// How far its window is to move, in its pixels: [`PopoutRequest::shift`].
+    ///
+    /// [`PopoutRequest::shift`]: pyreal_client_contract::window::PopoutRequest::shift
+    pub shift: (i32, i32),
     /// Where the pointer took hold of its title bar, while it has not yet pulled.
     held: Option<(f32, f32)>,
     /// Where it shows the paper doll, and how many quads of its list are under it.
@@ -558,6 +559,7 @@ impl Default for Pane {
             blur: false,
             drag: None,
             moving: false,
+            shift: (0, 0),
             held: None,
             doll: None,
             drops: Vec::new(),
@@ -854,6 +856,7 @@ pub fn draw(
         pane.list.clear();
         pane.doll = None;
         pane.moving = false;
+        pane.shift = (0, 0);
         let Some(host) = pane.host.filter(|h| h.size.0 > 0 && h.size.1 > 0) else {
             continue;
         };
@@ -911,6 +914,10 @@ pub fn draw(
             &mut pane.held,
             out,
         );
+        if id == WindowId::RynthAi {
+            let shift = std::mem::take(&mut windows.rynthai.popped_shift);
+            pane.shift = (pyreal_primitives::num::to_i32(shift.round()), 0);
+        }
         if let Some(ghost) = frame.ghost.filter(|g| g.over == At::Pane(id)) {
             ghost.draw(&mut paint);
         }

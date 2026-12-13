@@ -282,6 +282,12 @@ impl Painter<'_> {
         self.list.fill(dst, c);
     }
 
+    /// [`Self::fill_as_is`] turned `turn` radians clockwise about its centre.
+    pub fn fill_turned_as_is(&mut self, dst: Rect, colour: Argb, turn: f32) {
+        let c = self.a(colour);
+        self.list.fill_turned(dst, c, turn);
+    }
+
     /// A frame of `width` around the inside of `dst`.
     pub fn outline(&mut self, dst: Rect, width: f32, colour: Argb) {
         self.fill(Rect::new(dst.x, dst.y, dst.w, width), colour);
