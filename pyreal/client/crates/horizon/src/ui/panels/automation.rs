@@ -150,6 +150,9 @@ pub enum AutomationRequest {
     Knob(&'static str, String),
     /// One of the `/ra` words, done as if typed: about what is selected or carried.
     Word(Vec<String>),
+    /// Open the plugin panel (`/plugin`), which lists the Lua scripts and plugins: RynthAi's Lua
+    /// button.
+    PluginPanel,
 }
 
 /// A row of the RynthAi panel's Loaded files drawer, whose files have a file menu.
@@ -239,8 +242,8 @@ pub struct Automation {
     requests: Vec<AutomationRequest>,
     path: Option<PathBuf>,
     loaded_for: Option<String>,
-    /// Low-Power Mode turns on by itself while Auto-Buff or unattended Auto-Combat runs and Pyreal
-    /// isn't the active window.
+    /// Low-Power Mode turns on by itself while automation runs and Pyreal isn't the active window:
+    /// RynthSuite's Video patch row.
     pub low_power_switch: bool,
     /// The player's changes to Auto-Combat's rules and hunt, oldest first.
     combat_requests: Vec<CombatRequest>,

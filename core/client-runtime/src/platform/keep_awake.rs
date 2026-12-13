@@ -3,8 +3,8 @@
 //! [`crate::platform::keep_awake::KeptAwake`], which takes them as automation starts and
 //! gives them back the moment it stops.
 
-/// The system's hold on sleep. On a Mac, an activity that keeps App Nap from slowing the client
-/// and allows idle sleep, plus an idle-sleep assertion while on mains power; on Windows, the
+/// The system's hold on sleep. On a Mac, an activity that keeps App Nap and timer coalescing from
+/// slowing the client and allows idle sleep, plus an idle-sleep assertion while on mains power; on Windows, the
 /// system flag of `SetThreadExecutionState`. Neither keeps the display on.
 pub trait KeepAwake: std::fmt::Debug {
     /// Take the hold.

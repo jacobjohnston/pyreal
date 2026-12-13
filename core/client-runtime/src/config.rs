@@ -456,8 +456,9 @@ pub struct Config {
     /// `pyreal-client` the offline one.
     pub connect: bool,
     /// `--low-power [buff|combat|idle]`: Low-Power Mode held on from the first frame, whatever
-    /// the window's focus, ticking at a buff bot's rate unless another is named, for the power
-    /// runs ([`crate::low_power::LowPower::set_held`]).
+    /// the window's focus, ticking at a buff bot's rate unless another is named, with the
+    /// keep-awake hold running automation takes, for the power runs
+    /// ([`crate::low_power::LowPower::set_held`]).
     pub low_power: Option<u32>,
     /// `--play-world`, `--play-account` and `--play-character`: a client Play Several started,
     /// which signs in to the saved world as the account with its kept password and enters the

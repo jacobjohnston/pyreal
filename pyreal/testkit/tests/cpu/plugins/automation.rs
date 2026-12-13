@@ -112,7 +112,11 @@ fn each_request_reaches_the_engine_exactly_once() {
     ask(&mut run, Ask::Panic);
     run.advance(5.0);
     assert_eq!(
-        count(&mut run, LineKind::Note, "Auto-Buff was turned on."),
+        count(
+            &mut run,
+            LineKind::Note,
+            "Auto-Buff was turned on, with Auto-Heal."
+        ),
         2
     );
     assert_eq!(count(&mut run, LineKind::Stop, "Paused by you."), 1);
@@ -218,7 +222,10 @@ fn a_second_login_opens_the_log_for_the_new_character() {
     run.advance(1.0);
     let alba = dir.path().join("automation").join("Alba.log");
     let text = std::fs::read_to_string(&alba).expect("Alba's log");
-    assert!(text.contains("Auto-Buff was turned on."), "{text}");
+    assert!(
+        text.contains("Auto-Buff was turned on, with Auto-Heal."),
+        "{text}"
+    );
     run.log_off();
     run.advance(1.0);
     assert!(
@@ -238,7 +245,7 @@ fn a_second_login_opens_the_log_for_the_new_character() {
     run.advance(1.0);
     let bryn = std::fs::read_to_string(dir.path().join("automation").join("Bryn.log"))
         .expect("Bryn's log");
-    assert!(bryn.contains("Auto-Buff was turned on."));
+    assert!(bryn.contains("Auto-Buff was turned on, with Auto-Heal."));
     let alba_after = std::fs::read_to_string(&alba).expect("Alba's log");
     assert_eq!(alba_after, text, "nothing of Bryn's in Alba's log");
     dir.cleanup().expect("cleaned up");
@@ -280,14 +287,8 @@ fn the_gate_refuses_auto_buff_then_allows_it_then_at_the_keyboard_waits_while_th
     run.advance(70.0);
     let before = casts(&run).len();
     let status = run.host().automation().expect("engine").status();
+    // Auto-Heal came with Auto-Buff and the world lets it run, so the line is Auto-Heal's.
     assert!(status.feature(BotFeature::SelfBuff).expect("row").away);
-    assert!(
-        status
-            .line
-            .starts_with("Paused until you are back at the keyboard."),
-        "{}",
-        status.line
-    );
     run.advance(30.0);
     assert_eq!(casts(&run).len(), before, "nothing cast while away");
     run.host().note_automation_input(InputKind::Other);
@@ -399,8 +400,8 @@ fn an_item_buff_goes_on_the_worn_armour_through_the_clients_targeted_cast() {
         .contains(&"Auto-Buff: casting Impenetrability I on Chainmail Coat.".to_owned()));
 }
 
-/// Low-Power Mode follows the running engine as the shell does each frame: with the Automation
-/// window's switch ticked and the window in the background it turns on once Auto-Buff runs, at a
+/// Low-Power Mode follows the running engine as the shell does each frame: with RynthSuite's
+/// Video patch row on and the window in the background it turns on once Auto-Buff runs, at a
 /// buff bot's rate, and goes off when the window is active again, when Stop All ends the run, or
 /// with the switch unticked. The keep-awake hold is taken while Auto-Buff runs, paused too, and
 /// given back the moment it stops.
@@ -432,9 +433,9 @@ fn low_power_turns_on_and_off_with_the_running_engine() {
         run.advance(1.0);
         now += 1.0;
         let status = run.host().automation().expect("engine").status();
-        let (r, unwatched) = running(&status);
+        let r = running(&status);
         kept.follow(r.any(), now);
-        lp.set_automatic(switch && unwatched, r);
+        lp.set_automatic(switch, r);
         let change = lp.follow(active, now);
         (change, lp.tick_ms(), lp.showing())
     };

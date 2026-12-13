@@ -7,13 +7,14 @@ use crate::low_power::{Change, Running, Woken};
 impl<S: Shell> App<S> {
     /// Follow what automation runs, once a frame, from the host: whether anything runs (the
     /// keep-awake hold and the asks after quiet monsters), the kind (the frame's rate) and whether
-    /// Low-Power turns on by itself (the Automation window's switch, and a buff bot or unattended
-    /// combat running).
-    pub fn follow_automation(&mut self, running: Running, unattended: bool, switch: bool) {
+    /// Low-Power turns on by itself (RynthSuite's switch, with anything running).
+    pub fn follow_automation(&mut self, running: Running, switch: bool) {
         let now = self.clock.monotonic_secs();
-        self.kept_awake.follow(running.any(), now);
+        // `--low-power` stands for automation running in the power runs, so it takes the hold too.
+        self.kept_awake
+            .follow(running.any() || self.low_power.held_ms().is_some(), now);
         self.objects.ask_after_quiet_monsters_while(running.any());
-        self.low_power.set_automatic(switch && unattended, running);
+        self.low_power.set_automatic(switch, running);
     }
 
     /// Low-Power while the window isn't the active one, whatever runs, or not: Play Several's

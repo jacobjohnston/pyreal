@@ -135,8 +135,11 @@ impl Hold {
         if self.activity.is_none() {
             let reason = NSString::from_str("Pyreal automation is running");
             self.activity = Some(
+                // Latency critical: a background window's timers otherwise fire about 90 ms late,
+                // halving a fight's ten ticks a second.
                 NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-                    NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                    NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+                        | NSActivityOptions::LatencyCritical,
                     &reason,
                 ),
             );

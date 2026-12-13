@@ -4,8 +4,8 @@
 //! view back on the next frame.
 //!
 //! On by hand ([`crate::low_power::LowPower::set_by_hand`]) it lasts until the player comes back. On by itself
-//! ([`crate::low_power::LowPower::set_automatic`], which the host sets from the run controller and the Automation
-//! window's switch) it shows only while the window isn't the active one.
+//! ([`crate::low_power::LowPower::set_automatic`], which the host sets from the run controller and RynthSuite's
+//! switch) it shows only while the window isn't the active one.
 
 /// The frame a buff bot or a shop ticks at: about twice a second, enough to answer a tell and
 /// start a cast.
@@ -54,15 +54,11 @@ impl Running {
     }
 }
 
-/// Whether Low-Power turns on by itself: the Automation window's switch is ticked, a buff bot or
-/// unattended combat runs, and the window isn't the active one.
+/// Whether Low-Power turns on by itself: RynthSuite's switch is ticked, automation runs, and the
+/// window isn't the active one.
 #[must_use]
-pub const fn turns_on_by_itself(
-    switch: bool,
-    unattended_running: bool,
-    window_active: bool,
-) -> bool {
-    switch && unattended_running && !window_active
+pub const fn turns_on_by_itself(switch: bool, running: bool, window_active: bool) -> bool {
+    switch && running && !window_active
 }
 
 /// What ended a Low-Power frame's wait.
@@ -155,16 +151,22 @@ impl LowPower {
         self.background
     }
 
+    /// The rate it is held at by `--low-power`, if it is.
+    #[must_use]
+    pub const fn held_ms(&self) -> Option<u32> {
+        self.held
+    }
+
     /// Whether it was turned on by hand.
     #[must_use]
     pub const fn by_hand(&self) -> bool {
         self.by_hand
     }
 
-    /// Whether it turns on by itself while the window isn't the active one, and the frame's rate
-    /// for what runs.
-    pub fn set_automatic(&mut self, on: bool, running: Running) {
-        self.automatic = on;
+    /// Whether it turns on by itself while the window isn't the active one: RynthSuite's `switch`
+    /// with anything running ([`turns_on_by_itself`]). And the frame's rate for what runs.
+    pub fn set_automatic(&mut self, switch: bool, running: Running) {
+        self.automatic = switch && running.any();
         self.tick_ms = Some(running.tick_ms());
         self.running = running.any();
     }
@@ -305,8 +307,7 @@ mod tests {
         assert_eq!(lp.running_tick_ms(), None, "nothing runs");
     }
 
-    /// The switch turns it on only while the window isn't the active one and something unattended
-    /// runs.
+    /// The switch turns it on only while the window isn't the active one and automation runs.
     #[test]
     fn it_turns_on_by_itself_only_when_the_window_is_not_active() {
         for switch in [false, true] {
@@ -356,13 +357,23 @@ mod tests {
         assert_eq!(lp.follow(false, 6.0), Some(Change::Ended));
     }
 
-    /// On by itself it shows while the window is in the background, and comes back with it. On by
-    /// hand it lasts until the player comes back.
+    /// On by itself it shows while the window is in the background and something runs, and comes
+    /// back with it. On by hand it lasts until the player comes back.
     #[test]
     fn it_shows_in_the_background_and_by_hand_until_the_player_comes_back() {
         let mut lp = LowPower::default();
         assert_eq!(lp.follow(false, 0.0), None);
         lp.set_automatic(true, Running::default());
+        assert_eq!(
+            lp.follow(false, 0.5),
+            None,
+            "the switch alone, nothing runs"
+        );
+        let buff = Running {
+            moves: false,
+            waits: true,
+        };
+        lp.set_automatic(true, buff);
         assert_eq!(lp.follow(false, 1.0), Some(Change::Began));
         assert_eq!(lp.since(), Some(1.0));
         assert_eq!(lp.follow(false, 2.0), None);

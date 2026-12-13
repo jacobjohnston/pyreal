@@ -63,8 +63,8 @@ pub fn usage() -> Option<Usage> {
 
 /// The hold on sleep: the computer stays awake, the screen may sleep.
 ///
-/// On a Mac an activity "user initiated, allowing idle system sleep", which keeps App Nap from
-/// slowing the client, and while on mains power an assertion that prevents idle system sleep. On
+/// On a Mac an activity "user initiated, allowing idle system sleep" and latency critical, which
+/// keeps App Nap and timer coalescing from slowing the client, and while on mains power an assertion that prevents idle system sleep. On
 /// Windows `SetThreadExecutionState` with the system flag and not the display flag, from the
 /// thread that holds it. Elsewhere nothing.
 #[derive(Debug, Default)]

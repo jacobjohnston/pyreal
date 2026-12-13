@@ -1627,7 +1627,7 @@ fn the_interface_s_trips_go_to_the_travel_under_ids_of_their_own() {
 /// once a second, frames at the running feature's rate (twice a second for a buff bot, ten for
 /// combat), a datagram waking a slowed frame without ending it, and the full view back within two
 /// frames of the focus, a click or a key. It turns on by itself only with the switch ticked,
-/// something unattended running and the window in the background, and the keep-awake hold follows
+/// automation running and the window in the background, and the keep-awake hold follows
 /// automation running, given back the moment it stops.
 #[test]
 #[cfg_attr(
@@ -1754,12 +1754,12 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
     // the world is drawn at the frame's usual pace.
     app.handle_window_event(&mut shell, &unfocus, 0);
     assert!(app.frame(&mut shell));
-    app.follow_automation(buff, true, false);
+    app.follow_automation(buff, false);
     assert!(app.frame(&mut shell));
     app.handle_window_event(&mut shell, &focus, 0);
-    app.follow_automation(buff, true, true);
+    app.follow_automation(buff, true);
     assert!(app.frame(&mut shell));
-    app.follow_automation(buff, false, true);
+    app.follow_automation(buff, false);
     app.handle_window_event(&mut shell, &unfocus, 0);
     assert!(app.frame(&mut shell));
     assert_eq!(world_draws(&app), 4);
@@ -1767,9 +1767,9 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
     assert_eq!(*told.borrow(), ["full rate"; 4]);
     assert_eq!(*held.0.lock().unwrap(), ["hold"], "a buff bot runs");
 
-    // A buff bot, unattended, the switch ticked, the window in the background: Low-Power.
+    // A buff bot, the switch ticked, the window in the background: Low-Power.
     told.borrow_mut().clear();
-    app.follow_automation(buff, true, true);
+    app.follow_automation(buff, true);
     let presented = app
         .present
         .as_any()
@@ -1808,7 +1808,7 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
 
     // Combat ticks ten times a second.
     told.borrow_mut().clear();
-    app.follow_automation(fight, true, true);
+    app.follow_automation(fight, true);
     assert!(app.frame(&mut shell));
     assert_eq!(*told.borrow(), ["100"]);
 
@@ -1847,7 +1847,7 @@ fn low_power_draws_no_world_and_ticks_at_the_running_features_rate() {
     assert_eq!(world_draws(&app), 6, "the world is back within two frames");
 
     // By hand, with the window active, a key wakes the wait and ends it.
-    app.follow_automation(Running::default(), false, true);
+    app.follow_automation(Running::default(), true);
     app.low_power.set_by_hand(true);
     assert!(app.frame(&mut shell));
     assert!(app.low_power.showing());

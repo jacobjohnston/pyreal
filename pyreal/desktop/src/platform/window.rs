@@ -817,6 +817,8 @@ pub struct WinitWindow {
     focused: std::cell::Cell<bool>,
     /// The presentation the last frame's drain kept, for a drain between frames.
     presentation: std::cell::Cell<(Option<winit::dpi::PhysicalSize<u32>>, bool)>,
+    /// The waits that drained the window system's messages since the last frame's drain.
+    drained_by_wait: DrainedByWait,
     /// Whether this is a window the player sizes, down to a login size, and the size it closed
     /// at is theirs to keep (client divergence CD-resizable-window).
     player_sizes: bool,
@@ -1580,6 +1582,7 @@ pub fn open_window(
         entering_own_full_screen: std::cell::Cell::new(None),
         focused: std::cell::Cell::new(false),
         presentation: std::cell::Cell::new((None, false)),
+        drained_by_wait: DrainedByWait::default(),
         preferences_file: cfg.preferences_file.clone(),
     };
     if let Some(handle) = opened.raw_handle() {
@@ -2266,20 +2269,28 @@ impl WindowHost for WinitWindow {
             full_screen,
         );
         self.presentation.set(presentation);
-        let mut drain = Drain {
-            shared: &self.shared,
-            held: &self.held,
-            pins_size_limits: self.pins_size_limits,
-            presentation,
-            queue: &mut queue,
-            preferences_file: &self.preferences_file,
-            waits: false,
+        // A slowed or Low-Power frame's wait has just drained, and on a Mac each run of the loop
+        // costs a few milliseconds of AppKit's own.
+        let exited = match self.drained_by_wait.take() {
+            Some(exited) => exited,
+            None => {
+                let mut drain = Drain {
+                    shared: &self.shared,
+                    held: &self.held,
+                    pins_size_limits: self.pins_size_limits,
+                    presentation,
+                    queue: &mut queue,
+                    preferences_file: &self.preferences_file,
+                    waits: false,
+                };
+                let status = self
+                    .shared
+                    .event_loop
+                    .borrow_mut()
+                    .pump_app_events(Some(std::time::Duration::ZERO), &mut drain);
+                matches!(status, PumpStatus::Exit(_))
+            }
         };
-        let status = self
-            .shared
-            .event_loop
-            .borrow_mut()
-            .pump_app_events(Some(std::time::Duration::ZERO), &mut drain);
         self.follow_focus(&mut queue, true);
         if cfg!(target_os = "macos") {
             let full = self.shared.window.fullscreen().is_some();
@@ -2307,7 +2318,7 @@ impl WindowHost for WinitWindow {
         // honest response is to end the loop.
         PumpedEvents {
             events: Vec::new(),
-            exited: matches!(status, PumpStatus::Exit(_)),
+            exited,
         }
     }
 
@@ -2344,7 +2355,7 @@ impl WindowHost for WinitWindow {
     /// The window system's messages waited for, up to `timeout`, and routed onto the queue the
     /// next frame drains, as every frame's are.
     fn wait_for_focus(&self, timeout: std::time::Duration) -> bool {
-        use winit::platform::pump_events::EventLoopExtPumpEvents;
+        use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 
         let mut queue = self.events.borrow_mut();
         let before = queue.len();
@@ -2358,11 +2369,13 @@ impl WindowHost for WinitWindow {
             preferences_file: &self.preferences_file,
             waits: true,
         };
-        let _ = self
+        let status = self
             .shared
             .event_loop
             .borrow_mut()
             .pump_app_events(Some(timeout), &mut drain);
+        let exited = matches!(status, PumpStatus::Exit(_));
+        self.drained_by_wait.waited(exited);
         self.follow_focus(&mut queue, false);
         wakes_a_slowed_frame(queue.get(before..).unwrap_or_default())
             || self
@@ -2396,6 +2409,24 @@ impl WindowHost for WinitWindow {
         Some(Box::new(move || {
             let _ = proxy.send_event(());
         }))
+    }
+}
+
+/// Whether a wait drained the window system's messages since the last frame's drain, so the frame
+/// takes them without running the loop again, and whether the loop exited then.
+#[derive(Debug, Default)]
+struct DrainedByWait(std::cell::Cell<Option<bool>>);
+
+impl DrainedByWait {
+    /// A wait ran the loop, which `exited` or not.
+    fn waited(&self, exited: bool) {
+        self.0.set(Some(exited || self.0.get() == Some(true)));
+    }
+
+    /// The frame's drain: `None` when it runs the loop itself, otherwise whether the loop exited
+    /// during the waits.
+    fn take(&self) -> Option<bool> {
+        self.0.take()
     }
 }
 
@@ -3181,6 +3212,28 @@ mod tests {
             (true, Some(true))
         );
         assert_eq!(focus_to_tell(true, &[Focused(false)], false), (false, None));
+    }
+
+    /// The frame after a slowed or Low-Power wait takes what the wait drained.
+    #[test]
+    fn a_frame_after_a_wait_takes_its_messages_and_keeps_an_exit_seen_in_it() {
+        let drained = DrainedByWait::default();
+        assert_eq!(drained.take(), None, "a frame with no wait runs the loop");
+        drained.waited(false);
+        assert_eq!(drained.take(), Some(false));
+        assert_eq!(
+            drained.take(),
+            None,
+            "only the frame right after the waits skips it"
+        );
+        drained.waited(false);
+        drained.waited(true);
+        drained.waited(false);
+        assert_eq!(
+            drained.take(),
+            Some(true),
+            "an exit in any of the waits ends the loop"
+        );
     }
 
     /// A slowed frame's wait ends on the focus coming back or a key, button or wheel, and goes on

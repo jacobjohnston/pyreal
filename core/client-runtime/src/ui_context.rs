@@ -50,13 +50,8 @@ impl<'a, S: Shell> UiContext<'a, S> {
 
     /// Follow what automation runs this frame: the keep-awake hold, the Low-Power frame's rate,
     /// and Low-Power on by itself ([`crate::app::App::follow_automation`]).
-    pub fn follow_automation(
-        &mut self,
-        running: crate::low_power::Running,
-        unattended: bool,
-        switch: bool,
-    ) {
-        self.app.follow_automation(running, unattended, switch);
+    pub fn follow_automation(&mut self, running: crate::low_power::Running, switch: bool) {
+        self.app.follow_automation(running, switch);
     }
 
     /// The Client Monitor's figures, once it has a sample.
