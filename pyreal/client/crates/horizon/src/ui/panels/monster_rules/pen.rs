@@ -191,16 +191,6 @@ impl Pen<'_, '_, '_, '_> {
         })
     }
 
-    /// A control with nothing behind it: what it would say, faint, and why on hover.
-    pub fn greyed(&mut self, name: &str, r: Rect, value: &str, why: &str) {
-        let h = self.ui.hit(name, r, false);
-        flat::field(&mut self.ui, r, value, false, false, false, false);
-        self.s.texts.push(value.to_owned());
-        if h.over {
-            self.tip(name, &[why]);
-        }
-    }
-
     /// A typed box at rest: its ground, lit under the pointer, and `shown` in the accent where
     /// `set` here, dim where it follows another rule, with `unit` dim after it.
     fn resting(&mut self, r: Rect, shown: &str, set: bool, numeric: bool, unit: &str) {

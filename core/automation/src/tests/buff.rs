@@ -488,6 +488,63 @@ fn a_fresh_appraisal_another_made_counts_as_the_first_mana_read() {
 }
 
 #[test]
+fn with_auto_buff_off_auto_heal_keeps_recharge_items_going_and_nothing_is_cast() {
+    let mut c = caster(catalogue(1800), 400);
+    c.mana_sources = vec![ManaSource {
+        id: CHARGE,
+        name: "Moderate Mana Charge".into(),
+        mana: None,
+    }];
+    // Strength Self is due: with Auto-Buff on it would be cast.
+    let mut s = settings(&["Strength Self"]);
+    s.recharge.on = true;
+    for it in &mut c.equipped {
+        it.appraised = None;
+    }
+    let mut r = rig(&c, s);
+    assert!(r.auto.is_on(BotFeature::Vitals), "Auto-Heal came with it");
+    r.auto
+        .set_feature(&mut r.world, BotFeature::SelfBuff, false)
+        .unwrap();
+    assert_ne!(r.auto.phase(), crate::Phase::Off, "the bot keeps running");
+    // The first read waits 5 seconds from the start.
+    r.run(6.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [String::from(crate::Command::Appraise(SWORD))]
+    );
+    c.equipped[0].mana = Some((200, 1000));
+    set(&mut r, &c);
+    r.world.answer_last(Ok(()));
+    r.after(1.0);
+    assert_eq!(
+        commands(&r)[1..],
+        [String::from(crate::Command::UseOn {
+            item: CHARGE,
+            target: SWORD
+        })]
+    );
+    r.world.answer_last(Ok(()));
+    c.equipped[0].mana = Some((1000, 1000));
+    set(&mut r, &c);
+    r.run(20.0, 0.5);
+    assert!(
+        commands(&r)
+            .iter()
+            .all(|c| !c.contains("Cast") && !c.contains("cast")),
+        "{:?}",
+        commands(&r)
+    );
+    // Auto-Heal off too: nothing runs, and nothing more goes.
+    r.auto
+        .set_feature(&mut r.world, BotFeature::Vitals, false)
+        .unwrap();
+    let sent = r.world.sent.len();
+    r.run(20.0, 0.5);
+    assert_eq!(r.world.sent.len(), sent);
+}
+
+#[test]
 fn recharge_items_reads_worn_mana_and_refills_an_item_under_the_line_from_the_first_source() {
     let mut c = caster(catalogue(1800), 400);
     c.mana_sources = vec![
@@ -737,7 +794,7 @@ fn auto_buff_casts_and_changes_no_stance_or_wield_until_3_s_after_the_players_la
     notes.retain(|l| !l.starts_with("You took the controls"));
     assert_eq!(
         notes,
-        ["Auto-Buff was turned on."],
+        ["Auto-Buff was turned on, with Auto-Heal."],
         "giving way is no failure"
     );
     r.run(1.0, 0.5);
@@ -2764,6 +2821,86 @@ fn a_buff_item_is_used_only_when_asked_and_rested_when_its_buff_never_shows() {
         }
     }
     assert_eq!(commands(&r), [used.clone(), used]);
+}
+
+#[test]
+fn field_rations_cook_from_elaborate_and_infinite_first_and_need_the_pot() {
+    let items = |list: &[(u32, &str, u32)]| {
+        let c = Character {
+            ration_items: list.iter().map(|(i, n, k)| (*i, (*n).into(), *k)).collect(),
+            ..Character::default()
+        };
+        buff::ration_plan(&c)
+    };
+    let pot = (1, "Cooking Pot", 1);
+    assert_eq!(items(&[(2, "Simple Dried Rations", 10)]), None, "no pot");
+    assert_eq!(items(&[pot]), None, "nothing to cook");
+    assert_eq!(
+        items(&[
+            pot,
+            (2, "Simple Dried Rations", 10),
+            (3, "Simple Field Rations", 4),
+        ]),
+        Some((1, 2, 4))
+    );
+    assert_eq!(
+        items(&[
+            pot,
+            (2, "Simple Dried Rations", 10),
+            (3, "Elaborate Dried Rations", 10),
+            (4, "Infinite Elaborate Dried Rations", 1),
+            (5, "Simple Field Rations", 9),
+            (6, "Elaborate Field Rations", 2),
+        ]),
+        Some((1, 4, 2))
+    );
+}
+
+#[test]
+fn field_rations_are_cooked_under_the_line_and_rest_after_three_tries_that_raise_nothing() {
+    let (pot, dried) = (0x5000_0030, 0x5000_0031);
+    let mut c = caster(catalogue(1800), 400);
+    c.ration_items = vec![
+        (pot, "Cooking Pot".into(), 1),
+        (dried, "Simple Dried Rations".into(), 20),
+        (0x5000_0032, "Simple Field Rations".into(), 2),
+    ];
+    lands(&mut c, 7);
+    let cook = String::from(crate::Command::UseOn {
+        item: pot,
+        target: dried,
+    });
+    let answered = |r: &mut Rig, secs: u32| {
+        for _ in 0..secs * 2 {
+            r.after(0.5);
+            for id in r.world.outstanding.iter().copied().collect::<Vec<_>>() {
+                r.world.answer(id, Ok(()));
+            }
+        }
+    };
+    let mut r = rig(&c, settings(&["Strength Self"]));
+    answered(&mut r, 100);
+    assert_eq!(commands(&r), [cook.clone(), cook.clone(), cook.clone()]);
+    assert!(
+        r.lines(LineKind::Note)
+            .iter()
+            .any(|n| n.contains("tried again in 10 minutes")),
+        "{:?}",
+        r.lines(LineKind::Note)
+    );
+    // At the line, or with the line at 0, none is cooked.
+    for (left, below) in [(5, 5), (2, 0)] {
+        c.ration_items[2].2 = left;
+        let mut r = rig(
+            &c,
+            BuffSettings {
+                make_rations_below: below,
+                ..settings(&["Strength Self"])
+            },
+        );
+        answered(&mut r, 20);
+        assert!(commands(&r).is_empty(), "{left} {below}");
+    }
 }
 
 #[test]

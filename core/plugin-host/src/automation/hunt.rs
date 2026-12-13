@@ -74,6 +74,9 @@ pub struct WhereToHunt {
     pub boost_nav: bool,
     /// Hunting an area, with Auto-Combat, is turned on at login (RynthAi's Hunt On Login).
     pub on_login: bool,
+    /// The dungeon patrol starts at login (RynthAi's Patrol On Login). One or the other with
+    /// Hunt On Login: turning one on turns the other off.
+    pub patrol_on_login: bool,
     /// Hunting an area was started by the Patrol key, and patrols until it is turned off.
     pub patrol: bool,
     /// A walk opens the shut doors it comes near (RynthAi's Open Doors While Navigating); off,
@@ -116,6 +119,7 @@ impl Default for WhereToHunt {
             closest_waypoint: true,
             boost_nav: false,
             on_login: false,
+            patrol_on_login: false,
             patrol: false,
             open_doors: false,
             door_range: 5.0,
@@ -242,6 +246,9 @@ pub fn where_to_hunt(text: &str) -> (WhereToHunt, Option<String>) {
     if let Some(on) = doc.get("on_login").and_then(toml::Value::as_bool) {
         w.on_login = on;
     }
+    if let Some(on) = doc.get("patrol_on_login").and_then(toml::Value::as_bool) {
+        w.patrol_on_login = on;
+    }
     if let Some(on) = doc.get("patrol").and_then(toml::Value::as_bool) {
         w.patrol = on;
     }
@@ -348,6 +355,9 @@ pub fn where_to_hunt_toml(w: &WhereToHunt) -> String {
     }
     if w.on_login {
         doc.insert("on_login".into(), true.into());
+    }
+    if w.patrol_on_login {
+        doc.insert("patrol_on_login".into(), true.into());
     }
     if w.patrol {
         doc.insert("patrol".into(), true.into());
@@ -567,14 +577,35 @@ pub fn rooms_of(g: &pyreal_navigation::RoomGraph, dungeon: u16) -> Rooms {
 /// The hunt's options a script sets by name, with `automation.set_option` (lower case):
 /// RynthAi's fence round the hunt (not kept), and Where to Hunt's outdoor settings and Hunt On
 /// Login (kept, as the Auto-Combat tab sets them).
-pub const OPTIONS: [&str; 6] = [
+pub const OPTIONS: [&str; 7] = [
     "huntfence",
     "outdoorhuntradius",
     "outdoorhuntrange",
     "outdoorhuntroam",
     "outdoorhuntpick",
     "huntonlogin",
+    "patrolonlogin",
 ];
+
+/// What starts at login (RynthAi's `LoginAutoStart`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginStart {
+    Nothing,
+    Patrol,
+    Hunt,
+}
+
+/// What starts at login: the one that is on, or with both on (a file edited by hand) the patrol
+/// in a dungeon and the hunt outdoors (RynthAi's `LoginAutoStart.Choose`).
+#[must_use]
+pub const fn login_start(patrol_on_login: bool, hunt_on_login: bool, indoors: bool) -> LoginStart {
+    match (patrol_on_login, hunt_on_login) {
+        (true, true) if indoors => LoginStart::Patrol,
+        (true, true) | (false, true) => LoginStart::Hunt,
+        (true, false) => LoginStart::Patrol,
+        (false, false) => LoginStart::Nothing,
+    }
+}
 
 /// Whether `name` is one of the hunt's [`OPTIONS`].
 #[must_use]
@@ -700,9 +731,18 @@ impl super::Native {
             }
             "huntonlogin" => {
                 w.on_login = on_of(value)?;
+                w.patrol_on_login &= !w.on_login;
                 format!(
                     "Hunt On Login is {}.",
                     if w.on_login { "on" } else { "off" }
+                )
+            }
+            "patrolonlogin" => {
+                w.patrol_on_login = on_of(value)?;
+                w.on_login &= !w.patrol_on_login;
+                format!(
+                    "Patrol On Login is {}.",
+                    if w.patrol_on_login { "on" } else { "off" }
                 )
             }
             _ => {
@@ -788,6 +828,22 @@ mod tests {
     }
 
     #[test]
+    fn login_starts_the_one_that_is_on_and_with_both_the_one_that_fits_the_place() {
+        use super::{
+            login_start,
+            LoginStart::{Hunt, Nothing, Patrol},
+        };
+        for indoors in [false, true] {
+            assert_eq!(login_start(false, false, indoors), Nothing);
+            assert_eq!(login_start(true, false, indoors), Patrol);
+            assert_eq!(login_start(false, true, indoors), Hunt);
+        }
+        assert_eq!(login_start(true, true, true), Patrol);
+        assert_eq!(login_start(true, true, false), Hunt);
+        assert!(is_option("PatrolOnLogin") && is_option("HuntOnLogin"));
+    }
+
+    #[test]
     fn hunt_toml_reads_every_setting_writes_them_back_and_keeps_numbers_in_bounds() {
         let w = WhereToHunt {
             route: Some("Glenden Wood.nav".into()),
@@ -815,6 +871,7 @@ mod tests {
             closest_waypoint: false,
             boost_nav: true,
             on_login: true,
+            patrol_on_login: true,
             patrol: true,
             open_doors: true,
             door_range: 12.5,
@@ -830,6 +887,10 @@ mod tests {
         assert_eq!(why, None);
         assert_eq!(back, w);
         assert!(!where_to_hunt("").0.on_login, "Hunt On Login starts off");
+        assert!(
+            !where_to_hunt("").0.patrol_on_login,
+            "Patrol On Login starts off"
+        );
         // An older file's revisit_minutes is passed over.
         let (w, why) = where_to_hunt("radius = 9000\nrevisit_minutes = 2\nrange = 3\n");
         assert_eq!(why, None);

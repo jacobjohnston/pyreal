@@ -537,7 +537,7 @@ fn a_corpse_that_never_opens_is_given_up_and_the_next_one_looted() {
 }
 
 #[test]
-fn the_looter_is_switched_while_it_runs() {
+fn the_looter_takes_only_its_own_options_while_it_runs() {
     let mut inv = inventory(20);
     add_corpse(
         &mut inv,
@@ -546,17 +546,11 @@ fn the_looter_is_switched_while_it_runs() {
     );
     let mut e = errands(inv);
     let set = |e: &mut Errands, key, value| e.engine.set_option(BotFeature::Loot, key, value);
-    set(&mut e, "looter", "pyreal").expect("taken");
-    set(&mut e, "rynth_boost", "yes").expect("the Rynth looter's own");
-    set(&mut e, "tidy", "no").expect("Pyreal's own");
-    assert!(set(&mut e, "looter", "vtank").is_err());
+    set(&mut e, "rynth_boost", "yes").expect("the looter's own");
+    // There is one looter now: nothing picks another.
+    assert!(set(&mut e, "looter", "pyreal").is_err());
+    assert!(set(&mut e, "tidy", "no").is_err());
     assert!(set(&mut e, "rynth_nothing", "yes").is_err());
-    e.run(5);
-    assert!(
-        !e.commands().contains(&Command::Appraise(CORPSE)),
-        "Pyreal's looter opens its own kill without appraising it"
-    );
-    set(&mut e, "looter", "rynth").expect("taken");
     e.run(60);
     assert_eq!(taken(&e), [SWORD]);
 }
@@ -855,6 +849,27 @@ fn rares_mode_takes_rares_and_needed_mana_stones_only() {
 }
 
 #[test]
+fn rares_mode_still_takes_the_own_death_corpse_back_whole() {
+    let mut inv = inventory(20);
+    let mut mine = corpse(CORPSE, "Corpse of Me", 2.0);
+    mine.source = Source::Mine;
+    add_corpse(
+        &mut inv,
+        mine,
+        vec![thing(SWORD, "Sword", CORPSE), thing(CLOAK, "Cloak", CORPSE)],
+    );
+    let settings = RynthSettings {
+        rares_mode: true,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(80);
+    let mut got = taken(&e);
+    got.sort_unstable();
+    assert_eq!(got, [SWORD, CLOAK]);
+}
+
+#[test]
 fn a_mana_stone_is_left_at_the_keep_count() {
     let mut inv = inventory(20);
     put(&mut inv, thing(STONE, "Mana Stone", ME));
@@ -1018,6 +1033,106 @@ fn a_stone_the_server_calls_full_is_passed_over_for_the_next_at_once() {
         e.commands()
     );
     assert!(!e.inv.items.contains_key(&RING));
+}
+
+/// The ring is taken to drain, and Auto-Loot goes off before its drain goes out.
+fn ring_taken_then_looting_off(settings: RynthSettings) -> Errands {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    add_corpse(
+        &mut inv,
+        my_kill(CORPSE, "Corpse of a Drudge", 2.0),
+        vec![magical(RING, "Glowing Ring", CORPSE, 3000)],
+    );
+    let mut e = with(settings, inv);
+    for _ in 0..300 {
+        e.run(1);
+        if taken(&e).contains(&RING) {
+            break;
+        }
+    }
+    assert!(taken(&e).contains(&RING), "{:?}", e.commands());
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+    e.switch(BotFeature::Loot, false).expect("allowed");
+    e
+}
+
+#[test]
+fn an_item_taken_to_drain_is_drained_with_auto_loot_off() {
+    let mut e = ring_taken_then_looting_off(RynthSettings::default());
+    e.run(60);
+    assert!(!e.engine.is_on(BotFeature::Loot));
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+    assert!(!e.inv.items.contains_key(&RING));
+}
+
+#[test]
+fn with_macro_off_unticked_the_drain_waits_for_auto_loot() {
+    let settings = RynthSettings {
+        mana_tap_macro_off: false,
+        ..RynthSettings::default()
+    };
+    let mut e = ring_taken_then_looting_off(settings);
+    e.run(60);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+    e.switch(BotFeature::Loot, true).expect("allowed");
+    e.run(60);
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+}
+
+#[test]
+fn a_pause_holds_the_drain_with_auto_loot_off() {
+    let mut e = ring_taken_then_looting_off(RynthSettings::default());
+    e.engine.pause(&mut e.world);
+    e.run(60);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+}
+
+#[test]
+fn with_rynthsuite_off_the_drain_waits_with_auto_loot_off() {
+    let mut e = ring_taken_then_looting_off(RynthSettings::default());
+    e.engine.set_allowed(&mut e.world, false);
+    e.run(60);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+    e.engine.set_allowed(&mut e.world, true);
+    e.run(60);
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+}
+
+#[test]
+fn the_players_own_casts_hold_the_drain_with_auto_loot_off() {
+    let mut e = ring_taken_then_looting_off(RynthSettings::default());
+    e.world.obs.character = Some(std::sync::Arc::new(character(|c| {
+        c.cast_lately = true;
+    })));
+    e.run(60);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
+    e.world.obs.character = None;
+    e.run(60);
+    assert_eq!(drains(&e), [(STONE, RING)], "{:?}", e.commands());
+}
+
+#[test]
+fn with_auto_loot_off_nothing_the_looter_did_not_take_is_drained() {
+    let mut inv = inventory(20);
+    put(&mut inv, thing(STONE, "Mana Stone", ME));
+    put(&mut inv, magical(RING, "Glowing Ring", ME, 3000));
+    put(
+        &mut inv,
+        judged(
+            magical(RING + 1, "Glowing Amulet", ME, 5000),
+            Verdict::Leave,
+            "no rule",
+        ),
+    );
+    let mut e = crate::sample_loot::Errands::rynth(RynthSettings::default(), inv);
+    e.run(100);
+    // And with a run of Auto-Loot and back off, on items it never took.
+    e.switch(BotFeature::Loot, true).expect("allowed");
+    e.run(20);
+    e.switch(BotFeature::Loot, false).expect("allowed");
+    e.run(100);
+    assert!(drains(&e).is_empty(), "{:?}", e.commands());
 }
 
 // Aetheria.
@@ -1232,11 +1347,11 @@ fn switching_auto_loot_off_ends_a_chest_run() {
 }
 
 #[test]
-fn picking_the_other_looter_ends_an_unboxing_asked_for() {
+fn switching_looting_off_ends_an_unboxing_asked_for() {
     let mut e = errands(boxed());
     option(&mut e, "rynth_unbox_now", "now");
-    option(&mut e, "looter", "pyreal");
-    option(&mut e, "looter", "rynth");
+    e.switch(BotFeature::Loot, false).expect("allowed");
+    e.switch(BotFeature::Loot, true).expect("allowed");
     e.run(100);
     assert!(drains(&e).is_empty(), "{:?}", e.commands());
 }
@@ -1842,4 +1957,96 @@ fn cramming_never_takes_an_item_back_out_of_a_side_pack() {
     );
     e.run(60);
     assert!(e.commands().is_empty(), "{:?}", e.commands());
+}
+
+/// What went to the salvage panel and what went straight to the server, in order.
+fn salvage_route(e: &Errands) -> Vec<String> {
+    e.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::OpenSalvagePanel => Some("open".to_owned()),
+            Command::SalvageInPanel(ids) => Some(format!("panel {}", ids.len())),
+            Command::Salvage(ids) => Some(format!("direct {}", ids.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn two_goblets() -> Inventory {
+    let mut inv = tooled();
+    add_corpse(
+        &mut inv,
+        corpse(CORPSE, "Corpse of Drudge", 5.0),
+        vec![
+            salvage(SWORD, "Gold Goblet", CORPSE),
+            salvage(RING, "Gold Ring", CORPSE),
+        ],
+    );
+    inv
+}
+
+#[test]
+fn salvage_without_the_panel_is_on_by_default_and_never_opens_the_panel() {
+    assert!(RynthSettings::default().salvage_without_panel);
+    let mut e = errands(two_goblets());
+    e.run(80);
+    assert_eq!(salvage_route(&e), ["direct 2"]);
+}
+
+#[test]
+fn with_salvage_without_the_panel_off_the_panel_opens_and_the_batch_goes_through_it() {
+    let settings = RynthSettings {
+        salvage_without_panel: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, two_goblets());
+    e.run(80);
+    assert_eq!(salvage_route(&e), ["open", "panel 2"]);
+    assert!(!e.inv.items.contains_key(&SWORD));
+    assert!(!e.inv.items.contains_key(&RING));
+}
+
+#[test]
+fn through_the_panel_a_batch_holds_one_material() {
+    let mut inv = two_goblets();
+    inv.items.get_mut(&RING).expect("ring").extra.material = GOLD + 1;
+    let settings = RynthSettings {
+        salvage_without_panel: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, inv);
+    e.run(120);
+    // The goblet and the ring of another material go in two batches (the second with the bag
+    // the first made, of its own material).
+    let route = salvage_route(&e);
+    assert_eq!(
+        route.iter().filter(|r| r.starts_with("panel")).count(),
+        2,
+        "{route:?}"
+    );
+    assert_eq!(
+        route.iter().filter(|r| *r == "open").count(),
+        1,
+        "{route:?}"
+    );
+    assert!(!route.iter().any(|r| r.starts_with("direct")), "{route:?}");
+}
+
+#[test]
+fn a_salvage_panel_that_does_not_open_sends_the_batch_to_the_server_instead() {
+    let settings = RynthSettings {
+        salvage_without_panel: false,
+        ..RynthSettings::default()
+    };
+    let mut e = with(settings, two_goblets());
+    e.refuse.push((UST, "You can't do that now".into()));
+    e.run(80);
+    assert_eq!(salvage_route(&e), ["open", "direct 2"]);
+    assert!(
+        notes(&e)
+            .iter()
+            .any(|n| n.contains("salvage panel did not open")),
+        "{:?}",
+        notes(&e)
+    );
 }

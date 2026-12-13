@@ -130,13 +130,13 @@ pub const ALL: &[Scenario] = &[
         run: corpse_that_never_opens,
     },
     Scenario {
-        name: "two-slots-kept-free",
-        about: "With three slots free, a corpse of three motes fills only one: two are kept for weapon swaps.",
+        name: "looting-stops-short-of-the-swap-slots",
+        about: "With three slots free, a corpse of three motes fills two: as RynthAi's, the looter stops once fewer than two are free, for weapon swaps.",
         features: &[F::Loot, F::Combat],
         activities: &[A::AutoLoot],
         rows: &["loot:119", "session:95"],
         gap: None,
-        run: two_slots_kept_free,
+        run: looting_stops_short_of_the_swap_slots,
     },
     Scenario {
         name: "known-scroll-left",
@@ -596,8 +596,8 @@ fn corpse_that_never_opens(pace: &Pace) -> Report {
     sim.finish()
 }
 
-fn two_slots_kept_free(pace: &Pace) -> Report {
-    let mut spec = fighter("two-slots-kept-free");
+fn looting_stops_short_of_the_swap_slots(pace: &Pace) -> Report {
+    let mut spec = fighter("looting-stops-short-of-the-swap-slots");
     spec.files = loot_files("");
     for i in 0..98 {
         spec.objects
@@ -624,8 +624,8 @@ fn two_slots_kept_free(pace: &Pace) -> Report {
     sim.run_until(60.0, |s| !s.world.mobs.contains_key(&id));
     sim.run_for(40.0);
     let kept = sim.metrics.kept;
-    sim.check("one mote is taken", kept >= 1, format!("{kept}"));
-    sim.check("two slots stay free", kept <= 1, format!("{kept} taken"));
+    sim.check("two motes are taken", kept >= 2, format!("{kept}"));
+    sim.check("a slot stays free", kept <= 2, format!("{kept} taken"));
     sim.finish()
 }
 

@@ -798,6 +798,62 @@ fn a_kit_is_used_on_the_character_itself_in_the_heal_domain() {
     assert_eq!(a.what, "using Gifted Healing Kit on health");
 }
 
+#[test]
+fn in_the_magic_stance_kits_wait_with_use_kits_in_magic_mode_off() {
+    let mut c = with_kits();
+    c.health = HURT;
+    c.stance = Stance::Magic;
+    let kits_of = |c: &Character, s: &HealSettings| {
+        let p = plans(c, s, &none())
+            .into_iter()
+            .find(|p| p.vital == Vital::Health)
+            .expect("health's plan");
+        (
+            p.usable.iter().any(|u| u.method == Method::Kits),
+            p.unusable.iter().any(|(_, u)| *u == Unusable::MagicStance),
+        )
+    };
+    assert_eq!(
+        kits_of(&c, &HealSettings::default()),
+        (true, false),
+        "on by default"
+    );
+    let off = HealSettings {
+        kits_in_magic: false,
+        ..HealSettings::default()
+    };
+    assert_eq!(kits_of(&c, &off), (false, true));
+    // In any other stance the switch changes nothing.
+    c.stance = Stance::Melee;
+    assert_eq!(kits_of(&c, &off), (true, false));
+}
+
+#[test]
+fn peace_mode_for_kits_goes_to_peace_and_then_uses_the_kit() {
+    let mut c = with_kits();
+    c.health = HURT;
+    c.stance = Stance::Melee;
+    // Off, as by default: the kit goes in the stance it is in.
+    let mut r = rig(&c);
+    r.after(0.5);
+    assert_eq!(commands(&r), [kit(GIFTED_KIT)]);
+    let s = HealSettings {
+        peace_for_kits: true,
+        ..HealSettings::default()
+    };
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    assert_eq!(commands(&r), [String::from(Command::Fight(false))]);
+    r.world.answer_last(Ok(()));
+    c.stance = Stance::Peace;
+    set(&mut r, &c);
+    r.run(1.0, 0.5);
+    assert_eq!(
+        commands(&r),
+        [String::from(Command::Fight(false)), kit(GIFTED_KIT)]
+    );
+}
+
 // Holds, the list following the character, reading items
 // -------------------------------------------------------------------------------------------------
 
@@ -3095,4 +3151,213 @@ fn stamina_kits_have_their_own_least_chance() {
         "{:?}",
         commands(&r)
     );
+}
+
+// Weapons Back After Heals
+// -------------------------------------------------------------------------------------------------
+
+/// After a fight with the sword, the debuff wand in hand in the magic stance, the sword in the
+/// pack and health low: the heal needs no swap, so Pyreal's own put-back has nothing to do.
+fn wand_after_a_fight(s: HealSettings) -> (Character, Rig) {
+    let mut c = sword_in_hand();
+    c.health = (400, 400);
+    let mut r = rig_with(&c, s);
+    r.run(1.0, 0.5);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+    c.caster = Some(WAND);
+    c.weapon = None;
+    c.stance = Stance::Magic;
+    c.fighting = false;
+    c.stowed.push(crate::character::Item {
+        id: SWORD,
+        name: "Sword".into(),
+        item_type: crate::sample::WEAPON_TYPE,
+        mana: None,
+        appraised: None,
+        unenchantable: false,
+    });
+    c.health = (100, 400);
+    set(&mut r, &c);
+    r.run(1.0, 0.5);
+    assert_eq!(commands(&r), [cast(106)]);
+    heals(&mut r, &mut c, Vital::Health, 300);
+    (c, r)
+}
+
+#[test]
+fn weapons_back_after_heals_puts_the_fights_weapon_back_after_a_heal_spell() {
+    let s = HealSettings {
+        weapons_back: true,
+        ..HealSettings::default()
+    };
+    let (mut c, mut r) = wand_after_a_fight(s);
+    r.run(6.0, 0.5);
+    assert_eq!(commands(&r), [cast(106), wield(SWORD)]);
+    r.world.answer_last(Ok(()));
+    c.caster = None;
+    c.weapon = Some(SWORD);
+    c.stance = Stance::Melee;
+    c.stowed.clear();
+    set(&mut r, &c);
+    r.run(6.0, 0.5);
+    assert_eq!(commands(&r).len(), 2, "once: {:?}", commands(&r));
+}
+
+#[test]
+fn without_weapons_back_after_heals_the_wand_stays_in_hand() {
+    assert!(!HealSettings::default().weapons_back);
+    let (_, mut r) = wand_after_a_fight(HealSettings::default());
+    r.run(20.0, 0.5);
+    assert_eq!(commands(&r), [cast(106)]);
+}
+
+#[test]
+fn weapons_back_after_heals_waits_while_something_is_to_be_fought() {
+    let s = HealSettings {
+        weapons_back: true,
+        ..HealSettings::default()
+    };
+    let (mut c, mut r) = wand_after_a_fight(s);
+    // The character is attacking again.
+    c.fighting = true;
+    set(&mut r, &c);
+    r.run(6.0, 0.5);
+    assert_eq!(commands(&r), [cast(106)]);
+}
+
+#[test]
+fn weapons_back_after_heals_leaves_a_weapon_no_longer_carried() {
+    let s = HealSettings {
+        weapons_back: true,
+        ..HealSettings::default()
+    };
+    let (mut c, mut r) = wand_after_a_fight(s);
+    c.stowed.clear();
+    set(&mut r, &c);
+    r.run(20.0, 0.5);
+    assert_eq!(commands(&r), [cast(106)]);
+}
+
+// Cast Dispel Self and Use Dispel Items
+// -------------------------------------------------------------------------------------------------
+
+const DISPEL: u32 = 900;
+const FIRE_VULN: u32 = 801;
+const RUNE: u32 = 0x5000_0050;
+const GROMNIE: u32 = 0x5000_0051;
+
+/// A healer at full vitals, wand in hand, who knows Eradicate Life Magic Self, with Fire
+/// Vulnerability of level `level` (1 to 7) on it.
+fn vulnerable(level: u32) -> Character {
+    use crate::character::{Aim, Catalogue, Effect};
+    let mut c = healer(300, 300);
+    let mut spells: Vec<_> = c.book.catalogue.spells.values().cloned().collect();
+    crate::sample::family(
+        &mut spells,
+        FIRE_VULN,
+        "Fire Vulnerability Other",
+        500,
+        School::Creature,
+        Aim::Other,
+        60,
+    );
+    let old = &c.book.catalogue;
+    let cat = Catalogue::new(spells, old.components.clone())
+        .with_vital_spells(old.vital_spells.values().cloned().collect())
+        .with_dispels(vec![heal::DispelSpell {
+            id: DISPEL,
+            name: heal::DISPEL_SPELL.into(),
+            difficulty: 250,
+            mana: 30,
+        }]);
+    let mut book = (*c.book).clone();
+    book.catalogue = Arc::new(cat);
+    book.known.insert(DISPEL);
+    book.formulas.insert(DISPEL, vec![6, 20]);
+    c.book = Arc::new(book);
+    let vuln = c.book.catalogue.spells[&(FIRE_VULN + level - 1)].clone();
+    c.effects.push(Effect {
+        spell: vuln.id,
+        category: vuln.family.category,
+        difficulty: vuln.difficulty,
+        left: Some(Duration::from_secs(50)),
+        source: Some(0x8000_0001),
+    });
+    c.caster = Some(WAND);
+    c.stance = Stance::Magic;
+    c.fighting = false;
+    c
+}
+
+#[test]
+fn cast_dispel_self_casts_eradicate_life_magic_self_on_a_vulnerability() {
+    let s = HealSettings {
+        cast_dispel_self: true,
+        ..HealSettings::default()
+    };
+    let mut c = vulnerable(5);
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    assert_eq!(commands(&r), [cast(DISPEL)]);
+    r.world.answer_last(Ok(()));
+    c.effects.clear();
+    set(&mut r, &c);
+    r.run(6.0, 0.5);
+    assert_eq!(commands(&r), [cast(DISPEL)], "once it is off, no more");
+}
+
+#[test]
+fn no_dispel_without_the_setting_or_without_a_vulnerability() {
+    let c = vulnerable(5);
+    let mut r = rig(&c);
+    r.run(6.0, 0.5);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+    let s = HealSettings {
+        cast_dispel_self: true,
+        use_dispel_items: true,
+        ..HealSettings::default()
+    };
+    let mut c = vulnerable(5);
+    c.effects.clear();
+    c.dispel_items = vec![(RUNE, "Rune of Dispel".into())];
+    let mut r = rig_with(&c, s);
+    r.run(6.0, 0.5);
+    assert!(commands(&r).is_empty(), "{:?}", commands(&r));
+}
+
+#[test]
+fn a_vulnerability_harder_than_the_dispel_is_left_to_the_items() {
+    let s = HealSettings {
+        cast_dispel_self: true,
+        use_dispel_items: true,
+        ..HealSettings::default()
+    };
+    // Level VII (300) is past Eradicate's 250.
+    let mut c = vulnerable(7);
+    c.dispel_items = vec![(RUNE, "Rune of Dispel".into())];
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    assert_eq!(commands(&r), [used(RUNE)]);
+}
+
+#[test]
+fn use_dispel_items_uses_a_rune_or_a_gromnie_as_vtank_does() {
+    let s = HealSettings {
+        use_dispel_items: true,
+        ..HealSettings::default()
+    };
+    let mut c = vulnerable(5);
+    c.dispel_items = vec![
+        (GROMNIE, "Chocolate Gromnie".into()),
+        (RUNE, "Rune of Dispel".into()),
+    ];
+    let mut r = rig_with(&c, s.clone());
+    r.after(0.5);
+    // The rune comes first in VTank's list.
+    assert_eq!(commands(&r), [used(RUNE)]);
+    // Without the rune, the gromnie, which takes off one of 350 or less.
+    c.dispel_items = vec![(GROMNIE, "Chocolate Gromnie".into())];
+    let mut r = rig_with(&c, s);
+    r.after(0.5);
+    assert_eq!(commands(&r), [used(GROMNIE)]);
 }

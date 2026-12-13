@@ -61,11 +61,11 @@ use std::time::Duration;
 
 use pyreal_assets::tables::{SpellBase, SpellTable};
 use pyreal_automation::{
-    follow_and_assist, Action, ActionId, Aim, AutoBuff, AutoHeal, AutoLoot, AutoSell, Automation,
-    Body, BuffSettings, Catalogue, Character, Clock, Command, Effect, FamilyKey, FollowSettings,
-    HealSettings, InputKind, Item, KitRules, Log, LootSwitch, ManaSource, Mark, Mate, MateBuff,
-    Method, Observation, Party, Place, Restorative, RestorativeKind, RynthLoot, School, Settings,
-    Signal, Skill, Spell, Spellbook, Stance, Status, Vital, VitalEffect, VitalSpell, Vitals, World,
+    follow_and_assist, Action, ActionId, Aim, AutoBuff, AutoHeal, AutoSell, Automation, Body,
+    BuffSettings, Catalogue, Character, Clock, Command, Effect, FamilyKey, FollowSettings,
+    HealSettings, InputKind, Item, KitRules, Log, ManaSource, Mark, Mate, MateBuff, Method,
+    Observation, Party, Place, Restorative, RestorativeKind, RynthLoot, School, Settings, Signal,
+    Skill, Spell, Spellbook, Stance, Status, Vital, VitalEffect, VitalSpell, Vitals, World,
 };
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_plugin_api::{BotFeature, PolicyOrigin, Value, WorldPolicy};
@@ -231,13 +231,8 @@ pub enum LootChange {
     /// The loot profile, a file in `loot/`; `None` loots by the Keep marks only.
     Profile(Option<String>),
     Fellows(bool),
-    Chests(bool),
     CombineBags(bool),
     Tidy(bool),
-    /// Corpses and chests within this many metres.
-    Range(u32),
-    /// Which looter runs: RynthAi's (`true`) or Pyreal's.
-    Looter(bool),
 }
 
 /// Auto-Heal's settings as they are in force, for the window.
@@ -517,10 +512,17 @@ pub fn catalogue_with_burn(
         .iter()
         .filter_map(|(id, b)| other_vital_spell_of(*id, b))
         .collect();
+    let dispels: Vec<pyreal_automation::heal::DispelSpell> = table
+        .spells
+        .iter()
+        .filter_map(|(id, b)| dispel_spell_of(*id, b))
+        .collect();
     for b in vitals
         .iter()
         .chain(&others)
-        .filter_map(|v| table.spells.get(&v.id))
+        .map(|v| v.id)
+        .chain(dispels.iter().map(|d| d.id))
+        .filter_map(|id| table.spells.get(&id))
     {
         comps.extend(b.comps.iter().copied());
     }
@@ -538,6 +540,7 @@ pub fn catalogue_with_burn(
         .with_burn(burn)
         .with_vital_spells(vitals)
         .with_other_vital_spells(others)
+        .with_dispels(dispels)
         .with_fellowship_spells(shared)
 }
 
@@ -590,6 +593,20 @@ pub fn vital_spell_of(id: u32, b: &SpellBase) -> Option<VitalSpell> {
         effect,
         component_loss: pyreal_rules::magic::ten_thousandths(b.component_loss),
     })
+}
+
+/// One spell table row as Cast Dispel Self's spell: [`pyreal_automation::heal::DISPEL_SPELL`].
+#[must_use]
+pub fn dispel_spell_of(id: u32, b: &SpellBase) -> Option<pyreal_automation::heal::DispelSpell> {
+    b.name
+        .trim()
+        .eq_ignore_ascii_case(pyreal_automation::heal::DISPEL_SPELL)
+        .then(|| pyreal_automation::heal::DispelSpell {
+            id,
+            name: b.name.trim().to_owned(),
+            difficulty: u32::try_from(b.power.max(0)).unwrap_or(0),
+            mana: u32::try_from(b.base_mana.max(0)).unwrap_or(0),
+        })
 }
 
 /// A spell's level, I to VIII, from its power component as the spell bar shows it.
@@ -765,6 +782,9 @@ pub fn buff_settings(text: &str) -> (BuffSettings, Option<String>) {
     s.recast_dispelled = flag("recast_dispelled", s.recast_dispelled);
     s.skip_unusable = flag("skip_unusable", s.skip_unusable);
     s.use_items = flag("use_buff_items", s.use_items);
+    if let Some(n) = int(&doc, "make_rations_below") {
+        s.make_rations_below = u32::try_from(n.clamp(0, 100)).unwrap_or(5);
+    }
     s.fellowship = flag("fellowship_buffs", s.fellowship);
     if let Some(ms) = int(&doc, "cast_interval_ms") {
         s.cast_interval = Duration::from_millis(u64::try_from(ms.clamp(100, 1500)).unwrap_or(400));
@@ -868,7 +888,8 @@ pub fn follow_settings(text: &str) -> (FollowSettings, Option<String>) {
 /// Auto-Heal's settings for the character, from its `[auto_heal]` table: `health_below`,
 /// `stamina_below` and `mana_below` in percent (the fight lines), the `_idle_below` and
 /// `_emergency_below` lines of each, `stamina_to_health_below`, `stamina_to_health_stamina` and
-/// `restam_to` in percent, `swap_to_caster`, `kits_in_magic`, `failsafe`, `failsafe_recall`,
+/// `restam_to` in percent, `swap_to_caster`, `kits_in_magic`, `weapons_back`, `cast_dispel_self`,
+/// `use_dispel_items`, `failsafe`, `failsafe_recall`,
 /// `methods` (an order of "kits", "spells", "potions" and "food"), `min_chance` and
 /// `stamina_kit_min_chance` in percent, `skill_margin`, `[[item]]` rows naming the kits,
 /// potions and food to use first, `health_others_below`, `stamina_others_below` and
@@ -927,6 +948,10 @@ pub fn heal_settings(text: &str) -> (HealSettings, Option<String>) {
         ("swap_to_caster", &mut s.swap_to_caster),
         ("use_potions", &mut s.use_potions),
         ("kits_in_magic", &mut s.kits_in_magic),
+        ("peace_for_kits", &mut s.peace_for_kits),
+        ("weapons_back", &mut s.weapons_back),
+        ("cast_dispel_self", &mut s.cast_dispel_self),
+        ("use_dispel_items", &mut s.use_dispel_items),
         ("failsafe", &mut s.failsafe),
         ("failsafe_recall", &mut s.failsafe_recall),
     ] {
@@ -1050,6 +1075,9 @@ pub struct Native {
     /// What the Rynth looter's chest looter is at.
     chest_shown: pyreal_automation::ChestShown,
     salvage_shown: pyreal_automation::SalvageShown,
+    /// VTank's LootFellowCorpses and LootAllCorpses as a meta last set them, which together
+    /// make the looter's Loot From.
+    vtank_loot_from: (Option<bool>, Option<bool>),
     /// RynthAi's watch on a character busy long after its fight ended (`AnimStuckWatch`).
     anim_stuck: pyreal_automation::anim_stuck::AnimStuckWatch,
     /// AutoVendor: its settings, its run at the open vendor and its command words.
@@ -1275,27 +1303,19 @@ impl Native {
         ));
         let mut looting = inventory::Looting::new();
         let text = dir.map(|d| d.feature_text("auto-loot.toml"));
-        let (loot, profile, why) = text.as_deref().map_or(
-            (pyreal_automation::LootSettings::default(), None, None),
-            inventory::loot_settings,
-        );
+        let (profile, why) = text
+            .as_deref()
+            .map_or((None, None), inventory::loot_profile);
         if let Some(why) = why {
             tracing::warn!("{why}");
         }
-        let (rynth, use_rynth, problems) = text.as_deref().map_or_else(
-            || {
-                (
-                    pyreal_automation::RynthSettings::default(),
-                    false,
-                    Vec::new(),
-                )
-            },
+        let (rynth, problems) = text.as_deref().map_or_else(
+            || (pyreal_automation::RynthSettings::default(), Vec::new()),
             inventory::rynth_settings,
         );
         for why in problems {
             tracing::warn!("{why}");
         }
-        looting.set_rynth(use_rynth);
         if let Some(name) = profile {
             let text = files.as_ref().and_then(|f| {
                 let kept = f.loot_dir().join(files::import::kept_name(&name, "utl"));
@@ -1313,11 +1333,7 @@ impl Native {
         let rynth = RynthLoot::new(rynth);
         let chest_shown = rynth.chest_shown();
         let salvage_shown = rynth.salvage_shown();
-        engine.add(Box::new(LootSwitch::new(
-            AutoLoot::new(loot),
-            rynth,
-            use_rynth,
-        )));
+        engine.add(Box::new(rynth));
         // Auto-Sell keeps its settings at their defaults; an older file's are passed over.
         engine.add(Box::new(AutoSell::default()));
         let tables = weakness::Tables::new(files.as_ref().map(|f| f.root.as_path()));
@@ -1391,9 +1407,9 @@ impl Native {
             pause_why = k.why.clone();
             kept_automation = k;
         }
-        // Hunt On Login and Patrol On Login (RynthAi's, one switch here) start once the
-        // character's place is known ([`Native::login_start`]).
-        let login_start = where_to_hunt.on_login;
+        // Hunt On Login and Patrol On Login start once the character's place is known
+        // ([`Native::login_start`]).
+        let login_start = where_to_hunt.on_login || where_to_hunt.patrol_on_login;
         let _ = character;
         let mut metas_host = metas::Metas::default();
         metas_host.dir = files.as_ref().map(files::layout::Files::metas_dir);
@@ -1447,6 +1463,7 @@ impl Native {
             scribe: scribe::Desk::default(),
             chest_shown,
             salvage_shown,
+            vtank_loot_from: (None, None),
             anim_stuck: pyreal_automation::anim_stuck::AnimStuckWatch::default(),
             vendoring,
             loot_edit: loot_edit::Desk::default(),
@@ -2035,19 +2052,16 @@ impl Native {
         names
     }
 
-    /// Auto-Loot's settings and profile as the character's file holds them.
+    /// The loot profile Auto-Loot uses, as the character's file holds it.
     #[must_use]
-    pub fn loot_choice(&self) -> (pyreal_automation::LootSettings, Option<String>) {
-        let (s, profile, _) = inventory::loot_settings(&self.doc.feature_text("auto-loot.toml"));
-        (s, profile)
+    pub fn loot_profile(&self) -> Option<String> {
+        inventory::loot_profile(&self.doc.feature_text("auto-loot.toml")).0
     }
 
-    /// The Rynth looter's settings as the character's file holds them, and whether it is the
-    /// looter picked.
+    /// The looter's settings as the character's file holds them.
     #[must_use]
-    pub fn rynth_loot_choice(&self) -> (pyreal_automation::RynthSettings, bool) {
-        let (s, rynth, _) = inventory::rynth_settings(&self.doc.feature_text("auto-loot.toml"));
-        (s, rynth)
+    pub fn rynth_loot_choice(&self) -> pyreal_automation::RynthSettings {
+        inventory::rynth_settings(&self.doc.feature_text("auto-loot.toml")).0
     }
 
     /// What the chest looter has picked and how its run stands.
@@ -2066,18 +2080,6 @@ impl Native {
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default()
-    }
-
-    /// Pick the looter, RynthAi's (`true`) or Pyreal's: in force at once and kept in the
-    /// character's file.
-    ///
-    /// # Errors
-    /// The world does not allow Auto-Loot (its words), or the file was not kept.
-    pub fn set_looter(&mut self, rynth: bool) -> Result<(), String> {
-        let name = if rynth { "rynth" } else { "pyreal" };
-        self.keep_loot_option("looter", name.into())?;
-        self.looting.set_rynth(rynth);
-        Ok(())
     }
 
     /// Change one of the Rynth looter's settings, by its `rynth_` key: in force at once and
@@ -2124,48 +2126,16 @@ impl Native {
         if let Some(why) = self.refusal(BotFeature::Loot) {
             return Err(why);
         }
-        let yes = |on: bool| if on { "yes" } else { "no" }.to_owned();
-        if let LootChange::Looter(rynth) = change {
-            return self.set_looter(rynth);
-        }
-        // The controls both looters have act on the one picked.
-        if self.rynth_loot_choice().1 {
-            let shared: Option<(&str, toml::Value)> = match &change {
-                LootChange::Range(m) => {
-                    let yards = (f64::from((*m).clamp(1, 60)) / 0.9144 * 10.0).round() / 10.0;
-                    Some(("rynth_range_max_yards", yards.into()))
-                }
-                LootChange::CombineBags(on) => Some(("rynth_combine_salvage", (*on).into())),
-                LootChange::Tidy(on) => Some(("rynth_auto_stack", (*on).into())),
-                LootChange::Fellows(on) => {
-                    let from = if *on { "fellowship" } else { "my kills" };
-                    Some(("rynth_loot_from", from.into()))
-                }
-                _ => None,
-            };
-            if let Some((key, value)) = shared {
-                return self.set_rynth_loot(key, value);
-            }
-        }
         let (key, value): (&str, toml::Value) = match &change {
             LootChange::Profile(name) => return self.point_loot_at(name.as_deref()),
-            LootChange::Looter(_) => return Ok(()),
-            LootChange::Fellows(on) => ("fellows", (*on).into()),
-            LootChange::Chests(on) => ("chests", (*on).into()),
-            LootChange::CombineBags(on) => ("combine_bags", (*on).into()),
-            LootChange::Tidy(on) => ("tidy", (*on).into()),
-            LootChange::Range(m) => ("range", f64::from((*m).clamp(1, 60)).into()),
+            LootChange::CombineBags(on) => ("rynth_combine_salvage", (*on).into()),
+            LootChange::Tidy(on) => ("rynth_auto_stack", (*on).into()),
+            LootChange::Fellows(on) => {
+                let from = if *on { "fellowship" } else { "my kills" };
+                ("rynth_loot_from", from.into())
+            }
         };
-        let engine_value = match &value {
-            toml::Value::Boolean(b) => yes(*b),
-            v => v.to_string(),
-        };
-        self.engine
-            .set_option(BotFeature::Loot, key, &engine_value)?;
-        let mut t = self.doc.section("auto_loot");
-        t.insert(key.into(), value);
-        self.doc.set_section("auto_loot", t);
-        self.keep_settings("Auto-Loot")
+        self.set_rynth_loot(key, value)
     }
 
     /// Auto-Loot's profile is the file `name` in `loot/` (`None`: the Keep marks only), in force at
@@ -3545,7 +3515,9 @@ impl Native {
                     .map(|l| l.body.clone()),
             );
         }
-        if self.looting.rynth() && self.engine.is_on(BotFeature::Loot) {
+        // Mana tap with macro off reads the pack and the drain's lines with Auto-Loot off too.
+        let draining_off = self.engine.off_duty_wanted();
+        if self.engine.is_on(BotFeature::Loot) || draining_off {
             self.world.obs.loot_lines.extend(
                 frame
                     .chat
@@ -3557,6 +3529,7 @@ impl Native {
         // The inventory, only while Auto-Loot or Auto-Sell is in use:
         // again each frame while items wait to be judged, a few a frame.
         let stocking = self.engine.is_on(BotFeature::Loot)
+            || draining_off
             || self.engine.is_on(BotFeature::VendorTrip)
             || self.engine.is_on(BotFeature::CombatUnattended)
             || self.asks.iter().any(|a| {
@@ -3571,10 +3544,8 @@ impl Native {
             || self.looting.backlog > 0
             || !self.world.obs.answers.is_empty();
         if stocking && due {
-            if self.looting.rynth() {
-                let listed = self.looter_listed();
-                self.looting.set_listed(listed);
-            }
+            let listed = self.looter_listed();
+            self.looting.set_listed(listed);
             let inv = self.looting.build(frame);
             self.world.obs.pack_full = inv.pack_full();
             self.world.obs.inventory = Some(Arc::new(inv));
@@ -3752,6 +3723,8 @@ impl Native {
         let mut mana_sources = Vec::new();
         let mut restoratives = Vec::new();
         let mut buff_items = Vec::new();
+        let mut ration_items = Vec::new();
+        let mut dispel_items = Vec::new();
         let combat_settings = self.combat.settings();
         let listed = combat_settings.weapons.clone();
         // Where a caster stands on the weapons list, for the order casters are held in.
@@ -3830,6 +3803,19 @@ impl Native {
                 {
                     buff_items.push((id.0, w.pwd.name.clone()));
                 }
+                if pyreal_automation::buff::is_ration_item(&w.pwd.name) {
+                    ration_items.push((
+                        id.0,
+                        w.pwd.name.clone(),
+                        w.pwd.stack_size.map_or(1, u32::from),
+                    ));
+                }
+                if pyreal_automation::heal::DISPEL_ITEMS
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(&w.pwd.name))
+                {
+                    dispel_items.push((id.0, w.pwd.name.clone()));
+                }
                 if let Some(r) = restorative_of(world, id, w) {
                     restoratives.push(r);
                 }
@@ -3855,6 +3841,7 @@ impl Native {
         // With nothing seen to fight with, nothing is known and no buff is left out.
         let arms = (arms.physical || arms.caster).then_some(arms);
         buff_items.sort_unstable();
+        dispel_items.sort_unstable();
         let vital = |v| view.vital(me, v).unwrap_or_default();
         let mana = vital(pyreal_client_contract::Vital::Mana);
         let kit_rules = match view.era().map(|e| e.era) {
@@ -3903,6 +3890,8 @@ impl Native {
             items_ready: world.ready_for_inventory_request().is_ok(),
             arms,
             buff_items,
+            ration_items,
+            dispel_items,
             in_fellowship: view.fellowship().is_some(),
         })
     }
@@ -4066,6 +4055,11 @@ fn plan_of(cmd: Command, frame: &HookFrame<'_>) -> Result<crate::actions::Plan, 
                 .with("count", count),
         ),
         Command::Salvage(items) => ("items.salvage", Value::map().with("ids", ids(&items))),
+        Command::OpenSalvagePanel => ("items.open_salvage", Value::map()),
+        Command::SalvageInPanel(items) => (
+            "items.salvage",
+            Value::map().with("ids", ids(&items)).with("panel", true),
+        ),
         Command::Sell(items) => ("vendor.sell", Value::map().with("ids", ids(&items))),
         Command::Buy(rows) => (
             "vendor.buy",
@@ -4156,12 +4150,8 @@ mod tests {
     }
 
     #[test]
-    fn salvage_by_command_is_the_rynth_looters_and_waits_for_auto_loot() {
+    fn salvage_by_command_waits_for_auto_loot() {
         let mut n = native();
-        assert!(n
-            .run_bot_line("/ub autosalvage")
-            .contains("/ra looter rynth"));
-        n.set_looter(true).expect("picked");
         assert_eq!(
             n.run_bot_line("/ub autosalvage force"),
             "Switch Auto-Loot on first. It does the salvaging."
@@ -4170,12 +4160,53 @@ mod tests {
             .run_bot_line("/ra salvstate")
             .starts_with("Salvage is idle."));
         // Both switches start off, and the command sets only the one for the main pack.
-        let (s, _) = n.rynth_loot_choice();
+        let s = n.rynth_loot_choice();
         assert!(!s.salvage_carried && !s.salvage_main_only);
         n.run_bot_line("/ub opt set AutoSalvage.OnlyFromMainPack true");
-        assert!(n.rynth_loot_choice().0.salvage_main_only);
+        assert!(n.rynth_loot_choice().salvage_main_only);
         // A meta's CombineSalvage reaches the Rynth looter's own switch.
         n.meta_setting("CombineSalvage", "false").expect("taken");
+    }
+
+    /// A meta's VTank loot options reach the looter's own settings.
+    #[test]
+    fn a_metas_vtank_loot_options_set_the_looter() {
+        let mut n = native();
+        assert_eq!(
+            n.meta_setting("LootAllCorpses", "true").as_deref(),
+            Ok("Auto-Loot's rynth_loot_from is all corpses.")
+        );
+        // All corpses holds while it is on, whatever the fellowship switch says.
+        assert_eq!(
+            n.meta_setting("LootFellowCorpses", "true").as_deref(),
+            Ok("Auto-Loot's rynth_loot_from is all corpses.")
+        );
+        assert_eq!(
+            n.meta_setting("LootAllCorpses", "false").as_deref(),
+            Ok("Auto-Loot's rynth_loot_from is fellowship.")
+        );
+        assert_eq!(
+            n.meta_setting("LootFellowCorpses", "false").as_deref(),
+            Ok("Auto-Loot's rynth_loot_from is my kills.")
+        );
+        assert!(n.meta_setting("LootPriorityBoost", "true").is_ok());
+        assert!(n.meta_setting("ReadUnknownScrolls", "false").is_ok());
+        assert!(n.meta_setting("CorpseApproachRange-Max", "10").is_ok());
+    }
+
+    /// A meta's ApproachDistance, CastDispelSelf and UseDispelItems are Pyreal's own now.
+    #[test]
+    fn a_metas_approach_distance_and_dispels_set_combat_and_auto_heal() {
+        let mut n = native();
+        assert_eq!(
+            n.meta_setting("ApproachDistance", "7").as_deref(),
+            Ok("Auto-Combat's approach range is 7 metres.")
+        );
+        assert!((n.combat.settings().approach - 7.0).abs() < f32::EPSILON);
+        assert!(n.meta_setting("CastDispelSelf", "true").is_ok());
+        assert!(n.meta_setting("UseDispelItems", "true").is_ok());
+        let heal = &n.in_force.heal;
+        assert!(heal.cast_dispel_self && heal.use_dispel_items);
     }
 
     /// The engine's world takes only a tell to a plain name for a chat line: no other command,

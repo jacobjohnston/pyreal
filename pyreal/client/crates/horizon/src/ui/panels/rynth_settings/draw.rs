@@ -45,6 +45,8 @@ pub(super) struct Covered {
 pub(super) struct Pen<'x, 'p, 'a, 'd> {
     pub ui: Ui<'x, 'p, 'a>,
     pub s: &'d mut RynthSettingsPanel,
+    /// The player's hotkeys, which the Hotkeys tab edits.
+    pub hk: &'d mut crate::ui::hotkeys::Hotkeys,
     pub data: &'d Data,
     pub asks: Vec<Ask>,
 }

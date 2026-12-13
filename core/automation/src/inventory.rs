@@ -51,8 +51,8 @@ pub struct Judgement {
     pub certain: bool,
     /// A Keep or Keep # rule that matches the item or might: it is never sold.
     pub kept_by: Option<KeptBy>,
-    /// The Keep # rules, by name, that one unit of the item meets: what the Rynth looter counts
-    /// it towards. Empty under Pyreal's looter.
+    /// The Keep # rules, by name, that one unit of the item meets: what the looter counts it
+    /// towards.
     pub counts_for: Vec<String>,
 }
 

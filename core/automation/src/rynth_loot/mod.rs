@@ -209,6 +209,8 @@ enum Sent {
     Appraise,
     Take,
     Salvage(Batch),
+    /// The salvaging tool used to open the salvage panel (Salvage Without The Panel off).
+    OpenPanel,
     Read(u32),
     Extra(Extra),
 }
@@ -317,6 +319,10 @@ pub struct RynthLoot {
     hold: Option<Duration>,
     /// No side jobs until then: one was refused, and looting goes on.
     side_hold: Option<Duration>,
+    /// The salvage panel was opened for salvaging and is not known to have closed.
+    panel_open: bool,
+    /// The salvage panel did not open: the next batch goes to the server without it.
+    panel_failed: bool,
     boosting: bool,
     /// Boost Loot puts corpses ahead of a fight engaged, as the last ask saw (RynthAi's
     /// BoostLootFirst).
@@ -368,7 +374,7 @@ impl RynthLoot {
     fn show_salvage(&self, inv: Option<&Inventory>) {
         if let Ok(mut shown) = self.salvage_shown.lock() {
             shown.tally = self.salvager.tally();
-            shown.busy = matches!(self.sent, Some(Sent::Salvage(_)));
+            shown.busy = matches!(self.sent, Some(Sent::Salvage(_) | Sent::OpenPanel));
             shown.looking = self.look.is_some();
             if let Some(inv) = inv {
                 shown.no_tool = inv.salvage_tool.is_none();
@@ -626,6 +632,7 @@ impl RynthLoot {
             now,
             self.settings.combine_during_salvage,
             self.settings.salvage_main_only,
+            !self.settings.salvage_without_panel && !self.panel_failed,
             &mut self.notes,
         )?;
         Some(self.salvage(batch, now))
@@ -637,8 +644,25 @@ impl RynthLoot {
             Batch::Items { items, .. } => format!("salvaging {} items", items.len()),
             Batch::Bags(bags) => format!("combining {} salvage bags", bags.len()),
         };
+        // Salvage Without The Panel off: the tool opens the panel first, as a player's double click
+        // does, and the batch is salvaged from it. The server is sent the same request either way.
+        let panel = !self.settings.salvage_without_panel && !self.panel_failed;
+        if panel && !self.panel_open {
+            return self.act(
+                Sent::OpenPanel,
+                ActionKind::Use,
+                AutoDomain::Craft,
+                Command::OpenSalvagePanel,
+                "opening the salvage panel".to_owned(),
+            );
+        }
+        self.panel_failed = false;
         self.salvager.sent(&batch, now);
-        let command = Command::Salvage(batch.ids());
+        let command = if panel {
+            Command::SalvageInPanel(batch.ids())
+        } else {
+            Command::Salvage(batch.ids())
+        };
         self.act(
             Sent::Salvage(batch),
             ActionKind::Use,
@@ -795,6 +819,7 @@ impl RynthLoot {
         let doing = match (&self.claim, &self.sent) {
             (_, Some(Sent::Salvage(Batch::Bags(_)))) => "Combining salvage bags.".to_owned(),
             (_, Some(Sent::Salvage(_))) => "Salvaging.".to_owned(),
+            (_, Some(Sent::OpenPanel)) => "Opening the salvage panel.".to_owned(),
             (_, Some(Sent::Read(_))) => "Reading a scroll.".to_owned(),
             (Some(c), _) if c.opened => format!("Looting the {}.", c.name),
             (Some(c), _) => format!("Opening the {}.", c.name),
@@ -889,6 +914,24 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
 
     fn feature(&self) -> Option<BotFeature> {
         Some(BotFeature::Loot)
+    }
+
+    fn off_duty(&mut self, view: &View<'_>) -> Option<Action<C>> {
+        let job = self.drain_while_off(view)?;
+        Some(Action::command(
+            job.kind,
+            Some(job.domain),
+            C::from(job.command),
+            job.what,
+        ))
+    }
+
+    fn off_duty_answered(&mut self, answer: &Answer, view: &View<'_>) {
+        self.drain_off_answered(answer, view.now);
+    }
+
+    fn off_duty_wanted(&self) -> bool {
+        self.drains_while_off()
     }
 
     // Each corpse near is appraised beside the turn, as RynthAi asks for a corpse's ID as it
@@ -1165,6 +1208,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
             if matches!(
                 sent,
                 Sent::Salvage(_)
+                    | Sent::OpenPanel
                     | Sent::Extra(Extra::Drain { .. } | Extra::Unbox(_) | Extra::Look(_))
             ) {
                 self.side_hold = Some(now + REFUSED_HOLD);
@@ -1229,7 +1273,27 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
                 }
             }
             Sent::Take => self.take_answered(&inv, failed, now),
-            Sent::Salvage(batch) => self.salvager.answered(batch, now),
+            Sent::Salvage(batch) => {
+                // A panel that was closed meanwhile is opened again for the next batch.
+                if failed.is_some() {
+                    self.panel_open = false;
+                }
+                self.salvager.answered(batch, now);
+            }
+            Sent::OpenPanel => match failed {
+                None => self.panel_open = true,
+                Some(why) => {
+                    self.panel_failed = true;
+                    let why = if why.is_empty() {
+                        "no answer came"
+                    } else {
+                        why
+                    };
+                    self.notes.push(format!(
+                        "The salvage panel did not open ({why}), so the next batch goes to the server without it."
+                    ));
+                }
+            },
             Sent::Read(id) => {
                 if failed.is_some() {
                     self.scrolls.refused(id, &mut self.notes);
@@ -1249,6 +1313,7 @@ impl<C: From<Command>> Activity<C> for RynthLoot {
         }
         self.claim = None;
         self.sent = None;
+        self.panel_open = false;
         self.boosting = false;
         self.chest_keys.stopped();
         self.ground.reset();

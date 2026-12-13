@@ -2,12 +2,12 @@
 //! settings. The tabs and rows follow RynthAi's schema; a ported row reads and writes a Pyreal
 //! setting (the engine's by name, Pyreal's own options, something to open or do); every other row
 //! is greyed, takes no press and says Not ported yet; Hide not-ported rows leaves the greyed out;
-//! the dashboard's Settings launcher opens it. An instrument draws it into PNG files for a person
-//! to look at.
+//! the dashboard's Settings launcher opens it. These tests draw what isn't ported, as local and
+//! preview builds do; a build without `rynth-unported` leaves it out, and the tests of that turn
+//! it off. An instrument draws it into PNG files for a person to look at.
 
 use std::sync::Arc;
 
-use ports::Looter;
 use pyreal_horizon::art::Art;
 use pyreal_horizon::draw::{DrawList, Rect};
 use pyreal_horizon::options::HorizonOptions;
@@ -25,12 +25,12 @@ use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::{HorizonUi, Outcome};
 use pyreal_plugin_api::{BotFeature, BotRule};
-use pyreal_rynthai_panel::Setting;
+use pyreal_rynthai_panel::{Setting, Unported};
 
 use super::common::{breaks_text_rules, click_rect, in_world, ruled};
 use crate::Harness;
 
-/// RynthAi's tabs in its order.
+/// RynthAi's tabs in its order, but for Hotkeys, whose rows Pyreal has no use for.
 const TABS: [&str; 14] = [
     "Interface",
     "Game Client",
@@ -73,12 +73,14 @@ fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
         rynthsuite: true,
         ..HorizonOptions::default()
     };
-    let h = Harness {
+    let mut h = Harness {
         ui: HorizonUi::new(Arc::clone(&art), options),
         list: DrawList::default(),
         input: InputFrame::default(),
         screen: (1920.0, 1080.0),
     };
+    // What isn't ported is drawn, as local and preview builds draw it.
+    h.ui.windows.rynth_unported = Unported(true);
     (h, art)
 }
 
@@ -90,13 +92,9 @@ fn row_of(port: &Port) -> &'static Row {
         .expect("its row")
 }
 
-/// The least and most of a number row over the setting `key`, where Pyreal's or RynthAi's.
-fn range_of(port: &Port, key: &str) -> Option<(f64, f64)> {
-    let own = match port.looter {
-        Looter::Instead { key: k, range, .. } if k == key => range,
-        _ => port.range,
-    };
-    if let Some((lo, hi, _)) = own {
+/// The least and most of a number row, where Pyreal's or RynthAi's.
+fn range_of(port: &Port, _key: &str) -> Option<(f64, f64)> {
+    if let Some((lo, hi, _)) = port.range {
         return Some((lo, hi));
     }
     match row_of(port).kind {
@@ -142,21 +140,12 @@ fn word_of(port: &Port, key: &str, code: Code) -> String {
     }
 }
 
-/// The engine rows with the looter picked, with their keys and how they are worded.
-fn rows_for(rynth: bool) -> impl Iterator<Item = (&'static Port, &'static str, Code)> {
-    ports::PORTS
-        .iter()
-        .filter_map(move |p| match (p.looter, p.bind) {
-            (Looter::Rynth, Bind::Engine(key, code)) => rynth.then_some((p, key, code)),
-            (Looter::Instead { key, code, .. }, _) if rynth => Some((p, key, code)),
-            (_, Bind::Engine(key, code)) => Some((p, key, code)),
-            _ => None,
-        })
-}
-
-/// The engine rows as a character starts, with Pyreal's looter.
+/// The engine rows, with their keys and how they are worded.
 fn engine_rows() -> impl Iterator<Item = (&'static Port, &'static str, Code)> {
-    rows_for(false)
+    ports::PORTS.iter().filter_map(|p| match p.bind {
+        Bind::Engine(key, code) => Some((p, key, code)),
+        _ => None,
+    })
 }
 
 /// A character in the world whose run controller has told every view the window reads.
@@ -171,15 +160,15 @@ fn fed(h: &mut Harness) {
     a.loot = Some(LootView {
         profiles: vec!["Standard".into(), "Rares".into()],
         profile: Some("Rares".into()),
-        chests: true,
         combine_bags: true,
-        range: 20,
-        rynth: false,
     });
-    a.knobs = rows_for(false)
-        .chain(rows_for(true))
+    a.knobs = engine_rows()
         .map(|(p, key, code)| (key, word_of(p, key, code)))
         .collect();
+    // The looter's corpse range, which the dashboard's Corpse Max shows in yards.
+    a.knobs.insert("rynth.range_max_yards", "20".to_owned());
+    // Auto-Combat's Approach Range, which the dashboard's Ranges drawer shows.
+    a.knobs.insert("combat.approach", "2".to_owned());
     a.recharge = Some(RechargeView {
         lines: LINES.iter().map(|k| (*k, 40)).collect(),
         failsafe_recall: false,
@@ -259,7 +248,12 @@ fn reach(h: &mut Harness, state: &GameState, name: &str) -> Rect {
     h.ui.windows.rynth_settings.scroll = 0.0;
     h.frame(state);
     let win = window(h);
-    let top = control(h, "hide not ported").bottom() + 4.0;
+    // The rows start under the summary band, or under the header where there is none.
+    let top = find(h, "hide not ported")
+        .or_else(|| find(h, "pyreal options"))
+        .expect("the band or the header")
+        .bottom()
+        + 4.0;
     for _ in 0..80 {
         let r = control(h, name);
         if r.y >= top && r.bottom() < win.bottom() - 30.0 {
@@ -322,11 +316,15 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
         .iter()
         .map(|t| t.rows.iter().filter(|r| r.is_setting()).count())
         .sum();
-    // RynthAi's 362, the 13 of Pyreal's own looter section, the 5 for salvaging what you
+    // RynthAi's 362, the 13 of Pyreal's own looter section (Drain With Macro Off is RynthAi's
+    // Items panel's), the 5 for salvaging what you
     // carry, the 4 of route recording that RynthAi keeps out of its window, Record Spacing from
     // its Nav panel, Lines to Other Monsters, which RynthAi draws with Show Line of Sight, and
-    // Pyreal's own No melee on monsters in lava or acid.
-    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1 + 1);
+    // Pyreal's own No melee on monsters in lava or acid; less the 102 rows that can never do
+    // anything in Pyreal, that RynthAi never reads or that Pyreal does its own way. The Hotkeys
+    // editor and Remember Open Windows and Positions were among those, and they work in Pyreal
+    // now, so they are counted again.
+    assert_eq!(rows, 362 + 13 + 5 + 4 + 1 + 1 + 1 - 102 + 2);
     let sections: usize = tabs
         .iter()
         .map(|t| {
@@ -336,7 +334,8 @@ fn the_tabs_and_their_rows_are_rynthais_in_its_order() {
                 .count()
         })
         .sum();
-    assert_eq!(sections, 65 + 4);
+    // Less the 11 sections left with no row.
+    assert_eq!(sections, 65 + 4 - 11);
     // Ids are unique, and every row a condition names is there.
     let mut ids: Vec<&str> = rynth_settings::setting_rows().map(|(_, r)| r.id).collect();
     ids.sort_unstable();
@@ -367,13 +366,17 @@ fn the_window_draws_the_sidebar_header_and_summary() {
         assert!(shows(&h, group), "{group}");
     }
     assert!(shows(&h, "Advanced Settings > Interface"));
-    // Per-tab counts on the sidebar tabs.
+    // Per-tab counts on the sidebar tabs that still miss something, and none on the others.
     let (ported, total) = ports::totals();
     for t in rynth_settings::tabs() {
         let (p, of) = ports::counts(t);
         let count = format!("{p}/{of}");
-        assert!(shows(&h, &count), "{} {count}", t.name);
+        assert_eq!(shows(&h, &count), p < of, "{} {count}", t.name);
     }
+    assert!(rynth_settings::tabs().iter().any(|t| {
+        let (p, of) = ports::counts(t);
+        p == of
+    }));
     tab(&mut h, &state, "Recharge");
     h.frame(&state);
     assert!(shows(&h, "Advanced Settings > Recharge"));
@@ -453,9 +456,15 @@ fn a_row_with_nothing_behind_it_is_greyed_and_cannot_be_pressed_or_changed() {
     let (mut h, state) = opened();
     let before_prefs = h.ui.windows.rynthai.state.prefs.clone();
     let mut pressed = 0;
-    for (tab_name, id, part) in
-        greyed_rows(&["Combat", "Looting", "Navigation", "General", "Inventory"])
-    {
+    for (tab_name, id, part) in greyed_rows(&[
+        "Interface",
+        "Recharge",
+        "Combat",
+        "Looting",
+        "General",
+        "Inventory",
+        "Diagnostics",
+    ]) {
         tab(&mut h, &state, tab_name);
         let name = if part.is_empty() {
             id.to_owned()
@@ -476,7 +485,8 @@ fn a_row_with_nothing_behind_it_is_greyed_and_cannot_be_pressed_or_changed() {
         );
         pressed += 1;
     }
-    assert!(pressed > 30, "{pressed} greyed rows pressed");
+    // Fewer are greyed now that the rows that can never do anything are gone.
+    assert!(pressed >= 10, "{pressed} greyed rows pressed");
     assert_eq!(h.ui.windows.rynthai.state.prefs, before_prefs);
 }
 
@@ -486,7 +496,7 @@ fn a_greyed_row_carries_the_badge_and_a_tooltip_saying_what_is_missing() {
     tab(&mut h, &state, "Combat");
     h.frame(&state);
     assert!(shows(&h, "Not ported yet"));
-    let name = "combat/weapon-swaps/prefer-dual-wield";
+    let name = "combat/line-of-sight/los-debug-log";
     let r = reach(&mut h, &state, name);
     h.move_to(r.x + 4.0, r.y + 4.0);
     for _ in 0..40 {
@@ -508,7 +518,7 @@ fn a_greyed_row_carries_the_badge_and_a_tooltip_saying_what_is_missing() {
             .rynth_settings
             .texts
             .iter()
-            .any(|t| t.starts_with("With the off hand on Auto: dual wield")),
+            .any(|t| t.starts_with("Log each blocked missile target")),
         "{:?}",
         h.ui.windows.rynth_settings.texts
     );
@@ -517,15 +527,20 @@ fn a_greyed_row_carries_the_badge_and_a_tooltip_saying_what_is_missing() {
 #[test]
 fn hide_not_ported_rows_leaves_only_the_rows_that_work() {
     let (mut h, state) = opened();
-    tab(&mut h, &state, "Ranges");
+    tab(&mut h, &state, "Diagnostics");
     h.frame(&state);
     assert!(!h.ui.windows.rynth_settings.hide_missing, "off at first");
-    let approach = "ranges/standard-ranges-yards/approach-range box";
-    assert!(find(&h, approach).is_some());
+    let debug = "diagnostics/logging-debugging/debug-to-chat";
+    assert!(find(&h, debug).is_some());
     press(&mut h, &state, "hide not ported");
     h.frame(&state);
     assert!(h.ui.windows.rynth_settings.hide_missing);
-    assert!(find(&h, approach).is_none(), "left out");
+    assert!(find(&h, debug).is_none(), "left out");
+    assert!(!shows(&h, "Not ported yet"));
+    assert!(find(&h, "diagnostics/logging-debugging/log-folder").is_some());
+    // Every row on Ranges is ported, so every one stays.
+    tab(&mut h, &state, "Ranges");
+    h.frame(&state);
     for id in [
         "ranges/standard-ranges-yards/disengage-range",
         "ranges/corpse-acquisition-yards/corpse-min-yd",
@@ -535,16 +550,150 @@ fn hide_not_ported_rows_leaves_only_the_rows_that_work() {
     ] {
         assert!(find(&h, &format!("{id} box")).is_some(), "{id} kept");
     }
-    // A tab with nothing ported shows no row at all, and no heading.
+    // On Hotkeys the editor stays.
     tab(&mut h, &state, "Hotkeys");
     h.frame(&state);
     assert!(!shows(&h, "Not ported yet"));
-    assert!(!shows(&h, "Insert Key Releases the UI"));
+    assert!(shows(&h, "Hotkeys On"));
     // Off again, they are back.
+    tab(&mut h, &state, "Diagnostics");
+    h.frame(&state);
     press(&mut h, &state, "hide not ported");
     h.frame(&state);
     assert!(shows(&h, "Not ported yet"));
-    assert!(shows(&h, "Insert Key Releases the UI"));
+    assert!(find(&h, debug).is_some());
+}
+
+/// The window as a build without `rynth-unported` draws it: what isn't ported left out.
+fn opened_without_unported() -> (Harness, GameState) {
+    let (mut h, state) = opened();
+    h.ui.windows.rynth_unported = Unported(false);
+    for _ in 0..2 {
+        h.frame(&state);
+    }
+    (h, state)
+}
+
+/// Whether the row `id` has a control drawn this frame: its own, or one named after it.
+fn drawn(h: &Harness, id: &str) -> bool {
+    let named = format!("{id} ");
+    h.ui.windows
+        .rynth_settings
+        .controls
+        .iter()
+        .any(|(n, _)| n == id || n.starts_with(&named))
+}
+
+/// The headings of `tab` over settings that are all unported and always shown.
+fn unported_sections(tab: &rynth_settings::Tab) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for (i, head) in tab.rows.iter().enumerate() {
+        if !matches!(head.kind, Kind::Section) {
+            continue;
+        }
+        let under: Vec<&Row> = tab.rows[i + 1..]
+            .iter()
+            .take_while(|r| !matches!(r.kind, Kind::Section))
+            .filter(|r| r.is_setting())
+            .collect();
+        if !under.is_empty()
+            && under
+                .iter()
+                .all(|r| ports::port_of(r.id).is_none() && matches!(r.when, Cond::Always))
+        {
+            out.push(head.label);
+        }
+    }
+    out
+}
+
+#[test]
+fn the_build_shows_what_isnt_ported_only_with_rynth_unported() {
+    assert_eq!(Unported::default().0, cfg!(feature = "rynth-unported"));
+    let pieces = pyreal_horizon::pieces::Pieces::built_in();
+    let art = Arc::new(Art::new(Arc::new(pieces)));
+    let ui = HorizonUi::new(art, HorizonOptions::default());
+    assert_eq!(ui.windows.rynth_unported, Unported::default());
+}
+
+#[test]
+fn without_unported_no_unported_row_control_or_count_is_drawn() {
+    let (mut h, state) = opened_without_unported();
+    // No count on any tab, no summary band and no Hide not-ported rows.
+    for t in rynth_settings::tabs() {
+        let (p, of) = ports::counts(t);
+        assert!(!shows(&h, &format!("{p}/{of}")), "{} {p}/{of}", t.name);
+    }
+    let (ported, total) = ports::totals();
+    assert!(!shows(&h, &format!("{ported} / {total}")));
+    assert!(find(&h, "summary").is_none());
+    assert!(find(&h, "hide not ported").is_none());
+    let mut kept = 0;
+    let mut left_out = 0;
+    for t in rynth_settings::tabs() {
+        tab(&mut h, &state, t.name);
+        h.frame(&state);
+        assert!(!shows(&h, "Not ported yet"), "{}", t.name);
+        assert!(!shows(&h, "NOT PORTED YET"), "{}", t.name);
+        for row in t.rows.iter().filter(|r| r.is_setting()) {
+            if ports::port_of(row.id).is_none() {
+                assert!(!drawn(&h, row.id), "{} {} is drawn", t.name, row.id);
+                left_out += 1;
+            } else if matches!(row.when, Cond::Always) {
+                assert!(drawn(&h, row.id), "{} {} is left out", t.name, row.id);
+                kept += 1;
+            }
+        }
+        // A heading over nothing but unported rows goes with them.
+        for s in unported_sections(t) {
+            assert!(!shows(&h, s), "{} heading {s}", t.name);
+        }
+    }
+    assert_eq!(left_out, total - ported);
+    assert!(kept > 200, "{kept} ported rows drawn");
+    // A list leaves out the choices Pyreal can't do.
+    tab(&mut h, &state, "General");
+    let id = "general/safety-stops/leave-game-on-death";
+    let port = ports::port_of(id).expect("ported");
+    assert!(!port.greyed_items.is_empty());
+    click(&mut h, &state, id);
+    assert!(
+        h.ui.windows.rynth_settings.takes_escape(),
+        "the list is open"
+    );
+    for (n, _) in port.greyed_items {
+        assert!(find(&h, &format!("{id} item {n}")).is_none(), "choice {n}");
+    }
+    assert!(find(&h, &format!("{id} item 0")).is_some());
+}
+
+#[test]
+fn with_unported_every_unported_row_and_count_is_drawn() {
+    let (mut h, state) = opened();
+    for t in rynth_settings::tabs() {
+        tab(&mut h, &state, t.name);
+        h.frame(&state);
+        let greyed = t.rows.iter().any(|r| {
+            r.is_setting() && matches!(r.when, Cond::Always) && ports::port_of(r.id).is_none()
+        });
+        assert_eq!(shows(&h, "Not ported yet"), greyed, "{}", t.name);
+        for row in t.rows.iter().filter(|r| r.is_setting()) {
+            if matches!(row.when, Cond::Always) {
+                assert!(drawn(&h, row.id), "{} {} is left out", t.name, row.id);
+            }
+        }
+        for s in unported_sections(t) {
+            assert!(shows(&h, s), "{} heading {s}", t.name);
+        }
+    }
+    control(&h, "summary");
+    control(&h, "hide not ported");
+    tab(&mut h, &state, "General");
+    let id = "general/safety-stops/leave-game-on-death";
+    click(&mut h, &state, id);
+    for (n, _) in ports::port_of(id).expect("ported").greyed_items {
+        assert!(find(&h, &format!("{id} item {n}")).is_some(), "choice {n}");
+    }
 }
 
 #[test]
@@ -633,9 +782,12 @@ fn ranges_hunting_and_the_corpse_range_write_through_in_their_own_units() {
     h.frame(&state);
     h.frame(&state);
     let asks = asked(&mut h);
-    assert!(
-        matches!(&asks[..], [AutomationRequest::Loot(LootAsk::Range(46))]),
-        "{asks:?}"
+    assert_eq!(
+        asks,
+        [AutomationRequest::Knob(
+            "rynth.range_max_yards",
+            "50".into()
+        )]
     );
     tab(&mut h, &state, "Navigation");
     click(&mut h, &state, "navigation/outdoor-hunt/hunt-range-yd up");
@@ -672,11 +824,6 @@ fn switches_and_lists_write_through_and_a_choice_pyreal_cant_do_is_greyed() {
         }]
     );
     tab(&mut h, &state, "Looting");
-    click(&mut h, &state, "looting/top/loot-nearby-chests");
-    assert_eq!(
-        asked(&mut h),
-        [AutomationRequest::Loot(LootAsk::Chests(false))]
-    );
     // The profile list is the folder's, with the Keep marks only first.
     click(&mut h, &state, "looting/top/loot-profile");
     assert!(
@@ -695,7 +842,10 @@ fn switches_and_lists_write_through_and_a_choice_pyreal_cant_do_is_greyed() {
     press(&mut h, &state, "looting/corpse-ownership/loot-from item 2");
     assert_eq!(
         asked(&mut h),
-        [AutomationRequest::Knob("loot.from", "all".into())]
+        [AutomationRequest::Knob(
+            "rynth.loot_from",
+            "all corpses".into()
+        )]
     );
     // Targeting: RynthAi's four rankings and Pyreal's own.
     tab(&mut h, &state, "Combat");
@@ -734,6 +884,42 @@ fn switches_and_lists_write_through_and_a_choice_pyreal_cant_do_is_greyed() {
         combat_asked(&mut h).is_empty(),
         "Pyreal never exits the game"
     );
+}
+
+#[test]
+fn patrol_on_login_and_hunt_on_login_are_one_or_the_other() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "General");
+    click(&mut h, &state, "general/starting-up/patrol-on-login");
+    assert_eq!(
+        combat_asked(&mut h),
+        [CombatRequest::Hunt(HuntAsk::PatrolOnLogin(true))]
+    );
+    let hunt = &h.ui.windows.automation.view.combat.hunt;
+    assert!(hunt.patrol_on_login && !hunt.on_login);
+    click(&mut h, &state, "general/starting-up/hunt-on-login");
+    assert_eq!(
+        combat_asked(&mut h),
+        [CombatRequest::Hunt(HuntAsk::OnLogin(true))]
+    );
+    let hunt = &h.ui.windows.automation.view.combat.hunt;
+    assert!(
+        hunt.on_login && !hunt.patrol_on_login,
+        "ticking one clears the other"
+    );
+}
+
+#[test]
+fn vaulted_dungeons_and_its_heading_are_left_out() {
+    let (mut h, state) = opened();
+    tab(&mut h, &state, "General");
+    for _ in 0..40 {
+        h.ui.windows.rynth_settings.scroll += 120.0;
+        h.frame(&state);
+    }
+    assert!(find(&h, "general/server-features/vaulted-dungeons").is_none());
+    assert!(!shows(&h, "Server Features"));
+    assert!(!shows(&h, "Vaulted Dungeons"));
 }
 
 #[test]
@@ -967,20 +1153,9 @@ fn another(port: &Port, key: &str, code: Code, shown: &Val) -> Val {
 fn every_engine_row_reads_the_engines_value_and_asks_for_the_new_one() {
     let (mut h, state) = opened();
     let mut rows = 0;
-    let picked = [false, true];
-    for (rynth, port, key, code) in picked
-        .into_iter()
-        .flat_map(|r| rows_for(r).map(move |(p, k, c)| (r, p, k, c)))
-    {
-        // As the character's file starts, with the looter picked.
+    for (port, key, code) in engine_rows() {
+        // As the character's file starts.
         fed(&mut h);
-        h.ui.windows
-            .automation
-            .view
-            .loot
-            .as_mut()
-            .expect("fed")
-            .rynth = rynth;
         let live = h.ui.windows.rynth_live(&state);
         let word = word_of(port, key, code);
         let shown = live.get(port.id).expect("read").clone();
@@ -1009,39 +1184,8 @@ fn every_engine_row_reads_the_engines_value_and_asks_for_the_new_one() {
         }
         rows += 1;
     }
-    assert_eq!(rows, rows_for(false).count() + rows_for(true).count());
+    assert_eq!(rows, engine_rows().count());
     assert!(rows > 160, "{rows}");
-}
-
-#[test]
-fn a_row_of_the_looter_not_picked_is_greyed_and_changes_nothing() {
-    let (mut h, state) = opened();
-    for rynth in [false, true] {
-        h.ui.windows
-            .automation
-            .view
-            .loot
-            .as_mut()
-            .expect("fed")
-            .rynth = rynth;
-        let mut found = 0;
-        for port in ports::PORTS {
-            let other = match port.looter {
-                Looter::Rynth => !rynth,
-                Looter::Pyreal(_) => rynth,
-                _ => false,
-            };
-            if !other {
-                continue;
-            }
-            found += 1;
-            let mut out = Outcome::default();
-            h.ui.windows
-                .rynth_write(&state, port.id, &Val::Bool(true), 0.0, &mut out);
-            assert!(asked(&mut h).is_empty(), "{}", port.id);
-        }
-        assert!(found > 0);
-    }
 }
 
 #[test]
@@ -1194,6 +1338,18 @@ fn pyreals_own_options_are_read_and_written() {
         set_row(&mut h, &state, low, &Val::Pick(pick));
         assert_eq!(h.ui.windows.rynth_live(&state)[low], Val::Pick(pick));
     }
+
+    let places = bound(Bind::Client(Client::RememberWindows));
+    assert_eq!(h.ui.windows.rynth_live(&state)[places], Val::Bool(true));
+    let out = set_row(&mut h, &state, places, &Val::Bool(false));
+    assert_eq!(
+        out.settings,
+        [(
+            pyreal_horizon::options::REMEMBER_WINDOWS_KEY.to_owned(),
+            "false".to_owned()
+        )]
+    );
+    assert_eq!(h.ui.windows.rynth_live(&state)[places], Val::Bool(false));
 }
 
 /// Takes the settings the window handed over, as the client does before the next frame.
@@ -1468,17 +1624,17 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
         (ColourScheme::ThroneOfDestiny, "throne", false),
         (ColourScheme::Horizon, "custom", true),
     ] {
-        for (name, rynth, list) in [
-            ("Recharge", false, None),
-            ("Combat", false, None),
-            ("Combat", false, Some("combat/targeting/targeting")),
-            ("Navigation", false, None),
-            ("Looting", false, None),
-            ("Interface", false, None),
-            ("Looting", true, None),
-            ("Inventory", true, None),
+        for (name, list) in [
+            ("Recharge", None),
+            ("Combat", None),
+            ("Combat", Some("combat/targeting/targeting")),
+            ("Navigation", None),
+            ("Looting", None),
+            ("Interface", None),
+            ("Inventory", None),
         ] {
             let (mut h, art) = harness_and_art(scheme);
+            h.ui.windows.rynth_unported = crate::ui_shots::unported();
             if own {
                 h.ui.options.rynth_colours.set(THEME_KEY, "custom");
                 for (k, v) in COLOUR_KEYS.iter().zip(custom) {
@@ -1488,13 +1644,6 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
             h.frame(&state);
             h.ui.windows.open_by_name("rynth-settings");
             fed(&mut h);
-            h.ui.windows
-                .automation
-                .view
-                .loot
-                .as_mut()
-                .expect("fed")
-                .rynth = rynth;
             for _ in 0..20 {
                 h.frame(&state);
             }
@@ -1509,9 +1658,8 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
             h.frame(&state);
             crate::ui_shots::write(
                 &dir.join(format!(
-                    "rynth-settings-{}-{scheme_name}{}{}.png",
+                    "rynth-settings-{}-{scheme_name}{}.png",
                     name.to_lowercase(),
-                    if rynth { "-rynth" } else { "" },
                     if list.is_some() { "-list" } else { "" }
                 )),
                 &h,
@@ -1522,20 +1670,11 @@ fn draw_the_rynth_settings_window_for_a_person_to_look_at() {
 }
 
 #[test]
-fn the_looter_is_picked_on_the_looting_tab_and_its_buttons_send_their_words() {
+fn the_looters_buttons_on_the_looting_tab_send_their_words() {
     let (mut h, state) = opened();
     tab(&mut h, &state, "Looting");
-    // While Pyreal's looter is picked, the other one's buttons send nothing.
-    click(&mut h, &state, "looting/looter/why-not-looted");
-    assert!(asked(&mut h).is_empty());
-    click(&mut h, &state, "looting/looter/looter");
-    press(&mut h, &state, "looting/looter/looter item 1");
-    assert_eq!(
-        asked(&mut h),
-        [AutomationRequest::Loot(LootAsk::Looter(true))]
-    );
-    h.frame(&state);
-    h.frame(&state);
+    // There is one looter: nothing to pick.
+    assert!(find(&h, "looting/looter/looter").is_none());
     click(&mut h, &state, "looting/looter/why-not-looted");
     assert_eq!(
         asked(&mut h),
@@ -1554,10 +1693,6 @@ fn salvaging_what_you_carry_shows_its_button_only_once_switched_on() {
         .view
         .knobs
         .insert("rynth.salvage_carried", "no".to_owned());
-    tab(&mut h, &state, "Looting");
-    click(&mut h, &state, "looting/looter/looter");
-    press(&mut h, &state, "looting/looter/looter item 1");
-    let _ = asked(&mut h);
     tab(&mut h, &state, "Inventory");
     h.frame(&state);
     assert!(find(&h, "inventory/salvage-carried/salvage-them-now").is_none());

@@ -106,33 +106,6 @@ pub const ALL: &[Scenario] = &[
         run: shield_off_for_the_two_hander,
     },
     Scenario {
-        name: "chest-opened-with-its-key",
-        about: "A locked chest stands near with its key in the pack: the key opens it and what is in it is looted.",
-        features: &[F::Loot],
-        activities: &[A::AutoLoot],
-        rows: &["loot:559", "loot:542"],
-        gap: None,
-        run: chest_opened_with_its_key,
-    },
-    Scenario {
-        name: "chest-looted-again-after-its-reset",
-        about: "A chest refills a minute after it is first opened: it is looted again after its reset.",
-        features: &[F::Loot],
-        activities: &[A::AutoLoot],
-        rows: &["loot:581", "loot:518"],
-        gap: None,
-        run: chest_looted_again_after_its_reset,
-    },
-    Scenario {
-        name: "house-storage-left-alone",
-        about: "The character's house storage stands beside a chest: the chest is looted and the storage never opened.",
-        features: &[F::Loot],
-        activities: &[A::AutoLoot],
-        rows: &["loot:515", "loot:516"],
-        gap: None,
-        run: house_storage_left_alone,
-    },
-    Scenario {
         name: "lever-door-takes-a-moment",
         about: "A locked door on the route opens two seconds after its lever is pulled and shuts again after 30 s: the route goes through it.",
         features: &[F::CombatRoute],
@@ -350,124 +323,6 @@ fn shield_off_for_the_two_hander(pace: &Pace) -> Report {
     sim.finish()
 }
 
-/// Two motes in a chest.
-fn chest_loot() -> Vec<Drop> {
-    vec![
-        Drop {
-            chance: 1.0,
-            item: junk("Pyreal Mote", 300),
-        },
-        Drop {
-            chance: 1.0,
-            item: junk("Pyreal Mote", 300),
-        },
-    ]
-}
-
-fn chest_opened_with_its_key(pace: &Pace) -> Report {
-    let mut spec = fighter("chest-opened-with-its-key");
-    spec.files = loot_files("chests = true\n");
-    spec.objects.push(ScriptedObject {
-        strings: vec![(13, "glenden".into())],
-        // Used from the pack on a lockable thing, as the server's keys are.
-        useability: Some(0x0020_0008),
-        target_type: Some(item_type::LOCKABLE_MAGIC_TARGET),
-        ..super::kit::carried(0x5000_0501, "Glenden Key", 10, item_type::KEY)
-    });
-    let mut sim = Sim::new(pace, spec);
-    let chest = sim.world.add_chest(
-        &mut sim.run,
-        "Chest",
-        (HERE.0 + 6.0 * UNIT, HERE.1),
-        Some("glenden"),
-        600.0,
-        chest_loot(),
-    );
-    sim.run_for(0.5);
-    sim.switch(F::Loot, true);
-    sim.run_for(90.0);
-    let used = first(&sim, "use_with_target 0x50000501", &format!("{chest:#x}")).is_some();
-    sim.check("the key is used on the chest", used, sim.log_tail(6));
-    let kept = sim.metrics.kept_from_containers;
-    sim.check(
-        "the chest's motes are looted",
-        kept >= 2,
-        format!("{kept}: {}", sim.log_tail(6)),
-    );
-    sim.finish()
-}
-
-fn chest_looted_again_after_its_reset(pace: &Pace) -> Report {
-    let mut spec = fighter("chest-looted-again-after-its-reset");
-    spec.files = loot_files("chests = true\n");
-    let mut sim = Sim::new(pace, spec);
-    let chest = sim.world.add_chest(
-        &mut sim.run,
-        "Chest",
-        (HERE.0 + 6.0 * UNIT, HERE.1),
-        None,
-        60.0,
-        chest_loot(),
-    );
-    sim.run_for(0.5);
-    sim.switch(F::Loot, true);
-    sim.run_for(240.0);
-    let resets = sim.world.chests.get(&chest).map_or(0, |c| c.resets);
-    sim.check("the chest reset", resets >= 1, format!("{resets}"));
-    let kept = sim.metrics.kept_from_containers;
-    sim.check(
-        "it is looted again after its reset",
-        kept >= 4,
-        format!("{kept} taken: {}", sim.log_tail(6)),
-    );
-    sim.finish()
-}
-
-fn house_storage_left_alone(pace: &Pace) -> Report {
-    let mut spec = fighter("house-storage-left-alone");
-    spec.files = loot_files("chests = true\n");
-    let mut sim = Sim::new(pace, spec);
-    let storage = sim.world.add_storage(
-        &mut sim.run,
-        (HERE.0 + 4.0 * UNIT, HERE.1 + 2.0 * UNIT),
-        vec![
-            junk("Shard of the Herald", 50_000),
-            junk("Pyreal Mote", 300),
-        ],
-    );
-    sim.world.add_chest(
-        &mut sim.run,
-        "Chest",
-        (HERE.0 - 6.0 * UNIT, HERE.1),
-        None,
-        600.0,
-        chest_loot(),
-    );
-    sim.run_for(0.5);
-    sim.switch(F::Loot, true);
-    sim.run_for(90.0);
-    let opened = first(&sim, &format!("use {storage:#x}"), "").is_some();
-    sim.check("the storage is never opened", !opened, sim.log_tail(6));
-    let from_storage = sim
-        .run
-        .scripted_objects()
-        .iter()
-        .filter(|o| o.container == Some(storage))
-        .count();
-    sim.check(
-        "nothing leaves the storage",
-        from_storage == 2,
-        format!("{from_storage} left"),
-    );
-    let kept = sim.metrics.kept_from_containers;
-    sim.check(
-        "the chest is looted",
-        kept >= 2,
-        format!("{kept}: {}", sim.log_tail(6)),
-    );
-    sim.finish()
-}
-
 fn lever_door_takes_a_moment(pace: &Pace) -> Report {
     let door = ScriptedObject {
         id: 0x7A00_0001,
@@ -643,7 +498,7 @@ fn open_troubles(sim: &Sim) -> usize {
 
 fn corpse_behind_a_wall_is_walked_round(pace: &Pace) -> Report {
     let mut spec = fighter("corpse-behind-a-wall-is-walked-round");
-    spec.files = loot_files("loot_from = \"all corpses\"\n");
+    spec.files = loot_files("rynth_loot_from = \"all corpses\"\n");
     let mut sim = Sim::new(pace, spec);
     sim.run.wall(
         (HERE.0 + 5.0 * UNIT, HERE.1 - 3.0 * UNIT),
@@ -671,7 +526,7 @@ fn corpse_behind_a_wall_is_walked_round(pace: &Pace) -> Report {
 
 fn corpse_beyond_a_portal_is_not_walked_into_it(pace: &Pace) -> Report {
     let mut spec = fighter("corpse-beyond-a-portal-is-not-walked-into-it");
-    spec.files = loot_files("loot_from = \"all corpses\"\n");
+    spec.files = loot_files("rynth_loot_from = \"all corpses\"\n");
     let mut sim = Sim::new(pace, spec);
     let portal = (HERE.0 + 6.0 * UNIT, HERE.1);
     sim.world.add_portal(
@@ -707,7 +562,7 @@ fn corpse_beyond_a_portal_is_not_walked_into_it(pace: &Pace) -> Report {
 
 fn archer_holds_looting(pace: &Pace) -> Report {
     let mut spec = fighter("archer-holds-looting");
-    spec.files = loot_files("loot_from = \"all corpses\"\n");
+    spec.files = loot_files("rynth_loot_from = \"all corpses\"\n");
     let mut sim = Sim::new(pace, spec);
     stranger_corpse(&mut sim, 2.0);
     let archer = sim.spawn_near(

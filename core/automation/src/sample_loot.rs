@@ -10,8 +10,6 @@ use pyreal_plugin_api::BotFeature;
 use crate::inventory::{
     Bag, Container, Inventory, Judgement, Pack, Shop, Source, Thing, Vendor, Verdict, Ware,
 };
-use crate::loot::{AutoLoot, LootSettings};
-use crate::loot_switch::LootSwitch;
 use crate::rynth_loot::{RynthLoot, RynthSettings};
 use crate::sample::SampleWorld;
 use crate::sell::{AutoSell, SellSettings};
@@ -204,21 +202,24 @@ pub struct Errands {
 }
 
 impl Errands {
-    /// The engine with Auto-Loot and Auto-Sell, `on` turned on, over `inv`.
+    /// The engine with Auto-Loot and Auto-Sell over `inv`.
     #[must_use]
-    pub fn new(loot: LootSettings, sell: SellSettings, inv: Inventory, settings: Settings) -> Self {
-        let switch = LootSwitch::new(AutoLoot::new(loot), RynthLoot::default(), false);
-        Self::with(switch, sell, inv, settings)
+    pub fn new(sell: SellSettings, inv: Inventory, settings: Settings) -> Self {
+        Self::with(RynthLoot::default(), sell, inv, settings)
     }
 
-    /// The engine with the Rynth looter picked, over `inv`.
+    /// The engine with the looter set by `rynth`, over `inv`.
     #[must_use]
     pub fn rynth(rynth: RynthSettings, inv: Inventory) -> Self {
-        let switch = LootSwitch::new(AutoLoot::default(), RynthLoot::new(rynth), true);
-        Self::with(switch, SellSettings::default(), inv, Settings::default())
+        Self::with(
+            RynthLoot::new(rynth),
+            SellSettings::default(),
+            inv,
+            Settings::default(),
+        )
     }
 
-    fn with(loot: LootSwitch, sell: SellSettings, inv: Inventory, settings: Settings) -> Self {
+    fn with(loot: RynthLoot, sell: SellSettings, inv: Inventory, settings: Settings) -> Self {
         let clock = Arc::new(FakeClock::new(WallTime {
             unix_ms: 1_796_040_000_000,
             utc_offset_secs: 0,
@@ -393,7 +394,13 @@ impl Errands {
                     take_out(inv, *item);
                 }
             }
-            Command::Salvage(items) => {
+            Command::OpenSalvagePanel => {
+                let tool = inv.salvage_tool?;
+                if let Some((_, why)) = self.refuse.iter().find(|(i, _)| *i == tool) {
+                    return Some(Err(why.clone()));
+                }
+            }
+            Command::Salvage(items) | Command::SalvageInPanel(items) => {
                 let mut units = 0;
                 for i in items {
                     if take_out(inv, *i).is_some() {

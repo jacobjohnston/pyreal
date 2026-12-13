@@ -155,7 +155,7 @@ loot:454	Missing	Not built: the loot rule test for buffed missile damage.
 loot:486	Planned	Not built: picking up loose items from the ground; Auto-Loot covers corpses and chests.
 loot:512	Partial	Loots an open chest only with Auto-Loot's Chests option on, which is off by default.
 loot:518	Missing	Not built: looting a chest again on reopening; a looted chest stays done for the session.
-loot:542	Partial	The Chests option walks to unlocked chests nearby, opens and loots them.
+loot:542	Missing	Not built: walking to chests nearby; the looter loots a chest you open, and its chest looter one you pick.
 loot:559	Planned	Not built: trying carried keys on locked chests; a locked chest is left.
 loot:581	Missing	Not built: returning to a chest after it resets.
 loot:634	Partial	Recovers the character's own corpse only during Keep Hunting's death recovery.

@@ -73,7 +73,7 @@ fn send(
 impl Native {
     /// Whether the settings and the world let a chest be looted with Looting off.
     fn may_pick_up(&self) -> bool {
-        if !self.rynth_loot_choice().0.pickup_chests
+        if !self.rynth_loot_choice().pickup_chests
             || self.engine.is_on(BotFeature::Loot)
             || !self.engine.is_allowed()
             || matches!(self.engine.phase(), Phase::Paused { .. })
@@ -116,7 +116,7 @@ impl Native {
             if chest && other && self.may_pick_up() {
                 let mut looting = self.looting.for_pickup();
                 looting.set_listed(self.looter_listed());
-                let settings = self.rynth_loot_choice().0;
+                let settings = self.rynth_loot_choice();
                 self.pickup.run = Some(Run {
                     core: ChestPickup::new(&settings, id, self.clock.now()),
                     looting,
@@ -133,7 +133,7 @@ impl Native {
             self.pickup.cancel();
             return;
         }
-        let leave_open = self.rynth_loot_choice().0.pickup_leave_open;
+        let leave_open = self.rynth_loot_choice().pickup_leave_open;
         let now = self.clock.now();
         let Some(run) = self.pickup.run.as_mut() else {
             return;

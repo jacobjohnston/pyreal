@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::command::Command;
-use crate::heal::{KitRules, Restorative, Vital, VitalEffect, VitalSpell};
+use crate::heal::{DispelSpell, KitRules, Restorative, Vital, VitalEffect, VitalSpell};
 
 /// A school of magic, as the spell table numbers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -129,6 +129,8 @@ pub struct Catalogue {
     pub vital_spells: BTreeMap<u32, VitalSpell>,
     /// The Life Magic spells that restore another character's vital, by id.
     pub other_vital_spells: BTreeMap<u32, VitalSpell>,
+    /// The self dispels Cast Dispel Self casts, by id.
+    pub dispels: BTreeMap<u32, DispelSpell>,
     /// The ids in `spells` that are a fellowship's: in no family, so cast only in the place of
     /// a self buff.
     pub fellowship: BTreeSet<u32>,
@@ -249,6 +251,13 @@ impl Catalogue {
     #[must_use]
     pub fn with_other_vital_spells(mut self, spells: Vec<VitalSpell>) -> Self {
         self.other_vital_spells = spells.into_iter().map(|s| (s.id, s)).collect();
+        self
+    }
+
+    /// With the era's self dispels.
+    #[must_use]
+    pub fn with_dispels(mut self, spells: Vec<DispelSpell>) -> Self {
+        self.dispels = spells.into_iter().map(|s| (s.id, s)).collect();
         self
     }
 
@@ -429,6 +438,11 @@ pub struct Character {
     pub arms: Option<Arms>,
     /// The buff items in the pack ([`crate::buff::BUFF_ITEMS`]), by id and name.
     pub buff_items: Vec<(u32, String)>,
+    /// The Cooking Pot, dried rations and field rations in the pack, by id, name and stack
+    /// count, to cook field rations with.
+    pub ration_items: Vec<(u32, String, u32)>,
+    /// The dispel items in the pack ([`crate::heal::DISPEL_ITEMS`]), by id and name.
+    pub dispel_items: Vec<(u32, String)>,
     /// The character is in a fellowship.
     pub in_fellowship: bool,
 }

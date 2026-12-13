@@ -582,8 +582,15 @@ fn settings_go_to_options_by_vtank_name_and_every_option_left_out_is_named() {
         b.sections["auto_buff"]["recharge"]["below_percent"].as_integer(),
         Some(30)
     );
-    assert_eq!(b.sections["auto_loot"]["fellows"].as_bool(), Some(true));
-    assert!((b.sections["auto_loot"]["range"].as_float().unwrap_or(0.0) - 12.0).abs() < 1e-6);
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_loot_from"].as_str(),
+        Some("fellowship")
+    );
+    // 12 metres, as the looter's yards.
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_range_max_yards"].as_float(),
+        Some(13.12)
+    );
     let left: BTreeMap<&str, &str> = b
         .left_out
         .iter()
@@ -1395,11 +1402,11 @@ fn rynthai_nav_reach_is_metres_and_corpse_reach_is_converted_from_yards() {
     let b = read(r#"{"NavCloseStopRange": 0.0}"#);
     assert!(!b.sections.contains_key("follow"), "{:?}", b.sections);
     // Yards; a value up to 1 is in map units of 240 yards, and none is RynthAi's 10.
-    for (yards, metres) in [("10", 9.14), ("18.5", 16.92), ("0.05", 10.97), ("0", 9.14)] {
+    for (yards, kept) in [("10", 10.0), ("18.5", 18.5), ("0.05", 12.0), ("0", 10.0)] {
         let b = read(&format!("{{\"CorpseApproachRangeMax\": {yards}}}"));
         assert_eq!(
-            b.sections["auto_loot"]["range"].as_float(),
-            Some(metres),
+            b.sections["auto_loot"]["rynth_range_max_yards"].as_float(),
+            Some(kept),
             "{yards}"
         );
     }
@@ -1489,9 +1496,12 @@ fn rynthai_settings_bring_rules_lists_and_options_and_name_what_is_left_out() {
         b.sections["auto_buff"]["rebuff_minutes"].as_integer(),
         Some(4)
     );
-    assert_eq!(b.sections["auto_loot"]["fellows"].as_bool(), Some(true));
     assert_eq!(
-        b.sections["auto_loot"]["combine_bags"].as_bool(),
+        b.sections["auto_loot"]["rynth_loot_from"].as_str(),
+        Some("fellowship")
+    );
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_combine_salvage"].as_bool(),
         Some(false)
     );
     // Its blocked consumables and its kept-buffed weapon say nothing of a worn item.
@@ -1681,7 +1691,7 @@ fn rynthai_top_off_emergency_and_stamina_to_health_lines_come_into_auto_heal() {
 #[test]
 fn rynthai_settings_it_never_reads_itself_are_neither_carried_nor_listed() {
     let (kind, v) = rynth::read(
-        r#"{"ApproachRange": 4, "T2Speed": 1.0, "MineOnly": true,
+        r#"{"MChargesWhenOff": true, "T2Speed": 1.0, "MineOnly": true,
             "AmmoRules": [], "MacroSettingsIdx": 1, "WindowX": 3}"#,
     )
     .expect("reads");
@@ -1689,6 +1699,23 @@ fn rynthai_settings_it_never_reads_itself_are_neither_carried_nor_listed() {
     let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(left, ["WindowX"]);
     assert!(b.sections.is_empty(), "{:?}", b.sections);
+}
+
+#[test]
+fn rynthai_kit_modes_and_field_rations_come_in() {
+    let (kind, v) = rynth::read(
+        r#"{"UseKitsInMagicMode": false, "PeaceModeForKits": true, "MakeRationsBelow": 12}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    assert!(b.left_out.is_empty(), "{:?}", b.left_out);
+    let heal = &b.sections["auto_heal"];
+    assert_eq!(heal["kits_in_magic"].as_bool(), Some(false));
+    assert_eq!(heal["peace_for_kits"].as_bool(), Some(true));
+    assert_eq!(
+        b.sections["auto_buff"]["make_rations_below"].as_integer(),
+        Some(12)
+    );
 }
 
 #[test]
@@ -1731,15 +1758,19 @@ fn rynthai_helper_lines_and_recovery_retry_come_into_auto_heal() {
 
 #[test]
 fn rynthai_loot_ownership_sets_auto_loots_loot_from() {
-    for (ownership, fellows, all) in [(0, false, false), (1, true, false), (2, true, true)] {
+    use pyreal_automation::LootFrom;
+    for (ownership, from) in [
+        (0, LootFrom::MyKills),
+        (1, LootFrom::Fellowship),
+        (2, LootFrom::AllCorpses),
+    ] {
         let (kind, v) = rynth::read(&format!("{{\"LootOwnership\": {ownership}}}")).expect("reads");
         let b = rynth::bundle(kind, &v, &dereth());
         let loot = &b.sections["auto_loot"];
-        assert_eq!(loot["fellows"].as_bool(), Some(fellows), "{ownership}");
-        assert_eq!(loot["all_corpses"].as_bool(), Some(all), "{ownership}");
-        let (s, _, _) =
-            crate::automation::inventory::loot_settings(&toml::to_string(loot).expect("text"));
-        assert_eq!((s.fellows, s.all_corpses), (fellows, all), "{ownership}");
+        let (s, problems) =
+            crate::automation::inventory::rynth_settings(&toml::to_string(loot).expect("text"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(s.loot_from, from, "{ownership}");
     }
 }
 
@@ -2381,7 +2412,7 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
     std::fs::write(loot.join("notes.txt"), "not a profile").expect("other");
     let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
     assert_eq!(n.loot_profiles(), ["Loot.utl", "Rares.utl"]);
-    assert_eq!(n.loot_choice().1, None);
+    assert_eq!(n.loot_profile(), None);
     n.set_loot(LootChange::Profile(Some("Rares.utl".into())))
         .expect("taken");
     assert_eq!(
@@ -2397,11 +2428,10 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
     );
     assert_eq!(rules[0].conditions, ["its value at least 5000"]);
     n.set_loot(LootChange::Fellows(true)).expect("taken");
-    n.set_loot(LootChange::Range(35)).expect("taken");
     let log: Vec<String> = n.engine.log().lines().map(|l| l.text.clone()).collect();
     assert!(
         log.iter()
-            .any(|l| l == "Auto-Loot: fellows was set to yes."),
+            .any(|l| l == "Auto-Loot: rynth_loot_from was set to fellowship."),
         "the engine took it: {log:?}"
     );
     let file = std::fs::read_to_string(s.0.join("RynthSuite/Thistledown/Character/Mira.toml"))
@@ -2409,9 +2439,9 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
     assert!(file.starts_with("format = 1\n"), "{file}");
     // Read back as a new login reads it.
     let again = Native::open(Some(&s.0), "Thistledown", "Mira");
-    let (l, profile) = again.loot_choice();
-    assert_eq!(profile.as_deref(), Some("Rares.utl"));
-    assert!(l.fellows && (l.range - 35.0).abs() < f32::EPSILON);
+    assert_eq!(again.loot_profile().as_deref(), Some("Rares.utl"));
+    let l = again.rynth_loot_choice();
+    assert_eq!(l.loot_from, pyreal_automation::LootFrom::Fellowship);
     assert_eq!(again.looting.profile_name(), Some("Rares.utl"));
     // None: the Keep marks only, the key gone from the file.
     n.set_loot(LootChange::Profile(None)).expect("taken");
@@ -2445,43 +2475,34 @@ fn a_rows_settings_take_effect_at_once_are_kept_as_import_keeps_them_and_are_ref
 }
 
 #[test]
-fn the_looter_picked_and_the_rynth_looters_settings_are_in_force_and_kept() {
+fn the_looters_settings_are_in_force_and_kept() {
     use crate::automation::Native;
     let s = Scratch::new("looter");
     let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
-    assert!(!n.rynth_loot_choice().1 && !n.looting.rynth());
-    n.set_looter(true).expect("taken");
-    assert!(n.looting.rynth(), "judged the Rynth way at once");
     n.set_rynth_loot("rynth_boost", true.into()).expect("taken");
     n.set_rynth_loot("rynth_loot_from", "all corpses".into())
         .expect("taken");
     assert!(n.set_rynth_loot("tidy", true.into()).is_err());
     assert!(n.set_rynth_loot("rynth_nothing", true.into()).is_err());
     let again = Native::open(Some(&s.0), "Thistledown", "Mira");
-    let (settings, rynth) = again.rynth_loot_choice();
-    assert!(rynth && again.looting.rynth());
+    let settings = again.rynth_loot_choice();
     assert!(settings.boost);
     assert_eq!(settings.loot_from, pyreal_automation::LootFrom::AllCorpses);
 }
 
 #[test]
-fn the_row_s_shared_controls_act_on_the_looter_picked() {
+fn the_row_s_controls_set_the_looter() {
     use crate::automation::{LootChange, Native};
     let s = Scratch::new("looter-row");
     let mut n = Native::open(Some(&s.0), "Thistledown", "Mira");
-    let before = n.loot_choice().0.tidy;
-    n.set_loot(LootChange::Looter(true)).expect("taken");
-    assert!(n.looting.rynth());
-    n.set_loot(LootChange::Range(30)).expect("taken");
+    let before = n.rynth_loot_choice().auto_stack;
     n.set_loot(LootChange::Fellows(true)).expect("taken");
     n.set_loot(LootChange::Tidy(!before)).expect("taken");
-    let (settings, _) = n.rynth_loot_choice();
-    assert!((settings.range_max_yards - 32.8).abs() < 0.01);
+    n.set_loot(LootChange::CombineBags(false)).expect("taken");
+    let settings = n.rynth_loot_choice();
     assert_eq!(settings.loot_from, pyreal_automation::LootFrom::Fellowship);
     assert_eq!(settings.auto_stack, !before);
-    assert_eq!(n.loot_choice().0.tidy, before, "Pyreal's is left alone");
-    n.set_loot(LootChange::Looter(false)).expect("taken");
-    assert!(!n.looting.rynth());
+    assert!(!settings.combine_salvage);
 }
 
 #[test]
@@ -2827,4 +2848,31 @@ fn rynthai_casting_fellowship_and_pickup_options_come_in_and_none_turns_on_unask
         b.sections["auto_loot"]["rynth_pickup_chests"].as_bool(),
         Some(false)
     );
+}
+
+#[test]
+fn rynthai_weapons_back_dispels_approach_and_the_salvage_panel_come_in() {
+    let (kind, v) = rynth::read(
+        r#"{"RearmAfterVitals": true, "CastDispelSelf": true, "ApproachRange": 6,
+            "SalvageWithoutPanel": false, "UseDispelItems": true}"#,
+    )
+    .expect("reads");
+    let b = rynth::bundle(kind, &v, &dereth());
+    let heal = &b.sections["auto_heal"];
+    assert_eq!(heal["weapons_back"].as_bool(), Some(true));
+    assert_eq!(heal["cast_dispel_self"].as_bool(), Some(true));
+    // Dispel items are used up: a file may turn them off, never on.
+    assert!(!heal.contains_key("use_dispel_items"));
+    let left: Vec<&str> = b.left_out.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(left, ["UseDispelItems"]);
+    // RynthAi's combat yards are the game's metres.
+    assert_eq!(b.sections["auto_combat"]["approach"].as_float(), Some(6.0));
+    assert_eq!(
+        b.sections["auto_loot"]["rynth_salvage_without_panel"].as_bool(),
+        Some(false)
+    );
+    let text = toml::to_string(heal).expect("text");
+    let (s, why) = crate::automation::heal_settings(&text);
+    assert_eq!(why, None);
+    assert!(s.weapons_back && s.cast_dispel_self && !s.use_dispel_items);
 }

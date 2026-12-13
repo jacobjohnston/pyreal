@@ -451,7 +451,8 @@ fn each_character_on_each_world_keeps_its_own() {
     run.advance(1.0);
     assert_eq!(on(&mut run), [BotFeature::Vitals]);
     relog(&mut run, "Bryn");
-    assert_eq!(on(&mut run), [BotFeature::SelfBuff]);
+    // Auto-Heal came with Auto-Buff.
+    assert_eq!(on(&mut run), [BotFeature::SelfBuff, BotFeature::Vitals]);
     assert_eq!(
         kept_on(&file(&dir, "Elsewhere", "Alba")),
         ["vitals", "combat"]

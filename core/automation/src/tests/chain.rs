@@ -46,6 +46,28 @@ fn combat_turns_on_heal_without_locking_it_and_leaves_buffing_alone() {
 }
 
 #[test]
+fn with_every_key_off_auto_heal_keeps_the_bot_running_and_healing() {
+    for f in [C, B, L, BotFeature::CombatRoute] {
+        let mut r = rig();
+        r.add(
+            TestActivity::new("route", Priority::Travel, Some(BotFeature::CombatRoute)),
+            None,
+            None,
+        );
+        r.on(f).unwrap();
+        assert!(r.auto.is_on(H), "{f:?} brings Auto-Heal");
+        r.auto.set_feature(&mut r.world, f, false).unwrap();
+        assert!(r.auto.any_on(), "{f:?}");
+        assert_eq!(r.auto.phase(), Phase::Running, "{f:?}");
+        r.run(1.0, 0.1);
+        assert!(
+            r.world.sent.iter().any(|(_, a)| a.what == "heal acting"),
+            "{f:?}: it heals"
+        );
+    }
+}
+
+#[test]
 fn turning_combat_off_leaves_the_rest_running() {
     let mut r = rig();
     let route = BotFeature::CombatRoute;
@@ -111,6 +133,8 @@ fn a_stopped_macro_does_nothing_keeps_its_switches_and_carries_on() {
     }
     assert_eq!(r.auto.phase(), Phase::Paused { until: None });
     r.on(B).unwrap();
+    // Auto-Heal came with it; off again, so the buff has the turn.
+    r.auto.set_feature(&mut r.world, H, false).unwrap();
     r.run(1.0, 0.1);
     assert_eq!(r.world.sent.len(), sent, "a switch doesn't start it");
     r.auto.resume();
@@ -167,6 +191,8 @@ fn heal_refused_mid_run_stops_combat_and_the_meta_with_it() {
 fn a_meta_switches_nothing_by_itself_and_locks_nothing() {
     let mut r = rig();
     r.on(B).unwrap();
+    // Auto-Heal came with Auto-Buff: off, to see the meta doesn't turn it on.
+    r.auto.set_feature(&mut r.world, H, false).unwrap();
     r.auto
         .set_meta(&mut r.world, "Colier Mines Hunt", true)
         .unwrap();

@@ -364,6 +364,10 @@ enum Conv {
     Percent,
     /// A distance, in metres.
     Metres,
+    /// A distance, as the looter's yards.
+    Yards,
+    /// LootFellowCorpses: the looter's Loot From, fellowship or my kills.
+    Fellows,
     /// Seconds, as whole minutes.
     Minutes,
     Bool,
@@ -461,14 +465,24 @@ const OPTIONS: [(&str, &str, &str, Conv); 20] = [
         "min_chance",
         Conv::Percent,
     ),
-    ("LootFellowCorpses", "auto_loot", "fellows", Conv::Bool),
+    (
+        "LootFellowCorpses",
+        "auto_loot",
+        "rynth_loot_from",
+        Conv::Fellows,
+    ),
     (
         "CorpseApproachRange-Max",
         "auto_loot",
-        "range",
-        Conv::Metres,
+        "rynth_range_max_yards",
+        Conv::Yards,
     ),
-    ("CombineSalvage", "auto_loot", "combine_bags", Conv::Bool),
+    (
+        "CombineSalvage",
+        "auto_loot",
+        "rynth_combine_salvage",
+        Conv::Bool,
+    ),
     ("NavCloseStopRange", "follow", "range", Conv::Metres),
 ];
 
@@ -534,6 +548,13 @@ fn convert(c: Conv, v: &Cell) -> Option<toml::Value> {
             pyreal_primitives::num::to_i64_f64(p.round().clamp(0.0, 100.0)).into()
         }
         Conv::Metres => ((metres(v.as_f64()?) * 100.0).round() / 100.0).into(),
+        Conv::Yards => ((metres(v.as_f64()?) / 0.9144 * 100.0).round() / 100.0).into(),
+        Conv::Fellows => if v.as_bool()? {
+            "fellowship"
+        } else {
+            "my kills"
+        }
+        .into(),
         Conv::Minutes => {
             pyreal_primitives::num::to_i64_f64((v.as_f64()? / 60.0).round().clamp(0.0, 600.0))
                 .into()

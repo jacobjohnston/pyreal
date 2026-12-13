@@ -156,11 +156,15 @@ impl BotFeature {
         }
     }
 
-    /// The features turned on with it. Each stays on, and can be turned off, by its own switch.
+    /// The features turned on with it. Each stays on, and can be turned off, by its own switch:
+    /// Auto-Heal comes with each of the dashboard's switches and stays on when they go off, so
+    /// the bot keeps healing and recharging items with none of them on.
     #[must_use]
     pub const fn brings(self) -> &'static [Self] {
         match self {
-            Self::Combat | Self::CombatRoute | Self::CombatRoam => &[Self::Vitals],
+            Self::Combat | Self::CombatRoute | Self::CombatRoam | Self::SelfBuff | Self::Loot => {
+                &[Self::Vitals]
+            }
             _ => &[],
         }
     }

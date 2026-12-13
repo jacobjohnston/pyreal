@@ -16,7 +16,7 @@
 //! second, the [`log`] keeps every decision, refusal and stop, and [`Status`] is what the window
 //! shows. [`StatusOutbox`] says when a Dereth Network world is told the [`ServerStatus`].
 //! [`AutoBuff`] and [`AutoHeal`] are features: they read the [`Character`] the world
-//! observes and send [`Command`]s. [`AutoLoot`] and [`AutoSell`] read its [`Inventory`].
+//! observes and send [`Command`]s. [`RynthLoot`] and [`AutoSell`] read its [`Inventory`].
 //! [`follow`] follows a leader and helps it, [`combat`] fights by the player's monster rules
 //! over the fights' typed events and picks its damage by the [`weakness`] tables, and a plugin can take an activity or switch
 //! features through the control [`Lease`]. Every bot that casts counts its components by how
@@ -50,7 +50,6 @@ pub mod inventory;
 pub mod levels;
 pub mod log;
 pub mod loot;
-pub mod loot_switch;
 pub mod report;
 pub mod rynth_loot;
 #[cfg(any(test, feature = "test-support"))]
@@ -115,8 +114,7 @@ pub use inventory::{
 };
 pub use levels::SpellLevels;
 pub use log::{CrashRecord, LineKind, Log, LogFile, LogLine};
-pub use loot::{AutoLoot, Combine, LootSettings};
-pub use loot_switch::LootSwitch;
+pub use loot::Combine;
 pub use report::AwayReport;
 pub use rynth_loot::{
     is_mana_stone, ChestPickup, ChestSeen, ChestShown, LootFrom, PickupStep, RynthLoot,

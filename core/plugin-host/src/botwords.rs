@@ -143,8 +143,6 @@ fn scribe_word(words: &[String]) -> Result<ScribeWord, String> {
 /// One of RynthAi's looting words.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LootWord {
-    /// `/ra looter pyreal|rynth`: pick the looter (`true`: RynthAi's).
-    Looter(bool),
     /// `/ra loot why`: about the selected item.
     Why,
     /// A setting of the Rynth looter: its key and the value.
@@ -254,7 +252,7 @@ pub fn read(verb: &str, words: &[String]) -> Result<Word, String> {
         }
         (
             "ra",
-            "looter" | "loot" | "lootname" | "groundloot" | "itemtool" | "aetheria" | "autocram"
+            "loot" | "lootname" | "groundloot" | "itemtool" | "aetheria" | "autocram"
             | "autostack",
         ) => loot_word(words).map(Word::Loot),
         ("ra", "scribe") => scribe_word(words).map(Word::Scribe),
@@ -412,9 +410,6 @@ fn loot_word(words: &[String]) -> Result<LootWord, String> {
     };
     let set = |key, value: String| Ok(LootWord::Set(key, value));
     match (w(0).as_str(), w(1).as_str()) {
-        ("looter", "rynth") => Ok(LootWord::Looter(true)),
-        ("looter", "pyreal") => Ok(LootWord::Looter(false)),
-        ("looter", _) => Err("/ra looter rynth, or /ra looter pyreal.".into()),
         ("loot", "why") => Ok(LootWord::Why),
         ("loot", "mode") if matches!(w(2).as_str(), "profile" | "rares") => {
             set("rynth_loot_mode", w(2))
@@ -579,7 +574,7 @@ mod tests {
         use super::LootWord as L;
         let loot = |s: &str| read("ra", &words(s));
         let ok = |w: L| Ok(Word::Loot(w));
-        assert_eq!(loot("looter rynth"), ok(L::Looter(true)));
+        assert!(loot("looter rynth").is_err(), "there is one looter");
         assert_eq!(loot("loot why"), ok(L::Why));
         assert_eq!(
             loot("loot mode rares"),

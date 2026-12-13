@@ -350,6 +350,12 @@ pub trait Activity<C> {
     /// Told which features are running before each tick, for one that goes with whichever of
     /// several is on: [`Self::feature`] then answers with that one.
     fn follow(&mut self, _running: &dyn Fn(BotFeature) -> bool) {}
+    /// A feature besides its own that it also runs under, doing only part of its work while its
+    /// own is off (Auto-Buff's Recharge Items runs with Auto-Heal). [`Self::follow`] tells it
+    /// which of the two runs.
+    fn runs_under(&self) -> Option<BotFeature> {
+        None
+    }
     /// What counts as progress for it; one with none is never escalated.
     fn signals(&self) -> &[Signal] {
         &[]
@@ -437,6 +443,19 @@ pub trait Activity<C> {
     }
     /// The answer to its work beside the turn.
     fn background_answered(&mut self, _answer: &Answer, _view: &View<'_>) {}
+    /// Work it does while its feature is off, as RynthAi's "with macro off" settings do (a drain
+    /// into a mana stone): asked each tick its feature is off, never while the run is paused or
+    /// after the watchdog's stop, and sent one at a time.
+    fn off_duty(&mut self, _view: &View<'_>) -> Option<Action<C>> {
+        None
+    }
+    /// The answer to its work while off.
+    fn off_duty_answered(&mut self, _answer: &Answer, _view: &View<'_>) {}
+    /// Whether it has work while its feature is off, so the client reads what that needs (the
+    /// pack, the chat) though the feature is off.
+    fn off_duty_wanted(&self) -> bool {
+        false
+    }
     /// A request beside the turn that needs no movement and whose answer nothing waits on (a
     /// corpse's description, which RynthAi asks for as it scans): sent at once, one out at a
     /// time across the activities, never held for the pacing of uses and never in the way of

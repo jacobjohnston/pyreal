@@ -10,8 +10,8 @@ use std::time::Duration;
 use pyreal_automation::auto_vendor::{TRIES, TRIES_MS};
 use pyreal_automation::LootFrom;
 use pyreal_automation::{
-    same_buff, BuffSettings, CombatSettings, Coverage, HealSettings, LootSettings, MonsterRule,
-    MonsterRules, OffHand, Power, Ranking, RynthSettings, Shape, VendorSettings,
+    same_buff, BuffSettings, CombatSettings, Coverage, HealSettings, MonsterRule, MonsterRules,
+    OffHand, Power, Ranking, RynthSettings, Shape, VendorSettings,
 };
 use pyreal_plugin_api::combat::Height;
 use pyreal_plugin_api::BotFeature;
@@ -45,8 +45,7 @@ pub struct Settings {
     pub combat: CombatSettings,
     pub heal: HealSettings,
     pub buff: BuffSettings,
-    pub loot: LootSettings,
-    /// The Rynth looter's, which it keeps beside Pyreal's.
+    /// The looter's.
     pub rynth: RynthSettings,
     pub safe: StaySafe,
     pub recall: RecallSettings,
@@ -64,8 +63,7 @@ pub enum Group {
     Combat,
     Heal,
     Buff,
-    Loot,
-    /// One of the Rynth looter's, named `rynth.` here and `rynth_` in its file.
+    /// One of the looter's, named `rynth.` here and `rynth_` in its file.
     Rynth,
     Safe,
     Recall,
@@ -84,7 +82,7 @@ impl Group {
         match self {
             Self::Heal => Some(BotFeature::Vitals),
             Self::Buff => Some(BotFeature::SelfBuff),
-            Self::Loot | Self::Rynth => Some(BotFeature::Loot),
+            Self::Rynth => Some(BotFeature::Loot),
             Self::Vendor => Some(BotFeature::VendorTrip),
             Self::Fellow => Some(BotFeature::Macros),
             Self::Combat | Self::Safe | Self::Recall | Self::Hunt | Self::Trade | Self::Routes => {
@@ -690,6 +688,7 @@ pub static KNOBS: &[Knob] = &[
     wholes!("combat.ring_targets", Combat, combat.ring_targets, 1, 20),
     wholes!("combat.blast_targets", Combat, combat.blast_targets, 1, 20),
     reals!("combat.wall_range", Combat, combat.wall_range, 0.0, 200.0),
+    reals!("combat.approach", Combat, combat.approach, 1.0, 50.0),
     wholes!("combat.wall_targets", Combat, combat.wall_targets, 1, 20),
     shapes!("shape.bolt", Bolt),
     shapes!("shape.streak", Streak),
@@ -700,6 +699,10 @@ pub static KNOBS: &[Knob] = &[
     // Auto-Heal: the keys after "heal." are its own.
     flags!("heal.use_potions", Heal, heal.use_potions),
     flags!("heal.kits_in_magic", Heal, heal.kits_in_magic),
+    flags!("heal.peace_for_kits", Heal, heal.peace_for_kits),
+    flags!("heal.weapons_back", Heal, heal.weapons_back),
+    flags!("heal.cast_dispel_self", Heal, heal.cast_dispel_self),
+    flags!("heal.use_dispel_items", Heal, heal.use_dispel_items),
     wholes!("heal.min_chance", Heal, heal.min_chance, 0, 100),
     wholes!(
         "heal.stamina_kit_min_chance",
@@ -890,6 +893,13 @@ pub static KNOBS: &[Knob] = &[
     flags!("buff.recast_dispelled", Buff, buff.recast_dispelled),
     flags!("buff.skip_unusable", Buff, buff.skip_unusable),
     flags!("buff.use_items", Buff, buff.use_items),
+    wholes!(
+        "buff.make_rations_below",
+        Buff,
+        buff.make_rations_below,
+        0,
+        100
+    ),
     flags!("buff.fellowship", Buff, buff.fellowship),
     times!(
         "buff.cast_interval_ms",
@@ -924,91 +934,6 @@ pub static KNOBS: &[Knob] = &[
     buff_ticks!("buff.cast.blade_bane", "Blade Bane"),
     buff_ticks!("buff.cast.piercing_bane", "Piercing Bane"),
     buff_ticks!("buff.cast.bludgeoning_bane", "Bludgeon Bane"),
-    // Auto-Loot.
-    knob(
-        "loot.from",
-        Group::Loot,
-        |s| {
-            if s.loot.all_corpses {
-                "all"
-            } else if s.loot.fellows {
-                "fellows"
-            } else {
-                "mine"
-            }
-            .to_owned()
-        },
-        |s, v| {
-            (s.loot.fellows, s.loot.all_corpses) = match v {
-                "mine" => (false, false),
-                "fellows" => (true, false),
-                "all" => (true, true),
-                _ => return Err(format!("{v:?} is mine, fellows or all.")),
-            };
-            Ok(())
-        },
-    ),
-    flags!("loot.boost", Loot, loot.boost),
-    knob(
-        "loot.mode",
-        Group::Loot,
-        |s| {
-            if s.loot.rares_only {
-                "rares"
-            } else {
-                "profile"
-            }
-            .to_owned()
-        },
-        |s, v| {
-            s.loot.rares_only = match v.trim() {
-                "profile" => false,
-                "rares" => true,
-                _ => return Err(format!("{v:?} is no loot mode.")),
-            };
-            Ok(())
-        },
-    ),
-    flags!("loot.learn_spells", Loot, loot.learn_spells),
-    flags!("loot.own_corpse", Loot, loot.own_corpse),
-    flags!("loot.tidy", Loot, loot.tidy),
-    times!(
-        "loot.chest_reset_seconds",
-        Loot,
-        loot.chest_reset,
-        seconds,
-        from_secs,
-        5,
-        600
-    ),
-    times!(
-        "loot.empty_wait_ms",
-        Loot,
-        loot.open_wait,
-        millis,
-        from_millis,
-        500,
-        10_000
-    ),
-    times!(
-        "loot.assess_wait_ms",
-        Loot,
-        loot.appraisal_wait,
-        millis,
-        from_millis,
-        500,
-        10_000
-    ),
-    times!(
-        "loot.open_retry_ms",
-        Loot,
-        loot.open_retry,
-        millis,
-        from_millis,
-        1000,
-        60_000
-    ),
-    reals!("loot.walk_within", Loot, loot.walk_within, 0.5, 20.0),
     // The Rynth looter.
     rynth_knob!("rynth.loot_from", "rynth_loot_from", |r| {
         match r.loot_from {
@@ -1077,6 +1002,11 @@ pub static KNOBS: &[Knob] = &[
         "rynth_combine_during_salvage",
         |r| yes(r.combine_during_salvage)
     ),
+    rynth_knob!(
+        "rynth.salvage_without_panel",
+        "rynth_salvage_without_panel",
+        |r| yes(r.salvage_without_panel)
+    ),
     rynth_knob!("rynth.salvage_carried", "rynth_salvage_carried", |r| yes(
         r.salvage_carried
     )),
@@ -1111,6 +1041,11 @@ pub static KNOBS: &[Knob] = &[
     rynth_knob!("rynth.mana_stones_keep", "rynth_mana_stones_keep", |r| r
         .mana_stones_keep
         .to_string()),
+    rynth_knob!(
+        "rynth.mana_tap_macro_off",
+        "rynth_mana_tap_macro_off",
+        |r| yes(r.mana_tap_macro_off)
+    ),
     rynth_knob!("rynth.unbox_aetheria", "rynth_unbox_aetheria", |r| yes(
         r.unbox_aetheria
     )),
@@ -1181,8 +1116,7 @@ impl Native {
             combat: self.combat.settings(),
             heal: self.in_force.heal.clone(),
             buff: self.in_force.buff.clone(),
-            loot: self.loot_choice().0,
-            rynth: self.rynth_loot_choice().0,
+            rynth: self.rynth_loot_choice(),
             safe: self.away_host.stay_safe,
             recall: self.recall_settings.clone(),
             hunt: self.where_to_hunt.clone(),
@@ -1224,7 +1158,6 @@ impl Native {
                 self.set_heal(own, &k.read(&now))
             }
             Group::Buff => self.keep_buff(&was.buff, now.buff),
-            Group::Loot => self.keep_loot(&was.loot, &now.loot),
             Group::Rynth => {
                 // As the looter took it, in the file's own kind of value.
                 let own = key.replacen("rynth.", "rynth_", 1);
@@ -1308,6 +1241,12 @@ impl Native {
                 t.insert(key.into(), new.into());
             }
         }
+        if was.make_rations_below != now.make_rations_below {
+            let n = now.make_rations_below;
+            self.engine
+                .set_option(BotFeature::SelfBuff, "make_rations_below", &n.to_string())?;
+            t.insert("make_rations_below".into(), i64::from(n).into());
+        }
         if was.cast_interval != now.cast_interval {
             let ms = i64::try_from(now.cast_interval.as_millis()).unwrap_or(400);
             self.engine
@@ -1336,70 +1275,6 @@ impl Native {
         self.in_force.buff = now;
         self.doc.set_section("auto_buff", t);
         self.keep_settings("Auto-Buff")
-    }
-
-    /// Auto-Loot's changed settings, in force and into `[auto_loot]`.
-    fn keep_loot(&mut self, was: &LootSettings, now: &LootSettings) -> Result<(), String> {
-        let mut changes: Vec<(&str, toml::Value)> = Vec::new();
-        let mut flagged = |key: &'static str, old: bool, new: bool| {
-            if old != new {
-                changes.push((key, new.into()));
-            }
-        };
-        flagged("fellows", was.fellows, now.fellows);
-        flagged("all_corpses", was.all_corpses, now.all_corpses);
-        flagged("boost", was.boost, now.boost);
-        flagged("rares_only", was.rares_only, now.rares_only);
-        flagged("learn_spells", was.learn_spells, now.learn_spells);
-        flagged("own_corpse", was.own_corpse, now.own_corpse);
-        flagged("tidy", was.tidy, now.tidy);
-        let count = |n: u128| toml::Value::Integer(i64::try_from(n).unwrap_or(0));
-        for (key, old, new) in [
-            (
-                "chest_reset_seconds",
-                u128::from(was.chest_reset.as_secs()),
-                u128::from(now.chest_reset.as_secs()),
-            ),
-            (
-                "empty_wait_ms",
-                was.open_wait.as_millis(),
-                now.open_wait.as_millis(),
-            ),
-            (
-                "assess_wait_ms",
-                was.appraisal_wait.as_millis(),
-                now.appraisal_wait.as_millis(),
-            ),
-            (
-                "open_retry_ms",
-                was.open_retry.as_millis(),
-                now.open_retry.as_millis(),
-            ),
-        ] {
-            if old != new {
-                changes.push((key, count(new)));
-            }
-        }
-        if (was.walk_within - now.walk_within).abs() > f32::EPSILON {
-            changes.push(("walk_within", f64::from(now.walk_within).into()));
-        }
-        let mut t = self.doc.section("auto_loot");
-        // Loot From by name would be read over the two switches.
-        if was.fellows != now.fellows || was.all_corpses != now.all_corpses {
-            t.remove("loot_from");
-            t.insert("fellows".into(), now.fellows.into());
-            t.insert("all_corpses".into(), now.all_corpses.into());
-        }
-        for (key, value) in changes {
-            let word = match &value {
-                toml::Value::Boolean(b) => yes(*b),
-                v => v.to_string(),
-            };
-            self.engine.set_option(BotFeature::Loot, key, &word)?;
-            t.insert(key.into(), value);
-        }
-        self.doc.set_section("auto_loot", t);
-        self.keep_settings("Auto-Loot")
     }
 }
 

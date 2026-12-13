@@ -338,7 +338,7 @@ fn new_save_as_rename_and_move_to_deleted_keep_auto_loot_on_the_profile_in_use()
     assert!(!r.failed, "{}", r.said);
     assert_eq!(r.gone.as_deref(), Some("Rares.utl"));
     assert_eq!(n.loot_profiles(), ["Rare Things.utl"]);
-    assert_eq!(n.loot_choice().1.as_deref(), Some("Rare Things.utl"));
+    assert_eq!(n.loot_profile().as_deref(), Some("Rare Things.utl"));
     assert_eq!(n.looting.profile_name(), Some("Rare Things.utl"));
     assert_eq!(n.loot_rules().len(), 2);
     // Save As a copy; again over it asks first and keeps the old one in Deleted.
@@ -366,7 +366,7 @@ fn new_save_as_rename_and_move_to_deleted_keep_auto_loot_on_the_profile_in_use()
     assert!(!r.failed, "{}", r.said);
     assert!(s.loot().join(DELETED).join("Rare Things.utl").exists());
     assert_eq!(n.loot_profiles(), ["Copy.utl"]);
-    assert_eq!(n.loot_choice().1, None);
+    assert_eq!(n.loot_profile(), None);
     assert_eq!(n.looting.profile_name(), None);
     // A second of the same name in Deleted is numbered.
     assert!(!n.loot_edit(LootEdit::Delete("Copy.utl".into())).failed);

@@ -5,11 +5,10 @@
 //! house storage or a dropped pack), and the vendors in sight.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
 
 use pyreal_automation::{
-    Bag, Combine, Container, GroundObject, Inventory, ItemExtra, Judgement, LootSettings, Mark,
-    NeverSell, Pack, RynthSettings, Shop, Source, Thing, Vendor, Verdict, Ware,
+    Bag, Combine, Container, GroundObject, Inventory, ItemExtra, Judgement, Mark, NeverSell, Pack,
+    RynthSettings, Shop, Source, Thing, Vendor, Verdict, Ware,
 };
 use pyreal_client_runtime::frame_hook::HookFrame;
 use pyreal_primitives::{ObjectId, Position};
@@ -105,8 +104,6 @@ pub fn action_words(a: LootAction) -> String {
 pub struct Looting {
     profile: Option<(String, Profile)>,
     profile_error: Option<String>,
-    /// Items are judged as the Rynth looter takes them.
-    rynth: bool,
     /// The names on the Items window's weapons and items lists.
     listed: Vec<String>,
     verdicts: HashMap<ObjectId, (Stamp, Judgement)>,
@@ -156,23 +153,13 @@ impl Looting {
         }
     }
 
-    /// Judge items as RynthAi does (`true`) or as Pyreal's looter does: they are all judged
-    /// again when it changes.
-    pub fn set_rynth(&mut self, rynth: bool) {
-        if self.rynth != rynth {
-            self.rynth = rynth;
-            self.verdicts.clear();
-        }
-    }
-
-    /// The same profile and marks, judging as the Rynth looter does: for Pickup with macro
-    /// off, which loots while the looter itself is off.
+    /// The same profile and marks: for Pickup with macro off, which loots while the looter
+    /// itself is off.
     #[must_use]
     pub fn for_pickup(&self) -> Self {
         Self {
             profile: self.profile.clone(),
             profile_error: self.profile_error.clone(),
-            rynth: true,
             marks: self.marks.clone(),
             ..Self::default()
         }
@@ -181,12 +168,6 @@ impl Looting {
     /// The names on the Items window's weapons and items lists, which are kept.
     pub fn set_listed(&mut self, names: Vec<String>) {
         self.listed = names;
-    }
-
-    /// Whether items are judged for the Rynth looter.
-    #[must_use]
-    pub fn rynth(&self) -> bool {
-        self.rynth
     }
 
     /// The profile's salvage combining, as Auto-Loot takes it.
@@ -339,16 +320,14 @@ impl Looting {
         for (i, _) in view.equipment(me) {
             ids.push((*i, false));
         }
-        // The Rynth looter also judges what lies on the ground.
-        if self.rynth {
-            inv.ground = ground(frame, me);
-            ids.extend(
-                inv.ground
-                    .iter()
-                    .filter(|g| g.carried)
-                    .map(|g| (ObjectId(g.id), false)),
-            );
-        }
+        // The looter also judges what lies on the ground.
+        inv.ground = ground(frame, me);
+        ids.extend(
+            inv.ground
+                .iter()
+                .filter(|g| g.carried)
+                .map(|g| (ObjectId(g.id), false)),
+        );
         for (id, is_pack) in ids {
             let Some(w) = world.weenie(id) else { continue };
             let worn = w.pwd.wielder_id == Some(me);
@@ -789,14 +768,7 @@ impl Looting {
                     .map(|i| (*i, name.clone())),
             );
         }
-        let rynth = self.rynth;
-        let decide = |c: &crate::loot::Character, id: ObjectId| {
-            if rynth {
-                profile.decide_rynth(world, c, id)
-            } else {
-                profile.decide(world, c, id)
-            }
-        };
+        let decide = |c: &crate::loot::Character, id: ObjectId| profile.decide_rynth(world, c, id);
         let mut items = Vec::new();
         for (id, place) in &places {
             let Some(w) = world.weenie(*id) else { continue };
@@ -968,16 +940,8 @@ impl Looting {
                 ch.spell_names.insert(s, e.name);
             }
         }
-        let mut j = if self.rynth {
-            rynth_judgement(profile, frame.world, &ch, item)
-        } else if profile.needs_appraisal(frame.world, &ch, item) {
-            Judgement::new(Verdict::Appraise, None)
-        } else if let Some(rule) = profile.classify(frame.world, &ch, item) {
-            Judgement::new(verdict_of(rule.action), Some(rule.name.clone()))
-        } else {
-            Judgement::new(Verdict::Leave, None)
-        };
-        if j.verdict == Verdict::Sell || (self.rynth && j.verdict == Verdict::Salvage) {
+        let mut j = rynth_judgement(profile, frame.world, &ch, item);
+        if matches!(j.verdict, Verdict::Sell | Verdict::Salvage) {
             let sale = profile.sale(frame.world, &ch, item);
             j.certain = sale.certain;
             j.kept_by = sale.kept_by.map(|(r, how)| pyreal_automation::KeptBy {
@@ -1234,89 +1198,29 @@ pub fn position_of(p: &pyreal_automation::Place) -> Position {
     )
 }
 
-/// Auto-Loot's settings and its profile's file name, from `auto-loot.toml`: `profile`,
-/// `fellows`, `all_corpses`, `own_corpse`, `chests`, `range`, `combine_bags`, `tidy`, `reserve`,
-/// `learn_spells`, `boost`, `rares_only` and `loot_from` (my kills, fellowship or all corpses).
+/// The loot profile's file name, from `auto-loot.toml`'s `profile`, and why the file could not
+/// be read.
 #[must_use]
-pub fn loot_settings(text: &str) -> (LootSettings, Option<String>, Option<String>) {
-    let mut s = LootSettings::default();
-    let doc: toml::Table = match text.parse() {
-        Ok(d) => d,
-        Err(e) => {
-            return (
-                s,
-                None,
-                Some(format!("auto-loot.toml could not be read: {e}")),
-            )
-        }
-    };
-    let flag = |k: &str, d: bool| doc.get(k).and_then(toml::Value::as_bool).unwrap_or(d);
-    s.fellows = flag("fellows", s.fellows);
-    s.all_corpses = flag("all_corpses", s.all_corpses);
-    s.own_corpse = flag("own_corpse", s.own_corpse);
-    s.learn_spells = flag("learn_spells", s.learn_spells);
-    s.boost = flag("boost", s.boost);
-    s.rares_only = flag("rares_only", s.rares_only);
-    // Loot From, by name, over the two switches.
-    if let Some(v) = doc.get("loot_from").and_then(toml::Value::as_str) {
-        s.set_loot_from(v);
+pub fn loot_profile(text: &str) -> (Option<String>, Option<String>) {
+    match text.parse::<toml::Table>() {
+        Ok(doc) => (
+            doc.get("profile")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned),
+            None,
+        ),
+        Err(e) => (None, Some(format!("auto-loot.toml could not be read: {e}"))),
     }
-    s.chests = flag("chests", s.chests);
-    s.combine_bags = flag("combine_bags", s.combine_bags);
-    s.tidy = flag("tidy", s.tidy);
-    let whole = |k: &str, lo: i64, hi: i64| {
-        doc.get(k)
-            .and_then(toml::Value::as_integer)
-            .map(|v| u64::try_from(v.clamp(lo, hi)).unwrap_or(0))
-    };
-    if let Some(n) = whole("chest_reset_seconds", 5, 600) {
-        s.chest_reset = Duration::from_secs(n);
-    }
-    if let Some(n) = whole("empty_wait_ms", 500, 10_000) {
-        s.open_wait = Duration::from_millis(n);
-    }
-    if let Some(n) = whole("assess_wait_ms", 500, 10_000) {
-        s.appraisal_wait = Duration::from_millis(n);
-    }
-    if let Some(n) = whole("open_retry_ms", 1000, 60_000) {
-        s.open_retry = Duration::from_millis(n);
-    }
-    if let Some(m) = doc
-        .get("walk_within")
-        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
-        .filter(|m| m.is_finite())
-    {
-        #[allow(clippy::cast_possible_truncation)]
-        let m = m.clamp(0.5, 20.0) as f32;
-        s.walk_within = m;
-    }
-    if let Some(n) = doc.get("reserve").and_then(toml::Value::as_integer) {
-        s.reserve = u32::try_from(n.clamp(0, 10)).unwrap_or(2);
-    }
-    if let Some(r) = doc
-        .get("range")
-        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
-    {
-        #[allow(clippy::cast_possible_truncation)]
-        let r = r.clamp(1.0, 60.0) as f32;
-        s.range = r;
-    }
-    let profile = doc
-        .get("profile")
-        .and_then(toml::Value::as_str)
-        .map(str::to_owned);
-    (s, profile, None)
 }
 
-/// The Rynth looter's settings and whether it is the one picked, from `auto-loot.toml`:
-/// `looter` ("pyreal" or "rynth") and the `rynth_` keys. A value that does not read is said and
-/// its default kept.
+/// The looter's settings, from `auto-loot.toml`'s `rynth_` keys. A value that does not read is
+/// said and its default kept.
 #[must_use]
-pub fn rynth_settings(text: &str) -> (RynthSettings, bool, Vec<String>) {
+pub fn rynth_settings(text: &str) -> (RynthSettings, Vec<String>) {
     let mut s = RynthSettings::default();
     let mut problems = Vec::new();
     let Ok(doc) = text.parse::<toml::Table>() else {
-        return (s, false, problems);
+        return (s, problems);
     };
     for key in pyreal_automation::RYNTH_KEYS {
         let Some(v) = doc.get(key) else { continue };
@@ -1325,23 +1229,12 @@ pub fn rynth_settings(text: &str) -> (RynthSettings, bool, Vec<String>) {
             problems.push(format!("auto-loot.toml: {why}"));
         }
     }
-    let rynth = match doc.get("looter").and_then(toml::Value::as_str) {
-        None => false,
-        Some(v) if v.eq_ignore_ascii_case("rynth") => true,
-        Some(v) if v.eq_ignore_ascii_case("pyreal") => false,
-        Some(v) => {
-            problems.push(format!(
-                "auto-loot.toml: looter takes pyreal or rynth, and {v} is neither."
-            ));
-            false
-        }
-    };
-    (s, rynth, problems)
+    (s, problems)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_chest, loot_settings, never_sell, rynth_judgement, rynth_settings, verdict_of};
+    use super::{is_chest, loot_profile, never_sell, rynth_judgement, rynth_settings, verdict_of};
     use crate::loot::LootAction;
     use pyreal_automation::{NeverSell, Verdict};
     use pyreal_client_contract::SellSafety;
@@ -1460,44 +1353,13 @@ mod tests {
     }
 
     #[test]
-    fn auto_loot_toml_names_the_profile_and_the_options_and_keeps_the_rest_by_default() {
-        let (s, profile, why) = loot_settings(
-            "profile = \"Loot.utl\"\nfellows = true\nchests = true\nrange = 35\nsalvage = false\n",
-        );
+    fn auto_loot_toml_names_the_profile() {
+        let (profile, why) = loot_profile("profile = \"Loot.utl\"\nfellows = true\n");
         assert_eq!(profile.as_deref(), Some("Loot.utl"));
         assert!(why.is_none());
-        // An older file's salvage switch is passed over: salvaging follows the profile.
-        assert!(s.fellows && s.chests && s.combine_bags && s.tidy);
-        assert!((s.range - 35.0).abs() < f32::EPSILON);
-        // A range past what is sensible is held to 60 metres.
-        let (s, _, _) = loot_settings("range = 900\n");
-        assert!((s.range - 60.0).abs() < f32::EPSILON);
-        let (s, profile, why) = loot_settings("profile = [");
+        let (profile, why) = loot_profile("profile = [");
         assert!(profile.is_none() && why.is_some());
-        assert!(!s.fellows);
-        assert!(!s.all_corpses && s.own_corpse && s.reserve == 2 && s.learn_spells);
-        let (s, _, _) = loot_settings("all_corpses = true\nown_corpse = false\nreserve = 4\n");
-        assert!(s.all_corpses && !s.own_corpse && s.reserve == 4);
-    }
-
-    #[test]
-    fn auto_loot_toml_reads_loot_from_by_name() {
-        let from = |text: &str| {
-            let (s, _, why) = loot_settings(text);
-            assert!(why.is_none());
-            (s.fellows, s.all_corpses)
-        };
-        assert_eq!(from("loot_from = \"fellowship\"\n"), (true, false));
-        assert_eq!(from("loot_from = \"All Corpses\"\n"), (true, true));
-        assert_eq!(
-            from("fellows = true\nloot_from = \"my kills\"\n"),
-            (false, false)
-        );
-        // A name it doesn't know leaves the switches as they are.
-        assert_eq!(
-            from("fellows = true\nloot_from = \"friends\"\n"),
-            (true, false)
-        );
+        assert_eq!(loot_profile(""), (None, None));
     }
 
     #[test]
@@ -1513,15 +1375,15 @@ mod tests {
     }
 
     #[test]
-    fn the_rynth_looter_is_picked_and_set_from_auto_loot_toml() {
-        let (s, rynth, problems) = rynth_settings("");
-        assert!(!rynth && problems.is_empty(), "Pyreal's looter by default");
+    fn the_looter_is_set_from_auto_loot_toml() {
+        let (s, problems) = rynth_settings("");
+        assert!(problems.is_empty());
         assert_eq!(s, pyreal_automation::RynthSettings::default());
-        let (s, rynth, problems) = rynth_settings(
-            "looter = \"rynth\"\nrynth_loot_from = \"all corpses\"\nrynth_boost = true\n\
+        // An older file's looter pick is passed over: there is one looter.
+        let (s, problems) = rynth_settings(
+            "looter = \"pyreal\"\nrynth_loot_from = \"all corpses\"\nrynth_boost = true\n\
              rynth_range_max_yards = 15\nrynth_open_retry_ms = 2000\nrynth_own_corpse = 7",
         );
-        assert!(rynth);
         assert_eq!(s.loot_from, pyreal_automation::LootFrom::AllCorpses);
         assert!(s.boost && s.own_corpse);
         assert!((s.range_max_yards - 15.0).abs() < f32::EPSILON);

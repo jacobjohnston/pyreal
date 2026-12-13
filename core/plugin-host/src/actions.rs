@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use pyreal_client_contract::panels::salvage::SalvageAction;
 use pyreal_client_contract::view::{DropTarget, InventoryIntent, PlayerOption};
 use pyreal_client_contract::UiRequest;
 use pyreal_client_runtime::frame_hook::{HookFrame, Outcome};
@@ -64,6 +65,8 @@ pub enum Kind {
     Wield(ObjectId),
     Inscribe(ObjectId),
     Salvage(Vec<ObjectId>),
+    /// The salvaging tool used, which opens the salvage panel.
+    OpenSalvage(ObjectId),
     VendorBuy,
     VendorSell,
     VendorClose,
@@ -113,6 +116,7 @@ impl Kind {
             Self::Wield(_) => "items.wield",
             Self::Inscribe(_) => "items.inscribe",
             Self::Salvage(_) => "items.salvage",
+            Self::OpenSalvage(_) => "items.open_salvage",
             Self::VendorBuy => "vendor.buy",
             Self::VendorSell => "vendor.sell",
             Self::VendorClose => "vendor.close",
@@ -609,6 +613,32 @@ pub fn plan(name: &str, args: &Value, frame: &HookFrame<'_>) -> Result<Plan, Cal
                 UiRequest::SetInscription { object, text },
                 Some(AutoDomain::Craft),
             )
+        }
+        "items.open_salvage" => {
+            let tool = match arg("tool") {
+                Value::Nil => salvage_tool(frame).ok_or_else(|| {
+                    CallError::Failed("items.open_salvage: no salvaging tool in the pack".into())
+                })?,
+                v => id_of(&v, "items.open_salvage's tool")?,
+            };
+            one(
+                Kind::OpenSalvage(tool),
+                UiRequest::Use(tool),
+                Some(AutoDomain::Craft),
+            )
+        }
+        "items.salvage" if arg("panel").as_bool() == Some(true) => {
+            let items = ids_of(&arg("ids"), "items.salvage's ids")?;
+            if items.is_empty() {
+                return Err(bad("items.salvage needs at least one item"));
+            }
+            let requests = panel_salvage(&view.salvage_list(), &items)?;
+            Plan {
+                kind: Kind::Salvage(items),
+                requests,
+                domain: Some(AutoDomain::Craft),
+                gesture_only: false,
+            }
         }
         "items.salvage" => {
             let items = ids_of(&arg("ids"), "items.salvage's ids")?;
@@ -1868,6 +1898,11 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
         }
         // A salvage takes no use the client counts, and the server's answer is the items gone
         // into bags (with a result for each material), or a use acknowledgement or a refusal.
+        // The tool's use opens the panel on the client alone: the server is told nothing.
+        Kind::OpenSalvage(tool) => {
+            let panel = frame.view.salvage_list();
+            (panel.visible && panel.tool == Some(tool)).then_some(Ok(Value::Nil))
+        }
         Kind::Salvage(items) => {
             if let Some(r) = use_done(frame) {
                 return Some(r);
@@ -1981,11 +2016,34 @@ fn check(s: &mut Sent, frame: &HookFrame<'_>) -> Option<Result<Value, String>> {
     }
 }
 
+/// The requests that put `items` in the open salvage panel and salvage them from it, as a
+/// player's drags and its button do.
+fn panel_salvage(
+    panel: &pyreal_client_contract::panels::salvage::SalvageListView,
+    items: &[ObjectId],
+) -> Result<Vec<UiRequest>, CallError> {
+    if !panel.visible || panel.tool.is_none() {
+        return Err(CallError::Failed(
+            "items.salvage: the salvage panel isn't open".into(),
+        ));
+    }
+    let mut requests = vec![UiRequest::SalvageList(SalvageAction::Clear)];
+    requests.extend(
+        items
+            .iter()
+            .map(|i| UiRequest::SalvageList(SalvageAction::Add(*i))),
+    );
+    requests.push(UiRequest::SalvageList(SalvageAction::Submit));
+    Ok(requests)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cancel_attack, option_named, ActionQueue, Baseline, Kind, Sent};
+    use super::{cancel_attack, option_named, panel_salvage, ActionQueue, Baseline, Kind, Sent};
     use pyreal_automation::ActionKind;
+    use pyreal_client_contract::panels::salvage::{SalvageAction, SalvageListView};
     use pyreal_client_contract::view::PlayerOption;
+    use pyreal_client_contract::UiRequest;
     use pyreal_primitives::ObjectId;
 
     #[test]
@@ -2039,6 +2097,27 @@ mod tests {
         assert!(q.drop_action("p", b));
         assert!(q.sent.is_none());
         assert_eq!(q.queue.len(), 1);
+    }
+
+    #[test]
+    fn a_salvage_through_the_panel_empties_it_puts_the_items_in_and_presses_salvage() {
+        let shut = SalvageListView::default();
+        assert!(panel_salvage(&shut, &[ObjectId(5)]).is_err());
+        let open = SalvageListView {
+            visible: true,
+            tool: Some(ObjectId(9)),
+            ..SalvageListView::default()
+        };
+        assert_eq!(
+            panel_salvage(&open, &[ObjectId(5), ObjectId(6)]).expect("open"),
+            [
+                UiRequest::SalvageList(SalvageAction::Clear),
+                UiRequest::SalvageList(SalvageAction::Add(ObjectId(5))),
+                UiRequest::SalvageList(SalvageAction::Add(ObjectId(6))),
+                UiRequest::SalvageList(SalvageAction::Submit),
+            ]
+        );
+        assert_eq!(Kind::OpenSalvage(ObjectId(9)).name(), "items.open_salvage");
     }
 
     #[test]

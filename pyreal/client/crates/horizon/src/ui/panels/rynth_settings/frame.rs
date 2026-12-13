@@ -1,6 +1,8 @@
 //! The RynthSuite Settings window's frame: RynthAi's tab sidebar (its groups and tabs, each with
-//! how many of its rows are ported), the header and summary band, then the tab's rows in RynthAi's
-//! order, all in RynthSuite's flat look.
+//! how many of its rows are ported where some are not), the header and summary band, then the
+//! tab's rows in RynthAi's order, all in RynthSuite's flat look. Where what isn't ported is not
+//! shown ([`super::Data::unported`]), the counts, the band and the unported rows and choices are
+//! left out.
 
 use pyreal_rynthai_panel::flat::{self, Look, RowMark};
 use pyreal_rynthai_panel::glyphs::Glyph;
@@ -119,22 +121,27 @@ impl Pen<'_, '_, '_, '_> {
             } else if hit.over {
                 flat::fill(&mut self.ui, tab_rect, 3.0, t.key);
             }
+            // A tab with every row ported has no count.
             let (ported, total) = ports::counts(tab);
-            let count = format!("{ported}/{total}");
-            let cs = self.ui.style(
-                Face::Dash9,
-                if sel {
-                    t.accent
-                } else if ported > 0 {
-                    t.dim
-                } else {
-                    t.faint
-                },
-                0.0,
-            );
-            let cw = self.ui.measure(&cs, &count);
-            let cx = tab_rect.right() - self.u(6.0) - cw;
-            self.ui.text(cs, cx, tab_rect.y, tab_rect.h, &count);
+            let counted = self.data.unported && ported < total;
+            let mut cx = tab_rect.right() - self.u(2.0);
+            if counted {
+                let count = format!("{ported}/{total}");
+                let cs = self.ui.style(
+                    Face::Dash9,
+                    if sel {
+                        t.accent
+                    } else if ported > 0 {
+                        t.dim
+                    } else {
+                        t.faint
+                    },
+                    0.0,
+                );
+                let cw = self.ui.measure(&cs, &count);
+                cx = tab_rect.right() - self.u(6.0) - cw;
+                self.ui.text(cs, cx, tab_rect.y, tab_rect.h, &count);
+            }
             let name = Rect::new(
                 tab_rect.x + self.u(9.0),
                 tab_rect.y,
@@ -143,7 +150,7 @@ impl Pen<'_, '_, '_, '_> {
             );
             let colour = if sel { t.accent } else { t.text };
             self.words(name, Face::Narrow11, colour, tab.name);
-            if hit.over {
+            if hit.over && counted {
                 let says = format!("{ported} of {total} settings on this tab are ported.");
                 self.ui.tip(tab.name, &[&says]);
             }
@@ -195,7 +202,17 @@ impl Pen<'_, '_, '_, '_> {
             self.asks.push(Ask::Open(WindowId::Options));
         }
         y += h + self.u(6.0);
-        // The summary band: how much is ported, and leaving out what has nothing behind it.
+        if self.data.unported {
+            y = self.summary_band(tab, r, y);
+        }
+        self.ui.flush_text();
+        self.rows(tab, r, y)
+    }
+
+    /// The summary band at `y`: how much is ported, and leaving out what has nothing behind it.
+    /// Where the rows start under it.
+    fn summary_band(&mut self, tab: &Tab, r: Rect, y: f32) -> f32 {
+        let t = self.ui.t;
         let band = Rect::new(r.x, y, r.w, self.u(26.0));
         flat::readout(&mut self.ui, band);
         self.ui.note("summary", band);
@@ -239,8 +256,12 @@ impl Pen<'_, '_, '_, '_> {
             let words = summary(tab);
             self.ui.tip("Settings ported", &[&words]);
         }
-        y += band.h + self.u(4.0);
-        self.ui.flush_text();
+        y + band.h + self.u(4.0)
+    }
+
+    /// The rows of the tab shown in a scrolling area under `y`; where the open list hangs from,
+    /// if its row was drawn.
+    fn rows(&mut self, tab: &'static Tab, r: Rect, y: f32) -> Option<Rect> {
         // The rows, in a scrolling area.
         let area = Rect::new(r.x, y, r.w, (r.bottom() - y).max(self.u(40.0)));
         let mut offset = self.s.scroll;
@@ -287,9 +308,10 @@ impl Pen<'_, '_, '_, '_> {
     }
 
     /// The rows of `tab` that are drawn now, by their place: RynthAi decides this every frame
-    /// from the rows' values, and here also from Hide not-ported rows.
+    /// from the rows' values, and here also from Hide not-ported rows, which is always on where
+    /// what isn't ported is not shown.
     fn visible(&self, tab: &Tab) -> Vec<usize> {
-        let leave_out = self.s.hide_missing;
+        let leave_out = self.s.hide_missing || !self.data.unported;
         let drawn = |row: &Row| {
             self.data.holds(row.when)
                 && !(leave_out && row.is_setting() && ports::port_of(row.id).is_none())
@@ -303,10 +325,15 @@ impl Pen<'_, '_, '_, '_> {
                 end += 1;
             }
             let any = tab.rows[at..end].iter().any(|r| r.is_setting() && drawn(r));
+            // A heading over rows that are all left out by their conditions (RynthILT's Vaulted
+            // Dungeons, which Pyreal has not) is left out with them.
+            let held = tab.rows[at..end].iter().any(|r| {
+                !matches!(r.kind, Kind::Section | Kind::Spacer) && self.data.holds(r.when)
+            });
             for (i, row) in tab.rows[at..end].iter().enumerate() {
                 let k = &mut keep[at + i];
                 *k = match row.kind {
-                    Kind::Section | Kind::Spacer => !leave_out || any,
+                    Kind::Section | Kind::Spacer => held && (!leave_out || any),
                     Kind::Note => self.data.holds(row.when) && (!leave_out || any),
                     _ => drawn(row),
                 };
@@ -347,6 +374,11 @@ impl Pen<'_, '_, '_, '_> {
                 None
             }
             Kind::Status => None,
+            // The hotkeys editor draws as tall as its list and editor are.
+            Kind::Hotkeys if ports::port_of(row.id).is_some() => {
+                self.hotkeys(row.id, r, y);
+                None
+            }
             _ => self.setting(row, r, y),
         }
     }
@@ -373,7 +405,6 @@ impl Pen<'_, '_, '_, '_> {
         let height = match row.kind {
             Kind::Bool { .. } => CHECK_H,
             Kind::Text { .. } => 48.0,
-            Kind::Hotkeys => 84.0,
             Kind::Trace => 52.0,
             _ => LINE_H,
         };
@@ -423,17 +454,7 @@ impl Pen<'_, '_, '_, '_> {
                     }
                     _ => (0.0, 0.0, 1.0, true),
                 };
-                let (lo, hi, st) = self
-                    .data
-                    .ranges
-                    .get(row.id)
-                    .copied()
-                    .or_else(|| {
-                        // Pyreal's range is not the Rynth looter's.
-                        port.filter(|_| !self.data.notes.contains_key(row.id))
-                            .and_then(|p| p.range)
-                    })
-                    .unwrap_or((lo, hi, st));
+                let (lo, hi, st) = port.and_then(|p| p.range).unwrap_or((lo, hi, st));
                 let n = match value {
                     Val::Num(n) => n,
                     _ => 0.0,
@@ -574,57 +595,6 @@ impl Pen<'_, '_, '_, '_> {
                     }
                 }
             }
-            Kind::Hotkeys => {
-                let line = Rect::new(r.x, row_rect.y, ctl_right - r.x, top_line);
-                self.words(line, Face::Narrow11, label_colour, label);
-                let b = Rect::new(
-                    r.x,
-                    row_rect.y + top_line,
-                    ctl_right - r.x,
-                    h - top_line - self.u(4.0),
-                );
-                let _ = self.ui.hit(row.id, b, false);
-                flat::readout(&mut self.ui, b);
-                let line_h = self.u(15.0);
-                let words = [
-                    "RynthAi's list: an action, the keys that run it, Add, Clear and Reset.",
-                    "Pyreal's keys are its own list on the Key Bindings page of Pyreal Options.",
-                ];
-                let key_w = self.u(150.0);
-                for (i, w) in words.iter().enumerate() {
-                    #[allow(clippy::cast_precision_loss)]
-                    // LINT-OK: two lines.
-                    let ly = b.y + self.u(6.0) + line_h * i as f32;
-                    let at = Rect::new(b.x + self.u(8.0), ly, b.w - key_w - self.u(24.0), line_h);
-                    self.words(at, Face::Narrow10, t.faint, w);
-                }
-                let open = Rect::new(
-                    b.right() - key_w - self.u(8.0),
-                    (b.y + (b.h - ch) / 2.0).round(),
-                    key_w,
-                    ch,
-                );
-                if flat::key(
-                    &mut self.ui,
-                    "open key bindings",
-                    open,
-                    "Open Pyreal Options",
-                    Look::Plain,
-                ) {
-                    self.asks.push(Ask::Open(WindowId::Options));
-                }
-            }
-            Kind::Server => {
-                let c = ctl(LIST_W, h, self);
-                let label_rect = Rect::new(
-                    r.x,
-                    row_rect.y,
-                    (c.x - r.x - self.u(GAP)).max(self.u(40.0)),
-                    row_rect.h,
-                );
-                self.words(label_rect, Face::Narrow11, label_colour, label);
-                flat::dropdown(&mut self.ui, row.id, c, "(the connect screen picks)", OFF);
-            }
             Kind::Trace => {
                 let line = Rect::new(r.x, row_rect.y, ctl_right - r.x, top_line);
                 self.words(line, Face::Narrow11, label_colour, label);
@@ -684,9 +654,8 @@ impl Pen<'_, '_, '_, '_> {
                 } else if self.ui.ctx.over_quiet(&row_rect) {
                     let mut lines: Vec<&str> = row.tip.lines().collect();
                     if let Some(p) = port {
-                        let note = self.data.notes.get(row.id).copied().unwrap_or(p.note);
-                        if !note.is_empty() {
-                            lines.push(note);
+                        if !p.note.is_empty() {
+                            lines.push(p.note);
                         }
                     }
                     self.ui.tip(label, &lines);
@@ -742,11 +711,25 @@ impl Pen<'_, '_, '_, '_> {
             Val::Pick(i) => i,
             _ => 0,
         };
+        // A choice Pyreal can't do, and why; left out where what isn't ported is not shown.
+        let why_not = |n: usize| {
+            port.and_then(|p| {
+                p.greyed_items
+                    .iter()
+                    .find(|(i, _)| *i == n)
+                    .map(|(_, w)| *w)
+            })
+        };
+        let shown: Vec<(usize, &String)> = names
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| self.data.unported || why_not(*n).is_none())
+            .collect();
         let line = self.u(ITEM_H);
         let pad = self.u(4.0);
         #[allow(clippy::cast_precision_loss)]
         // LINT-OK: a list of a few dozen.
-        let h = (line * names.len() as f32 + 2.0 * pad).min(body.h - self.u(20.0));
+        let h = (line * shown.len() as f32 + 2.0 * pad).min(body.h - self.u(20.0));
         let w = anchor.w.max(self.u(LIST_W));
         let x = (anchor.right() - w).max(body.x);
         let under = anchor.bottom() + self.u(2.0);
@@ -759,20 +742,19 @@ impl Pen<'_, '_, '_, '_> {
         self.s.popup_rect = Some(r);
         self.ui.ctx.over_quiet(&r);
         flat::popup(&mut self.ui, r);
-        for (n, name) in names.iter().enumerate() {
+        for (place, (n, name)) in shown.into_iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             // LINT-OK: a list of a few dozen.
-            let ir = Rect::new(r.x + pad, r.y + pad + line * n as f32, w - 2.0 * pad, line);
+            let ir = Rect::new(
+                r.x + pad,
+                r.y + pad + line * place as f32,
+                w - 2.0 * pad,
+                line,
+            );
             if ir.bottom() > r.bottom() {
                 break;
             }
-            let why = port.and_then(|p| {
-                p.greyed_items
-                    .iter()
-                    .find(|(i, _)| *i == n)
-                    .map(|(_, w)| *w)
-            });
-            let says = why.map(|w| format!("{BADGE}. {w}"));
+            let says = why_not(n).map(|w| format!("{BADGE}. {w}"));
             let look = says.as_deref().map_or(Look::Plain, Look::Off);
             let item = format!("{id} item {n}");
             if flat::menu_row(&mut self.ui, &item, ir, name, n == current, look) {

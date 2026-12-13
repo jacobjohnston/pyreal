@@ -1178,3 +1178,47 @@ fn a_walk_round_refused_for_the_player_s_trip_leaves_no_monster_alone() {
         assert_eq!(walks(&f) > 3, !left, "{why}: {:?}", f.commands());
     }
 }
+
+/// The `within` of the walks round to a monster out of sight.
+fn walk_withins(f: &Fight) -> Vec<f32> {
+    f.commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Walk { within, .. } => Some(*within),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn approach_range_sets_how_near_the_walk_round_to_a_monster_comes() {
+    assert!((CombatSettings::default().approach - 2.0).abs() < f32::EPSILON);
+    for (approach, want) in [(2.0, 2.0), (6.0, 6.0)] {
+        let mut m = monster(1, "Drudge Skulker", 15.0);
+        m.in_sight = Some(false);
+        let settings = CombatSettings {
+            approach,
+            ..rules(vec![])
+        };
+        let mut f = Fight::new(settings, vec![m]);
+        f.serving = false;
+        on(&mut f);
+        f.run(5);
+        assert_eq!(walk_withins(&f), [want], "{:?}", f.commands());
+    }
+}
+
+#[test]
+fn a_monster_out_of_sight_already_within_approach_range_is_walked_nearer() {
+    let mut m = monster(1, "Drudge Skulker", 5.0);
+    m.in_sight = Some(false);
+    let settings = CombatSettings {
+        approach: 8.0,
+        ..rules(vec![])
+    };
+    let mut f = Fight::new(settings, vec![m]);
+    f.serving = false;
+    on(&mut f);
+    f.run(5);
+    assert_eq!(walk_withins(&f), [2.0], "{:?}", f.commands());
+}

@@ -18,7 +18,6 @@ mod hunt;
 mod hunt_area;
 mod lease;
 mod log;
-mod loot;
 mod order;
 mod priority;
 mod random;

@@ -332,6 +332,20 @@ fn approaches_the_world(world: &pyreal_client_model::World, r: &Request) -> bool
     }
 }
 
+/// The thing in the world the server walks the player to before it answers `r`: what is used,
+/// picked up, used an item on or given to.
+fn approached(world: &pyreal_client_model::World, r: &Request) -> Option<ObjectId> {
+    let in_world = |id: ObjectId| (!world.is_owned_by_player(id)).then_some(id);
+    match r {
+        Request::PutItemInContainer(m) => in_world(m.item).or_else(|| in_world(m.container)),
+        Request::GetAndWieldItem(m) => in_world(m.item),
+        Request::UseEvent(m) => in_world(m.object),
+        Request::UseWithTargetEvent(m) => in_world(m.target),
+        Request::GiveObjectRequest(m) => Some(m.target),
+        _ => None,
+    }
+}
+
 /// Holds this frame's uses of things in the world while the client has yet to tell the server
 /// it has arrived, and puts the held ones back at the head of the outbox once it has.
 ///
@@ -374,6 +388,15 @@ pub(super) fn flush_requests(
         .iter()
         .filter(|r| approaches_the_world(world, r))
         .count() as u64;
+    for id in outbox.iter().filter_map(|r| approached(world, r)) {
+        inter.approached.retain(|a| *a != id);
+        inter.approached.push(id);
+    }
+    let over = inter
+        .approached
+        .len()
+        .saturating_sub(crate::interaction::APPROACHED_KEPT);
+    inter.approached.drain(..over);
     match net {
         Some(net) => {
             for r in outbox {

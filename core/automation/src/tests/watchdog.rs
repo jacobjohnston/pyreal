@@ -309,6 +309,10 @@ fn each_hard_stop_ends_the_run_with_its_reason_and_peace_mode() {
             None,
         );
         r.on(BotFeature::Loot).unwrap();
+        // Auto-Heal came with it: off, so the run is Auto-Loot's alone.
+        r.auto
+            .set_feature(&mut r.world, BotFeature::Vitals, false)
+            .unwrap();
         r.tick();
         setup(&mut r);
         assert_eq!(r.auto.phase(), Phase::Running, "{name}: not yet");

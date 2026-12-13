@@ -493,10 +493,10 @@ fn a_loot_profile_copied_and_moved_to_deleted_follows_the_profile_in_use() {
     let mut n = login(&s.0);
     act(&mut n, Kind::Loot, save_as("Rares two"));
     assert!(s.0.join("Thistledown/Loot/Rares two.utl").exists());
-    assert_eq!(n.loot_choice().1.as_deref(), Some("Rares two.utl"));
+    assert_eq!(n.loot_profile().as_deref(), Some("Rares two.utl"));
     act(&mut n, Kind::Loot, Act::Delete);
-    assert_eq!(n.loot_choice().1, None);
-    assert_eq!(login(&s.0).loot_choice().1, None);
+    assert_eq!(n.loot_profile(), None);
+    assert_eq!(login(&s.0).loot_profile(), None);
     assert!(s.0.join("Thistledown/Loot/Rares.utl").exists());
 }
 

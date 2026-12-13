@@ -8,7 +8,7 @@ use pyreal_plugin_api::{
 
 use crate::inventory::{KeepMatch, KeptBy, Mark, Verdict, Ware};
 use crate::sample_loot::{inventory, judged, put, take_out, thing, vendor, Errands, ME, VENDOR};
-use crate::{Command, LineKind, LootSettings, Place, SellSettings, Settings};
+use crate::{Command, LineKind, Place, SellSettings, Settings};
 
 /// A pack of 10 slots with 8 used: junk, profile sell items and things never sold.
 fn filling() -> crate::Inventory {
@@ -56,7 +56,7 @@ fn filling() -> crate::Inventory {
 }
 
 fn errands(inv: crate::Inventory, sell: SellSettings) -> Errands {
-    let mut e = Errands::new(LootSettings::default(), sell, inv, Settings::default());
+    let mut e = Errands::new(sell, inv, Settings::default());
     e.wares = vec![
         Ware {
             id: 0x7000_0001,
@@ -278,12 +278,7 @@ fn a_big_sell_list_is_made_over_ticks_inside_the_budget_and_sold_in_batches() {
         tick_units: 8,
         ..Settings::default()
     };
-    let mut e = Errands::new(
-        LootSettings::default(),
-        SellSettings::default(),
-        inv,
-        settings,
-    );
+    let mut e = Errands::new(SellSettings::default(), inv, settings);
     e.switch(BotFeature::VendorTrip, true).expect("allowed");
     let mut ticks = 0;
     while e.commands().is_empty() {
@@ -363,12 +358,7 @@ fn the_gate_refuses_the_trip_on_switching_on_and_stops_it_between_two_actions() 
         p.bots.rules.insert(BotFeature::VendorTrip.key().into(), f);
         p
     };
-    let mut e = Errands::new(
-        LootSettings::default(),
-        SellSettings::default(),
-        filling(),
-        Settings::default(),
-    );
+    let mut e = Errands::new(SellSettings::default(), filling(), Settings::default());
     e.world.origin = PolicyOrigin::new(PolicySource::Server, None, Some(1));
     e.world.policy = published(BotRule::Deny, &[]);
     assert_eq!(

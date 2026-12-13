@@ -879,7 +879,7 @@ impl super::super::Native {
     fn chosen_file(&self, kind: Kind) -> Option<String> {
         match kind {
             Kind::Nav => self.where_to_hunt.route.clone(),
-            Kind::Loot => self.loot_choice().1,
+            Kind::Loot => self.loot_profile(),
             Kind::Meta => self.metas.chosen.clone(),
             _ => None,
         }

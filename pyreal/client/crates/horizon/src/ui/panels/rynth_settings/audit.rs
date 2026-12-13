@@ -60,9 +60,8 @@ pub fn type_of(row: &Row) -> String {
         }
         Kind::Colour { default } => format!("Color, default #{:06X}", default & 0x00FF_FFFF),
         Kind::Button { caption } => format!("Button \"{caption}\""),
-        Kind::Hotkeys => "Hotkeys editor".to_owned(),
-        Kind::Server => "Server list".to_owned(),
         Kind::Trace => "Trace categories".to_owned(),
+        Kind::Hotkeys => "Hotkeys editor".to_owned(),
         Kind::Section | Kind::Spacer | Kind::Note | Kind::Status => String::new(),
     }
 }
@@ -95,23 +94,6 @@ fn tab_table(out: &mut String, tab: &Tab) {
                 if !port.note.is_empty() {
                     says.push_str(". ");
                     says.push_str(port.note);
-                }
-                if !matches!(port.looter, ports::Looter::Either) && !says.ends_with('.') {
-                    says.push('.');
-                }
-                match port.looter {
-                    ports::Looter::Either => {}
-                    ports::Looter::Instead { key, note, .. } => {
-                        let _ = write!(says, " With the Rynth looter: {key}.");
-                        if !note.is_empty() {
-                            says.push(' ');
-                            says.push_str(note);
-                        }
-                    }
-                    ports::Looter::Pyreal(why) => {
-                        let _ = write!(says, " Pyreal's looter only. {why}");
-                    }
-                    ports::Looter::Rynth => says.push_str(" The Rynth looter only."),
                 }
                 for (i, why) in port.greyed_items {
                     // Pyreal's own choices where the row has them, else RynthAi's.
@@ -149,7 +131,8 @@ pub fn markdown() -> String {
         "Written by the `rynth_settings` window's audit from the tables the window draws from, so it \
          matches the window: do not edit it by hand. A row is ported when it is bound to a Pyreal \
          setting that the window reads and writes live. Every other row is drawn greyed with Not \
-         ported yet, and the sentence below says what Pyreal is missing.\n\n",
+         ported yet, and the sentence below says what Pyreal is missing. Stable releases, built \
+         without the `rynth-unported` feature, leave those rows and the counts out (RELEASING.md).\n\n",
     );
     let _ = writeln!(
         out,

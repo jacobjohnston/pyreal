@@ -558,6 +558,10 @@ pub struct CombatSettings {
     /// The same for the monsters in a wall's path, though 0 casts no wall.
     pub wall_range: f32,
     pub wall_targets: u32,
+    /// Approach Range: how near the walk round to a monster out of sight comes, in metres
+    /// (RynthAi's combat yards are the game's metres). A caster's or an archer's walk stops
+    /// sooner, once the monster is in sight within range.
+    pub approach: f32,
     pub height: Height,
     /// The power (melee) or accuracy (missile) of an attack, in percent.
     pub power: u8,
@@ -678,6 +682,7 @@ impl Default for CombatSettings {
             blast_targets: 2,
             wall_range: 0.0,
             wall_targets: 2,
+            approach: APPROACH,
             height: Height::High,
             power: 85,
             power_auto: false,
@@ -818,8 +823,9 @@ const CALM: f32 = 15.0;
 const PAUSED: Duration = Duration::from_secs(5);
 /// How far past an area's edge a monster is still fought, metres.
 const BOUND_MARGIN: f32 = 5.0;
-/// How near a monster out of sight a walk round to it comes, metres.
-const APPROACH: f32 = 2.0;
+/// How near a monster out of sight a walk round to it comes, metres, unless Approach Range
+/// says otherwise.
+pub const APPROACH: f32 = 2.0;
 /// After stepping back, the longest wait before fighting again.
 const RECOVER_FOR: Duration = Duration::from_secs(30);
 /// Attacking this long with no hit, miss or kill starts the stall ladder.
@@ -5145,15 +5151,19 @@ impl<C: From<Command>> Activity<C> for AutoCombat {
         // A monster behind a wall is walked round to until it is in sight: a bolt or an arrow
         // would hit the wall.
         if let (Some(false), Some(place), false) = (m.in_sight, m.place, s.attacking_you(&m)) {
+            // Approach Range; within it already and still out of sight, nearer.
+            let approach = s.settings.approach.max(0.5);
+            let within = if m.distance <= approach + 0.5 {
+                approach.min(APPROACH)
+            } else {
+                approach
+            };
             s.sent = Some(Sent::Approach(m.id));
             s.say(format!("Going round to {}, out of sight.", m.name), false);
             return Step::Act(act(
                 ActionKind::Move,
                 AutoDomain::Nav,
-                Command::Walk {
-                    to: place,
-                    within: APPROACH,
-                },
+                Command::Walk { to: place, within },
                 &format!("going round to {}", m.name),
             ));
         }

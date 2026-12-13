@@ -497,9 +497,9 @@ enum Conv {
     Percent,
     /// RynthAi's combat and navigation "yards", which are the game's metres.
     Metres,
-    /// Real yards, as RynthAi's corpse ranges are; a value up to 1 is in map units of 240 yards,
-    /// and 0 or less is RynthAi's 10.
-    Yards,
+    /// Real yards, as RynthAi's corpse ranges are, kept as yards for the looter's own range; a
+    /// value up to 1 is in map units of 240 yards, and 0 or less is RynthAi's 10.
+    LootYards,
     /// RynthAi's nav point reach, in metres, within its own bounds.
     NavReach,
     /// A number as written, clamped to the bounds in hundredths.
@@ -530,11 +530,11 @@ enum Conv {
     StopOnDeath,
     /// RynthAi's 0 off, 1 a spell, 2 an item.
     RecallMode,
-    /// RynthAi's 0 my kills, 1 my fellowship's, 2 everyone's: `fellows` and `all_corpses`.
+    /// RynthAi's 0 my kills, 1 my fellowship's, 2 everyone's: the looter's Loot From.
     Fellows,
 }
 
-const OPTIONS: [(&str, &str, &str, Conv); 91] = [
+const OPTIONS: [(&str, &str, &str, Conv); 97] = [
     (
         "PeaceModeWhenIdle",
         "auto_combat",
@@ -664,6 +664,25 @@ const OPTIONS: [(&str, &str, &str, Conv); 91] = [
         "kits_in_magic",
         Conv::Bool,
     ),
+    ("RearmAfterVitals", "auto_heal", "weapons_back", Conv::Bool),
+    (
+        "CastDispelSelf",
+        "auto_heal",
+        "cast_dispel_self",
+        Conv::Bool,
+    ),
+    (
+        "PeaceModeForKits",
+        "auto_heal",
+        "peace_for_kits",
+        Conv::Bool,
+    ),
+    (
+        "MakeRationsBelow",
+        "auto_buff",
+        "make_rations_below",
+        Conv::Whole(0, 100),
+    ),
     (
         "HealOthersAt",
         "auto_heal",
@@ -697,6 +716,7 @@ const OPTIONS: [(&str, &str, &str, Conv); 91] = [
         Conv::Metres,
     ),
     ("RingRange", "auto_combat", "ring_range", Conv::Metres),
+    ("ApproachRange", "auto_combat", "approach", Conv::Metres),
     (
         "MinRingTargets",
         "auto_combat",
@@ -854,12 +874,28 @@ const OPTIONS: [(&str, &str, &str, Conv); 91] = [
         "cast_over_item_buffs",
         Conv::Bool,
     ),
-    ("LootOwnership", "auto_loot", "fellows", Conv::Fellows),
-    ("CorpseApproachRangeMax", "auto_loot", "range", Conv::Yards),
+    (
+        "LootOwnership",
+        "auto_loot",
+        "rynth_loot_from",
+        Conv::Fellows,
+    ),
+    (
+        "CorpseApproachRangeMax",
+        "auto_loot",
+        "rynth_range_max_yards",
+        Conv::LootYards,
+    ),
     (
         "EnableCombineSalvage",
         "auto_loot",
-        "combine_bags",
+        "rynth_combine_salvage",
+        Conv::Bool,
+    ),
+    (
+        "SalvageWithoutPanel",
+        "auto_loot",
+        "rynth_salvage_without_panel",
         Conv::Bool,
     ),
     ("FollowNavMin", "follow", "range", Conv::NavReach),
@@ -1143,13 +1179,14 @@ fn pets_and_kite(b: &mut Bundle, o: &serde_json::Map<String, Json>) {
 }
 
 /// Switches that use or take items unasked: a file may turn one off, never on.
-const OFF_UNTIL_ASKED: [(&str, &str, &str); 2] = [
+const OFF_UNTIL_ASKED: [(&str, &str, &str); 3] = [
     ("UseBuffItems", "auto_buff", "use_buff_items"),
+    ("UseDispelItems", "auto_heal", "use_dispel_items"),
     ("LootChestsMacroOff", "auto_loot", "rynth_pickup_chests"),
 ];
 
 /// Fields RynthAi saves and never reads: not carried, and not listed as left out.
-const INERT: [&str; 31] = [
+const INERT: [&str; 28] = [
     "MacroSettingsIdx",
     "T11ItemAugsOverride",
     "FeatureServerNames",
@@ -1157,10 +1194,7 @@ const INERT: [&str; 31] = [
     "HandlerRingEvade",
     "AdvancedOptions",
     "ShowEditor",
-    "CastDispelSelf",
-    "UseDispelItems",
     "MChargesWhenOff",
-    "ApproachRange",
     "MaxMonRange",
     "ShowTerrainPassability",
     "NavShortcutYards",
@@ -1185,8 +1219,6 @@ const INERT: [&str; 31] = [
 
 /// Fields that are another player's words, a key or a log, never read.
 const PRIVATE: [&str; 3] = ["TradeShop", "AutoTrade", "Chat"];
-
-const METRES_PER_YARD: f64 = 0.9144;
 
 /// A RynthAi consumable type as an `[items].assist` kind: kits are `kit`, its potions `health`,
 /// `stamina` and `mana`, mana stones `stone`, and lockpicks and the rest kept by kind.
@@ -1238,10 +1270,9 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
             pyreal_primitives::num::to_i64_f64(num(v)?.round().clamp(0.0, 100.0)).into()
         }
         Conv::Metres => hundredths(num(v)?).into(),
-        Conv::Yards => {
+        Conv::LootYards => {
             let y = Some(num(v)?).filter(|y| y.is_finite() && *y > 0.0);
-            let y = y.map_or(10.0, |y| if y <= 1.0 { y * 240.0 } else { y });
-            hundredths(y * METRES_PER_YARD).into()
+            hundredths(y.map_or(10.0, |y| if y <= 1.0 { y * 240.0 } else { y })).into()
         }
         Conv::NavReach => {
             hundredths(Some(num(v)?).filter(|m| m.is_finite())?.clamp(0.5, 20.0)).into()
@@ -1279,7 +1310,12 @@ fn convert(c: Conv, v: &Json) -> Option<toml::Value> {
                 .map_or_else(|| "HML".to_owned(), |_| letters)
                 .into()
         }
-        Conv::Fellows => (int(v)? >= 1).into(),
+        Conv::Fellows => match int(v)? {
+            o if o >= 2 => "all corpses",
+            1 => "fellowship",
+            _ => "my kills",
+        }
+        .into(),
         Conv::Whole(lo, hi) => int(v)?.clamp(lo, hi).into(),
         Conv::Number(lo, hi) => {
             let n = v.as_f64().filter(|n| n.is_finite())?;
@@ -1466,11 +1502,6 @@ pub fn bundle(kind: Kind, v: &Json, names: &dyn WorldNames) -> Bundle {
                     match convert(*conv, value) {
                         Some(v) => {
                             b.set(section, key, v);
-                            // Everyone's corpses (2) is Auto-Loot's All Corpses.
-                            if matches!(conv, Conv::Fellows) {
-                                let all = int(value).is_some_and(|o| o >= 2);
-                                b.set(section, "all_corpses", toml::Value::Boolean(all));
-                            }
                             b.options.push((*n).to_owned());
                         }
                         None if matches!(conv, Conv::SecondsOn(..)) && int(value) == Some(0) => {

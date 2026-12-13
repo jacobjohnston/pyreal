@@ -19,6 +19,7 @@ use pyreal_horizon::ui::panels::WindowId;
 use pyreal_horizon::ui::scheme::ColourScheme;
 use pyreal_horizon::ui::HorizonUi;
 use pyreal_plugin_api::BotFeature;
+use pyreal_rynthai_panel::{Popup, Unported};
 
 use super::common::in_world;
 use crate::Harness;
@@ -36,12 +37,14 @@ fn harness_and_art(scheme: ColourScheme) -> (Harness, Arc<Art>) {
         rynthsuite: true,
         ..HorizonOptions::default()
     };
-    let h = Harness {
+    let mut h = Harness {
         ui: HorizonUi::new(Arc::clone(&art), options),
         list: DrawList::default(),
         input: InputFrame::default(),
         screen: (1920.0, 1080.0),
     };
+    // What isn't ported is drawn, as local and preview builds draw it.
+    h.ui.windows.rynth_unported = Unported(true);
     (h, art)
 }
 
@@ -128,7 +131,7 @@ fn the_window_opens_by_its_name_with_every_section_of_the_dashboard() {
         "key Meta (the macro rules)",
         "key Sort",
         "force rebuff",
-        "launcher Lua",
+        "launcher Monsters",
         "launcher Char",
         "report",
         "tab ranges",
@@ -370,16 +373,35 @@ fn a_greyed_control_asks_for_nothing() {
     let mut h = harness(ColourScheme::Horizon);
     open(&mut h, &state);
     let _ = h.ui.windows.automation.take_requests();
-    // Nothing is on: RUN is greyed; Force rebuff has nothing behind it.
-    for c in ["run", "force rebuff"] {
-        let r = control(&h, c);
-        click(&mut h, &state, r);
-    }
+    // Force rebuff has nothing behind it while nothing is on.
+    let r = control(&h, "force rebuff");
+    click(&mut h, &state, r);
     assert!(h.ui.windows.automation.take_requests().is_empty());
 }
 
 #[test]
-fn the_ranges_pyreal_has_ask_the_client_and_approach_stays_greyed() {
+fn run_with_nothing_on_starts_auto_heal_so_the_bot_runs_with_every_key_off() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    let r = control(&h, "run");
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_requests();
+    assert_eq!(
+        asked,
+        [
+            AutomationRequest::Switch {
+                feature: BotFeature::Vitals,
+                on: true
+            },
+            AutomationRequest::Resume
+        ]
+    );
+}
+
+#[test]
+fn the_ranges_ask_the_client() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     h.ui.windows.automation.view.combat.reach = Some(ReachView {
@@ -388,6 +410,11 @@ fn the_ranges_pyreal_has_ask_the_client_and_approach_stays_greyed() {
         blast: 0,
         nav_tenths: 30,
     });
+    h.ui.windows
+        .automation
+        .view
+        .knobs
+        .insert("combat.approach", "2".to_owned());
     open(&mut h, &state);
     let tab = control(&h, "tab ranges");
     click(&mut h, &state, tab);
@@ -424,7 +451,16 @@ fn the_ranges_pyreal_has_ask_the_client_and_approach_stays_greyed() {
         matches!(asked[..], [CombatRequest::Reach(ReachAsk::Blast(m)), ..] if m > 20),
         "{asked:?}"
     );
-    assert!(set(&mut h, "setting Approach range").is_empty());
+    // Approach range is Auto-Combat's own setting, kept by the client.
+    let _ = h.ui.windows.automation.take_requests();
+    let r = control(&h, "setting Approach range");
+    click(&mut h, &state, Rect::new(r.x + r.w * 0.7, r.y, 2.0, r.h));
+    let asked = h.ui.windows.automation.take_requests();
+    let metres = match &asked[..] {
+        [AutomationRequest::Knob("combat.approach", w), ..] => w.parse::<f32>().expect("a number"),
+        _ => panic!("{asked:?}"),
+    };
+    assert!(metres > 20.0, "{metres}");
 }
 
 #[test]
@@ -1026,6 +1062,39 @@ fn a_launcher_opens_the_rynthai_settings_window() {
 }
 
 #[test]
+fn the_lua_launcher_opens_the_plugin_panel() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let _ = h.ui.windows.automation.take_requests();
+    let r = control(&h, "launcher Lua");
+    click(&mut h, &state, r);
+    let asked = h.ui.windows.automation.take_requests();
+    assert!(
+        asked
+            .iter()
+            .any(|a| matches!(a, AutomationRequest::PluginPanel)),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_right_click_on_the_settings_launcher_opens_the_rynthai_settings_window() {
+    let state = in_world();
+    let mut h = harness(ColourScheme::Horizon);
+    open(&mut h, &state);
+    let r = control(&h, "launcher Settings");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::RynthSettings));
+    assert!(!h.ui.windows.is_open(WindowId::Options));
+}
+
+#[test]
 fn the_options_menu_opens_and_shuts_the_command_buttons_window() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
@@ -1252,7 +1321,65 @@ fn the_options_menu_opens_and_its_switches_change_what_shows() {
     let item = control(&h, "menu Show Report button");
     click(&mut h, &state, item);
     assert!(!h.ui.windows.rynthai.state.prefs.show_report);
-    control(&h, "menu Pop out");
+    control(&h, "menu Find a feature");
+}
+
+/// The menu items and keys with nothing behind them in Pyreal.
+const UNPORTED_OPTIONS: [&str; 5] = [
+    "Find a feature",
+    "Classic look",
+    "Timed commands",
+    "Trade shop",
+    "Clear busy",
+];
+const UNPORTED_CHAR: [&str; 4] = ["Pets", "Crafting", "Global Inventory", "Characters"];
+
+#[test]
+fn the_dashboard_leaves_out_what_isnt_ported_without_rynth_unported() {
+    let state = in_world();
+    for shown in [true, false] {
+        let mut h = harness(ColourScheme::Horizon);
+        h.ui.windows.rynth_unported = Unported(shown);
+        running(&mut h);
+        open(&mut h, &state);
+        let has = |h: &Harness, name: &str| {
+            h.ui.windows
+                .rynthai
+                .state
+                .controls
+                .iter()
+                .any(|(n, _)| n == name)
+        };
+        let r = control(&h, "options");
+        click(&mut h, &state, r);
+        for item in UNPORTED_OPTIONS {
+            assert_eq!(has(&h, &format!("menu {item}")), shown, "{item} {shown}");
+        }
+        // What works stays either way.
+        assert!(has(&h, "menu Show Report button"));
+        assert!(has(&h, "menu Command buttons"));
+        h.ui.windows.rynthai.state.popup = Some((Popup::Char, (900.0, 300.0)));
+        h.frame(&state);
+        h.frame(&state);
+        for item in UNPORTED_CHAR {
+            assert_eq!(has(&h, &format!("menu {item}")), shown, "{item} {shown}");
+        }
+        assert!(has(&h, "menu Character") && has(&h, "menu Inventory"));
+        h.ui.windows.rynthai.state.popup = None;
+        h.frame(&state);
+        drawer_open(&mut h, &state, "tab remote");
+        assert_eq!(has(&h, "remote Translate"), shown);
+        // Without Translate the two Rebuff keys share its room.
+        let rebuff = control(&h, "remote Rebuff");
+        let cfb = control(&h, "remote Full CFB");
+        let room = cfb.right() - rebuff.x;
+        if shown {
+            let translate = control(&h, "remote Translate");
+            assert!((translate.w - rebuff.w).abs() < 1.0);
+        } else {
+            assert!((rebuff.w - cfb.w).abs() < 1.0 && rebuff.w > room / 2.0 - 4.0);
+        }
+    }
 }
 
 /// Not a claim: an instrument. With `PYREAL_UI_SHOTS` set, draws the RynthAi window running,
@@ -1328,6 +1455,7 @@ fn draw_the_rynthai_window_for_a_person_to_look_at() {
     ] {
         let state = in_world();
         let (mut h, art) = harness_and_art(scheme);
+        h.ui.windows.rynth_unported = crate::ui_shots::unported();
         running(&mut h);
         h.ui.windows.automation.view.combat.reach = Some(ReachView {
             monster: 27,
@@ -2179,25 +2307,20 @@ fn starting_a_patrol_stops_the_route_and_the_route_list_can_be_set_to_none() {
     assert!(sent.contains("Patrol(false)"), "{sent}");
 }
 
-/// The Loaded files drawer's loot row with two profiles, Pyreal's looter picked, in the profile's
-/// mode.
+/// The Loaded files drawer's loot row with two profiles, in the profile's mode.
 fn with_loot(h: &mut Harness) {
     use pyreal_horizon::ui::panels::automation::LootView;
     let v = &mut h.ui.windows.automation.view;
     v.loot = Some(LootView {
         profiles: vec!["Standard".into(), "Rares".into()],
         profile: Some("Standard".into()),
-        chests: false,
         combine_bags: true,
-        range: 20,
-        rynth: false,
     });
-    v.knobs.insert("loot.mode", "profile".into());
     v.knobs.insert("rynth.loot_mode", "profile".into());
 }
 
 #[test]
-fn the_loot_mode_star_sets_the_picked_looters_mode() {
+fn the_loot_mode_star_sets_the_looters_mode() {
     let state = in_world();
     let mut h = harness(ColourScheme::Horizon);
     with_loot(&mut h);
@@ -2206,23 +2329,13 @@ fn the_loot_mode_star_sets_the_picked_looters_mode() {
     click(&mut h, &state, star);
     assert_eq!(
         h.ui.windows.automation.take_requests(),
-        [AutomationRequest::Knob("loot.mode", "rares".into())]
+        [AutomationRequest::Knob("rynth.loot_mode", "rares".into())]
     );
     // Shown at once: the next press goes back to the profile.
     click(&mut h, &state, star);
     assert_eq!(
         h.ui.windows.automation.take_requests(),
-        [AutomationRequest::Knob("loot.mode", "profile".into())]
-    );
-    // With the Rynth looter picked, its own mode.
-    if let Some(l) = h.ui.windows.automation.view.loot.as_mut() {
-        l.rynth = true;
-    }
-    h.frame(&state);
-    click(&mut h, &state, star);
-    assert_eq!(
-        h.ui.windows.automation.take_requests(),
-        [AutomationRequest::Knob("rynth.loot_mode", "rares".into())]
+        [AutomationRequest::Knob("rynth.loot_mode", "profile".into())]
     );
 }
 

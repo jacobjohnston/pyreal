@@ -137,8 +137,10 @@ pub struct HookFrame<'a> {
     /// walk it to something used or attacked, or through a stance change or a teleport): a hook's
     /// movement gives way to it.
     pub server_moving: bool,
-    /// Whether the server has control of the character's movement now (walking it to something
-    /// used or attacked, or through a stance change): a hook neither moves nor turns it meanwhile.
+    /// Whether the server is walking the character to something the client asked to use, pick
+    /// up, use an item on or give to (the player's request or automation's): a hook neither moves
+    /// nor turns it meanwhile, as its keys would cancel the walk and the use. The server's chase
+    /// of a monster attacked, its turn toward a target and a stance change are not this.
     pub server_control: bool,
     /// The objects whose use the server answered as locked (a locked door, a locked chest) since
     /// the hook last ran.

@@ -15,7 +15,7 @@ use pyreal_ui_kit::input::vk;
 use crate::dash::{chip_button, show, slot, CHIP, RADIUS};
 use crate::flat::{self, Look};
 use crate::glyphs::Glyph;
-use crate::icons::{mix, Canvas};
+use crate::icons::Canvas;
 use crate::interface::{
     Drawer, FileKind, FileRow, Key, Output, Popup, Request, Setting, Side, State, View, Window,
 };
@@ -59,7 +59,7 @@ pub const fn def(d: Drawer) -> (Glyph, &'static str, Option<&'static str>, &'sta
             Glyph::SquaresFour,
             "MINI REMOTE",
             None,
-            "Mini Remote: session rates, attack target, summon, item slots, toggles, bank, rebuff.",
+            "Mini Remote: session rates, attack target, summon, toggles, bank, rebuff.",
         ),
         Drawer::Recharge => (
             Glyph::Battery,
@@ -385,7 +385,7 @@ fn panel(
         Drawer::Ranges => ranges(ui, view, state, out, x0, y, w),
         Drawer::Files => files(ui, view, state, out, x0, y, w),
         Drawer::Patrol => patrol(ui, view, state, out, x0, y, w),
-        Drawer::Remote => remote(ui, &mut c, view, state, out, x0, y, w),
+        Drawer::Remote => remote(ui, view, state, out, x0, y, w),
         Drawer::Recharge => recharge(ui, view, out, x0, y),
         Drawer::Pinned => pinned(ui, view, state, out, x0, y, w),
     }
@@ -518,7 +518,7 @@ pub const fn spec(s: Setting) -> (&'static str, Kind, &'static str) {
                 hi: 50.0,
                 step: 1.0,
             },
-            "RynthAi's combat never reads this: the attack itself walks you in.",
+            "How near the walk round to a monster out of sight comes.",
         ),
         Setting::Blast => (
             "Blast (0 = off)",
@@ -1415,7 +1415,6 @@ fn remote_height(ui: &Ui<'_, '_, '_>, _view: &View) -> f32 {
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn remote(
     ui: &mut Ui<'_, '_, '_>,
-    c: &mut Canvas,
     view: &View,
     state: &mut State,
     out: &mut Output,
@@ -1424,7 +1423,6 @@ fn remote(
     w: f32,
 ) {
     let t = ui.t;
-    let r = ui.px(3.0);
     // The session's numbers, two to a row.
     let cell = w / 2.0;
     let sh = ui.px(18.0);
@@ -1577,31 +1575,12 @@ fn remote(
     }
     y += bh + ui.px(6.0);
 
-    // The item slots: RynthAi's quick-use slots, which Pyreal has not.
-    y = section(ui, "ITEM SLOTS", x0, y, w);
-    let s = ui.px(28.0);
-    let gap = ((w - 6.0 * s) / 5.0).max(0.0);
-    let slots = Rect::new(x0, y, w, 5.0 * ui.px(30.0));
-    for row in 0..5u8 {
-        for col in 0..6u8 {
-            let sx = x0 + f32::from(col) * (s + gap);
-            let sy = y + f32::from(row) * ui.px(30.0);
-            c.add_rect_filled((sx, sy), (sx + s, sy + s), t.inset, r);
-            c.add_rect((sx, sy), (sx + s, sy + s), mix(t.bg, t.line, 0.55), r, 1.0);
-        }
-    }
-    let hit = ui.hit("item slots", slots, false);
-    if hit.over {
-        ui.tip(
-            "Item slots",
-            &["Drop an item here to use it with a click.", NOT_YET],
-        );
-    }
-    y += 5.0 * ui.px(30.0) + ui.px(6.0);
-
     // Rebuff (both keys: Pyreal's recasts the item buffs and banes with the rest), and
     // translate, which isn't in Pyreal.
-    let third = (w - 2.0 * ui.px(4.0)) / 3.0;
+    // Translate is left out where what isn't ported is.
+    let keys = if view.unported { 3 } else { 2 };
+    let n = f32::from(u8::try_from(keys).unwrap_or(3));
+    let third = (w - (n - 1.0) * ui.px(4.0)) / n;
     for (i, (label, tip)) in [
         ("Rebuff", "Recast every buff now. Right-click: cancel."),
         (
@@ -1611,6 +1590,7 @@ fn remote(
         ("Translate", "Translate chat."),
     ]
     .into_iter()
+    .take(keys)
     .enumerate()
     {
         let fi = f32::from(u8::try_from(i).unwrap_or(0));

@@ -135,8 +135,7 @@ families = ["Blood Drinker", "Defender"]
                              # the magic stance too)
                              # health_others_below, stamina_others_below, mana_others_below
                              # (Heal, Re-stam, Infuse Others; 0 off), recovery_retry_ms (1000)
-[auto_loot]                  # profile (a file in Loot/), fellows, chests, range, salvage,
-                             # rares_only (off; on, only rares are taken and no chest is opened), ...
+[auto_loot]                  # profile (a file in Loot/) and the looter's rynth_ keys (below)
 [auto_sell]                  # read no more: Auto-Sell keeps its defaults (below)
 [follow]                     # leader, lead, range, reach, assist, the vitals' lines, buffs
 [keep_hunting]               # Staying Safe: after_death (go_back, leave_corpse, stop),
@@ -270,21 +269,18 @@ file then keeps what is on, not paused. A timed pause is never kept. A
 file without `[kept.automation]` starts with everything off, as before.
 
 Auto-Loot's settings are `[auto_loot]` (`profile`, one of the files in `Loot/`, left out for the
-Keep marks only; `fellows`, `chests`, `combine_bags`, `tidy`, `range`), keeping the table's other
-keys. Salvaging follows the loot profile. An older file's
-`salvage`, `keep_unlearned` and `viii_components` are passed over. Each change
-is in force at once, without a new login, and is refused, with nothing written, on a world that
-does not allow the feature. A loot profile's salvage combining goes with the profile.
+Keep marks only, and the looter's keys below), keeping the table's other keys. Salvaging follows the
+loot profile. Each change is in force at once, without a new login, and is refused, with nothing
+written, on a world that does not allow the feature. A loot profile's salvage combining goes with
+the profile.
 
-`[auto_loot]` also reads `loot_from` (`my kills`, `fellowship` or `all corpses`), `all_corpses`,
-`own_corpse` (on), `reserve` (free slots kept, 2), `learn_spells` (loot and read scrolls of spells the
-character can learn now, on) and `boost`.
+### The looter
 
-### RynthAi's looter
-
-`[auto_loot] looter` is `pyreal` (the default) or `rynth`, also set under Looter on the Looting tab of RynthSuite Settings. Under
-`rynth` the looter is a port of RynthAi's and reads `profile` and these keys, with RynthAi's
-defaults; distances are in yards, as RynthAi's are:
+Auto-Loot is a port of RynthAi's looter. An older file's `looter` and the keys of Pyreal's own
+looter, which is gone (`fellows`, `all_corpses`, `loot_from`, `chests`, `combine_bags`, `tidy`,
+`range`, `reserve`, `learn_spells`, `boost`, `rares_only`, `own_corpse` and its waits), are passed
+over. It reads `profile` and these keys, with RynthAi's defaults; distances are in yards, as
+RynthAi's are:
 
 - Corpses: `rynth_loot_from` (`my kills`, `fellowship` or `all corpses`), `rynth_loot_mode`
   (`profile` or `rares`), `rynth_only_rare_corpses`, `rynth_own_corpse`, `rynth_boost`,
@@ -299,12 +295,12 @@ defaults; distances are in yards, as RynthAi's are:
 - Salvage by command, both off: `rynth_salvage_carried` and `rynth_salvage_main_only`.
 - Elsewhere: `rynth_ground_loot`, `rynth_loot_names` (names separated by `|`, `*` for part of a
   name), `rynth_loot_name_radius_yards`, `rynth_chest_relock_seconds`.
-- With Looting off, under either looter: `rynth_pickup_chests` (off: a chest you open is looted
+- With Looting off: `rynth_pickup_chests` (off: a chest you open is looted
   by the loot profile) and `rynth_pickup_leave_open` (off: and it is not shut after).
 
-Chat has `/ra looter`, `/ra loot why`, `/ra loot mode`, `/ra lootname`, `/ra groundloot`,
+Chat has `/ra loot why`, `/ra loot mode`, `/ra lootname`, `/ra groundloot`,
 `/ra itemtool chest`, `/ra aetheria`, `/ra autocram`, `/ra autostack` and `/ra scribe` (level VIII
-scrolls, with either looter; its two options are kept under `[scribe]`).
+scrolls; its two options are kept under `[scribe]`).
 
 On its own the looter salvages only what it picked up by a Salvage rule. `/ub autosalvage` (or
 `/ra autosalvage`) lists the carried items a Salvage rule takes, appraising those it needs to, and
@@ -506,7 +502,7 @@ units, a larger one in metres; a percent up to 1 is a share of 100):
 | `Recharge-Norm-HitP`, `-Stam`, `-Mana` | `auto_heal.health_below`, `stamina_below`, `mana_below` |
 | `Recharge-NoTarg-HitP`, `-Stam`, `-Mana` | `auto_heal.health_idle_below`, `stamina_idle_below`, `mana_idle_below` |
 | `MinimumHealKitSuccessChance` | `auto_heal.min_chance` |
-| `LootFellowCorpses`, `CorpseApproachRange-Max`, `CombineSalvage` | `auto_loot.fellows`, `range`, `combine_bags` |
+| `LootFellowCorpses`, `CorpseApproachRange-Max`, `CombineSalvage` | `auto_loot.rynth_loot_from` (`fellowship` or `my kills`), `rynth_range_max_yards` (made yards), `rynth_combine_salvage` |
 | `NavCloseStopRange` | `follow.range` |
 | `StopMacroOnDeath` | `keep_hunting.after_death`: on is `stop` |
 
@@ -535,8 +531,8 @@ to `attack_settle_ms`, `BlacklistTimeoutSec` to `unreached_seconds`, `PetElement
 `[auto_combat.summons].element` (empty is the monster's own choice), and `EnableRaycasting`,
 `UseArcs`, `MeleeThroughWalls`, `BowArcVelocity`, `CrossbowArcVelocity`, `AtlatlArcVelocity`,
 `MagicArcVelocity` (its old default 25 is 40) and `MissileArcClearance` to `[auto_combat.sight]` to Auto-Combat; `RebuffSecondsRemaining` to Auto-Buff; `LootOwnership` (Loot From:
-0 my kills, 1 fellowship, 2 all corpses, as `fellows` and `all_corpses`), `CorpseApproachRangeMax`
-(yards, made metres), `EnableCombineSalvage` to Auto-Loot; `FollowNavMin` (metres) to Follow and
+0 my kills, 1 fellowship, 2 all corpses, as `rynth_loot_from`), `CorpseApproachRangeMax`
+(yards, as `rynth_range_max_yards`), `EnableCombineSalvage` (`rynth_combine_salvage`) to Auto-Loot; `FollowNavMin` (metres) to Follow and
 Assist's `range` and Where to Hunt's `arrive`; `StopMacroOnDeath`, `DeathRecallMode` (1 a spell, 2 an
 item), `DeathRecallSpellId`, `DeathRecallItem`, `LowCompsRecall`, `LowCompsTaperMin` and
 `LowCompsScarabMin` to Staying Safe; `NavStopTurnAngle`, `NavResumeTurnAngle`, `NavDeadZone`,
@@ -548,10 +544,12 @@ item), `DeathRecallSpellId`, `DeathRecallItem`, `LowCompsRecall`, `LowCompsTaper
 `SpellCastIntervalMs` and `UseFellowshipBuffs` to Auto-Buff's `recast_dispelled`, `skip_unusable`,
 `cast_interval_ms` and `fellowship_buffs`; `AutoFellowMgmt` and `OpenFellowOnCreate` to
 `fellowship.manage` and `open_on_create`; `LootChestsMacroOffLeaveOpen` to
-`auto_loot.rynth_pickup_leave_open`. `UseBuffItems` and `LootChestsMacroOff` come in only when off:
-one that is on is listed as left out, for you to turn on yourself. Options RynthAi saves and never reads
-itself (`ApproachRange`, the Tier 2 tuning and the like) are passed over without a
-mention.
+`auto_loot.rynth_pickup_leave_open`; `RearmAfterVitals` and `CastDispelSelf` to Auto-Heal's
+`weapons_back` and `cast_dispel_self`; `ApproachRange` to Auto-Combat's `approach` (its yards are
+metres); `SalvageWithoutPanel` to `auto_loot.rynth_salvage_without_panel`. `UseBuffItems`,
+`UseDispelItems` and `LootChestsMacroOff` come in only when off: one that is on is listed as left
+out, for you to turn on yourself. Options RynthAi saves and never reads itself (the Tier 2 tuning
+and the like) are passed over without a mention.
 
 ## Command words
 
@@ -584,11 +582,13 @@ files.
 | VTank option | Sets |
 |---|---|
 | `AttackDistance` | Auto-Combat's range |
+| `ApproachDistance` | Auto-Combat's Approach Range: how near the walk round to a monster out of sight comes |
+| `CastDispelSelf`, `UseDispelItems` | Auto-Heal's Cast Dispel Self and Use Dispel Items |
 | `DefaultMeleeAttackHeight` | Auto-Combat's attack height (1 high, 2 medium, 3 low) |
 | `SummonPets`, `PetMonsterDensity` | Auto-Combat's pet summoning, and how many monsters bring a pet out |
 | `AutoAttackPower` | Auto-Combat's power: automatic, or set |
 | `IdlePeaceMode` | Auto-Combat's Peace Mode When Idle |
-| `LootPriorityBoost`, `LootFellowCorpses`, `LootAllCorpses`, `CombineSalvage`, `ReadUnknownScrolls`, `CorpseApproachRange-Max` | Auto-Loot's Boost Loot, fellows' corpses, every corpse, combined salvage bags, learning scrolls and range |
+| `LootPriorityBoost`, `LootFellowCorpses`, `LootAllCorpses`, `CombineSalvage`, `ReadUnknownScrolls`, `CorpseApproachRange-Max` | Auto-Loot's Boost Loot, Loot From (the two switches together), combined salvage bags, learning scrolls and range (made yards) |
 | `NavCloseStopRange` | the nav reach |
 | `OpenDoors`, `NavPriorityBoost` | opening doors while navigating, and a route going ahead of fighting and looting |
 | `Recharge-Norm-HitP`, `-Stam`, `-Mana`, `Recharge-NoTarg-HitP`, `-Stam`, `-Mana` | Auto-Heal's lines, in a fight and idle |
@@ -597,7 +597,7 @@ files.
 
 Asked of an option Pyreal has nothing for, the answer says so and why: `DoorOpenRange`,
 `DoorIDRange`, `LootOnlyRareCorpses`, `AutoStack`, `AutoCram`,
-`ApproachDistance`, `StopMacroOnDeath` (Staying Safe sets that), and every other VTank option.
+`StopMacroOnDeath` (Staying Safe sets that), and every other VTank option.
 UtilityBelt's `/ub opt set vtank.patchexpressionengine` needs nothing here and is taken as done.
 
 A meta's own lines answer more words than the chat bar does: the words that act on the world go

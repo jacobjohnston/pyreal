@@ -1276,7 +1276,9 @@ fn loot_own_kills_only(pace: &Pace) -> Report {
 fn fellowship_kills_are_looted(pace: &Pace) -> Report {
     let mut spec = fighter("fellowship-kills-are-looted");
     spec.files = loot_files();
-    spec.files[0].1.push_str("loot_from = \"fellowship\"\n");
+    spec.files[0]
+        .1
+        .push_str("rynth_loot_from = \"fellowship\"\n");
     let mut sim = Sim::new(pace, spec);
     sim.fellowship("Hunters", &[(0x5000_2002, "Kaelis")]);
     let theirs = sim.spawn_near(&carrying(junk("Pyreal Mote", 300)), 6.0, 0.0);

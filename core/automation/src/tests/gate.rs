@@ -233,7 +233,10 @@ fn turning_player_killer_stops_features_a_server_refuses_to_player_killers() {
     assert!(!r.auto.is_on(BotFeature::SelfBuff));
     assert_eq!(
         r.world.told,
-        ["This server does not allow automation while your character is a player killer. Auto-Buff has stopped."]
+        [
+            "This server does not allow automation while your character is a player killer. Auto-Buff has stopped.",
+            "This server does not allow automation while your character is a player killer. Auto-Heal has stopped."
+        ]
     );
     r.world.obs.player_killer = false;
     r.after(0.1);

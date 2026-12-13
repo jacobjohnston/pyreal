@@ -210,7 +210,7 @@ fn auto_loot_takes_its_own_kill_by_the_profile_and_the_keep_marks_through_the_cl
     let row = row.feature(BotFeature::Loot).expect("row");
     assert_eq!(
         row.report.settings.as_deref(),
-        Some("Items you marked Keep, and Loot.utl.")
+        Some("RynthAi's looter with Loot.utl. My kills.")
     );
     dir.cleanup().expect("cleaned up");
 }
@@ -298,7 +298,7 @@ fn a_profile_picked_on_the_row_changes_what_the_next_kill_gives_without_logging_
             .report
             .settings
             .as_deref(),
-        Some("Items you marked Keep, and Everything.utl.")
+        Some("RynthAi's looter with Everything.utl. My kills.")
     );
     // None: the Keep marks only, and nothing here is marked.
     run.host().set_automation_loot(LootChange::Profile(None));
@@ -316,7 +316,7 @@ fn a_profile_picked_on_the_row_changes_what_the_next_kill_gives_without_logging_
             .report
             .settings
             .as_deref(),
-        Some("Items you marked Keep.")
+        Some("RynthAi's looter with no loot profile. My kills.")
     );
     dir.cleanup().expect("cleaned up");
 }
@@ -483,8 +483,16 @@ fn a_strangers_corpse_that_comes_before_its_kill_is_told_is_not_taken_for_the_ch
     run.server_says(&[pyreal_testkit::scripted_fights::death_motion(theirs)]);
     run.advance(1.5);
     run.remove(theirs);
+    // As the server describes a corpse: "Killed by" its killer.
+    let killed_by = |mut c: ScriptedObject, by: &str| {
+        c.strings = vec![(16, format!("Killed by {by}."))];
+        c
+    };
     run.spawn(vec![
-        corpse_of(0x8000_0602, "Drudge Skulker", (0.01, 0.0)),
+        killed_by(
+            corpse_of(0x8000_0602, "Drudge Skulker", (0.01, 0.0)),
+            "Stranger",
+        ),
         item(
             0x8000_0702,
             "Drudge Charm",
@@ -496,7 +504,10 @@ fn a_strangers_corpse_that_comes_before_its_kill_is_told_is_not_taken_for_the_ch
     run.advance(0.5);
     run.remove(mine);
     run.spawn(vec![
-        corpse_of(0x8000_0601, "Drudge Skulker", (0.0, 0.01)),
+        killed_by(
+            corpse_of(0x8000_0601, "Drudge Skulker", (0.0, 0.01)),
+            "Alba",
+        ),
         item(
             0x8000_0701,
             "Drudge Charm",
@@ -545,7 +556,7 @@ fn an_item_the_server_refuses_or_too_heavy_is_left_once_with_its_line() {
     let notes = lines(&mut run, LineKind::Note);
     for line in [
         "Auto-Loot: Left the Quest Key in the Corpse of Drudge Skulker (#1) because you can carry only one.",
-        "Auto-Loot: Left the Lugian Anvil in the Corpse of Drudge Skulker (#1) because it is too heavy to carry.",
+        "Auto-Loot: Left the Lugian Anvil in the Corpse of Drudge Skulker (#1) because you can't carry any more weight.",
     ] {
         assert_eq!(notes.iter().filter(|l| *l == line).count(), 1, "{line}: {notes:#?}");
     }
@@ -572,15 +583,6 @@ fn salvage_by_the_profile_and_bags_combined_through_the_client() {
         container: Some(SCRIPTED_PLAYER),
         ..ScriptedObject::default()
     };
-    let mut mace = item(
-        0x5000_0302,
-        "Iron Mace",
-        SCRIPTED_PLAYER,
-        200,
-        item_type::MELEE_WEAPON,
-    );
-    mace.material = Some(64);
-    mace.workmanship = Some(5.0);
     let bag = |id: u32, units: u16| ScriptedObject {
         id,
         name: format!("Salvage ({units})"),
@@ -597,19 +599,33 @@ fn salvage_by_the_profile_and_bags_combined_through_the_client() {
     let (mut run, mut dir) = rig(
         "auto-loot-salvage",
         &[
-            ("auto-loot.toml", "profile = \"Loot.utl\"\ntidy = false\n"),
+            ("auto-loot.toml", "profile = \"Loot.utl\"\n"),
             ("Loot.utl", &profile()),
         ],
-        vec![ust, mace, bag(0x5000_0401, 30), bag(0x5000_0402, 40)],
+        vec![
+            ust,
+            bag(0x5000_0401, 30),
+            bag(0x5000_0402, 40),
+            creature(0x8000_0501, "Drudge Skulker", (0.0, 0.01)),
+        ],
     );
     switch(&mut run, BotFeature::Loot);
-    run.advance(20.0);
+    fight(&mut run, 20);
+    kill(&mut run, 0x8000_0501);
+    run.remove(0x8000_0501);
+    // The looter salvages what it took by a Salvage rule: a mace from its own kill.
+    let c = 0x8000_0601;
+    let mut mace = item(0x8000_0702, "Iron Mace", c, 200, item_type::MELEE_WEAPON);
+    mace.material = Some(64);
+    mace.workmanship = Some(5.0);
+    run.spawn(vec![corpse_of(c, "Drudge Skulker", (0.0, 0.01)), mace]);
+    run.advance(30.0);
     let sent = run.sent();
     assert!(
         sent.iter().any(|s| s.as_str() == "CreateTinkeringTool"),
         "the mace salvaged: {sent:#?}"
     );
-    assert!(!in_pack(&run, 0x5000_0302));
+    assert!(!in_pack(&run, 0x8000_0702));
     // Every bag of iron at workmanship 4 or 5 in one now.
     let bags = run.salvage_bags();
     let units: u32 = bags.iter().map(|(_, u, _)| *u).sum();

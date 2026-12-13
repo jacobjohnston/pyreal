@@ -373,13 +373,16 @@ impl Salvager {
     }
 
     /// A batch of looted items ready to go, with the part-full bags that go with them: the queue
-    /// is full or has gathered long enough, and there is a salvaging tool.
+    /// is full or has gathered long enough, and there is a salvaging tool. With `one_material`
+    /// the batch holds one material, as the salvage panel takes only one unless the player's
+    /// Salvage Multiple option is on.
     pub(crate) fn batch(
         &mut self,
         inv: &Inventory,
         now: Duration,
         with_bags: bool,
         main_only: bool,
+        one_material: bool,
         notes: &mut Vec<String>,
     ) -> Option<Batch> {
         if !self.items_due(now) || inv.salvage_tool.is_none() {
@@ -424,6 +427,10 @@ impl Salvager {
                 continue;
             }
             if let Some(band) = group_of(inv, t.extra.material, t.extra.workmanship) {
+                if one_material && !bands.is_empty() && !bands.contains_key(&band.0) {
+                    later.push(id);
+                    continue;
+                }
                 if *bands.entry(band.0).or_insert(band) != band {
                     later.push(id);
                     continue;

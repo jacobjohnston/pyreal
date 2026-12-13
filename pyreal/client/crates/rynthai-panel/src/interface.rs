@@ -372,6 +372,10 @@ pub struct View {
     pub selected: Option<String>,
     /// The Outdoor Hunt window's status and settings.
     pub hunt_window: HuntWindow,
+    /// The dashboard is out in a window of its own (`on`), or why it can't be (`not`).
+    pub pop_out: Switch,
+    /// What isn't ported yet is shown, greyed ([`crate::Unported`]); otherwise it is left out.
+    pub unported: bool,
 }
 
 impl View {
@@ -429,6 +433,8 @@ pub enum Request {
     LootRares(bool),
     /// Mark (`true`) or unmark the cell the character stands in as a hazard.
     Hazard(bool),
+    /// Pop the dashboard out into a window of its own (`true`), or put it back in the game's.
+    PopOut(bool),
 }
 
 /// A side of the panel: where a drawer's tab stands.

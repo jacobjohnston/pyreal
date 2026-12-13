@@ -69,8 +69,6 @@ pub(super) struct Covered {
 }
 
 const NO_ITEM_OFF_HAND: &str = "No shield or off-hand weapon is carried to name.";
-const NO_NETHER_VULN: &str =
-    "The game has no Nether vulnerability spell, so there is none to cast (RynthAi casts none).";
 /// What the typed debuffs box says.
 pub(super) const OWN_DEBUFFS_TIP: &str = "Spell names, comma separated. A base name (Corrosion \
      Vulnerability Other) casts the best of it you know; a full name casts as it is.";
@@ -370,9 +368,8 @@ impl Pen<'_, '_, '_, '_> {
                 let at = rule.second_vulnerability.as_deref().unwrap_or("");
                 let mut items = keyed(&model::DAMAGE, at);
                 "None".clone_into(&mut items[0].label);
-                if let Some(nether) = items.iter_mut().find(|i| i.key == "nether") {
-                    nether.not = Some(NO_NETHER_VULN);
-                }
+                // The game has no Nether vulnerability spell to cast.
+                items.retain(|i| i.key != "nether");
                 items
             }
             Field::Height => keyed(&model::HEIGHTS, rule.height.as_deref().unwrap_or("")),

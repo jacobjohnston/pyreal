@@ -129,6 +129,15 @@ pub struct RynthAiWindow {
     pub view: View,
     /// The panel's file, once read: [`RynthAiWindow::load_from`].
     path: Option<std::path::PathBuf>,
+    /// Popped out: how far its window is to move right, in its pixels, for a drawer that opened
+    /// or closed on the left.
+    pub(super) popped_shift: f32,
+    /// Popped out: the player took hold of its header this frame.
+    pub(super) popped_hold: bool,
+    /// Popped out: where its open menu or list reaches to, right and down, in layout units.
+    pub(super) popped_reach: Option<(f32, f32)>,
+    /// It was last drawn popped out.
+    was_popped: bool,
 }
 
 /// Whether the dashboard stands in the interface's own window frame, with its title bar. It
@@ -154,14 +163,11 @@ pub fn flat_glyph(id: WindowId) -> Option<pyreal_rynthai_panel::glyphs::Glyph> {
     })
 }
 
-/// The setting of the looter's Loot Mode: the Rynth looter's, or Pyreal's.
-const fn loot_mode_key(rynth: bool) -> &'static str {
-    if rynth {
-        "rynth.loot_mode"
-    } else {
-        "loot.mode"
-    }
-}
+/// The setting of the looter's Loot Mode.
+const LOOT_MODE: &str = "rynth.loot_mode";
+
+/// The setting of the looter's corpse range, in yards.
+const CORPSE_RANGE: &str = "rynth.range_max_yards";
 
 /// Whether window `id` is drawn at the dashboard's Size, its frame and its size with it.
 #[must_use]
@@ -255,8 +261,8 @@ const fn place(w: Window) -> Option<WindowId> {
         Window::DirtyFighting => WindowId::RynthSettings,
         Window::Fellowship => WindowId::Social,
         Window::ReportProblem => WindowId::BugReport,
-        // Buffing, Meta and Trade shop opened the Automation window, which is gone. Item Counts
-        // and the Experience Tracker are on the HUD (`rynthai_has`).
+        // Buffing, Meta and Trade shop opened the Automation window, which is gone. Item Counts,
+        // the Experience Tracker and the plugin panel are answered apart (`rynthai_has`).
         Window::Buffing
         | Window::Meta
         | Window::TradeShop
@@ -334,6 +340,12 @@ const NO_ROUTE: &str = "(none)";
 pub const NO_ROUTE_CHOSEN: &str =
     "No route is chosen. Pick one in the route list, or save one in the Navigation window.";
 
+/// Why the dashboard can't pop out while Allow Window Pop-Outs is off.
+const NO_POP_OUTS: &str =
+    "Allow Window Pop-Outs is off. It is on the Interface tab of the Settings.";
+/// Why it can't on a system Pyreal has no popped-out windows on.
+const NO_POP_OUT_HERE: &str = "Pyreal doesn't pop windows out on this system yet.";
+
 /// What the route list shows while a dungeon patrol runs in a route's place.
 const PATROL_ROW: &str = "Dungeon patrol";
 
@@ -342,7 +354,8 @@ const EXPLORE_ROW: &str = "Dungeon explore";
 
 /// The Patrol drawer's and the Options menu's settings that are engine settings, as the Settings
 /// window binds them: each one's key and how its value is written.
-const KNOB_SETTINGS: [(Setting, &str, Code); 4] = [
+const KNOB_SETTINGS: [(Setting, &str, Code); 5] = [
+    (Setting::ApproachRange, "combat.approach", Code::Num),
     (Setting::AvoidHazards, "hunt.avoid_floors", Code::Flag),
     (Setting::DistanceFromWalls, "hunt.wall_metres", Code::Num),
     (Setting::FightSelected, "combat.selected_first", Code::Flag),
@@ -433,7 +446,7 @@ pub(super) fn bare_window(
 
 impl Windows {
     /// What the panel is shown this frame.
-    fn rynthai_view(&mut self, state: &GameState, now: f64) -> View {
+    pub(super) fn rynthai_view(&mut self, state: &GameState, now: f64) -> View {
         let started = *self.rynthai.started.get_or_insert(now);
         let a = &self.automation.view;
         let on = |f: BotFeature| a.features.get(&f).is_some_and(|v| v.on);
@@ -645,20 +658,19 @@ impl Windows {
             pet: None,
         };
         let sort_refused = super::sort::refusal(state);
-        // The picked looter's Loot Mode, for the star by the loot profile.
-        let loot_rares = a.loot.as_ref().map(|l| Switch {
-            on: a
-                .knobs
-                .get(loot_mode_key(l.rynth))
-                .is_some_and(|v| v == "rares"),
+        // The looter's Loot Mode, for the star by the loot profile.
+        let loot_rares = a.loot.as_ref().map(|_| Switch {
+            on: a.knobs.get(LOOT_MODE).is_some_and(|v| v == "rares"),
             not: switch(BotFeature::Loot).not,
         });
         View {
             colours: self.options_page.rynth_colours.custom().copied(),
             in_world: state.in_world,
             run,
+            // With nothing on, Run starts Auto-Heal alone: the bot runs, healing and recharging
+            // items, with none of the keys on.
             run_not: match a.run {
-                RunState::Off => Some("Nothing is on: turn a feature on with its key.".to_owned()),
+                RunState::Off | RunState::Stopped => switch(BotFeature::Vitals).not,
                 _ => None,
             },
             run_line: a.run_line.clone(),
@@ -720,6 +732,19 @@ impl Windows {
             },
             selected: state.target.as_ref().map(|t| t.name.clone()),
             hunt_window: self.hunt_window(state),
+            pop_out: self.rynthai_pop_out(),
+            unported: self.rynth_unported.0,
+        }
+    }
+
+    /// Whether the dashboard is out in a window of its own, or why it can't be.
+    fn rynthai_pop_out(&self) -> Switch {
+        if self.can_pop_out(WindowId::RynthAi) {
+            Switch::on(self.is_popped(WindowId::RynthAi))
+        } else if self.options_page.popouts_host {
+            Switch::not(NO_POP_OUTS)
+        } else {
+            Switch::not(NO_POP_OUT_HERE)
         }
     }
 
@@ -732,6 +757,8 @@ impl Windows {
             Window::ExperienceTracker => {
                 state.in_world && state.allows_feature(crate::ui::session_rates::FEATURE)
             }
+            // The Lua button opens the plugin panel, which is always there.
+            Window::Plugins => true,
             _ => place(w).is_some_and(|id| self.offers(id)),
         }
     }
@@ -749,11 +776,13 @@ impl Windows {
             settings.push((Setting::RingRange, shown(r.ring)));
             settings.push((Setting::Blast, shown(r.blast)));
         }
-        if let Some(l) = &a.loot {
-            #[allow(clippy::cast_precision_loss)]
-            // LINT-OK: a range in metres, well under f32's whole numbers.
-            let metres = l.range as f32;
-            settings.push((Setting::CorpseRange, metres / METRES_PER_YARD));
+        // The looter keeps its corpse range in yards, as RynthAi does.
+        if let Some(yards) = a
+            .knobs
+            .get(CORPSE_RANGE)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+        {
+            settings.push((Setting::CorpseRange, yards));
         }
         if let Some(r) = &a.recharge {
             for (s, key) in RECHARGE_LINES {
@@ -856,6 +885,13 @@ impl Windows {
         out: &mut Outcome,
     ) {
         let view = self.rynthai_view(state, ctx.time);
+        let popped = self.is_popped(WindowId::RynthAi);
+        // Drawn first, or first in the other window, its drawers are laid out anew there.
+        let fresh = self.rynthai.state.dash_size.0 <= 0.0 || popped != self.rynthai.was_popped;
+        self.rynthai.was_popped = popped;
+        if !popped {
+            self.rynthai.popped_reach = None;
+        }
         let o = panel::frame(p, ctx, body, &view, &mut self.rynthai.state);
         self.rynthai.view = view;
         if let Some((w, h)) = self.rynthai.state.body {
@@ -877,8 +913,15 @@ impl Windows {
                     pos.0 += o.shift;
                 }
             }
-            // Bare, it is held by its header: the grab is where in it the pointer took hold.
-            if o.drag && !FRAMED {
+            // Popped out, its own window moves and is held instead; one first drawn there opens
+            // where it was left.
+            if popped {
+                if !fresh {
+                    self.rynthai.popped_shift += o.shift;
+                }
+                self.rynthai.popped_hold = o.drag && !self.rynthai.state.prefs.locked;
+            } else if o.drag && !FRAMED {
+                // Bare, it is held by its header: the grab is where in it the pointer took hold.
                 if let Some((x, y)) = s.pos {
                     s.grab = Some((ctx.input.mouse.0 - x, ctx.input.mouse.1 - y));
                 }
@@ -932,14 +975,26 @@ impl Windows {
         self.automation.combat_request(CombatRequest::Reach(ask));
     }
 
-    /// Loot Mode's star: the picked looter's mode, shown at once and asked of the client.
+    /// Loot Mode's star: the looter's mode, shown at once and asked of the client.
     fn rynthai_loot_rares(&mut self, on: bool) {
-        let rynth = self.automation.view.loot.as_ref().is_some_and(|l| l.rynth);
-        let key = loot_mode_key(rynth);
         let value = if on { "rares" } else { "profile" };
-        self.automation.view.knobs.insert(key, value.to_owned());
         self.automation
-            .request(AutomationRequest::Knob(key, value.to_owned()));
+            .view
+            .knobs
+            .insert(LOOT_MODE, value.to_owned());
+        self.automation
+            .request(AutomationRequest::Knob(LOOT_MODE, value.to_owned()));
+    }
+
+    /// The looter's corpse range in yards: shown at once and asked of the client.
+    pub(super) fn rynthai_corpse_range(&mut self, yards: f32) {
+        let yards = (yards.clamp(1.0, 60.0) * 10.0).round() / 10.0;
+        self.automation
+            .view
+            .knobs
+            .insert(CORPSE_RANGE, yards.to_string());
+        self.automation
+            .request(AutomationRequest::Knob(CORPSE_RANGE, yards.to_string()));
     }
 
     /// A change in the Outdoor Hunt window: shown at once, and asked of the client.
@@ -974,6 +1029,7 @@ impl Windows {
             }
             panel::HuntSet::OnLogin(on) => {
                 hunt.on_login = on;
+                hunt.patrol_on_login &= !on;
                 HuntAsk::OnLogin(on)
             }
         };
@@ -1104,6 +1160,8 @@ impl Windows {
         } else if s == Setting::FailsafeRecall {
             RechargeAsk::FailsafeRecall(on)
         } else {
+            // A drawer setting kept as a client setting (Approach range from the Settings window).
+            self.rynthai_knob(s, v);
             return;
         };
         if let Some(r) = &mut self.automation.view.recharge {
@@ -1126,9 +1184,32 @@ impl Windows {
         self.automation.request(AutomationRequest::Recharge(ask));
     }
 
-    fn rynthai_request(&mut self, state: &GameState, now: f64, r: Request, out: &mut Outcome) {
+    /// Report a Bug opened from here starts with the automation logs ticked.
+    fn note_from_automation(&mut self, w: Window) {
+        if w == Window::ReportProblem && !self.is_open(WindowId::BugReport) {
+            self.bug_report.from_automation = true;
+        }
+    }
+
+    pub(super) fn rynthai_request(
+        &mut self,
+        state: &GameState,
+        now: f64,
+        r: Request,
+        out: &mut Outcome,
+    ) {
         match r {
-            Request::Run(true) => self.automation.request(AutomationRequest::Resume),
+            Request::Run(true) => {
+                if matches!(self.automation.view.run, RunState::Off | RunState::Stopped) {
+                    let f = BotFeature::Vitals;
+                    self.automation.view.features.entry(f).or_default().on = true;
+                    self.automation.request(AutomationRequest::Switch {
+                        feature: f,
+                        on: true,
+                    });
+                }
+                self.automation.request(AutomationRequest::Resume);
+            }
             Request::Run(false) => self.automation.request(AutomationRequest::Pause),
             Request::Switch(Key::Meta, on) => {
                 self.automation
@@ -1155,6 +1236,11 @@ impl Windows {
                         .request(AutomationRequest::Switch { feature: f, on });
                 }
             }
+            // The Lua button opens the plugin panel, the plugin host's own window, which lists
+            // the Lua scripts and plugins found and turns them on and off.
+            Request::Toggle(Window::Plugins) => {
+                self.automation.request(AutomationRequest::PluginPanel);
+            }
             Request::Toggle(Window::ExperienceTracker) => {
                 let on = !self.xp_tracker.on;
                 self.xp_tracker.on = on;
@@ -1162,6 +1248,7 @@ impl Windows {
                     .push((super::xp_tracker::ON_KEY.into(), on.to_string()));
             }
             Request::Toggle(w) => {
+                self.note_from_automation(w);
                 if let Some(id) = place(w) {
                     self.toggle(id, now);
                 }
@@ -1181,6 +1268,7 @@ impl Windows {
                     }
                     _ => {}
                 }
+                self.note_from_automation(w);
                 if let Some(id) = place(w) {
                     self.open(id, now);
                 }
@@ -1229,12 +1317,7 @@ impl Windows {
                 self.automation
                     .request(AutomationRequest::Meta(MetaRequest::Reload));
             }
-            Request::Set(Setting::CorpseRange, yards) => {
-                let metres = pyreal_primitives::num::to_i32((yards * METRES_PER_YARD).round());
-                let metres = u32::try_from(metres.max(1)).unwrap_or(1);
-                self.automation
-                    .request(AutomationRequest::Loot(LootAsk::Range(metres)));
-            }
+            Request::Set(Setting::CorpseRange, yards) => self.rynthai_corpse_range(yards),
             Request::Set(
                 s @ (Setting::MonsterRange
                 | Setting::NavReach
@@ -1278,6 +1361,8 @@ impl Windows {
             Request::ResetRates => self.xp_tracker.rates.reset(now),
             Request::Hunt(set) => self.rynthai_hunt(set),
             Request::LootRares(on) => self.rynthai_loot_rares(on),
+            Request::PopOut(true) => self.pop_out(WindowId::RynthAi),
+            Request::PopOut(false) => self.dock(WindowId::RynthAi),
             // The cell is read from the next frame's game, as a typed command reads it.
             Request::Hazard(mark) => {
                 self.automation_word(&["hazard", if mark { "add" } else { "del" }]);

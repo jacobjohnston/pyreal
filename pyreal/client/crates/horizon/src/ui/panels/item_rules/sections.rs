@@ -17,17 +17,10 @@ const KEY: (f32, f32) = (22.0, 20.0);
 const HEAD: f32 = 18.0;
 /// The space between sections.
 const SECTION_GAP: f32 = 12.0;
-/// The element column's width, which holds a shield's No buff key.
+/// The column at a weapon row's right end that holds a shield's No buff key.
 const ELEMENT_W: f32 = 84.0;
 /// The type column's width.
 const TYPE_W: f32 = 124.0;
-
-/// Why RynthAi's With macro off is greyed.
-pub(super) const NO_MACRO_OFF: &str =
-    "Pyreal stops draining while Auto-Loot is off. Recharge Items above refills worn gear either way.";
-/// Why a weapon's element can't be picked.
-const ELEMENT_READ: &str =
-    "Pyreal reads a weapon's element from the weapon itself, so there is nothing to pick.";
 
 const REMOVE_MISSING_SAYS: &str = "Remove Missing\nRemoves listed weapons the character no longer carries and consumables the packs no longer hold.\nThe lists name items, so a new stack of the same name is used without a change.";
 const ADD_FROM_PACK_SAYS: &str = "Add From Pack\nAdds every weapon carried, the one in hand first, and every healing kit, lockpick and pet essence not listed yet.";
@@ -215,7 +208,7 @@ impl Pen<'_, '_, '_, '_> {
             let element_x = self.ends_x(r) - self.u(10.0) - self.u(ELEMENT_W);
             let head = Rect::new(r.x, *y, r.w, self.u(HEAD));
             let x = r.x + self.u(8.0);
-            flat::table_head(&mut self.ui, head, &[("Weapon", x), ("Element", element_x)]);
+            flat::table_head(&mut self.ui, head, &[("Weapon", x)]);
             *y += head.h;
             let groups: Vec<Group> = Group::ALL
                 .into_iter()
@@ -313,15 +306,6 @@ impl Pen<'_, '_, '_, '_> {
                 "No buff\nAuto-Buff leaves this shield's buffs alone while on.",
             ) {
                 self.ask(ItemsAsk::NoBuff(name.to_owned(), !never));
-            }
-        } else if g != Group::Missing {
-            // The element, as the weapon says it.
-            let element = model::carried(&v.carried, name).and_then(|c| c.element.clone());
-            let shown = element.as_deref().unwrap_or("Unknown");
-            let h = self.ui.hit(&format!("{key} element"), cell, false);
-            self.words(cell, Face::Narrow11, t.dim, shown);
-            if h.over {
-                self.ui.tip(shown, &[ELEMENT_READ]);
             }
         }
         let missing = g == Group::Missing;
@@ -607,14 +591,26 @@ impl Pen<'_, '_, '_, '_> {
         }
         *y += h + self.u(4.0);
         let b = Rect::new(r.x, *y, self.u(150.0), h);
-        flat::check(
+        if tap.held.is_none() && self.ui.ctx.over_quiet(&b) {
+            self.ui.tip_text(
+                "With macro off
+With Auto-Loot off, an item the Rynth looter took to drain is still drained
+into an empty stone. Nothing else in your pack is ever drained.",
+            );
+        }
+        if let Some(on) = flat::check(
             &mut self.ui,
             "with macro off",
             b,
             "With macro off",
-            false,
-            Look::Off(NO_MACRO_OFF),
-        );
+            tap.macro_off,
+            look,
+        ) {
+            self.ask_knob(
+                "rynth.mana_tap_macro_off",
+                if on { "yes" } else { "no" }.to_owned(),
+            );
+        }
         *y += h + self.u(4.0);
         if !tap.on {
             return;

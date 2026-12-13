@@ -160,6 +160,8 @@ pub struct HuntView {
     pub pick: usize,
     /// Hunting an area, with Auto-Combat, goes on at login (RynthAi's Hunt On Login).
     pub on_login: bool,
+    /// The dungeon patrol starts at login (RynthAi's Patrol On Login).
+    pub patrol_on_login: bool,
     /// Hunting an area was started by the Patrol key.
     pub patrol: bool,
     /// How a route is walked, by [`Tune::ALL`]'s order, in hundredths.
@@ -183,6 +185,7 @@ impl Default for HuntView {
             roam: true,
             pick: 0,
             on_login: false,
+            patrol_on_login: false,
             patrol: false,
             walking: [
                 2000, 1000, 400, 250, 400, 27000, 400, 100, 0, 0, 500, 0, 100, 0, 2000, 1000, 1000,
@@ -277,8 +280,10 @@ pub enum HuntAsk {
     Roam(bool),
     /// Which monster it goes for, by place: nearest, biggest pack, most XP.
     Pick(usize),
-    /// Hunting an area, with Auto-Combat, on at login or not.
+    /// Hunting an area, with Auto-Combat, on at login or not. On turns Patrol On Login off.
     OnLogin(bool),
+    /// The dungeon patrol starts at login or not. On turns Hunt On Login off.
+    PatrolOnLogin(bool),
     /// Hunting an area patrols the dungeon the character is in (the Patrol key), or not.
     Patrol(bool),
     /// One of how a route is walked, in hundredths.

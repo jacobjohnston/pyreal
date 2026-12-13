@@ -71,6 +71,8 @@ Movements, pre-game operations and HTTPS requests are settled by their own signa
 | `items.unwield(id)` | a put-in-container to the main pack | as `items.move` | 10 s | as `items.wield` |
 | `items.inscribe(id, text)` | an inscription | at once | 2 s | `craft` |
 | `items.salvage(ids [, tool])` | the salvage of the items, with the pack's salvaging tool when none is named | every item has left the pack (salvaged into bags), or the use is acknowledged | 10 s | `craft` |
+| `items.salvage{ ids = ids, panel = true }` | the items put in the open salvage panel, then its Salvage button (fails when no panel is open) | as `items.salvage` | 10 s | `craft` |
+| `items.open_salvage([tool])` | a use of the salvaging tool (the pack's when none is named), which opens the salvage panel | the panel is open with that tool | 10 s | `craft` |
 | `vendor.buy{ … }` | the items added to the buy list (a stackable one given first the stack size the vendor's list gives it when it shows the stock, so the count asked for is bought), then a buy of the list | the vendor answers | 10 s | `vendor` |
 | `vendor.sell(ids)` | the items added to the sell list, then a sale of the list | the vendor answers | 10 s | `vendor` |
 | `vendor.close()` | nothing (the window closes) | the vendor is closed | 2 s | `vendor` |

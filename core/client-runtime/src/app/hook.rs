@@ -325,16 +325,27 @@ impl<S: Shell> App<S> {
             .or_else(|| looking.then_some(PlayerControl::Camera(CameraMove::Turned)))
     }
 
-    /// Whether the server has control of the character's movement now: its move-to under way,
-    /// or the motions of a stance change it took control for.
+    /// Whether the server is walking the character to something the client asked to use, pick
+    /// up, use an item on or give to (the player's request or automation's): the walk a hook's
+    /// keys would cancel, so the use never happens.
+    ///
+    /// The server's other control is not this: its chase of a monster Auto-Combat swung at out of
+    /// reach, its turn toward the target before an arrow or a spell, and a stance change's
+    /// motions. A hook that waited through those took one step at a time and stood behind walls
+    /// while the server chased in a straight line, so it takes the controls back from them as
+    /// RynthAi does in retail.
     fn server_control(&self) -> bool {
-        let controlled = self.movement.lists.controlled_by_server;
         self.world
             .as_ref()
             .and_then(|w| w.character.as_ref())
             .is_some_and(|c| {
                 let d = c.driver();
-                d.movement.is_moving_to() || (controlled && d.movement.motions_pending())
+                let m = &d.movement;
+                m.is_moving_to()
+                    && self.interaction.asked_to_approach([
+                        m.moveto.sought_object_id,
+                        m.moveto.top_level_object_id,
+                    ])
             })
     }
 

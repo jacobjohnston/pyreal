@@ -101,6 +101,10 @@ pub enum Command {
     JoinSome { item: u32, target: u32, count: u32 },
     /// Salvage items with the salvaging tool in the pack.
     Salvage(Vec<u32>),
+    /// Use the salvaging tool in the pack, which opens the salvage panel.
+    OpenSalvagePanel,
+    /// Put items in the open salvage panel and salvage them from it.
+    SalvageInPanel(Vec<u32>),
     /// Sell items to the vendor whose wares are open.
     Sell(Vec<u32>),
     /// Buy from the vendor whose wares are open: each ware and how many.

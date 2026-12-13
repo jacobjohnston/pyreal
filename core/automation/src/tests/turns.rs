@@ -144,7 +144,7 @@ fn the_combat_and_safety_activities_give_way_to_heals() {
     for a in &acts {
         assert!(a.gives_way_to_heals(), "{}", a.name());
     }
-    let loot: &dyn crate::Activity<String> = &crate::AutoLoot::new(crate::LootSettings::default());
+    let loot: &dyn crate::Activity<String> = &crate::RynthLoot::default();
     assert!(loot.gives_way_to_heals());
     let buff: &dyn crate::Activity<String> = &crate::AutoBuff::new(crate::BuffSettings::default());
     assert!(buff.gives_way_to_heals());

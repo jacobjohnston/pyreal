@@ -106,12 +106,13 @@ pub fn profile() -> String {
     )
 }
 
-/// The loot profile's files, `more` added to `auto-loot.toml`.
+/// The loot profile's files, `more` added to `auto-loot.toml`. The looter reaches 20 metres, as
+/// the scenarios are laid out: RynthAi's own default is 10 yards.
 pub fn loot_files(more: &str) -> Vec<(String, String)> {
     vec![
         (
             "auto-loot.toml".into(),
-            format!("profile = \"Loot.utl\"\n{more}"),
+            format!("profile = \"Loot.utl\"\nrynth_range_max_yards = 22\n{more}"),
         ),
         ("Loot.utl".into(), profile()),
     ]

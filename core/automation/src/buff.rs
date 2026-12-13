@@ -115,6 +115,9 @@ pub struct BuffSettings {
     pub use_items: bool,
     /// In a fellowship, cast a buff's fellowship version in the place of the self buff.
     pub fellowship: bool,
+    /// Cook field rations with the Cooking Pot while fewer than this are carried (RynthAi's
+    /// Make Field Rations Below); 0 cooks none.
+    pub make_rations_below: u32,
 }
 
 /// An item named for item buffs, by its name or object id.
@@ -187,7 +190,62 @@ impl Default for BuffSettings {
             cast_interval: Duration::from_millis(400),
             use_items: false,
             fellowship: false,
+            make_rations_below: 5,
         }
+    }
+}
+
+/// The Cooking Pot and the dried rations it cooks from, and the field rations they make.
+const COOKING_POT: &str = "Cooking Pot";
+/// The least time between two cooks.
+const RATION_EVERY: Duration = Duration::from_secs(6);
+/// Cooks in a row that didn't raise the count before cooking rests, and for how long.
+const RATION_TRIES: u32 = 3;
+const RATION_REST: Duration = Duration::from_secs(600);
+
+/// Whether an item named `name` counts for cooking field rations: the pot, dried or field rations.
+#[must_use]
+pub fn is_ration_item(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == "cooking pot" || n.ends_with("dried rations") || n.ends_with("field rations")
+}
+
+/// What to cook field rations with: the Cooking Pot, the dried rations, and how many field
+/// rations of that kind are carried. Elaborate from Elaborate Dried Rations when there are any,
+/// else Simple from Simple ones; an Infinite stack goes before one that runs out. As RynthAi's
+/// TryMakeRations.
+#[must_use]
+pub fn ration_plan(c: &Character) -> Option<(u32, u32, u32)> {
+    let (mut pot, mut elaborate_dried, mut simple_dried) = (None, None, None);
+    let (mut elaborate, mut simple) = (0, 0);
+    let ends = |n: &str, end: &str| {
+        n.len() >= end.len() && n[n.len() - end.len()..].eq_ignore_ascii_case(end)
+    };
+    let infinite = |n: &str| n.len() >= 8 && n[..8].eq_ignore_ascii_case("Infinite");
+    for (id, name, count) in &c.ration_items {
+        let n = name.as_str();
+        let count = (*count).max(1);
+        if n.eq_ignore_ascii_case(COOKING_POT) {
+            pot = Some(*id);
+        } else if ends(n, "Elaborate Dried Rations") {
+            if elaborate_dried.is_none() || infinite(n) {
+                elaborate_dried = Some(*id);
+            }
+        } else if ends(n, "Simple Dried Rations") {
+            if simple_dried.is_none() || infinite(n) {
+                simple_dried = Some(*id);
+            }
+        } else if n.eq_ignore_ascii_case("Elaborate Field Rations") {
+            elaborate += count;
+        } else if n.eq_ignore_ascii_case("Simple Field Rations") {
+            simple += count;
+        }
+    }
+    let pot = pot?;
+    match (elaborate_dried, simple_dried) {
+        (Some(d), _) => Some((pot, d, elaborate)),
+        (None, Some(d)) => Some((pot, d, simple)),
+        (None, None) => None,
     }
 }
 
@@ -1371,6 +1429,13 @@ enum Job {
         name: &'static str,
         why: String,
     },
+    /// Field rations to cook: the Cooking Pot on the dried rations.
+    Ration {
+        pot: u32,
+        dried: u32,
+        have: u32,
+        why: String,
+    },
 }
 
 /// A cast that ended well, waiting for its buff to show.
@@ -1417,6 +1482,8 @@ enum Sent {
     Wield,
     /// A buff item used.
     UseItem,
+    /// Field rations cooked.
+    Ration,
     /// This item on its way back to hand.
     PutBack(u32),
 }
@@ -1553,6 +1620,13 @@ pub struct AutoBuff {
     used: BTreeMap<&'static str, Used>,
     /// No buff item is used before then.
     item_next: Duration,
+    /// No field rations are cooked before then.
+    ration_next: Duration,
+    /// Cooks in a row that didn't raise the count, and the count before the last one.
+    ration_tries: u32,
+    ration_before: Option<u32>,
+    /// Auto-Buff is off and Auto-Heal on: only Recharge Items runs, and nothing is cast.
+    recharge_only: bool,
 }
 
 impl AutoBuff {
@@ -1610,6 +1684,10 @@ impl AutoBuff {
             job_dispelled: false,
             used: BTreeMap::new(),
             item_next: Duration::ZERO,
+            ration_next: Duration::ZERO,
+            ration_tries: 0,
+            ration_before: None,
+            recharge_only: false,
         }
     }
 
@@ -1677,6 +1755,50 @@ impl AutoBuff {
         None
     }
 
+    /// Field rations to cook, while fewer than Make Field Rations Below are carried. Not in a
+    /// fight.
+    fn ration_job(&mut self, c: &Character, now: Duration) -> Option<Job> {
+        let want = self.settings.make_rations_below;
+        if want == 0 || self.fighting || now < self.ration_next {
+            return None;
+        }
+        let plan = ration_plan(c).filter(|&(_, _, have)| have < want);
+        let Some((pot, dried, have)) = plan else {
+            self.ration_tries = 0;
+            self.ration_before = None;
+            return None;
+        };
+        Some(Job::Ration {
+            pot,
+            dried,
+            have,
+            why: format!("{have} field rations are left, fewer than {want}."),
+        })
+    }
+
+    /// A cook is about to go with `have` carried: false when the last three raised nothing,
+    /// and cooking rests for ten minutes.
+    fn ration_send(&mut self, have: u32, now: Duration) -> bool {
+        if self.ration_before.is_some_and(|b| have <= b) {
+            self.ration_tries += 1;
+        } else {
+            self.ration_tries = 0;
+        }
+        if self.ration_tries >= RATION_TRIES {
+            self.ration_tries = 0;
+            self.ration_before = None;
+            self.ration_next = now + RATION_REST;
+            self.notes.push(format!(
+                "Field rations weren't cooked after {RATION_TRIES} tries. Is Cooking high enough? \
+                 They are tried again in 10 minutes."
+            ));
+            return false;
+        }
+        self.ration_before = Some(have);
+        self.ration_next = now + RATION_EVERY;
+        true
+    }
+
     /// The buff item `name` is being used: neither it nor one giving the same buff again soon.
     fn note_use(&mut self, name: &'static str, now: Duration) {
         let spells = BUFF_ITEMS
@@ -1723,6 +1845,10 @@ impl AutoBuff {
         self.empty_sources.retain(|_, until| *until > now);
         if self.hold_casting.as_ref().is_some_and(|(t, _)| *t <= now) {
             self.hold_casting = None;
+        }
+        if self.recharge_only {
+            self.look_recharge_only(c);
+            return;
         }
         // The early top up only while idle: a fight brings the line back to Rebuff With
         // (BuffManager.IdleTopOffNow, EndIdleTopOffRun).
@@ -1893,7 +2019,13 @@ impl AutoBuff {
             why: why.clone(),
         };
         if self.job.is_none() && self.hold_casting.is_none() {
-            self.job = self.item_job(c, now).or_else(|| due.first().map(cast));
+            self.job = self.item_job(c, now);
+            if self.job.is_none() {
+                self.job = self.ration_job(c, now);
+            }
+            if self.job.is_none() {
+                self.job = due.first().map(cast);
+            }
         }
         // In a fight a dispelled buff goes first, ahead of a round that can wait.
         self.job_dispelled = false;
@@ -1937,6 +2069,9 @@ impl AutoBuff {
             }
             (Some(Job::UseItem { name, .. }), _) => {
                 doing.push(format!("Using {name}."));
+            }
+            (Some(Job::Ration { .. }), _) => {
+                doing.push("Cooking field rations.".to_owned());
             }
             (Some(Job::Recharge { item, source, .. }), _) => {
                 let it = c.item(*item).map_or("an item", |i| i.name.as_str());
@@ -2119,9 +2254,12 @@ impl AutoBuff {
             return Some(Want::because("A buff was cast and is about to show."));
         }
         match &self.job {
-            Some(Job::Cast { why, .. } | Job::Recharge { why, .. } | Job::UseItem { why, .. }) => {
-                return Some(Want::because(why.clone()))
-            }
+            Some(
+                Job::Cast { why, .. }
+                | Job::Recharge { why, .. }
+                | Job::UseItem { why, .. }
+                | Job::Ration { why, .. },
+            ) => return Some(Want::because(why.clone())),
             None => {}
         }
         if self.mana_line.is_some() {
@@ -2281,6 +2419,39 @@ impl AutoBuff {
         true
     }
 
+    /// With Auto-Buff off and Auto-Heal on: Recharge Items alone, no buff cast or item used.
+    fn look_recharge_only(&mut self, c: &Character) {
+        let mut notes = Vec::new();
+        self.job = self.recharge_job(c, &mut notes);
+        self.round = None;
+        self.unread.clear();
+        self.due_on_timer = false;
+        self.job_dispelled = false;
+        self.mana_line = None;
+        self.mana_needed = None;
+        self.need.set(false);
+        let doing = match &self.job {
+            Some(Job::Recharge { item, source, .. }) => {
+                let it = c.item(*item).map_or("an item", |i| i.name.as_str());
+                let src = c
+                    .mana_sources
+                    .iter()
+                    .find(|m| m.id == *source)
+                    .map_or("a mana stone", |m| m.name.as_str());
+                Some(format!("Refilling {it} from {src}."))
+            }
+            _ if self.settings.recharge.on => {
+                Some("Auto-Buff is off: only Recharge Items runs, with Auto-Heal.".to_owned())
+            }
+            _ => None,
+        };
+        self.report = Report {
+            doing,
+            notes,
+            ..Report::default()
+        };
+    }
+
     /// A worn item under the line and a source to refill it from.
     fn recharge_job(&mut self, c: &Character, notes: &mut Vec<String>) -> Option<Job> {
         let r = &self.settings.recharge;
@@ -2433,6 +2604,23 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
 
     fn feature(&self) -> Option<BotFeature> {
         Some(BotFeature::SelfBuff)
+    }
+
+    // Recharge Items goes on while the bot runs: with Auto-Buff off, Auto-Heal keeps it going.
+    fn runs_under(&self) -> Option<BotFeature> {
+        Some(BotFeature::Vitals)
+    }
+
+    // Told before each tick; while Auto-Buff is on but waits, the controller holds it whole.
+    fn follow(&mut self, running: &dyn Fn(BotFeature) -> bool) {
+        let only = !running(BotFeature::SelfBuff) && running(BotFeature::Vitals);
+        if std::mem::replace(&mut self.recharge_only, only) != only {
+            self.last_look = None;
+            if only {
+                self.job = None;
+                self.showing = None;
+            }
+        }
     }
 
     fn gives_way_to_heals(&self) -> bool {
@@ -2598,6 +2786,26 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             });
         };
         match job {
+            Job::Ration {
+                pot, dried, have, ..
+            } => {
+                if !c.items_ready {
+                    return Step::Working;
+                }
+                self.job = None;
+                if !self.ration_send(have, now) {
+                    return Step::Working;
+                }
+                self.sent = Some(Sent::Ration);
+                Step::Act(command(
+                    ActionKind::Use,
+                    Command::UseOn {
+                        item: pot,
+                        target: dried,
+                    },
+                    &format!("cooking field rations, {have} left"),
+                ))
+            }
             Job::UseItem { item, name, .. } => {
                 if !c.items_ready {
                     return Step::Working;
@@ -2747,6 +2955,14 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
             if let Some(why) = failure {
                 self.details
                     .push(format!("A buff item was not used: {why}"));
+            }
+            return After::More;
+        }
+        // Field rations not cooked count as a try that raised nothing.
+        if sent == Sent::Ration {
+            if let Some(why) = failure {
+                self.details
+                    .push(format!("Field rations were not cooked: {why}"));
             }
             return After::More;
         }
@@ -2912,7 +3128,7 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                 }
                 After::More
             }
-            Sent::UseItem => After::More,
+            Sent::UseItem | Sent::Ration => After::More,
             Sent::Stance | Sent::Wield => {
                 if let Some(why) = failure {
                     let line = format!("Auto-Buff could not get ready to cast: {why}");
@@ -3102,6 +3318,15 @@ impl<C: From<Command>> Activity<C> for AutoBuff {
                     .parse::<u64>()
                     .map_err(|_| format!("{key} takes a whole number of milliseconds."))?;
                 self.settings.cast_interval = Duration::from_millis(ms.min(1500));
+            }
+            ("make_rations_below", v) => {
+                let n = v
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("{key} takes a whole number."))?;
+                self.settings.make_rations_below = n.min(100);
+                self.job = None;
+                self.last_look = None;
             }
             ("cast_over_item_buffs", v) => {
                 self.settings.cast_over_item_buffs = crate::loot::yes_no(key, v)?;

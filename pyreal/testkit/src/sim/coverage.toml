@@ -186,7 +186,7 @@ combat_unattended = ["death-recovery-walks-back", "keep-hunting-hour", "keep-hun
 "loot:486" = { status = "Planned", scenarios = [] }
 "loot:512" = { status = "Partial", scenarios = [] }
 "loot:518" = { status = "Missing", scenarios = [] }
-"loot:542" = { status = "Partial", scenarios = [] }
+"loot:542" = { status = "Missing", scenarios = [] }
 "loot:559" = { status = "Planned", scenarios = [] }
 "loot:581" = { status = "Missing", scenarios = [] }
 "loot:634" = { status = "Partial", scenarios = ["death-recovery-walks-back"] }

@@ -96,6 +96,8 @@ pub(crate) enum ToEngine {
     Knob(&'static str, String),
     /// A word of `/ra`'s that a window's button says.
     Word(Vec<String>),
+    /// Open the plugin panel.
+    PluginPanel,
 }
 
 /// A request of the window's as the engine takes it.
@@ -110,10 +112,7 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
         AutomationRequest::Loot(a) => {
             return ToEngine::Loot(match a {
                 LootAsk::Profile(n) => LootChange::Profile(n),
-                LootAsk::Chests(on) => LootChange::Chests(on),
                 LootAsk::CombineBags(on) => LootChange::CombineBags(on),
-                LootAsk::Range(m) => LootChange::Range(m),
-                LootAsk::Looter(rynth) => LootChange::Looter(rynth),
             })
         }
         AutomationRequest::Recharge(a) => {
@@ -156,6 +155,7 @@ pub(crate) fn ask_of(r: AutomationRequest) -> ToEngine {
         AutomationRequest::Items(a) => return ToEngine::Items(items_change(a)),
         AutomationRequest::Knob(key, value) => return ToEngine::Knob(key, value),
         AutomationRequest::Word(words) => return ToEngine::Word(words),
+        AutomationRequest::PluginPanel => return ToEngine::PluginPanel,
     })
 }
 
@@ -243,27 +243,11 @@ fn recharge_view(n: &Native) -> RechargeView {
 /// Auto-Loot's settings, from the character's file and the profile in use.
 #[must_use]
 pub(crate) fn loot_view(n: &Native) -> LootView {
-    let (s, profile) = n.loot_choice();
-    let mut view = LootView {
+    LootView {
         profiles: n.loot_profiles(),
-        profile,
-        chests: s.chests,
-        combine_bags: s.combine_bags,
-        // Whole metres.
-        range: u32::try_from(pyreal_primitives::num::to_i32(s.range.round())).unwrap_or(20),
-        rynth: false,
-    };
-    // With the Rynth looter picked, the settings the two looters share are its own.
-    let (r, rynth) = n.rynth_loot_choice();
-    if rynth {
-        view.rynth = true;
-        view.range = u32::try_from(pyreal_primitives::num::to_i32(
-            (r.range_max_yards * 0.9144).round(),
-        ))
-        .unwrap_or(20);
-        view.combine_bags = r.combine_salvage;
+        profile: n.loot_profile(),
+        combine_bags: n.rynth_loot_choice().combine_salvage,
     }
-    view
 }
 
 /// The scroll window's lists from the engine's.
@@ -703,6 +687,7 @@ pub(crate) fn hunt_view(n: &Native) -> HuntView {
             pyreal_automation::HuntPick::Experience => 2,
         },
         on_login: w.on_login,
+        patrol_on_login: w.patrol_on_login,
         patrol: w.patrol,
         progress,
         meta_says: n.engine.meta().map(|m| {
@@ -896,7 +881,14 @@ pub(crate) fn hunt_request(host: &mut pyreal_plugin_host::PluginHost, a: HuntAsk
         HuntAsk::Radius(r) => w.radius = r,
         HuntAsk::Range(m) => w.range = m,
         HuntAsk::Roam(on) => w.roam = on,
-        HuntAsk::OnLogin(on) => w.on_login = on,
+        HuntAsk::OnLogin(on) => {
+            w.on_login = on;
+            w.patrol_on_login &= !on;
+        }
+        HuntAsk::PatrolOnLogin(on) => {
+            w.patrol_on_login = on;
+            w.on_login &= !on;
+        }
         HuntAsk::Patrol(on) => w.patrol = on,
         HuntAsk::Walking(t, hundredths) => set_walking(&mut w, t, hundredths),
         HuntAsk::Pick(i) => {
@@ -1095,7 +1087,6 @@ mod tests {
     /// of the row's range is kept as it was written.
     #[test]
     fn the_settings_windows_engine_rows_are_the_engines_settings() {
-        use ports::Looter;
         use pyreal_horizon::ui::panels::rynth_settings::{
             gate_of, ports, setting_rows, Bind, Code, Kind, Val,
         };
@@ -1104,19 +1095,10 @@ mod tests {
         let settings = native().0.knob_settings();
         let mut wrong = Vec::new();
         let mut rows = 0;
-        // Each row's setting, and the one it is while the Rynth looter is picked.
-        let binds = ports::PORTS.iter().flat_map(|port| {
-            let own = match port.bind {
-                Bind::Engine(key, code) => Some((port, key, code, port.range)),
-                _ => None,
-            };
-            let rynths = match port.looter {
-                Looter::Instead {
-                    key, code, range, ..
-                } => Some((port, key, code, range)),
-                _ => None,
-            };
-            own.into_iter().chain(rynths)
+        // Each row's setting.
+        let binds = ports::PORTS.iter().filter_map(|port| match port.bind {
+            Bind::Engine(key, code) => Some((port, key, code, port.range)),
+            _ => None,
         });
         for (port, key, code, range) in binds {
             rows += 1;
@@ -1280,10 +1262,7 @@ mod tests {
                 LootChange::Profile(Some("Loot.utl".into())),
             ),
             (LootAsk::Profile(None), LootChange::Profile(None)),
-            (LootAsk::Chests(false), LootChange::Chests(false)),
             (LootAsk::CombineBags(false), LootChange::CombineBags(false)),
-            (LootAsk::Range(35), LootChange::Range(35)),
-            (LootAsk::Looter(true), LootChange::Looter(true)),
         ];
         for (a, c) in pairs {
             assert_eq!(ask_of(AutomationRequest::Loot(a)), ToEngine::Loot(c));
@@ -1292,13 +1271,13 @@ mod tests {
         let mut surface = AutomationSurface::default();
         let first = surface.view(&n).expect("a view");
         let loot = first.loot.expect("Auto-Loot's settings");
-        assert_eq!((loot.profile, loot.range), (None, 20));
+        assert_eq!((loot.profile, loot.combine_bags), (None, true));
         let heal = first.recharge.expect("Auto-Heal's settings");
         assert!(heal.lines.contains(&("health_below", 60)), "{heal:?}");
         assert_eq!(first.buffs.expect("the buff profiles").chosen, "Standard");
-        n.set_loot(LootChange::Range(35)).expect("taken");
+        n.set_loot(LootChange::CombineBags(false)).expect("taken");
         let next = surface.view(&n).expect("changed, so handed over");
-        assert_eq!(next.loot.expect("loot").range, 35);
+        assert!(!next.loot.expect("loot").combine_bags);
         assert!(
             surface.view(&n).is_none(),
             "the same view is not handed over twice"
@@ -1486,9 +1465,14 @@ mod tests {
             .set_feature(&mut n.world, BotFeature::SelfBuff, true)
             .expect("allowed");
         assert_eq!(s.view_of(&n.status()).run, RunState::Running);
-        // Switched off by the player: nothing to read.
+        // Switched off by the player: Auto-Heal, which came with it, keeps the bot running...
         n.engine
             .set_feature(&mut n.world, BotFeature::SelfBuff, false)
+            .expect("off");
+        assert_eq!(s.view_of(&n.status()).run, RunState::Running);
+        // ...until it goes off too: nothing to read.
+        n.engine
+            .set_feature(&mut n.world, BotFeature::Vitals, false)
             .expect("off");
         assert_eq!(s.view_of(&n.status()).run, RunState::Off);
     }

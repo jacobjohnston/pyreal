@@ -1140,6 +1140,8 @@ fn arc_limits(aim: Aim, rules: &pyreal_automation::SightRules, monsters: &mut [M
 
 /// The farthest a fight's range is set, and the farthest the one fought is kept, metres.
 pub const MAX_RANGE: f32 = 200.0;
+/// Approach Range's bounds, in metres, as RynthAi's row has them.
+pub const APPROACH_RANGE: (f32, f32) = (1.0, 50.0);
 const MAX_DISENGAGE: f32 = 250.0;
 
 /// Auto-Combat's settings from `<settings>/automation/auto-combat.toml`: `range`, `disengage`,
@@ -1189,6 +1191,10 @@ pub fn combat_settings(text: &str) -> (CombatSettings, Option<String>) {
         if let Some(m) = num(&doc, key).filter(|m| m.is_finite()) {
             *into = m.clamp(0.0, f64::from(most)) as f32;
         }
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    if let Some(m) = num(&doc, "approach").filter(|m| m.is_finite()) {
+        s.approach = m.clamp(f64::from(APPROACH_RANGE.0), f64::from(APPROACH_RANGE.1)) as f32;
     }
     for (key, into) in [
         ("ring_targets", &mut s.ring_targets),
@@ -1566,6 +1572,7 @@ pub fn combat_toml(s: &CombatSettings) -> String {
         ("ring_range", s.ring_range),
         ("blast_range", s.blast_range),
         ("wall_range", s.wall_range),
+        ("approach", s.approach),
     ] {
         doc.insert(key.into(), num(metres));
     }

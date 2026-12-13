@@ -13,8 +13,6 @@ use crate::draw::Rect;
 use crate::ui::monsters::Tally;
 use crate::ui::paint::Align;
 
-const NO_OWN_EXPRESSION: &str = "A monster's own rule is matched by its name. Give a name rule \
-                                 an expression instead.";
 /// The priority slider's reach; a higher priority is typed.
 const SLIDER_PRIORITY: i32 = 20;
 /// The left column's width, in RynthAi pixels.
@@ -566,16 +564,10 @@ impl Pen<'_, '_, '_, '_> {
         if self.key("attack", attack, words, look) {
             self.edit(who, |r| r.attack = !r.attack);
         }
-        match who {
-            Who::Anything => {}
-            Who::Monster(_) => {
-                let e = self.labelled(b(y, 0.0), "Match expr");
-                self.greyed("Match expression", e, "By name only", NO_OWN_EXPRESSION);
-            }
-            Who::Rule { .. } => {
-                let e = self.labelled(b(y, 0.0), "Match expr");
-                self.expression_box(who, &shown, e, "match expression");
-            }
+        // A monster's own rule is matched by its name: only a name rule has an expression.
+        if let Who::Rule { .. } = who {
+            let e = self.labelled(b(y, 0.0), "Match expr");
+            self.expression_box(who, &shown, e, "match expression");
         }
         y += line + self.u(6.0);
         self.heading(r.x, &mut y, r.w, "Spells");

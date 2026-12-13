@@ -5,7 +5,8 @@
 //! A row is either **ported**, bound to a Pyreal setting that it reads and writes live, or
 //! **not ported yet**: drawn as RynthAi draws it, greyed, unclickable, with a badge at its right
 //! end and a tooltip saying what Pyreal is missing, so the window is also the map of what is left
-//! to build. [`ports`] is the one table that says which is which and why.
+//! to build. [`ports`] is the one table that says which is which and why. Builds without the
+//! `rynth-unported` feature (stable releases) leave the unported rows and the counts out.
 //!
 //! The panel only draws and asks. Where a setting already has a window of its own it reads that
 //! window's view and asks what that window asks (the dashboard's ranges and Auto-Heal lines, Where
@@ -20,6 +21,7 @@ pub mod audit;
 mod bind;
 mod draw;
 mod frame;
+mod hotkeys;
 pub mod ports;
 pub mod schema;
 
@@ -39,6 +41,9 @@ pub use bind::{
     LAYOUT_OPEN, LOG_FOLDER, NOTHING_POPPED, NO_CHARACTER, NO_CORPSE, NO_FOLDER,
 };
 pub use ports::{Gap, Port, Status};
+
+/// The tab with the hotkeys editor, which `/rc hotkeys` opens.
+pub const HOTKEYS_TAB: &str = "Hotkeys";
 
 /// What a row asked of the HUD's layout, carried out by the interface after the windows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,12 +107,10 @@ pub enum Kind {
     Button {
         caption: &'static str,
     },
-    /// RynthAi's hotkeys editor.
-    Hotkeys,
-    /// RynthAi's server list.
-    Server,
     /// RynthAi's trace categories.
     Trace,
+    /// RynthCore's hotkeys editor (the Hotkeys tab).
+    Hotkeys,
 }
 
 /// When a row is drawn: RynthAi re-evaluates this every frame. A row whose value another row
@@ -139,6 +142,15 @@ pub struct Row {
 }
 
 impl Row {
+    pub const fn hotkeys(
+        id: &'static str,
+        label: &'static str,
+        tip: &'static str,
+        when: Cond,
+    ) -> Self {
+        Self::new(id, Kind::Hotkeys, label, tip, when)
+    }
+
     const fn new(
         id: &'static str,
         kind: Kind,
@@ -266,24 +278,6 @@ impl Row {
         when: Cond,
     ) -> Self {
         Self::new(id, Kind::Button { caption }, label, tip, when)
-    }
-
-    pub const fn hotkeys(
-        id: &'static str,
-        label: &'static str,
-        tip: &'static str,
-        when: Cond,
-    ) -> Self {
-        Self::new(id, Kind::Hotkeys, label, tip, when)
-    }
-
-    pub const fn server(
-        id: &'static str,
-        label: &'static str,
-        tip: &'static str,
-        when: Cond,
-    ) -> Self {
-        Self::new(id, Kind::Server, label, tip, when)
     }
 
     pub const fn trace(
@@ -429,11 +423,14 @@ pub(super) struct Data {
     pub held: HashMap<&'static str, String>,
     /// Lists whose items come from the engine.
     pub items: HashMap<&'static str, Vec<String>>,
-    /// Numbers whose range the looter picked changes.
-    pub ranges: HashMap<&'static str, (f64, f64, f64)>,
-    /// Rows whose note the looter picked changes.
-    pub notes: HashMap<&'static str, &'static str>,
     pub pinned: Vec<Setting>,
+    /// What isn't ported yet is drawn, greyed, with its counts; otherwise it is left out.
+    pub unported: bool,
+    /// Pyreal's own key bindings, each key with what it does, where they can be read: what the
+    /// hotkeys editor warns a key takes from the game.
+    pub game_keys: Option<Vec<(crate::ui::hotkeys::KeyCombo, String)>>,
+    /// The loaded meta's states, for Set the meta state.
+    pub meta_states: Vec<String>,
 }
 
 impl Data {
@@ -488,6 +485,7 @@ impl Windows {
         let data = self.rynth_data(state);
         let size = self.rynthai.state.prefs.size;
         let panel = &mut self.rynth_settings;
+        let hk = &mut self.hotkeys;
         panel.controls.clear();
         panel.texts.clear();
         let theme =
@@ -495,6 +493,7 @@ impl Windows {
         let mut pen = draw::Pen {
             ui: pyreal_rynthai_panel::ui::Ui::with_theme(p, ctx, size, theme),
             s: panel,
+            hk,
             data: &data,
             asks: Vec::new(),
         };

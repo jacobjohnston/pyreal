@@ -174,6 +174,58 @@ impl VitalEffect {
     }
 }
 
+/// The spell Cast Dispel Self casts, as VTank names it.
+pub const DISPEL_SPELL: &str = "Eradicate Life Magic Self";
+
+/// Use Dispel Items' items in VTank's order, each with the hardest Vulnerability it is used on.
+pub const DISPEL_ITEMS: [(&str, u32); 6] = [
+    ("Rune of Dispel", 400),
+    ("Society Gem of Dispelling", 400),
+    ("Black Market Gem of Dispelling", 400),
+    ("Chocolate Gromnie", 350),
+    ("Condensed Dispel Potion", 350),
+    ("Gem of Stillness", 350),
+];
+
+/// The Vulnerabilities the dispels are for, by family name: one for each kind of damage.
+const VULNERABILITIES: [&str; 7] = [
+    "Blade Vulnerability Other",
+    "Piercing Vulnerability Other",
+    "Bludgeoning Vulnerability Other",
+    "Fire Vulnerability Other",
+    "Cold Vulnerability Other",
+    "Acid Vulnerability Other",
+    "Lightning Vulnerability Other",
+];
+
+/// A self dispel of the spell table: [`DISPEL_SPELL`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispelSpell {
+    pub id: u32,
+    pub name: String,
+    /// The skill it asks for (the spell table's power); a Vulnerability no harder comes off.
+    pub difficulty: u32,
+    pub mana: u32,
+}
+
+/// The Vulnerabilities on `c` that run out (a worn item's own spell never comes off), with the
+/// family's name.
+fn vulnerabilities(c: &Character) -> Vec<(String, u32)> {
+    let cat = &c.book.catalogue;
+    let mut out = Vec::new();
+    for name in VULNERABILITIES {
+        let cats: Vec<u32> = cat.family_named(name).iter().map(|k| k.category).collect();
+        for e in c
+            .effects
+            .iter()
+            .filter(|e| e.left.is_some() && cats.contains(&e.category))
+        {
+            out.push((name.trim_end_matches(" Other").to_owned(), e.difficulty));
+        }
+    }
+    out
+}
+
 /// A Life Magic spell that restores a vital or moves points between vitals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VitalSpell {
@@ -294,6 +346,12 @@ pub fn spell_chance(skill: u32, difficulty: u32) -> f64 {
 /// None without the Healing skill.
 #[must_use]
 pub fn kit_chance(c: &Character, kit: &Restorative, missing: u32) -> f64 {
+    kit_chance_in(c, kit, missing, false)
+}
+
+/// [`kit_chance`], as if in peace with `peace` (Peace Mode For Kits goes there first).
+#[must_use]
+pub fn kit_chance_in(c: &Character, kit: &Restorative, missing: u32, peace: bool) -> f64 {
     let healing = c.skill(HEALING);
     if !healing.trained {
         return 0.0;
@@ -306,7 +364,7 @@ pub fn kit_chance(c: &Character, kit: &Restorative, missing: u32) -> f64 {
     };
     let skill =
         (u64::from(healing.current + kit.boost.unwrap_or(0)) * u64::from(factor) + 50) / 100;
-    let combat = if c.stance == Stance::Peace {
+    let combat = if peace || c.stance == Stance::Peace {
         100
     } else {
         r.combat
@@ -379,8 +437,11 @@ pub struct HealSettings {
     pub swap_to_caster: bool,
     /// Drink potions; off, no potion is used for any vital.
     pub use_potions: bool,
-    /// Use kits in the magic stance; off, kits wait while in it.
+    /// Use kits in the magic stance (RynthAi's Use Kits In Magic Mode); off, kits wait while in it.
     pub kits_in_magic: bool,
+    /// Go to peace before a kit (RynthAi's Peace Mode For Kits), where its chance is best. Not
+    /// while combat holds the stance because no heal is landing.
+    pub peace_for_kits: bool,
     /// Under the emergency line with no heal landing, jump to break a stuck cast.
     pub failsafe: bool,
     /// With the failsafe, cast Lifestone Recall too.
@@ -409,6 +470,16 @@ pub struct HealSettings {
     /// Health or Stamina to Mana) for mana, it is tried again after this many milliseconds, while
     /// Mana Conversion's roll may let it through. Within [`RECOVERY_RETRY_MS`].
     pub recovery_retry_ms: u32,
+    /// Weapons Back After Heals, as RynthAi's: with nothing to fight, a heal, restam or remana
+    /// spell of its own puts the last fight's weapons (main hand, then off hand) back in hand.
+    /// Off, they wait for the next fight. A caster taken from the pack goes back either way.
+    pub weapons_back: bool,
+    /// Cast Dispel Self, as VTank's: while a Vulnerability no harder than Eradicate Life Magic
+    /// Self is on the character, cast that on itself.
+    pub cast_dispel_self: bool,
+    /// Use Dispel Items, as VTank's: while a Vulnerability is on the character, use a rune, gem
+    /// or potion of [`DISPEL_ITEMS`] that takes it off.
+    pub use_dispel_items: bool,
 }
 
 impl Default for HealSettings {
@@ -429,6 +500,7 @@ impl Default for HealSettings {
             swap_to_caster: true,
             use_potions: true,
             kits_in_magic: true,
+            peace_for_kits: false,
             failsafe: true,
             failsafe_recall: false,
             order: None,
@@ -441,6 +513,9 @@ impl Default for HealSettings {
             stamina_others_below: 0,
             mana_others_below: 0,
             recovery_retry_ms: *RECOVERY_RETRY_MS.start(),
+            weapons_back: false,
+            cast_dispel_self: false,
+            use_dispel_items: false,
         }
     }
 }
@@ -621,6 +696,22 @@ impl HealSettings {
             }
             "kits_in_magic" => {
                 self.kits_in_magic = yes()?;
+                return Ok(());
+            }
+            "peace_for_kits" => {
+                self.peace_for_kits = yes()?;
+                return Ok(());
+            }
+            "weapons_back" => {
+                self.weapons_back = yes()?;
+                return Ok(());
+            }
+            "cast_dispel_self" => {
+                self.cast_dispel_self = yes()?;
+                return Ok(());
+            }
+            "use_dispel_items" => {
+                self.use_dispel_items = yes()?;
                 return Ok(());
             }
             "failsafe" => {
@@ -1471,6 +1562,8 @@ fn plans_holding(
                 }
                 let got: Result<Choice, Unusable> = match m {
                     Method::Kits => {
+                        // Peace Mode For Kits: the kit goes in peace, so its chance is peace's.
+                        let peace = s.peace_for_kits;
                         if !c.skill(HEALING).trained {
                             Err(Unusable::NoHealing)
                         } else if !s.kits_in_magic && c.stance == Stance::Magic {
@@ -1479,7 +1572,7 @@ fn plans_holding(
                             items
                                 .iter()
                                 .filter(|r| r.kind == RestorativeKind::Kit && r.vital == Some(v))
-                                .map(|k| (k, kit_chance(c, k, lack)))
+                                .map(|k| (k, kit_chance_in(c, k, lack, peace)))
                                 .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.id.cmp(&a.0.id)))
                                 .map(|(k, chance)| Choice {
                                     method: m,
@@ -1605,6 +1698,18 @@ enum Job {
     Read(u32),
     /// Restore another character's vital: Heal, Re-stam or Infuse Others.
     Other(Other),
+    /// Take a Vulnerability off: Cast Dispel Self or Use Dispel Items.
+    Dispel(Dispel),
+}
+
+/// A dispel: the spell cast or the item used, and the Vulnerability it is for.
+#[derive(Debug, Clone, PartialEq)]
+struct Dispel {
+    what: String,
+    act: Act,
+    /// For the spell, the caster from the pack to hold first.
+    swap: Option<u32>,
+    vulnerability: String,
 }
 
 /// A cast on another character: who, its object, the vital, the spell and the vital's percent.
@@ -1639,8 +1744,13 @@ enum Sent {
     },
     /// A cast on another character.
     Other(Other),
+    Dispel(Dispel),
+    /// One of the last fight's weapons on its way back (Weapons Back After Heals).
+    Rearm(u32),
     Read(u32),
     Stance,
+    /// To peace for a kit (Peace Mode For Kits).
+    KitPeace,
     /// A caster from the pack taken in hand to cast.
     Wield(u32),
     /// This item on its way back to hand.
@@ -1678,6 +1788,12 @@ struct Settling {
 
 /// How long a use or cast is given to raise its vital.
 const SETTLE: Duration = Duration::from_secs(4);
+/// How long a dispel is given to show before another.
+const DISPEL_SETTLE: Duration = Duration::from_secs(3);
+/// Weapons Back After Heals waits this long after a vitals spell, as another may follow.
+const REARM_SETTLE: Duration = Duration::from_secs(1);
+/// ...and gives up this long after it first could go, as RynthAi's.
+const REARM_GIVE_UP: Duration = Duration::from_secs(15);
 /// How long a kit is given when the game says nothing of it.
 const KIT_SETTLE: Duration = Duration::from_millis(3500);
 /// How long the vital is given to show a kit the game said healed.
@@ -1751,6 +1867,8 @@ pub struct AutoHeal {
     in_fight: bool,
     /// Combat has the turn because no heal is landing: no stance change or wield meanwhile.
     heal_hold: bool,
+    /// Until then Peace Mode For Kits goes without its peace: the server refused the change.
+    no_kit_peace: Option<Duration>,
     /// In portal space: the failsafe doesn't count.
     portal_space: bool,
     notes: Vec<String>,
@@ -1766,6 +1884,16 @@ pub struct AutoHeal {
     position: Option<Place>,
     /// When a cast on another character's vital may go again, by its name and the vital.
     others_rest: BTreeMap<(String, Vital), Duration>,
+    /// No dispel until then: the last one is given a moment to show.
+    dispel_rest: Duration,
+    /// The weapons last held in a melee or missile stance (Weapons Back After Heals).
+    fight_hands: Hands,
+    /// When a heal, restam or remana spell of its own last went out.
+    vital_cast_at: Option<Duration>,
+    /// The cast the last fight's weapons were put back for, or given up on.
+    rearmed_for: Option<Duration>,
+    /// The cast being re-armed for, and when it first could be.
+    rearm_started: Option<(Duration, Duration)>,
 }
 
 impl AutoHeal {
@@ -1804,6 +1932,7 @@ impl AutoHeal {
             last_emergency_item: None,
             in_fight: false,
             heal_hold: false,
+            no_kit_peace: None,
             portal_space: false,
             notes: Vec::new(),
             said: BTreeSet::new(),
@@ -1814,6 +1943,11 @@ impl AutoHeal {
             party: None,
             position: None,
             others_rest: BTreeMap::new(),
+            dispel_rest: Duration::ZERO,
+            fight_hands: Hands::default(),
+            vital_cast_at: None,
+            rearmed_for: None,
+            rearm_started: None,
         }
     }
 
@@ -1873,6 +2007,184 @@ impl AutoHeal {
     }
 
     /// Work out each vital's list again, the next job and the row's lines.
+    /// The dispel due for a Vulnerability on `c`, as VTank's rules go: Cast Dispel Self first,
+    /// then Use Dispel Items. `hold` is the caster from the pack a spell may hold.
+    fn dispel_job(&self, c: &Character, hold: Option<u32>, now: Duration) -> Option<Dispel> {
+        let s = &self.settings;
+        if !(s.cast_dispel_self || s.use_dispel_items) || now < self.dispel_rest {
+            return None;
+        }
+        let vulns = vulnerabilities(c);
+        // The easiest Vulnerability on: a dispel no weaker takes it off.
+        let (vulnerability, easiest) = vulns.iter().min_by_key(|(_, d)| *d).cloned()?;
+        if s.cast_dispel_self
+            && self.hold_casting.is_none()
+            && c.skill(School::Life.skill()).trained
+        {
+            let spell = c
+                .book
+                .catalogue
+                .dispels
+                .values()
+                .filter(|sp| c.book.knows(sp.id) && easiest <= sp.difficulty)
+                .find(|sp| {
+                    sp.mana <= c.mana.0
+                        && component_lacking(c, sp.id).is_none()
+                        && !self.set_aside.contains_key(&sp.name)
+                });
+            let swap = match (c.caster, hold) {
+                (Some(_), _) => Some(None),
+                (None, Some(id)) => Some(Some(id)),
+                (None, None) => None,
+            };
+            if let (Some(sp), Some(swap)) = (spell, swap) {
+                // While combat has the turn for the heals, nothing that changes the stance or wields.
+                if !(self.heal_hold && (swap.is_some() || c.stance != Stance::Magic)) {
+                    return Some(Dispel {
+                        what: sp.name.clone(),
+                        act: Act::Cast(sp.id),
+                        swap,
+                        vulnerability,
+                    });
+                }
+            }
+        }
+        if s.use_dispel_items {
+            for (name, hardest) in DISPEL_ITEMS {
+                if !vulns.iter().any(|(_, d)| *d <= hardest) {
+                    continue;
+                }
+                if let Some((id, n)) = c
+                    .dispel_items
+                    .iter()
+                    .find(|(_, n)| n.eq_ignore_ascii_case(name) && !self.set_aside.contains_key(n))
+                {
+                    return Some(Dispel {
+                        what: n.clone(),
+                        act: Act::Item(*id),
+                        swap: None,
+                        vulnerability: vulns
+                            .iter()
+                            .find(|(_, d)| *d <= hardest)
+                            .map_or(vulnerability, |(v, _)| v.clone()),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// The next step of a dispel: hold a caster and go into the magic stance for the spell, or
+    /// use the item.
+    fn dispel_step<C: From<Command>>(&mut self, c: &Character, d: Dispel) -> Step<C> {
+        let what = dispel_doing(&d);
+        let what = what.trim_end_matches('.').to_lowercase();
+        match d.act {
+            Act::Item(item) | Act::Kit(item) => {
+                if !c.items_ready {
+                    return Step::Working;
+                }
+                self.sent = Some(Sent::Dispel(d));
+                Step::Act(command(
+                    ActionKind::Use,
+                    AutoDomain::Heal,
+                    Command::Use(item),
+                    &what,
+                ))
+            }
+            Act::Cast(spell) => {
+                if c.busy {
+                    return Step::Working;
+                }
+                if let (None, Some(caster)) = (c.caster, d.swap) {
+                    if !c.items_ready {
+                        return Step::Working;
+                    }
+                    self.take_hands(c);
+                    self.sent = Some(Sent::Wield(caster));
+                    return Step::Act(
+                        command(
+                            ActionKind::Use,
+                            AutoDomain::Heal,
+                            Command::Wield(caster),
+                            "holding a caster to dispel",
+                        )
+                        .yielding(),
+                    );
+                }
+                // Never the magic stance with nothing in hand: the job is chosen again.
+                if c.caster.is_none() {
+                    self.job = None;
+                    self.last_look = None;
+                    return Step::Working;
+                }
+                if c.stance != Stance::Magic {
+                    if c.stance == Stance::Peace {
+                        self.from_peace = true;
+                    }
+                    self.sent = Some(Sent::Stance);
+                    return Step::Act(command(
+                        ActionKind::Mode,
+                        AutoDomain::Heal,
+                        Command::Fight(true),
+                        "going into the magic stance to dispel",
+                    ));
+                }
+                self.sent = Some(Sent::Dispel(d));
+                Step::Act(command(
+                    ActionKind::Cast,
+                    AutoDomain::Heal,
+                    Command::Cast {
+                        spell,
+                        target: None,
+                    },
+                    &what,
+                ))
+            }
+        }
+    }
+
+    /// Weapons Back After Heals: the next of the last fight's weapons to go back in hand, once a
+    /// heal, restam or remana spell of its own went out with nothing to fight. Marks it done, or
+    /// given up on, when there is none.
+    fn rearm_next(&mut self, c: &Character, now: Duration) -> Option<(u32, Command)> {
+        let cast = self.vital_cast_at?;
+        if !self.settings.weapons_back || self.rearmed_for.is_some_and(|r| r >= cast) {
+            return None;
+        }
+        // Nothing to fight, the heal's own caster back first, and no round of buffs or other
+        // job under way; another vitals spell may follow within a second.
+        if self.in_fight
+            || self.job.is_some()
+            || !self.put_back.is_empty()
+            || self.buff_run.is_some()
+            || now.saturating_sub(cast) < REARM_SETTLE
+        {
+            return None;
+        }
+        let carried = |id: u32| {
+            c.weapon == Some(id) || c.off_hand == Some(id) || c.stowed.iter().any(|i| i.id == id)
+        };
+        let next = self
+            .fight_hands
+            .main
+            .filter(|m| carried(*m))
+            .and_then(|_| self.fight_hands.next_back(c));
+        // The give-up counts from the first moment it could go, as RynthAi's does.
+        let started = match self.rearm_started {
+            Some((for_cast, at)) if for_cast == cast => at,
+            _ => {
+                self.rearm_started = Some((cast, now));
+                now
+            }
+        };
+        if next.is_none() || now.saturating_sub(started) > REARM_GIVE_UP {
+            self.rearmed_for = Some(cast);
+            return None;
+        }
+        next
+    }
+
     fn look(&mut self, c: &Character, now: Duration) {
         self.last_look = Some(now);
         // A monster near or health falling is a fight too, as the controller judges it.
@@ -2017,7 +2329,10 @@ impl AutoHeal {
                 })
                 .or_else(|| self.read_job(c))
         };
-        // Its own vitals first; then the others'.
+        // Its own vitals first; then a dispel, as VTank's rules go; then the others'.
+        if self.job.is_none() && self.hold_all.is_none() {
+            self.job = self.dispel_job(c, hold, now).map(Job::Dispel);
+        }
         if self.job.is_none() && self.hold_all.is_none() {
             self.job = other.map(Job::Other);
         }
@@ -2029,6 +2344,7 @@ impl AutoHeal {
                 o.name,
                 o.vital.name()
             )),
+            Some(Job::Dispel(d)) => Some(dispel_doing(d)),
             Some(Job::Read(id)) => {
                 let name = c
                     .restoratives
@@ -2823,10 +3139,21 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                     o.choice.what
                 )))
             }
+            Some(Job::Dispel(d)) => {
+                return Some(Want::because(format!(
+                    "{} is on you: {}.",
+                    d.vulnerability, d.what
+                )))
+            }
             None => {}
         }
         if !self.put_back.is_empty() {
             return Some(Want::because("The weapon goes back in hand after healing."));
+        }
+        if self.rearm_next(&c, now).is_some() {
+            return Some(Want::because(
+                "The fight's weapons go back in hand after healing (Weapons Back After Heals).",
+            ));
         }
         (self.from_peace && c.stance != Stance::Peace)
             .then(|| Want::because("Back to peace after healing."))
@@ -2933,6 +3260,20 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
             }
             self.put_back = Hands::default();
             self.putting_back = false;
+            if let Some((id, cmd)) = self.rearm_next(&c, now) {
+                if !c.items_ready || c.busy || now < self.put_back_after {
+                    return Step::Working;
+                }
+                self.sent = Some(Sent::Rearm(id));
+                let what = if self.fight_hands.main == Some(id) {
+                    "putting the fight's weapon back in hand after healing"
+                } else {
+                    "putting the fight's off hand back after healing"
+                };
+                // In the fight's stance again, not back to peace.
+                self.from_peace = false;
+                return Step::Act(command(ActionKind::Use, AutoDomain::Heal, cmd, what).yielding());
+            }
             if self.from_peace && c.stance != Stance::Peace {
                 self.from_peace = false;
                 self.sent = Some(Sent::Stance);
@@ -2947,6 +3288,7 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
             return Step::Done(String::new());
         };
         match job {
+            Job::Dispel(d) => self.dispel_step(&c, d),
             Job::Other(o) => {
                 let Act::Cast(spell) = o.choice.act else {
                     return Step::Working;
@@ -3039,6 +3381,22 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                     // Item use waits only for the client's own readiness (an attack swing, a
                     // move under way); the stance never stops it.
                     Act::Kit(_) | Act::Item(_) if !c.items_ready => Step::Working,
+                    // Peace Mode For Kits: to peace first, and the kit next. Not while combat
+                    // holds the stance, nor for a minute after the server refused the change.
+                    Act::Kit(_)
+                        if self.settings.peace_for_kits
+                            && c.stance != Stance::Peace
+                            && !self.heal_hold
+                            && self.no_kit_peace.is_none_or(|t| now >= t) =>
+                    {
+                        self.sent = Some(Sent::KitPeace);
+                        Step::Act(command(
+                            ActionKind::Mode,
+                            AutoDomain::Heal,
+                            Command::Fight(false),
+                            "going to peace for the healing kit",
+                        ))
+                    }
                     Act::Kit(kit) => {
                         self.kit_result = None;
                         self.sent = Some(Sent::Restore {
@@ -3153,6 +3511,67 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         };
         match sent {
             Sent::Read(_) => After::More,
+            Sent::Dispel(d) => {
+                self.dispel_rest = now + DISPEL_SETTLE;
+                let Some(why) = failure else {
+                    self.tries.remove(&d.what);
+                    self.notes.push(format!(
+                        "Auto-Heal {} for {}.",
+                        match d.act {
+                            Act::Cast(_) => format!("cast {}", d.what),
+                            _ => format!("used {}", d.what),
+                        },
+                        d.vulnerability
+                    ));
+                    return After::More;
+                };
+                if answer.is_soft() {
+                    return After::More;
+                }
+                let code = code_of(&why);
+                if matches!(d.act, Act::Cast(_)) && code == Some(0x0401) {
+                    let line = "Auto-Heal waits for mana to cast.".to_owned();
+                    self.note_once(line.clone());
+                    self.hold_casting = Some((now + Duration::from_secs(10), line));
+                    return After::More;
+                }
+                let n = self.tries.entry(d.what.clone()).or_insert(0);
+                *n += 1;
+                if *n >= TRIES {
+                    let tries = *n;
+                    self.tries.remove(&d.what);
+                    self.set_aside_for(
+                        &d.what,
+                        now,
+                        120,
+                        format!(
+                            "{} failed {tries} times in a row ({}). It is tried again in 2 minutes.",
+                            d.what,
+                            why.trim_end_matches('.')
+                        ),
+                    );
+                }
+                After::More
+            }
+            Sent::Rearm(id) => {
+                match failure {
+                    None => self.put_back_failed = 0,
+                    Some(why) => {
+                        self.put_back_failed += 1;
+                        self.put_back_after = now + PUT_BACK_WAIT;
+                        if self.put_back_failed >= PUT_BACK_TRIES {
+                            self.fight_hands.forget(id);
+                            self.put_back_failed = 0;
+                            let name = Self::character(view)
+                                .and_then(|c| c.item(id))
+                                .map_or("The fight's weapon", |i| i.name.as_str());
+                            self.notes
+                                .push(format!("{name} could not be put back in hand: {why}"));
+                        }
+                    }
+                }
+                After::More
+            }
             Sent::Other(o) => {
                 let rest = (o.name.to_lowercase(), o.vital);
                 let Some(why) = failure else {
@@ -3241,6 +3660,16 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                 }
                 After::More
             }
+            Sent::KitPeace => {
+                if let Some(why) = failure {
+                    self.notes.push(format!(
+                        "Auto-Heal could not go to peace for the kit, so for a minute kits go in \
+                         the stance it is in: {why}"
+                    ));
+                    self.no_kit_peace = Some(now + Duration::from_secs(60));
+                }
+                After::More
+            }
             Sent::Stance => {
                 if let Some(why) = failure {
                     let line = format!("Auto-Heal could not get ready to cast: {why}");
@@ -3265,6 +3694,9 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
                     && matches!(choice.act, Act::Cast(_))
                 {
                     self.refilled = Some(now);
+                }
+                if failure.is_none() && matches!(choice.act, Act::Cast(_)) {
+                    self.vital_cast_at = Some(now);
                 }
                 let Some(why) = failure else {
                     if self
@@ -3399,6 +3831,16 @@ impl<C: From<Command>> Activity<C> for AutoHeal {
         self.party.clone_from(&view.world.party);
         self.position = view.world.position;
         if let Some(c) = Self::character(view).cloned() {
+            // What is held in a melee or missile stance is the fight's weapons, casters aside.
+            if matches!(c.stance, Stance::Melee | Stance::Missile)
+                && c.caster.is_none()
+                && c.weapon.is_some()
+            {
+                self.fight_hands = Hands {
+                    main: c.weapon,
+                    off: c.off_hand,
+                };
+            }
             self.failsafe_tick(&c, view.now);
         }
     }
@@ -3542,6 +3984,14 @@ fn hold_toggles(held: &BTreeSet<Vital>) -> Vec<Toggle> {
 }
 
 /// One of Auto-Heal's actions in `domain`.
+/// What a dispel is doing, as the row says it.
+fn dispel_doing(d: &Dispel) -> String {
+    match d.act {
+        Act::Cast(_) => format!("Casting {} to take {} off.", d.what, d.vulnerability),
+        _ => format!("Using {} to take {} off.", d.what, d.vulnerability),
+    }
+}
+
 fn command<C: From<Command>>(
     kind: ActionKind,
     domain: AutoDomain,

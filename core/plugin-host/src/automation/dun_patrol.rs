@@ -1178,12 +1178,29 @@ impl super::Native {
             return;
         };
         self.login_start = false;
-        if here.indoors() {
+        let indoors = here.indoors();
+        let start = super::hunt::login_start(
+            self.where_to_hunt.patrol_on_login,
+            self.where_to_hunt.on_login,
+            indoors,
+        );
+        if start == super::hunt::LoginStart::Patrol {
             if self.where_to_hunt.coverage == pyreal_automation::Coverage::Explore {
                 self.dun_explore.want_key();
             } else {
                 self.dun_patrol.want_start();
             }
+            return;
+        }
+        if start == super::hunt::LoginStart::Nothing {
+            return;
+        }
+        if indoors {
+            self.tell(
+                "Hunt On Login: the hunt didn't start. It hunts outdoors, and in a dungeon \
+                 Patrol On Login starts the patrol."
+                    .to_owned(),
+            );
             return;
         }
         for f in [BotFeature::Combat, BotFeature::CombatRoam] {

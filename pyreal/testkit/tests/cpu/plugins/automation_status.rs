@@ -49,7 +49,8 @@ fn a_world_that_agreed_hears_each_change_and_never_twice_in_ten_seconds() {
     watch(&mut run, 1, &mut at, &mut seen);
     assert_eq!(
         run.automation_statuses(),
-        [(true, vec!["self_buff".to_owned()])]
+        // Auto-Heal comes with Auto-Buff.
+        [(true, vec!["self_buff".to_owned(), "vitals".to_owned()])]
     );
     // Switches flicked inside a few seconds: only how they end up is told, once 10 s are up.
     for (f, on) in [
@@ -67,8 +68,8 @@ fn a_world_that_agreed_hears_each_change_and_never_twice_in_ten_seconds() {
     let told: Vec<&Vec<String>> = seen.iter().map(|(_, f)| f).collect();
     assert_eq!(
         told,
+        // Auto-Heal was already on with Auto-Buff, so turning it on again changes nothing to tell.
         [
-            &vec!["self_buff".to_owned()],
             &vec!["self_buff".to_owned(), "vitals".to_owned()],
             &Vec::<String>::new(),
         ]
@@ -93,7 +94,7 @@ fn an_ace_world_that_never_answered_the_handshake_never_hears_it() {
         .engine
         .log()
         .lines()
-        .any(|l| l.text == "Auto-Buff was turned on."));
+        .any(|l| l.text == "Auto-Buff was turned on, with Auto-Heal."));
 }
 
 #[test]

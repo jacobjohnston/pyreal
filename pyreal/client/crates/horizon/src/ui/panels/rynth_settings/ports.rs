@@ -35,27 +35,6 @@ pub struct Port {
     pub range: Option<(f64, f64, f64)>,
     /// A button's caption where RynthAi's would say something Pyreal does not do.
     pub caption: Option<&'static str>,
-    /// Which of Auto-Loot's two looters the row is for.
-    pub looter: Looter,
-}
-
-/// Which of Auto-Loot's two looters, Pyreal's or the Rynth looter, a row is for.
-#[derive(Debug, Clone, Copy)]
-pub enum Looter {
-    /// Either, or the row is nothing to do with looting.
-    Either,
-    /// The row's bind is Pyreal's looter's; while the Rynth looter is picked it is this setting
-    /// instead, with its range (for a number) and its note.
-    Instead {
-        key: &'static str,
-        code: Code,
-        range: Option<(f64, f64, f64)>,
-        note: &'static str,
-    },
-    /// Pyreal's looter's alone: held while the Rynth looter is picked, saying this.
-    Pyreal(&'static str),
-    /// The Rynth looter's alone: held while Pyreal's is picked.
-    Rynth,
 }
 
 impl Port {
@@ -78,45 +57,11 @@ impl Port {
         self.caption = Some(caption);
         self
     }
-
-    /// While the Rynth looter is picked the row is its setting `key`.
-    const fn rynth(mut self, key: &'static str, code: Code, note: &'static str) -> Self {
-        self.looter = Looter::Instead {
-            key,
-            code,
-            range: None,
-            note,
-        };
-        self
-    }
-
-    /// [`Self::rynth`] for a number with a range of its own.
-    const fn rynth_number(
-        mut self,
-        key: &'static str,
-        range: (f64, f64, f64),
-        note: &'static str,
-    ) -> Self {
-        self.looter = Looter::Instead {
-            key,
-            code: Code::Num,
-            range: Some(range),
-            note,
-        };
-        self
-    }
-
-    const fn pyreal_only(mut self, why: &'static str) -> Self {
-        self.looter = Looter::Pyreal(why);
-        self
-    }
 }
 
-/// A row of the Rynth looter's alone, over its setting `key`.
+/// A row of the looter's, over its setting `key`.
 const fn rynth(id: &'static str, key: &'static str, code: Code, note: &'static str) -> Port {
-    let mut p = port(id, Bind::Engine(key, code), note);
-    p.looter = Looter::Rynth;
-    p
+    port(id, Bind::Engine(key, code), note)
 }
 
 const fn port(id: &'static str, bind: Bind, note: &'static str) -> Port {
@@ -129,15 +74,12 @@ const fn port(id: &'static str, bind: Bind, note: &'static str) -> Port {
         items: &[],
         range: None,
         caption: None,
-        looter: Looter::Either,
     }
 }
 
-/// A button of the Rynth looter's alone.
+/// A button of the looter's.
 const fn rynth_press(id: &'static str, press: Press, note: &'static str) -> Port {
-    let mut p = port(id, Bind::Press(press), note);
-    p.looter = Looter::Rynth;
-    p
+    port(id, Bind::Press(press), note)
 }
 
 /// A row that is one of the dashboard's own settings: it can be pinned to My settings.
@@ -147,7 +89,6 @@ const fn pinned(id: &'static str, s: Setting, note: &'static str) -> Port {
     p
 }
 
-const METRES: &str = "Pyreal keeps whole metres: a yard here is 0.9144 of one.";
 const COMBAT_METRES: &str = "RynthAi's combat \"yards\" are the game's metres, as Pyreal's are.";
 const WHOLE_MINUTES: &str = "Pyreal keeps whole minutes, so this steps by sixty seconds.";
 const SKIPPED: &str = "Unticked, Auto-Buff never casts it.";
@@ -230,12 +171,15 @@ pub static PORTS: &[Port] = &[
     port("interface/in-the-retail-toolbar-s-place/game-panel-buttons-size", Bind::Client(Client::HudSize("menu")), "The size of Pyreal's Main Menu, as HUD Layout keeps it. Text size is Pyreal's usual size.").greyed(HUD_SIZES_OUT),
     port("interface/in-the-retail-toolbar-s-place/selection-size", Bind::Client(Client::HudSize("target")), "The size of Pyreal's Target Info, as HUD Layout keeps it. Text size is Pyreal's usual size.").greyed(HUD_SIZES_OUT),
     port("interface/window-layout/reset-this-character-s-layout", Bind::Open(WindowId::Layout), "Opens Pyreal's HUD Layout window: Default there puts the HUD back, then Save.").caption("HUD Layout..."),
+    port("interface/window-layout/remember-open-windows-and-positions", Bind::Client(Client::RememberWindows), "Kept on this PC. Popped-out windows and the RynthAi dashboard keep their own places."),
     port("interface/window-layout/bring-windows-back", Bind::Press(Press::DockAll), "Docks every popped-out panel back into the game window."),
     // Game Client.
-    port("game-client/performance/video-patch", Bind::Client(Client::LowPower), "Pyreal's Low-Power Mode in the background, kept for this character: a small card stands in for the world only while Auto-Buff or Keep Hunting While I Am Away runs.").greyed(LOW_POWER_OUT),
+    port("game-client/performance/video-patch", Bind::Client(Client::LowPower), "In Pyreal this is Low-Power Mode, kept for this character. While automation runs and another window is active, a small card stands in for the world and automation keeps its own pace. A log out waiting after a stop keeps it on too. Click Pyreal or press a key to see the world again.").greyed(LOW_POWER_OUT),
+    // Hotkeys.
+    port("hotkeys/top/hotkeys", Bind::Hotkeys, "Kept in hotkeys.txt in Pyreal's settings folder for every character on this PC, in RynthCore's own format, so a copy of RynthCore's file works here. The actions Pyreal can't do are kept in the file and never fire, and RynthCore's one-touch heal keys on F6, F7 and F8 are not added."),
     // General.
-    port("general/starting-up/patrol-on-login", Bind::Hunt(HuntField::OnLogin), "One switch with Hunt On Login in Pyreal: ticking either ticks both. In a dungeon the hunt patrols its rooms."),
-    port("general/starting-up/hunt-on-login", Bind::Hunt(HuntField::OnLogin), "Where to Hunt's On Login: an area hunt with Auto-Combat starts at login."),
+    port("general/starting-up/patrol-on-login", Bind::Hunt(HuntField::PatrolOnLogin), "As in RynthAi, one or the other with Hunt On Login: ticking it clears Hunt On Login."),
+    port("general/starting-up/hunt-on-login", Bind::Hunt(HuntField::OnLogin), "Where to Hunt's On Login: an area hunt with Auto-Combat starts at login. As in RynthAi, it doesn't start in a dungeon, and ticking it clears Patrol On Login."),
     port("general/safety-stops/escape-acid-and-lava", Bind::Engine("safe.escape_hazards", Code::Flag), "A hunt walks back out of lava and acid."),
     port("general/safety-stops/stop-macro-on-death", Bind::StopOnDeath, "Staying Safe's After a death: Stop. Off picks \"Rebuff, go back and take the corpse back\"."),
     port("general/safety-stops/leave-game-on-death", Bind::Engine("safe.leave_on_death", Code::Words(&["off", "logout", ""])), "Log out sets Staying Safe's After a death to Stop and logs out after the minutes set there, one at the least. That log out follows other stops you didn't ask for too.").greyed(NO_EXIT),
@@ -248,6 +192,7 @@ pub static PORTS: &[Port] = &[
     port("general/on-death/recall-spell", Bind::Engine("recall.spell", Code::Words(&["48"])), ""),
     port("general/on-death/recall-item", Bind::Engine("recall.item", Code::Text), "The item's name, or a part of it, as your packs show it."),
     port("general/between-fights/peace-mode-when-idle", Bind::Engine("combat.peace_when_idle", Code::Flag), "With Auto-Combat on, peace mode two seconds after the last fight. On until turned off."),
+    port("general/between-fights/weapons-back-after-heals", Bind::Engine("heal.weapons_back", Code::Flag), "Auto-Heal's: the weapons held last in a melee or missile stance go back after its own heal, restam or remana spell, a second on, with nothing to fight. It gives up after 15 seconds."),
     port("general/fellowship/auto-fellowship-management", Bind::Engine("fellow.manage", Code::Flag), "Only the setting below uses it. No one is invited or dismissed. Off until turned on."),
     port("general/fellowship/open-fellowship-on-create", Bind::Engine("fellow.open_on_create", Code::Flag), "A fellowship a meta creates is opened once you lead it."),
     // Recharge.
@@ -261,9 +206,11 @@ pub static PORTS: &[Port] = &[
     pinned("recharge/kits-potions/emergency-heal-at", Setting::EmergencyHealAt, ""),
     pinned("recharge/kits-potions/stamina-to-health-at", Setting::StaminaToHealthAt, ""),
     pinned("recharge/kits-potions/stamina-to-health-min-stamina", Setting::StaminaToHealthStamina, ""),
+    port("recharge/kits-potions/make-field-rations-below", Bind::Engine("buff.make_rations_below", Code::Num), "Auto-Buff cooks them with the Cooking Pot, as RynthAi, while Auto-Buff is on and out of a fight."),
+    port("recharge/kits-potions/use-kits-in-magic-mode", Bind::Engine("heal.kits_in_magic", Code::Flag), "Off, in the magic stance the next way of healing goes."),
+    port("recharge/kits-potions/peace-mode-for-kits", Bind::Engine("heal.peace_for_kits", Code::Flag), "As in RynthAi, the stance stays while combat holds it because no heal is landing."),
     port("recharge/kits-potions/use-potions", Bind::Engine("heal.use_potions", Code::Flag), "Off, Auto-Heal drinks no potion for any vital."),
     port("recharge/kits-potions/kit-min-success", Bind::Engine("heal.min_chance", Code::Num), "Pyreal's number is for every way of healing but stamina kits: a way surer than this later in the order is used before one under it, and the surest when none reaches it. Pyreal starts at 50."),
-    port("recharge/kits-potions/use-kits-in-magic-mode", Bind::Engine("heal.kits_in_magic", Code::Flag), ""),
     port("recharge/kits-potions/stamina-kit-min-success", Bind::Engine("heal.stamina_kit_min_chance", Code::Num), "A stamina kit under this gives way to a surer way later in the order, and the surest is used when none reaches it."),
     // Combat.
     port("combat/attack-power-height/use-recklessness", Bind::Engine("combat.recklessness", Code::Flag), ""),
@@ -323,12 +270,15 @@ pub static PORTS: &[Port] = &[
     port("spell-combat/wall-spell-override/wall-range-yd", Bind::Engine("combat.wall_range", Code::Num), COMBAT_METRES),
     port("spell-combat/wall-spell-override/min-wall-targets", Bind::Engine("combat.wall_targets", Code::Num), ""),
     port("spell-combat/casting/attack-spell-delay-ms", Bind::Engine("combat.spell_delay_ms", Code::Num), "Debuff casts are spaced by it too. A new target waits a third of a second at the most."),
+    port("spell-combat/casting/cast-dispel-self", Bind::Engine("heal.cast_dispel_self", Code::Flag), "Auto-Heal casts it, after its own vitals and before others'. RynthAi only saves it for metas; this is VTank's rule."),
+    port("spell-combat/casting/use-dispel-items", Bind::Engine("heal.use_dispel_items", Code::Flag), "Auto-Heal uses them, after Cast Dispel Self. RynthAi only saves it for metas; this is VTank's rule."),
     // Ranges.
     pinned("ranges/standard-ranges-yards/monster-range", Setting::MonsterRange, COMBAT_METRES),
     pinned("ranges/standard-ranges-yards/ring-range", Setting::RingRange, COMBAT_METRES),
+    pinned("ranges/standard-ranges-yards/approach-range", Setting::ApproachRange, COMBAT_METRES),
     port("ranges/standard-ranges-yards/disengage-range", Bind::Engine("combat.disengage", Code::Num), COMBAT_METRES),
-    pinned("ranges/corpse-acquisition-yards/corpse-max-yd", Setting::CorpseRange, METRES).rynth_number("rynth.range_max_yards", (1.0, 60.0, 0.5), "The Rynth looter keeps yards, as RynthAi does."),
-    port("ranges/corpse-acquisition-yards/corpse-min-yd", Bind::Engine("loot.walk_within", Code::Yards), "Auto-Loot walks up to a corpse until it is this near, and never stops farther off than the corpse opens from. Kept in metres, half a metre at the least.").range((0.55, 20.0, 0.5)).rynth_number("rynth.range_min_yards", (0.5, 20.0, 0.5), "How near the Rynth looter walks to a corpse, never farther than Corpse Max."),
+    pinned("ranges/corpse-acquisition-yards/corpse-max-yd", Setting::CorpseRange, "Kept in yards, as RynthAi does."),
+    port("ranges/corpse-acquisition-yards/corpse-min-yd", Bind::Engine("rynth.range_min_yards", Code::Num), "How near the looter walks to a corpse, never farther than Corpse Max.").range((0.5, 20.0, 0.5)),
     // Navigation.
     pinned(
         "navigation/top/nav-point-reach-yd",
@@ -577,56 +527,55 @@ pub static PORTS: &[Port] = &[
     port("buffing/banes-untick-to-skip/piercing-bane", Bind::Engine("buff.cast.piercing_bane", Code::Flag), SKIPPED),
     port("buffing/banes-untick-to-skip/bludgeoning-bane", Bind::Engine("buff.cast.bludgeoning_bane", Code::Flag), SKIPPED),
     // Looting.
-    // Pyreal's own looter section.
-    port("looting/looter/looter", Bind::Loot(LootField::Looter), "Pyreal's is the usual one."),
     rynth("looting/looter/peace-before-opening", "rynth.peace_before_open", Code::Flag, ""),
     rynth("looting/looter/drain-into-mana-stones", "rynth.mana_tapping", Code::Flag, "As in RynthAi, while it is on every corpse item waits for its appraisal, which carries its mana. Pyreal takes an item to drain only from a corpse you or a fellow killed, or a chest, and never anything you have worn or wielded."),
     rynth("looting/looter/drain-mana-at-least", "rynth.mana_tap_min", Code::Num, ""),
     rynth("looting/looter/mana-stones-to-keep", "rynth.mana_stones_keep", Code::Num, ""),
+    rynth("looting/looter/drain-with-macro-off", "rynth.mana_tap_macro_off", Code::Flag, "RynthAi's Mana tap with macro off. Its refill of worn gear is Pyreal's Recharge Items."),
     rynth_press("looting/looter/why-not-looted", Press::Word(&["loot", "why"]), ""),
     rynth_press("looting/looter/stack-now", Press::Word(&["autostack"]), ""),
     rynth_press("looting/looter/cram-now", Press::Word(&["autocram"]), ""),
-    port("looting/looter/level-viii-scrolls", Bind::Press(Press::Scrolls), "Works with either looter."),
+    port("looting/looter/level-viii-scrolls", Bind::Press(Press::Scrolls), ""),
     rynth_press("looting/looter/use-as-chest", Press::Word(&["itemtool", "chest", "set"]), ""),
     rynth_press("looting/looter/use-as-key", Press::Word(&["itemtool", "chest", "key"]), ""),
     rynth_press("looting/looter/start-chest-looter", Press::Word(&["itemtool", "chest", "start"]), ""),
     rynth_press("looting/looter/stop-chest-looter", Press::Word(&["itemtool", "chest", "stop"]), ""),
-    port("looting/top/loot-profile", Bind::Loot(LootField::Profile), "The first choice is Pyreal's Keep marks only, with no profile. Both looters use it."),
-    port("looting/top/pickup-with-macro-off", Bind::Engine("rynth.pickup_chests", Code::Flag), "Off until turned on. It only takes, by the Rynth looter's rules and with either looter picked, from a chest you open while Looting is off."),
+    port("looting/top/loot-profile", Bind::Loot(LootField::Profile), "The first choice is Pyreal's Keep marks only, with no profile."),
+    port("looting/top/pickup-with-macro-off", Bind::Engine("rynth.pickup_chests", Code::Flag), "Off until turned on. It only takes, by the looter's rules, from a chest you open while Looting is off."),
     port("looting/top/leave-the-chest-open", Bind::Engine("rynth.pickup_leave_open", Code::Flag), ""),
-    port("looting/top/enable-looting", Bind::Feature(BotFeature::Loot), "Auto-Loot's switch, for whichever looter is picked under Looter."),
-    port("looting/top/boost-loot-priority", Bind::Engine("loot.boost", Code::Flag), "").rynth("rynth.boost", Code::Flag, ""),
-    port("looting/top/loot-mode", Bind::Engine("loot.mode", Code::Words(&["profile", "rares"])), "Pyreal's looter takes only rares, and no mana stones. It opens no chest in that mode.").rynth("rynth.loot_mode", Code::Words(&["profile", "rares"]), ""),
+    port("looting/top/enable-looting", Bind::Feature(BotFeature::Loot), "Auto-Loot's switch."),
+    rynth("looting/top/boost-loot-priority", "rynth.boost", Code::Flag, ""),
+    rynth("looting/top/loot-mode", "rynth.loot_mode", Code::Words(&["profile", "rares"]), ""),
     rynth("looting/top/loot-only-rare-corpses", "rynth.only_rare_corpses", Code::Flag, ""),
-    port("looting/top/learn-unknown-spells", Bind::Engine("loot.learn_spells", Code::Flag), "").rynth("rynth.read_unknown_scrolls", Code::Flag, ""),
-    port("looting/top/loot-nearby-chests", Bind::Loot(LootField::Chests), "Auto-Loot's Open and loot chests too.").pyreal_only("The Rynth looter loots a chest you open yourself. It doesn't go and open nearby ones."),
-    port("looting/top/chest-relock-wait-s", Bind::Engine("loot.chest_reset_seconds", Code::Num), "How long before a chest already looted is opened again.").rynth_number("rynth.chest_relock_seconds", (5.0, 600.0, 5.0), "The wait of the chest looter with keys, on Auto-Loot's row."),
+    rynth("looting/top/learn-unknown-spells", "rynth.read_unknown_scrolls", Code::Flag, ""),
+    rynth("looting/top/chest-relock-wait-s", "rynth.chest_relock_seconds", Code::Num, "The wait of the chest looter with keys.").range((5.0, 600.0, 5.0)),
     rynth("looting/top/stop-looting-when-pack-full", "rynth.stop_when_pack_full", Code::Flag, ""),
     rynth("looting/top/loot-items-on-ground", "rynth.ground_loot", Code::Flag, ""),
     rynth("looting/loot-by-name/names", "rynth.loot_names", Code::Text, ""),
     rynth("looting/loot-by-name/radius-yd", "rynth.loot_name_radius_yards", Code::Num, ""),
-    port("looting/corpse-ownership/loot-from", Bind::Engine("loot.from", Code::Words(&["mine", "fellows", "all"])), "").rynth("rynth.loot_from", Code::Words(&["my kills", "fellowship", "all corpses"]), ""),
-    port("looting/corpse-ownership/recover-my-corpse", Bind::Engine("loot.own_corpse", Code::Flag), "").rynth("rynth.own_corpse", Code::Flag, ""),
+    rynth("looting/corpse-ownership/loot-from", "rynth.loot_from", Code::Words(&["my kills", "fellowship", "all corpses"]), ""),
+    rynth("looting/corpse-ownership/recover-my-corpse", "rynth.own_corpse", Code::Flag, ""),
     port("looting/corpse-ownership/travel-back-to-my-corpse", Bind::Engine("safe.travel_back", Code::Flag), "On, Keep Hunting goes back for the corpse after a death. Off, it still goes back to hunt and leaves the corpse."),
     port("looting/corpse-ownership/where-is-my-corpse", Bind::Press(Press::MarkCorpse), "Sets the map's waypoint on your last corpse and opens the map.").caption("Mark on map"),
     port("looting/corpse-ownership/go-to-my-corpse", Bind::Press(Press::GoToCorpse), "Only a corpse outdoors. Navigate plans the way there and walks it once."),
     port("looting/corpse-ownership/stop-going-to-my-corpse", Bind::Press(Press::StopCorpse), ""),
     rynth_press("looting/loot-timers-ms/optimized-defaults", Press::LootTimers, "Sets the six loot timers the Rynth looter reads to RynthAi's defaults."),
     rynth("looting/loot-timers-ms/content-settle", "rynth.content_settle_ms", Code::Num, "").range((50.0, 5000.0, 25.0)),
-    port("looting/loot-timers-ms/empty-corpse-wait", Bind::Engine("loot.empty_wait_ms", Code::Num), "How long Auto-Loot waits for an opened corpse to show what it holds.").range((500.0, 10000.0, 100.0)).rynth_number("rynth.empty_corpse_ms", (200.0, 10000.0, 25.0), ""),
-    port("looting/loot-timers-ms/assess-window", Bind::Engine("loot.assess_wait_ms", Code::Num), "How long Auto-Loot waits for an item's appraisal.").range((500.0, 10000.0, 100.0)).rynth_number("rynth.assess_window_ms", (100.0, 10000.0, 25.0), ""),
+    rynth("looting/loot-timers-ms/empty-corpse-wait", "rynth.empty_corpse_ms", Code::Num, "").range((200.0, 10000.0, 25.0)),
+    rynth("looting/loot-timers-ms/assess-window", "rynth.assess_window_ms", Code::Num, "").range((100.0, 10000.0, 25.0)),
     rynth("looting/loot-timers-ms/loot-retry-timeout", "rynth.retry_timeout_ms", Code::Num, "").range((150.0, 10000.0, 100.0)),
-    port("looting/loot-timers-ms/corpse-open-retry", Bind::Engine("loot.open_retry_ms", Code::Num), "How long before a corpse that would not open is tried again.").range((1000.0, 60000.0, 1000.0)).rynth_number("rynth.open_retry_ms", (500.0, 60000.0, 100.0), ""),
+    rynth("looting/loot-timers-ms/corpse-open-retry", "rynth.open_retry_ms", Code::Num, "").range((500.0, 60000.0, 100.0)),
     rynth("looting/loot-timers-ms/corpse-timeout", "rynth.corpse_timeout_ms", Code::Num, "").range((2000.0, 60000.0, 500.0)),
     // Inventory.
-    port("inventory/packs/enable-autostack", Bind::Engine("loot.tidy", Code::Flag), "Auto-Loot's tidy: after looting it joins part stacks in the main pack and puts the pack in order.").rynth("rynth.auto_stack", Code::Flag, "The Rynth looter joins part stacks."),
+    rynth("inventory/packs/enable-autostack", "rynth.auto_stack", Code::Flag, "The looter joins part stacks."),
     rynth("inventory/packs/enable-autocram", "rynth.auto_cram", Code::Flag, ""),
     port("inventory/packs/tidy-packs-now", Bind::Press(Press::TidyNow), "Tidies the main pack: part stacks joined and the pack put in order; while loot sorting is on, items its rules name go to their side packs.").caption("Tidy"),
     port("inventory/packs/floating-huds", Bind::Press(Press::ItemCounts), "Turns on Pyreal's Item Counts and opens the inventory: right-click an item and choose to count it on screen.").caption("Item Counts"),
     rynth("inventory/aetheria/unbox-aetheria-when-idle", "rynth.unbox_aetheria", Code::Flag, ""),
     rynth_press("inventory/aetheria/unbox-aetheria-now", Press::UnboxNow, "Auto-Loot must be on."),
-    port("inventory/salvage/combine-salvage-bags", Bind::Loot(LootField::CombineBags), "Auto-Loot's Combine salvage bags of one material.").rynth("rynth.combine_salvage", Code::Flag, ""),
+    port("inventory/salvage/combine-salvage-bags", Bind::Loot(LootField::CombineBags), ""),
     rynth("inventory/salvage/combine-bags-during-salvage", "rynth.combine_during_salvage", Code::Flag, ""),
+    rynth("inventory/salvage/salvage-without-the-panel", "rynth.salvage_without_panel", Code::Flag, "Off: Pyreal's own salvage panel opens and each batch, one material at a time, goes through it."),
     rynth("inventory/salvage-carried/salvage-carried-items", "rynth.salvage_carried", Code::Flag, ""),
     rynth("inventory/salvage-carried/only-from-main-pack", "rynth.salvage_main_only", Code::Flag, ""),
     rynth_press("inventory/salvage-carried/list-what-would-go", Press::Word(&["autosalvage"]), ""),
@@ -679,211 +628,14 @@ pub static GAPS: &[Gap] = &[
         "Dashboard look",
         "Pyreal's RynthAi panel has one look, with no retail-style one.",
     ),
-    gap(
-        "interface/look/",
-        "Saved color schemes",
-        "Pyreal keeps one set of colors of your own, under Custom. It has no saved schemes to name or delete.",
-    ),
-    gap(
-        "interface/text-size-in-game-panels/",
-        "Text size per panel",
-        "Pyreal has one Interface Scale for every window (All Panels sets it). No panel has a size of its own.",
-    ),
-    gap(
-        "interface/rynthcore-toolbar/",
-        "RynthCore toolbar",
-        "Pyreal has no RynthCore icon bar to size or lay out.",
-    ),
-    gap(
-        "interface/hide-the-game-s-own/ac-s-own-bags",
-        "AC's own bags",
-        "Pyreal has no retail inventory to switch to: its own is the only one.",
-    ),
-    gap(
-        "interface/hide-the-game-s-own/rynth-loot-window",
-        "Loot window choice",
-        "Pyreal's loot window is the only one it has, so there is nothing to turn off or cover.",
-    ),
-    gap(
-        "interface/hide-the-game-s-own/hide-ac-s-loot-window",
-        "Loot window choice",
-        "Pyreal's loot window is the only one it has, so there is nothing to turn off or cover.",
-    ),
-    gap(
-        "interface/hide-the-game-s-own/",
-        "Hiding retail pieces",
-        "Pyreal draws its own interface and never the retail pieces, so there are none to hide.",
-    ),
-    gap(
-        "interface/your-vitals/show-target-stamina-mana",
-        "Target stamina and mana",
-        "Pyreal's Target Info shows a target's health, with no stamina or mana bars to turn on.",
-    ),
-    gap(
-        "interface/your-vitals/",
-        "Debuffed vitals",
-        "Pyreal's vitals bars have no switch for greying the part a debuff takes.",
-    ),
-    gap(
-        "interface/chat-windows/",
-        "Chat window minimal mode",
-        "Pyreal's chat windows have no minimal mode that hides their tabs and frame.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/day-night-timer",
-        "Day and night timer",
-        "Pyreal has no day and night timer.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/spell-bar",
-        "Spell bar window",
-        "Pyreal's spells are on its own HUD; it has no second spell bar window to turn on.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/shortcut-bar-2",
-        "Extra shortcut bars",
-        "Pyreal's Hotbars are one HUD element; it has no extra shortcut bars to show or size.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/shortcut-bar-3",
-        "Extra shortcut bars",
-        "Pyreal's Hotbars are one HUD element; it has no extra shortcut bars to show or size.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/shortcut-bar-4",
-        "Extra shortcut bars",
-        "Pyreal's Hotbars are one HUD element; it has no extra shortcut bars to show or size.",
-    ),
-    gap(
-        "interface/in-the-retail-toolbar-s-place/",
-        "Showing HUD pieces",
-        "Pyreal's Hotbars, Main Menu and Target Info have sizes (bound here) and no switch to show or hide them.",
-    ),
-    gap(
-        "interface/window-layout/remember-open-windows-and-positions",
-        "Window layout memory",
-        "Pyreal always remembers where its windows were; there is no switch to stop it.",
-    ),
-    gap(
-        "interface/window-layout/panel-layout-per-character",
-        "Window layout memory",
-        "Pyreal always keeps a HUD layout for each character; there is no switch to share one.",
-    ),
-    gap(
-        "interface/window-layout/layout-for-new-characters",
-        "Window layout memory",
-        "Pyreal has no layout that new characters start from. Named layouts are saved and loaded under Loaded files.",
-    ),
-    gap(
-        "interface/window-layout/pop-outs-return-to-their-last-spot",
-        "Window layout memory",
-        "Pyreal's popped-out panels always return to their last spot; there is no switch.",
-    ),
-    gap(
-        "interface/window-layout/save-layout-now",
-        "Window layout memory",
-        "Pyreal saves its windows' places by itself, and HUD Layout has its own Save.",
-    ),
-    // Game Client.
-    gap(
-        "game-client/game-window/borderless-windowed",
-        "Game window",
-        "Pyreal has Full Screen, a borderless window over the whole screen, under Pyreal Options. It has no borderless window of a smaller size.",
-    ),
-    gap(
-        "game-client/game-window/",
-        "Game window",
-        "Pyreal has no switch for keeping its window's place for each character.",
-    ),
-    gap(
-        "game-client/performance/background-identify",
-        "Background identify",
-        "Pyreal has one switch for this under Pyreal Options, assessing what is looted. It has no All, Limited and Off levels for what is identified in the background.",
-    ),
-    gap(
-        "game-client/performance/frame-cap-while-patched",
-        "Frame limits",
-        "Pyreal's Low-Power Mode draws a small card and has no frame cap to set.",
-    ),
-    gap(
-        "game-client/performance/",
-        "Frame limits",
-        "Pyreal has no frame rate to set: in the background it draws about ten frames a second by itself, or two with Slow Down in the Background (Pyreal Options).",
-    ),
-    gap(
-        "game-client/disconnects-and-updates/close-client-on-server-disconnect",
-        "Disconnect handling",
-        "Pyreal has no switch to close itself when the server disconnects.",
-    ),
-    gap(
-        "game-client/disconnects-and-updates/",
-        "Held reloads",
-        "Pyreal has no RynthCore engine to reload, so no reload to hold.",
-    ),
-    gap(
-        "game-client/server/",
-        "Server pick",
-        "Pyreal picks its server on the connect screen; it has no server to force for a character.",
-    ),
-    // Hotkeys.
-    gap(
-        "hotkeys/top/insert-key-releases-the-ui",
-        "Insert toggle",
-        "Pyreal has no Insert toggle that passes clicks through its windows.",
-    ),
-    gap(
-        "hotkeys/top/",
-        "Hotkeys editor",
-        "Pyreal binds keys on its own Key Bindings page (Pyreal Options), which has Stop All Automation and Panic. RynthAi's list of actions is not in it.",
-    ),
     // General.
-    gap(
-        "general/starting-up/start-macro-on-login",
-        "Login behaviour",
-        "Pyreal turns back on the features that were on when the character left; it has no switch to start them at every login.",
-    ),
-    gap(
-        "general/starting-up/resume-meta-after-reload",
-        "Login behaviour",
-        "Pyreal always brings a meta's switch back as it was; there is no setting to stop that.",
-    ),
-    gap(
-        "general/starting-up/yield-to-vtank",
-        "VTank",
-        "Pyreal has no VTank to yield to.",
-    ),
-    gap(
-        "general/between-fights/",
-        "Weapons after heals",
-        "Pyreal always puts the weapon back after healing with a caster from the pack; there is no switch for it.",
-    ),
-    gap(
-        "general/safety-stops/",
-        "Component warning",
-        "Pyreal warns on its HUD as components run low; it has no popup warning to switch.",
-    ),
     gap(
         "general/server-features/",
         "Vaulted dungeons",
         "Pyreal has no vaulted dungeon feature.",
     ),
     // Recharge.
-    gap(
-        "recharge/kits-potions/make-field-rations-below",
-        "Field rations",
-        "Pyreal makes no field rations.",
-    ),
-    gap(
-        "recharge/kits-potions/peace-mode-for-kits",
-        "Kit modes",
-        "Auto-Heal has no switch to go to peace mode for a kit.",
-    ),
     // Combat.
-    gap(
-        "combat/weapon-swaps/",
-        "Weapon swap options",
-        "Pyreal has no preference for dual wielding; Off-hand Default says what the other hand holds.",
-    ),
     gap(
         "combat/line-of-sight/los-debug-log",
         "Line of sight log",
@@ -899,81 +651,22 @@ pub static GAPS: &[Gap] = &[
         "Missile ammo crafting",
         "Pyreal does not craft missile ammunition.",
     ),
-    gap(
-        "combat/native-attack-and-pets/",
-        "Native attack",
-        "Pyreal has no switch for the game's own attack.",
-    ),
-    // Spell Combat.
-    gap(
-        "spell-combat/casting/",
-        "Dispels and mana charges",
-        "RynthAi saves this and its engine never acts on it, so there is nothing to port.",
-    ),
-    // Ranges.
-    gap(
-        "ranges/standard-ranges-yards/",
-        "Approach range",
-        "Pyreal has no approach range (RynthAi's own engine leaves it unread).",
-    ),
-    // Navigation.
-    gap(
-        "navigation/nav-marker-display/route-overlay",
-        "Route overlay",
-        "Pyreal always marks the route on the ground and shows it on the Navigation card.",
-    ),
-    gap(
-        "navigation/nav-marker-display/height-offset",
-        "Marker height",
-        "Pyreal paints its marks onto the ground itself, so they have no height to set.",
-    ),
-    gap(
-        "navigation/nav-marker-display/slope-sink",
-        "Marker height on slopes",
-        "Pyreal paints its marks onto the ground itself, so a slope needs no correction.",
-    ),
-    gap(
-        "navigation/tier-2-tuning/",
-        "Tier 2 movement",
-        "Pyreal has no second movement tier (RynthAi's engine leaves these unread).",
-    ),
-    // Buffing.
     // Looting.
     gap(
         "looting/top/jump",
         "Jump when looting",
-        "Neither looter jumps when looting. The walk to a corpse takes its place.",
+        "The looter doesn't jump when looting. The walk to a corpse takes its place.",
     ),
     gap(
-        "looting/loot-timers-ms/",
-        "Loot timers",
-        "Neither looter has this delay. Each pickup waits for the server's answer.",
+        "looting/top/loot-nearby-chests",
+        "Chest looting",
+        "The looter loots a chest you open yourself. It doesn't go and open nearby ones.",
     ),
     // Inventory.
-    gap(
-        "inventory/ac-s-own-bags/",
-        "AC's own bags",
-        "Pyreal has no retail bags to switch to.",
-    ),
-    gap(
-        "inventory/salvage/",
-        "Salvage options",
-        "Pyreal sends the salvage request itself and never opens a salvage panel, so there is nothing to switch.",
-    ),
-    gap(
-        "inventory/salvage-timers-ms-first-fast/",
-        "Salvage timers",
-        "These time the clicks in RynthAi's salvage panel. Pyreal opens no panel and waits for the server's answer.",
-    ),
     gap(
         "inventory/giving-and-trading/",
         "Give interval",
         "Pyreal has no give interval to set.",
-    ),
-    gap(
-        "inventory/item-info/",
-        "Item info",
-        "Pyreal prints no line about an item as it is selected, so it has no options for one.",
     ),
     // Diagnostics.
     gap(
@@ -982,24 +675,9 @@ pub static GAPS: &[Gap] = &[
         "Pyreal has no switch to print debug lines to chat.",
     ),
     gap(
-        "diagnostics/logging-debugging/daily-rynthai-log-file",
-        "Logging options",
-        "Pyreal always writes its automation log, one file for each character; there is no daily file or switch.",
-    ),
-    gap(
-        "diagnostics/logging-debugging/",
-        "Logging options",
-        "Pyreal keeps each log under a size by itself, so there is nothing to prune.",
-    ),
-    gap(
         "diagnostics/trace-per-category/",
         "Trace categories",
         "Pyreal has no trace levels for each category.",
-    ),
-    gap(
-        "diagnostics/ui-frame-cost/",
-        "UI frame cost log",
-        "Pyreal's performance panel shows frame times; it has no slow frame log or breakdown.",
     ),
 ];
 

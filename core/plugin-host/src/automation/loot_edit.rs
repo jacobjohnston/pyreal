@@ -289,8 +289,7 @@ impl Native {
 
     /// Whether `name` is the profile the character's file says Auto-Loot uses.
     fn in_use(&self, name: &str) -> bool {
-        self.loot_choice()
-            .1
+        self.loot_profile()
             .is_some_and(|p| p.eq_ignore_ascii_case(name))
     }
 

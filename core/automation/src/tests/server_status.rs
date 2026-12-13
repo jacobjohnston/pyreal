@@ -104,12 +104,13 @@ fn a_paused_or_stopped_run_has_nothing_running() {
     r.on(BotFeature::SelfBuff).unwrap();
     r.on(BotFeature::Loot).unwrap();
     r.tick();
-    assert_eq!(r.auto.server_status().running.len(), 2);
+    // Auto-Heal came with them.
+    assert_eq!(r.auto.server_status().running.len(), 3);
     r.auto.pause(&mut r.world);
     assert!(r.auto.server_status().running.is_empty(), "paused");
     r.auto.resume();
     r.tick();
-    assert_eq!(r.auto.server_status().running.len(), 2, "resumed");
+    assert_eq!(r.auto.server_status().running.len(), 3, "resumed");
     r.auto.stop_all(&mut r.world);
     r.tick();
     assert!(r.auto.server_status().running.is_empty(), "stopped");
@@ -122,7 +123,8 @@ fn stop_all_with_every_switch_off_still_ends_a_pause() {
     r.auto.stop_all(&mut r.world);
     r.on(BotFeature::Loot).unwrap();
     r.tick();
-    assert_eq!(r.auto.server_status().running.len(), 1, "not still paused");
+    // Auto-Looting, and Auto-Heal with it.
+    assert_eq!(r.auto.server_status().running.len(), 2, "not still paused");
 }
 
 #[test]
@@ -349,7 +351,10 @@ fn the_engine_and_the_outbox_on_a_fake_clock_tell_each_change_and_hold_back_the_
     let told: Vec<Vec<String>> = sent.iter().map(|(_, s)| s.keys()).collect();
     assert_eq!(
         told,
-        [vec!["self_buff"], vec!["self_buff", "vitals", "combat"]]
+        [
+            vec!["self_buff", "vitals"],
+            vec!["self_buff", "vitals", "combat"]
+        ]
     );
     assert!(sent[1].0 - sent[0].0 >= GAP);
     assert!(sent[1].0 - sent[0].0 < GAP + Duration::from_millis(150));

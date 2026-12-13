@@ -229,7 +229,6 @@ fn the_table_lists_the_default_row_and_the_monsters_met_in_sight_or_with_a_rule(
         "prefer",
         "add selected",
         "reset stats",
-        "tier",
         "name rules",
         "priority DEFAULT",
         "weapon DEFAULT",
@@ -522,21 +521,23 @@ fn what_pyreal_has_nothing_behind_asks_for_nothing() {
     let state = world();
     let mut h = opened(&state);
     click(&mut h, &state, "name rules");
-    // Difficulty tiers come only from a RynthCore server plugin; nothing is selected to add.
-    for c in ["tier", "add selected", "target"] {
+    // Nothing is selected to add.
+    for c in ["add selected", "target"] {
         click(&mut h, &state, c);
     }
-    // The game has no Nether vulnerability to cast.
+    assert!(find(&h, "tier").is_none(), "no difficulty tier key");
+    // The game has no Nether vulnerability to cast, so Extra vuln offers none.
     click(&mut h, &state, "monster Drudge Skulker");
     click(&mut h, &state, "Extra vuln");
-    click(&mut h, &state, "item Nether");
+    assert!(find(&h, "item Nether").is_none(), "no Nether vulnerability");
+    assert!(find(&h, "item Acid").is_some());
     h.input.keys.push(vk::ESCAPE);
     h.frame(&state);
     h.frame(&state);
-    // A monster's own rule is matched by its name.
-    for c in ["Match expression", "test"] {
-        click(&mut h, &state, c);
-    }
+    // A monster's own rule is matched by its name: it has no expression box.
+    assert!(find(&h, "Match expression").is_none());
+    assert!(find(&h, "match expression").is_none());
+    click(&mut h, &state, "test");
     assert!(asked(&mut h).is_empty());
     assert_eq!(h.ui.windows.automation.view.combat.rules, rules());
 }

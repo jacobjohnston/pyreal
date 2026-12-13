@@ -68,6 +68,10 @@ pub struct RynthSettings {
     pub combine_salvage: bool,
     /// `rynth_combine_during_salvage` (Combine Bags During Salvage).
     pub combine_during_salvage: bool,
+    /// `rynth_salvage_without_panel` (Salvage Without The Panel): on, a batch goes to the server
+    /// as the salvage request alone; off, the salvaging tool opens the salvage panel first and
+    /// the batch is put in it and salvaged from there, as RynthAi does without the setting.
+    pub salvage_without_panel: bool,
     /// `rynth_salvage_carried` (Salvage Carried Items): `/ub autosalvage force` may salvage what
     /// was carried already. Off, it only lists.
     pub salvage_carried: bool,
@@ -92,6 +96,9 @@ pub struct RynthSettings {
     pub mana_tap_min: u32,
     /// `rynth_mana_stones_keep`: how many mana stones are looted up to.
     pub mana_stones_keep: u32,
+    /// `rynth_mana_tap_macro_off` (Mana tap with macro off): an item taken to drain is drained
+    /// with Auto-Loot off too. On by default, as in RynthAi.
+    pub mana_tap_macro_off: bool,
     /// `rynth_unbox_aetheria` (Unbox Aetheria When Idle).
     pub unbox_aetheria: bool,
     /// `rynth_auto_cram` (Auto Cram): loose items of the main pack go into side packs.
@@ -124,6 +131,7 @@ impl Default for RynthSettings {
             read_unknown_scrolls: true,
             combine_salvage: true,
             combine_during_salvage: true,
+            salvage_without_panel: true,
             salvage_carried: false,
             salvage_main_only: false,
             peace_before_open: true,
@@ -135,6 +143,7 @@ impl Default for RynthSettings {
             mana_tapping: true,
             mana_tap_min: 2500,
             mana_stones_keep: 5,
+            mana_tap_macro_off: true,
             unbox_aetheria: false,
             auto_cram: false,
             auto_stack: true,
@@ -145,7 +154,7 @@ impl Default for RynthSettings {
 }
 
 /// Every key [`RynthSettings::set`] takes.
-pub const KEYS: [&str; 32] = [
+pub const KEYS: [&str; 34] = [
     "rynth_loot_from",
     "rynth_only_rare_corpses",
     "rynth_own_corpse",
@@ -162,6 +171,7 @@ pub const KEYS: [&str; 32] = [
     "rynth_read_unknown_scrolls",
     "rynth_combine_salvage",
     "rynth_combine_during_salvage",
+    "rynth_salvage_without_panel",
     "rynth_salvage_carried",
     "rynth_salvage_main_only",
     "rynth_peace_before_open",
@@ -173,6 +183,7 @@ pub const KEYS: [&str; 32] = [
     "rynth_mana_tapping",
     "rynth_mana_tap_min",
     "rynth_mana_stones_keep",
+    "rynth_mana_tap_macro_off",
     "rynth_unbox_aetheria",
     "rynth_auto_cram",
     "rynth_auto_stack",
@@ -238,6 +249,7 @@ impl RynthSettings {
             "rynth_read_unknown_scrolls" => self.read_unknown_scrolls = flag()?,
             "rynth_combine_salvage" => self.combine_salvage = flag()?,
             "rynth_combine_during_salvage" => self.combine_during_salvage = flag()?,
+            "rynth_salvage_without_panel" => self.salvage_without_panel = flag()?,
             "rynth_salvage_carried" => self.salvage_carried = flag()?,
             "rynth_salvage_main_only" => self.salvage_main_only = flag()?,
             "rynth_peace_before_open" => self.peace_before_open = flag()?,
@@ -258,6 +270,7 @@ impl RynthSettings {
             "rynth_mana_tapping" => self.mana_tapping = flag()?,
             "rynth_mana_tap_min" => self.mana_tap_min = whole(0.0, 1_000_000.0)?,
             "rynth_mana_stones_keep" => self.mana_stones_keep = whole(0.0, 999.0)?,
+            "rynth_mana_tap_macro_off" => self.mana_tap_macro_off = flag()?,
             "rynth_unbox_aetheria" => self.unbox_aetheria = flag()?,
             "rynth_auto_cram" => self.auto_cram = flag()?,
             "rynth_auto_stack" => self.auto_stack = flag()?,
