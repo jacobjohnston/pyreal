@@ -347,6 +347,9 @@ impl GameView for HudView<'_> {
     fn loot_all_running(&self) -> bool {
         self.world.loot_all_running()
     }
+    fn used_on_behalf(&self) -> Option<ObjectId> {
+        self.world.used_on_behalf
+    }
     fn item_run(&self) -> Option<pyreal_client_contract::view::ItemRunProgress> {
         self.world.item_run_progress()
     }

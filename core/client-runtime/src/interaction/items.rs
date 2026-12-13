@@ -46,6 +46,8 @@ impl Interaction {
             out.usage_confirmations.len(),
         );
         let ground_before = game.ground_object;
+        // The player's own use; one on their behalf is marked again by its caller.
+        game.used_on_behalf = None;
         game.departure = Some(pyreal_client_model::world::Departure::Used(id));
         let outcome = game.use_object(req, out, id, game.split, now);
         let opened_ground: usize = out.ground[n_ground..].iter().filter(|g| g.0 != 0).count();

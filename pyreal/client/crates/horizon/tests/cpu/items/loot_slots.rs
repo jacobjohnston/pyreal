@@ -55,6 +55,77 @@ fn opened(container: ObjectId, name: &str, items: u32, capacity: Option<i32>) ->
     (slots, window)
 }
 
+/// A character in the world with the Character and Options windows open, Options on top.
+fn windows_in_use() -> (Harness, GameState) {
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        ..GameState::default()
+    };
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Character, 0.0);
+    h.ui.windows.open(WindowId::Options, 0.0);
+    h.frame(&state);
+    (h, state)
+}
+
+/// The loot window and the two windows in use, bottom first.
+fn order(h: &Harness) -> Vec<WindowId> {
+    h.ui.windows
+        .rects(1.0)
+        .into_iter()
+        .map(|(w, _)| w)
+        .filter(|w| matches!(w, WindowId::Loot | WindowId::Character | WindowId::Options))
+        .collect()
+}
+
+#[test]
+fn a_corpse_auto_loot_opens_opens_the_loot_window_behind_the_windows_in_use() {
+    let (mut h, mut state) = windows_in_use();
+    state.loot_on_behalf = true;
+    for corpse in [CORPSE, ObjectId(CORPSE.0 + 1)] {
+        state.loot = Some((corpse, "Corpse of a Drudge".into(), things(3)));
+        h.frame(&state);
+        h.frame(&state);
+        assert_eq!(
+            order(&h),
+            [WindowId::Loot, WindowId::Character, WindowId::Options],
+            "bottom first"
+        );
+    }
+    // Shut and opened again by Auto-Loot's next corpse, it is still behind.
+    state.loot = None;
+    h.frame(&state);
+    assert!(!h.ui.windows.is_open(WindowId::Loot));
+    state.loot = Some((ObjectId(CORPSE.0 + 2), "Corpse of a Mite".into(), things(3)));
+    h.frame(&state);
+    assert_eq!(order(&h)[0], WindowId::Loot);
+}
+
+/// Container `container`, opened by the player, opens the loot window over the windows in use.
+fn the_player_opens_it_in_front(container: ObjectId, name: &str) {
+    let (mut h, mut state) = windows_in_use();
+    state.loot = Some((container, name.into(), things(3)));
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(
+        order(&h),
+        [WindowId::Character, WindowId::Options, WindowId::Loot],
+        "bottom first"
+    );
+}
+
+#[test]
+fn a_corpse_the_player_opens_opens_the_loot_window_in_front() {
+    the_player_opens_it_in_front(CORPSE, "Corpse of a Drudge");
+}
+
+#[test]
+fn a_chest_the_player_opens_opens_the_loot_window_in_front() {
+    the_player_opens_it_in_front(CHEST, "Chest");
+}
+
 fn full_size() -> (f32, f32) {
     WindowId::Loot.geometry().0
 }

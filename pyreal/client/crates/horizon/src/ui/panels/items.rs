@@ -399,7 +399,12 @@ impl Windows {
         match (ground, self.loot_open) {
             (Some(id), _) if self.loot_closed == Some(id) => {}
             (Some(id), open) if open != Some(id) => {
-                self.open(WindowId::Loot, ctx.time);
+                // Auto-Loot's corpse opens out of the way; one the player opens comes up in front.
+                if state.loot_on_behalf {
+                    self.open_behind(WindowId::Loot, ctx.time);
+                } else {
+                    self.open(WindowId::Loot, ctx.time);
+                }
                 self.loot_open = Some(id);
             }
             (None, Some(_)) => {

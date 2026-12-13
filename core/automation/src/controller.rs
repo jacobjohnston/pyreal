@@ -307,6 +307,8 @@ pub struct Automation<W: World> {
     /// Work beside the turn under way, and when the last was sent.
     background: Option<Background>,
     background_at: Option<Duration>,
+    /// An activity's work while its feature is off, under way.
+    off_duty: Option<Background>,
     /// The request beside the turn out now, and when it is given up on.
     aside: Option<(ActionId, Duration)>,
     /// The activity given a turn for starving and not yet taken: said once, not given again.
@@ -388,6 +390,7 @@ impl<W: World> Automation<W> {
             fought_at: None,
             background: None,
             background_at: None,
+            off_duty: None,
             aside: None,
             granted: None,
             carried: None,
@@ -1005,11 +1008,9 @@ impl<W: World> Automation<W> {
             s.activity.follow(&running);
         }
         self.check_gates(world, &obs, now);
-        for s in &mut self.slots {
-            let live = s.activity.feature().is_some_and(|f| {
-                self.on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
-            });
-            s.activity.set_live(live);
+        for i in 0..self.slots.len() {
+            let live = self.slots[i].activity.feature().is_some() && self.runs(i);
+            self.slots[i].activity.set_live(live);
         }
         let view = View { now, world: &obs };
         let on = &self.on;
@@ -1024,7 +1025,13 @@ impl<W: World> Automation<W> {
         for i in 0..self.slots.len() {
             let on = match self.slots[i].activity.feature() {
                 None => !self.on.is_empty(),
-                Some(f) => self.on.contains(&f),
+                Some(f) => {
+                    self.on.contains(&f)
+                        || self.slots[i]
+                            .activity
+                            .runs_under()
+                            .is_some_and(|u| self.on.contains(&u))
+                }
             };
             if on {
                 self.slots[i].activity.observe(&view);
@@ -1036,7 +1043,8 @@ impl<W: World> Automation<W> {
         let view = View { now, world: &obs };
         let on = &self.on;
         for s in &mut self.slots {
-            if s.activity.feature().is_some_and(|f| on.contains(&f)) {
+            let under = s.activity.runs_under().is_some_and(|u| on.contains(&u));
+            if s.activity.feature().is_some_and(|f| on.contains(&f)) || under {
                 s.activity.see(&view);
             }
         }
@@ -1050,6 +1058,8 @@ impl<W: World> Automation<W> {
                 .find_map(|s| s.activity.health_line(&view))
                 .map(|(line, value)| (hp, line, value))
         });
+        self.take_off_duty(&obs, now);
+        self.send_off_duty(world, &obs, now);
         if self.on.is_empty() || self.paused.is_some() {
             return;
         }
@@ -1616,32 +1626,39 @@ impl<W: World> Automation<W> {
         world.tell(&text);
     }
 
-    /// Stop `f`'s activities and leave them in `state`.
+    /// Stop `f`'s activities, and those running under it alone, and leave them in `state`.
     fn drop_feature(&mut self, world: &mut W, f: BotFeature, state: &ActivityState) {
-        let was_current = self.current_feature() == Some(f);
-        if self
-            .in_flight
-            .as_ref()
-            .is_some_and(|fl| self.slots[fl.slot].activity.feature() == Some(f))
-        {
+        let hit: Vec<bool> = self
+            .slots
+            .iter()
+            .map(|s| {
+                let a = &s.activity;
+                a.feature() == Some(f)
+                    || (a.runs_under() == Some(f)
+                        && a.feature().is_none_or(|own| !self.on.contains(&own)))
+            })
+            .collect();
+        let was_current = self.current.is_some_and(|i| hit[i]);
+        if self.in_flight.as_ref().is_some_and(|fl| hit[fl.slot]) {
             self.in_flight = None;
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| self.slots[p.slot].activity.feature() == Some(f))
-        {
+        if self.pending.as_ref().is_some_and(|p| hit[p.slot]) {
             self.pending = None;
         }
         // A feature that only rests stays on.
         let off = !self.on.contains(&f);
-        for s in &mut self.slots {
+        for (s, hit) in self.slots.iter_mut().zip(hit) {
+            if !hit {
+                continue;
+            }
+            s.activity.reset();
+            if off && s.activity.feature() == Some(f) {
+                s.activity.switched_off();
+            }
             if s.activity.feature() == Some(f) {
-                s.activity.reset();
-                if off {
-                    s.activity.switched_off();
-                }
                 s.state = state.clone();
+            } else {
+                s.state = ActivityState::Idle;
             }
         }
         if was_current {
@@ -1674,10 +1691,20 @@ impl<W: World> Automation<W> {
         }
         match a.feature() {
             None => !self.on.is_empty(),
-            Some(f) => {
-                self.on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
-            }
+            Some(_) => self.runs(i),
         }
+    }
+
+    /// Whether activity `i`'s feature runs (on, not away and not resting), or, with its own
+    /// switched off, the feature it also runs under does. One whose own is on but waits (away,
+    /// resting) waits whole.
+    fn runs(&self, i: usize) -> bool {
+        let running = |f: BotFeature| {
+            self.on.contains(&f) && !self.away.contains(&f) && !self.resting.contains_key(&f)
+        };
+        let a = &self.slots[i].activity;
+        let own_off = a.feature().is_none_or(|f| !self.on.contains(&f));
+        a.feature().is_some_and(running) || (own_off && a.runs_under().is_some_and(running))
     }
 
     /// The server's answer to the action in flight, or its timeout.
@@ -1753,6 +1780,109 @@ impl<W: World> Automation<W> {
         self.slots[b.slot]
             .activity
             .background_answered(&answer, &view);
+    }
+
+    /// The answer to an activity's work while its feature is off, or its timeout.
+    fn take_off_duty(&mut self, obs: &Observation, now: Duration) {
+        let Some(b) = self.off_duty else {
+            return;
+        };
+        let answer = match obs.answers.iter().find(|(id, _)| *id == b.id) {
+            Some((_, Ok(()))) => Answer::Done,
+            Some((_, Err(why))) if why == HOST_TIMEOUT => Answer::TimedOut,
+            Some((_, Err(why))) => Answer::Failed(why.clone()),
+            None if now >= b.until => Answer::TimedOut,
+            None => return,
+        };
+        self.off_duty = None;
+        let view = View { now, world: obs };
+        self.slots[b.slot]
+            .activity
+            .off_duty_answered(&answer, &view);
+    }
+
+    /// Whether the run lets an activity work while its feature is off: RynthSuite on, not paused,
+    /// not after the watchdog's stop, not while dead, a Travel trip lands or AutoVendor works.
+    fn may_work_off_duty(&self) -> bool {
+        self.allowed
+            && self.paused.is_none()
+            && self.hard.is_none()
+            && self.down.holding().is_none()
+            && !self.trip.holding()
+            && !self.errand
+    }
+
+    /// Whether feature `f`'s activity may work while `f` is off: neither on nor run by a plugin.
+    fn off_duty_feature(&self, f: BotFeature) -> bool {
+        !self.on.contains(&f) && !self.leases.contains_key(&f)
+    }
+
+    /// Whether an activity whose feature is off has work, so the client reads what it needs.
+    #[must_use]
+    pub fn off_duty_wanted(&self) -> bool {
+        self.may_work_off_duty()
+            && self.slots.iter().any(|s| {
+                s.activity
+                    .feature()
+                    .is_some_and(|f| self.off_duty_feature(f))
+                    && s.activity.off_duty_wanted()
+            })
+    }
+
+    /// An activity's work while its feature is off (RynthAi's "with macro off"): one at a time,
+    /// through the server's gate as the feature's own would go, and only with the player at the
+    /// keyboard where the server asks for that.
+    fn send_off_duty(&mut self, world: &mut W, obs: &Observation, now: Duration) {
+        if self.off_duty.is_some() || !self.may_work_off_duty() {
+            return;
+        }
+        let view = View { now, world: obs };
+        for i in 0..self.slots.len() {
+            let Some(f) = self.slots[i].activity.feature() else {
+                continue;
+            };
+            if !self.off_duty_feature(f) {
+                continue;
+            }
+            let Some(action) = self.slots[i].activity.off_duty(&view) else {
+                continue;
+            };
+            let name = self.slots[i].activity.name().to_owned();
+            let g = self.gate_now(world, f, action.domain, obs.player_killer);
+            let refused = match g {
+                Gate::Allowed => None,
+                Gate::AtTheKeyboard { .. } if self.attended(world.policy(), now) => None,
+                _ => Some(g.sentence().unwrap_or_default()),
+            };
+            let sent = match refused {
+                Some(why) => Err(why),
+                None => world.send(&action),
+            };
+            match sent {
+                Ok(id) => {
+                    self.sent += 1;
+                    self.detail(
+                        LineKind::Decision,
+                        &format!("{name}, with the macro off: {}.", action.what),
+                    );
+                    self.off_duty = Some(Background {
+                        slot: i,
+                        id,
+                        until: now + action.timeout,
+                    });
+                }
+                Err(why) => {
+                    self.detail(
+                        LineKind::Refusal,
+                        &format!("{name}: {} was not sent: {why}", action.what),
+                    );
+                    self.slots[i]
+                        .activity
+                        .off_duty_answered(&Answer::Refused(why), &view);
+                }
+            }
+            return;
+        }
     }
 
     /// Work beside the turn (a worn item read): one at a time, at most one every

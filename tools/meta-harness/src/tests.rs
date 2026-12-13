@@ -17,6 +17,7 @@ STATE: {Default} ~~ {
 \t\t\t\t\tChat {/mt usep mana cluster on mana cluster}
 \t\t\t\t\tChat {/vt opt set enablecombat true}
 \t\t\t\t\tChat {/vt opt set approachdistance 5}
+\t\t\t\t\tChat {/vt opt set dooropenrange 5}
 \t\t\t\t\tChat {/ub opt set autofellow true}
 \t\t\t\t\tChat {/say hello}
 \t\t\t\t\tSetOpt {lootonlyrarecorpses} {True}
@@ -72,7 +73,9 @@ fn a_meta_asking_too_much_shows_each_kind_of_finding() {
     assert!(has(&r, Category::Command, "/ub opt set"), "{all}");
     // An option line the runner answers is no command finding; its option is judged on its own.
     assert!(!has(&r, Category::Command, "/vt opt set"), "{all}");
-    assert!(has(&r, Category::Option, "approachdistance"), "{all}");
+    // Approach Range is Auto-Combat's now; the door range is still not Pyreal's.
+    assert!(!has(&r, Category::Option, "approachdistance"), "{all}");
+    assert!(has(&r, Category::Option, "dooropenrange"), "{all}");
     assert!(!has(&r, Category::Option, "enablecombat"), "{all}");
     assert!(has(&r, Category::Option, "lootonlyrarecorpses"), "{all}");
     assert!(has(&r, Category::Option, "ub:autofellow"), "{all}");

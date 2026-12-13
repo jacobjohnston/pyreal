@@ -10,6 +10,7 @@ use pyreal_plugin_api::AutoDomain;
 
 use super::{Extra, Job, Kind, RynthLoot};
 use crate::action::ActionKind;
+use crate::activity::{Answer, View};
 use crate::command::Command;
 use crate::inventory::{Inventory, Mark, Thing, Verdict};
 
@@ -129,6 +130,11 @@ impl Mana {
     /// A drain is out, its answer not in yet.
     pub(super) const fn draining(&self) -> bool {
         self.drain.is_some()
+    }
+
+    /// Items taken to drain are waiting, or a drain is out.
+    pub(super) fn waiting(&self) -> bool {
+        !self.tap.is_empty() || self.drain.is_some()
     }
 
     fn forget(&mut self, id: u32) {
@@ -420,6 +426,49 @@ impl RynthLoot {
             what: format!("draining the {name} into a mana stone"),
             extra: Extra::Drain { stone, item },
         })
+    }
+
+    /// Mana tap with macro off: whether items taken to drain are drained with Auto-Loot off.
+    pub(super) fn drains_while_off(&self) -> bool {
+        self.settings.mana_tapping && self.settings.mana_tap_macro_off && self.mana.waiting()
+    }
+
+    /// With Auto-Loot off, RynthAi's ManaStoneManager still drains what the looter took to drain
+    /// (`ManaTapMacroOff`). Only those items, never anything else in the pack, with every guard of
+    /// the drain while looting. It waits out a fight and the player's own casts.
+    pub(super) fn drain_while_off(&mut self, view: &View<'_>) -> Option<Job> {
+        if !self.drains_while_off() {
+            return None;
+        }
+        let inv = std::sync::Arc::clone(view.world.inventory.as_ref()?);
+        let now = view.now;
+        for line in &view.world.loot_lines {
+            self.mana.line(&inv, line, now);
+        }
+        self.mana.tick(&inv, now, &mut self.notes);
+        if view.world.fight.on()
+            || view.world.threat.fight_is_on()
+            || self.side_held(now)
+            || Self::player_casting(view)
+            || Self::char_busy(view)
+        {
+            return None;
+        }
+        let job = self.drain_job(&inv, now)?;
+        if let Extra::Drain { stone, item } = job.extra {
+            self.drain_sent(stone, item, now);
+        }
+        Some(job)
+    }
+
+    /// The answer to a drain sent with Auto-Loot off. A refusal holds drains for a minute, as one
+    /// while looting does. A failure is the drain's timeout's to judge.
+    pub(super) fn drain_off_answered(&mut self, answer: &Answer, now: Duration) {
+        if let Answer::Refused(why) = answer {
+            self.mana.stop();
+            self.side_hold = Some(now + super::REFUSED_HOLD);
+            self.say_once(format!("Mana tap with macro off waits a minute: {why}"));
+        }
     }
 
     pub(super) fn drain_sent(&mut self, stone: u32, item: u32, now: Duration) {

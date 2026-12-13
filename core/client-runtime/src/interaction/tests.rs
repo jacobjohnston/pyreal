@@ -2182,6 +2182,78 @@ fn typed_wp_and_way_are_answered_by_this_client_and_nothing_reaches_the_server()
     assert_eq!(inter.stats.chat_commands_refused, 2);
 }
 
+/// The server's walk to something the client asked to use (the player's or automation's request)
+/// is the walk a frame hook waits for; its chase of a monster attacked is not, nor anything about
+/// the player's own things.
+#[test]
+fn only_a_use_of_something_in_the_world_is_a_walk_a_hook_waits_for() {
+    use pyreal_client_model::weenie::{item_useable, Weenie};
+    const PLAYER: ObjectId = ObjectId(0x5000_0001);
+    const VENDOR: ObjectId = ObjectId(0x7A9B_4081);
+    const CORPSE: ObjectId = ObjectId(0x7A9B_4082);
+    const MONSTER: ObjectId = ObjectId(0x7A9B_4083);
+    const POTION: ObjectId = ObjectId(0x8000_0010);
+    // The world as each use finds it: the client makes one use at a time.
+    let world = || {
+        let mut game = pyreal_client_model::World::new();
+        game.player = Some(PLAYER);
+        game.tables.weenies.insert(PLAYER, Weenie::new(PLAYER));
+        for (id, name) in [(VENDOR, "Vendor"), (CORPSE, "Corpse"), (MONSTER, "Monster")] {
+            let mut w = Weenie::new(id);
+            w.pwd.name = name.to_owned();
+            w.pwd.bitfield = pyreal_rules::weenie::bitfield::STUCK;
+            w.pwd.useability = Some(item_useable::REMOTE);
+            game.tables.weenies.insert(id, w);
+        }
+        let mut potion = Weenie::new(POTION);
+        potion.pwd.container_id = Some(PLAYER);
+        potion.pwd.useability = Some(item_useable::CONTAINED);
+        game.tables.weenies.insert(POTION, potion);
+        game
+    };
+    let game = world();
+    let mut inter = Interaction::new();
+    // Automation swings at a monster out of reach: the server chases it.
+    inter.outbox.push(Request::TargetedMeleeAttack(
+        pyreal_protocol::combat::CombatTargetedMeleeAttack {
+            target: MONSTER,
+            attack_height: 2,
+            power_level: 1.0,
+        },
+    ));
+    frame::flush_requests(&mut inter, &game, None, true);
+    assert!(!inter.asked_to_approach([MONSTER, MONSTER]), "the chase");
+    let used = |id: ObjectId, behalf: bool| {
+        let game = &mut world();
+        let mut inter = Interaction::new();
+        inter.note_arrival_pending(false);
+        if behalf {
+            inter.queue_on_behalf(vec![UiRequest::Use(id)]);
+        } else {
+            inter.queue(vec![], vec![UiRequest::Use(id)]);
+        }
+        inter.run_ui_requests(game, true, ServerTime(1.0));
+        frame::flush_requests(&mut inter, game, None, true);
+        inter
+    };
+    assert!(
+        used(VENDOR, false).asked_to_approach([VENDOR, VENDOR]),
+        "the player's use of a vendor"
+    );
+    assert!(
+        used(CORPSE, true).asked_to_approach([CORPSE, CORPSE]),
+        "automation's use of a corpse"
+    );
+    assert!(
+        !used(POTION, false).asked_to_approach([POTION, POTION]),
+        "the player's own potion"
+    );
+    assert!(
+        !inter.asked_to_approach([ObjectId(0), ObjectId(0)]),
+        "a walk to a place"
+    );
+}
+
 /// A use of something in the world made before the client has told the server it has arrived
 /// from a teleport waits, and goes out once the arrival is reported, in the order it was made;
 /// a use of the player's own things goes out at once; a character session that ends first sends
@@ -2281,6 +2353,31 @@ fn a_selection_made_on_the_player_s_behalf_is_marked_as_automatic() {
     inter.queue(vec![], vec![UiRequest::Select(rat)]);
     inter.run_ui_requests(&mut game, false, ServerTime(4.0));
     assert!(!game.selection_automatic, "the player picked it again");
+}
+
+/// A use on the player's behalf (Auto-Loot opening a corpse) is marked, and the player's own use
+/// clears the mark.
+#[test]
+fn a_use_on_the_player_s_behalf_is_marked_until_the_player_uses_something() {
+    let (corpse, chest) = (ObjectId(0x8000_0001), ObjectId(0x7000_0001));
+    let mut game = pyreal_client_model::World::new();
+    for id in [corpse, chest] {
+        game.tables
+            .weenies
+            .insert(id, pyreal_client_model::Weenie::new(id));
+    }
+    let mut inter = Interaction::new();
+    inter.queue_on_behalf(vec![UiRequest::Use(corpse)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(1.0));
+    assert_eq!(game.used_on_behalf, Some(corpse));
+    inter.queue(vec![], vec![UiRequest::Use(chest)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(2.0));
+    assert_eq!(game.used_on_behalf, None, "the player opened the chest");
+    inter.queue_on_behalf(vec![UiRequest::Use(corpse)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(3.0));
+    inter.queue(vec![], vec![UiRequest::Use(corpse)]);
+    inter.run_ui_requests(&mut game, false, ServerTime(4.0));
+    assert_eq!(game.used_on_behalf, None, "the player opened it again");
 }
 
 /// The player selecting an item has it assessed again on the next tick; a plugin or automation

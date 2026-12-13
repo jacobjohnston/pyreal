@@ -211,6 +211,10 @@ pub use crate::stats::InteractionStats;
 pub use crate::flags::StartsTrue;
 
 /// Viewport selection, combat input and shared UI targeting state used by this router.
+/// How many of the things the server was last asked to walk the player to
+/// [`Interaction::approached`] keeps.
+pub const APPROACHED_KEPT: usize = 16;
+
 #[derive(Debug, Default)]
 pub struct Interaction {
     /// How many `@loadfile`s are running inside one another.
@@ -276,6 +280,8 @@ pub struct Interaction {
     /// Objects a plugin or automation selected this frame: selecting them is not the player
     /// looking at them, so they are not assessed for it.
     behalf_selects: Vec<ObjectId>,
+    /// Objects a plugin or automation used this frame ([`pyreal_client_model::World::used_on_behalf`]).
+    behalf_uses: Vec<ObjectId>,
     /// The command verbs an installed frame hook claims (see [`crate::frame_hook`]).
     extension_verbs: Vec<String>,
     /// Typed lines whose verb is claimed, waiting for the frame hook's next step.
@@ -551,6 +557,10 @@ pub struct Interaction {
     held_uses: Vec<Request>,
     /// Requests sent that the server answers by walking the player to a thing in the world first.
     pub approach_requests_sent: u64,
+    /// The things in the world that requests sent asked the server to walk the player to (a use,
+    /// a pickup, a use of an item on something, a give), the player's or automation's, newest
+    /// last, at most [`APPROACHED_KEPT`].
+    pub approached: Vec<ObjectId>,
     /// Ordered notices for the current gameplay subscriber; App drains even without a UI.
     pending_external_container: Vec<ExternalContainerNotice>,
     /// The open-salvage-panel notice and the two item notices, in
@@ -1077,7 +1087,21 @@ impl Interaction {
                 UiRequest::Select(id) => Some(*id),
                 _ => None,
             }));
+        self.behalf_uses
+            .extend(requests.iter().filter_map(|r| match r {
+                UiRequest::Use(id) => Some(*id),
+                _ => None,
+            }));
         self.ui_requests.extend(requests);
+    }
+
+    /// Whether the client asked the server to walk the player to one of `ids` (a server walk's
+    /// sought object and its top-level object): a use, a pickup, a use of an item on it or a
+    /// give, see [`Self::approached`]. A monster attacked is none of these.
+    #[must_use]
+    pub fn asked_to_approach(&self, ids: [ObjectId; 2]) -> bool {
+        ids.iter()
+            .any(|id| id.0 != 0 && self.approached.contains(id))
     }
 
     /// Radar visibility from the UI action state, for the tests.

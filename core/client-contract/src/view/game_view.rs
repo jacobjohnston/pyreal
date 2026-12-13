@@ -55,6 +55,11 @@ pub trait GameView: std::fmt::Debug {
     fn loot_all_running(&self) -> bool {
         false
     }
+    /// The object last used on the player's behalf, by automation or a plugin, since the player
+    /// last used something.
+    fn used_on_behalf(&self) -> Option<ObjectId> {
+        None
+    }
     /// The item run going, if any ([`super::UiRequest::ItemRun`]).
     fn item_run(&self) -> Option<super::ItemRunProgress> {
         None

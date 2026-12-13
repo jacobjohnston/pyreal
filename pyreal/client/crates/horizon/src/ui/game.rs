@@ -608,6 +608,9 @@ pub struct GameState {
     pub main_pack: Option<Item>,
     /// The chest or corpse open on the ground: its id, its name and its contents.
     pub loot: Option<(ObjectId, String, Vec<Item>)>,
+    /// The open chest or corpse was opened on the player's behalf (Auto-Loot or a plugin), not by
+    /// the player.
+    pub loot_on_behalf: bool,
     /// The open chest or corpse as its tile in the loot window's pack column shows it.
     pub loot_look: Option<Item>,
     /// The packs in the open chest or corpse, each with what it holds.
