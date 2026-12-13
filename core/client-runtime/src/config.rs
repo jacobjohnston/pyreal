@@ -538,6 +538,9 @@ pub struct Config {
     /// `--plugin-policy-source server|list`: who named `--plugin-policy`, the world's own server
     /// (its status ping) or its world-list entry; absent, the entry.
     pub plugin_policy_source: Option<String>,
+    /// Pyreal's list of known community servers, which the client fills from its own list:
+    /// what a session's host or world name is matched against ([`crate::known_servers`]).
+    pub known_servers: Vec<crate::known_servers::ServerIdentity>,
 
     // ---- the shell ----
     /// Bring up the UI element tree and flow controller, run the mode machine, and draw the current screen
@@ -646,6 +649,7 @@ impl Default for Config {
             plugin_dev: false,
             plugin_policy: None,
             plugin_policy_source: None,
+            known_servers: Vec::new(),
             ui: true,
             sound: true,
             bulk_patch: true,

@@ -171,6 +171,7 @@ impl Windows {
         match id {
             WindowId::Admin => self.admin.allowed,
             id if id.is_rynthsuite() && !self.rynthsuite => false,
+            WindowId::DreamWeave => self.on_dreamweave,
             _ => self.world.features.is_none_or(|f| id.offered(&f)),
         }
     }

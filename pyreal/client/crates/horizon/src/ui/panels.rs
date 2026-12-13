@@ -30,6 +30,7 @@ pub mod bug_report;
 pub mod command_buttons;
 mod commerce;
 pub mod component_watch;
+pub mod dreamweave;
 pub mod dungeon_window;
 mod enlighten;
 mod examine;
@@ -146,13 +147,15 @@ pub enum WindowId {
     DungeonMap,
     /// Buttons that each send a chat line, in RynthSuite's look.
     CommandButtons,
+    /// The DreamWeave window, only on DreamWeave, whether RynthSuite is on or not.
+    DreamWeave,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -191,6 +194,7 @@ impl WindowId {
         Self::Scribe,
         Self::DungeonMap,
         Self::CommandButtons,
+        Self::DreamWeave,
     ];
 
     /// RynthSuite's windows, which the Enable RynthSuite switch shows and hides.
@@ -241,6 +245,7 @@ impl WindowId {
             "scribe" | "scrolls" => Self::Scribe,
             "filter-items" | "filter" => Self::FilterItems,
             "command-buttons" | "buttons" => Self::CommandButtons,
+            "dreamweave" => Self::DreamWeave,
             _ => return None,
         })
     }
@@ -285,6 +290,7 @@ impl WindowId {
             Self::RynthSettings => "RynthSuite Settings",
             Self::Scribe => "Level VIII Scrolls",
             Self::CommandButtons => "Command Buttons",
+            Self::DreamWeave => "DreamWeave",
             Self::Plugin(_) => "Plugin",
         }
     }
@@ -345,6 +351,8 @@ impl WindowId {
             Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
             // A few rows of buttons, or their edit rows; at the RynthAi panel's size.
             Self::CommandButtons => ((520.0, 300.0), (560.0, 220.0)),
+            // The card's commands with their words beside them, at the RynthAi panel's size.
+            Self::DreamWeave => ((740.0, 620.0), (500.0, 110.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
             Self::Plugin(n) => {
                 #[allow(clippy::cast_precision_loss)]
@@ -841,6 +849,10 @@ pub struct Windows {
     /// The Command Buttons window's lists, whether it is editing, how far it is scrolled, and its
     /// open list and where that list was last drawn.
     pub command_buttons: command_buttons::CommandButtons,
+    /// The DreamWeave window and what DreamWeave has said this login.
+    pub dreamweave: dreamweave::DreamWeave,
+    /// The session is on DreamWeave, in the world: its window is offered.
+    pub on_dreamweave: bool,
     pub buttons_editing: bool,
     buttons_scroll: f32,
     buttons_list: Option<command_buttons::ScopeList>,
@@ -1719,11 +1731,12 @@ impl Windows {
             WindowId::Monsters => self.monster_rules_window(p, ctx, state, body),
             WindowId::Navigation => self.navigation_window(p, ctx, state, body),
             WindowId::DungeonMap => self.dungeon_map_window(p, ctx, state, body),
-            WindowId::Items => self.item_rules_window(p, ctx, state, body),
+            WindowId::Items => self.item_rules_window(p, ctx, state, body, out),
             WindowId::LootEditor => self.loot_editor_window(p, ctx, state, body),
             WindowId::RynthSettings => self.rynth_settings_window(p, ctx, state, body, out),
             WindowId::Scribe => self.scribe_window(p, ctx, body),
             WindowId::CommandButtons => self.command_buttons_window(p, ctx, state, body),
+            WindowId::DreamWeave => self.dreamweave_window(p, ctx, state, body, out),
             WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
         }
     }

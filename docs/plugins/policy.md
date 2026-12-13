@@ -184,7 +184,9 @@ it was and when it read it:
    messages (its welcome text) among the first 40 chat lines. A server speaking the retail
    protocol has no other way to publish one. Players' speech, tells and channels never count.
 4. Pyreal's list of known servers' rules (`core/plugin-host/src/known_servers.toml`): each row
-   names the server's addresses, where its rule was read and the day it was checked.
+   names the server's addresses, where its rule was read and the day it was checked. A row with
+   no policy only names the server, for the features made for it (the DreamWeave window),
+   and gives no rule.
 5. None: everything is allowed (below).
 
 The first two give the document inline or as an `https://` URL. The launcher hands the client what

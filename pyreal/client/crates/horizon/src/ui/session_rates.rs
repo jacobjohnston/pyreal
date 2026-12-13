@@ -31,6 +31,8 @@ pub struct SessionRates {
     began: f64,
     last_xp: Option<u64>,
     last_lum: Option<i64>,
+    /// The luminance a server keeps in its bank (DreamWeave's), at its last reading.
+    last_banked: Option<i64>,
     last_deaths: Option<i32>,
     /// Experience from the player's own kills, and the rest.
     own_xp: u64,
@@ -143,6 +145,20 @@ impl SessionRates {
             self.recent_lum.pop_front();
         }
         paid
+    }
+
+    /// A reading at `now` of the luminance a server banks for the character, where the character's
+    /// own never rises: what it gained since the last reading counts as earned.
+    pub fn banked_luminance(&mut self, value: i64, now: f64) {
+        if self.who.is_none() {
+            return;
+        }
+        if let Some(last) = self.last_banked.filter(|last| value > *last) {
+            let gained = u64::try_from(value - last).unwrap_or(0);
+            self.luminance += gained;
+            self.recent_lum.push_back((now, gained));
+        }
+        self.last_banked = Some(value);
     }
 
     /// Pair kills with the rises in experience near them; what is left too long is let go, a
@@ -362,6 +378,19 @@ mod tests {
         r.follow(&died, 7.0, &["Drudge Prowler".to_owned()]);
         let rates = r.rates(&died, 7.0);
         assert_eq!((rates.deaths, rates.kills), (0, 1));
+    }
+
+    #[test]
+    fn luminance_a_server_banks_counts_as_it_rises() {
+        let mut r = SessionRates::default();
+        r.banked_luminance(1_000, 0.0);
+        assert_eq!(r.rates(&at(0), 0.0).luminance, 0, "not in the world yet");
+        r.follow(&at(0), 0.0, &[]);
+        r.banked_luminance(1_000, 1.0);
+        r.banked_luminance(1_500, 2.0);
+        r.banked_luminance(1_200, 3.0);
+        r.banked_luminance(1_300, 4.0);
+        assert_eq!(r.rates(&at(0), 4.0).luminance, 600, "rises only");
     }
 
     #[test]

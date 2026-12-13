@@ -10,6 +10,9 @@ use crate::ui::game::ChatLine;
 /// How long an ask waits for its answer before it gives up, in seconds.
 pub const GIVE_UP: f64 = 5.0;
 
+/// How long a website sign-in waits for its code, in seconds.
+pub const WEB_GIVE_UP: f64 = 10.0;
+
 /// How long after the answer's last line the ask ends, in seconds: answers come in a burst.
 pub const SETTLED: f64 = 1.0;
 
@@ -25,14 +28,91 @@ pub const SIGN_IN_SETTLE: f64 = 1.0;
 pub enum Ask {
     /// The character's quests and their timers, with `/myquests`.
     Quests,
+    /// DreamWeave's bank, with `/b`.
+    Bank,
+    /// DreamWeave's offline bonus, with `/offlinebonus`.
+    OfflineBonus,
+    /// One of DreamWeave's leaderboards, by its place in [`boards::BOARDS`].
+    Board(usize),
+    /// DreamWeave's class ability points, with `/abilities points`.
+    AbilityPoints,
+    /// DreamWeave's combat abilities and the character's ranks, with `/abilities all`.
+    AbilityList,
+    /// DreamWeave's Enhanced ability families, with `/abilities enhanced`.
+    AbilityEnhanced,
+    /// What one of DreamWeave's class abilities does, with `/abilities info <ability>`: the
+    /// ability is named in the command sent ([`QuietAsks::ask_as`]).
+    AbilityInfo,
+    /// The realm and instance the character is in on DreamWeave, with `/realm`.
+    Realm,
+    /// A code that signs in to DreamWeave's website, with `/weblogin`.
+    WebLogin,
 }
+
+use crate::ui::panels::dreamweave::{abilities, bank, boards, catalog, web, xp_bonus};
 
 impl Ask {
     /// The command sent.
     #[must_use]
-    pub const fn command(self) -> &'static str {
+    pub fn command(self) -> &'static str {
         match self {
             Self::Quests => "/myquests",
+            Self::Bank => "/b",
+            Self::OfflineBonus => "/offlinebonus",
+            Self::Board(i) => boards::BOARDS.get(i).map_or("/top", |b| b.command),
+            Self::AbilityPoints => "/abilities points",
+            Self::AbilityList => "/abilities all",
+            Self::AbilityEnhanced => "/abilities enhanced",
+            Self::AbilityInfo => "/abilities info",
+            Self::Realm => "/realm",
+            Self::WebLogin => web::COMMAND,
+        }
+    }
+
+    /// How long it waits for its answer.
+    #[must_use]
+    pub const fn give_up(self) -> f64 {
+        match self {
+            Self::WebLogin => WEB_GIVE_UP,
+            Self::Board(_) => boards::REPLY_SECONDS,
+            _ => GIVE_UP,
+        }
+    }
+
+    /// Whether its answer comes as a line of `chat_type`: the world's broadcast, every channel
+    /// and its help for `/myquests`; any type but a player's for DreamWeave's.
+    #[must_use]
+    pub fn takes_type(self, chat_type: u8) -> bool {
+        match self {
+            Self::Quests => ANSWER_TYPES.contains(&chat_type),
+            _ => crate::ui::panels::dreamweave::from_server(chat_type),
+        }
+    }
+
+    /// Whether the player typing `text` asks the same.
+    #[must_use]
+    pub fn typed_by(self, text: &str) -> bool {
+        let t = text.trim().trim_start_matches(['/', '@']);
+        let same = |w: &str| t.eq_ignore_ascii_case(w.trim_start_matches('/'));
+        match self {
+            Self::Bank => same("/b") || same("/bank"),
+            Self::Board(i) => {
+                boards::key_of_command(&format!("/{t}")) == boards::BOARDS.get(i).map(|b| b.key)
+            }
+            Self::AbilityPoints => {
+                t.split_whitespace()
+                    .map(str::to_lowercase)
+                    .collect::<Vec<_>>()
+                    == ["abilities", "points"]
+            }
+            Self::AbilityInfo => t
+                .get(..13)
+                .is_some_and(|w| w.eq_ignore_ascii_case("abilities inf")),
+            Self::OfflineBonus => t
+                .split_whitespace()
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("offlinebonus")),
+            _ => same(self.command()),
         }
     }
 
@@ -41,6 +121,28 @@ impl Ask {
     #[must_use]
     pub fn answers(self, text: &str) -> Option<bool> {
         match self {
+            Self::Bank => bank::reply_line(text),
+            Self::OfflineBonus => xp_bonus::kind(text)
+                .filter(|k| k.answers_command())
+                .map(|_| true),
+            Self::Board(i) => {
+                let key = boards::BOARDS.get(i)?.key;
+                boards::read(text, Some(key))
+                    .filter(|(k, _)| *k == key)
+                    .map(|_| true)
+            }
+            Self::AbilityPoints => abilities::reply_line(text),
+            // The lists end on the points line.
+            Self::AbilityList | Self::AbilityEnhanced => {
+                if abilities::reply_line(text).is_some() {
+                    Some(true)
+                } else {
+                    catalog::reply_line(text).then_some(false)
+                }
+            }
+            Self::AbilityInfo => catalog::info_reply_line(text),
+            Self::Realm => crate::ui::panels::dreamweave::realm_line(text).map(|_| true),
+            Self::WebLogin => web::reply(text).map(|_| true),
             Self::Quests => {
                 if quest_line(text).is_some() {
                     Some(false)
@@ -188,12 +290,24 @@ impl QuietAsks {
     /// Send `ask` unless one like it is open: quietly where `quiet` (the world allows it), else
     /// as if typed, its answer left in the chat. Whether it was sent.
     pub fn ask(&mut self, ask: Ask, now: f64, quiet: bool, out: &mut crate::ui::Outcome) -> bool {
+        self.ask_as(ask, ask.command(), now, quiet, out)
+    }
+
+    /// [`Self::ask`] sending `text`, the ask's command with its words (the ability named).
+    pub fn ask_as(
+        &mut self,
+        ask: Ask,
+        text: &str,
+        now: f64,
+        quiet: bool,
+        out: &mut crate::ui::Outcome,
+    ) -> bool {
         if self.open.iter().any(|o| o.ask == ask) {
             return false;
         }
         out.requests
             .push(pyreal_client_contract::UiRequest::ChatLine {
-                text: ask.command().to_owned(),
+                text: text.to_owned(),
                 window: pyreal_client_contract::chat::interface::window::MAIN,
             });
         self.open.push(Open {
@@ -213,15 +327,16 @@ impl QuietAsks {
         self.open.iter().any(|o| o.ask == ask)
     }
 
+    /// The asks open.
+    pub fn open_asks(&self) -> impl Iterator<Item = Ask> + '_ {
+        self.open.iter().map(|o| o.ask)
+    }
+
     /// The player typed `text`: an ask of the same command leaves its answer in the chat.
     pub fn typed(&mut self, text: &str) {
-        let word = text.trim().trim_start_matches(['/', '@']);
         for o in &mut self.open {
-            if o.ask
-                .command()
-                .trim_start_matches('/')
-                .eq_ignore_ascii_case(word)
-            {
+            // A website code never shows.
+            if o.ask != Ask::WebLogin && o.ask.typed_by(text) {
                 o.shown = true;
             }
         }
@@ -232,13 +347,11 @@ impl QuietAsks {
     pub fn sort(&mut self, lines: &[ChatLine], now: f64) -> Vec<usize> {
         let mut hidden = Vec::new();
         for (i, line) in lines.iter().enumerate() {
-            // The world answers as its own messages, never as a player speaking.
-            if !ANSWER_TYPES.contains(&line.chat_type) {
-                continue;
-            }
             let text = crate::ui::hud::chat_links(&line.text).0;
             for o in &mut self.open {
-                if o.whole || now - o.sent_at > GIVE_UP {
+                // The world answers as its own messages, never as a player speaking.
+                if o.whole || now - o.sent_at > o.ask.give_up() || !o.ask.takes_type(line.chat_type)
+                {
                     continue;
                 }
                 if let Some(whole) = o.ask.answers(&text) {
@@ -260,7 +373,7 @@ impl QuietAsks {
         let mut done = Vec::new();
         self.open.retain(|o| {
             let settled = o.whole || o.last.is_some_and(|t| now - t >= SETTLED);
-            let gave_up = now - o.sent_at > GIVE_UP;
+            let gave_up = now - o.sent_at > o.ask.give_up();
             if settled || gave_up {
                 done.push(Answer {
                     ask: o.ask,
@@ -341,6 +454,44 @@ mod tests {
             ..line(QUEST)
         };
         assert!(q.sort(&[said], 20.1).is_empty());
+    }
+
+    #[test]
+    fn dreamweave_s_asks_take_their_system_lines_and_a_typed_command_shows_its_answer() {
+        let mut q = QuietAsks::default();
+        let mut out = crate::ui::Outcome::default();
+        assert!(q.ask(Ask::Bank, 0.0, true, &mut out));
+        let sys = |t: &str| ChatLine {
+            chat_type: 5,
+            ..line(t)
+        };
+        let reply = [
+            sys("[BANK] Your balances:"),
+            ChatLine {
+                chat_type: 3,
+                ..line("[BANK] Luminance: 1")
+            },
+            sys("[BANK] Luminance: 8,904,758"),
+            sys("You hit the drudge for 12 points of damage!"),
+            sys("[BANK] Type /bank for the full list of commands."),
+        ];
+        assert_eq!(q.sort(&reply, 0.5), [0, 2, 4], "a tell is never taken");
+        assert_eq!(q.finished(0.5)[0].ask, Ask::Bank);
+        let level = boards::by_key("level").expect("a board");
+        q.ask(Ask::Board(level), 1.0, true, &mut out);
+        q.typed("/top level");
+        let board = line("=== Level Leaderboard (Top 20) ===\n1. Alpha - 344");
+        assert!(q.sort(&[board], 1.5).is_empty(), "the player asked too");
+        q.ask(Ask::WebLogin, 2.0, true, &mut out);
+        q.typed("/weblogin");
+        let code = line("[WEB] Launch code: x (single use)");
+        assert_eq!(
+            q.sort(&[code], 9.0),
+            [0],
+            "a code is never shown, and waits longer"
+        );
+        assert!(Ask::Bank.typed_by("/bank") && Ask::AbilityPoints.typed_by("/Abilities  points"));
+        assert!(!Ask::OfflineBonus.typed_by("/offlinebonuses"));
     }
 
     #[test]

@@ -520,6 +520,7 @@ impl HorizonUi {
                 .death_came(self.options.death_recap_opens, self.time);
         }
         self.follow_waypoint(state, &mut out);
+        self.windows.follow_dreamweave(state);
         self.windows.navigate.controls.clear();
         self.windows.navigate.texts.clear();
         self.windows

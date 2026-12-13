@@ -1,0 +1,523 @@
+//! RynthSuite's DreamWeave window: offered and open only on DreamWeave, every page drawn, its
+//! data read quietly when it opens, and the window shut elsewhere.
+
+use pyreal_client_contract::UiRequest;
+use pyreal_horizon::ui::game::{ChatLine, GameState};
+use pyreal_horizon::ui::panels::WindowId;
+
+use crate::Harness;
+
+fn on(server: Option<&str>) -> GameState {
+    GameState {
+        in_world: true,
+        connected: true,
+        name: "Tester".into(),
+        host: "play.acdreamweave.com".into(),
+        address: "play.acdreamweave.com:9000".into(),
+        world: Some("DreamWeave".into()),
+        server_id: server.map(Into::into),
+        ..GameState::default()
+    }
+}
+
+/// The chat lines this frame sent.
+fn sent(requests: &[UiRequest]) -> Vec<String> {
+    requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::ChatLine { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_dreamweave_window_stays_with_rynthsuite_off() {
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    h.ui.options.rynthsuite = false;
+    h.frame(&state);
+    h.frame(&state);
+    assert!(!h.ui.windows.offers(WindowId::RynthAi));
+    assert!(h.ui.windows.offers(WindowId::DreamWeave));
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    h.frame(&state);
+    assert!(h.ui.windows.is_open(WindowId::DreamWeave));
+}
+
+#[test]
+fn the_dreamweave_window_is_offered_only_there_reads_on_opening_and_draws_every_page() {
+    let state = on(Some("dreamweave"));
+    let mut h = Harness::with_built_in_art();
+    let mut asked = sent(&h.frame(&state).requests);
+    assert!(h.ui.windows.offers(WindowId::DreamWeave));
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    // Where the character is goes first at sign-in, then opening reads the overview: the bank
+    // first, quietly, a few seconds apart.
+    // The realm's ask gives up after five seconds unanswered here.
+    for _ in 0..600 {
+        asked.extend(sent(&h.frame(&state).requests));
+        if asked.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(asked, ["/realm", "/b"]);
+    let mut answered = on(Some("dreamweave"));
+    answered.new_chat = vec![
+        ChatLine {
+            chat_type: 5,
+            text: "[BANK] Luminance: 8,904,758".into(),
+            window: 0,
+        },
+        ChatLine {
+            chat_type: 5,
+            text: "[BANK] Type /bank for the full list of commands.".into(),
+            window: 0,
+        },
+    ];
+    h.frame(&answered);
+    assert_eq!(h.ui.windows.dreamweave.bank.luminance, Some(8_904_758));
+    assert!(!h
+        .ui
+        .hud
+        .log
+        .lines()
+        .iter()
+        .any(|l| l.text.starts_with("[BANK]")));
+    for page in 0..pyreal_horizon::ui::panels::dreamweave::native::PAGES.len() {
+        h.ui.windows.dreamweave.page = page;
+        h.frame(&state);
+        assert!(h.ui.windows.is_open(WindowId::DreamWeave), "page {page}");
+    }
+    // On another server the window shuts and is not offered.
+    h.frame(&on(None));
+    assert!(!h.ui.windows.is_open(WindowId::DreamWeave));
+    assert!(!h.ui.windows.offers(WindowId::DreamWeave));
+}
+
+#[test]
+fn the_quest_tracker_is_subscribed_once_in_the_world_and_its_feed_read() {
+    use pyreal_client_model::server_feed::FeedMessage;
+    let mut state = on(Some("dreamweave"));
+    state.player_id = Some(pyreal_primitives::ObjectId(0x5000_0001));
+    let mut h = Harness::with_built_in_art();
+    let mut sent = Vec::new();
+    for _ in 0..3 {
+        sent.extend(
+            h.frame(&state)
+                .requests
+                .into_iter()
+                .filter_map(|r| match r {
+                    UiRequest::DreamWeaveMessage(b) => Some(b),
+                    _ => None,
+                }),
+        );
+    }
+    // The tracker at version 6, then the route feed, once.
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], [0x0C, 0, 0x57, 0x44, 6, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(sent[1], [0x14, 0, 0x57, 0x44, 1, 0, 0, 0, 0, 0, 0, 0]);
+    // A tracked quest, version 6, no steps, no pin, no sub-steps.
+    let mut quest = vec![1u8, 0, 0xFF, 0, 0, 0, 0, 0];
+    for s in ["q", "The Quest", "", ""] {
+        quest.extend(u16::try_from(s.len()).unwrap().to_le_bytes());
+        quest.extend(s.as_bytes());
+    }
+    quest.extend([0, 0, 0, 0, 1, 0, 0, 0]);
+    let mut body = vec![6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    body.extend(u16::try_from(quest.len()).unwrap().to_le_bytes());
+    body.extend(quest);
+    body.extend([0, 0, 0, 0]);
+    state.dreamweave_feed = vec![FeedMessage {
+        seq: 1,
+        opcode: 0x4457_000D,
+        body: body.into(),
+    }];
+    h.frame(&state);
+    let t =
+        h.ui.windows
+            .dreamweave
+            .quests
+            .tracked
+            .clone()
+            .expect("a tracked quest");
+    assert_eq!(t.title, "The Quest");
+}
+
+/// DreamWeave's lines for a character at level 344, for the pictures.
+fn sample_lines() -> Vec<ChatLine> {
+    let sys = |t: &str| ChatLine {
+        chat_type: 5,
+        text: t.into(),
+        window: 0,
+    };
+    [
+        "[BANK] Your balances:",
+        "[BANK] Pyreals (shared by every character on this account): 12,345,678",
+        "[BANK] Luminance: 8,904,758",
+        "[BANK] Legendary Keys: 3",
+        "[BANK] Promissory Notes: 14",
+        "[BANK] Marks of the Hopeslayer: 220",
+        "[BANK] Offline Bonus Time: 48m 31s",
+        "[BANK] Type /bank for the full list of commands.",
+        "Offline experience bonus: +100% to your combat experience and Luminance for the next 48m 31s, currently being SPENT (draining while you fight).",
+        "Points: 12 available, 30 lifetime earned.",
+        "Luminance purchases: 5 bought so far; the next point costs 3,051,758 Luminance.",
+        "Experience purchases: 2 bought so far; the next point costs 392,000,000,000 experience and you have 1,234,567,890 unassigned.",
+        "Class abilities:",
+        "  Multi-Shot (multishot) - rank 1/3, next rank costs 4 points",
+        "  Riposte (riposte) - rank 3/3 (max)",
+        "  Bulwark (bulwark) - rank 0/5, next rank costs 2 points",
+        "  Chain Lightning (chainlightning) - rank 0/3, next rank costs 3 points",
+        "  Second Wind (secondwind) - rank 2/4, next rank costs 3 points",
+        "  Storm Call (stormcall) - [Coming soon]",
+        "-- Enhanced Attribute (1/6 learned) --",
+        "  Enhanced Strength (enhstrength) - rank 2/10, next rank costs 1 point",
+        "  Enhanced Endurance (enhendurance) - rank 0/10, next rank costs 1 point",
+        "  Enhanced Coordination (enhcoordination) - rank 0/10, next rank costs 1 point",
+        "-- Enhanced Vital (0/3 learned) --",
+        "  Enhanced Health (enhhealth) - rank 0/10, next rank costs 1 point",
+        "Multi-Shot (multishot)",
+        "  Your missile attacks loose extra arrows, bolts or darts at monsters near your target.",
+        "  Rank 1: one extra missile at 50% damage.",
+        "  Rank 2: two extra missiles at 50% damage.",
+        "  Rank 3: two extra missiles at 75% damage.",
+        "  Max rank: 3. Cost per rank: 2, 4, 6. Your rank: 1.",
+        "=== Level Leaderboard (Top 20) ===\n1. Alpha - 344\n2. Bravo - 330\n3. Tester - 301\n4. Delta - 299\n5. Echo - 290\n6. Foxtrot - 288\n7. Golf - 280",
+        "=== Banked Pyreals Leaderboard (Top 20) ===\n1. Rich - 9,000,000,000\n2. Richer - 8,000,000,000\n...\n40. Tester (your account) - 12,345,678",
+        "=== Quest Stamps Leaderboard (Top 20) ===\n1. Questor - 412\n...\n12. Tester (you) - 288",
+        "[Arena] Top 10 - 1v1:\n1. Duelist (Archer) 1520 (12-3)\n2. Other 1400 (5-5)",
+    ]
+    .map(sys)
+    .to_vec()
+}
+
+/// An instrument: the window's pages, the Character menu and a token vendor, into
+/// `<PYREAL_UI_SHOTS>/dreamweave-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_dreamweave_window_for_a_person_to_look_at() {
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    let mut state = GameState::preview();
+    state.in_world = true;
+    state.connected = true;
+    state.name = "Tester".into();
+    state.host = "play.acdreamweave.com".into();
+    state.address = "play.acdreamweave.com:9000".into();
+    state.world = Some("DreamWeave".into());
+    state.server_id = Some("dreamweave".into());
+    state.level = 344;
+    state.unassigned_xp = 1_234_567_890;
+    let mut h = Harness::with_built_in_art();
+    // The game's own icons, when its data files are there.
+    if let Some(dats) = std::env::var_os("PYREAL_TEST_DAT_DIR") {
+        use pyreal_horizon::art::AcArt as _;
+        let store = pyreal_dat::RetailDatStore::open_dir(std::path::Path::new(&dats))
+            .expect("the data files open");
+        h.ui.art.set_ac_store(std::sync::Arc::new(store));
+    }
+    h.frame(&state);
+    let mut heard = state.clone();
+    heard.new_chat = sample_lines();
+    h.frame(&heard);
+    let art = h.ui.art.clone();
+    // The Character menu, opened from its medallion.
+    h.move_to(1666.0, 1042.0);
+    h.frame(&state);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    h.frame(&state);
+    crate::ui_shots::write(&dir.join("dreamweave-menu.png"), &h, &art);
+    h.input.actions.clear();
+    h.move_to(900.0, 500.0);
+    h.press();
+    h.frame(&state);
+    h.release();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::DreamWeave, 0.0);
+    h.ui.windows.dreamweave.ability = Some(0);
+    sample_quests(&mut h.ui.windows.dreamweave.quests);
+    // Its reads have nobody to answer here: they are let go before the pictures.
+    for _ in 0..400 {
+        h.ui.windows.dreamweave.wanted.clear();
+        h.frame(&state);
+    }
+    for (view, name) in ["tracked", "log", "find", "stamps"].iter().enumerate() {
+        h.ui.windows.dreamweave.page = 1;
+        h.ui.windows.dreamweave.quest_view = view;
+        h.ui.windows.dreamweave.log_chosen = Some(1);
+        h.ui.windows.dreamweave.find_chosen = Some(0);
+        h.ui.windows.dreamweave.wanted.clear();
+        h.frame(&state);
+        h.frame(&state);
+        crate::ui_shots::write(&dir.join(format!("dreamweave-quests-{name}.png")), &h, &art);
+    }
+    for (i, name) in [
+        "overview",
+        "quests",
+        "abilities",
+        "bank",
+        "leaderboards",
+        "server",
+    ]
+    .iter()
+    .enumerate()
+    {
+        h.ui.windows.dreamweave.page = i;
+        h.ui.windows.dreamweave.wanted.clear();
+        h.frame(&state);
+        h.frame(&state);
+        crate::ui_shots::write(&dir.join(format!("dreamweave-{name}.png")), &h, &art);
+    }
+    h.ui.windows.close(WindowId::DreamWeave);
+    // A class trainer selling tokens for class ability points.
+    let token = |n: u32, name: &str, price: i32| pyreal_client_contract::view::ShopRow {
+        item: pyreal_primitives::ObjectId(0x8000_0100 + n),
+        name: name.into(),
+        amount: 1,
+        max_stack_size: 1,
+        stack_size: 1,
+        price,
+        unit_value: price,
+        ..Default::default()
+    };
+    let mut shop = state.clone();
+    shop.shop = Some(pyreal_client_contract::view::ShopView {
+        open: true,
+        stock: vec![
+            token(1, "Multi-Shot Token (Rank 2)", 4),
+            token(2, "Bulwark Token (Rank 1)", 2),
+            token(3, "Second Wind Token (Rank 3)", 3),
+            token(4, "Enhanced Strength Token (Rank 3)", 1),
+        ],
+        currency: Some(pyreal_client_contract::view::ShopCurrency {
+            wcid: 1_001_010,
+            name: None,
+            plural_name: "Class Ability Points".into(),
+            // What the client model counts: the server's count of the points, none carried.
+            held: 12,
+        }),
+        ..Default::default()
+    });
+    h.frame(&shop);
+    h.ui.windows.open(WindowId::Vendor, 0.0);
+    h.frame(&shop);
+    h.frame(&shop);
+    crate::ui_shots::write(&dir.join("dreamweave-vendor.png"), &h, &art);
+}
+
+/// Sample quests, as DreamWeave's quest tracker would send them.
+fn sample_quests(q: &mut pyreal_horizon::ui::panels::dreamweave::quests::Quests) {
+    use pyreal_horizon::ui::panels::dreamweave::quests::{
+        CatalogEntry, Kind, Leg, Log, LogEntry, Pin, Route, StampRow, Stamps, Status, Step,
+        StepState, Tracked,
+    };
+    q.subscribed = true;
+    q.version = 6;
+    let step = |state, text: &str| Step {
+        state,
+        text: text.into(),
+        ..Step::default()
+    };
+    let mut steps = vec![
+        step(
+            StepState::Done,
+            "Speak with Thread-Guide Oren in the Drift Network",
+        ),
+        step(StepState::Current, "Find the Knot's sealed shrines"),
+        step(StepState::Todo, "Defeat the Shrine Warden"),
+        step(StepState::Todo, "Bring the Warden's sigil to Oren"),
+        step(StepState::Todo, "Recover the lost lantern"),
+    ];
+    steps[1].counter = Some((3, 5));
+    steps[4].optional = true;
+    steps[4].markable = true;
+    q.tracked = Some(Tracked {
+        has_quest: true,
+        title: "Sealed Shrines of the Knot".into(),
+        id: "knot_shrines".into(),
+        wiki: "https://wiki.acdreamweave.com/Sealed_Shrines".into(),
+        levels: (275, 0),
+        kind: Kind::Repeatable,
+        tier: 1,
+        rewards: vec![
+            "2,400,000,000 experience".into(),
+            "1 quest stamp".into(),
+            "Knotted Cord".into(),
+        ],
+        steps,
+        pin: Some(Pin {
+            mode: 1,
+            other_realm: false,
+            cell: 0xA9B4_0021,
+            pos: [84.0, 12.5, 0.0],
+            label: "Shrine".into(),
+            place: "The Knot".into(),
+        }),
+        ..Tracked::default()
+    });
+    q.showing_way = true;
+    let leg = |kind, label: &str| Leg {
+        kind,
+        cell: 0,
+        pos: [0.0; 3],
+        label: label.into(),
+    };
+    q.route = Some(Route::Legs {
+        current: 1,
+        legs: vec![
+            leg(3, "Recall: /dn Drift Network"),
+            leg(1, "Take Portal to the Knot"),
+            leg(0, "Walk to the third shrine"),
+        ],
+    });
+    let entry = |title: &str, kind, lo, hi, f: (bool, bool, bool, bool)| LogEntry {
+        title: title.into(),
+        id: title.to_lowercase(),
+        kind,
+        levels: (lo, hi),
+        tracked: f.0,
+        started: f.1,
+        complete: f.2,
+        eligible: f.3,
+        ..LogEntry::default()
+    };
+    q.log = Some(Log {
+        page: 0,
+        pages: 3,
+        entries: vec![
+            entry(
+                "Sealed Shrines of the Knot",
+                Kind::Repeatable,
+                275,
+                0,
+                (true, true, false, true),
+            ),
+            entry(
+                "The Hunt for Kiree",
+                Kind::Daily,
+                180,
+                275,
+                (false, true, false, true),
+            ),
+            entry(
+                "Gromnie Cull",
+                Kind::Daily,
+                40,
+                80,
+                (false, true, false, true),
+            ),
+            entry(
+                "A Thread Pulled Loose",
+                Kind::Once,
+                200,
+                0,
+                (false, false, false, true),
+            ),
+            entry(
+                "Lost Pages of Ilservian",
+                Kind::Once,
+                120,
+                200,
+                (false, false, false, true),
+            ),
+            entry(
+                "The Drift-Door Keeper",
+                Kind::Once,
+                0,
+                0,
+                (false, false, true, false),
+            ),
+            entry(
+                "Mhoire Castle Sweep",
+                Kind::Daily,
+                150,
+                250,
+                (false, false, false, false),
+            ),
+        ],
+    });
+    // A ladder shaped like DreamWeave's: a rung every hundred, crates every 250, four thousand in all.
+    let gems = ["Marketplace", "Town Network", "Drift", "Mines", "Plateau"];
+    let rows = (1..=4000u32)
+        .filter(|t| t % 100 == 0 || t % 500 == 250)
+        .map(|t| {
+            let mut parts: Vec<String> = Vec::new();
+            if t % 100 == 0 {
+                parts.push(
+                    match t % 1000 / 100 {
+                        1 | 3 | 6 | 8 => "Market +5",
+                        2 | 7 => "Mule +100",
+                        4 | 9 => "Buff +5%",
+                        _ => "Pickup +10%",
+                    }
+                    .into(),
+                );
+            }
+            let gem = t <= 1000 && t % 250 == 0 || t == 100;
+            if gem {
+                parts.push(format!(
+                    "Portal gem: {}",
+                    gems[if t == 100 { 0 } else { (t / 250) as usize }]
+                ));
+            }
+            if t % 250 == 0 {
+                let tier = ["Low", "Medium", "High", "High"][((t - 1) / 1000) as usize];
+                parts.push(format!("{tier} Quest Reward Crate"));
+            }
+            if t % 1000 == 0 {
+                parts.push("Drift Pack".into());
+            }
+            StampRow {
+                threshold: t,
+                reached: t <= 1137,
+                gem,
+                gem_claimed: gem && t <= 500,
+                label: parts.join(", "),
+            }
+        })
+        .collect();
+    q.stamps = Some(Stamps {
+        own: 412,
+        account: 1137,
+        high_water: 1137,
+        enabled: true,
+        rows,
+    });
+    let ce = |title: &str, lo, rec, hi, giver: &str| CatalogEntry {
+        title: title.into(),
+        id: title.to_lowercase(),
+        levels: (lo, rec, hi),
+        giver: giver.into(),
+        rewards: vec!["Experience".into(), "A random weapon".into()],
+        ..CatalogEntry::default()
+    };
+    q.catalog.held = Some([1; 8]);
+    q.catalog.entries = vec![
+        ce("A Thread Pulled Loose", 200, 240, 0, "Thread-Guide Oren"),
+        ce("Lost Pages of Ilservian", 120, 160, 200, "Archivist Ulla"),
+        ce("Eye of the Remoran", 100, 140, 180, "Captain Vash"),
+        ce("Frozen Fury", 250, 275, 0, "Hrolf the Cold"),
+    ];
+    let st = |eligible, started, group| {
+        Some(Status {
+            eligible,
+            started,
+            group,
+            kind: Kind::Once,
+            ..Status::default()
+        })
+    };
+    q.catalog.status = vec![
+        st(true, false, 1),
+        st(true, false, 1),
+        st(true, true, 0),
+        st(false, false, 1),
+    ];
+}

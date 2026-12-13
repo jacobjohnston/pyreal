@@ -1,8 +1,11 @@
-# Community servers' published rules for automation, for servers that publish no policy of their
-# own (docs/plugins/policy.md, "Where it comes from"). Each row names the addresses it matches, where
-# the rule was read and the day it was checked, and the policy document the client applies.
+# Community servers Pyreal knows. A row with a policy carries the server's published rules for
+# automation, for servers that publish no policy of their own (docs/plugins/policy.md, "Where it
+# comes from"). Each row names its id, the addresses it matches, the world names it gives at login
+# (matched when a player connects by another address), where its facts were read and the day they
+# were checked, and the policy document the client applies, if any.
 
 [[server]]
+id = "levistras"
 name = "Levistras"
 hosts = ["levistras.acportalstorm.com"]
 source = "https://github.com/acresources/serverslist"
@@ -20,3 +23,13 @@ multi_client = "allow"   # two accounts at once are allowed
 [notes]
 text = "This server does not allow automation."
 """
+
+# No policy: DreamWeave publishes none. Its row turns on RynthSuite's DreamWeave window.
+[[server]]
+id = "dreamweave"
+name = "DreamWeave"
+hosts = ["play.acdreamweave.com"]
+world_names = ["DreamWeave", "Dream Weave", "DreamWeave-Stage"]
+source = "https://github.com/acresources/serverslist"
+said = "PvE server pushing unmodified end-of-retail ToD to the limit."
+checked = "2026-12-13"

@@ -207,6 +207,10 @@ pub struct Shop {
     /// reset to 0 by every sell. Both recorded vendors are pyreal shops, so the corpus cannot
     /// witness it.
     pub last_sale: i32,
+    /// How much of the alternate currency the pack held when the server's count of it arrived:
+    /// what the server counted beyond it (a bank, or a balance kept on the character) stays
+    /// counted while the pack changes. `None` before the pack was known.
+    pub profile_carried: Option<i32>,
     /// A part of a stack dropped on the sell list, waiting for the server to make it.
     ///
     /// The drop asks for the split and puts the **source** stack on the list as the row's
@@ -657,6 +661,7 @@ impl crate::world::World {
             attempt_sale_object: None,
             total_value: self.shop.total_value,
             last_sale: 0,
+            profile_carried: None,
             pending_sell_split,
             pending_transaction: if same_vendor {
                 self.shop.pending_transaction.take()
@@ -664,6 +669,7 @@ impl crate::world::World {
                 None
             },
         };
+        self.shop.profile_carried = self.trade_currency_carried();
         // **The client's purse refresh.**
         // The purse has to be filled *before* the panel is told the window opened, because the
         // two total-value updates that render it are that function's own callees. Carried across
@@ -933,17 +939,30 @@ impl crate::world::World {
     /// How many of the vendor's alternate currency the player has; `None` at a pyreal shop.
     ///
     /// The carried stacks of it once the player's pack is known, so it follows every change to
-    /// them; before that, the server's count less this session's spend.
+    /// them, and what the server counted beyond the pack when it sent its count (a server that
+    /// pays from a bank, or from a balance kept on the character, as DreamWeave does), less this
+    /// session's spend. Before the pack is known, the server's count less the spend.
     #[must_use]
     pub fn trade_currency_held(&self) -> Option<i32> {
-        let wcid = self.shop.trade_currency()?.0;
-        if self.player.and_then(|p| self.inventory(p)).is_some() {
-            let by = pyreal_client_contract::view::CountBy::Class(wcid);
-            return Some(i32::try_from(self.carried_count(&by)).unwrap_or(i32::MAX));
-        }
         #[allow(clippy::cast_possible_wrap)]
-        let sent = self.shop.profile.trade_num as i32;
-        Some(sent.saturating_sub(self.shop.last_sale).max(0))
+        let sent = (self.shop.profile.trade_num as i32).saturating_sub(self.shop.last_sale);
+        let Some(carried) = self.trade_currency_carried() else {
+            return self.shop.trade_currency().map(|_| sent.max(0));
+        };
+        let beyond = self
+            .shop
+            .profile_carried
+            .map_or(0, |at| sent.saturating_sub(at).max(0));
+        Some(carried.saturating_add(beyond))
+    }
+
+    /// The carried stacks of the vendor's alternate currency; `None` at a pyreal shop or before
+    /// the player's pack is known.
+    fn trade_currency_carried(&self) -> Option<i32> {
+        let wcid = self.shop.trade_currency()?.0;
+        self.player.and_then(|p| self.inventory(p))?;
+        let by = pyreal_client_contract::view::CountBy::Class(wcid);
+        Some(i32::try_from(self.carried_count(&by)).unwrap_or(i32::MAX))
     }
 
     /// A carried item of the vendor's alternate currency, for its names.
@@ -2172,5 +2191,34 @@ mod tests {
             .insert(player, crate::objects::ObjectInventory::new(player));
         assert_eq!(w.trade_currency_held(), Some(0), "the pack holds none");
         assert!(w.trade_currency_item().is_none());
+    }
+
+    #[test]
+    fn a_currency_the_server_counts_beyond_the_pack_stays_held() {
+        // DreamWeave's class trainers: a currency no pack holds, its count the character's
+        // available class ability points, sent with the vendor's profile.
+        let mut w = crate::World::new();
+        let player = ObjectId(1);
+        w.player = Some(player);
+        w.tables
+            .inventories
+            .insert(player, crate::objects::ObjectInventory::new(player));
+        w.shop.profile.trade_id = DataId(1_001_010);
+        w.shop.profile.trade_num = 12;
+        w.shop.profile_carried = w.trade_currency_carried();
+        assert_eq!(w.shop.profile_carried, Some(0));
+        assert_eq!(
+            w.trade_currency_held(),
+            Some(12),
+            "the points, though none are carried"
+        );
+        assert!(w.can_afford(12) && !w.can_afford(13));
+        // A purchase spends from it until the server's next count.
+        w.shop.last_sale = 4;
+        assert_eq!(w.trade_currency_held(), Some(8));
+        // A shop whose count is only the pack's is the carried stacks alone.
+        w.shop.profile.trade_num = 0;
+        w.shop.last_sale = 0;
+        assert_eq!(w.trade_currency_held(), Some(0));
     }
 }

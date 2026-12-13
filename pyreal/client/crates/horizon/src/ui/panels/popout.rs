@@ -77,6 +77,7 @@ pub const fn kept_name(id: WindowId) -> Option<&'static str> {
         WindowId::RynthSettings => "rynth-settings",
         WindowId::Scribe => "scribe",
         WindowId::CommandButtons => "command-buttons",
+        WindowId::DreamWeave => "dreamweave",
         WindowId::RynthAi => "rynthai",
         WindowId::Layout | WindowId::Plugin(_) => return None,
     })

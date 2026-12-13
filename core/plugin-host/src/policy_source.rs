@@ -30,16 +30,20 @@ pub fn welcome_rules_url(text_type: u8, text: &str) -> Option<String> {
     })
 }
 
-/// One row of Pyreal's list of known servers' rules.
+/// One row of Pyreal's list of known servers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownServer {
+    /// The id features key on (`dreamweave`).
+    pub id: String,
     pub name: String,
     pub hosts: Vec<String>,
+    /// The world names the server gives at login.
+    pub world_names: Vec<String>,
     /// Where the rule was read.
     pub source: String,
     /// The day it was checked, `YYYY-MM-DD`.
     pub checked: String,
-    /// The policy document the client applies.
+    /// The policy document the client applies; empty for a server whose rules Pyreal has none of.
     pub policy: String,
 }
 
@@ -59,21 +63,25 @@ pub fn known_servers() -> Vec<KnownServer> {
             .unwrap_or_default()
             .to_owned()
     };
+    let list = |row: &toml::Table, k: &str| -> Vec<String> {
+        row.get(k)
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
     doc.get("server")
         .and_then(toml::Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(toml::Value::as_table)
         .map(|row| KnownServer {
+            id: text(row, "id"),
             name: text(row, "name"),
-            hosts: row
-                .get("hosts")
-                .and_then(toml::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(toml::Value::as_str)
-                .map(str::to_owned)
-                .collect(),
+            hosts: list(row, "hosts"),
+            world_names: list(row, "world_names"),
             source: text(row, "source"),
             checked: text(row, "checked"),
             policy: text(row, "policy"),
@@ -88,6 +96,20 @@ pub fn known_server(host: &str) -> Option<KnownServer> {
     known_servers()
         .into_iter()
         .find(|s| s.hosts.iter().any(|h| h.eq_ignore_ascii_case(host)))
+}
+
+/// Every row's identity, for the client's config ([`pyreal_client_runtime::known_servers`]).
+#[must_use]
+pub fn server_identities() -> Vec<pyreal_client_runtime::known_servers::ServerIdentity> {
+    known_servers()
+        .into_iter()
+        .map(|s| pyreal_client_runtime::known_servers::ServerIdentity {
+            id: s.id,
+            name: s.name,
+            hosts: s.hosts,
+            world_names: s.world_names,
+        })
+        .collect()
 }
 
 /// What each source has for a world: a policy document or the `https://` address of one.
@@ -116,14 +138,17 @@ impl Sources {
         if let Some(t) = some(&self.welcome) {
             return Some((PolicySource::WelcomeMessage, t.to_owned()));
         }
-        self.known.as_ref().map(|k| {
-            (
-                PolicySource::KnownServers {
-                    checked: k.checked.clone(),
-                },
-                k.policy.clone(),
-            )
-        })
+        self.known
+            .as_ref()
+            .filter(|k| !k.policy.trim().is_empty())
+            .map(|k| {
+                (
+                    PolicySource::KnownServers {
+                        checked: k.checked.clone(),
+                    },
+                    k.policy.clone(),
+                )
+            })
     }
 }
 
@@ -170,8 +195,10 @@ mod tests {
 
     fn known() -> KnownServer {
         KnownServer {
+            id: "example".into(),
             name: "Example".into(),
             hosts: vec!["example.org".into()],
+            world_names: Vec::new(),
             source: "https://example.org/rules".into(),
             checked: "2026-11-30".into(),
             policy: "policy_version = 1\n".into(),
@@ -254,15 +281,51 @@ mod tests {
     }
 
     #[test]
-    fn the_known_servers_list_reads_and_every_row_is_a_policy() {
+    fn a_known_server_with_no_policy_gives_none() {
+        let s = Sources {
+            known: Some(KnownServer {
+                policy: String::new(),
+                ..known()
+            }),
+            ..Sources::default()
+        };
+        assert_eq!(s.choose(), None, "nothing: allow everything");
+    }
+
+    #[test]
+    fn dreamweave_is_known_by_its_host_and_world_names_and_has_no_policy() {
+        let dw = known_server("play.acdreamweave.com").expect("matched by host");
+        assert_eq!(dw.id, "dreamweave");
+        assert!(dw.policy.is_empty());
+        assert_eq!(
+            dw.world_names,
+            ["DreamWeave", "Dream Weave", "DreamWeave-Stage"]
+        );
+        let ids = super::server_identities();
+        let by_world =
+            pyreal_client_runtime::known_servers::identify(&ids, "10.0.0.2", Some("Dream Weave"));
+        assert_eq!(by_world.map(|s| s.id.as_str()), Some("dreamweave"));
+    }
+
+    #[test]
+    fn the_known_servers_list_reads_and_every_policy_row_is_a_policy() {
         let rows = known_servers();
         assert!(!rows.is_empty());
+        let mut ids = std::collections::BTreeSet::new();
         for r in &rows {
             assert!(
                 !r.hosts.is_empty() && r.source.starts_with("https://"),
                 "{}",
                 r.name
             );
+            assert!(
+                !r.id.is_empty() && ids.insert(r.id.clone()),
+                "{} id",
+                r.name
+            );
+            if r.policy.is_empty() {
+                continue;
+            }
             assert!(
                 r.checked.len() == 10 && r.checked.as_bytes()[4] == b'-',
                 "{} checked {}",

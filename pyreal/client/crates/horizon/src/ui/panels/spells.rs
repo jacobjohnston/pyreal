@@ -663,6 +663,7 @@ impl Windows {
             || !self.keep_asked.is_empty()
             || !self.marks.junk_asked.is_empty()
             || self.examine_confirm.is_some()
+            || self.dreamweave.deposit_asked
     }
 
     /// The windows' questions, asked over everything else once the keys held back for them are
@@ -679,6 +680,7 @@ impl Windows {
         self.delete_question(p, ctx, out);
         self.train_question(p, ctx, out);
         self.examine_question(p, ctx, state, out);
+        self.dreamweave_question(p, ctx, out);
     }
 
     /// The question before a spell is forgotten.

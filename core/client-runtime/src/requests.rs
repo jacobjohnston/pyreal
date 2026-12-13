@@ -57,6 +57,8 @@ pub fn send_request<T: pyreal_primitives::Transport>(
             s.send_recipe_query(m);
             return true;
         }
+        // DreamWeave's own family, not a retail message: the UI queue, no action stamp.
+        R::DreamWeave(blob) => return s.send_dreamweave(blob),
         // `Py_AutomationStatus`, not a retail message: queue 5, no action stamp, and only to a world that
         // agreed to it.
         R::AutomationStatus(m) => return s.send_automation_status(m),

@@ -1445,6 +1445,13 @@ impl GameView for HudView<'_> {
     /// every retail account after 2005 has it, and the two behaviors it gates
     /// are only reachable above 2³² total experience or at exactly level 126.
     /// stated rather than silently defaulted.
+    fn level_totals(&self) -> &[u64] {
+        self.hud
+            .xp_table
+            .as_ref()
+            .map_or(&[], |t| t.level_xp.as_slice())
+    }
+
     fn experience_header(&self) -> Option<pyreal_client_contract::statmgmt::XpHeader> {
         let q = self.player_desc()?;
         let xp = self.hud.xp_table.as_ref()?;

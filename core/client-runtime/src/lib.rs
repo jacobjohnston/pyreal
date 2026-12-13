@@ -142,6 +142,8 @@ pub mod teleport;
 /// The command line and the preferences file. `Config` is what `main` builds and
 /// `App` is constructed from; `Preferences` is the `UserPreferences.ini` it reads.
 pub mod config;
+/// Which community server a session is on, by host or world name.
+pub mod known_servers;
 /// The fourteen `Render.*` preference names and their choice decodes.
 pub mod render_prefs;
 

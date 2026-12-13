@@ -129,6 +129,10 @@ pub enum Window {
     QuestTimers,
     /// The Settings window on its Combat tab, where the Dirty Fighting rows are.
     DirtyFighting,
+    /// The Items window at its Pets section, RynthAi's Pets tab.
+    Pets,
+    /// RynthSuite's DreamWeave window, which the host has only on DreamWeave.
+    DreamWeave,
 }
 
 /// A setting a drawer has a row for, by what it is.
@@ -164,9 +168,9 @@ pub enum Setting {
     InfuseOthers,
     RecoveryRetry,
     FailsafeRecall,
-    /// The Options menu's Fight the monster I select: 1 on, 0 off. Not in a drawer.
+    /// The Options menu's Fight selected monster first: 1 on, 0 off. Not in a drawer.
     FightSelected,
-    /// The Options menu's Debuff every monster first: 1 on, 0 off. Not in a drawer.
+    /// The Options menu's Debuff monsters first: 1 on, 0 off. Not in a drawer.
     DebuffAll,
 }
 
@@ -272,8 +276,25 @@ pub struct Remote {
     pub can_reset: bool,
     /// The selected creature: its name and how far it is.
     pub target: Option<(String, Option<f32>)>,
-    /// The character's pet, by name.
+    /// The character's pet out by name, else the next combat essence's.
     pub pet: Option<String>,
+    /// Beside it: the time the pet has left, or how the next essence stands, and its colour.
+    pub pet_note: Option<(String, PetTone)>,
+    /// Auto-Combat summons combat pets: the row's Pet switch. None hides it.
+    pub pet_summon: Option<bool>,
+}
+
+/// The colour of the Mini Remote's pet note, as RynthAi colours it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PetTone {
+    /// Out with time to spare, or ready to summon.
+    Good,
+    /// Healing, or under a minute and a half left.
+    Busy,
+    /// Empty, or under half a minute left.
+    Low,
+    /// Its time is not known yet.
+    Quiet,
 }
 
 /// The Patrol drawer's dungeon and routes.
@@ -421,7 +442,7 @@ pub enum Request {
     File(FileKind, FileAct),
     /// A drawer's setting set to a value.
     Set(Setting, f32),
-    /// No recharge for now, for health, stamina and mana together, or recharge again.
+    /// Disable recharging for health, stamina and mana together (true), or recharge again.
     NoRecharge(bool),
     /// Cast every buff again now (true), or stop doing so.
     ForceRebuff(bool),
@@ -435,6 +456,8 @@ pub enum Request {
     Hazard(bool),
     /// Pop the dashboard out into a window of its own (`true`), or put it back in the game's.
     PopOut(bool),
+    /// Summon combat pets (`true`), or no more.
+    SummonPets(bool),
 }
 
 /// A side of the panel: where a drawer's tab stands.
@@ -763,9 +786,11 @@ pub struct State {
     /// The name being typed for a file menu, and its box's focus.
     pub file_name: String,
     pub file_focus: u32,
-    /// The panel's controls this frame by name, and its texts, for tests.
+    /// The panel's controls this frame by name, its texts, and each text's width along its band,
+    /// for tests.
     pub controls: Vec<(String, pyreal_ui_kit::draw::Rect)>,
     pub texts: Vec<String>,
+    pub text_spans: Vec<(String, pyreal_ui_kit::draw::Rect)>,
 }
 
 /// What a frame of the panel gives back.

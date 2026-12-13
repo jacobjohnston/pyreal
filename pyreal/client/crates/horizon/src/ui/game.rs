@@ -469,6 +469,11 @@ pub struct GameState {
     pub account: String,
     /// The server's world name, once it has said.
     pub world: Option<String>,
+    /// The known community server the session is on, by its id (`dreamweave`): matched by host,
+    /// then by world name ([`pyreal_client_runtime::known_servers`]).
+    pub server_id: Option<String>,
+    /// DreamWeave's own messages the client kept, newest last, each numbered: its quest tracker.
+    pub dreamweave_feed: Vec<pyreal_client_model::server_feed::FeedMessage>,
     /// What the world says to the players choosing a character, when it says anything.
     pub world_message: Option<String>,
     /// The characters whose look is remembered from their last time in the world, so character

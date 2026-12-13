@@ -481,6 +481,12 @@ pub trait GameView: std::fmt::Debug {
         None
     }
 
+    /// The experience table's total for each character level from level 0, as the header reads
+    /// it; empty before the table is read.
+    fn level_totals(&self) -> &[u64] {
+        &[]
+    }
+
     /// Resolve the display text from gender, heritage, and creature type for the
     /// player -- the heritage text's first half.
     ///

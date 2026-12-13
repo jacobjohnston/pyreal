@@ -105,6 +105,18 @@ tools/screenshots/capture.py [SLUG...] [--docs] [--draft DIR [--size WxH]]
 tools/screenshots/capture.py add <slug> "<report line>"
 ```
 
+## `ui-icons/gold_icons.py`: the interface's gold icons
+
+Draws icons for Horizon's own art in the look of its painted gold menu icons, and packs them into
+`pyreal/client/crates/horizon/pieces/` (all three atlases and the manifest) as `icon.<name>`. The
+gold gradient is taken from the menu icons themselves, and a slight, fine grain is added on top.
+`--preview <file>` shows them beside the menu icons, `--only` makes some of them, and `--no-pack`
+leaves the atlases alone. A new icon is a shape function added to the script.
+
+```text
+python3 -I tools/ui-icons/gold_icons.py [--only coins,stamp] [--preview FILE] [--no-pack]
+```
+
 ## `pyreal-gpu-probe`: what the GPU layer can do here
 
 Asks the high-performance adapter for a device with every feature and limit it offers, and for

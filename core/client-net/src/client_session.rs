@@ -1312,6 +1312,20 @@ impl<T: Transport> Session<T> {
         }
     }
 
+    /// One of DreamWeave's own messages (`0x4457xxxx`, its opcode first) on the UI queue, as its
+    /// web client sends them. Whether it was sent: anything outside the family is not.
+    pub fn send_dreamweave(&mut self, blob: &[u8]) -> bool {
+        let family = blob
+            .get(..4)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(u32::from_le_bytes)
+            .is_some_and(|op| op >> 16 == 0x4457);
+        if family {
+            self.transmit(NetQueue::UiQueue, false, blob);
+        }
+        family
+    }
+
     /// `0xF7F0` on queue 5: what the character's `items` make used on one another, asked of a
     /// server that offered recipe answers (`0xF7EF`). Like `0xF7EE` it has no row in the master
     /// opcode table, so it is framed here.

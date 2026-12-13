@@ -11,6 +11,7 @@ mod command_buttons;
 pub(crate) mod common;
 mod components;
 mod contracts;
+mod dreamweave;
 mod dungeon_map;
 mod dungeon_window;
 mod examine;

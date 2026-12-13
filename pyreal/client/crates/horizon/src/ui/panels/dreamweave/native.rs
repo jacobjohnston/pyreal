@@ -1,0 +1,2383 @@
+//! The DreamWeave window in the client's own look: a header with the character and when it was
+//! read, and five pages (Overview, Bank, Leaderboards, Abilities, Server) of cards, lists and
+//! buttons that act, each sending DreamWeave's own command.
+
+use super::{abilities, boards, quests, server, web, xp_bonus, DreamWeave};
+use crate::art::Family;
+use crate::draw::Rect;
+use crate::ui::game::GameState;
+use crate::ui::kit::{self, Ctx};
+use crate::ui::paint::{Align, Painter, TextStyle};
+use crate::ui::quiet::Ask;
+use crate::ui::Outcome;
+
+/// The pages, in their tabs' order.
+pub const PAGES: [&str; 6] = [
+    "Overview",
+    "Quests",
+    "Abilities",
+    "Bank",
+    "Leaderboards",
+    "Server",
+];
+
+/// Each page's mark on its tab: one of the interface's own pieces.
+const PAGE_MARKS: [&str; 6] = [
+    "menu.character",
+    "menu.journal",
+    "menu.spellbook",
+    "icon.coins",
+    "menu.allegiance",
+    "menu.settings",
+];
+
+/// The Marketplace, where DreamWeave lets the vault's vendor be summoned (its default allowlist:
+/// this landblock in realm 1).
+pub const MARKETPLACE: u32 = 0x01F5;
+
+/// The Quests page's place among the pages.
+pub const QUESTS_PAGE: usize = 1;
+
+/// The Bank page's amount and character boxes.
+pub const AMOUNT_FIELD: u32 = 0x0D57_0001;
+pub const TO_FIELD: u32 = 0x0D57_0002;
+
+const GREEN: u32 = 0xFF9F_E08A;
+const GOLD: u32 = 0xFFFF_CF6A;
+const BLUE: u32 = 0xFF6A_A8E8;
+
+/// The bank's currencies: their names, and their letters in `/b`.
+pub const CURRENCIES: [(&str, &str); 6] = [
+    ("Pyreals", "p"),
+    ("Luminance", "l"),
+    ("Legendary Keys", "k"),
+    ("Promissory Notes", "pn"),
+    ("Trade Notes", "n"),
+    ("Marks of the Hopeslayer", "m"),
+];
+
+struct Styles {
+    big: TextStyle,
+    head: TextStyle,
+    card: TextStyle,
+    text: TextStyle,
+    dim: TextStyle,
+    number: TextStyle,
+    small: TextStyle,
+}
+
+impl Styles {
+    fn of(ctx: &Ctx<'_>) -> Self {
+        let c = &ctx.colours;
+        let s = |f, pt, col| TextStyle::new(f, pt, col).edge(c.edge());
+        Self {
+            big: s(Family::Heading, 24.0, c.heading()),
+            head: s(Family::Heading, 17.0, c.heading()),
+            card: s(Family::Heading, 15.0, c.heading()),
+            text: s(Family::Body, 13.0, c.text()),
+            dim: s(Family::Body, 12.0, c.dim()),
+            number: s(Family::Heading, 22.0, c.text()),
+            small: s(Family::Body, 9.0, c.text()),
+        }
+    }
+}
+
+/// What a page needs from outside the window's own state.
+#[derive(Debug)]
+pub struct Page<'a> {
+    pub state: &'a GameState,
+    pub now: f64,
+    pub typing: &'a mut u32,
+    /// Luminance earned this session and per hour, from the Experience Tracker's numbers.
+    pub luminance: Option<(u64, Option<f64>)>,
+}
+
+impl DreamWeave {
+    /// One of the window's reads is out or waiting to go.
+    fn busy(&self) -> bool {
+        self.asking || !self.wanted.is_empty()
+    }
+
+    /// The window's body in the client's look.
+    pub fn native(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        body: Rect,
+        pg: Page<'_>,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let st = Styles::of(ctx);
+        let head = Rect::new(body.x, body.y, body.w, 58.0 * k);
+        self.header(p, ctx, head, &pg, &st);
+        let tabs = Rect::new(body.x, head.bottom(), body.w, 26.0 * k);
+        let page = Rect::new(body.x, tabs.bottom(), body.w, body.bottom() - tabs.bottom());
+        let before = self.page;
+        let mut mark = |p: &mut Painter<'_>, i: usize, r: Rect, colour: u32| {
+            if let Some(s) = p.piece(PAGE_MARKS[i]) {
+                p.sprite(&s, r, colour);
+            }
+        };
+        kit::tabs_on_marked(
+            p,
+            ctx,
+            tabs,
+            kit::window_page(p, page),
+            &PAGES,
+            &mut self.page,
+            &mut mark,
+        );
+        if self.page != before {
+            self.page_shown(self.page);
+        }
+        let inner = Rect::new(
+            page.x + 10.0 * k,
+            page.y + 10.0 * k,
+            page.w - 20.0 * k,
+            page.h - 18.0 * k,
+        );
+        match self.page {
+            0 => self.overview(p, ctx, inner, &pg, &st, out),
+            1 => self.quests_page(p, ctx, inner, &pg, &st, out),
+            2 => self.abilities_page(p, ctx, inner, &pg, &st, out),
+            3 => self.bank_page(p, ctx, inner, pg, &st, out),
+            4 => self.boards_page(p, ctx, inner, &pg, &st),
+            _ => self.server_page(p, ctx, inner, &st, out),
+        }
+    }
+
+    /// The page shown: what it shows is read again.
+    pub fn page_shown(&mut self, page: usize) {
+        match page {
+            0 => {
+                self.want(Ask::Bank);
+                self.want(Ask::OfflineBonus);
+                self.want(Ask::AbilityPoints);
+            }
+            1 => {}
+            2 => {
+                self.want(Ask::AbilityPoints);
+                self.want(Ask::AbilityList);
+                self.want(Ask::AbilityEnhanced);
+                self.want(Ask::Bank);
+            }
+            3 => self.want(Ask::Bank),
+            4 => self.want(Ask::Board(self.board)),
+            _ => {}
+        }
+    }
+
+    fn header(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: &Page<'_>,
+        st: &Styles,
+    ) {
+        let k = p.scale;
+        let s = pg.state;
+        p.text(&st.big, r.x + 12.0 * k, r.y + 4.0 * k, &s.name);
+        let bonus = if self.bonus.active(pg.now) {
+            format!(
+                "  ·  {} {} left",
+                self.bonus.title(),
+                xp_bonus::format(self.bonus.remaining(pg.now))
+            )
+        } else {
+            String::new()
+        };
+        let sub = format!("Level {}  ·  DreamWeave{bonus}", s.level);
+        p.text(&st.dim, r.x + 12.0 * k, r.y + 34.0 * k, &sub);
+        let b = Rect::new(r.right() - 96.0 * k, r.y + 10.0 * k, 84.0 * k, 24.0 * k);
+        if kit::button(p, ctx, b, "Refresh", !self.busy()) {
+            self.page_shown(self.page);
+        }
+        let read = if self.busy() {
+            "Reading...".to_owned()
+        } else {
+            match self.bank.read_at.or(self.bonus.read_at) {
+                Some(at) if pg.now - at < 60.0 => "Updated just now".to_owned(),
+                Some(at) => format!("Updated {} min ago", ((pg.now - at) / 60.0).floor()),
+                None => "Not read yet".to_owned(),
+            }
+        };
+        p.text_in(
+            &st.dim,
+            Rect::new(b.x - 200.0 * k, r.y + 34.0 * k, 284.0 * k, 16.0 * k),
+            Align::Right,
+            &read,
+        );
+    }
+
+    fn overview(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: &Page<'_>,
+        st: &Styles,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let gap = 10.0 * k;
+        let cw = (r.w - gap) / 2.0;
+        let ch = 130.0 * k;
+        let cell =
+            |col: f32, row: f32| Rect::new(r.x + (cw + gap) * col, r.y + (ch + gap) * row, cw, ch);
+        let cards = [
+            cell(0.0, 0.0),
+            cell(1.0, 0.0),
+            cell(0.0, 1.0),
+            cell(1.0, 1.0),
+            cell(0.0, 2.0),
+            cell(1.0, 2.0),
+        ];
+        for c in cards {
+            kit::card(p, c);
+        }
+        // Offline bonus.
+        let c = pad(cards[0], k);
+        titled(
+            p,
+            &st.card,
+            c.x,
+            c.y,
+            Mark::Piece("icon.hourglass"),
+            "Offline Bonus",
+        );
+        let left = self.bonus.remaining(pg.now);
+        let big = if self.bonus.read_at.is_none() {
+            "...".to_owned()
+        } else {
+            xp_bonus::format(left)
+        };
+        p.text(&st.number, c.x, c.y + 24.0 * k, &big);
+        let (state, colour) = match self.bonus.state {
+            xp_bonus::State::Active => ("Being spent while you fight", GREEN),
+            xp_bonus::State::Banking => ("Banking while you are idle", BLUE),
+            xp_bonus::State::Empty => ("None banked", st.dim.colour),
+            xp_bonus::State::Disabled => ("Off on this server", st.dim.colour),
+            xp_bonus::State::Unknown => ("Reading...", st.dim.colour),
+        };
+        let mut sd = st.dim;
+        sd.colour = colour;
+        p.text(&sd, c.x, c.y + 56.0 * k, state);
+        #[allow(clippy::cast_possible_truncation)]
+        let fill = (left / self.bonus.cap.max(1.0)) as f32;
+        kit::gauge(p, Rect::new(c.x, c.y + 74.0 * k, c.w, 10.0 * k), fill, GOLD);
+        let pct = self.bonus.percent.unwrap_or(100);
+        p.text(
+            &st.dim,
+            c.x,
+            c.y + 88.0 * k,
+            &format!("+{pct}% experience and luminance"),
+        );
+        // Bank.
+        let c = pad(cards[1], k);
+        titled(p, &st.card, c.x, c.y, Mark::Piece("icon.coins"), "Bank");
+        let mut y = c.y + 24.0 * k;
+        for name in ["Pyreals", "Luminance", "Legendary Keys"] {
+            let v = self
+                .bank
+                .balances
+                .iter()
+                .find(|(n, _)| n.starts_with(name))
+                .map_or("...", |(_, v)| v.as_str());
+            mark(
+                p,
+                currency_mark(name),
+                Rect::new(c.x, y, 16.0 * k, 16.0 * k),
+            );
+            p.text(&st.dim, c.x + 22.0 * k, y, name);
+            p.text_in(&st.text, Rect::new(c.x, y, c.w, 16.0 * k), Align::Right, v);
+            y += 18.0 * k;
+        }
+        let b = Rect::new(
+            c.right() - 90.0 * k,
+            c.bottom() - 22.0 * k,
+            90.0 * k,
+            24.0 * k,
+        );
+        if kit::button(p, ctx, b, "Deposit", true) {
+            self.deposit_asked = true;
+        }
+        // The vault's vendor comes only where DreamWeave lets it: the Marketplace.
+        let mule = Rect::new(b.x - 128.0 * k, b.y, 120.0 * k, b.h);
+        let here = mule_allowed(pg.state.cell, self.realm.as_ref());
+        if kit::button(p, ctx, mule, "Summon Mule", here) {
+            out.chat.push("/mule".to_owned());
+        }
+        if !here && ctx.over(&mule) {
+            self.tip = Some((
+                "Summon Mule".to_owned(),
+                vec!["Your vault's vendor can be summoned only in the Marketplace.".to_owned()],
+            ));
+        }
+        // Class ability points.
+        let c = pad(cards[2], k);
+        titled(
+            p,
+            &st.card,
+            c.x,
+            c.y,
+            Mark::Piece("menu.spellbook"),
+            "Class Ability Points",
+        );
+        let avail = self
+            .abilities
+            .available
+            .map_or("...".to_owned(), |a| a.to_string());
+        p.text(&st.number, c.x, c.y + 24.0 * k, &avail);
+        let earned = self
+            .abilities
+            .earned
+            .map_or(String::new(), |e| format!("available  ·  {e} earned"));
+        p.text(&st.dim, c.x + 44.0 * k, c.y + 32.0 * k, &earned);
+        let next = self.abilities.luminance.next.or_else(|| {
+            self.abilities
+                .luminance
+                .bought
+                .map(|b| self.abilities.luminance.curve.cost(b + 1))
+        });
+        if let Some(n) = next {
+            p.text(
+                &st.dim,
+                c.x,
+                c.y + 54.0 * k,
+                &format!("Next point: {} luminance", short(n)),
+            );
+        }
+        let b = Rect::new(
+            c.right() - 120.0 * k,
+            c.bottom() - 24.0 * k,
+            120.0 * k,
+            24.0 * k,
+        );
+        if kit::button(p, ctx, b, "Manage Abilities", true) {
+            self.page = 2;
+            self.page_shown(2);
+        }
+        // Leaderboards.
+        let c = pad(cards[3], k);
+        titled(
+            p,
+            &st.card,
+            c.x,
+            c.y,
+            Mark::Piece("menu.allegiance"),
+            "Leaderboards",
+        );
+        let mut best: Vec<(u32, &str)> = boards::BOARDS
+            .iter()
+            .filter_map(|b| rank(&self.boards, b.key, &pg.state.name).map(|r| (r, b.label)))
+            .collect();
+        best.sort_unstable();
+        let mut y = c.y + 26.0 * k;
+        if best.is_empty() {
+            p.text(&st.dim, c.x, y, "The boards are read in the background.");
+        }
+        for (r, label) in best.iter().take(3) {
+            p.text(&st.text, c.x, y, label);
+            p.text_in(
+                &st.text,
+                Rect::new(c.x, y, c.w, 16.0 * k),
+                Align::Right,
+                &format!("#{r}"),
+            );
+            y += 20.0 * k;
+        }
+        let b = Rect::new(
+            c.right() - 120.0 * k,
+            c.bottom() - 24.0 * k,
+            120.0 * k,
+            24.0 * k,
+        );
+        if kit::button(p, ctx, b, "All Boards", true) {
+            self.page = 4;
+            self.page_shown(4);
+        }
+        // Experience.
+        let c = pad(cards[4], k);
+        let s = pg.state;
+        titled(
+            p,
+            &st.card,
+            c.x,
+            c.y,
+            Mark::Piece("menu.character"),
+            "Experience",
+        );
+        p.text(
+            &st.number,
+            c.x,
+            c.y + 24.0 * k,
+            &format!("Level {}", s.level),
+        );
+        if let (Some(this), Some(next)) = (s.xp_this, s.xp_next) {
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            // LINT-OK: a gauge's share, 0 to 1.
+            let fill = (this as f64 / next.max(1) as f64) as f32;
+            kit::gauge(p, Rect::new(c.x, c.y + 62.0 * k, c.w, 10.0 * k), fill, BLUE);
+            let left = abilities::num(next.saturating_sub(this));
+            for (i, line) in p
+                .wrap(&st.dim, &format!("{left} to level {}", s.level + 1), c.w)
+                .iter()
+                .enumerate()
+            {
+                #[allow(clippy::cast_precision_loss)]
+                p.text(&st.dim, c.x, c.y + 78.0 * k + 16.0 * k * i as f32, line);
+            }
+        }
+        // This session.
+        let c = pad(cards[5], k);
+        titled(
+            p,
+            &st.card,
+            c.x,
+            c.y,
+            Mark::Piece("icon.luminance"),
+            "Luminance",
+        );
+        let banked = self
+            .bank
+            .luminance
+            .and_then(|l| u64::try_from(l).ok())
+            .map_or("...".to_owned(), abilities::num);
+        p.text(&st.number, c.x, c.y + 24.0 * k, &banked);
+        p.text(&st.dim, c.x, c.y + 54.0 * k, "In the bank");
+        match pg.luminance {
+            Some((earned, per_hour)) => {
+                let c = Rect::new(c.x, c.y + 50.0 * k, c.w, c.h);
+                p.text(&st.dim, c.x, c.y + 24.0 * k, "Earned this session");
+                p.text_in(
+                    &st.text,
+                    Rect::new(c.x, c.y + 24.0 * k, c.w, 16.0 * k),
+                    Align::Right,
+                    &abilities::num(earned),
+                );
+                p.text(&st.dim, c.x, c.y + 42.0 * k, "Per hour");
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let ph = per_hour.map_or("...".to_owned(), |v| abilities::num(v.max(0.0) as u64));
+                p.text_in(
+                    &st.text,
+                    Rect::new(c.x, c.y + 42.0 * k, c.w, 16.0 * k),
+                    Align::Right,
+                    &ph,
+                );
+            }
+            None => {
+                p.text(
+                    &st.dim,
+                    c.x,
+                    c.y + 74.0 * k,
+                    "The world keeps luminance per hour off.",
+                );
+            }
+        }
+        // Travel and account.
+        let y = r.y + 3.0 * ch + 3.0 * gap + 2.0 * k;
+        titled(p, &st.card, r.x, y, Mark::Piece("marker.portal"), "Go To");
+        let row = Rect::new(r.x, y + 20.0 * k, r.w, 26.0 * k);
+        let gap = 8.0 * k;
+        let bw = (row.w - 3.0 * gap) / 4.0;
+        let at = |i: f32| Rect::new(row.x + (bw + gap) * i, row.y, bw, row.h);
+        if kit::button(p, ctx, at(0.0), "Drift Network", true) {
+            out.chat.push("/dn".to_owned());
+        }
+        if kit::button(p, ctx, at(1.0), "Town Network", true) {
+            out.chat.push("/tn".to_owned());
+        }
+        // The game's own Marketplace recall.
+        if kit::button(p, ctx, at(2.0), "Marketplace", true) {
+            out.chat.push("@mp".to_owned());
+        }
+        // Leaving an instance, only while in one.
+        if self.realm.as_ref().is_some_and(|r| r.instance)
+            && kit::button(p, ctx, at(3.0), "Leave Instance", true)
+        {
+            out.chat.push("/exitinst".to_owned());
+        }
+    }
+
+    fn bank_page(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: Page<'_>,
+        st: &Styles,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let lw = r.w * 0.48;
+        let list = Rect::new(r.x, r.y + 24.0 * k, lw, r.h - 24.0 * k);
+        titled(p, &st.head, r.x, r.y, Mark::Piece("icon.coins"), "Balances");
+        kit::well(p, list);
+        let mut y = list.y + 8.0 * k;
+        for (name, value) in &self.bank.balances {
+            let short = name.split(" (").next().unwrap_or(name);
+            mark(
+                p,
+                currency_mark(short),
+                Rect::new(list.x + 8.0 * k, y - 2.0 * k, 20.0 * k, 20.0 * k),
+            );
+            p.text(&st.dim, list.x + 34.0 * k, y, short);
+            p.text_in(
+                &st.text,
+                Rect::new(list.x, y, list.w - 10.0 * k, 16.0 * k),
+                Align::Right,
+                value,
+            );
+            y += 22.0 * k;
+        }
+        if let Some(alt) = &self.bank.alt_bonus {
+            for line in p.wrap(&st.dim, alt, list.w - 20.0 * k) {
+                p.text(&st.dim, list.x + 10.0 * k, y, &line);
+                y += 16.0 * k;
+            }
+        }
+        // The form.
+        let fx = r.x + lw + 16.0 * k;
+        let fw = r.right() - fx;
+        titled(p, &st.head, fx, r.y, Mark::Piece("icon.note"), "Move Money");
+        let acts = ["Deposit", "Withdraw", "Transfer"];
+        if let Some(i) = kit::radios(
+            p,
+            ctx,
+            Rect::new(fx, r.y + 28.0 * k, fw, 22.0 * k),
+            &acts,
+            Some(self.bank_act),
+        ) {
+            self.bank_act = i;
+        }
+        p.text(&st.dim, fx, r.y + 62.0 * k, "Currency");
+        let names: Vec<&str> = CURRENCIES.iter().map(|(n, _)| *n).collect();
+        if let Some(i) = kit::stepper(
+            p,
+            ctx,
+            Rect::new(fx, r.y + 80.0 * k, fw, 24.0 * k),
+            &names,
+            self.bank_cur,
+        ) {
+            self.bank_cur = i;
+        }
+        p.text(&st.dim, fx, r.y + 114.0 * k, "Amount");
+        kit::text_box(
+            p,
+            ctx,
+            Rect::new(fx, r.y + 132.0 * k, fw, 24.0 * k),
+            &mut self.amount,
+            pg.typing,
+            AMOUNT_FIELD,
+        );
+        let mut y = r.y + 166.0 * k;
+        if self.bank_act == 2 {
+            p.text(&st.dim, fx, y, "To character");
+            kit::text_box(
+                p,
+                ctx,
+                Rect::new(fx, y + 18.0 * k, fw, 24.0 * k),
+                &mut self.to,
+                pg.typing,
+                TO_FIELD,
+            );
+            y += 52.0 * k;
+        }
+        let verb = acts[self.bank_act];
+        let b = Rect::new(fx, y, 110.0 * k, 26.0 * k);
+        let can =
+            !self.amount.trim().is_empty() && (self.bank_act != 2 || !self.to.trim().is_empty());
+        if kit::button(p, ctx, b, verb, can) {
+            let letter = CURRENCIES[self.bank_cur].1;
+            let first = ["d", "w", "t"][self.bank_act];
+            let to = if self.bank_act == 2 {
+                format!(" {}", self.to.trim())
+            } else {
+                String::new()
+            };
+            out.chat
+                .push(format!("/b {first} {letter} {}{to}", self.amount.trim()));
+            self.want(Ask::Bank);
+        }
+        let all = Rect::new(b.right() + 8.0 * k, y, fw - 118.0 * k, 26.0 * k);
+        if kit::button(p, ctx, all, "Deposit Everything", true) {
+            self.deposit_asked = true;
+        }
+        y += 40.0 * k;
+        let note = "Luminance can be deposited but not taken out. Pyreals are shared by every character on the account.";
+        for line in p.wrap(&st.dim, note, fw) {
+            p.text(&st.dim, fx, y, &line);
+            y += 16.0 * k;
+        }
+        y += 10.0 * k;
+        if let Some(on) = kit::check_row(
+            p,
+            ctx,
+            Rect::new(fx, y, fw, 22.0 * k),
+            self.proceeds_to_bank,
+            &st.text,
+            "Put sale proceeds in the bank",
+        ) {
+            self.proceeds_to_bank = on;
+            out.chat
+                .push(format!("/b ad {}", if on { "on" } else { "off" }));
+        }
+    }
+
+    fn boards_page(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: &Page<'_>,
+        st: &Styles,
+    ) {
+        let k = p.scale;
+        let lw = 210.0 * k;
+        let list = Rect::new(r.x, r.y, lw, r.h - 26.0 * k);
+        kit::well(p, list);
+        let row_h = 21.0 * k;
+        for (i, b) in boards::BOARDS.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let y = list.y + 4.0 * k + row_h * i as f32;
+            let row = Rect::new(list.x + 4.0 * k, y, list.w - 8.0 * k, row_h);
+            if i == self.board {
+                p.fill(row, 0x40C8_A862);
+            } else if ctx.over(&row) {
+                p.fill(row, 0x20FF_FFFF);
+            }
+            if ctx.input.clicked(&row) {
+                self.board = i;
+                if !self.boards.read.contains_key(b.key) {
+                    self.want(Ask::Board(i));
+                }
+            }
+            p.text_in(
+                &st.text,
+                Rect::new(row.x + 6.0 * k, y, row.w, row_h),
+                Align::Left,
+                b.label,
+            );
+            let mine = rank(&self.boards, b.key, &pg.state.name)
+                .map_or(String::new(), |r| format!("#{r}"));
+            p.text_in(
+                &st.dim,
+                Rect::new(row.x, y, row.w - 6.0 * k, row_h),
+                Align::Right,
+                &mine,
+            );
+        }
+        let left = boards::BOARDS
+            .iter()
+            .filter(|b| !self.boards.read.contains_key(b.key))
+            .count();
+        let foot = if left == 0 {
+            "Every board is up to date.".to_owned()
+        } else {
+            format!("Reading the boards in the background: {left} to go.")
+        };
+        p.text(&st.dim, r.x, list.bottom() + 6.0 * k, &foot);
+        // The board shown.
+        let x = list.right() + 14.0 * k;
+        let w = r.right() - x;
+        let b = boards::BOARDS[self.board];
+        let reading = self.boards.read.get(b.key);
+        let title = reading.map_or(b.label, |(r, _)| {
+            if r.title.is_empty() {
+                b.label
+            } else {
+                r.title.as_str()
+            }
+        });
+        p.text(&st.head, x, r.y, title);
+        p.text(&st.dim, x, r.y + 24.0 * k, b.help);
+        let table = Rect::new(x, r.y + 48.0 * k, w, list.bottom() - r.y - 48.0 * k);
+        kit::well(p, table);
+        let Some((reading, _)) = reading else {
+            p.text_in(&st.dim, table, Align::Centre, "Reading...");
+            return;
+        };
+        let mut y = table.y + 6.0 * k;
+        if !reading.note.is_empty() {
+            for line in p.wrap(&st.dim, &reading.note, table.w - 20.0 * k) {
+                p.text(&st.dim, table.x + 10.0 * k, y, &line);
+                y += 16.0 * k;
+            }
+        }
+        let you = pg.state.name.as_str();
+        for row in reading.rows.iter().chain(reading.below.iter()) {
+            if y + 20.0 * k > table.bottom() {
+                break;
+            }
+            let rr = Rect::new(table.x + 4.0 * k, y, table.w - 8.0 * k, 20.0 * k);
+            let mine = row.marked || (!you.is_empty() && row.name.eq_ignore_ascii_case(you));
+            if mine {
+                p.fill(rr, 0x40C8_A862);
+            }
+            let mut style = st.text;
+            if mine {
+                style.colour = GOLD;
+            }
+            p.text_in(
+                &st.dim,
+                Rect::new(rr.x + 6.0 * k, y, 40.0 * k, rr.h),
+                Align::Left,
+                &format!("{}.", row.rank),
+            );
+            p.text_in(
+                &style,
+                Rect::new(rr.x + 48.0 * k, y, rr.w * 0.5, rr.h),
+                Align::Left,
+                &row.name,
+            );
+            let value = if row.detail.is_empty() {
+                row.value.clone()
+            } else {
+                format!("{}  {}", row.value, row.detail)
+            };
+            p.text_in(
+                &style,
+                Rect::new(rr.x, y, rr.w - 6.0 * k, rr.h),
+                Align::Right,
+                &value,
+            );
+            y += 20.0 * k;
+        }
+    }
+
+    /// The Quests page: the tracked quest and its steps, the quest log, every quest DreamWeave has
+    /// a guide for, and the quest stamps.
+    fn quests_page(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: &Page<'_>,
+        st: &Styles,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let views = ["Tracked", "Quest Log", "Find Quests", "Quest Stamps"];
+        let tabs = Rect::new(r.x, r.y, r.w, 24.0 * k);
+        let page = Rect::new(r.x, tabs.bottom(), r.w, r.bottom() - tabs.bottom());
+        let before = self.quest_view;
+        kit::inner_tabs_on(p, ctx, tabs, page, &views, &mut self.quest_view);
+        if self.quest_view != before {
+            self.quest_scroll = 0.0;
+            if self.quest_view == 1 {
+                self.log_page = 0;
+                self.read_log(pg.now, out);
+            }
+        }
+        let body = Rect::new(r.x, page.y + 8.0 * k, r.w, page.h - 8.0 * k);
+        let q = &self.quests;
+        let note = if !q.subscribed {
+            Some("The quest tracker starts once you are in the world.")
+        } else if q.disabled {
+            Some("DreamWeave has the quest tracker off for this character.")
+        } else if q.version == 0 {
+            Some("Waiting for DreamWeave's quest tracker...")
+        } else {
+            None
+        };
+        if let Some(n) = note {
+            p.text(&st.dim, body.x, body.y, n);
+            return;
+        }
+        match self.quest_view {
+            0 => self.tracked_view(p, ctx, body, pg, st, out),
+            1 => self.log_view(p, ctx, body, pg, st, out),
+            2 => self.find_view(p, ctx, body, pg, st, out),
+            _ => self.stamps_view(p, ctx, body, st),
+        }
+    }
+
+    fn tracked_view(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: &Page<'_>,
+        st: &Styles,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let Some(t) = self.quests.tracked.clone().filter(|t| t.has_quest) else {
+            p.text(&st.text, r.x, r.y, "You are not tracking a quest.");
+            p.text(
+                &st.dim,
+                r.x,
+                r.y + 20.0 * k,
+                "Track one from the Quest Log or Find Quests, or let DreamWeave pick one.",
+            );
+            let b = Rect::new(r.x, r.y + 48.0 * k, 190.0 * k, 26.0 * k);
+            if kit::button(p, ctx, b, "Track a Random Quest", true) {
+                self.quest_request(quests::op::RANDOM, 0, "", pg.now, out);
+            }
+            let b2 = Rect::new(b.right() + 8.0 * k, b.y, 170.0 * k, 26.0 * k);
+            if kit::button(p, ctx, b2, "Open the Quest Log", true) {
+                self.quest_view = 1;
+                self.log_page = 0;
+                self.read_log(pg.now, out);
+            }
+            self.stamps_strip(p, r, st);
+            return;
+        };
+        let mut y = r.y;
+        titled(p, &st.head, r.x, y, Mark::Piece("menu.journal"), &t.title);
+        y += 24.0 * k;
+        let mut about = vec![format!("{} quest", t.kind.word())];
+        if t.levels.0 > 0 || t.levels.1 > 0 {
+            about.push(levels(t.levels.0, t.levels.1));
+        }
+        let wall = pg.state.wall;
+        if t.complete {
+            about.push(match self.quests.until(t.available_at, wall) {
+                Some(s) => format!("done, again in {}", span(s)),
+                None => "done".to_owned(),
+            });
+        } else if t.season_closed {
+            about.push("out of season".to_owned());
+        }
+        p.text(&st.dim, r.x, y, &about.join("  ·  "));
+        y += 24.0 * k;
+        let current = t.current();
+        let w = r.w;
+        let foot = r.bottom() - 26.0 * k - 72.0 * k;
+        for (i, s) in t.steps.iter().enumerate() {
+            if s.state == quests::StepState::Hidden || y > foot {
+                continue;
+            }
+            y = self.step_row(
+                p,
+                ctx,
+                r.x,
+                y,
+                w,
+                s,
+                &(i + 1).to_string(),
+                current == Some(i),
+                (i, None),
+                pg,
+                st,
+                out,
+            );
+            // The quest this step wraps, under it.
+            if let Some(subs) = t
+                .subs
+                .as_ref()
+                .filter(|s| usize::from(s.parent) == i && !t.complete)
+            {
+                for (j, sub) in subs.steps.iter().enumerate() {
+                    if sub.state == quests::StepState::Hidden || y > foot {
+                        continue;
+                    }
+                    #[allow(clippy::cast_possible_truncation)]
+                    let letter = char::from(b'a' + (j as u8 % 26));
+                    let on = subs.current.map(usize::from) == Some(j);
+                    y = self.step_row(
+                        p,
+                        ctx,
+                        r.x + 24.0 * k,
+                        y,
+                        w - 24.0 * k,
+                        sub,
+                        &format!("{}{letter}", i + 1),
+                        on,
+                        (i, Some(j)),
+                        pg,
+                        st,
+                        out,
+                    );
+                }
+            }
+            // The way there, leg by leg, under the step the player is on.
+            if current == Some(i) && self.quests.showing_way {
+                if let Some(quests::Route::Legs { current: at, legs }) = &self.quests.route {
+                    for (j, leg) in legs.iter().enumerate() {
+                        let mut style = st.dim;
+                        if j == usize::from(*at) {
+                            style.colour = GOLD;
+                        }
+                        p.text(
+                            &style,
+                            r.x + 48.0 * k,
+                            y,
+                            &format!("{}. {}", j + 1, leg.label),
+                        );
+                        y += 17.0 * k;
+                    }
+                }
+            }
+        }
+        if !t.rewards.is_empty() && y < foot {
+            y += 6.0 * k;
+            titled(
+                p,
+                &st.card,
+                r.x,
+                y,
+                Mark::Piece("menu.inventory"),
+                "Rewards",
+            );
+            y += 22.0 * k;
+            for line in p.wrap(&st.text, &t.rewards.join("  ·  "), w) {
+                p.text(&st.text, r.x, y, &line);
+                y += 17.0 * k;
+            }
+        }
+        // Its buttons, and the stamps under them.
+        let by = r.bottom() - 72.0 * k - 30.0 * k;
+        let mut labels = vec![
+            "Untrack",
+            if self.quests.showing_way {
+                "Hide the Way"
+            } else {
+                "Show the Way"
+            },
+        ];
+        let wiki = t.wiki.starts_with("https://") || t.wiki.starts_with("http://");
+        if wiki {
+            labels.push("Open Wiki Page");
+        }
+        if t.manual_finish && !t.complete {
+            labels.push("I Have Done It");
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let bw = (w - 8.0 * k * (labels.len() - 1) as f32) / labels.len() as f32;
+        for (i, label) in labels.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let b = Rect::new(r.x + (bw + 8.0 * k) * i as f32, by, bw, 26.0 * k);
+            let lit = *label == "Hide the Way";
+            if kit::button_lit(p, ctx, b, label, true, lit) {
+                match *label {
+                    "Untrack" => {
+                        self.quest_request(quests::op::UNTRACK, 0, "", pg.now, out);
+                    }
+                    "Show the Way" => self.show_way(true, out),
+                    "Hide the Way" => self.show_way(false, out),
+                    "Open Wiki Page" => {
+                        out.requests
+                            .push(pyreal_client_contract::UiRequest::ChatLinkClicked(
+                                t.wiki.clone(),
+                            ))
+                    }
+                    _ => {
+                        self.quest_request(quests::op::DONE, 0, "", pg.now, out);
+                    }
+                }
+            }
+        }
+        if let Some(quests::Route::Cleared(why)) = self.quests.route {
+            let says = match why {
+                2 => "You have arrived.",
+                3 => "The quest's target is gone.",
+                4 => "DreamWeave found no way there.",
+                5 => "It is in another realm.",
+                6 => "It cannot be reached from here.",
+                _ => "",
+            };
+            p.text(&st.dim, r.x, by - 20.0 * k, says);
+        }
+        self.stamps_strip(p, r, st);
+    }
+
+    /// One step: its mark, its words, its count, and a box to mark it done where DreamWeave lets
+    /// it be marked. Where the next row starts.
+    #[allow(clippy::too_many_arguments)]
+    fn step_row(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        s: &quests::Step,
+        number: &str,
+        current: bool,
+        at: (usize, Option<usize>),
+        pg: &Page<'_>,
+        st: &Styles,
+        out: &mut Outcome,
+    ) -> f32 {
+        let k = p.scale;
+        let m = match s.state {
+            quests::StepState::Done => Mark::Piece("control.check"),
+            _ if current => Mark::Piece("focus.pointer"),
+            _ => Mark::Piece("control.box"),
+        };
+        mark(p, m, Rect::new(x, y, 16.0 * k, 16.0 * k));
+        let mut style = if s.state == quests::StepState::Done {
+            st.dim
+        } else {
+            st.text
+        };
+        if current {
+            style.colour = GOLD;
+        }
+        let mut words = format!("{number}. {}", s.text);
+        if s.optional {
+            words.push_str(" (optional)");
+        }
+        let right = 110.0 * k;
+        let lines = p.wrap(&style, &words, w - 24.0 * k - right);
+        for (j, line) in lines.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            p.text(&style, x + 24.0 * k, y + 16.0 * k * j as f32, line);
+        }
+        if let Some((have, need)) = s.counter {
+            p.text_in(
+                &st.card,
+                Rect::new(x, y, w - 30.0 * k, 16.0 * k),
+                Align::Right,
+                &format!("{have} / {need}"),
+            );
+        }
+        if s.markable || s.marked {
+            let b = Rect::new(x + w - 20.0 * k, y - 1.0 * k, 18.0 * k, 18.0 * k);
+            if kit::checkbox(p, ctx, b, s.marked).is_some() {
+                let page = u16::try_from(at.0).unwrap_or(0)
+                    | at.1.map_or(0, |j| u16::try_from(j + 1).unwrap_or(0) << 8);
+                let id = self
+                    .quests
+                    .tracked
+                    .as_ref()
+                    .map(|t| t.id.clone())
+                    .unwrap_or_default();
+                let op = if s.marked {
+                    quests::op::UNMARK
+                } else {
+                    quests::op::MARK
+                };
+                self.quest_request(op, page, &id, pg.now, out);
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let tall = 16.0 * k * lines.len().max(1) as f32;
+        y + tall + 8.0 * k
+    }
+
+    /// The quest stamps along the foot of the tracked quest's view.
+    fn stamps_strip(&self, p: &mut Painter<'_>, r: Rect, st: &Styles) {
+        let k = p.scale;
+        let Some(s) = self.quests.stamps.as_ref().filter(|s| s.enabled) else {
+            return;
+        };
+        let foot = Rect::new(r.x, r.bottom() - 64.0 * k, r.w, 64.0 * k);
+        kit::card(p, foot);
+        let c = Rect::new(
+            foot.x + 12.0 * k,
+            foot.y + 8.0 * k,
+            foot.w - 24.0 * k,
+            foot.h - 16.0 * k,
+        );
+        titled(
+            p,
+            &st.card,
+            c.x,
+            c.y,
+            Mark::Piece("icon.stamp"),
+            "Quest Stamps",
+        );
+        p.text(
+            &st.dim,
+            c.x + 150.0 * k,
+            c.y,
+            &format!(
+                "{} on this account  ·  {} by this character",
+                s.account, s.own
+            ),
+        );
+        if let Some(next) = s.next() {
+            #[allow(clippy::cast_precision_loss)]
+            let fill = s.account as f32 / next.threshold.max(1) as f32;
+            kit::gauge(
+                p,
+                Rect::new(c.x, c.y + 24.0 * k, c.w * 0.55, 10.0 * k),
+                fill,
+                GOLD,
+            );
+            let to_go = next.threshold.saturating_sub(s.account);
+            p.text(
+                &st.dim,
+                c.x + c.w * 0.55 + 10.0 * k,
+                c.y + 20.0 * k,
+                &format!("Next: {}, {to_go} to go", next.threshold),
+            );
+        }
+        let gems = s.gems_waiting();
+        if gems > 0 {
+            let says = if gems == 1 {
+                "1 portal gem to claim".to_owned()
+            } else {
+                format!("{gems} portal gems to claim")
+            };
+            p.text_in(
+                &st.text,
+                Rect::new(c.x, c.y, c.w, 16.0 * k),
+                Align::Right,
+                &says,
+            );
+        }
+    }
+
+    fn log_view(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: &Page<'_>,
+        st: &Styles,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let lw = 300.0 * k;
+        let list = Rect::new(r.x, r.y, lw, r.h);
+        kit::well(p, list);
+        let Some(log) = self.quests.log.clone() else {
+            p.text_in(&st.dim, list, Align::Centre, "Reading the quest log...");
+            return;
+        };
+        let rows: Vec<(String, String, String, Mark, u32)> = log
+            .entries
+            .iter()
+            .map(|e| {
+                let (state, m, colour) = log_state(e, &self.quests, pg.state.wall);
+                (
+                    e.title.clone(),
+                    state,
+                    format!("{}  ·  {}", e.kind.word(), levels(e.levels.0, e.levels.1)),
+                    m,
+                    colour,
+                )
+            })
+            .collect();
+        if let Some(i) = self.list_rows(p, ctx, list, &rows, self.log_chosen, st) {
+            self.log_chosen = Some(i);
+        }
+        // The quest chosen.
+        let x = list.right() + 14.0 * k;
+        let w = r.right() - x;
+        let Some(e) = self.log_chosen.and_then(|i| log.entries.get(i)).cloned() else {
+            p.text(&st.dim, x, r.y + 4.0 * k, "Choose a quest to see it.");
+            return;
+        };
+        let mut y = r.y;
+        p.text(&st.head, x, y, &e.title);
+        y += 26.0 * k;
+        let (state, _, _) = log_state(&e, &self.quests, pg.state.wall);
+        for line in [
+            format!(
+                "{} quest, {}",
+                e.kind.word(),
+                levels(e.levels.0, e.levels.1)
+            ),
+            state,
+            if e.exclusive {
+                "Exclusive: it cannot be done beside certain others.".to_owned()
+            } else {
+                String::new()
+            },
+            if e.max_solves {
+                "You have done it as often as it allows.".to_owned()
+            } else {
+                String::new()
+            },
+        ] {
+            if !line.is_empty() {
+                for l in p.wrap(&st.text, &line, w) {
+                    p.text(&st.text, x, y, &l);
+                    y += 17.0 * k;
+                }
+            }
+        }
+        let b = Rect::new(x, r.bottom() - 26.0 * k, w.min(200.0 * k), 26.0 * k);
+        if kit::button(
+            p,
+            ctx,
+            b,
+            if e.tracked {
+                "Tracked"
+            } else {
+                "Track This Quest"
+            },
+            !e.tracked,
+        ) {
+            self.quest_request(quests::op::TRACK, 0, &e.id, pg.now, out);
+            self.quest_view = 0;
+        }
+    }
+
+    fn find_view(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: &Page<'_>,
+        st: &Styles,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let lw = 300.0 * k;
+        let filters = ["Can Do Now", "Started", "All"];
+        if let Some(i) = kit::radios(
+            p,
+            ctx,
+            Rect::new(r.x, r.y, r.w * 0.7, 22.0 * k),
+            &filters,
+            Some(self.find_filter),
+        ) {
+            self.find_filter = i;
+            self.find_chosen = None;
+            self.quest_scroll = 0.0;
+        }
+        // The order: by level or by experience, lowest or highest first.
+        let sy = r.y + 28.0 * k;
+        p.text_in(
+            &st.dim,
+            Rect::new(r.x, sy, 60.0 * k, 24.0 * k),
+            Align::Left,
+            "Sort by",
+        );
+        let by = ["LVL", "XP"];
+        for (i, label) in by.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let b = Rect::new(r.x + 60.0 * k + 58.0 * k * i as f32, sy, 52.0 * k, 24.0 * k);
+            if kit::button_lit(p, ctx, b, label, true, self.find_sort == i) {
+                self.find_sort = i;
+                self.quest_scroll = 0.0;
+            }
+            if ctx.over(&b) {
+                let says = if i == 0 {
+                    "Sort by level"
+                } else {
+                    "Sort by experience"
+                };
+                self.tip = Some((says.to_owned(), Vec::new()));
+            }
+        }
+        // The order: an arrow up for lowest first, down for highest first.
+        let dir = Rect::new(r.x + 60.0 * k + 116.0 * k, sy, 38.0 * k, 24.0 * k);
+        if kit::button(p, ctx, dir, "", true) {
+            self.find_descending = !self.find_descending;
+            self.quest_scroll = 0.0;
+        }
+        sort_glyph(
+            p,
+            Rect::new(dir.x + 10.0 * k, dir.y + 4.0 * k, 18.0 * k, 16.0 * k),
+            self.find_descending,
+        );
+        if ctx.over(&dir) {
+            let says = if self.find_descending {
+                "Highest first"
+            } else {
+                "Lowest first"
+            };
+            self.tip = Some((
+                says.to_owned(),
+                vec!["Click to turn the order round.".to_owned()],
+            ));
+        }
+        let list = Rect::new(r.x, r.y + 60.0 * k, lw, r.h - 60.0 * k);
+        kit::well(p, list);
+        let c = self.quests.catalog.clone();
+        if c.entries.is_empty() {
+            let says = if self.quests.version < 3 {
+                "DreamWeave sends no quest catalog to this client."
+            } else {
+                "Reading every quest..."
+            };
+            p.text_in(&st.dim, list, Align::Centre, says);
+            return;
+        }
+        let mut shown: Vec<usize> = (0..c.entries.len())
+            .filter(|i| {
+                let s = c.status.get(*i).copied().flatten();
+                match self.find_filter {
+                    0 => s.is_some_and(|s| {
+                        s.eligible && !s.locked && !s.out_of_season && !s.started && s.group != 3
+                    }),
+                    1 => s.is_some_and(|s| s.started && !s.complete),
+                    _ => true,
+                }
+            })
+            .collect();
+        // A quest with no level or experience to go by stays at the end either way.
+        let key = |i: &usize| {
+            let e = &c.entries[*i];
+            if self.find_sort == 0 {
+                (
+                    e.levels.0 == 0 && e.levels.1 == 0,
+                    u64::from(e.levels.0) << 16 | u64::from(e.levels.1),
+                )
+            } else {
+                let xp = e.experience();
+                (xp == 0, xp)
+            }
+        };
+        shown.sort_by(|a, b| {
+            let (ka, kb) = (key(a), key(b));
+            ka.0.cmp(&kb.0).then(if self.find_descending {
+                kb.1.cmp(&ka.1)
+            } else {
+                ka.1.cmp(&kb.1)
+            })
+        });
+        let rows: Vec<(String, String, String, Mark, u32)> = shown
+            .iter()
+            .map(|i| {
+                let e = &c.entries[*i];
+                let s = c.status.get(*i).copied().flatten();
+                let (state, m, colour) = status_words(s);
+                (
+                    e.title.clone(),
+                    state.to_owned(),
+                    levels(e.levels.0, e.levels.2),
+                    m,
+                    colour,
+                )
+            })
+            .collect();
+        let chosen = self
+            .find_chosen
+            .and_then(|c| shown.iter().position(|i| *i == c));
+        if let Some(i) = self.list_rows(p, ctx, list, &rows, chosen, st) {
+            self.find_chosen = shown.get(i).copied();
+        }
+        let x = list.right() + 14.0 * k;
+        let w = r.right() - x;
+        let Some(i) = self.find_chosen else {
+            p.text(
+                &st.dim,
+                x,
+                list.y + 4.0 * k,
+                &format!("{} quests. Choose one to see it.", shown.len()),
+            );
+            return;
+        };
+        let e = c.entries[i].clone();
+        let s = c.status.get(i).copied().flatten();
+        let mut y = list.y;
+        p.text(&st.head, x, y, &e.title);
+        y += 26.0 * k;
+        let mut lines = vec![format!(
+            "Levels {}, best at {}",
+            levels(e.levels.0, e.levels.2),
+            e.levels.1
+        )];
+        if !e.giver.is_empty() {
+            lines.push(format!("Given by {}", e.giver));
+        }
+        lines.push(status_words(s).0.to_owned());
+        if !e.rewards.is_empty() {
+            lines.push(format!("Rewards: {}", e.rewards.join(", ")));
+        }
+        if !e.requires.is_empty() {
+            lines.push(format!("Comes after: {}", e.requires.join(", ")));
+        }
+        if e.season.is_some() {
+            lines.push("Seasonal: open only while its event is on.".to_owned());
+        }
+        for line in lines {
+            for l in p.wrap(&st.text, &line, w) {
+                p.text(&st.text, x, y, &l);
+                y += 17.0 * k;
+            }
+            y += 3.0 * k;
+        }
+        let tracked = s.is_some_and(|s| s.tracked);
+        let b = Rect::new(x, r.bottom() - 26.0 * k, w.min(200.0 * k), 26.0 * k);
+        if kit::button(
+            p,
+            ctx,
+            b,
+            if tracked {
+                "Tracked"
+            } else {
+                "Track This Quest"
+            },
+            !tracked,
+        ) {
+            self.quest_request(quests::op::TRACK, 0, &e.id, pg.now, out);
+            self.quest_view = 0;
+        }
+    }
+
+    /// The quest stamp ladder: the counts, the next milestone, what the rungs add up to and every
+    /// rung, five hundred stamps to a line.
+    fn stamps_view(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, r: Rect, st: &Styles) {
+        let k = p.scale;
+        let Some(s) = self.quests.stamps.clone() else {
+            p.text(
+                &st.dim,
+                r.x,
+                r.y,
+                "DreamWeave has not sent the quest stamps yet.",
+            );
+            return;
+        };
+        if !s.enabled {
+            p.text(
+                &st.dim,
+                r.x,
+                r.y,
+                "Quest stamp milestones are off on this server.",
+            );
+            return;
+        }
+        // The counts.
+        titled(
+            p,
+            &st.head,
+            r.x,
+            r.y,
+            Mark::Piece("icon.stamp"),
+            "Quest Stamps",
+        );
+        let left = Rect::new(r.x, r.y + 30.0 * k, 220.0 * k, 16.0 * k);
+        let mut y = left.y;
+        for (label, v) in [("On this account", s.account), ("By this character", s.own)] {
+            p.text(&st.text, left.x, y, label);
+            let mut vs = st.text;
+            vs.colour = GOLD;
+            p.text_in(
+                &vs,
+                Rect::new(left.x, y, left.w, left.h),
+                Align::Right,
+                &abilities::num(u64::from(v)),
+            );
+            y += 19.0 * k;
+        }
+        if s.high_water > s.account {
+            let best = format!(
+                "Milestones count your best, {}.",
+                abilities::num(u64::from(s.high_water))
+            );
+            p.text(&st.dim, left.x, y, &best);
+        }
+        // The next milestone.
+        let nx = left.right() + 30.0 * k;
+        let next = Rect::new(nx, r.y + 4.0 * k, r.right() - nx, 70.0 * k);
+        if let (Some(row), Some((fill, to_go))) = (s.next(), s.progress()) {
+            let title = format!(
+                "Next milestone at {}",
+                abilities::num(u64::from(row.threshold))
+            );
+            p.text(&st.card, next.x, next.y, &title);
+            p.text_in(
+                &st.dim,
+                Rect::new(next.x, next.y + 2.0 * k, next.w, 16.0 * k),
+                Align::Right,
+                &format!("{} to go", abilities::num(u64::from(to_go))),
+            );
+            kit::gauge(
+                p,
+                Rect::new(next.x, next.y + 22.0 * k, next.w, 10.0 * k),
+                fill,
+                GOLD,
+            );
+            let mut x = next.x;
+            for c in chips(&row.label) {
+                let w = chip_w(p, &st.small, &c);
+                if x + w > next.right() {
+                    break;
+                }
+                chip(
+                    p,
+                    &st.small,
+                    Rect::new(x, next.y + 38.0 * k, w, 13.0 * k),
+                    &c,
+                );
+                x += w + 4.0 * k;
+            }
+        } else {
+            p.text(&st.card, next.x, next.y, "Every milestone reached");
+        }
+        let waiting = s.gems_waiting();
+        if waiting > 0 {
+            let mut gs = st.text;
+            gs.colour = GREEN;
+            let says = if waiting == 1 {
+                "A portal gem is waiting at Deed-Counter Watari Jun.".to_owned()
+            } else {
+                format!("{waiting} portal gems are waiting at Deed-Counter Watari Jun.")
+            };
+            p.text(&gs, next.x, next.y + 58.0 * k, &says);
+        }
+        // What the ladder adds up to: received so far, of the whole ladder.
+        let mut tiles: Vec<(String, String, String)> = s
+            .totals()
+            .into_iter()
+            .map(|(name, unit, got, all)| {
+                (
+                    format!("+{}{unit}", amount(got)),
+                    format!("of +{}{unit}", amount(all)),
+                    bonus_name(&name),
+                )
+            })
+            .collect();
+        let gems = s.rows.iter().filter(|r| r.gem).count();
+        if gems > 0 {
+            let claimed = s.rows.iter().filter(|r| r.gem && r.gem_claimed).count();
+            tiles.push((
+                claimed.to_string(),
+                format!("of {gems}"),
+                "Portal gems".to_owned(),
+            ));
+        }
+        let ty = r.y + 98.0 * k;
+        let th = 46.0 * k;
+        if !tiles.is_empty() {
+            let gap = 8.0 * k;
+            #[allow(clippy::cast_precision_loss)]
+            let tw = (r.w - gap * (tiles.len() - 1) as f32) / tiles.len() as f32;
+            for (i, (got, all, name)) in tiles.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let t = Rect::new(r.x + (tw + gap) * i as f32, ty, tw, th);
+                kit::well(p, t);
+                let mut gs = st.head;
+                gs.colour = GOLD;
+                let gw = p.measure(&gs, got);
+                let aw = p.measure(&st.dim, all);
+                let x = t.x + (t.w - gw - aw - 6.0 * k) / 2.0;
+                p.text(&gs, x, t.y + 4.0 * k, got);
+                p.text(&st.dim, x + gw + 6.0 * k, t.y + 8.0 * k, all);
+                p.text_in(
+                    &st.dim,
+                    Rect::new(t.x, t.y + 26.0 * k, t.w, 14.0 * k),
+                    Align::Centre,
+                    name,
+                );
+            }
+        }
+        // Every rung, five hundred stamps to a line.
+        let foot = 18.0 * k;
+        let top = if tiles.is_empty() {
+            ty
+        } else {
+            ty + th + 10.0 * k
+        };
+        let list = Rect::new(r.x, top, r.w, r.bottom() - top - foot);
+        kit::well(p, list);
+        let inner = Rect::new(
+            list.x + 4.0 * k,
+            list.y + 4.0 * k,
+            list.w - 8.0 * k,
+            list.h - 8.0 * k,
+        );
+        let mut bands: Vec<(u32, Vec<&quests::StampRow>)> = Vec::new();
+        for row in &s.rows {
+            let band = row.threshold.saturating_sub(1) / BAND;
+            match bands.last_mut() {
+                Some((b, rows)) if *b == band => rows.push(row),
+                _ => bands.push((band, vec![row])),
+            }
+        }
+        let band_h = |rows: &[&quests::StampRow]| {
+            let most = rows
+                .iter()
+                .map(|r| chips(&r.label).len())
+                .max()
+                .unwrap_or(0);
+            #[allow(clippy::cast_precision_loss)]
+            let h = (40.0 + 15.0 * most as f32 + 10.0) * k;
+            h
+        };
+        let content: f32 = bands.iter().map(|(_, rows)| band_h(rows)).sum();
+        let offset = kit::scroll(p, ctx, inner, content, &mut self.stamp_scroll);
+        let bar = scroll_room(p, inner, content);
+        let next_at = s.next().map(|n| n.threshold);
+        p.list.push_clip(inner);
+        let mut y = inner.y - offset;
+        let label_w = 70.0 * k;
+        for (band, rows) in &bands {
+            let h = band_h(rows);
+            let b = Rect::new(inner.x, y, inner.w - bar, h);
+            y += h;
+            if b.bottom() < inner.y || b.y > inner.bottom() {
+                continue;
+            }
+            let mut ls = st.card;
+            ls.colour = GOLD;
+            p.text(
+                &ls,
+                b.x + 6.0 * k,
+                b.y + 4.0 * k,
+                &format!("{} -", abilities::num(u64::from(band * BAND + 1))),
+            );
+            p.text(
+                &ls,
+                b.x + 6.0 * k,
+                b.y + 21.0 * k,
+                &abilities::num(u64::from((band + 1) * BAND)),
+            );
+            let span = Rect::new(b.x + label_w, b.y, b.w - label_w, h);
+            #[allow(clippy::cast_precision_loss)]
+            let cw = span.w / rows.len().max(1) as f32;
+            let line_y = (b.y + 10.0 * k).round();
+            p.fill(
+                Rect::new(span.x, line_y, span.w, (2.0 * k).round()),
+                0xFF8A_6A3A,
+            );
+            for (i, row) in rows.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let col = Rect::new(span.x + cw * i as f32, b.y, cw, h);
+                let cx = col.x + cw / 2.0;
+                let cy = line_y + 1.0 * k;
+                let is_next = next_at == Some(row.threshold);
+                let rim = if is_next { 0xFFFF_F0B8 } else { GOLD };
+                kit::disc(p, cx, cy, 7.0 * k, rim);
+                if !row.reached {
+                    kit::disc(p, cx, cy, 5.0 * k, 0xFF16_1410);
+                }
+                let mut ts = st.card;
+                ts.colour = if row.reached || is_next {
+                    GOLD
+                } else {
+                    0xFFD8_CDB0
+                };
+                p.text_in(
+                    &ts,
+                    Rect::new(col.x, b.y + 19.0 * k, col.w, 16.0 * k),
+                    Align::Centre,
+                    &abilities::num(u64::from(row.threshold)),
+                );
+                // Each chip as wide as its words, centred under the rung.
+                let mut cy = b.y + 40.0 * k;
+                for c in chips(&row.label) {
+                    let w = chip_w(p, &st.small, &c).min(col.w - 4.0 * k);
+                    chip(p, &st.small, Rect::new(cx - w / 2.0, cy, w, 13.0 * k), &c);
+                    cy += 15.0 * k;
+                }
+                if ctx.over(&col) && ctx.over(&inner) {
+                    let mut lines: Vec<String> =
+                        row.label.split(',').map(|l| l.trim().to_owned()).collect();
+                    lines.push(if row.reached {
+                        "Received.".to_owned()
+                    } else {
+                        format!(
+                            "{} stamps to go.",
+                            abilities::num(u64::from(row.threshold.saturating_sub(s.high_water)))
+                        )
+                    });
+                    if row.gem && row.reached {
+                        lines.push(
+                            if row.gem_claimed {
+                                "Portal gem claimed."
+                            } else {
+                                "Portal gem waiting to be claimed."
+                            }
+                            .to_owned(),
+                        );
+                    }
+                    self.tip = Some((
+                        format!("{} stamps", abilities::num(u64::from(row.threshold))),
+                        lines,
+                    ));
+                }
+            }
+        }
+        p.list.pop_clip();
+        p.text(
+            &st.dim,
+            r.x,
+            r.bottom() - 14.0 * k,
+            "Portal gems, crates and packs are claimed from Deed-Counter Watari Jun in the Marketplace.",
+        );
+    }
+
+    /// A scrolling list of quests, two lines each: title and state, then what kind of quest. The
+    /// row clicked.
+    fn list_rows(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        list: Rect,
+        rows: &[(String, String, String, Mark, u32)],
+        chosen: Option<usize>,
+        st: &Styles,
+    ) -> Option<usize> {
+        let k = p.scale;
+        let row_h = 40.0 * k;
+        let inner = Rect::new(
+            list.x + 4.0 * k,
+            list.y + 4.0 * k,
+            list.w - 8.0 * k,
+            list.h - 8.0 * k,
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let content = row_h * rows.len() as f32;
+        let offset = kit::scroll(p, ctx, inner, content, &mut self.quest_scroll);
+        let bar = scroll_room(p, inner, content);
+        p.list.push_clip(inner);
+        let mut got = None;
+        for (i, (title, state, kind, m, colour)) in rows.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let y = inner.y - offset + row_h * i as f32;
+            if y + row_h < inner.y || y > inner.bottom() {
+                continue;
+            }
+            let row = Rect::new(inner.x, y, inner.w - bar, row_h);
+            if chosen == Some(i) {
+                p.fill(row, 0x40C8_A862);
+            } else if ctx.over(&row) && ctx.over(&inner) {
+                p.fill(row, 0x20FF_FFFF);
+            }
+            if ctx.input.clicked(&row) && ctx.over(&inner) {
+                got = Some(i);
+            }
+            mark(
+                p,
+                *m,
+                Rect::new(row.x + 4.0 * k, y + 11.0 * k, 18.0 * k, 18.0 * k),
+            );
+            p.text(&st.text, row.x + 28.0 * k, y + 3.0 * k, title);
+            let mut sd = st.dim;
+            sd.colour = *colour;
+            p.text(&sd, row.x + 28.0 * k, y + 21.0 * k, state);
+            p.text_in(
+                &st.dim,
+                Rect::new(row.x, y + 21.0 * k, row.w - 6.0 * k, 16.0 * k),
+                Align::Right,
+                kind,
+            );
+        }
+        p.list.pop_clip();
+        got
+    }
+
+    fn abilities_page(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        pg: &Page<'_>,
+        st: &Styles,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let a = self.abilities.clone();
+        // Points, and buying more.
+        let avail = a.available.map_or("...".to_owned(), |v| v.to_string());
+        p.text(&st.number, r.x, r.y, &avail);
+        let w = p.measure(&st.number, &avail) + 8.0 * k;
+        p.text(&st.text, r.x + w, r.y + 2.0 * k, "points to spend");
+        let earned = a
+            .earned
+            .map_or(String::new(), |e| format!("{e} earned in all"));
+        p.text(&st.dim, r.x + w, r.y + 18.0 * k, &earned);
+        let banked = self
+            .bank
+            .luminance
+            .and_then(|l| u64::try_from(l).ok())
+            .unwrap_or(0);
+        let lanes = [
+            ("Luminance", a.luminance, banked, "banked"),
+            (
+                "Experience",
+                a.experience,
+                pg.state.unassigned_xp,
+                "unassigned",
+            ),
+        ];
+        let lx = r.x + 150.0 * k;
+        let lw = (r.right() - lx - 8.0 * k) / 2.0;
+        for (i, (title, lane, have, word)) in lanes.into_iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let box_ = Rect::new(lx + (lw + 8.0 * k) * i as f32, r.y - 2.0 * k, lw, 62.0 * k);
+            kit::well(p, box_);
+            let c = Rect::new(
+                box_.x + 8.0 * k,
+                box_.y + 5.0 * k,
+                box_.w - 16.0 * k,
+                box_.h - 10.0 * k,
+            );
+            let bought = lane.bought.unwrap_or(0);
+            let next = lane.next.unwrap_or_else(|| lane.curve.cost(bought + 1));
+            p.text(&st.card, c.x, c.y, &format!("Buy with {title}"));
+            let (can, _) = lane.curve.affordable(bought, have);
+            p.text(
+                &st.dim,
+                c.x,
+                c.y + 18.0 * k,
+                &format!("Next point costs {}", short(next)),
+            );
+            p.text(
+                &st.dim,
+                c.x,
+                c.y + 34.0 * k,
+                &format!("{} {word}, buys {can}", short(have)),
+            );
+            let b = Rect::new(c.right() - 74.0 * k, c.y - 2.0 * k, 74.0 * k, 20.0 * k);
+            if i == 1 {
+                let open = a.xp_unlock.is_none() && pg.state.level >= 275;
+                if kit::button(p, ctx, b, "Buy 1", open && can > 0) {
+                    out.chat.push("/abilities buyxp 1".to_owned());
+                    self.want(Ask::AbilityPoints);
+                }
+            }
+        }
+        // The abilities.
+        let top = r.y + 72.0 * k;
+        let filters = ["All", "Learned", "Combat", "Skills", "Attributes", "Vitals"];
+        let tabs = Rect::new(r.x, top, r.w, 24.0 * k);
+        let page = Rect::new(r.x, tabs.bottom(), r.w, r.bottom() - tabs.bottom());
+        let before = self.ability_filter;
+        kit::inner_tabs_on(p, ctx, tabs, page, &filters, &mut self.ability_filter);
+        if self.ability_filter != before {
+            self.ability_scroll = 0.0;
+        }
+        let lw = 236.0 * k;
+        let list = Rect::new(r.x, page.y + 6.0 * k, lw, page.h - 6.0 * k);
+        kit::well(p, list);
+        let shown: Vec<usize> = self
+            .catalog
+            .abilities
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| match self.ability_filter {
+                1 => a.rank > 0,
+                2 => a.family == "Combat",
+                3 => a.family == "Enhanced Skill",
+                4 => a.family == "Enhanced Attribute",
+                5 => a.family == "Enhanced Vital",
+                _ => true,
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let row_h = 22.0 * k;
+        let inner = Rect::new(
+            list.x + 4.0 * k,
+            list.y + 4.0 * k,
+            list.w - 8.0 * k,
+            list.h - 8.0 * k,
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let content = row_h * shown.len() as f32;
+        let offset = kit::scroll(p, ctx, inner, content, &mut self.ability_scroll);
+        let bar = scroll_room(p, inner, content);
+        p.list.push_clip(inner);
+        for (n, i) in shown.into_iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let y = inner.y - offset + row_h * n as f32;
+            if y + row_h < inner.y || y > inner.bottom() {
+                continue;
+            }
+            let ab = self.catalog.abilities[i].clone();
+            let row = Rect::new(inner.x, y, inner.w - bar, row_h);
+            if self.ability == Some(i) {
+                p.fill(row, 0x40C8_A862);
+            } else if ctx.over(&row) && ctx.over(&inner) {
+                p.fill(row, 0x20FF_FFFF);
+            }
+            if ctx.input.clicked(&row) && ctx.over(&inner) {
+                self.choose_ability(i);
+            }
+            let style = if ab.rank > 0 { st.text } else { st.dim };
+            p.text_in(
+                &style,
+                Rect::new(row.x + 6.0 * k, y, row.w * 0.7, row_h),
+                Align::Left,
+                &ab.display,
+            );
+            let rank = if ab.coming_soon {
+                "Soon".to_owned()
+            } else {
+                format!("{}/{}", ab.rank, ab.max)
+            };
+            p.text_in(
+                &st.dim,
+                Rect::new(row.x, y, row.w - 6.0 * k, row_h),
+                Align::Right,
+                &rank,
+            );
+        }
+        p.list.pop_clip();
+        // The one chosen.
+        let x = list.right() + 14.0 * k;
+        let w = r.right() - x;
+        let Some(ab) = self
+            .ability
+            .and_then(|i| self.catalog.abilities.get(i))
+            .cloned()
+        else {
+            p.text(
+                &st.dim,
+                x,
+                list.y + 8.0 * k,
+                "Choose an ability to see what it does.",
+            );
+            return;
+        };
+        let mut y = list.y + 4.0 * k;
+        p.text(&st.head, x, y, &ab.display);
+        y += 24.0 * k;
+        p.text(&st.dim, x, y, &ab.family);
+        // A pip for each rank, lit for those held.
+        let pip = 14.0 * k;
+        for n in 0..ab.max {
+            #[allow(clippy::cast_precision_loss)]
+            let pr = Rect::new(
+                x + w - (pip + 4.0 * k) * (ab.max - n) as f32,
+                y + 1.0 * k,
+                pip,
+                pip,
+            );
+            p.fill(pr, if n < ab.rank { GOLD } else { 0xFF2A_3038 });
+            p.outline(pr, 1.0, 0xFF8A_6A3A);
+        }
+        y += 24.0 * k;
+        let text = if ab.info.is_empty() {
+            vec!["Reading what it does...".to_owned()]
+        } else {
+            ab.info.clone()
+        };
+        for para in &text {
+            for line in p.wrap(&st.text, para, w) {
+                p.text(&st.text, x, y, &line);
+                y += 17.0 * k;
+            }
+            y += 3.0 * k;
+        }
+        y += 6.0 * k;
+        let next = if ab.coming_soon {
+            "Not out yet.".to_owned()
+        } else {
+            match ab.next_cost {
+                Some(c) => format!(
+                    "Rank {} costs {c} point{}.",
+                    ab.rank + 1,
+                    if c == 1 { "" } else { "s" }
+                ),
+                None => "You hold every rank.".to_owned(),
+            }
+        };
+        p.text(&st.card, x, y, &next);
+        let by = list.bottom() - 26.0 * k;
+        let bw = (w - 16.0 * k) / 3.0;
+        let b1 = Rect::new(x, by, bw, 26.0 * k);
+        let b2 = Rect::new(x + bw + 8.0 * k, by, bw, 26.0 * k);
+        let b3 = Rect::new(x + 2.0 * (bw + 8.0 * k), by, bw, 26.0 * k);
+        if kit::button(
+            p,
+            ctx,
+            b1,
+            "Raise on Website",
+            !ab.coming_soon && ab.next_cost.is_some(),
+        ) {
+            self.web_pending = Some((0, pg.now));
+            self.want(Ask::WebLogin);
+        }
+        if kit::button(p, ctx, b2, "Go to Trainers", !ab.coming_soon) {
+            out.chat.push("/dn".to_owned());
+        }
+        if kit::button_danger(p, ctx, b3, "Unlearn", ab.rank > 0) {
+            out.chat.push(format!("/abilities unlearn {}", ab.name));
+            self.want(Ask::AbilityPoints);
+        }
+        p.text(
+            &st.dim,
+            x,
+            by - 20.0 * k,
+            "Unlearning refunds its points. DreamWeave asks first.",
+        );
+    }
+
+    fn server_page(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        r: Rect,
+        st: &Styles,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        // The website first: its pages signed in, then the wiki and Discord (which ask first).
+        titled(p, &st.card, r.x, r.y, Mark::Piece("menu.map"), "Website");
+        let row = Rect::new(r.x, r.y + 22.0 * k, r.w, 26.0 * k);
+        let mut labels: Vec<(&str, &str)> = web::PAGES.iter().map(|w| (w.label, w.id)).collect();
+        labels.extend([("Wiki", "wiki"), ("Discord", "discord")]);
+        let bw = (row.w - 4.0 * 8.0 * k) / 5.0;
+        for (i, (label, id)) in labels.into_iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let b = Rect::new(row.x + (bw + 8.0 * k) * i as f32, row.y, bw, row.h);
+            if kit::button(p, ctx, b, label, true) {
+                if let Some(at) = web::PAGES.iter().position(|w| w.id == id) {
+                    self.web_pending = Some((at, 0.0));
+                    self.want(Ask::WebLogin);
+                } else if let Some((_, url)) = server::LINKS
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(id))
+                {
+                    out.requests
+                        .push(pyreal_client_contract::UiRequest::ChatLinkClicked(
+                            (*url).to_owned(),
+                        ));
+                }
+            }
+        }
+        if !self.web_status.is_empty() {
+            p.text(&st.dim, r.x, row.bottom() + 6.0 * k, &self.web_status);
+        }
+        // Then the server's commands: a click puts one on the chat line, to finish and send.
+        let top = row.bottom() + 30.0 * k;
+        titled(
+            p,
+            &st.card,
+            r.x,
+            top,
+            Mark::Piece("menu.settings"),
+            "Commands",
+        );
+        let list = Rect::new(r.x, top + 22.0 * k, r.w, r.bottom() - top - 22.0 * k);
+        kit::well(p, list);
+        let inner = Rect::new(
+            list.x + 4.0 * k,
+            list.y + 4.0 * k,
+            list.w - 8.0 * k,
+            list.h - 8.0 * k,
+        );
+        let cmd_w = 150.0 * k;
+        let rows: Vec<(&str, Vec<String>)> = server::COMMANDS
+            .iter()
+            .map(|(c, what)| (*c, p.wrap(&st.text, what, inner.w - cmd_w - 30.0 * k)))
+            .collect();
+        let line_h = 17.0 * k;
+        #[allow(clippy::cast_precision_loss)]
+        let heights: Vec<f32> = rows
+            .iter()
+            .map(|(_, l)| line_h * l.len().max(1) as f32 + 8.0 * k)
+            .collect();
+        let content: f32 = heights.iter().sum();
+        let offset = kit::scroll(p, ctx, inner, content, &mut self.command_scroll);
+        let bar = scroll_room(p, inner, content);
+        p.list.push_clip(inner);
+        let mut y = inner.y - offset;
+        for (i, ((cmd, lines), h)) in rows.iter().zip(&heights).enumerate() {
+            let rr = Rect::new(inner.x, y, inner.w - bar, *h);
+            y += h;
+            if rr.bottom() < inner.y || rr.y > inner.bottom() {
+                continue;
+            }
+            if i % 2 == 1 {
+                p.fill(rr, 0x10FF_FFFF);
+            }
+            if ctx.over(&rr) && ctx.over(&inner) {
+                p.fill(rr, 0x20FF_FFFF);
+                self.tip = Some((
+                    (*cmd).to_owned(),
+                    vec!["Click to put it on the chat line.".to_owned()],
+                ));
+                if ctx.input.clicked(&rr) {
+                    out.chat_prefill = Some(format!("{cmd} "));
+                }
+            }
+            let mut cs = st.text;
+            cs.colour = GOLD;
+            p.text(&cs, rr.x + 8.0 * k, rr.y + 4.0 * k, cmd);
+            for (j, l) in lines.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                p.text(
+                    &st.text,
+                    rr.x + cmd_w,
+                    rr.y + 4.0 * k + line_h * j as f32,
+                    l,
+                );
+            }
+        }
+        p.list.pop_clip();
+    }
+}
+
+/// A quest's levels: "40-80", "275+", "Any level".
+fn levels(lo: u16, hi: u16) -> String {
+    match (lo, hi) {
+        (0, 0) => "Any level".to_owned(),
+        (lo, 0) => format!("{lo}+"),
+        (0, hi) => format!("up to {hi}"),
+        (lo, hi) => format!("{lo}-{hi}"),
+    }
+}
+
+/// Seconds as a short time: "3d", "14h", "25m".
+fn span(s: u64) -> String {
+    match s {
+        s if s >= 86_400 => format!("{}d", s / 86_400),
+        s if s >= 3_600 => format!("{}h", s / 3_600),
+        s => format!("{}m", (s / 60).max(1)),
+    }
+}
+
+/// A quest log entry's state in words, its mark and its colour.
+fn log_state(e: &quests::LogEntry, q: &quests::Quests, wall: u64) -> (String, Mark, u32) {
+    if e.complete || e.cooldown {
+        return match q.until(e.available_at, wall) {
+            Some(s) => (
+                format!("Again in {}", span(s)),
+                Mark::Piece("status.vitae"),
+                0xFFA0_A0A0,
+            ),
+            None if e.cooldown => ("Ready again".to_owned(), Mark::Piece("marker.town"), BLUE),
+            None => ("Done".to_owned(), Mark::Piece("control.check"), 0xFFA0_A0A0),
+        };
+    }
+    if e.tracked {
+        return ("Tracked".to_owned(), Mark::Piece("focus.pointer"), GOLD);
+    }
+    if e.started {
+        return ("In progress".to_owned(), Mark::Piece("menu.journal"), GREEN);
+    }
+    if e.eligible {
+        return ("Available".to_owned(), Mark::Piece("marker.town"), BLUE);
+    }
+    (
+        "Not open to you yet".to_owned(),
+        Mark::Piece("control.box"),
+        0xFFA0_A0A0,
+    )
+}
+
+/// A catalog quest's standing in words, its mark and its colour.
+fn status_words(s: Option<quests::Status>) -> (&'static str, Mark, u32) {
+    let Some(s) = s else {
+        return ("Reading...", Mark::Piece("control.box"), 0xFFA0_A0A0);
+    };
+    if s.tracked {
+        return ("Tracked", Mark::Piece("focus.pointer"), GOLD);
+    }
+    if s.complete || s.group == 3 {
+        return ("Done", Mark::Piece("control.check"), 0xFFA0_A0A0);
+    }
+    if s.started {
+        return ("In progress", Mark::Piece("menu.journal"), GREEN);
+    }
+    if s.out_of_season {
+        return ("Out of season", Mark::Piece("status.vitae"), 0xFFA0_A0A0);
+    }
+    if s.locked || !s.eligible {
+        return (
+            "Not open to you yet",
+            Mark::Piece("control.box"),
+            0xFFA0_A0A0,
+        );
+    }
+    if s.cooldown {
+        return (
+            "Waiting to be done again",
+            Mark::Piece("status.vitae"),
+            0xFFA0_A0A0,
+        );
+    }
+    ("Available", Mark::Piece("marker.town"), BLUE)
+}
+
+/// A large amount in a few characters: "3.05M", "392B".
+fn short(v: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let f = v as f64;
+    match f {
+        f if f >= 1e12 => format!("{:.3}T", f / 1e12).replace(".000", ""),
+        f if f >= 1e9 => format!("{:.0}B", f / 1e9),
+        f if f >= 1e6 => format!("{:.2}M", f / 1e6),
+        f if f >= 1e4 => format!("{:.0}k", f / 1e3),
+        _ => v.to_string(),
+    }
+}
+
+/// A small picture: one of the interface's own pieces.
+#[derive(Debug, Clone, Copy)]
+enum Mark {
+    Piece(&'static str),
+}
+
+fn mark(p: &mut Painter<'_>, m: Mark, r: Rect) {
+    let Mark::Piece(n) = m;
+    if let Some(s) = p.piece(n) {
+        p.sprite(&s, r, 0xFFFF_FFFF);
+    }
+}
+
+/// A heading with its mark before it.
+fn titled(p: &mut Painter<'_>, style: &TextStyle, x: f32, y: f32, m: Mark, text: &str) {
+    let k = p.scale;
+    let side = 18.0 * k;
+    mark(p, m, Rect::new(x, y - 1.0 * k, side, side));
+    p.text(style, x + side + 6.0 * k, y, text);
+}
+
+/// A bank balance's mark.
+fn currency_mark(name: &str) -> Mark {
+    match name {
+        n if n.starts_with("Pyreals") => Mark::Piece("icon.coins"),
+        n if n.starts_with("Legendary") => Mark::Piece("icon.key"),
+        n if n.contains("Note") => Mark::Piece("icon.note"),
+        n if n.starts_with("Luminance") => Mark::Piece("icon.luminance"),
+        n if n.starts_with("Marks") => Mark::Piece("icon.swords"),
+        n if n.starts_with("Offline") => Mark::Piece("icon.hourglass"),
+        _ => Mark::Piece("icon.coins"),
+    }
+}
+
+/// How many stamps each line of the quest stamp timeline spans.
+const BAND: u32 = 500;
+
+/// A rung's rewards as chips: the words shown and the chip's fill and ink.
+fn chips(label: &str) -> Vec<(String, u32, u32)> {
+    quests::rewards(label)
+        .into_iter()
+        .map(|r| match r {
+            quests::Reward::Bonus {
+                name,
+                amount: a,
+                unit,
+            } => {
+                let (fill, ink) = match name.to_ascii_lowercase() {
+                    n if n.starts_with("market") => (0xFF26_3248, 0xFFAF_C4E6),
+                    n if n.starts_with("mule") => (0xFF3A_3328, 0xFFDC_CCAC),
+                    n if n.starts_with("buff") => (0xFF24_3A26, 0xFFA6_D892),
+                    n if n.starts_with("pickup") => (0xFF40_2A3C, 0xFFE6_B0D6),
+                    _ => (0xFF30_2C24, 0xFFD8_CDB0),
+                };
+                (format!("{name} +{}{unit}", amount(a)), fill, ink)
+            }
+            quests::Reward::Gem(place) => (place, GEM_FILL, 0xFF96_DCCC),
+            quests::Reward::Item(item) => {
+                let lower = item.to_ascii_lowercase();
+                let short = item
+                    .strip_suffix(" Quest Reward Crate")
+                    .map_or_else(|| item.clone(), |t| format!("{t} crate"));
+                let (fill, ink) = if lower.contains("crate") && lower.starts_with("low") {
+                    (0xFF4A_4028, 0xFFEE_DCA4)
+                } else if lower.contains("crate") && lower.starts_with("medium") {
+                    (0xFF6A_5010, 0xFFFF_DA74)
+                } else if lower.contains("crate") {
+                    (0xFF7A_3418, 0xFFFF_C6A4)
+                } else if lower.contains("drift pack") {
+                    (0xFF3E_2E66, 0xFFDC_CCFF)
+                } else {
+                    (0xFF30_2C24, 0xFFD8_CDB0)
+                };
+                (short, fill, ink)
+            }
+        })
+        .collect()
+}
+
+/// A portal gem's chip fill: its chip carries a gem mark before the place.
+const GEM_FILL: u32 = 0xFF1E_3E38;
+
+/// How wide a reward chip is: its words, its gem mark if it has one, and a margin.
+fn chip_w(p: &Painter<'_>, style: &TextStyle, c: &(String, u32, u32)) -> f32 {
+    let mark = if c.1 == GEM_FILL { 9.0 } else { 0.0 };
+    p.measure(style, &c.0) + (8.0 + mark) * p.scale
+}
+
+/// One reward chip in `r`: its words fitted and centred on its fill, after a gem mark for a gem.
+fn chip(p: &mut Painter<'_>, style: &TextStyle, r: Rect, c: &(String, u32, u32)) {
+    let k = p.scale;
+    p.fill(r, c.1);
+    let mut s = *style;
+    s.colour = c.2;
+    let mut words_r = r;
+    if c.1 == GEM_FILL {
+        let d = 5.0 * k;
+        let gem = Rect::new(r.x + 4.0 * k, r.y + (r.h - d) / 2.0, d, d);
+        p.fill_turned(gem, c.2, std::f32::consts::FRAC_PI_4);
+        words_r = Rect::new(r.x + 9.0 * k, r.y, r.w - 9.0 * k, r.h);
+    }
+    let words = p.fit(&s, &c.0, words_r.w - 4.0 * k);
+    p.text_in(&s, words_r, Align::Centre, &words);
+}
+
+/// A bonus amount, whole when it is.
+fn amount(v: f64) -> String {
+    if v.fract().abs() < 1e-6 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let whole = v.abs().round() as u64;
+        abilities::num(whole)
+    } else {
+        format!("{v:.1}")
+    }
+}
+
+/// What a bonus of the ladder gives, named in full where DreamWeave's short name is known.
+fn bonus_name(name: &str) -> String {
+    match name.to_ascii_lowercase().as_str() {
+        "market" => "Market listings".to_owned(),
+        "mule" => "Mule space".to_owned(),
+        "buff" => "Buff duration".to_owned(),
+        "pickup" => "Pickup speed".to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
+/// The room a scrolling list's bar takes along its right edge, with a gap, when it has one.
+fn scroll_room(p: &Painter<'_>, area: Rect, content: f32) -> f32 {
+    let k = p.scale;
+    if content <= area.h {
+        return 4.0 * k;
+    }
+    kit::scrollbar_width(p).map_or(10.0, |w| w + 6.0) * k
+}
+
+/// The sort order's mark: three bars growing downward (lowest first) or shrinking (highest
+/// first), beside an arrow pointing the way the values run.
+fn sort_glyph(p: &mut Painter<'_>, r: Rect, descending: bool) {
+    let k = p.scale;
+    let colour = GOLD;
+    let t = (1.6 * k).max(1.0);
+    // The arrow: a shaft and a head at its far end.
+    let ax = r.x + 3.0 * k;
+    p.fill(Rect::new(ax, r.y + 1.0 * k, t, r.h - 2.0 * k), colour);
+    let head = Rect::new(
+        ax - 3.0 * k + t / 2.0,
+        if descending {
+            r.bottom() - 6.0 * k
+        } else {
+            r.y
+        },
+        6.0 * k,
+        6.0 * k,
+    );
+    if descending {
+        kit::down_arrow(p, head, colour);
+    } else {
+        kit::up_arrow(p, head, colour);
+    }
+    // The bars, short to long down the box for lowest first.
+    for i in 0..3u8 {
+        let n = f32::from(if descending { 3 - i } else { i + 1 });
+        let y = r.y + 2.0 * k + f32::from(i) * 5.0 * k;
+        p.fill(
+            Rect::new(r.x + 8.0 * k, y, 2.6 * k * n + 2.0 * k, t),
+            colour,
+        );
+    }
+}
+
+/// A card's inside.
+fn pad(r: Rect, k: f32) -> Rect {
+    Rect::new(
+        r.x + 14.0 * k,
+        r.y + 12.0 * k,
+        r.w - 28.0 * k,
+        r.h - 24.0 * k,
+    )
+}
+
+/// Whether the vault's vendor may be summoned at `cell` in `realm`: the Marketplace of realm 1.
+fn mule_allowed(cell: Option<u32>, realm: Option<&super::Realm>) -> bool {
+    cell.is_some_and(|c| c >> 16 == MARKETPLACE) && realm.is_none_or(|r| r.id == 1)
+}
+
+/// Your place on board `key`.
+fn rank(b: &boards::Boards, key: &str, you: &str) -> Option<u32> {
+    let (r, _) = b.read.get(key)?;
+    r.rows
+        .iter()
+        .find(|row| row.marked || (!you.is_empty() && row.name.eq_ignore_ascii_case(you)))
+        .or(r.below.as_ref())
+        .map(|row| row.rank)
+}

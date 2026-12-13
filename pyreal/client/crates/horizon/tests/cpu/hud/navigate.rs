@@ -193,7 +193,7 @@ fn navigate_asks_the_way_from_the_card_its_key_and_the_travel_command() {
     to_shoushi(&click(&mut h, &state, middle(r)));
     let pending = h.ui.windows.navigate.pending.clone().expect("waiting");
     assert_eq!(pending.to.name, "Shoushi");
-    assert_eq!(WindowId::ALL.len(), 38, "no Travel window");
+    assert_eq!(WindowId::ALL.len(), 39, "no Travel window");
 
     h.ui.windows.navigate.pending = None;
     h.input

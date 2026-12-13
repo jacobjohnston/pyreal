@@ -227,6 +227,16 @@ feedback,channel: 0x1A, text},
                     self.stats.ui_requests_handled += 1;
                     continue;
                 }
+                UiRequest::DreamWeaveMessage(blob) => {
+                    if game.server_feed.dreamweave {
+                        pyreal_client_model::RequestSink::send(
+                            &mut req,
+                            pyreal_client_model::Request::DreamWeave(blob),
+                        );
+                    }
+                    self.stats.ui_requests_handled += 1;
+                    continue;
+                }
                 UiRequest::AutomationStatus {
                     at_keyboard,
                     features,
@@ -1497,6 +1507,22 @@ feedback,channel: 0x1A, text},
                 UiRequest::ChatLinkClicked(url) => {
                     if pyreal_client_contract::chat::links::is_link(&url) {
                         self.pending_link_confirmations.push(url);
+                    }
+                }
+                // A website button opens its page at once; a failure says so without the
+                // address, which holds a sign-in code.
+                UiRequest::OpenWebsite(url) => {
+                    if url.starts_with("https://")
+                        && !url.contains(char::is_whitespace)
+                        && crate::app::launch_link(&url) <= 32
+                    {
+                        game.scroll.add_feedback_to_scroll(
+                            "Your browser could not be opened for the website.",
+                            pyreal_client_model::scroll::LOCAL_ERROR_TYPE,
+                            true,
+                            0,
+                            pyreal_client_contract::feedback::Feedback::LOCAL,
+                        );
                     }
                 }
                 UiRequest::MiniGameQuitAnswer(confirmed) => {

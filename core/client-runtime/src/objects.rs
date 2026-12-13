@@ -3157,6 +3157,8 @@ impl ObjectStream {
         fresh.world_rules = std::mem::take(&mut self.world.world_rules);
         // So is what its server offered beyond the retail messages.
         fresh.crafting.recipes_offered = self.world.crafting.recipes_offered;
+        // The server is the session's, not the character's.
+        fresh.server_feed.dreamweave = self.world.server_feed.dreamweave;
         // The kept assessments are written by the runtime once the character has gone.
         self.world.close_kept_appraisals();
         fresh.appraisal.kept = std::mem::take(&mut self.world.appraisal.kept);

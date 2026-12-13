@@ -1,0 +1,1654 @@
+//! DreamWeave's quest tracker, read from its own messages as its web client reads them (the wire
+//! facts are in the shared notes' `dreamweave-quest-wire.md`; no code of the web client is used):
+//! the client subscribes once a session (`0x4457000C`, version 6) and the server pushes the
+//! tracked quest with its steps, the quests started and the quest stamps (`0x4457000D`); the
+//! quest log, the catalog of every quest and the character's standing in each come on request
+//! (`0x4457000E`), at most eight requests in two seconds. Directions to the tracked quest's next
+//! step come from the route feed (`0x44570014` and `0x44570015`).
+//!
+//! Every message is a top-level game message: a `u32` opcode and its body, little-endian, strings
+//! a `u16` byte length and UTF-8 with no padding. A broken message is dropped and the state it
+//! would have replaced is kept.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use sha2::{Digest, Sha256};
+
+pub const SUBSCRIBE: u32 = 0x4457_000C;
+pub const UPDATE: u32 = 0x4457_000D;
+pub const REQUEST: u32 = 0x4457_000E;
+pub const NAV_REQUEST: u32 = 0x4457_0014;
+pub const NAV_ROUTE: u32 = 0x4457_0015;
+
+/// The highest version of the tracker's messages read here.
+pub const VERSION: u32 = 6;
+
+/// Requests the server takes in [`LIMIT_SECONDS`]; more are dropped unanswered.
+pub const LIMIT: usize = 8;
+pub const LIMIT_SECONDS: f64 = 2.0;
+
+/// A quest id is cut to this many bytes, on a character's boundary.
+pub const ID_BYTES: usize = 48;
+
+/// The request ops.
+pub mod op {
+    pub const TRACK: u8 = 1;
+    pub const UNTRACK: u8 = 2;
+    pub const RANDOM: u8 = 3;
+    pub const LOG: u8 = 4;
+    pub const DONE: u8 = 5;
+    pub const MARK: u8 = 6;
+    pub const UNMARK: u8 = 7;
+    pub const LIST: u8 = 8;
+    pub const CATALOG: u8 = 9;
+    pub const STATUS: u8 = 10;
+}
+
+/// Why a message was dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    TooShort,
+    Version,
+    Kind,
+    Count,
+    Truncated,
+    Entry,
+    Utf8,
+}
+
+/// A reader over a message or one of its blocks.
+#[derive(Debug, Clone)]
+struct Reader<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    const fn new(b: &'a [u8]) -> Self {
+        Self { b, at: 0 }
+    }
+
+    fn left(&self) -> usize {
+        self.b.len() - self.at
+    }
+
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8], Error> {
+        let s = self.b.get(self.at..self.at + n).ok_or(Error::Truncated)?;
+        self.at += n;
+        Ok(s)
+    }
+
+    fn u8(&mut self) -> Result<u8, Error> {
+        Ok(self.bytes(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, Error> {
+        let b = self.bytes(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn u32(&mut self) -> Result<u32, Error> {
+        let b = self.bytes(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn f32(&mut self) -> Result<f32, Error> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+
+    fn hash(&mut self) -> Result<[u8; 8], Error> {
+        let mut h = [0; 8];
+        h.copy_from_slice(self.bytes(8)?);
+        Ok(h)
+    }
+
+    fn str(&mut self) -> Result<String, Error> {
+        let n = usize::from(self.u16()?);
+        let b = self.bytes(n)?;
+        std::str::from_utf8(b)
+            .map(str::to_owned)
+            .map_err(|_| Error::Utf8)
+    }
+
+    /// A block: its `u16` length, at least `min`, and a reader over it; this reader moves past it.
+    fn block(&mut self, min: usize) -> Result<Reader<'a>, Error> {
+        let n = usize::from(self.u16()?);
+        let b = self.bytes(n)?;
+        if n < min {
+            return Err(Error::Entry);
+        }
+        Ok(Reader::new(b))
+    }
+}
+
+/// A quest's kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Unknown,
+    Once,
+    Daily,
+    Repeatable,
+}
+
+impl Kind {
+    const fn of(b: u8) -> Self {
+        match b {
+            1 => Self::Once,
+            2 => Self::Daily,
+            3 => Self::Repeatable,
+            _ => Self::Unknown,
+        }
+    }
+
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Unknown => "Quest",
+            Self::Once => "Once",
+            Self::Daily => "Daily",
+            Self::Repeatable => "Repeatable",
+        }
+    }
+}
+
+/// A step's state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StepState {
+    #[default]
+    Todo,
+    Current,
+    Done,
+    Hidden,
+}
+
+/// One step of the tracked quest, or of a quest it wraps.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Step {
+    pub state: StepState,
+    pub optional: bool,
+    pub manual: bool,
+    /// The server takes a mark for it now.
+    pub markable: bool,
+    /// Done because the player marked it.
+    pub marked: bool,
+    pub earns_stamp: bool,
+    /// An optional step that can be current; marking it skips it.
+    pub guided: bool,
+    pub counter: Option<(u16, u16)>,
+    pub npc: Option<u32>,
+    pub text: String,
+}
+
+fn step(r: &mut Reader<'_>) -> Result<Step, Error> {
+    let mut b = r.block(4)?;
+    let state = match b.u8()? {
+        0 => StepState::Todo,
+        1 => StepState::Current,
+        2 => StepState::Done,
+        _ => StepState::Hidden,
+    };
+    let f = b.u8()?;
+    let counter = if f & 1 != 0 {
+        Some((b.u16()?, b.u16()?))
+    } else {
+        None
+    };
+    let npc = if f & 8 != 0 { Some(b.u32()?) } else { None };
+    let text = b.str()?;
+    if state == StepState::Hidden {
+        // A hidden step reveals nothing, whatever its bytes say.
+        return Ok(Step {
+            state,
+            optional: f & 2 != 0,
+            ..Step::default()
+        });
+    }
+    Ok(Step {
+        state,
+        optional: f & 2 != 0,
+        manual: f & 4 != 0,
+        markable: f & 16 != 0,
+        marked: f & 32 != 0,
+        earns_stamp: f & 64 != 0,
+        guided: f & 128 != 0,
+        counter,
+        npc,
+        text,
+    })
+}
+
+/// Where the tracked quest's target is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pin {
+    /// 1 out of doors, 2 indoors, 3 out of reach.
+    pub mode: u8,
+    pub other_realm: bool,
+    pub cell: u32,
+    pub pos: [f32; 3],
+    pub label: String,
+    pub place: String,
+}
+
+fn pin(b: &mut Reader<'_>) -> Result<Pin, Error> {
+    if b.left() < 24 {
+        return Err(Error::Entry);
+    }
+    let mode = b.u8()?;
+    if !(1..=3).contains(&mode) {
+        return Err(Error::Entry);
+    }
+    let flags = b.u8()?;
+    let cell = b.u32()?;
+    let pos = [b.f32()?, b.f32()?, b.f32()?];
+    let _realm = b.u16()?;
+    Ok(Pin {
+        mode,
+        other_realm: flags & 4 != 0,
+        cell,
+        pos,
+        label: b.str()?,
+        place: b.str()?,
+    })
+}
+
+/// The steps of a quest the tracked one wraps, shown under one of its steps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubSteps {
+    pub parent: u8,
+    pub current: Option<u8>,
+    pub title: String,
+    pub steps: Vec<Step>,
+}
+
+fn sub_steps(b: &mut Reader<'_>, parents: usize) -> Result<SubSteps, Error> {
+    let parent = b.u8()?;
+    let current = b.u8()?;
+    let n = b.u8()?;
+    let _ = b.u8()?;
+    let _id = b.str()?;
+    let title = b.str()?;
+    if usize::from(parent) >= parents || n == 0 || n > 32 || (current != 0xFF && current >= n) {
+        return Err(Error::Entry);
+    }
+    let steps = (0..n).map(|_| step(b)).collect::<Result<_, _>>()?;
+    Ok(SubSteps {
+        parent,
+        current: (current != 0xFF).then_some(current),
+        title,
+        steps,
+    })
+}
+
+/// The tracked quest.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tracked {
+    pub has_quest: bool,
+    pub exclusive: bool,
+    pub complete: bool,
+    pub cooldown: bool,
+    pub attributed: bool,
+    pub guide_missing: bool,
+    /// Finished by hand: the player may say it is done.
+    pub manual_finish: bool,
+    pub season_closed: bool,
+    pub tier: u8,
+    pub current_step: Option<u8>,
+    /// When it can be done again, on the server's clock; 0 for none.
+    pub available_at: u32,
+    pub id: String,
+    pub title: String,
+    pub wiki: String,
+    pub attribution: String,
+    pub levels: (u16, u16),
+    pub kind: Kind,
+    pub rewards: Vec<String>,
+    pub steps: Vec<Step>,
+    pub pin: Option<Pin>,
+    pub subs: Option<SubSteps>,
+}
+
+impl Tracked {
+    /// The step the player is on.
+    #[must_use]
+    pub fn current(&self) -> Option<usize> {
+        if let Some(i) = self
+            .steps
+            .iter()
+            .position(|s| s.state == StepState::Current)
+        {
+            return Some(i);
+        }
+        if self.complete {
+            return None;
+        }
+        let at = self.current_step.map(usize::from);
+        at.filter(|i| {
+            self.steps
+                .get(*i)
+                .is_some_and(|s| s.state == StepState::Todo)
+        })
+        .or_else(|| self.steps.iter().position(|s| s.state == StepState::Todo))
+    }
+}
+
+fn tracker(r: &mut Reader<'_>, version: u32, count: usize) -> Result<Tracked, Error> {
+    let mut q = r.block(16)?;
+    let f = q.u8()?;
+    let mut t = Tracked {
+        has_quest: f & 1 != 0,
+        exclusive: f & 2 != 0,
+        complete: f & 4 != 0,
+        cooldown: f & 8 != 0,
+        attributed: f & 16 != 0,
+        guide_missing: f & 32 != 0,
+        manual_finish: f & 64 != 0,
+        season_closed: version >= 5 && f & 128 != 0,
+        tier: q.u8()?,
+        ..Tracked::default()
+    };
+    t.current_step = Some(q.u8()?).filter(|s| *s != 0xFF);
+    let _ = q.u8()?;
+    t.available_at = q.u32()?;
+    t.id = q.str()?;
+    t.title = q.str()?;
+    t.wiki = q.str()?;
+    t.attribution = q.str()?;
+    if version >= 2 {
+        t.levels = (q.u16()?, q.u16()?);
+        t.kind = Kind::of(q.u8()?);
+        let _status = q.u8()?;
+        let _flags = q.u8()?;
+        let n = q.u8()?;
+        for _ in 0..n {
+            let line = q.str()?;
+            if t.rewards.len() < 4 {
+                t.rewards.push(line);
+            }
+        }
+    }
+    t.steps = (0..count).map(|_| step(r)).collect::<Result<_, _>>()?;
+    // The pin and the sub-steps only cost themselves when broken inside.
+    let mut p = r.block(0)?;
+    t.pin = if p.left() == 0 {
+        None
+    } else {
+        pin(&mut p).ok()
+    };
+    if version >= 6 && r.left() >= 2 {
+        let mut s = r.block(0)?;
+        t.subs = if s.left() == 0 {
+            None
+        } else {
+            sub_steps(&mut s, t.steps.len()).ok()
+        };
+    }
+    Ok(t)
+}
+
+/// One quest of the quest log.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LogEntry {
+    pub tracked: bool,
+    pub started: bool,
+    pub complete: bool,
+    pub cooldown: bool,
+    pub exclusive: bool,
+    pub eligible: bool,
+    pub tier: u8,
+    pub levels: (u16, u16),
+    pub available_at: u32,
+    pub id: String,
+    pub title: String,
+    pub kind: Kind,
+    pub max_solves: bool,
+}
+
+/// A page of the quest log.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Log {
+    pub page: u16,
+    pub pages: u16,
+    pub entries: Vec<LogEntry>,
+}
+
+fn log(r: &mut Reader<'_>, version: u32, count: usize) -> Result<Log, Error> {
+    let page = r.u16()?;
+    let pages = r.u16()?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut e = r.block(14)?;
+        let f = e.u8()?;
+        let mut l = LogEntry {
+            tracked: f & 1 != 0,
+            started: f & 2 != 0,
+            complete: f & 4 != 0,
+            cooldown: f & 8 != 0,
+            exclusive: f & 16 != 0,
+            eligible: f & 32 != 0,
+            tier: e.u8()?,
+            levels: (e.u16()?, e.u16()?),
+            available_at: e.u32()?,
+            id: e.str()?,
+            title: e.str()?,
+            ..LogEntry::default()
+        };
+        if version >= 2 && e.left() >= 2 {
+            l.kind = Kind::of(e.u8()?);
+            l.max_solves = e.u8()? & 1 != 0;
+        }
+        entries.push(l);
+    }
+    Ok(Log {
+        page,
+        pages,
+        entries,
+    })
+}
+
+/// A quest the character just began.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Started {
+    pub id: String,
+    pub title: String,
+    pub level: u16,
+    pub kind: Kind,
+}
+
+/// One rung of the quest stamp ladder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StampRow {
+    pub threshold: u32,
+    pub reached: bool,
+    pub gem: bool,
+    pub gem_claimed: bool,
+    pub label: String,
+}
+
+/// The quest stamps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stamps {
+    pub own: u32,
+    pub account: u32,
+    pub high_water: u32,
+    pub enabled: bool,
+    pub rows: Vec<StampRow>,
+}
+
+impl Stamps {
+    /// The next rung not reached.
+    #[must_use]
+    pub fn next(&self) -> Option<&StampRow> {
+        self.rows.iter().find(|r| !r.reached)
+    }
+
+    /// Portal gems earned and not yet claimed.
+    #[must_use]
+    pub fn gems_waiting(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.gem && r.reached && !r.gem_claimed)
+            .count()
+    }
+
+    /// How far from the last rung reached to the next one the account's best has come, 0 to 1,
+    /// and the stamps still to go.
+    #[must_use]
+    pub fn progress(&self) -> Option<(f32, u32)> {
+        let i = self.rows.iter().position(|r| !r.reached)?;
+        let to = self.rows[i].threshold;
+        let from = if i == 0 {
+            0
+        } else {
+            self.rows[i - 1].threshold
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let fill =
+            (self.high_water.saturating_sub(from)) as f32 / (to.saturating_sub(from)).max(1) as f32;
+        Some((fill.clamp(0.0, 1.0), to.saturating_sub(self.high_water)))
+    }
+
+    /// The bonuses that add up along the ladder: name, unit, the amount received so far and the
+    /// amount at the top, in the order the ladder first names them.
+    #[must_use]
+    pub fn totals(&self) -> Vec<(String, &'static str, f64, f64)> {
+        let mut out: Vec<(String, &'static str, f64, f64)> = Vec::new();
+        for row in &self.rows {
+            for r in rewards(&row.label) {
+                let Reward::Bonus { name, amount, unit } = r else {
+                    continue;
+                };
+                let at = if let Some(i) = out.iter().position(|t| t.0 == name && t.1 == unit) {
+                    i
+                } else {
+                    out.push((name, unit, 0.0, 0.0));
+                    out.len() - 1
+                };
+                out[at].3 += amount;
+                if row.reached {
+                    out[at].2 += amount;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// One reward of a rung.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reward {
+    /// A bonus that adds up along the ladder ("Market +5", "Buff +5%"): name, amount and unit.
+    Bonus {
+        name: String,
+        amount: f64,
+        unit: &'static str,
+    },
+    /// A portal gem, to the place named.
+    Gem(String),
+    /// Anything else: a crate, a pack, a title.
+    Item(String),
+}
+
+/// A rung's rewards, from its label's comma-separated parts.
+#[must_use]
+pub fn rewards(label: &str) -> Vec<Reward> {
+    label
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            if let Some(place) = part.strip_prefix("Portal gem:") {
+                return Reward::Gem(place.trim().to_owned());
+            }
+            if let Some((name, n)) = part.rsplit_once('+') {
+                let (n, unit) = n.strip_suffix('%').map_or((n, ""), |n| (n, "%"));
+                if let (false, Ok(amount)) = (name.trim().is_empty(), n.trim().parse::<f64>()) {
+                    return Reward::Bonus {
+                        name: name.trim().to_owned(),
+                        amount,
+                        unit,
+                    };
+                }
+            }
+            Reward::Item(part.to_owned())
+        })
+        .collect()
+}
+
+/// A quest of the catalog: every quest DreamWeave has a guide for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogEntry {
+    pub exclusive: bool,
+    pub tier: u8,
+    /// Lowest, recommended and highest level.
+    pub levels: (u16, u16, u16),
+    pub id: String,
+    pub title: String,
+    pub giver: String,
+    pub rewards: Vec<String>,
+    pub requires: Vec<String>,
+    /// Seasonal, with its window when it has one.
+    pub season: Option<Option<(u32, u32)>>,
+}
+
+fn catalog_entry(e: &mut Reader<'_>, version: u32) -> Result<CatalogEntry, Error> {
+    let f = e.u8()?;
+    let mut c = CatalogEntry {
+        exclusive: f & 1 != 0,
+        tier: e.u8()?,
+        levels: (e.u16()?, e.u16()?, e.u16()?),
+        ..CatalogEntry::default()
+    };
+    let _giver_wcid = e.u32()?;
+    c.id = e.str()?;
+    c.title = e.str()?;
+    c.giver = e.str()?;
+    let _status = e.u8()?;
+    let _flags = e.u8()?;
+    let _categories = e.u32()?;
+    let n = e.u8()?;
+    for _ in 0..n {
+        let line = e.str()?;
+        if c.rewards.len() < 4 {
+            c.rewards.push(line);
+        }
+    }
+    if version >= 4 {
+        let n = e.u8()?;
+        if n > 4 {
+            return Err(Error::Entry);
+        }
+        for _ in 0..n {
+            let id = e.str()?;
+            if id.len() > ID_BYTES {
+                return Err(Error::Entry);
+            }
+            c.requires.push(id);
+        }
+    }
+    if version >= 5 {
+        c.season = match e.u8()? {
+            1 => Some(None),
+            2 => Some(Some((e.u32()?, e.u32()?))),
+            _ => None,
+        };
+    }
+    Ok(c)
+}
+
+impl CatalogEntry {
+    /// The experience its rewards name: the largest amount on a line about experience
+    /// ("2,400,000,000 experience", "1.5M XP"); 0 when none says.
+    #[must_use]
+    pub fn experience(&self) -> u64 {
+        self.rewards
+            .iter()
+            .filter(|l| {
+                let l = l.to_lowercase();
+                l.contains("experience")
+                    || l.split(|c: char| !c.is_alphanumeric()).any(|w| w == "xp")
+            })
+            .flat_map(|l| amounts(l))
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// The amounts written in `line`: "2,400,000,000", "1.5M", "250k".
+fn amounts(line: &str) -> Vec<u64> {
+    let mut found = Vec::new();
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b',' || b[i] == b'.') {
+            i += 1;
+        }
+        let digits = line[start..i].trim_end_matches(['.', ',']).replace(',', "");
+        let Ok(v) = digits.parse::<f64>() else {
+            continue;
+        };
+        let scale = match b.get(i).map(u8::to_ascii_lowercase) {
+            Some(b'k') => 1e3,
+            Some(b'm') => 1e6,
+            Some(b'b') => 1e9,
+            Some(b't') => 1e12,
+            _ => 1.0,
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // LINT-OK: an amount for ordering, clamped to u64.
+        found.push((v * scale).min(1.8e19) as u64);
+    }
+    found
+}
+
+/// The character's standing in one catalog quest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Status {
+    pub tracked: bool,
+    pub started: bool,
+    pub complete: bool,
+    pub cooldown: bool,
+    pub eligible: bool,
+    pub max_solves: bool,
+    pub locked: bool,
+    pub out_of_season: bool,
+    pub kind: Kind,
+    /// 0 in progress, 1 not started, 2 repeatable, 3 complete.
+    pub group: u8,
+    pub available_at: u32,
+}
+
+/// One message of the tracker's feed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Update {
+    Tracker(Box<Tracked>),
+    Log(Log),
+    Disabled,
+    Started(Started),
+    Stamps(Stamps),
+    CatalogState {
+        hash: [u8; 8],
+        count: u16,
+    },
+    CatalogChunk {
+        hash: [u8; 8],
+        index: u16,
+        chunks: u16,
+        total: u16,
+        /// Each entry's bytes as sent, its length first, and the entry read.
+        entries: Vec<(Vec<u8>, CatalogEntry)>,
+    },
+    Status {
+        hash: [u8; 8],
+        first: u16,
+        total: u16,
+        records: Vec<Status>,
+    },
+}
+
+/// A `0x4457000D` body: its version, the server's time and what it says.
+///
+/// # Errors
+/// Why it was dropped.
+pub fn decode(body: &[u8]) -> Result<(u32, u32, Update), Error> {
+    let mut r = Reader::new(body);
+    if body.len() >= 4 {
+        let v = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+        if !(1..=VERSION).contains(&v) {
+            return Err(Error::Version);
+        }
+    }
+    if body.len() < 12 {
+        return Err(Error::TooShort);
+    }
+    let version = r.u32()?;
+    let kind = r.u8()?;
+    let _ = r.u8()?;
+    let count = usize::from(r.u16()?);
+    let now = r.u32()?;
+    let needs = match kind {
+        0..=2 => 1,
+        3 | 4 => 2,
+        5..=7 => 3,
+        _ => return Err(Error::Kind),
+    };
+    if version < needs {
+        return Err(Error::Kind);
+    }
+    let cap = match kind {
+        0 => 32,
+        1 => 256,
+        4 => 64,
+        _ => usize::MAX,
+    };
+    if count > cap {
+        return Err(Error::Count);
+    }
+    let update = match kind {
+        0 => Update::Tracker(Box::new(tracker(&mut r, version, count)?)),
+        1 => Update::Log(log(&mut r, version, count)?),
+        2 => Update::Disabled,
+        3 => {
+            let mut b = r.block(0)?;
+            Update::Started(Started {
+                id: b.str()?,
+                title: b.str()?,
+                level: b.u16()?,
+                kind: Kind::of(b.u8()?),
+            })
+        }
+        4 => {
+            let (own, account, high_water) = (r.u32()?, r.u32()?, r.u32()?);
+            let enabled = r.u8()? & 1 != 0;
+            let mut rows = Vec::with_capacity(count);
+            for _ in 0..count {
+                let mut b = r.block(5)?;
+                let threshold = b.u32()?;
+                let f = b.u8()?;
+                rows.push(StampRow {
+                    threshold,
+                    reached: f & 1 != 0,
+                    gem: f & 2 != 0,
+                    gem_claimed: f & 4 != 0,
+                    label: b.str()?,
+                });
+            }
+            Update::Stamps(Stamps {
+                own,
+                account,
+                high_water,
+                enabled,
+                rows,
+            })
+        }
+        5 => Update::CatalogState {
+            hash: r.hash()?,
+            count: r.u16()?,
+        },
+        6 => {
+            let hash = r.hash()?;
+            let (index, chunks, total) = (r.u16()?, r.u16()?, r.u16()?);
+            if chunks == 0 || index >= chunks {
+                return Err(Error::Entry);
+            }
+            let mut entries = Vec::with_capacity(count);
+            for _ in 0..count {
+                let start = r.at;
+                let mut e = r.block(25)?;
+                let entry = catalog_entry(&mut e, version)?;
+                entries.push((r.b[start..r.at].to_vec(), entry));
+            }
+            Update::CatalogChunk {
+                hash,
+                index,
+                chunks,
+                total,
+                entries,
+            }
+        }
+        _ => {
+            let hash = r.hash()?;
+            let (first, total) = (r.u16()?, r.u16()?);
+            let len = usize::from(r.u8()?);
+            if len < 6 {
+                return Err(Error::Entry);
+            }
+            let mut records = Vec::with_capacity(count);
+            for _ in 0..count {
+                let mut s = Reader::new(r.bytes(len)?);
+                let f = s.u8()?;
+                let g = s.u8()?;
+                records.push(Status {
+                    tracked: f & 1 != 0,
+                    started: f & 2 != 0,
+                    complete: f & 4 != 0,
+                    cooldown: f & 8 != 0,
+                    eligible: f & 16 != 0,
+                    max_solves: f & 32 != 0,
+                    locked: version >= 4 && f & 64 != 0,
+                    out_of_season: version >= 5 && f & 128 != 0,
+                    kind: Kind::of(g & 3),
+                    group: (g >> 2) & 3,
+                    available_at: s.u32()?,
+                });
+            }
+            Update::Status {
+                hash,
+                first,
+                total,
+                records,
+            }
+        }
+    };
+    Ok((version, now, update))
+}
+
+/// The catalog's hash: the first eight bytes of SHA-256 over every entry as sent, the first byte
+/// made 1 when all eight are 0.
+#[must_use]
+pub fn catalog_hash(entries: &[u8]) -> [u8; 8] {
+    let digest = Sha256::digest(entries);
+    let mut h = [0; 8];
+    h.copy_from_slice(&digest[..8]);
+    if h == [0; 8] {
+        h[0] = 1;
+    }
+    h
+}
+
+/// A step of a route to the tracked quest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Leg {
+    /// 0 walk, 1 portal, 2 talk, 3 recall, 4 portal gem.
+    pub kind: u8,
+    pub cell: u32,
+    pub pos: [f32; 3],
+    pub label: String,
+}
+
+/// What the route feed says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Route {
+    Legs {
+        current: u8,
+        legs: Vec<Leg>,
+    },
+    /// 2 arrived, 3 target gone, 4 no route, 5 another realm, 6 not here, 7 no map.
+    Cleared(u8),
+    Disabled,
+    Pending,
+}
+
+/// A `0x44570015` body for the tracked quest (indicator 0); `None` for another or a broken one.
+#[must_use]
+pub fn decode_route(body: &[u8]) -> Option<Route> {
+    let mut r = Reader::new(body);
+    if r.u32().ok()? != 1 || body.len() < 16 {
+        return None;
+    }
+    let kind = r.u8().ok()?;
+    let indicator = r.u8().ok()?;
+    let count = r.u16().ok()?;
+    let _now = r.u32().ok()?;
+    let current = r.u8().ok()?;
+    let reason = r.u8().ok()?;
+    let _ = r.u16().ok()?;
+    if indicator != 0 && kind != 2 {
+        return None;
+    }
+    Some(match kind {
+        0 => {
+            if count > 16 {
+                return None;
+            }
+            let mut legs = Vec::new();
+            for _ in 0..count {
+                let mut e = r.block(42).ok()?;
+                let kind = e.u8().ok()?;
+                let _flags = e.u8().ok()?;
+                let cell = e.u32().ok()?;
+                let pos = [e.f32().ok()?, e.f32().ok()?, e.f32().ok()?];
+                e.bytes(22).ok()?;
+                legs.push(Leg {
+                    kind,
+                    cell,
+                    pos,
+                    label: e.str().ok()?,
+                });
+            }
+            Route::Legs { current, legs }
+        }
+        1 => Route::Cleared(reason),
+        2 => Route::Disabled,
+        3 => Route::Pending,
+        _ => return None,
+    })
+}
+
+/// A message: its opcode, then its body.
+fn message(opcode: u32, body: &[u8]) -> Vec<u8> {
+    let mut m = opcode.to_le_bytes().to_vec();
+    m.extend_from_slice(body);
+    m
+}
+
+/// The tracker's subscription, at [`VERSION`].
+#[must_use]
+pub fn subscribe() -> Vec<u8> {
+    let mut b = VERSION.to_le_bytes().to_vec();
+    b.extend(0u32.to_le_bytes());
+    message(SUBSCRIBE, &b)
+}
+
+/// The route feed's subscription, and its start and stop for the tracked quest.
+#[must_use]
+pub fn nav(op: u8) -> Vec<u8> {
+    let mut b = 1u32.to_le_bytes().to_vec();
+    b.extend([op, 0, 0, 0]);
+    message(NAV_REQUEST, &b)
+}
+
+/// A request: `op`, its `page`, a quest id cut to [`ID_BYTES`], and for the catalog and the
+/// status the catalog hash held.
+#[must_use]
+pub fn request(op: u8, page: u16, id: &str, hash: Option<[u8; 8]>) -> Vec<u8> {
+    let mut cut = id.len().min(ID_BYTES);
+    while !id.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let id = &id.as_bytes()[..cut];
+    let mut b = 1u32.to_le_bytes().to_vec();
+    b.extend([op, 0]);
+    b.extend(page.to_le_bytes());
+    b.extend(u16::try_from(id.len()).unwrap_or(0).to_le_bytes());
+    b.extend(id);
+    if matches!(op, op::CATALOG | op::STATUS) {
+        b.extend(hash.unwrap_or([0; 8]));
+    }
+    message(REQUEST, &b)
+}
+
+/// The catalog as it comes in, and once whole and checked, its quests.
+#[derive(Debug, Clone, Default)]
+pub struct Catalog {
+    /// The hash of the chunks coming in, and those come so far by index.
+    hash: Option<[u8; 8]>,
+    chunks: BTreeMap<u16, Vec<(Vec<u8>, CatalogEntry)>>,
+    expect: (u16, u16),
+    /// The checked catalog and its hash.
+    pub held: Option<[u8; 8]>,
+    pub entries: Vec<CatalogEntry>,
+    /// Each quest's standing, by its place in [`Self::entries`].
+    pub status: Vec<Option<Status>>,
+}
+
+impl Catalog {
+    fn chunk(
+        &mut self,
+        hash: [u8; 8],
+        index: u16,
+        chunks: u16,
+        total: u16,
+        entries: Vec<(Vec<u8>, CatalogEntry)>,
+    ) {
+        if self.hash != Some(hash) || self.expect != (chunks, total) {
+            if index != 0 && self.hash.is_some_and(|h| h != hash) {
+                return;
+            }
+            self.hash = Some(hash);
+            self.expect = (chunks, total);
+            self.chunks.clear();
+        }
+        self.chunks.insert(index, entries);
+        if self.chunks.len() < usize::from(chunks) {
+            return;
+        }
+        let all: Vec<(Vec<u8>, CatalogEntry)> = std::mem::take(&mut self.chunks)
+            .into_values()
+            .flatten()
+            .collect();
+        let raw: Vec<u8> = all.iter().flat_map(|(b, _)| b.iter().copied()).collect();
+        if all.len() == usize::from(total) && catalog_hash(&raw) == hash {
+            self.held = Some(hash);
+            self.entries = all.into_iter().map(|(_, e)| e).collect();
+            self.status = vec![None; self.entries.len()];
+        }
+        self.hash = None;
+    }
+
+    fn status(&mut self, hash: [u8; 8], first: u16, total: u16, records: &[Status]) -> bool {
+        if self.held != Some(hash) || usize::from(total) != self.entries.len() {
+            return false;
+        }
+        for (i, s) in records.iter().enumerate() {
+            if let Some(slot) = self.status.get_mut(usize::from(first) + i) {
+                *slot = Some(*s);
+            }
+        }
+        true
+    }
+}
+
+/// The tracker's state this session.
+#[derive(Debug, Clone, Default)]
+pub struct Quests {
+    pub subscribed: bool,
+    /// The version the server answers in.
+    pub version: u32,
+    /// The server's clock less ours, in seconds.
+    pub skew: i64,
+    pub disabled: bool,
+    pub tracked: Option<Tracked>,
+    pub log: Option<Log>,
+    pub stamps: Option<Stamps>,
+    /// Quests begun this session, newest last.
+    pub started: Vec<Started>,
+    pub catalog: Catalog,
+    /// The route to the tracked quest's next step, while Show the Way is on.
+    pub route: Option<Route>,
+    pub showing_way: bool,
+    /// When each recent request went, for the server's limit.
+    sent: VecDeque<f64>,
+}
+
+impl Quests {
+    /// A message of the feed, read at `wall` (seconds since 1970). Whether it changed anything.
+    pub fn hear(&mut self, opcode: u32, body: &[u8], wall: u64) -> bool {
+        if !self.subscribed {
+            return false;
+        }
+        if opcode == NAV_ROUTE {
+            let Some(route) = decode_route(body) else {
+                return false;
+            };
+            if matches!(route, Route::Cleared(_) | Route::Disabled) {
+                self.showing_way = false;
+            }
+            self.route = Some(route);
+            return true;
+        }
+        if opcode != UPDATE {
+            return false;
+        }
+        let Ok((version, now, update)) = decode(body) else {
+            return false;
+        };
+        self.version = version;
+        self.skew = i64::from(now) - i64::try_from(wall).unwrap_or(0);
+        match update {
+            Update::Tracker(t) => {
+                self.disabled = false;
+                // A new quest or step ends the way shown to the last.
+                if self
+                    .tracked
+                    .as_ref()
+                    .is_some_and(|o| o.id != t.id || o.current() != t.current())
+                {
+                    self.route = None;
+                }
+                self.tracked = Some(*t);
+            }
+            // Pages after the first join it (a server before version 2 sends the log in pages).
+            Update::Log(l) => match self.log.as_mut() {
+                Some(held) if l.page > 0 && l.page == held.page + 1 => {
+                    held.entries.extend(l.entries);
+                    held.page = l.page;
+                    held.pages = l.pages;
+                }
+                _ => self.log = Some(l),
+            },
+            Update::Disabled => {
+                self.disabled = true;
+                self.tracked = None;
+                self.log = None;
+                self.stamps = None;
+            }
+            Update::Started(s) => {
+                self.started.push(s);
+                if self.started.len() > 8 {
+                    self.started.remove(0);
+                }
+            }
+            Update::Stamps(s) => self.stamps = Some(s),
+            Update::CatalogState { .. } => {}
+            Update::CatalogChunk {
+                hash,
+                index,
+                chunks,
+                total,
+                entries,
+            } => self.catalog.chunk(hash, index, chunks, total, entries),
+            Update::Status {
+                hash,
+                first,
+                total,
+                records,
+            } => {
+                self.catalog.status(hash, first, total, &records);
+            }
+        }
+        true
+    }
+
+    /// The next page of the quest log to ask for, while a server that sends it in pages has more.
+    #[must_use]
+    pub fn log_next_page(&self) -> Option<u16> {
+        self.log
+            .as_ref()
+            .filter(|l| l.page + 1 < l.pages)
+            .map(|l| l.page + 1)
+    }
+
+    /// Whether a request may go at `now` under the server's limit; if so it is counted.
+    pub fn may_send(&mut self, now: f64) -> bool {
+        while self.sent.front().is_some_and(|t| now - t >= LIMIT_SECONDS) {
+            self.sent.pop_front();
+        }
+        if self.sent.len() >= LIMIT {
+            return false;
+        }
+        self.sent.push_back(now);
+        true
+    }
+
+    /// Seconds until `at` on the server's clock, from `wall` on ours; `None` when it has come.
+    #[must_use]
+    pub fn until(&self, at: u32, wall: u64) -> Option<u64> {
+        let server_now = i64::try_from(wall).unwrap_or(0) + self.skew;
+        let left = i64::from(at) - server_now;
+        u64::try_from(left).ok().filter(|l| *l > 0)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A message body built field by field, for the tests.
+    #[derive(Default)]
+    pub(crate) struct W(pub Vec<u8>);
+
+    impl W {
+        pub(crate) fn u8(mut self, v: u8) -> Self {
+            self.0.push(v);
+            self
+        }
+        pub(crate) fn u16(mut self, v: u16) -> Self {
+            self.0.extend(v.to_le_bytes());
+            self
+        }
+        pub(crate) fn u32(mut self, v: u32) -> Self {
+            self.0.extend(v.to_le_bytes());
+            self
+        }
+        pub(crate) fn f32(self, v: f32) -> Self {
+            self.u32(v.to_bits())
+        }
+        pub(crate) fn s(self, v: &str) -> Self {
+            let n = u16::try_from(v.len()).unwrap();
+            let mut w = self.u16(n);
+            w.0.extend(v.as_bytes());
+            w
+        }
+        pub(crate) fn block(self, inner: W) -> Self {
+            let n = u16::try_from(inner.0.len()).unwrap();
+            let mut w = self.u16(n);
+            w.0.extend(inner.0);
+            w
+        }
+        pub(crate) fn bytes(mut self, b: &[u8]) -> Self {
+            self.0.extend(b);
+            self
+        }
+    }
+
+    pub(crate) fn header(version: u32, kind: u8, count: u16) -> W {
+        W::default()
+            .u32(version)
+            .u8(kind)
+            .u8(0)
+            .u16(count)
+            .u32(1_800_000_000)
+    }
+
+    pub(crate) fn tracker_body() -> Vec<u8> {
+        let quest = W::default()
+            .u8(1 | 64)
+            .u8(2)
+            .u8(1)
+            .u8(0)
+            .u32(0)
+            .s("knot_shrines")
+            .s("Sealed Shrines of the Knot")
+            .s("https://wiki.acdreamweave.com/Knot")
+            .s("")
+            .u16(275)
+            .u16(0)
+            .u8(3)
+            .u8(1)
+            .u8(0)
+            .u8(2)
+            .s("2,400,000,000 experience")
+            .s("1 quest stamp");
+        let done = W::default().u8(2).u8(0).s("Speak with Thread-Guide Oren");
+        let counting = W::default()
+            .u8(1)
+            .u8(1 | 16)
+            .u16(3)
+            .u16(5)
+            .s("Find the sealed shrines");
+        let npc = W::default()
+            .u8(0)
+            .u8(8)
+            .u32(1_007_741)
+            .s("Bring the sigil to Oren");
+        let hidden = W::default().u8(3).u8(1).u16(9).u16(9).s("A secret");
+        let pin = W::default()
+            .u8(1)
+            .u8(0)
+            .u32(0xA9B4_0021)
+            .f32(84.0)
+            .f32(12.5)
+            .f32(0.0)
+            .u16(0)
+            .s("Shrine")
+            .s("Holtburg");
+        let sub_step = W::default().u8(0).u8(0).s("Fetch the key");
+        let subs = W::default()
+            .u8(1)
+            .u8(0)
+            .u8(1)
+            .u8(0)
+            .s("inner")
+            .s("Inner")
+            .block(sub_step);
+        header(6, 0, 4)
+            .block(quest)
+            .block(done)
+            .block(counting)
+            .block(npc)
+            .block(hidden)
+            .block(pin)
+            .block(subs)
+            .0
+    }
+
+    #[test]
+    fn the_tracked_quest_reads_with_its_steps_pin_and_sub_steps() {
+        let (v, now, u) = decode(&tracker_body()).expect("decodes");
+        assert_eq!((v, now), (6, 1_800_000_000));
+        let Update::Tracker(t) = u else {
+            panic!("a tracker")
+        };
+        assert!(t.has_quest && t.manual_finish && !t.complete);
+        assert_eq!(
+            (t.title.as_str(), t.levels, t.kind, t.tier),
+            ("Sealed Shrines of the Knot", (275, 0), Kind::Repeatable, 2)
+        );
+        assert_eq!(t.rewards, ["2,400,000,000 experience", "1 quest stamp"]);
+        assert_eq!(t.steps.len(), 4);
+        assert_eq!(t.steps[1].counter, Some((3, 5)));
+        assert!(t.steps[1].markable);
+        assert_eq!(t.steps[2].npc, Some(1_007_741));
+        assert_eq!(t.steps[3].text, "", "a hidden step shows nothing");
+        assert_eq!(t.current(), Some(1));
+        let pin = t.pin.expect("a pin");
+        assert_eq!(
+            (pin.mode, pin.cell, pin.place.as_str()),
+            (1, 0xA9B4_0021, "Holtburg")
+        );
+        let subs = t.subs.expect("sub-steps");
+        assert_eq!(
+            (subs.parent, subs.current, subs.steps[0].text.as_str()),
+            (1, Some(0), "Fetch the key")
+        );
+    }
+
+    #[test]
+    fn a_broken_pin_costs_only_itself_and_a_broken_message_is_dropped() {
+        let quest = W::default()
+            .u8(1)
+            .u8(0)
+            .u8(0xFF)
+            .u8(0)
+            .u32(0)
+            .s("q")
+            .s("Q")
+            .s("")
+            .s("");
+        let body = header(1, 0, 0)
+            .block(quest)
+            .block(W::default().u8(9).bytes(&[0; 30]))
+            .0;
+        let Ok((_, _, Update::Tracker(t))) = decode(&body) else {
+            panic!("kept")
+        };
+        assert!(t.pin.is_none() && t.has_quest);
+        assert_eq!(decode(&header(7, 0, 0).0), Err(Error::Version));
+        assert_eq!(decode(&[6, 0, 0, 0, 0]), Err(Error::TooShort));
+        assert_eq!(
+            decode(&header(2, 5, 0).0),
+            Err(Error::Kind),
+            "the catalog needs version 3"
+        );
+        assert_eq!(decode(&header(6, 0, 33).0), Err(Error::Count));
+        let bad = header(6, 0, 0)
+            .block(
+                W::default()
+                    .u8(1)
+                    .u8(0)
+                    .u8(0)
+                    .u8(0)
+                    .u32(0)
+                    .u16(2)
+                    .bytes(&[0xFF, 0xFE])
+                    .s("")
+                    .s("")
+                    .s(""),
+            )
+            .block(W::default())
+            .0;
+        assert_eq!(decode(&bad), Err(Error::Utf8));
+    }
+
+    #[test]
+    fn the_log_stamps_and_a_started_quest_read() {
+        let entry = W::default()
+            .u8(2 | 32)
+            .u8(1)
+            .u16(40)
+            .u16(80)
+            .u32(0)
+            .s("gromnie")
+            .s("Gromnie Cull")
+            .u8(2)
+            .u8(0);
+        let Ok((_, _, Update::Log(l))) = decode(&header(6, 1, 1).u16(0).u16(3).block(entry).0)
+        else {
+            panic!("a log")
+        };
+        assert_eq!((l.page, l.pages), (0, 3));
+        assert!(l.entries[0].started && l.entries[0].eligible);
+        assert_eq!(
+            (l.entries[0].kind, l.entries[0].levels),
+            (Kind::Daily, (40, 80))
+        );
+        let rung = |t: u32, f: u8, label: &str| W::default().u32(t).u8(f).s(label);
+        let stamps = header(6, 4, 2)
+            .u32(88)
+            .u32(137)
+            .u32(137)
+            .u8(1)
+            .block(rung(100, 1 | 2, "Portal gem"))
+            .block(rung(250, 2, "Portal gem"));
+        let Ok((_, _, Update::Stamps(s))) = decode(&stamps.0) else {
+            panic!("stamps")
+        };
+        assert_eq!(
+            (
+                s.own,
+                s.account,
+                s.next().map(|r| r.threshold),
+                s.gems_waiting()
+            ),
+            (88, 137, Some(250), 1)
+        );
+        assert_eq!(s.progress(), Some((37.0 / 150.0, 113)));
+        let mut s = s;
+        s.rows[0].label = "Market +5, Portal gem: Marketplace".into();
+        s.rows[1].label = "Market +5, Buff +2.5%, Low Quest Reward Crate".into();
+        assert_eq!(
+            rewards(&s.rows[1].label),
+            [
+                Reward::Bonus {
+                    name: "Market".into(),
+                    amount: 5.0,
+                    unit: ""
+                },
+                Reward::Bonus {
+                    name: "Buff".into(),
+                    amount: 2.5,
+                    unit: "%"
+                },
+                Reward::Item("Low Quest Reward Crate".into()),
+            ]
+        );
+        assert_eq!(
+            rewards(&s.rows[0].label)[1],
+            Reward::Gem("Marketplace".into())
+        );
+        assert_eq!(
+            s.totals(),
+            [
+                ("Market".to_owned(), "", 5.0, 10.0),
+                ("Buff".to_owned(), "%", 0.0, 2.5)
+            ]
+        );
+        let started = header(6, 3, 0).block(
+            W::default()
+                .s("kiree")
+                .s("The Hunt for Kiree")
+                .u16(180)
+                .u8(2),
+        );
+        let Ok((_, _, Update::Started(st))) = decode(&started.0) else {
+            panic!("started")
+        };
+        assert_eq!(
+            (st.title.as_str(), st.kind),
+            ("The Hunt for Kiree", Kind::Daily)
+        );
+    }
+
+    #[test]
+    fn the_catalog_joins_its_chunks_checks_its_hash_and_takes_the_status() {
+        let entry = |id: &str| {
+            W::default().block(
+                W::default()
+                    .u8(0)
+                    .u8(1)
+                    .u16(10)
+                    .u16(20)
+                    .u16(30)
+                    .u32(7)
+                    .s(id)
+                    .s(&id.to_uppercase())
+                    .s("Giver")
+                    .u8(1)
+                    .u8(0)
+                    .u32(1 << 20)
+                    .u8(1)
+                    .s("Experience")
+                    .u8(0)
+                    .u8(2)
+                    .u32(100)
+                    .u32(200),
+            )
+        };
+        let (a, b) = (entry("alpha").0, entry("beta").0);
+        let hash = catalog_hash(&[a.clone(), b.clone()].concat());
+        let chunk = |i: u16, e: &[u8]| header(5, 6, 1).bytes(&hash).u16(i).u16(2).u16(2).bytes(e).0;
+        let mut q = Quests {
+            subscribed: true,
+            ..Quests::default()
+        };
+        assert!(q.hear(UPDATE, &chunk(1, &b), 0));
+        assert!(q.catalog.entries.is_empty(), "waits for every chunk");
+        q.hear(UPDATE, &chunk(0, &a), 0);
+        assert_eq!(q.catalog.held, Some(hash));
+        assert_eq!(q.catalog.entries[1].title, "BETA");
+        assert_eq!(q.catalog.entries[0].season, Some(Some((100, 200))));
+        let status = header(5, 7, 2)
+            .bytes(&hash)
+            .u16(0)
+            .u16(2)
+            .u8(6)
+            .u8(2 | 16)
+            .u8(2 | (1 << 2))
+            .u32(0)
+            .u8(4)
+            .u8(1 | (3 << 2))
+            .u32(0);
+        q.hear(UPDATE, &status.0, 0);
+        let s = q.catalog.status[0].expect("a status");
+        assert!(s.started && s.eligible && s.kind == Kind::Daily && s.group == 1);
+        assert_eq!(q.catalog.status[1].map(|s| s.group), Some(3));
+        // A chunk whose hash is wrong is never held.
+        let mut q2 = Quests {
+            subscribed: true,
+            ..Quests::default()
+        };
+        let wrong = header(5, 6, 1)
+            .bytes(&[9; 8])
+            .u16(0)
+            .u16(1)
+            .u16(1)
+            .bytes(&a)
+            .0;
+        q2.hear(UPDATE, &wrong, 0);
+        assert!(q2.catalog.held.is_none());
+    }
+
+    #[test]
+    fn a_quest_s_experience_reads_from_its_reward_lines() {
+        let e = |lines: &[&str]| CatalogEntry {
+            rewards: lines.iter().map(|l| (*l).to_owned()).collect(),
+            ..CatalogEntry::default()
+        };
+        assert_eq!(
+            e(&["2,400,000,000 experience", "1 quest stamp"]).experience(),
+            2_400_000_000
+        );
+        assert_eq!(e(&["1.5M XP"]).experience(), 1_500_000);
+        assert_eq!(e(&["250k xp and a sword"]).experience(), 250_000);
+        assert_eq!(e(&["A random weapon", "3 trade notes"]).experience(), 0);
+    }
+
+    #[test]
+    fn a_log_sent_in_pages_joins_them() {
+        let mut q = Quests {
+            subscribed: true,
+            ..Quests::default()
+        };
+        let entry = |t: &str| W::default().u8(2).u8(1).u16(1).u16(2).u32(0).s(t).s(t);
+        q.hear(
+            UPDATE,
+            &header(1, 1, 1).u16(0).u16(2).block(entry("a")).0,
+            0,
+        );
+        assert_eq!(q.log_next_page(), Some(1));
+        q.hear(
+            UPDATE,
+            &header(1, 1, 1).u16(1).u16(2).block(entry("b")).0,
+            0,
+        );
+        assert_eq!(q.log.as_ref().map(|l| l.entries.len()), Some(2));
+        assert_eq!(q.log_next_page(), None);
+    }
+
+    #[test]
+    fn requests_are_framed_as_the_server_reads_them_and_kept_under_its_limit() {
+        assert_eq!(subscribe(), [0x0C, 0, 0x57, 0x44, 6, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            request(op::DONE, 0, "", None)[4..],
+            [1, 0, 0, 0, 5, 0, 0, 0, 0, 0]
+        );
+        let mark = request(op::MARK, 0x0202, "WrapSample", None);
+        assert_eq!(&mark[4..14], &[1, 0, 0, 0, 6, 0, 2, 2, 10, 0]);
+        let long = "é".repeat(30);
+        assert_eq!(
+            request(op::TRACK, 0, &long, None).len(),
+            4 + 10 + 48,
+            "cut on a character"
+        );
+        assert_eq!(request(op::CATALOG, 0, "", Some([7; 8])).len(), 4 + 18);
+        assert_eq!(nav(1), [0x14, 0, 0x57, 0x44, 1, 0, 0, 0, 1, 0, 0, 0]);
+        let mut q = Quests::default();
+        assert!((0..8).all(|_| q.may_send(10.0)));
+        assert!(!q.may_send(11.0), "eight in two seconds");
+        assert!(q.may_send(12.0));
+    }
+
+    #[test]
+    fn the_route_to_the_tracked_quest_reads_and_others_are_left() {
+        let leg = W::default()
+            .u8(1)
+            .u8(0)
+            .u32(0xA9B4_0021)
+            .f32(1.0)
+            .f32(2.0)
+            .f32(3.0)
+            .u16(0)
+            .f32(40.0)
+            .u32(0)
+            .f32(0.0)
+            .f32(0.0)
+            .f32(0.0)
+            .s("Take Portal to Holtburg");
+        let body = W::default()
+            .u32(1)
+            .u8(0)
+            .u8(0)
+            .u16(1)
+            .u32(0)
+            .u8(0)
+            .u8(0)
+            .u16(0)
+            .block(leg)
+            .0;
+        let Some(Route::Legs { current, legs }) = decode_route(&body) else {
+            panic!("a route")
+        };
+        assert_eq!(
+            (current, legs[0].kind, legs[0].label.as_str()),
+            (0, 1, "Take Portal to Holtburg")
+        );
+        let pin2 = W::default()
+            .u32(1)
+            .u8(3)
+            .u8(2)
+            .u16(0)
+            .u32(0)
+            .u8(0)
+            .u8(0)
+            .u16(0)
+            .0;
+        assert_eq!(decode_route(&pin2), None, "a player pin's route");
+        let arrived = W::default()
+            .u32(1)
+            .u8(1)
+            .u8(0)
+            .u16(0)
+            .u32(0)
+            .u8(0)
+            .u8(2)
+            .u16(0)
+            .0;
+        assert_eq!(decode_route(&arrived), Some(Route::Cleared(2)));
+    }
+}

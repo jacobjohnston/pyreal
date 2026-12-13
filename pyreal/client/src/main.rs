@@ -120,6 +120,8 @@ fn run_with(
     // Started with no server, the windowed client opens to the screens before any world, as a
     // headless run does with `--front-door`; the data files are the ones last chosen there.
     cfg.front_door = !cfg.will_connect() && (cfg.front_door || !cfg.headless);
+    // The interface knows a community server by this list (RynthSuite's DreamWeave window).
+    cfg.known_servers = pyreal_plugin_host::policy_source::server_identities();
     let settings = pyreal_client::settings_dir_for(
         &cfg.preferences_file,
         pyreal_desktop::folders::default_settings_dir(

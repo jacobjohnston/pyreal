@@ -695,6 +695,13 @@ impl<S: Shell> App<S> {
                     // The restore response flows through the character-generation response notice
                     // and updates the character row that the UI then reads back.
                     self.host_state.world_name = Some(name);
+                    // DreamWeave's own messages go only to DreamWeave.
+                    self.objects.world.server_feed.dreamweave = crate::known_servers::identify(
+                        &self.cfg.known_servers,
+                        &self.cfg.host,
+                        self.host_state.world_name.as_deref(),
+                    )
+                    .is_some_and(|s| s.id == "dreamweave");
                 }
                 SessionEvent::CharacterScreenMessage(text) => {
                     tracing::info!(

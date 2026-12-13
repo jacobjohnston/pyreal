@@ -1031,12 +1031,30 @@ impl Hud {
                 windows.asked_quiet = quiet;
             }
         }
+        // The DreamWeave window's asks go one at a time, while the character stands in the world.
+        let dreamweave = crate::ui::panels::dreamweave::on_dreamweave(state);
+        let dw_open = |q: &crate::ui::quiet::QuietAsks| {
+            q.open_asks().any(|a| a != crate::ui::quiet::Ask::Quests)
+        };
+        if dreamweave && state.in_world && !state.teleporting {
+            if let Some((a, text)) = windows.dreamweave.next_ask(ctx.time, dw_open(&self.quiet)) {
+                let quiet = state.allows_feature("quiet_replies");
+                if self.quiet.ask_as(a, &text, ctx.time, quiet, out) {
+                    windows.dreamweave.sent(a, ctx.time);
+                }
+            }
+        }
         let quiet = self.quiet.sort(&state.new_chat, ctx.time);
+        if dreamweave {
+            windows.hear_dreamweave(state, ctx.time, out);
+        }
         for answer in self.quiet.finished(ctx.time) {
             self.sign_in_ask.answered(&state.address, &answer);
             windows.answered(&answer, state);
+            windows.dreamweave.answered(answer.ask, answer.gave_up);
         }
         windows.asking_quests = self.quiet.asking(crate::ui::quiet::Ask::Quests);
+        windows.dreamweave.asking = dw_open(&self.quiet);
         let taken = |line: &crate::ui::game::ChatLine| {
             quiet.iter().any(|i| {
                 state
@@ -1046,7 +1064,9 @@ impl Hud {
             })
         };
         let alert = self.log.take(state, ctx.time, |line| {
-            line.chat_type != FEEDBACK_CHAT_TYPE && !taken(line)
+            line.chat_type != FEEDBACK_CHAT_TYPE
+                && !taken(line)
+                && !crate::ui::panels::dreamweave::secret(state, line)
         });
         out.requests.extend(alert);
         if let Some(text) = self.ending.step(&state.effects, ctx.time) {
@@ -1156,6 +1176,7 @@ impl Hud {
         for r in &out.requests[sent_from..] {
             if let UiRequest::ChatLine { text, .. } = r {
                 self.quiet.typed(text);
+                windows.dreamweave.typed(text, ctx.time);
             }
         }
         self.log.dock = self.layout.map_rect("chat", self.log.dock, p.scale);
@@ -3762,6 +3783,7 @@ impl Hud {
                     ("Character", MenuAction::Open(WindowId::Character)),
                     ("Inventory", MenuAction::Open(WindowId::Inventory)),
                     ("RynthSuite", MenuAction::Open(WindowId::RynthAi)),
+                    ("DreamWeave", MenuAction::Open(WindowId::DreamWeave)),
                 ],
             ),
             (

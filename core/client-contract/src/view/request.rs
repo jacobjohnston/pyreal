@@ -534,6 +534,13 @@ pub enum UiRequest {
     /// A web address in a chat line was clicked: the player is asked first, and only a yes hands
     /// it to the host to open ([`crate::chat::links`]).
     ChatLinkClicked(String),
+    /// A button that names its site (a server's website, signed in) opens this `https` address
+    /// at once, without the link question: the address carries a single-use code that expires
+    /// within a minute, so it is never shown.
+    OpenWebsite(String),
+    /// One of DreamWeave's own messages (`0x4457xxxx`), its opcode first: its quest tracker's
+    /// subscription and requests. Sent only while the world is DreamWeave.
+    DreamWeaveMessage(Vec<u8>),
     /// The player opened (`true`) or closed (`false`) character creation: the one game phase a UI
     /// enters by asking (`crate::pregame::GamePhase::CharacterCreation`).
     CharacterCreation(bool),

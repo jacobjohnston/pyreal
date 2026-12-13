@@ -16,6 +16,8 @@ retail-dats = []
 rynth-unported = ["pyreal-rynthai-panel/unported"]
 
 [dependencies]
+# DreamWeave's quest catalog is checked by its SHA-256 hash.
+sha2.workspace = true
 pyreal-primitives.workspace = true
 pyreal-client-contract.workspace = true
 pyreal-client-runtime.workspace = true

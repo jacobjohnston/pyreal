@@ -1413,6 +1413,10 @@ pub fn apply_events_at_boundary(
                 inter.pending_pop_up_strings.push(m.message);
                 inter.stats.pop_up_strings += 1;
             }
+            // A server's own family the interface reads (DreamWeave's quest tracker).
+            op if pyreal_client_model::server_feed::is_dreamweave(op.0) => {
+                game.server_feed.push(op.0, body);
+            }
             // The third wildcard the UI queue can land in. `Hud::ui_event` and this function both
             // see every `SessionEvent::UiEvent`, so an opcode is only *dropped* when it falls
             // through **both**; the ledger records per site and a test takes the intersection.

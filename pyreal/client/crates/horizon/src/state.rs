@@ -260,6 +260,13 @@ pub fn snapshot<S: Shell>(
         address: world_address(&cx.config().host, cx.config().port),
         account: cx.config().account_name().to_owned(),
         world: pregame.world_name.clone(),
+        server_id: pyreal_client_runtime::known_servers::identify(
+            &cx.config().known_servers,
+            &cx.config().host,
+            pregame.world_name.as_deref(),
+        )
+        .map(|s| s.id.clone()),
+        dreamweave_feed: cx.objects().world.server_feed.after(0).cloned().collect(),
         sigil_slots: cx.hud().view(cx.objects()).aetheria_slots(),
         local_time: local_clock(cx.hud().view(cx.objects()).utc_offset_secs()),
         world_message: world_message(pregame),
@@ -343,6 +350,16 @@ pub fn snapshot<S: Shell>(
         g.xp_this = Some(xp.into_level);
         g.xp_next = Some(xp.level_span);
         g.xp_capped = xp.shows_infinity();
+        // DreamWeave's levels go on past the table's last, by its own chart.
+        if crate::ui::panels::dreamweave::on_dreamweave(&g) {
+            if let Some((into, span)) =
+                crate::ui::panels::dreamweave::xp::past_table(v.level_totals(), xp.total, g.level)
+            {
+                g.xp_this = Some(into);
+                g.xp_next = Some(span);
+                g.xp_capped = false;
+            }
+        }
     }
     g.unassigned_xp = u64::try_from(v.available_experience()).unwrap_or(0);
     g.luminance = v.luminance();

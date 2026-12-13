@@ -2825,7 +2825,7 @@ pub fn dropdown_dismissed(p: &Painter<'_>, ctx: &mut Ctx<'_>, anchor: Rect, coun
 }
 
 /// A round mark of `colour`, `radius` about `(cx, cy)`, drawn a pixel row at a time.
-fn disc(p: &mut Painter<'_>, cx: f32, cy: f32, radius: f32, colour: Argb) {
+pub fn disc(p: &mut Painter<'_>, cx: f32, cy: f32, radius: f32, colour: Argb) {
     let mut y = (cy - radius).floor();
     while y < cy + radius {
         let dy = (y + 0.5 - cy).abs();

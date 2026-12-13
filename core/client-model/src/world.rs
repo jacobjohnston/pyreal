@@ -144,6 +144,8 @@ pub struct World {
     pub crafting: crate::crafting::Crafting,
     /// The Yes/No questions that follow a plugin's own give or use, which the plugin answers.
     pub plugin_questions: crate::questions::PluginQuestions,
+    /// A server's own messages the interface reads (DreamWeave's quest tracker).
+    pub server_feed: crate::server_feed::ServerFeed,
     /// The component tracker and the busy count — see [`crate::magic`].
     pub magic: crate::magic::MagicState,
     /// The current allegiance hierarchy — see [`crate::allegiance`].
@@ -363,6 +365,7 @@ impl World {
             appraisal: crate::appraisal::AppraisalCache::default(),
             crafting: crate::crafting::Crafting::default(),
             plugin_questions: crate::questions::PluginQuestions::default(),
+            server_feed: crate::server_feed::ServerFeed::default(),
             magic: crate::magic::MagicState::default(),
             allegiance: crate::allegiance::AllegianceHierarchy::default(),
             allegiance_branches: crate::allegiance::AllegianceBranches::default(),

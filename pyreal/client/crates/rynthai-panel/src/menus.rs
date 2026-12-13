@@ -21,6 +21,10 @@ use crate::ui::{Face, Ui};
 
 const PAD: f32 = 5.0;
 const ITEM_H: f32 = 24.0;
+/// Where a row's label starts, the room right of its column, and the least gap between the two.
+const LABEL_X: f32 = 26.0;
+const HINT_RIGHT: f32 = 8.0;
+const HINT_GAP: f32 = 12.0;
 
 /// What a menu row does.
 #[derive(Debug, Clone)]
@@ -197,13 +201,31 @@ fn item_row(ui: &mut Ui<'_, '_, '_>, c: &mut Canvas, it: &Item, x: f32, y: f32, 
     };
     ui.glyph(c, it.icon, (x + ui.px(6.0), y), (ui.px(14.0), h), 13.0, fg);
     let lf = ui.style(Face::Narrow11, if usable { t.text } else { t.faint }, 0.0);
-    ui.text(lf, x + ui.px(26.0), y, h, &it.label);
+    ui.text(lf, x + ui.px(LABEL_X), y, h, &it.label);
     if !it.hint.is_empty() {
         let hf = ui.style(Face::Dash9, t.faint, 0.0);
         let hw = ui.measure(&hf, &it.hint);
-        ui.text(hf, x + w - ui.px(8.0) - hw, y, h, &it.hint);
+        ui.text(hf, x + w - ui.px(HINT_RIGHT) - hw, y, h, &it.hint);
     }
     hit.click && usable
+}
+
+/// A menu's width: `w` RynthAi pixels, or wider where a row's label and its column need it.
+fn fit_width<'i>(ui: &Ui<'_, '_, '_>, w: f32, items: impl IntoIterator<Item = &'i Item>) -> f32 {
+    let lf = ui.style(Face::Narrow11, ui.t.text, 0.0);
+    let hf = ui.style(Face::Dash9, ui.t.faint, 0.0);
+    let widest = items
+        .into_iter()
+        .map(|it| {
+            let hint = if it.hint.is_empty() {
+                0.0
+            } else {
+                ui.px(HINT_GAP) + ui.measure(&hf, &it.hint)
+            };
+            ui.px(LABEL_X) + ui.measure(&lf, &it.label) + hint + ui.px(HINT_RIGHT)
+        })
+        .fold(0.0, f32::max);
+    ui.px(w).max((widest + 2.0 * ui.px(PAD)).ceil())
 }
 
 fn separator(ui: &Ui<'_, '_, '_>, c: &mut Canvas, x: f32, y: f32, w: f32) -> f32 {
@@ -252,7 +274,7 @@ fn ported_only(view: &View, mut items: Vec<Item>) -> Vec<Item> {
     items
 }
 
-/// A plain menu of `items`, `w` RynthAi pixels wide.
+/// A plain menu of `items`, `w` RynthAi pixels wide or as wide as its rows need.
 fn list(
     ui: &mut Ui<'_, '_, '_>,
     state: &mut State,
@@ -261,7 +283,7 @@ fn list(
     w: f32,
     items: &[Item],
 ) -> Rect {
-    let w = ui.px(w);
+    let w = fit_width(ui, w, items);
     let pad = ui.px(PAD);
     let n = f32::from(u16::try_from(items.len()).unwrap_or(u16::MAX));
     let h = 2.0 * pad + n * ui.px(ITEM_H);
@@ -465,7 +487,7 @@ fn switch_item(view: &View, icon: Glyph, s: Setting) -> Item {
     )
 }
 
-/// No recharge for now: health, stamina and mana held together, as RynthAi's menu does. SOME
+/// Disable recharging: health, stamina and mana held together, as RynthAi's menu does. SOME
 /// when the Recharge drawer holds only some of them.
 fn no_recharge_item(view: &View) -> Item {
     let held: Vec<bool> = [
@@ -486,7 +508,7 @@ fn no_recharge_item(view: &View) -> Item {
     };
     Item::new(
         Glyph::Battery,
-        "No recharge for now",
+        "Disable recharging",
         hint,
         "Health, stamina and mana aren't recharged until this is turned off. The settings are kept, and Emergency Heal At still heals.\nThe Recharge drawer holds each on its own.",
         if held.is_empty() {
@@ -505,10 +527,10 @@ fn options(
     at: (f32, f32),
 ) -> Rect {
     let t = ui.t;
-    let w = ui.px(232.0);
     let pad = ui.px(PAD);
     let (main, shows) = options_items(view, state);
     let main = ported_only(view, main);
+    let w = fit_width(ui, 232.0, main.iter().chain(&shows));
     let step_h = ui.px(24.0);
     let n = f32::from(u16::try_from(main.len() + shows.len()).unwrap_or(u16::MAX));
     let h = 2.0 * pad + 2.0 * step_h + 2.0 * ui.px(9.0) + n * ui.px(ITEM_H);
@@ -657,7 +679,7 @@ fn char_items(view: &View) -> Vec<Item> {
             act,
         )
     };
-    vec![
+    let mut items = vec![
         win(Glyph::User, "Character", Window::Character),
         Item::new(
             Glyph::SquaresFour,
@@ -682,9 +704,13 @@ fn char_items(view: &View) -> Vec<Item> {
         Item::new(
             Glyph::Heart,
             "Pets",
-            "",
-            "Your pets and summons.",
-            Act::Unported,
+            "/ra pets",
+            "Opens the Items window at its Pets section, with the essences you carry, the combat pets' summon order and the healing and cosmetic pets.",
+            if view.has(Window::Pets) {
+                Act::Ask(Request::Open(Window::Pets))
+            } else {
+                Act::None
+            },
         ),
         Item::new(
             Glyph::Flask,
@@ -715,7 +741,18 @@ fn char_items(view: &View) -> Vec<Item> {
             Act::Unported,
         ),
         win(Glyph::User, "Characters", Window::Characters),
-    ]
+    ];
+    // A server's own window shows only on its server.
+    if view.has(Window::DreamWeave) {
+        items.push(Item::new(
+            Glyph::Globe,
+            "DreamWeave",
+            if view.is_open(Window::DreamWeave) { "OPEN" } else { "" },
+            "DreamWeave's own window: the server, its bank, your offline bonus, the leaderboards and your class ability points.",
+            Act::Ask(Request::Toggle(Window::DreamWeave)),
+        ));
+    }
+    items
 }
 
 // ── Loaded files ──────────────────────────────────────────────────────
@@ -1354,6 +1391,23 @@ mod tests {
         assert_eq!(names(&items, "RO"), ["Mid route"]);
         assert_eq!(names(&items, " l "), ["alpha run", "Zebra loop"]);
         assert!(names(&items, "xyz").is_empty());
+    }
+
+    /// A server's own window is in the Character menu only where the host has it.
+    #[test]
+    fn the_dreamweave_entry_shows_only_on_dreamweave() {
+        use crate::interface::Window;
+        let entry = |view: &View| {
+            super::char_items(view)
+                .into_iter()
+                .any(|i| i.label == "DreamWeave")
+        };
+        assert!(!entry(&View::default()));
+        let on = View {
+            has: vec![Window::DreamWeave],
+            ..View::default()
+        };
+        assert!(entry(&on));
     }
 
     use super::{file_items, name_check, stem, Act};
