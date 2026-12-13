@@ -174,9 +174,10 @@ fn the_best_heal_follows_life_magic_in_each_era() {
         assert_eq!(best(era, Vital::Health, life), want, "{era:?} at {life}");
     }
     assert_eq!(best(Era::Launch, Vital::Stamina, 290), "Revitalize Self VI");
+    // Mana comes from Stamina to Mana, as RynthAi's vitals step casts it; Mana Boost isn't cast.
     assert_eq!(
         best(Era::Retail, Vital::Mana, 435),
-        "Incantation of Mana Boost Self"
+        "Incantation of Stamina to Mana Self"
     );
 }
 
