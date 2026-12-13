@@ -6,6 +6,7 @@ use pyreal_client_contract::chat::entry::{EntryAction, EntryUpdate};
 use pyreal_client_contract::chat::interface::window::MAIN;
 use pyreal_client_contract::chat::mainchat::ChatFocusView;
 use pyreal_client_contract::UiRequest;
+use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::input::vk;
 
@@ -2026,4 +2027,123 @@ fn choosing_a_destination_keeps_a_tell_that_names_someone() {
     let (open, last_draft, _) = fellowship_chosen_after_typing("/tell Bob, hi");
     assert!(open);
     assert_ne!(last_draft.as_deref(), Some(""), "the tell is kept");
+}
+
+/// The destinations' menu opened with `name` selected in `style`: the menu, the selected
+/// creature's row, and the scale.
+fn menu_with_selected(
+    style: pyreal_horizon::ui::chat::ChatStyle,
+    name: &str,
+) -> (Harness, GameState, Rect, Rect, f32) {
+    use pyreal_client_contract::chat::mainchat::SpeakableTarget;
+    let mut state = in_world();
+    state.chat_draft.clear();
+    state.chat_focus.enabled[2] = true;
+    state.chat_focus.selectable[2] = true;
+    state.chat_focus.target = Some(SpeakableTarget {
+        id: 0x8000_0123,
+        name: name.into(),
+        talkable: true,
+        squelched: false,
+    });
+    let mut h = styled_with_fonts(style);
+    h.frame(&state);
+    click_chat_control(&mut h, &state, "Chat Destination");
+    let log = &h.ui.hud.log;
+    let menu = log.menu_rect().expect("the menu is open");
+    let row = log
+        .menu_control(&format!("Selected: {name}"))
+        .or_else(|| log.menu_control(&format!("Tell: {name}")))
+        .expect("the selected creature's row");
+    let k = h.ui.layout_scale(h.screen);
+    (h, state, menu, row, k)
+}
+
+/// The text quads drawn in `colour` across `row`.
+fn glyphs_in(h: &Harness, row: Rect, colour: u32) -> Vec<Rect> {
+    h.list
+        .quads
+        .iter()
+        .filter(|q| q.tex.is_some() && q.colour == colour)
+        .map(|q| q.dst)
+        .filter(|d| d.y + d.h / 2.0 > row.y && d.y + d.h / 2.0 < row.bottom())
+        .collect()
+}
+
+#[test]
+fn a_long_selected_name_widens_the_destinations_menu_and_stays_inside_its_frame() {
+    use pyreal_horizon::ui::chat::{focus_colour, ChatStyle};
+    for style in [ChatStyle::Modern, ChatStyle::Classic] {
+        let (mut h, state, menu, row, k) = menu_with_selected(style, "Professor of Creature Magic");
+        assert!(
+            menu.w > 200.0 * k && menu.w <= 320.0 * k + 0.5,
+            "{style:?}: the menu grew to the name, {}",
+            menu.w
+        );
+        // The pointer on the row: its highlight and its text stay inside the frame.
+        h.move_to(row.x + 30.0 * k, row.y + row.h / 2.0);
+        h.frame(&state);
+        let glyphs = glyphs_in(&h, row, focus_colour(2));
+        assert!(!glyphs.is_empty(), "{style:?}: the name is drawn");
+        for g in &glyphs {
+            assert!(
+                g.right() <= menu.right() - 8.0 * k,
+                "{style:?}: a letter at {g:?} runs past the menu {menu:?}"
+            );
+        }
+        let lit: Vec<Rect> = h
+            .list
+            .quads
+            .iter()
+            .filter(|q| q.tex.is_none() && q.colour == 0x40FF_FFFF)
+            .map(|q| q.dst)
+            .filter(|d| (d.y - row.y).abs() < 0.5)
+            .collect();
+        assert!(
+            !lit.is_empty(),
+            "{style:?}: the row under the pointer is lit"
+        );
+        for l in &lit {
+            // The frame's gold bar reaches 8 in from each side.
+            assert!(
+                l.x >= menu.x + 8.0 * k - 0.5 && l.right() <= menu.right() - 8.0 * k + 0.5,
+                "{style:?}: the highlight {l:?} lies over the frame of {menu:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_selected_name_too_long_for_the_destinations_menu_is_cut_and_shown_whole_on_hover() {
+    use pyreal_horizon::ui::chat::{focus_colour, ChatStyle};
+    const NAME: &str = "Archmage Ulgrim the Unnamed, Keeper of the Lost Tomes of Fenmalain";
+    for style in [ChatStyle::Modern, ChatStyle::Classic] {
+        let (mut h, state, menu, row, k) = menu_with_selected(style, NAME);
+        assert!(
+            (menu.w - 320.0 * k).abs() < 0.5,
+            "{style:?}: the menu stops at its widest, {}",
+            menu.w
+        );
+        for g in glyphs_in(&h, row, focus_colour(2)) {
+            assert!(g.right() <= menu.right() - 8.0 * k, "{style:?}: {g:?}");
+        }
+        // The pointer on the cut row shows the whole name, running past the menu; on Chat, not.
+        let past = |h: &Harness| {
+            h.list
+                .quads
+                .iter()
+                .filter(|q| q.tex.is_some() && q.dst.x > menu.right())
+                .count()
+        };
+        let chat = h.ui.hud.log.menu_control("Chat").expect("the Chat row");
+        h.move_to(chat.x + 30.0 * k, chat.y + chat.h / 2.0);
+        h.frame(&state);
+        let without = past(&h);
+        h.move_to(row.x + 30.0 * k, row.y + row.h / 2.0);
+        h.frame(&state);
+        assert!(
+            past(&h) > without + 10,
+            "{style:?}: the whole name is shown beside the pointer"
+        );
+    }
 }

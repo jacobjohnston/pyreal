@@ -1,8 +1,10 @@
 //! Takes out the objects the server no longer holds for this player, so that no stale copy of a
 //! monster stands in the way. ACE forgets an object that has been out of the player's view for 25
-//! seconds and sends no delete, so the same rule runs here. An appraisal answer with nothing in it
-//! is the server saying it has no such object, and while automation runs quiet monsters close by
-//! are asked after.
+//! seconds (Empyrean 21) and sends no delete, so the same rule runs here. A monster that walks out
+//! of the server's reach mid-move is never sent the move that takes it out, so one the server had
+//! moving and has gone quiet about is counted out of view from its last word. An appraisal answer
+//! with nothing in it is the server saying it has no such object, and while automation runs quiet
+//! monsters close by are asked after.
 
 use std::collections::BTreeMap;
 
@@ -15,6 +17,9 @@ use super::ObjectStream;
 /// How long an object is out of view, and quiet, before it is taken out: the server's 25 seconds
 /// and the 5 it may be late in acting on them.
 const FORGOTTEN_AFTER: f64 = 30.0;
+/// How long a monster the server had moving may go unheard of before it has walked out of reach:
+/// one moving in reach is sent its place five times a second.
+const LEFT_REACH_AFTER: f64 = 5.0;
 /// How often the view is looked over.
 const VIEW_EVERY: f64 = 0.5;
 /// How long a monster says nothing before it is asked after.
@@ -44,6 +49,28 @@ impl ServerView<'_> {
     }
 }
 
+/// A monster the server last had moving over the ground, quiet for `quiet` seconds and off the
+/// landblock the player stands in, has left the server's reach: no move of one in reach goes
+/// unsent. One that gets home or stops is sent a motion that ends its moving.
+fn left_reach(
+    world: &pyreal_client_model::World,
+    id: ObjectId,
+    p: &super::Presence,
+    here: CellId,
+    quiet: f64,
+) -> bool {
+    if quiet < LEFT_REACH_AFTER || p.moving != Some(true) {
+        return false;
+    }
+    let Some(at) = p.server_position.or(p.position) else {
+        return false;
+    };
+    at.cell.landblock() != here.landblock()
+        && world.weenie(id).is_some_and(|m| {
+            m.is_creature() && !m.is_player() && m.pwd.bitfield & bitfield::ATTACKABLE != 0
+        })
+}
+
 /// The same landblock or one of the eight around it.
 fn neighbouring(a: CellId, b: CellId) -> bool {
     let (a, b) = (a.landblock().0, b.landblock().0);
@@ -55,6 +82,8 @@ struct Watched {
     /// When the server last sent anything about it.
     heard: f64,
     unseen_since: Option<f64>,
+    /// Whether it was counted out of view for walking out of reach.
+    left_reach: bool,
     /// How long it was out of view the last time it came back.
     last_away: Option<f64>,
     asked: Option<f64>,
@@ -166,12 +195,17 @@ impl ObjectStream {
                 heard: now,
                 ..Watched::default()
             });
-            if seen {
+            let left =
+                view.is_some_and(|v| left_reach(&self.world, id, p, v.cell, now - watched.heard));
+            if seen && !left {
                 if let Some(since) = watched.unseen_since.take() {
                     watched.last_away = Some(now - since);
                 }
+                watched.left_reach = false;
             } else {
-                watched.unseen_since.get_or_insert(now);
+                let from = if left { watched.heard } else { now };
+                watched.unseen_since = Some(watched.unseen_since.map_or(from, |t| t.min(from)));
+                watched.left_reach |= left;
             }
         }
     }
@@ -244,6 +278,9 @@ impl ObjectStream {
             .and_then(|p| self.presences.get(&p))
             .and_then(|p| p.position);
         let away = match (watched.unseen_since, watched.last_away) {
+            (Some(since), _) if watched.left_reach => {
+                format!("walked out of reach while moving {:.0} s ago", now - since)
+            }
             (Some(since), _) => format!("out of view for {:.0} s", now - since),
             (None, Some(last)) => format!("in view, last out of it for {last:.0} s"),
             (None, None) => "in view, never out of it".to_owned(),

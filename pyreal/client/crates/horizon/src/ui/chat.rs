@@ -44,6 +44,9 @@ const INPUT_H: f32 = 30.0;
 /// How far the destination's chip stands in from the input bar's top line and its foot.
 const CHIP_PAD: f32 = 5.0;
 
+/// The destinations' menu's narrowest and widest, in layout units: a longer name is cut short.
+const FOCUS_MENU_W: (f32, f32) = (200.0, 320.0);
+
 /// A corner of a log window, which it is made larger or smaller by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Corner {
@@ -995,7 +998,7 @@ impl ChatLog {
     }
 
     /// This frame's lines written to the day's chat file, when the settings say to save them:
-    /// every line, a hidden one too, its time before it. Under the settings folder, in
+    /// every line, a hidden one too, but a website sign-in code, its time before it. Under the settings folder, in
     /// `logs/chat/<world>/<character>/<date>.txt`.
     fn save_lines(&self, state: &GameState, now: i64) {
         use std::io::Write as _;
@@ -1025,7 +1028,12 @@ impl ChatLog {
         let stamp = crate::chat_settings::Timestamps::Seconds
             .write(now)
             .unwrap_or_default();
-        for line in &state.new_chat {
+        // A website sign-in code is never kept.
+        for line in state
+            .new_chat
+            .iter()
+            .filter(|l| !crate::ui::panels::dreamweave::secret(state, l))
+        {
             let _ = writeln!(file, "[{stamp}] {}", chat_links(&line.text).0);
         }
     }
@@ -3596,18 +3604,9 @@ impl ChatLog {
                     }
                     items.push(Item::Someone);
                 }
-                #[allow(clippy::cast_precision_loss)]
-                let area = Rect::new(
-                    r.x + 4.0 * k,
-                    r.bottom() - 30.0 * k - row * items.len() as f32 - 20.0 * k,
-                    200.0 * k,
-                    row * items.len() as f32 + 20.0 * k,
-                );
-                kit::panel(p, area, 0.95);
-                for (n, item) in items.iter().enumerate() {
-                    #[allow(clippy::cast_precision_loss)]
-                    let rr = Rect::new(area.x, area.y + 10.0 * k + row * n as f32, area.w, row);
-                    let (label, usable, colour, current) = match item {
+                let rows: Vec<(String, bool, Argb, bool)> = items
+                    .iter()
+                    .map(|item| match item {
                         Item::Focus(focus) => {
                             let label = if modern {
                                 destination_label(state, *focus, true)
@@ -3637,7 +3636,34 @@ impl ChatLog {
                             (name.clone(), true, chat_colour(3), current)
                         }
                         Item::Someone => ("Tell Someone...".to_owned(), true, 0xFFCC_CCCC, false),
-                    };
+                    })
+                    .collect();
+                // As wide as its widest row, within the screen; a longer one is cut short.
+                let x = r.x + 4.0 * k;
+                let widest = rows
+                    .iter()
+                    .map(|(label, ..)| p.measure(&text, label))
+                    .fold(0.0, f32::max);
+                let (narrowest, widest_allowed) = (FOCUS_MENU_W.0 * k, FOCUS_MENU_W.1 * k);
+                // Its text starts 10 in, and ends 4 short of the rows' right end.
+                let pad = 10.0 * k + menu_insets(p).1 + 4.0 * k;
+                let w = (widest + pad)
+                    .min(widest_allowed.min(p.screen.0 - x))
+                    .max(narrowest);
+                #[allow(clippy::cast_precision_loss)]
+                let area = Rect::new(
+                    x,
+                    r.bottom() - 30.0 * k - row * items.len() as f32 - 20.0 * k,
+                    w,
+                    row * items.len() as f32 + 20.0 * k,
+                );
+                kit::panel(p, area, 0.95);
+                let mut tip = None;
+                for (n, (item, (label, usable, colour, current))) in
+                    items.iter().zip(rows).enumerate()
+                {
+                    #[allow(clippy::cast_precision_loss)]
+                    let rr = menu_row(p, area, area.y + 10.0 * k + row * n as f32, row);
                     if current {
                         p.fill(rr, crate::draw::with_alpha(colour, 0.14));
                     }
@@ -3649,7 +3675,11 @@ impl ChatLog {
                     } else {
                         dim
                     };
-                    p.text(&style, rr.x + 10.0 * k, rr.y + 3.0 * k, &label);
+                    let shown = p.fit(&style, &label, area.w - pad);
+                    p.text(&style, area.x + 10.0 * k, rr.y + 3.0 * k, &shown);
+                    if shown != label && ctx.over(&rr) {
+                        tip = Some(label.clone());
+                    }
                     self.controls.push((label.clone(), rr));
                     if usable && ctx.input.clicked(&rr) {
                         match item {
@@ -3670,6 +3700,9 @@ impl ChatLog {
                         }
                         chosen = true;
                     }
+                }
+                if let Some(tip) = tip {
+                    kit::tooltip(p, ctx, &tip, &[]);
                 }
                 area
             }
@@ -3720,23 +3753,28 @@ impl ChatLog {
                 let mut ry = area.y + 10.0 * k;
                 let mut picked = None;
                 for item in &items {
-                    let rr = Rect::new(area.x, ry, area.w, height(item));
+                    let rr = menu_row(p, area, ry, height(item));
                     ry += rr.h;
                     match item {
                         LineItem::Gap => {
                             p.fill(
-                                Rect::new(rr.x + 8.0 * k, rr.y + rr.h / 2.0, rr.w - 16.0 * k, k),
+                                Rect::new(
+                                    area.x + 8.0 * k,
+                                    rr.y + rr.h / 2.0,
+                                    area.w - 16.0 * k,
+                                    k,
+                                ),
                                 0x60C8_B27A,
                             );
                         }
                         LineItem::Caption(c) => {
-                            p.text(&dim, rr.x + 10.0 * k, rr.y + 3.0 * k, c);
+                            p.text(&dim, area.x + 10.0 * k, rr.y + 3.0 * k, c);
                         }
                         LineItem::Pattern(pattern) => {
-                            let shown = p.fit(&text, pattern, rr.w - 20.0 * k);
+                            let shown = p.fit(&text, pattern, area.w - 20.0 * k);
                             p.text(
                                 &text.colour(0xFFE6_D3A6),
-                                rr.x + 10.0 * k,
+                                area.x + 10.0 * k,
                                 rr.y + 3.0 * k,
                                 &shown,
                             );
@@ -3746,7 +3784,7 @@ impl ChatLog {
                                 p.fill(rr, 0x40FF_FFFF);
                             }
                             let style = if *usable { text.colour(*colour) } else { dim };
-                            p.text(&style, rr.x + 10.0 * k, rr.y + 3.0 * k, label);
+                            p.text(&style, area.x + 10.0 * k, rr.y + 3.0 * k, label);
                             self.controls.push((label.trim().to_owned(), rr));
                             if *usable && ctx.input.clicked(&rr) {
                                 picked = Some(act.clone());
@@ -3799,7 +3837,7 @@ impl ChatLog {
                 let shown = self.shown_in(window);
                 for (n, id) in ids.iter().enumerate() {
                     #[allow(clippy::cast_precision_loss)]
-                    let rr = Rect::new(area.x, area.y + 10.0 * k + row * n as f32, area.w, row);
+                    let rr = menu_row(p, area, area.y + 10.0 * k + row * n as f32, row);
                     let label = self.tabs.tab(*id).map(Tab::title).unwrap_or_default();
                     if *id == shown {
                         p.fill(rr, 0x24FF_FFFF);
@@ -3807,7 +3845,7 @@ impl ChatLog {
                     if ctx.over(&rr) {
                         p.fill(rr, 0x40FF_FFFF);
                     }
-                    p.text(&text, rr.x + 10.0 * k, rr.y + 3.0 * k, &label);
+                    p.text(&text, area.x + 10.0 * k, rr.y + 3.0 * k, &label);
                     self.controls.push((format!("More: {label}"), rr));
                     if ctx.input.clicked(&rr) {
                         self.shown.insert(window, *id);
@@ -3843,6 +3881,19 @@ impl ChatLog {
             self.name_focus = 0;
         }
     }
+}
+
+/// How far a menu's rows stand in from its left and right: clear of the frame's bar, which
+/// reaches past the edge of the fill.
+fn menu_insets(p: &Painter<'_>) -> (f32, f32) {
+    let (left, _, right, _) = kit::panel_rim(p);
+    (left + 3.0 * p.scale, right + 3.0 * p.scale)
+}
+
+/// A menu's row across `area` at `y`, `h` tall, inside its frame.
+fn menu_row(p: &Painter<'_>, area: Rect, y: f32, h: f32) -> Rect {
+    let (left, right) = menu_insets(p);
+    Rect::new(area.x + left, y, area.w - left - right, h)
 }
 
 /// Where each corner of a log window showing as `shown` is held to size it.

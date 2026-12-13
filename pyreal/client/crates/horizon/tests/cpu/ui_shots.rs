@@ -2761,6 +2761,117 @@ fn draw_the_chat_line_s_states_for_a_person_to_look_at() {
     write_part(&dir.join("chat-line-menu.png"), &h, &art, Some(part));
 }
 
+/// Not a claim: the destinations' menu with a creature selected, Classic and Modern, a long name
+/// and a short one, at 100% and 200%, the pointer on Chat and then on the selected creature's row,
+/// into `<PYREAL_UI_SHOTS>/chat-destinations-*.png`.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_chat_destinations_with_a_selected_creature_for_a_person_to_look_at() {
+    use pyreal_client_contract::chat::mainchat::{ChatFocusView, SpeakableTarget};
+    use pyreal_horizon::ui::chat::ChatStyle;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    for (style, word) in [
+        (ChatStyle::Classic, "classic"),
+        (ChatStyle::Modern, "modern"),
+    ] {
+        for (name, short) in [
+            ("Professor of Creature Magic", "long"),
+            ("Ana", "short"),
+            (
+                "Archmage Ulgrim the Unnamed, Keeper of the Lost Tomes of Fenmalain",
+                "longest",
+            ),
+        ] {
+            for (scale, times) in [(1.0_f32, "1x"), (2.0, "2x")] {
+                let mut h = Harness {
+                    ui: HorizonUi::new(
+                        Arc::clone(&art),
+                        pyreal_horizon::options::HorizonOptions {
+                            chat_style: style,
+                            scale: Some(scale),
+                            ..Default::default()
+                        },
+                    ),
+                    list: DrawList::default(),
+                    input: InputFrame::default(),
+                    // 200% needs a window large enough to offer it.
+                    screen: (W as f32 * scale, H as f32 * scale),
+                };
+                let mut focus = ChatFocusView {
+                    focus: 1,
+                    target: Some(SpeakableTarget {
+                        id: 0x8000_0123,
+                        name: name.into(),
+                        talkable: true,
+                        squelched: false,
+                    }),
+                    ..ChatFocusView::default()
+                };
+                for f in [1, 2, 7, 8, 9, 10, 11, 12] {
+                    focus.enabled[f] = true;
+                    focus.selectable[f] = true;
+                }
+                let state = GameState {
+                    in_world: true,
+                    name: "Tester".into(),
+                    chat_focus: focus,
+                    ..GameState::default()
+                };
+                settle(&mut h, &state);
+                let chip = h.ui.hud.log.control("Chat Destination").expect("the chip");
+                h.input.mouse = (chip.x + chip.w / 2.0, chip.y + chip.h / 2.0);
+                h.input.pressed[0] = true;
+                h.frame(&state);
+                h.input.pressed[0] = false;
+                h.frame(&state);
+                for (row, over) in [("Chat", "chat"), ("Selected", "selected")] {
+                    let r =
+                        h.ui.hud
+                            .log
+                            .menu_control(row)
+                            .or_else(|| {
+                                let menu = h.ui.hud.log.menu_rect()?;
+                                let k = scale * 22.0;
+                                // The selected creature's row is the second.
+                                Some(pyreal_horizon::draw::Rect::new(
+                                    menu.x,
+                                    menu.y + 10.0 * scale + k,
+                                    menu.w,
+                                    k,
+                                ))
+                            })
+                            .expect("the row");
+                    h.input.mouse = (r.x + 30.0 * scale, r.y + r.h / 2.0);
+                    settle(&mut h, &state);
+                    let menu = h.ui.hud.log.menu_rect().expect("the menu is open");
+                    let part = pyreal_horizon::draw::Rect::new(
+                        menu.x - 12.0,
+                        menu.y - 12.0,
+                        (menu.w + 520.0 * scale).min(h.screen.0 - menu.x + 12.0),
+                        menu.h + 80.0 * scale,
+                    );
+                    write_part(
+                        &dir.join(format!(
+                            "chat-destinations-{word}-{short}-{times}-{over}.png",
+                        )),
+                        &h,
+                        &art,
+                        Some(part),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Not a claim: the Journal window's three tabs (`journal-contracts.png`, `journal-notebook.png`,
 /// `journal-timers.png`) into `<PYREAL_UI_SHOTS>/`, and with `PYREAL_MAP_DATS` the map with the
 /// journal's pages on it (`journal-map.png`).

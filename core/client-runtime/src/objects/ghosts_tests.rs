@@ -221,3 +221,78 @@ fn no_monster_is_asked_after_while_automation_is_off() {
     s.use_time(ServerTime(41.0), Some(&mut session));
     assert_eq!(s.stats.ghost_asks, 1);
 }
+
+/// The player outdoors in `cell`.
+fn outdoors(cell: u32) -> Option<ServerView<'static>> {
+    Some(ServerView {
+        cell: CellId(cell),
+        stabs: &[],
+        outside: true,
+    })
+}
+
+/// A monster one landblock off, last heard of at time 0, moving or not.
+fn next_block_monster(moving: bool) -> ObjectStream {
+    let mut s = with_monster(0xA9B4_0001);
+    s.presences.get_mut(&MONSTER).expect("created").moving = Some(moving);
+    s
+}
+
+#[test]
+fn a_monster_that_walked_out_of_reach_mid_move_is_taken_out() {
+    let mut s = next_block_monster(true);
+    s.watch_view(1.0, outdoors(0xAAB5_0001));
+    s.watch_view(4.0, outdoors(0xAAB5_0001));
+    tick(&mut s, 29.0);
+    assert!(holds(&s), "quiet for 4 s is no sign yet");
+    s.watch_view(6.0, outdoors(0xAAB5_0001));
+    tick(&mut s, 29.9);
+    assert!(holds(&s), "counted from its last word, 30 s");
+    tick(&mut s, 30.0);
+    assert!(!holds(&s));
+    assert_eq!(s.stats.ghosts_forgotten, 1);
+    let lines = s.take_ghost_lines();
+    assert!(lines[0].contains("walked out of reach"), "{lines:?}");
+}
+
+#[test]
+fn a_monster_that_stopped_one_landblock_off_stays() {
+    let mut s = next_block_monster(false);
+    s.watch_view(10.0, outdoors(0xAAB5_0001));
+    tick(&mut s, 100.0);
+    assert!(holds(&s));
+}
+
+/// A moving monster on the player's own landblock is always sent its moves, so a quiet one has
+/// stopped without a word.
+#[test]
+fn a_quiet_moving_monster_on_the_players_landblock_stays() {
+    let mut s = next_block_monster(true);
+    s.watch_view(10.0, outdoors(0xA9B4_0002));
+    tick(&mut s, 100.0);
+    assert!(holds(&s));
+}
+
+#[test]
+fn a_word_from_the_server_brings_it_back_into_reach() {
+    let mut s = next_block_monster(true);
+    s.watch_view(10.0, outdoors(0xAAB5_0001));
+    s.heard_of(&MONSTER.0.to_le_bytes(), 20.0);
+    s.watch_view(20.5, outdoors(0xAAB5_0001));
+    tick(&mut s, 45.0);
+    assert!(holds(&s));
+}
+
+/// Only monsters: a moving NPC walking a round is left to the usual rule.
+#[test]
+fn a_moving_object_that_is_no_monster_stays() {
+    let mut s = ObjectStream::new();
+    s.apply_event(&SessionEvent::PlayerCreated(PLAYER), LocalTime(0.0));
+    create(&mut s, PLAYER, ROOM, false, 0.0);
+    create(&mut s, MONSTER, 0xA9B4_0001, false, 0.0);
+    s.world.publish_physics_cell(PLAYER, Some(CellId(ROOM)));
+    s.presences.get_mut(&MONSTER).expect("created").moving = Some(true);
+    s.watch_view(10.0, outdoors(0xAAB5_0001));
+    tick(&mut s, 100.0);
+    assert!(holds(&s));
+}
