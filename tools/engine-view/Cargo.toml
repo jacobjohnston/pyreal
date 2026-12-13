@@ -34,5 +34,9 @@ glam.workspace = true
 png.workspace = true
 winit = { workspace = true, features = ["rwh_06"] }
 
+[dev-dependencies]
+# The landscape's retail heights for the ground_join_survey example.
+pyreal-terrain.workspace = true
+
 [lints]
 workspace = true

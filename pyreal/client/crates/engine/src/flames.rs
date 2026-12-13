@@ -271,6 +271,59 @@ pub const KINDS: &[(u32, FlameKind)] = &[
 /// End of Retail's torch pillar on a base lost its script with its base, and is the other pillar.
 pub const BURNS_AS: &[(u32, u32)] = &[(0x0200_039D, 0x0200_039C)];
 
+/// A fireplace retail leaves as cold coals that burns another's fire: the model placed in a cell,
+/// the setup whose fire it burns, and where that setup stands and how it turns in the model's own
+/// space (radians about up).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LitHearth {
+    pub cell: u32,
+    pub model: u32,
+    pub burns_as: u32,
+    pub at: Vec3,
+    pub turn: f32,
+}
+
+impl LitHearth {
+    /// Where its fire's setup stands, in the model's own space.
+    #[must_use]
+    pub fn frame(&self) -> Affine3A {
+        Affine3A::from_rotation_translation(glam::Quat::from_rotation_z(self.turn), self.at)
+    }
+}
+
+/// The Holtburg casino's two fireplaces (0x01000A2F, coals only in End of Retail; 2005's data lit
+/// them with a glow), burning the Academy hearth's fire.
+pub const LIT_HEARTHS: &[LitHearth] = &[
+    LitHearth {
+        cell: 0xA9B2_0113,
+        model: 0x0100_0A2F,
+        burns_as: 0x0200_034D,
+        at: CASINO_HEARTH,
+        turn: CASINO_HEARTH_TURN,
+    },
+    LitHearth {
+        cell: 0xA9B2_0114,
+        model: 0x0100_0A2F,
+        burns_as: 0x0200_034D,
+        at: CASINO_HEARTH,
+        turn: CASINO_HEARTH_TURN,
+    },
+];
+
+/// Where the Academy hearth's setup stands in the casino fireplace's model: its flames over the
+/// middle of the coals (x -0.55 to 0.15, their mound's top 1.1 m under the model's middle), its
+/// front turned to the mouth at -x.
+const CASINO_HEARTH: Vec3 = Vec3::new(-0.29, 0.015, -0.05);
+const CASINO_HEARTH_TURN: f32 = -std::f32::consts::FRAC_PI_2;
+
+/// The lit hearth model `model` placed in cell `cell` is, if any.
+#[must_use]
+pub fn lit_hearth(cell: u32, model: u32) -> Option<&'static LitHearth> {
+    LIT_HEARTHS
+        .iter()
+        .find(|h| h.cell == cell && h.model == model)
+}
+
 /// One flame of an object, in the object's own space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlameSource {

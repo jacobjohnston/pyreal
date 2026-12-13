@@ -125,11 +125,17 @@ pub struct PickStats {
     pub parts_at_the_rest_pose: u64,
     /// Sweep hits dropped because the drawn picture showed a surface well in front of them.
     pub hidden_behind_drawn: u64,
+    /// Frames a click or drop pick was held while the drawn picture's answer at its point came.
+    pub waited_for_the_picture: u64,
 }
 
 /// How far behind the drawn surface a sweep's hit may be and still answer, as a share of that
 /// surface's distance and metres: a sphere hit, grass or ground beside a small item.
 const HIDDEN_BEHIND: (f64, f64) = (1.05, 1.0);
+
+/// The most frames a click or drop pick waits for the drawn picture's answer before the sweep
+/// decides. The picture answers a point two or three frames after it is asked.
+pub const PICTURE_WAIT_FRAMES: u8 = 8;
 
 /// One part of one setup record, in the part's own space, ready to be swept.
 #[derive(Debug)]
@@ -222,6 +228,8 @@ pub struct WorldPicker {
     /// comparisons — a click outside the 3D viewport clears the cursor and returns
     /// without touching the flag.
     pending_selected_object_in_view_clear: bool,
+    /// Frames the armed pick may still wait for the drawn picture's answer at its point.
+    picture_wait: u8,
     /// The clicked-object identifier latched by the last completed pick.
     click_object_id: ObjectId,
     /// The selection controller's clicked-object index.
@@ -324,6 +332,12 @@ pub trait PickScene {
     fn drawn_distance(&self, _at: (f32, f32)) -> Option<f32> {
         None
     }
+
+    /// Whether [`Self::picked`] answers a point a few frames after it is first asked, so a pick
+    /// that must name what is drawn can wait for it.
+    fn picture_coming(&self) -> bool {
+        false
+    }
 }
 
 impl WorldPicker {
@@ -366,6 +380,7 @@ impl WorldPicker {
     pub fn find_object(&mut self, window_x: i32, window_y: i32, viewport: Viewport) -> bool {
         self.click_object_id = ObjectId(0);
         self.click_object_index = -1;
+        self.picture_wait = 0;
         // Subtract the viewport origin on signed 32-bit words before the compare. Done
         // in `i64` so the wrap the client gets from `int` overflow cannot be reproduced by
         // accident at a coordinate no window ever produces; `u32::try_from` below is the
@@ -395,6 +410,15 @@ impl WorldPicker {
         self.looking_for = Some(pt);
         self.stats.requests += 1;
         true
+    }
+
+    /// Let the armed pick wait up to [`PICTURE_WAIT_FRAMES`] for the drawn picture's answer at its
+    /// point, so a click or drop names the object drawn there and not one the sweep finds behind
+    /// it. A hover does not wait: the next frame asks again.
+    pub fn wait_for_the_picture(&mut self) {
+        if self.looking_for.is_some() {
+            self.picture_wait = PICTURE_WAIT_FRAMES;
+        }
     }
 
     /// Whether a pick has cleared the selected-object-in-view flag since this was last
@@ -491,7 +515,8 @@ impl WorldPicker {
     /// Returns `Some(id)` when a pick was armed — including `Some(ObjectId(0))`, because the client
     /// raises the notice with a zero id when the ray hit nothing and
     /// the object-found notice handler has a branch for exactly that. `None` means no
-    /// pick was requested and no notice is raised.
+    /// pick was requested, or one is held for the drawn picture
+    /// ([`Self::wait_for_the_picture`]), and no notice is raised.
     ///
     /// There are two size arguments because there are two rectangles. `screen` is the back
     /// buffer, which is all [`PickScene::fov_y_rad`] wants; `viewport` is the render device's
@@ -510,6 +535,13 @@ impl WorldPicker {
         // gap, a faded body's screened pixel, an item a pixel wide), retail's sweep below decides,
         // with its polygon and drawing-sphere tests.
         let drawn = scene.picked((px, py));
+        if drawn.is_none() && self.picture_wait > 0 && scene.picture_coming() {
+            self.picture_wait -= 1;
+            self.looking_for = Some((px, py));
+            self.stats.waited_for_the_picture += 1;
+            return None;
+        }
+        self.picture_wait = 0;
         if let Some(id) = drawn.filter(|id| id.0 != 0) {
             self.click_object_id = id;
             self.click_object_index = 0;
@@ -760,6 +792,7 @@ impl WorldPicker {
     /// as [`Self::draw_no_blit`], so the caller's notice arm is the same shape either way.
     pub fn draw_no_blit_scene_less(&mut self) -> Option<ObjectId> {
         self.looking_for.take()?;
+        self.picture_wait = 0;
         self.click_object_id = ObjectId(0);
         self.click_object_index = 0;
         Some(ObjectId(0))

@@ -505,7 +505,10 @@ impl Interaction {
         let arm = |me: &mut Self, r: SearchReason| -> bool {
             me.reason = r;
             me.stats.picks_requested += 1;
-            me.pick.find_object(e.x, e.y, rect)
+            let armed = me.pick.find_object(e.x, e.y, rect);
+            // A click names what is drawn under it, not what the sweep finds behind that.
+            me.pick.wait_for_the_picture();
+            armed
         };
         if e.start {
             match e.action {

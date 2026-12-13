@@ -154,10 +154,12 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
         double_sided: false,
         emissive: 0.0,
         brew: None,
+        blink: None,
         pool: false,
         retail: None,
         height_image: None,
         coverage: false,
+        mirror: None,
     };
     let card = bake_parts(
         &[Part {

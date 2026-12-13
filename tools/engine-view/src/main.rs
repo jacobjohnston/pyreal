@@ -1166,6 +1166,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     loader.faces_now = !a.faces_async;
     loader.polish = !a.retail;
     loader.round_rings = !a.retail;
+    loader.lit_hearths = !a.retail;
     if a.no_face_detail {
         pyreal_engine::face_detail::set_enabled(false);
     }

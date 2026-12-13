@@ -508,3 +508,43 @@ fn a_coarser_drawn_cell_tiles_its_halves_and_meets_its_edges_kept_vertices() {
         }
     }
 }
+
+/// A bridge whose piers stand 4 m under its deck on a riverbed and whose ends rest on banks at the
+/// deck's height: the ground under each end is a join past its footprint, one box an end, and the
+/// deck over the river is none.
+#[test]
+fn a_bridges_ends_on_its_banks_are_joins_past_its_footprint() {
+    use glam::{Affine3A, Vec3};
+    use pyreal_engine::drawn::joins;
+    let mut vertices = Vec::new();
+    for y in [-3.0, 3.0] {
+        for x in [-2.0, 2.0] {
+            vertices.push(Vec3::new(x, y, 0.0));
+        }
+        for x in [-12.0, -6.0, 0.0, 6.0, 12.0] {
+            vertices.push(Vec3::new(x, y, 4.0));
+        }
+    }
+    let fp = Some([-2.0, -3.0, 2.0, 3.0]);
+    let at = Affine3A::from_translation(Vec3::new(50.0, 50.0, 10.0));
+    let bank = |x: f32, _: f32| {
+        Some(if (40.0..=60.0).contains(&x) {
+            10.0
+        } else {
+            14.0
+        })
+    };
+    let mut got = joins(&vertices, fp, &at, &bank);
+    got.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(
+        got,
+        vec![[-12.0, -3.0, -12.0, 3.0], [12.0, -3.0, 12.0, 3.0]]
+    );
+    // A long wall's foot on rising ground: boxes no longer than the span, end to end.
+    let wall: Vec<Vec3> = (0..=40).map(|k| Vec3::new(k as f32, 0.0, 0.0)).collect();
+    let boxes = joins(&wall, None, &at, &|_, _| Some(10.0));
+    assert_eq!(boxes.len(), 4);
+    assert!(boxes.iter().all(|b| b[2] - b[0] <= 12.0));
+    let dry = |_: f32, _: f32| Some(4.0);
+    assert!(joins(&vertices, fp, &at, &dry).is_empty());
+}

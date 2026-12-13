@@ -117,10 +117,15 @@ pub enum SurfaceKind {
     Molten,
     /// Ice ground: smooth, with a soft sheen of the sky and no snow's glints.
     Ice,
+    /// A mirror in its own colour (a pack's `mirror = "tinted"`): a metal that shows what stands
+    /// round it, and spreads no light of its own.
+    Mirror,
+    /// A colourless mirror (`mirror = "plain"`): silver or chrome.
+    PlainMirror,
 }
 
 impl SurfaceKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Plain,
         Self::Stone,
         Self::Wood,
@@ -132,6 +137,8 @@ impl SurfaceKind {
         Self::Snow,
         Self::Molten,
         Self::Ice,
+        Self::Mirror,
+        Self::PlainMirror,
     ];
 
     /// `(roughness, metal)` for a surface of this kind with no map.
@@ -149,6 +156,16 @@ impl SurfaceKind {
             Self::Snow => (0.55, 0.0),
             Self::Molten => (0.8, 0.0),
             Self::Ice => (0.3, 0.0),
+            Self::Mirror | Self::PlainMirror => (pyreal_assets::art_pack::MIRROR_ROUGHNESS, 1.0),
+        }
+    }
+
+    /// The kind of `mirror`.
+    #[must_use]
+    pub fn of_mirror(mirror: pyreal_assets::art_pack::Mirror) -> Self {
+        match mirror {
+            pyreal_assets::art_pack::Mirror::Tinted => Self::Mirror,
+            pyreal_assets::art_pack::Mirror::Plain => Self::PlainMirror,
         }
     }
 
@@ -158,7 +175,7 @@ impl SurfaceKind {
     pub fn wet_share(self) -> f32 {
         match self {
             Self::Stone => 1.0,
-            Self::Metal => 0.85,
+            Self::Metal | Self::Mirror | Self::PlainMirror => 0.85,
             Self::Plain | Self::Wood => 0.7,
             Self::Earth => 0.45,
             Self::Cloth => 0.4,
@@ -470,6 +487,9 @@ pub fn describe_surface(
     if pack.matter.metal.is_some() {
         kind = SurfaceKind::Metal;
     }
+    if let Some(m) = pack.matter.mirror {
+        kind = SurfaceKind::of_mirror(m);
+    }
     let (mut roughness, metal) = kind.roughness_metal();
     if let Some(g) = pack.matter.gloss {
         roughness = 1.0 - g;
@@ -638,6 +658,10 @@ pub const VIEWS_BREW: u32 = 1 << 24;
 /// are its repeats a second across and down. Never an impostor's, a face's, a brew's or tinted
 /// ice's, whose words those are.
 pub const VIEWS_SCROLL: u32 = 1 << 25;
+
+/// A glow that blinks, in a pack model's record's views word: lit for the share `emissive.w` of
+/// each blink of `emissive.y` seconds, starting `emissive.z` of the way in. Never a brew's.
+pub const VIEWS_BLINK: u32 = 1 << 26;
 
 /// The bytes of one material record.
 pub const MATERIAL_RECORD_SIZE: u64 = 80;

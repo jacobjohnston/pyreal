@@ -50,10 +50,12 @@ fn block(lo: Vec3, hi: Vec3) -> PackPrimitive {
             double_sided: true,
             emissive: 0.0,
             brew: None,
+            blink: None,
             pool: false,
             retail: None,
             height_image: None,
             coverage: false,
+            mirror: None,
         },
     }
 }

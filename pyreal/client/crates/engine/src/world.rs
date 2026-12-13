@@ -357,6 +357,8 @@ pub struct AssetLoader {
     pub polish: bool,
     /// A ring spell's band drawn as a smooth curve ([`crate::spell_ring::round_band`]).
     pub round_rings: bool,
+    /// The fireplaces retail leaves cold lit ([`crate::flames::LIT_HEARTHS`]).
+    pub lit_hearths: bool,
     /// A part's near mesh dressed: its pictures' mean linear luminance and their weight.
     lumas: HashMap<(u32, Dress), Option<(f32, f32)>>,
     /// Each loaded mesh's sub-meshes, which a variant draws with other materials.
@@ -542,6 +544,7 @@ impl AssetLoader {
             faces_now: false,
             polish: true,
             round_rings: true,
+            lit_hearths: true,
             shaded: HashMap::new(),
             lumas: HashMap::new(),
             submeshes: HashMap::new(),
@@ -3191,7 +3194,9 @@ impl AssetLoader {
                 slot(&keys[3], flags::HAS_OCCLUSION),
                 crate::asset::material::NO_TEXTURE,
             ];
-            let kind = if f & flags::FOLIAGE != 0 {
+            let kind = if let Some(m) = p.material.mirror {
+                SurfaceKind::of_mirror(m)
+            } else if f & flags::FOLIAGE != 0 {
                 SurfaceKind::Foliage
             } else {
                 SurfaceKind::Plain
@@ -3213,12 +3218,20 @@ impl AssetLoader {
                 .material
                 .brew
                 .map_or([0.0; 3], |b| [b.rainbow, b.swirl, b.boil]);
+            // A glow that blinks: the seconds of a blink, where it starts in it and its lit share.
+            let blink = p
+                .material
+                .blink
+                .filter(|_| p.material.brew.is_none() && p.material.emissive > 0.0);
             let views = views
                 | if p.material.brew.is_some() {
                     crate::asset::material::VIEWS_BREW
+                } else if blink.is_some() {
+                    crate::asset::material::VIEWS_BLINK
                 } else {
                     0
                 };
+            let brew = blink.map_or(brew, |b| [b.period, b.phase, b.on]);
             let record = MaterialRecord {
                 base_color: p.material.base_color,
                 emissive: [p.material.emissive, brew[0], brew[1], brew[2]],
@@ -3226,7 +3239,11 @@ impl AssetLoader {
                 flags: f,
                 kind: kind.index(),
                 roughness: p.material.roughness,
-                metal: p.material.metallic,
+                metal: if p.material.mirror.is_some() {
+                    1.0
+                } else {
+                    p.material.metallic
+                },
                 // An overlay with no cut of its own is cut by its coverage alone.
                 alpha_cutoff: p.material.alpha_cutoff.unwrap_or(if p.material.coverage {
                     0.0
@@ -4025,6 +4042,18 @@ impl AssetLoader {
         let block = (d.cell.id.0 >> 16) as u16;
         for o in d.cell.static_objects.iter().filter(|o| o.id.0 != 0) {
             let placed = at_block * object_affine(&o.frame, 1.0);
+            // A cold fireplace lit burns another's fire, as the object about to be placed.
+            if let Some(h) =
+                crate::flames::lit_hearth(d.cell.id.0, o.id.0).filter(|_| self.lit_hearths)
+            {
+                self.place_lamps(
+                    engine,
+                    store,
+                    DataId(h.burns_as),
+                    &(placed * h.frame()),
+                    slot,
+                );
+            }
             let look = self.local_look(store, o.id, block);
             self.place_object_as(engine, store, o.id, placed, false, slot, look);
             self.stats.cell_statics += 1;
@@ -5338,9 +5367,9 @@ pub struct Planner {
     walls: HashMap<u32, Option<(glam::Vec2, glam::Vec2)>>,
     grounds: HashMap<u32, Option<f32>>,
     /// Landscape Smoothing: each block's drawn offset worked out, with its knobs and a memo of
-    /// the models' footprints.
+    /// the models' footprints and where they meet the ground.
     smooth: Option<pyreal_terrain::land::drawn::Knobs>,
-    footprints: HashMap<u32, Option<[f32; 4]>>,
+    footprints: crate::drawn::PinMemo,
     /// Ground kept as retail has it besides: under the falls modelled ahead of time.
     kept: Arc<Vec<pyreal_terrain::land::drawn::Pin>>,
 }
@@ -5408,7 +5437,7 @@ impl Planner {
             walls: HashMap::new(),
             grounds: HashMap::new(),
             smooth: None,
-            footprints: HashMap::new(),
+            footprints: crate::drawn::PinMemo::default(),
             kept: Arc::default(),
         }
     }
@@ -5452,7 +5481,14 @@ impl Planner {
                 (*b, i)
             })
             .collect();
-        let mut pins = crate::drawn::pins(store, (bx, by), &infos, &mut self.footprints, knobs);
+        let mut pins = crate::drawn::pins(
+            store,
+            &self.table,
+            (bx, by),
+            &infos,
+            &mut self.footprints,
+            knobs,
+        );
         pins.extend(self.kept.iter().copied());
         let src = crate::drawn::Around {
             records: around,
@@ -5582,6 +5618,7 @@ impl Planner {
                 .flat_map(|i| &i.objects)
                 .map(|o| {
                     let fp = *self
+                        .footprints
                         .footprints
                         .entry(o.id.0)
                         .or_insert_with(|| crate::drawn::footprint(store, o.id));

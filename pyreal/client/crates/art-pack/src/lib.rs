@@ -99,6 +99,8 @@ pub struct PackMaterial {
     pub emissive: f32,
     /// A liquid that moves ([`gltf::Brew`]).
     pub brew: Option<gltf::Brew>,
+    /// A glow that blinks ([`gltf::Blink`]).
+    pub blink: Option<gltf::Blink>,
     /// Still water, drawn as a fountain's basin is.
     pub pool: bool,
     /// One of the retail object's own surfaces, drawn in place of the pictures above.
@@ -107,6 +109,8 @@ pub struct PackMaterial {
     pub height_image: Option<u32>,
     /// Laid over a surface where its vertices' colour alpha says ([`gltf::Material::coverage`]).
     pub coverage: bool,
+    /// A mirror of what stands round it ([`gltf::Material::mirror`]).
+    pub mirror: Option<pyreal_assets::art_pack::Mirror>,
 }
 
 /// One part of a level of detail: triangles of one material.
@@ -1428,10 +1432,12 @@ impl ArtPack {
                             double_sided: m.double_sided,
                             emissive: m.emissive,
                             brew: m.brew,
+                            blink: m.blink,
                             pool: m.pool,
                             retail: m.retail,
                             height_image: picture(&m.height_image, false, None, views)?,
                             coverage: m.coverage,
+                            mirror: m.mirror,
                         })
                     })();
                     match material {
@@ -1522,10 +1528,12 @@ impl ArtPack {
                         double_sided: m.double_sided,
                         emissive: m.emissive,
                         brew: m.brew,
+                        blink: m.blink,
                         pool: m.pool,
                         retail: m.retail,
                         height_image: q(&m.height_image, false, None)?,
                         coverage: m.coverage,
+                        mirror: m.mirror,
                     })
                 })();
                 match made {
@@ -3098,10 +3106,12 @@ mod tests {
                         double_sided: false,
                         emissive: 0.0,
                         brew: None,
+                        blink: None,
                         pool: false,
                         retail: None,
                         height_image: None,
                         coverage: false,
+                        mirror: None,
                     },
                 }],
                 views: None,

@@ -438,6 +438,9 @@ macro_rules! view_reads {
             fn drawn_distance(&self, at: (f32, f32)) -> Option<f32> {
                 self.look.answer_at(at).and_then(|a| a.1)
             }
+            fn picture_coming(&self) -> bool {
+                true
+            }
         }
     };
 }
@@ -1365,6 +1368,7 @@ impl SceneRenderer {
         // Without Enhanced Assets the dats' models are drawn as they are.
         self.loader.polish = self.assets;
         self.loader.round_rings = self.assets;
+        self.loader.lit_hearths = self.assets;
         // The pack's dated stand-ins go by the computer's own calendar.
         self.loader.today = pyreal_client_runtime::platform::clock::local_date();
         // The pack's bare-land looks go by the region's snowy ground.

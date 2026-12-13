@@ -185,3 +185,24 @@ fn the_drawn_ground_draws_fewer_triangles_within_a_few_centimetres_of_the_full_m
         assert!(added * 2 < full, "{added} of {full}");
     }
 }
+
+/// Rithwic's bridge at High: its two end pieces (0x01000D71 in 0xC98C, 0x01000D72 in 0xC88C) rest
+/// on the banks four metres over their piers' feet, and the ground under each end keeps retail's
+/// height, where it had been drawn a metre under the end with the river showing between.
+#[test]
+fn rithwics_bridge_ends_keep_retails_ground() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = load_region(&store).expect("the region");
+    let mut planner = Planner::new(&region).smoothing(3);
+    for (block, x, y) in [((0xC9, 0x8C), 72.0, 185.0), ((0xC8, 0x8C), 168.0, 176.0)] {
+        let plan = planner.block(&store, &region, block);
+        let field = plan.drawn.as_deref().expect("its drawn offset");
+        let (offset, weight) = field.at(x, y);
+        assert!(
+            weight < 1e-3 && offset.abs() < 0.01,
+            "{block:?}: {offset} {weight}"
+        );
+        let ground = plan.ground.as_deref().expect("its drawn ground");
+        assert!(ground.offset_at(x, y).abs() < 0.05, "{block:?}");
+    }
+}

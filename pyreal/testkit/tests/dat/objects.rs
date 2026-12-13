@@ -184,6 +184,7 @@ pyreal_testkit::scenarios! {
     scenario_a_pick_sweep_uses_the_placement_the_shard_named => a_pick_sweep_uses_the_placement_the_shard_named ["objects.pick.a-sweep-uses-the-placement-the-shard-named"],
     scenario_a_held_object_is_pickable_and_a_contained_object_is_not => a_held_object_is_pickable_and_a_contained_object_is_not ["objects.held-object.is-a-pick-candidate-while-a-contained-object-is-not"],
     scenario_where_the_picture_shows_no_object_the_sweep_answers => where_the_picture_shows_no_object_the_sweep_answers ["objects.pick.where-the-picture-shows-no-object-the-sweep-answers"],
+    scenario_a_drop_on_an_npc_names_it_and_not_the_corpse_behind => a_drop_on_an_npc_names_it_and_not_the_corpse_behind ["objects.pick.a-drop-on-an-npc-names-it-and-not-the-corpse-behind"],
 }
 
 // =============================================================================================
@@ -2373,6 +2374,178 @@ mod held {
         })
     }
 
+    /// [`PickAt`] with a picture read back as the GPU scene reads it: a point is answered two frames
+    /// after it is first asked about, with what is drawn there, or never when `answers` is false.
+    struct ReadBack {
+        swept: PickAt,
+        shows: ObjectId,
+        answers: bool,
+        frame: std::cell::Cell<u32>,
+        asked: std::cell::Cell<Option<((f32, f32), u32)>>,
+    }
+
+    impl PickScene for ReadBack {
+        fn viewer(&self) -> Frame {
+            self.swept.viewer
+        }
+
+        fn object_frame(&self, id: ObjectId) -> Option<Frame> {
+            self.swept.object_frame(id)
+        }
+
+        fn fov_y_rad(&self, viewport: (u32, u32)) -> f32 {
+            self.swept.fov_y_rad(viewport)
+        }
+
+        fn picked(&self, at: (f32, f32)) -> Option<ObjectId> {
+            match self.asked.get() {
+                Some((p, when)) if p == at => {
+                    (self.answers && self.frame.get() >= when + 2).then_some(self.shows)
+                }
+                _ => {
+                    self.asked.set(Some((at, self.frame.get())));
+                    None
+                }
+            }
+        }
+
+        fn picture_coming(&self) -> bool {
+            true
+        }
+    }
+
+    const NPC: u32 = 0x5000_0010;
+    const CORPSE: u32 = 0x5000_0011;
+    /// A drudge, the corpse's body.
+    const DRUDGE_SETUP: u32 = 0x0200_0123;
+    /// A point on the NPC's legs with the corpse lying a metre behind them.
+    const ON_THE_LEGS: (i32, i32) = (410, 430);
+
+    /// A human NPC standing four metres off and, when `corpse`, a drudge's corpse at 0.6 scale
+    /// lying across the ground a metre behind it.
+    fn npc_before_a_corpse(corpse: bool) -> (ObjectStream, PickAt) {
+        let mut objects = objects();
+        objects.apply_event(&create_event(NPC, PERSON_SETUP, None, None), LocalTime(0.0));
+        if corpse {
+            let mut event = create_event(CORPSE, DRUDGE_SETUP, None, None);
+            if let SessionEvent::WorldObject { body, .. } = &mut event {
+                let mut create = pyreal_protocol::read_body_padded::<ItemCreateObject>(body)
+                    .expect("the create decodes");
+                create.0.physicsdesc.bitfield |= flags::OBJSCALE;
+                create.0.physicsdesc.object_scale = Some(0.6);
+                *body = write_body(&create).expect("the create encodes");
+            }
+            objects.apply_event(&event, LocalTime(0.0));
+        }
+        let lying = Quat::new(
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+        );
+        let scene = PickAt {
+            viewer: Frame::new(Vec3::new(0.0, -4.0, 1.4), Quat::IDENTITY),
+            frames: [
+                (ObjectId(NPC), Frame::new(Vec3::ZERO, Quat::IDENTITY)),
+                (
+                    ObjectId(CORPSE),
+                    Frame::new(Vec3::new(0.0, 1.0, 0.3), lying),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        (objects, scene)
+    }
+
+    /// The drop's pick, held frame by frame until it answers: the answer and the frames it took.
+    fn drop_on(
+        pick: &mut WorldPicker,
+        objects: &ObjectStream,
+        scene: &ReadBack,
+    ) -> (Option<ObjectId>, u32) {
+        let screen = (800u32, 600u32);
+        let viewport = Viewport {
+            x: 0,
+            y: 0,
+            width: screen.0,
+            height: screen.1,
+        };
+        assert!(pick.find_object(ON_THE_LEGS.0, ON_THE_LEGS.1, viewport));
+        pick.wait_for_the_picture();
+        for frames in 1..=32 {
+            scene.frame.set(frames);
+            if let Some(id) = pick.draw_no_blit(&store(), scene, objects, screen, viewport) {
+                return (Some(id), frames);
+            }
+        }
+        (None, 32)
+    }
+
+    pub(super) fn a_drop_on_an_npc_names_it_and_not_the_corpse_behind() -> bool {
+        let store = store();
+        let screen = (800u32, 600u32);
+        let viewport = Viewport {
+            x: 0,
+            y: 0,
+            width: screen.0,
+            height: screen.1,
+        };
+        // The sweep alone, as a hover asks it: the NPC is under the point, and with the corpse
+        // behind it the sweep names the corpse (a scaled body's hit is measured short).
+        let (alone, scene) = npc_before_a_corpse(false);
+        let mut pick = WorldPicker::new();
+        assert!(pick.find_object(ON_THE_LEGS.0, ON_THE_LEGS.1, viewport));
+        let npc_there = pick.draw_no_blit(&store, &scene, &alone, screen, viewport);
+        assert_eq!(npc_there, Some(ObjectId(NPC)), "the NPC is under the point");
+        let (both, scene) = npc_before_a_corpse(true);
+        assert!(pick.find_object(ON_THE_LEGS.0, ON_THE_LEGS.1, viewport));
+        let swept = pick.draw_no_blit(&store, &scene, &both, screen, viewport);
+        assert_eq!(
+            swept,
+            Some(ObjectId(CORPSE)),
+            "the sweep alone names the corpse"
+        );
+
+        // The drop waits for the picture, which shows the NPC there.
+        let picture = |shows: u32, answers: bool| ReadBack {
+            swept: npc_before_a_corpse(true).1,
+            shows: ObjectId(shows),
+            answers,
+            frame: std::cell::Cell::new(0),
+            asked: std::cell::Cell::new(None),
+        };
+        let mut pick = WorldPicker::new();
+        let (dropped, frames) = drop_on(&mut pick, &both, &picture(NPC, true));
+        assert_eq!(
+            dropped,
+            Some(ObjectId(NPC)),
+            "the drop goes to the NPC in front"
+        );
+        assert!(frames > 1 && pick.stats.waited_for_the_picture > 0);
+
+        // A corpse that is the front object still takes the drop.
+        let (on_corpse, _) = drop_on(&mut WorldPicker::new(), &both, &picture(CORPSE, true));
+        assert_eq!(
+            on_corpse,
+            Some(ObjectId(CORPSE)),
+            "a corpse in front takes the drop"
+        );
+
+        // A picture that never answers leaves the sweep to decide in the end.
+        let mut stalled = WorldPicker::new();
+        let (late, late_frames) = drop_on(&mut stalled, &both, &picture(NPC, false));
+        let gives_up = late == swept
+            && late_frames == u32::from(pyreal_client_runtime::pick::PICTURE_WAIT_FRAMES) + 1;
+        assert!(gives_up, "{late:?} after {late_frames} frames");
+
+        npc_there == Some(ObjectId(NPC))
+            && swept == Some(ObjectId(CORPSE))
+            && dropped == Some(ObjectId(NPC))
+            && on_corpse == Some(ObjectId(CORPSE))
+            && gives_up
+    }
+
     pub(super) fn a_held_object_is_pickable_and_a_contained_object_is_not() -> bool {
         let store = store();
         let (combat, _) = sphere_centre(1);
@@ -2477,6 +2650,15 @@ pub fn where_the_picture_shows_no_object_the_sweep_answers() {
     let mut client = HeadlessClient::model();
     client.assert_behaviour(
         "objects.pick.where-the-picture-shows-no-object-the-sweep-answers",
+        move |_| picked,
+    );
+}
+
+pub fn a_drop_on_an_npc_names_it_and_not_the_corpse_behind() {
+    let picked = held::a_drop_on_an_npc_names_it_and_not_the_corpse_behind();
+    let mut client = HeadlessClient::model();
+    client.assert_behaviour(
+        "objects.pick.a-drop-on-an-npc-names-it-and-not-the-corpse-behind",
         move |_| picked,
     );
 }
