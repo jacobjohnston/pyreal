@@ -79,6 +79,24 @@ fn every_package_job_starts_the_program_it_packaged() {
     assert!(step.contains("$run.ExitCode -ne 0"));
 }
 
+/// **A preview carries RynthSuite's unported rows and a stable release does not**: the package
+/// step says which, by the version.
+#[test]
+fn only_a_preview_is_packaged_with_rynth_unported() {
+    let release = read(".github/workflows/release.yml");
+    let package = job(&release, "package");
+    let step = &package[package.find("- name: Package").expect("the package step")..];
+    let step = &step[..step
+        .find("cargo xtask package pyreal")
+        .expect("the packaging")];
+    assert!(step.contains("VERSION: ${{ needs.version.outputs.version }}"));
+    assert!(step.contains(
+        "if ($env:VERSION -match '-preview\\.') { '--rynth-unported' } else { '--no-rynth-unported' }"
+    ));
+    assert!(package
+        .contains("cargo xtask package pyreal --base-pack $pack --out out/release $unported"));
+}
+
 /// **Nothing is published until the checks pass**, while the packages build alongside them.
 #[test]
 fn the_publish_waits_for_the_checks_and_the_packages_do_not() {

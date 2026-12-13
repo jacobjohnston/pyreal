@@ -1798,6 +1798,22 @@ impl PluginHost {
             .map(|s| s.state.console.iter().cloned().collect())
     }
 
+    /// Every plugin's record that holds lines, the host's own meta runner among them, in load
+    /// order: `(plugin id, lines oldest first)`, for a bug report.
+    #[must_use]
+    pub fn consoles(&self) -> Vec<(String, Vec<String>)> {
+        self.plugins
+            .iter()
+            .filter(|s| !s.state.console.is_empty())
+            .map(|s| {
+                (
+                    s.state.manifest.id.to_string(),
+                    s.state.console.iter().cloned().collect(),
+                )
+            })
+            .collect()
+    }
+
     /// Every declared window of every active plugin, and the host's own: `(plugin id, window id,
     /// window)`. An inactive plugin's windows are left out (hidden) and come back as they were
     /// when it is active again.

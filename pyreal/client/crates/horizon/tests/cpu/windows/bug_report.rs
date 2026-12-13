@@ -5,7 +5,7 @@ use pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::GameState;
 use pyreal_horizon::ui::panels::bug_report::{
-    BugReportRequest, Draft, SentRow, Shown, Status, DESCRIPTION_LABEL,
+    BugReportRequest, Draft, SentRow, Shown, Status, AUTOMATION_LABEL, DESCRIPTION_LABEL,
 };
 use pyreal_horizon::ui::panels::WindowId;
 
@@ -41,6 +41,16 @@ fn labels(h: &Harness) -> Vec<String> {
 fn click(h: &mut Harness, state: &GameState, label: &str) {
     let r = control(h, label);
     h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.press();
+    h.frame(state);
+    h.release();
+    h.frame(state);
+}
+
+/// A check row clicked on its box, at the row's left.
+fn tick(h: &mut Harness, state: &GameState, label: &str) {
+    let r = control(h, label);
+    h.move_to(r.x + 8.0, r.y + r.h / 2.0);
     h.press();
     h.frame(state);
     h.release();
@@ -114,7 +124,103 @@ fn send_asks_the_client_with_what_the_player_wrote() {
             title: "Trees flicker".into(),
             description: "At dusk.".into(),
             crash_log: false,
+            automation_logs: false,
         })]
+    );
+}
+
+#[test]
+fn the_automation_logs_box_is_offered_off_and_can_be_ticked() {
+    let state = in_world();
+    let mut h = opened(&state);
+    h.ui.windows.bug_report.view.can_send = true;
+    h.frame(&state);
+    assert!(
+        !labels(&h).iter().any(|l| l == AUTOMATION_LABEL),
+        "no box with no automation logs"
+    );
+    h.ui.windows.bug_report.view.automation_logs = true;
+    h.ui.windows.bug_report.view.crash_log = Some("24 November at 14:02".into());
+    h.frame(&state);
+    let crash = control(&h, "Include the crash log from 24 November at 14:02");
+    let auto = control(&h, AUTOMATION_LABEL);
+    assert!(
+        auto.y > crash.y,
+        "beside the crash log's: {crash:?} {auto:?}"
+    );
+    type_into(&mut h, &state, "Title", "Hunt stops");
+    h.ui.windows.bug_report.requests.clear();
+    click(&mut h, &state, "Send");
+    assert!(
+        matches!(
+            &h.ui.windows.bug_report.requests[..],
+            [BugReportRequest::Send(Draft {
+                automation_logs: false,
+                ..
+            })]
+        ),
+        "off by default: {:?}",
+        h.ui.windows.bug_report.requests
+    );
+    h.ui.windows.bug_report.view.status = Status::Writing;
+    h.frame(&state);
+    tick(&mut h, &state, AUTOMATION_LABEL);
+    h.ui.windows.bug_report.requests.clear();
+    click(&mut h, &state, "Send");
+    assert!(
+        matches!(
+            &h.ui.windows.bug_report.requests[..],
+            [BugReportRequest::Send(Draft {
+                automation_logs: true,
+                ..
+            })]
+        ),
+        "{:?}",
+        h.ui.windows.bug_report.requests
+    );
+}
+
+#[test]
+fn a_report_opened_from_rynthsuite_starts_with_the_automation_logs_ticked() {
+    let state = in_world();
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows.bug_report.from_automation = true;
+    h.ui.windows.open(WindowId::BugReport, 0.0);
+    h.frame(&state);
+    h.ui.windows.bug_report.view.can_send = true;
+    h.ui.windows.bug_report.view.automation_logs = true;
+    h.frame(&state);
+    type_into(&mut h, &state, "Title", "Hunt stops");
+    h.ui.windows.bug_report.requests.clear();
+    click(&mut h, &state, "Send");
+    assert!(
+        matches!(
+            &h.ui.windows.bug_report.requests[..],
+            [BugReportRequest::Send(Draft {
+                automation_logs: true,
+                ..
+            })]
+        ),
+        "{:?}",
+        h.ui.windows.bug_report.requests
+    );
+    // The player can still untick it before sending.
+    h.ui.windows.bug_report.view.status = Status::Writing;
+    h.frame(&state);
+    tick(&mut h, &state, AUTOMATION_LABEL);
+    h.ui.windows.bug_report.requests.clear();
+    click(&mut h, &state, "Send");
+    assert!(
+        matches!(
+            &h.ui.windows.bug_report.requests[..],
+            [BugReportRequest::Send(Draft {
+                automation_logs: false,
+                ..
+            })]
+        ),
+        "{:?}",
+        h.ui.windows.bug_report.requests
     );
 }
 
@@ -128,6 +234,7 @@ fn show_details_has_a_scene_tab_in_the_world() {
         log: "log".into(),
         crash: None,
         scene: Some("pyreal scene 1\n".into()),
+        automation: None,
     });
     h.frame(&state);
     assert!(h

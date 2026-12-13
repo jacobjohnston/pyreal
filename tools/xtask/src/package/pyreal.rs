@@ -414,9 +414,17 @@ pub(super) struct Options {
     pub allow_dirty: bool,
     pub base_pack: Option<PathBuf>,
     pub signed_client: Option<PathBuf>,
+    /// `--rynth-unported` or `--no-rynth-unported`; none follows the version ([`rynth_unported`]).
+    pub rynth_unported: Option<bool>,
 }
 
-pub const USAGE: &str = "usage: cargo xtask package pyreal [--base-pack <file>] [--target <triple>]... [--out <dir>] [--allow-dirty] [--signed-client <file>]
+/// Whether the client is built with `rynth-unported`, RynthSuite's unported rows and counts:
+/// as asked, or else on for a preview (`-preview.N`) and off for every other version.
+pub(super) fn rynth_unported(asked: Option<bool>, version: &str) -> bool {
+    asked.unwrap_or_else(|| version.contains("-preview."))
+}
+
+pub const USAGE: &str = "usage: cargo xtask package pyreal [--base-pack <file>] [--target <triple>]... [--out <dir>] [--allow-dirty] [--signed-client <file>] [--rynth-unported | --no-rynth-unported]
        cargo xtask package pyreal --gather <dir>";
 
 pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
@@ -435,6 +443,15 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
             "--base-pack" => o.base_pack = Some(PathBuf::from(value()?)),
             "--allow-dirty" => o.allow_dirty = true,
             "--signed-client" => o.signed_client = Some(PathBuf::from(value()?)),
+            "--rynth-unported" | "--no-rynth-unported" => {
+                let on = a == "--rynth-unported";
+                if o.rynth_unported.is_some_and(|was| was != on) {
+                    return Err(format!(
+                        "--rynth-unported and --no-rynth-unported are each other's opposite\n{USAGE}"
+                    ));
+                }
+                o.rynth_unported = Some(on);
+            }
             other => return Err(format!("unexpected argument `{other}`\n{USAGE}")),
         }
     }
@@ -442,10 +459,12 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
         && (!o.targets.is_empty()
             || o.out.is_some()
             || o.base_pack.is_some()
-            || o.signed_client.is_some())
+            || o.signed_client.is_some()
+            || o.rynth_unported.is_some())
     {
         return Err(format!(
-            "--gather builds nothing: it takes no --target, --out, --base-pack or --signed-client\n{USAGE}"
+            "--gather builds nothing: it takes no --target, --out, --base-pack, --signed-client or \
+             --rynth-unported\n{USAGE}"
         ));
     }
     if o.signed_client.is_some() && o.targets.len() > 1 {
@@ -487,6 +506,7 @@ pub fn package(args: &[String]) -> i32 {
                 options.allow_dirty,
                 options.base_pack.as_deref(),
                 options.signed_client.as_deref(),
+                options.rynth_unported,
             )
         }
     };
@@ -520,9 +540,11 @@ pub fn build_packages(
     allow_dirty: bool,
     base_pack: Option<&Path>,
     signed_client: Option<&Path>,
+    rynth_unported: Option<bool>,
 ) -> Result<PathBuf, String> {
     let version = Product::Pyreal.version(ws)?;
     version::parse_release_version(&version)?;
+    let unported = self::rynth_unported(rynth_unported, &version);
     // Everything a host lacks is said before anything is built.
     let host = super::host();
     let mut plans = Vec::new();
@@ -560,7 +582,15 @@ pub fn build_packages(
         .unwrap_or_else(|| base.join(format!("pyreal-{version}")));
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     for target in plans {
-        println!("\n=== pyreal {version} for {}", target.triple);
+        println!(
+            "\n=== pyreal {version} for {}{}",
+            target.triple,
+            if unported {
+                ", with rynth-unported"
+            } else {
+                ""
+            }
+        );
         let stage = base.join("stage").join(format!("pyreal-{}", target.triple));
         fresh_dir(&stage)?;
         let job = Job {
@@ -572,6 +602,7 @@ pub fn build_packages(
             stage: &stage,
             base_pack,
             signed_client,
+            unported,
         };
         job.run()?;
     }
@@ -729,6 +760,8 @@ struct Job<'a> {
     base_pack: Option<&'a Path>,
     /// A signed copy of the client to package in place of the one built.
     signed_client: Option<&'a Path>,
+    /// The client is built with `rynth-unported` ([`rynth_unported`]).
+    unported: bool,
 }
 
 impl Job<'_> {
@@ -812,6 +845,9 @@ impl Job<'_> {
         // DLSS links in from its SDK where the build names one (`pyreal-engine`'s `build.rs`).
         if package == CLIENT && vendor_sdks(t).iter().any(|(v, _)| v.variable == "DLSS_SDK") {
             args.extend(["--features", "dlss"]);
+        }
+        if package == CLIENT && self.unported {
+            args.extend(["--features", "rynth-unported"]);
         }
         run_in(self.ws, "cargo", &args, &env, &[])?;
         let exe = format!("{binary}{}", t.exe_suffix());

@@ -41,6 +41,20 @@ pub use interface::{
 };
 
 use pyreal_ui_kit::draw::Rect;
+
+/// Whether the RynthSuite windows show what Pyreal hasn't ported yet: greyed rows and controls,
+/// the counts of what is ported, and menu items with nothing behind them. Its default is this
+/// build's `unported` feature; tests turn it either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unported(pub bool);
+
+#[allow(clippy::derivable_impls)]
+// LINT-OK: derivable only in builds without the feature.
+impl Default for Unported {
+    fn default() -> Self {
+        Self(cfg!(feature = "unported"))
+    }
+}
 use pyreal_ui_kit::paint::Painter;
 use pyreal_ui_kit::widgets::Ctx;
 

@@ -131,8 +131,11 @@ fn the_key_and_the_name_open_the_command_buttons_window_and_settings_has_no_tab_
 #[test]
 fn with_rynthsuite_off_neither_the_key_nor_the_name_opens_the_window() {
     let state = in_world();
-    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions::default());
-    assert!(!h.ui.options.rynthsuite, "RynthSuite starts off");
+    let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
+        rynthsuite: false,
+        ..Default::default()
+    });
+    assert!(!h.ui.options.rynthsuite, "the player turned it off");
     h.frame(&state);
     h.input.actions.push(TOGGLE_COMMAND_BUTTONS.0);
     h.frame(&state);

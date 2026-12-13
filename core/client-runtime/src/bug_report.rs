@@ -16,5 +16,8 @@ pub mod details;
 /// The scene part: every object around the player, in text.
 pub mod scene;
 
+/// The automation part: the automation log, its last stop and the plugin consoles, in text.
+pub mod automation;
+
 /// Each sent report's number, title and delete token, kept for the Sent Reports list.
 pub mod sent;

@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Shows what RynthSuite has and Pyreal hasn't ported yet: greyed rows, their counts and the
+# menu items with nothing behind them. On in local and preview builds, off in stable releases.
+unported = []
+
 [dependencies]
 pyreal-primitives.workspace = true
 # The painter, the widgets and the vector pictures the panel is drawn with.

@@ -12,6 +12,8 @@ autotests = false
 # Tier switch only: no code is gated on it. It un-ignores the unit tests that read the retail dats
 # under $PYREAL_TEST_DAT_DIR, and those that draw on the hardware GPU.
 retail-dats = []
+# RynthSuite's unported rows, counts and menu items shown (`pyreal-rynthai-panel`'s `unported`).
+rynth-unported = ["pyreal-rynthai-panel/unported"]
 
 [dependencies]
 pyreal-primitives.workspace = true

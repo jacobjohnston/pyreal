@@ -252,6 +252,24 @@ fn the_programs_are_signed_before_the_bundle_and_an_identity_hardens_them() {
     assert!(!ad_hoc.iter().any(|r| r.contains(&"runtime".to_owned())));
 }
 
+/// RynthSuite's unported rows are built into previews and left out of stable releases, unless
+/// asked for either way; gathering builds nothing, so it takes neither.
+#[test]
+fn rynth_unported_follows_the_version_unless_asked() {
+    let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let asked = |a: &[&str]| pyreal::parse_options(&args(a)).map(|o| o.rynth_unported);
+    assert_eq!(asked(&[]), Ok(None));
+    assert_eq!(asked(&["--rynth-unported"]), Ok(Some(true)));
+    assert_eq!(asked(&["--no-rynth-unported"]), Ok(Some(false)));
+    assert!(asked(&["--rynth-unported", "--no-rynth-unported"]).is_err());
+    assert!(asked(&["--gather", "d", "--rynth-unported"]).is_err());
+    assert!(pyreal::rynth_unported(None, "0.5.0-preview.2"));
+    assert!(!pyreal::rynth_unported(None, "0.5.0"));
+    assert!(!pyreal::rynth_unported(None, "0.5.0-rc.1"));
+    assert!(pyreal::rynth_unported(Some(true), "0.5.0"));
+    assert!(!pyreal::rynth_unported(Some(false), "0.5.0-preview.2"));
+}
+
 /// A package needs no base pack, and may be given one; gathering takes nothing that builds.
 #[test]
 fn the_base_pack_is_a_file_package_pyreal_may_be_given() {

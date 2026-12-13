@@ -76,6 +76,8 @@ pub enum PartKind {
     Crash,
     /// The place and the objects around the player ([`super::scene`]).
     Scene,
+    /// The automation log, its last stop and the plugin consoles ([`super::automation`]).
+    Automation,
 }
 
 impl PartKind {
@@ -86,6 +88,7 @@ impl PartKind {
             Self::Log => "log",
             Self::Crash => "crash",
             Self::Scene => "scene",
+            Self::Automation => "automation",
         }
     }
 
@@ -93,7 +96,7 @@ impl PartKind {
     #[must_use]
     pub const fn content_type(self) -> &'static str {
         match self {
-            Self::Log | Self::Crash | Self::Scene => "text/plain; charset=utf-8",
+            Self::Log | Self::Crash | Self::Scene | Self::Automation => "text/plain; charset=utf-8",
         }
     }
 
@@ -104,6 +107,7 @@ impl PartKind {
             Self::Log => 2 * 1024 * 1024,
             Self::Crash => 1024 * 1024,
             Self::Scene => 1024 * 1024,
+            Self::Automation => 2 * 1024 * 1024,
         }
     }
 }
@@ -355,6 +359,24 @@ mod tests {
             text.find("\"RenderScale\"") < text.find("\"Quality\""),
             "settings keep their order"
         );
+    }
+
+    #[test]
+    fn the_automation_part_is_announced_like_the_others() {
+        let mut d = details();
+        d.attachments.push(Attachment {
+            kind: PartKind::Automation,
+            bytes: 4096,
+            sha256: "cd".repeat(32),
+        });
+        let v: Value = serde_json::from_str(&d.to_json()).expect("valid JSON");
+        let a = &v["attachments"][1];
+        assert_eq!(a["kind"], "automation");
+        assert_eq!(a["type"], "text/plain; charset=utf-8");
+        assert_eq!(a["bytes"], 4096);
+        assert_eq!(a["sha256"], "cd".repeat(32));
+        assert_eq!(a.as_object().map(serde_json::Map::len), Some(4));
+        assert_eq!(PartKind::Automation.max_bytes(), 2_097_152);
     }
 
     #[test]

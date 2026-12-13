@@ -333,9 +333,13 @@ jobs:
           "DLSS_SDK=$(Join-Path $env:RUNNER_TEMP 'DLSS_SDK')" >> $env:GITHUB_ENV
           "FFX_SDK=$(Join-Path $env:RUNNER_TEMP 'FFX_SDK')" >> $env:GITHUB_ENV
       - name: Package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           $pack = Join-Path $env:RUNNER_TEMP 'base-pack/base-pack.dat'
-          cargo xtask package pyreal --base-pack $pack --out out/release
+          # RynthSuite's unported rows and counts go into previews only (RELEASING.md).
+          $unported = if ($env:VERSION -match '-preview\.') { '--rynth-unported' } else { '--no-rynth-unported' }
+          cargo xtask package pyreal --base-pack $pack --out out/release $unported
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The index is written once over every system's files, by the release job.
           Remove-Item -ErrorAction SilentlyContinue out/release/SHA256SUMS, out/release/release.json, out/release/MANIFEST.txt

@@ -34,6 +34,9 @@ wgpu = ["pyreal-scene/wgpu", "pyreal-client-shell/wgpu"]
 # NVIDIA DLSS on Windows, linked from the DLSS SDK in the folder `DLSS_SDK` names
 # (`pyreal-engine`'s `dlss`). `cargo xtask package` turns it on where `DLSS_SDK` is set.
 dlss = ["pyreal-scene/dlss"]
+# RynthSuite shows what isn't ported yet (`pyreal-horizon`'s `rynth-unported`). build.py and
+# preview releases turn it on; stable releases leave it off.
+rynth-unported = ["pyreal-horizon/rynth-unported"]
 # Tier switch only: no code is gated on it. It selects the `dat` and `gpu` test binaries,
 # whose modules read the retail dats under $PYREAL_TEST_DAT_DIR.
 retail-dats = []
@@ -54,6 +57,8 @@ pyreal-plugin-api.workspace = true
 pyreal-plugin-host.workspace = true
 pyreal-plugin-lua.workspace = true
 pyreal-plugin-wasm = { workspace = true, default-features = true }
+# Where the automation log and last-stop record are kept, for Report a Bug.
+pyreal-automation.workspace = true
 # The game's data files, read for the plugins that draw maps.
 pyreal-dat.workspace = true
 # Plugins' HTTPS requests to the domains their manifests list, and a world policy published at a

@@ -1,5 +1,5 @@
-//! Report a Bug: the player's title and words, the crash log, and in the world the scene in
-//! text, sent to the developer. The client fills [`BugReportView`] each frame
+//! Report a Bug: the player's title and words, the crash log, the automation logs, and in the
+//! world the scene in text, sent to the developer. The client fills [`BugReportView`] each frame
 //! and carries out [`BugReportRequest`]s; this window only draws and asks.
 
 use super::{WindowId, Windows};
@@ -20,6 +20,9 @@ pub mod field {
 /// The description box's label, which the tests find it by.
 pub const DESCRIPTION_LABEL: &str = "Describe the issue you encountered";
 
+/// The automation logs' check box.
+pub const AUTOMATION_LABEL: &str = "Send Automation Logs";
+
 /// The most letters in a title and a description, as the service takes them.
 pub const TITLE_MAX: usize = 120;
 pub const DESCRIPTION_MAX: usize = 4000;
@@ -30,6 +33,8 @@ pub struct Draft {
     pub title: String,
     pub description: String,
     pub crash_log: bool,
+    /// Send the automation log, its last stop and the plugin consoles.
+    pub automation_logs: bool,
 }
 
 /// What the window asks of the client.
@@ -76,6 +81,8 @@ pub struct Shown {
     pub crash: Option<String>,
     /// The place and the objects around the player, in the world.
     pub scene: Option<String>,
+    /// The automation logs, when asked for.
+    pub automation: Option<String>,
 }
 
 /// What the client tells the window each frame.
@@ -87,6 +94,8 @@ pub struct BugReportView {
     pub kept_days: u32,
     /// When the newest crash log not yet reported was written ("today at 14:02").
     pub crash_log: Option<String>,
+    /// There are automation logs to send: the check box is offered.
+    pub automation_logs: bool,
     pub status: Status,
     pub sent: Vec<SentRow>,
     /// While Show Details is open, once the client has made them.
@@ -116,6 +125,9 @@ pub struct BugReportWindow {
     /// Whether the boxes have been set for this opening.
     primed: bool,
     crash_log: bool,
+    automation_logs: bool,
+    /// Set as RynthSuite opens the window: the automation logs start ticked.
+    pub from_automation: bool,
     page: Page,
     details_tab: usize,
     shown_text: String,
@@ -133,6 +145,7 @@ impl BugReportWindow {
             title: self.title.trim().to_owned(),
             description: self.description.clone(),
             crash_log: self.crash_log && self.view.crash_log.is_some(),
+            automation_logs: self.automation_logs && self.view.automation_logs,
         }
     }
 }
@@ -148,10 +161,13 @@ impl Windows {
                 b.crash_log = true;
                 b.primed = true;
             }
+            // Ticked when RynthSuite opened it, else not.
+            b.automation_logs = b.from_automation;
             b.page = Page::Write;
             b.view.shown = None;
             b.requests.push(BugReportRequest::Opened);
         }
+        b.from_automation = false;
         if !open && field::RANGE.contains(&self.typing_field) {
             self.typing_field = 0;
         }
@@ -250,6 +266,9 @@ impl Windows {
         if crash.is_some() {
             below += row_h + 6.0 * k;
         }
+        if b.view.automation_logs {
+            below += row_h + 6.0 * k;
+        }
         if let Some(t) = scene {
             below += lines(p, &dim, t) + 6.0 * k;
         }
@@ -287,6 +306,22 @@ impl Windows {
             ) {
                 if !busy && !done {
                     b.crash_log = on;
+                }
+            }
+            y += row_h + 6.0 * k;
+        }
+        if b.view.automation_logs {
+            if let Some(on) = check_row(
+                &mut b.controls,
+                p,
+                ctx,
+                Rect::new(x, y, w, row_h),
+                b.automation_logs,
+                &text,
+                AUTOMATION_LABEL,
+            ) {
+                if !busy && !done {
+                    b.automation_logs = on;
                 }
             }
             y += row_h + 6.0 * k;
@@ -367,13 +402,7 @@ impl Windows {
         let pad = 14.0 * k;
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let b = &mut self.bug_report;
-        let mut labels = vec!["Details", "Log"];
-        if b.view.shown.as_ref().is_some_and(|s| s.scene.is_some()) {
-            labels.push("Scene");
-        }
-        if b.view.shown.as_ref().is_some_and(|s| s.crash.is_some()) {
-            labels.push("Crash Log");
-        }
+        let labels = details_tabs(b.view.shown.as_ref());
         let tabs = Rect::new(
             body.x + pad,
             body.y + 10.0 * k,
@@ -404,6 +433,7 @@ impl Windows {
                     Some("Log") => &shown.log,
                     Some("Scene") => shown.scene.as_ref().unwrap_or(&shown.log),
                     Some("Crash Log") => shown.crash.as_ref().unwrap_or(&shown.log),
+                    Some("Automation") => shown.automation.as_ref().unwrap_or(&shown.log),
                     _ => &shown.details,
                 };
                 if b.shown_text != *want {
@@ -527,6 +557,21 @@ impl Windows {
     }
 }
 
+/// Show Details' tabs: one for each part the report holds.
+fn details_tabs(shown: Option<&Shown>) -> Vec<&'static str> {
+    let mut labels = vec!["Details", "Log"];
+    if shown.is_some_and(|s| s.scene.is_some()) {
+        labels.push("Scene");
+    }
+    if shown.is_some_and(|s| s.crash.is_some()) {
+        labels.push("Crash Log");
+    }
+    if shown.is_some_and(|s| s.automation.is_some()) {
+        labels.push("Automation");
+    }
+    labels
+}
+
 /// A button's width for `label`.
 fn fit(p: &Painter<'_>, label: &str, k: f32) -> f32 {
     (kit::button_label_width(p, label) + 36.0 * k).max(100.0 * k)
@@ -586,4 +631,76 @@ fn paragraph(p: &mut Painter<'_>, style: &TextStyle, x: f32, y: f32, w: f32, tex
         y += lh;
     }
     y
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyreal_rynthai_panel::{Request, Window};
+
+    /// The automation logs' box as the window first shows it.
+    fn ticked_on_open(w: &mut Windows) -> bool {
+        w.follow_bug_report(&GameState::default());
+        assert!(w.is_open(WindowId::BugReport));
+        w.bug_report.automation_logs
+    }
+
+    #[test]
+    fn the_automation_logs_start_off_unless_rynthsuite_opened_the_window() {
+        let mut w = Windows::default();
+        w.open(WindowId::BugReport, 0.0);
+        assert!(!ticked_on_open(&mut w), "opened as usual: off");
+        w.close(WindowId::BugReport);
+        w.follow_bug_report(&GameState::default());
+
+        let mut out = crate::ui::Outcome::default();
+        let state = GameState::default();
+        w.rynthai_request(
+            &state,
+            0.0,
+            Request::Toggle(Window::ReportProblem),
+            &mut out,
+        );
+        assert!(ticked_on_open(&mut w), "from RynthSuite's button: on");
+        w.close(WindowId::BugReport);
+        w.follow_bug_report(&state);
+
+        w.rynthai_request(&state, 0.0, Request::Open(Window::ReportProblem), &mut out);
+        assert!(ticked_on_open(&mut w), "from RynthSuite's menu: on");
+        w.close(WindowId::BugReport);
+        w.follow_bug_report(&state);
+
+        w.open(WindowId::BugReport, 0.0);
+        assert!(
+            !ticked_on_open(&mut w),
+            "the next usual opening is off again"
+        );
+    }
+
+    #[test]
+    fn show_details_has_an_automation_tab_when_the_logs_are_asked_for() {
+        let mut shown = Shown {
+            details: "{}".into(),
+            log: "log".into(),
+            ..Shown::default()
+        };
+        assert_eq!(details_tabs(Some(&shown)), ["Details", "Log"]);
+        shown.automation = Some("=== automation log: Tester.log ===\n".into());
+        shown.crash = Some("panic\n".into());
+        assert_eq!(
+            details_tabs(Some(&shown)),
+            ["Details", "Log", "Crash Log", "Automation"]
+        );
+    }
+
+    #[test]
+    fn the_box_only_counts_when_there_are_logs_to_send() {
+        let mut b = BugReportWindow {
+            automation_logs: true,
+            ..BugReportWindow::default()
+        };
+        assert!(!b.draft().automation_logs);
+        b.view.automation_logs = true;
+        assert!(b.draft().automation_logs);
+    }
 }

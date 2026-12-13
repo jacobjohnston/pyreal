@@ -3,6 +3,8 @@
 //! look at.
 //!
 //! - `PYREAL_UI_SHOTS`: the folder the pictures go to (the test does nothing without it).
+//! - `PYREAL_UI_UNPORTED=0`: the RynthSuite pictures leave out what isn't ported, as a stable
+//!   release does.
 //! - `PYREAL_UI_SET`: preferences set first, `name=value` with `;` between (`true`, `false`, an
 //!   integer or a number).
 //! - `PYREAL_UI_TABS`: a comma list of the tab indices to draw (default all of them).
@@ -453,6 +455,13 @@ pub(crate) fn pixels(h: &Harness, art: &Art) -> Vec<[f32; 3]> {
 }
 
 /// The frame's quads composited in software, nearest texels and straight alpha, as a PNG.
+/// Whether the RynthSuite windows the tests and pictures draw show what isn't ported:
+/// `PYREAL_UI_UNPORTED=0` leaves it out as a stable release does; otherwise it is shown, as
+/// local and preview builds show it.
+pub(crate) fn unported() -> pyreal_rynthai_panel::Unported {
+    pyreal_rynthai_panel::Unported(std::env::var("PYREAL_UI_UNPORTED").map_or(true, |v| v != "0"))
+}
+
 pub(crate) fn write(path: &Path, h: &Harness, art: &Art) {
     write_part(path, h, art, None);
 }
@@ -2055,6 +2064,7 @@ fn draw_the_skill_groups_shop_row_rank_and_exp_cap_for_a_person_to_look_at() {
         logged_in: true,
         rank: 5,
         cp_tithed: 0,
+        ..AllegianceEntry::default()
     };
     let state = GameState {
         player_id: Some(pyreal_primitives::ObjectId(1)),
@@ -4775,6 +4785,7 @@ fn draw_the_bug_report_window_for_a_person_to_look_at() {
     w.view.can_send = true;
     w.view.kept_days = 90;
     w.view.crash_log = Some("24 November at 14:02".into());
+    w.view.automation_logs = true;
     w.view.sent = vec![
         SentRow {
             id: "R-7Q3KXM2D4A".into(),
@@ -4860,6 +4871,7 @@ fn draw_the_bug_report_window_for_a_person_to_look_at() {
             log: "2026-11-24T14:00:01.512Z  INFO pyreal::logging: log file ~/Library/Application Support/Pyreal/pyreal.log\n".into(),
             crash: Some("PANIC at 1795558000.1\n".into()),
             scene: Some("pyreal scene 1\nreport dereth report 1; loc 0xA9B4002A [142.374573 31.550867 94.005005] -0.996720 0 0 -0.080924\nplayer 0x50000001 \"Tester\" loc 0xA9B4002A [142.374573 31.550867 94.005005] -0.996720 0 0 -0.080924\nobjects 2, nearest first\n0x80001A2C \"Drudge Slinker\" wcid 940 setup 0x02000123 loc 0xA9B4002A [150.1 33.0 94.0] 1 0 0 0; 7.9 m; in view\n0x80001A31 \"Short Sword\" wcid 351 setup 0x020001A2 held by 0x80001A2C at 1; 7.9 m; in view\n".into()),
+            automation: None,
         });
         settle_taking(&mut h);
         write(&dir.join(format!("bug-report-{name}.png")), &h, &art);
@@ -10966,4 +10978,339 @@ fn draw_admin_commands_in_the_examine_window_for_a_person_to_look_at() {
         }
         write(&dir.join(name), &h, &art);
     }
+}
+
+/// Not a claim: the vendor's stock and the inventory with their search boxes empty and holding
+/// words, into `<PYREAL_UI_SHOTS>/filter-*.png`. With `PYREAL_MAP_DATS` the items carry icons from
+/// the data files.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_vendor_and_inventory_searches_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::{ShopRow, ShopView, SlotDecoration};
+    use pyreal_horizon::art::AcArt as _;
+    use pyreal_horizon::ui::game::Item;
+    use pyreal_horizon::ui::nav::Kind;
+    use pyreal_primitives::ObjectId;
+    use pyreal_rules::weenie::item_type as t;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let Some(dir) = env("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    if let Some(dats) = env("PYREAL_MAP_DATS").map(std::path::PathBuf::from) {
+        let store = if dats.join("portal.dat").exists() {
+            pyreal_dat::RetailDatStore::open_classic_dir(&dats)
+        } else {
+            pyreal_dat::RetailDatStore::open_dir(&dats)
+        }
+        .expect("the data files open");
+        art.set_ac_store(Arc::new(store));
+    }
+    let things = [
+        ("Ivory Long Sword", t::MELEE_WEAPON, 0x0600_1355),
+        ("Bronze Helm", t::ARMOR, 0x0600_1393),
+        ("Black Opal", t::GEM, 0x0600_10E6),
+        ("Leather Boots", t::ARMOR, 0x0600_1043),
+        ("Healing Kit", t::MISC, 0x0600_1062),
+        ("Yew Longbow", t::MISSILE_WEAPON, 0x0600_1036),
+        ("Iron Short Sword", t::MELEE_WEAPON, 0x0600_1355),
+        ("Bread", t::FOOD, 0x0600_1052),
+        ("Copper Ring", t::JEWELRY, 0x0600_10B2),
+    ];
+    let item = |i: u32, (name, kind, icon): (&str, u32, u32)| Item {
+        id: ObjectId(0x8000_0500 + i),
+        name: name.into(),
+        wcid: 0x500 + i,
+        ac_icon: Some(icon),
+        stack: Some(1),
+        decoration: Some(SlotDecoration {
+            obj_type: kind,
+            icon_id: icon,
+            ..SlotDecoration::default()
+        }),
+        ..Item::default()
+    };
+    let stock: Vec<ShopRow> = (0u32..)
+        .zip(things)
+        .map(|(i, (name, kind, icon))| ShopRow {
+            item: ObjectId(0x8000_0600 + i),
+            name: name.into(),
+            icon: Some(pyreal_primitives::DataId(icon)),
+            amount: -1,
+            obj_type: kind,
+            max_stack_size: 1,
+            price: 25 + 10 * i32::try_from(i).unwrap_or(0),
+            ..ShopRow::default()
+        })
+        .collect();
+    let state = GameState {
+        in_world: true,
+        name: "Tester".into(),
+        player_id: Some(ObjectId(0x5000_0001)),
+        pack: (0u32..).zip(things).map(|(i, x)| item(i, x)).collect(),
+        pack_capacity: Some(102),
+        shop: Some(ShopView {
+            open: true,
+            stock,
+            total_value: 12_000,
+            type_filters: vec![
+                ("Weapons", t::MELEE_WEAPON | t::MISSILE_WEAPON),
+                ("Armor", t::ARMOR),
+            ],
+            sell_rate_bits: 1.0f32.to_bits(),
+            ..ShopView::default()
+        }),
+        ..GameState::default()
+    };
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    let window = |h: &Harness, id: WindowId| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == id)
+            .map(|(_, r)| r)
+    };
+    settle(&mut h, &state);
+    let r = window(&h, WindowId::Vendor);
+    write_part(&dir.join("filter-vendor-empty.png"), &h, &art, r);
+    // The vendor's search box, where it has one: words typed into it.
+    let search = r.and_then(|r| {
+        h.input
+            .nav
+            .last
+            .targets
+            .iter()
+            .find(|t| t.kind == Kind::Text && r.contains(t.rect.x + 1.0, t.rect.y + 1.0))
+            .map(|t| t.rect)
+    });
+    if let Some(s) = search {
+        h.move_to(s.x + 10.0, s.y + s.h / 2.0);
+        h.frame(&state);
+        h.press();
+        h.frame(&state);
+        h.release();
+        h.input.chars = "sword".chars().collect();
+        h.frame(&state);
+        h.move_to(0.0, 0.0);
+        settle(&mut h, &state);
+        write_part(&dir.join("filter-vendor-sword.png"), &h, &art, r);
+    }
+    let mut h = Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    let state = GameState {
+        shop: None,
+        ..state
+    };
+    h.ui.windows.open(WindowId::Inventory, 0.0);
+    settle(&mut h, &state);
+    let r = window(&h, WindowId::Inventory);
+    write_part(&dir.join("filter-inventory-empty.png"), &h, &art, r);
+    h.ui.windows.pack_search = "sword".into();
+    settle(&mut h, &state);
+    write_part(&dir.join("filter-inventory-sword.png"), &h, &art, r);
+}
+
+/// Not a claim: an instrument that draws the Allegiance window for a person to look at, into
+/// `<PYREAL_UI_SHOTS>/`: `allegiance-vassal.png` (a patron with eleven vassals under a monarch),
+/// `allegiance-hover.png` (one vassal's facts) and `allegiance-monarch.png` (the monarch with two
+/// branches opened). Names and levels are from the local EoR world's test allegiance.
+#[test]
+#[ignore = "an instrument: set PYREAL_UI_SHOTS to a folder"]
+fn draw_the_allegiance_window_for_a_person_to_look_at() {
+    use pyreal_client_contract::view::{AllegianceBranchEntry, AllegianceEntry, AllegianceRoster};
+    use pyreal_primitives::ObjectId;
+    let Some(dir) = std::env::var_os("PYREAL_UI_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the pictures' folder");
+    store::init();
+    let art = Arc::new(Art::new(Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    // (name, level, heritage, gender, rank, followers)
+    type Row = (&'static str, u32, &'static str, u8, u16, u32);
+    let member =
+        |id: u32, (name, level, heritage, gender, rank, _): Row, xp: u32| AllegianceEntry {
+            id: ObjectId(id),
+            name: name.into(),
+            full_name: name.into(),
+            logged_in: id % 3 == 1,
+            rank,
+            cp_tithed: xp,
+            level,
+            heritage: heritage.into(),
+            gender,
+            loyalty: 80 + (id % 7) as u16 * 20,
+            leadership: 60 + (id % 5) as u16 * 25,
+            sworn_seconds: (40 + id % 300) * 86_400,
+            ..AllegianceEntry::default()
+        };
+    let list = |first: u32, rows: &[Row]| -> Vec<AllegianceEntry> {
+        let n = u32::try_from(rows.len()).expect("a short list");
+        (0u32..)
+            .zip(rows)
+            .map(|(i, r)| member(first + i, *r, 900_000 * (n - i)))
+            .collect()
+    };
+    let hiroshi_vassals: [Row; 11] = [
+        ("Akira", 274, "Sho", 2, 5, 15),
+        ("Doom Muffin", 270, "Gear Knight", 1, 5, 11),
+        ("Leandro Lyrus", 268, "Viamontian", 2, 5, 13),
+        ("Loreth of Arwic", 261, "Gear Knight", 1, 4, 8),
+        ("Corus", 247, "Gear Knight", 1, 2, 2),
+        ("Isys", 243, "Aluvian", 1, 3, 4),
+        ("Ormir", 241, "Penumbraen", 1, 2, 3),
+        ("Halwen of Rithwic", 220, "Undead", 1, 5, 13),
+        ("Tamon Grimwind", 198, "Gharu'ndim", 1, 3, 5),
+        ("Jarael", 197, "Aluvian", 1, 5, 20),
+        ("Fendor of Underground City", 194, "Sho", 1, 4, 10),
+    ];
+    let ethangar = member(1, ("+Ethangar", 275, "Aluvian", 1, 10, 500), 0);
+    let hiroshi = member(2, ("Hiroshi the Cruel", 275, "Sho", 1, 8, 115), 48_210_334);
+    let harness = || Harness {
+        ui: HorizonUi::new(Arc::clone(&art), Default::default()),
+        list: DrawList::default(),
+        input: InputFrame::default(),
+        screen: (W as f32, H as f32),
+    };
+    let window = |h: &Harness| {
+        h.ui.windows
+            .rects(1.0)
+            .into_iter()
+            .find(|(w, _)| *w == WindowId::Allegiance)
+            .map(|(_, r)| r)
+            .expect("the window is open")
+    };
+    let rows = |h: &Harness| {
+        let r = window(h);
+        let mut rows: Vec<pyreal_horizon::draw::Rect> = h
+            .input
+            .nav
+            .last
+            .targets
+            .iter()
+            .map(|t| t.rect)
+            .filter(|t| (t.h - 26.0).abs() < 0.5 && r.contains(t.x + 1.0, t.y + 1.0))
+            .collect();
+        rows.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap());
+        rows
+    };
+
+    // Hiroshi, a patron under the monarch.
+    let state = GameState {
+        in_world: true,
+        name: "Hiroshi the Cruel".into(),
+        player_id: Some(ObjectId(2)),
+        roster: AllegianceRoster {
+            total_members: 501,
+            total_vassals: 115,
+            own_cp_tithed: 48_210_334,
+            subject: Some(hiroshi.clone()),
+            player_rank_quality: 8,
+            monarch: Some(ethangar.clone()),
+            patron: Some(ethangar.clone()),
+            vassals: list(10, &hiroshi_vassals),
+            ..AllegianceRoster::default()
+        },
+        ..GameState::default()
+    };
+    let mut h = harness();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Allegiance, 0.0);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("allegiance-vassal.png"),
+        &h,
+        &art,
+        Some(window(&h)),
+    );
+    let akira = rows(&h)[1];
+    h.move_to(akira.x + akira.w / 2.0, akira.y + akira.h / 2.0);
+    settle(&mut h, &state);
+    let r = window(&h);
+    let wide = pyreal_horizon::draw::Rect::new(r.x, r.y, r.w + 360.0, r.h);
+    write_part(&dir.join("allegiance-hover.png"), &h, &art, Some(wide));
+
+    // +Ethangar, the monarch, with Hiroshi's branch and Akira's under it opened.
+    let mut vassals = list(
+        100,
+        &[
+            ("Hiroshi the Cruel", 275, "Sho", 1, 8, 115),
+            ("Ottavia of Lin", 271, "Viamontian", 1, 7, 36),
+            ("Kalael Redwood", 270, "Penumbraen", 1, 8, 113),
+            ("Krunk of Tufa", 267, "Lugian", 1, 8, 150),
+            ("Halael of Fort Tethana", 266, "Penumbraen", 2, 6, 21),
+            ("Kiyoshi", 265, "Sho", 1, 1, 0),
+            ("Nasrin of Tufa", 263, "Gharu'ndim", 1, 6, 24),
+        ],
+    );
+    let mut under_hiroshi = list(10, &hiroshi_vassals);
+    under_hiroshi[0].branch = Some(AllegianceBranchEntry {
+        followers: 15,
+        vassals: list(
+            200,
+            &[
+                ("Mortis the Bold", 160, "Undead", 1, 3, 4),
+                ("Sister Iswyn", 180, "Aluvian", 2, 2, 2),
+                ("Not A Mule", 91, "Undead", 1, 1, 0),
+            ],
+        ),
+    });
+    vassals[0].branch = Some(AllegianceBranchEntry {
+        followers: 115,
+        vassals: under_hiroshi,
+    });
+    let state = GameState {
+        in_world: true,
+        name: "+Ethangar".into(),
+        player_id: Some(ObjectId(1)),
+        roster: AllegianceRoster {
+            total_members: 501,
+            total_vassals: 500,
+            subject: Some(ethangar.clone()),
+            player_rank_quality: 10,
+            monarch: Some(ethangar),
+            vassals,
+            can_ask_branches: true,
+            ..AllegianceRoster::default()
+        },
+        ..GameState::default()
+    };
+    let mut h = harness();
+    h.frame(&state);
+    h.ui.windows.open(WindowId::Allegiance, 0.0);
+    settle(&mut h, &state);
+    // Open Hiroshi, then Akira, the first row under him, by their markers.
+    for (row, depth) in [(1, 0.0), (2, 1.0)] {
+        let r = rows(&h)[row];
+        h.move_to(r.x + 29.0 + 16.0 * depth, r.y + r.h / 2.0);
+        h.frame(&state);
+        h.press();
+        h.frame(&state);
+        h.release();
+        h.frame(&state);
+    }
+    h.move_to(0.0, 0.0);
+    settle(&mut h, &state);
+    write_part(
+        &dir.join("allegiance-monarch.png"),
+        &h,
+        &art,
+        Some(window(&h)),
+    );
 }

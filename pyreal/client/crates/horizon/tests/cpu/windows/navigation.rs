@@ -646,6 +646,7 @@ fn a_popped_out_step_list_with_the_keyboard_takes_delete_typed_there() {
     let id = WindowId::Navigation;
     let (mut h, state) = opened(route());
     h.ui.popouts_offered = true;
+    h.ui.options.allow_popouts = true;
     h.frame(&state);
     popped(&mut h, &state, id);
     pane_events(&mut h, &state, id, &[PopoutEvent::Focused]);

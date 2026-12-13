@@ -14,6 +14,27 @@ version numbers.
 - A minor version (0.2.0) brings new features, and may change settings or files.
 - A patch version (0.1.1) only fixes things.
 - A pre-release carries a suffix (`0.2.0-rc.1`) and is published as a GitHub pre-release.
+  A preview is the pre-release whose suffix is `-preview.N` (`0.5.0-preview.2`).
+
+### RynthSuite's unported rows
+
+RynthSuite's windows can show what Pyreal hasn't ported yet: the Settings window's greyed rows
+with their Not ported yet badges, the X/Y counts on tabs that still miss something, the summary
+band with Hide not-ported rows, the greyed choices of a list, and the dashboard's menu items and
+Translate key with nothing behind them. The client's cargo feature `rynth-unported` builds them
+in. Without it they are left out and the windows close up around what works. Tabs where every
+row is ported never show a count.
+
+| Build | `rynth-unported` |
+|---|---|
+| `python3 build.py`, and the test builds made with it (props-build) | on |
+| A preview release (`-preview.N`) | on |
+| A stable release, and any other pre-release (`-rc.N`) | off |
+
+`cargo xtask package pyreal` turns it on for a `-preview.N` version and leaves it off otherwise.
+`--rynth-unported` or `--no-rynth-unported` says it outright: `build.py` passes the first, and the
+Release workflow's package step passes one or the other by the version. A plain
+`cargo build -p pyreal-client` leaves it off; add `--features rynth-unported` to see the rows.
 
 The version lives in one place, `version` under `[workspace.package]` in the root `Cargo.toml`.
 Every crate inherits it, and it shows in `pyreal --version`, the app bundle and the release files'
@@ -65,7 +86,8 @@ The Release workflow then:
   `dereth-enhanced-environment` repository with its LFS files;
 - packages Pyreal on each system with `cargo xtask package pyreal` (the Mac disk image, the
   Windows zip and the Linux tarball), signing and notarizing the Mac disk image on the way, and
-  starts each packaged client once (`--version`). The packages build
+  starts each packaged client once (`--version`). A preview is built with `rynth-unported` and a
+  stable release without it (see above). The packages build
   while the checks run;
 - once the checks and every package pass, publishes a GitHub Release named `Pyreal 0.2.0` with every file, `SHA256SUMS`, `MANIFEST.txt`,
   `release.json`, and the version's CHANGELOG.md section as its notes.

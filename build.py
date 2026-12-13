@@ -12,7 +12,8 @@ machine busy so a quiet timing run waits for the build to finish.
 Settings live in build.ini beside this file. The packaging itself is `cargo xtask package pyreal`;
 this script supplies its environment, unpacks Pyreal.app into dist/<commit>/ and checks it. The app
 carries the base art pack base-pack.toml pins, which `cargo xtask base-pack build` makes in
-target/base-pack/ first; the player chooses any other in the client.
+target/base-pack/ first; the player chooses any other in the client. A local build always shows
+RynthSuite's unported rows and counts (`--rynth-unported`), whatever the version.
 """
 
 import argparse
@@ -236,7 +237,8 @@ def build_client(out, cfg, env, allow_dirty):
     build_base_pack(env)
     strike_emblem(cfg, env)
     stage = ROOT / STAGE / "pyreal"
-    package("pyreal", stage, cfg, env, allow_dirty, ["--base-pack", str(ROOT / BASE_PACK)])
+    package("pyreal", stage, cfg, env, allow_dirty,
+            ["--base-pack", str(ROOT / BASE_PACK), "--rynth-unported"])
     apps = [p for p in unpack_outputs(stage, out) if p.suffix == ".app"]
     if not apps:
         raise Failed(f"no .app among the archives in {stage}")

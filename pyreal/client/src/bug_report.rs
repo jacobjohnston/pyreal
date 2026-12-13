@@ -1,7 +1,8 @@
 //! Report a Bug on the desktop: the report made from what the player wrote, the recent log
-//! lines, the newest crash log and the scene in text, all scrubbed; sent to the report service the
-//! build names ([`REPORT_URL`]) on a thread of its own. Nothing is sent until the player presses
-//! Send, and nothing goes anywhere else. pyreal-site's `report/README.md` describes the requests.
+//! lines, the newest crash log, the automation logs and the scene in text, all scrubbed; sent to
+//! the report service the build names ([`REPORT_URL`]) on a thread of its own. Nothing is sent
+//! until the player presses Send, and nothing goes anywhere else. pyreal-site's
+//! `report/README.md` describes the requests.
 //!
 //! A build that names no service can't send reports.
 
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
+use pyreal_client_runtime::bug_report::automation::{self, Section};
 use pyreal_client_runtime::bug_report::details::{
     Attachment, DatSet, Details, PartKind, World, WorldKind,
 };
@@ -69,6 +71,8 @@ pub struct Report {
     pub crash: Option<String>,
     /// The place and the objects around the player, in the world.
     pub scene: Option<String>,
+    /// The automation log, its last stop and the plugin consoles, when asked for.
+    pub automation: Option<String>,
 }
 
 impl Report {
@@ -83,6 +87,9 @@ impl Report {
         }
         if let Some(s) = &self.scene {
             parts.push((PartKind::Scene, s.as_bytes()));
+        }
+        if let Some(a) = &self.automation {
+            parts.push((PartKind::Automation, a.as_bytes()));
         }
         parts
     }
@@ -260,6 +267,7 @@ impl Service {
                 PartKind::Log => "the log",
                 PartKind::Crash => "the crash log",
                 PartKind::Scene => "the scene",
+                PartKind::Automation => "the automation logs",
             });
             let at = format!("{}{url}", self.base);
             let a = Self::answer(
@@ -357,9 +365,14 @@ fn resume_of(body: &serde_json::Value) -> Option<Resume> {
         .as_object()?
         .iter()
         .filter_map(|(k, v)| {
-            let kind = [PartKind::Log, PartKind::Crash, PartKind::Scene]
-                .into_iter()
-                .find(|p| p.name() == k)?;
+            let kind = [
+                PartKind::Log,
+                PartKind::Crash,
+                PartKind::Scene,
+                PartKind::Automation,
+            ]
+            .into_iter()
+            .find(|p| p.name() == k)?;
             Some((
                 kind,
                 v.get("url")?.as_str()?.to_owned(),
@@ -562,6 +575,7 @@ const SETTINGS: &[&str] = &[
     "Render.ScreenBrightness",
     "Fidelity.Shadows",
     "Fidelity.GlobalIllumination",
+    "Fidelity.NoRayTracedReflections",
     "Fidelity.AmbientOcclusion",
     "Fidelity.Weather",
     "Fidelity.NoAntiAliasing",
@@ -680,10 +694,100 @@ fn with_header(pinned: Option<&str>, log: &str, max: usize) -> String {
     }
 }
 
+/// What the plugin host knows of the automation: the character it runs for and the plugin
+/// consoles' lines.
+#[derive(Debug, Clone, Default)]
+pub struct AutomationFacts {
+    pub character: Option<String>,
+    pub consoles: Vec<(String, Vec<String>)>,
+}
+
+impl AutomationFacts {
+    fn of(app: &mut crate::app::App) -> Self {
+        crate::plugins::host_mut(app).map_or_else(Self::default, |h| Self {
+            character: h.automation().map(|n| n.character.clone()),
+            consoles: h.consoles(),
+        })
+    }
+}
+
+/// The automation log and last-stop record: `character`'s, else the newest log's.
+fn automation_files(settings: &Path, character: Option<&str>) -> Option<(PathBuf, PathBuf)> {
+    use pyreal_automation::log::{crash_path, log_path, LOG_DIR_NAME};
+    if let Some(c) = character.filter(|c| !c.trim().is_empty()) {
+        let log = log_path(settings, c);
+        if log.is_file() {
+            return Some((log, crash_path(settings, c)));
+        }
+    }
+    let newest = std::fs::read_dir(settings.join(LOG_DIR_NAME))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // `<name>.1.log` is the file moved aside.
+            let stem = name.strip_suffix(".log").filter(|s| !s.ends_with(".1"))?;
+            let modified = e.metadata().ok()?.modified().ok()?;
+            Some((modified, stem.to_owned(), e.path()))
+        })
+        .max_by_key(|(m, _, _)| *m)?;
+    let (_, stem, log) = newest;
+    let stop = log.with_file_name(format!("{stem}.last-stop.txt"));
+    Some((log, stop))
+}
+
+/// Whether there is anything for the automation part.
+fn has_automation_logs(settings: &Path, facts: &AutomationFacts) -> bool {
+    !facts.consoles.is_empty() || automation_files(settings, facts.character.as_deref()).is_some()
+}
+
+/// A file's text, without NUL bytes, at most `max` bytes from its end.
+fn file_tail(path: &Path, max: usize) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&bytes).replace('\0', "");
+    Some(tail(&text, max).to_owned())
+}
+
+/// The automation part: the log, its last stop and the consoles, scrubbed by `s`; none when there
+/// is nothing.
+fn automation_text(settings: &Path, facts: &AutomationFacts, s: &Scrubber) -> Option<String> {
+    let max = PartKind::Automation.max_bytes();
+    let mut sections = Vec::new();
+    if let Some((log, stop)) = automation_files(settings, facts.character.as_deref()) {
+        for (what, path) in [
+            (automation::what::LOG, log),
+            (automation::what::LAST_STOP, stop),
+        ] {
+            if let Some(text) = file_tail(&path, max) {
+                sections.push(Section {
+                    what,
+                    name: path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    text,
+                });
+            }
+        }
+    }
+    for (id, lines) in &facts.consoles {
+        let mut text = lines.join("\n");
+        text.push('\n');
+        sections.push(Section {
+            what: automation::what::CONSOLE,
+            name: id.clone(),
+            text,
+        });
+    }
+    (!sections.is_empty()).then(|| automation::part(&sections, s, max))
+}
+
 /// The bug report system on the desktop.
 #[derive(Debug)]
 pub struct BugReports {
     dir: PathBuf,
+    /// The settings folder the automation logs are kept under.
+    settings: PathBuf,
     crash_dir: Option<PathBuf>,
     service: Option<Service>,
     sent: SentList,
@@ -693,6 +797,8 @@ pub struct BugReports {
     resume: Option<Box<Resume>>,
     shown: Option<Shown>,
     crash: Option<CrashLog>,
+    /// There are automation logs to offer.
+    automation: bool,
 }
 
 impl BugReports {
@@ -712,6 +818,7 @@ impl BugReports {
             });
         Self {
             dir,
+            settings: settings.to_owned(),
             crash_dir,
             service: url.map(Service::new),
             sent,
@@ -721,6 +828,7 @@ impl BugReports {
             resume: None,
             shown: None,
             crash: None,
+            automation: false,
         }
     }
 
@@ -744,6 +852,7 @@ impl BugReports {
             can_send: self.service.is_some(),
             kept_days: KEPT_DAYS,
             crash_log: self.crash.as_ref().map(|c| when_text(c.modified)),
+            automation_logs: self.automation,
             status: self.status.clone(),
             sent: self
                 .sent
@@ -829,34 +938,43 @@ impl BugReports {
         let facts = door
             .map(crate::front_door::FrontDoor::report_facts)
             .unwrap_or_default();
+        let auto = AutomationFacts::of(app);
         for r in requests {
-            self.apply(app, &facts, r);
+            self.apply(app, &facts, &auto, r);
         }
     }
 
-    fn apply(&mut self, app: &crate::app::App, facts: &Facts, r: BugReportRequest) {
+    fn apply(
+        &mut self,
+        app: &crate::app::App,
+        facts: &Facts,
+        auto: &AutomationFacts,
+        r: BugReportRequest,
+    ) {
         match r {
             BugReportRequest::Opened => {
                 self.find_crash_log();
+                self.automation = has_automation_logs(&self.settings, auto);
                 self.sent.drop_expired(now(), u64::from(KEPT_DAYS));
                 if !matches!(self.status, Status::Sending(_)) && self.resume.is_none() {
                     self.status = Status::Writing;
                 }
             }
             BugReportRequest::ShowDetails(draft) => {
-                let r = self.build(app, facts, &draft);
+                let r = self.build(app, facts, auto, &draft);
                 self.shown = Some(Shown {
                     details: r.details.to_json(),
                     log: r.log,
                     crash: r.crash,
                     scene: r.scene,
+                    automation: r.automation,
                 });
             }
             BugReportRequest::Send(draft) => {
                 let Some(service) = self.service.clone() else {
                     return;
                 };
-                let report = self.build(app, facts, &draft);
+                let report = self.build(app, facts, auto, &draft);
                 if let Err(p) = report.details.check() {
                     self.status = Status::Failed {
                         message: match p {
@@ -923,7 +1041,13 @@ impl BugReports {
     }
 
     /// The report for `draft`, scrubbed.
-    fn build(&self, app: &crate::app::App, facts: &Facts, draft: &Draft) -> Report {
+    fn build(
+        &self,
+        app: &crate::app::App,
+        facts: &Facts,
+        auto: &AutomationFacts,
+        draft: &Draft,
+    ) -> Report {
         let cfg = app.config();
         let mut s = Scrubber::new();
         s.account(&cfg.account).account(&cfg.account_as_typed);
@@ -971,6 +1095,10 @@ impl BugReports {
         } else {
             None
         };
+        let automation = draft
+            .automation_logs
+            .then(|| automation_text(&self.settings, auto, &s))
+            .flatten();
         let in_world = app.world.is_some();
         let place = in_world.then(|| s.scrub(&app.visual_report(app.shell()).line()));
         let scene = in_world.then(|| {
@@ -1026,6 +1154,7 @@ impl BugReports {
             log,
             crash,
             scene,
+            automation,
         };
         report.announce();
         report
@@ -1062,6 +1191,7 @@ mod tests {
             scene: Some(
                 "pyreal scene 1\nreport dereth report 1\nobjects 0, nearest first\n".into(),
             ),
+            automation: None,
         };
         r.announce();
         r
@@ -1237,6 +1367,124 @@ mod tests {
             *parts.lock().expect("parts"),
             ["the details", "the log", "the crash log", "the scene"]
         );
+    }
+
+    #[test]
+    fn the_automation_part_is_announced_and_uploaded_like_the_others() {
+        let mut r = report();
+        let text = "=== automation log: Tester.log ===\n12:00:01\tstop\tStopped by you.\n";
+        r.automation = Some(text.into());
+        r.announce();
+        let a = r
+            .details
+            .attachments
+            .iter()
+            .find(|a| a.kind == PartKind::Automation)
+            .expect("announced");
+        assert_eq!(a.bytes, text.len());
+        assert_eq!(a.sha256, hex(&Sha256::digest(text.as_bytes())));
+        assert_eq!(a.sha256.len(), 64);
+        let json: serde_json::Value =
+            serde_json::from_str(&r.details.to_json()).expect("valid JSON");
+        let listed = json["attachments"]
+            .as_array()
+            .and_then(|l| l.iter().find(|a| a["kind"] == "automation"))
+            .expect("in the details");
+        assert_eq!(listed["type"], "text/plain; charset=utf-8");
+        assert_eq!(listed["bytes"], text.len());
+
+        let taken = r#"{"id":"R-AAAAAAAAAA","delete_token":"del","expires_in":900,"uploads":{
+            "log":{"url":"/v1/reports/R-AAAAAAAAAA/log","token":"1.a"},
+            "crash":{"url":"/v1/reports/R-AAAAAAAAAA/crash","token":"1.b"},
+            "scene":{"url":"/v1/reports/R-AAAAAAAAAA/scene","token":"1.c"},
+            "automation":{"url":"/v1/reports/R-AAAAAAAAAA/automation","token":"1.d"}}}"#;
+        let (base, seen) = listener(vec![
+            (201, taken),
+            (204, ""),
+            (204, ""),
+            (204, ""),
+            (204, ""),
+        ]);
+        let parts = std::sync::Mutex::new(Vec::new());
+        Service::new(&base)
+            .send(&r, None, &|p| parts.lock().expect("parts").push(p))
+            .expect("sent");
+        let seen = seen.lock().expect("seen").clone();
+        assert!(
+            seen[4].starts_with("PUT /v1/reports/R-AAAAAAAAAA/automation ")
+                && seen[4].contains("bearer 1.d")
+                && seen[4].contains("content-type: text/plain; charset=utf-8"),
+            "{seen:?}"
+        );
+        assert_eq!(
+            parts.lock().expect("parts").last().copied(),
+            Some("the automation logs")
+        );
+    }
+
+    #[test]
+    fn the_automation_part_holds_the_characters_log_its_last_stop_and_the_consoles() {
+        let d = scratch("automation");
+        let dir = d.join(pyreal_automation::log::LOG_DIR_NAME);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        std::fs::write(
+            pyreal_automation::log::log_path(&d, "Tester"),
+            "12:00:01\tdecision\tlogged in as secretacct\0\n",
+        )
+        .expect("written");
+        std::fs::write(
+            pyreal_automation::log::crash_path(&d, "Tester"),
+            "12:00:09\tstop\tStopped by you.\n",
+        )
+        .expect("written");
+        std::fs::write(dir.join("Other.log"), "other\n").expect("written");
+        let facts = AutomationFacts {
+            character: Some("Tester".into()),
+            consoles: vec![("pyreal.metas".into(), vec!["state Start".into()])],
+        };
+        let mut s = Scrubber::new();
+        s.account("secretacct");
+        assert!(has_automation_logs(&d, &facts));
+        let text = automation_text(&d, &facts, &s).expect("a part");
+        assert_eq!(
+            text,
+            "=== automation log: Tester.log ===\n\
+             12:00:01\tdecision\tlogged in as <account>\n\
+             === last stop: Tester.last-stop.txt ===\n\
+             12:00:09\tstop\tStopped by you.\n\
+             === plugin console: pyreal.metas ===\n\
+             state Start\n"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn with_no_character_the_newest_automation_log_is_sent() {
+        let d = scratch("automation-newest");
+        let dir = d.join(pyreal_automation::log::LOG_DIR_NAME);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        for name in ["Older.log", "Newer.1.log"] {
+            let f = std::fs::File::create(dir.join(name)).expect("written");
+            f.set_modified(old).expect("dated");
+        }
+        std::fs::write(dir.join("Newer.log"), "newest\n").expect("written");
+        std::fs::write(dir.join("Newer.1.log"), "moved aside\n").expect("written");
+        let facts = AutomationFacts::default();
+        let (log, stop) = automation_files(&d, None).expect("found");
+        assert!(log.ends_with("Newer.log"), "{log:?}");
+        assert!(stop.ends_with("Newer.last-stop.txt"), "{stop:?}");
+        let text = automation_text(&d, &facts, &Scrubber::new()).expect("a part");
+        assert_eq!(text, "=== automation log: Newer.log ===\nnewest\n");
+        assert!(
+            automation_files(&d, Some("Nobody")).is_some_and(|(l, _)| l.ends_with("Newer.log")),
+            "a character with no log falls back to the newest"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+        let empty = scratch("automation-none");
+        assert!(!has_automation_logs(&empty, &facts));
+        assert!(automation_text(&empty, &facts, &Scrubber::new()).is_none());
+        let _ = std::fs::remove_dir_all(&empty);
     }
 
     #[test]
