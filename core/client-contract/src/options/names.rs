@@ -132,6 +132,9 @@ pub mod fidelity {
     pub const GROUND_COVER_DRAW_DISTANCE: &str = "Fidelity.GroundCoverDrawDistance";
     /// `Fidelity.NoFlameFlicker`: every flame's light holds steady.
     pub const NO_FLAME_FLICKER: &str = "Fidelity.NoFlameFlicker";
+    /// `Fidelity.NoRayTracedReflections`: mirrors and polished metal show only what is on screen,
+    /// no traced rays for what stands off it.
+    pub const NO_RAY_TRACED_REFLECTIONS: &str = "Fidelity.NoRayTracedReflections";
     /// `Fidelity.NoSilkCobwebs`: the dungeons' cobwebs are the dats' cards, not fine silk.
     pub const NO_SILK_COBWEBS: &str = "Fidelity.NoSilkCobwebs";
     /// `Fidelity.NoWearPatterns`: dungeons and buildings are drawn clean, without the worn stains.
@@ -222,6 +225,7 @@ pub mod fidelity {
         CLOUD_DETAIL,
         GROUND_COVER_DRAW_DISTANCE,
         NO_FLAME_FLICKER,
+        NO_RAY_TRACED_REFLECTIONS,
         NO_SILK_COBWEBS,
         NO_WEAR_PATTERNS,
         NO_VOLUMETRIC_SMOKE,

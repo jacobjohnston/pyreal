@@ -126,7 +126,8 @@ struct Frame {
     rooms: vec4<f32>,
     rooms_sway: vec4<f32>,
     // x: the mip bias pictures are drawn with, log2 of the drawn width over the shown width under a
-    // temporal upscaler (0 otherwise), so they keep the shown size's sharpness.
+    // temporal upscaler (0 otherwise), so they keep the shown size's sharpness; zw: last frame's
+    // jitter, device coordinates (`prev_view_proj` holds none).
     mip: vec4<f32>,
     // The navigation marks (renderer.rs's `NavMarks`): x how many are laid.
     nav_count: vec4<u32>,
@@ -168,6 +169,12 @@ const F_DISTANT: u32 = 32768u;
 const F_PARTICLES_ONCE: u32 = 65536u;
 // The marched vapour lit without the lamps (`diagnose.txt`'s `lamps`).
 const F_VAPOUR_DARK: u32 = 131072u;
+// The mirrors' rays were traced this frame (`mirror_rays`).
+const F_MIRROR_RAYS: u32 = 262144u;
+// The scene copy holds last frame's picture (none after the targets are made anew).
+const F_LAST_FRAME: u32 = 524288u;
+// Metal and mirrors mirror nothing round them (`diagnose.txt`'s `mirrors`).
+const F_NO_MIRRORS: u32 = 1048576u;
 
 // A surface's motion since last frame in texture coordinates, this frame's place less the last's,
 // without the jitter.
@@ -312,6 +319,9 @@ const M_STREAM: u32 = 2147483648u;
 const VIEWS_BREW: u32 = 16777216u;
 // A picture that scrolls (`VIEWS_SCROLL`): emissive.y and .z its repeats a second across and down.
 const VIEWS_SCROLL: u32 = 33554432u;
+// A glow that blinks (`VIEWS_BLINK`): lit for the share emissive.w of each blink of emissive.y
+// seconds, starting emissive.z of the way in.
+const VIEWS_BLINK: u32 = 67108864u;
 // A visible entry's material word for a picture that scrolls (scene.rs `DRAW_SCROLLS`), above its
 // billboard mode.
 const DRAW_SCROLLS: u32 = 0x80000000u;
@@ -332,6 +342,8 @@ const G_NO_MIRROR: u32 = 32u;
 const G_GLOWS: u32 = 64u;
 // Something that moves (a body): no snow settles on it.
 const G_MOVES: u32 = 128u;
+// Set by the lighting, never stored: a mirror (`KIND_MIRROR`), which spreads no light of its own.
+const G_MIRROR: u32 = 256u;
 // Set by the volumes, never stored: a point of a lit volume takes a lamp's light from every side.
 const G_VOLUME: u32 = 256u;
 // Set by the volumes, never stored: as `G_VOLUME`, but taking every lamp, magic light and its own
@@ -344,9 +356,12 @@ const G_VOLUME_LIT: u32 = 512u;
 const ID_GROWTH: u32 = 0x80000000u;
 
 // Roughness per surface kind, in `SurfaceKind::ALL`'s order.
-const KIND_ROUGHNESS = array<f32, 11>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3);
+const KIND_ROUGHNESS = array<f32, 13>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3, 0.02, 0.02);
 // `SurfaceKind::Molten`: its hot texels glow.
 const KIND_MOLTEN: u32 = 9u;
+// `SurfaceKind::Mirror` (in its own colour) and `SurfaceKind::PlainMirror` (colourless).
+const KIND_MIRROR: u32 = 11u;
+const KIND_PLAIN_MIRROR: u32 = 12u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // [0] the exposure the HDR target is drawn at this frame (last frame's adapted exposure).
@@ -627,7 +642,7 @@ fn shade_lit(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, metal: f
     if (!has(F_PHYSICAL)) {
         return shade_retail(albedo, n, v, rough, metal, emissive, bits, sun_vis, sky_vis, extra);
     }
-    let diffuse = albedo * (1.0 - metal * 0.7);
+    let diffuse = albedo * select(1.0 - metal * 0.7, 0.0, (bits & G_MIRROR) != 0u);
     // Only a see-through glow shines past white; an opaque luminous surface is self-lit, as retail
     // draws it: never dimmer than its picture at its luminosity.
     let glows = (bits & G_GLOWS) != 0u;

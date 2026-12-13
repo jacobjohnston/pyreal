@@ -13,6 +13,7 @@
 //! stands upright.
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+use pyreal_assets::art_pack::Mirror;
 use pyreal_primitives::DataId;
 use serde_json::Value;
 
@@ -66,6 +67,8 @@ pub struct Material {
     pub retail: Option<RetailSurface>,
     /// A liquid that moves (`extras.brew`).
     pub brew: Option<Brew>,
+    /// A glow that blinks (`extras.blink`).
+    pub blink: Option<Blink>,
     /// Still water, drawn as a fountain's basin is (`extras.pool`).
     pub pool: bool,
     /// The height picture its relief is drawn from, height in red (`extras.height`, a texture
@@ -74,6 +77,9 @@ pub struct Material {
     /// Laid over a surface where its vertices' colour alpha says, its highest first
     /// (`extras.coverage`).
     pub coverage: bool,
+    /// A mirror of what stands round it (`extras.mirror`, `"tinted"` or `"plain"`), blurred by its
+    /// roughness; a perfect mirror where its material names no `roughnessFactor`.
+    pub mirror: Option<Mirror>,
 }
 
 /// A liquid that moves (a material's `extras.brew`): how fast its picture swirls, how hard it
@@ -84,6 +90,26 @@ pub struct Brew {
     pub swirl: f32,
     pub boil: f32,
     pub rainbow: f32,
+}
+
+/// A glow that blinks (a material's `extras.blink`), as a sign's bulbs do: the seconds of one blink,
+/// where in it this material starts (0 to 1, so bulbs a third apart chase), and the share of it lit.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Blink {
+    pub period: f32,
+    pub phase: f32,
+    pub on: f32,
+}
+
+/// The blink a material's `extras` name, if any: none quicker than a tenth of a second.
+fn blink_of(extras: Option<&Value>) -> Option<Blink> {
+    let b = extras?.get("blink")?;
+    let period = num(b, "period", 1.0);
+    (period >= 0.1).then(|| Blink {
+        period: period.min(60.0),
+        phase: num(b, "phase", 0.0).rem_euclid(1.0),
+        on: num(b, "on", 0.5).clamp(0.05, 0.95),
+    })
 }
 
 /// The brew a material's `extras` name, if any.
@@ -226,9 +252,11 @@ impl Default for Material {
             emissive: 0.0,
             retail: None,
             brew: None,
+            blink: None,
             pool: false,
             height_image: None,
             coverage: false,
+            mirror: None,
         }
     }
 }
@@ -570,6 +598,13 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
     let pbr_v = pbr.unwrap_or(&empty);
     let normal = m.get("normalTexture");
     let occlusion = m.get("occlusionTexture");
+    let mirror = mirror_of(m.get("extras")).map_err(|e| format!("{at}: material {i}: {e}"))?;
+    // A mirror is smooth where it names no roughness.
+    let rough = if mirror.is_some() {
+        pyreal_assets::art_pack::MIRROR_ROUGHNESS
+    } else {
+        1.0
+    };
     Ok(Material {
         base_color: floats::<4>(pbr_v, "baseColorFactor").unwrap_or([1.0; 4]),
         base_color_image: picture(doc, at, pbr_v.get("baseColorTexture"))?,
@@ -577,7 +612,7 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
         normal_scale: normal.map_or(1.0, |n| num(n, "scale", 1.0)),
         metal_rough_image: picture(doc, at, pbr_v.get("metallicRoughnessTexture"))?,
         metallic: num(pbr_v, "metallicFactor", 1.0),
-        roughness: num(pbr_v, "roughnessFactor", 1.0),
+        roughness: num(pbr_v, "roughnessFactor", rough),
         occlusion_image: picture(doc, at, occlusion)?,
         occlusion_strength: occlusion.map_or(1.0, |o| num(o, "strength", 1.0)),
         alpha_cutoff: match m.get("alphaMode").and_then(Value::as_str) {
@@ -593,6 +628,7 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
         }),
         retail: retail_of(m.get("extras")),
         brew: brew_of(m.get("extras")),
+        blink: blink_of(m.get("extras")),
         pool: m
             .get("extras")
             .and_then(|e| e.get("pool"))
@@ -604,7 +640,17 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
             .and_then(|e| e.get("coverage"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        mirror,
     })
+}
+
+/// The mirror a material's `extras` make it, if any.
+fn mirror_of(extras: Option<&Value>) -> Result<Option<Mirror>, Refusal> {
+    match extras.and_then(|e| e.get("mirror")) {
+        None => Ok(None),
+        Some(Value::String(w)) => Mirror::of(w).map(Some),
+        Some(v) => Err(format!("mirror {v} is not \"tinted\" or \"plain\"")),
+    }
 }
 
 /// Tangents for triangles whose model carries none: each vertex's direction of growing first
@@ -1456,6 +1502,36 @@ mod tests {
         assert_eq!(brew(2), None);
     }
 
+    /// A material's `extras.blink` makes its glow blink, its phase wrapped into one blink and its lit
+    /// share held to its range; a blink under a tenth of a second blinks not at all.
+    #[test]
+    fn a_blink_wraps_its_phase_and_holds_its_lit_share() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"blink": {"period": 0.9, "phase": 1.25, "on": 0.5}}},
+            {"extras": {"blink": {"period": 120.0, "on": 1.0}}},
+            {"extras": {"blink": {"period": 0.05}}},
+            {"extras": {"gloss": 0.5}}
+        ]});
+        let blink = |i| material(&doc, "m.gltf", Some(i)).expect("reads").blink;
+        assert_eq!(
+            blink(0),
+            Some(Blink {
+                period: 0.9,
+                phase: 0.25,
+                on: 0.5
+            })
+        );
+        assert_eq!(
+            blink(1),
+            Some(Blink {
+                period: 60.0,
+                phase: 0.0,
+                on: 0.95
+            })
+        );
+        assert_eq!((blink(2), blink(3)), (None, None));
+    }
+
     /// A material's `extras.pool` makes it still water; any other material is not.
     /// A document's `extras.fountain` gives its spouts and its basins' water in the world's axes;
     /// rows that do not read are left out, and a document with none has no fountain.
@@ -1506,6 +1582,25 @@ mod tests {
             .is_some_and(|p| p.ends_with("moss_height.png")));
         let plain = material(&doc, "cells/m.gltf", Some(1)).expect("reads");
         assert!(!plain.coverage && plain.height_image.is_none());
+    }
+
+    #[test]
+    fn a_mirror_material_is_smooth_unless_it_names_its_roughness() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"mirror": "tinted"}},
+            {"pbrMetallicRoughness": {"roughnessFactor": 0.4}, "extras": {"mirror": "plain"}},
+            {},
+            {"extras": {"mirror": "gold"}}
+        ]});
+        let gold = material(&doc, "m.gltf", Some(0)).expect("reads");
+        assert_eq!(gold.mirror, Some(Mirror::Tinted));
+        assert!((gold.roughness - pyreal_assets::art_pack::MIRROR_ROUGHNESS).abs() < 1e-6);
+        let brushed = material(&doc, "m.gltf", Some(1)).expect("reads");
+        assert_eq!(brushed.mirror, Some(Mirror::Plain));
+        assert!((brushed.roughness - 0.4).abs() < 1e-6);
+        let plain = material(&doc, "m.gltf", Some(2)).expect("reads");
+        assert_eq!((plain.mirror, plain.roughness), (None, 1.0));
+        assert!(material(&doc, "m.gltf", Some(3)).is_err());
     }
 
     #[test]

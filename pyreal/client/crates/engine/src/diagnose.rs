@@ -3,8 +3,9 @@
 //!
 //! A vapour kind's name ([`crate::puffs::KIND_NAMES`]) leaves that kind's marched bodies out,
 //! `half` draws the big bodies whole without the half-size pass, `lamps` leaves the lamps out of
-//! the marched vapour's light and `labels` names each translucent draw in Direct3D's removal
-//! record without a reset this week.
+//! the marched vapour's light, `labels` names each translucent draw in Direct3D's removal
+//! record without a reset this week, and `mirrors` draws metal and mirrors without mirroring
+//! what stands round them (metal as before mirrors).
 
 use std::sync::OnceLock;
 
@@ -22,6 +23,8 @@ pub struct Diagnose {
     pub no_lamps: bool,
     /// Each translucent draw labelled.
     pub labels: bool,
+    /// Metal and mirrors drawn without mirroring what stands round them.
+    pub no_mirrors: bool,
 }
 
 impl Diagnose {
@@ -34,6 +37,7 @@ impl Diagnose {
                 "half" => d.no_half = true,
                 "lamps" => d.no_lamps = true,
                 "labels" => d.labels = true,
+                "mirrors" => d.no_mirrors = true,
                 w => {
                     if let Some(k) = crate::puffs::KIND_NAMES.iter().position(|n| *n == w) {
                         d.kinds |= 1 << k;
@@ -63,6 +67,7 @@ impl Diagnose {
             (self.no_half, "half"),
             (self.no_lamps, "lamps"),
             (self.labels, "labels"),
+            (self.no_mirrors, "mirrors"),
         ] {
             if on {
                 out.push(w);

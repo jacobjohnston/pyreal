@@ -1013,6 +1013,7 @@ const CLIENT: [Heading; 10] = [
                 ),
             ),
             fidelity_box(1, Impact::Medium),
+            fidelity_box(20, Impact::Low),
             fidelity_box(2, Impact::Medium),
             tip(
                 super::light_distance::NOTE,
@@ -1603,6 +1604,7 @@ mod tests {
             (n::NO_HIGH_RES_TEXTURES, Impact::Low),
             (names::DETAILED_FACES, Impact::Low),
             (n::NO_FLAME_FLICKER, Impact::None),
+            (n::NO_RAY_TRACED_REFLECTIONS, Impact::Low),
             (names::DISPLAY_SLOW_DOWN_IN_BACKGROUND, Impact::None),
             (names::DISPLAY_KEEP_POINTER_ON_SCREEN, Impact::None),
             (n::DYNAMIC_RESOLUTION, Impact::Sharpness),

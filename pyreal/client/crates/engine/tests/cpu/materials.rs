@@ -583,6 +583,29 @@ fn a_metal_map_makes_a_metal_only_where_it_says() {
     assert_eq!((r.textures[5], r.emissive[3]), (NO_TEXTURE, 1.0));
 }
 
+#[test]
+fn a_mirror_is_a_smooth_metal_of_its_own_kind() {
+    use pyreal_assets::art_pack::{Matter, Mirror, MIRROR_ROUGHNESS};
+    let made = |mirror, gloss| {
+        let pack = PackMaps {
+            matter: Matter {
+                metal: Some(1.0),
+                gloss,
+                mirror: Some(mirror),
+                ..Default::default()
+            },
+            ..PackMaps::default()
+        };
+        describe_surface(&surface(IMAGE), false, None, &KindTable::default(), pack)
+    };
+    let gold = made(Mirror::Tinted, None);
+    assert_eq!((gold.kind, gold.metal), (SurfaceKind::Mirror, 1.0));
+    assert!((gold.roughness - MIRROR_ROUGHNESS).abs() < 1e-6);
+    let brushed = made(Mirror::Plain, Some(0.7));
+    assert_eq!(brushed.kind, SurfaceKind::PlainMirror);
+    assert!((brushed.roughness - 0.3).abs() < 1e-6, "its gloss blurs it");
+}
+
 /// A face whose edge map sits in slot 256 or past it sets the brew's bit in the views word, and
 /// is still not drawn as a brew.
 #[test]

@@ -78,7 +78,7 @@ pub struct FidelityOption {
 }
 
 /// The eleven boxes.
-pub const OPTIONS: [FidelityOption; 20] = [
+pub const OPTIONS: [FidelityOption; 21] = [
     FidelityOption {
         name: fidelity::SHADOWS,
         caption: "Sun Shadows",
@@ -255,6 +255,16 @@ pub const OPTIONS: [FidelityOption; 20] = [
             "Lays faint stains of damp, soot, grime and lichen over dungeons and buildings, inside \
                and out, so their repeating textures look unevenly worn.",
         needs: Needs::Nothing,
+        inverted: true,
+        on_by_default: false,
+    },
+    FidelityOption {
+        name: fidelity::NO_RAY_TRACED_REFLECTIONS,
+        caption: "Ray-Traced Reflections",
+        note: "Lets mirrors and polished metal reflect what is off screen, such as a player \
+               standing behind you. It works with Global Illumination on. Turned off, they \
+               reflect only what is on screen.",
+        needs: Needs::Rays,
         inverted: true,
         on_by_default: false,
     },
@@ -479,6 +489,7 @@ pub const LEFT_TO_THE_PLAYER: &[&str] = &[
     super::names::DISPLAY_SLOW_DOWN_IN_BACKGROUND,
     fidelity::HDR,
     fidelity::NO_FLAME_FLICKER,
+    fidelity::NO_RAY_TRACED_REFLECTIONS,
     fidelity::FOG_DENSITY,
     fidelity::GRASS_HEIGHT,
     fidelity::DISTANT_LANDMARKS,
@@ -541,6 +552,7 @@ pub const NEED_ENHANCED_LIGHTING: &[&str] = &[
     fidelity::SHADOWS,
     fidelity::SHADOW_DISTANCE,
     fidelity::GLOBAL_ILLUMINATION,
+    fidelity::NO_RAY_TRACED_REFLECTIONS,
     fidelity::AMBIENT_OCCLUSION,
     fidelity::HDR,
     fidelity::DEPTH_MAPPING,
@@ -895,6 +907,7 @@ mod tests {
                     | fidelity::NO_WIND
                     | fidelity::HDR
                     | fidelity::NO_FLAME_FLICKER
+                    | fidelity::NO_RAY_TRACED_REFLECTIONS
                     | fidelity::NO_SILK_COBWEBS
                     | fidelity::NO_WEAR_PATTERNS
                     | fidelity::NO_VOLUMETRIC_SMOKE
@@ -1562,7 +1575,8 @@ mod tests {
                 "Enhanced Spell Effects",
                 "Enhanced Lighting",
                 "Enhanced Assets",
-                "Wear Patterns"
+                "Wear Patterns",
+                "Ray-Traced Reflections"
             ]
         );
     }

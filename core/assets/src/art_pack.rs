@@ -52,6 +52,17 @@
 //! far the surface stands along the view from the plane through the axis (0.5 on the plane, 0
 //! and 1 half the quad's width nearer and farther).
 //!
+//! A model's or a body's glTF material may be a mirror (`extras.mirror`): `"tinted"` shows what
+//! stands round it in its base colour (gold), `"plain"` colourless at its base colour's brightness
+//! (silver, chrome). It is all metal and spreads no light of its own; its roughness (the factor, or
+//! the green of its metallic-roughness picture) blurs what it shows, and one naming no
+//! `roughnessFactor` is a perfect mirror. Readers that know no mirrors draw it as its metal.
+//!
+//! ```json
+//! {"name": "gold", "pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.78, 0.34, 1.0],
+//!  "roughnessFactor": 0.05}, "extras": {"mirror": "tinted"}}
+//! ```
+//!
 //! A pack may also lay the ground: a material for each retail terrain type it covers, drawn in
 //! place of that type's ground picture wherever retail lays it, through retail's own blend
 //! masks. A type the pack names no material for keeps retail's picture.
@@ -123,6 +134,10 @@
 //! metal_map = "materials/0x05002620_metal.png"     # red: white metal, black not; a metal
 //!                            # (brightened) only where it says, without `metal`
 //! gloss = 0.8                # 0 to 1: how smooth it is where no roughness picture says
+//! mirror = "tinted"          # a mirror of what stands round it: "tinted" in its own colour (gold),
+//!                            # "plain" colourless (silver, chrome); a metal, `brighten` as for
+//!                            # `metal`; its roughness (picture or `gloss`) blurs what it shows,
+//!                            # and with neither it is a perfect mirror
 //! clear = 0.5                # 0 to 1: clear as ice or a gem in its picture's own colour, this
 //!                            # much of the world behind it seen through it, bent
 //! refraction = 1.31          # how strongly a clear material bends light (its index, 1 to 3)
@@ -1014,6 +1029,34 @@ pub struct Matter {
     /// The retail terrain type (0 to 31) a model's surface in it is drawn as: its water types
     /// (16 to 20) as water.
     pub ground: Option<u8>,
+    /// A mirror of what stands round it.
+    pub mirror: Option<Mirror>,
+}
+
+/// A mirror (`mirror`): a metal showing what stands round it, blurred by its roughness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mirror {
+    /// In its own colour (`"tinted"`: gold).
+    Tinted,
+    /// Colourless (`"plain"`: silver, chrome).
+    Plain,
+}
+
+/// A mirror's roughness where nothing says: a perfect mirror.
+pub const MIRROR_ROUGHNESS: f32 = 0.02;
+
+impl Mirror {
+    /// The mirror a `mirror` word names: `"tinted"` or `"plain"`.
+    ///
+    /// # Errors
+    /// Another word.
+    pub fn of(word: &str) -> Result<Self, String> {
+        match word.trim() {
+            "tinted" => Ok(Self::Tinted),
+            "plain" => Ok(Self::Plain),
+            w => Err(format!("mirror {w:?} is not \"tinted\" or \"plain\"")),
+        }
+    }
 }
 
 impl Matter {
@@ -1027,6 +1070,7 @@ impl Matter {
             && self.glow.is_none()
             && self.night_glow.is_none()
             && self.ground.is_none()
+            && self.mirror.is_none()
     }
 }
 
@@ -2209,8 +2253,13 @@ fn material_with(
     let draws_on = draws_on(t)?;
     let palettes = palettes_of(t.get("palettes"))?;
     let laid_palettes = palettes_of(t.get("laid_palettes"))?;
+    let mirror = match t.get("mirror") {
+        None => None,
+        Some(toml::Value::String(w)) => Some(Mirror::of(w).or_else(fail)?),
+        Some(v) => return fail(format!("mirror {v} is not \"tinted\" or \"plain\"")),
+    };
     let matter = Matter {
-        metal: (flag("metal")? || t.contains_key("metal_map"))
+        metal: (flag("metal")? || t.contains_key("metal_map") || mirror.is_some())
             .then_some(number("brighten", 0.1, 20.0)?.unwrap_or(1.0)),
         gloss: number("gloss", 0.0, 1.0)?,
         clear: number("clear", 0.0, 1.0)?,
@@ -2223,6 +2272,7 @@ fn material_with(
             Some(toml::Value::Integer(g)) if (0..32).contains(g) => u8::try_from(*g).ok(),
             Some(v) => return fail(format!("ground {v} is not a terrain type from 0 to 31")),
         },
+        mirror,
     };
     Ok(ManifestMaterial {
         textures,
@@ -4383,6 +4433,27 @@ license = \"CC0-1.0\"
         let m = plain.material(DataId(0x0500_0001)).expect("named");
         assert_eq!(m.clear_map, None);
         assert!(ArtPackManifest::parse(&wall_with("clear_map = \"../c.png\"")).is_err());
+    }
+
+    #[test]
+    fn a_mirror_names_its_colour_and_is_a_metal() {
+        let mirror = |line: &str| {
+            ArtPackManifest::parse(&wall_with(line)).map(|p| {
+                let m = p.material(DataId(0x0500_0001)).expect("named");
+                (m.matter.mirror, m.matter.metal)
+            })
+        };
+        assert_eq!(
+            mirror("mirror = \"tinted\"").expect("reads"),
+            (Some(Mirror::Tinted), Some(1.0))
+        );
+        assert_eq!(
+            mirror("mirror = \"plain\"\nbrighten = 2").expect("reads"),
+            (Some(Mirror::Plain), Some(2.0))
+        );
+        assert_eq!(mirror("gloss = 0.5").expect("reads"), (None, None));
+        assert!(mirror("mirror = \"gold\"").is_err());
+        assert!(mirror("mirror = true").is_err());
     }
 
     #[test]

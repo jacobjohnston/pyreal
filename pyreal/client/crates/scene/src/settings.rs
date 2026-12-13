@@ -7,6 +7,7 @@
 //! |---|---|
 //! | Sun Shadows | the sun's cascades and contact shadows |
 //! | Global Illumination | the bounce light's probes |
+//! | Ray-Traced Reflections | the mirrors' traced rays (with the probes) |
 //! | Ambient Occlusion | GTAO |
 //! | Anti-Aliasing (off) | the temporal resolve and the upscalers' history |
 //! | Upscaler | the upscaler asked for first: MetalFX (Automatic), the engine's own (Pyreal), DLSS or FSR ([`pyreal_engine::temporal::Upscaler`]) |
@@ -82,6 +83,8 @@ pub struct Settings {
     /// The cloud deck's detail, 0 (the retail deck) to 3.
     pub cloud_detail: u32,
     pub flicker: bool,
+    /// Ray-Traced Reflections: mirrors show what stands off screen.
+    pub mirror_rays: bool,
     /// Silk Cobwebs: the cobweb cards drawn as silk.
     pub webs: bool,
     /// Wear Patterns: dungeons and buildings stained with faint wear.
@@ -195,6 +198,7 @@ impl Settings {
             god_rays: f.effective(F::GodRays).min(3),
             cloud_detail,
             flicker: !on(F::NoFlameFlicker),
+            mirror_rays: !on(F::NoRayTracedReflections),
             wind: !on(F::NoWind),
             webs: !on(F::NoSilkCobwebs),
             wear_patterns: !on(F::NoWearPatterns),
@@ -237,6 +241,7 @@ impl Settings {
         r.shadows = self.shadows;
         r.shadow_distance = self.shadow_distance;
         r.bounce = self.bounce;
+        r.mirror_rays = self.mirror_rays;
         r.ambient_occlusion = self.ambient_occlusion;
         r.weather.on = self.weather;
         r.air.level = self.god_rays;

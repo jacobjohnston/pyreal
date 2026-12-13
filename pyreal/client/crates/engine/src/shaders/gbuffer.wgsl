@@ -393,14 +393,21 @@ const BLEND_FLIP: u32 = 131072u;
 // How far the noise moves a ground's border from where the shares meet, a share of the way.
 const BLEND_RAGGED: f32 = 0.45;
 
+// Where `shade` turns from a baked shade (0 to 1) to a ground's copy (from 2), to a flipped copy
+// (from 4) and to an overlay (from 6): mid-gap, since interpolating a corner's 6 across a triangle
+// may land a hair under it, which drew a bare overlay's triangle whole.
+const SHADE_COPY: f32 = 1.5;
+const SHADE_FLIP: f32 = 3.5;
+const SHADE_OVERLAY: f32 = 5.5;
+
 // Whether a ground's copy over its neighbour's border is kept at `world` (its `shade` as
 // `vs_main` gives it): where its share and a ragged noise outweigh the ground under it, so the
 // border wanders as the land's does. Anything else is kept.
 fn blend_kept(shade: f32, world: vec2<f32>) -> bool {
-    if (shade < 2.0 || shade >= 6.0) {
+    if (shade < SHADE_COPY || shade >= SHADE_OVERLAY) {
         return true;
     }
-    let flip = shade >= 4.0;
+    let flip = shade >= SHADE_FLIP;
     let share = shade - select(2.0, 4.0, flip);
     let n = land_noise(world, 0.9) * 0.65 + land_noise(world + vec2<f32>(7.3, 2.9), 0.3) * 0.35 - 0.5;
     return share + BLEND_RAGGED * select(n, -n, flip) > 0.5;
@@ -408,7 +415,7 @@ fn blend_kept(shade: f32, world: vec2<f32>) -> bool {
 
 // A vertex's baked shade inside what it wears; none on a ground's copy.
 fn inside_shade(shade: f32) -> f32 {
-    return select(shade, 0.0, shade >= 2.0);
+    return select(shade, 0.0, shade >= SHADE_COPY);
 }
 
 // The ground's depth prepass: the same vertices, no outputs, the rooms cut out.
@@ -731,7 +738,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if ((m.flags & M_CUTOUT) != 0u && c.a < m.alpha_cutoff) {
         discard;
     }
-    if (in.shade >= 6.0 && !overlay_kept(m, in.shade - 6.0, uv, dx, dy, hold, in.clip.xy)) {
+    if (in.shade >= SHADE_OVERLAY && !overlay_kept(m, in.shade - 6.0, uv, dx, dy, hold, in.clip.xy)) {
         discard;
     }
     if ((m.flags & M_HAS_NORMAL) != 0u) {
@@ -762,6 +769,10 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
             rough = rm.g;
             metal = rm.b;
         }
+    }
+    // A mirror is all metal.
+    if (m.kind == KIND_MIRROR || m.kind == KIND_PLAIN_MIRROR) {
+        metal = 1.0;
     }
     // A face: its relief, its eyes wet and its skin soft; the metal channel carries how much is
     // skin, for the lighting's light through skin (a face is never a metal).
@@ -821,6 +832,11 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     let windowed = night_lit(c.rgb, m.emissive.x, m.flags);
     c = vec4<f32>(windowed.rgb, c.a);
     var emissive = windowed.w;
+    // A glow that blinks, faintly lit between its blinks as a bulb's filament is.
+    if ((m.views & VIEWS_BLINK) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u && m.emissive.y > 0.0) {
+        let f = fract(frame.shore.z / m.emissive.y + m.emissive.z);
+        emissive *= select(BLINK_DIM, 1.0, f < m.emissive.w);
+    }
     if (brew) {
         let b = brew_bubbles(uv, m.emissive.w);
         c = vec4<f32>(c.rgb * (1.0 + BREW_BUBBLE_BRIGHT * b.x), c.a);
@@ -842,14 +858,33 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
             bits |= G_GLOWS;
         }
     }
+    // Rougher where the normal turns within the pixel, so a highlight spreads over the pixel
+    // rather than popping between frames; water keeps its own glints.
+    let held = pixel_rough(n, rough);
+    if ((bits & G_WATER) == 0u) {
+        rough = held;
+    }
     var g = pack(c.rgb, n, rough, metal, emissive, bits, in.material, in.cur, in.prev);
     g.albedo.a = at.lit;
     g.object = in.object;
     return g;
 }
 
+// `rough` widened by how far the normal `n` turns across the pixel (Tokuyoshi and Kaplanyan's
+// specular anti-aliasing, the widening held to 0.18 of alpha squared).
+fn pixel_rough(n: vec3<f32>, rough: f32) -> f32 {
+    let dx = dpdx(n);
+    let dy = dpdy(n);
+    let spread = min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.18);
+    let a = rough * rough;
+    return sqrt(sqrt(min(a * a + spread, 1.0)));
+}
+
 // How much brighter a brew's bubble skin is than the liquid round it.
 const BREW_BUBBLE_BRIGHT: f32 = 1.6;
+
+// How much of its glow a blinking bulb keeps between its blinks.
+const BLINK_DIM: f32 = 0.08;
 
 // A brew's picture stirred `swirl` hard on the clock (frame.shore.z, seconds in a ten-minute wrap,
 // which every period here divides and whose drift is whole repeats of the picture).
@@ -1611,7 +1646,9 @@ fn fs_terrain(in: VsOut) -> GOut {
     // A bend leans the retail triangle's normal by its east and north parts.
     let n = far_relief(in.world, normalize(vec3<f32>(n0.xy + bent * n0.z, n0.z)));
     c = far_look(in.world, c, n0);
-    var g = pack(c, n, rough, 0.0, emissive, bits, in.material, in.cur, in.prev);
+    // Rougher where the ground's relief turns within the pixel, as an object's is.
+    let held = pixel_rough(n, rough);
+    var g = pack(c, n, select(held, rough, (bits & G_WATER) != 0u), 0.0, emissive, bits, in.material, in.cur, in.prev);
     g.albedo.a = raised.lit;
     return g;
 }

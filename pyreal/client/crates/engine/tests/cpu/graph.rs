@@ -5,8 +5,9 @@ use pyreal_engine::renderer::graph_decl;
 
 /// The engine's own graph: the sky's tables, the ground's depth, its pyramid, cull, the cover,
 /// G-buffer, the sun's cascades culled and drawn, the weather's shelter map, the lamps' clusters
-/// and shadows, occlusion gathered and blurred, probes, the water's ripples, the clouds, lighting,
-/// the water's depth, the water, its depth merged into the world's, the rain's puddles, the ice,
+/// and shadows, occlusion gathered and blurred, probes, the mirror pixels found and their rays
+/// traced, the water's ripples, the clouds, lighting, the mirrors over it, the water's depth, the
+/// water, its depth merged into the world's, the rain's puddles, the ice,
 /// translucency (sorted, or order-independent and laid over), the rain and snow, the air's
 /// froxels and their light laid over, faded bodies drawn see-through, exposure, bloom,
 /// tone map, the interface's marks in the world, the temporal resolve or upscale, the world
@@ -35,14 +36,18 @@ fn the_engines_frame_graph_validates() {
             "ao gather",
             "ao blur",
             "probes",
+            "mirror find",
+            "mirror rays",
             "ripples",
             "clouds",
             "lighting",
+            "mirrors",
             "water depth",
             "water",
             "water merge",
             "puddles",
             "ice",
+            "haze",
             "vapour half",
             "translucent",
             "translucent objects",

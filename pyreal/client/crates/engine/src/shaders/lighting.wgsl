@@ -28,6 +28,156 @@ const SHEEN_ROUGH: vec4<f32> = vec4<f32>(0.18, 0.24, 0.34, 0.42);
 // How strongly smooth room walls mirror the room, over a plain surface's Fresnel.
 const ROOM_SHEEN: f32 = 6.0;
 
+// The roughness smooth metal's mirror of what stands round it fades out over: rougher metal
+// mirrors only the plain light round it.
+const METAL_MIRROR_ROUGH: vec2<f32> = vec2<f32>(0.12, 0.3);
+// How much nearer a traced ray's hit must be than the frame's to stand in front of it, metres.
+const MIRROR_NEARER: f32 = 0.25;
+// How much of the probes' light a room's surfaces give back, for what a mirror shows where neither
+// the frame nor a traced ray says.
+const ROOM_REFLECTANCE: f32 = 0.3;
+// Last frame's picture before the water (scene units at last frame's exposure), and the mirrors'
+// traced rays (rgb: what each met, scene units; a: how far, 0 for nothing).
+@group(3) @binding(13) var last_frame: texture_2d<f32>;
+@group(3) @binding(20) var mirror_rays: texture_2d<f32>;
+// What each mirror pixel gave back last frame (rgb, scene units; a: its view depth, 0 for none).
+@group(1) @binding(7) var mirror_before: texture_2d<f32>;
+// The share of what a mirror shows taken afresh each frame; the rest is last frame's, so the
+// fine detail it shimmers over settles.
+const MIRROR_NEW: f32 = 0.2;
+// What this pixel's mirror shows, kept for the next frame.
+var<private> mirror_kept: vec4<f32> = vec4<f32>(0.0);
+
+// Where `world` lay in last frame's pictures, 0..1 across, with its view depth then (z), as they
+// were drawn: shifted by last frame's jitter. A z of 0 for behind the eye.
+fn last_uv(world: vec3<f32>) -> vec3<f32> {
+    let h = frame.prev_view_proj * vec4<f32>(world, 1.0);
+    if (h.w <= 1e-3) {
+        return vec3<f32>(0.0);
+    }
+    let ndc = h.xy / h.w + frame.mip.zw;
+    return vec3<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, h.w);
+}
+
+// What a mirror at `world` gives back (`now`), blended with what it gave there last frame: last
+// frame's read over the pixel and its four neighbours where they lay at the same depth and near
+// the middle's colour, so the fine noise settles and the mirror's edges keep.
+fn mirror_steady(world: vec3<f32>, now: vec3<f32>) -> vec3<f32> {
+    var out = now;
+    let at = last_uv(world);
+    if (at.z > 0.0 && all(at.xy > vec2<f32>(0.0)) && all(at.xy < vec2<f32>(1.0))) {
+        let texel = 1.0 / vec2<f32>(textureDimensions(mirror_before));
+        let mid = textureSampleLevel(mirror_before, samp_clamp, at.xy, 0.0);
+        let near = 0.03 * at.z + 0.02;
+        if (mid.a > 0.0 && abs(mid.a - at.z) < near) {
+            var sum = mid.rgb * 2.0;
+            var weight = 2.0;
+            let offsets = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0),
+                                               vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
+            for (var k = 0u; k < 4u; k++) {
+                let b = textureSampleLevel(mirror_before, samp_clamp, at.xy + offsets[k] * texel, 0.0);
+                let alike = 1.0 / (1.0 + 4.0 * abs(luma(b.rgb) - luma(mid.rgb)) / (luma(mid.rgb) + 1e-3));
+                let w = select(0.0, alike, b.a > 0.0 && abs(b.a - at.z) < near);
+                sum += b.rgb * w;
+                weight += w;
+            }
+            // Held under a few times `now`, so nothing bright lingers, but not pulled up by a
+            // glint: the blend weighs each by how bright it is, so a lone spark barely shows.
+            let held = min(sum / weight, now * 3.0 + vec3<f32>(1e-4));
+            let wn = MIRROR_NEW / (1.0 + luma(now));
+            let wh = (1.0 - MIRROR_NEW) / (1.0 + luma(held));
+            out = (now * wn + held * wh) / (wn + wh);
+        }
+    }
+    mirror_kept = vec4<f32>(out, (frame.view_proj * vec4<f32>(world, 1.0)).w);
+    return out;
+}
+
+// What a mirror shows along a ray: its colour, how far it is believed, and how far off it stands.
+struct Mirrored {
+    colour: vec3<f32>,
+    trust: f32,
+    far: f32,
+}
+
+// What a mirror at `p` shows along `r` in the frame: where the depth buffer's surfaces meet the
+// ray, last frame's picture of that point.
+fn frame_mirror(p: vec3<f32>, r: vec3<f32>, noise: f32) -> Mirrored {
+    if (!has(F_LAST_FRAME)) {
+        return Mirrored(vec3<f32>(0.0), 0.0, 0.0);
+    }
+    var step = 0.08;
+    var t = 0.04 + step * noise;
+    var last = 0.0;
+    for (var k = 0u; k < 20u; k++) {
+        let c = frame.view_proj * vec4<f32>(p + r * t, 1.0);
+        if (c.w <= 1e-3) {
+            break;
+        }
+        let s = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * frame.params.zw;
+        if (any(s < vec2<f32>(0.0)) || any(s >= frame.params.zw)) {
+            break;
+        }
+        let d = textureLoad(g_depth, vec2<i32>(s), 0);
+        if (d > 0.0) {
+            let behind = c.w - c.z / d;
+            if (behind > 0.0 && behind < max(step * 2.0, 0.3)) {
+                // Narrowed down between the last step and this one.
+                var lo = last;
+                var hi = t;
+                for (var b = 0u; b < 4u; b++) {
+                    let mid = (lo + hi) * 0.5;
+                    let cm = frame.view_proj * vec4<f32>(p + r * mid, 1.0);
+                    let sm = vec2<f32>(cm.x / cm.w * 0.5 + 0.5, 0.5 - cm.y / cm.w * 0.5) * frame.params.zw;
+                    let dm = textureLoad(g_depth, vec2<i32>(clamp(sm, vec2<f32>(0.0), frame.params.zw - 1.0)), 0);
+                    if (dm > 0.0 && cm.w - cm.z / dm > 0.0) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                let at = last_uv(p + r * hi);
+                if (at.z <= 0.0) {
+                    break;
+                }
+                let uv = at.xy;
+                let edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+                if (edge <= 0.0) {
+                    break;
+                }
+                let seen = textureSampleLevel(last_frame, samp_clamp, uv, 0.0).rgb / max(pre_exposure(), 1e-6);
+                return Mirrored(seen, smoothstep(0.0, 0.06, edge) * (1.0 - f32(k) / 40.0), hi);
+            }
+        }
+        last = t;
+        t += step;
+        step *= 1.3;
+    }
+    return Mirrored(vec3<f32>(0.0), 0.0, 0.0);
+}
+
+// How far smooth metal's ray is spread by its roughness: not at all below 0.06, where any spread
+// is only noise, nor on a mirror, whose roughness there is mostly fine detail within the pixel.
+fn mirror_spread(rough: f32, mirror: bool) -> f32 {
+    return select(rough * 0.4 * smoothstep(0.06, 0.12, rough), 0.0, mirror);
+}
+
+// What a mirror at `p` facing `n` shows along `r`: the frame's, else (or where it stands nearer,
+// off screen or behind what the frame shows) what the traced ray met.
+fn mirror_seen(p: vec3<f32>, n: vec3<f32>, r: vec3<f32>, px: vec2<i32>, noise: f32) -> Mirrored {
+    let s = frame_mirror(p + n * 0.02, r, noise);
+    if (has(F_MIRROR_RAYS)) {
+        let t = textureLoad(mirror_rays, px, 0);
+        if (t.w > 0.0 && (s.trust <= 0.0 || t.w < s.far * 0.85 - MIRROR_NEARER)) {
+            return Mirrored(t.rgb, 1.0, t.w);
+        }
+        if (t.w > 0.0) {
+            return Mirrored(mix(t.rgb, s.colour, s.trust), 1.0, s.far);
+        }
+    }
+    return s;
+}
+
 // How much of a sheen a surface of `rough` keeps.
 fn sheen_of(rough: f32) -> f32 {
     return smoothstep(SHEEN_ROUGH.x, SHEEN_ROUGH.y, rough) * (1.0 - smoothstep(SHEEN_ROUGH.z, SHEEN_ROUGH.w, rough));
@@ -232,6 +382,108 @@ fn fs_lighting(in: FsIn) -> LitOut {
     return out;
 }
 
+struct MirrorOut {
+    // Laid over the lit picture.
+    @location(0) colour: vec4<f32>,
+    // What it mirrors, kept for the next frame (`mirror_steady`).
+    @location(1) kept: vec4<f32>,
+}
+
+// What smooth metal in a room, and a mirror anywhere, mirror of what stands round them, laid over
+// the lit picture, where `fs_lighting` gave them the plain light round them: the frame, the traced
+// world where the frame cannot show it, else (in a room) the probes' light that way. A pass of its
+// own, so the lighting's every pixel does not carry its weight.
+@fragment
+fn fs_mirrors(in: FsIn) -> MirrorOut {
+    var out: MirrorOut;
+    out.colour = vec4<f32>(0.0);
+    out.kept = vec4<f32>(0.0);
+    let px = vec2<i32>(in.pos.xy);
+    let d = textureLoad(g_depth, px, 0);
+    let m = textureLoad(g_material, px, 0);
+    // Nothing written where nothing mirrors: the history there is its cleared none.
+    if (d <= 0.0 || m.g <= 0.5 || !has(F_PHYSICAL) || has(F_NO_MIRRORS)) {
+        discard;
+    }
+    var bits = u32(m.a * 255.0 + 0.5);
+    let record = materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH];
+    let mirror = record.kind == KIND_MIRROR || record.kind == KIND_PLAIN_MIRROR;
+    let indoor = (bits & G_INDOOR) != 0u;
+    // A mirror keeps mirroring however rough, blurred by it.
+    let mirroring = select(1.0 - smoothstep(METAL_MIRROR_ROUGH.x, METAL_MIRROR_ROUGH.y, m.r), 1.0, mirror);
+    if ((record.flags & M_FACE) != 0u || mirroring <= 0.0 || !(indoor || mirror)
+        || (bits & G_WATER) != 0u) {
+        discard;
+    }
+    if (mirror) {
+        bits |= G_MIRROR;
+    }
+    let surface = textureLoad(g_albedo, px, 0);
+    var albedo = surface.rgb;
+    if (record.kind == KIND_PLAIN_MIRROR) {
+        albedo = vec3<f32>(luma(albedo));
+    }
+    let n = oct_decode(textureLoad(g_normal, px, 0).xy);
+    let world = unproject(in.pos.xy, d);
+    let dir = view_line(pixel_ndc(in.pos.xy));
+    let v = -dir;
+    var ao = 1.0;
+    if (has(F_AO)) {
+        ao = ambient_occlusion(in.pos.xy);
+    }
+    var bounce = vec4<f32>(0.0);
+    if (has(F_GI)) {
+        bounce = probe_light(world, n);
+    }
+    // The ray spread by the roughness, the same way each frame so what it shows holds still.
+    let r = reflect(dir, n);
+    let a = 6.2831853 * ign(in.pos.xy);
+    let b = ign(in.pos.xy + vec2<f32>(5.3, 1.7)) * 2.0 - 1.0;
+    var rr = normalize(r + vec3<f32>(cos(a), sin(a), b) * mirror_spread(m.r, mirror));
+    if (dot(rr, n) <= 0.0) {
+        rr = r;
+    }
+    let seen = mirror_seen(world, n, rr, px, ign(in.pos.xy + vec2<f32>(11.0, 3.0)));
+    let f0 = mix(vec3<f32>(0.04), albedo, m.g);
+    let k = env_brdf(f0, m.r, max(dot(n, v), 0.0)) * ao * mirroring;
+    var add = vec3<f32>(0.0);
+    if (indoor) {
+        let fill = frame.indoor_light.rgb;
+        let ambient = mix(fill, fill * 0.5 + bounce.rgb, bounce.a);
+        var room = ambient;
+        if (has(F_GI)) {
+            let lit = probe_light(world, rr);
+            room = mix(room, fill * 0.5 + lit.rgb, lit.a);
+        }
+        // The room's surfaces that way, of which the light round them is only what lights them.
+        room = mix(room * ROOM_REFLECTANCE, seen.colour, seen.trust);
+        // The lamps' highlights `fs_lighting` laid on, held steady with what it mirrors.
+        var spec = vec3<f32>(0.0);
+        if (has(F_LAMPS)) {
+            spec = lamp_light(world, n, v, m.r, f0, bits, view_depth_at(world), in.pos.xy, true).specular;
+            if ((bits & G_KEY_LAMP) != 0u) {
+                spec *= surface.a;
+            }
+        }
+        let shown = mirror_steady(world, k * room + spec * mirroring);
+        add = shown - k * ambient - spec * mirroring;
+    } else if (has(F_ATMOSPHERE) && seen.trust > 0.0) {
+        // Outdoors: what stands near in place of the sky behind it.
+        let up = smoothstep(-0.3, 0.5, r.z);
+        let flat = frame.sky_light.rgb * mix(0.35, 1.0, up);
+        let sky_seen = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.02))));
+        let around = mix(flat, bounce.rgb, bounce.a);
+        let sky = around + (mix(flat, sky_seen, up) - flat) * (1.0 - bounce.a * 0.5);
+        add = k * (seen.colour - sky) * seen.trust;
+    }
+    if (frame.umbrae[0].w > 0.0) {
+        add *= umbra(world);
+    }
+    out.colour = vec4<f32>(add * pre_exposure(), 0.0);
+    out.kept = mirror_kept;
+    return out;
+}
+
 fn lit_pixel(in: FsIn) -> vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
     let d = textureLoad(g_depth, px, 0);
@@ -273,6 +525,16 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
         skin = m.g;
         m.g = 0.0;
         face = true;
+    }
+    // A mirror spreads no light of its own; a plain one is colourless.
+    if (m.g > 0.5 && !has(F_NO_MIRRORS)) {
+        let kind = materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH].kind;
+        if (kind == KIND_MIRROR || kind == KIND_PLAIN_MIRROR) {
+            bits |= G_MIRROR;
+            if (kind == KIND_PLAIN_MIRROR) {
+                albedo = vec3<f32>(luma(albedo));
+            }
+        }
     }
     // Molten rock: its heat glowing whatever the light, the light on it a dark crust's.
     var molten = vec3<f32>(0.0);
@@ -478,8 +740,8 @@ fn lit_pixel(in: FsIn) -> vec4<f32> {
         let flat = frame.sky_light.rgb * mix(0.35, 1.0, up);
         let seen = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.02))));
         let f0 = mix(vec3<f32>(0.04), albedo, m.g);
-        c += env_brdf(f0, m.r, max(dot(n, v), 0.0)) * (mix(flat, seen, up) - flat) * ao
-            * (1.0 - bounce.a * 0.5);
+        let k = env_brdf(f0, m.r, max(dot(n, v), 0.0)) * ao;
+        c += k * (mix(flat, seen, up) - flat) * (1.0 - bounce.a * 0.5);
     }
     // Smooth ground (ice) shows a soft sheen of the sky, mostly at a glance; smooth room walls a
     // soft sheen of the room's light, and of the probes' where they are trusted.

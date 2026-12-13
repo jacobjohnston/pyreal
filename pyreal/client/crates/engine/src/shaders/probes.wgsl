@@ -94,8 +94,9 @@ fn bounce_at(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return probe_eval(pr, n) * pr.state.w;
 }
 
-// The light leaving a surface the ray met: (radiance times pi, 1 for its back).
-fn hit_light(dir: vec3<f32>, hit: RayIntersection) -> vec4<f32> {
+// The light leaving a surface the ray met, its picture read at mip `level` and lit over `fill`:
+// (radiance times pi, 1 for its back).
+fn hit_light(dir: vec3<f32>, hit: RayIntersection, level: f32, fill: vec3<f32>) -> vec4<f32> {
     let g = geoms[ray_instances[hit.instance_index] + hit.geometry_index];
     let first = g.x + hit.primitive_index * 3u;
     let i0 = index_words[first];
@@ -115,11 +116,11 @@ fn hit_light(dir: vec3<f32>, hit: RayIntersection) -> vec4<f32> {
     if ((m.flags & M_TERRAIN) != 0u) {
         albedo = vec3<f32>(0.22, 0.24, 0.15);
     } else if ((m.flags & M_HAS_BASE) != 0u) {
-        albedo *= textureSampleLevel(textures[m.tex_base], samp_repeat, uv, 3.0).rgb;
+        albedo *= textureSampleLevel(textures[m.tex_base], samp_repeat, uv, level).rgb;
     }
     let at = (hit.object_to_world * vec4<f32>(p0 * b.x + vertex_position(i1) * b.y
         + vertex_position(i2) * b.z, 1.0)).xyz;
-    var e = bounce_at(at + n * 0.3, n);
+    var e = bounce_at(at + n * 0.3, n) + fill;
     var sq: ray_query;
     // The sun, where the outside is seen, through a shadow ray.
     if (frame.switches.x != 0u) {
@@ -218,7 +219,7 @@ fn update(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
     let hit = rayQueryGetCommittedIntersection(&rq);
     var light = vec4<f32>(miss_light(dir), 0.0);
     if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
-        light = hit_light(dir, hit);
+        light = hit_light(dir, hit, 3.0, vec3<f32>(0.0));
     }
     // Each ray held to a few times the trace's mean.
     mean_light[li] = luma(light.rgb);
@@ -266,4 +267,98 @@ fn update(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
     p.state = vec4<f32>(vec3<f32>(cell), mix(trusted, p.state.w, keep));
     p.life = vec4<f32>(min(traces + 1.0, 255.0), 0.0, 0.0, 0.0);
     probes[slot] = p;
+}
+
+// The mirrors' rays (`mirror_find`, then `mirror` over the pixels it found): the ray off smooth
+// metal in a room, or off a mirror anywhere, through the world's solid surfaces near the eye, and
+// the light leaving what it met, lit as a probe's ray's is: what stands off screen or behind what
+// the frame shows (a body behind the eye) shows in the mirror.
+@group(3) @binding(0) var m_depth: texture_depth_2d;
+@group(3) @binding(1) var m_normal: texture_2d<f32>;
+@group(3) @binding(2) var m_surface: texture_2d<f32>;
+@group(3) @binding(3) var m_ids: texture_2d<u32>;
+@group(3) @binding(4) var mirror_out: texture_storage_2d<rgba16float, write>;
+
+// How far a mirror's ray reaches, metres, and the roughness from which metal mirrors nothing
+// traced (lighting.wgsl's `METAL_MIRROR_ROUGH.y`).
+const MIRROR_REACH: f32 = 60.0;
+const MIRROR_ROUGHEST: f32 = 0.3;
+
+// Interleaved gradient noise, as the lighting spreads its rays by (sun_shadow.wgsl).
+fn ign(p: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 5.83715e-3))));
+}
+
+// The pixels found to trace (x, and y shifted by 16), and the trace's dispatch: its workgroups
+// across, 1, 1, then how many pixels were found.
+@group(3) @binding(5) var<storage, read_write> mirror_list: array<u32>;
+@group(3) @binding(6) var<storage, read_write> mirror_args: array<atomic<u32>, 4>;
+// The trace's workgroup.
+const MIRROR_GROUP: u32 = 64u;
+
+// Whether pixel `px` mirrors what stands round it: smooth metal in a room, a mirror anywhere.
+fn mirror_wants(px: vec2<i32>) -> bool {
+    let m = textureLoad(m_surface, px, 0);
+    let bits = u32(m.a * 255.0 + 0.5);
+    if (m.g <= 0.5 || (bits & G_WATER) != 0u || textureLoad(m_depth, px, 0) <= 0.0) {
+        return false;
+    }
+    let kind = materials[textureLoad(m_ids, px, 0).r & ~ID_GROWTH].kind;
+    return kind == KIND_MIRROR || kind == KIND_PLAIN_MIRROR
+        || ((bits & G_INDOOR) != 0u && m.r < MIRROR_ROUGHEST);
+}
+
+// Lists the pixels the mirrors' rays are traced from, and sizes the trace to them.
+@compute @workgroup_size(8, 8)
+fn mirror_find(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id.xy >= textureDimensions(m_depth)) || !mirror_wants(vec2<i32>(id.xy))) {
+        return;
+    }
+    let k = atomicAdd(&mirror_args[3], 1u);
+    if (k < arrayLength(&mirror_list)) {
+        mirror_list[k] = id.x | (id.y << 16u);
+        if (k % MIRROR_GROUP == 0u) {
+            atomicMax(&mirror_args[0], k / MIRROR_GROUP + 1u);
+        }
+    }
+}
+
+@compute @workgroup_size(64)
+fn mirror(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= min(atomicLoad(&mirror_args[3]), arrayLength(&mirror_list))) {
+        return;
+    }
+    let w = mirror_list[id.x];
+    let px = vec2<i32>(i32(w & 0xFFFFu), i32(w >> 16u));
+    var out = vec4<f32>(0.0);
+    let d = textureLoad(m_depth, px, 0);
+    let m = textureLoad(m_surface, px, 0);
+    let bits = u32(m.a * 255.0 + 0.5);
+    let kind = materials[textureLoad(m_ids, px, 0).r & ~ID_GROWTH].kind;
+    let indoor = (bits & G_INDOOR) != 0u;
+    let is_mirror = kind == KIND_MIRROR || kind == KIND_PLAIN_MIRROR;
+    let p = vec2<f32>(px) + 0.5;
+    let ndc = vec2<f32>(p.x / frame.params.z * 2.0 - 1.0, 1.0 - p.y / frame.params.w * 2.0);
+    let h = frame.inv_view_proj * vec4<f32>(ndc, d, 1.0);
+    let world = h.xyz / h.w;
+    let n = oct_decode(textureLoad(m_normal, px, 0).xy);
+    let r = reflect(normalize(world - frame.camera.xyz), n);
+    // Spread as the lighting spreads it (`mirror_spread`).
+    let a = 6.2831853 * ign(p);
+    let b = ign(p + vec2<f32>(5.3, 1.7)) * 2.0 - 1.0;
+    var rr = normalize(r + vec3<f32>(cos(a), sin(a), b) * select(m.r * 0.4 * smoothstep(0.06, 0.12, m.r), 0.0, is_mirror));
+    if (dot(rr, n) <= 0.0) {
+        rr = r;
+    }
+    let origin = world + n * (0.02 + distance(world, frame.camera.xyz) * 0.002);
+    var rq: ray_query;
+    rayQueryInitialize(&rq, world_rays, RayDesc(0x1u, 0xFFu, 0.0, MIRROR_REACH, origin, rr));
+    rayQueryProceed(&rq);
+    let hit = rayQueryGetCommittedIntersection(&rq);
+    if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
+        // A room's own fill, which the probes' light is half of in a room.
+        let fill = select(vec3<f32>(0.0), frame.indoor_light.rgb * 0.5, indoor);
+        out = vec4<f32>(hit_light(rr, hit, 1.0, fill).rgb, max(hit.t, 1e-3));
+    }
+    textureStore(mirror_out, px, out);
 }

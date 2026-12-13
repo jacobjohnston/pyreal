@@ -247,7 +247,7 @@ fn the_grass_carries_the_id_bit_the_navigation_marks_show_through() {
         lighting
             .matches("materials[textureLoad(g_ids, px, 0).r & ~ID_GROWTH]")
             .count(),
-        2
+        4
     );
     assert!(source::tonemap().contains("(textureLoad(t_ids, px, 0).r & ID_GROWTH) != 0u"));
 }
@@ -292,4 +292,26 @@ fn the_land_shade_fills_the_frame_rows_the_tone_map_reads() {
 fn the_shader_never_brews_a_face() {
     assert!(source::gbuffer()
         .contains("(m.views & VIEWS_BREW) != 0u && (m.flags & (M_IMPOSTOR | M_FACE)) == 0u"));
+}
+
+/// `shade`'s kinds (a baked shade from 0, a ground's copy from 2, a flipped copy from 4, an
+/// overlay from 6) are told apart mid-gap, so a bare overlay interpolated a hair under 6 stays bare.
+#[test]
+fn the_shade_kinds_are_told_apart_mid_gap() {
+    let g = source::gbuffer();
+    for c in [
+        "SHADE_COPY: f32 = 1.5",
+        "SHADE_FLIP: f32 = 3.5",
+        "SHADE_OVERLAY: f32 = 5.5",
+    ] {
+        assert!(g.contains(&format!("const {c};")), "{c}");
+    }
+    for edge in [
+        "shade >= 2.0",
+        "shade >= 4.0",
+        "shade >= 6.0",
+        "shade < 2.0",
+    ] {
+        assert!(!g.contains(edge), "{edge}");
+    }
 }

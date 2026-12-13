@@ -254,6 +254,8 @@ pub enum FidelityFeature {
     GroundCoverDrawDistance,
     /// `Fidelity.NoFlameFlicker`.
     NoFlameFlicker,
+    /// `Fidelity.NoRayTracedReflections`.
+    NoRayTracedReflections,
     /// `Fidelity.NoSilkCobwebs`.
     NoSilkCobwebs,
     /// `Fidelity.NoVolumetricSmoke`.
@@ -302,7 +304,7 @@ pub enum FidelityFeature {
 
 impl FidelityFeature {
     /// Every option, in the order the names list them.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::Shadows,
         Self::GlobalIllumination,
         Self::AmbientOcclusion,
@@ -316,6 +318,7 @@ impl FidelityFeature {
         Self::CloudDetail,
         Self::GroundCoverDrawDistance,
         Self::NoFlameFlicker,
+        Self::NoRayTracedReflections,
         Self::NoSilkCobwebs,
         Self::NoVolumetricSmoke,
         Self::NoFlowingWaterfalls,
@@ -357,6 +360,7 @@ impl FidelityFeature {
             Self::CloudDetail => fidelity::CLOUD_DETAIL,
             Self::GroundCoverDrawDistance => fidelity::GROUND_COVER_DRAW_DISTANCE,
             Self::NoFlameFlicker => fidelity::NO_FLAME_FLICKER,
+            Self::NoRayTracedReflections => fidelity::NO_RAY_TRACED_REFLECTIONS,
             Self::NoSilkCobwebs => fidelity::NO_SILK_COBWEBS,
             Self::NoVolumetricSmoke => fidelity::NO_VOLUMETRIC_SMOKE,
             Self::NoFlowingWaterfalls => fidelity::NO_FLOWING_WATERFALLS,
@@ -405,6 +409,7 @@ impl FidelityFeature {
             | Self::VSync
             | Self::Hdr
             | Self::NoFlameFlicker
+            | Self::NoRayTracedReflections
             | Self::NoSilkCobwebs
             | Self::NoWearPatterns
             | Self::NoVolumetricSmoke
